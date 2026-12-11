@@ -111,6 +111,8 @@ class CiteReport(BaseModel):
     bib_keys: list[str] = Field(default_factory=list)
     """Cited keys that are citable (they go into library.bib)."""
     findings: list[CiteFinding] = Field(default_factory=list)
+    bib_written: bool = True
+    """Whether ``library.bib`` was written (false for a read-only workspace: the check still runs)."""
 
     @property
     def errors(self) -> int:

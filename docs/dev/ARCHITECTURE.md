@@ -15,6 +15,16 @@ disagree, this file wins for code; raise the conflict in the PR / report.
   (`packaging/install.sh`) and `orange self update`.
 * Selected **node 2** items where cheap: Web pages (board, point detail, inbox, explore panel,
   settings), full en / zh-CN catalogs, tier venue profiles, explore report.
+* The web has an **Experiments** page and a run page over the runs routes: list, import and mark runs,
+  view their curves, ledger entries and data manifest, and a paper's ledger values and external-review
+  dialog (`docs/dev/COMPUTE.md` §10–12, `docs/dev/WRITING.md` §4–5).
+* The **chat** history is server-held (the chapter profile, `orange chat` CLI) and the web has a
+  conversation list for it (rename, delete, reopen; attachments). **Skills** have an override lifecycle
+  in Settings (copy a builtin, diff, keep, review scripts, confirm / withdraw) and through
+  `orange skill` (`docs/dev/ORANGE-MD.md`).
+* **Settings** has model panel and fallback routing (with pinning notes and warnings), and verification
+  and questions settings. `[notifications] os` sends a desktop notification when a question is created
+  (macOS / Linux; no third-party service).
 * Out of scope for v0.1 (stubs that say "planned for M1b/M2" are fine): the experiment executor
   (MVE runner, sandbox, Docker/SSH execution), the M2 parts of writing and review (the reviewer panel
   with a meta-review, D11b option C; full-text citation-support checking; the layout check of the PDF),

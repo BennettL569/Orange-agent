@@ -864,6 +864,7 @@ def export_writing_pack(
     pack = build_writing_pack(ws, point_ids, venue=venue, venues=venues, now=now)
     dest = resolve_destination(ws, out, pack.name, as_zip=as_zip)
     if out is None:
+        ws.ensure_writable()
         _ensure_ignored(ws)
     return pack, write_pack(pack, dest, as_zip=as_zip)
 

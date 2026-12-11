@@ -124,3 +124,20 @@ def test_verbatim_and_urls_hide_nothing() -> None:
     verbatim = "\\begin{verbatim}\n[@listing] \\cite{x}\n\\end{verbatim}"
     assert check_citations([("s.tex", verbatim)], []).findings == []
     assert convert_citations(verbatim, "\\citep") == verbatim
+
+
+def test_read_only_cite_check_lints_without_writing(workspace: Workspace, paper_ws: dict[str, Any]) -> None:
+    svc = PaperService(workspace)
+    paper = svc.create(title="T")
+    folder = workspace.root / paper.dir
+    (folder / "sections/introduction.tex").write_text(
+        f"\\section{{Introduction}}\nAs shown [@{paper_ws['good']}] and [@{paper_ws['gone']}].\n",
+        encoding="utf-8",
+    )
+    workspace.read_only = True
+    workspace.events.read_only = True
+    report = svc.cite_check(paper.id)
+    assert report.errors == 1
+    assert report.bib_keys == [paper_ws["good"]]
+    assert report.bib_written is False
+    assert not (folder / "library.bib").exists()

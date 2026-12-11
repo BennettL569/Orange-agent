@@ -1219,6 +1219,12 @@ All notable changes to Orange are listed here. The format follows
 
 ### Fixed
 
+- **Paper operations respect a read-only workspace** (`docs/dev/WRITING.md`, user guides 16.4): regenerating
+  paper values, building a paper and exporting a writing pack into the workspace are refused when the workspace
+  is read-only (for example one written by a newer Orange). The citation check still runs but no longer rewrites
+  `library.bib` (`bib_written: false` in its result). Before, these wrote files even though the workspace was
+  read-only.
+
 - **Write-job receipt on machines without TeX** (`docs/dev/WRITING.md`, user guides 14): the "build attempted"
   criterion now counts only a build this job recorded (a build from before the job no longer counts), and reads
   "not applicable — no TeX installed" when no TeX engine was found, instead of failing the receipt. The web job panel

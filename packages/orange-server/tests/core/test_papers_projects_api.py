@@ -239,3 +239,19 @@ def test_pdf_attachment_and_inline(api: Any, ws_id: str, ow: Any, client: Any) -
     assert (
         "frame-ancestors 'none'" in CONTENT_SECURITY_POLICY and "object-src 'none'" in CONTENT_SECURITY_POLICY
     )
+
+
+def test_read_only_paper_operations_are_refused(
+    api: Any, err: Any, ws_id: str, ow: Any
+) -> None:
+    paper = _create(api, ws_id)
+    pid = paper["id"]
+    point_id = ow.points.add_user_point("Test point").id
+    ow.workspace.read_only = True
+    ow.workspace.events.read_only = True
+    err(api.post(f"/api/workspaces/{ws_id}/papers/{pid}/values"), 423, "workspace.read_only")
+    err(api.post(f"/api/workspaces/{ws_id}/papers/{pid}/build"), 423, "workspace.read_only")
+    err(api.post(f"/api/workspaces/{ws_id}/papers:pack", {"points": [point_id]}), 423, "workspace.read_only")
+    cc = api.post(f"/api/workspaces/{ws_id}/papers/{pid}/cite-check")
+    assert cc.status_code == 200, cc.text
+    assert cc.json()["bib_written"] is False

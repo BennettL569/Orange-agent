@@ -495,6 +495,7 @@ class PaperService:
         paper = self.get(paper_id)
         result = self._collect(toml)
         if write:
+            self.ws.ensure_writable()
             folder = self.paper_dir(paper)
             paper_files.write_text(folder, folder / VALUES_FILE, render_values_tex(paper.id, result), paper=paper.id)
             paper_files.write_text(folder, folder / VALUES_JSON, render_values_json(paper.id, result), paper=paper.id)
@@ -576,6 +577,9 @@ class PaperService:
         paper = self.get(paper_id)
         entries = Library.for_workspace(self.ws).list()
         report = check_citations(self._body(paper, toml), entries)
+        if self.ws.read_only:
+            write_bib = False
+            report.bib_written = False
         if write_bib:
             folder = self.paper_dir(paper)
             paper_files.write_text(
@@ -678,6 +682,7 @@ class PaperService:
         another TeX — is recorded too (:meth:`_record_build`), so the last recorded build always
         describes ``build/`` and :meth:`pdf_path` serves its PDF. The build is recorded while the
         per-paper build lock is held: no other build can replace ``build/`` in between."""
+        self.ws.ensure_writable()
         toml = self.read_toml(paper_id, actor=actor)
         paper = self.get(paper_id)
         transition = plan_transition(paper.status, PaperAction.BUILD)  # refuses cancelled / archived papers

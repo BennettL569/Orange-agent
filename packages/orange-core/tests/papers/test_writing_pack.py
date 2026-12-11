@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from orange_core.config import VenueTarget, patch_config
+from orange_core.errors import ReadOnlyWorkspace
 from orange_core.events import Actor
 from orange_core.experiments import ExperimentService
 from orange_core.i18n import t
@@ -579,3 +580,19 @@ def test_every_warning_is_localized() -> None:
         for locale in ("en", "zh-CN"):
             text = t(f"papers.warning.{code}", locale, point_id="P0001", detail="x")
             assert text != f"papers.warning.{code}" and "{" not in text
+
+
+def test_read_only_pack_refused_in_workspace_allowed_outside(
+    workspace: Workspace, project: dict[str, Any], tmp_path: Path
+) -> None:
+    gitignore = workspace.root / ".gitignore"
+    before = gitignore.read_bytes() if gitignore.exists() else None
+    workspace.read_only = True
+    workspace.events.read_only = True
+    with pytest.raises(ReadOnlyWorkspace):
+        export_writing_pack(workspace, [project["verified"].id])
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _pack, result = export_writing_pack(workspace, [project["verified"].id], out=outside)
+    assert result.path.parent == outside
+    assert (gitignore.read_bytes() if gitignore.exists() else None) == before

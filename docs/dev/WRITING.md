@@ -875,6 +875,9 @@ moves it back to `revising`, `show` lists the gates it fails now).
 | GET `…/papers/{pid}/sections/{name}` | — | `{name, kind, file, exists, text, bytes, truncated, sha256}` (at most 512 KiB, read-only); not a section of the paper → 422 `papers.section_invalid` (`details.reason = unknown`); a link or a file outside the paper folder → 422 `papers.file_link` (`details.file`, `details.reason = link`; §1) |
 | GET `…/papers/{pid}/ai-use` | — | `{items: [ledger entry], disclosure: {include, required, placements, in_paper, outside, recorded, needs_statement, text}, file, submission_file}`: the statement the next build typesets, computed by `prepare` (nothing written); an invalid `paper.toml` → `disclosure: null` + `disclosure_error` |
 
+In a read-only workspace, `values` (write), `build` and `pack` are refused, and `cite-check` still
+runs but does not write `library.bib`.
+
 Every message is localized (`papers.*`, `errors.papers.*`, `cli.paper.*`, en + zh-CN); findings
 travel as codes with arguments.
 

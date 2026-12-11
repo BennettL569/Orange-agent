@@ -30,5 +30,6 @@ one-time code for its session cookie. The server must serve `index.html` for eve
 (client-side routing under `/w/<workspace id>/…`).
 
 Message catalogs are read at build time from `content/locales/<locale>/*.json`; web strings live in
-`web.json`. Domain keys the UI relies on are listed in `I18N_KEYS_USED.md`. The mock fixtures in
+`web.json` and `web.<part>.json` files (`web.app/src/i18n/catalogs.ts` merges them into one flat
+namespace). Domain keys the UI relies on are listed in `I18N_KEYS_USED.md`. The mock fixtures in
 `app/src/mocks/` are shared by `pnpm dev:mock` and the tests.

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from orange_core.errors import ReadOnlyWorkspace
 from orange_core.papers import PaperNotFound, PaperService, TexEngineNotFound
 from orange_core.papers.engine import (
     DEFAULT_DOCKER_IMAGE,
@@ -970,3 +971,12 @@ def test_lualatex_builds_the_same_pdf_too(tmp_path: Path, monkeypatch: pytest.Mo
     assert pdfs[0] == pdfs[1]
     assert _trailer_id(pdfs[0]) == (pdf_id, pdf_id)
     assert "November 14, 2023" in " ".join(extract_visible_text(pdfs[0]).text.split())
+
+
+def test_read_only_build_refused(workspace: Workspace) -> None:
+    svc = PaperService(workspace)
+    paper = svc.create(title="T")
+    workspace.read_only = True
+    workspace.events.read_only = True
+    with pytest.raises(ReadOnlyWorkspace):
+        svc.build(paper.id)

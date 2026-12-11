@@ -1199,7 +1199,7 @@ The web UI and the CLI share the same data, and SSE keeps the page up to date. P
 - on the board, tick points and **Verify** them in one job at the depth you choose (an exploration that is
   running takes them itself); the ▾ next to a point's **Verify** button picks the depth for that point;
 - settings: model routing (the judge panel and per-role fallbacks, with routing notes), providers and
-  keys, literature APIs, budget, verification and questions, target venues, updates (12, 16.5);
+  keys, literature APIs, budget, verification and questions, skills, target venues, updates (12, 16.5);
 - chat, driven by the `orchestrator` role. It can use Orange's tools and asks for your approval
   before actions with side effects. It reads the project's `ORANGE.md` (13). Past conversations are
   kept: the **Conversations** list beside the chat (a toggle on narrow screens) reopens one — its
@@ -2419,6 +2419,9 @@ A workspace written by a **newer** Orange opens read-only: not only when `orange
 can read it but not change it until you upgrade Orange; `orange doctor` says so (`doctor.events_newer`
 for the log, `doctor.schema_newer` for `orange.toml`). `orange import` refuses an archive whose log is
 newer, and `orange migrate` refuses such a workspace — upgrade Orange instead.
+In a read-only workspace Orange does not regenerate paper values, build papers or export writing packs
+into the workspace; the citation check still runs but does not rewrite `library.bib`. Chat conversations
+can still be renamed and deleted (they live in a local cache, not in the project).
 
 ### 16.5 Updating Orange
 

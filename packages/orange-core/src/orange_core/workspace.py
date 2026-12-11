@@ -661,6 +661,10 @@ class Workspace:
             shut()
 
     # --- transactions -------------------------------------------------------------------------
+    def ensure_writable(self) -> None:
+        """Raise :class:`ReadOnlyWorkspace` if this workspace is read-only (public for other modules)."""
+        self._ensure_writable()
+
     def _ensure_writable(self) -> None:
         if self._closed:
             raise WorkspaceClosed(

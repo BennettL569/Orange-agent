@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 import pytest
+from orange_core.errors import ReadOnlyWorkspace
 from orange_core.experiments import ExperimentService
 from orange_core.papers import PaperService
 from orange_core.papers.model import PaperToml, ValueFormat
@@ -99,3 +100,15 @@ def test_slugs() -> None:
     assert slug_part("BLEU") == "bleu"
     zh = slug_part("准确率")
     assert zh.startswith("m") and len(zh) == 9 and zh == slug_part("准确率")
+
+
+def test_read_only_values_write_refused(workspace: Workspace) -> None:
+    svc = PaperService(workspace)
+    paper = svc.create(title="T")
+    folder = workspace.root / paper.dir
+    workspace.read_only = True
+    workspace.events.read_only = True
+    stamp = (folder / "orange-values.tex").stat().st_mtime_ns
+    with pytest.raises(ReadOnlyWorkspace):
+        svc.values(paper.id)
+    assert (folder / "orange-values.tex").stat().st_mtime_ns == stamp

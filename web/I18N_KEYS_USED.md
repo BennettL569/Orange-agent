@@ -1,6 +1,8 @@
 # Domain message keys used by the web UI
 
-The web UI keeps its own strings in `content/locales/{en,zh-CN}/web.json` (`web.*`). Domain labels come
+The web UI keeps its own strings in `content/locales/{en,zh-CN}/web.json` and
+`web.<part>.json` files (the loader rule is in `web/app/src/i18n/catalogs.ts`: all files of a locale
+are merged into one flat namespace, and a key must start with its file's prefix). Domain labels come
 from the namespaces owned by other areas, listed below. Lookups go through `useT().label(key | [key, fallbackKey])`
 (`web/app/src/i18n/useT.ts`): the first key present in the catalog wins; if none exists the UI shows the
 humanized last key segment (`points.status.below_bar` → “Below bar”), so a missing key never breaks a page.
@@ -63,6 +65,8 @@ Run `pnpm --dir web test` — `i18n.test.tsx` also checks that every static `web
 | `models.kind.<kind>` | openai-compatible, anthropic-compatible, gemini, local | ✓ | Provider protocol column / add-provider select |
 | `models.region.<region>` | cn, intl, local | ✓ | Provider region |
 | `models.status.<status>` | key_present, key_missing, disabled | ✓ | Provider / API key badges |
+| `models.pin.<code>` | any project-level `pin_note` code | ✓ | Routing table pinning notes (routing warnings) |
+| `models.warning.<code>` | dropped (with args `model`, `role`, `source`, `scope`), panel_role_model_ignored | ✓ | Settings → Routing: fallback warnings and panel warnings |
 
 ## Compute and runs (`compute.*`, owner: compute / experiments)
 
@@ -129,6 +133,31 @@ The page's own strings are `web.results.*` (`content/locales/{en,zh-CN}/web.resu
 | `web.results.repro.warning.<code>` | provenance_partial, data_manifest_differs, files_changed, code_missing_commit, code_no_repo, code_too_large, code_failed, file_excluded (args `run`, `detail`) | ✓ | Reproduction-package warnings |
 | `compute.mark.<mark>` | for_paper, void | ✓ | Marks of the runs a figure or table names, and of the runs to choose |
 | `errors.data.*`, `errors.results.*`, `errors.repro.*` | path_invalid (`details.reason`), already_registered, ambiguous_values, figure_exists, … | ✓ | Refusals |
+
+## Experiments page (`web.runs.*`, `web.nav.runs`; `web.runs.json`)
+
+| Key pattern | Values | Present | Used for |
+|---|---|---|---|
+| `web.nav.runs` | — | ✓ | Navigation item "Experiments" |
+| `web.runs.*` | columns, filters, marks, import, charts, … | ✓ | The Experiments page, run page and import dialog |
+
+## Paper page (`web.paper.*`; `web.paper.json`)
+
+| Key pattern | Values | Present | Used for |
+|---|---|---|---|
+| `web.paper.*` | values, external, preview, review, … | ✓ | Paper page panels: values, external review dialog, PDF preview, review accept |
+
+## Skills (`web.skills.*`; `web.skills.json`)
+
+| Key pattern | Values | Present | Used for |
+|---|---|---|---|
+| `web.skills.*` | override, diff, keep, scripts, confirm, title, … | ✓ | Settings → Skills: override lifecycle and consent |
+
+## Chat history (`web.chat_history.*`; `web.chat_history.json`)
+
+| Key pattern | Values | Present | Used for |
+|---|---|---|---|
+| `web.chat_history.*` | rename, delete, title, subtitle, … | ✓ | The conversation list beside the chat |
 
 ## Jobs and direction (owner: explore)
 

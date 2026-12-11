@@ -574,7 +574,7 @@
   "web.settings.research.privacy_pointer": "Local models only / zero-data-retention providers only: see Privacy.",
   "web.settings.saved": "Settings saved.",
   "web.settings.sections": "Settings sections",
-  "web.settings.subtitle": "Languages, budget, models and API connections. API keys are kept in the system keychain, never in the browser.",
+  "web.settings.subtitle": "Languages, models, budget, research, privacy, skills, updates and more. API keys are kept in the system keychain, never in the browser.",
   "web.settings.test.aria": "Test connection to {name}",
   "web.settings.test.button": "Test connection",
   "web.settings.test.failed": "Failed: {message}",
