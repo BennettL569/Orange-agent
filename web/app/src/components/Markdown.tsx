@@ -1,5 +1,6 @@
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { useT } from '../i18n/useT';
 import { safeHttpUrl } from '../lib/safeUrl';
 
 /**
@@ -8,6 +9,7 @@ import { safeHttpUrl } from '../lib/safeUrl';
  * open in a new tab without referrer.
  */
 export default function Markdown({ children }: { children: string }) {
+  const { t } = useT();
   return (
     <div className="prose-orange text-sm leading-relaxed">
       <ReactMarkdown
@@ -25,7 +27,7 @@ export default function Markdown({ children }: { children: string }) {
               <span>{c}</span>
             );
           },
-          img: ({ alt }) => <span className="muted">[{alt || 'image'}]</span>,
+          img: ({ alt }) => <span className="muted">[{alt || t('web.common.image')}]</span>,
         }}
       >
         {children}

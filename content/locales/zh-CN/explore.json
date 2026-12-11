@@ -79,7 +79,7 @@
   "explore.finding.screen_failed": "“{title}”的新颖性筛查失败（{error}）。",
   "explore.finding.scoring_failed": "评审小组未能给“{title}”打分。",
   "explore.finding.create_failed": "“{title}”无法保存（{error}）。",
-  "explore.finding.explorer_failed": "{perspective} 视角的探索子 agent 失败了（{error}）。",
+  "explore.finding.explorer_failed": "{perspective} 视角的探索子智能体失败了（{error}）。",
   "explore.finding.hallucinated_keys": "“{title}”引用的 {count} 篇文献不在文献检索结果里，已被丢弃。",
   "explore.finding.aged_out": "{pid}“{title}”连续几轮都没有被选中，已退役。",
   "explore.finding.needs_input": "{pid} 需要你先回答问题（{question}）才能验证。",

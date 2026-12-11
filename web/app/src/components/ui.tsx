@@ -1,4 +1,5 @@
 import { cloneElement, isValidElement, useEffect, useId, useRef, type ReactElement, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { isApiError, type ApiError } from '@orange/sdk';
 import { useT, type MessageValues } from '../i18n/useT';
 
@@ -242,7 +243,7 @@ export function Dialog({
   }, [open]);
 
   if (!open) return null;
-  return (
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-stone-900/40 p-4 pt-[10vh] backdrop-blur-[1px]">
       <div className="absolute inset-0" aria-hidden="true" onClick={onClose} />
       <div
@@ -259,7 +260,8 @@ export function Dialog({
         {children}
         {footer && <div className="mt-5 flex justify-end gap-2">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

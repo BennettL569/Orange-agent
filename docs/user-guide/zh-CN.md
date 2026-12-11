@@ -186,7 +186,7 @@ orange component remove mineru
 
 ## 2. 演示模式：十分钟走完全流程
 
-演示模式不需要 API key，也不会调用任何模型：所有“判断”都由离线脚本给出（内容带 `[DEMO]` 标记），文献检索使用
+演示模式不需要 API 密钥，也不会调用任何模型：所有“判断”都由离线脚本给出（内容带 `[DEMO]` 标记），文献检索使用
 内置样例。用它来熟悉流程和界面最合适。
 
 > 演示模式在**本地服务启动时**生效。如果已经有服务在运行，先 `orange server stop`。
@@ -197,7 +197,7 @@ export ORANGE_RUNTIME=demo
 orange init --name "演示项目" --locale zh-CN
 ```
 
-`--locale zh-CN` 会把这个项目的界面语言和 agent 语言设为中文；论文语言仍是英文（`paper_language = "en"`），要写中文论文可以用 `orange config set locale.paper_language zh-CN` 修改。
+`--locale zh-CN` 会把这个项目的界面语言和智能体（Agent）语言设为中文；论文语言仍是英文（`paper_language = "en"`），要写中文论文可以用 `orange config set locale.paper_language zh-CN` 修改。
 
 **设置方向。** Orange 会在后台用澄清清单检查它：
 
@@ -285,7 +285,7 @@ orange init --name "低资源 RAG" --locale zh-CN
 （不想要可以加 `--no-git`）：服务打开这个工作空间期间，每个作业结束、研究方向变化或研究点被修改后，
 Orange 都会提交一次快照（`[git] auto_commit = false` 可关闭）。
 
-打开 `ORANGE.md`，写下 agent 推断不出来的背景：可用算力、能用和不能用的数据、截止日期、偏好的方法和术语。
+打开 `ORANGE.md`，写下 智能体推断不出来的背景：可用算力、能用和不能用的数据、截止日期、偏好的方法和术语。
 Orange 的每个任务开始时都会读取这个文件。
 
 之后在这个文件夹（或任意子文件夹）里运行的命令都作用于这个项目；在别处运行时可以用 `-w 路径` 指定项目。
@@ -295,18 +295,18 @@ Orange 的每个任务开始时都会读取这个文件。
 ### 4.1 添加服务商
 
 ```sh
-orange provider list                                             # 所有预设及其 key 状态
-orange provider add deepseek --preset deepseek --key-stdin       # 粘贴 key，回车，Ctrl-D
+orange provider list                                             # 所有预设及其密钥状态
+orange provider add deepseek --preset deepseek --key-stdin       # 粘贴密钥，回车，Ctrl-D
 orange provider add moonshot --preset moonshot --key-stdin
 orange provider add dashscope --preset dashscope --key-stdin
 orange provider test deepseek
 ```
 
-- key 只保存在系统钥匙串里（macOS 钥匙串、Linux Secret Service），`~/.orange/config.toml` 里只有 key 的 id。
-- 更换 key：`orange provider key deepseek --key-stdin`。
+- 密钥只保存在系统钥匙串里（macOS 钥匙串、Linux Secret Service），`~/.orange/config.toml` 里只有密钥的 id。
+- 更换密钥：`orange provider key deepseek --key-stdin`。
 - 预设自带 API 地址；国内 / 国际区域用 `--region cn|intl` 切换，自建网关用 `--base-url`，没有预设的服务用
   `--kind openai-compatible --base-url …`。
-- 本地模型：`orange provider add ollama --preset ollama`（不需要 key）。
+- 本地模型：`orange provider add ollama --preset ollama`（不需要密钥）。
 - 数据政策：表格里有一列**训练用途**（厂商是否可能用你的提示词训练，本地运行时显示“本机运行”）。
   `orange provider list --policy` 会为每个服务商多显示一行：数据保留声明、核查来源和日期。本地运行时显示
   “在你自己的机器上运行”的说明；不再指向本机的服务商不显示政策。网页端“设置 → 模型服务商”显示同样的内容。
@@ -335,7 +335,7 @@ orange model set --app venue_assessor      dashscope:qwen-max
 
 | 角色 | 做什么 | 建议 |
 |---|---|---|
-| `orchestrator` | Web 对话页的主 agent | 强推理模型 |
+| `orchestrator` | Web 对话页的主智能体 | 强推理模型 |
 | `direction_clarifier` | 澄清清单、领域扫描综述 | 强推理模型 |
 | `explorer` | 生成想法卡（三个视角并行） | 中档、便宜的模型 |
 | `literature_scout` | 文献相关的辅助工作，例如为你添加的研究点拟定检索关键词（见第 8 节） | 长上下文、便宜的模型 |
@@ -414,7 +414,7 @@ orange config set --app models.panels.judge '["deepseek:deepseek-v4-pro", "moons
 
 ```sh
 orange provider add lab --kind local --base-url http://gpu-box:8000/v1 --self-hosted
-# vLLM 启动时用了 --api-key？在提示时粘贴这个 key（会存进钥匙串），或者之后再设置：
+# vLLM 启动时用了 --api-key？在提示时粘贴这个密钥（会存进钥匙串），或者之后再设置：
 orange provider key lab --key-stdin
 orange provider test lab
 orange model set explorer lab:Qwen/Qwen3-32B          # 填服务器上报的模型名
@@ -444,7 +444,7 @@ orange model set explorer lab:Qwen/Qwen3-32B          # 填服务器上报的模
   服务器使用隧道。
 - 手动编辑 `~/.orange/config.toml` 时，要同时写上 `self_hosted = true` 和 `self_hosted_host = "gpu-box"`
   （也就是 `base_url` 里的主机名）；只写前一个不算数。
-- key 不会通过明文 `http` 发往公网地址；走公网时请用 `https`（或者隧道）。
+- 密钥不会通过明文 `http` 发往公网地址；走公网时请用 `https`（或者隧道）。
 
 ### 4.5 知识库检索：嵌入模型和重排模型
 
@@ -519,12 +519,12 @@ Europe PMC（覆盖 PubMed）：见 `literature.sources`，或“设置 → 文�
 再把它加入项目的文献来源。
 
 ```sh
-orange api add semantic_scholar --kind semantic_scholar --key-stdin    # 可选：有 key 时填写
+orange api add semantic_scholar --kind semantic_scholar --key-stdin    # 可选：有密钥时填写
 orange api enable semantic_scholar
 orange config set literature.sources '["openalex", "crossref", "arxiv", "dblp", "openreview", "europepmc", "semantic_scholar"]'
 ```
 
-没有 key 时，它和所有其他用户共用一个公共额度，经常返回“请求过多”。如果你用别的名字保存了条目（例如
+没有密钥时，它和所有其他用户共用一个公共额度，经常返回“请求过多”。如果你用别的名字保存了条目（例如
 `orange api add s2 --kind semantic_scholar --key-stdin`），`orange api enable semantic_scholar` 也会开启
 它，提示信息会写出实际开启的条目名。
 
@@ -533,7 +533,7 @@ orange config set literature.sources '["openalex", "crossref", "arxiv", "dblp", 
 报告为被限流。`orange api list` 和“设置 → 文献及其他 API”会为每个服务显示：是否开启、今天的请求数
 （OpenAlex：已用和剩余的额度）以及状态（设置页还会显示 Orange 的请求间隔，以及服务报告的当前时间窗口内
 剩余的请求数，该窗口结束后不再显示）：**正常**、**今天未使用**、**等待 N 秒**（服务要求 Orange 放慢速度）、
-**被限流**、**今日额度已用完**（OpenAlex 额度，北京时间 8:00 即 UTC 0:00 重置）、**key 被拒绝**、
+**被限流**、**今日额度已用完**（OpenAlex 额度，北京时间 8:00 即 UTC 0:00 重置）、**密钥被拒绝**、
 **被拒绝访问**（封禁或人机验证）、**无响应**（请求失败后 Orange 等待重试期间也显示这个状态）、**已关闭**。计数按天保存在 `~/.orange/cache/literature_usage.json`。
 
 目标期刊决定了期刊评估对照哪些标准：
@@ -655,7 +655,7 @@ Orange 用 6 项清单检查方向：领域、问题、方法、数据、指标�
   3–8 个子方向，每个子方向列出热度、竞争程度、算力需求、期刊匹配度和关键文献（关键文献必须出自真实检索结果）。
   结果写在 `direction/scan.md`。然后用 `orange direction select 1,3` 选择子方向。选好之前，探索不会开始。
 - **缺 2 项及以下 → 具体方向。** 每个缺项都会在收件箱里生成一个阻塞问题。回答记录在
-  `direction/clarifications.md`，后续所有 agent 都会读到。
+  `direction/clarifications.md`，后续所有智能体都会读到。
 
 修改方向后，Orange 会重新检查清单，并把已有研究点标记为“需要重新检查”（列表里的 `~`）。
 
@@ -726,7 +726,7 @@ orange point list --origin user --all      # 只看你添加的，包含已归�
 orange point show P0007
 ```
 
-状态：草稿（draft，你添加的，Orange 起草卡片后等你确认，见 8.2 节）、候选（candidate，agent 生成、已粗筛）、
+状态：草稿（draft，你添加的，Orange 起草卡片后等你确认，见 8.2 节）、候选（candidate，智能体生成、已粗筛）、
 未验证（unverified，你添加并已确认的）、排队中（queued）、验证中、已验证、
 不确定（inconclusive）、未达任何目标（below_bar）、已否决（rejected）、已选中（selected）、
 进行中（in_progress，会显示所处的工作阶段，见 8.1 节）、已完成（completed）、已归档。
@@ -752,13 +752,13 @@ orange point restore P0009
   10 个关键词中的任意一个就会返回。然后沿着 OpenAlex 的引用关系查看排名靠前的论文引用了谁、又被谁引用
   （只发送论文的公开编号）。最后在你的电脑上，用整张研究点卡片给所有结果重新排序。没有摘要的论文没法这样比较：
   如果标题里包含某条查询的全部关键词，它保留原来的位置，否则排在有摘要的论文后面，新颖性检查可能会漏掉它。
-  agent 生成的点还会用探索者自己写的查询。你添加的点会先请 `literature_scout` 模型按领域里的常用说法给出 2–4 条关键词查询（一次便宜的模型调用；
+  智能体生成的点还会用探索者自己写的查询。你添加的点会先请 `literature_scout` 模型按领域里的常用说法给出 2–4 条关键词查询（一次便宜的模型调用；
   模型能看到卡片，和 Orange 用到的其他模型一样，文献服务只收到这些关键词）。这些查询会记作该点的检索查询
   （见 `evidence.md` 的来源部分），下次验证直接复用。不需要时可以用
   `orange config set literature.query_expansion false` 关闭；没有给 `literature_scout` 指定模型时会自动跳过。
 - 已有结论（已验证、低于标准、已否决）的点被标记为“~ 需要重新检查”（方向变了，或者你改过 point.md 并 `point sync`）后，
   可以再用 `orange point verify` 重新验证；没有变化的结论不会重复验证。
-- agent 生成但没通过门槛的点会归档成“负面记忆”，附上原因，以后不会再被提出来。
+- 智能体生成但没通过门槛的点会归档成“负面记忆”，附上原因，以后不会再被提出来。
 
 **直接编辑 `point.md`。** `points/P0007-<slug>/`（标题含中文等非拉丁字符时目录名只有编号，如 `points/P0013/`）下的 `point.md`、`evidence.md`、`critique.md`、`venue-fit.md`
 是由事件日志生成的视图。在 `point.md` 里只修改 `orange:begin` 和 `orange:end` 标记之间的内容（标题、问题、
@@ -989,7 +989,7 @@ Web 和 CLI 看到的是同一份数据，并通过 SSE 实时更新：概览、
 收件箱、方向页、探索面板（启动、暂停、继续、取消、报告；因预算暂停的作业可“追加预算并继续”，进行中有预算的作业
 可“追加预算”，见第 10 节）、批量验证（在看板列表里勾选多个点，选好验证深度后放进同一个作业；
 有探索在运行时由它来验证；单个点的**验证**按钮旁的 ▾ 可以选择深度）、设置（模型路由——评审团和各角色的备用模型，
-附路由提示、服务商与 key、文献 API、预算、验证与提问、Skill、目标期刊、更新（第 12 节、16.5 节）；`embedder` 和 `reranker` 两个角色只列出嵌入模型和重排模型，用“其他模型…”可以填写你自己服务器上的
+附路由提示、服务商与密钥、文献 API、预算、验证与提问、Skill、目标期刊、更新（第 12 节、16.5 节）；`embedder` 和 `reranker` 两个角色只列出嵌入模型和重排模型，用“其他模型…”可以填写你自己服务器上的
 模型，见 4.5 节）、对话页（由 `orchestrator`
 角色驱动，可以调用 Orange 的工具；有副作用的操作会先请你确认；它会读项目的 `ORANGE.md`，见第 13 节），
 以及“版本历史”页（Orange 自动保存的版本，最新的在前，可以“回滚到此版本”，见 16.3 节）。
@@ -1016,7 +1016,7 @@ orange config show                          # 项目设置（orange.toml）
 orange config show explore.max_rounds
 orange config set explore.max_rounds 20
 orange config set points.verify_mode manual
-orange config show --app                    # 全局设置（~/.orange/config.toml，不含 key）
+orange config show --app                    # 全局设置（~/.orange/config.toml，不含密钥）
 orange config set --app locale.ui_locale zh-CN
 ```
 
@@ -1024,7 +1024,7 @@ orange config set --app locale.ui_locale zh-CN
 
 | 键 | 含义 |
 |---|---|
-| `locale.ui_locale` / `agent_language` / `paper_language` | 界面语言 / agent 写作语言 / 论文语言 |
+| `locale.ui_locale` / `agent_language` / `paper_language` | 界面语言 / 智能体写作语言 / 论文语言 |
 | `points.verify_mode` | `auto` 或 `manual` |
 | `points.verify_depth` | `quick` / `standard` / `deep` |
 | `points.ask_policy` | `balanced` 或 `strict` |
@@ -1048,6 +1048,12 @@ orange config set --app locale.ui_locale zh-CN
 | `models.panels.judge` | 评审团（JSON 列表） |
 | `kb.watch` | `true`（默认）/ `false`：知识文件改动后是否自动建索引（第 13 节） |
 | `kb.embedding_dimensions`, `kb.request_dimensions` | 嵌入模型的向量维度，以及是否要求模型按这个维度输出（4.5） |
+
+**文献检索始终使用英文关键词**，无论你把 `agent_language` / `ui_locale` 设成什么。检索语言是推导出来的，
+不单独设置：国际文献数据库（OpenAlex、Crossref、arXiv 等）主要收录英文标题和摘要，所以即使 Orange 用中文
+和你对话、写报告，检索式仍用英文。中文想法里夹带的英文术语会保留；纯中文的想法也会由文献侦察模型给出英文
+关键词检索式（实在推导不出时，Orange 会用现有的词去检索，而不是什么都不搜）。这不改变发送的内容：默认
+`keywords_only` 模式下，只有想法的关键词会离开你的电脑。
 
 也可以直接编辑 `orange.toml`，它本身就是项目设置的权威来源。它的 JSON Schema 是 Orange 仓库里的
 `schemas/config/orange-toml.schema.json`，支持 TOML schema 的编辑器可以据此校验。网页的设置页有**验证与提问**一栏，可以设置
@@ -1461,7 +1467,7 @@ orange paper pack P0007 --zip --out ~/Desktop        # 打成一个 zip，放进
 
 | 文件 | 内容 |
 |---|---|
-| `README.md` | 包里有什么、怎么用，以及如实说明：哪些论点已验证，哪些结论不明或还没验证，未解决的问题和提醒。用 agent 写作语言（`locale.agent_language`）写成 |
+| `README.md` | 包里有什么、怎么用，以及如实说明：哪些论点已验证，哪些结论不明或还没验证，未解决的问题和提醒。用智能体写作语言（`locale.agent_language`）写成 |
 | `manifest.json` | 格式版本、Orange 版本、生成时间、各研究点及导出时的修订号、哪些内容没放进来以及原因、每个文件的 SHA-256 |
 | `outline.md` | 按论文类型（实证型；没有任何实验时为理论型）生成的大纲骨架，遵循内置的 paper-drafting skill；没填的地方保留明显的 TODO |
 | `points/P0007/card.md`、`card.json` | 研究点卡片：问题、假设、方法、数据集、声称的贡献、各项评分和评审理由、结论、期刊判断和短板、批评意见、验证评审、未解决的问题 |
@@ -2009,7 +2015,7 @@ orange self backup                 # 单独做一次同样的备份
 
 - `orange-home.tar.gz`：你的设置（`config.toml`）、工作空间登记表、作业数据库、你自己的 Skill、知识和记忆、导入的
   榜单、外部评审，以及加密的密钥文件（如果你用它）。不包括：已安装的程序（`runtime/`）、缓存、以前的备份和正在运行的
-  服务的文件。系统钥匙串里的 key 不是文件，留在原处。
+  服务的文件。系统钥匙串里的密钥不是文件，留在原处。
 - `manifest.json`：备份了什么、来自哪个版本、每个工作空间的归档在哪里。
 - 每个工作空间都会导出（与 `orange export` 相同）到它缓存里的 `backups/` 文件夹（`.orange-cache/backups/`；如果
   你移动过缓存，则在 `~/.orange/workspaces/<工作空间 ID>/` 下，见 16.2），与 `orange migrate` 用的位置相同。这些备份
@@ -2035,7 +2041,7 @@ orange self backup                 # 单独做一次同样的备份
 终端里运行命令。`orange doctor` 的 “服务器” 一行会显示 `runtime: demo`。
 
 **Linux 服务器上没有钥匙串。** Orange 会改用口令加密的 `~/.orange/secrets.enc`。也可以设置
-`ORANGE_SECRETS_BACKEND=file`，或者用 `ORANGE_SECRET_<ID>` 环境变量提供 key（例如 `ORANGE_SECRET_DEEPSEEK`）。
+`ORANGE_SECRETS_BACKEND=file`，或者用 `ORANGE_SECRET_<ID>` 环境变量提供密钥（例如 `ORANGE_SECRET_DEEPSEEK`）。
 
 **提示“已经有一个探索在进行”。** 同一项目同时只能有一个探索，暂停中和孤立的也算。先 `orange explore status`
 看看，再 `resume` 或 `cancel`。

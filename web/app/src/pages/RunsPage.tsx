@@ -370,7 +370,7 @@ function LedgerSection({ ws, experiment, point, mark }: { ws: string; experiment
       <p className="muted mt-2 text-xs">{t('web.runs.ledger_hint')}</p>
       <label className="mt-3 inline-flex flex-col gap-1 text-sm">
         <span className="label">{t('web.runs.ledger.metric')}</span>
-        <input className="input w-auto" value={metric} onChange={(e) => setMetric(e.target.value)} placeholder="acc" />
+        <input className="input w-auto" value={metric} onChange={(e) => setMetric(e.target.value)} placeholder={t('web.runs.ledger.metric_placeholder')} />
       </label>
       {ledger.isPending ? (
         <Loading />

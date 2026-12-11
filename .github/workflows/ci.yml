@@ -1,13 +1,16 @@
 # CI gate: the same checks as scripts/check_all.sh. Policy and details: docs/dev/CI.md.
 #   python      ubuntu + macOS: lock check, frozen hash-locked install, the 7-day release-age rule (§5.16),
-#               ruff, import boundaries (§5.15), i18n catalogs (§5.13), dependency + vendored-code licenses
-#               (D12, D1'), fast tests (§5.14)
+#               ruff, import boundaries (§5.15), i18n catalogs + untranslated keys + hard-coded UI strings
+#               (§5.13), dependency + vendored-code licenses (D12, D1'), fast tests (§5.14)
 #   tex         ubuntu: TeX Live + biber from apt (the .deb files cached, each used only with the SHA256 of
 #               the day's signed index); only the tests that compile with TeX (needs_tex / uses_tex,
 #               none may skip: ORANGE_REQUIRE_TEX=1) and the provenance evals on built PDFs, after the writing
 #               job and after the review job's revisions (WRITING.md §6, §9)
 #   (tex-docker.yml: the same builds in the TeX Live Docker image, weekly and on build changes)
-#   web         Node + pnpm from web/package.json: frozen install, typecheck, lint, test, build, licenses
+#   web         Node + pnpm from web/package.json: frozen install, typecheck, lint (incl. the hard-coded
+#               UI text rule, §5.13), test, build (no mock backend / pseudo-locale), licenses
+#   web-screens ubuntu: layout screenshots of every page in the pseudo-locale (en-XA) and zh-CN at two
+#               viewports (§5.13); fails on overflow / clipped text / raw message keys, uploads the shots
 #   eval-gate   PRs that touch prompts / skills / scoring / model defaults: offline eval suite (demo runtime)
 #               on the PR and its base; fails only when the PR is worse than the base (§5.14). It checks the
 #               rule-based gates and the harness; LLM-judged metrics are not compared, so it does not
@@ -85,6 +88,11 @@ jobs:
 
       - name: i18n catalogs
         run: uv run --frozen python -m orange_core.i18n.check --error-codes
+
+      # Plan §5.13 "硬编码的字符串": literal user-facing strings in the CLI / server / core report
+      # output must come from content/locales (docs/dev/CI.md §1).
+      - name: Hard-coded UI strings
+        run: uv run --frozen python scripts/check_ui_strings.py
 
       # Plan §5.21 / §7: CI lists every expired field of the built-in venue profiles (annotations on the
       # run summary). Never fails the build: refreshing a profile is maintenance (docs/dev/VENUES.md).
@@ -387,11 +395,11 @@ jobs:
       - name: Test
         run: pnpm --dir web test
 
-      - name: Build (the mock backend must never ship)
+      - name: Build (the mock backend and pseudo-locale must never ship)
         run: |
-          env -u VITE_ORANGE_MOCK pnpm --dir web build
-          if grep -rqsE "createMockBackend|orange\.mock" web/app/dist; then
-            echo "::error title=Web build::the production build contains the mock backend"
+          env -u VITE_ORANGE_MOCK -u VITE_ORANGE_PSEUDO pnpm --dir web build
+          if grep -rqsE "createMockBackend|orange\.mock|en-XA" web/app/dist; then
+            echo "::error title=Web build::the production build contains the mock backend or the pseudo-locale"
             exit 1
           fi
 
@@ -406,6 +414,51 @@ jobs:
           path: license-report-web.json
           if-no-files-found: ignore
           retention-days: 30
+
+  # Plan §5.13 layout screenshots: every top-level page in the pseudo-locale (en-XA) and zh-CN at two
+  # viewports, against the mock dev server. Fails on horizontal page overflow, clipped UI text or raw
+  # message keys; uploads the screenshots and the overflow report. Not part of the web job's tests.
+  web-screens:
+    name: web-screens
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # pnpm version comes from "packageManager" in web/package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install (frozen lockfile; 7-day minimum release age)
+        run: pnpm --dir web install --frozen-lockfile
+
+      # Playwright's bundled chromium plus its system libraries; a CJK font so the zh-CN screenshots
+      # render Chinese instead of tofu (--with-deps does not guarantee one).
+      - name: Install Playwright chromium and a CJK font
+        run: |
+          pnpm --dir web --filter @orange/app exec playwright install --with-deps chromium
+          sudo apt-get install -y fonts-wqy-zenhei
+
+      - name: Layout screenshots (pseudo-locale + zh-CN)
+        run: pnpm --dir web screens
+
+      - name: Upload screenshots and overflow report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-screens
+          path: web/app/screens/
+          if-no-files-found: ignore
+          retention-days: 14
 
   # Plan §5.14 regression gate: a PR that changes prompts (content/prompts or inline prompt text in
   # Python), skills, scoring rules, model defaults or the code the gold sets measure runs the gold-set

@@ -1569,7 +1569,7 @@
           "venues"
         ],
         "summary": "Import List",
-        "description": "Import a ranking-list CSV (JCR / CAS / SJR exports, a university list, …) into\n``~/.orange/venues/imports``: ``{results: [{system, edition, count, total, replaced, warnings: [{code,\nrow, message}]}], items: [...lists]}``. A file without an edition column needs ``edition``; a\nCSSCI / CSCD list without a level column needs ``tier``. A path must name a .csv / .tsv / .txt file;\nerrors never echo the file's content.",
+        "description": "Import a ranking-list CSV (JCR / CAS / SJR exports, a university list, …) into\n``~/.orange/venues/imports``: ``{results: [{system, edition, count, total, replaced, warnings: [{code,\nrow, params, message}]}], items: [...lists]}``. A file without an edition column needs ``edition``; a\nCSSCI / CSCD list without a level column needs ``tier``. A path must name a .csv / .tsv / .txt file;\nerrors never echo the file's content.",
         "operationId": "import_list_api_venues_imports_post",
         "parameters": [
           {

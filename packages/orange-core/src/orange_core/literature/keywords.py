@@ -14,6 +14,10 @@ short, de-duplicated list of content words first.
   substring of the (NFKC-normalised, lower-cased) input — nothing new is ever added. (The explore
   query builder, :mod:`~orange_core.literature.queries`, then sends British spellings in American form
   — ``normalisation`` → ``normalization`` —, the one change made to a term before it leaves.)
+
+This module extracts terms of every script; the **retrieval language** (plan §5.13,
+:mod:`~orange_core.literature.language`) is applied one level up: ``build_queries(language="en")``
+leaves CJK terms out of the queries it sends to the international databases.
 """
 
 from __future__ import annotations

@@ -47,6 +47,13 @@ anyway; the citation stage sends public work identifiers (``W…`` ids, DOIs, ar
 works. The full card text is sent only with ``external_search = "full"`` (one OpenAlex semantic
 search).
 
+**Retrieval language** (plan §5.13, :mod:`orange_core.literature.language`): with ``language="en"``
+(the derived retrieval language of the built-in sources) terms containing CJK characters are left
+out of every query — the international databases index mostly English text — while English
+technical terms inside Chinese text are kept. If that leaves no query at all, the builder falls back
+to all terms (logged at info level): a search never runs with nothing. ``language=None`` keeps every
+term (the behaviour of runs recorded before the retrieval language existed).
+
 The pipeline calls these inside ``ctx.step`` (HTTP is a side effect); results are Pydantic models, so
 ``model_dump(mode="json")`` makes them step-serialisable.
 """
@@ -62,7 +69,8 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
-from orange_core.literature._text import light_stem, us_spelling
+from orange_core.i18n import normalize_locale
+from orange_core.literature._text import CJK_CLASS, light_stem, us_spelling
 from orange_core.literature.errors import InvalidQuery, LiteratureError, PrivacyRestricted
 from orange_core.literature.keywords import extract_keywords, normalize_query
 from orange_core.literature.matching import group_duplicates
@@ -90,6 +98,7 @@ __all__ = [
     "broaden_query",
     "build_queries",
     "cheap_novelty_candidates",
+    "contains_cjk",
     "key_terms",
     "normalize_query",
     "query_signature",
@@ -206,6 +215,18 @@ _QUANTITY_RE = re.compile(
     r"^\d[\d.,]*(?:[kmbt]|bn|x|%)?(?:-\d[\d.,]*(?:[kmbt]|bn|x|%)?)*"
     r"(?:-(?:thousand|million|billion|trillion)(?:-[a-z]+)?)?$"
 )
+#: A term containing CJK characters (Han, kana, Hangul): left out with ``language="en"``.
+_CJK_TERM_RE = re.compile(f"[{CJK_CLASS}]")
+
+
+def _drops_cjk(language: str | None) -> bool:
+    return language is not None and normalize_locale(language) == "en"
+
+
+def contains_cjk(text: str) -> bool:
+    """True when ``text`` contains CJK characters (Han, kana, Hangul) — the retrieval-language check
+    for queries already written (a point's own queries, a scout output)."""
+    return bool(_CJK_TERM_RE.search(text))
 
 
 class QuerySet(BaseModel):
@@ -257,8 +278,12 @@ class _Term:
         return self.specificity * spread
 
 
-def _field_terms(fields: Mapping[str, str | Sequence[str] | None]) -> dict[str, list[_Term]]:
-    """Terms of every field (``extract_keywords`` of the text), merged across fields by stem."""
+def _field_terms(
+    fields: Mapping[str, str | Sequence[str] | None], *, language: str | None = None
+) -> dict[str, list[_Term]]:
+    """Terms of every field (``extract_keywords`` of the text), merged across fields by stem.
+    ``language="en"``: terms containing CJK characters are left out (the retrieval language)."""
+    drop_cjk = _drops_cjk(language)
     by_stem: dict[str, _Term] = {}
     per_field: dict[str, list[_Term]] = {}
     order = 0
@@ -269,6 +294,8 @@ def _field_terms(fields: Mapping[str, str | Sequence[str] | None]) -> dict[str, 
         for text in texts:
             for raw in extract_keywords(normalize_query(text or "", max_chars=2000), max_terms=60):
                 word = us_spelling(raw)
+                if drop_cjk and _CJK_TERM_RE.search(word):
+                    continue
                 stem = light_stem(word)
                 term = by_stem.get(stem)
                 if term is None:
@@ -291,9 +318,10 @@ def _ranked(terms: Sequence[_Term], weights: Mapping[str, float], field_name: st
     )
 
 
-def key_terms(text: str, *, max_terms: int = DEFAULT_QUERY_TERMS) -> list[str]:
-    """The ``max_terms`` most specific keywords of one text (generic words and quantities last)."""
-    terms = _field_terms({"extra": text}).get("extra", [])
+def key_terms(text: str, *, max_terms: int = DEFAULT_QUERY_TERMS, language: str | None = None) -> list[str]:
+    """The ``max_terms`` most specific keywords of one text (generic words and quantities last).
+    ``language="en"``: CJK terms are left out (the retrieval language)."""
+    terms = _field_terms({"extra": text}, language=language).get("extra", [])
     return [t.text for t in _ranked(terms, FIELD_WEIGHTS, "extra")[:max_terms]]
 
 
@@ -328,6 +356,7 @@ def build_queries(
     extra: Sequence[str] = (),
     max_queries: int = 6,
     max_terms: int = DEFAULT_QUERY_TERMS,
+    language: str | None = None,
 ) -> QuerySet:
     """Short, diverse keyword queries for an idea card (module docstring).
 
@@ -337,7 +366,12 @@ def build_queries(
     key terms). Each query keeps the best term of its field and then prefers terms that no earlier query
     used (:data:`REUSE_PENALTY`), so the queries differ. Every query has at most ``max_terms`` terms,
     strongest first, so dropping the last term broadens it (:func:`broaden_query`). A query whose word
-    set (order, case and plurals ignored) equals or is contained in an earlier one is dropped."""
+    set (order, case and plurals ignored) equals or is contained in an earlier one is dropped.
+
+    ``language``: the retrieval language (plan §5.13). ``"en"`` leaves CJK terms out of every query
+    (card fields and explicit keywords); English technical terms inside Chinese text are kept. When
+    nothing remains, all terms are used instead (logged): a search never runs with nothing.
+    ``None``: every term (today's behaviour)."""
     max_terms = max(1, int(max_terms))
     kws = [normalize_query(k) for k in keywords if k and normalize_query(k)]
     fields: dict[str, str | Sequence[str] | None] = {
@@ -347,7 +381,7 @@ def build_queries(
         "method": method,
         "claimed_delta": claimed_delta,
     }
-    per_field = _field_terms(fields)
+    per_field = _field_terms(fields, language=language)
     everything = list({t.stem: t for terms in per_field.values() for t in terms}.values())
     used: Counter[str] = Counter()
 
@@ -402,7 +436,19 @@ def build_queries(
             used.update(t.stem for t in terms)
     for phrase in extra:
         if phrase:
-            add(key_terms(phrase, max_terms=max_terms))
+            add(key_terms(phrase, max_terms=max_terms, language=language))
+    if not out and _drops_cjk(language):
+        log.info("no %s terms in the card; searching with all terms instead", language)
+        return build_queries(
+            title=title,
+            keywords=keywords,
+            problem=problem,
+            method=method,
+            claimed_delta=claimed_delta,
+            extra=extra,
+            max_queries=max_queries,
+            max_terms=max_terms,
+        )
     return QuerySet(queries=out)
 
 

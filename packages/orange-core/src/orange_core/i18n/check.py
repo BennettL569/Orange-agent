@@ -5,6 +5,11 @@ Compares every locale against the source locale ``en``:
 * the same catalog files exist and contain identical key sets;
 * every message is valid ICU (supported subset) and non-empty;
 * each translation uses exactly the same placeholder names as the source;
+* a translation identical to its source message that still contains a Latin word of >= 3 letters
+  (placeholders removed) is reported as **untranslated** — unless the key is in
+  :data:`UNTRANSLATED_ALLOWED` (names that read the same in Chinese: literature sources, providers,
+  protocols, venue systems, tools, formats, the product itself; command / config / path examples;
+  language names in their own language);
 * placeholder ``locale`` is reserved (it is the keyword argument of ``t()``);
 * no ``#`` inside a ``select`` nested in a ``plural`` case: ICU and FormatJS print it literally
   there, so the author almost certainly meant the number (nest the plural inside the select);
@@ -19,6 +24,7 @@ Exit status 0 when clean, 1 with a readable report otherwise.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,9 +32,96 @@ from pathlib import Path
 from orange_core.i18n import SOURCE_LOCALE, CatalogError, load_catalog_dir
 from orange_core.i18n.icu import ICUSyntaxError, Node, PluralArg, SelectArg, argument_names, parse
 
-__all__ = ["Problem", "check_catalogs", "check_error_codes", "has_literal_pound_under_plural", "main"]
+__all__ = [
+    "UNTRANSLATED_ALLOWED",
+    "Problem",
+    "check_catalogs",
+    "check_error_codes",
+    "has_literal_pound_under_plural",
+    "looks_untranslated",
+    "main",
+]
 
 RESERVED_PLACEHOLDERS = frozenset({"locale"})
+
+#: Keys whose translation is legitimately identical to the English source: names that read the same
+#: in Chinese. A pattern ending in ``.*`` covers the whole group (every member is such a name).
+#: Keep this list small: a new entry needs a reason, not convenience.
+UNTRANSLATED_ALLOWED: tuple[str, ...] = (
+    # the product itself
+    "common.app_name",
+    "common.actor.system",
+    "cli.chat.role_assistant",
+    # language names in their own language (English / 简体中文)
+    "common.locale.*",
+    # literature sources and identifier schemes
+    "literature.source.*",
+    "cli.ref.method.*",
+    "web.references.method.*",
+    "cli.ref.origin.arxiv_pdf",
+    "web.references.origin.arxiv_pdf",
+    # model providers, API protocols, model family names
+    "models.provider.*",
+    "models.protocol.*",
+    "models.kind.gemini",
+    # venue evaluation systems and the ISSN standard
+    "cli.venue.system.*",
+    "venues.system.*",
+    "cli.venue.facts.issn",
+    # tools and services (doctor checks, components, engines, mirrors)
+    "cli.doctor.check.matlab",
+    "cli.doctor.check.tex_biber",
+    "cli.doctor.check.tex_tectonic",
+    "cli.doctor.mirror.hf_endpoint",
+    "cli.doctor.mirror.modelscope_endpoint",
+    "cli.doctor.mirror.pypi_index",
+    "server.doctor.matlab",
+    "server.doctor.tex_biber",
+    "server.doctor.tex_tectonic",
+    "components.grobid.title",
+    "components.provides.tex",
+    "components.source.huggingface",
+    "papers.engine.tectonic",
+    "cli.compute.field.python",
+    # formats and algorithms
+    "web.results.data.col.sha",
+    "web.results.table.csv",
+    "web.results.table.tex",
+    # command, config and path examples (shown verbatim in every language)
+    "cli.migrate.skill_cmd_diff",
+    "cli.migrate.skill_cmd_keep",
+    "cli.migrate.skill_cmd_override",
+    "web.models_override.placeholder",
+    "web.paper.external.path_placeholder",
+    "web.runs.import.path_placeholder",
+)
+
+_LATIN_WORD_RE = re.compile(r"[A-Za-z]{3,}")
+_PLACEHOLDER_RE = re.compile(r"\{[^{}]*\}")
+
+
+def _untranslated_allowed(key: str) -> bool:
+    return any(
+        key == pattern or (pattern.endswith(".*") and key.startswith(pattern[:-1]))
+        for pattern in UNTRANSLATED_ALLOWED
+    )
+
+
+def _without_placeholders(pattern: str) -> str:
+    text = pattern
+    while True:
+        reduced = _PLACEHOLDER_RE.sub(" ", text)
+        if reduced == text:
+            return text
+        text = reduced
+
+
+def looks_untranslated(source_pattern: str, pattern: str, key: str) -> bool:
+    """``pattern`` is identical to the English source and still contains a Latin word of >= 3
+    letters (placeholders removed) — an untranslated message, unless the key is an allowed name."""
+    if pattern != source_pattern or _untranslated_allowed(key):
+        return False
+    return bool(_LATIN_WORD_RE.search(_without_placeholders(pattern)))
 
 
 @dataclass(frozen=True)
@@ -139,6 +232,16 @@ def check_catalogs(root: Path, source: str = SOURCE_LOCALE) -> tuple[list[Proble
                 pattern = target[fname][key]
                 if not pattern.strip():
                     problems.append(Problem(loc, fname, key, "empty message"))
+                if looks_untranslated(src[fname][key], pattern, key):
+                    problems.append(
+                        Problem(
+                            loc,
+                            fname,
+                            key,
+                            f"untranslated: identical to the {source} message; translate it, or add the "
+                            "key to UNTRANSLATED_ALLOWED if the name reads the same in this language",
+                        )
+                    )
                 names = _names(pattern)
                 if isinstance(names, ICUSyntaxError):
                     problems.append(

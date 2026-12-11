@@ -51,6 +51,12 @@ from orange_core.literature.identifiers import (
     parse_key,
 )
 from orange_core.literature.keywords import extract_keywords, keywords_only, normalize_query
+from orange_core.literature.language import (
+    SOURCE_LANGUAGES,
+    primary_retrieval_language,
+    retrieval_languages,
+    source_search_languages,
+)
 from orange_core.literature.library import Library, LibraryEntry, citekey_base, make_citekey, render_bibtex
 from orange_core.literature.matching import check_candidate, title_similarity
 from orange_core.literature.model import (
@@ -84,6 +90,7 @@ from orange_core.literature.service import (
 )
 
 __all__ = [
+    "SOURCE_LANGUAGES",
     "Author",
     "CreditsExhausted",
     "InvalidIdentifier",
@@ -142,8 +149,11 @@ __all__ = [
     "offline_scope",
     "parse_identifier",
     "parse_key",
+    "primary_retrieval_language",
     "query_signature",
     "reconstruct_abstract",
     "render_bibtex",
+    "retrieval_languages",
+    "source_search_languages",
     "title_similarity",
 ]

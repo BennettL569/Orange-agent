@@ -112,13 +112,13 @@ export function WorkspaceLayout() {
         <div className="mx-auto max-w-7xl px-4">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-3">
             <span className="font-serif text-base font-semibold">{summary.data?.name ?? ws}</span>
-            {summary.data?.path && <span className="muted truncate font-mono text-xs">{summary.data.path}</span>}
+            {summary.data?.path && <span className="muted truncate font-mono text-xs" data-truncate-ok>{summary.data.path}</span>}
             {summary.data?.read_only && <span className="badge border-amber-300 text-amber-800">{t('web.workspace.read_only')}</span>}
             <span className="ml-auto">
               <ConnectionIndicator />
             </span>
           </div>
-          <nav aria-label={t('web.nav.label')} className="-mb-px flex overflow-x-auto">
+          <nav aria-label={t('web.nav.label')} className="-mb-px flex overflow-x-auto [contain:paint]">
             <NavItem to={base} end>
               {t('web.nav.overview')}
             </NavItem>

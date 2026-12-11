@@ -207,7 +207,7 @@ def root(
 ) -> None:
     """Orange — local academic research agent."""
     if lang is not None and normalize_locale(lang) not in SUPPORTED_LOCALES:
-        raise typer.BadParameter(f"{lang!r}: use en or zh-CN", param_hint="--lang")
+        raise typer.BadParameter(t("errors.cli.invalid_locale", value=lang), param_hint="--lang")
     state = AppState(workspace_option=workspace, json_output=json_output)
     ctx.obj = state
     apply_locale(state, lang)

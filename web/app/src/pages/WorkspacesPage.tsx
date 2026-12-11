@@ -6,6 +6,7 @@ import { qk } from '../api/keys';
 import { useToast } from '../components/Toasts';
 import { Badge, EmptyState, ErrorState, Field, Loading, PageHeader, Section, useErrorText } from '../components/ui';
 import { useLocale } from '../i18n/I18nProvider';
+import { normalizeLocale } from '../i18n/catalogs';
 import { useT } from '../i18n/useT';
 import { usePageTitle } from '../lib/usePageTitle';
 import { useClient } from '../services';
@@ -38,7 +39,7 @@ export function WorkspacesPage() {
                         {w.name}
                       </Link>
                     )}
-                    <p className="muted truncate font-mono text-xs">{w.path}</p>
+                    <p className="muted truncate font-mono text-xs" data-truncate-ok>{w.path}</p>
                   </div>
                   {w.missing && <Badge tone="danger">{t('web.workspaces.missing')}</Badge>}
                   {w.read_only && <Badge tone="warning">{t('web.workspace.read_only')}</Badge>}
@@ -84,7 +85,7 @@ function OrphanedJobs() {
               <p className="font-medium">
                 {label([`jobs.kind.${o.kind}`, `web.jobs.kind.${o.kind}`])} <span className="muted font-mono text-sm">{o.job_id}</span>
               </p>
-              <p className="muted truncate font-mono text-xs">{o.workspace_path}</p>
+              <p className="muted truncate font-mono text-xs" data-truncate-ok>{o.workspace_path}</p>
             </div>
             <button
               type="button"
@@ -128,7 +129,7 @@ function OpenWorkspaceForm() {
   const [init, setInit] = useState(false);
   const [name, setName] = useState('');
   const open = useMutation({
-    mutationFn: () => client.openWorkspace({ path: path.trim(), init, name: init && name.trim() ? name.trim() : undefined, locale: init ? locale : undefined }),
+    mutationFn: () => client.openWorkspace({ path: path.trim(), init, name: init && name.trim() ? name.trim() : undefined, locale: init ? normalizeLocale(locale) : undefined }),
     onSuccess: (w) => {
       if (w.storage_warnings?.length) {
         toast.push({ kind: 'warning', message: w.storage_warnings.map((code) => label(`workspace.${code}`)).join(' ') });

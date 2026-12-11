@@ -63,6 +63,16 @@ those stay byte-for-byte stable.
 sends text as typed; `off` answers from the HTTP cache only (`offline_scope`, `OfflineCacheMiss`
 otherwise, nothing is sent).
 
+**Retrieval language (plan §5.13).** The language of the queries is derived, not configured
+(`orange_core.literature.language`): `"en"` whenever an international source is enabled (every built-in
+source is — they index mostly English titles and abstracts), `"zh-CN"` added only for a Chinese-searched
+source in a Chinese workspace. `build_queries(language="en")` therefore leaves CJK terms out of every
+query (card fields and explicit keywords), keeping English technical terms inside Chinese text; if
+nothing remains it falls back to all terms (logged) so a search never runs with nothing. The privacy
+guarantee is unchanged: every sent term is still a substring of the input. The explore pipelines pass
+the recorded retrieval language to `build_queries` / `verify_queries` and to the query-writing calls
+(`docs/dev/EXPLORE-PIPELINE.md` §3).
+
 | Service | Receives |
 |---|---|
 | OpenAlex, Crossref, arXiv, dblp | as before: keywords (or the full text in `full`), identifiers |

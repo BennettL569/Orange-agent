@@ -123,7 +123,10 @@ def _list_json(info: Any, locale: str) -> dict[str, Any]:
 
 def _result_json(result: Any, locale: str) -> dict[str, Any]:
     data = result.model_dump(mode="json", exclude={"warnings"})
-    data["warnings"] = [{"code": w.code, "row": w.row, "message": w.text(locale)} for w in result.warnings]
+    # params alongside code + message: the UI renders venues.import.<code> itself in its own locale
+    data["warnings"] = [
+        {"code": w.code, "row": w.row, "params": w.params, "message": w.text(locale)} for w in result.warnings
+    ]
     return data
 
 
@@ -209,7 +212,7 @@ def import_list(
 ) -> dict[str, Any]:
     """Import a ranking-list CSV (JCR / CAS / SJR exports, a university list, …) into
     ``~/.orange/venues/imports``: ``{results: [{system, edition, count, total, replaced, warnings: [{code,
-    row, message}]}], items: [...lists]}``. A file without an edition column needs ``edition``; a
+    row, params, message}]}], items: [...lists]}``. A file without an edition column needs ``edition``; a
     CSSCI / CSCD list without a level column needs ``tier``. A path must name a .csv / .tsv / .txt file;
     errors never echo the file's content."""
     from orange_core.venues.data import import_rank_csv, list_rank_lists

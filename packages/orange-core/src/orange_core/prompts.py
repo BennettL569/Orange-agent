@@ -53,6 +53,7 @@ __all__ = [
     "fence",
     "language_instruction",
     "parse_prompt_file",
+    "retrieval_language_instruction",
 ]
 
 log = logging.getLogger(__name__)
@@ -366,4 +367,27 @@ def language_instruction(lang: str) -> str:
         "Keep JSON keys, enum values, identifiers, code, file paths, citation keys and paper titles exactly "
         "as specified or as in the source (do not translate them). Technical terms without an established "
         f"translation may stay in English. Language tag: {tag}."
+    )
+
+
+def retrieval_language_instruction(lang: str, fields: Sequence[str]) -> str:
+    """The exception to the output language for query fields (plan §5.13 retrieval language): the
+    card is written in the agent language, but its literature queries go to databases searched in
+    ``lang``. Appended by :meth:`ExploreServices.make_call` only when the retrieval language differs
+    from the call's output language — an English workspace's instructions stay byte-identical."""
+    from orange_core.i18n import normalize_locale
+
+    tag = normalize_locale(lang)
+    names = ", ".join(f"`{f}`" for f in fields)
+    if tag == "en":
+        return (
+            f"Exception to the output language: write {names} in English, the language of the international "
+            "literature databases (OpenAlex, Crossref, arXiv). Use the field's established English terms; "
+            "do not translate your own wording word by word."
+        )
+    name = _LANGUAGE_NAMES.get(tag) or _LANGUAGE_NAMES.get(tag.split("-")[0]) or tag
+    return (
+        f"Exception to the output language: write {names} in {name}, the language of the literature "
+        "sources searched here. Use the field's established terms in that language; do not translate "
+        "your own wording word by word."
     )

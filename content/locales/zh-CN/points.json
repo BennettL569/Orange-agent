@@ -34,7 +34,7 @@
   "points.action.archive": "归档",
   "points.action.restore": "恢复",
   "points.action.purge": "彻底删除",
-  "points.origin.agent": "Agent",
+  "points.origin.agent": "智能体",
   "points.origin.user": "你",
   "points.dimension.N": "新颖性",
   "points.dimension.S": "重要性",

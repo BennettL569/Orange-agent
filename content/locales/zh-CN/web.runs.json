@@ -78,6 +78,7 @@
   "web.runs.ledger_title": "证据台账",
   "web.runs.ledger_hint": "每个导入的值，按时间从旧到新。作废运行的值不可引用。",
   "web.runs.ledger.metric": "指标筛选",
+  "web.runs.ledger.metric_placeholder": "例如 acc",
   "web.runs.ledger.empty": "没有符合筛选条件的台账条目。",
   "web.runs.ledger.show_more": "显示更多",
   "web.runs.ledger.col.entry": "条目",

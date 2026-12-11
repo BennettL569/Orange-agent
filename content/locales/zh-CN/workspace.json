@@ -20,6 +20,6 @@
   "workspace.config.changed": "设置已修改：{keys}",
   "workspace.config.stale_notice": "受此修改影响的研究点已标记为需要重新检查。",
   "workspace.locale.ui": "界面语言",
-  "workspace.locale.agent": "Agent 语言",
+  "workspace.locale.agent": "智能体语言",
   "workspace.locale.paper": "论文语言"
 }

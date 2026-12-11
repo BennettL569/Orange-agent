@@ -1,22 +1,25 @@
 import { render } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import Markdown from '../components/Markdown';
+import { I18nProvider } from '../i18n/I18nProvider';
 import { workKeyUrl } from '../lib/safeUrl';
 
 describe('safe markdown', () => {
   it('drops dangerous links, images and raw HTML', () => {
     const { container } = render(
-      <Markdown>
-        {[
-          '[click](javascript:alert(1)) and [data](data:text/html;base64,PHNjcmlwdD4=) and [vb](vbscript:x)',
-          '',
-          '![tracker](http://evil.example/pixel.png) <img src="http://evil.example/x.png"> <a href="javascript:alert(2)">raw</a>',
-          '',
-          '<script>alert(3)</script><iframe src="https://evil.example"></iframe>',
-          '',
-          '[ok](https://doi.org/10.1/x)',
-        ].join('\n')}
-      </Markdown>,
+      <I18nProvider initialLocale="en">
+        <Markdown>
+          {[
+            '[click](javascript:alert(1)) and [data](data:text/html;base64,PHNjcmlwdD4=) and [vb](vbscript:x)',
+            '',
+            '![tracker](http://evil.example/pixel.png) <img src="http://evil.example/x.png"> <a href="javascript:alert(2)">raw</a>',
+            '',
+            '<script>alert(3)</script><iframe src="https://evil.example"></iframe>',
+            '',
+            '[ok](https://doi.org/10.1/x)',
+          ].join('\n')}
+        </Markdown>
+      </I18nProvider>,
     );
     const anchors = [...container.querySelectorAll('a')];
     expect(anchors.map((a) => a.getAttribute('href'))).toEqual(['https://doi.org/10.1/x']);

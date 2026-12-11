@@ -23,12 +23,12 @@ if [[ "${SKIP_INSTALL:-0}" != "1" ]]; then
   fi
 fi
 
-# Never ship the in-browser mock backend: ignore VITE_ORANGE_MOCK from the shell (vite.config.ts
-# also refuses a mock production build, including one requested through app/.env*).
-env -u VITE_ORANGE_MOCK pnpm --dir "$web_dir" build
+# Never ship the in-browser mock backend or the pseudo-locale: ignore VITE_ORANGE_MOCK /
+# VITE_ORANGE_PSEUDO from the shell (vite.config.ts also refuses a mock production build).
+env -u VITE_ORANGE_MOCK -u VITE_ORANGE_PSEUDO pnpm --dir "$web_dir" build
 
-if grep -rqsE "createMockBackend|orange\.mock" "$dist_dir"; then
-  echo "build_web: the build contains the mock backend; refusing to copy it" >&2
+if grep -rqsE "createMockBackend|orange\.mock|en-XA" "$dist_dir"; then
+  echo "build_web: the build contains the mock backend or the pseudo-locale; refusing to copy it" >&2
   exit 1
 fi
 

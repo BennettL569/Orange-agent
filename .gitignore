@@ -16,6 +16,10 @@ htmlcov/
 node_modules/
 web/**/dist/
 *.tsbuildinfo
+# layout screenshots (pnpm --dir web screens) and Playwright artefacts
+web/app/screens/
+web/app/test-results/
+web/app/playwright-report/
 
 # Orange runtime artefacts (never commit caches or local state of sample workspaces)
 .orange-cache/

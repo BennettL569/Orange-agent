@@ -22,7 +22,7 @@
   "common.locale.en": "English",
   "common.locale.zh-CN": "简体中文",
   "common.actor.user": "你",
-  "common.actor.agent": "Agent（{name}）",
+  "common.actor.agent": "智能体（{name}）",
   "common.actor.system": "Orange",
   "common.count.items": "{count, plural, =0 {没有条目} other {# 项}}",
   "common.duration.seconds": "{n, plural, other {# 秒}}",

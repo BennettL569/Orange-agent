@@ -1489,7 +1489,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       state.rankLists = [...state.rankLists.filter((l) => l.key !== key), list];
       const warnings =
         system === 'jcr'
-          ? [{ code: 'jcr_year_warning', row: null, message: 'JCR editions are often labelled by data year.' }]
+          ? [{ code: 'jcr_year_warning', row: null, params: { system: 'jcr', edition }, message: 'JCR editions are often labelled by data year.' }]
           : [];
       if (b.workspace) emit('venue.imported', null, { system, edition, count, total: count, retrieved_at: now(), path: `venues/imports/${key}.jsonl` });
       return json({ results: [{ system, edition, count, total: count, replaced: 0, skipped: 0, warnings }], items: state.rankLists }, 201);

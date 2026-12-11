@@ -3,10 +3,21 @@
  * (ARCHITECTURE.md §8). A file named `<ns>.json` or `<ns>.<part>.json` contributes keys of
  * namespace `<ns>`; all files of a locale are merged into one flat key → ICU message map.
  */
+import { pseudoLocalize } from './pseudo';
 
 export const SUPPORTED_LOCALES = ['en', 'zh-CN'] as const;
+/** The saveable UI locales (workspace / app config). */
 export type Locale = (typeof SUPPORTED_LOCALES)[number];
+/** The runtime display locale: a saveable locale or the pseudo-locale `en-XA` (never saved). */
+export type RuntimeLocale = Locale | 'en-XA';
 export const SOURCE_LOCALE: Locale = 'en';
+
+/**
+ * The pseudo-locale exists only when the build/dev server was started with `VITE_ORANGE_PSEUDO=1`.
+ * Vite folds this to a constant, so in a production build (no flag) every `en-XA` branch below is
+ * dead code and the pseudo-localizer is tree-shaken out.
+ */
+const PSEUDO = import.meta.env.VITE_ORANGE_PSEUDO === '1';
 
 type Catalog = Record<string, string>;
 
@@ -31,10 +42,19 @@ export function mergeCatalogs(files: Record<string, Catalog>): Record<string, Ca
 
 export const catalogs: Record<string, Catalog> = mergeCatalogs(modules);
 
+/** Memoized pseudo-localization of the English source (only built when `en-XA` is first requested). */
+let pseudoCache: Catalog | null = null;
+
 /** Messages for `locale` with the source locale underneath (missing translations fall back to English). */
-export function messagesFor(locale: Locale): Catalog {
+export function messagesFor(locale: RuntimeLocale): Catalog {
   const source = catalogs[SOURCE_LOCALE] ?? {};
   if (locale === SOURCE_LOCALE) return source;
+  if (PSEUDO && locale === 'en-XA') {
+    if (!pseudoCache) {
+      pseudoCache = Object.fromEntries(Object.entries(source).map(([key, value]) => [key, pseudoLocalize(value)]));
+    }
+    return pseudoCache;
+  }
   return { ...source, ...(catalogs[locale] ?? {}) };
 }
 
@@ -45,6 +65,8 @@ export function normalizeLocale(tag: string | null | undefined): Locale {
   return lang === 'zh' ? 'zh-CN' : 'en';
 }
 
-export function isSupportedLocale(value: unknown): value is Locale {
-  return typeof value === 'string' && (SUPPORTED_LOCALES as readonly string[]).includes(value);
+export function isSupportedLocale(value: unknown): value is RuntimeLocale {
+  if (typeof value !== 'string') return false;
+  if (PSEUDO && value === 'en-XA') return true;
+  return (SUPPORTED_LOCALES as readonly string[]).includes(value);
 }

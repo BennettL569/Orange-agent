@@ -111,7 +111,9 @@ async def search_literature(
     what left the machine.
 
     Args:
-        query: Topic or question to search for (keywords work best).
+        query: Topic or question to search for. Pass English keywords: the international databases
+            (OpenAlex, Crossref, arXiv) index mostly English titles and abstracts, whatever language
+            the conversation is in.
         limit: Maximum number of works to return.
         year_from: Only works published in or after this year.
     """

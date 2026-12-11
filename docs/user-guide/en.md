@@ -1264,6 +1264,15 @@ A value can be a number, `true`/`false`, `null` (back to the default), a JSON li
 | `kb.watch` | `true` (default) / `false`: index changed knowledge files automatically (13) |
 | `kb.embedding_dimensions`, `kb.request_dimensions` | vector size of the embedding model, and whether to ask the model for it (4.5) |
 
+**Literature searches always use English keywords**, whatever you set `agent_language` / `ui_locale`
+to. The retrieval language is derived, not a separate setting: the international databases (OpenAlex,
+Crossref, arXiv, …) index mostly English titles and abstracts, so Orange writes its search queries in
+English even when it talks to you and writes reports in Chinese. English technical terms inside a
+Chinese idea are kept; a purely Chinese idea still gets English keyword queries from the literature
+scout (and, if none can be derived, Orange searches with the terms it has rather than nothing). This
+does not change what is sent: in the default `keywords_only` mode only the idea's keywords leave your
+computer.
+
 You can also edit `orange.toml` directly; it is the authoritative project configuration. Its JSON Schema
 is `schemas/config/orange-toml.schema.json` in the Orange repository, so editors with TOML schema support
 can validate it. The web

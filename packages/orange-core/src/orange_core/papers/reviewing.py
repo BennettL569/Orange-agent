@@ -905,7 +905,7 @@ def _r_report(s: ExploreServices, st: dict[str, Any], job_id: str, payload: dict
 # ============================================================================================
 
 
-def _paper_block(st: dict[str, Any], *, external: bool = False) -> str:
+def _paper_block(st: dict[str, Any], *, external: bool = False) -> str:  # i18n: allow — prompt input (English by design, plan §5.13)
     lines = [
         f"Id: {st.get('paper_id') or '-'}",
         f"Title: {fence(st.get('title'), limit=500)}",
@@ -921,7 +921,7 @@ def _paper_block(st: dict[str, Any], *, external: bool = False) -> str:
     return "\n".join(lines)
 
 
-def _values_block(inputs: dict[str, Any]) -> str:
+def _values_block(inputs: dict[str, Any]) -> str:  # i18n: allow — prompt input (English by design, plan §5.13)
     values = inputs.get("values") or []
     if not values:
         return "No ledger values are printed in this paper."
@@ -980,7 +980,7 @@ def _rigor_block(inputs: dict[str, Any]) -> str:
     )
 
 
-def _citations_block(inputs: dict[str, Any]) -> str:
+def _citations_block(inputs: dict[str, Any]) -> str:  # i18n: allow — prompt input (English by design, plan §5.13)
     items = inputs.get("citations") or []
     if not items:
         return "The paper cites no work."
@@ -1079,7 +1079,7 @@ def _r_revise_vars(
     return {"personal": False, "vars": out}
 
 
-def _items_block(items: list[dict[str, Any]]) -> str:
+def _items_block(items: list[dict[str, Any]]) -> str:  # i18n: allow — prompt input (English by design, plan §5.13)
     out = []
     for i in items:
         parts = [f"- {i['id']} [{i['severity']}]"]

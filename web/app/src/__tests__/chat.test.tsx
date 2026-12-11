@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
+import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
 import { createMockBackend } from '../mocks/backend';
 import { renderApp, requestsTo, wsPath } from '../test/renderApp';
 
@@ -160,5 +161,29 @@ describe('chat attachments (the conversation knowledge layer)', () => {
     fireEvent.change(picker, { target: { files: [new File(['x'], 'slides.pptx')] } });
     expect((await screen.findByRole('alert')).textContent).toMatch(/slides\.pptx was not attached/);
     expect(requestsTo(backend, 'POST', /\/attachments$/)).toHaveLength(0);
+  });
+});
+
+describe('chat (AG-UI): run errors', () => {
+  it('renders a RUN_ERROR by its code in the UI language, not the raw English message', async () => {
+    const backend = createMockBackend();
+    const original = backend.fetch;
+    backend.fetch = (async (input, init) => {
+      if (init?.method === 'POST' && /\/chat$/.test(String(input))) {
+        const events = [
+          { type: 'RUN_STARTED', threadId: 't', runId: 'r' },
+          { type: 'RUN_ERROR', message: 'The model is not configured for this task.', code: 'runtime.invalid_answer' },
+        ];
+        const body = events.map((e) => `data: ${JSON.stringify({ ...e, timestamp: Date.now() })}\n\n`).join('');
+        return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } });
+      }
+      return original(input, init);
+    }) as typeof backend.fetch;
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    const { user } = renderApp(wsPath('/chat'), { backend, locale: 'zh-CN' });
+    await user.type(await screen.findByLabelText('消息'), '你好{Enter}');
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('这个回答与问题不匹配');
+    expect(alert.textContent).not.toContain('The model is not configured');
   });
 });

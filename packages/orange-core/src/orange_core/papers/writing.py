@@ -1220,7 +1220,7 @@ class _WriteRun:
 # ============================================================================================
 
 
-def _paper_block(st: dict[str, Any]) -> str:
+def _paper_block(st: dict[str, Any]) -> str:  # i18n: allow — prompt input (English by design, plan §5.13)
     lang, kind = st["language"], st["type"]
     type_label = t("papers.type." + kind, "en")
     language_label = t("papers.language." + lang, "en")
@@ -1292,7 +1292,7 @@ def _outline_summary(outline: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _plan_block(outline: dict[str, Any], name: str, heading: str) -> str:
+def _plan_block(outline: dict[str, Any], name: str, heading: str) -> str:  # i18n: allow — prompt input (English by design, plan §5.13)
     plan = next((p for p in outline.get("sections") or [] if p.get("name") == name), {})
     lines = [f"Name: {name}", f"Heading: {heading}", f"Goal: {fence(plan.get('goal'), limit=600, empty='-')}"]
     points = plan.get("points") or []

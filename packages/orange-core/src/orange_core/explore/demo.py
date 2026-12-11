@@ -449,10 +449,24 @@ def _complete(call: AgentCall[Any]) -> Any:
     return out
 
 
+def _latin_words(text: str, n: int) -> str:
+    """The first ``n`` Latin-script words of ``text`` (empty when there are none)."""
+    words = re.findall(r"[A-Za-z][A-Za-z0-9\-]*", text)
+    return " ".join(words[:n])
+
+
 def _search_terms(call: AgentCall[Any]) -> dict[str, Any]:
     card = _section(call.instructions, "idea_card")
-    title = _words(_field(card, "Title"), 4)
-    method = _words(_field(card, "Method"), 4)
+    title_text = _field(card, "Title")
+    method_text = _field(card, "Method")
+    if call.output_language == "en":
+        # the retrieval language (plan §5.13): English keywords even for a Chinese card, so the
+        # offline demo behaves like a real model; fall back as today when there are none
+        queries = [q for q in (_latin_words(title_text, 4), _latin_words(method_text, 4)) if q]
+        if queries:
+            return {"queries": queries}
+    title = _words(title_text, 4)
+    method = _words(method_text, 4)
     return {"queries": [q for q in (title, method) if q]}
 
 

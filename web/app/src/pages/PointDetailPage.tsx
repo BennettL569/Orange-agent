@@ -478,7 +478,7 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
       {point.venue_fit.length === 0 && <EmptyState>{t('web.point.no_venue_fit')}</EmptyState>}
       {showTable && (
         <div className="overflow-x-auto">
-          <table className="data-table">
+          <table className="data-table min-w-[720px]">
             <thead>
               <tr>
                 <th scope="col">{t('web.point.venue.target')}</th>
@@ -814,7 +814,7 @@ function WritingPack({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }
   };
   return (
     <Section title={t('web.point.section.writing_pack')}>
-      <p className="text-sm leading-relaxed">{t('web.point.pack.intro')}</p>
+      <p className="text-sm leading-relaxed break-words">{t('web.point.pack.intro')}</p>
       {!verified && (
         <p className={`mt-2 rounded-md border px-3 py-2 text-xs ${TONE_CLASSES.warning}`} data-testid="pack-unverified">
           {t('web.point.pack.unverified')}
@@ -847,7 +847,7 @@ function PointPapers({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }
   return (
     <Section title={t('web.point.section.papers')}>
       {mine.length === 0 ? (
-        <p className="text-sm leading-relaxed">{t('web.point.papers.none')}</p>
+        <p className="text-sm leading-relaxed break-words">{t('web.point.papers.none')}</p>
       ) : (
         <ul className="grid gap-2 text-sm" aria-label={t('web.point.section.papers')}>
           {mine.map((x) => (

@@ -77,7 +77,7 @@ from orange_core.explore.schemas import (
     SearchTerms,
 )
 from orange_core.explore.services import ExploreServices
-from orange_core.i18n import t
+from orange_core.i18n import normalize_locale, t
 from orange_core.jobs import JobCancelled, JobContext, JobPaused, JobState
 from orange_core.literature import (
     LiteratureCalls,
@@ -90,7 +90,7 @@ from orange_core.literature import (
 )
 from orange_core.literature.errors import LookupUnsupported
 from orange_core.literature.keywords import extract_keywords, normalize_query
-from orange_core.literature.queries import NoveltyCandidates, any_query
+from orange_core.literature.queries import NoveltyCandidates, any_query, contains_cjk
 from orange_core.literature.rerank import query_vocabulary
 from orange_core.points import Action, InvalidTransition, PointStatus
 from orange_core.points.scoring import (
@@ -478,19 +478,39 @@ def n_anchors() -> str:
     return "\n".join(f"- {i}: {text}" for i, text in enumerate(ANCHORS[Dimension.N]))
 
 
-def verify_queries(card: dict[str, Any]) -> list[str]:
+def _query_in_language(query: str, language: str | None) -> bool:
+    """Whether an existing query is written in the retrieval language: English queries carry no CJK
+    characters; Chinese queries carry some. ``None`` (older runs): every query counts."""
+    if language is None:
+        return True
+    if normalize_locale(language) == "en":
+        return not contains_cjk(query)
+    return contains_cjk(query)
+
+
+def verify_queries(card: dict[str, Any], language: str | None = None) -> list[str]:
     """Literature queries of a point's quick verification (step ``<tag>:lit``): the explorer's own
     search queries (``card["queries"]``, at most 4), the short diverse keyword queries of
     :func:`~orange_core.literature.build_queries` over title, problem, method and claimed delta (at
     most :data:`VERIFY_QUERIES`), and the titles of up to 3 known closest works (``card["closest"]``).
-    The evals (novelty-prior / novelty-fresh) call this too, so they measure exactly this retrieval."""
-    queries = [str(q) for q in list(card.get("queries") or [])[:4]]
+    ``language``: the recorded retrieval language — with ``"en"`` the card's own CJK queries are left
+    out (they find nothing in the international databases). The evals (novelty-prior / novelty-fresh)
+    call this too, so they measure exactly this retrieval."""
+    own_all = [str(q) for q in list(card.get("queries") or [])]
+    if language is not None and normalize_locale(language) == "en":
+        # filter before slicing: a point whose first queries are all Chinese must still keep the
+        # expanded English ones (slicing first would drop them and fall back to CJK terms)
+        own = [q for q in own_all if not contains_cjk(q)][:4]
+    else:
+        own = own_all[:4]
+    queries = own
     queries += build_queries(
         title=card.get("title"),
         problem=card.get("problem"),
         method=card.get("method"),
         claimed_delta=card.get("claimed_delta"),
         max_queries=VERIFY_QUERIES,
+        language=language,
     ).queries
     queries += [str(w["title"]) for w in list(card.get("closest") or [])[:3] if w.get("title")]
     # a query whose words are all in an earlier one (an explorer query and its broadened retry) only
@@ -577,31 +597,45 @@ EXPANSION_TERMS = 5
 
 
 def search_terms_call(
-    s: ExploreServices, card: dict[str, Any], *, stage: str = "verify", **attribution: Any
+    s: ExploreServices,
+    card: dict[str, Any],
+    *,
+    stage: str = "verify",
+    language: str | None = None,
+    **attribution: Any,
 ) -> AgentCall[Any]:
     """The ``literature_scout.search_terms`` call for a card, as the verify pipeline's step
-    ``<tag>:terms`` makes it (the evals use this to measure the expansion)."""
+    ``<tag>:terms`` makes it (the evals use this to measure the expansion). Its output is only
+    keyword queries, so the call's output language is the retrieval language (default: the derived
+    one; durable pipelines pass the value recorded in their settings step)."""
     return s.make_call(
         "literature_scout",
         "literature_scout.search_terms",
         {"card": card_text(card)},
         SearchTerms,
         attribution=s.attribution("literature_scout", stage=stage, **attribution),
+        language=s.retrieval_language if language is None else language,
     )
 
 
-def expansion_queries(output: dict[str, Any] | None) -> list[str]:
+def expansion_queries(output: dict[str, Any] | None, language: str | None = None) -> list[str]:
     """The keyword queries of a ``SearchTerms`` output, each reduced to at most
     :data:`EXPANSION_TERMS` keywords (:func:`~orange_core.literature.keywords.extract_keywords`: stop
     words, filler and punctuation dropped), duplicates and empty ones removed, at most
     :data:`EXPANSION_QUERIES`. Only these keywords leave the machine (and in ``keywords_only`` mode the
-    literature service reduces them once more)."""
+    literature service reduces them once more). ``language="en"`` (the retrieval language) leaves CJK
+    terms out; when nothing remains, all terms are used instead (logged) — never search with nothing."""
     out: list[str] = []
     for raw in list((output or {}).get("queries") or [])[: EXPANSION_QUERIES * 2]:
         words = extract_keywords(normalize_query(str(raw), max_chars=200), max_terms=EXPANSION_TERMS)
+        if language is not None and normalize_locale(language) == "en":
+            words = [w for w in words if not contains_cjk(w)]
         query = " ".join(words)
         if query and query not in out:
             out.append(query)
+    if not out and language is not None and normalize_locale(language) == "en":
+        log.info("no English terms in the scout output; using all terms instead")
+        return expansion_queries(output)
     return out[:EXPANSION_QUERIES]
 
 
@@ -612,13 +646,19 @@ async def verify_literature(
     limit: int = VERIFY_WORKS,
     per_query: int = CARD_PER_QUERY,
     seed_filter: Callable[[Work], Awaitable[bool]] | None = None,
+    language: str | None = None,
 ) -> NoveltyCandidates:
     """The literature lookup of a point's quick verification (step ``<tag>:lit``):
     :func:`novelty_lookup` with :func:`verify_queries`. The evals (novelty-prior / novelty-fresh) call
     this too, so they measure exactly this retrieval (``seed_filter``: see :func:`novelty_lookup`; the
-    pipeline never sets it)."""
+    pipeline never sets it; ``language``: the retrieval language)."""
     return await novelty_lookup(
-        literature, card, verify_queries(card), limit=limit, per_query=per_query, seed_filter=seed_filter
+        literature,
+        card,
+        verify_queries(card, language=language),
+        limit=limit,
+        per_query=per_query,
+        seed_filter=seed_filter,
     )
 
 
@@ -682,6 +722,9 @@ class LlmSpec:
     model_override: str | None = None
     language: str | None = None
     """Output language (default: the workspace's ``agent_language``; paper text: ``paper_language``)."""
+    retrieval_language: str | None = None
+    """The recorded retrieval language (settings step): query fields of the output are written in it
+    when it differs from the output language. ``None``: no retrieval instruction (older runs)."""
     avoid_families: tuple[str, ...] | None = None
     """A family rule for this call (the review stage's reviewers): ``None`` — none; else the families
     the call must not be served by. Fallbacks of such a family, or of a family Orange does not know, are
@@ -719,6 +762,7 @@ async def _llm_step(s: ExploreServices, spec: LlmSpec) -> dict[str, Any]:
             model_override=spec.model_override,
             metadata={"idem": spec.idem if attempt == 0 else f"{spec.idem}#retry{attempt}"},
             language=spec.language,
+            retrieval_language=spec.retrieval_language,
         )
         if spec.avoid_families is not None:
             call = _within_family_rule(s, call, spec.avoid_families)
@@ -934,6 +978,9 @@ def common_settings(s: ExploreServices, depth: Any) -> dict[str, Any]:
     return {
         "query_expansion": bool(getattr(cfg.literature, "query_expansion", True))
         and _routed(s, "literature_scout"),
+        # the derived retrieval language (plan §5.13): recorded here so a replay reads the same value;
+        # absent from runs recorded before it existed (they keep their original queries and instructions)
+        "retrieval_language": s.retrieval_language,
         "depth": str(getattr(depth, "value", depth) or cfg.points.verify_depth),
         "locale": cfg.locale.agent_language,
         "currency": cfg.budget.currency,
@@ -1236,10 +1283,17 @@ def lookup_failed(lit: Mapping[str, Any]) -> bool:
 
 
 async def _scan_literature(
-    s: ExploreServices, text: str, year_from: int, usage: dict[str, Any] | None = None
+    s: ExploreServices,
+    text: str,
+    year_from: int,
+    usage: dict[str, Any] | None = None,
+    *,
+    language: str | None = None,
+    queries: list[str] | None = None,
 ) -> dict[str, Any]:
     first = next((line.strip() for line in text.splitlines() if line.strip()), text)
-    queries = build_queries(title=first[:300], problem=text[:2000], max_queries=3).queries
+    if queries is None:
+        queries = build_queries(title=first[:300], problem=text[:2000], max_queries=3, language=language).queries
     sources = ["openalex"] if "openalex" in s.literature.enabled_sources else None
     if sources is not None:
         queries = queries[:METERED_SEARCHES]  # OpenAlex alone: a search costs 10 of 1000 daily credits
@@ -2032,6 +2086,8 @@ class _Run:
         stage: str,
         **kw: Any,
     ) -> LlmSpec:
+        # the retrieval language comes from the recorded settings step (a replay reads the same value)
+        kw.setdefault("retrieval_language", self.acc.settings.get("retrieval_language"))
         return LlmSpec(
             role=role,
             prompt_id=prompt_id,
@@ -2219,6 +2275,44 @@ async def _scan(run: _Run, text: str, sha: str, name: str) -> dict[str, Any]:
     s = run.s
     now = await run.ctx.now()
     await run.progress(name, "scanning", agents=[run.agent("direction_clarifier", "scanning")])
+    st = run.acc.settings
+    retrieval = st.get("retrieval_language")
+    first = next((line.strip() for line in text.splitlines() if line.strip()), text)
+    # When the direction text yields no retrieval-language term (e.g. an all-Chinese direction while
+    # the sources are searched in English) and this is a durable job with a routed scout, ask the
+    # literature scout for English keyword queries first — as the verify expansion does. Otherwise
+    # build_queries falls back to all terms (step 4) so the scan still retrieves something.
+    scan_queries: list[str] | None = None
+    base = build_queries(title=first[:300], problem=text[:2000], max_queries=3, language=retrieval).queries
+    if (
+        retrieval is not None
+        and normalize_locale(retrieval) == "en"
+        and st.get("query_expansion")
+        and run.has_job
+        and not any(not contains_cjk(q) for q in base)
+    ):
+        try:
+            terms = await run.llm(
+                f"{name}:terms",
+                run.spec(
+                    f"{name}:terms",
+                    "literature_scout",
+                    "literature_scout.search_terms",
+                    {"card": card_text({"title": first[:300], "problem": text[:2000]})},
+                    SearchTerms,
+                    "scan",
+                    language=retrieval,
+                ),
+            )
+        except BudgetExceeded:
+            raise
+        except OrangeError as exc:
+            terms = {"error": {"code": exc.code, "message": str(exc)}}
+        expanded = expansion_queries(terms.get("output"), language=retrieval)
+        if expanded:
+            scan_queries = expanded
+        elif terms.get("error"):
+            log.info("search-term expansion of the direction scan failed: %s", terms["error"].get("code"))
     lit = await run.step(
         f"{name}:literature",
         _scan_literature,
@@ -2226,6 +2320,8 @@ async def _scan(run: _Run, text: str, sha: str, name: str) -> dict[str, Any]:
         text,
         now.year - 3,
         usage=_literature_usage(run, f"{name}:literature", "scan"),
+        language=retrieval,
+        queries=scan_queries,
     )
     works = lit["works"]
     allowed = {w["key"] for w in works}
@@ -2578,11 +2674,19 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
     s = run.s
     job = run.job_id if run.has_job else None
     depth = st["depth"]
+    retrieval = st.get("retrieval_language")
     expanded: list[str] = []
-    if st.get("query_expansion") and not snap["queries"]:
-        # a point without search queries (added by the user): the literature scout proposes some in
-        # the field's vocabulary; only those keywords leave the machine (plan §5.8). Optional: a
-        # routing change since the settings step only skips it (a budget stop still stops the job).
+    # expansion runs when no existing query is in the retrieval language: a point without queries
+    # (added by the user), or one whose queries are all Chinese while the sources are searched in
+    # English. Runs recorded before the retrieval language existed keep the old condition.
+    existing = list(snap["queries"])
+    needs_terms = not existing or (
+        retrieval is not None and not any(_query_in_language(q, retrieval) for q in existing)
+    )
+    if st.get("query_expansion") and needs_terms:
+        # the literature scout proposes queries in the field's vocabulary, written in the retrieval
+        # language; only those keywords leave the machine (plan §5.8). Optional: a routing change
+        # since the settings step only skips it (a budget stop still stops the job).
         try:
             terms = await run.llm(
                 f"{tag}:terms",
@@ -2594,18 +2698,19 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
                     SearchTerms,
                     "verify",
                     point_id=pid,
+                    language=retrieval,
                 ),
             )
         except BudgetExceeded:
             raise
         except OrangeError as exc:
             terms = {"error": {"code": exc.code, "message": str(exc)}}
-        expanded = expansion_queries(terms.get("output"))
+        expanded = expansion_queries(terms.get("output"), language=retrieval)
         if expanded:
-            snap = {**snap, "queries": expanded}
+            snap = {**snap, "queries": list(dict.fromkeys([*existing, *expanded]))}
         elif terms.get("error"):
             log.info("search-term expansion of %s failed: %s", pid, terms["error"].get("code"))
-    queries = verify_queries(snap)
+    queries = verify_queries(snap, language=retrieval)
     lit = await run.step(
         f"{tag}:lit",
         _card_literature,
@@ -3484,7 +3589,7 @@ async def _rescore_point(run: _Run, pid: str, tag: str) -> str:
         f"{tag}:lit",
         _card_literature,
         s,
-        verify_queries(snap),
+        verify_queries(snap, language=st.get("retrieval_language")),
         VERIFY_WORKS,
         _lookup_card(snap),
         usage=_literature_usage(run, f"{tag}:lit", RESCORE_STAGE, pid),
@@ -3954,7 +4059,7 @@ async def _watch_point(run: _Run, item: dict[str, Any], tag: str) -> str:
         f"{tag}:lit",
         _card_literature,
         s,
-        verify_queries(snap),
+        verify_queries(snap, language=run.acc.settings.get("retrieval_language")),
         VERIFY_WORKS,
         _lookup_card(snap),
         usage=_literature_usage(run, f"{tag}:lit", "literature_watch", pid),

@@ -144,6 +144,13 @@
   @apply sr-only;
 }
 
+/* A wide table / board scrolls inside its overflow-x-auto wrapper. Without paint containment Chrome
+   lets that scrollable overflow widen the whole document (the page scrolls sideways even though the
+   wrapper itself scrolls); contain:paint clips the overflow to the wrapper. */
+.overflow-x-auto:has(> table) {
+  contain: paint;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

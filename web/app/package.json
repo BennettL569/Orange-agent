@@ -9,10 +9,12 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
+    "screens": "playwright test -c playwright.config.ts",
     "typecheck": "tsc --noEmit -p ."
   },
   "dependencies": {
     "@ag-ui/client": "1.0.5",
+    "@formatjs/icu-messageformat-parser": "3.5.23",
     "@orange/sdk": "workspace:*",
     "@tanstack/react-query": "5.108.4",
     "react": "19.3.1",
@@ -32,6 +34,7 @@
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.0",
+    "@playwright/test": "1.65.2",
     "jsdom": "31.0.1",
     "tailwindcss": "4.3.5",
     "typescript": "5.9.3",

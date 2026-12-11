@@ -13,7 +13,9 @@
     "dev:mock": "pnpm --filter @orange/app dev:mock",
     "build": "pnpm --filter @orange/app build",
     "preview": "pnpm --filter @orange/app preview",
-    "test": "pnpm -r --workspace-concurrency=1 test",
+    "test": "pnpm run test:rules && pnpm -r --workspace-concurrency=1 test",
+    "test:rules": "node --test \"eslint-rules/*.test.js\"",
+    "screens": "pnpm --filter @orange/app screens",
     "typecheck": "pnpm -r typecheck",
     "lint": "eslint ."
   },

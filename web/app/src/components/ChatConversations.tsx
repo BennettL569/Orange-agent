@@ -79,7 +79,7 @@ export default function ChatConversations({
                 aria-current={current ? 'page' : undefined}
                 className={`rounded-md px-2 py-1.5 text-sm ${current ? 'bg-accent-50 dark:bg-stone-800' : ''}`}
               >
-                <Link to={`${base}/chat/${encodeURIComponent(c.id)}`} className="block truncate font-medium no-underline hover:underline">
+                <Link to={`${base}/chat/${encodeURIComponent(c.id)}`} className="block truncate font-medium no-underline hover:underline" data-truncate-ok>
                   {name}
                 </Link>
                 <div className="muted flex flex-wrap items-center gap-x-2 text-xs">

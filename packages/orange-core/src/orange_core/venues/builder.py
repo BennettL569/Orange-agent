@@ -1040,7 +1040,7 @@ def profile_diff(old: VenueProfile, new: VenueProfile) -> list[str]:
             ):
                 out.append("scope.topic_distribution")
             if sa != sb:
-                out.append("scope")
+                out.append("scope")  # i18n: allow — stable field name (schema key, plan §5.13)
             continue
         if _comparable(a.get(key)) != _comparable(b.get(key)):
             out.append(key)

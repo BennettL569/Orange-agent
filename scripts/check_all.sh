@@ -6,6 +6,8 @@
 #   scripts/check_all.sh --web-only    # web gate only
 #   scripts/check_all.sh --install     # run `pnpm install --frozen-lockfile` first (needs network)
 #   scripts/check_all.sh --slow        # also run the slow tests (the nightly set: DBOS crash recovery ...)
+#   scripts/check_all.sh --screens     # also the web layout screenshots (needs a browser: ORANGE_SCREENS_CHANNEL=chrome
+#                                      #   or a one-time `pnpm --dir web --filter @orange/app exec playwright install chromium`)
 #   scripts/check_all.sh --fail-fast   # stop at the first failing step
 #
 # Every step runs (unless --fail-fast); a summary is printed at the end. Exit 1 if any step failed.
@@ -19,6 +21,7 @@ run_py=1
 run_web=auto
 install_web=0
 slow=0
+screens=0
 fail_fast=0
 for arg in "$@"; do
   case "$arg" in
@@ -26,8 +29,9 @@ for arg in "$@"; do
     --web-only) run_py=0; run_web=1 ;;
     --install) install_web=1 ;;
     --slow) slow=1 ;;
+    --screens) screens=1 ;;
     --fail-fast) fail_fast=1 ;;
-    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "check_all: unknown option $arg (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -110,6 +114,8 @@ if [[ $run_py -eq 1 ]]; then
   step "import boundaries (lint-imports)" uv run --frozen lint-imports
   step "i18n catalogs (orange_core.i18n.check --error-codes)" \
     uv run --frozen python -m orange_core.i18n.check --error-codes
+  step "hard-coded UI strings (scripts/check_ui_strings.py)" \
+    uv run --frozen python scripts/check_ui_strings.py
   step "built-in venue profiles match SHA256SUMS.json" \
     uv run --frozen python -m orange_core.venues.manifest --check
   # lists expired / soon-expiring venue-profile fields (plan §5.21); never fails the gate
@@ -144,10 +150,10 @@ if [[ "$run_web" != "0" ]]; then
 
     # shellcheck disable=SC2329  # invoked through step()
     web_build() {
-      # Never ship the in-browser mock backend (same guard as scripts/build_web.sh).
-      env -u VITE_ORANGE_MOCK pnpm --dir "$web_dir" build || return 1
-      if grep -rqsE "createMockBackend|orange\.mock" "$web_dir/app/dist"; then
-        echo "web build contains the mock backend" >&2
+      # Never ship the in-browser mock backend or the pseudo-locale (same guard as scripts/build_web.sh).
+      env -u VITE_ORANGE_MOCK -u VITE_ORANGE_PSEUDO pnpm --dir "$web_dir" build || return 1
+      if grep -rqsE "createMockBackend|orange\.mock|en-XA" "$web_dir/app/dist"; then
+        echo "web build contains the mock backend or the pseudo-locale" >&2
         return 1
       fi
     }
@@ -164,6 +170,10 @@ if [[ "$run_web" != "0" ]]; then
         uv run --frozen python scripts/check_licenses.py --only web
     else
       step "licenses: web (scripts/check_licenses.py)" python3 scripts/check_licenses.py --only web
+    fi
+    # Opt-in layout screenshots (plan §5.13): not part of the default gate; needs a browser.
+    if [[ $screens -eq 1 ]]; then
+      step "web: layout screenshots (pseudo-locale + zh-CN)" pnpm --dir "$web_dir" screens
     fi
   fi
 fi

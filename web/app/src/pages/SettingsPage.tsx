@@ -15,6 +15,7 @@ import {
   type ProviderKind,
   type RankDownloadResponse,
   type RankImportResponse,
+  type RankImportWarning,
   type RankList,
   type TargetPriority,
   type UpdateChannel,
@@ -152,7 +153,16 @@ function LanguageSettings({ ws }: { ws: WorkspaceId }) {
             ))}
           </select>
         </Field>
-        <Field label={t('workspace.locale.agent')} htmlFor={agentId} hint={t('web.settings.language.agent_hint')}>
+        <Field
+          label={t('workspace.locale.agent')}
+          htmlFor={agentId}
+          hint={
+            <>
+              {t('web.settings.language.agent_hint')}
+              <span className="mt-1 block">{t('web.settings.language.retrieval_hint')}</span>
+            </>
+          }
+        >
           {config.isPending ? (
             <Loading />
           ) : (
@@ -548,8 +558,11 @@ function RankResults({
   response: RankImportResponse | RankDownloadResponse;
   done: 'web.settings.ranking.import.done' | 'web.settings.ranking.download.done';
 }) {
-  const { t } = useT();
+  const { t, tryT } = useT();
   const listLabel = (system: string) => response.items.find((i) => i.system === system)?.label ?? system;
+  // the warning in the UI's own language: venues.import.<code> with the server's params, the
+  // server-localized message only as the fallback
+  const warningText = (w: RankImportWarning) => tryT(`venues.import.${w.code}`, w.params) ?? w.message;
   // one warning per finding, even when an import wrote several lists
   const seen = new Set<string>();
   const warnings = response.results
@@ -594,7 +607,7 @@ function RankResults({
       )}
       {jcr.map((w, i) => (
         <p key={`${w.code}-${i}`} role="note" className={`mt-2 rounded-md border px-3 py-2 text-xs ${TONE_CLASSES.warning}`}>
-          {w.message}
+          {warningText(w)}
         </p>
       ))}
       {others.length > 0 && (
@@ -604,7 +617,7 @@ function RankResults({
           </summary>
           <ul className="muted mt-1 list-disc pl-5">
             {others.slice(0, MAX_WARNINGS).map((w, i) => (
-              <li key={`${w.code}-${w.row ?? ''}-${i}`}>{w.message}</li>
+              <li key={`${w.code}-${w.row ?? ''}-${i}`}>{warningText(w)}</li>
             ))}
             {others.length > MAX_WARNINGS && <li>…</li>}
           </ul>
@@ -968,8 +981,8 @@ function BudgetSettings({ ws }: { ws: WorkspaceId }) {
         <div className="grid gap-x-4 sm:grid-cols-2 lg:grid-cols-3">
           <Field label={t('web.settings.budget.currency')} htmlFor="b-currency">
             <select id="b-currency" className="input" value={form.currency} onChange={(e) => setForm({ ...form, currency: e.target.value as 'CNY' | 'USD' })}>
-              <option value="CNY">CNY (¥)</option>
-              <option value="USD">USD ($)</option>
+              <option value="CNY">{t('web.settings.budget.currency.cny')}</option>
+              <option value="USD">{t('web.settings.budget.currency.usd')}</option>
             </select>
           </Field>
           {num('project_limit', t('web.settings.budget.project_limit_hint'))}

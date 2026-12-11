@@ -1219,10 +1219,12 @@ export interface RankListsResponse {
   downloads?: Partial<Record<'ccf' | 'doaj', string[]>>;
 }
 
-/** A non-fatal import finding (`message` localized for `?locale=`). */
+/** A non-fatal import finding: `code` + `params` render `venues.import.<code>` in the UI locale;
+ * `message` is the server's fallback, localized for `?locale=`. */
 export interface RankImportWarning {
   code: string;
   row?: number | null;
+  params?: Record<string, string | number | boolean | null>;
   message: string;
 }
 

@@ -1047,7 +1047,7 @@ def _criteria_text(profile: VenueProfile) -> str:
     )
 
 
-def _bar_text(profile: VenueProfile) -> str:
+def _bar_text(profile: VenueProfile) -> str:  # i18n: allow — prompt input (English by design, plan §5.13)
     bar = profile.evidence_bar
     parts = [f"novelty N >= {bar.N_min:g}", f"significance S >= {bar.S_min:g}"]
     if bar.E_min is not None:
@@ -1071,7 +1071,7 @@ def _fenced(value: Any) -> str:
     return _FENCE_RE.sub(r"&lt;\1", str(value))
 
 
-def _point_block(point: PointSnapshot) -> str:
+def _point_block(point: PointSnapshot) -> str:  # i18n: allow — prompt input (English by design, plan §5.13)
     def fmt(v: float) -> str:
         return f"{v:.2f}".rstrip("0").rstrip(".")
 

@@ -1,20 +1,20 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { IntlProvider } from 'react-intl';
-import { isSupportedLocale, messagesFor, normalizeLocale, SOURCE_LOCALE, type Locale } from './catalogs';
+import { isSupportedLocale, messagesFor, normalizeLocale, SOURCE_LOCALE, type RuntimeLocale } from './catalogs';
 
 export const LOCALE_STORAGE_KEY = 'orange.locale';
 
 interface LocaleContextValue {
-  locale: Locale;
+  locale: RuntimeLocale;
   /** Explicit user choice: persisted in localStorage. */
-  setLocale: (locale: Locale) => void;
+  setLocale: (locale: RuntimeLocale) => void;
   /** Default from the open workspace (`ui_locale`); ignored when the user chose a locale. */
   adoptWorkspaceLocale: (locale: string | null | undefined) => void;
 }
 
 const LocaleContext = createContext<LocaleContextValue | null>(null);
 
-function readStored(): Locale | null {
+function readStored(): RuntimeLocale | null {
   try {
     const value = localStorage.getItem(LOCALE_STORAGE_KEY);
     return isSupportedLocale(value) ? value : null;
@@ -23,15 +23,15 @@ function readStored(): Locale | null {
   }
 }
 
-function browserLocale(): Locale {
+function browserLocale(): RuntimeLocale {
   return typeof navigator !== 'undefined' ? normalizeLocale(navigator.language) : SOURCE_LOCALE;
 }
 
-export function I18nProvider({ children, initialLocale }: { children: ReactNode; initialLocale?: Locale }) {
+export function I18nProvider({ children, initialLocale }: { children: ReactNode; initialLocale?: RuntimeLocale }) {
   const [explicit, setExplicit] = useState<boolean>(() => readStored() !== null);
-  const [locale, setLocaleState] = useState<Locale>(() => initialLocale ?? readStored() ?? browserLocale());
+  const [locale, setLocaleState] = useState<RuntimeLocale>(() => initialLocale ?? readStored() ?? browserLocale());
 
-  const setLocale = useCallback((next: Locale) => {
+  const setLocale = useCallback((next: RuntimeLocale) => {
     setLocaleState(next);
     setExplicit(true);
     try {

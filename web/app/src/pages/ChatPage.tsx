@@ -77,7 +77,7 @@ export default function ChatPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { client, chatFetch } = useServices();
-  const { t } = useT();
+  const { t, tryT } = useT();
   usePageTitle(t('web.chat.title'), ws);
   const base = `/w/${encodeURIComponent(ws)}`;
   // The conversation id is the URL's thread, or a fresh draft id when there is none.
@@ -195,7 +195,7 @@ export default function ChatPage() {
             else if (finished.outcome === 'interrupt') setInterrupts(finished.interrupts ?? []);
           },
           onRunErrorEvent: ({ event }) => {
-            if (!stale()) setError(event.message || t('web.chat.error'));
+            if (!stale()) setError((event.code ? tryT(`errors.${event.code}`) : null) ?? event.message ?? t('web.chat.error'));
           },
         });
       } catch (err) {
@@ -211,7 +211,7 @@ export default function ChatPage() {
         }
       }
     },
-    [agent, t, qc, ws],
+    [agent, t, tryT, qc, ws],
   );
 
   const send = (e?: FormEvent) => {

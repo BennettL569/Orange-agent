@@ -474,7 +474,7 @@ export interface paths {
          * Import List
          * @description Import a ranking-list CSV (JCR / CAS / SJR exports, a university list, …) into
          *     ``~/.orange/venues/imports``: ``{results: [{system, edition, count, total, replaced, warnings: [{code,
-         *     row, message}]}], items: [...lists]}``. A file without an edition column needs ``edition``; a
+         *     row, params, message}]}], items: [...lists]}``. A file without an edition column needs ``edition``; a
          *     CSSCI / CSCD list without a level column needs ``tier``. A path must name a .csv / .tsv / .txt file;
          *     errors never echo the file's content.
          */

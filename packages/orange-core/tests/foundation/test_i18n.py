@@ -313,6 +313,59 @@ def test_error_codes_have_messages():
     assert problems == [], "\n".join(map(str, problems))
 
 
+def test_check_flags_untranslated_identical_messages(tmp_path):
+    _write(
+        tmp_path,
+        "en",
+        "common.json",
+        {
+            "common.save": "Save changes",
+            "common.translated": "Save changes",
+            "common.short": "OK",
+            "common.placeholder_only": "{x} / {y}",
+        },
+    )
+    _write(
+        tmp_path,
+        "zh-CN",
+        "common.json",
+        {
+            "common.save": "Save changes",
+            "common.translated": "保存更改",
+            "common.short": "OK",
+            "common.placeholder_only": "{x} / {y}",
+        },
+    )
+    for loc in ("en", "zh-CN"):
+        _write(tmp_path, loc, "literature.json", {"literature.source.openalex": "OpenAlex"})
+    problems, _ = check_catalogs(tmp_path)
+    assert [p.key for p in problems] == ["common.save"]
+    assert "untranslated" in problems[0].message
+
+
+def test_looks_untranslated_allow_list():
+    from orange_core.i18n.check import looks_untranslated
+
+    assert looks_untranslated("API key", "API key", "cli.provider.col.key")
+    assert not looks_untranslated("API key", "API 密钥", "cli.provider.col.key")
+    # names that read the same in Chinese: allowed by key, not by text
+    assert not looks_untranslated("OpenAlex", "OpenAlex", "literature.source.openalex")
+    assert not looks_untranslated("Orange", "Orange", "common.app_name")
+    assert not looks_untranslated("English", "English", "common.locale.en")
+    assert not looks_untranslated(
+        "orange skill diff {name}{scope}", "orange skill diff {name}{scope}", "cli.migrate.skill_cmd_diff"
+    )
+    assert not looks_untranslated(
+        "/home/me/manuscript.pdf", "/home/me/manuscript.pdf", "web.paper.external.path_placeholder"
+    )
+    assert looks_untranslated("OpenAlex", "OpenAlex", "common.some_label")
+    # placeholders do not count as Latin words
+    assert not looks_untranslated("{name} / {count}", "{name} / {count}", "common.x")
+    assert not looks_untranslated(
+        "{n, plural, one {# item} other {# items}}", "{n, plural, one {# item} other {# items}}", "common.x"
+    )
+
+
 def test_check_main_exit_codes(tmp_path, capsys):
     assert main([]) == 0
     assert "i18n check OK" in capsys.readouterr().out

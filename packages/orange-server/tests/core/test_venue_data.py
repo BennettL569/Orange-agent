@@ -35,6 +35,9 @@ def test_import_list_rank_and_remove(api: Any, ws_id: str, ow: Any, err: Any) ->
     (result,) = data["results"]
     assert result["system"] == "jcr" and result["count"] == 2
     assert any(w["code"] == "jcr_year_warning" and "JCR" in w["message"] for w in result["warnings"])
+    # the warning carries params so the UI can render venues.import.<code> in its own locale
+    jcr_warning = next(w for w in result["warnings"] if w["code"] == "jcr_year_warning")
+    assert jcr_warning["params"] == {"system": "jcr", "edition": "JCR 2025"}
     assert [i["key"] for i in data["items"]] == ["jcr-jcr-2025"]
     assert len(_events(ow, "venue.imported")) == 1
     lists = api.get("/api/venues/imports").json()["items"]

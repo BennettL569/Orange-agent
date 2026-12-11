@@ -519,8 +519,40 @@ Catalogs: `content/locales/<locale>/<namespace>.json` with flat dotted keys
 (`points.status.verified`) and ICU MessageFormat values (subset: `{x}`, `{n, plural, …}` with `#`,
 `{x, select, …}`, `{n, number}`). Locales: `en` (source), `zh-CN`. Each area owns its namespace
 files. Python: `orange_core.i18n.t(key, locale=None, **args)`; web: react-intl reading the same
-files. `uv run python -m orange_core.i18n.check` verifies identical key sets and placeholders.
-Three settings: `ui_locale`, `agent_language`, `paper_language`.
+files. Three settings: `ui_locale`, `agent_language`, `paper_language`.
+
+The i18n CI checks (plan §5.13 "CI 检查") are now complete:
+
+* **key parity, placeholders, ICU syntax** — `uv run python -m orange_core.i18n.check`
+  (`orange_core.i18n.check`), also `--error-codes` (every `OrangeError` has `errors.<code>`).
+* **untranslated keys** — the same check reports a `zh-CN` message identical to its `en` source that
+  still contains a Latin word (≥3 letters, placeholders removed), unless the key is in
+  `UNTRANSLATED_ALLOWED` (names that read the same in Chinese: literature sources, providers,
+  protocols, venue systems, tools, formats, the product; command / config / path examples; language
+  endonyms).
+* **hard-coded strings, Python** — `uv run python scripts/check_ui_strings.py` scans the CLI / server
+  / core report output sinks for literal user-facing text (allow-list: non-letters, code-like tokens,
+  product/standard names; `# i18n: allow — <reason>` pragma for justified cases, also on a `def` line
+  for English prompt-input builders). `docs/dev/CI.md` §1.
+* **hard-coded strings, web** — the local ESLint rule `orange/no-hardcoded-ui-text`
+  (`web/eslint-rules/`) fails on literal UI text in TSX (JSX text, literal children, user-visible
+  props); same token allow-list, `<code>`/`<pre>`/… and `aria-hidden` exempt. `pnpm --dir web lint`.
+* **pseudo-locale screenshots** — `pnpm --dir web screens` (Playwright, `web/app/e2e/`) screenshots
+  every page in `en-XA` (a run-time pseudo-localization of `en`, `web/app/src/i18n/pseudo.ts`, only
+  with `VITE_ORANGE_PSEUDO=1`) and `zh-CN` at two viewports, failing on horizontal overflow, clipped
+  UI text or raw message keys. CI job `web-screens`. `docs/dev/CI.md` §2.
+
+**Retrieval language** (plan §5.13 "检索语言：不单独设置，由上面几项推导"): not a setting.
+`orange_core.literature.language` derives it from the language settings and the enabled literature
+sources: `"en"` whenever an international source is enabled (every built-in source is), `"zh-CN"`
+added only when a Chinese-searched source is enabled *and* the workspace works in Chinese. With the
+built-in sources it is always `("en",)`. `ExploreServices.retrieval_language` exposes it; durable
+pipelines record it in their settings step and read it from there (replay-stable). It drives the
+query-writing calls (`literature_scout.search_terms` writes its queries in it; explorer cards get an
+exception instruction for `search_queries`/`queries` fields when it differs from the output language)
+and `build_queries(language="en")`, which leaves CJK terms out of the queries sent to the
+international databases. An English workspace's prompt instructions stay byte-identical.
+`docs/dev/LITERATURE.md`, `docs/dev/EXPLORE-PIPELINE.md`.
 
 ## 9. Security baseline (plan §5.17)
 

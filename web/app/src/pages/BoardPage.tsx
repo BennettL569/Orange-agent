@@ -195,7 +195,7 @@ function Kanban({ ws, points, showArchived, onlyStatus }: { ws: string; points: 
   const byStatus = new Map<PointStatus, PointRow[]>();
   for (const p of points) byStatus.set(p.status, [...(byStatus.get(p.status) ?? []), p]);
   return (
-    <div className="-mx-4 overflow-x-auto px-4 pb-4" tabIndex={0} role="region" aria-label={t('web.points.board_label')}>
+    <div className="-mx-4 overflow-x-auto px-4 pb-4 [contain:paint]" tabIndex={0} role="region" aria-label={t('web.points.board_label')}>
       <div className="flex gap-3">
         {columns.map((status) => {
           const items = byStatus.get(status) ?? [];

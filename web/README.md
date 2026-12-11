@@ -29,7 +29,41 @@ With a real server, open the link printed by `orange web` (`/?code=…`) so the 
 one-time code for its session cookie. The server must serve `index.html` for every non-`/api` path
 (client-side routing under `/w/<workspace id>/…`).
 
+## i18n
+
 Message catalogs are read at build time from `content/locales/<locale>/*.json`; web strings live in
-`web.json` and `web.<part>.json` files (`web.app/src/i18n/catalogs.ts` merges them into one flat
+`web.json` and `web.<part>.json` files (`app/src/i18n/catalogs.ts` merges them into one flat
 namespace). Domain keys the UI relies on are listed in `I18N_KEYS_USED.md`. The mock fixtures in
-`app/src/mocks/` are shared by `pnpm dev:mock` and the tests.
+`app/src/mocks/` are shared by `pnpm dev:mock` and the tests. Locales: `en` (source) and `zh-CN`;
+`useT()` (`app/src/i18n/useT.ts`) wraps react-intl (`t`, `label`, `tryT`, `roleLabel`, formatters).
+
+**Every user-facing string goes through the catalogs** — no hard-coded UI text. The local ESLint rule
+`orange/no-hardcoded-ui-text` (`eslint-rules/no-hardcoded-ui-text.js`, run by `pnpm --dir web lint`)
+fails on literal JSX text, literal children and user-visible props (`title`, `placeholder`, `label`,
+`aria-*`, `hint`, …). Allowed: text without letters, code-like tokens (`rank=8`, `cli.json`,
+`provider:model`), product/standard names (Orange, CSV, DOI, arXiv …), text in `<code>`/`<pre>`/… and
+in `aria-hidden` elements. A justified exception:
+`// eslint-disable-next-line orange/no-hardcoded-ui-text -- <reason>` (avoid it). Server messages are
+rendered via their catalog key (`tryT('errors.'+code) ?? message`), never the raw English fallback.
+The rule's own tests run with `pnpm --dir web test:rules` (part of `test`). See `docs/dev/CI.md` §1.
+
+**Pseudo-locale + layout screenshots** (plan §5.13). `en-XA` is a run-time pseudo-localization of `en`
+(`app/src/i18n/pseudo.ts`): ASCII letters → accented look-alikes, ~38 % longer, wrapped `⟦ … ⟧`, with
+argument names / `#` / plural-select keywords / tags untouched. It exists only with
+`VITE_ORANGE_PSEUDO=1` and is never shipped (the production build grep rejects `en-XA`).
+
+```sh
+ORANGE_SCREENS_CHANNEL=chrome pnpm --dir web screens   # installed Chrome, no browser download
+pnpm --dir web screens                                 # Playwright chromium (install it once, below)
+pnpm --dir web --filter @orange/app exec playwright install chromium
+```
+
+`pnpm --dir web screens` (Playwright, `app/e2e/*.pw.ts`, not part of `test`) starts the mock dev server
+with the pseudo-locale, screenshots every top-level page plus the explore job detail in `en-XA` and
+`zh-CN` at 1280×800 and 1024×768 into `app/screens/<locale>/<width>/<page>.png`, and fails on horizontal
+page overflow, clipped UI text or raw message keys (detector: `app/e2e/detector.ts`; findings in
+`app/screens/report.json`). It asserts `<html lang>` matches the locale and that `en-XA` really renders
+`⟦…⟧`, so a dev server started without `VITE_ORANGE_PSEUDO=1` fails loudly. Mark intentional truncation
+of **user data** (names, titles, paths, conversation titles) with `data-truncate-ok`, never catalog text.
+CI runs it in the gating `web-screens` job (chromium + a CJK font) and uploads the screenshots. See
+`docs/dev/CI.md` §2.

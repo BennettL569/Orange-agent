@@ -78,6 +78,7 @@
   "web.runs.ledger_title": "Evidence ledger",
   "web.runs.ledger_hint": "Every imported value, oldest first. A void run's values are not citable.",
   "web.runs.ledger.metric": "Metric filter",
+  "web.runs.ledger.metric_placeholder": "e.g. acc",
   "web.runs.ledger.empty": "No ledger entries match the filters.",
   "web.runs.ledger.show_more": "Show more",
   "web.runs.ledger.col.entry": "Entry",

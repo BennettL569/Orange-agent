@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
 import { OneTimeSecret } from '../lib/secret';
 import { createMockBackend } from '../mocks/backend';
 import { renderApp, requestsTo, wsPath } from '../test/renderApp';
@@ -261,6 +262,7 @@ describe('venue data (evaluation basis, flags, ranking lists)', () => {
 
   it('shows a warning repeated by several written lists once', async () => {
     const backend = createMockBackend();
+    // no `params` here on purpose: this exercises the fallback to the server-localized `message`
     const encoding = { code: 'encoding_fallback', row: null, message: 'Read as GB18030.' };
     const jcrNote = { code: 'jcr_year_warning', row: null, message: 'JCR editions are often labelled by data year.' };
     const original = backend.fetch;
@@ -286,6 +288,47 @@ describe('venue data (evaluation basis, flags, ranking lists)', () => {
     const result = await within(form).findByTestId('ranking-result');
     expect(within(result).getAllByRole('note')).toHaveLength(1);
     expect(within(result).getByText('Notes on the file (1)')).toBeTruthy();
+  });
+
+  it('renders ranking-import warnings in the UI language, from code + params', async () => {
+    const backend = createMockBackend();
+    const original = backend.fetch;
+    // the server's message is only a fallback (here English); the UI renders venues.import.<code>
+    backend.fetch = (async (input, init) => {
+      const res = await original(input, init);
+      if (init?.method === 'POST' && /\/venues\/imports(\?|$)/.test(String(input))) {
+        const body = (await res.json()) as Record<string, unknown>;
+        body.results = [
+          {
+            system: 'jcr',
+            edition: 'JCR 2025',
+            count: 1,
+            total: 1,
+            replaced: 0,
+            skipped: 0,
+            warnings: [
+              { code: 'missing_field', row: 3, params: { row: 3, fields: 'tier' }, message: 'Row 3 skipped: missing tier.' },
+              { code: 'jcr_year_warning', row: null, params: { edition: 'JCR 2025' }, message: 'JCR editions are often labelled by data year.' },
+            ],
+          },
+        ];
+        return new Response(JSON.stringify(body), { status: 201, headers: { 'Content-Type': 'application/json' } });
+      }
+      return res;
+    }) as typeof backend.fetch;
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    const { user } = renderApp(wsPath('/settings'), { backend, locale: 'zh-CN' });
+    const section = await screen.findByRole('region', { name: '分级名单' });
+    const form = within(section).getByTestId('rank-import');
+    const csv = 'name,system,tier,edition\nA,jcr,Q1,JCR 2025\n';
+    await user.upload(within(form).getByLabelText('CSV 文件'), new File([csv], 'jcr.csv', { type: 'text/csv' }));
+    await user.click(within(form).getByRole('button', { name: '导入' }));
+    const result = await within(form).findByTestId('ranking-result');
+    expect(within(result).getByRole('note').textContent).toContain('JCR 的版本常按数据年份命名');
+    expect(within(result).getByRole('note').textContent).toContain('JCR 2025');
+    expect(within(result).getByText('第 3 行已跳过：缺少 tier。')).toBeTruthy();
+    expect(within(result).queryByText(/Row 3 skipped/)).toBeNull();
+    expect(within(result).getByText(/文件说明 \(1\)/)).toBeTruthy();
   });
 });
 

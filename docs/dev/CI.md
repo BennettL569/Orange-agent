@@ -26,7 +26,8 @@ it never edits `pyproject.toml`, `uv.lock` or `pnpm-lock.yaml`.
 | 7-day rule: uv `exclude-newer` ≥ 7 days old, `uv.lock` resolved with it (every upload time before it), component locks, pnpm `minimumReleaseAge` ≥ 10080 (§4) | `uv run --frozen python scripts/check_release_age.py` | python | §5.16, §7 |
 | lint | `uv run --frozen ruff check .` | python | |
 | package boundaries | `uv run --frozen lint-imports` | python | §5.15 |
-| i18n catalogs + error-code messages | `uv run --frozen python -m orange_core.i18n.check --error-codes` | python | §5.13 |
+| i18n catalogs + error-code messages + untranslated keys | `uv run --frozen python -m orange_core.i18n.check --error-codes` | python | §5.13 |
+| hard-coded user-facing strings (CLI / server / core report output) | `uv run --frozen python scripts/check_ui_strings.py` | python | §5.13 |
 | built-in venue profiles match `content/kb-venues/SHA256SUMS.json` (regenerate with `uv run python -m orange_core.venues.manifest` after editing a profile) | `uv run --frozen python -m orange_core.venues.manifest --check` | python | §5.8 |
 | venue profile expiry: lists expired and soon-expiring fields as run annotations, **never fails** (`docs/dev/VENUES.md` §1) | `uv run --frozen python -m orange_core.venues.expiry --github` | python (ubuntu), nightly | §5.21, §7 |
 | exported JSON Schemas (compute, papers, venues, components, updates, repro, **events, config, kb**), `schemas/index.json` and **`web/sdk/src/events.generated.ts`** are current (stale extra files fail too) | `uv run --frozen python scripts/export_schemas.py --check` (run by the test suite: `test_exported_schemas_are_up_to_date`) | python | §5.19 |
@@ -37,9 +38,10 @@ it never edits `pyproject.toml`, `uv.lock` or `pnpm-lock.yaml`.
 | TeX compiles (every `needs_tex` / `uses_tex` test, none may skip; biber installed) + provenance evals on built PDFs, after writing and after the review's revisions | `ORANGE_REQUIRE_TEX=1 uv run --frozen pytest -m "(needs_tex or uses_tex) and not live"`, `uv run --frozen python evals/run.py provenance provenance-review --runtime demo --offline` (`check_all.sh` does not run it: with TeX installed its tests step compiles already) | tex (ubuntu) | §5.14 |
 | paper builds in the TeX Live Docker image (every `needs_docker_tex` test, none may skip) | `docker pull <image>`, then `ORANGE_REQUIRE_DOCKER_TEX=1 uv run --frozen pytest -m needs_docker_tex` | tex-docker (weekly, build changes) | D10 |
 | web install (pnpm also checks every locked version against `minimumReleaseAge`) | `pnpm --dir web install --frozen-lockfile` | web | §5.16 |
-| web typecheck / lint / test | `pnpm --dir web typecheck` / `lint` / `test` | web | |
-| web build, mock backend never shipped | `pnpm --dir web build` + grep of `web/app/dist` | web | |
+| web typecheck / lint / test | `pnpm --dir web typecheck` / `lint` / `test`. Lint includes the local rule `orange/no-hardcoded-ui-text` (hard-coded UI text in TSX, §5.13); `test` runs the rule's `node:test` suite (`test:rules`) before the workspace tests | web | §5.13 |
+| web build, mock backend and pseudo-locale never shipped | `pnpm --dir web build` + grep of `web/app/dist` for `createMockBackend\|orange\.mock\|en-XA` | web | |
 | licenses (web deps) | `python3 scripts/check_licenses.py --only web` | web | D12 |
+| web layout screenshots (pseudo-locale `en-XA` + `zh-CN`, two viewports; fails on overflow / clipped text / raw message keys) | `pnpm --dir web screens` (Playwright; locally `ORANGE_SCREENS_CHANNEL=chrome`, CI installs chromium) | web-screens | §5.13 |
 | eval regression gate (compares rule-based metrics with the base today, can evaluate prompts in replay mode once recordings are committed) | `python evals/run.py all --runtime demo --offline [--baseline …]` + `.github/scripts/eval_gate.py` | eval-gate (PRs) | §5.14 |
 | real-model regression gate (small sample, real models, live literature; blocks only what got worse than the base beyond the tolerance). Routing comes from the configured models (Orange has no built-in routing): catalog/preset setting changes take effect, but a change of which model a role uses is measured only by changing the config variable | `python evals/run.py $SETS --runtime real --limit $LIMIT [--baseline … --tolerance …]` + `.github/scripts/eval_gate.py --tolerance` | evals-pr (PRs, same gated paths) | §5.14 |
 | weekly full eval (real models, live literature, monthly budget guard) | `python evals/run.py all --runtime real [--baseline …]` + `.github/scripts/evals_weekly.py` | evals-weekly (weekly, manual) | §5.14 |
@@ -49,6 +51,36 @@ it never edits `pyproject.toml`, `uv.lock` or `pnpm-lock.yaml`.
 
 `ruff format --check` is not a gate yet (35 files would be reformatted on 2026-11-27); turn it on
 after one repo-wide `ruff format` commit.
+
+### Hard-coded UI text (§5.13): allow-lists and exceptions
+
+Every user-facing string goes through `content/locales/{en,zh-CN}` (`msg()`/`t()` in Python, `t()` in
+the web). Two checks enforce it, with the **same token allow-list**: after removing Rich markup and
+`{…}`/`%s` placeholders, a token is allowed when it has no letter (numbers, punctuation, symbols,
+emoji), is code-like (contains one of `/ \ = _ ~ @ $ # < > { } | ``, a digit, or a `.`/`:` between
+word characters — `rank=8`, `~/.ssh/id_ed25519`, `v1.2`, `cli.json`, `provider:model`), or is a
+product/standard name (Orange, JSON, CSV, PDF, URL, DOI, ORCID, BibTeX, LaTeX, TeX, Python, HTTP, API,
+ID, R, arXiv, OpenAlex, Crossref …). A text is a violation when any token is not allowed.
+
+* **Python** (`scripts/check_ui_strings.py`): scans the CLI/server output sinks (`state.text/note`,
+  `*.print`, `typer.echo/…`, Rich `Text/Table/Panel/Rule/Prompt`, server `message/detail/hint/title/
+  summary` dict values without a `code` key) and the core report builders (`lines/out/parts/md/buf`
+  `.append/.extend`, `fh.write`) of modules that import `t`/`error_message`. Not sinks: logging,
+  exception constructors (the catalog `errors.<code>` is shown), FastAPI/Pydantic `description/help`,
+  docstrings, `msg()/t()/label()/error_message()` args. Exception: `# i18n: allow — <reason>` on the
+  line (a pragma without a reason is itself a violation); on a function's `def` line it exempts the
+  whole function — used for English prompt-input builders (prompts are English by design, plan §5.13).
+  TeX source (`%` comments, `\section` commands) is not UI text.
+* **Web** (`orange/no-hardcoded-ui-text`, `web/eslint-rules/`): literal JSX text, literal children
+  (incl. `?:` branches and the right of `&&`/`||`) and user-visible props (`title`, `placeholder`,
+  `alt`, `label`, `aria-*`, `hint`, `legend`, `description`, `message`, `heading`, `subtitle`,
+  `caption`, `emptyText`, `valueText`). Exempt: text in `<code>/<pre>/<kbd>/<samp>/<var>` and in an
+  `aria-hidden="true"` element (decorative glyphs). Exception:
+  `// eslint-disable-next-line orange/no-hardcoded-ui-text -- <reason>`; avoid it.
+
+Prefer moving the text to the catalog over an exception. Server messages shown in the UI render the
+catalog key (`tryT('errors.'+code) ?? message`, `tryT('venues.import.'+code, params) ?? message`), not
+the server's English fallback.
 
 ## 2. Workflows (`.github/`)
 
@@ -172,6 +204,38 @@ after one repo-wide `ruff format` commit.
     there), uv `UV_VERSION` for it
     (`curl -LsSf https://astral.sh/uv/<UV_VERSION>/install.sh | sh`) and steps 3–6 as that user.
   * `web`: Node `NODE_VERSION` + pnpm from `"packageManager"` in `web/package.json` (12.18.0).
+  * `web-screens` (plan §5.13 "用伪语言构建后截图，检查中文的换行和排版"): ubuntu, 20 min. A **gating**
+    job (no `continue-on-error`). Same pinned actions as `web`; frozen install; `pnpm --dir web
+    --filter @orange/app exec playwright install --with-deps chromium` plus `fonts-wqy-zenhei` (a CJK
+    font, so the zh-CN shots are not tofu); `pnpm --dir web screens`; uploads `web/app/screens/` as the
+    artifact `web-screens` (`if: always()`, 14 days). The only new dependency is `@playwright/test`
+    (Apache-2.0, exact-pinned, ≥7 days old).
+    **Run locally:** `ORANGE_SCREENS_CHANNEL=chrome pnpm --dir web screens` uses the installed Google
+    Chrome (no browser download); without the channel it uses Playwright's bundled chromium (install
+    once with `pnpm --dir web --filter @orange/app exec playwright install chromium`). It is opt-in in
+    `scripts/check_all.sh --screens`, never part of `pnpm --dir web test` or `pytest`.
+    The spec (`web/app/e2e/screens.pw.ts`) starts the mock dev server with `VITE_ORANGE_PSEUDO=1`,
+    sets `localStorage['orange.locale']` and screenshots every top-level route plus the explore job
+    detail (`explore/J0003`) in `en-XA` and `zh-CN` at 1280×800 and 1024×768
+    (`screens/<locale>/<width>/<page>.png`). After the page settles it asserts `<html lang>` equals the
+    requested locale and, for `en-XA`, that the body actually contains `⟦` — so a reused dev server
+    started without `VITE_ORANGE_PSEUDO=1` fails loudly instead of producing English screenshots that
+    pass. `settle()` also awaits `document.fonts.ready` (the CJK font on CI). The in-page detector
+    (`web/app/e2e/detector.ts`) **fails** on: (a) horizontal page overflow
+    (`documentElement.scrollWidth > innerWidth + 1`); (b) clipped UI text — a visible
+    `button/a/label/th/summary/legend/h1-h3/[role=tab]/[role=menuitem]/nav */.badge` with hidden/clip
+    overflow-x or ellipsis (or nowrap in a hidden-overflow parent) and `scrollWidth > clientWidth + 1`,
+    unless it or an ancestor has `data-truncate-ok` (only for intentional truncation of **user data**
+    such as names, titles, paths and conversation titles — never catalog text); (c) a visible text node
+    that is a raw message key (`web.…`, `common.…`, `points.…`, …) = a missing translation.
+    **Clipping reported only on Linux is a real layout bug for Linux users: fix it (wrapping, `min-w-0`,
+    flexible widths), do not suppress it.** **Report-only** in `en-XA`: visible ASCII words (≥3 letters)
+    without pseudo accents — possible hard-coded text, but mostly fixture data. Findings go to
+    `screens/report.json` + `summary.txt`.
+    The pseudo-locale `en-XA` (`web/app/src/i18n/pseudo.ts`) is generated from `en` at run time (never a
+    committed catalog): ASCII letters → accented look-alikes, ~38 % padding, wrapped `⟦ … ⟧`; argument
+    names, `#`, plural/select keywords and tags are untouched, so it still formats with the same values.
+    It exists only with `VITE_ORANGE_PSEUDO=1`; the production build grep rejects `en-XA`.
 * **`workflows/tex-docker.yml`**: paper builds in the TeX Live Docker image (D10's second engine). Orange
   itself never pulls the image (a build only uses one that is present; the user starts the download with
   `orange component install texlive`), so the workflow does: checkout and setup-uv as in `ci.yml` (actions

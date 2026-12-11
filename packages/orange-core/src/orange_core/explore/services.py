@@ -19,7 +19,7 @@ import dataclasses
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, get_args, get_origin
 
 from pydantic import BaseModel
 
@@ -28,7 +28,9 @@ from orange_core.budget import BudgetService, MeteredRuntime, default_catalog
 from orange_core.config import AppConfig
 from orange_core.explore.direction import DirectionService
 from orange_core.explore.jobs import JobService
+from orange_core.i18n import normalize_locale
 from orange_core.literature import LiteratureHttp, LiteratureService
+from orange_core.literature.language import primary_retrieval_language
 from orange_core.models.catalog import ModelCatalog
 from orange_core.models.routing import (
     RoutePlan,
@@ -40,7 +42,7 @@ from orange_core.models.routing import (
     task_model_for,
 )
 from orange_core.points import PointService
-from orange_core.prompts import PromptRegistry, language_instruction
+from orange_core.prompts import PromptRegistry, language_instruction, retrieval_language_instruction
 from orange_core.questions import QuestionService
 from orange_core.runtime_api import AgentCall, AgentRuntime, CallAttribution, Embedder, ModelRef
 from orange_core.venues.errors import VenueNotFound
@@ -53,9 +55,11 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DEFAULT_USER_PROMPT",
+    "QUERY_FIELDS",
     "WEIGHT_PROFILE_ORDER",
     "ExploreServices",
     "build_services",
+    "query_output_fields",
     "tier_weight_profile",
 ]
 
@@ -68,6 +72,41 @@ DEFAULT_USER_PROMPT = (
 
 #: Weight profiles of :data:`orange_core.points.scoring.WEIGHT_PROFILES`, lowest bar first.
 WEIGHT_PROFILE_ORDER: tuple[str, ...] = ("entry", "standard", "top")
+
+#: Output fields that carry literature queries (the retrieval-language exception applies to them).
+QUERY_FIELDS = frozenset({"search_queries", "queries"})
+
+
+def _nested_models(annotation: Any) -> list[type[BaseModel]]:
+    """The Pydantic models inside an annotation (lists, optionals, unions included)."""
+    out: list[type[BaseModel]] = []
+    if get_origin(annotation) is not None:
+        for arg in get_args(annotation):
+            out.extend(_nested_models(arg))
+    elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        out.append(annotation)
+    return out
+
+
+def query_output_fields(output_type: type[BaseModel]) -> tuple[str, ...]:
+    """Dotted paths of the ``search_queries`` / ``queries`` fields of an output model, nested models
+    and lists included (``cards.search_queries`` of :class:`ExplorerCards`)."""
+    found: list[str] = []
+    seen: set[type] = set()
+
+    def walk(model: type[BaseModel], prefix: str) -> None:
+        if model in seen:
+            return
+        seen.add(model)
+        for name, field_info in model.model_fields.items():
+            path = f"{prefix}.{name}" if prefix else name
+            if name in QUERY_FIELDS:
+                found.append(path)
+            for nested in _nested_models(field_info.annotation):
+                walk(nested, path)
+
+    walk(output_type, "")
+    return tuple(dict.fromkeys(found))
 
 #: (evaluation system, tier) → weight profile. Plan §5.3: top venues weigh N and E, lower tiers F and V.
 _TIER_PROFILES: dict[str, dict[str, str]] = {
@@ -136,6 +175,15 @@ class ExploreServices:
     @property
     def agent_language(self) -> str:
         return self.workspace.config.locale.agent_language
+
+    @property
+    def retrieval_language(self) -> str:
+        """The derived retrieval language (plan §5.13, :mod:`orange_core.literature.language`): the
+        language of the literature queries, from the workspace's language settings and the enabled
+        sources. Durable pipelines record it in their settings step and read it from there."""
+        return primary_retrieval_language(
+            self.workspace.config.locale, getattr(self.literature, "enabled_sources", ())
+        )
 
     # --- venues -------------------------------------------------------------------------------
     def profile_for(self, target_id: str) -> str:
@@ -253,6 +301,7 @@ class ExploreServices:
         metadata: Mapping[str, Any] | None = None,
         temperature: float | None = None,
         language: str | None = None,
+        retrieval_language: str | None = None,
     ) -> AgentCall[Any]:
         """Render ``prompt_id`` with ``vars``, route ``role`` and return the :class:`AgentCall`.
 
@@ -260,15 +309,26 @@ class ExploreServices:
         instruction for the workspace's ``agent_language`` (or ``language``: the paper's
         ``paper_language`` for text that goes into a paper, plan §5.13). ``model_override`` is the
         task-level routing override (e.g. one judge of a panel).
+
+        ``retrieval_language`` (the derived language of the literature queries, recorded in a durable
+        job's settings step): when it differs from the output language and the output type has
+        ``search_queries`` / ``queries`` fields, a second instruction tells the model to write those
+        fields in the retrieval language. ``None`` adds nothing — a run recorded before the
+        retrieval language existed replays its original instructions.
         """
         rendered = self.prompts.render(prompt_id, **dict(vars))
         plan = self.route(role, model_override=model_override)
         model = plan.require_primary()
         lang = language or self.agent_language
+        instructions = rendered.text.rstrip() + "\n\n" + language_instruction(lang)
+        if retrieval_language is not None and normalize_locale(retrieval_language) != normalize_locale(lang):
+            fields = query_output_fields(output_type)
+            if fields:
+                instructions += "\n\n" + retrieval_language_instruction(retrieval_language, fields)
         return AgentCall[output_type](  # type: ignore[valid-type]
             role=role,
             prompt_ref=rendered.ref,
-            instructions=rendered.text.rstrip() + "\n\n" + language_instruction(lang),
+            instructions=instructions,
             user_prompt=user_prompt or DEFAULT_USER_PROMPT,
             output_type=output_type,
             model=model,
