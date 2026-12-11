@@ -8,6 +8,163 @@ All notable changes to Orange are listed here. The format follows
 
 ### Added
 
+- **Edit the judge panel and every role's fallbacks in the web and the CLI** (§5.7 "每个角色都可以配置后备模型",
+  §5.9, §6 M1a node 2; `docs/dev/MODEL-RUNTIME.md`, `docs/dev/ARCHITECTURE.md` §7, user guides 4.2–4.3):
+  Settings → Model routing is now editable, not a read-only view. The judge is a **panel editor**: add
+  models (duplicates ignored), remove them, and watch a live check ("N models from F families — needs at
+  least 3 models from at least 2 families"); **Save panel** stores the list as you typed it, **Clear**
+  removes it (at project scope the app panel then applies). Every other role has an **Edit fallbacks**
+  button: an ordered list you can add to, reorder and remove, with **Save** and **Clear**; a fallback equal
+  to the main model is marked "skipped", and a badge says when the effective fallbacks come from the other
+  scope. New `orange model panel [NAME] MODEL… [--clear] [--app]` (NAME defaults to `judge`) and
+  `orange model fallbacks ROLE [MODEL…] [--clear] [--app]`, with the same project/app scope rules as
+  `orange model set`. `PUT /models/routing` now validates a panel's size and family diversity
+  (`routing.check_panel`; 422 `models.panel_too_small` / `models.panel_single_family`) and stores the refs
+  as given — pinning and the project privacy check still happen at run time, and their warnings stay
+  visible. The judge takes only a panel: a single model or a fallback list for it is refused
+  (422 `models.panel_role`), a panel for a non-panel role is refused (422 `models.not_panel`, unknown role
+  `models.role_unknown`), and clearing stays allowed for any name. `GET /models/routing` reports each
+  role's own scope values (`panel`, `fallbacks_at: {app, project}`, `fallback_source`, `from_panel`).
+  en + zh-CN.
+- **Routing notes are shown to you** (§5.9 模型目录; `docs/dev/MODEL-RUNTIME.md`, user guides 4.2–4.3):
+  the per-role `warnings` the server already returned are now rendered. The web lists them under each role
+  ("Routing notes for …"): an alias with no exact snapshot (`models.pin.unpinned`), a fallback dropped by a
+  privacy mode, a panel that is too small or single-family, and a single `roles.judge` value that is
+  ignored (`models.warning.panel_role_model_ignored`) — a role left unset by an invalid panel now shows the
+  reason instead of just "not set". `models.pin.resolved` is informational, `models.pin.exact` is not shown.
+  After saving, an alias that stays unpinned also raises a warning toast. `orange model routing|set|panel|
+  fallbacks` print the same notes (yellow; `models.pin.resolved` dim). Recording is unchanged: only exact
+  snapshots are pinned, never `latest` aliases; an alias warns after saving, never before. en + zh-CN.
+- **Provider data-retention / training policy in the CLI** (§5.9 Provider 配置; user guide 4.1):
+  `orange provider list` gains a **Training use** column (whether the vendor may train on your prompts, or
+  "Runs locally" for a local runtime; `—` without a policy, and a provider that no longer points at this
+  computer shows none). `orange provider list --policy` adds one line per provider with the retention
+  statement and the source it was checked against and its date — the same rules as the web's provider note;
+  a local runtime shows the "runs on your own machine" statement instead of a "checked" line. en + zh-CN.
+- **Verification and questions in web Settings** (§5.2, §5.6, M1a node 2; user guide 12): a new
+  **Verification and questions** section edits the project's `[points]` — `verify_mode` (auto / manual),
+  `verify_depth` (quick / standard / deep, with the honest depth hint under it) and `ask_policy`
+  (balanced / strict) — through `PATCH /workspaces/{ws}/config {points}`, with a pointer to the privacy
+  modes. Previously these could only be changed in `orange.toml` or with `orange config set`. en + zh-CN.
+- **A desktop notification when a question is asked, with a real setting and toggle** (§5.6;
+  `docs/dev/PRIVACY.md`, `docs/dev/ARCHITECTURE.md`, user guides 9 and 12): `[notifications] os` is now a
+  documented `AppConfig` setting (off by default), settable with `orange config set --app notifications.os
+  true`, `PATCH /config`, or the new checkbox in web Settings → App defaults; a hand-written
+  `[notifications] os = true` keeps working. When on, the server shows one system notification per batch of
+  newly created questions (`jobs/question_notify.py`, wired into `jobs_lifespan`): the most urgent open
+  question's id and first line (blocking questions headline), how many more are waiting, and whether it
+  blocks work, in the workspace's UI locale. It is throttled to one per workspace per minute (a throttled
+  batch is dropped, not queued — the inbox and the 12-hour reminders still announce it), skips events older
+  than ten minutes so a catch-up refresh never replays old questions, and re-reads the setting for every
+  batch. The 12-hour reminder loop is unchanged. The notification stays on this computer (macOS `osascript`,
+  Linux `notify-send` with the untrusted question text HTML-escaped) and shows only the id and first line;
+  nothing leaves the computer. en + zh-CN.
+- **"Add budget and continue" in the web** (§5.9 "超支后…追加预算后继续", M1; user guides 10 and 11): a job
+  paused because its budget ran out shows a notice with **Add budget and continue**; the dialog shows the
+  job's and the project's spend vs limit, lets you pick which budget to raise (only scopes that have a
+  limit; the job preselected when it is used up), and on submit raises it (`POST …/budget/raise`, new SDK
+  `raiseBudget` / `useRaiseBudget`) and resumes the job. If the resume is refused because the other budget
+  is still used up (`jobs.budget_exhausted`), the dialog stays open with the error inline so you can raise
+  that one too. An active job with a budget has an **Add budget** button (no resume). The point page's
+  budget-paused notice gains the same button in point mode (amount in the project currency); it reports
+  whether the point continued (`resumed_points`) or its budget is still used up. en + zh-CN.
+
+- **Chat history you can reopen, and built-in skills you can override** (§6 M1 "agent 交互", §5.1,
+  §5.8 "覆盖内置 Skill", §5.17 item 9; user guides 11 and 13): past chat conversations are kept in the
+  workspace cache and listed newest first — the web chat's **Conversations** panel reopens one (its
+  messages, open AskUser questions and approval cards come back), and renames or deletes it; the URL
+  carries the thread id, so a reload reopens the same conversation, and **New conversation** keeps a
+  saved conversation's attachments (only a never-sent draft drops them). Tool calls render as
+  expandable cards (arguments and result, keys masked), and a call that starts an exploration shows a
+  live job card (phase, round, working agents, spend, open questions, a link to the exploration panel);
+  a job the chat started links back to its conversation. New `GET/PATCH/DELETE
+  /workspaces/{ws}/conversations[/{cid}]` and `orange chat list / show / rename / delete` read the same
+  sessions (questions and approvals are answered in the web chat). Built-in skills can be copied to
+  your skills or to the project (`orange skill override`, web Settings → **Skills**), where the copy
+  replaces the built-in and records the version it came from; when a later Orange version changes that
+  built-in, `orange skill diff` / **Show changes** show the differences, `orange skill check`, `orange
+  migrate` and `orange doctor` flag the copies that need review, and you follow the update (`override
+  --overwrite` / **Take the new built-in version**, always confirmed) or keep your copy (`orange skill
+  keep`); a built-in that no longer ships stays in use as your copy. Skills with scripts list their
+  files for informed consent (`orange skill confirm`, **Review scripts**), bound to the files' checksum
+  and withdrawable; Orange never runs them automatically. Hardening (§5.17): tool arguments, approval
+  messages, tool errors and conversation titles are secret-masked on the wire and on reopen (the model
+  still sees the full history); a skill folder that is a symbolic link or resolves outside its library
+  is refused, and attachment deletion never follows a link out of the workspace cache; deleting a
+  conversation while it answers is refused (409 `chat.conversation_active`), and a new run of a
+  conversation being deleted is refused (409 `chat.conversation_deleting`); the CLI escapes terminal
+  control and bidi characters in untrusted text (diffs, transcripts).
+
+- **Web page "Experiments" — the experiment data page** (§5.10 "实验数据管理界面", §6 M1b;
+  `docs/dev/COMPUTE.md` §10, user guides 11, 14.2): a new page (`/w/<ws>/runs`, navigation right after
+  "Data & figures") lists the imported runs with status, mark, main metrics, seeds, duration, cost and
+  provenance (complete / partial, the missing fields in the badge's tooltip and now also as screen-reader
+  text). Filter by experiment, research point, mark and status — the filters live in the URL, so other
+  pages link straight to them; when nothing matches, "No run matches these filters" offers **Clear
+  filters**. Tick 2–8 runs to **compare** their metrics in a table and **overlay their curves** (choose a
+  metric and, when there are several, a split; one line per run and per seed, told apart by colour *and*
+  dash pattern; optional log y; a run without that curve is listed as "no curve logged", a failed curve
+  request shows an error with retry, and series on a different x axis are listed rather than mixed onto one
+  axis). Mark a run **for paper**, **remove** its mark, or **void** it (a reason is required and voiding is
+  final — no paper can ever cite the run, and figures or tables showing it become invalid); a stale
+  revision reloads the list with a "changed meanwhile" note. **Import results…** imports a folder on the
+  computer where Orange runs (a new or existing experiment, a research point, where it ran, labels, "mark
+  for paper"); a successful import opens the new run, and an import with warnings stays open in a result
+  step that lists them in the UI language (a skipped link, a renamed file, partial provenance, dropped
+  hardware fields, truncated metrics …) with a button to open the run; the same files imported again offer
+  to open the existing run or import a second copy. The page also lists the **experiments** and the
+  **evidence ledger** (loaded when opened, "Show more" pages through it). Each run links to its **run
+  page**: facts (started / ended / duration, exit code, cost, where it ran, seeds, labels, notes, command),
+  **provenance** (each field with its value — commit and hashes shortened, the full value in the tooltip
+  and a copy button — or "missing"; a localized hardware summary; the data-manifest check), **metrics**,
+  **curves**, **ledger entries** and **files**. Run summaries now carry the recorded **cost**, and a void
+  run can still be viewed (void only forbids citing). A research point's Runs box links to the run page and
+  to Experiments filtered by the point. SDK methods for every new endpoint; texts in English and Chinese
+  (`web.runs.*`, `web.run.*`, `web.chart.*`).
+- **The evidence ledger as a workspace view, with a mark filter** (§5.10; `docs/dev/COMPUTE.md` §10):
+  `GET …/ledger` returns the ledger oldest first with each entry's run mark and citability, filtered by
+  experiment, point, run, metric, citable and now **mark** (`for_paper` / `none` / `void`), with `limit` /
+  `offset` paging. The filtering lives in core (`ExperimentService.ledger_view`) so the web and CLI share
+  it; the Experiments page's ledger section passes the page's mark filter and loads only once opened.
+- **Numbers from the ledger in the paper editor, with click-through to their source** (§5.10, §5.11, D1′
+  "论文里的数字点一下就能看到来源"; `docs/dev/WRITING.md` part 4, user guide 15.5): a read-only
+  `GET …/papers/{pid}/values` (nothing written, no event) backs a **Numbers from the ledger** panel on the
+  paper page — every value with its key (a copy button for `\ov{key}`), printed text, metric · split · seed,
+  run (a link to the run page), experiment and whether the text uses it; **Source** opens the ledger entry
+  and the run's provenance. Runs linked to the paper but excluded are listed with their reason (void, not
+  marked for paper, listed but missing), and a not-marked run can be **Mark for paper** right there — the
+  mark sends the run's current revision (fetched through the query cache), and a stale revision shows the
+  "changed meanwhile" note and refreshes the values. Keys used in the text that are no value of the paper
+  are listed as "the build stops at these keys". Every `\ov{key}` / `\ovn{key}` in a section's LaTeX is an
+  inline button (with a screen-reader description of the printed value and run) opening the same source
+  view; while the values are loading or failed it says they are unavailable rather than claiming a build
+  error. **Write orange-values.tex** regenerates the files. `run.*` events refresh the panel.
+- **Review someone else's manuscript from the web, with an uploaded PDF** (§5.12, §5.17;
+  `docs/dev/WRITING.md` part 3 §6, user guide 15.4): a **Review someone else's manuscript** button on the
+  Papers page opens the same local-model review as `orange paper review-external`. The publishers' warning
+  is shown first and cannot be dismissed; the reviewer models and where each runs come from a new preflight
+  (`GET …/papers:review-external`), and a remote primary model needs an explicit per-run confirmation
+  (nothing is remembered). The manuscript is a PDF picked in the browser (≤ 10 MB, sent as base64) or an
+  absolute path on this computer; the result shows the counts, hidden-text report, language, models used,
+  results folder and items. en + zh-CN.
+- **Preview the built PDF in the browser** (D4; `docs/dev/WRITING.md` part 4, user guide 15.5): the build
+  box's **Preview PDF** shows the PDF in the browser's own viewer in a same-origin iframe
+  (`GET …/papers/{pid}/pdf?inline=true`: inline disposition, `X-Frame-Options: SAMEORIGIN`,
+  `frame-ancestors 'self'`, `nosniff`, `no-store` — no `sandbox`, no `object-src`; the app's HTML CSP is
+  unchanged), next to **Open in a new tab** and the download link. No PDF.js or CodeMirror dependency.
+
+- **Event payload models, exported JSON Schemas and generated web types** (§3, §5.19,
+  ARCHITECTURE §4/§7): every event type's `data` now has a Pydantic model (the Python source of truth)
+  registered in `orange_core.events.payloads`. `scripts/export_schemas.py` exports them to
+  `schemas/events/` (envelope + one file per type), `schemas/config/` (`orange.toml`, `config.toml`) and
+  `schemas/kb/` (`kbpack.toml`, `kb.lock.json`), plus a sorted `schemas/index.json`; each file kind carries
+  its `schema_version`. `web/sdk/src/events.generated.ts` is generated from those schemas (`KNOWN_EVENT_TYPES`
+  is the generated `EVENT_TYPES`), and `export_schemas.py --check` fails when model, schema or TS drift.
+  `ORANGE_STRICT_EVENT_PAYLOADS=1` (set in tests) makes `EventStore.append` validate every payload.
+- **`migrations/README.md`** (§5.15, §5.19): the top-level migrations folder documents the
+  workspace format version, the per-file version constants and schemas, the forward-only / backup-first /
+  dry-run-on-a-copy rules (the event log is never rewritten), and the step table.
+
 - **Real-model evals in CI, blind review and the venue-tier runner** (plan §5.14; `docs/dev/CI.md`, `evals/README.md`):
   the nightly real-model smoke (`.github/scripts/nightly_smoke.py`) drives `orange` end to end with the cheapest
   models that meet the judge-panel rule, records the real cost even when a step fails, and runs under the monthly
@@ -926,6 +1083,29 @@ All notable changes to Orange are listed here. The format follows
 
 ### Changed
 
+- **Honest verification-depth hints; the GPU-hour field is removed** (§5.2, §5.5 after the 2026-11-28
+  decision; `docs/dev/EXPLORE-PIPELINE.md` §3, user guide 7): the depth hints now say what the depths really
+  do — quick = a wider literature scan, novelty re-check and reasoning verification by two judge-panel
+  families, venue assessment until one target meets the save rule; standard = the same for now (Orange
+  cannot run experiments yet, so it verifies by reasoning and records `mve_fallback_reasoning`); deep = a
+  third family verifies the reasoning and every target gets a venue assessment with extra judge models (no
+  seeds, no ablations). The web exploration dialog's GPU-hour field is gone (nothing read
+  `ExploreParams.gpu_hours`); `orange explore start --gpu-hours` is hidden but still accepted for old
+  scripts, and its help says it is not used yet. The server keeps accepting the parameter. en + zh-CN.
+- **The judge always uses its panel** (§5.7): `resolve_all` now reports the configured `[models.panels]`
+  entry for a panel role even when a single `roles.judge` value is set; the single value is ignored (no code
+  path used it) and reported as `models.warning.panel_role_model_ignored`, with a **Remove** button in the
+  web. The unset hints for panel roles point to Settings → Model routing or `orange model panel …` instead
+  of a `config.toml` line. `orange config set --app models.panels.judge '[…]'` still works as an alternative.
+
+- **A workspace written by a newer Orange opens read-only** (§5.19): not only a newer
+  `orange.toml` `schema_version` but also a newer event-log envelope `v` switches the workspace to read-only
+  (`Workspace.read_only_reason` `schema`/`events`), on open and live while it is open. `orange doctor`
+  (CLI and server) reports it (`doctor.events_newer` / `doctor.schema_newer`) and tells the user to upgrade;
+  `orange import` refuses an archive whose log is newer (`import.newer_events`) and `orange migrate` refuses
+  such a workspace. `write_kb_lock` never downgrades a newer `kb.lock.json`. The web mocks emit events typed
+  against the generated contract.
+
 - **The installer puts Orange into `~/.orange/runtime/env` and checks every package's hash** (§5.15,
   §5.16, §7; `packaging/README.md` §2.3 and §3, user guide 1): a release now carries `requirements.txt`
   (every third-party package of `uv.lock` with its sha256) and its own `install.sh`, and
@@ -1038,6 +1218,28 @@ All notable changes to Orange are listed here. The format follows
   (0.1.0: 1/6) — six non-blind cards, so still no basis for a gate decision. No code changed.
 
 ### Fixed
+
+- **Write-job receipt on machines without TeX** (`docs/dev/WRITING.md`, user guides 14): the "build attempted"
+  criterion now counts only a build this job recorded (a build from before the job no longer counts), and reads
+  "not applicable — no TeX installed" when no TeX engine was found, instead of failing the receipt. The web job panel
+  and `orange` show the reason.
+- **Docker TeX builds with biber** (`docs/dev/WRITING.md`, `docs/dev/CI.md`): the build sandbox now mounts `/tmp` as
+  an executable tmpfs (`rw,exec,nosuid,nodev`, 256 MB) with `TMPDIR=/tmp`, so biber can unpack its libraries; every
+  other sandbox flag is unchanged. A failed build now reports the last lines of the engine's output, and the
+  `tex-docker` workflow uploads the build folders when it fails.
+
+- **The external-review upload never follows a planted link and cleans up stale copies** (§5.17;
+  `docs/dev/WRITING.md` part 3 §6): the temporary folder chain
+  (`<home>/reviews/external/.incoming/<random>/`) is checked for links *before* anything is created and each
+  missing level is made `0700` (the file `0600`, `O_CREAT | O_EXCL | O_NOFOLLOW`); a link at `reviews` or
+  `reviews/external` is refused (`papers.file_link`) with nothing created at its target. Copies older than
+  six hours (a crashed review) are removed before a new upload — links and files unlinked, real folders
+  removed, never following links — so someone else's manuscript does not stay on disk; a younger entry (a
+  review still running) is kept. The upload is still deleted after the review, also on refusal or failure.
+- **Per-item blocker acceptance and the start dialog's data** (§5.12; `docs/dev/WRITING.md` part 4): the
+  self-check acceptance lists each open blocker with a tick box (all ticked by default) and sends only the
+  ticked ids; **Start a paper** has a collapsed "Experiments and runs this paper uses" part (the for-paper
+  runs of the chosen points and experiments are used, an unmarked run only when ticked, a void run never).
 
 - **API usage units** (§5.9): the APIs page showed OpenAlex's request count against its daily *credit*
   limit ("12/100000"). It now shows requests as requests and OpenAlex's credits used / left / limit
