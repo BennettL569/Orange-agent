@@ -634,7 +634,8 @@ the files a TeX pass wrote into `build/` without a refused suffix (a CMap, a fon
 pass or xdvipdfmx may read. Docker builds are confined by the container instead (only `build/` is
 mounted) and are not checked (`record_dir` is `None`; `test_docker_builds_are_confined_not_recorded`).
 An OS sandbox for local TeX (sandbox-exec, bubblewrap, Landlock) would make the barrier preventive; it
-is not built (open item).
+is not planned (decided 2026-12-12: sandbox-exec is deprecated on macOS and each platform would need its
+own; a build that must be confined uses the Docker engine).
 
 The trees differ by installation. MacTeX (TeX Live 2026 on the development Mac): `/usr/local/texlive/2026`
 and its `texmf-dist`, `texmf-var`, `texmf-config`, `bin/universal-darwin` (`$TEXMFCNF` holds the
@@ -1975,5 +1976,5 @@ Not built: editing `paper.toml` or section files in the browser (use an editor; 
 user's), a restore point taken before a writing job replaces section files (the dialog warns; the git
 snapshots of §2 are taken after a job ends and on status changes, so a hand edit made since the last
 snapshot is only in the file the job rewrites from), and clicking numbers **inside the PDF itself** —
-that needs a PDF.js text layer (i.e. a dependency); the click-through is from the LaTeX source and the
-values panel instead.
+that needs a PDF.js text layer, a dependency Orange does not add (decided 2026-12-12: the preview stays the
+browser's own viewer); the click-through is from the LaTeX source and the values panel instead.

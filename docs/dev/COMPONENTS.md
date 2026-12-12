@@ -345,7 +345,8 @@ regeneration show as `outdated` until `orange component install <id>` re-syncs t
   with few or no MinerU pages (all of them guarded: MinerU is not run and `pdf_tier1_failed` is
   recorded; only the log says why). Relaxing this — guarding only the figure's own page, or trusting
   MinerU's image regions — would weaken the hidden-text guarantee (plan §5.17 item 7) and needs the
-  per-page reasons the visible-text report does not keep yet; it is left for a deliberate decision.
+  per-page reasons the visible-text report does not keep yet. Decided 2026-12-12: the guard stays as strict as
+  it is (a trimmed figure protects its page and both neighbours).
 * **MinerU's models are hashed at install only.** MinerU chooses its own model files, so Orange records
   their SHA-256 in `component.json` but cannot compare them with a pinned value.
 * **torch on Linux is large.** On Linux x86_64 the locks include torch's CUDA wheels, several GB that

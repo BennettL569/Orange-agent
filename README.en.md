@@ -101,7 +101,6 @@ The step-by-step tutorial is the [user guide](docs/user-guide/en.md).
 **Known open items**:
 
 - The OpenAlex source ids of NeurIPS and ICLR await confirmation.
-- In the browser PDF preview, clicking a number does not yet jump through the PDF text layer.
 
 Quality gates: about 7,700 automated Python tests plus the web tests; CI on ubuntu and macOS; offline eval gates on every PR that touches prompts or scoring; hard-coded UI string checks and pseudo-locale layout screenshots; real-model evals in CI run only when the owner has set the API-key secrets.
 

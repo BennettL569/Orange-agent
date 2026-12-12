@@ -2233,7 +2233,7 @@ checklist is not shown as passed and the writing job cannot be started until the
 
 The page does not edit `paper.toml` or the sections (use your editor) and does not export LaTeX sources.
 Reviewing someone else's manuscript is on the **Papers** page (15.4). Clicking numbers inside the PDF
-itself is not built (it needs a PDF text layer); the click-through is from the LaTeX source and the
+itself is not offered (it would need a PDF text layer and an extra component); the click-through is from the LaTeX source and the
 **Numbers from the ledger** panel.
 
 ### 15.6 The reference library
