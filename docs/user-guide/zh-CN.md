@@ -682,8 +682,8 @@ orange explore start --hours 2 --budget 30 --max-rounds 10 --depth quick --follo
 
 - `quick`：扩展文献检索、新颖性复核，再由 2 个家族的模型做推理验证。所有家族都通过才算“已验证（推理）”，
   意见分歧则为“不确定”。期刊评估按目标优先级逐个进行，任一目标满足保存规则就停止。
-- `standard`：目前和 quick 相同。Orange 还不能运行实验，所以和 quick 一样用推理验证，并记录原因
-  `mve_fallback_reasoning`。
+- `standard`：和 quick 相同。Orange 不运行实验，所以同样用推理验证，并记录原因 `mve_fallback_reasoning`。
+  要得到实验证据，请自己跑实验，再导入结果（第 14.2 节）。
 - `deep`：推理验证用 3 个家族；**每个**目标都做期刊评估，并加入额外的评审模型。
 
 控制探索：
@@ -1251,7 +1251,7 @@ uv run --with pypdfium2 --with pdfminer.six python scripts/bench_pdf_parsers.py 
 
 ## 14. 计算服务器与实验结果
 
-Orange 现在还不会自己运行实验（这个功能在计划中）。它已经能做的是：记住你用来计算的服务器，检查能不能连上，
+Orange 不运行实验，这是设计决定：实验由你在自己的电脑或服务器上跑。Orange 负责的是：记住你用来计算的服务器，检查能不能连上，
 并把你在那里算好的结果连同来源信息导入项目，写进证据账本（`results/ledger.jsonl`），以后论文里的数字都从这个
 账本引用。
 

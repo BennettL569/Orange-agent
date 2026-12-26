@@ -1,7 +1,7 @@
 """Compute servers and runs: ``orange compute list|add|remove|test|default`` and
 ``orange run import|list|show|mark`` (plan §5.10). Everything goes through the HTTP SDK.
 
-Orange does not run experiments itself yet: ``compute`` registers the servers you run computations
+Orange does not run experiments itself: ``compute`` registers the servers you run computations
 on (and checks that Orange can reach them over SSH), and ``run import`` brings in results computed
 there — ``run.json``, ``metrics.jsonl``, ``stdout.log`` and artifacts — into the evidence ledger.
 """

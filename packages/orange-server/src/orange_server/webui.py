@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import html
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -22,7 +23,7 @@ from starlette.routing import Match
 
 from orange_server.errors import error_response
 
-__all__ = ["missing_page", "pick_locale", "web_router"]
+__all__ = ["build_outdated", "missing_page", "pick_locale", "web_router"]
 
 _INDEX = "index.html"
 _IMMUTABLE = "public, max-age=31536000, immutable"
@@ -41,6 +42,28 @@ def pick_locale(accept_language: str | None, default: str = "en") -> str:
         if loc in ("en", "zh-CN"):
             return loc
     return default
+
+
+def build_outdated(web_root: Path) -> bool:
+    """True when ``web_root`` is the build of a source checkout and a web source or message catalog changed
+    after it (tests excluded). An installed Orange has no sources next to it: always ``False``."""
+    try:
+        repo = web_root.resolve().parents[4]  # <repo>/packages/orange-server/src/orange_server/static
+        built = (web_root / _INDEX).stat().st_mtime
+    except (IndexError, OSError):
+        return False
+    if not (repo / "web" / "app" / "src").is_dir():
+        return False
+    for source in (repo / "web" / "app" / "src", repo / "web" / "sdk" / "src", repo / "content" / "locales"):
+        for folder, dirs, files in os.walk(source):
+            dirs[:] = [d for d in dirs if d != "__tests__"]
+            for name in files:
+                try:
+                    if os.stat(os.path.join(folder, name)).st_mtime > built:
+                        return True
+                except OSError:
+                    continue
+    return False
 
 
 def missing_page(locale: str) -> str:

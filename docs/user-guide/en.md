@@ -793,8 +793,9 @@ Verification depth:
   model families. If all families pass, the point is "verified (reasoning)"; if they disagree, it is
   "inconclusive". Venue assessment goes through the targets by priority and stops as soon as one
   target satisfies the save rule.
-- `standard`: the same as quick for now. Orange cannot run experiments yet, so it verifies by
-  reasoning like quick and records the reason `mve_fallback_reasoning`.
+- `standard`: the same as quick. Orange does not run experiments, so it verifies by reasoning like
+  quick and records the reason `mve_fallback_reasoning`. For experimental evidence, run the experiment
+  yourself and import the results (section 14.2).
 - `deep`: reasoning verification by three families; venue assessment for **every** target, with
   extra judge models.
 
@@ -1521,8 +1522,8 @@ and without `--no-network`. Method and our results on 10 arXiv papers: `docs/dev
 
 ## 14. Compute servers and experiment results
 
-Orange does not run experiments by itself yet (that is planned). What it already does: it knows the
-servers you compute on, checks that it can reach them, and imports the results you computed there
+Orange does not run experiments. This is a design decision: you run them on your own computer or
+servers. What Orange does: it knows the servers you compute on, checks that it can reach them, and imports the results you computed there
 into the project, with their provenance, into the evidence ledger (`results/ledger.jsonl`) that
 papers will cite from.
 

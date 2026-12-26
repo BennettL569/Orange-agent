@@ -1822,7 +1822,7 @@ export interface ComputeBackend {
   builtin: boolean;
   configured: boolean;
   kind_available?: boolean;
-  /** `planned`: Orange does not run experiments there yet (results are imported). */
+  /** `planned`: Orange does not run experiments there (results are imported; the value name is historical). */
   execution: 'planned' | 'available';
   /** The project's `[executors] default` (only when listed with a workspace). */
   is_default: boolean;

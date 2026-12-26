@@ -9,7 +9,7 @@ describe('compute servers (settings)', () => {
   it('lists this computer and the SSH server, tests them and shows what they have', async () => {
     const { user, backend } = renderApp(wsPath('/settings'));
     const section = await screen.findByRole('region', { name: 'Compute servers' });
-    expect(within(section).getByText(/does not run experiments on them yet/)).toBeTruthy();
+    expect(within(section).getByText(/does not run experiments on them\./)).toBeTruthy();
     const local = (await within(section).findByText('This computer', { selector: 'th *, th' })).closest('tr')!;
     expect(within(local).getByText('Project default')).toBeTruthy();
     expect(within(local).queryByRole('button', { name: /Remove/ })).toBeNull(); // built in

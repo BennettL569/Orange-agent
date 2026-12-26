@@ -71,7 +71,7 @@ class BackendView(BaseModel):
     kind_available: bool = True
     """False when the kind's plugin is not installed / failed to load."""
     execution: str = "planned"
-    """``planned``: Orange does not run experiments on it yet (import results instead)."""
+    """``planned``: Orange does not run experiments on it (import results instead; the value name is historical)."""
     is_default: bool = False
     """The project's ``[executors] default`` (only when a project is given)."""
     extra: dict[str, Any] = Field(default_factory=dict)

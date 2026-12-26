@@ -153,7 +153,7 @@
   "explore.reason.passed": "所有检查都通过了",
   "explore.reason.upgrade_experiment_missing": "没有给出升级为实验验证所需的实验",
   "explore.reason.venue_assessment_failed": "期刊/会议适配评估失败",
-  "explore.reason.mve_fallback_reasoning": "按推理验证（实验验证会在后续版本提供）",
+  "explore.reason.mve_fallback_reasoning": "按推理验证（Orange 不运行实验；你可以导入自己跑出的结果作为实验证据）",
   "explore.scrubbed_reference": "[已删除未经核实的引用]",
   "explore.phase.outlining": "拟定大纲",
   "explore.phase.drafting": "撰写章节",

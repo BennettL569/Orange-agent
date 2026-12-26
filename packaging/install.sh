@@ -604,10 +604,21 @@ copy_wheels() { # copy_wheels DIR -> $RUNTIME_DIR/wheels/<version>: the five whe
   rm -rf "$tmp"
 }
 
+newer_web_source() { # newer_web_source DIR -> one web source or message catalog changed after the last web build
+  build="$1/packages/orange-server/src/orange_server/static/index.html"
+  for dir in "$1/web/app/src" "$1/web/sdk/src" "$1/content/locales"; do
+    [ -d "$dir" ] || continue
+    find "$dir" -name __tests__ -prune -o -type f -newer "$build" -print
+  done | head -n 1
+}
+
 build_from_checkout() { # build_from_checkout DIR -> wheels + requirements in a temporary folder, then copy_wheels
   if [ ! -f "$1/packages/orange-server/src/orange_server/static/index.html" ]; then
     msg "Note: this checkout has no web build, so the web board will show a 'not built' page. Run scripts/build_web.sh in it first (needs pnpm) if you want the web UI." \
       "注意：该源码目录还没有构建 Web 界面，安装后网页看板会显示「尚未构建」。如需 Web 界面，请先在源码目录运行 scripts/build_web.sh（需要 pnpm）。"
+  elif [ -n "$(newer_web_source "$1")" ]; then
+    msg "Note: the web build in this checkout is older than its web sources, so the installed web UI would lack recent changes. Run scripts/build_web.sh in it first (needs pnpm)." \
+      "注意：该源码目录里的 Web 界面构建得比源码早，安装后的网页会缺少最近的改动。请先在源码目录运行 scripts/build_web.sh（需要 pnpm）。"
   fi
   info "Building the Orange wheels from ${1}" "正在从 ${1} 构建 Orange wheel"
   if [ "$dry_run" = 1 ]; then
