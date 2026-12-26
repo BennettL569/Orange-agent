@@ -247,9 +247,14 @@ class VenueTierPoint(_Model):
 
 
 class VenueTierSource(_Model):
-    """Bibliographic facts for identification and human review; never shown to the system under test."""
+    """Bibliographic facts for identification and human review; never shown to the system under test.
 
-    key: str = Field(pattern=r"^(openreview:[A-Za-z0-9_-]+|doi:10\.\S+)$")
+    ``key`` is ``openreview:<forum>`` (OpenReview items), ``doi:10.…`` or ``openalex:W…`` (CCF items).
+    The OpenAlex scheme lets a CCF item be keyed by the work id it was built from when the paper has
+    no DOI (e.g. NeurIPS / ICML / PMLR proceedings); ``verify`` matches it against the OpenAlex cache.
+    """
+
+    key: str = Field(pattern=r"^(openreview:[A-Za-z0-9_-]+|doi:10\.\S+|openalex:W\d+)$")
     title: str
     year: int = Field(ge=1900, le=2100)
     venue: str
@@ -280,6 +285,9 @@ class VenueTierItem(_Item):
     ccf_tier: Literal["A", "B", "C"] | None = None
     ccf_edition: str | None = None
     dblp_venue: str | None = None
+    """The venue's dblp stream key (e.g. ``conf/aaai``). For OpenAlex-sourced items this is the key
+    from the official CCF list's URL column (a fact of the list, not a dblp API lookup); ``verify``
+    checks it against the tier confirmation."""
 
     @model_validator(mode="after")
     def _labels_match_kind(self) -> VenueTierItem:

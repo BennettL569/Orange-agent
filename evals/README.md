@@ -8,7 +8,7 @@ traffic that lets the literature-dependent sets run offline in CI.
 evals/
 ├─ run.py                     entry point (puts evals/ on sys.path, calls orange_evals.cli)
 ├─ blind_review.py            entry point of the monthly human blind review (orange_evals.blind_review)
-├─ build_venue_tier.py        dev tool: fetch the venue-tier gold set from OpenReview / dblp (network)
+├─ build_venue_tier.py        dev tool: fetch the venue-tier gold set from OpenReview / dblp / OpenAlex (network)
 ├─ diagnose_novelty.py        novelty retrieval diagnosis (raw recordings outside the repository)
 ├─ replay_equivalence.py      does a sanitised fixture replay the live ranking? (raw recordings)
 ├─ rebuild_fixture.py         rebuild a committed fixture with the current sanitising rules
@@ -210,7 +210,7 @@ every dblp keyword search timed out after ~2 min of retries). Pause between reco
 | `score-stability` | 5 cards × 3 wordings × the judge panel | **max_std_N**, **max_std_F** (wording), **max_model_std_N**, **max_model_std_F** (model); means, other dimensions | every card ≤ 0.7 | yes |
 | `provenance` | 8 papers written by the writing job (types × languages; 2 with a hostile section writer) | **unsourced_numbers** = numbers in the printed text (PDF) that are no ledger value + lint-numbers findings; papers, sections, values used, citations, to-do markers, constructs neutralized, sections replaced, PDFs built | 0 | no (rule-based: the job's checks decide what is saved) |
 | `provenance-review` (v0, 2026-12-04) | 4 papers written by the writing job, then reviewed and revised by the review job (en + zh-CN; 2 with a hostile reviser) | **unsourced_numbers** after the revisions (same two detectors, on the PDF built after the last revision); sections revised / rejected, papers not revised (a failed unit), review rounds | 0 | no (rule-based: revisions pass the writing gates) |
-| `venue-tier` | 24 OpenReview (12 accept / 12 reject) + 18 CCF (6 per tier) — **not built yet** (builder needs OpenReview/dblp access; a synthetic test fixture stands in) | decision accuracy / balanced accuracy, Spearman with human ratings, tier accuracy / within-one, out-of-scope rate | **baseline only** (先只记录基线) | yes |
+| `venue-tier` | 18 CCF (6 per tier A/B/C) **built from OpenAlex 2026-12-11**; 24 OpenReview (12 accept / 12 reject) still pending (needs a logged-in OpenReview session). CCF-only v0: OpenReview metrics `null` (n=0) | decision accuracy / balanced accuracy, Spearman with human ratings, tier accuracy / within-one, out-of-scope rate | **baseline only** (先只记录基线) | yes |
 
 The thresholds live in `orange_evals/gates.py` and are the plan's **initial** gates
 ("M0 之后校准"); recalibrate them after the M0 decision meeting in one reviewed change to `GATES`
@@ -290,20 +290,38 @@ item too, as information.
 (decisions, ratings, tiers); the `point` texts are paraphrases written for Orange, never the paper's
 title or abstract (`tests/test_no_leakage.py` checks no point field contains the source title).
 
-**Building it.** `evals/build_venue_tier.py fetch` pulls candidates from the public OpenReview API v2
-(submissions, decisions, review ratings) and dblp (CC0 metadata), abstracts via OpenAlex/Crossref, into
-the gitignored cache `evals/.cache/venue-tier/`; `verify` checks every item against the cache. Write the
-`point` paraphrases from the cached abstracts and **confirm every CCF tier against the official CCF list
-text** before writing an item. The builder is a dev tool (stdlib urllib, polite `orange-evals`
-User-Agent), never imported by tests.
+**Building it.** `evals/build_venue_tier.py fetch` pulls candidates into the gitignored cache
+`evals/.cache/venue-tier/`: the public OpenReview API v2 (submissions, decisions, review ratings) for the
+OpenReview half, and — for the CCF half — dblp (CC0 metadata) with an **OpenAlex fallback** used
+automatically when dblp answers with something that is not JSON (a bot challenge) or is unreachable
+(`--ccf-source openalex` forces it). Each CCF venue is resolved to a **fixed, hand-checked OpenAlex source
+id** (`OPENALEX_SOURCES`), never a fuzzy name match at run time; a handful of recent works with abstracts
+(`abstract_inverted_index`, rebuilt to text) are cached per venue. `fetch` also downloads the **official
+CCF list PDF** and confirms every candidate's tier against its AI-category conference rows, reusing
+`orange_core.venues.ccf` (pinned 7th-edition-2026 URL + SHA-256, the PDF parser); the confirmation (file +
+edition + sha256 + matching row) is cached in `ccf-tier-confirmation.json`. The cached `ccf-category.html`
+is only an index page and does not name the venues. `verify` checks every item against the cache (CCF
+items: key, title, year, venue, tier confirmation, and that the `point` is a paraphrase — no copied title,
+no 8+ consecutive words of the abstract). Write the `point` paraphrases from the cached abstracts. The
+builder is a dev tool (HTTP via stdlib urllib, polite `orange-evals` User-Agent, requests paced ≥ 0.2 s,
+429 backoff); tests import only its offline parts (the source map and pure helpers), never the network
+functions.
 
-**State: not built yet.** The OpenReview API and dblp were unreachable from the development environment
-(bot challenges), so no real `datasets/venue-tier.v0.jsonl` is committed. The item model, runner, builder
-and a clearly synthetic fixture (`tests/fixtures/venue-tier/`, tests only) ship now; `evals/run.py all`
-includes venue-tier as **skipped** until the gold set is built. **Remaining owner step:** run the builder
-with network access, write the paraphrases, confirm the CCF tiers, commit the dataset; the weekly real
-run then records the first real baseline (needs the owner's keys). The demo runtime runs the set offline
-and deterministically once the dataset exists (scripted `venue_assessor.*`).
+**State: CCF half built (2026-12-11); OpenReview half pending.** OpenReview (403 ChallengeRequiredError)
+and dblp (Anubis bot challenge, HTML instead of JSON) are blocked from the development environment, but
+OpenAlex (CC0) is reachable without a key. The committed `datasets/venue-tier.v0.jsonl` therefore holds
+the **18 CCF items only** (6 per tier A/B/C, one per venue, recent full papers, varied topics), built from
+OpenAlex with tiers confirmed against the official CCF list PDF (7th edition, 2026, AI category). The 7th
+edition moved IJCAI from A to B; ECAI / ECCV / ICPR were dropped (their OpenAlex sources hold no 2024–2026
+works) and replaced by same-tier alternates (ICCV A; NAACL, ICAPS B; GECCO C). A **CCF-only v0 set is
+valid**: the loader and runner accept it and the OpenReview metrics (`decision_accuracy`,
+`decision_balanced_accuracy`, `spearman_human`) report `null` with `n_openreview = 0`. The item model's
+`VenueTierSource.key` accepts `openalex:W…` so a CCF item can be keyed by the work it was built from when
+the paper has no DOI. `evals/run.py all` now **runs** venue-tier (demo offline and deterministically;
+real when `venue_assessor` is routed), and the weekly real run records the CCF tier baseline.
+**Remaining owner step:** build the OpenReview half with a logged-in OpenReview session (24 ICLR items,
+12 accept / 12 reject), then the weekly run records the full baseline (needs the owner's keys). The
+committed synthetic fixture (`tests/fixtures/venue-tier/`, tests only) still stands in for unit tests.
 
 ### v0 baseline (2026-11-28, orange-core 0.1.0)
 
@@ -657,8 +675,9 @@ The demo gate does not evaluate prompts; this job does (plan §5.14 回归门禁
 ### Not automated yet
 
 * Re-record fixtures monthly, or `--record-missing` when replay reports fixture misses.
-* Build the venue-tier gold set (`evals/build_venue_tier.py`, needs OpenReview/dblp access) and record
-  its first real baseline in the weekly run (needs the owner's keys).
+* Build the venue-tier **OpenReview half** (`evals/build_venue_tier.py`, needs a logged-in OpenReview
+  session); the CCF half is built from OpenAlex (2026-12-11). Record the first full real baseline in the
+  weekly run (needs the owner's keys).
 
 **Merge rule**: the PR may not merge if an enforced gate gets worse than on the base — the offline
 demo gate (rule-based metrics) or, for prompt / Skill / scoring / model-default changes, the real-model
@@ -825,11 +844,14 @@ run of two items where TeX is installed).
   year, venue) for identification; no abstracts or other text are copied.
 * Fixtures are API responses of OpenAlex (CC0 data), Crossref (metadata, no abstracts or reference
   lists kept), arXiv (metadata; abstracts removed) and dblp (CC0), sanitised as described above.
-* **venue-tier** (when built): OpenReview decisions and reviewer ratings are facts (the venue's content
-  licence as stated on OpenReview); dblp metadata is CC0 1.0; CCF tier assignments are facts of the CCF
-  list (edition 2022, confirmed against the official list text). The `point` texts are paraphrases
-  written for Orange under the repository licence (CC0-1.0); no title or abstract is copied. The
-  committed synthetic test fixture (`tests/fixtures/venue-tier/`) is invented test data, not real papers.
+* **venue-tier** (CCF half built 2026-12-11; OpenReview half pending): the CCF items' bibliographic
+  metadata and abstracts come from **OpenAlex (CC0-1.0)**; CCF tier assignments are facts of the official
+  CCF list (**7th edition, 2026**, AI category), confirmed against the official PDF (downloaded by the
+  user, not redistributed) via `orange_core.venues.ccf`. OpenReview decisions and reviewer ratings (when
+  that half is built) are facts under the venue's content licence as stated on OpenReview; dblp metadata
+  is CC0 1.0. The `point` texts are paraphrases written for Orange under the repository licence
+  (CC0-1.0); no title or abstract is copied. The committed synthetic test fixture
+  (`tests/fixtures/venue-tier/`) is invented test data, not real papers.
 * Fabricated references (`label: fake`) are invented and must never be cited. Some of them carry
   **real researchers' names**, because they imitate a mis-citation of a real paper:
   `doi_wrong_title` / `arxiv_wrong_title` (cf-fake-018 to -024: an invented title on the real

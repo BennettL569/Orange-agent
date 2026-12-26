@@ -444,7 +444,12 @@ the server's English fallback.
   `ORANGE_EVALS_PR_RUN_ESTIMATE_CNY` (PR, 15). PR-gate variables: `ORANGE_EVALS_PR_SETS`,
   `ORANGE_EVALS_PR_LIMIT` (8), `ORANGE_EVALS_PR_TOLERANCE` (0.15), `ORANGE_EVALS_PR_GATE_REQUIRED`
   (`true`, case-insensitive, enables strict mode; any other value or none = non-strict).
-  venue-tier joins the weekly run once its gold set is committed. The guard charges a run without a
+  venue-tier now joins the weekly run: its gold set is committed (the CCF half, 2026-12-11), so
+  `evals/run.py all` includes it. It runs when `venue_assessor` is routed in `ORANGE_EVALS_CONFIG_TOML`
+  (a weekly role; if unrouted the preflight warns and the harness skips the set) and records the CCF
+  tier baseline. Its OpenReview half is still pending (needs a logged-in OpenReview session), so the
+  OpenReview metrics are `null` with `n_openreview = 0` until that half is built; the set is baseline
+  only, so it never blocks the run. The guard charges a run without a
   ledger the larger of the estimate and the month's most expensive measured weekly run, so the estimate
   only needs raising if the first real weekly ledger shows a cost above `ORANGE_EVALS_RUN_ESTIMATE_CNY`
   (the default 30 stays).
