@@ -471,7 +471,6 @@
   "web.settings.updates.remind": "有新版本时提醒我",
   "web.settings.updates.remind_hint": "在本页面顶部显示提示，并在 CLI 命令结束后显示一行提示；同一版本每天最多一次。",
   "web.settings.updates.saved": "更新设置已保存。",
-  "web.settings.budget.contract_approval_over": "实验契约超过此金额需审批（{currency}）",
   "web.settings.budget.currency": "币种",
   "web.settings.budget.currency.cny": "人民币（¥）",
   "web.settings.budget.currency.usd": "美元（$）",

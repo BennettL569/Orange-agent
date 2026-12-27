@@ -55,6 +55,7 @@ from orange_core.compute.manage import (
 )
 from orange_core.compute.record import (
     PROVENANCE_FIELDS,
+    RETIRED_PROVENANCE_FIELDS,
     RUN_RECORD_VERSION,
     BackendRef,
     FileEntry,
@@ -64,6 +65,7 @@ from orange_core.compute.record import (
     RunCost,
     RunRecord,
     RunSource,
+    current_provenance,
     missing_provenance,
     status_from_exit_code,
 )
@@ -95,6 +97,7 @@ __all__ = [
     "IMPORT_COMMAND",
     "LOCAL_BACKEND_ID",
     "PROVENANCE_FIELDS",
+    "RETIRED_PROVENANCE_FIELDS",
     "RUN_RECORD_VERSION",
     "RUN_SPEC_VERSION",
     "BackendCapabilities",
@@ -141,6 +144,7 @@ __all__ = [
     "check_workspace_path",
     "classify_ssh_failure",
     "create_backend",
+    "current_provenance",
     "get_backend",
     "known_backend_ids",
     "list_backends",

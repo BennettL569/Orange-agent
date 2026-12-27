@@ -658,6 +658,7 @@ function warningText(w: string, tr: Translator): string {
   if (w.startsWith('metrics_skipped:')) return t('web.runs.import.warning.metrics_skipped', { count: w.slice('metrics_skipped:'.length) });
   if (w.startsWith('duplicate_of:')) return t('web.runs.import.warning.duplicate_of', { run: w.slice('duplicate_of:'.length) });
   if (w.startsWith('renamed:')) return t('web.runs.import.warning.renamed', { path: w.slice('renamed:'.length) });
+  if (w.startsWith('env_lock_detected:')) return t('web.runs.import.warning.env_lock_detected', { path: w.slice('env_lock_detected:'.length) });
   if (w.startsWith('invalid_field:')) return label(`compute.provenance.field.${w.slice('invalid_field:'.length)}`);
   // symlink_skipped / dir_skipped / special_file_skipped / unsafe_name_skipped: the data catalog's helper
   const dataWarning = dataWarningText(tr, w);

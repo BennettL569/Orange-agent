@@ -34,7 +34,7 @@ RUN = {
     "status": "succeeded",
     "exit_code": 0,
     "provenance": "partial",
-    "missing_provenance": ["contract_sha256", "git_dirty"],
+    "missing_provenance": ["git_commit", "git_dirty"],
     "mark": "for_paper",
     "metrics": {"acc": 0.75, "loss": 0.2},
     "seeds": {"seed": 1},
@@ -209,7 +209,7 @@ def test_run_import(server: FakeServer, tmp_path: Path, lang: str) -> None:
             "experiment": {"id": "E0001", "title": "Rank sweep"},
             "experiment_created": True,
             "ledger_entries": 2,
-            "warnings": ["provenance_partial"],
+            "warnings": ["provenance_partial", "env_lock_detected:artifacts/uv.lock"],
         },
         status=201,
     )
@@ -230,7 +230,9 @@ def test_run_import(server: FakeServer, tmp_path: Path, lang: str) -> None:
     out = result.output
     assert t("cli.run.imported_new", lang, run="R0001", experiment="E0001", title="Rank sweep") in out
     assert t("cli.run.ledger_count", lang, count=2) in out
-    assert t("compute.provenance.field.contract_sha256", lang) in out
+    assert t("compute.provenance.field.git_commit", lang) in out
+    assert t("compute.provenance.field.git_dirty", lang) in out
+    assert t("cli.run.env_lock_detected", lang, path="artifacts/uv.lock") in out
     # copying a big folder takes as long as it takes: no read timeout (connecting still times out)
     timeout = route.calls[-1].request.extensions["timeout"]
     assert timeout["read"] is None and timeout["connect"] == 5.0

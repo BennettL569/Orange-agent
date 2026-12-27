@@ -305,6 +305,8 @@ def run_import(
                 state.text(msg("cli.run.duplicate_of", run=warning.partition(":")[2]), style="yellow")
             elif warning.startswith("renamed:"):
                 state.text(msg("cli.run.renamed", path=warning.partition(":")[2]), style="yellow")
+            elif warning.startswith("env_lock_detected:"):
+                state.text(msg("cli.run.env_lock_detected", path=warning.partition(":")[2]), style="dim")
             elif warning == "data_manifest_differs":
                 state.text(msg("cli.run.data_manifest_differs"), style="yellow")
         if run.get("provenance") != "complete":

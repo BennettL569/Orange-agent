@@ -116,6 +116,8 @@
   "cli.repro.warning.provenance_partial": "Run {run} has incomplete provenance (missing: {detail}).",
   "cli.repro.warning.data_manifest_differs": "Run {run} recorded other data than the current data/MANIFEST.sha256.",
   "cli.repro.warning.files_changed": "Files of run {run} changed since the import: {detail}.",
+  "cli.repro.warning.env_lock_differs": "The environment lock of run {run} is not the one the run recorded (its SHA-256 differs): {detail}.",
+  "cli.repro.warning.env_lock_missing": "The environment lock that run {run} recorded is not in the package: it was not found or could not be included.",
   "cli.repro.warning.code_missing_commit": "No code snapshot for run {run}: its commit is not in the experiment's repository.",
   "cli.repro.warning.code_no_repo": "No code snapshot for run {run}: the experiment's code/ folder is not a git repository.",
   "cli.repro.warning.code_too_large": "No code snapshot for run {run}: the code is too large.",

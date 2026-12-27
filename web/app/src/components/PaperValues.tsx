@@ -55,7 +55,7 @@ export function ValueSource({ ws, value }: { ws: WorkspaceId; value: PaperValue 
             </KV>
             <KV k={label('compute.provenance.field.config_sha256')}>{hash(p.config_sha256)}</KV>
             <KV k={label('compute.provenance.field.env_lock_sha256')}>{hash(p.env_lock_sha256)}</KV>
-            <KV k={label('compute.provenance.field.contract_sha256')}>{hash(p.contract_sha256)}</KV>
+            {p.contract_sha256 && <KV k={label('compute.provenance.field.contract_sha256')}>{hash(p.contract_sha256)}</KV>}
             <KV k={t('web.paper.values.source.data_manifest')}>
               {r.data_manifest ? label([`data.manifest_status.${r.data_manifest.status}`, r.data_manifest.status]) : '—'}
             </KV>

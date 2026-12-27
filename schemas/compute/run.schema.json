@@ -309,7 +309,7 @@
             }
           ],
           "default": null,
-          "description": "SHA-256 of the experiment's ``contract.yaml`` the run followed.",
+          "description": "Optional: SHA-256 of the experiment's ``contract.yaml`` the run followed.\nNot required for complete provenance.",
           "title": "Contract Sha256"
         },
         "git_commit": {
@@ -375,7 +375,7 @@
             }
           ],
           "default": null,
-          "description": "SHA-256 of the environment lock (``env/uv.lock`` / ``pixi.lock``).",
+          "description": "SHA-256 of the environment lock (``uv.lock``, ``pixi.lock``, ``requirements.txt`` …).",
           "title": "Env Lock Sha256"
         },
         "env_lock_path": {
@@ -389,6 +389,7 @@
             }
           ],
           "default": null,
+          "description": "As ``run.json`` gives it, or relative to the run folder when Orange found the file at import.",
           "title": "Env Lock Path"
         },
         "data_manifest_sha256": {

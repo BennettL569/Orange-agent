@@ -1390,7 +1390,8 @@ export interface ProjectConfig {
     per_point_verify: number;
     /** Target for the median cost of verifying one point (cost baseline, plan P1-4). */
     verify_cost_target?: number;
-    contract_approval_over: number;
+    /** Unused; still accepted in old orange.toml files. */
+    contract_approval_over?: number;
   };
   points?: { verify_mode: 'auto' | 'manual'; verify_depth: ExploreDepth; ask_policy: 'balanced' | 'strict' };
   explore?: { max_rounds: number; max_hours: number; top_k: number };

@@ -988,7 +988,7 @@ function RankDownloads({ ws, hosts }: { ws: WorkspaceId; hosts?: Partial<Record<
 
 // -- budget -----------------------------------------------------------------------------------------
 
-type BudgetForm = Record<'project_limit' | 'explore_window' | 'per_point_verify' | 'verify_cost_target' | 'contract_approval_over', string> & {
+type BudgetForm = Record<'project_limit' | 'explore_window' | 'per_point_verify' | 'verify_cost_target', string> & {
   currency: 'CNY' | 'USD';
 };
 
@@ -1011,7 +1011,6 @@ function BudgetSettings({ ws }: { ws: WorkspaceId }) {
         explore_window: String(b.explore_window),
         per_point_verify: String(b.per_point_verify),
         verify_cost_target: String(b.verify_cost_target ?? 5),
-        contract_approval_over: String(b.contract_approval_over),
       });
     }
   }, [config.data, form]);
@@ -1035,7 +1034,6 @@ function BudgetSettings({ ws }: { ws: WorkspaceId }) {
           explore_window: Number(form.explore_window),
           per_point_verify: Number(form.per_point_verify),
           verify_cost_target: Number(form.verify_cost_target),
-          contract_approval_over: Number(form.contract_approval_over),
         },
       },
       {
@@ -1080,7 +1078,6 @@ function BudgetSettings({ ws }: { ws: WorkspaceId }) {
           {num('explore_window')}
           {num('per_point_verify')}
           {num('verify_cost_target', t('web.settings.budget.verify_cost_target_hint'))}
-          {num('contract_approval_over')}
         </div>
         <button type="submit" className="btn btn-primary" disabled={patch.isPending || readOnly} title={readOnly ? hint : undefined}>
           {t('common.save')}

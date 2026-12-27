@@ -21,7 +21,6 @@ export const experiments: Experiment[] = [
 ];
 
 const prov = (over: Partial<RunRecord['provenance']> = {}): RunRecord['provenance'] => ({
-  contract_sha256: fakeSha('contract'),
   git_commit: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
   git_dirty: false,
   git_dirty_sha256: null,
@@ -52,7 +51,7 @@ export const runRecords: Record<string, RunRecord> = {
     notes: 'wrong boundary conditions',
     files: [{ path: 'metrics.jsonl', bytes: 220, sha256: fakeSha('r1-metrics') }],
     provenance_status: 'partial',
-    missing_provenance: ['contract_sha256', 'git_commit', 'seeds'],
+    missing_provenance: ['git_commit', 'seeds'],
   },
   R0002: {
     run_id: 'R0002',
@@ -65,7 +64,7 @@ export const runRecords: Record<string, RunRecord> = {
     ended_at: '2026-11-26T11:20:00Z',
     exit_code: 0,
     cost: { amount: 12.5, currency: 'CNY', gpu_hours: 3.33 },
-    provenance: prov({ seeds: { seed: 2 } }),
+    provenance: prov({ seeds: { seed: 2 }, contract_sha256: fakeSha('contract') }),
     backend: { id: 'gpu-box', kind: 'ssh', host: 'gpu-box.lab.example.edu' },
     labels: { rank: '8' },
     notes: null,

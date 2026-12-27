@@ -222,10 +222,13 @@
   "web.results.repro.warning.provenance_partial": "Run {run} has incomplete provenance (missing: {detail}).",
   "web.results.repro.warning.data_manifest_differs": "Run {run} recorded a data manifest that differs from the current one.",
   "web.results.repro.warning.files_changed": "Files of run {run} changed since the import: {detail}.",
+  "web.results.repro.warning.env_lock_differs": "The environment lock of run {run} is not the one the run recorded (its SHA-256 differs): {detail}.",
+  "web.results.repro.warning.env_lock_missing": "The environment lock that run {run} recorded is not in the package: it was not found or could not be included.",
   "web.results.repro.warning.code_missing_commit": "No code snapshot for run {run}: its commit is not in the experiment’s repository.",
   "web.results.repro.warning.code_no_repo": "No code snapshot for run {run}: the experiment’s code/ folder is not a git repository.",
   "web.results.repro.warning.code_too_large": "No code snapshot for run {run}: the code is larger than the package limit.",
   "web.results.repro.warning.code_failed": "No code snapshot for run {run}: git failed.",
   "web.results.repro.warning.file_excluded": "Left out: {detail}.",
-  "web.results.repro.reason.not_shared": "never shared (internal file, third-party paper or dataset)"
+  "web.results.repro.reason.not_shared": "never shared (internal file, third-party paper or dataset)",
+  "web.results.repro.reason.hidden_file": "a hidden file (it may hold secrets such as API keys)"
 }

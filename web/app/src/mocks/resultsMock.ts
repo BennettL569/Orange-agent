@@ -389,6 +389,7 @@ export function createResultsMock(deps: ResultsMockDeps) {
         warnings: [
           ...runs.filter((r) => state.runsDataDiffers.includes(r.id)).map((r) => ({ code: 'data_manifest_differs', run: r.id })),
           ...runs.filter((r) => r.provenance !== 'complete').map((r) => ({ code: 'provenance_partial', run: r.id, detail: r.missing_provenance.join(', ') })),
+          ...runs.filter((r) => r.id === 'R0003').map((r) => ({ code: 'env_lock_missing', run: r.id })),
         ],
       };
       return json(result, 201);

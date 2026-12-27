@@ -1,11 +1,12 @@
 {
   "repro.readme.title": "Reproduction package",
-  "repro.readme.intro": "Exported by Orange. It holds what is needed to reproduce the results below and to check them — the runs' records and logs, the experiments' contracts, configurations, environment locks and code, the data manifest — but never the data files themselves.",
+  "repro.readme.intro": "Exported by Orange. It holds what is needed to reproduce the results below and to check them — the runs' records and logs, the experiments' configurations, environment locks and code, the data manifest — but never the data files themselves.",
   "repro.readme.scope_paper": "For paper {paper}: the runs behind the values the paper prints and behind its figures and tables.",
   "repro.readme.scope_runs": "Runs: {runs}.",
   "repro.readme.contents": "Contents",
   "repro.readme.contents_runs": "runs/<run>/ — run.json (byte for byte), run.source.json, cmd.sh, metrics, logs and the run's ledger entries (ledger.jsonl). Artifacts are not copied; manifest.json lists their sizes and SHA-256.",
-  "repro.readme.contents_experiments": "experiments/<experiment>/ — contract.yaml, configs/, environment locks and, when available, the code at the run's commit (code-<commit>.tar).",
+  "repro.readme.contents_experiments": "experiments/<experiment>/ — configs/, the experiment's own environment locks and, when available, the code at the run's commit (code-<commit>.tar).",
+  "repro.readme.contents_env": "env/<hash>/ — environment locks that came with the runs; each run below names the one it used.",
   "repro.readme.contents_data": "data/ — MANIFEST.sha256, DATASHEET.md and datasets.json (sources, licences, versions and hashes; get the data from their sources).",
   "repro.readme.contents_paper": "paper/ — paper.toml, values.json, orange-values.tex and build.json (the last build: engine, image digest, PDF SHA-256).",
   "repro.readme.contents_figures": "figures/ and tables/ — the figures and tables of the paper with their provenance and plotting scripts.",
@@ -30,7 +31,9 @@
   "repro.readme.status_match": "included, same as when the run was made",
   "repro.readme.status_differs": "included, but it changed since the run",
   "repro.readme.status_missing": "recorded by the run but no longer in the project",
+  "repro.readme.lock_missing": "recorded by the run, but not in this package: it was not found or could not be included",
   "repro.readme.status_not_recorded": "not recorded by the run",
+  "repro.readme.status_unchecked": "included, but the run recorded no hash to check it against",
   "repro.readme.data_manifest": "Data",
   "repro.readme.data_match": "the data manifest is the one the run recorded",
   "repro.readme.data_differs": "the data changed since the run (the recorded manifest differs)",
@@ -54,5 +57,6 @@
   "repro.readme.reason_no_repo": "no snapshot: the experiment's code/ folder is not a git repository",
   "repro.readme.reason_failed": "no snapshot: git failed",
   "repro.readme.verify": "Check the files",
-  "repro.readme.reason_not_shared": "never shared: Orange’s own files, fetched or uploaded papers, datasets or version history"
+  "repro.readme.reason_not_shared": "never shared: Orange’s own files, fetched or uploaded papers, datasets or version history",
+  "repro.readme.reason_hidden_file": "a hidden file (it may hold secrets such as API keys)"
 }

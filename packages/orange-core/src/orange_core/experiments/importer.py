@@ -18,6 +18,12 @@ only in case or Unicode normalisation, which collide on macOS and Windows) are k
 goes to ``artifacts/_renamed/<path>`` (``-2``, ``-3`` … if needed) with the warning
 ``renamed:<new path>``.
 
+When ``run.json`` names no environment lock, Orange looks for one directly in the folder, ``env/``,
+``artifacts/`` or ``artifacts/env/`` (in that order): a single lock file (``uv.lock``, ``pixi.lock``,
+…) or a fully pinned ``requirements.txt`` is recorded (``env_lock_path`` / ``env_lock_sha256``) with
+the warning ``env_lock_detected:<path>``. What ``run.json`` says is never changed; several different
+locks are not guessed between.
+
 Safety (plan §5.17): the folder is walked without following links; a symbolic link that points
 outside the folder aborts the import (:class:`RunImportSymlinkEscape`), links inside it and special
 files are skipped with a warning; ``.git`` / ``__pycache__`` folders are skipped; file count and
@@ -43,6 +49,7 @@ import os
 import re
 import stat
 import unicodedata
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -50,6 +57,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from orange_core.compute.envlock import LOCK_NAMES, is_pinned_requirements
 from orange_core.compute.record import (
     BackendRef,
     FileEntry,
@@ -61,7 +69,7 @@ from orange_core.compute.record import (
     RunStatus,
     status_from_exit_code,
 )
-from orange_core.compute.spec import RunSpec
+from orange_core.compute.spec import RunSpec, check_relative_path
 from orange_core.experiments.errors import (
     RunImportInvalid,
     RunImportPathInvalid,
@@ -84,6 +92,7 @@ __all__ = [
     "content_fingerprint",
     "copy_files",
     "destination_name",
+    "env_lock_fields",
     "file_entries",
     "metrics_of_line",
     "metrics_summary",
@@ -635,6 +644,82 @@ def single_seed(fields: dict[str, Any]) -> int | None:
     seeds = _seeds(fields.get("seeds"))
     values = set(seeds.values()) if seeds else set()
     return next(iter(values)) if len(values) == 1 else None
+
+
+#: Folders searched for an environment lock, in order (directly in the run folder first).
+_LOCK_DIRS = ("", "env", "artifacts", "artifacts/env")
+_MAX_LOCK_READ_BYTES = 1024 * 1024
+
+
+def _pinned_requirements_file(path: Path) -> bool:
+    """A ``requirements.txt`` copy that is fully pinned (at most 1 MiB, UTF-8; a leading BOM is ok)."""
+    try:
+        if path.stat().st_size > _MAX_LOCK_READ_BYTES:
+            return False
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return is_pinned_requirements(text)
+
+
+def env_lock_fields(
+    fields: dict[str, Any],
+    scan: ScanResult,
+    staged: Path,
+    sha_of: Mapping[str, str],
+) -> tuple[dict[str, str], list[str]]:
+    """Environment-lock fields the imported files add to what run.json says, plus warnings."""
+    spec = fields.get("spec")
+    if (
+        fields.get("env_lock_sha256") is not None
+        or fields.get("env_lock") is not None
+        or (isinstance(spec, dict) and spec.get("env_lock") is not None)
+    ):
+        return {}, []
+    path = fields.get("env_lock_path")
+    if path is not None:
+        if isinstance(path, str):
+            try:
+                rel = check_relative_path(path)
+            except ValueError:
+                return {}, []
+            f = scan.get(rel)
+            if f is not None:
+                return {"env_lock_sha256": sha_of[f.dest]}, []
+        return {}, []
+    candidates: list[ScannedFile] = []
+    for folder in _LOCK_DIRS:
+        candidates.extend(
+            sorted(
+                (
+                    f
+                    for f in scan.files
+                    if f.rel.rpartition("/")[0] == folder and f.rel.rpartition("/")[2] in LOCK_NAMES
+                ),
+                key=lambda f: f.rel,
+            )
+        )
+    if not candidates:
+        for folder in _LOCK_DIRS:
+            for f in sorted(
+                (
+                    f
+                    for f in scan.files
+                    if f.rel.rpartition("/")[0] == folder and f.rel.rpartition("/")[2] == "requirements.txt"
+                ),
+                key=lambda f: f.rel,
+            ):
+                if _pinned_requirements_file(staged / f.dest):
+                    candidates.append(f)
+    if not candidates:
+        return {}, []
+    if len({sha_of[f.dest] for f in candidates}) != 1:
+        return {}, []  # several different locks: Orange does not guess
+    first = candidates[0]
+    return (
+        {"env_lock_path": first.dest, "env_lock_sha256": sha_of[first.dest]},
+        [f"env_lock_detected:{first.dest}"],
+    )
 
 
 def _command(value: Any, fields: dict[str, Any], warnings: list[str]) -> list[str] | None:

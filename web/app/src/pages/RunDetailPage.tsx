@@ -12,7 +12,6 @@ import { usePageTitle } from '../lib/usePageTitle';
 import { formatBytes } from '../lib/bytes';
 
 const PROVENANCE_FIELDS = [
-  'contract_sha256',
   'git_commit',
   'git_dirty',
   'config_sha256',
@@ -297,7 +296,7 @@ function Provenance({ record, run }: { record: RunRecord | null; run: RunDetail 
   return (
     <Section title={t('web.run.provenance_title')} id="run-provenance">
       <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
-        {PROVENANCE_FIELDS.map((field) => {
+        {[...(p.contract_sha256 ? ['contract_sha256'] : []), ...PROVENANCE_FIELDS].map((field) => {
           const value = valueOf(field);
           const isMissing = missing.has(field) || value == null;
           const fieldName = label(`compute.provenance.field.${field}`);

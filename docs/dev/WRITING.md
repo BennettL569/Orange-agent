@@ -1888,7 +1888,7 @@ own (the server refuses what is not allowed, and the page shows the refusal with
   experiment and "used in the text" (from `keys_used`; when it is `null`, `keys_error` is shown through
   `useErrorText`); a row's **Source** opens the ledger entry (id, raw value, unit, step, source file:line)
   and the run's provenance (status, mark, complete/partial with missing fields, git commit + dirty, config
-  / env-lock / contract hashes, data-manifest check, seeds, hardware, where it ran, started/ended) with a
+  / env-lock hashes (and the contract hash when recorded), data-manifest check, seeds, hardware, where it ran, started/ended) with a
   link to the run page; **excluded runs** with their reason (`void` / `not_marked` / `not_found`), a
   `not_marked` one offering **Mark for paper** (`markRun` with the revision from `getRun`, then the values
   refetch); `unknown_keys` listed as "the build stops at these keys"; `unused_formats` as a note; **Write

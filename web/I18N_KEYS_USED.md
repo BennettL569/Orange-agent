@@ -76,7 +76,7 @@ Run `pnpm --dir web test` — `i18n.test.tsx` also checks that every static `web
 | `compute.warning.<key>` | probe_incomplete, python3_missing, no_remote_workdir | ✓ | Connection-test warnings |
 | `compute.run_status.<status>` | succeeded, failed, cancelled, unknown | ✓ | Point detail → Runs, the Experiments page (status column / filter) and the run page |
 | `compute.mark.<mark>` | for_paper, void, none | ✓ | Run mark badges (point detail, Experiments page, run page, values source view) |
-| `compute.provenance.<value>`, `compute.provenance.field.<field>` | complete, partial; the 11 provenance fields | ✓ | Provenance badge and its tooltip (missing fields); the run page's Provenance box and the values source view label each field |
+| `compute.provenance.<value>`, `compute.provenance.field.<field>` | complete, partial; the 10 provenance fields, and `contract_sha256` when recorded | ✓ | Provenance badge and its tooltip (missing fields); the run page's Provenance box and the values source view label each field |
 | `models.locality.<locality>` | this_machine, own_server (`{host}`), network_unflagged | ✓ | Settings → providers, "where prompts go" column |
 | `errors.compute.*` | ssh_host_key_unknown, ssh_auth_failed, … (formatted with the check's `details`) | ✓ | Failed connection tests |
 
@@ -129,8 +129,8 @@ The page's own strings are `web.results.*` (`content/locales/{en,zh-CN}/web.resu
 | `data.warning.<code>` | symlink_skipped, dir_skipped, hidden_skipped, special_file_skipped, unsafe_name_skipped, manifest_not_written (arg `path` from `code:path`) | ✓ | Warnings after an import or registration |
 | `papers.figure.<code>` → `web.results.figure.problem.<code>` | figure_provenance_missing, figure_provenance_invalid, figure_provenance_mismatch, figure_generated; figure_unreadable (web) | ✓ | Why a figure's provenance is not valid (args `figure`, `detail`), worded as the build does |
 | `web.results.warning.<code>` | no_numeric_label, label_ascii_fallback, runs_capped, missing, duplicate_entries (arg `detail`) | ✓ | Chart / table selection warnings (`code:detail`) |
-| `web.results.repro.reason.<reason>` → `repro.readme.snapshot_<reason>` | missing, link, outside_workspace, too_large, unreadable, not_a_file, too_many, not_found, void; code-snapshot reasons | ✓ | What a reproduction package left out |
-| `web.results.repro.warning.<code>` | provenance_partial, data_manifest_differs, files_changed, code_missing_commit, code_no_repo, code_too_large, code_failed, file_excluded (args `run`, `detail`) | ✓ | Reproduction-package warnings |
+| `web.results.repro.reason.<reason>` → `repro.readme.snapshot_<reason>` | missing, link, outside_workspace, too_large, unreadable, not_a_file, not_shared, hidden_file, too_many, not_found, void; code-snapshot reasons | ✓ | What a reproduction package left out |
+| `web.results.repro.warning.<code>` | provenance_partial, data_manifest_differs, files_changed, env_lock_differs, env_lock_missing, code_missing_commit, code_no_repo, code_too_large, code_failed, file_excluded (args `run`, `detail`) | ✓ | Reproduction-package warnings |
 | `compute.mark.<mark>` | for_paper, void | ✓ | Marks of the runs a figure or table names, and of the runs to choose |
 | `errors.data.*`, `errors.results.*`, `errors.repro.*` | path_invalid (`details.reason`), already_registered, ambiguous_values, figure_exists, … | ✓ | Refusals |
 

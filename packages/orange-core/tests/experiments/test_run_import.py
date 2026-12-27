@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -33,9 +34,9 @@ from orange_core.experiments.model import LedgerEntry, LedgerSource
 from orange_core.workspace import Workspace, open_workspace
 
 SHA = "b" * 64
+LOCK_SHA = hashlib.sha256(b"lock").hexdigest()
 
 COMPLETE_RUN = {
-    "contract_sha256": SHA,
     "git_commit": "0123456789abcdef0123456789abcdef01234567",
     "git_dirty": False,
     "config_sha256": SHA,
@@ -125,6 +126,166 @@ def test_import_complete_run(svc: ExperimentService, workspace: Workspace, tmp_p
     assert "experiments/*/runs/*/artifacts/" in (workspace.root / ".gitignore").read_text(encoding="utf-8")
     # the source folder is untouched
     assert (src / "run.json").exists() and (src / "artifacts" / "model.safetensors").exists()
+
+
+@pytest.mark.parametrize("key", ["contract_sha256", "contract_hash"])
+def test_import_keeps_a_recorded_contract_hash(svc: ExperimentService, tmp_path: Path, key: str) -> None:
+    src = make_source(tmp_path / f"contract-{key}", run={**COMPLETE_RUN, key: SHA})
+    out = svc.import_run(src, title="With contract")
+    assert out.run.provenance == "complete" and out.run.missing_provenance == ()
+    record = svc.run_record(out.run.id)
+    assert record is not None and record.provenance.contract_sha256 == SHA
+
+
+def test_old_events_and_records_no_longer_list_the_contract(workspace: Workspace) -> None:
+    from orange_core.events import NewEvent
+
+    from .test_run_cost import _imported_event
+
+    stored = {"R0001": ["contract_sha256"], "R0002": ["contract_sha256", "git_commit"], "R0003": None}
+    with workspace.transaction():
+        workspace.commit(
+            NewEvent(
+                type="experiment.created",
+                actor=Actor.user("cli"),
+                subject="E0001",
+                data={"display_id": "E0001", "title": "Old", "dir": "experiments/E0001"},
+            )
+        )
+        for rid, missing in stored.items():
+            data: dict[str, Any] = {"provenance": "partial"}
+            if missing is not None:
+                data["missing_provenance"] = missing
+            workspace.commit(_imported_event(rid, data))
+    run_jsons: dict[str, Path] = {}
+    for rid, missing in stored.items():
+        run_dir = workspace.root / f"experiments/E0001/runs/{rid}"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        record: dict[str, Any] = {"run_id": rid, "experiment_id": "E0001", "provenance_status": "partial"}
+        if missing is not None:
+            record["missing_provenance"] = missing
+        path = run_dir / "run.json"
+        path.write_text(json.dumps(record), encoding="utf-8")
+        run_jsons[rid] = path
+    events_dir = workspace.paths.events_dir
+    event_bytes = {p.name: p.read_bytes() for p in events_dir.glob("*.jsonl")}
+    record_bytes = {rid: path.read_bytes() for rid, path in run_jsons.items()}
+    root = workspace.root
+    workspace.close()
+    with open_workspace(root, register=False) as again:
+        svc = ExperimentService(again)
+        expected = {
+            "R0001": ("complete", []),
+            "R0002": ("partial", ["git_commit"]),
+            "R0003": ("partial", []),
+        }
+        for rid, (status, missing) in expected.items():
+            run = svc.get_run(rid)
+            assert run.provenance == status and list(run.missing_provenance) == missing
+            record = svc.run_record(rid)
+            assert record is not None
+            assert record.provenance_status == status and record.missing_provenance == missing
+        listed = {r.id: r for r in svc.list_runs()}
+        assert set(listed) == set(expected)
+        for rid, (status, missing) in expected.items():
+            assert listed[rid].provenance == status and list(listed[rid].missing_provenance) == missing
+        # nothing is rewritten: the log and the stored run.json files keep their bytes
+        assert {p.name: p.read_bytes() for p in events_dir.glob("*.jsonl")} == event_bytes
+        assert {rid: path.read_bytes() for rid, path in run_jsons.items()} == record_bytes
+        # a package built from the corrected reads agrees with them
+        from orange_core.repro import build_repro
+
+        pkg = build_repro(again, runs=["R0002"])
+        assert pkg.manifest.runs[0].missing_provenance == ["git_commit"]
+        assert "contract_sha256" not in pkg.files["README.md"].decode("utf-8")
+
+
+# --- environment lock at import -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("files", "dest", "chosen"),
+    [
+        ({"uv.lock": b"lock"}, "artifacts/uv.lock", "uv.lock"),
+        ({"env/pixi.lock": b"lock"}, "artifacts/env/pixi.lock", "env/pixi.lock"),
+        ({"requirements.txt": b"numpy==1.26.4\n"}, "artifacts/requirements.txt", "requirements.txt"),
+        ({"requirements.txt": b"\xef\xbb\xbfnumpy==1.26.4\n"}, "artifacts/requirements.txt", "requirements.txt"),
+        ({"requirements.txt": b"numpy\n"}, None, None),
+        ({"uv.lock": b"lock", "requirements.txt": b"numpy==1.26.4\n"}, "artifacts/uv.lock", "uv.lock"),
+        ({"uv.lock": b"one", "pixi.lock": b"two"}, None, None),
+        ({"uv.lock": b"same", "env/uv.lock": b"same"}, "artifacts/uv.lock", "uv.lock"),
+        ({"environment.yml": b"channels: []\n"}, None, None),
+    ],
+)
+def test_import_detects_a_single_environment_lock(
+    svc: ExperimentService,
+    tmp_path: Path,
+    files: dict[str, bytes],
+    dest: str | None,
+    chosen: str | None,
+) -> None:
+    src = make_source(tmp_path / "locks", run={"exit_code": 0})
+    for rel, data in files.items():
+        path = src / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    out = svc.import_run(src)
+    record = svc.run_record(out.run.id)
+    assert record is not None
+    if dest is None:
+        assert record.provenance.env_lock_path is None and record.provenance.env_lock_sha256 is None
+        assert not any(w.startswith("env_lock_detected:") for w in out.warnings)
+    else:
+        assert chosen is not None
+        assert record.provenance.env_lock_path == dest
+        assert record.provenance.env_lock_sha256 == hashlib.sha256(files[chosen]).hexdigest()
+        assert f"env_lock_detected:{dest}" in out.warnings
+
+
+def test_lock_detected_without_run_json(svc: ExperimentService, tmp_path: Path) -> None:
+    src = make_source(tmp_path / "no-json")
+    (src / "uv.lock").write_bytes(b"lock")
+    out = svc.import_run(src)
+    assert "no_run_json" in out.warnings and "env_lock_detected:artifacts/uv.lock" in out.warnings
+    record = svc.run_record(out.run.id)
+    assert record is not None and record.provenance.env_lock_path == "artifacts/uv.lock"
+    assert record.provenance.env_lock_sha256 == LOCK_SHA
+
+
+@pytest.mark.parametrize(
+    ("run", "expected_sha", "expected_path"),
+    [
+        ({"env_lock_sha256": SHA}, SHA, None),
+        ({"env_lock_sha256": "nothex"}, None, None),
+        ({"env_lock": "uv.lock"}, None, None),
+        (
+            {"spec": {"argv": ["python", "train.py"], "env_lock": {"path": "env/uv.lock", "sha256": SHA}}},
+            None,
+            None,
+        ),
+        ({"env_lock_path": "uv.lock"}, LOCK_SHA, "uv.lock"),
+        ({"env_lock_path": "missing.lock"}, None, "missing.lock"),
+        ({"env_lock_path": "deps.freeze"}, hashlib.sha256(b"freeze").hexdigest(), "deps.freeze"),
+    ],
+)
+def test_run_json_env_lock_wins_over_detection(
+    svc: ExperimentService, tmp_path: Path, run: dict[str, Any], expected_sha: str | None, expected_path: str | None
+) -> None:
+    src = make_source(tmp_path / "said", run=run)
+    (src / "uv.lock").write_bytes(b"lock")
+    (src / "deps.freeze").write_bytes(b"freeze")
+    out = svc.import_run(src)
+    assert not any(w.startswith("env_lock_detected:") for w in out.warnings)
+    record = svc.run_record(out.run.id)
+    assert record is not None
+    assert record.provenance.env_lock_sha256 == expected_sha
+    assert record.provenance.env_lock_path == expected_path
+    if run.get("env_lock_sha256") == "nothex":
+        assert "invalid_field:env_lock_sha256" in out.warnings
+    if isinstance(run.get("env_lock"), str):
+        assert record.extra["env_lock"] == "uv.lock"
+    if "spec" in run:
+        assert record.spec is not None and record.spec.env_lock is not None
 
 
 def test_import_without_provenance_is_partial(svc: ExperimentService, tmp_path: Path) -> None:
@@ -627,3 +788,10 @@ def test_destination_plan_without_a_file_system(tmp_path: Path) -> None:
     assert dest[nfd] == f"artifacts/_renamed/{nfd}"
     assert dest["artifacts/x"] == "artifacts/x" and dest["x"] == "artifacts/_renamed/x"
     assert len(set(dest.values())) == len(dest) and len(warnings) == 3
+
+
+def test_pinned_requirements_with_a_bom_is_detected(svc: ExperimentService, tmp_path: Path) -> None:
+    src = make_source(tmp_path / "bom", run={"exit_code": 0})
+    (src / "requirements.txt").write_bytes(b"\xef\xbb\xbfnumpy==1.26.4\n")
+    out = svc.import_run(src)
+    assert "env_lock_detected:artifacts/requirements.txt" in out.warnings

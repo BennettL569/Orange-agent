@@ -212,7 +212,9 @@ def test_repro_export(server: FakeServer, tmp_path: Path, lang: str) -> None:
     res = {"name": "repro-W0001.zip", "path": "/x/repro-W0001.zip", "zip": True, "files": 12, "bytes": 4096,
            "in_workspace": True, "manifest": {"runs": ["R0001", "R0002"]},
            "warnings": [{"code": "code_no_repo", "run": "R0001"}, {"code": "provenance_partial", "run": "R0002",
-                                                                   "detail": "commit"}]}  # fmt: skip
+                                                                    "detail": "commit"},
+                      {"code": "env_lock_differs", "run": "R0001", "detail": "env/abc123/uv.lock"},
+                      {"code": "env_lock_missing", "run": "R0002"}]}  # fmt: skip
     route = server.json("POST", server.wpath("/repro"), res, status=201)
     result = run_cli(["repro", "export", "--paper", "W1", "--zip", "--lang", lang])
     assert result.exit_code == 0, result.output
@@ -222,6 +224,8 @@ def test_repro_export(server: FakeServer, tmp_path: Path, lang: str) -> None:
     assert t("cli.repro.written", lang, path="/x/repro-W0001.zip") in out
     assert t("cli.repro.warning.code_no_repo", lang, run="R0001") in out
     assert t("cli.repro.warning.provenance_partial", lang, run="R0002", detail="commit") in out
+    assert t("cli.repro.warning.env_lock_differs", lang, run="R0001", detail="env/abc123/uv.lock") in out
+    assert t("cli.repro.warning.env_lock_missing", lang, run="R0002") in out
     out_dir = tmp_path / "pkg"
     result = run_cli(
         ["repro", "export", "--run", "R0001", "--run", "R0002", "--out", str(out_dir), "--no-code"]

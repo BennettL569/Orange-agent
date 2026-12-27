@@ -860,6 +860,7 @@
   "cli.run.ledger_count": "{count, plural, =0 {No metric values were} one {# metric value was} other {# metric values were}} added to the ledger.",
   "cli.run.duplicate_of": "The same files were already imported as run {run}; this run is a second copy.",
   "cli.run.renamed": "A file was stored as {path} because another file already had its name.",
+  "cli.run.env_lock_detected": "run.json names no environment lock; {path} was found in the folder and recorded.",
   "cli.run.partial": "Provenance is incomplete (missing: {fields}), so the run is marked “partial”.",
   "cli.run.stored_at": "Stored in {dir}.",
   "cli.run.none": "No runs yet. Import one with “orange run import FOLDER”.",

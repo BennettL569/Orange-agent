@@ -16,6 +16,9 @@ results — never the data files, never third-party PDFs, never Orange's interna
   commit's files as stored in git, read from the object database (``git ls-tree`` + ``git cat-file
   --batch``) and written by Orange, never through ``git archive``, which runs the repository's smudge
   filters (a command named by that repository's ``.git/config``); once per experiment and commit;
+* ``env/<sha12>/`` — the environment lock each run used, found by the hash or path the run recorded
+  (or, for an old import that named a path without a hash, by name); a lock several runs share is
+  stored once, and a run whose lock is the experiment's own points at ``experiments/<E>/...``;
 * ``data/`` — ``MANIFEST.sha256``, ``DATASHEET.md`` and ``datasets.json`` (the registry);
 * ``paper/`` — ``paper.toml``, ``values.json``, ``orange-values.tex``, ``build.json`` (paper scope);
 * ``figures/`` and ``tables/`` — the figures and tables the paper includes, with their provenance and,
@@ -57,10 +60,14 @@ from typing import IO, TYPE_CHECKING, Any
 
 from orange_core import __version__
 from orange_core.clock import utcnow
+from orange_core.compute.envlock import is_env_lock_name
+from orange_core.compute.record import RunRecord
+from orange_core.compute.spec import check_relative_path
 from orange_core.datasets import DatasetService
 from orange_core.datasets.manifest import DATASHEET_NAME, MANIFEST_NAME, data_root
 from orange_core.errors import PermissionDenied
 from orange_core.experiments import ExperimentService, RunNotCitable
+from orange_core.experiments.importer import destination_name
 from orange_core.experiments.model import RunSummary
 from orange_core.i18n import normalize_locale, t
 from orange_core.papers.pack import PackErrors, PackWriteResult, resolve_destination, write_pack
@@ -126,6 +133,36 @@ _READ_FLAGS = (
 )
 _NAME_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 _COMMIT_RE = re.compile(r"[0-9a-fA-F]{7,64}")
+_PATH_UNSAFE_RE = re.compile(r"[\x00-\x1f\x7f`]")
+
+
+def _sanitize_lock_path(path: str) -> str:
+    """A refused ``env_lock_path`` as it may appear in the README: every control character and backtick
+    becomes ``?`` and it is cut to 200 characters, so it can never break out into a heading or code."""
+    return _PATH_UNSAFE_RE.sub("?", path)[:200]
+
+
+def _refused_lock_path_reason(path: str) -> str:
+    """Why ``check_relative_path`` refused a lock path: ``outside_workspace`` when it is absolute, starts
+    with ``~`` or a drive letter, or has a ``..`` part (``/`` or ``\\`` separators); every other refusal
+    (backslash, control character, blank) is ``unreadable``."""
+    if path.startswith(("/", "~")) or re.match(r"^[A-Za-z]:", path):
+        return "outside_workspace"
+    if ".." in re.split(r"[/\\]", path):
+        return "outside_workspace"
+    return "unreadable"
+
+
+def _run_file_candidate(c: Path, folder: Path | None, run_files: set[str]) -> bool:
+    """True when candidate ``c`` is a file of the run itself: inside the run folder and listed in
+    ``record.files`` (such a file is eligible as the lock whatever its name)."""
+    if folder is None:
+        return False
+    try:
+        rel = c.relative_to(folder).as_posix()
+    except ValueError:
+        return False
+    return rel in run_files
 
 
 # ============================================================================================
@@ -619,6 +656,18 @@ class _Builder:
         self.temps: list[Path] = []
         self.excluded: list[ReproExcluded] = []
         self.warnings: list[dict[str, str]] = []
+        self.exp_locks: dict[str, dict[str, str]] = {}
+        """Experiment → lock SHA-256 → package path of the experiment's own copy."""
+        self.locks: dict[str, str] = {}
+        """Lock SHA-256 → package path (one lock shared by several runs is stored once)."""
+        self.pending_locks: dict[str, _Member] = {}
+        """Package path → lock member, stored only in the final pass (a run upgraded to ``match`` must
+        not leave its previously included different file behind)."""
+        self.lock_problems: dict[str, tuple[str, str]] = {}
+        """Run id → the first problem found while looking for its lock (listed in ``excluded`` only when
+        the run stays ``missing``)."""
+        self.run_lock_hashes: dict[str, str | None] = {}
+        """Run id → the environment-lock SHA-256 the run recorded (``None`` when it recorded none)."""
         self._snapshots: dict[tuple[str, str], tuple[str, _Member | None]] = {}
         """Code snapshot per (experiment, commit): several runs of one commit read git once."""
 
@@ -669,6 +718,136 @@ class _Builder:
         return member
 
     # --- runs -------------------------------------------------------------------------------------
+    def _store_lock(self, eid: str, path: Path, sha: str, size: int) -> str:
+        """The package path of a lock, stored once per SHA-256 (the experiment's own copy wins). The
+        member is only remembered here; :meth:`finalize_locks` writes the ones a run still names."""
+        own = self.exp_locks.get(eid, {}).get(sha)
+        if own is not None:
+            return own
+        shared = self.locks.get(sha)
+        if shared is not None:
+            return shared
+        dest = f"env/{sha[:12]}/{path.name}"
+        self.pending_locks[dest] = _Member(sha, size, _Copy(path, self.root, MAX_SMALL_FILE_BYTES))
+        self.locks[sha] = dest
+        return dest
+
+    def env_lock(
+        self, run: RunSummary, record: RunRecord | None, folder: Path | None, exp_dir: Path | None
+    ) -> tuple[str, str | None]:
+        """``(status, package path)`` of the run's environment lock (``docs/dev/COMPUTE.md`` §12).
+
+        Looks where the run's ``env_lock_path`` points (run folder, the imported ``artifacts/`` name,
+        experiment folder, workspace root), then at the run's files whose hash is the recorded one.
+        A readable lock whose hash matches is ``match``; a lock already in the package (the experiment's
+        own or another run's) with the recorded hash is ``match`` too. Without a match, the first readable
+        candidate that is a known lock name or a file of the run itself is included (``differs`` with a
+        recorded hash, else ``not_recorded``); anything else is ``missing``. A file outside the run folder
+        is included only when its SHA-256 is the recorded one or its name is a known lock name; never a
+        hidden file, never from ``.orange/``, ``data/``, ``references/pdf|parsed`` or ``.git/``. The first
+        problem is kept in :attr:`lock_problems` (listed in ``excluded`` by :meth:`finalize_locks` only
+        when the run stays ``missing``)."""
+        from orange_core.papers.figures import script_not_shared
+
+        prov = record.provenance if record else None
+        h = prov.env_lock_sha256 if prov else None
+        p = prov.env_lock_path if prov else None
+        rid = run.id
+        self.run_lock_hashes[rid] = h
+        if not h and not p:
+            return "not_recorded", None
+        problems: list[tuple[str, str]] = []
+        candidates: list[Path] = []
+        seen: set[Path] = set()
+        run_files = {f.path for f in record.files} if record else set()
+
+        def push(c: Path) -> None:
+            if c not in seen:
+                seen.add(c)
+                candidates.append(c)
+
+        def wrel(c: Path) -> str:
+            try:
+                return c.relative_to(self.root).as_posix()
+            except ValueError:
+                return str(c)
+
+        rel: str | None = None
+        if p:
+            try:
+                rel = check_relative_path(p)
+            except ValueError:
+                problems.append((f"runs/{rid}: {_sanitize_lock_path(p)}", _refused_lock_path_reason(p)))
+        if rel is not None:
+            if folder is not None:
+                push(folder / rel)
+                push(folder / destination_name(rel))
+            if exp_dir is not None:
+                push(exp_dir / rel)
+            push(self.root / rel)
+        if h and record is not None and folder is not None:
+            for f in sorted(record.files, key=lambda f: f.path):
+                if f.sha256 != h:
+                    continue
+                try:
+                    frel = check_relative_path(f.path)
+                except ValueError:
+                    continue
+                push(folder / frel)
+        readable: list[tuple[Path, str, int]] = []
+        for c in candidates:
+            sha, size, reason = _hash_copy(c, self.root, MAX_SMALL_FILE_BYTES)
+            if sha is None:
+                if reason != "missing":
+                    problems.append((wrel(c), reason or "unreadable"))
+                continue
+            try:
+                resolved = c.resolve()
+                crel = resolved.relative_to(self.root).as_posix()
+            except (OSError, RuntimeError, ValueError):
+                resolved = None
+                crel = wrel(c)
+            if c.name.startswith(".") or (resolved is not None and resolved.name.startswith(".")):
+                problems.append((crel, "hidden_file"))
+                continue
+            if script_not_shared(crel.lower()):
+                problems.append((crel, "not_shared"))
+                continue
+            if h and sha == h:
+                return "match", self._store_lock(run.experiment_id, c, sha, size)
+            readable.append((c, sha, size))
+        if h:
+            already = self.exp_locks.get(run.experiment_id, {}).get(h) or self.locks.get(h)
+            if already is not None:
+                return "match", already
+        for c, sha, size in readable:
+            if is_env_lock_name(c.name) or _run_file_candidate(c, folder, run_files):
+                return ("differs" if h else "not_recorded"), self._store_lock(run.experiment_id, c, sha, size)
+        if problems:
+            self.lock_problems[rid] = problems[0]
+        return "missing", None
+
+    def finalize_locks(self, repro_runs: list[ReproRun]) -> None:
+        """Reconcile lock statuses once every run is built, so the answer does not depend on run order:
+        a run whose recorded hash is already in the package becomes ``match``; the locks a run still names
+        are stored (a run upgraded from ``differs`` to ``match`` does not leave its different file behind
+        unless another run names it); each run still ``missing`` lists its first problem in ``excluded``."""
+        for i, r in enumerate(repro_runs):
+            h = self.run_lock_hashes.get(r.id)
+            if h and r.env_lock in ("missing", "differs"):
+                dest = self.locks.get(h)
+                if dest is not None:
+                    repro_runs[i] = r.model_copy(update={"env_lock": "match", "env_lock_file": dest})
+        named = {r.env_lock_file for r in repro_runs if r.env_lock_file}
+        for dest, member in self.pending_locks.items():
+            if dest in named:
+                self.files[dest] = member
+        for r in repro_runs:
+            if r.env_lock == "missing":
+                problem = self.lock_problems.get(r.id)
+                if problem is not None:
+                    self.exclude(*problem)
+
     def run(self, run: RunSummary) -> ReproRun:
         rid = run.id
         record = self.exp.run_record(rid)
@@ -704,17 +883,13 @@ class _Builder:
         ]
         prov = record.provenance if record else None
         exp_dir = self._experiment_dir(run.experiment_id)
-        lock_sha = None
-        lock_rel = (prov.env_lock_path if prov else None) or ""
-        if (
-            exp_dir is not None
-            and lock_rel
-            and ".." not in PurePosixPath(lock_rel).parts
-            and not lock_rel.startswith("/")
-        ):
-            lock_sha, _, _ = _hash_copy(exp_dir / lock_rel, self.root, MAX_SMALL_FILE_BYTES)
+        env_lock_status, env_lock_file = self.env_lock(run, record, folder, exp_dir)
         contract_sha = (
             _hash_copy(exp_dir / "contract.yaml", self.root, MAX_SMALL_FILE_BYTES)[0] if exp_dir else None
+        )
+        recorded_contract = prov.contract_sha256 if prov else None
+        contract = (
+            _file_status(recorded_contract, contract_sha) if (recorded_contract or contract_sha) else None
         )
         commit = prov.git_commit if prov else None
         snapshot, member = (
@@ -737,8 +912,9 @@ class _Builder:
             command=record.command if record else None,
             seeds=prov.seeds if prov else None,
             data_manifest=data_status,
-            env_lock=_file_status(prov.env_lock_sha256 if prov else None, lock_sha),  # type: ignore[arg-type]
-            contract=_file_status(prov.contract_sha256 if prov else None, contract_sha),  # type: ignore[arg-type]
+            env_lock=env_lock_status,  # type: ignore[arg-type]
+            env_lock_file=env_lock_file,
+            contract=contract,  # type: ignore[arg-type]
             code=ReproCode(
                 commit=commit, dirty=prov.git_dirty if prov else None, snapshot=snapshot, file=code_file
             ),  # type: ignore[arg-type]
@@ -754,6 +930,19 @@ class _Builder:
         except Exception:
             return None
 
+    def experiment_locks(self, eid: str) -> None:
+        """Copy the experiment's own locks to ``experiments/<E>/...`` and remember them for de-duplication
+        (called before the runs, so a run whose lock is the experiment's points at that copy)."""
+        folder = self._experiment_dir(eid)
+        if folder is None:
+            return
+        base = f"experiments/{eid}"
+        for lock in ("env/uv.lock", "env/pixi.lock", "pixi.lock"):
+            member = self.copy(folder / lock, f"{base}/{lock}")
+            if member is not None:
+                self.exp_locks.setdefault(eid, {})[member.sha] = f"{base}/{lock}"
+                self.locks.setdefault(member.sha, f"{base}/{lock}")
+
     def experiment(self, eid: str) -> None:
         folder = self._experiment_dir(eid)
         if folder is None:
@@ -761,8 +950,6 @@ class _Builder:
             return
         base = f"experiments/{eid}"
         self.copy(folder / "contract.yaml", f"{base}/contract.yaml")
-        for lock in ("env/uv.lock", "env/pixi.lock", "pixi.lock"):
-            self.copy(folder / lock, f"{base}/{lock}")
         configs = folder / "configs"
         if configs.is_symlink():
             self.exclude(f"{base}/configs", "link")
@@ -985,10 +1172,13 @@ def _collect(
                 "nothing to export: no citable run is behind the paper or the selection",
                 details={"paper": paper_obj.id if paper_obj else "", "runs": len(list(runs))},
             )
+        for eid in sorted({r.experiment_id for r in chosen}):
+            builder.experiment_locks(eid)
         repro_runs = [builder.run(r) for r in chosen]
         for eid in sorted({r.experiment_id for r in chosen}):
             builder.experiment(eid)
         datasets = builder.data()
+        builder.finalize_locks(repro_runs)
         language = ws.config.locale.agent_language
         locale = normalize_locale(language)
         manifest = ReproManifest(
@@ -1064,10 +1254,16 @@ def _warnings(manifest: ReproManifest) -> list[dict[str, str]]:
             out.append({"code": "data_manifest_differs", "run": run.id})
         if run.files_changed:
             out.append({"code": "files_changed", "run": run.id, "detail": ", ".join(run.files_changed)})
+        if run.env_lock == "differs":
+            out.append({"code": "env_lock_differs", "run": run.id, "detail": run.env_lock_file or ""})
+        if run.env_lock == "missing":
+            out.append({"code": "env_lock_missing", "run": run.id})
         if run.code.snapshot in ("missing_commit", "no_repo", "too_large", "failed"):
             out.append({"code": f"code_{run.code.snapshot}", "run": run.id})
     for ex in manifest.excluded:
-        if ex.reason in ("link", "outside_workspace", "too_large", "unreadable", "not_a_file", "not_shared"):
+        if ex.reason in (
+            "link", "outside_workspace", "too_large", "unreadable", "not_a_file", "not_shared", "hidden_file"
+        ):
             out.append({"code": "file_excluded", "detail": f"{ex.item} ({ex.reason})"})
     return out
 
@@ -1088,8 +1284,11 @@ def _readme(manifest: ReproManifest, locale: str) -> str:
     if manifest.scope.paper:
         lines += [tr("scope_paper", paper=manifest.scope.paper), ""]
     lines += [tr("scope_runs", runs=", ".join(r.id for r in manifest.runs)), "", f"## {tr('contents')}", ""]
-    for key in ("contents_runs", "contents_experiments", "contents_data", "contents_paper", "contents_figures",
-                "contents_checksums"):  # fmt: skip
+    contents_keys = ["contents_runs", "contents_experiments"]
+    if any(r.env_lock_file and r.env_lock_file.startswith("env/") for r in manifest.runs):
+        contents_keys.append("contents_env")
+    contents_keys += ["contents_data", "contents_paper", "contents_figures", "contents_checksums"]
+    for key in contents_keys:
         lines.append(f"- {tr(key)}")
     lines += ["", tr("no_data"), "", f"## {tr('how')}", ""]
     for run in manifest.runs:
@@ -1105,8 +1304,14 @@ def _readme(manifest: ReproManifest, locale: str) -> str:
             )
         else:
             lines.append(f"- {tr('code')}: {tr('snapshot_not_recorded')}")
-        lines.append(f"- {tr('env_lock')}: {tr('status_' + run.env_lock)}")
-        lines.append(f"- {tr('contract')}: {tr('status_' + run.contract)}")
+        if run.env_lock_file:
+            status_key = "status_unchecked" if run.env_lock == "not_recorded" else f"status_{run.env_lock}"
+            lines.append(f"- {tr('env_lock')}: `{run.env_lock_file}` — {tr(status_key)}")
+        else:
+            status_key = "lock_missing" if run.env_lock == "missing" else f"status_{run.env_lock}"
+            lines.append(f"- {tr('env_lock')}: {tr(status_key)}")
+        if run.contract is not None:
+            lines.append(f"- {tr('contract')}: {tr('status_' + run.contract)}")
         lines.append(f"- {tr('data_manifest')}: {tr('data_' + run.data_manifest)}")
         if run.seeds:
             lines.append(f"- {tr('seeds')}: " + ", ".join(f"{k}={v}" for k, v in sorted(run.seeds.items())))

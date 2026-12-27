@@ -2,10 +2,11 @@
 
 ``experiments/E<NNNN>-<slug>/runs/R<NNNN>/run.json`` is written by Orange only (today by
 ``orange run import``, later by the executor). It carries the provenance the plan asks for: the
-contract hash, the code's git commit and the hash of uncommitted changes, the config hash, the
-environment-lock hash, the data-manifest hash, the seeds, hardware and driver information, start
-and end time, exit code, cost and ``trace_id`` — plus where it ran (backend id / host) and a
-summary of its metrics. ``cmd.sh`` next to it, when present, is only the human-readable version.
+code's git commit and the hash of uncommitted changes, the config hash, the environment-lock hash,
+the data-manifest hash, the seeds, hardware and driver information, start and end time, exit code,
+cost and ``trace_id`` — plus where it ran (backend id / host) and a summary of its metrics. The
+experiment's contract hash is stored when a record has one, but is not required. ``cmd.sh`` next
+to it, when present, is only the human-readable version.
 
 Provenance completeness
 -----------------------
@@ -13,7 +14,9 @@ Provenance completeness
 still accepted (results computed elsewhere often come without them) but is marked
 ``provenance = "partial"`` with the missing names in ``missing_provenance``; every list and page
 shows it. ``cost`` and ``trace_id`` are recorded when known but are not required (a run on your own
-server has no metered cost; ``trace_id`` exists only for runs Orange started).
+server has no metered cost; ``trace_id`` exists only for runs Orange started). Stored lists from
+older versions (which required the contract hash) are corrected when read by
+:func:`current_provenance`; nothing is rewritten.
 
 The JSON Schema is exported to ``schemas/compute/run.schema.json``
 (``uv run python scripts/export_schemas.py``); ``schema_version`` is bumped for incompatible changes.
@@ -21,6 +24,7 @@ The JSON Schema is exported to ``schemas/compute/run.schema.json``
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Any, Literal
 
@@ -30,6 +34,7 @@ from orange_core.compute.spec import RunSpec, normalize_sha256
 
 __all__ = [
     "PROVENANCE_FIELDS",
+    "RETIRED_PROVENANCE_FIELDS",
     "RUN_RECORD_VERSION",
     "BackendRef",
     "FileEntry",
@@ -40,6 +45,7 @@ __all__ = [
     "RunRecord",
     "RunSource",
     "RunStatus",
+    "current_provenance",
     "missing_provenance",
     "status_from_exit_code",
 ]
@@ -50,7 +56,6 @@ RunStatus = Literal["succeeded", "failed", "cancelled", "unknown"]
 
 #: Fields of :class:`Provenance` (plus run times and exit code) a complete record has.
 PROVENANCE_FIELDS: tuple[str, ...] = (
-    "contract_sha256",
     "git_commit",
     "git_dirty",
     "config_sha256",
@@ -62,6 +67,9 @@ PROVENANCE_FIELDS: tuple[str, ...] = (
     "ended_at",
     "exit_code",
 )
+
+#: Names older versions required and listed as missing; dropped whenever a stored list is read.
+RETIRED_PROVENANCE_FIELDS: frozenset[str] = frozenset({"contract_sha256"})
 
 
 class _Model(BaseModel):
@@ -112,7 +120,8 @@ class Provenance(_Model):
     """Hashes and facts that make a run reproducible (plan §5.10). ``None`` = not recorded."""
 
     contract_sha256: str | None = None
-    """SHA-256 of the experiment's ``contract.yaml`` the run followed."""
+    """Optional: SHA-256 of the experiment's ``contract.yaml`` the run followed.
+    Not required for complete provenance."""
     git_commit: str | None = Field(None, max_length=64)
     """Commit of the experiment code (``code/`` repository)."""
     git_dirty: bool | None = None
@@ -122,8 +131,9 @@ class Provenance(_Model):
     config_sha256: str | None = None
     """SHA-256 of the run's configuration file(s)."""
     env_lock_sha256: str | None = None
-    """SHA-256 of the environment lock (``env/uv.lock`` / ``pixi.lock``)."""
+    """SHA-256 of the environment lock (``uv.lock``, ``pixi.lock``, ``requirements.txt`` …)."""
     env_lock_path: str | None = Field(None, max_length=1000)
+    """As ``run.json`` gives it, or relative to the run folder when Orange found the file at import."""
     data_manifest_sha256: str | None = None
     """SHA-256 of the workspace's ``data/MANIFEST.sha256`` (``data/`` is at the workspace root)."""
     seeds: dict[str, int] | None = None
@@ -249,7 +259,6 @@ def missing_provenance(record: RunRecord) -> list[str]:
     """
     p = record.provenance
     have = {
-        "contract_sha256": p.contract_sha256 is not None,
         "git_commit": p.git_commit is not None,
         "git_dirty": p.git_dirty is False or (p.git_dirty is True and p.git_dirty_sha256 is not None),
         "config_sha256": p.config_sha256 is not None,
@@ -262,6 +271,17 @@ def missing_provenance(record: RunRecord) -> list[str]:
         "exit_code": record.exit_code is not None,
     }
     return [name for name in PROVENANCE_FIELDS if not have[name]]
+
+
+def current_provenance(
+    status: Literal["complete", "partial"], missing: Iterable[str]
+) -> tuple[Literal["complete", "partial"], list[str]]:
+    """A stored provenance status and missing list under today's rule (nothing is rewritten)."""
+    names = list(missing)
+    kept = [n for n in names if n not in RETIRED_PROVENANCE_FIELDS]
+    if len(kept) == len(names):
+        return status, kept
+    return ("partial" if kept else "complete"), kept
 
 
 def status_from_exit_code(exit_code: int | None) -> RunStatus:

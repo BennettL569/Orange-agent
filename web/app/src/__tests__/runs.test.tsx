@@ -113,6 +113,20 @@ describe('Run page', () => {
     expect(files.textContent).toContain('metrics.jsonl');
   });
 
+  it('shows no contract hash for a run that recorded none', async () => {
+    renderApp(wsPath('/runs/R0003'));
+    await screen.findByTestId('prov-git_commit');
+    expect(screen.queryByTestId('prov-contract_sha256')).toBeNull();
+  });
+
+  it('does not list the contract hash as missing for an old run', async () => {
+    renderApp(wsPath('/runs/R0001'));
+    await screen.findByTestId('prov-git_commit');
+    expect(screen.queryByTestId('prov-contract_sha256')).toBeNull();
+    // the missing-provenance summary names git commit and seeds, not the contract hash
+    expect(screen.queryByText('contract hash')).toBeNull();
+  });
+
   it('shows the not-found state for an unknown run', async () => {
     renderApp(wsPath('/runs/R0099'));
     expect(await screen.findByText('This run does not exist.')).toBeTruthy();
@@ -146,6 +160,7 @@ describe('Experiments page: import', () => {
     const warnings = await within(dialog).findByTestId('import-warnings');
     expect(warnings.textContent).toContain('Skipped the link latest');
     expect(warnings.textContent).toContain('renamed to artifacts/_renamed/notes.txt');
+    expect(warnings.textContent).toContain('artifacts/uv.lock was found in the folder and recorded');
     expect(warnings.textContent).toContain('Provenance is partial');
     expect(within(dialog).getByTestId('import-done').textContent).toContain('Imported as R0004');
     await user.click(within(dialog).getByTestId('import-open-run'));

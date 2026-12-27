@@ -139,6 +139,33 @@ nested = { b = [1, 2] }
     assert load_project_config(path) == cfg
 
 
+def test_contract_approval_over_is_unused_but_kept(tmp_path):
+    """The setting is unused (Orange does not run experiments) but still loads and survives a save."""
+    from orange_core.config import BudgetSection
+
+    path = tmp_path / "orange.toml"
+    path.write_text(
+        """
+schema_version = 1
+
+[project]
+workspace_id = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
+name = "X"
+created_at = 2026-11-27T12:00:00Z
+
+[budget]
+contract_approval_over = 35
+""",
+        encoding="utf-8",
+    )
+    cfg = load_project_config(path)
+    assert cfg.budget.contract_approval_over == 35.0
+    save_project_config(path, cfg)
+    assert tomllib.loads(path.read_text())["budget"]["contract_approval_over"] == 35.0
+    assert load_project_config(path).budget.contract_approval_over == 35.0
+    assert BudgetSection.model_fields["contract_approval_over"].description.startswith("Unused")
+
+
 @pytest.mark.parametrize(
     ("toml", "loc"),
     [

@@ -252,7 +252,8 @@ class BudgetSection(_Section):
     """Target for the median (P50) cost of verifying one point, checked by ``orange budget report``
     (plan M0 P1-4 cost baseline). A target, not a limit: nothing is stopped when it is exceeded."""
     contract_approval_over: float = Field(20.0, ge=0)
-    """Experiment contracts estimated above this cost need explicit approval."""
+    """Unused: Orange does not run experiments, so there is nothing to approve. Still accepted so that
+    existing orange.toml files load."""
 
 
 class MveSection(_Section):

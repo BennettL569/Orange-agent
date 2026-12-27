@@ -1299,32 +1299,49 @@ orange run mark R0002 void --reason "测试集混进了训练数据"
 
 | 文件 | 内容 |
 |---|---|
-| `run.json` | 来源信息：`git_commit`、`git_dirty`（以及 `git_dirty_sha256`）、`contract_sha256`、`config_sha256`、`env_lock`（`{path, sha256}`）、`data_manifest_sha256`、`seeds`（或 `seed`）、`hardware`、`started_at`、`ended_at`、`exit_code`、`cost`、`argv`、`labels`；其他键原样保留 |
+| `run.json` | 来源信息：`git_commit`、`git_dirty`（以及 `git_dirty_sha256`）、`config_sha256`、`env_lock`（`{path, sha256}`）、`data_manifest_sha256`、`seeds`（或 `seed`）、`hardware`、`started_at`、`ended_at`、`exit_code`、`cost`、`argv`、`labels`；其他键原样保留；`contract_sha256` 可以写，但不是必需的 |
 | `metrics.jsonl` | 每行一个 JSON 对象：`{"name": "bleu", "value": 31.5, "split": "test", "seed": 7, "step": 200}` 或 `{"step": 200, "loss": 0.31, "acc": 0.92}` |
 | `metrics.json` | 最终值：`{"acc": 0.93}` 或 `{"acc": {"value": 0.93, "split": "test"}}` |
 | `stdout.log`、`stderr.log`、`cmd.sh` | 日志和命令行 |
 | `artifacts/…` 以及其他文件 | 放到 `artifacts/` 下 |
 
-在训练脚本末尾生成 `run.json` 的一个小函数（`seed` 和 `started` 是你自己的变量；时间可以是 ISO 字符串，
-也可以是 Unix 秒数）：
+在训练脚本末尾生成 `run.json` 的一个小函数。在代码的 git 仓库里调用它，并给出这次运行的文件夹；它会写全来源信息“完整”所需的每个字段（时间可以是 ISO 字符串，也可以是 Unix 秒数；`data/MANIFEST.sha256` 是项目的数据清单，见 14.3）：
 
 ```python
-import json, platform, subprocess, sys, time
+import hashlib, json, pathlib, platform, shutil, subprocess, sys, time
 
-def write_run_json(seed: int, started: float, exit_code: int = 0) -> None:
-    git = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True).stdout.strip()
-    json.dump({"git_commit": git("rev-parse", "HEAD"), "git_dirty": bool(git("status", "--porcelain")),
-               "seed": seed, "argv": sys.argv, "started_at": started, "ended_at": time.time(),
-               "exit_code": exit_code,
-               "hardware": {"hostname": platform.node(), "os": platform.platform()}},
-              open("run.json", "w"))
+def write_run_json(folder: str, *, seed: int, started: float, config: str, env_lock: str = "uv.lock",
+                   data_manifest: str = "data/MANIFEST.sha256", exit_code: int = 0) -> None:
+    git = lambda *a: subprocess.run(["git", *a], capture_output=True, check=True).stdout
+    sha = lambda data: hashlib.sha256(data).hexdigest()
+    file_sha = lambda path: sha(pathlib.Path(path).read_bytes())
+    dirty = bool(git("status", "--porcelain").strip())
+    out = pathlib.Path(folder)
+    out.mkdir(parents=True, exist_ok=True)
+    shutil.copy(env_lock, out)  # the reproduction package takes the lock file from here
+    record = {
+        "git_commit": git("rev-parse", "HEAD").decode().strip(),
+        "git_dirty": dirty, "git_dirty_sha256": sha(git("diff", "HEAD")) if dirty else None,
+        "config_sha256": file_sha(config),
+        "env_lock": {"path": pathlib.Path(env_lock).name, "sha256": file_sha(env_lock)},
+        "data_manifest_sha256": file_sha(data_manifest),
+        "seed": seed, "argv": sys.argv, "started_at": started, "ended_at": time.time(),
+        "exit_code": exit_code,
+        "hardware": {"hostname": platform.node(), "os": platform.platform()},
+    }
+    (out / "run.json").write_text(json.dumps(record, indent=2))
 ```
 
+- 把存放运行结果的文件夹写进 `.gitignore`，否则它们会算作未提交的修改。新的代码文件请在运行前提交（至少先 `git add`）：`git diff HEAD` 看不到 git 还不知道的文件。
 - 文件夹会被复制到 `experiments/E0001-<标题>/runs/R0001/`，原来的文件夹不会被改动。指标值写进
   `results/ledger.jsonl`：每个指标（以及每个数据划分、每个随机种子）一条，优先用 `metrics.json` 里的最终值，
   没有就用最后一次记录的值。账本只由 Orange 追加，不要手动编辑。
 - 缺少来源信息时照样可以导入，但这次运行会被标记为**不完整**；`orange run show` 会列出缺了哪些。来源信息完整，
-  数字才能复现。
+  数字才能复现。“完整”指这些都有：提交、工作区干净（或未提交修改的哈希）、配置、环境锁定文件、数据清单、随机种子、
+  硬件、开始和结束时间、退出码。
+- 如果 `run.json` 没有写环境锁定文件，而文件夹里正好有一个（`uv.lock`、`pixi.lock`、`poetry.lock`、`conda-lock.yml`、
+  `Manifest.toml` 等，或者每个包都固定了版本的 `requirements.txt`），Orange 会记录它并告诉你。`run.json` 里写了的内容
+  不会被改动。其他文件（比如 `environment.yml`）请自己写进 `env_lock`。
 - 你的 `run.json` 会原样保留在 Orange 自己的记录旁边，文件名是 `run.source.json`。如果两个文件会变成同一个
   名字（比如 `x.txt` 和 `artifacts/x.txt`），两个都会保留：后一个放进 `artifacts/_renamed/`，导入时会告诉你。
 - `metrics.jsonl` / `metrics.json` 里没有写 `seed` 的值，如果 `run.json` 里只有一个随机种子（`"seed": 3`），
@@ -1437,14 +1454,15 @@ orange repro export --run R0001 --run R0002 --zip  # 选定的几次运行，打
 orange repro export --paper W0001 --out ~/Desktop/repro-W0001 --no-code
 ```
 
-复现包里是别人重跑你的实验所需要的东西：每次运行的 `run.json`、命令行、指标、日志和账本数值；每个实验的契约、
-配置、环境锁文件，以及——实验的 `code/` 是 git 仓库并且有这次运行的提交时——那个提交的代码快照（文件内容和 git 里
+复现包里是别人重跑你的实验所需要的东西：每次运行的 `run.json`、命令行、指标、日志和账本数值；每个实验的
+配置、环境锁定文件，以及——实验的 `code/` 是 git 仓库并且有这次运行的提交时——那个提交的代码快照（文件内容和 git 里
 存的完全一样：Orange 直接从 git 读取，不运行仓库配置的任何过滤器，所以 Git LFS 文件仍是指针文件；`--no-code` 则不带）；数据集登记表和 `MANIFEST.sha256`、`DATASHEET.md`；按论文导出时，还有论文的数值、编译记录、
 论文用到的图和表及其来源记录和画图脚本。`README.md` 说明每次运行怎么复现，并如实写出缺了什么（来源信息不完整、
 运行之后数据有变化、导入之后文件有改动、代码没能放进来）。`manifest.json` 和 `CHECKSUMS.sha256`
 （`sha256sum -c CHECKSUMS.sha256`）描述并校验整个包。
 
 - 用 `--paper` 时，包含的运行是论文用到其数值（`\ov{…}`）的运行，再加上它的图和表背后的运行。作废的运行永远不会放进去。
+- 每次运行的环境锁定文件都会放进去（不论文件叫什么名字），并和运行记录的 SHA-256 核对。README 会写明每次运行用的是哪个文件；如果不一致或没有找到，也会写明。隐藏文件（比如 `.env`）和超过 5 MiB 的文件不会放进去。
 - **数据文件本身不放进去**，大的产物文件（模型检查点等；只列出大小和 SHA-256）和你文献库里的 PDF 也不放：
   在许可证允许的地方共享数据，并在 README 里写明去哪里取。
 - 不写 `--out` 时，复现包放在 `results/repro/`（不进 git）；Orange 从不覆盖已有的文件夹或文件。

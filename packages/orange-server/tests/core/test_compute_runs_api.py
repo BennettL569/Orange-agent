@@ -151,7 +151,7 @@ def test_project_default_backend(api: Any, ws_id: str, ow: Any, err: Any) -> Non
 
 def _source(root: Path) -> Path:
     root.mkdir(parents=True)
-    (root / "run.json").write_text(json.dumps({"seed": 1, "exit_code": 0, "git_commit": "abcdef12"}), "utf-8")
+    (root / "run.json").write_text(json.dumps({"seed": 1, "exit_code": 0}), "utf-8")
     (root / "metrics.jsonl").write_text('{"step": 1, "acc": 0.5}\n{"step": 2, "acc": 0.75}\n', "utf-8")
     (root / "stdout.log").write_text("done\n", "utf-8")
     return root
@@ -179,6 +179,7 @@ def test_run_import_list_detail_mark(api: Any, ws_id: str, ow: Any, tmp_path: Pa
     assert (
         run["backend_id"] == "gpu" and run["backend_host"] == GPU["host"] and run["provenance"] == "partial"
     )
+    assert "contract_sha256" not in run["missing_provenance"] and "git_commit" in run["missing_provenance"]
     assert run["citable"] and run["metrics"] == {"acc": 0.75}
     assert ARTIFACTS_GITIGNORE_LINE in (ow.workspace.root / ".gitignore").read_text(encoding="utf-8")
 
@@ -190,7 +191,8 @@ def test_run_import_list_detail_mark(api: Any, ws_id: str, ow: Any, tmp_path: Pa
 
     detail = api.get(f"/api/workspaces/{ws_id}/runs/R0001").json()
     assert detail["record"]["run_id"] == "R0001" and detail["record"]["provenance_status"] == "partial"
-    assert "contract_sha256" in detail["record"]["missing_provenance"]
+    assert "contract_sha256" not in detail["record"]["missing_provenance"]
+    assert "git_commit" in detail["record"]["missing_provenance"]
     assert [e["value"] for e in detail["ledger"]] == [0.75]
     err(api.get(f"/api/workspaces/{ws_id}/runs/R0099"), 404, "run.not_found")
 

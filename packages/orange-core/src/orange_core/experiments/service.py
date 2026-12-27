@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from orange_core.clock import utcnow
-from orange_core.compute.record import BackendRef, RunRecord
+from orange_core.compute.record import BackendRef, RunRecord, current_provenance
 from orange_core.datasets.manifest import compare_recorded, manifest_sha256
 from orange_core.errors import ConflictError, ReadOnlyWorkspace
 from orange_core.events import Actor, NewEvent
@@ -75,6 +75,7 @@ from orange_core.experiments.importer import (
     build_record,
     content_fingerprint,
     copy_files,
+    env_lock_fields,
     file_entries,
     metrics_summary,
     parse_metrics,
@@ -241,13 +242,18 @@ class ExperimentService:
         return self.ws.paths.resolve_inside(self.get_run(run_id).dir)
 
     def run_record(self, run_id: str) -> RunRecord | None:
-        """``run.json`` of the run (``None`` when the file is missing or unreadable)."""
+        """``run.json`` of the run (``None`` when the file is missing or unreadable).
+
+        A stored missing list from an older version is corrected on read
+        (:func:`~orange_core.compute.record.current_provenance`); the file is not rewritten."""
         path = self.run_dir(run_id) / "run.json"
         try:
-            return RunRecord.model_validate_json(path.read_bytes())
+            record = RunRecord.model_validate_json(path.read_bytes())
         except (OSError, ValueError) as exc:
             log.warning("run %s: cannot read %s: %s", run_id, path, str(exc)[:200])
             return None
+        status, missing = current_provenance(record.provenance_status, record.missing_provenance)
+        return record.model_copy(update={"provenance_status": status, "missing_provenance": missing})
 
     def curves(self, run_id: str, metrics: Sequence[str] | None = None) -> dict[str, Any]:
         """Metric curves of the run's own ``metrics.jsonl`` (read-only; no event, no file written).
@@ -526,6 +532,9 @@ class ExperimentService:
             metrics, metric_warnings = parse_metrics(jsonl, final, limits, default_seed=single_seed(fields))
             warnings.extend(metric_warnings)
             sha_of = {c.rel: c.sha256 for c in copied}
+            found, lock_warnings = env_lock_fields(fields, scan, staging, sha_of)
+            fields.update(found)
+            warnings.extend(lock_warnings)
             values = list(metrics.final.values())
             fingerprint = content_fingerprint(copied)
 

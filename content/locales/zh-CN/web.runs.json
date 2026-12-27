@@ -118,6 +118,7 @@
   "web.runs.import.warning.data_manifest_differs": "记录的数据清单与当前清单不一致。",
   "web.runs.import.warning.no_run_json": "没有 run.json：溯源不完整。",
   "web.runs.import.warning.renamed": "为避免重名，一个文件被重命名为 {path}。",
+  "web.runs.import.warning.env_lock_detected": "run.json 没有写明环境锁定文件；在文件夹里找到了 {path}，已记录下来。",
   "web.runs.import.warning.hardware_keys_dropped": "部分硬件字段无法识别，已忽略。",
   "web.runs.import.warning.extra_dropped": "run.json 中部分额外字段过大，已忽略。",
   "web.runs.import.warning.labels_truncated": "标签过多，只保留了前面的部分。",
