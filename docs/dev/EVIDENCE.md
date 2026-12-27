@@ -1,0 +1,88 @@
+# Experiment evidence (E) from imported runs
+
+Orange does not run experiments. The user imports finished runs (`orange run import`) and records, per research point,
+which runs belong to the proposed method, the baseline and (optionally) ablation or robustness checks. Deterministic
+code (`orange_core.points.evidence`, rule version `experiment-evidence-1`) turns the ledger values into E (0-5). No
+model is involved. The R checklist is the user's own statement; Orange records who made it and when and cannot check it.
+
+## Selecting runs and values (`points.experiment_evidence`)
+
+A run belongs to a point iff `(run.point_id or experiment.point_id) == point.id`.
+
+**Refused** (nothing is computed; all bad runs are reported at once, `point.evidence_runs_refused`): `not_found`,
+`other_point`, `no_point`, `void`, `two_arms` (named in more than one role), `same_files` (same files in two roles),
+`unit_mismatch` (method and baseline use different units). A missing split when the metric has several
+(`point.evidence_split_ambiguous`) and a metric no named run has (`point.evidence_metric_unknown`) are errors too.
+
+**Excluded** (listed, not counted): `not_succeeded` (also a run of unknown status: no `exit_code` or `status`),
+`metric_missing`, `not_finite` (the whole run), `duplicate_files` (within one arm; the lowest id is kept).
+
+For each used run, select observations for the chosen metric and split. An entry uses its own seed, then the
+run's only distinct seed if available. Otherwise the seed is unknown.
+
+* With only logged values or only final values (`metrics.json`), use those entries.
+* With one final value and at most one known logged seed, use the final value alone. Give it the logged seed
+  if known, otherwise keep its own seed.
+* With several known logged seeds, a single final value replaces the log for its seed. If it matches none of
+  them, treat it as a summary and keep only the seeded log entries.
+* With several final values, add only logged entries with known seeds missing from the final values.
+
+Whenever the result includes a known seed, drop entries with unknown seeds. Each observation retains the ledger
+ID of the value used. The finite-value check still covers every selected entry before these rules apply.
+
+If some method or baseline observations state a unit and others omit it, Orange adds the `unit_missing` note.
+Check that both sides use the same scale. Orange compares the recorded numbers without converting them.
+
+## The rule
+
+All arithmetic is exact (`fractions.Fraction` of each value's `repr`); squares are compared, nothing is rounded first.
+
+1. Per arm and known seed, the value is the mean of its observations: a repeated seed is one seed.
+2. Improvement is method minus baseline for `higher`, the reverse for `lower`.
+3. `D` is the oriented mean difference over all units (seed means plus each unknown-seed value). Unknown seeds count
+   only here.
+4. The comparison is **paired** iff both arms have exactly the same seed set, else **unpaired**.
+5. A **stable advantage** needs at least 3 distinct known seeds in both arms, `D > 0`, and
+   * paired: `mean(d) > 0`, `mean(d)^2 > var(d)` (n-1) and at most 10 % of the differences `<= 0`;
+   * unpaired: mean difference `> 0`, its square `> var_method + var_baseline`, and at most 10 % of all cross pairs
+     ties or losses.
+   **Stably worse** is the same test with the arms swapped.
+6. E, first match wins:
+
+| condition | E | reason |
+|---|---|---|
+| an arm has no used run | 1 | `no_usable_run` |
+| stably worse | 0 | `refuted` |
+| stable, at least one used ablation run, significant | 5 | `significant` |
+| stable, at least one used ablation run | 4 | `stable_checked` |
+| stable | 3 | `stable` |
+| `D > 0`, fewer than 3 seeds in an arm | 2 | `too_few_seeds` |
+| `D > 0` | 2 | `not_stable` |
+| otherwise | 1 | `no_advantage` |
+
+Ablation runs are not judged by value; they only have to be usable runs of the point with the metric.
+
+7. **Significance**: exact two-sided test by integer dynamic programming over doubled midranks (Wilcoxon signed-rank
+   when paired, rank-sum permutation otherwise), significant iff `p < 1/20`. It first becomes reachable with 6 paired
+   seeds, or 4 + 4 (or 3 + 5) unpaired. No test when both arms have zero variance (identical values over seeds usually
+   mean the seed had no effect).
+8. The seed count given to venue profiles is the smaller arm's number of distinct known seeds.
+
+`passes` means E >= 3 and all five R items true. Only then is the point's evidence type `experiment`.
+
+A venue bar one or more points above E is a major gap, so E = 3 is `below` for a tier that wants E >= 4, and weak
+evidence can lower a target from `borderline` to `below`.
+
+## Status rules
+
+Recording is refused while `verifying`, for drafts and archived points. `candidate`, `unverified`, `queued` keep their
+status (the next verification uses the evidence); `selected`, `in_progress`, `completed` never change; a point without
+current N and F scores never changes. `inconclusive` and `below_bar` become `verified` or `rejected` when the
+classification says so. A rejected point can become `verified` with passing evidence. It can become `inconclusive`
+only if the new classification is inconclusive and the previous evidence had E = 0. If at least two model families
+reviewed the point and every review failed, inconclusive evidence leaves it `rejected`.
+`verified` changes only for an experiment-verified point: a reasoning verification is never downgraded, but refuting
+evidence shows in the conclusion. The save rule is applied by verification only.
+
+Recording again replaces the evidence (the event log keeps the old one). Voiding a used run makes it invalid: E and R
+are removed and the point is flagged for a re-check until evidence is recorded again or it is verified again.

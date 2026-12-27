@@ -43,6 +43,8 @@ import {
   type ResearchPoint,
   type ScoreDimension,
   type ScoreReviewRequest,
+  type EvidenceRequest,
+  type ExperimentEvidence,
   type SnapshotEntry,
   type UpdateCheckError,
   type UpdateRelease,
@@ -2134,6 +2136,50 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     if ((m = sub.match(/^\/points\/([^/]+)$/)) && method === 'GET') {
       const p = state.points.find((x) => x.id === decodeURIComponent(m![1]!));
       return p ? json(detail(p)) : error(404, 'point.not_found', 'Research point not found.');
+    }
+    if ((m = sub.match(/^\/points\/([^/]+)\/evidence$/)) && method === 'POST') {
+      // routes/points.py record_evidence, canned: E = 3 from the named runs; runs of another point are refused
+      const p = state.points.find((x) => x.id === decodeURIComponent(m![1]!));
+      if (!p) return error(404, 'point.not_found', 'Research point not found.');
+      const b = body as EvidenceRequest & { dry_run?: boolean };
+      if (!b.dry_run && state.workspaces[0]!.read_only) return error(423, 'workspace.read_only', 'This workspace is read-only.');
+      const named = (['method', 'baseline', 'ablation'] as const).flatMap((arm) => (b[arm] ?? []).map((id) => ({ arm, id })));
+      const refused = named.flatMap(({ id }) => {
+        const run = state.runs.find((r) => r.id === id);
+        return !run ? [{ run: id, reason: 'not_found' }] : run.point_id !== p.id ? [{ run: id, reason: 'other_point' }] : [];
+      });
+      if (refused.length > 0) return error(422, 'point.evidence_runs_refused', 'Some runs cannot be used.', { point_id: p.id, runs: refused });
+      if (!b.dry_run && b.revision !== undefined && b.revision !== p.revision) return error(409, 'conflict', `${p.id} was changed elsewhere.`);
+      const arm = (name: 'method' | 'baseline', mean: number) => ({ seeds: (b[name] ?? []).map((_, i) => i + 1), n: b[name]?.length ?? 0, mean, std: 0.01 });
+      const evidence: ExperimentEvidence = {
+        metric: b.metric,
+        better: b.better,
+        runs: named.map(({ arm: a, id }) => ({ run_id: id, experiment_id: 'E0001', arm: a, used: true, reason: null })),
+        values: [],
+        method: arm('method', 0.91),
+        baseline: arm('baseline', 0.81),
+        difference: 0.1,
+        paired: true,
+        stable: true,
+        p_value: 0.25,
+        seeds: Math.min(b.method.length, b.baseline.length),
+        e_score: 3,
+        reason: 'stable',
+        notes: ['too_few_seeds_for_test'],
+        rule_version: 'experiment-evidence-1',
+        rigor: b.rigor ?? {},
+        rigor_notes: b.rigor_notes ?? {},
+        void_runs: [],
+      };
+      const assessment = { targets: ['tier/ccf-b-ai-ml-conf'], planned: true, reason: null };
+      if (b.dry_run) {
+        return json({ dry_run: true, evidence, passes: true, status: { from: p.status, to: p.status }, conclusion: p.conclusion, assessment });
+      }
+      p.experiment_evidence = { ...evidence, recorded_by: WEB_USER, recorded_at: now(), valid: true, passes: true };
+      p.evidence_type = 'experiment';
+      touch(p);
+      emit('point.evidence_recorded', p.id, { evidence } as never, WEB_USER);
+      return json({ ...detail(p), assessment });
     }
     if ((m = sub.match(/^\/points\/([^/]+)\/scores\/([A-Z])\/review$/)) && method === 'POST') {
       const p = state.points.find((x) => x.id === decodeURIComponent(m![1]!));

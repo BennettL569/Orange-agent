@@ -8,6 +8,31 @@ All notable changes to Orange are listed here. The format follows
 
 ### Added
 
+- **Imported experiment results now raise a point's evidence score (E).** `orange point evidence`, the point page's
+  "Record experiment evidence" dialog and `POST …/points/{pid}/evidence` compare method and baseline runs from the
+  ledger with a fixed rule (no model): E = 3 needs 3 seeds per side and a consistent advantage, 4 adds an ablation,
+  5 adds p < 0.05, and a consistent disadvantage refutes. The rigor checklist is recorded as the user's statement.
+  Venue verdicts are reassessed afterwards, so targets that require experiments can now reach "meets". Voiding a used
+  run invalidates the evidence.
+- **The official CCF list can be loaded from a PDF you saved**: `orange venue download ccf --file PATH` (`-f`),
+  `POST /venues/imports/ccf` and Settings → Ranking lists → "Use a PDF I downloaded" import the list with the same
+  parser and stored result as the download. The PDF is read on this computer, www.ccf.org.cn is never contacted, and
+  the file option works offline (then without new ISSNs). A file that is not the list is refused with a worded reason
+  (`venues.ccf_file_rejected`).
+- **Reproduction packages carry each run's lock**: found by the recorded hash or path, checked against the SHA-256,
+  stored once per distinct hash (`env/<sha12>/`); the README names it and warns when it differs (`env_lock_differs`)
+  or is not in it (`env_lock_missing`). Hidden files such as `.env` are never included. The contract line appears
+  only when a contract exists.
+- **Import records the environment lock**: when `run.json` names none and the folder holds exactly one lock
+  (`uv.lock`, `pixi.lock`, `poetry.lock`, `conda-lock.yml`, `Manifest.toml` …, or a fully pinned `requirements.txt`),
+  Orange records it and says so (`env_lock_detected`); what `run.json` says is never changed.
+- **Outdated web builds are reported**: `packaging/install.sh --source <checkout>` and `orange doctor` warn when the
+  checkout's web build is older than its web sources or message catalogs (`doctor.web_assets_outdated`).
+- **A hint when an English paper's title is Chinese.** `orange paper new` and the web "Start a paper" dialog point
+  out that an English submission needs an English title and that `title` can be changed in `paper.toml`; creating the
+  paper is not blocked.
+- **The venue-tier gold set has its CCF half**: 18 papers from OpenAlex whose tiers were confirmed against the CCF
+  7th-edition PDF (`evals/`). The OpenReview half is still open.
 - **Hard-coded UI string checks, in CI and `scripts/check_all.sh`** (§5.13 "硬编码的字符串";
   `docs/dev/CI.md` §1): `scripts/check_ui_strings.py` walks the CLI, server and core report code (Python
   AST) and fails on literal user-facing text — `print` / `typer.echo` / Rich panels and tables,
@@ -1112,6 +1137,26 @@ All notable changes to Orange are listed here. The format follows
 
 ### Changed
 
+- A refuted hypothesis (E = 0) now rejects a point for every evidence kind. A verdict that stops at "borderline" for
+  want of an experiment says so and what to do.
+- **A refused CCF download is no longer hidden**: the CLI, the web and `orange init --download-ccf` say that the
+  official list was NOT used (`ccf_official_unavailable`, cause `refused`/`other`) and give the two steps to get it;
+  with no open data either, the download fails with 502 `venues.ccf_site_refused`. `GET /venues/imports` returns
+  `official_pages` for the browser step.
+- **An official CCF list replaces the open entries of its edition** (their ISSNs are merged, unmatched entries stay
+  `unconfirmed`), and a failed download never overwrites a stored official list (`ccf_official_kept`). Loading the list again keeps the ISSNs already stored, even without network.
+- **The contract hash is no longer required**: a run is complete without it; the hash is still accepted (also as
+  `contract_hash`), stored and shown when recorded. Missing-provenance lists written by older versions are corrected
+  when read, so lists, run pages and packages agree; the event log and `run.json` files are never rewritten.
+- **The unused `budget.contract_approval_over` setting left the web form**: it is still accepted in existing
+  `orange.toml` files, and the stored value survives a save.
+- **Orange says plainly that it does not run experiments**: messages, the settings page and both user guides no
+  longer promise experiment execution "in a later version"; the unused experiment roles are described as not used, so
+  you do not configure models for them. The `standard` depth says that it equals `quick`, and that experimental
+  evidence comes from results you import.
+- Docs and command help: the examples use `dashscope:deepseek-v4.1-flash` instead of `deepseek:deepseek-v4-pro`, and
+  say that DeepSeek's own API calls the same model `deepseek-flash`. The CI configuration examples no longer use the
+  retired `deepseek-v4-flash`.
 - Reproduction packages are now exported as a stream instead of being assembled in memory: large
   run logs, code snapshots and figures are written one at a time, so memory use no longer grows
   with the package size. The output is byte-for-byte the same as before (zip and folder), and the
@@ -1320,6 +1365,17 @@ All notable changes to Orange are listed here. The format follows
 
 ### Fixed
 
+- **Chinese titles and names in an English paper build.** An English pdfLaTeX paper whose title, authors,
+  keywords, sections or cited references contain Chinese (CJK) characters now loads CJKutf8 with the Arphic fonts
+  (simplified `gbsn`, falling back per character to traditional `bsmi`) and prints them; Chinese in headings is set in
+  normal weight. In formulas, use `\text{…}` for Chinese and `\todo` markers switch to text mode automatically.
+  An English paper without CJK characters is unchanged.
+- **A character no font can print fails the build.** Every `Missing character` line (and LaTeX's Unicode /
+  no-glyph / font-plane errors) is now a `missing_character` error naming the character and its place, instead of a
+  silent gap in the PDF — in all engines and languages, Chinese papers included. Missing CJK TeX files stop the build
+  before TeX runs (`cjk_support_missing`), and `MKTEXTFM=0` keeps kpathsea from writing into the user's TeX tree.
+- CCF list: a conference is no longer matched to a journal with the same dblp short key (e.g. WWW), which reported
+  false tier differences; a malformed PDF is refused instead of crashing the import.
 - The stage badge on the Skills settings page now shows the stage name in your language (for
   example "Stage: Verification" / "阶段：验证") instead of the raw code; a stage Orange does not
   know still shows its code.

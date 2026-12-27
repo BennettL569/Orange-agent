@@ -48,7 +48,7 @@ import socket as _socket
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -818,6 +818,22 @@ class OrangeClient:
         """``POST /points/{pid}/scores/{dimension}/review {revision?, value?, note}`` → the point."""
         body = _drop_none({"revision": revision, "value": value, "note": note})
         return self._post(f"/workspaces/{_seg(ws)}/points/{_seg(pid)}/scores/{_seg(dimension)}/review", body)
+
+    def record_evidence(self, ws: str, pid: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        """``POST /points/{pid}/evidence`` (``dry_run: true``: the preview, nothing written; else the
+        point plus ``assessment``)."""
+        return self._post(f"/workspaces/{_seg(ws)}/points/{_seg(pid)}/evidence", dict(body))
+
+    def list_ledger(self, ws: str, *, point: str | None = None, limit: int = 2000) -> list[dict[str, Any]]:
+        """Read all matching entries, using ``limit`` as the page size."""
+        items: list[dict[str, Any]] = []
+        while True:
+            body = self._get(f"/workspaces/{_seg(ws)}/ledger", point=point, limit=limit, offset=len(items))
+            page = unwrap_items(body)
+            items.extend(page)
+            total = body.get("total") if isinstance(body, dict) else None
+            if not page or not isinstance(total, int) or len(items) >= total:
+                return items
 
     def rescore_points(
         self, ws: str, ids: list[str] | None = None, *, dry_run: bool = False, budget: float | None = None

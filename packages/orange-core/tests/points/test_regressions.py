@@ -339,8 +339,8 @@ def test_zh_views_use_chinese_punctuation(svc: PointService) -> None:
     zh = render_views(svc.get(p.id), "zh-CN")
     text = "\n".join(zh.values())
     assert "- **状态：**已否决" in zh["point.md"]
-    assert "**结论：**不建议做——小实验否定了假设。建议归档。" in zh["point.md"]
-    assert "。 " not in zh["point.md"] and " — 小实验" not in text
+    assert "**结论：**不建议做——实验否定了假设。建议归档。" in zh["point.md"]
+    assert "。 " not in zh["point.md"] and " — 实验" not in text
     assert re.search(r"\*\*[^*\n]+:\*\*", text) is None  # no ASCII colon after a label
     assert "QM9、ZINC" in zh["point.md"] and "`a:1`、`b:2`" in zh["evidence.md"]
     assert "**还缺什么：**" in zh["venue-fit.md"] and "**判断理由：**r" in zh["venue-fit.md"]
@@ -348,7 +348,7 @@ def test_zh_views_use_chinese_punctuation(svc: PointService) -> None:
     en = render_views(svc.get(p.id), "en")
     assert "- **Status:** Rejected" in en["point.md"]
     assert (
-        "**Conclusion:** Not recommended — The minimal experiment refuted the hypothesis. Archive it."
+        "**Conclusion:** Not recommended — The experiment refuted the hypothesis. Archive it."
         in en["point.md"]
     )
     assert "QM9, ZINC" in en["point.md"] and "_Profile version: v1_" in en["venue-fit.md"]

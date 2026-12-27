@@ -127,6 +127,8 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
       // Imported runs and their marks (point detail page lists the runs of a point); a paper's
       // ledger values and number check follow the marks.
       invalidate(qk.runs(ws));
+      // voiding a run used as evidence changes the point (no point.* event of its own)
+      invalidate(qk.points(ws));
       invalidate(qk.papers(ws));
       // a run's mark decides whether figures / tables naming it are valid; an import may record
       // another data manifest (the dataset list names those runs)

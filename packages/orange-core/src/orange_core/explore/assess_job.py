@@ -12,6 +12,9 @@ ways get verdicts later, both through the ``assess`` job (``assess_pipeline`` in
   are the coarse screen), a background ``assess`` job assesses the point against it with the whole judge panel
   (:func:`fine_assessment_plan` decides; the server's ``AutoAssessor`` starts it; ``[venues] assess_on_select``
   turns it off).
+* **Re-assessment after recording evidence** (design §7): recording experiment evidence starts an
+  ``assess`` job against the point's default targets (:func:`evidence_assessment_plan` decides;
+  trigger ``evidence``; the same ``assess_on_select`` switch turns it off).
 
 The job records verdicts only: it never changes a point's status, its save-rule outcome or its ``stale`` flag
 (a re-check by verification does that).
@@ -32,11 +35,13 @@ __all__ = [
     "FINE_JUDGES",
     "MAX_TARGETS",
     "AssessPlan",
+    "EvidenceAssessment",
     "FineAssessment",
     "active_assess_covers",
     "assess_plan",
     "assess_skip_reason",
     "default_targets",
+    "evidence_assessment_plan",
     "fine_assessment_plan",
     "resolve_profile_ref",
     "resolve_targets",
@@ -229,3 +234,32 @@ def fine_assessment_plan(
     if active_assess_covers(active_jobs, point.id, target):
         return FineAssessment(target=target, reason="already_running")
     return FineAssessment(target=target, planned=True)
+
+
+@dataclass(slots=True)
+class EvidenceAssessment:
+    """What happens after experiment evidence is recorded (design §7): ``planned`` → an ``assess``
+    job against ``targets`` (the point's default targets); otherwise ``reason``: ``disabled``
+    (``[venues] assess_on_select = false``), any :func:`assess_skip_reason` value, or ``no_targets``.
+    Running jobs do not block it (they may have loaded the old evidence)."""
+
+    targets: list[str] = field(default_factory=list)
+    planned: bool = False
+    reason: str | None = None
+
+    def as_json(self) -> dict[str, Any]:
+        return {"targets": list(self.targets), "planned": self.planned, "reason": self.reason}
+
+
+def evidence_assessment_plan(point: ResearchPoint, config: Any, registry: Any) -> EvidenceAssessment:
+    """Whether recording evidence for ``point`` starts a re-assessment, and against which targets
+    (see :class:`EvidenceAssessment` for the reasons)."""
+    targets = default_targets(point, config, registry)
+    if not bool(getattr(getattr(config, "venues", None), "assess_on_select", True)):
+        return EvidenceAssessment(targets=targets, reason="disabled")
+    skip = assess_skip_reason(point)
+    if skip is not None:
+        return EvidenceAssessment(targets=targets, reason=skip)
+    if not targets:
+        return EvidenceAssessment(targets=targets, reason="no_targets")
+    return EvidenceAssessment(targets=targets, planned=True)

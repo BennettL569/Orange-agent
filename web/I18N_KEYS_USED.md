@@ -23,6 +23,8 @@ Run `pnpm --dir web test` — `i18n.test.tsx` also checks that every static `web
 | `points.view.heading.rigor` | rigor | ✓ | Name of the 7th dimension (R, rigor checklist) |
 | `points.rigor.<item>` | preregistered_metric, fair_baseline, no_leakage, sealed_evaluator, no_post_hoc_metric_swap | ✓ | Rigor checklist items |
 | `points.status_label.verified_<evidence_type>` | verified_reasoning, verified_experiment | ✓ | “Verified (reasoning)” / “Verified (experiment)” badge |
+| `points.evidence.reason.<code>`, `points.evidence.note.<code>`, `points.evidence.run_reason.<code>`, `points.evidence.arm.<arm>`, `points.evidence.better.<dir>` | codes of `ExperimentEvidence` | ✓ | Experiment evidence section and dialog on the point page |
+| `points.evidence.{title,none,statement,recorded_by,rigor_open,void,lowers_verdict}`, `venues.gap.evidence_hint` | fixed keys | ✓ | Experiment evidence section; hint in the venue matrix |
 | `points.validation_kind.<kind>` | experiment, reasoning, undecided | ✓ | Validation plan badge |
 | `points.action.<core action>` | create, enqueue, age_out, request_verify, dequeue, start_verify, finish_verify, abort, retry, select, start_work, advance_stage, complete, archive, restore, purge | ✓ | History entries without a status change (`Transition.action`); open set, humanized when missing |
 | `points.reason.<code>` (full key in `conclusion.reason_key`) | novelty_refuted_by, novelty_low, feasibility_low, below_bar, legacy_scores, judges_disagree, low_composite, meets_target, borderline_target, … | ✓ | Conclusion line reason, formatted with `conclusion.args` (`target` ids shown as venue names) |

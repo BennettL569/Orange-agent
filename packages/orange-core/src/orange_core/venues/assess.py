@@ -21,8 +21,9 @@ and :func:`scrub_probabilities` removes sentences that state one anyway.
 Level combination (deterministic): the judges' levels are aggregated with the *lower median*; the
 result is then capped — a major threshold gap (shortfall ≥ 1 point, or a dimension scored 0) or a
 blocking feasibility issue caps at ``below``; a minor gap (shortfall < 1, N / S / E not scored yet,
-experiment still to be planned, reasoning-only evidence where experiments are required, too few
-seeds) or a partial scope match caps at ``borderline``.
+experiment still to be planned, reasoning-only evidence where experiments are required, an experiment
+evidence whose rigor checklist did not fully pass, too few seeds) or a partial scope match caps at
+``borderline``.
 
 Confidence: ≥ 3 judges and unanimous → high; ≥ 2 judges and a level spread ≤ 1 → medium; otherwise
 low. Every verdict is capped at the profile's ``default_confidence`` (only the ML-conference profiles
@@ -182,6 +183,8 @@ class PointSnapshot(BaseModel):
     closest_work: list[ClosestWork] = Field(default_factory=list)
     evidence_type: EvidenceType | None = None
     seeds: int | None = None
+    rigor_passed: bool | None = None
+    """Whether every rigor item of the recorded experiment evidence is true (``None`` = unknown)."""
     article_type: str | None = None
     paper_language: str | None = None
 
@@ -199,6 +202,7 @@ _POINT_FIELDS = (
     "closest_work",
     "evidence_type",
     "seeds",
+    "rigor_passed",
     "article_type",
     "paper_language",
 )
@@ -286,7 +290,8 @@ def coerce_point(point_like: Any) -> PointSnapshot:
     """Build a :class:`PointSnapshot` from a dict, a Pydantic model or any object with attributes
     ``title``, ``hypothesis``, ``method``, ``scores`` (``{dim: number | {"mean": x} | obj.mean}``),
     ``closest_work`` (WorkRef-like items or titles) and optionally ``evidence_type``, ``seeds``,
-    ``article_type``, ``paper_language``, ``problem`` / ``question``, ``claimed_increment``."""
+    ``rigor_passed``, ``article_type``, ``paper_language``, ``problem`` / ``question``,
+    ``claimed_increment``."""
     if isinstance(point_like, PointSnapshot):
         return point_like
     if isinstance(point_like, BaseModel):
@@ -297,6 +302,7 @@ def coerce_point(point_like: Any) -> PointSnapshot:
         data = {k: getattr(point_like, k) for k in _POINT_FIELDS if hasattr(point_like, k)}
     evidence_type = _evidence_type(data.get("evidence_type"))
     seeds = data.get("seeds")
+    rigor_passed = data.get("rigor_passed")
     return PointSnapshot(
         id=data.get("id") or data.get("display_id"),
         title=str(data.get("title") or "").strip() or "(untitled)",
@@ -308,6 +314,7 @@ def coerce_point(point_like: Any) -> PointSnapshot:
         closest_work=_closest(data.get("closest_work")),
         evidence_type=evidence_type,
         seeds=int(seeds) if isinstance(seeds, int | float) and not isinstance(seeds, bool) else None,
+        rigor_passed=rigor_passed if isinstance(rigor_passed, bool) else None,
         article_type=data.get("article_type"),
         paper_language=data.get("paper_language"),
     )
@@ -325,6 +332,7 @@ class GapCode(StrEnum):
     EVIDENCE_MISSING = "evidence_missing"
     EXPERIMENT_PENDING = "experiment_pending"  # experiments required, point not verified yet
     EXPERIMENT_REQUIRED = "experiment_required"  # experiments required, verified by reasoning only
+    RIGOR_INCOMPLETE = "rigor_incomplete"  # experiment evidence whose rigor checklist did not fully pass
     MIN_SEEDS = "min_seeds"
 
 
@@ -351,8 +359,9 @@ def threshold_gap_items(
     *,
     evidence_type: EvidenceType | str | None = None,
     seeds: int | None = None,
+    rigor_passed: bool | None = None,
 ) -> list[ThresholdGap]:
-    """Structured threshold gaps in a fixed order (N, S, E, then zero dimensions, experiment, seeds).
+    """Structured threshold gaps in a fixed order (N, S, E, then zero dimensions, experiment, rigor, seeds).
 
     * a scored dimension equal to 0 is a major gap (the weighted geometric mean fails, §5.3);
     * N / S / E below the bar: major if the shortfall is ≥ 1 point, else minor;
@@ -360,6 +369,8 @@ def threshold_gap_items(
     * ``E_min`` set but no E score yet (not verified): minor ``evidence_missing``;
     * ``requires_experiment``: reasoning-only evidence → minor ``experiment_required``; not verified
       yet (no evidence type) → minor ``experiment_pending``;
+    * experimental evidence with ``rigor_passed`` False and a bar that requires experiments or sets
+      ``E_min``: minor ``rigor_incomplete`` (a target cannot "meet" on a checklist that did not pass);
     * ``min_seeds`` with experimental evidence (or required experiments) and fewer / unknown seeds: minor.
 
     Score keys are case-insensitive (``"n"`` = ``N``); an unknown ``evidence_type`` counts as "not
@@ -411,6 +422,8 @@ def threshold_gap_items(
         gaps.append(ThresholdGap(code=GapCode.EXPERIMENT_REQUIRED))
     elif bar.requires_experiment and ev is None:
         gaps.append(ThresholdGap(code=GapCode.EXPERIMENT_PENDING))
+    if ev == EvidenceType.EXPERIMENT and rigor_passed is False and (bar.requires_experiment or bar.E_min is not None):
+        gaps.append(ThresholdGap(code=GapCode.RIGOR_INCOMPLETE))
     if bar.min_seeds and (bar.requires_experiment or ev == EvidenceType.EXPERIMENT):
         if seeds is None or seeds < bar.min_seeds:
             gaps.append(
@@ -442,6 +455,8 @@ def render_gap(gap: ThresholdGap, locale: str | None = None) -> str:
         return t("venues.gap.experiment_required", locale)
     if gap.code == GapCode.EXPERIMENT_PENDING:
         return t("venues.gap.experiment_pending", locale)
+    if gap.code == GapCode.RIGOR_INCOMPLETE:
+        return t("venues.gap.rigor_incomplete", locale)
     if gap.actual is None:
         return t("venues.gap.min_seeds_unknown", locale, required=int(gap.required or 0))
     return t("venues.gap.min_seeds", locale, required=int(gap.required or 0), actual=int(gap.actual))
@@ -453,10 +468,13 @@ def threshold_gaps(
     *,
     evidence_type: EvidenceType | str | None = None,
     seeds: int | None = None,
+    rigor_passed: bool | None = None,
     locale: str | None = None,
 ) -> list[str]:
     """Deterministic gap sentences (localized) — see :func:`threshold_gap_items` for the rules."""
-    items = threshold_gap_items(point_scores, profile, evidence_type=evidence_type, seeds=seeds)
+    items = threshold_gap_items(
+        point_scores, profile, evidence_type=evidence_type, seeds=seeds, rigor_passed=rigor_passed
+    )
     return [render_gap(g, locale) for g in items]
 
 
@@ -1196,7 +1214,7 @@ async def assess_point_detailed(
 
     # 1. deterministic parts first (they are also shown to the judges)
     gap_items = threshold_gap_items(
-        point.scores, profile, evidence_type=point.evidence_type, seeds=point.seeds
+        point.scores, profile, evidence_type=point.evidence_type, seeds=point.seeds, rigor_passed=point.rigor_passed
     )
     gap_texts = [render_gap(g, loc) for g in gap_items]
     feasibility = check_feasibility(

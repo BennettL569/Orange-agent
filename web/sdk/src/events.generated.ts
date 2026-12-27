@@ -99,7 +99,59 @@ export interface EventEnvelopeActor {
   [key: string]: unknown;
 }
 
+/** Display summary of one arm: known seeds, unit count, mean over units, std over seed means. */
+export interface EvidenceArm {
+  seeds: number[];
+  n: number;
+  mean: number | null;
+  std: number | null;
+  [key: string]: unknown;
+}
+
+/** One named run of an evidence recording: its arm, whether it was used, and why not. */
+export interface EvidenceRun {
+  run_id: string;
+  experiment_id: string;
+  arm: 'method' | 'baseline' | 'ablation';
+  used: boolean;
+  reason?: string | null;
+  [key: string]: unknown;
+}
+
 export type EvidenceType = 'experiment' | 'reasoning';
+
+/** One ledger value of a used method / baseline run (``seed`` ``None`` = unknown). */
+export interface EvidenceValue {
+  run_id: string;
+  entry_id: string;
+  seed: number | null;
+  value: number;
+  [key: string]: unknown;
+}
+
+/** The evidence as carried by ``point.evidence_recorded`` (design §4.2): the computed fields, without ``recorded_*`` / ``void_runs``, which the reducer fills from the event. */
+export interface ExperimentEvidenceData {
+  metric: string;
+  split?: string | null;
+  unit?: string | null;
+  better: 'higher' | 'lower';
+  runs: EvidenceRun[];
+  values: EvidenceValue[];
+  method: EvidenceArm;
+  baseline: EvidenceArm;
+  difference: number | null;
+  paired: boolean;
+  stable: boolean;
+  p_value: number | null;
+  seeds: number;
+  e_score: number;
+  reason: string;
+  notes?: string[];
+  rule_version: string;
+  rigor: Record<string, boolean | null>;
+  rigor_notes?: Record<string, string>;
+  [key: string]: unknown;
+}
 
 /** Where an imported point came from (``POST …/points:import``). */
 export interface ImportOrigin {
@@ -1091,6 +1143,15 @@ export interface PointCreatedData {
   [key: string]: unknown;
 }
 
+/** ``data`` of ``point.evidence_recorded``. */
+export interface PointEvidenceRecordedData {
+  /** Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``. */
+  conclusion?: CardConclusion | null;
+  /** The recorded evidence; ``recorded_*`` and ``void_runs`` are filled by the reducer from the event, never taken from the data. */
+  evidence: ExperimentEvidenceData;
+  [key: string]: unknown;
+}
+
 /** ``data`` of ``point.flagged``. */
 export interface PointFlaggedData {
   /** Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``. */
@@ -1541,6 +1602,7 @@ export interface EventDataByType {
   'point.archived': PointArchivedData;
   'point.concluded': PointConcludedData;
   'point.created': PointCreatedData;
+  'point.evidence_recorded': PointEvidenceRecordedData;
   'point.flagged': PointFlaggedData;
   'point.literature_checked': PointLiteratureCheckedData;
   'point.pinned': PointPinnedData;
@@ -1625,6 +1687,7 @@ export const EVENT_TYPES = [
   'point.archived',
   'point.concluded',
   'point.created',
+  'point.evidence_recorded',
   'point.flagged',
   'point.literature_checked',
   'point.pinned',

@@ -135,6 +135,37 @@ async def test_double_execution_writes_every_event_once(tmp_path: Path, orange_h
         double.close()
 
 
+async def test_verify_replay_of_a_snapshot_without_the_evidence_key(workspace: Workspace) -> None:
+    """A verify job recorded before experiment evidence existed: its ``:load`` snapshots have no
+    ``experiment_evidence`` key; the replay keeps the same step sequence (design §6)."""
+    services = _prepare(workspace)
+    point = services.points.add_user_point(
+        "Self-consistency voting for multi-hop questions on HotpotQA data",
+        hypothesis="Voting over 5 samples improves exact match by 2 points.",
+        method="Sample 5 chains and majority-vote the answer.",
+    )
+    job = services.jobs.create("verify", {}, actor=Actor.user())
+    params = VerifyParams(job_id=job.id, point_ids=[point.id])
+    recording = RecordingJobContext(services, job.id)
+    first = await verify_pipeline(recording, services, params)
+    assert first.outcome == "done"
+    loads = [v for k, n, v in recording.records if k == "step" and n.endswith(":load")]
+    assert loads, "the verify pipeline must load the point"
+    # the current snapshot carries the key (None here: no evidence recorded)
+    assert all(isinstance(v, dict) and "experiment_evidence" in v for v in loads)
+    stripped = []
+    for k, n, value in recording.records:
+        if k == "step" and n.endswith(":load") and isinstance(value, dict):
+            value = {key: v for key, v in value.items() if key != "experiment_evidence"}
+        stripped.append((k, n, value))
+    dead = make_demo_services(workspace, runtime=FakeRuntime(), literature=FakeLiteratureService([]))
+    replay = ReplayJobContext(stripped, job.id, workspace.id)
+    second = await verify_pipeline(replay, dead, params)
+    assert second.model_dump() == first.model_dump()
+    assert replay.steps == recording.steps
+    assert replay.exhausted
+
+
 async def test_step_results_are_json_round_trippable(workspace: Workspace) -> None:
     services = _prepare(workspace)
     job = services.jobs.create("explore", {}, actor=Actor.user())

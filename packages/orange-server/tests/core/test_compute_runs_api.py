@@ -10,6 +10,9 @@ from typing import Any
 
 import pytest
 from orange_core.config import load_app_config
+from orange_core.events import Actor
+from orange_core.points.experiment_evidence import EvidenceRequest
+from orange_core.shared_types import Dimension, RigorItem
 from orange_core.workspace import ARTIFACTS_GITIGNORE_LINE
 
 PROBE = """orange-probe-begin 1
@@ -338,3 +341,68 @@ def test_self_hosted_flag_follows_the_host(api: Any, err: Any) -> None:
     assert added.status_code == 201, added.text
     vllm = next(p for p in api.get("/api/providers").json()["items"] if p["id"] == "vllm")
     assert vllm["preset"] == "vllm" and vllm["can_self_host"] and vllm["locality"] == "remote"
+
+
+# --- voiding a run used as evidence (design §5, test 25) --------------------------------------------
+
+
+def _evidence_run(ow: Any, tmp_path: Path, name: str, value: float, seed: int, pid: str) -> str:
+    src = tmp_path / name
+    src.mkdir(parents=True, exist_ok=True)
+    (src / "run.json").write_text(json.dumps({"exit_code": 0}), encoding="utf-8")
+    (src / "metrics.jsonl").write_text(
+        json.dumps({"name": "acc", "value": value, "seed": seed}) + "\n", encoding="utf-8"
+    )
+    (src / "stdout.log").write_text(f"run {name}\n", encoding="utf-8")
+    return str(ow.experiments.import_run(src, point_id=pid).run.id)
+
+
+def test_void_run_updates_the_evidence_conclusion_in_the_same_transaction(
+    api: Any, ws_id: str, ow: Any, tmp_path: Path
+) -> None:
+    svc = ow.points
+    pid = svc.add_user_point("Evidence idea", actor=Actor.user()).id
+    if svc.get(pid).status.value == "unverified":
+        svc.transition(pid, "request_verify")
+    svc.transition(pid, "start_verify")
+    svc.finish_verification(pid, "verified", evidence_type="reasoning", upgrade_experiment="Run it.")
+    judges = [{"provider": f"p{i}", "model": "m", "family": f"f{i}", "value": 4.0} for i in (1, 2, 3)]
+    svc.record_scores(
+        pid,
+        {
+            d: {"value": 4.0, "evidence": ["10.1234/example"], "judges": judges, "judge_spread": 0.0}
+            for d in "NSFVC"
+        },
+    )
+    mids = [_evidence_run(ow, tmp_path, f"m{i}", 0.9 + 0.05 * i, i, pid) for i in range(1, 4)]
+    bids = [_evidence_run(ow, tmp_path, f"b{i}", 0.5 + 0.05 * i, i, pid) for i in range(1, 4)]
+    svc.record_evidence(
+        pid,
+        EvidenceRequest(
+            metric="acc", better="higher", method=mids, baseline=bids,
+            rigor={item: True for item in RigorItem},
+        ),
+    )
+    before = svc.get(pid)
+    assert before.experiment_evidence.valid and before.experiment_evidence.passes
+    assert before.conclusion.value.value == "recommend"
+    assert before.scores[Dimension.E].value == 3.0
+
+    # void a used run through the route: the conclusion changes with the mark, in one transaction
+    voided = api.post(f"/api/workspaces/{ws_id}/runs/{mids[0]}/mark", {"mark": "void", "reason": "bug"})
+    assert voided.status_code == 200, voided.text
+    after = svc.get(pid)
+    assert not after.experiment_evidence.valid
+    assert after.experiment_evidence.void_runs == [mids[0]]
+    assert Dimension.E not in after.scores
+    assert after.conclusion.reason_key == "points.reason.evidence_void"
+    assert after.conclusion.value.value == "doable_with_gaps"
+    assert after.conclusion.next_step_key == "points.next_step.record_evidence"
+    assert after.flags.stale and "evidence_run_void" in after.flags.stale_reasons
+    # the REST detail agrees without any further refresh call
+    detail = api.get(f"/api/workspaces/{ws_id}/points/{pid}").json()
+    assert detail["experiment_evidence"]["valid"] is False
+    assert detail["conclusion"]["reason_key"] == "points.reason.evidence_void"
+    # the mark and the conclusion are one batch: run.marked immediately followed by point.concluded
+    types = [e.type for e in ow.workspace.events.iter_events()]
+    assert types[-2:] == ["run.marked", "point.concluded"]

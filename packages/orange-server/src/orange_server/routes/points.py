@@ -47,6 +47,13 @@
   a score the judges disagreed on (``needs_human_review``): keeps the mean, or sets ``value`` (0–5);
   the note is required. Refusals: 409 ``point.score_review_refused`` (``details.reason`` =
   ``not_scored`` / ``legacy_scores`` / ``not_flagged``).
+* ``POST …/points/{pid}/evidence`` ``{metric, split?, better, method, baseline, ablation?, rigor?,
+  rigor_notes?, revision?, dry_run?}`` — record experiment evidence from imported runs (design §8.1).
+  ``dry_run``: 200 ``{dry_run, evidence, passes, status: {from, to}, conclusion, assessment}``, writes
+  nothing (works read-only, ignores ``revision``); else the point detail plus ``assessment: {targets,
+  planned, reason}`` (``unavailable`` without a job host). Refusals: 422 ``point.evidence_runs_refused``
+  / ``point.evidence_split_ambiguous`` / ``point.evidence_metric_unknown``, 409
+  ``point.evidence_refused`` (a status that cannot record), 409 ``conflict`` (stale ``revision``).
 * ``POST …/points/{pid}/sync`` — import hand edits of ``points/<id>-<slug>/point.md``.
 """
 
@@ -75,6 +82,7 @@ from orange_core.explore.references import (
 )
 from orange_core.points import Action, InvalidTransition, PointStatus, PurgeNotConfirmed, ResearchPoint
 from orange_core.points.drafting import confirm_draft
+from orange_core.points.experiment_evidence import EvidenceRequest
 from orange_core.points.model import ReferencePdf
 from orange_core.points.scoring import is_legacy, passes_ranking_gates
 from orange_core.points.service import VERIFY_ACTIONS
@@ -175,6 +183,14 @@ class ScoreReviewRequest(BaseModel):
     note: str = Field(min_length=1, max_length=2_000, description="Why (shown with the score)")
 
 
+class PointEvidenceRequest(EvidenceRequest):
+    """Body of ``POST …/points/{pid}/evidence``: the evidence request (design §2) plus ``revision``
+    and ``dry_run``. Unknown rigor items are a validation error (422)."""
+
+    revision: int | None = Field(default=None, ge=0, description="Revision the client last saw (stale → 409)")
+    dry_run: bool = Field(default=False, description="Preview only: writes nothing, ignores revision")
+
+
 class PatchPointRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -207,6 +223,13 @@ def point_detail(ow: OpenWorkspace, point: ResearchPoint) -> dict[str, Any]:
     data["assumptions"] = [
         a.model_dump(mode="json") for a in ow.questions.list_assumptions(point_id=point.id)
     ]
+    evidence = point.experiment_evidence
+    if evidence is not None:
+        data["experiment_evidence"] = {
+            **data["experiment_evidence"],
+            "valid": evidence.valid,
+            "passes": evidence.passes,
+        }
     return data
 
 
@@ -499,6 +522,48 @@ def review_score(
         pid, dimension, note=body.note, value=body.value, expected_revision=body.revision, actor=actor
     )
     return point_detail(ow, point)
+
+
+def _evidence_assessment(ow: Any, pid: str) -> dict[str, Any]:
+    """What happens after the recording (the ``AutoAssessor`` decides the same way when the event
+    arrives); ``unavailable`` without a job host, handled like :func:`_fine_assessment`."""
+    from orange_core.explore.assess_job import evidence_assessment_plan
+
+    from orange_server.jobs.host import get_host
+
+    try:
+        plan = evidence_assessment_plan(ow.points.get(pid), ow.workspace.config, ow.venues)
+    except Exception as exc:  # the recording happened; the answer must not fail because of this
+        log.warning("cannot plan the evidence assessment of %s: %s", pid, exc)
+        return {"targets": [], "planned": False, "reason": "unavailable"}
+    if plan.planned and (get_host() is None or getattr(ow, "jobs", None) is None):
+        return {"targets": plan.targets, "planned": False, "reason": "unavailable"}
+    return plan.as_json()
+
+
+# registered before ``/{action}`` so "evidence" is not swallowed by the generic action route
+@router.post("/workspaces/{ws}/points/{pid}/evidence")
+async def record_evidence(
+    ow: WorkspaceDep, actor: ActorDep, pid: str, body: Annotated[PointEvidenceRequest, Body()]
+) -> dict[str, Any]:
+    """Record experiment evidence from imported runs (design §8.1); ``dry_run`` previews without
+    writing (works in a read-only workspace, ignores ``revision``)."""
+    if body.dry_run:
+        preview = await run_in_threadpool(ow.points.preview_evidence, pid, body)
+        return {
+            "dry_run": True,
+            "evidence": preview.evidence.model_dump(mode="json"),
+            "passes": preview.evidence.passes,
+            "status": {"from": preview.status_from.value, "to": preview.status_to.value},
+            "conclusion": preview.conclusion.model_dump(mode="json"),
+            "assessment": await run_in_threadpool(_evidence_assessment, ow, pid),
+        }
+    point = await run_in_threadpool(
+        ow.points.record_evidence, pid, body, expected_revision=body.revision, actor=actor
+    )
+    data = await run_in_threadpool(lambda: point_detail(ow, point))
+    data["assessment"] = await run_in_threadpool(_evidence_assessment, ow, pid)
+    return data
 
 
 def _resume(ow: OpenWorkspace, pid: str, rev: int | None, actor: Any) -> ResearchPoint:

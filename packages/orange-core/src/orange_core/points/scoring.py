@@ -63,6 +63,7 @@ __all__ = [
     "passes_ranking_gates",
     "pre_gate_failures",
     "ranking_scores",
+    "reasoning_refuted",
     "reasoning_verified",
     "validate_panel",
     "weights_for_profile",
@@ -346,10 +347,18 @@ def experiment_verified(
     return e is not None and e >= _PASS_E and all(rigor.get(item) is True for item in RigorItem)
 
 
+def _two_or_more_families(reviews: Sequence[ReasoningReview]) -> bool:
+    return len({r.family.strip().lower() for r in reviews if r.family.strip()}) >= 2
+
+
 def reasoning_verified(reviews: Sequence[ReasoningReview]) -> bool:
     """At least 2 model families reviewed independently and every review passed."""
-    families = {r.family.strip().lower() for r in reviews if r.family.strip()}
-    return len(families) >= 2 and all(r.passed for r in reviews)
+    return _two_or_more_families(reviews) and all(r.passed for r in reviews)
+
+
+def reasoning_refuted(reviews: Sequence[ReasoningReview]) -> bool:
+    """At least 2 model families reviewed independently and every review failed."""
+    return _two_or_more_families(reviews) and not any(r.passed for r in reviews)
 
 
 def meets_save_rule(
@@ -381,7 +390,8 @@ def classify_verification(
     """Outcome of a finished verification (plan §5.2 "conclusion states").
 
     * ``rejected`` — a hard gate failed: novelty refuted / N = 0 or N < 2, F < 2, ethics block,
-      the MVE refuted the hypothesis (E = 0), or every reasoning review (≥2 families) failed;
+      the hypothesis refuted (E = 0, for every evidence kind), or every reasoning review (≥2 families)
+      failed;
     * ``inconclusive`` — E in (0, 3) (could not run / weak signal), E ≥ 3 but the R checklist did not
       pass, reasoning reviews split or fewer than 2 families, missing evidence or N / F scores;
     * ``below_bar`` — every gate passed but no target meets the save rule (``meets_save_rule`` False);
@@ -393,26 +403,23 @@ def classify_verification(
         (inconclusive if failure.startswith("missing_score") else rejected).append(failure)
 
     kind = EvidenceType(evidence_type) if evidence_type not in (None, "", "undecided") else None
-    if kind is EvidenceType.EXPERIMENT:
-        e = _value(scores.get(Dimension.E))
+    e = _value(scores.get(Dimension.E))
+    if e == 0:
+        # a refuted hypothesis rejects for every evidence kind (design §6)
+        rejected.append("evidence_refuted")
+    elif kind is EvidenceType.EXPERIMENT:
         if e is None:
             inconclusive.append("missing_evidence")
-        elif e == 0:
-            rejected.append("evidence_refuted")
         elif e < _PASS_E:
             inconclusive.append("evidence_weak")
         elif not experiment_verified(scores, rigor or {}):
             inconclusive.append("rigor_failed")
     elif kind is EvidenceType.REASONING:
-        families = {r.family.strip().lower() for r in reasoning_reviews if r.family.strip()}
-        passed = [r.passed for r in reasoning_reviews]
-        if len(families) < 2:
+        if not _two_or_more_families(reasoning_reviews):
             inconclusive.append("reasoning_insufficient")
-        elif all(passed):
-            pass
-        elif not any(passed):
+        elif reasoning_refuted(reasoning_reviews):
             rejected.append("reasoning_refuted")
-        else:
+        elif not all(r.passed for r in reasoning_reviews):
             inconclusive.append("reasoning_split")
     else:
         inconclusive.append("missing_evidence")
@@ -518,10 +525,19 @@ def build_conclusion(
     nothing else can be done to an archived point. Rules, first match wins:
 
     1. novelty refuted (refuted_by or N = 0), ethics block, status ``rejected``, N < 2 or F < 2
-       → not recommended (next: archive / rethink);
+       → not recommended (next: archive / rethink); within ``rejected``, a refuted experiment
+       (E = 0, or valid recorded evidence with E = 0) gives ``evidence_refuted``. Voided evidence
+       gives ``evidence_void`` (next: record_evidence) unless every review from at least two model
+       families failed;
     2. status ``below_bar`` → not recommended (next: retarget);
+    2b. valid recorded evidence with E = 0 → not recommended, ``experiment_refutes`` (next:
+       review_evidence);
     3. no current scores: legacy rubric → doable with gaps (next: rescore); never scored → not
        assessed yet (next: verify / wait for the verification / score);
+    3b. recorded experiment evidence with gaps → doable with gaps: invalid (a used run was voided)
+       → ``evidence_void`` (next: record_evidence); valid with E < 3 → ``experiment_inconclusive``
+       (next: strengthen_experiment); valid with E ≥ 3 but the rigor checklist not all true →
+       ``rigor_incomplete`` (next: complete_rigor);
     4. status ``inconclusive`` → doable with gaps (next: retry, or switch to reasoning verification;
        after a reasoning verification: retry or archive);
     5. with venue verdicts: the best target ``meets`` → recommend if the composite ≥ 60 and no
@@ -550,6 +566,7 @@ def _judge(
     n = _value(scores.get(Dimension.N))
     f = _value(scores.get(Dimension.F))
     e = _value(scores.get(Dimension.E))
+    ev = point.experiment_evidence
     not_rec = Conclusion.NOT_RECOMMENDED
     gaps = Conclusion.DOABLE_WITH_GAPS
 
@@ -565,8 +582,12 @@ def _judge(
             return _conclusion(not_rec, "feasibility_low", "archive", {})
         if n is not None and n < _MIN_N:
             return _conclusion(not_rec, "novelty_low", "archive", {})
-        if point.evidence_type is EvidenceType.EXPERIMENT and e == 0:
+        if (point.evidence_type is EvidenceType.EXPERIMENT and e == 0) or (
+            ev is not None and ev.valid and ev.e_score == 0
+        ):
             return _conclusion(not_rec, "evidence_refuted", "archive", {})
+        if ev is not None and not ev.valid and not reasoning_refuted(point.reasoning_reviews):
+            return _conclusion(not_rec, "evidence_void", "record_evidence", {"runs": ", ".join(ev.void_runs)})
         if point.evidence_type is EvidenceType.REASONING:
             return _conclusion(not_rec, "reasoning_refuted", "archive", {})
         return _conclusion(not_rec, "rejected", "archive", {})
@@ -578,6 +599,10 @@ def _judge(
     # 2. below the bar of every target
     if status is PointStatus.BELOW_BAR:
         return _conclusion(not_rec, "below_bar", "retarget", {})
+
+    # 2b. a valid recorded experiment that refutes the hypothesis (design §7)
+    if ev is not None and ev.valid and ev.e_score == 0:
+        return _conclusion(not_rec, "experiment_refutes", "review_evidence", {"metric": ev.metric})
 
     # 3. nothing current to judge by
     if not scores or primary_composite is None:
@@ -591,6 +616,20 @@ def _judge(
         elif status in (PointStatus.QUEUED, PointStatus.VERIFYING):
             step = "wait_verification"
         return _conclusion(Conclusion.NOT_ASSESSED, "not_scored", step, {})
+
+    # 3b. recorded experiment evidence with gaps (design §7), all "doable with gaps"
+    if ev is not None:
+        if not ev.valid:
+            return _conclusion(gaps, "evidence_void", "record_evidence", {"runs": ", ".join(ev.void_runs)})
+        if ev.e_score < 3:
+            return _conclusion(
+                gaps,
+                "experiment_inconclusive",
+                "strengthen_experiment",
+                {"metric": ev.metric, "score": ev.e_score},
+            )
+        if not all(ev.rigor.get(item) is True for item in RigorItem):
+            return _conclusion(gaps, "rigor_incomplete", "complete_rigor", {})
 
     # 4. inconclusive verification (a reasoning verification cannot "switch to reasoning")
     if status is PointStatus.INCONCLUSIVE:

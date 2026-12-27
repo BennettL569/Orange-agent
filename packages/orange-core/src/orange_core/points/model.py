@@ -13,7 +13,7 @@ Field groups:
   ``resources``, ``risks``;
 * assessment — ``scores`` (0–5 per :class:`~orange_core.shared_types.Dimension`, each with evidence
   and judges), ``rigor`` (R checklist), ``rubric_version``, ``venue_fit``, ``evidence_type``,
-  ``reasoning_reviews``, ``refuted_by``, ``ethics_block``, ``conclusion``;
+  ``experiment_evidence``, ``reasoning_reviews``, ``refuted_by``, ``ethics_block``, ``conclusion``;
 * lifecycle — ``status`` (``draft`` until the user confirms the card of a point they added), ``stage``,
   ``flags``, ``history``, archive bookkeeping, ``pinned``, ``draft`` (the card draft),
   ``rounds_unselected``, ``revision`` (+1 per ``point.*`` event), ``created_at``/``updated_at``
@@ -51,6 +51,11 @@ __all__ = [
     "CardConclusion",
     "DimensionScore",
     "DraftInfo",
+    "EvidenceArm",
+    "EvidenceRun",
+    "EvidenceValue",
+    "ExperimentEvidence",
+    "ExperimentEvidenceData",
     "ImportOrigin",
     "JudgeScore",
     "PointFlag",
@@ -162,6 +167,97 @@ class ReasoningReview(BaseModel):
     family: str
     passed: bool
     rationale: str = ""
+
+
+class EvidenceValue(BaseModel):
+    """One ledger value of a used method / baseline run (``seed`` ``None`` = unknown)."""
+
+    run_id: str
+    entry_id: str
+    seed: int | None
+    value: float
+
+
+class EvidenceRun(BaseModel):
+    """One named run of an evidence recording: its arm, whether it was used, and why not."""
+
+    run_id: str
+    experiment_id: str
+    arm: Literal["method", "baseline", "ablation"]
+    used: bool
+    reason: str | None = None
+    """Exclusion reason code (``points.evidence.run_reason.<code>``); ``None`` when used."""
+
+
+class EvidenceArm(BaseModel):
+    """Display summary of one arm: known seeds, unit count, mean over units, std over seed means."""
+
+    seeds: list[int]
+    n: int
+    """Units: seed means plus each unknown-seed observation."""
+    mean: float | None
+    std: float | None
+    """Sample std over the seed means; ``None`` for fewer than 2 seeds."""
+
+
+class ExperimentEvidenceData(BaseModel):
+    """The evidence as carried by ``point.evidence_recorded`` (design §4.2): the computed fields,
+    without ``recorded_*`` / ``void_runs``, which the reducer fills from the event."""
+
+    metric: str
+    split: str | None = None
+    unit: str | None = None
+    better: Literal["higher", "lower"]
+    runs: list[EvidenceRun]
+    values: list[EvidenceValue]
+    """Values of the used method / baseline runs."""
+    method: EvidenceArm
+    baseline: EvidenceArm
+    difference: float | None
+    """Oriented mean difference over all units (``None`` when an arm has no used run)."""
+    paired: bool
+    stable: bool
+    p_value: float | None
+    seeds: int
+    """``min`` of the arms' distinct known-seed counts (the number passed to venues)."""
+    e_score: int = Field(ge=0, le=5)
+    reason: str
+    """E reason code (``points.evidence.reason.<code>``)."""
+    notes: list[str] = Field(default_factory=list)
+    """Note codes (``points.evidence.note.<code>``)."""
+    rule_version: str
+    rigor: dict[RigorItem, bool | None]
+    """The user's statement: always all five items (``None`` = not answered)."""
+    rigor_notes: dict[RigorItem, str] = Field(default_factory=dict)
+
+
+class ExperimentEvidence(ExperimentEvidenceData):
+    """The experiment evidence recorded for a point (``point.evidence_recorded``; design §4).
+
+    Computed by :func:`~orange_core.points.experiment_evidence.collect_evidence` from imported runs
+    and the ledger under :data:`~orange_core.points.evidence.EVIDENCE_RULE_VERSION`. ``recorded_*``
+    and ``void_runs`` are filled by the reducer from the event, never taken from the event data
+    (same idea as :class:`ScoreReview`)."""
+
+    recorded_by: Actor | None = None
+    recorded_at: datetime | None = None
+    recorded_seq: int = 0
+    void_runs: list[str] = Field(default_factory=list)
+    """Used runs voided after the recording (``run.marked``); any of them invalidates the evidence."""
+
+    @property
+    def valid(self) -> bool:
+        """False once a used run was voided."""
+        return not self.void_runs
+
+    @property
+    def passes(self) -> bool:
+        """E ≥ 3 and every rigor item is True (the user's statement, not Orange's check)."""
+        return self.e_score >= 3 and all(self.rigor.get(item) is True for item in RigorItem)
+
+    @property
+    def used_run_ids(self) -> list[str]:
+        return [run.run_id for run in self.runs if run.used]
 
 
 class PointFlag(StrEnum):
@@ -400,6 +496,9 @@ class ResearchPoint(BaseModel):
     primary_venue: str | None = None
     """Primary target confirmed when the point was selected."""
     evidence_type: EvidenceType | None = None
+    experiment_evidence: ExperimentEvidence | None = None
+    """The recorded experiment evidence (``point.evidence_recorded``); the reducer derives E, rigor
+    and ``evidence_type`` from it after every event that could overwrite them."""
     reasoning_reviews: list[ReasoningReview] = Field(default_factory=list)
     refuted_by: WorkRef | None = None
     """A specific paper that refutes the novelty claim (N = 0)."""

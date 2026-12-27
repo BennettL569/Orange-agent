@@ -125,6 +125,8 @@
   "venues.verified.no": "该内置画像与校验和不一致。",
   "venues.gap.score_missing": "{dimension}还没有评分，该目标要求至少 {required, number} 分。",
   "venues.gap.experiment_pending": "该目标要求实验证据，需要安排实验。",
+  "venues.gap.rigor_incomplete": "实验证据的严谨性清单还没有全部通过。",
+  "venues.gap.evidence_hint": "没有实验证据，最多只能到“边缘”：请导入实验结果并记录证据。",
   "venues.feasibility.article_type_unknown": "“{article_type}”不是已知的文章类型，因此没有和该目标核对（可接受：{accepted}）。",
   "venues.language.en": "英文",
   "venues.language.zh-CN": "简体中文",

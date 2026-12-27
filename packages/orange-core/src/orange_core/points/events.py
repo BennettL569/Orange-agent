@@ -20,6 +20,9 @@ Event types owned here (``subject`` is always the point id ``P0007``)::
     point.aged             {"rounds_unselected": int}
     point.score_reviewed   {"dimension", "value", "previous_value", "note"}  (the user's review of a
                            disputed score: sets the value, clears needs_human_review)
+    point.evidence_recorded {"evidence": ExperimentEvidence (without recorded_* / void_runs)}
+                           (the user records experiment evidence; the reducer derives scores[E],
+                           rigor and evidence_type from it)
     point.literature_checked {"new_keys": [work keys], "collided": bool, "work"?: work key}
                            (an exploration looked for new colliding literature; sets
                            literature_checked_at)
@@ -33,6 +36,9 @@ Cross-module events consumed (see :mod:`orange_core.shared_types`; they never bu
   subject) to ``flags.open_blocking_questions`` (→ ``needs_input``); ``question.answered`` /
   ``question.cancelled`` remove it.
 * ``budget.charged`` with ``data.point_id`` adds ``data.cost_usd`` to ``point.cost_usd``.
+* ``run.marked`` with ``data.mark == "void"`` invalidates the experiment evidence of every point
+  whose used runs contain the run (the event subject): E and rigor are removed and the point is
+  flagged ``stale`` (reason ``evidence_run_void``) unless it is pre-verification.
 
 Entity rows: kind ``point`` (status, revision and a summary in ``data``).
 """
@@ -58,12 +64,13 @@ from orange_core.points.model import (
     SLUG_PATTERN,
     CardConclusion,
     DimensionScore,
+    ExperimentEvidence,
     PointFlag,
     ResearchPoint,
     ScoreReview,
     Transition,
 )
-from orange_core.points.states import PointStatus, Stage
+from orange_core.points.states import PRE_VERIFICATION_STATUSES, PointStatus, Stage
 from orange_core.shared_types import Dimension, EvidenceType, RigorItem, VenueVerdict
 
 __all__ = [
@@ -72,6 +79,7 @@ __all__ = [
     "CONCLUDED",
     "CREATED",
     "EVENT_TYPES",
+    "EVIDENCE_RECORDED",
     "FLAGGED",
     "LITERATURE_CHECKED",
     "PINNED",
@@ -110,6 +118,7 @@ PURGED = "point.purged"
 CONCLUDED = "point.concluded"
 AGED = "point.aged"
 SCORE_REVIEWED = "point.score_reviewed"
+EVIDENCE_RECORDED = "point.evidence_recorded"
 LITERATURE_CHECKED = "point.literature_checked"
 
 #: All ``point.*`` event types handled by the slice.
@@ -128,6 +137,7 @@ EVENT_TYPES: tuple[str, ...] = (
     CONCLUDED,
     AGED,
     SCORE_REVIEWED,
+    EVIDENCE_RECORDED,
     LITERATURE_CHECKED,
 )
 
@@ -260,6 +270,39 @@ def _status(value: Any, default: PointStatus | None = None) -> PointStatus | Non
         return default
 
 
+def _evidence_fallback(point: ResearchPoint) -> None:
+    """Only an EXPERIMENT evidence kind falls back: to REASONING when reviews exist, else None."""
+    if point.evidence_type is EvidenceType.EXPERIMENT:
+        point.evidence_type = EvidenceType.REASONING if point.reasoning_reviews else None
+
+
+def _apply_evidence(point: ResearchPoint) -> None:
+    """Derive ``scores[E]``, ``rigor`` and ``evidence_type`` from the stored evidence (design §4.3).
+
+    The one place that protects recorded evidence against later verify / rescore jobs; without
+    evidence nothing changes. An unscored point must not get a composite from E alone.
+    """
+    evidence = point.experiment_evidence
+    if evidence is None:
+        return
+    if evidence.valid:
+        point.rigor = dict(evidence.rigor)
+        if any(dim is not Dimension.E for dim in point.scores):
+            point.scores[Dimension.E] = DimensionScore(
+                value=float(evidence.e_score), evidence=evidence.used_run_ids
+            )
+        else:
+            point.scores.pop(Dimension.E, None)
+        if evidence.passes:
+            point.evidence_type = EvidenceType.EXPERIMENT
+        else:
+            _evidence_fallback(point)
+    else:
+        point.scores.pop(Dimension.E, None)
+        point.rigor = {}
+        _evidence_fallback(point)
+
+
 # --------------------------------------------------------------------------------------------
 # point.* reducers
 # --------------------------------------------------------------------------------------------
@@ -326,6 +369,7 @@ def _on_updated(state: PointsState, event: Event) -> None:
             _assign(point, name, copy.deepcopy(value))  # validated: an invalid value is not applied
         except ValidationError as exc:
             _skip(event, exc)
+    _apply_evidence(point)
     _bump(state, point, event)
 
 
@@ -354,6 +398,13 @@ def _on_transitioned(state: PointsState, event: Event) -> None:
         point.evidence_type = evidence
     if to is PointStatus.QUEUED:
         point.rounds_unselected = 0
+    if (
+        str(data.get("action")) == "finish_verify"
+        and point.experiment_evidence is not None
+        and not point.experiment_evidence.valid
+    ):
+        point.experiment_evidence = None  # the new verification replaces it; the log keeps it
+    _apply_evidence(point)
     _history(point, event, from_=from_, to=to, action=str(data.get("action", "")), stage=new_stage)
     _bump(state, point, event)
 
@@ -385,6 +436,7 @@ def _on_scored(state: PointsState, event: Event) -> None:
     if version is not None:
         point.rubric_version = str(version)
     point.rigor.update(rigor)
+    _apply_evidence(point)
     _bump(state, point, event)
 
 
@@ -539,6 +591,36 @@ def _on_score_reviewed(state: PointsState, event: Event) -> None:
     _bump(state, point, event)
 
 
+def _on_evidence_recorded(state: PointsState, event: Event) -> None:
+    point = _target(state, event)
+    if point is None:
+        return
+    raw = event.data.get("evidence")
+    if not isinstance(raw, dict):
+        _skip(event, "evidence is not an object")
+        return
+    data = {
+        k: v
+        for k, v in raw.items()
+        if k not in ("recorded_by", "recorded_at", "recorded_seq", "void_runs")
+    }
+    try:
+        evidence = ExperimentEvidence.model_validate(data)
+    except ValidationError as exc:
+        _skip(event, exc)
+        return
+    point.experiment_evidence = evidence.model_copy(
+        update={"recorded_by": event.actor, "recorded_at": event.ts, "recorded_seq": event.seq}
+    )
+    reasons = [r for r in point.flags.stale_reasons if r != "evidence_run_void"]
+    if len(reasons) != len(point.flags.stale_reasons):
+        point.flags.stale_reasons = reasons
+        if not reasons:
+            point.flags.stale = False
+    _apply_evidence(point)
+    _bump(state, point, event)
+
+
 def _on_literature_checked(state: PointsState, event: Event) -> None:
     point = _target(state, event)
     if point is None:
@@ -594,6 +676,27 @@ def _on_budget_charged(state: PointsState, event: Event) -> None:
         return
     point.cost_usd = round(point.cost_usd + float(cost), 10)
     _changed(state, pid, event)
+
+
+def _on_run_voided(state: PointsState, event: Event) -> None:
+    """``run.marked`` with ``mark == "void"``: void is final, so there is no reverse case."""
+    if event.data.get("mark") != "void":
+        return
+    rid = event.subject
+    if not rid:
+        return
+    for point in state.points.values():
+        evidence = point.experiment_evidence
+        if evidence is None or rid not in evidence.used_run_ids or rid in evidence.void_runs:
+            continue
+        evidence.void_runs.append(rid)
+        _apply_evidence(point)
+        status = point.archived_from if point.status is PointStatus.ARCHIVED else point.status
+        if status not in PRE_VERIFICATION_STATUSES:
+            point.flags.stale = True
+            if "evidence_run_void" not in point.flags.stale_reasons:
+                point.flags.stale_reasons.append("evidence_run_void")
+        _changed(state, point.id, event)
 
 
 # --------------------------------------------------------------------------------------------
@@ -660,11 +763,13 @@ _REDUCERS = {
     CONCLUDED: _on_concluded,
     AGED: _on_aged,
     SCORE_REVIEWED: _on_score_reviewed,
+    EVIDENCE_RECORDED: _on_evidence_recorded,
     LITERATURE_CHECKED: _on_literature_checked,
     "question.created": _on_question_created,
     "question.answered": _on_question_closed,
     "question.cancelled": _on_question_closed,
     "budget.charged": _on_budget_charged,
+    "run.marked": _on_run_voided,
 }
 
 register_slice(SLICE_NAME, initial=PointsState, reducers=_REDUCERS, entity_rows=_entity_rows)

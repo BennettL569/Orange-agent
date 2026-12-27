@@ -43,7 +43,7 @@ from pydantic import BaseModel, Field
 
 from orange_core.errors import NotFoundError, ValidationFailed
 from orange_core.i18n import t
-from orange_core.points.model import DimensionScore, ResearchPoint, ValidationKind
+from orange_core.points.model import DimensionScore, ExperimentEvidence, ResearchPoint, ValidationKind
 from orange_core.points.scoring import is_legacy
 from orange_core.points.states import PointStatus
 from orange_core.shared_types import PRE_DIMENSIONS, Dimension, EvidenceType, RigorItem
@@ -61,6 +61,7 @@ __all__ = [
     "ViewHeader",
     "WrittenViews",
     "conclusion_text",
+    "evidence_lines",
     "has_unsynced_edits",
     "parse_point_md",
     "remove_views",
@@ -344,6 +345,8 @@ def _render_point_md(r: _R, point: ResearchPoint) -> str:
         out += [f"- {_cell(risk)}" for risk in point.risks]
         out.append("")
     out += _scores_table(r, point)
+    if point.experiment_evidence is not None:
+        out += evidence_lines(point.experiment_evidence, r.locale)
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -391,6 +394,75 @@ def _human_review_line(r: _R, score: DimensionScore) -> str | None:
     )
 
 
+def _evidence_reason(r: _R, evidence: ExperimentEvidence) -> str:
+    args: dict[str, Any] = {}
+    if evidence.reason == "too_few_seeds":
+        args = {"method": len(evidence.method.seeds), "baseline": len(evidence.baseline.seeds)}
+    return r(f"points.evidence.reason.{evidence.reason}", **args)
+
+
+def _evidence_date(evidence: ExperimentEvidence) -> str:
+    return evidence.recorded_at.strftime("%Y-%m-%d") if evidence.recorded_at else "—"
+
+
+def _evidence_num(value: float | None) -> str:
+    return "—" if value is None else f"{value:.4g}"
+
+
+def evidence_lines(evidence: ExperimentEvidence, locale: str) -> list[str]:
+    """The experiment-evidence block shared by ``point.md`` and ``evidence.md`` (design §8.5):
+    metric and direction, E with its explanation, arm statistics, p, the named runs, notes, the recording
+    (actor / date / rule version) and a void warning. Run ids, metric and notes go through ``_cell``.
+    """
+    r = _R(locale)
+    out = [f"## {r('points.evidence.title')}", ""]
+    if not evidence.valid:
+        out += [r("points.evidence.void", runs=", ".join(_cell(v) for v in evidence.void_runs)), ""]
+    if evidence.recorded_by is not None:
+        out += [
+            r(
+                "points.evidence.recorded_by",
+                actor=_cell(f"{evidence.recorded_by.kind}:{evidence.recorded_by.id}"),
+                date=_evidence_date(evidence),
+                version=_cell(evidence.rule_version),
+            ),
+            "",
+        ]
+    line = f"{_cell(evidence.metric)} · {r(f'points.evidence.better.{evidence.better}')}"
+    if evidence.split:
+        line += f" · {_cell(evidence.split)}"
+    if evidence.unit:
+        line += f" · {_cell(evidence.unit)}"
+    out += [line, "", f"E = {evidence.e_score}/5 — {_evidence_reason(r, evidence)}", ""]
+    if evidence.e_score < 3:
+        out += [r("points.evidence.lowers_verdict"), ""]
+    for arm, stats in (("method", evidence.method), ("baseline", evidence.baseline)):
+        seeds = ", ".join(str(s) for s in stats.seeds) or "—"
+        summary = r(
+            "points.evidence.arm_stats",
+            arm=r(f"points.evidence.arm.{arm}"),
+            seeds=seeds,
+            mean=_evidence_num(stats.mean),
+            std=_evidence_num(stats.std),
+        )
+        out.append(f"- {summary}")
+    if evidence.p_value is not None:
+        out.append(f"- {r('points.evidence.p_value', p=_evidence_num(evidence.p_value))}")
+    out.append("")
+    for run in evidence.runs:
+        arm = r(f"points.evidence.arm.{run.arm}")
+        if run.used:
+            state = r("points.evidence.used")
+        else:
+            state = r(f"points.evidence.run_reason.{run.reason}") if run.reason else r("points.view.no")
+        out.append(f"- {arm}: `{_cell(run.run_id)}` — {state}")
+    out.append("")
+    if evidence.notes:
+        out += [f"- {_cell(r(f'points.evidence.note.{note}'))}" for note in evidence.notes]
+        out.append("")
+    return out
+
+
 def _render_evidence_md(r: _R, point: ResearchPoint) -> str:
     out = [_header(point, "evidence.md"), _notice(r, point, editable=False), ""]
     out += [f"# {r('points.view.title.evidence', id=point.id, title=_cell(point.title))}", ""]
@@ -421,14 +493,26 @@ def _render_evidence_md(r: _R, point: ResearchPoint) -> str:
         level = max(0, min(5, round(score.value)))
         out.append(f"### {r(f'points.dimension.{dim.value}')} — {_num(score.value)}/5")
         out.append("")
-        out.append(f"> {r(f'points.anchor.{dim.value}.{level}')}")
+        ev = point.experiment_evidence
+        if dim is Dimension.E and ev is not None and ev.valid:
+            # the E anchor ("could not be run" at 1) is wrong for a recorded experiment (design §8.5)
+            out.append(f"> {_evidence_reason(r, ev)}")
+        else:
+            out.append(f"> {r(f'points.anchor.{dim.value}.{level}')}")
         out.append("")
         if score.evidence:
             out += [f"- {_cell(item)}" for item in score.evidence]
         else:
             out.append(f"- {r('points.view.no_evidence')}")
         out.append("")
+    if point.experiment_evidence is not None:
+        out += evidence_lines(point.experiment_evidence, r.locale)
     out += [f"## {r('points.view.heading.rigor')}", ""]
+    ev = point.experiment_evidence
+    if ev is not None:
+        out += [r("points.evidence.statement", date=_evidence_date(ev)), ""]
+        if not ev.passes:
+            out += [r("points.evidence.rigor_open"), ""]
     for item in RigorItem:
         value = point.rigor.get(item)
         mark = "x" if value is True else " "
@@ -439,6 +523,8 @@ def _render_evidence_md(r: _R, point: ResearchPoint) -> str:
             if value is False
             else r("points.view.rigor_unknown")
         )
+        if ev is not None and (note := _cell(ev.rigor_notes.get(item))):
+            state += f" — {note}"
         out.append(f"- [{mark}] {r(f'points.rigor.{item.value}')} — {state}")
     out.append("")
     reasoning = (

@@ -16,6 +16,7 @@ from orange_core.points.model import (
     CardConclusion,
     DimensionScore,
     DraftInfo,
+    ExperimentEvidenceData,
     Provenance,
     ReasoningReview,
     Resources,
@@ -31,6 +32,7 @@ __all__ = [
     "PointCardData",
     "PointConcludedData",
     "PointCreatedData",
+    "PointEvidenceRecordedData",
     "PointFlaggedData",
     "PointLiteratureCheckedData",
     "PointPinnedData",
@@ -226,6 +228,14 @@ class PointScoreReviewedData(_PointEventData):
     """Why the user decided so."""
 
 
+class PointEvidenceRecordedData(_PointEventData):
+    """``data`` of ``point.evidence_recorded``."""
+
+    evidence: ExperimentEvidenceData
+    """The recorded evidence; ``recorded_*`` and ``void_runs`` are filled by the reducer from the
+    event, never taken from the data."""
+
+
 class PointLiteratureCheckedData(_PointEventData):
     """``data`` of ``point.literature_checked``."""
 
@@ -254,4 +264,5 @@ def register_payloads() -> None:
     register_payload(ev.CONCLUDED, PointConcludedData)
     register_payload(ev.AGED, PointAgedData)
     register_payload(ev.SCORE_REVIEWED, PointScoreReviewedData)
+    register_payload(ev.EVIDENCE_RECORDED, PointEvidenceRecordedData)
     register_payload(ev.LITERATURE_CHECKED, PointLiteratureCheckedData)

@@ -19,6 +19,7 @@ import {
   type UserInputs,
   type DimensionScore,
   type EventActor,
+  type ExperimentEvidence,
   type HistoryEntry,
   type PointFlags,
   type PointAssumption,
@@ -341,6 +342,27 @@ export function normalizePoint(input: unknown): ResearchPoint {
         }
       : {}),
     assumptions: normalizeAssumptions(raw.assumptions),
+    experiment_evidence: normalizeEvidence(raw.experiment_evidence),
+  };
+}
+
+/** The recorded experiment evidence; lists and arms are made safe, `null` when there is none. */
+function normalizeEvidence(input: unknown): ExperimentEvidence | null {
+  if (!isObj(input) || typeof input.metric !== 'string') return null;
+  const arm = (v: unknown) => {
+    const a: Raw = isObj(v) ? v : {};
+    return { seeds: arr(a.seeds).filter((x): x is number => typeof x === 'number'), n: num(a.n) ?? 0, mean: num(a.mean), std: num(a.std) };
+  };
+  return {
+    ...(input as unknown as ExperimentEvidence),
+    runs: arr(input.runs).filter(isObj) as unknown as ExperimentEvidence['runs'],
+    method: arm(input.method),
+    baseline: arm(input.baseline),
+    notes: strings(input.notes),
+    rigor: (isObj(input.rigor) ? input.rigor : {}) as ExperimentEvidence['rigor'],
+    void_runs: strings(input.void_runs),
+    p_value: num(input.p_value),
+    e_score: num(input.e_score) ?? 0,
   };
 }
 

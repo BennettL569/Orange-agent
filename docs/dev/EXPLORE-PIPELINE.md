@@ -260,6 +260,11 @@ findings memory), so they cover every attempt; the final `job.progress` carries 
   `tier_target`) and the point can be assessed (else the reason is the skip reason, e.g.
   `legacy_scores`).
 
+**Recorded experiment evidence** (`docs/dev/EVIDENCE.md`). When it is valid and passing, verification makes no
+reasoning calls and classifies with evidence type `experiment` and the user's rigor answers (the save rule still
+applies). When recorded but not passing, the reasoning path runs; E = 0 rejects for every evidence kind. A used run
+voided during the job ends it `inconclusive` (`evidence_run_void`).
+
 ## 4. Questions & waiting
 
 * Agents may return `NeedsInput` only where `allow_needs_input=True` (clarifier, complete_card,

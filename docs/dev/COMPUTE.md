@@ -364,7 +364,8 @@ One JSON object per line (`schemas/compute/ledger-entry.schema.json`):
 
 `for_paper`, `none`, `void`. `void` needs a reason (`run.void_reason_required`) and is final
 (`run.void_final`); a void run can never be cited (`assert_citable` → `run.not_citable`;
-`ledger(citable_only=True)` leaves its entries out). A run cannot be imported as void.
+`ledger(citable_only=True)` leaves its entries out). A run cannot be imported as void. Voiding a run used as experiment
+evidence invalidates that evidence and refreshes the point's conclusion in the same transaction (`EVIDENCE.md`).
 
 ## 8. Self-hosted model servers (§5.9, §5.18)
 

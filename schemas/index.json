@@ -379,6 +379,13 @@
       "event_type": "point.created"
     },
     {
+      "path": "events/point.evidence_recorded.schema.json",
+      "title": "Orange event point.evidence_recorded",
+      "model": "orange_core.points.event_payloads.PointEvidenceRecordedData",
+      "version": "envelope v1",
+      "event_type": "point.evidence_recorded"
+    },
+    {
       "path": "events/point.flagged.schema.json",
       "title": "Orange event point.flagged",
       "model": "orange_core.points.event_payloads.PointFlaggedData",

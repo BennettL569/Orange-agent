@@ -28,6 +28,7 @@ import {
 } from '../components/domain';
 import { PaperStatusBadge } from '../components/domain';
 import { AssessVenuesDialog } from '../components/AssessVenuesDialog';
+import { evidenceExplanation, EvidenceSection } from '../components/EvidenceSection';
 import { NewPaperDialog } from '../components/NewPaperDialog';
 import { PointActions } from '../components/PointActions';
 import { CardEditButtons, DraftPanel } from '../components/PointDrafts';
@@ -113,6 +114,7 @@ export function PointDetailPage() {
           {p.status === 'draft' && <DraftPanel ws={ws} point={p} />}
           <Overview ws={ws} point={p} />
           <Scores ws={ws} point={p} primaryTarget={primaryTarget} />
+          <EvidenceSection ws={ws} point={p} />
           <VenueMatrix ws={ws} point={p} primaryTarget={primaryTarget} />
           <ClosestWork point={p} />
         </div>
@@ -204,7 +206,7 @@ function Overview({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }) {
 
 /** Seven dimensions as 0–5 bars with ± disagreement and expandable evidence (plan §5.3.1). */
 function Scores({ ws, point: p, primaryTarget }: { ws: WorkspaceId; point: ResearchPoint; primaryTarget: string | null }) {
-  const { t, formatScore } = useT();
+  const { t, label, formatScore } = useT();
   const venueName = useVenueName(ws);
   const { readOnly, hint } = useReadOnly(ws);
   const rigor = rigorSummary(p.rigor);
@@ -249,7 +251,7 @@ function Scores({ ws, point: p, primaryTarget }: { ws: WorkspaceId; point: Resea
       <ul className="grid gap-1" aria-label={t('web.point.section.scores')} aria-describedby={`legend-${p.id}`}>
         {SCORE_DIMENSIONS.map((d) => (
           <li key={d}>
-            <DimensionRow dim={d} score={p.scores[d]} onReview={p.legacy_scores ? undefined : () => setReviewing(d)} reviewDisabled={readOnly} reviewTitle={readOnly ? hint : undefined} />
+            <DimensionRow dim={d} score={p.scores[d]} explanation={d === 'E' && p.experiment_evidence && (p.experiment_evidence.void_runs?.length ?? 0) === 0 ? evidenceExplanation({ label }, p.experiment_evidence) : undefined} onReview={p.legacy_scores ? undefined : () => setReviewing(d)} reviewDisabled={readOnly} reviewTitle={readOnly ? hint : undefined} />
           </li>
         ))}
         <li>
@@ -304,7 +306,7 @@ function Chevron() {
   );
 }
 
-function DimensionRow({ dim, score, onReview, reviewDisabled, reviewTitle }: { dim: ScoreDimension; score: DimensionScore | undefined; onReview?: () => void; reviewDisabled?: boolean; reviewTitle?: string }) {
+function DimensionRow({ dim, score, explanation, onReview, reviewDisabled, reviewTitle }: { dim: ScoreDimension; score: DimensionScore | undefined; explanation?: string; onReview?: () => void; reviewDisabled?: boolean; reviewTitle?: string }) {
   const { t, label, formatNumber, formatDate } = useT();
   const review = score?.human_review ?? null;
   const name = label(`points.dimension.${dim}`);
@@ -367,6 +369,7 @@ function DimensionRow({ dim, score, onReview, reviewDisabled, reviewTitle }: { d
             <span className="muted">{review.note}</span>
           </p>
         )}
+        {explanation && <p data-testid="evidence-explanation">{explanation}</p>}
         {evidence.length === 0 ? (
           <p className="muted text-xs">{t('web.point.no_evidence')}</p>
         ) : (
@@ -398,7 +401,7 @@ function DimensionRow({ dim, score, onReview, reviewDisabled, reviewTitle }: { d
 }
 
 function RigorRow({ point, passed, known, total }: { point: ResearchPoint; passed: number; known: number; total: number }) {
-  const { t, label } = useT();
+  const { t, label, formatDate } = useT();
   const name = label('points.view.heading.rigor');
   const aria = known === 0 ? t('web.point.rigor_aria_unknown', { total }) : t('web.point.rigor_aria', { passed, total });
   return (
@@ -428,9 +431,17 @@ function RigorRow({ point, passed, known, total }: { point: ResearchPoint; passe
           );
         })}
       </ul>
+      {point.experiment_evidence?.recorded_at && (
+        <p className="muted mt-2 ml-6 text-xs sm:ml-14">{label('points.evidence.statement', { date: formatDate(point.experiment_evidence.recorded_at) })}</p>
+      )}
     </details>
   );
 }
+
+const EXPERIMENT_GAPS: ReadonlySet<string> = new Set(['evidence_missing', 'experiment_required', 'experiment_pending']);
+
+/** The verdict stops at “borderline” for want of experiment evidence. */
+const stopsWithoutExperiment = (f: VenueFit) => f.level === 'borderline' && (f.record?.threshold_gaps ?? []).some((g) => EXPERIMENT_GAPS.has(g.code));
 
 const PRIORITY_ORDER = { primary: 0, secondary: 1, fallback: 2 } as const;
 
@@ -532,6 +543,11 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
                       <>
                         <td>
                           <LevelBadge level={f.level} />
+                          {stopsWithoutExperiment(f) && (
+                            <p className="muted mt-1 max-w-56 text-xs" data-testid="evidence-hint">
+                              {label('venues.gap.evidence_hint')}
+                            </p>
+                          )}
                         </td>
                         <td>
                           {!hasDetails ? (

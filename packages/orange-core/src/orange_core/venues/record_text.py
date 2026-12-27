@@ -9,9 +9,13 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from orange_core.i18n import t
-from orange_core.shared_types import JudgmentRecord, VenueVerdict, VerdictScope
+from orange_core.shared_types import JudgmentRecord, VenueVerdict, VerdictLevel, VerdictScope
 
 __all__ = ["flag_lines", "rank_text", "record_lines", "similarity_line"]
+
+#: Threshold gaps that make a ``borderline`` verdict stop there for want of experiment evidence
+#: (design §9): the hint is rendered from the code at display time, so older verdicts get it too.
+_EVIDENCE_HINT_GAPS = frozenset({"evidence_missing", "experiment_required", "experiment_pending"})
 
 
 def _sep(locale: str) -> str:
@@ -87,6 +91,10 @@ def record_lines(
     out += [f"**{t('venues.record.title', locale)}**", ""]
     if record is None:
         return [*out, t("venues.record.none", locale), ""]
+    if verdict.level is VerdictLevel.BORDERLINE and any(
+        g.code in _EVIDENCE_HINT_GAPS for g in record.threshold_gaps
+    ):
+        out.append(f"{bullet}{t('venues.gap.evidence_hint', locale)}")
     if record.scope is not None:
         sv = t(f"venues.record.scope_verdict.{record.scope.verdict}", locale)
         out.append(f"{bullet}{t('venues.record.scope', locale, fit=record.scope.fit, verdict=sv)}")

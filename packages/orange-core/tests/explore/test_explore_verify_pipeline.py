@@ -1,23 +1,35 @@
 """verify_pipeline: user-added points (complete_card + NeedsInput → point-level question, job continues),
-analyze / scan pipelines on their own."""
+analyze / scan pipelines on their own; verification with recorded experiment evidence (design §6)."""
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
 from orange_core.config import VenueTarget
 from orange_core.events import Actor
+from orange_core.experiments import ExperimentService
+from orange_core.explore import pipelines
 from orange_core.explore.contracts import AnalyzeParams, ScanParams, VerifyParams
+from orange_core.explore.demo import demo_handler
 from orange_core.explore.pipelines import analyze_direction_pipeline, scan_pipeline, verify_pipeline
 from orange_core.explore.testing import AutoAnswerJobContext, make_demo_services
 from orange_core.jobs import JobState
 from orange_core.points import PointStatus
+from orange_core.points.experiment_evidence import EvidenceRequest
+from orange_core.runtime_api import AgentCall
+from orange_core.shared_types import Dimension, EvidenceType, RigorItem
+from orange_core.testing import FakeRuntime
 from orange_core.workspace import Workspace
 
 
-def _services(workspace: Workspace):  # type: ignore[no-untyped-def]
+def _services(workspace: Workspace, runtime: Any = None):  # type: ignore[no-untyped-def]
     cfg = workspace.config.model_copy(deep=True)
     cfg.venues.targets = [VenueTarget(id="tier/ccf-c-ai-ml-conf", priority="primary")]
     workspace.save_config(cfg)
-    return make_demo_services(workspace)
+    return make_demo_services(workspace, runtime=runtime)
 
 
 async def test_verify_user_point_needs_input_then_verifies(workspace: Workspace) -> None:
@@ -146,3 +158,215 @@ async def test_standard_depth_still_falls_back_to_reasoning(workspace: Workspace
         reasons[depth] = " ".join(str(h.reason or "") for h in done.history)
     assert "mve_fallback_reasoning" in reasons["standard"]
     assert "mve_fallback_reasoning" not in reasons["quick"]
+
+
+# --- verification with recorded experiment evidence (design §6, test 23) ----------------------------
+
+
+def _import_run(s: Any, tmp_path: Path, name: str, value: float, seed: int, point_id: str) -> str:
+    src = tmp_path / name
+    src.mkdir(parents=True, exist_ok=True)
+    (src / "run.json").write_text(json.dumps({"exit_code": 0}), encoding="utf-8")
+    (src / "metrics.jsonl").write_text(
+        json.dumps({"name": "acc", "value": value, "seed": seed}) + "\n", encoding="utf-8"
+    )
+    (src / "stdout.log").write_text(f"run {name}\n", encoding="utf-8")
+    return str(ExperimentService(s.workspace).import_run(src, point_id=point_id).run.id)
+
+
+def _evidence_request(
+    s: Any, tmp_path: Path, pid: str, tag: str, *, seeds: int = 3, rigor: dict | None = None
+) -> EvidenceRequest:
+    method = [0.9 + 0.05 * i for i in range(seeds)]
+    baseline = [0.5 + 0.05 * i for i in range(seeds)]
+    mids = [_import_run(s, tmp_path, f"{tag}-m{i}", v, i, pid) for i, v in enumerate(method, start=1)]
+    bids = [_import_run(s, tmp_path, f"{tag}-b{i}", v, i, pid) for i, v in enumerate(baseline, start=1)]
+    return EvidenceRequest(
+        metric="acc",
+        better="higher",
+        method=mids,
+        baseline=bids,
+        rigor={item: True for item in RigorItem} if rigor is None else rigor,
+    )
+
+
+def _evidence_runtime(calls: list[str], *, novelty: int = 3) -> FakeRuntime:
+    def handler(call: AgentCall[Any]) -> Any:
+        produced = demo_handler(call)
+        prompt = call.prompt_ref.split("@", 1)[0]
+        calls.append(prompt)
+        if prompt == "judge.reasoning_verify":
+            produced = {**produced, "passes": True}
+        elif prompt == "novelty_critic.screen":
+            produced = {**produced, "n_score": novelty, "refuted_by": None}
+        elif prompt.startswith("judge.score_v"):
+            produced = {**produced, **{d: {**produced[d], "value": 3} for d in ("N", "S", "F", "V", "C")}}
+        return produced
+
+    return FakeRuntime(default=handler, usd_per_1k_tokens=0.002)
+
+
+def _meets_assessor(on_call: Any = None) -> Any:
+    async def fake(s: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        if on_call is not None:
+            on_call(s, payload)
+        version = s.venues.get(payload["target"]).profile_version
+        return {"verdict": {"target_id": payload["target"], "level": "meets", "profile_version": version}}
+
+    return fake
+
+
+def _queued_point(s: Any) -> str:
+    return s.points.add_user_point(
+        "Self-consistency voting for multi-hop questions on HotpotQA data",
+        hypothesis="Voting over 5 samples improves exact match by 2 points.",
+        method="Sample 5 chains and majority-vote the answer.",
+        dataset="HotpotQA",
+    ).id
+
+
+async def test_passing_evidence_verifies_without_reasoning_calls(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    s = _services(workspace, runtime=_evidence_runtime(calls))
+    s.direction.set_text("Multi-hop question answering", expected_revision=0, actor=Actor.user())
+    pid = _queued_point(s)
+    assert s.points.get(pid).status is PointStatus.QUEUED
+    s.points.record_evidence(pid, _evidence_request(s, tmp_path, pid, "pass"))
+    monkeypatch.setattr(pipelines, "_assess_venue", _meets_assessor())
+    job = s.jobs.create("verify", {}, actor=Actor.user())
+    result = await verify_pipeline(
+        AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid], depth="quick")
+    )
+    assert result.outcomes[pid] == "verified", result
+    assert "judge.reasoning_verify" not in calls
+    done = s.points.get(pid)
+    assert done.status is PointStatus.VERIFIED
+    assert done.evidence_type is EvidenceType.EXPERIMENT
+    assert done.validation.kind.value == "experiment"
+    assert done.scores[Dimension.E].value == 3.0
+    assert done.experiment_evidence is not None and done.experiment_evidence.passes
+    assert done.reasoning_reviews == []
+    assert not done.flags.stale
+
+
+async def test_weak_evidence_takes_the_reasoning_path(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    s = _services(workspace, runtime=_evidence_runtime(calls))
+    s.direction.set_text("Multi-hop question answering", expected_revision=0, actor=Actor.user())
+    pid = _queued_point(s)
+    s.points.record_evidence(pid, _evidence_request(s, tmp_path, pid, "weak", seeds=2))
+    assert s.points.get(pid).experiment_evidence.e_score == 2
+    monkeypatch.setattr(pipelines, "_assess_venue", _meets_assessor())
+    job = s.jobs.create("verify", {}, actor=Actor.user())
+    result = await verify_pipeline(
+        AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid], depth="quick")
+    )
+    assert result.outcomes[pid] == "verified", result
+    assert "judge.reasoning_verify" in calls
+    done = s.points.get(pid)
+    assert done.evidence_type is EvidenceType.REASONING
+    assert len(done.reasoning_reviews) >= 2
+    # the recorded evidence is kept and still decides E (the reducer re-applies it)
+    assert done.experiment_evidence is not None and done.experiment_evidence.e_score == 2
+    assert done.scores[Dimension.E].value == 2.0
+
+
+async def test_incomplete_rigor_reaches_venue_during_reasoning_verification(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = _services(workspace, runtime=_evidence_runtime([]))
+    s.direction.set_text("Multi-hop question answering", expected_revision=0, actor=Actor.user())
+    pid = _queued_point(s)
+    rigor = {item: True for item in RigorItem}
+    rigor.pop(next(iter(RigorItem)))
+    s.points.record_evidence(pid, _evidence_request(s, tmp_path, pid, "open", rigor=rigor))
+    seen: dict[str, Any] = {}
+
+    def capture(_s: Any, payload: dict[str, Any]) -> None:
+        seen.update(payload["point"])
+
+    monkeypatch.setattr(pipelines, "_assess_venue", _meets_assessor(capture))
+    job = s.jobs.create("verify", {}, actor=Actor.user())
+    result = await verify_pipeline(
+        AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid], depth="quick")
+    )
+    assert seen["scores"]["E"] == 3
+    assert seen["evidence_type"] == "experiment"
+    assert seen["seeds"] == 3
+    assert seen["rigor_passed"] is False
+    assert result.outcomes[pid] == "verified"
+    assert s.points.get(pid).evidence_type is EvidenceType.REASONING
+
+
+async def test_a_void_before_finish_gives_inconclusive(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    s = _services(workspace, runtime=_evidence_runtime(calls))
+    s.direction.set_text("Multi-hop question answering", expected_revision=0, actor=Actor.user())
+    pid = _queued_point(s)
+    request = _evidence_request(s, tmp_path, pid, "void")
+    s.points.record_evidence(pid, request)
+
+    def void_during(s_: Any, _payload: dict[str, Any]) -> None:
+        ExperimentService(s_.workspace).mark_run(request.method[0], "void", reason="bad data")
+
+    monkeypatch.setattr(pipelines, "_assess_venue", _meets_assessor(void_during))
+    job = s.jobs.create("verify", {}, actor=Actor.user())
+    result = await verify_pipeline(
+        AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid], depth="quick")
+    )
+    assert result.outcomes[pid] == "inconclusive", result
+    assert "judge.reasoning_verify" not in calls
+    done = s.points.get(pid)
+    assert done.status is PointStatus.INCONCLUSIVE
+    assert done.experiment_evidence is None  # the new verification replaces the invalid evidence
+    assert Dimension.E not in done.scores
+    assert done.history[-1].reason == "evidence_run_void"
+    findings = [f for f in s.workspace.state.memory.latest(30) if f.kind == "inconclusive"]
+    assert findings and pid in findings[0].text
+
+
+@pytest.mark.parametrize(
+    ("refuting", "novelty", "expected", "reason"),
+    [
+        (True, 3, "inconclusive", "evidence_run_void"),
+        (False, 0, "rejected", "novelty_refuted"),
+        (True, 0, "rejected", "novelty_refuted,mve_fallback_reasoning"),
+    ],
+)
+async def test_void_before_finish_removes_only_the_experiment_rejection(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    refuting: bool, novelty: int, expected: str, reason: str,
+) -> None:
+    s = _services(workspace, runtime=_evidence_runtime([], novelty=novelty))
+    s.direction.set_text("Multi-hop question answering", expected_revision=0, actor=Actor.user())
+    pid = _queued_point(s)
+    request = _evidence_request(s, tmp_path, pid, "rejected")
+    if refuting:
+        request.better = "lower"
+    s.points.record_evidence(pid, request)
+    finish = pipelines._finish_point
+
+    # Provisional rejections skip venue assessment. Void the run just before the finish step.
+    def void_then_finish(services: Any, point_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        assert payload["outcome"] == "rejected"
+        ExperimentService(workspace).mark_run(request.method[0], "void", reason="bad data")
+        return finish(services, point_id, payload)
+
+    monkeypatch.setattr(pipelines, "_finish_point", void_then_finish)
+    job = s.jobs.create("verify", {}, actor=Actor.user())
+    result = await verify_pipeline(
+        AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid], depth="standard")
+    )
+    done = s.points.get(pid)
+    assert result.outcomes[pid] == done.status.value == expected
+    assert done.history[-1].reason == reason
+    assert done.evidence_type is (EvidenceType.REASONING if refuting else None)
+    assert done.experiment_evidence is None and Dimension.E not in done.scores
+    finding = next(f for f in workspace.state.memory.latest(30) if f.kind == expected)
+    assert finding.data["reasons"] == reason.replace(",", ", ")
