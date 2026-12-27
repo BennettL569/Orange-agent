@@ -1878,7 +1878,7 @@ export interface ProviderInfo {
 export interface ProviderDataPolicy {
   /** `local_inference`: derived from running locally, not from a vendor page. */
   basis: 'vendor_policy' | 'local_inference';
-  training_use: 'no' | 'yes' | 'opt_out' | 'unknown';
+  training_use: 'no' | 'yes' | 'opt_out' | 'unpaid_only' | 'unknown';
   retention?: string | null;
   source_url?: string | null;
   checked_at?: string | null;

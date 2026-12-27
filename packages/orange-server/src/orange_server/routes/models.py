@@ -165,10 +165,24 @@ def local_models_json(state: AppState) -> list[dict[str, Any]]:
     return out
 
 
+def _known_models(state: AppState, catalog: ModelCatalog) -> dict[str, frozenset[str]]:
+    """Cached model ids per configured non-preset provider (suppresses false ``models.pin.unknown``)."""
+    known: dict[str, frozenset[str]] = {}
+    for pid in state.app_config.providers:
+        if catalog.preset_for(pid) is not None:
+            continue
+        status = state.provider_resolver.status(pid)
+        cache = ModelList.read(state.settings.home, pid, status.base_url)
+        if cache:
+            known[pid] = frozenset(cache.ids)
+    return known
+
+
 def routing_json(state: AppState, ow: OpenWorkspace | None) -> dict[str, Any]:
     app = state.app_config
     project = ow.workspace.config if ow is not None else None
-    plans = resolve_all(app=app, project=project, catalog=catalog_for(state))
+    catalog = catalog_for(state)
+    plans = resolve_all(app=app, project=project, catalog=catalog, known_models=_known_models(state, catalog))
     roles = []
     for role_id, plan in plans.items():
         spec = ROLES.get(role_id)

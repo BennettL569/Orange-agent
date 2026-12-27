@@ -68,6 +68,7 @@ Run `pnpm --dir web test` — `i18n.test.tsx` also checks that every static `web
 | `models.kind.<kind>` | openai-compatible, anthropic-compatible, gemini, local | ✓ | Provider protocol column / add-provider select |
 | `models.region.<region>` | cn, intl, local | ✓ | Provider region |
 | `models.status.<status>` | key_present, key_missing, disabled | ✓ | Provider / API key badges |
+| `models.training_use.<value>` | unknown, not_stated, no, yes, opt_out, unpaid_only | ✓ | Built-in provider data-policy notes |
 | `models.pin.<code>` | any project-level `pin_note` code | ✓ | Routing table pinning notes (routing warnings) |
 | `models.warning.<code>` | dropped (with args `model`, `role`, `source`, `scope`), panel_role_model_ignored | ✓ | Settings → Routing: fallback warnings and panel warnings |
 

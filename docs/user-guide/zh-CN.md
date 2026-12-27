@@ -307,9 +307,11 @@ orange provider test deepseek
 - 预设自带 API 地址；国内 / 国际区域用 `--region cn|intl` 切换，自建网关用 `--base-url`，没有预设的服务用
   `--kind openai-compatible --base-url …`。
 - 本地模型：`orange provider add ollama --preset ollama`（不需要密钥）。
-- 数据政策：表格里有一列**训练用途**（厂商是否可能用你的提示词训练，本地运行时显示“本机运行”）。
-  `orange provider list --policy` 会为每个服务商多显示一行：数据保留声明、核查来源和日期。本地运行时显示
-  “在你自己的机器上运行”的说明；不再指向本机的服务商不显示政策。网页端“设置 → 模型服务商”显示同样的内容。
+- 数据政策：表格里有一列**训练用途**（厂商是否可能用你的提示词训练、是否仅免费额度用于改进产品、已查但政策未写明
+  API 是否用于训练，本地运行时显示“本机运行”）。`orange provider list --policy` 会为每个服务商多显示一行：
+  数据保留声明、核查来源和日期。本地运行时显示“在你自己的机器上运行”的说明；不再指向本机的服务商不显示政策。
+  网页端“设置 → 模型服务商”的内置服务商下方显示同样的说明；这些说明只是各厂商关于其官方 API 的公开声明，
+  仅供参考，不限制你能使用的服务商，也不适用于中转站。
 - 限流：对同一服务商的所有调用共用一个上限，服务器上的所有项目、所有作业（包括 Web 对话）都算在内。默认最多同时
   8 个调用；没有空位的调用会排队等待（等待时间计入它的超时）。如果服务商返回 HTTP 429（请求过多），可以调低并发，
   或者加一个每分钟上限：
@@ -563,7 +565,9 @@ orange api enable semantic_scholar
 orange config set literature.sources '["openalex", "crossref", "arxiv", "dblp", "openreview", "europepmc", "semantic_scholar"]'
 ```
 
-没有密钥时，它和所有其他用户共用一个公共额度，经常返回“请求过多”。如果你用别的名字保存了条目（例如
+没有密钥时，它和所有其他用户共用一个公共额度，经常返回“请求过多”。在“设置 → 文献及其他 API”中，密钥可选的服务
+在未填密钥时显示“未填密钥（可选）”，保存密钥后显示“已保存 API 密钥”；如果 Semantic Scholar 已开启但不在本项目的
+`literature.sources` 中，该行会提示本项目不会用到它。如果你用别的名字保存了条目（例如
 `orange api add s2 --kind semantic_scholar --key-stdin`），`orange api enable semantic_scholar` 也会开启
 它，提示信息会写出实际开启的条目名。
 

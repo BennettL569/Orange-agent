@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import type { ConnectionTestResult, ProviderInfo, WorkspaceId } from '@orange/sdk';
+import type { ConnectionTestResult, ProviderDataPolicy, ProviderInfo, WorkspaceId } from '@orange/sdk';
 import {
   useEditProvider,
   useProviderModels,
@@ -174,7 +174,8 @@ export function ProviderSettings({
 
           {/* Group 2: Built-in providers */}
           <div className="border-t border-stone-200/80 pt-4 dark:border-stone-800" data-testid="builtin-providers-group">
-            <h3 className="mb-2 font-sans text-sm font-semibold">{t('web.settings.providers.builtin_group')}</h3>
+            <h3 className="mb-1 font-sans text-sm font-semibold">{t('web.settings.providers.builtin_group')}</h3>
+            <p className="muted mb-2 text-xs" data-testid="builtin-policy-note">{t('web.settings.providers.builtin_policy_note')}</p>
             {builtinProviders.length === 0 ? (
               <EmptyState>{t('web.settings.providers.empty')}</EmptyState>
             ) : (
@@ -533,6 +534,11 @@ function ProviderWhere({ provider: p }: { provider: ProviderInfo }) {
   );
 }
 
+function trainingUseKey(policy: ProviderDataPolicy): string {
+  if (policy.training_use === 'unknown' && policy.checked_at) return 'models.training_use.not_stated';
+  return `models.training_use.${policy.training_use}`;
+}
+
 /** The vendor's data-retention statement and the user's ZDR attestation badge. */
 function ProviderDataPolicyNote({ provider: p }: { provider: ProviderInfo }) {
   const { t, label } = useT();
@@ -545,7 +551,7 @@ function ProviderDataPolicyNote({ provider: p }: { provider: ProviderInfo }) {
         <span className="block">{label('models.data_policy.local_inference')}</span>
       ) : policy ? (
         <>
-          <span className="block">{label(`models.training_use.${policy.training_use}`)}</span>
+          <span className="block">{label(trainingUseKey(policy))}</span>
           {policy.retention && <span className="block">{t('models.data_policy.retention_stated')}</span>}
           {source && (
             <a className="block break-all underline" href={source} target="_blank" rel="noreferrer">

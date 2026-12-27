@@ -350,10 +350,13 @@ orange provider test deepseek
   preset, use `--kind openai-compatible --base-url …`.
 - Local models: `orange provider add ollama --preset ollama` (no key).
 - Data policy: the table has a **Training use** column (whether the vendor may train on your prompts,
+  whether training applies only on the free tier, whether a checked policy leaves API training unstated,
   or "Runs locally" for a local runtime). `orange provider list --policy` adds one line per provider
   with the retention statement and the source it was checked against (and its date). A local runtime
   shows the "runs on your own machine" statement instead; a provider that no longer points at this
-  computer shows no policy. The web Settings → Model providers shows the same.
+  computer shows no policy. The web Settings → Model providers shows the same notes under the built-in
+  vendors; they are the vendors' own statements about their official API, are for information only, do
+  not limit which providers you can use, and do not apply to relays.
 - Rate limits: all calls to one provider share one limit, across every project and job the server
   runs, the web chat included. By default at most 8 calls run at the same time; a call that finds
   no free slot waits (the wait counts against its timeout). If a provider answers with HTTP 429
@@ -642,6 +645,9 @@ orange config set literature.sources '["openalex", "crossref", "arxiv", "dblp", 
 ```
 
 Without a key it shares a public pool with every other user and often answers "too many requests".
+In Settings → Literature and other APIs, services with an optional key show "No key (optional)" until
+you save a key (then "API key stored"); if Semantic Scholar is switched on there but missing from this
+project's `literature.sources`, the row notes that it will not be used yet.
 `orange api enable semantic_scholar` also switches on an entry you saved under another name (for
 example `orange api add s2 --kind semantic_scholar --key-stdin`); the confirmation names that entry.
 

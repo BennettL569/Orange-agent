@@ -186,11 +186,13 @@ def _print_routing_warnings(
     """Per-role routing notes (``models.pin.*`` / ``models.warning.*`` / ``errors.models.*``), localized.
 
     ``models.pin.exact`` is not a note worth showing; ``models.pin.resolved`` is informational (dim),
-    everything else a warning (yellow)."""
+    everything else a warning (yellow). Equal notes across roles are printed once, naming the roles."""
+    grouped: dict[tuple[str, str], list[str]] = {}
     for r in _routing_rows(routing):
         role = r.get("role")
         if only_role is not None and role != only_role:
             continue
+        role_name = render.role_label(role)
         warnings = r.get("warnings") if isinstance(r.get("warnings"), list) else []
         for w in warnings:
             if not isinstance(w, dict):
@@ -200,7 +202,11 @@ def _print_routing_warnings(
                 continue
             text = label(code, code, **_warning_values(w.get("details")))
             style = "dim" if code == "models.pin.resolved" else "yellow"
-            state.text(f"{render.role_label(role)}: {text}", style=style)
+            roles = grouped.setdefault((style, text), [])
+            if role_name not in roles:
+                roles.append(role_name)
+    for (style, text), roles in grouped.items():
+        state.text(f"{', '.join(roles)}: {text}", style=style)
 
 
 @model_app.command("set", cls=LocalizedCommand)
@@ -400,6 +406,14 @@ def _zdr(p: dict[str, Any]) -> Text:
     return Text(msg("cli.provider.zdr.no"), style="dim")
 
 
+def _training_use_label(policy: dict[str, Any]) -> str:
+    """Localized training-use label, distinguishing unchecked ``unknown`` from checked-but-unstated."""
+    use = policy.get("training_use")
+    if use == "unknown" and policy.get("checked_at"):
+        return msg("models.training_use.not_stated")
+    return label(f"models.training_use.{use}", render.s(use))
+
+
 def _training(p: dict[str, Any]) -> Text:
     """Training-use column: the vendor's statement, a short local note, or ``—`` without a policy.
 
@@ -412,9 +426,7 @@ def _training(p: dict[str, Any]) -> Text:
         if p.get("local"):
             return Text(msg("models.data_policy.local_short"), style="green")
         return Text("—", style="dim")
-    return render.cell(
-        label(f"models.training_use.{policy.get('training_use')}", render.s(policy.get("training_use")))
-    )
+    return render.cell(_training_use_label(policy))
 
 
 def _policy_line(p: dict[str, Any]) -> str | None:
@@ -426,7 +438,7 @@ def _policy_line(p: dict[str, Any]) -> str | None:
         if not p.get("local"):
             return None  # no longer local: no policy to state
         return msg("models.data_policy.local_inference")
-    parts = [label(f"models.training_use.{policy.get('training_use')}", render.s(policy.get("training_use")))]
+    parts = [_training_use_label(policy)]
     if policy.get("retention"):
         parts.append(msg("models.data_policy.retention_stated"))
     source = policy.get("source_url")
@@ -444,7 +456,7 @@ def _render_providers(state: AppState, items: list[dict[str, Any]], *, policy: b
         (msg("cli.col.name"), {"overflow": "fold"}),
         (msg("cli.provider.col.kind"), {"no_wrap": True}),
         (msg("cli.provider.col.region"), {"no_wrap": True}),
-        (msg("cli.provider.col.training"), {"no_wrap": True}),
+        (msg("cli.provider.col.training"), {"overflow": "fold"}),
         (msg("cli.provider.col.key"), {"no_wrap": True}),
         (msg("cli.provider.col.zdr"), {"justify": "center", "no_wrap": True}),
         (msg("cli.provider.col.enabled"), {"justify": "center", "no_wrap": True}),

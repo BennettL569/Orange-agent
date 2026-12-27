@@ -91,6 +91,7 @@ class TrainingUse(StrEnum):
     NO = "no"
     YES = "yes"
     OPT_OUT = "opt_out"  # used unless you opt out
+    UNPAID_ONLY = "unpaid_only"  # used on free / unpaid tier, not when you pay
 
 
 class DataPolicyBasis(StrEnum):
