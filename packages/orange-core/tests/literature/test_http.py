@@ -259,8 +259,18 @@ async def test_requests_in_line_are_dropped_when_the_rest_starts(tmp_path: Path)
         *(http.request("arxiv", AX, params={"id_list": str(i)}) for i in range(10)), return_exceptions=True
     )
     assert all(isinstance(r, SourceRateLimited) for r in results)
-    assert route.call_count < 40  # not every request tried four times
-    assert http.limiters.get("arxiv").rest() == 0.0  # one rest, not one for each request
+    assert route.call_count == 4  # the source was refused four times, not each of the ten requests
+    assert http.limiters.get("arxiv").backoff_remaining() == pytest.approx(120.0, abs=1.0)  # one rest
+
+
+@respx.mock
+async def test_single_refusals_between_answers_never_add_up_to_a_rest(tmp_path: Path) -> None:
+    timer = FakeTimer()
+    http = make_test_http(tmp_path, timer=timer, max_retries=3, use_cache=False)
+    busy, ok = httpx.Response(429, headers={"retry-after": "1"}), httpx.Response(200, text="<feed/>")
+    respx.get(AX).mock(side_effect=[busy, ok] * 6)
+    for i in range(6):
+        assert (await http.request("arxiv", AX, params={"id_list": str(i)})).status == 200
 
 
 def test_the_rest_has_an_upper_limit() -> None:
@@ -268,7 +278,8 @@ def test_the_rest_has_an_upper_limit() -> None:
     limiter = RateLimiter(3.0, clock=timer)
     rests = []
     for _ in range(6):
-        rests.append(limiter.rest())
+        assert limiter.refused(2) == 0.0
+        rests.append(limiter.refused(2))
         timer.advance(rests[-1] + 1)
     assert rests == [120.0, 240.0, 480.0, 900.0, 900.0, 900.0]
 

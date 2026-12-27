@@ -19,8 +19,8 @@
   too; while a back-off longer than ``max_retry_after`` is in force, requests of that bucket are refused
   locally, without being sent (:class:`~orange_core.literature.errors.SourceRateLimited` with
   ``details.local``).
-* **Rest**: a request whose every attempt was answered 429 gives its bucket a rest (:data:`REST_SECONDS`,
-  doubled by each further such request up to :data:`MAX_REST_SECONDS`, forgotten at the first answer).
+* **Rest**: ``max_retries + 1`` answers 429 in a row, of whichever requests of the bucket, give it a rest
+  (:data:`REST_SECONDS`, doubled each time up to :data:`MAX_REST_SECONDS`, forgotten at the first answer).
   A service that says "retry in 1 s" and refuses again would otherwise be asked without end, and every
   search would wait for all the attempts; during the rest searches go on with the other sources.
 * **Retries** on 429/5xx and request errors (network, broken encodings, redirect loops), honouring
@@ -174,7 +174,7 @@ RATE_INTERVALS: dict[str, float] = {
     "unpaywall": 1.0,  # 100,000 calls / day documented; no rate headers
     "fulltext": 1.0,  # open-access full-text downloads from publishers' hosts (orange ref fetch)
 }
-#: The rest a bucket gets when every attempt of a request was answered 429, and its upper limit.
+#: The rest a bucket gets when it only answers 429, and its upper limit.
 REST_SECONDS: float = 120.0
 MAX_REST_SECONDS: float = 900.0
 #: The limiter buckets of each service that has more than one (the first is the one its status reports,
@@ -316,19 +316,25 @@ class RateLimiter:
         self._next = float("-inf")
         self._backoff_until = float("-inf")
         self._rest_until = float("-inf")
-        self._refused = 0
+        self._refused = 0  # answers 429 in a row
+        self._rests = 0  # rests in a row
 
-    def rest(self) -> float:
-        """A request was refused to the end: start the bucket's rest and return its length (0 when one is
-        already in force: requests sent before it started do not make it longer)."""
+    def refused(self, limit: int) -> float:
+        """The service answered 429. The ``limit``-th time in a row, over all requests of the bucket, its
+        rest starts: returns the length (0: none started, or one is in force already)."""
         with self._lock:
             now = self._clock()
-            if self._backoff_until - now >= REST_SECONDS / 2:
-                return 0.0
-            seconds = min(MAX_REST_SECONDS, REST_SECONDS * 2**self._refused)
+            if now < self._rest_until:
+                return 0.0  # sent before the rest started
             self._refused += 1
+            if self._refused < limit:
+                return 0.0
+            seconds = min(MAX_REST_SECONDS, REST_SECONDS * 2**self._rests)
+            self._refused = 0
+            self._rests += 1
             self._next = max(self._next, now + seconds)
-            self._backoff_until = self._rest_until = now + seconds
+            self._rest_until = now + seconds
+            self._backoff_until = max(self._backoff_until, self._rest_until)
             return seconds
 
     def resting(self) -> bool:
@@ -338,7 +344,7 @@ class RateLimiter:
     def answered(self) -> None:
         """The service answered: the next rest starts from :data:`REST_SECONDS` again."""
         with self._lock:
-            self._refused = 0
+            self._refused = self._rests = 0
 
     def defer(self, seconds: float) -> None:
         """No request before ``seconds`` from now (the service asked to wait, or Orange backs off)."""
@@ -1083,15 +1089,18 @@ class LiteratureHttp:
                 self._log(service, status=resp.status_code, headers=resp.headers, error=error)
                 return resp
             retry_after = _retry_after_of(resp)
-            if attempt >= self.max_retries or (
-                retry_after is not None and retry_after > self.max_retry_after
+            rest = 0.0
+            if resp.status_code == 429 and not _is_server_timeout(resp):
+                rest = limiter.refused(self.max_retries + 1)
+                if rest:
+                    log.info("%s keeps answering 429; not asked again for %.0fs", service, rest)
+            if (
+                rest
+                or attempt >= self.max_retries
+                or (retry_after is not None and retry_after > self.max_retry_after)
             ):
                 if retry_after is not None:  # remembered: later requests wait, or are refused locally
                     limiter.defer(retry_after)
-                if resp.status_code == 429 and not _is_server_timeout(resp):
-                    rest = limiter.rest()
-                    if rest:
-                        log.info("%s keeps answering 429; not asked again for %.0fs", service, rest)
                 self._log(
                     service,
                     status=resp.status_code,
