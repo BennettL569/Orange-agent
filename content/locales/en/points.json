@@ -357,5 +357,17 @@
   "points.draft.error.budget": "The card draft stopped: this point's budget is used up.",
   "points.draft.pending": "Orange is drafting the card.",
   "points.draft.waiting": "The card draft waits for your answer in the inbox.",
-  "points.draft.ready": "The card draft is ready: review it, edit what is wrong and confirm it."
+  "points.draft.ready": "The card draft is ready: review it, edit what is wrong and confirm it.",
+  "points.revise_error.user_origin": "Points you added are never revised automatically. Edit the card yourself instead.",
+  "points.revise_error.wrong_status": "Only points that ended rejected, inconclusive or below the bar can be revised on demand.",
+  "points.revise_error.hard_gate": "This point failed a hard requirement (novelty refuted, novelty or feasibility below 2, or an ethics block) and cannot be saved by a revision.",
+  "points.revise_error.experiment_evidence": "This point has valid recorded experiment evidence; revise the card yourself or void the runs first.",
+  "points.revise_error.no_failed_review": "This point has no failed reasoning review to revise from.",
+  "points.transition_reason.revise_requested": "Queued to revise from the stored reasoning reviews and verify again",
+  "points.view.heading.revisions": "Revisions",
+  "points.view.revised_summary": "{count, plural, one {Revised once after the review.} other {Revised # times after the review.}}",
+  "points.view.revision_meta": "Model: `{model}` · {date} UTC",
+  "points.view.revision_item": "Revision {index, number} ({date} UTC, `{model}`)",
+  "points.view.revision_change": "- **Objection:** {objection} — **Response:** {response}",
+  "points.view.label.earlier_hypothesis": "Earlier hypothesis"
 }

@@ -392,6 +392,7 @@ def _on_updated(state: PointsState, event: Event) -> None:
         _skip(event, "patch is not an object")
         return
     claim = _claim(point)
+    prev_rev_seqs = [rev.seq for rev in point.revisions]
     for name, value in patch.items():
         if name not in PATCHABLE_FIELDS:
             continue
@@ -399,6 +400,10 @@ def _on_updated(state: PointsState, event: Event) -> None:
             _assign(point, name, copy.deepcopy(value))  # validated: an invalid value is not applied
         except ValidationError as exc:
             _skip(event, exc)
+    if "revisions" in patch:
+        for idx, rev in enumerate(point.revisions):
+            if rev.seq is None:
+                rev.seq = prev_rev_seqs[idx] if idx < len(prev_rev_seqs) else event.seq
     evidence = point.experiment_evidence
     # filling an empty field completes the claim; any other new text replaces it
     if evidence is not None and any(old and old != new for old, new in zip(claim, _claim(point), strict=True)):

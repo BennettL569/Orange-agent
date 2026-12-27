@@ -216,6 +216,7 @@ def plan_transition(
     needs_input: bool = False,
     paused: bool = False,
     stale: bool = False,
+    revise: bool = False,
 ) -> TransitionResult:
     """Pure transition function (plan §5.2). Raises :class:`InvalidTransition`.
 
@@ -308,7 +309,7 @@ def plan_transition(
             return TransitionResult(S.QUEUED)
 
     if action is A.RECHECK and status in (S.VERIFIED, S.BELOW_BAR, S.REJECTED):
-        if not stale:
+        if not stale and not (revise and status in (S.BELOW_BAR, S.REJECTED)):
             raise InvalidTransition(status, action, "not_stale")
         return TransitionResult(S.QUEUED)
 

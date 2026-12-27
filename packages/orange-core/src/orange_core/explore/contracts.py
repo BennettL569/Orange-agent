@@ -68,6 +68,7 @@ class VerifyParams(BaseModel):
     job_id: str
     point_ids: list[str]
     depth: VerifyDepth | None = None
+    revise: bool = False
     models: TaskModelsParam = Field(default=None, description=TASK_MODELS_DESCRIPTION)
 
 

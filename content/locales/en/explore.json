@@ -195,5 +195,9 @@
   "explore.phase.drafting_cards": "Drafting cards",
   "explore.activity.importing": "Reading {source} for research ideas",
   "explore.activity.drafting_cards": "Drafting {points, plural, one {# card} other {# cards}} for you to confirm",
-  "explore.finding.draft_needs_input": "{pid} needs your answer ({question}) before its card can be drafted."
+  "explore.activity.revising_point": "Revising {point_id} from the reasoning reviews",
+  "explore.finding.draft_needs_input": "{pid} needs your answer ({question}) before its card can be drafted.",
+  "explore.finding.point_revised": "{pid} \"{title}\" was revised from the reasoning reviews and verified again.",
+  "explore.finding.revision_given_up": "{pid} \"{title}\" was not revised because its core idea cannot be saved: {reason}",
+  "explore.finding.revision_failed": "{pid} \"{title}\" got no usable revision, the first verdict stands ({reason, select, error {the call failed} unchanged {nothing was changed} other {the revised card is incomplete}})."
 }

@@ -195,5 +195,9 @@
   "explore.phase.drafting_cards": "起草卡片",
   "explore.activity.importing": "正在从 {source} 中提取研究想法",
   "explore.activity.drafting_cards": "正在起草 {points, plural, other {# 张卡片}}，等你确认",
-  "explore.finding.draft_needs_input": "{pid} 需要你回答问题（{question}）后才能起草卡片。"
+  "explore.activity.revising_point": "正在根据推理复核意见修订 {point_id}",
+  "explore.finding.draft_needs_input": "{pid} 需要你回答问题（{question}）后才能起草卡片。",
+  "explore.finding.point_revised": "{pid}「{title}」已根据推理复核意见修订并重新验证。",
+  "explore.finding.revision_given_up": "{pid}「{title}」没有修订，因为核心想法无法挽救：{reason}",
+  "explore.finding.revision_failed": "{pid}「{title}」没有得到可用的修订，原结论不变（{reason, select, error {调用失败} unchanged {内容没有变化} other {修订后的卡片不完整}}）。"
 }

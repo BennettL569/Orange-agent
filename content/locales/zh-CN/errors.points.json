@@ -9,6 +9,7 @@
   "errors.point.invalid_score": "每个分数都必须引用证据；验证前的分数还必须由合格的评审组给出。",
   "errors.point.upgrade_experiment_missing": "推理验证必须写明升级为实验验证所需要做的最小实验。",
   "errors.point.score_review_refused": "这个分数不能复核。",
+  "errors.point.revise_refused": "这个研究点无法修订。",
   "errors.point.purge_not_confirmed": "彻底删除研究点后无法恢复，请明确确认。",
   "errors.point.evidence_refused": "当前状态下不能记录证据。请先等验证结束、确认草稿或恢复研究点。",
   "errors.point.evidence_runs_refused": "有些运行不能作为这个研究点的证据。",

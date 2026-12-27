@@ -302,3 +302,89 @@ def test_hand_edits_are_picked_up_without_a_reload(
     # fixed again: taken in on the next request
     toml.write_text(good.replace("gpu_hours = 1.0", "gpu_hours = 5.0"), encoding="utf-8")
     assert api.get(f"/api/workspaces/{manual}/config").json()["mve"]["gpu_hours"] == 5.0
+
+
+# --- on-demand --revise and revisions audit trail (package revise-point) -------------------------------
+
+
+def _rejected_agent_point(ow: Any, *, reviews: list[dict[str, Any]] | None = None, refuted: bool = False) -> str:
+    pid = ow.points.create_candidate(
+        title="Agent idea", problem="p", hypothesis="Old hyp", method="Old method", scores=GOOD
+    ).id
+    ow.points.transition(pid, "enqueue")
+    ow.points.transition(pid, "start_verify")
+    ow.points.finish_verification(
+        pid,
+        "rejected",
+        evidence_type="reasoning",
+        refuted_by={"key": "doi:10.1/prior", "title": "Prior", "verified": True} if refuted else None,
+        reasoning_reviews=(
+            reviews
+            if reviews is not None
+            else [
+                {"model": "a:1", "family": "a", "passed": False, "rationale": "flaw 1"},
+                {"model": "b:1", "family": "b", "passed": False, "rationale": "flaw 2"},
+            ]
+        ),
+    )
+    return pid
+
+
+def test_point_verify_revise_action_refusals_and_revisions_in_response(
+    api: Any, manual: str, ow: Any, err: Any
+) -> None:
+    # Eligible rejected agent point (not stale): verify without revise fails not_stale, with revise=True re-queues!
+    pid = _rejected_agent_point(ow)
+    point = api.get(f"/api/workspaces/{manual}/points/{pid}").json()
+    assert point["status"] == "rejected" and point["revisions"] == []
+    e = err(_act(api, manual, point, "verify"), 409, "point.invalid_transition")
+    assert e["details"]["reason"] == "not_stale"
+
+    queued = _act(api, manual, point, "verify", revise=True)
+    assert queued.status_code == 200, queued.text
+    assert queued.json()["status"] == "queued"
+
+    # Store a revision and confirm GET /points/{pid} exposes it
+    ow.points.update_fields(
+        pid,
+        {
+            "hypothesis": "New hyp",
+            "revisions": [
+                {
+                    "previous": {"hypothesis": "Old hyp"},
+                    "reviews": [{"model": "a:1", "family": "a", "passed": False, "rationale": "flaw 1"}],
+                    "changes": [{"objection": "flaw 1", "response": "fixed"}],
+                    "model": "deepseek:v3",
+                    "ts": "2026-12-27T12:00:00Z",
+                }
+            ],
+        },
+        actor=Actor.agent("explorer"),
+    )
+    fetched = api.get(f"/api/workspaces/{manual}/points/{pid}").json()
+    assert len(fetched["revisions"]) == 1
+    assert fetched["revisions"][0]["previous"] == {"hypothesis": "Old hyp"}
+    assert fetched["revisions"][0]["changes"] == [{"objection": "flaw 1", "response": "fixed"}]
+
+    # Refusals on POST /points/{pid}/verify {revise: true}
+    user_pid = ow.points.add_user_point("User idea", actor=Actor.user()).id
+    user_pt = api.get(f"/api/workspaces/{manual}/points/{user_pid}").json()
+    e = err(_act(api, manual, user_pt, "verify", revise=True), 409, "point.revise_refused")
+    assert e["details"]["reason"] == "user_origin"
+
+    refuted_pid = _rejected_agent_point(ow, refuted=True)
+    refuted_pt = api.get(f"/api/workspaces/{manual}/points/{refuted_pid}").json()
+    e = err(_act(api, manual, refuted_pt, "verify", revise=True), 409, "point.revise_refused")
+    assert e["details"]["reason"] == "hard_gate"
+
+    no_fail_pid = _rejected_agent_point(
+        ow,
+        reviews=[
+            {"model": "a:1", "family": "a", "passed": True, "rationale": "ok"},
+            {"model": "b:1", "family": "b", "passed": True, "rationale": "ok"},
+        ],
+    )
+    no_fail_pt = api.get(f"/api/workspaces/{manual}/points/{no_fail_pid}").json()
+    e = err(_act(api, manual, no_fail_pt, "verify", revise=True), 409, "point.revise_refused")
+    assert e["details"]["reason"] == "no_failed_review"
+

@@ -603,6 +603,36 @@ def _render_critique_md(r: _R, point: ResearchPoint) -> str:
         out += [f"## {r('points.view.heading.gates')}", ""] + [f"- {_cell(g)}" for g in gates] + [""]
     if point.risks:
         out += [f"## {r('points.view.heading.risks')}", ""] + [f"- {_cell(x)}" for x in point.risks] + [""]
+    if point.revisions:
+        out += [f"## {r('points.view.heading.revisions')}", ""]
+        out += [r("points.view.revised_summary", count=len(point.revisions)), ""]
+        for idx, rev in enumerate(point.revisions, start=1):
+            when = rev.ts.strftime("%Y-%m-%d %H:%M")
+            model = rev.model or "—"
+            if len(point.revisions) > 1:
+                out += [f"### {r('points.view.revision_item', index=idx, date=when, model=model)}", ""]
+            else:
+                out += [r("points.view.revision_meta", date=when, model=model), ""]
+            if rev.changes:
+                for change in rev.changes:
+                    out.append(
+                        r(
+                            "points.view.revision_change",
+                            objection=_cell(change.objection),
+                            response=_cell(change.response),
+                        )
+                    )
+                out.append("")
+            earlier_hyp = rev.previous.get("hypothesis")
+            if isinstance(earlier_hyp, str) and earlier_hyp.strip():
+                out += [
+                    r(
+                        "points.view.field_line",
+                        label=r("points.view.label.earlier_hypothesis"),
+                        value=_cell(earlier_hyp),
+                    ),
+                    "",
+                ]
     out += [f"## {r('points.view.heading.judges')}", ""]
     overall = _overall_rationales(point)
     if overall:

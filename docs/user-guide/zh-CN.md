@@ -792,6 +792,7 @@ orange point show P0007
 orange point add "一句话想法" --hypothesis "可证伪的假设" --dataset MIRACL --paper arXiv:2401.01234
 orange point verify P0007 P0008            # 可以一次验证多个
 orange point verify P0007 --depth deep     # 深度验证（多一个模型家族复核，并评估所有目标）
+orange point verify P0007 --revise         # 根据已有未通过的推理复核意见直接修订智能体研究点并重新验证
 orange point pin P0007                     # 置顶：验证时优先
 orange point select P0007 --venue tier/ccf-b-ai-ml-conf --yes   # 选定要做的点，同时确认方向和主目标
 orange point assess P0007 --venue jcp     # 由整个评审团做精评估（见第 5 节）
@@ -814,6 +815,13 @@ orange point restore P0009
   `orange config set literature.query_expansion false` 关闭；没有给 `literature_scout` 指定模型时会自动跳过。
 - 已有结论（已验证、低于标准、已否决）的点被标记为“~ 需要重新检查”（方向变了，或者你改过 point.md 并 `point sync`）后，
   可以再用 `orange point verify` 重新验证；没有变化的结论不会重复验证。
+- **推理复核未通过后自动修订一次。** 在 `standard` 或 `deep` 深度下（当 `points.revise_after_review = true`，默认开启），
+  如果智能体提出的研究点通过了硬性门槛（新颖性未被否定、N ≥ 2、F ≥ 2、无伦理阻断）且没有有效的实验证据记录，但至少有
+  一个推理复核模型未通过，Orange 会根据隐去模型家族名称的评审意见自动修订一次卡片（`explorer.revise_card`），
+  再从头验证修订后的卡片（用新查询重新检索文献、评审团重新打分、推理复核重新评审且不告知这是一次修订）。你添加的
+  研究点永远不会被自动改写。每次修订的旧字段、评审意见与回应都记在 `critique.md`、`orange point show` 和网页研究点页面的
+  “修订记录”折叠区里。对于已经处于“已否决”“不确定”或“未达任何目标”且留有未通过推理复核记录的智能体研究点，运行
+  `orange point verify P0007 --revise` 会直接从已有评审意见开始修订，不再重复支付第一轮验证。
 - 智能体生成但没通过门槛的点会归档成“负面记忆”，附上原因，以后不会再被提出来。
 
 **直接编辑 `point.md`。** `points/P0007-<slug>/`（标题含中文等非拉丁字符时目录名只有编号，如 `points/P0013/`）下的 `point.md`、`evidence.md`、`critique.md`、`venue-fit.md`
@@ -1122,6 +1130,7 @@ orange config set --app locale.ui_locale zh-CN
 | `points.verify_mode` | `auto` 或 `manual` |
 | `points.verify_depth` | `quick` / `standard` / `deep` |
 | `points.ask_policy` | `balanced` 或 `strict` |
+| `points.revise_after_review` | `true`（默认）/ `false`：在 `standard` 或 `deep` 深度下，智能体研究点推理复核未通过时自动修订一次并重新验证 |
 | `explore.max_rounds`, `explore.top_k`, `explore.idle_rounds_stop`, `explore.max_hours` | 探索限制 |
 | `budget.currency`, `budget.usd_to_cny`, `budget.project_limit`, `budget.explore_window` | 预算 |
 | `budget.verify_cost_target` | 验证一个研究点的费用中位数目标，由 `orange budget report` 检查（10.1） |
@@ -1151,7 +1160,7 @@ orange config set --app locale.ui_locale zh-CN
 
 也可以直接编辑 `orange.toml`，它本身就是项目设置的权威来源。它的 JSON Schema 是 Orange 仓库里的
 `schemas/config/orange-toml.schema.json`，支持 TOML schema 的编辑器可以据此校验。网页的设置页有**验证与提问**一栏，可以设置
-`points.verify_mode`、`verify_depth` 和 `ask_policy`（附如实的深度说明，并指向隐私模式）。下载镜像（`mirrors.*`）是全局设置，见
+`points.verify_mode`、`verify_depth`、`ask_policy` 和 `revise_after_review`（附如实的深度说明，并指向隐私模式）。下载镜像（`mirrors.*`）是全局设置，见
 [1.1 国内网络：使用镜像](#11-国内网络使用镜像)。更新设置（`updates.*`：发布通道、自动检查、提醒）也是全局设置，见
 16.5。网页的设置页在 **更新** 一栏里提供这些设置：已安装的版本、发布通道、“自动检查新版本”（默认关闭）、提醒、
 上次检查的结果，以及 **立即检查** 按钮（演示模式下不可用）。已知有新版本时，它会给出版本说明的链接和要在终端里运行的

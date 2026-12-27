@@ -475,8 +475,10 @@ export function createClient(options: ClientOptions = {}) {
       return res && typeof res === 'object' ? normalizePoint(res) : null;
     },
     /** One verification job for `ids`; `depth` omitted: the project's `[points] verify_depth`. */
-    batchVerify: (id: WorkspaceId, ids: string[], depth?: ExploreDepth) =>
-      request<Job>('POST', `${ws(id)}/points:verify`, { body: depth ? { ids, depth } : { ids } }),
+    batchVerify: (id: WorkspaceId, ids: string[], depth?: ExploreDepth, revise?: boolean) =>
+      request<Job>('POST', `${ws(id)}/points:verify`, {
+        body: { ids, ...(depth ? { depth } : {}), ...(revise ? { revise: true } : {}) },
+      }),
     /** Settle a score the judges disagreed on (`needs_human_review`); returns the updated point. */
     reviewScore: async (id: WorkspaceId, pid: string, dimension: ScoreDimension, body: ScoreReviewRequest) =>
       normalizePoint(

@@ -406,6 +406,7 @@ _DETAIL_CODES = frozenset({"validation_failed", "config.invalid", "config.parse_
 _REASON_TEXTS: dict[str, str] = {
     "point.evidence_refused": "points.status",
     "point.invalid_transition": "points.transition_error",
+    "point.revise_refused": "points.revise_error",
     "point.score_review_refused": "points.score_review_error",
 }
 

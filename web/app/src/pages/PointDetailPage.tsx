@@ -121,6 +121,7 @@ export function PointDetailPage() {
         <div className="grid min-w-0 grid-cols-1 content-start gap-5 lg:col-span-2">
           <ValidationPlan point={p} />
           <Assumptions point={p} />
+          <Revisions point={p} />
           <Runs ws={ws} pointId={p.id} />
           <PointPapers ws={ws} point={p} />
           <WritingPack ws={ws} point={p} />
@@ -835,6 +836,101 @@ function Assumptions({ point: p }: { point: ResearchPoint }) {
           </li>
         ))}
       </ul>
+    </Section>
+  );
+}
+
+const REVISION_FIELD_ORDER = [
+  'hypothesis',
+  'problem',
+  'method',
+  'title',
+  'claimed_delta',
+  'validation_idea',
+  'datasets',
+  'search_queries',
+] as const;
+
+/**
+ * Audit trail of card revisions made after failed reasoning reviews (collapsed by default).
+ */
+function Revisions({ point: p }: { point: ResearchPoint }) {
+  const { t, label, tryT, formatDate } = useT();
+  const items = p.revisions ?? [];
+  if (items.length === 0) return null;
+  return (
+    <Section title={t('web.point.section.revisions')}>
+      <details className="group text-sm" data-testid="point-revisions">
+        <summary className="flex cursor-pointer items-center gap-2 font-medium marker:content-none [&::-webkit-details-marker]:hidden">
+          <Chevron />
+          <span>{label('points.view.revised_summary', { count: items.length })}</span>
+        </summary>
+        <ul className="mt-3 grid gap-4 border-t border-stone-200 pt-3 dark:border-stone-700">
+          {items.map((rev, idx) => {
+            const prevEntries = REVISION_FIELD_ORDER.filter((k) => k in rev.previous).map(
+              (k) => [k, rev.previous[k]] as const,
+            );
+            return (
+              <li key={`${rev.ts}-${idx}`} className="grid gap-2 text-xs">
+                <p className="muted font-mono">
+                  {t('web.point.revisions.meta', {
+                    model: rev.model || '—',
+                    time: rev.ts ? formatDate(rev.ts) : '—',
+                  })}
+                </p>
+                {rev.changes.length > 0 && (
+                  <div>
+                    <p className="label">{t('web.point.revisions.changes')}</p>
+                    <ul className="mt-1 grid gap-1.5">
+                      {rev.changes.map((c, j) => (
+                        <li key={j} className="rounded border border-stone-200 px-2.5 py-1.5 dark:border-stone-700">
+                          <p>
+                            <span className="font-medium">{t('web.point.revisions.objection')}:</span> {c.objection}
+                          </p>
+                          <p className="mt-0.5">
+                            <span className="font-medium">{t('web.point.revisions.response')}:</span> {c.response}
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {prevEntries.length > 0 && (
+                  <div>
+                    <p className="label">{t('web.point.revisions.earlier_fields')}</p>
+                    <dl className="mt-1 grid gap-1">
+                      {prevEntries.map(([field, val]) => (
+                        <div key={field}>
+                          <dt className="muted font-medium">{tryT(`web.point.revisions.field.${field}`) ?? field}</dt>
+                          <dd className="whitespace-pre-line">
+                            {Array.isArray(val) ? val.join(', ') : String(val ?? '')}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </div>
+                )}
+                {rev.reviews.length > 0 && (
+                  <div>
+                    <p className="label">{t('web.point.revisions.first_reviews')}</p>
+                    <ul className="mt-1 grid gap-1">
+                      {rev.reviews.map((r, j) => (
+                        <li key={j}>
+                          <Badge tone={r.passed ? 'success' : 'danger'}>
+                            {t(r.passed ? 'web.point.revisions.review_pass' : 'web.point.revisions.review_fail')}
+                          </Badge>{' '}
+                          <span className="font-mono">{r.model}</span>
+                          {r.rationale && <span className="muted block mt-0.5">{r.rationale}</span>}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </details>
     </Section>
   );
 }

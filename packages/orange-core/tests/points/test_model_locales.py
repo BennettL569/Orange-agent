@@ -225,6 +225,7 @@ def test_error_codes_have_messages(locale: str) -> None:
         "point.evidence_runs_refused",
         "point.evidence_split_ambiguous",
         "point.evidence_metric_unknown",
+        "point.revise_refused",
     }
     errors = _catalog(locale, "errors.points.json")
     for cls in classes:

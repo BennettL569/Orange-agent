@@ -22,6 +22,7 @@ from orange_core.points.model import (
     JudgeScore,
     PointFlag,
     PointFlags,
+    PointRevision,
     PointSummary,
     Provenance,
     ReasoningReview,
@@ -29,11 +30,13 @@ from orange_core.points.model import (
     ReferenceResolution,
     ResearchPoint,
     Resources,
+    RevisionChange,
     ScoreReview,
     Transition,
     UserInputs,
     ValidationKind,
     ValidationPlan,
+    revision_pending,
 )
 from orange_core.points.scoring import RUBRIC_VERSION
 from orange_core.points.service import (
@@ -43,11 +46,13 @@ from orange_core.points.service import (
     NegativeMemoryItem,
     PointDraft,
     PointNotFound,
+    PointReviseRefused,
     PointService,
     PurgeNotConfirmed,
     ScoreReviewRefused,
     UnverifiedReference,
     UpgradeExperimentMissing,
+    revise_refusal_reason,
 )
 from orange_core.points.states import (
     Action,
@@ -77,6 +82,8 @@ __all__ = [
     "PointFlag",
     "PointFlags",
     "PointNotFound",
+    "PointReviseRefused",
+    "PointRevision",
     "PointService",
     "PointStatus",
     "PointSummary",
@@ -88,6 +95,7 @@ __all__ = [
     "ReferenceResolution",
     "ResearchPoint",
     "Resources",
+    "RevisionChange",
     "ScoreReview",
     "ScoreReviewRefused",
     "Stage",
@@ -100,4 +108,6 @@ __all__ = [
     "allowed_actions",
     "next_status",
     "plan_transition",
+    "revise_refusal_reason",
+    "revision_pending",
 ]

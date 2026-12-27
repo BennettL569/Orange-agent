@@ -449,6 +449,41 @@ def _complete(call: AgentCall[Any]) -> Any:
     return out
 
 
+def _revise_card(call: AgentCall[Any]) -> dict[str, Any]:
+    """``explorer.revise_card``: deterministic offline update addressing reviewer objections."""
+    card = _section(call.instructions, "card")
+    title = _field(card, "Title") or f"{DEMO_TAG} Scoped research idea"
+    problem = _field(card, "Problem") or f"{DEMO_TAG} Narrowed problem setting."
+    hypothesis = _field(card, "Hypothesis") or f"{DEMO_TAG} The mechanism improves the target metric."
+    method = _field(card, "Method") or f"{DEMO_TAG} Apply the updated protocol against two baselines."
+    delta = _field(card, "Claimed delta") or f"{DEMO_TAG} Targeted evaluation under explicit scope."
+    datasets_raw = _field(card, "Datasets")
+    datasets = [d.strip() for d in datasets_raw.split(",") if d.strip()] if datasets_raw else ["public benchmark subset"]
+    topic = _latin_words(title, 4) or _words(title, 4)
+    new_title = title if title.endswith("(scoped)") else f"{title[:105].rstrip()} (scoped)"
+    return {
+        "title": new_title,
+        "problem": f"{problem} Scoped to the regime where the stated assumptions hold."[:800],
+        "hypothesis": f"{hypothesis} Restricting evaluation to the stated regime isolates the mechanism."[:600],
+        "method": f"{method} Use matched random splits and control for confounding baselines."[:1000],
+        "claimed_delta": delta[:1000],
+        "datasets": datasets[:5],
+        "validation_idea": (
+            f"{DEMO_TAG} 10% subset, 3 random seeds; success if the target metric beats both baselines "
+            "consistently across seeds, stop if the gain stays within seed variance."
+        ),
+        "search_queries": [f"{topic} scoped benchmark", f"{topic} controlled baseline"],
+        "changes": [
+            {
+                "objection": f"{DEMO_TAG} The original claim was too broad for the stated assumptions.",
+                "response": f"{DEMO_TAG} Narrowed the hypothesis and method to the matched regime with explicit stop criteria.",
+            }
+        ],
+        "give_up": False,
+        "give_up_reason": "",
+    }
+
+
 def _latin_words(text: str, n: int) -> str:
     """The first ``n`` Latin-script words of ``text`` (empty when there are none)."""
     words = re.findall(r"[A-Za-z][A-Za-z0-9\-]*", text)
@@ -541,6 +576,7 @@ _HANDLERS: dict[str, Callable[[AgentCall[Any]], Any]] = {
     "explorer.data": lambda c: _explore(c, "data"),
     "explorer.extract_points": _extract_points,
     "explorer.complete_card": _complete,
+    "explorer.revise_card": _revise_card,
     "novelty_critic.screen": _screen,
     "literature_scout.search_terms": _search_terms,
     "judge.score_v1": lambda c: _score(c, 1),

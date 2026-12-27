@@ -873,12 +873,25 @@ class OrangeClient:
         return self._post(f"/workspaces/{_seg(ws)}/points/{_seg(pid)}/sync")
 
     def batch_verify(
-        self, ws: str, ids: list[str], depth: str | None = None, *, models: dict[str, Any] | None = None
+        self,
+        ws: str,
+        ids: list[str],
+        depth: str | None = None,
+        *,
+        models: dict[str, Any] | None = None,
+        revise: bool = False,
     ) -> dict[str, Any]:
-        """``POST /points:verify {ids, depth?, models?}`` → Job."""
+        """``POST /points:verify {ids, depth?, revise?, models?}`` → Job."""
         return self._post(
             f"/workspaces/{_seg(ws)}/points:verify",
-            _drop_none({"ids": list(ids), "depth": depth, "models": models or None}),
+            _drop_none(
+                {
+                    "ids": list(ids),
+                    "depth": depth,
+                    "revise": True if revise else None,
+                    "models": models or None,
+                }
+            ),
         )
 
     def list_orphaned_jobs(self) -> list[dict[str, Any]]:

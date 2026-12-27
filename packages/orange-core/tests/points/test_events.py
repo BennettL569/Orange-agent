@@ -650,5 +650,62 @@ def test_v010_fixture_loads_without_evidence(tmp_path: Path, orange_home: Path) 
         assert len(ws.state.points) > 0
         for point in ws.state.points.values():
             assert point.experiment_evidence is None
+            assert point.revisions == []
     finally:
         ws.close()
+
+
+def test_revisions_seq_tracks_event_and_old_points_default_empty(workspace: Workspace) -> None:
+    p0 = create(workspace, status="verifying")
+    assert p0.revisions == []
+    emit(
+        workspace,
+        "point.updated",
+        "P0001",
+        {
+            "patch": {
+                "hypothesis": "Narrowed hypothesis",
+                "revisions": [
+                    {
+                        "previous": {"hypothesis": "Old hypothesis"},
+                        "reviews": [{"model": "a:1", "family": "a", "passed": False, "rationale": "flaw"}],
+                        "changes": [{"objection": "flaw", "response": "narrowed"}],
+                        "model": "deepseek:v3",
+                        "ts": "2026-12-27T12:00:00Z",
+                    }
+                ],
+            }
+        },
+        AGENT,
+    )
+    p1 = workspace.state.points.get("P0001")
+    assert len(p1.revisions) == 1
+    first_seq = p1.revisions[0].seq
+    assert first_seq == workspace.events.last_seq
+    # Appending a second revision preserves the first revision's seq and fills the new one's seq
+    emit(
+        workspace,
+        "point.updated",
+        "P0001",
+        {
+            "patch": {
+                "revisions": [
+                    p1.revisions[0].model_dump(mode="json"),
+                    {
+                        "previous": {"method": "Old method"},
+                        "reviews": [],
+                        "changes": [{"objection": "o2", "response": "r2"}],
+                        "model": "deepseek:v3",
+                        "ts": "2026-12-27T13:00:00Z",
+                    },
+                ]
+            }
+        },
+        AGENT,
+    )
+    p2 = workspace.state.points.get("P0001")
+    assert len(p2.revisions) == 2
+    assert p2.revisions[0].seq == first_seq
+    assert p2.revisions[1].seq == workspace.events.last_seq
+    assert p2.revisions[1].seq > first_seq
+

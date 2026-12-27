@@ -72,6 +72,7 @@ from orange_core.explore.schemas import (
     JudgeScores,
     NoveltyScreen,
     ReasoningVerdict,
+    RevisedCard,
     ScanSynthesis,
     SearchTerms,
 )
@@ -92,16 +93,27 @@ from orange_core.literature.identifiers import match_key, quoted_keys
 from orange_core.literature.keywords import extract_keywords, normalize_query
 from orange_core.literature.queries import NoveltyCandidates, any_query, contains_cjk, mainly_cjk
 from orange_core.literature.rerank import query_vocabulary
-from orange_core.points import Action, InvalidTransition, PointStatus
+from orange_core.points import (
+    Action,
+    InvalidTransition,
+    PointReviseRefused,
+    PointRevision,
+    PointStatus,
+    ReasoningReview,
+    RevisionChange,
+    revision_pending,
+)
 from orange_core.points.evidence import assessment_evidence
 from orange_core.points.scoring import (
     ANCHORS,
     RUBRIC_VERSION,
     classify_verification,
     is_legacy,
+    passes_pre_gates,
     passes_ranking_gates,
     pre_gate_failures,
 )
+from orange_core.points.service import single_line
 from orange_core.runtime_api import (
     AgentCall,
     AgentResult,
@@ -112,7 +124,7 @@ from orange_core.runtime_api import (
     RuntimeFailure,
     SourcedAssumption,
 )
-from orange_core.shared_types import Dimension, EvidenceType, RigorItem, VerdictLevel, WorkRef
+from orange_core.shared_types import Dimension, EvidenceType, Origin, RigorItem, VerdictLevel, WorkRef
 
 __all__ = [
     "ACTIVITY_KEYS",
@@ -161,8 +173,9 @@ T = TypeVar("T")
 
 KNOWN_PERSPECTIVES: tuple[str, ...] = ("gap", "transfer", "data")
 #: ``explorer.*`` prompts that are not exploration perspectives (a card completion, the import's
-#: extraction): never run as a perspective, even when ``[explore] explorers`` names them.
-NON_PERSPECTIVE_EXPLORERS: frozenset[str] = frozenset({"complete_card", "extract_points"})
+#: extraction, a post-review revision): never run as a perspective, even when ``[explore] explorers``
+#: names them.
+NON_PERSPECTIVE_EXPLORERS: frozenset[str] = frozenset({"complete_card", "extract_points", "revise_card"})
 #: Stable ``job.progress`` phases (``progress.phase``; message ``explore.phase.<phase>``).
 PROGRESS_PHASES: tuple[str, ...] = (
     "starting",
@@ -198,6 +211,7 @@ ACTIVITY_KEYS: tuple[str, ...] = (
     "scoring",
     "verifying_queue",
     "reasoning",
+    "revising_point",
     "assessing",
     "reporting",
     "rescoring",
@@ -1119,13 +1133,17 @@ def _preflight_prices(s: ExploreServices, *roles: str) -> None:
             continue
 
 
-def _verification_settings(s: ExploreServices, depth: Any) -> dict[str, Any]:
+def _verification_settings(s: ExploreServices, depth: Any, *, revise: bool = False) -> dict[str, Any]:
     settings = common_settings(s, depth)
+    revise_after = bool(getattr(s.workspace.config.points, "revise_after_review", True))
+    settings["revise_after_review"] = revise_after
     roles = ["novelty_critic"]
     if settings.get("query_expansion"):
         roles.append("literature_scout")
     if settings.get("targets"):
         roles.append("venue_assessor")
+    if revise or (revise_after and settings.get("depth") in ("standard", "deep")):
+        roles.append("explorer")
     _preflight_prices(s, *roles)
     return settings
 
@@ -1607,6 +1625,7 @@ def _load_point(s: ExploreServices, pid: str) -> dict[str, Any] | None:
         return None
     p = s.points.get(pid)
     user = p.user_inputs
+    rev_pending = revision_pending(p)
     return {
         # what the user gave (plan §5.2.1); keys absent in snapshots recorded before they existed, so
         # replays of those runs keep their step sequence
@@ -1634,13 +1653,19 @@ def _load_point(s: ExploreServices, pid: str) -> dict[str, Any] | None:
         "models": list(p.provenance.models),
         "closest": [w.model_dump(mode="json") for w in p.closest_work],
         "scores": {d.value: sc.model_dump(mode="json") for d, sc in p.scores.items()},
-        # scores of an older rubric are not reused: the verification judges the card again (plan §5.20)
-        "has_pre_scores": not is_legacy(p) and all(Dimension(d) in p.scores for d in _DIMS),
+        # scores of an older rubric (or before a pending revision) are not reused: verification judges
+        # the card afresh (plan §5.20; revise-point)
+        "has_pre_scores": not is_legacy(p) and not rev_pending and all(Dimension(d) in p.scores for d in _DIMS),
         "user_inputs": p.user_inputs.model_dump(mode="json") if p.user_inputs else None,
         "ethics_block": p.ethics_block,
         # recorded experiment evidence (design §6); absent in snapshots recorded before it existed,
         # so replays of those runs keep their step sequence
         "experiment_evidence": _evidence_snapshot(p),
+        # stored reasoning reviews / upgrade experiment / pending-revision state (revise-point);
+        # absent in snapshots recorded before they existed, so replays keep their step sequence
+        "reasoning_reviews": [r.model_dump(mode="json") for r in p.reasoning_reviews],
+        "upgrade_experiment": p.validation.upgrade_experiment,
+        "revision_pending": rev_pending,
     }
 
 
@@ -2867,7 +2892,129 @@ async def _stop_point_for_budget(run: _Run, pid: str, tag: str, exc: BudgetExcee
     return "paused_budget"
 
 
-async def _verify_point(run: _Run, pid: str, tag: str) -> str:
+def _reviews_text(reviews: Sequence[Mapping[str, Any]]) -> str:  # i18n: allow — prompt input for the model
+    """The ``reviews`` prompt input of ``explorer.revise_card``: blinded (no model or family names)."""
+    if not reviews:
+        return "None."
+    blocks = []
+    for i, rev in enumerate(reviews, start=1):
+        verdict = "PASSED" if rev.get("passed") else "FAILED"
+        rationale = str(rev.get("rationale") or "").strip() or "(no argument recorded)"
+        blocks.append(f"Reviewer {i} ({verdict}):\n{rationale}")
+    return "\n\n".join(blocks)
+
+
+def _norm_field(text: Any) -> str:
+    return " ".join(str(text or "").split())
+
+
+def _sanitize_revision_output(
+    output: Mapping[str, Any], allowed: set[str], marker: str
+) -> tuple[dict[str, Any], list[str]]:
+    """Scrub work keys not in ``allowed`` from a ``RevisedCard`` payload."""
+    discarded: list[str] = []
+    clean = dict(output)
+    for key in ("title", "problem", "hypothesis", "method", "claimed_delta", "validation_idea", "give_up_reason"):
+        if key in clean and isinstance(clean[key], str):
+            text, removed = scrub_keys(clean[key], allowed, marker)
+            clean[key] = text
+            discarded.extend(removed)
+    clean_changes: list[dict[str, str]] = []
+    for item in clean.get("changes") or []:
+        if not isinstance(item, Mapping):
+            continue
+        obj, r1 = scrub_keys(str(item.get("objection") or ""), allowed, marker)
+        resp, r2 = scrub_keys(str(item.get("response") or ""), allowed, marker)
+        discarded.extend(r1)
+        discarded.extend(r2)
+        if obj.strip() and resp.strip():
+            clean_changes.append({"objection": obj.strip(), "response": resp.strip()})
+    clean["changes"] = clean_changes
+    return clean, list(dict.fromkeys(discarded))
+
+
+def _usable_revision(snap: Mapping[str, Any], out: Mapping[str, Any] | None) -> tuple[bool, str]:
+    """Whether ``explorer.revise_card`` returned a substantive card revision (not ``give_up``, not
+    empty, and changed in at least one of problem / hypothesis / method)."""
+    if not out:
+        return False, "error"
+    if out.get("give_up"):
+        return False, "give_up"
+    core = ("problem", "hypothesis", "method")
+    if any(not _norm_field(out.get(name)) for name in core):
+        return False, "empty"
+    if all(_norm_field(out.get(name)) == _norm_field(snap.get(name)) for name in core):
+        return False, "unchanged"
+    return True, "ok"
+
+
+def _apply_revision(s: ExploreServices, pid: str, payload: dict[str, Any], idem: str) -> dict[str, Any]:
+    """Store a revised card and its audit entry via ``PointService.update_fields`` (idempotent on
+    ``idem``) and return the refreshed point snapshot including its updated ``evidence_stamp``."""
+    from orange_core.clock import utcnow
+
+    with s.workspace.transaction():
+        if s.workspace.events.get_by_idem(idem) is None:
+            p = s.points.get(pid)
+            out = payload["output"]
+            patch: dict[str, Any] = {}
+            previous: dict[str, Any] = {}
+            new_title = single_line(str(out.get("title") or ""))
+            if new_title and new_title != p.title:
+                previous["title"] = p.title
+                patch["title"] = new_title
+            for name in ("problem", "hypothesis", "method"):
+                new_val = str(out.get(name) or "").strip()
+                if new_val and new_val != getattr(p, name).strip():
+                    previous[name] = getattr(p, name)
+                    patch[name] = new_val
+            new_delta = str(out.get("claimed_delta") or "").strip()
+            if new_delta and new_delta != p.claimed_delta.strip():
+                previous["claimed_delta"] = p.claimed_delta
+                patch["claimed_delta"] = new_delta
+            new_datasets = [str(d).strip() for d in out.get("datasets") or [] if str(d).strip()]
+            if new_datasets and new_datasets != list(p.resources.datasets):
+                previous["datasets"] = list(p.resources.datasets)
+                patch["resources"] = {**p.resources.model_dump(mode="json"), "datasets": new_datasets}
+            new_val_idea = str(out.get("validation_idea") or "").strip()
+            if new_val_idea and new_val_idea != p.validation.mve_plan.strip():
+                previous["validation_idea"] = p.validation.mve_plan
+                patch["validation"] = {**p.validation.model_dump(mode="json"), "mve_plan": new_val_idea}
+            prov = p.provenance.model_dump(mode="json")
+            new_queries = [str(q).strip() for q in out.get("search_queries") or [] if str(q).strip()]
+            if new_queries and new_queries != list(p.provenance.search_queries):
+                previous["search_queries"] = list(p.provenance.search_queries)
+                prov["search_queries"] = new_queries
+            if payload.get("model"):
+                prov["models"] = list(dict.fromkeys([*prov["models"], str(payload["model"])]))
+            if payload.get("prompt_ref"):
+                prov["prompts"] = list(dict.fromkeys([*prov["prompts"], str(payload["prompt_ref"])]))
+            if payload.get("trace_id"):
+                prov["traces"] = list(dict.fromkeys([*prov["traces"], str(payload["trace_id"])]))
+            patch["provenance"] = prov
+            rev_entry = PointRevision(
+                previous=previous,
+                reviews=[ReasoningReview.model_validate(r) for r in payload.get("reviews") or []],
+                changes=[RevisionChange.model_validate(c) for c in out.get("changes") or []],
+                model=str(payload.get("model") or ""),
+                ts=utcnow(),
+            )
+            patch["revisions"] = [
+                *[r.model_dump(mode="json") for r in p.revisions],
+                rev_entry.model_dump(mode="json"),
+            ]
+            s.points.update_fields(pid, patch, actor=Actor.agent("explorer"), idem=idem)
+        p_after = s.points.get(pid)
+        refreshed = _load_point(s, pid)
+        assert refreshed is not None
+        refreshed["experiment_evidence"] = _evidence_snapshot(p_after)
+        refreshed["evidence_stamp"] = _evidence_stamp(p_after)
+        return refreshed
+
+
+async def _verify_point(
+    run: _Run, pid: str, tag: str, *, start_with_revise: bool = False
+) -> str:
     """Quick verification of one queued point (EXPLORE-PIPELINE §3); returns the outcome.
 
     The point's own budget running out (:func:`point_budget_exhausted`) stops only this point: it goes
@@ -2913,7 +3060,7 @@ async def _verify_point(run: _Run, pid: str, tag: str) -> str:
     if "evidence" in began:  # absent in steps recorded before the snapshot moved here
         snap = {**snap, "experiment_evidence": began["evidence"], "evidence_stamp": began["evidence_stamp"]}
     try:
-        return await _verify_body(run, pid, snap, st, tag)
+        return await _verify_body(run, pid, snap, st, tag, start_with_revise=start_with_revise)
     except Exception as exc:
         # never leave the point ``verifying``: it goes back to the queue (budget: retried after the
         # resume; any other error counts towards MAX_VERIFY_FAILURES), then the error propagates -
@@ -2926,9 +3073,21 @@ async def _verify_point(run: _Run, pid: str, tag: str) -> str:
         raise
 
 
-async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, Any], tag: str) -> str:
+async def _verify_pass(
+    run: _Run,
+    pid: str,
+    snap: dict[str, Any],
+    st: dict[str, Any],
+    pass_tag: str,
+    *,
+    force_rescore: bool = False,
+) -> dict[str, Any]:
+    """One literature + novelty + score + reasoning pass of verification (step prefix ``pass_tag``).
+
+    With ``force_rescore=True`` (after a card revision) existing scores are ignored and a fresh judge
+    panel scores the revised card; the reasoning reviewers never see earlier reviews or any mention of
+    a revision."""
     s = run.s
-    job = run.job_id if run.has_job else None
     depth = st["depth"]
     retrieval = st.get("retrieval_language")
     expanded: list[str] = []
@@ -2945,9 +3104,9 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
         # since the settings step only skips it (a budget stop still stops the job).
         try:
             terms = await run.llm(
-                f"{tag}:terms",
+                f"{pass_tag}:terms",
                 run.spec(
-                    f"{tag}:terms",
+                    f"{pass_tag}:terms",
                     "literature_scout",
                     "literature_scout.search_terms",
                     {"card": card_text(snap)},
@@ -2968,25 +3127,25 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
             log.info("search-term expansion of %s failed: %s", pid, terms["error"].get("code"))
     queries = verify_queries(snap, language=retrieval)
     lit = await run.step(
-        f"{tag}:lit",
+        f"{pass_tag}:lit",
         _card_literature,
         s,
         queries,
         VERIFY_WORKS,
         _lookup_card(snap),
-        usage=_literature_usage(run, f"{tag}:lit", "verify", pid),
+        usage=_literature_usage(run, f"{pass_tag}:lit", "verify", pid),
         references=snap.get("references", ()),
         reference_works=_reference_works(snap),
     )
     works = lit["works"]
     allowed = {w["key"] for w in works}
     by_key = {w["key"]: w for w in works}
-    critic = await run.step(f"{tag}:critic", _pick_critic, s, _families(s, snap["models"]))
+    critic = await run.step(f"{pass_tag}:critic", _pick_critic, s, _families(s, snap["models"]))
     card = card_text(snap)
     screen_res = await run.llm(
-        f"{tag}:screen",
+        f"{pass_tag}:screen",
         run.spec(
-            f"{tag}:screen",
+            f"{pass_tag}:screen",
             "novelty_critic",
             "novelty_critic.screen",
             {"card": card, "works": works_text(works), "n_anchors": n_anchors()},
@@ -3000,9 +3159,14 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
     findings: list[dict[str, Any]] = []
     if screen_res.get("error"):
         await run.step(
-            f"{tag}:abort", _abort_verification, s, pid, "verification_error", run.idem(tag, "abort")
+            f"{pass_tag}:abort",
+            _abort_verification,
+            s,
+            pid,
+            "verification_error",
+            run.idem(pass_tag, "abort"),
         )
-        return "error"
+        return {"error": True}
     marker = t("explore.scrubbed_reference", run.locale)
     screen, discarded = sanitize_screen(screen_res["output"], allowed, marker)
     if discarded:
@@ -3017,7 +3181,7 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
     # scores: existing pre-verification scores (N capped by the re-check) or a fresh panel
     score_update: dict[str, Any] = {}
     scores_now: dict[str, float] = {k: float(v["value"]) for k, v in snap["scores"].items()}
-    if snap["has_pre_scores"]:
+    if snap["has_pre_scores"] and not force_rescore:
         capped = _capped_n(snap["scores"]["N"], n_cap)
         if capped is not None:
             score_update["N"] = capped
@@ -3025,7 +3189,7 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
     else:
         judge_specs = []
         for j, member in enumerate(panel):
-            name = f"{tag}:judge:{j}"
+            name = f"{pass_tag}:judge:{j}"
             judge_specs.append(
                 run.llm(
                     name,
@@ -3055,9 +3219,14 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
         built = _build_scores(judgements, n_cap=n_cap, allowed=allowed, marker=marker, scrubbed=scrubbed)
         if built is None:
             await run.step(
-                f"{tag}:abort", _abort_verification, s, pid, "verification_error", run.idem(tag, "abort")
+                f"{pass_tag}:abort",
+                _abort_verification,
+                s,
+                pid,
+                "verification_error",
+                run.idem(pass_tag, "abort"),
             )
-            return "error"
+            return {"error": True}
         if scrubbed:
             findings.append(
                 _finding("hallucinated_keys", point_id=pid, count=len(scrubbed), title=snap["title"])
@@ -3083,14 +3252,14 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
                 verifiers.append(member)
         verifiers = verifiers[: 3 if depth == "deep" else 2]
     await run.progress(
-        tag, "verifying", agents=[run.agent("judge", "reasoning", point_id=pid, models=len(verifiers))]
+        pass_tag, "verifying", agents=[run.agent("judge", "reasoning", point_id=pid, models=len(verifiers))]
     )
     reviews: list[dict[str, Any]] = []
     upgrade = ""
     if not passes:
         reason_calls = []
         for k, member in enumerate(verifiers):
-            name = f"{tag}:reason:{k}"
+            name = f"{pass_tag}:reason:{k}"
             reason_calls.append(
                 run.llm(
                     name,
@@ -3141,13 +3310,238 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
         upgrade = min(upgrades, key=lambda u: u[0])[1] if upgrades else ""
         if len({r["family"] for r in reviews}) < 2:
             await run.step(
-                f"{tag}:abort", _abort_verification, s, pid, "verification_error", run.idem(tag, "abort")
+                f"{pass_tag}:abort",
+                _abort_verification,
+                s,
+                pid,
+                "verification_error",
+                run.idem(pass_tag, "abort"),
             )
+            return {"error": True}
+
+    return {
+        "error": False,
+        "works": works,
+        "by_key": by_key,
+        "screen": screen,
+        "score_update": score_update,
+        "scores_now": scores_now,
+        "ev_snap": ev_snap,
+        "passes": passes,
+        "compared": compared,
+        "reviews": reviews,
+        "upgrade": upgrade,
+        "expanded": expanded,
+        "findings": findings,
+    }
+
+
+async def _revise_step(
+    run: _Run,
+    pid: str,
+    snap: dict[str, Any],
+    st: dict[str, Any],
+    tag: str,
+    *,
+    reviews: Sequence[Mapping[str, Any]],
+    upgrade: str,
+    works: Sequence[dict[str, Any]],
+) -> tuple[dict[str, Any] | None, str, list[dict[str, Any]]]:
+    """Run one ``explorer.revise_card`` step; returns ``(result_for_apply | None, status, findings)``."""
+    await run.progress(
+        f"{tag}:revise",
+        "verifying",
+        agents=[run.agent("explorer", "revising_point", point_id=pid)],
+    )
+    res = await run.llm(
+        f"{tag}:revise",
+        run.spec(
+            f"{tag}:revise",
+            "explorer",
+            "explorer.revise_card",
+            {
+                "card": card_text(snap),
+                "reviews": _reviews_text(reviews),
+                "upgrade_experiment": upgrade.strip() or "none",
+                "works": works_text(works),
+                "limits": st["constraints"],
+            },
+            RevisedCard,
+            "verify",
+            point_id=pid,
+        ),
+    )
+    findings: list[dict[str, Any]] = []
+    if res.get("error") or not res.get("output"):
+        findings.append(_finding("revision_failed", point_id=pid, pid=pid, title=snap["title"], reason="error"))
+        return None, "error", findings
+    allowed = {w["key"] for w in works}
+    marker = t("explore.scrubbed_reference", run.locale)
+    clean, discarded = _sanitize_revision_output(res["output"], allowed, marker)
+    if discarded:
+        findings.append(_finding("hallucinated_keys", point_id=pid, count=len(discarded), title=snap["title"]))
+    usable, status = _usable_revision(snap, clean)
+    if not usable:
+        if status == "give_up":
+            reason = " ".join(str(clean.get("give_up_reason") or "").split()) or "-"
+            findings.append(
+                _finding("revision_given_up", point_id=pid, pid=pid, title=snap["title"], reason=reason)
+            )
+        else:
+            findings.append(
+                _finding("revision_failed", point_id=pid, pid=pid, title=snap["title"], reason=status)
+            )
+        return None, status, findings
+    return (
+        {
+            "output": clean,
+            "reviews": list(reviews),
+            "model": res.get("model") or "",
+            "prompt_ref": res.get("prompt_ref") or "",
+            "trace_id": res.get("trace_id") or "",
+        },
+        "ok",
+        findings,
+    )
+
+
+async def _verify_body(
+    run: _Run,
+    pid: str,
+    snap: dict[str, Any],
+    st: dict[str, Any],
+    tag: str,
+    *,
+    start_with_revise: bool = False,
+) -> str:
+    s = run.s
+    job = run.job_id if run.has_job else None
+    depth = st["depth"]
+    panel = st["panel"]
+    already_revised = bool(snap.get("revision_pending"))
+    findings: list[dict[str, Any]] = []
+
+    if start_with_revise and not already_revised:
+        # On-demand --revise: skip the first pass and revise directly from the stored reasoning reviews.
+        stored_reviews = list(snap.get("reasoning_reviews") or [])
+        stored_upgrade = str(snap.get("upgrade_experiment") or "")
+        stored_works = [_kept_work_summary(w) for w in snap.get("closest") or [] if isinstance(w, Mapping) and w.get("key")]
+        rev_payload, _status, rev_findings = await _revise_step(
+            run, pid, snap, st, tag, reviews=stored_reviews, upgrade=stored_upgrade, works=stored_works
+        )
+        findings.extend(rev_findings)
+        if rev_payload is None:
+            # give_up, LLM error, empty or unchanged -> the stored verdict stands without a new pass.
+            scores_now = {k: float(v["value"]) for k, v in snap["scores"].items()}
+            dims = {Dimension(k): v for k, v in scores_now.items()}
+            review_models = [ReasoningReview.model_validate(r) for r in stored_reviews]
+            final = classify_verification(
+                dims,
+                evidence_type=EvidenceType.REASONING,
+                meets_save_rule=True,
+                reasoning_reviews=review_models,
+                refuted=False,
+                ethics_blocked=bool(snap.get("ethics_block")),
+            )
+            outcome = final.outcome
+            reasons = list(final.reasons)
+            if depth != "quick":
+                reasons.append("mve_fallback_reasoning")
+            finished = await run.step(
+                f"{tag}:finish",
+                _finish_point,
+                s,
+                pid,
+                {
+                    "outcome": outcome.value,
+                    "scores": {},
+                    "reviews": None,
+                    "refuted_by": None,
+                    "verdicts": [],
+                    "upgrade": "",
+                    "reason": ",".join(reasons),
+                    "search_queries": [],
+                    "idem": run.idem(tag, "finish"),
+                    "evidence_type": EvidenceType.REASONING.value,
+                    "evidence_stamp": snap.get("evidence_stamp"),
+                },
+            )
+            if finished.get("outcome") != outcome.value:
+                outcome = PointStatus(finished["outcome"])
+            if finished.get("reason"):
+                reasons = finished["reason"].split(",")
+            findings.append(
+                _finding(outcome.value, point_id=pid, pid=pid, title=snap["title"], reasons=", ".join(reasons))
+            )
+            await run.findings(f"{tag}:findings", run.round or None, findings)
+            return outcome.value
+        snap = await run.step(
+            f"{tag}:revise:apply", _apply_revision, s, pid, rev_payload, run.idem(tag, "revise", "apply")
+        )
+        findings.append(_finding("point_revised", point_id=pid, pid=pid, title=snap["title"]))
+        active = await _verify_pass(run, pid, snap, st, f"{tag}:rev1", force_rescore=True)
+        if active.get("error"):
             return "error"
+        findings.extend(active["findings"])
+    else:
+        pass1 = await _verify_pass(run, pid, snap, st, tag, force_rescore=already_revised)
+        if pass1.get("error"):
+            return "error"
+        findings.extend(pass1["findings"])
+        active = pass1
+        eligible = (
+            not already_revised
+            and bool(st.get("revise_after_review"))
+            and depth in ("standard", "deep")
+            and snap.get("origin") == Origin.AGENT.value
+            and not pass1["passes"]
+            and pass1["ev_snap"] is None
+            and any(not r["passed"] for r in pass1["reviews"])
+            and passes_pre_gates(
+                {Dimension(k): v for k, v in pass1["scores_now"].items()},
+                refuted=pass1["screen"]["refuted_by"] is not None,
+                ethics_blocked=bool(snap.get("ethics_block")),
+            )
+        )
+        if eligible:
+            rev_payload, _status, rev_findings = await _revise_step(
+                run,
+                pid,
+                snap,
+                st,
+                tag,
+                reviews=pass1["reviews"],
+                upgrade=pass1["upgrade"],
+                works=pass1["works"],
+            )
+            findings.extend(rev_findings)
+            if rev_payload is not None:
+                snap = await run.step(
+                    f"{tag}:revise:apply",
+                    _apply_revision,
+                    s,
+                    pid,
+                    rev_payload,
+                    run.idem(tag, "revise", "apply"),
+                )
+                findings.append(_finding("point_revised", point_id=pid, pid=pid, title=snap["title"]))
+                pass2 = await _verify_pass(run, pid, snap, st, f"{tag}:rev1", force_rescore=True)
+                if pass2.get("error"):
+                    return "error"
+                findings.extend(pass2["findings"])
+                active = pass2
+
+    by_key = active["by_key"]
+    screen = active["screen"]
+    score_update = active["score_update"]
+    scores_now = active["scores_now"]
+    passes = active["passes"]
+    compared = active["compared"]
+    reviews = active["reviews"]
+    upgrade = active["upgrade"]
+    expanded = active["expanded"]
 
     refuted_ref = _work_ref(by_key[screen["refuted_by"]]) if screen["refuted_by"] else None
-    from orange_core.points import ReasoningReview
-
     review_models = [ReasoningReview.model_validate(r) for r in reviews]
     dims = {Dimension(k): v for k, v in scores_now.items()}
     ethics = bool(snap.get("ethics_block"))
@@ -3834,7 +4228,9 @@ async def verify_pipeline(ctx: JobContext, services: ExploreServices, params: Ve
         start = await run.start()
         if start.get("terminal"):
             return make(start["terminal"], "already_finished")
-        st = dict(await run.step("verify:settings", _verification_settings, s, params.depth))
+        st = dict(
+            await run.step("verify:settings", _verification_settings, s, params.depth, revise=params.revise)
+        )
         run.acc.settings = st
         st["panel"] = await run.step("verify:panel", _panel, s)
         run.max_rounds = 1
@@ -3845,11 +4241,20 @@ async def verify_pipeline(ctx: JobContext, services: ExploreServices, params: Ve
         )
         for k, pid in enumerate(dict.fromkeys(params.point_ids)):
             await run.control(f"v{k}:control")
-            prep = await run.step(f"v{k}:request", _request_verification, s, pid, run.idem("v", k, "request"))
+            prep = await run.step(
+                f"v{k}:request",
+                _request_verification,
+                s,
+                pid,
+                run.idem("v", k, "request"),
+                revise=params.revise,
+            )
             if prep.get("error"):
                 outcomes[pid] = prep["error"]
                 continue
-            outcomes[pid] = await _verify_point(run, pid, f"v{k}:{pid}")
+            outcomes[pid] = await _verify_point(
+                run, pid, f"v{k}:{pid}", start_with_revise=bool(params.revise)
+            )
             if outcomes[pid] == "verified":
                 run.acc.points_verified.append(pid)
         await run.progress("verify", "done", verdict="done")
@@ -3859,9 +4264,24 @@ async def verify_pipeline(ctx: JobContext, services: ExploreServices, params: Ve
     return await _guard(run, body, make)
 
 
-def _request_verification(s: ExploreServices, pid: str, idem: str) -> dict[str, Any]:
+def _request_verification(
+    s: ExploreServices, pid: str, idem: str, *, revise: bool = False
+) -> dict[str, Any]:
     if not s.points.exists(pid):
         return {"error": "not_found"}
+    if revise:
+        point = s.points.get(pid)
+        if point.status in (PointStatus.QUEUED, PointStatus.VERIFYING) and revision_pending(point):
+            return {"status": point.status.value, "already_revised": True}
+        try:
+            p = s.points.request_verification(
+                pid, actor=Actor.system("verify"), reason="revise_requested", idem=idem, revise=True
+            )
+        except PointReviseRefused as exc:
+            return {"error": f"refused:{exc.reason}"}
+        except InvalidTransition as exc:
+            return {"error": f"skipped:{exc.status}"}
+        return {"status": p.status.value}
     try:
         p = s.points.request_verification(pid, actor=Actor.system("verify"), reason="verify_job", idem=idem)
     except InvalidTransition as exc:

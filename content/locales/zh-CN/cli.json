@@ -1688,5 +1688,11 @@
   "cli.provider.price_cleared": "已清除 {ref} 的自定义价格。",
   "cli.provider.price_set": "已保存 {ref} 的自定义价格。",
   "cli.provider.test_cost": "测试费用（美元）{amount}",
-  "cli.provider.test_usage_missing": "该服务不返回 token 用量。Orange 会按文字长度估算，记录的费用可能和账单有出入。"
+  "cli.provider.test_usage_missing": "该服务不返回 token 用量。Orange 会按文字长度估算，记录的费用可能和账单有出入。",
+  "cli.opt.point.verify.revise": "根据已有未通过的推理复核意见直接修订已否决、不确定或未达标的研究点，再重新验证修订后的卡片。",
+  "cli.point.verify_revise_batch": "正在修订并验证 {count, plural, other {# 个研究点}}（作业 {id}）。",
+  "cli.point.revisions": "修订记录",
+  "cli.point.revision_meta": "模型：{model} · {date} UTC",
+  "cli.point.revision_change": "评审意见：{objection} — 回应：{response}",
+  "cli.point.revision_earlier_hypothesis": "修订前的假设：{hypothesis}"
 }

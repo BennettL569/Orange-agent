@@ -11183,6 +11183,12 @@
             ],
             "title": "Depth"
           },
+          "revise": {
+            "type": "boolean",
+            "title": "Revise",
+            "description": "Start directly with a revision from stored failed reasoning reviews (agent points that ended rejected, inconclusive or below the bar; refused before any call is paid if ineligible)",
+            "default": false
+          },
           "models": {
             "anyOf": [
               {
@@ -12847,6 +12853,12 @@
             "type": "boolean",
             "title": "Confirm",
             "description": "purge: must be true (deleting cannot be undone)",
+            "default": false
+          },
+          "revise": {
+            "type": "boolean",
+            "title": "Revise",
+            "description": "verify: re-queue an eligible rejected / inconclusive / below_bar point for revision",
             "default": false
           }
         },

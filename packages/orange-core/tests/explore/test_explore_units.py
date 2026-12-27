@@ -40,6 +40,7 @@ PROMPTS = (
     "explorer.transfer",
     "explorer.data",
     "explorer.complete_card",
+    "explorer.revise_card",
     "novelty_critic.screen",
     "judge.score_v1",
     "judge.score_v2",
@@ -195,6 +196,7 @@ def test_prompts_load_and_forbid_invented_citations() -> None:
             assert "invent" in body or "make up" in body, pid
     for pid in (
         "direction_clarifier.scan_synthesis",
+        "explorer.revise_card",
         "novelty_critic.screen",
         "judge.reasoning_verify",
         "judge.score_v1",

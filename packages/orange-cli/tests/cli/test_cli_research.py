@@ -1356,3 +1356,73 @@ def test_point_show_takes_the_target_flags_for_an_old_verdict(server: FakeServer
     out = " ".join(run_cli(["point", "show", "7", "--lang", lang], env={"COLUMNS": "200"}).output.split())
     assert " ".join(t("venues.confidence.low_estimate", lang).split()) not in out
     assert not venues.called
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_point_verify_revise_starts_revise_job(server: FakeServer, lang: str) -> None:
+    route = server.json(
+        "POST", server.wpath("/points:verify"), {"id": "J0009", "kind": "verify", "state": "pending"}
+    )
+    single_verify = server.route("POST", server.wpath("/points/P0001/verify"))
+    result = run_cli(["point", "verify", "P0001", "--revise", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(route) == {"ids": ["P0001"], "revise": True}
+    assert not single_verify.called
+    assert t("cli.point.verify_revise_batch", lang, count=1, id="J0009") in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+@pytest.mark.parametrize("reason", ["user_origin", "hard_gate", "no_failed_review", "wrong_status", "experiment_evidence"])
+def test_point_verify_revise_refusal_is_localized(server: FakeServer, lang: str, reason: str) -> None:
+    server.json(
+        "POST",
+        server.wpath("/points:verify"),
+        {
+            "error": {
+                "code": "point.revise_refused",
+                "message": f"research point P0001 cannot be revised ({reason})",
+                "details": {"point_id": "P0001", "reason": reason},
+            }
+        },
+        status=409,
+    )
+    result = run_cli(["point", "verify", "P0001", "--revise", "--lang", lang])
+    assert result.exit_code == 1
+    out = " ".join(result.output.split())
+    assert " ".join(t("errors.point.revise_refused", lang).split()) in out
+    assert " ".join(t(f"points.revise_error.{reason}", lang).split()) in out
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_point_show_renders_revisions(server: FakeServer, lang: str) -> None:
+    revised = {
+        **POINT,
+        "origin": "agent",
+        "revisions": [
+            {
+                "previous": {"hypothesis": "Old hypothesis before revision."},
+                "reviews": [
+                    {"model": "openai:gpt-5", "family": "gpt", "passed": False, "rationale": "Symmetric assumption fails."}
+                ],
+                "changes": [
+                    {
+                        "objection": "Lanczos needs symmetry.",
+                        "response": "Switched to restarted Arnoldi.",
+                    }
+                ],
+                "model": "deepseek:deepseek-v3.2",
+                "ts": "2026-12-27T12:00:00Z",
+            }
+        ],
+    }
+    server.json("GET", server.wpath("/points/P0007"), revised)
+    server.json("GET", server.wpath("/venues"), {"targets": []})
+    result = run_cli(["point", "show", "7", "--lang", lang], env={"COLUMNS": "200"})
+    assert result.exit_code == 0, result.output
+    out = " ".join(result.output.split())
+    assert " ".join(t("points.view.heading.revisions", lang).split()) in out
+    assert " ".join(t("points.view.revised_summary", lang, count=1).split()) in out
+    assert "Lanczos needs symmetry." in out
+    assert "Switched to restarted Arnoldi." in out
+    assert "Old hypothesis before revision." in out
+

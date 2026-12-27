@@ -206,6 +206,10 @@ class PointsSection(_Section):
     venue assessment."""
     ask_policy: Literal["balanced", "strict"] = "balanced"
     """``balanced``: blocking rule decides what to ask; ``strict``: every gap becomes a question."""
+    revise_after_review: bool = True
+    """When reasoning verification fails for an agent-proposed point at ``standard`` or ``deep`` depth
+    (and no hard gate failed), revise the card once from the reviewers' objections and verify the
+    revised card from the start."""
 
 
 class ExploreSection(_Section):

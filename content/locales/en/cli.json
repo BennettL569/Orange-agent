@@ -1688,5 +1688,11 @@
   "cli.provider.price_cleared": "Cleared the custom price for {ref}.",
   "cli.provider.price_set": "Saved the custom price for {ref}.",
   "cli.provider.test_cost": "Test cost (USD) {amount}",
-  "cli.provider.test_usage_missing": "The service does not report how many tokens a request used. Orange estimates them from the text, so the recorded cost can differ from your bill."
+  "cli.provider.test_usage_missing": "The service does not report how many tokens a request used. Orange estimates them from the text, so the recorded cost can differ from your bill.",
+  "cli.opt.point.verify.revise": "Revise a rejected, inconclusive or below-the-bar agent point directly from its stored failed reasoning reviews, then verify the revised card.",
+  "cli.point.verify_revise_batch": "Revising and verifying {count, plural, one {# point} other {# points}} (job {id}).",
+  "cli.point.revisions": "Revisions",
+  "cli.point.revision_meta": "Model: {model} · {date} UTC",
+  "cli.point.revision_change": "Objection: {objection} — Response: {response}",
+  "cli.point.revision_earlier_hypothesis": "Earlier hypothesis: {hypothesis}"
 }

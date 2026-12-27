@@ -938,6 +938,7 @@ Flags in the last column: ★ pinned · ? needs your input · ‖ paused · ! fa
 orange point add "one-sentence idea" --hypothesis "a falsifiable hypothesis" --dataset MIRACL --paper arXiv:2401.01234
 orange point verify P0007 P0008            # several at once
 orange point verify P0007 --depth deep     # deep: a third model family re-checks it, every target is assessed
+orange point verify P0007 --revise         # revise an agent point from its stored failed reviews and verify again
 orange point pin P0007                     # pinned points are verified first
 orange point select P0007 --venue tier/ccf-b-ai-ml-conf --yes   # choose a point; confirms direction and primary target
 orange point assess P0007 --venue jcp     # fine assessment by the whole judge panel (section 5)
@@ -968,6 +969,15 @@ orange point restore P0009
 - A point with a conclusion (verified, below the bar, rejected) that is flagged "~ needs re-checking"
   (the direction changed, or you edited point.md and ran `point sync`) can be verified again with
   `orange point verify`; a conclusion nothing has invalidated is not re-verified.
+- **Revising a failed agent point once.** At `standard` or `deep` depth (when `points.revise_after_review = true`,
+  the default), if an agent-proposed point passes the hard gates (novelty not refuted, N ≥ 2, F ≥ 2, no
+  ethics block) and has no recorded experiment evidence, yet at least one reasoning reviewer rejects it,
+  Orange revises the card once from the blinded reviewer objections (`explorer.revise_card`) and verifies
+  the revised card from scratch (new literature lookup, fresh judge panel scores, fresh blinded reasoning
+  reviews). Points you added are never rewritten. Each revision's earlier fields, objections and responses
+  are recorded in `critique.md`, `orange point show` and the Revisions section on the web point page. For
+  an agent point that already ended `rejected`, `inconclusive` or `below_bar` with stored failed reviews,
+  `orange point verify P0007 --revise` starts directly with that revision without paying the first pass again.
 - Agent points that fail a gate are archived as negative memory with the reason, so they are never
   proposed again.
 
@@ -1357,6 +1367,7 @@ A value can be a number, `true`/`false`, `null` (back to the default), a JSON li
 | `points.verify_mode` | `auto` or `manual` |
 | `points.verify_depth` | `quick` / `standard` / `deep` |
 | `points.ask_policy` | `balanced` or `strict` |
+| `points.revise_after_review` | `true` (default) / `false`: revise an agent point once after a failed reasoning review at `standard` or `deep` depth and verify it again |
 | `explore.max_rounds`, `explore.top_k`, `explore.idle_rounds_stop`, `explore.max_hours` | exploration limits |
 | `budget.currency`, `budget.usd_to_cny`, `budget.project_limit`, `budget.explore_window` | budget |
 | `budget.verify_cost_target` | target for the median cost of verifying one point, checked by `orange budget report` (10.1) |
@@ -1390,8 +1401,8 @@ computer.
 You can also edit `orange.toml` directly; it is the authoritative project configuration. Its JSON Schema
 is `schemas/config/orange-toml.schema.json` in the Orange repository, so editors with TOML schema support
 can validate it. The web
-Settings page has a **Verification and questions** section for `points.verify_mode`, `verify_depth`
-and `ask_policy` (with the honest depth hint and a pointer to the privacy modes). Download
+Settings page has a **Verification and questions** section for `points.verify_mode`, `verify_depth`,
+`ask_policy` and `revise_after_review` (with the honest depth hint and a pointer to the privacy modes). Download
 mirrors (`mirrors.*`) are app settings; see [1.1 Mirrors](#11-mirrors-mainland-china). Update settings
 (`updates.*`: channel, automatic checks, reminders) are app settings too; see 16.5. The web Settings page
 has them under **Updates**: the installed version, the release channel, "Check for new versions

@@ -590,3 +590,53 @@ def test_evidence_block_is_outside_the_editable_markers() -> None:
     assert "## Experiment evidence" in text
     # the evidence block is not an editable section, so syncing never imports it
     assert "experiment_evidence" not in fields
+
+
+@pytest.mark.parametrize("locale", ["en", "zh-CN"])
+def test_critique_md_renders_revisions(svc: PointService, locale: str) -> None:
+    pid = _rich_point(svc)
+    svc.update_fields(
+        pid,
+        {
+            "hypothesis": "Restarted Arnoldi lowers spectral error on non-symmetric advection-diffusion operators.",
+            "revisions": [
+                {
+                    "previous": {
+                        "hypothesis": "Lanczos reduces spectral error on all PDE operators.",
+                        "method": "Apply symmetric Lanczos directly.",
+                    },
+                    "reviews": [
+                        {
+                            "model": "openai:gpt-5",
+                            "family": "gpt",
+                            "passed": False,
+                            "rationale": "Lanczos needs a symmetric operator.",
+                        }
+                    ],
+                    "changes": [
+                        {
+                            "objection": "Lanczos needs a symmetric operator.",
+                            "response": "Switched to restarted Arnoldi and narrowed to non-symmetric advection-diffusion.",
+                        }
+                    ],
+                    "model": "deepseek:deepseek-v3.2",
+                    "ts": "2026-12-27T12:00:00Z",
+                }
+            ],
+        },
+        actor=Actor.agent("explorer"),
+    )
+    crit = render_views(svc.get(pid), locale)["critique.md"]
+    if locale == "en":
+        assert "## Revisions" in crit
+        assert "Revised once after the review." in crit
+        assert "**Earlier hypothesis:**" in crit
+    else:
+        assert "## 修订记录" in crit
+        assert "评审后修订了一次。" in crit
+        assert "**修订前的假设：**" in crit
+    assert "deepseek:deepseek-v3.2" in crit
+    assert "Lanczos needs a symmetric operator." in crit
+    assert "Switched to restarted Arnoldi" in crit
+    assert "Lanczos reduces spectral error on all PDE operators." in crit
+

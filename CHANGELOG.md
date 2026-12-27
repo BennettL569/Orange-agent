@@ -1392,6 +1392,12 @@ All notable changes to Orange are listed here. The format follows
   English words. It used to search with those words alone (data-set and tool names) and found nothing about the topic.
 - Texts in Chinese, Japanese and Korean are asked for with “ ” quotes: a straight quote ended the JSON string early and
   the rest of the sentence was lost.
+- **A research point that fails the reasoning verification is revised once and checked again.** In the first real run
+  the reviewers' objections were specific and mostly repairable, but the point just ended rejected. Now an explorer
+  revises the card by the objections (or says why the idea cannot be saved), and the revised card goes through literature,
+  novelty, scoring and reasoning review from the start; the reviewers are not told that it is a revision. Points you
+  added are never rewritten. The earlier text, the objections and the answers stay on the point. Setting:
+  `[points] revise_after_review`; for points that already failed: `orange point verify P0001 --revise`.
 - **A literature source that keeps answering "too many requests" gets a rest** of 2 minutes, doubled up to 15, and
   searches go on with the other sources. arXiv asks to retry after one second and refuses again, so an exploration
   could spend many minutes repeating requests that were all refused.

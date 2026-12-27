@@ -17,6 +17,7 @@ from orange_core.points.model import (
     DimensionScore,
     DraftInfo,
     ExperimentEvidenceData,
+    PointRevision,
     Provenance,
     ReasoningReview,
     Resources,
@@ -75,6 +76,7 @@ class PointCardData(BaseModel):
     primary_venue: str | None = None
     evidence_type: EvidenceType | None = None
     reasoning_reviews: list[ReasoningReview] = Field(default_factory=list)
+    revisions: list[PointRevision] = Field(default_factory=list)
     refuted_by: WorkRef | None = None
     ethics_block: str | None = None
     status: PointStatus

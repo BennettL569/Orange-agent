@@ -556,3 +556,60 @@ async def test_failed_workflows_are_reconciled_at_startup(server_factory: Any) -
         failed = await server2.wait_state(ws, jid, "failed")
         assert failed["reason"] == "jobs.workflow_max_recovery_attempts_exceeded"
         assert "MAX_RECOVERY_ATTEMPTS_EXCEEDED" in failed["error"]
+
+
+async def test_batch_verify_revise_starts_job_and_refuses_ineligible_before_creating_job(
+    jobs_server: Any,
+) -> None:
+    set_pipeline_override("verify", verify_pipeline)
+    ws = await jobs_server.new_workspace()
+    ows = jobs_server.ows(ws)
+
+    score = {
+        "value": 3.5,
+        "evidence": ["card"],
+        "judges": [
+            {"model": "openai:gpt-5", "family": "gpt", "value": 3.5},
+            {"model": "anthropic:claude", "family": "claude", "value": 3.5},
+            {"model": "deepseek:v3", "family": "deepseek", "value": 3.5},
+        ],
+    }
+    good_scores = {d: score for d in "NSFVC"}
+
+    # Ineligible user point: POST /points:verify {revise: true} refuses 409 BEFORE creating any job
+    user_pid = await asyncio.to_thread(lambda: ows.points.add_user_point("User idea", actor=Actor.user()).id)
+    r = await jobs_server.client.post(
+        f"/api/workspaces/{ws}/points:verify", json={"ids": [user_pid], "revise": True}
+    )
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["code"] == "point.revise_refused"
+    assert r.json()["error"]["details"]["reason"] == "user_origin"
+    assert (await jobs_server.client.get(f"/api/workspaces/{ws}/jobs")).json()["items"] == []
+
+    # Eligible rejected agent point with failed reviews: starts verify job with params.revise == True
+    def make_rejected() -> str:
+        pid = ows.points.create_candidate(
+            title="Agent idea", problem="p", hypothesis="h", method="m", scores=good_scores
+        ).id
+        ows.points.transition(pid, "enqueue")
+        ows.points.transition(pid, "start_verify")
+        ows.points.finish_verification(
+            pid,
+            "rejected",
+            evidence_type="reasoning",
+            reasoning_reviews=[
+                {"model": "openai:gpt-5", "family": "gpt", "passed": False, "rationale": "flaw"},
+                {"model": "anthropic:claude", "family": "claude", "passed": False, "rationale": "flaw 2"},
+            ],
+        )
+        return pid
+
+    pid = await asyncio.to_thread(make_rejected)
+    r = await jobs_server.client.post(
+        f"/api/workspaces/{ws}/points:verify", json={"ids": [pid], "revise": True}
+    )
+    assert r.status_code == 202, r.text
+    job = r.json()
+    assert job["params"] == {"point_ids": [pid], "revise": True}
+    await jobs_server.wait_state(ws, job["id"], "completed")
+

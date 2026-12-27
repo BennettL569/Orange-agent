@@ -700,6 +700,40 @@ def point_detail(
                 )
             )
 
+    revisions = [rv for rv in _items(point.get("revisions")) if isinstance(rv, Mapping)]
+    if revisions:
+        parts.append(Text(""))
+        parts.append(Text(msg("cli.point.revisions"), style="bold underline"))
+        parts.append(Text(msg("points.view.revised_summary", count=len(revisions))))
+        for rv in revisions:
+            when = str(rv.get("ts") or "")[:16].replace("T", " ") or "—"
+            parts.append(
+                Text(
+                    msg("cli.point.revision_meta", model=s(rv.get("model") or "—"), date=when),
+                    style="dim",
+                )
+            )
+            for ch in _items(rv.get("changes")):
+                if isinstance(ch, Mapping):
+                    parts.append(
+                        Text(
+                            "  • "
+                            + msg(
+                                "cli.point.revision_change",
+                                objection=s(ch.get("objection")),
+                                response=s(ch.get("response")),
+                            )
+                        )
+                    )
+            prev = _dict(rv.get("previous"))
+            if prev.get("hypothesis"):
+                parts.append(
+                    Text(
+                        "  " + msg("cli.point.revision_earlier_hypothesis", hypothesis=s(prev["hypothesis"])),
+                        style="dim",
+                    )
+                )
+
     flags_obj = _dict(point.get("flags"))
     blocking = _items(flags_obj.get("open_blocking_questions"))
     if blocking:

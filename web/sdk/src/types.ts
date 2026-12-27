@@ -617,6 +617,27 @@ export interface EvidencePreview {
   assessment: EvidenceAssessment;
 }
 
+export interface ReasoningReview {
+  model: string;
+  family: string;
+  passed: boolean;
+  rationale?: string;
+}
+
+export interface RevisionChange {
+  objection: string;
+  response: string;
+}
+
+export interface PointRevision {
+  previous: Record<string, unknown>;
+  reviews: ReasoningReview[];
+  changes: RevisionChange[];
+  model: string;
+  ts: Timestamp;
+  seq?: number | null;
+}
+
 export interface ResearchPoint {
   experiment_evidence?: ExperimentEvidence | null;
   /** `P0001` */
@@ -675,6 +696,8 @@ export interface ResearchPoint {
   fine_assessment?: FineAssessment | null;
   /** Non-blocking assumptions Orange recorded for this point, each with its basis (plan §5.6). */
   assumptions?: PointAssumption[];
+  /** Audit trail of card revisions made after failed reasoning reviews. */
+  revisions?: PointRevision[];
 }
 
 /** What the server does after a select (`[venues] assess_on_select`). */
@@ -870,6 +893,8 @@ export interface PointActionRequest {
   stage?: PointStage;
   /** `purge` only: must be true (deleting cannot be undone); the server answers 204. */
   confirm?: boolean;
+  /** `verify` only: re-queue an eligible rejected / inconclusive / below_bar point for revision. */
+  revise?: boolean;
 }
 
 /** Body of POST /workspaces/{ws}/points:rescore. */
@@ -1488,7 +1513,12 @@ export interface ProjectConfig {
     /** Unused; still accepted in old orange.toml files. */
     contract_approval_over?: number;
   };
-  points?: { verify_mode: 'auto' | 'manual'; verify_depth: ExploreDepth; ask_policy: 'balanced' | 'strict' };
+  points?: {
+    verify_mode: 'auto' | 'manual';
+    verify_depth: ExploreDepth;
+    ask_policy: 'balanced' | 'strict';
+    revise_after_review?: boolean;
+  };
   explore?: { max_rounds: number; max_hours: number; top_k: number };
   venues?: {
     systems: string[];

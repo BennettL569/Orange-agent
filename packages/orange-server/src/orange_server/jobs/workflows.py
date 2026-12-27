@@ -221,7 +221,10 @@ def normalize_params(kind: str, params: dict[str, Any] | None) -> dict[str, Any]
             problems.append({"loc": "targets", "msg": f"each target is 1 to {MAX_TARGET_CHARS} characters"})
     if problems:
         raise InvalidJobParams("invalid job parameters", details={"kind": kind, "errors": problems})
-    return parsed.model_dump(mode="json", exclude={"job_id"}, exclude_none=True)
+    out = parsed.model_dump(mode="json", exclude={"job_id"}, exclude_none=True)
+    if kind == "verify" and not out.get("revise"):
+        out.pop("revise", None)
+    return out
 
 
 # --- the workflows ----------------------------------------------------------------------------------

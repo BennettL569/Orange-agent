@@ -3243,6 +3243,12 @@ export interface components {
             /** Depth */
             depth?: ("quick" | "standard" | "deep") | null;
             /**
+             * Revise
+             * @description Start directly with a revision from stored failed reasoning reviews (agent points that ended rejected, inconclusive or below the bar; refused before any call is paid if ineligible)
+             * @default false
+             */
+            revise?: boolean;
+            /**
              * Models
              * @description Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of models; this job only, on top of the project / app routing
              */
@@ -3905,6 +3911,12 @@ export interface components {
              * @default false
              */
             confirm?: boolean;
+            /**
+             * Revise
+             * @description verify: re-queue an eligible rejected / inconclusive / below_bar point for revision
+             * @default false
+             */
+            revise?: boolean;
         };
         /**
          * PointEvidenceRequest

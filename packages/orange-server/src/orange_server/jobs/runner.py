@@ -30,7 +30,7 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -352,6 +352,8 @@ async def start_job(
         await run_in_threadpool(check_job_models, state, ows, clean["models"])
     if job_kind in (JobKind.EXPLORE, JobKind.SCAN):
         await run_in_threadpool(_require_direction, ows)
+    if job_kind is JobKind.VERIFY and clean.get("revise"):
+        await run_in_threadpool(_check_revisable, ows, clean["point_ids"])
     if job_kind is JobKind.WRITE:
         # an unknown, cancelled or archived paper, a venue that prohibits AI-generated text or an
         # unknown section is refused before a job exists (404 / 409 / 422)
@@ -396,6 +398,12 @@ def check_job_models(state: Any, ows: Any, models: dict[str, Any]) -> None:
     from orange_core.models.routing import check_task_models
 
     check_task_models(models, app=state.app_config, project=ows.workspace.config)
+
+
+def _check_revisable(ows: Any, point_ids: Sequence[str]) -> None:
+    """Validate every point of a ``verify`` job with ``revise=True`` before any job exists."""
+    for pid in dict.fromkeys(point_ids):
+        ows.points.check_revisable(pid, allow_queued=True)
 
 
 def _require_direction(ows: Any) -> None:

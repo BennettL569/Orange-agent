@@ -832,18 +832,35 @@ def point_verify(
     ctx: typer.Context,
     pids: Annotated[list[str], typer.Argument()],
     depth: Annotated[Depth | None, typer.Option("--depth")] = None,
+    revise: Annotated[bool, typer.Option("--revise")] = False,
     model: Annotated[list[str] | None, typer.Option("--model", "-m")] = None,
 ) -> None:
     """Queue the points (``POST …/points/{pid}/verify``: the server refuses a point that cannot be
     verified, with its reason). A running exploration verifies queued points itself (at its own
     depth); otherwise a verification job is started for them (``POST …/points:verify``, ``--depth``
-    quick | standard | deep), so one point is verified too. Points another job is verifying already
-    are left alone. ``--model ROLE=PROVIDER:MODEL`` routes roles of that verification job (a running
-    exploration keeps its own models)."""
+    quick | standard | deep), so one point is verified too. With ``--revise``, eligible rejected /
+    inconclusive / below_bar agent points start a verification job directly with a revision from
+    their stored reasoning reviews (no first pass is paid again; refused before any call is paid if
+    ineligible). Points another job is verifying already are left alone. ``--model ROLE=PROVIDER:MODEL``
+    routes roles of that verification job (a running exploration keeps its own models)."""
     state = get_state(ctx)
     client = state.client()
     models = parse_model_options(model)
     ids = list(dict.fromkeys(normalize_id(p, "P") for value in pids for p in parse_selection(value)))
+    if revise:
+        started = state.ws_call(
+            client.batch_verify, ids, depth.value if depth else None, models=models, revise=True
+        )
+        job = started if isinstance(started, dict) else None
+        job_id = (job or {}).get("id")
+
+        def show_revise() -> None:
+            jid = render.s(job_id)
+            state.text(msg("cli.point.verify_revise_batch", count=len(ids), id=jid), style="green")
+            state.text(msg("cli.point.verify_follow_hint", id=jid), style="dim")
+
+        state.result({"ids": ids, "job_id": job_id, "job": job}, show_revise)
+        return
     points: list[dict[str, Any]] = []
     for pid in ids:
         point = _get_point(state, client, pid)

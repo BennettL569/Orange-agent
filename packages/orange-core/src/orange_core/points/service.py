@@ -53,6 +53,7 @@ from orange_core.points.model import (
     Resources,
     UserInputs,
     ValidationPlan,
+    revision_pending,
 )
 from orange_core.points.scoring import (
     RUBRIC_VERSION,
@@ -103,12 +104,14 @@ __all__ = [
     "NegativeMemoryItem",
     "PointDraft",
     "PointNotFound",
+    "PointReviseRefused",
     "PointService",
     "ProfileResolver",
     "PurgeNotConfirmed",
     "ScoreReviewRefused",
     "UnverifiedReference",
     "UpgradeExperimentMissing",
+    "revise_refusal_reason",
     "single_line",
     "title_from_idea",
 ]
@@ -188,6 +191,61 @@ class ScoreReviewRefused(ConflictError):
     (only a score the judges disagreed on — flagged "needs human review" — is reviewed)."""
 
     code = "point.score_review_refused"
+
+
+class PointReviseRefused(ConflictError):
+    """On-demand revision (``--revise`` / ``VerifyParams.revise``) refused before any call is paid.
+
+    ``details["reason"]`` is ``user_origin``, ``wrong_status``, ``hard_gate``,
+    ``experiment_evidence`` or ``no_failed_review`` (localized as ``points.revise_error.<reason>``).
+    """
+
+    code = "point.revise_refused"
+
+    def __init__(self, pid: str, reason: str, message: str | None = None) -> None:
+        self.point_id = pid
+        self.reason = reason
+        super().__init__(
+            message or f"research point {pid} cannot be revised ({reason})",
+            details={"point_id": pid, "reason": reason},
+        )
+
+
+_REVISABLE_STATUSES = frozenset({PointStatus.REJECTED, PointStatus.INCONCLUSIVE, PointStatus.BELOW_BAR})
+
+
+def revise_refusal_reason(point: ResearchPoint, *, allow_queued: bool = False) -> str | None:
+    """Why ``point`` cannot be revised on demand (``None`` = eligible).
+
+    Eligible: agent-origin point in ``rejected``, ``inconclusive`` or ``below_bar`` (or already
+    ``queued`` when ``allow_queued`` is True) with at least one failed stored reasoning review, no
+    failed hard gate (novelty refuted, N < 2, F < 2, ethics block) and no valid recorded experiment
+    evidence. A queued point whose revision is already pending verification (e.g. budget pause between
+    revision and the second pass) is allowed when ``allow_queued`` is True so the job resumes verifying
+    the revised card."""
+    if point.origin is not Origin.AGENT:
+        return "user_origin"
+    if allow_queued and point.status is PointStatus.QUEUED and revision_pending(point):
+        return None
+    allowed = _REVISABLE_STATUSES | ({PointStatus.QUEUED} if allow_queued else frozenset())
+    if point.status not in allowed:
+        return "wrong_status"
+    n = point.score_value(Dimension.N)
+    f = point.score_value(Dimension.F)
+    e = point.score_value(Dimension.E)
+    if (
+        point.refuted_by is not None
+        or bool(point.ethics_block)
+        or (n is not None and n < 2)
+        or (f is not None and f < 2)
+    ):
+        return "hard_gate"
+    ev_rec = point.experiment_evidence
+    if (ev_rec is not None and ev_rec.valid) or (point.evidence_type is EvidenceType.EXPERIMENT and e == 0):
+        return "experiment_evidence"
+    if not any(not r.passed for r in point.reasoning_reviews):
+        return "no_failed_review"
+    return None
 
 
 class PurgeNotConfirmed(ValidationFailed):
@@ -887,6 +945,7 @@ class PointService:
         stage: Stage | str | None = None,
         negative_memory: bool = False,
         evidence_type: EvidenceType | str | None = None,
+        revise: bool = False,
     ) -> ResearchPoint | None:
         """Apply a state-machine action (plan §5.2); raises :class:`InvalidTransition`.
 
@@ -950,6 +1009,7 @@ class PointService:
                 needs_input=point.flags.needs_input,
                 paused=point.flags.paused,
                 stale=point.flags.stale,
+                revise=revise,
                 direction_confirmed=direction_confirmed,
                 primary_venue=primary_venue,
                 stage=stage,
@@ -974,19 +1034,38 @@ class PointService:
             self._commit(events, idem)
         return self.get(pid)
 
+    def check_revisable(self, pid: str, *, allow_queued: bool = False) -> ResearchPoint:
+        """Return ``pid`` if it may be revised on demand; else raise :class:`PointReviseRefused`."""
+        point = self._require(pid)
+        reason = revise_refusal_reason(point, allow_queued=allow_queued)
+        if reason is not None:
+            raise PointReviseRefused(pid, reason)
+        return point
+
     def request_verification(
-        self, pid: str, *, actor: Actor | None = None, reason: str | None = None, idem: str | None = None
+        self,
+        pid: str,
+        *,
+        actor: Actor | None = None,
+        reason: str | None = None,
+        idem: str | None = None,
+        revise: bool = False,
     ) -> ResearchPoint:
         """The "verify" button: ``enqueue`` (candidate), ``request_verify`` (unverified), ``retry``
-        (inconclusive) or ``recheck`` (verified / below_bar / rejected, only while flagged ``stale``).
-        A point already queued / verifying is returned unchanged."""
+        (inconclusive) or ``recheck`` (verified / below_bar / rejected, only while flagged ``stale``,
+        or with ``revise=True`` for an eligible rejected / below_bar point). A point already queued /
+        verifying is returned unchanged."""
         point = self._require(pid)
+        if revise:
+            self.check_revisable(pid, allow_queued=True)
         action = VERIFY_ACTIONS.get(point.status)
         if action is None:
             if point.status in (PointStatus.QUEUED, PointStatus.VERIFYING):
                 return self.get(pid)
             raise InvalidTransition(point.status, Action.REQUEST_VERIFY)
-        return self.transition(pid, action, actor=actor or Actor.user(), reason=reason, idem=idem)
+        return self.transition(
+            pid, action, actor=actor or Actor.user(), reason=reason, idem=idem, revise=revise
+        )
 
     def finish_verification(
         self,

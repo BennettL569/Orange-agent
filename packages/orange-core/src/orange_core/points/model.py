@@ -60,6 +60,7 @@ __all__ = [
     "JudgeScore",
     "PointFlag",
     "PointFlags",
+    "PointRevision",
     "PointSummary",
     "Provenance",
     "ReasoningReview",
@@ -69,11 +70,13 @@ __all__ = [
     "ReferenceStatus",
     "ResearchPoint",
     "Resources",
+    "RevisionChange",
     "ScoreReview",
     "Transition",
     "UserInputs",
     "ValidationKind",
     "ValidationPlan",
+    "revision_pending",
 ]
 
 
@@ -167,6 +170,30 @@ class ReasoningReview(BaseModel):
     family: str
     passed: bool
     rationale: str = ""
+
+
+class RevisionChange(BaseModel):
+    """One reviewer objection and how a revision addressed it (``explorer.revise_card``)."""
+
+    objection: str
+    response: str
+
+
+class PointRevision(BaseModel):
+    """Audit entry of one card revision made after failed reasoning reviews."""
+
+    previous: dict[str, Any] = Field(default_factory=dict)
+    """Old values of the card fields changed by this revision."""
+    reviews: list[ReasoningReview] = Field(default_factory=list)
+    """The reasoning reviews that prompted this revision."""
+    changes: list[RevisionChange] = Field(default_factory=list)
+    """Objections from the reviews paired with what changed or why the objection does not hold."""
+    model: str = ""
+    """Exact model reference (``provider:model``) that produced the revision."""
+    ts: datetime
+    """When the revision was recorded (UTC)."""
+    seq: int | None = None
+    """Event ``seq`` that recorded the revision (filled by the reducer)."""
 
 
 class EvidenceValue(BaseModel):
@@ -464,6 +491,7 @@ SYSTEM_FIELDS: frozenset[str] = frozenset(
         "provenance",
         "evidence_type",
         "reasoning_reviews",
+        "revisions",
         "rigor",
         "draft",
         "user_inputs",
@@ -511,6 +539,8 @@ class ResearchPoint(BaseModel):
     """The recorded experiment evidence (``point.evidence_recorded``); the reducer derives E, rigor
     and ``evidence_type`` from it after every event that could overwrite them."""
     reasoning_reviews: list[ReasoningReview] = Field(default_factory=list)
+    revisions: list[PointRevision] = Field(default_factory=list)
+    """Audit trail of card revisions made after failed reasoning reviews."""
     refuted_by: WorkRef | None = None
     """A specific paper that refutes the novelty claim (N = 0)."""
     ethics_block: str | None = None
@@ -565,6 +595,18 @@ class ResearchPoint(BaseModel):
     def as_json(self) -> dict[str, Any]:
         """JSON-compatible dump (aliases, sorted sets)."""
         return self.model_dump(mode="json")
+
+
+def revision_pending(point: ResearchPoint) -> bool:
+    """True when the point's latest revision was recorded after its last finished verification
+    (e.g. budget ran out between the revision and the second pass)."""
+    if not point.revisions:
+        return False
+    latest = point.revisions[-1].seq
+    if latest is None:
+        return False
+    last_finish = max((h.seq or 0 for h in point.history if h.action == "finish_verify"), default=0)
+    return latest > last_finish
 
 
 class PointSummary(BaseModel):

@@ -24,6 +24,7 @@ import {
   type PointFlags,
   type PointAssumption,
   type PointOrigin,
+  type PointRevision,
   type PointStage,
   type PointStatus,
   type ResearchPoint,
@@ -344,8 +345,35 @@ export function normalizePoint(input: unknown): ResearchPoint {
         }
       : {}),
     assumptions: normalizeAssumptions(raw.assumptions),
+    revisions: normalizeRevisions(raw.revisions),
     experiment_evidence: normalizeEvidence(raw.experiment_evidence),
   };
+}
+
+function normalizeRevisions(input: unknown): PointRevision[] {
+  return arr(input)
+    .filter(isObj)
+    .map((rv) => ({
+      previous: isObj(rv.previous) ? { ...rv.previous } : {},
+      reviews: arr(rv.reviews)
+        .filter(isObj)
+        .map((r) => ({
+          model: str(r.model),
+          family: str(r.family),
+          passed: bool(r.passed),
+          rationale: str(r.rationale),
+        })),
+      changes: arr(rv.changes)
+        .filter(isObj)
+        .map((c) => ({
+          objection: str(c.objection),
+          response: str(c.response),
+        }))
+        .filter((c) => c.objection !== '' || c.response !== ''),
+      model: str(rv.model),
+      ts: str(rv.ts),
+      seq: num(rv.seq),
+    }));
 }
 
 /** The recorded experiment evidence; lists and arms are made safe, `null` when there is none. */

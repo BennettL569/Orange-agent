@@ -82,6 +82,13 @@ class StartJobRequest(BaseModel):
 class BatchVerifyRequest(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=500)
     depth: Literal["quick", "standard", "deep"] | None = None
+    revise: bool = Field(
+        default=False,
+        description=(
+            "Start directly with a revision from stored failed reasoning reviews (agent points that ended "
+            "rejected, inconclusive or below the bar; refused before any call is paid if ineligible)"
+        ),
+    )
     models: dict[str, str | list[str]] | None = Field(
         default=None,
         max_length=40,
@@ -359,6 +366,8 @@ async def batch_verify(
     params: dict[str, Any] = {"point_ids": body.ids}
     if body.depth is not None:
         params["depth"] = body.depth
+    if body.revise:
+        params["revise"] = True
     if body.models:
         params["models"] = body.models
     return await _start(state, ow, "verify", params, actor)

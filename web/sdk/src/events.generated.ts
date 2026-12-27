@@ -272,6 +272,7 @@ export interface PointCardData {
   primary_venue?: string | null;
   evidence_type?: EvidenceType | null;
   reasoning_reviews?: ReasoningReview[];
+  revisions?: PointRevision[];
   refuted_by?: WorkRef | null;
   ethics_block?: string | null;
   status: PointStatus;
@@ -285,6 +286,17 @@ export interface PointCardData {
   archived_from?: PointStatus | null;
   rounds_unselected?: number;
   literature_checked_at?: string | null;
+  [key: string]: unknown;
+}
+
+/** Audit entry of one card revision made after failed reasoning reviews. */
+export interface PointRevision {
+  previous?: Record<string, unknown>;
+  reviews?: ReasoningReview[];
+  changes?: RevisionChange[];
+  model?: string;
+  ts: string;
+  seq?: number | null;
   [key: string]: unknown;
 }
 
@@ -378,6 +390,13 @@ export interface Resources {
   datasets?: string[];
   compute?: string;
   est_cost_cny?: number | null;
+  [key: string]: unknown;
+}
+
+/** One reviewer objection and how a revision addressed it (``explorer.revise_card``). */
+export interface RevisionChange {
+  objection: string;
+  response: string;
   [key: string]: unknown;
 }
 

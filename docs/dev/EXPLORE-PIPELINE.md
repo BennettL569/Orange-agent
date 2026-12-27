@@ -173,12 +173,33 @@ idempotency keys — no new event payload fields, so older logs continue the sam
   keyword queries. The direction scan (`_scan`) likewise asks the scout when the direction text yields
   no retrieval-language term; otherwise `build_queries` falls back to all terms. An English workspace's
   instructions are byte-identical to before.
-* **standard**: the same as quick for now. There is no experiment runner (the MVE runner was dropped
-  in the 2026-11-28 decision), so standard verifies by reasoning exactly like quick and records the
-  reason `mve_fallback_reasoning`. It does not run seeds or ablations.
+* **standard**: the same as quick for now (there is no experiment runner, so standard verifies by
+  reasoning and records the reason `mve_fallback_reasoning`), plus **post-review revision** below when
+  `[points] revise_after_review = true`. It does not run seeds or ablations.
 * **deep**: standard + a third family for reasoning verification (the verifiers are the first
   distinct families of the judge panel: 2 for quick/standard, 3 for deep) and venue fit for every
   target with the panel's models as extra assessors.
+* **Post-review revision** (`[points] revise_after_review = true`, read in `_verification_settings`;
+  absent in older recordings ⇒ off): when reasoning verification runs at `standard` or `deep` depth
+  and at least one family fails an **agent-proposed** point that passed every hard gate (novelty not
+  refuted, `N >= 2`, `F >= 2`, no ethics block) and has no valid recorded experiment evidence, Orange
+  revises the card **once** (`<tag>:revise`, role `explorer`, prompt `explorer.revise_card`, budget
+  stage `verify`, blinded reviews as `Reviewer 1/2` with no family names, retrieved works, upgrade
+  experiment, project limits). A `give_up`, LLM error, or empty/unchanged (`problem` / `hypothesis` /
+  `method`) answer leaves the first verdict standing unchanged. Otherwise `<tag>:revise:apply` stores
+  the changed fields, updated provenance and a `PointRevision` audit entry (`previous`, first
+  `reviews`, `changes`, `model`, `ts`, reducer-filled `seq`) through `PointService.update_fields`
+  while refreshing `evidence_stamp`, and runs a fresh second pass (`<tag>:rev1:lit`, `:critic`,
+  `:screen`, fresh judge panel `:judge:0..2`, and `:reason:0..k` by the same families with neither the
+  first reviews nor any mention of a revision). The second pass is final and goes through normal
+  classification, venue assessment and finish. If the budget stops between `<tag>:revise:apply` and
+  finish, `revision_pending(point)` (`revisions[-1].seq > last finish_verify seq`) ensures the next
+  attempt verifies the revised card with a fresh judge panel and does not revise a second time.
+  **On demand**: `orange point verify <pid> --revise` (`POST …/points:verify {revise: true}`,
+  `VerifyParams.revise`) starts directly with `<tag>:revise` from stored reviews for an eligible
+  `rejected` / `inconclusive` / `below_bar` agent point (no first pass paid); user points, hard-gate
+  failures, valid experiment evidence, wrong statuses and points without a failed review are refused
+  with 409 `point.revise_refused` before any call is paid.
 * Gates & outcome: `points.scoring.classify_verification` (refuted / N=0 / F<2 / ethics ⇒ rejected;
   split ⇒ inconclusive; else venue assessment ⇒ `venues.save_decision` ⇒ verified | below_bar).
   Two more rules in code: verified but every venue assessment failed ⇒ `inconclusive`

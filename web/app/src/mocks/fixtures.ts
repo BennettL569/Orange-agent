@@ -750,7 +750,7 @@ export const config: ProjectConfig = {
   project: { workspace_id: WS_ID, name: 'Neural operators for structural mechanics', created_at: '2026-11-20T09:00:00Z' },
   locale: { ui_locale: 'en', agent_language: 'en', paper_language: 'en' },
   budget: { currency: 'CNY', usd_to_cny: 7.2, project_limit: 200, explore_window: 50, per_point_verify: 10, verify_cost_target: 5, contract_approval_over: 20 },
-  points: { verify_mode: 'auto', verify_depth: 'standard', ask_policy: 'balanced' },
+  points: { verify_mode: 'auto', verify_depth: 'standard', ask_policy: 'balanced', revise_after_review: true },
   explore: { max_rounds: 10, max_hours: 8, top_k: 3 },
   venues: {
     systems: ['ccf', 'cas'],

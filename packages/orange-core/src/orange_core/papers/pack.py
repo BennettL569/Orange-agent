@@ -420,6 +420,7 @@ def _point_card_json(
         "evidence_type",
         "experiment_evidence",
         "reasoning_reviews",
+        "revisions",
         "refuted_by",
         "ethics_block",
         "conclusion",

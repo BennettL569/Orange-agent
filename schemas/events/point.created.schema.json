@@ -540,6 +540,13 @@
           "title": "Reasoning Reviews",
           "type": "array"
         },
+        "revisions": {
+          "items": {
+            "$ref": "#/$defs/PointRevision"
+          },
+          "title": "Revisions",
+          "type": "array"
+        },
         "refuted_by": {
           "anyOf": [
             {
@@ -660,6 +667,57 @@
         "status"
       ],
       "title": "PointCardData",
+      "type": "object"
+    },
+    "PointRevision": {
+      "description": "Audit entry of one card revision made after failed reasoning reviews.",
+      "properties": {
+        "previous": {
+          "additionalProperties": true,
+          "title": "Previous",
+          "type": "object"
+        },
+        "reviews": {
+          "items": {
+            "$ref": "#/$defs/ReasoningReview"
+          },
+          "title": "Reviews",
+          "type": "array"
+        },
+        "changes": {
+          "items": {
+            "$ref": "#/$defs/RevisionChange"
+          },
+          "title": "Changes",
+          "type": "array"
+        },
+        "model": {
+          "default": "",
+          "title": "Model",
+          "type": "string"
+        },
+        "ts": {
+          "format": "date-time",
+          "title": "Ts",
+          "type": "string"
+        },
+        "seq": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seq"
+        }
+      },
+      "required": [
+        "ts"
+      ],
+      "title": "PointRevision",
       "type": "object"
     },
     "PointStatus": {
@@ -909,6 +967,25 @@
         }
       },
       "title": "Resources",
+      "type": "object"
+    },
+    "RevisionChange": {
+      "description": "One reviewer objection and how a revision addressed it (``explorer.revise_card``).",
+      "properties": {
+        "objection": {
+          "title": "Objection",
+          "type": "string"
+        },
+        "response": {
+          "title": "Response",
+          "type": "string"
+        }
+      },
+      "required": [
+        "objection",
+        "response"
+      ],
+      "title": "RevisionChange",
       "type": "object"
     },
     "RigorItem": {

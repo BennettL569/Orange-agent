@@ -473,6 +473,8 @@ describe('research options (PATCH …/config {points})', () => {
     expect((await within(section).findByRole('radio', { name: /Automatic/ }) as HTMLInputElement).checked).toBe(true);
     expect((within(section).getByLabelText('Default verification depth') as HTMLSelectElement).value).toBe('standard');
     expect((within(section).getByRole('radio', { name: /Balanced/ }) as HTMLInputElement).checked).toBe(true);
+    const reviseToggle = within(section).getByRole('checkbox', { name: /Revise once after failed reasoning review/ }) as HTMLInputElement;
+    expect(reviseToggle.checked).toBe(true);
     // the honest depth hint is shown under the select
     expect(within(section).getByTestId('research-depth-hint').textContent).toMatch(/Orange does not run experiments/);
     const save = within(section).getByRole('button', { name: 'Save' });
@@ -481,11 +483,15 @@ describe('research options (PATCH …/config {points})', () => {
     await user.click(within(section).getByRole('radio', { name: /Manual/ }));
     await user.selectOptions(within(section).getByLabelText('Default verification depth'), 'deep');
     await user.click(within(section).getByRole('radio', { name: /Strict/ }));
+    await user.click(reviseToggle);
+    expect(reviseToggle.checked).toBe(false);
     expect((save as HTMLButtonElement).disabled).toBe(false);
     await user.click(save);
     expect(await screen.findByText('Settings saved.')).toBeTruthy();
     const reqs = requestsTo(backend, 'PATCH', /\/workspaces\/.*\/config$/);
-    expect(reqs.at(-1)?.body).toEqual({ points: { verify_mode: 'manual', verify_depth: 'deep', ask_policy: 'strict' } });
+    expect(reqs.at(-1)?.body).toEqual({
+      points: { verify_mode: 'manual', verify_depth: 'deep', ask_policy: 'strict', revise_after_review: false },
+    });
   });
 });
 

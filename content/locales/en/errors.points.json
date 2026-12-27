@@ -9,6 +9,7 @@
   "errors.point.invalid_score": "Every score must cite evidence, and scores before verification must come from a valid judge panel.",
   "errors.point.upgrade_experiment_missing": "A reasoning verification must name the minimal experiment needed to upgrade it to an experiment verification.",
   "errors.point.score_review_refused": "This score cannot be reviewed.",
+  "errors.point.revise_refused": "This research point cannot be revised.",
   "errors.point.purge_not_confirmed": "Deleting a research point for good cannot be undone: confirm it explicitly.",
   "errors.point.evidence_refused": "Evidence cannot be recorded in this status. Wait for the verification, confirm the draft, or restore the point first.",
   "errors.point.evidence_runs_refused": "Some runs cannot be used as evidence for this research point.",

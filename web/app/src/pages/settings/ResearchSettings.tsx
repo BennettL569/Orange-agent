@@ -10,6 +10,7 @@ type ResearchForm = {
   verify_mode: 'auto' | 'manual';
   verify_depth: ExploreDepth;
   ask_policy: 'balanced' | 'strict';
+  revise_after_review: boolean;
 };
 
 const DEPTHS: ExploreDepth[] = ['quick', 'standard', 'deep'];
@@ -32,7 +33,12 @@ export function ResearchSettings({ ws }: { ws: WorkspaceId }) {
   useEffect(() => {
     const p = config.data?.points;
     if (p && form === null) {
-      setForm({ verify_mode: p.verify_mode, verify_depth: p.verify_depth, ask_policy: p.ask_policy });
+      setForm({
+        verify_mode: p.verify_mode,
+        verify_depth: p.verify_depth,
+        ask_policy: p.ask_policy,
+        revise_after_review: p.revise_after_review ?? true,
+      });
     }
   }, [config.data, form]);
 
@@ -49,13 +55,21 @@ export function ResearchSettings({ ws }: { ws: WorkspaceId }) {
     saved !== undefined &&
     form.verify_mode === saved.verify_mode &&
     form.verify_depth === saved.verify_depth &&
-    form.ask_policy === saved.ask_policy;
+    form.ask_policy === saved.ask_policy &&
+    form.revise_after_review === (saved.revise_after_review ?? true);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (readOnly) return;
     patch.mutate(
-      { points: { verify_mode: form.verify_mode, verify_depth: form.verify_depth, ask_policy: form.ask_policy } },
+      {
+        points: {
+          verify_mode: form.verify_mode,
+          verify_depth: form.verify_depth,
+          ask_policy: form.ask_policy,
+          revise_after_review: form.revise_after_review,
+        },
+      },
       {
         onSuccess: () => toast.push({ kind: 'success', message: t('web.settings.saved') }),
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
@@ -121,6 +135,22 @@ export function ResearchSettings({ ws }: { ws: WorkspaceId }) {
             radio('ask_policy', v, form.ask_policy, `web.settings.research.ask_policy_${v}`, `web.settings.research.ask_policy_${v}_hint`),
           )}
         </fieldset>
+        <div className="mb-4">
+          <label className="flex items-start gap-2 text-sm" htmlFor="research-revise-after-review">
+            <input
+              id="research-revise-after-review"
+              type="checkbox"
+              className="mt-0.5"
+              checked={form.revise_after_review}
+              disabled={patch.isPending}
+              onChange={(e) => setForm({ ...form, revise_after_review: e.target.checked })}
+            />
+            <span>
+              {t('web.settings.research.revise_after_review')}
+              <span className="muted block text-xs">{t('web.settings.research.revise_after_review_hint')}</span>
+            </span>
+          </label>
+        </div>
         <p className="muted mb-4 text-xs">
           <a href="#settings-privacy">{t('web.settings.research.privacy_pointer')}</a>
         </p>

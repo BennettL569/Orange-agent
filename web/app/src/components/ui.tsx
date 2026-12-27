@@ -93,6 +93,7 @@ export function isStaleConflict(error: unknown): error is ApiError {
 /** Error codes whose `details.reason` is a stable code, worded by `<prefix>.<reason>`. */
 const REASON_TEXTS: Readonly<Record<string, string>> = {
   'point.invalid_transition': 'points.transition_error',
+  'point.revise_refused': 'points.revise_error',
   'point.score_review_refused': 'points.score_review_error',
 };
 

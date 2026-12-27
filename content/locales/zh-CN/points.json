@@ -357,5 +357,17 @@
   "points.draft.error.budget": "卡片起草已停止：这个研究点的预算已用完。",
   "points.draft.pending": "Orange 正在起草卡片。",
   "points.draft.waiting": "卡片草稿在等待你在收件箱中的回答。",
-  "points.draft.ready": "卡片草稿已就绪：请检查、修改不对的地方并确认。"
+  "points.draft.ready": "卡片草稿已就绪：请检查、修改不对的地方并确认。",
+  "points.revise_error.user_origin": "你添加的研究点不会由智能体自动修订，请自行编辑卡片。",
+  "points.revise_error.wrong_status": "只有已否决、不确定或未达任何目标的研究点才能按需修订。",
+  "points.revise_error.hard_gate": "该研究点未通过硬性门槛（新颖性被否定、新颖性或可行性低于 2，或存在伦理阻断），无法通过修订挽回。",
+  "points.revise_error.experiment_evidence": "该研究点已有有效的实验证据记录；请自行修改卡片，或先作废相关运行。",
+  "points.revise_error.no_failed_review": "该研究点没有未通过的推理复核记录，无法据此修订。",
+  "points.transition_reason.revise_requested": "已排队，将根据已有推理复核意见修订并重新验证",
+  "points.view.heading.revisions": "修订记录",
+  "points.view.revised_summary": "{count, plural, =1 {评审后修订了一次。} other {评审后修订了 # 次。}}",
+  "points.view.revision_meta": "模型：`{model}` · {date} UTC",
+  "points.view.revision_item": "第 {index, number} 次修订（{date} UTC，`{model}`）",
+  "points.view.revision_change": "- **评审意见：**{objection} — **回应：**{response}",
+  "points.view.label.earlier_hypothesis": "修订前的假设"
 }

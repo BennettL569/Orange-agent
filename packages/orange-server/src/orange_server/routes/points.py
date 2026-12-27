@@ -173,6 +173,10 @@ class PointActionRequest(BaseModel):
     negative_memory: bool = False
     stage: Stage | None = Field(default=None, description="advance_stage: the stage to move to")
     confirm: bool = Field(default=False, description="purge: must be true (deleting cannot be undone)")
+    revise: bool = Field(
+        default=False,
+        description="verify: re-queue an eligible rejected / inconclusive / below_bar point for revision",
+    )
 
 
 class ScoreReviewRequest(BaseModel):
@@ -497,13 +501,20 @@ def _verify(ow: OpenWorkspace, pid: str, body: PointActionRequest, actor: Any) -
                 f"research point {pid} changed (revision {point.revision}, expected {body.revision})",
                 details={"point_id": pid, "revision": point.revision, "expected_revision": body.revision},
             )
+        if body.revise:
+            ow.points.check_revisable(pid, allow_queued=False)
         action = VERIFY_ACTIONS.get(point.status)
         if action is None:
             if point.status in (PointStatus.QUEUED, PointStatus.VERIFYING):
                 return point
             raise InvalidTransition(point.status, Action.REQUEST_VERIFY)
         result = ow.points.transition(
-            pid, action, expected_revision=body.revision, actor=actor, reason=body.reason
+            pid,
+            action,
+            expected_revision=body.revision,
+            actor=actor,
+            reason=body.reason or ("revise_requested" if body.revise else None),
+            revise=body.revise,
         )
         assert result is not None
         return result

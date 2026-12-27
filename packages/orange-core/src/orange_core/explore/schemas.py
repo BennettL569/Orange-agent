@@ -30,6 +30,8 @@ __all__ = [
     "LiteratureLink",
     "NoveltyScreen",
     "ReasoningVerdict",
+    "RevisedCard",
+    "RevisionChangeOut",
     "ScanSynthesis",
     "SearchTerms",
     "SubDirectionOut",
@@ -242,6 +244,60 @@ class CompletedCard(_Out):
     @classmethod
     def _a(cls, v: object) -> object:
         return v[:MAX_CARD_ASSUMPTIONS] if isinstance(v, list) else v
+
+
+#: Longest objection / response text kept of a revision, and how many pairs.
+MAX_REVISION_CHANGE_CHARS = 1000
+MAX_REVISION_CHANGES = 12
+
+
+class RevisionChangeOut(_Out):
+    """One reviewer objection and how the revision addressed it (``explorer.revise_card``)."""
+
+    objection: str = Field(description="The objection in one or two sentences.")
+    response: str = Field(description="What was changed on the card, or why the objection does not hold.")
+
+    @field_validator("objection", "response")
+    @classmethod
+    def _cut(cls, v: str) -> str:
+        return v[:MAX_REVISION_CHANGE_CHARS]  # an over-long note must not cost a second call
+
+
+class RevisedCard(_Out):
+    """``explorer.revise_card``: one revision of an agent-proposed point after reasoning review."""
+
+    title: str = Field(default="", max_length=200)
+    # longer than ``ExplorerCard`` allows: answering the objections takes scope conditions and controls
+    problem: str = Field(default="", max_length=1600)
+    hypothesis: str = Field(default="", max_length=1200)
+    method: str = Field(default="", max_length=2000)
+    claimed_delta: str = Field(default="", max_length=1000)
+    datasets: list[str] = Field(default_factory=list)
+    validation_idea: str = Field(default="", max_length=1600)
+    search_queries: list[str] = Field(default_factory=list)
+    changes: list[RevisionChangeOut] = Field(default_factory=list)
+    give_up: bool = False
+    give_up_reason: str = ""
+
+    @field_validator("give_up_reason")
+    @classmethod
+    def _reason(cls, v: str) -> str:
+        return v[:MAX_REVISION_CHANGE_CHARS]
+
+    @field_validator("changes")
+    @classmethod
+    def _changes(cls, v: list[RevisionChangeOut]) -> list[RevisionChangeOut]:
+        return v[:MAX_REVISION_CHANGES]
+
+    @field_validator("datasets")
+    @classmethod
+    def _ds(cls, v: list[str]) -> list[str]:
+        return _short_list(v, 120)[:5]
+
+    @field_validator("search_queries")
+    @classmethod
+    def _q(cls, v: list[str]) -> list[str]:
+        return _short_list(v, 120)[:4]
 
 
 # --------------------------------------------------------------------------------------------

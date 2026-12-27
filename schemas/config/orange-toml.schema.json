@@ -444,6 +444,12 @@
           ],
           "title": "Ask Policy",
           "type": "string"
+        },
+        "revise_after_review": {
+          "default": true,
+          "description": "When reasoning verification fails for an agent-proposed point at ``standard`` or ``deep`` depth\n(and no hard gate failed), revise the card once from the reviewers' objections and verify the\nrevised card from the start.",
+          "title": "Revise After Review",
+          "type": "boolean"
         }
       },
       "title": "PointsSection",

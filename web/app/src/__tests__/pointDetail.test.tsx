@@ -188,5 +188,54 @@ describe('point detail: §5.3.1 signals', () => {
     // 1.28 USD × 7.2 = 9.22 CNY
     expect(await screen.findByText(/Spent CN¥9\.22/)).toBeTruthy();
     expect(document.title).toMatch(/^P0001 Physics-consistent .* · Neural operators for structural mechanics · Orange$/);
+    // no revisions on the default fixture -> section hidden
+    expect(screen.queryByTestId('point-revisions')).toBeNull();
+  });
+
+  it('shows card revisions collapsed by default and expands objections, responses and earlier fields', async () => {
+    const backend = createMockBackend();
+    const p1 = backend.state.points.find((p) => p.id === 'P0001')!;
+    p1.revisions = [
+      {
+        previous: {
+          hypothesis: 'Old unnarrowed hypothesis over all operators.',
+          method: 'Use Lanczos directly on general operators.',
+        },
+        reviews: [
+          {
+            model: 'openai:gpt-5',
+            family: 'gpt',
+            passed: false,
+            rationale: 'Lanczos requires a symmetric operator; most benchmark problems are non-symmetric.',
+          },
+          {
+            model: 'anthropic:claude-sonnet',
+            family: 'claude',
+            passed: false,
+            rationale: 'Non-symmetric operators break Lanczos orthogonality.',
+          },
+        ],
+        changes: [
+          {
+            objection: 'Lanczos needs a symmetric operator.',
+            response: 'Switched to Arnoldi iteration and narrowed scope to SPD / non-symmetric benchmark split.',
+          },
+        ],
+        model: 'deepseek:deepseek-v3.2',
+        ts: '2026-12-27T12:00:00Z',
+      },
+    ];
+    const { user } = renderApp(wsPath('/points/P0001'), { backend });
+    const details = (await screen.findByTestId('point-revisions')) as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(within(details).getByText(/Revised once after the review/)).toBeTruthy();
+
+    await user.click(details.querySelector('summary')!);
+    expect(details.open).toBe(true);
+    expect(within(details).getByText(/deepseek:deepseek-v3\.2/)).toBeTruthy();
+    expect(within(details).getByText(/Lanczos needs a symmetric operator\./)).toBeTruthy();
+    expect(within(details).getByText(/Switched to Arnoldi iteration/)).toBeTruthy();
+    expect(within(details).getByText(/Old unnarrowed hypothesis over all operators\./)).toBeTruthy();
+    expect(within(details).getByText(/Non-symmetric operators break Lanczos orthogonality\./)).toBeTruthy();
   });
 });
