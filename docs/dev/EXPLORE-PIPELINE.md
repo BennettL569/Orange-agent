@@ -120,7 +120,39 @@ one-line conclusion, dropped points + reasons, cost breakdown by role/stage, ope
 a job the server cancels while it waits is reported by `report_stopped_job`). The report counts come
 from the event log (`report.job_outcome_counts`: points the job created, live or archived since -
 below-the-bar archives count as dropped -, candidates it aged out, and the pre-point drops of its
-findings memory), so they cover every attempt; the final `job.progress` carries the same counters.
+findings memory), so they cover every attempt; the final `job.progress` and `report.generated` carry
+the same counters.
+
+**Resuming an interrupted round** (`_round_resume_state`, read inside `explore:settings` so crash
+replays of the resumed attempt stay deterministic): a resumed explore attempt (`attempt > 0`, after
+a budget pause, user pause or orphan resume) inspects the recorded events of `start_round =
+rounds_completed + 1` from earlier attempts (`job.progress` phases and `<job>:a<n>:r<rnd>:*`
+idempotency keys — no new event payload fields, so older logs continue the same way):
+
+* **Selection done / verification reached** (`job.progress` phase `verifying` or `assessing` for
+  that round, or recorded `:r<rnd>:select:age:`, `:r<rnd>:findings:`, or `:r<rnd>:v:` events):
+  skips layer 1 (explorers, screening, scoring, candidate creation) and selection, and continues
+  directly with that round's verification queue (queued points, then points left `verifying` by this
+  or an ended job), finishes the round (`round_completed`) and proceeds to the next round if
+  `max_rounds`, time and budget allow.
+* **All candidates created, selection not finished** (`job.progress` phase `selecting` or
+  `:r<rnd>:select:enqueue:` without selection completion): skips layer 1 and runs selection +
+  verification for that round.
+* **Interrupted before all candidates were created** (`context` / `exploring` / `deduplicating` /
+  `screening` / `scoring`, or mid-creation): there is no separate LLM cache for unpersisted cards,
+  so layer 1 runs again; any candidates already created before the interruption are present in
+  `known` / `negative_memory`, so deduplication prevents creating them twice and they remain in the
+  job report.
+* **Budget exhausted while the panel scores**: cards whose whole panel answered become candidates before
+  the job pauses; the others are lost and the round runs again as above.
+* **Cancel**: honoured between the paid stages too (steps `r<n>:screen:control`, `r<n>:score:control`; setting
+  `stage_cancel`, absent in older recordings). A pause waits until the round's candidates exist, because
+  stopping earlier would throw away paid work.
+* **Literature watch & `idle_rounds`**: the round-1 literature watch is skipped once round 1 already
+  started in an earlier attempt (`watch_done`). Live candidates created in `start_round` by earlier
+  attempts (`:r<rnd>:create:<i>` without `:archive`, or round-1 `progress.points_added` for old logs
+  without those keys) count towards `new_live`, so a productive interrupted round keeps
+  `idle_rounds = 0` on completion.
 
 ## 3. Verification (depths)
 
@@ -305,7 +337,12 @@ step takes the evidence snapshot. If the evidence becomes invalid during the job
 * Every step that writes events passes an idempotency key `<job_id>:a<attempt>:<step>[:<item>]`
   (`_Run.idem`). `<step>` embeds the round (`r3`), the point id and the item index, and `attempt`
   is the number of resumes of the job. A step that runs twice writes its events once, and a
-  resumed attempt never collides with keys of an earlier one.
+  resumed attempt never collides with keys of an earlier one. On resume, explore derives how far
+  the interrupted round got from recorded events inside `explore:settings` (§2 "Resuming an
+  interrupted round"), so a crash replay of the resumed attempt takes the identical step sequence;
+  work before candidate creation (explorers, screening, scoring) is only repeated when the round
+  stopped before all of its candidates were created (or, for an individual point whose verification
+  aborted mid-way, that point's verification runs again).
 
 ## 6. Determinism checklist (DBOS)
 

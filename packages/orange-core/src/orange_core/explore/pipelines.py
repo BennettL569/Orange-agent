@@ -917,6 +917,119 @@ def _join_question(s: ExploreServices, qid: str, job_id: str, idem: str) -> dict
     return {"joined": joined.id == qid}
 
 
+#: ``job.progress`` phases inside a round (used to recognise an interrupted round on resume).
+_ROUND_WORK_PHASES: frozenset[str] = frozenset(
+    {"context", "exploring", "deduplicating", "screening", "scoring", "selecting", "verifying", "assessing"}
+)
+#: Round phases only reached after all candidates were created and selection completed.
+_ROUND_VERIFYING_PHASES: frozenset[str] = frozenset({"verifying", "assessing"})
+
+
+def _idem_attempt(idem: str | None, job_id: str) -> int | None:
+    """For an idempotency key ``<job_id>:a<attempt>:...``, return ``attempt`` (else ``None``)."""
+    if not idem or not idem.startswith(f"{job_id}:a"):
+        return None
+    attempt_part, sep, _ = idem[len(job_id) + 2 :].partition(":")
+    return int(attempt_part) if sep and attempt_part.isdigit() else None
+
+
+def _round_idem_tail(
+    idem: str | None, job_id: str, rnd: int, *, before_attempt: int | None = None
+) -> str | None:
+    """For an idempotency key ``<job_id>:a<attempt>:r<rnd>:<tail>``, return ``<tail>`` (else ``None``)."""
+    if not idem or not idem.startswith(f"{job_id}:a"):
+        return None
+    rest = idem[len(job_id) + 2 :]
+    attempt_part, sep, after_attempt = rest.partition(":")
+    if not sep or not attempt_part.isdigit():
+        return None
+    if before_attempt is not None and int(attempt_part) >= before_attempt:
+        return None
+    round_prefix = f"r{rnd}:"
+    if not after_attempt.startswith(round_prefix):
+        return None
+    return after_attempt[len(round_prefix) :]
+
+
+def _round_resume_state(s: ExploreServices, job_id: str, rnd: int, attempt: int) -> dict[str, Any]:
+    """Derive how far an earlier attempt of ``job_id`` got in round ``rnd``, from recorded events of
+    this job (called inside ``explore:settings``, so crash replays of the resumed attempt stay
+    deterministic):
+
+    * ``resume_phase``: ``"verifying"`` once selection completed or verification started (``job.progress``
+      phase ``verifying`` / ``assessing``, or round selection ageing / round findings / verification
+      events); ``"selecting"`` once all candidates of round ``rnd`` were created (``job.progress`` phase
+      ``selecting`` or selection enqueue events); ``None`` otherwise (round ``rnd`` runs from the start).
+    * ``prior_round_live``: live candidates already created in round ``rnd`` by earlier attempts
+      (``point.created`` with ``:r<rnd>:create:<i>`` not immediately pre-gate archived with ``:archive``;
+      for round 1 of an old log lacking those keys, falls back to ``progress.points_added`` once
+      selection/verification was reached).
+    * ``watch_done``: ``True`` once round ``rnd`` already started in an earlier attempt, so the round-1
+      literature watch does not run again on resume."""
+    if attempt <= 0 or not s.jobs.exists(job_id):
+        return {"resume_phase": None, "prior_round_live": 0, "watch_done": False}
+    record = s.workspace.state.jobs.get(job_id)
+    since = max(0, (record.created_seq if record else 1) - 1)
+    reached_verifying = False
+    reached_selecting = False
+    round_started = False
+    created_idems: set[str] = set()
+    archived_create_idems: set[str] = set()
+    progress_added_r1 = 0
+
+    for event in s.workspace.events.effective_events(since):
+        ev_attempt = _idem_attempt(event.idem, job_id)
+        if ev_attempt is not None and ev_attempt >= attempt:
+            continue
+        if event.type == xev.JOB_PROGRESS and event.subject == job_id:
+            raw = event.data.get("progress")
+            prog = raw if isinstance(raw, dict) else {}
+            ev_round = prog.get("round")
+            ev_phase = prog.get("phase")
+            if isinstance(ev_round, int) and not isinstance(ev_round, bool) and ev_round == rnd:
+                if ev_phase in _ROUND_VERIFYING_PHASES:
+                    reached_verifying = True
+                    round_started = True
+                elif ev_phase == "selecting":
+                    reached_selecting = True
+                    round_started = True
+                elif ev_phase in _ROUND_WORK_PHASES:
+                    round_started = True
+                if rnd == 1:
+                    added = prog.get("points_added")
+                    if isinstance(added, int) and not isinstance(added, bool) and added > progress_added_r1:
+                        progress_added_r1 = added
+        tail = _round_idem_tail(event.idem, job_id, rnd, before_attempt=attempt)
+        if tail is None:
+            continue
+        if event.type == "point.created" and tail.startswith("create:"):
+            assert event.idem is not None
+            created_idems.add(event.idem)
+            round_started = True
+        elif event.type == "point.archived" and tail.startswith("create:") and tail.endswith(":archive"):
+            assert event.idem is not None
+            archived_create_idems.add(event.idem.removesuffix(":archive"))
+        elif tail.startswith(("select:age:", "findings:", "v:")):
+            reached_verifying = True
+            round_started = True
+        elif tail.startswith("select:enqueue:"):
+            reached_selecting = True
+            round_started = True
+
+    resume_phase = "verifying" if reached_verifying else ("selecting" if reached_selecting else None)
+    if created_idems:
+        prior_round_live = len(created_idems - archived_create_idems)
+    elif rnd == 1 and resume_phase is not None:
+        prior_round_live = progress_added_r1
+    else:
+        prior_round_live = 0
+    return {
+        "resume_phase": resume_phase,
+        "prior_round_live": prior_round_live,
+        "watch_done": round_started,
+    }
+
+
 def _explore_settings(
     s: ExploreServices, params: ExploreParams, start: dict[str, Any], job_id: str
 ) -> dict[str, Any]:
@@ -941,6 +1054,17 @@ def _explore_settings(
                 actor=Actor.user(),
                 idem=f"{job_id}:budget",
             )
+    start_round = int(start.get("rounds_completed") or 0) + 1
+    attempt = int(start.get("attempt") or 0)
+    resume = (
+        _round_resume_state(s, job_id, start_round, attempt)
+        if start.get("has_job") and attempt > 0
+        else {"resume_phase": None, "prior_round_live": 0, "watch_done": False}
+    )
+    counts = _job_counts(s, job_id) if start.get("has_job") and attempt > 0 else None
+    has_counts = counts is not None and (counts["points_added"] > 0 or counts["points_dropped"] > 0)
+    points_added = counts["points_added"] if has_counts else int(progress.get("points_added") or 0)
+    points_dropped = counts["points_dropped"] if has_counts else int(progress.get("points_dropped") or 0)
     return {
         **_verification_settings(s, params.depth),
         "hours": float(params.hours or cfg.explore.max_hours),
@@ -955,10 +1079,15 @@ def _explore_settings(
         "verify_mode": cfg.points.verify_mode,
         "watch_points": int(cfg.explore.literature_watch_points),
         "watch_days": int(cfg.explore.literature_watch_days),
-        "start_round": int(start.get("rounds_completed") or 0) + 1,
+        "start_round": start_round,
+        # a cancel request is honoured between the paid stages of a round (absent in older recordings)
+        "stage_cancel": True,
+        "resume_phase": resume["resume_phase"],
+        "prior_round_live": resume["prior_round_live"],
+        "watch_done": resume["watch_done"],
         "idle_rounds": int(progress.get("idle_rounds") or 0),
-        "points_added": int(progress.get("points_added") or 0),
-        "points_dropped": int(progress.get("points_dropped") or 0),
+        "points_added": points_added,
+        "points_dropped": points_dropped,
         "budget": params.budget,
     }
 
@@ -1958,6 +2087,11 @@ def _write_report(s: ExploreServices, job_id: str, payload: dict[str, Any], idem
         finished_at=payload.get("finished_at"),
     )
     atomic_write_text(s.workspace.root / rel, text)
+    points = (
+        _job_counts(s, job_id)["points_added"]
+        if payload.get("kind", "explore") == "explore"
+        else payload.get("points", 0)
+    )
     s.workspace.commit(
         NewEvent(
             type=xev.REPORT_GENERATED,
@@ -1967,7 +2101,7 @@ def _write_report(s: ExploreServices, job_id: str, payload: dict[str, Any], idem
                 "path": rel,
                 "sha256": sha256_text(text),
                 "job_id": job_id,
-                "points": payload.get("points", 0),
+                "points": points,
                 "kind": payload.get("kind", "explore"),
             },
             idem=idem,
@@ -2140,6 +2274,15 @@ class _Run:
         if control == "pause":
             raise JobPaused("pause requested")
         if control == "cancel":
+            raise JobCancelled("cancel requested")
+
+    async def stop_if_cancelled(self, name: str) -> None:
+        """Between the paid stages of a round: a cancel request stops here. A pause does not, because the
+        cards of an unfinished round are not recorded and would be paid for again; it is honoured as soon
+        as the round's candidates exist (:meth:`control`)."""
+        if not self.acc.settings.get("stage_cancel"):
+            return
+        if await self.step(name, _control, self.s, self.job_id) == "cancel":
             raise JobCancelled("cancel requested")
 
     def agent(self, role: str, activity: str, **args: str | int) -> dict[str, Any]:
@@ -3170,13 +3313,16 @@ def _targets_by_priority(targets: list[dict[str, Any]]) -> list[dict[str, Any]]:
 # ============================================================================================
 
 
-async def _explore_round(run: _Run, rnd: int, panel: list[dict[str, Any]]) -> int:
-    """One round (EXPLORE-PIPELINE §2 steps 2-10). Returns the number of new live candidates."""
+async def _explore_generate(
+    run: _Run, rnd: int, panel: list[dict[str, Any]], findings: list[dict[str, Any]]
+) -> int:
+    """Layer 1 of one round (EXPLORE-PIPELINE §2 steps 2-7): context, explorers, dedupe, novelty
+    screen, judge panel and candidate creation. Appends round findings to ``findings`` and returns
+    the number of new live candidates created."""
     s = run.s
     st = run.acc.settings
     acc = run.acc
     tag = f"r{rnd}"
-    findings: list[dict[str, Any]] = []
 
     await run.progress(tag, "context")
     context = await run.step(f"{tag}:context", _round_context_and_knowledge, s)
@@ -3251,6 +3397,7 @@ async def _explore_round(run: _Run, rnd: int, panel: list[dict[str, Any]]) -> in
     acc.dropped_count += len(dups)
 
     # --- cheap novelty screen
+    await run.stop_if_cancelled(f"{tag}:screen:control")
     await run.progress(
         tag, "screening", agents=[run.agent("novelty_critic", "screening", cards=len(kept))] if kept else []
     )
@@ -3318,6 +3465,7 @@ async def _explore_round(run: _Run, rnd: int, panel: list[dict[str, Any]]) -> in
         screened.append((i, entry, lit, clean, res))
 
     # --- pre-verification scoring by the judge panel (paraphrased prompts)
+    await run.stop_if_cancelled(f"{tag}:score:control")
     await run.progress(
         tag,
         "scoring",
@@ -3350,14 +3498,20 @@ async def _explore_round(run: _Run, rnd: int, panel: list[dict[str, Any]]) -> in
                     ),
                 )
             )
-    judged = await _gather(judge_steps)
+    settled = await asyncio.gather(*judge_steps, return_exceptions=True)
+    stopped = next((r for r in settled if isinstance(r, BaseException)), None)
+    if stopped is not None and not isinstance(stopped, BudgetExceeded):
+        raise stopped
+    judged = [r if isinstance(r, dict) else None for r in settled]
 
     # --- candidates (and immediate negative memory for gate failures)
     new_live = 0
     selected_ids = {sd["id"] for sd in context["subdirections"]}
     for n, (i, entry, lit, clean, res) in enumerate(screened):
         card = entry["card"]
-        results = judged[n * len(panel) : (n + 1) * len(panel)]
+        results = [r for r in judged[n * len(panel) : (n + 1) * len(panel)] if r is not None]
+        if len(results) < len(panel):
+            continue  # the budget ran out before the whole panel had judged this card
         judgements = [
             {**r, "family": r.get("family") or m["family"], "model": r.get("model") or m["model"]}
             for r, m in zip(results, panel, strict=True)
@@ -3452,15 +3606,44 @@ async def _explore_round(run: _Run, rnd: int, panel: list[dict[str, Any]]) -> in
             acc.points_added.append(pid)
             new_live += 1
             acc.added_count += 1
+    if stopped is not None:
+        raise stopped  # the cards that were judged completely are kept as candidates
+    return new_live
+
+
+async def _explore_round(
+    run: _Run,
+    rnd: int,
+    panel: list[dict[str, Any]],
+    *,
+    resume_phase: str | None = None,
+    prior_live: int = 0,
+) -> int:
+    """One round (EXPLORE-PIPELINE §2 steps 2-10). Returns the number of new live candidates
+    (including live candidates an earlier interrupted attempt already created in this round).
+
+    ``resume_phase``: when resuming an interrupted round whose candidates were already created,
+    ``"selecting"`` skips layer 1 and runs selection + verification; ``"verifying"`` skips selection
+    too and continues directly with the verification queue."""
+    s = run.s
+    st = run.acc.settings
+    acc = run.acc
+    tag = f"r{rnd}"
+    findings: list[dict[str, Any]] = []
+    new_live = prior_live
+
+    if resume_phase is None:
+        new_live += await _explore_generate(run, rnd, panel, findings)
 
     # --- layer 2: UCB selection + ageing
-    await run.progress(tag, "selecting")
-    sel = await run.step(f"{tag}:select", _select_candidates, s, rnd, st["top_k"], st["exploration_c"])
-    applied = await run.step(f"{tag}:enqueue", _apply_selection, s, sel["selected"], run.idem(tag, "select"))
-    for item in applied["aged_out"]:
-        acc.dropped_count += 1
-        findings.append(_finding("aged_out", point_id=item["pid"], pid=item["pid"], title=item["title"]))
-    await run.findings(f"{tag}:findings", rnd, findings)
+    if resume_phase in (None, "selecting"):
+        await run.progress(tag, "selecting")
+        sel = await run.step(f"{tag}:select", _select_candidates, s, rnd, st["top_k"], st["exploration_c"])
+        applied = await run.step(f"{tag}:enqueue", _apply_selection, s, sel["selected"], run.idem(tag, "select"))
+        for item in applied["aged_out"]:
+            acc.dropped_count += 1
+            findings.append(_finding("aged_out", point_id=item["pid"], pid=item["pid"], title=item["title"]))
+        await run.findings(f"{tag}:findings", rnd, findings)
 
     # --- verification of queued points (auto mode)
     if st["verify_mode"] == "auto":
@@ -3524,7 +3707,14 @@ async def _explore_body(run: _Run, params: ExploreParams) -> ExploreResult:
         if verdict == "done":
             acc.stop_reason = reason
             break
-        new_live = await _explore_round(run, rnd, panel)
+        resuming = rnd == st["start_round"]
+        new_live = await _explore_round(
+            run,
+            rnd,
+            panel,
+            resume_phase=st.get("resume_phase") if resuming else None,
+            prior_live=int(st.get("prior_round_live") or 0) if resuming else 0,
+        )
         acc.idle_rounds = 0 if new_live else acc.idle_rounds + 1
         acc.rounds = rnd
         await run.progress(f"r{rnd}", "round_completed")
@@ -4268,7 +4458,7 @@ async def _literature_watch(run: _Run, now: datetime) -> None:
     looked at again next time); a job or project budget pauses the job as everywhere."""
     st = run.acc.settings
     limit = int(st.get("watch_points") or 0)
-    if limit <= 0 or st.get("start_round", 1) != 1:
+    if limit <= 0 or st.get("start_round", 1) != 1 or st.get("watch_done"):
         return  # runs recorded before the watch existed replay without it; a resumed run already did it
     picks = await run.step("watch:pick", _watch_pick, run.s, now.isoformat(), limit, int(st.get("watch_days") or 30))
     if not picks:

@@ -174,3 +174,84 @@ async def test_step_results_are_json_round_trippable(workspace: Workspace) -> No
     assert result.outcome == "done"
     kinds = Counter(kind for kind, _, _ in recording.records)
     assert kinds["step"] > 50 and kinds["now"] >= 2 and kinds["answer"] == 1 and kinds["checkpoint"] >= 1
+
+
+async def test_replay_of_resumed_attempt_keeps_the_step_sequence(workspace: Workspace) -> None:
+    """Crash replay of a resumed attempt that continued round 1's verification phase reproduces the
+    identical step sequence without re-reading the now-completed workspace state."""
+    from orange_core.explore.demo import demo_handler
+    from orange_core.jobs import Control
+
+    cfg = workspace.config.model_copy(deep=True)
+    from orange_core.config import VenueTarget
+
+    cfg.venues.targets = [VenueTarget(id="tier/ccf-b-ai-ml-conf")]
+    cfg.points.verify_depth = "quick"
+    workspace.save_config(cfg)
+
+    holder: dict[str, Any] = {"paused": False}
+
+    def pause_on_verify(call: Any) -> Any:
+        if call.prompt_ref.split("@", 1)[0] == "judge.reasoning_verify" and not holder["paused"]:
+            holder["paused"] = True
+            holder["s"].jobs.request_control(holder["job"], Control.PAUSE, actor=Actor.user())
+        return demo_handler(call)
+
+    services = make_demo_services(workspace, runtime=FakeRuntime(default=pause_on_verify, usd_per_1k_tokens=0.002))
+    holder["s"] = services
+    services.direction.set_text(
+        "Problem: improve RAG robustness; data: NQ benchmark; metric: exact match; compute: one GPU.",
+        expected_revision=0,
+        actor=Actor.user(),
+    )
+    job = services.jobs.create("explore", {"max_rounds": 1}, actor=Actor.user())
+    holder["job"] = job.id
+    params = ExploreParams(job_id=job.id, max_rounds=1)
+
+    first = await explore_pipeline(AutoAnswerJobContext(services, job.id), services, params)
+    assert first.outcome == "paused"
+
+    services.jobs.request_control(job.id, Control.RUN, actor=Actor.user())
+    recording = RecordingJobContext(services, job.id)
+    resumed = await explore_pipeline(recording, services, params)
+    assert resumed.outcome == "done" and resumed.rounds == 1
+    assert not any(step.startswith("r1:explore:") for step in recording.steps)
+    assert len(recording.steps) == len(set(recording.steps)), "step names must be unique within a run"
+    before = _snapshot(workspace)
+
+    # replay attempt 1 while the workspace is already COMPLETED with rounds_completed == 1
+    dead = make_demo_services(workspace, runtime=FakeRuntime(), literature=FakeLiteratureService([]))
+    replay = ReplayJobContext(recording.records, job.id, workspace.id)
+    replayed = await explore_pipeline(replay, dead, params)
+
+    assert replayed.model_dump() == resumed.model_dump()
+    assert replay.steps == recording.steps
+    assert replay.exhausted
+    assert _snapshot(workspace) == before
+
+
+async def test_replay_of_explore_settings_recorded_before_resume_round_keys(workspace: Workspace) -> None:
+    """A run whose recorded ``explore:settings`` step lacks the new resume keys replays identically."""
+    services = _prepare(workspace)
+    job = services.jobs.create("explore", {}, actor=Actor.user())
+    params = ExploreParams(job_id=job.id, max_rounds=1)
+    recording = RecordingJobContext(services, job.id, answer=lambda q: "1")
+    first = await explore_pipeline(recording, services, params)
+    assert first.outcome == "done"
+
+    stripped = []
+    for k, n, value in recording.records:
+        if k == "step" and n == "explore:settings" and isinstance(value, dict):
+            value = {
+                key: v
+                for key, v in value.items()
+                if key not in ("resume_phase", "prior_round_live", "watch_done")
+            }
+        stripped.append((k, n, value))
+
+    dead = make_demo_services(workspace, runtime=FakeRuntime(), literature=FakeLiteratureService([]))
+    replay = ReplayJobContext(stripped, job.id, workspace.id)
+    second = await explore_pipeline(replay, dead, params)
+    assert second.model_dump() == first.model_dump()
+    assert replay.steps == recording.steps
+    assert replay.exhausted
