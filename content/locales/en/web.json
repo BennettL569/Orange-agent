@@ -1498,6 +1498,8 @@
   "web.point.evidence_record.direction": "Direction",
   "web.point.evidence_record.runs": "Role of each run",
   "web.point.evidence_record.unused": "Not used",
+  "web.point.evidence_record.run_seeds": "seeds {seeds}",
+  "web.point.evidence_record.run_no_metric": "does not have this metric",
   "web.point.evidence_record.void": "Void",
   "web.point.evidence_record.passed": "Passed",
   "web.point.evidence_record.failed": "Failed",

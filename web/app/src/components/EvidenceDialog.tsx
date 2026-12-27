@@ -1,6 +1,7 @@
 import { useId, useState, type FormEvent } from 'react';
-import { isApiError, RIGOR_ITEMS, type EvidenceAssessment, type EvidencePreview, type EvidenceRequest, type Rigor, type ResearchPoint, type WorkspaceId } from '@orange/sdk';
+import { isApiError, RIGOR_ITEMS, type EvidenceAssessment, type EvidencePreview, type EvidenceRequest, type LedgerItem, type Rigor, type ResearchPoint, type RunSummary, type WorkspaceId } from '@orange/sdk';
 import { usePointLedger, usePreviewEvidence, useRecordEvidence, useRuns } from '../api/hooks';
+import { useExperiments } from '../api/runsHooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { useT, type Translator } from '../i18n/useT';
 import { EvidenceSummary } from './EvidenceSection';
@@ -15,6 +16,26 @@ function notPlannedReason({ t, tryT }: Pick<Translator, 't' | 'tryT'>, reason: s
   return tryT(`web.points.assess.skip.${reason}`) ?? reason ?? '';
 }
 
+const MAX_VALUES = 4;
+
+/**
+ * What tells one run from another when choosing its role: the experiment, the seeds and, once a metric is
+ * chosen, its values in the ledger (`R0003` alone says nothing).
+ */
+function runDetails({ t }: Pick<Translator, 't'>, run: RunSummary, title: string | undefined, entries: LedgerItem[], metric: string, split: string): string {
+  const own = entries.filter((e) => e.run_id === run.id && e.name === metric && (split === '' || (e.split ?? '') === (split === '-' ? '' : split)));
+  const seeds = [...new Set([...Object.values(run.seeds), ...own.map((e) => e.seed)].filter((s): s is number => typeof s === 'number'))].sort((a, b) => a - b);
+  const values = own.slice(0, MAX_VALUES).map((e) => String(e.value));
+  if (own.length > MAX_VALUES) values.push('…');
+  return [
+    title ? `${run.experiment_id} ${title}` : run.experiment_id,
+    seeds.length > 0 ? t('web.point.evidence_record.run_seeds', { seeds: seeds.join(', ') }) : '',
+    metric === '' ? '' : own.length > 0 ? `${metric} = ${values.join(', ')}` : t('web.point.evidence_record.run_no_metric'),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 /**
  * Choose metric, direction, runs per arm and the rigor answers; preview (`dry_run`), then record. The
  * values always come from the evidence ledger: nothing numeric is typed here.
@@ -26,6 +47,7 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
   const errorText = useErrorText();
   const runs = useRuns(ws, point.id);
   const ledger = usePointLedger(ws, point.id);
+  const experiments = useExperiments(ws);
   const preview = usePreviewEvidence(ws, point.id);
   const record = useRecordEvidence(ws, point.id);
   const { readOnly, hint } = useReadOnly(ws);
@@ -163,8 +185,13 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
             <legend className="label">{t('web.point.evidence_record.runs')}</legend>
             {runs.data.map((r) => (
               <label key={r.id} className="flex items-center justify-between gap-2">
-                <span className="font-mono">{r.id}</span>
-                <select className="input w-56" aria-label={r.id} value={roles[r.id] ?? ''} disabled={r.mark === 'void'} onChange={(e) => changed(setRoles)({ ...roles, [r.id]: e.target.value as Role })}>
+                <span className="min-w-0">
+                  <span className="font-mono">{r.id}</span>
+                  <span id={`${id}-${r.id}`} className="muted block break-words text-xs">
+                    {runDetails(tr, r, experiments.data?.find((e) => e.id === r.experiment_id)?.title, entries, metric, split)}
+                  </span>
+                </span>
+                <select className="input w-40 shrink-0" aria-label={r.id} aria-describedby={`${id}-${r.id}`} value={roles[r.id] ?? ''} disabled={r.mark === 'void'} onChange={(e) => changed(setRoles)({ ...roles, [r.id]: e.target.value as Role })}>
                   <option value="">{t(r.mark === 'void' ? 'web.point.evidence_record.void' : 'web.point.evidence_record.unused')}</option>
                   {(['method', 'baseline', 'ablation'] as const).map((role) => (
                     <option key={role} value={role}>

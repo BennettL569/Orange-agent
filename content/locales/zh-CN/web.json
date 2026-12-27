@@ -1500,6 +1500,8 @@
   "web.point.evidence_record.direction": "方向",
   "web.point.evidence_record.runs": "每个运行的角色",
   "web.point.evidence_record.unused": "不使用",
+  "web.point.evidence_record.run_seeds": "种子 {seeds}",
+  "web.point.evidence_record.run_no_metric": "没有这个指标",
   "web.point.evidence_record.void": "已作废",
   "web.point.evidence_record.passed": "通过",
   "web.point.evidence_record.failed": "未通过",

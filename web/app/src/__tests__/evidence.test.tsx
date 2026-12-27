@@ -74,6 +74,28 @@ describe('experiment evidence on the point page', () => {
     expect(pages.map((r) => Number(r.query.get('offset')))).toEqual([0, 2000]);
   });
 
+  it('says which experiment, seeds and values each run has', async () => {
+    const backend = createMockBackend();
+    const { runs, ledger, experiments } = backend.state;
+    const run = runs.find((r) => r.id === 'R0002')!;
+    const entry = ledger.find((e) => e.run_id === 'R0002' && e.name === 'rel_l2')!;
+    const title = experiments.find((e) => e.id === run.experiment_id)!.title;
+    ledger.push({ ...entry, id: 'other', run_id: 'R0003', name: 'only_r3' });
+    const { user } = renderApp(wsPath('/points/P0001'), { backend });
+    await user.click(await screen.findByTestId('record-evidence'));
+    const dialog = await screen.findByRole('dialog');
+    const details = async () => document.getElementById((await within(dialog).findByLabelText('R0002')).getAttribute('aria-describedby')!)!.textContent;
+    expect(await details()).toContain(run.experiment_id);
+    expect(await details()).toContain(title);
+    expect(await details()).not.toContain('rel_l2 =');
+    await user.selectOptions(await within(dialog).findByLabelText('Metric'), 'rel_l2');
+    expect(await details()).toContain('rel_l2 = ');
+    expect(await details()).toContain(String(entry.value));
+    // a run without the chosen metric says so
+    await user.selectOptions(within(dialog).getByLabelText('Metric'), 'only_r3');
+    expect(await details()).toContain('does not have this metric');
+  });
+
   it('lists refused runs with their reasons', async () => {
     const backend = createMockBackend();
     const { user } = renderApp(wsPath('/points/P0001'), { backend });

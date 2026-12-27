@@ -12,8 +12,8 @@ All notable changes to Orange are listed here. The format follows
   "Record experiment evidence" dialog and `POST …/points/{pid}/evidence` compare method and baseline runs from the
   ledger with a fixed rule (no model): E = 3 needs 3 seeds per side and a consistent advantage, 4 adds an ablation,
   5 adds p < 0.05, and a consistent disadvantage refutes. The rigor checklist is recorded as the user's statement.
-  Venue verdicts are reassessed afterwards, so targets that require experiments can now reach "meets". Voiding a used
-  run invalidates the evidence.
+  The web dialog shows each run's experiment, seeds and values. Venue verdicts are reassessed afterwards, so targets
+  that require experiments can now reach "meets". Voiding a used run invalidates the evidence.
 - **The official CCF list can be loaded from a PDF you saved**: `orange venue download ccf --file PATH` (`-f`),
   `POST /venues/imports/ccf` and Settings → Ranking lists → "Use a PDF I downloaded" import the list with the same
   parser and stored result as the download. The PDF is read on this computer, www.ccf.org.cn is never contacted, and
