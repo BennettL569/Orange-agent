@@ -1620,6 +1620,23 @@ def _verification_queue(s: ExploreServices, limit: int, job_id: str) -> list[str
     return list(dict.fromkeys([*queued, *stranded]))[:limit]
 
 
+#: Card fields a revision may replace (:func:`_apply_revision`).
+_REVISED_FIELDS: frozenset[str] = frozenset(
+    {"title", "problem", "hypothesis", "method", "claimed_delta", "resources", "validation"}
+)
+
+
+def _user_edited(s: ExploreServices, pid: str) -> bool:
+    """Whether the user changed the card's text: Orange then never revises it on its own."""
+    return any(
+        e.type == "point.updated"
+        and e.subject == pid
+        and e.actor.kind == "user"
+        and not _REVISED_FIELDS.isdisjoint(e.data.get("patch") or {})
+        for e in s.workspace.events.effective_events(0)
+    )
+
+
 def _load_point(s: ExploreServices, pid: str) -> dict[str, Any] | None:
     if not s.points.exists(pid):
         return None
@@ -1666,6 +1683,7 @@ def _load_point(s: ExploreServices, pid: str) -> dict[str, Any] | None:
         "reasoning_reviews": [r.model_dump(mode="json") for r in p.reasoning_reviews],
         "upgrade_experiment": p.validation.upgrade_experiment,
         "revision_pending": rev_pending,
+        "user_edited": _user_edited(s, pid),
     }
 
 
@@ -3494,6 +3512,7 @@ async def _verify_body(
             and bool(st.get("revise_after_review"))
             and depth in ("standard", "deep")
             and snap.get("origin") == Origin.AGENT.value
+            and not snap.get("user_edited")
             and not pass1["passes"]
             and pass1["ev_snap"] is None
             and any(not r["passed"] for r in pass1["reviews"])

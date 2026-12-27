@@ -157,6 +157,7 @@ REAL_POINT_FIELDS = [
     ("provenance", C.OTHER),
     ("evidence_type", C.OTHER),
     ("reasoning_reviews", C.OTHER),
+    ("revisions", C.OTHER),
     ("rigor", C.OTHER),
     ("draft", C.OTHER),
     ("user_inputs", C.OTHER),

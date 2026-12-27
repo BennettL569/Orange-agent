@@ -179,7 +179,8 @@ idempotency keys — no new event payload fields, so older logs continue the sam
 * **deep**: standard + a third family for reasoning verification (the verifiers are the first
   distinct families of the judge panel: 2 for quick/standard, 3 for deep) and venue fit for every
   target with the panel's models as extra assessors.
-* **Post-review revision** (`[points] revise_after_review = true`, read in `_verification_settings`;
+* **Post-review revision** (never of a card whose text the user edited, `_user_edited`;
+  `[points] revise_after_review = true`, read in `_verification_settings`;
   absent in older recordings ⇒ off): when reasoning verification runs at `standard` or `deep` depth
   and at least one family fails an **agent-proposed** point that passed every hard gate (novelty not
   refuted, `N >= 2`, `F >= 2`, no ethics block) and has no valid recorded experiment evidence, Orange

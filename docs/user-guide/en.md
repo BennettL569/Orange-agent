@@ -974,7 +974,7 @@ orange point restore P0009
   ethics block) and has no recorded experiment evidence, yet at least one reasoning reviewer rejects it,
   Orange revises the card once from the blinded reviewer objections (`explorer.revise_card`) and verifies
   the revised card from scratch (new literature lookup, fresh judge panel scores, fresh blinded reasoning
-  reviews). Points you added are never rewritten. Each revision's earlier fields, objections and responses
+  reviews). Points you added, and cards whose text you edited, are never rewritten on their own. Each revision's earlier fields, objections and responses
   are recorded in `critique.md`, `orange point show` and the Revisions section on the web point page. For
   an agent point that already ended `rejected`, `inconclusive` or `below_bar` with stored failed reviews,
   `orange point verify P0007 --revise` starts directly with that revision without paying the first pass again.

@@ -442,6 +442,25 @@ async def test_unchanged_or_empty_revised_card_keeps_first_verdict(workspace: Wo
 # --------------------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(("patch", "revised"), [
+    ({"hypothesis": "My own wording of the hypothesis."}, False),
+    ({"risks": ["a risk I noted"]}, True),  # no text a revision would replace
+])
+async def test_a_card_the_user_edited_is_not_revised_on_its_own(
+    workspace: Workspace, patch: dict[str, Any], revised: bool
+) -> None:
+    captured: list[AgentCall[Any]] = []
+    runtime = _make_runtime(reason_sequence=[False, False, True, True], captured=captured)
+    s = _setup(workspace, runtime=runtime)
+    pid = _agent_point(s)
+    s.points.edit(pid, patch, expected_revision=s.points.get(pid).revision, actor=Actor.user("web"))
+    job = s.jobs.create("verify", {"ids": [pid]}, actor=Actor.user())
+    await verify_pipeline(AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid]))
+    assert any(c.prompt_ref.startswith("explorer.revise_card") for c in captured) is revised
+    if not revised:
+        assert s.points.get(pid).hypothesis == patch["hypothesis"]
+
+
 async def test_user_added_point_is_never_revised(workspace: Workspace) -> None:
     captured: list[AgentCall[Any]] = []
     runtime = _make_runtime(reason_sequence=[False, False], captured=captured)
