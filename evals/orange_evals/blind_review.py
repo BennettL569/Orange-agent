@@ -50,6 +50,7 @@ class EligiblePoint:
     closest_work: list[str]
     composite: float | None
     orange_n: float | None
+    status: str = ""
     plant: bool = False
     control: bool = False
     blind_id: str = ""
@@ -147,11 +148,26 @@ def read_eligible(workspace_roots: list[Path], month: str) -> list[EligiblePoint
                         closest_work=[w.title for w in p.closest_work],
                         composite=composite,
                         orange_n=p.score_value("N"),
+                        status=p.status.value,
                     )
                 )
         finally:
             ws.close()
     return out
+
+
+#: Statuses of a finished verification, those Orange does not advise against before those it does.
+_VERIFIED_RANK = {"verified": 0, "selected": 0, "inconclusive": 0, "below_bar": 1, "rejected": 1}
+
+
+def verified_only(eligible: list[EligiblePoint]) -> list[EligiblePoint]:
+    """The points with a finished verification (``--verified``)."""
+    return [p for p in eligible if p.status in _VERIFIED_RANK]
+
+
+def _rank_key(p: EligiblePoint, verified: bool) -> tuple[int, float, str, str]:
+    group = _VERIFIED_RANK.get(p.status, 0) if verified else 0
+    return (group, -(p.composite or 0.0), p.point_id, p.workspace)
 
 
 def load_plants(n: int, lang: str, rng: random.Random) -> list[EligiblePoint]:
@@ -244,10 +260,15 @@ def pack(
     out: Path,
     month: str,
     include_closest_work: bool = True,
+    verified: bool = False,
 ) -> dict[str, Any]:
-    """Sample, shuffle blind and write packet.md / ratings.jsonl / key.json. Returns the key."""
+    """Sample, shuffle blind and write packet.md / ratings.jsonl / key.json. Returns the key.
+    ``verified``: only points with a finished verification, ranked with those Orange advises against
+    (rejected, below the bar) after all others, so the top group is what Orange would hand over."""
     rng = random.Random(seed)
-    ranked = sorted(eligible, key=lambda p: (-(p.composite or 0.0), p.point_id))
+    if verified:
+        eligible = verified_only(eligible)
+    ranked = sorted(eligible, key=lambda p: _rank_key(p, verified))
     top_pts = ranked[:top]
     rest = ranked[top:]
     control_pts = rng.sample(rest, min(controls, len(rest))) if rest else []
@@ -281,7 +302,10 @@ def pack(
     os.chmod(out, 0o700)
 
     packet = [f"# {t('evals.blind.packet_title', locale=lang)}", ""]
-    packet += [t("evals.blind.intro", locale=lang), "", _render_instructions(lang), ""]
+    intro = t("evals.blind.intro", locale=lang)
+    if plants:
+        intro += t("evals.blind.intro_plants", locale=lang)
+    packet += [intro, "", _render_instructions(lang), ""]
     for e in entries:
         packet.append(_render_entry(e, lang, include_closest_work))
     _write_private(out / "packet.md", "\n".join(packet))
@@ -302,6 +326,7 @@ def pack(
     ]
     _write_private(out / "ratings.jsonl", "\n".join(ratings) + "\n")
 
+    rank = {(p.workspace, p.point_id): i for i, p in enumerate(ranked, start=1)}
     key = {
         "month": month,
         "seed": seed,
@@ -314,6 +339,8 @@ def pack(
                 "orange_N": e.orange_n,
                 "plant": e.plant,
                 "control": e.control,
+                "status": e.status,
+                "rank": None if e.plant else rank[(e.workspace, e.point_id)],
             }
             for e in entries
         },
@@ -384,15 +411,20 @@ def score(
         raise NoRatings("no ratings yet: fill ratings.jsonl first")
 
     non_plant = [r for r in rated if not r["plant"]]
-    # precision@5: Orange's top group is fixed by key.json (all non-plant, non-control entries, sorted by
-    # composite desc then point_id, first min(5, count)) — whatever has been rated. An unrated top-5
-    # point does NOT pull the 6th-ranked point in.
+    # precision@5: Orange's top group is fixed by key.json (all non-plant, non-control entries, by the
+    # recorded rank; packets without it: composite desc then point_id; first min(5, count)) — whatever has
+    # been rated. An unrated top-5 point does NOT pull the 6th-ranked point in. Entries are told apart by
+    # blind id: two workspaces both have a P0001.
     top_group = sorted(
-        (v for v in items.values() if not v["plant"] and not v["control"]),
-        key=lambda v: (-(v["composite"] or 0.0), v["point_id"]),
+        (bid for bid, v in items.items() if not v["plant"] and not v["control"]),
+        key=lambda bid: (
+            items[bid].get("rank") or 0,
+            -(items[bid]["composite"] or 0.0),
+            items[bid]["point_id"],
+        ),
     )[:5]
-    top_group_ids = {v["point_id"] for v in top_group}
-    top5_rated = [r for r in rated if r["point_id"] in top_group_ids]
+    top5_rated = [r for r in rated if r["blind_id"] in top_group]
+    controls_rated = [r for r in rated if r["control"]]
     worth = sum(1 for r in top5_rated if r.get("worth_a_week") is True)
     n_top5 = len(top_group)
     n_top5_rated = len(top5_rated)
@@ -427,6 +459,8 @@ def score(
         "top5_worth_a_week": worth,
         "n_top5": n_top5,
         "n_top5_rated": n_top5_rated,
+        "controls_worth_a_week": sum(1 for r in controls_rated if r.get("worth_a_week") is True),
+        "n_controls_rated": len(controls_rated),
         "spearman_composite": spearman_composite,
         "spearman_N": spearman_n,
         "mean_abs_N_diff": mean_abs_n,
@@ -491,6 +525,8 @@ def cmd_pack(ns: argparse.Namespace) -> int:
         print("no workspaces given (use --workspace DIR or --all-workspaces)", file=sys.stderr)
         return 2
     eligible = read_eligible(roots, month)
+    if ns.verified:
+        eligible = verified_only(eligible)
     if not eligible:
         print(
             f"no eligible points created in {month} (not archived, with a primary-target composite)",
@@ -517,6 +553,7 @@ def cmd_pack(ns: argparse.Namespace) -> int:
             out=out,
             month=month,
             include_closest_work=not ns.no_closest_work,
+            verified=ns.verified,
         )
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
@@ -573,6 +610,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--lang", choices=["en", "zh-CN"], default="en")
     p.add_argument(
         "--no-closest-work", action="store_true", help="hide the closest-work titles (removes the plant tell)"
+    )
+    p.add_argument(
+        "--verified",
+        action="store_true",
+        help="only points with a finished verification; rejected ones rank after all others",
     )
     p.set_defaults(fn=cmd_pack)
     s = sub.add_parser("score", help="validate ratings and compute the metrics")

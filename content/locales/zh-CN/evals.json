@@ -1,6 +1,7 @@
 {
   "evals.blind.packet_title": "每月盲评 —— 研究点",
-  "evals.blind.intro": "请仅凭每个研究点本身的价值评分。这些研究点已打乱并盲化：Orange 的评分、结论、投稿目标判定、来源（智能体/用户）、模型与成本均已隐藏。其中混入了若干已发表的想法作为注意力检查。",
+  "evals.blind.intro": "请仅凭每个研究点本身的价值评分。这些研究点已打乱并盲化：Orange 的评分、结论、投稿目标判定、来源（智能体/用户）、模型与成本均已隐藏。",
+  "evals.blind.intro_plants": "其中混入了若干已发表的想法作为注意力检查。",
   "evals.blind.field.title": "标题",
   "evals.blind.field.problem": "问题",
   "evals.blind.field.hypothesis": "假设",

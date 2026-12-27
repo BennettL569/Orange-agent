@@ -1,6 +1,7 @@
 {
   "evals.blind.packet_title": "Monthly blind review — research points",
-  "evals.blind.intro": "Rate each point below on its own merits. The points are shuffled and blinded: Orange's scores, conclusions, venue verdicts, origin, models and costs are hidden. Some entries are published ideas inserted as attention checks.",
+  "evals.blind.intro": "Rate each point below on its own merits. The points are shuffled and blinded: Orange's scores, conclusions, venue verdicts, origin, models and costs are hidden.",
+  "evals.blind.intro_plants": " Some entries are published ideas inserted as attention checks.",
   "evals.blind.field.title": "Title",
   "evals.blind.field.problem": "Problem",
   "evals.blind.field.hypothesis": "Hypothesis",

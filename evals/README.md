@@ -718,20 +718,23 @@ The researcher's own blind judgement is the only trusted measure of novelty and 
 ```bash
 # build the blind packet (default out: $ORANGE_HOME/evals/blind/<YYYY-MM>/, dir 0700, files 0600)
 uv run python evals/blind_review.py pack --all-workspaces --month 2026-12 --top 10 --controls 5 --plants 2
-#   ... or --workspace DIR (repeatable); --lang en|zh-CN; --seed N; --no-closest-work; --out DIR
+#   ... or --workspace DIR (repeatable); --lang en|zh-CN; --seed N; --no-closest-work; --verified; --out DIR
 # fill in <out>/ratings.jsonl, then score it (writes evals/human/<YYYY-MM>.jsonl)
 uv run python evals/blind_review.py score --dir <out> [--record PATH] [--replace] [--include-notes]
 ```
 
-`pack` refuses an `--out` inside the git repository (the packet holds unpublished research ideas). The
+`pack` refuses an `--out` inside the git repository (the packet holds unpublished research ideas).
+`--verified` samples only points with a finished verification and ranks those Orange advises against (rejected,
+below the bar) after all others: the top group is then what Orange would hand over, and rejected points
+are controls (`controls_worth_a_week` / `n_controls_rated` in the summary). The
 packet labels and instructions come from the locale catalogs (`evals.blind.*`, en + zh-CN). **Known
 tell:** plants have no closest-work list; `--no-closest-work` removes the closest-work titles for every
 entry, hiding that tell. Fewer eligible points than requested → use what exists with a warning; zero →
 exit 2. `score` validates the ratings (unknown/duplicate blind ids, N/S integers 0–5, `worth_a_week`
 boolean; unrated lines reported and excluded) and computes precision@5, the two Spearman correlations
 (average ranks for ties, `null` below 3 rated points), mean |N difference| and plants caught.
-**precision@5** is over Orange's top group fixed by `key.json` (all non-plant, non-control entries sorted
-by composite, first `min(5, count)`) — an unrated top-5 point does **not** pull the 6th-ranked point in.
+**precision@5** is over Orange's top group fixed by `key.json` (all non-plant, non-control entries in the order
+of the packet's ranking, first `min(5, count)`) — an unrated top-5 point does **not** pull the 6th-ranked point in.
 It is `top5_worth_a_week / n_top5_rated` (`null` if none of the group is rated). The P0-1 ② pass flag is
 `true` once ≥ 2 are worth a week (even if only part of the group is rated), `false` only when the whole
 group is rated and fewer than 2 are, else `null` (incomplete). The summary reports `n_top5`,

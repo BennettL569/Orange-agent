@@ -324,3 +324,45 @@ def test_read_eligible_from_workspace(workspace) -> None:
     # an unscored point is not eligible
     svc.add_user_point("another idea", title="Unscored")
     assert len(read_eligible([workspace.root], month)) == 1
+
+
+def test_the_same_point_id_in_two_workspaces_is_not_counted_twice(tmp_path: Path) -> None:
+    out = tmp_path / "packet"
+    eligible = [_mk(f"P000{i}", 90.0 - i, 3.0, workspace="ws_a") for i in range(1, 6)]
+    eligible.append(_mk("P0001", 10.0, 1.0, workspace="ws_b"))  # the control has the id of a top point
+    key = pack(eligible, [], top=5, controls=1, seed=1, lang="en", out=out, month="2026-12")
+    rows = [
+        {"blind_id": bid, "worth_a_week": v["workspace"] == "ws_b", "N": 3, "S": 3, "already_done": None, "note": ""}
+        for bid, v in key["items"].items()
+    ]
+    (out / "ratings.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    m = score(out, record=tmp_path / "rec.jsonl")["metrics"]
+    assert (m["top5_worth_a_week"], m["n_top5_rated"], m["precision_at_5_pass"]) == (0, 5, False)
+    assert (m["controls_worth_a_week"], m["n_controls_rated"]) == (1, 1)
+
+
+def test_verified_ranks_points_orange_advises_against_last(tmp_path: Path) -> None:
+    eligible = [
+        _mk("P0001", 95.0, 4.0, status="rejected"),
+        _mk("P0002", 90.0, 4.0, status="candidate"),
+        _mk("P0003", 60.0, 3.0, status="inconclusive"),
+        _mk("P0004", 50.0, 3.0, status="verified"),
+    ]
+    key = pack(
+        eligible, [], top=2, controls=5, seed=1, lang="en", out=tmp_path / "p", month="2026-12", verified=True
+    )
+    items = {v["point_id"]: v for v in key["items"].values()}
+    assert "P0002" not in items  # never verified
+    assert [(p, items[p]["rank"], items[p]["control"]) for p in ("P0003", "P0004", "P0001")] == [
+        ("P0003", 1, False),
+        ("P0004", 2, False),
+        ("P0001", 3, True),
+    ]
+
+
+@pytest.mark.parametrize("n", [0, 1])
+def test_the_packet_mentions_published_ideas_only_when_there_are_some(tmp_path: Path, n: int) -> None:
+    out = tmp_path / "packet"
+    plants = load_plants(n, "en", random.Random(3))
+    pack(_eligible(5), plants, top=5, controls=0, seed=11, lang="en", out=out, month="2026-12")
+    assert ("published ideas" in (out / "packet.md").read_text(encoding="utf-8")) is bool(n)
