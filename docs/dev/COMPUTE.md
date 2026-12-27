@@ -634,18 +634,19 @@ selected → 422 `repro.nothing_to_export`.
   or a `.git/` (`script_not_shared` → `not_shared`; letter case and Unicode look-alikes do not matter, and a folder
   that `data/` or another private folder links to is private under its own name too). A file is never included when
   any part of its path inside the workspace starts with `.`, whatever its hash (`hidden_file`; `.env`, `.aws/` hold
-  secrets). Both rules hold for everything the path passes, link by link, for a folder that a hidden
-  name links to (`.aws -> keys`, `.git -> store`), and for the experiment's own locks. A hard link is never packed
-  (`link`): the same file may be a data file or lie outside the workspace. A path `check_relative_path` refuses is a
+  secrets). Both rules hold for everything the path passes, link by link, and for the experiment's own locks. A hard
+  link is never packed (`link`): the same file may be a data file or lie outside the workspace. A file that is not the
+  run's own must have a name locks go by (`looks_like_env_lock`: the known names, `*.lock`, `*.freeze`, `*-lock.txt`,
+  `requirements*.txt`, `environment*.yml` …), whatever its hash, else it is `not_a_lock`: `run.json` may come from
+  anyone and must not be able to name `keys/credentials` or a data file. A path `check_relative_path` refuses is a
   problem `runs/<R>: <path>` (control characters and backticks replaced by `?`, cut to 200 characters):
   `outside_workspace` when it is absolute, starts with `~`, a backslash or a drive letter, or has a `..` part, else
   `unreadable`.
-  A readable lock whose hash equals the recorded one is `match`, whatever its name. Without a match among the
+  A readable lock whose hash equals the recorded one is `match`. Without a match among the
   candidates, the lock found for another run or an experiment's own lock with the recorded hash is `match` too.
   This is decided once all runs are known, so the order of the runs does not matter. Otherwise the first readable candidate that has a known
   lock name (`is_env_lock_name`) or is a file of the run itself is included: `differs` when a hash was
-  recorded, else `not_recorded` (included but unchecked). So a file outside the run folder is included only
-  when its SHA-256 is the recorded one or its name is a known lock name. Nothing to include: `missing`, and
+  recorded, else `not_recorded` (included but unchecked). Nothing to include: `missing`, and
   only the **first** problem of the run is listed in `excluded`.
 * `data/` — `MANIFEST.sha256`, `DATASHEET.md` and `datasets.json` (the registry). **Never the data files**
   (licences, size): the manifest says which files a run needs.

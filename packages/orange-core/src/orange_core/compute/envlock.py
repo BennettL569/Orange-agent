@@ -16,6 +16,7 @@ __all__ = [
     "LOCK_NAMES",
     "is_env_lock_name",
     "is_pinned_requirements",
+    "looks_like_env_lock",
 ]
 
 #: Files that always pin a whole environment.
@@ -33,6 +34,14 @@ LOCK_NAMES = (
 )
 #: Files that describe an environment but need not pin it.
 ENVIRONMENT_NAMES = ("requirements.txt", "environment.yml", "environment.yaml")
+
+#: Other names a lock goes by: ``cpu.lock``, ``conda-linux-64.lock``, ``gpu-lock.txt``,
+#: ``requirements-dev.txt``, ``environment_cuda.yml``, ``deps.freeze``.
+_LOCK_LIKE_RE = re.compile(
+    r".+\.(?:lock|freeze)|(?:.*[._-])?lock\.(?:txt|ya?ml|json|toml)|(?:.*[._-])?requirements(?![a-z]).*\.txt"
+    r"|(?:.*[._-])?environment(?![a-z]).*\.ya?ml|pylock\..+\.toml",
+    re.IGNORECASE,
+)
 
 _COMMENT_RE = re.compile(r"(^|\s+)#.*$")
 #: ``--hash=…`` options count only at the end of a requirement (where pip reads them).
@@ -58,6 +67,11 @@ _URL_PINNED_RE = re.compile(
 def is_env_lock_name(name: str) -> bool:
     """True when ``name`` is exactly one of the known lock or environment file names."""
     return name in LOCK_NAMES or name in ENVIRONMENT_NAMES
+
+
+def looks_like_env_lock(name: str) -> bool:
+    """True when ``name`` is a known name or one of the usual variants of it."""
+    return is_env_lock_name(name) or _LOCK_LIKE_RE.fullmatch(name) is not None
 
 
 def _line_pinned(line: str) -> bool:

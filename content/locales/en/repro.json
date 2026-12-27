@@ -58,5 +58,6 @@
   "repro.readme.reason_failed": "no snapshot: git failed",
   "repro.readme.verify": "Check the files",
   "repro.readme.reason_not_shared": "never shared: Orange’s own files, fetched or uploaded papers, datasets or version history",
-  "repro.readme.reason_hidden_file": "a hidden file (it may hold secrets such as API keys)"
+  "repro.readme.reason_hidden_file": "a hidden file (it may hold secrets such as API keys)",
+  "repro.readme.reason_not_a_lock": "its name is not that of an environment lock"
 }

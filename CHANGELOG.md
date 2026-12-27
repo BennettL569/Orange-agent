@@ -25,8 +25,8 @@ All notable changes to Orange are listed here. The format follows
 - **Reproduction packages carry each run's lock**: found by the recorded hash or path, checked against the SHA-256,
   stored once per distinct hash (`env/<sha12>/`); the README names it and warns when it differs (`env_lock_differs`)
   or is not in it (`env_lock_missing`). Files in hidden folders (`.env`, `.aws/` …) and in folders that are never
-  shared are never included, whatever link or spelling leads there, and neither are hard links. The contract line
-  appears only when a contract exists.
+  shared are never included, whatever link or spelling leads there, and neither are hard links or, outside the run's
+  own files, files whose name is not that of a lock. The contract line appears only when a contract exists.
 - **Import records the environment lock**: when `run.json` names none and the folder holds exactly one lock
   (`uv.lock`, `pixi.lock`, `poetry.lock`, `conda-lock.yml`, `Manifest.toml` …, or a fully pinned `requirements.txt`),
   Orange records it and says so (`env_lock_detected`); what `run.json` says is never changed, and nothing is detected

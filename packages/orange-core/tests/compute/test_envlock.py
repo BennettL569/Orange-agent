@@ -77,3 +77,15 @@ def test_not_pinned_requirements(text: str) -> None:
 def test_env_lock_names() -> None:
     assert all(is_env_lock_name(name) for name in LOCK_NAMES + ENVIRONMENT_NAMES)
     assert not is_env_lock_name("env/uv.lock") and not is_env_lock_name("notes.txt")
+
+
+def test_names_a_lock_goes_by() -> None:
+    from orange_core.compute.envlock import LOCK_NAMES, looks_like_env_lock
+
+    for name in (*LOCK_NAMES, "requirements.txt", "environment.yml", "cpu.lock", "conda-linux-64.lock", "gpu-lock.txt",
+                 "requirements-dev.txt", "dev-requirements.txt", "requirements_cu121.txt", "environment_cuda.yaml",
+                 "deps.freeze", "pylock.dev.toml", "package-lock.json", "Requirements.TXT"):  # fmt: skip
+        assert looks_like_env_lock(name), name
+    for name in ("credentials", "config", "id_rsa", "patients.csv", "notes.txt", "secrets.json", "lock", ".lock",
+                 "block.txt", "keys.toml", "requirements.pdf", "token.yml", "uv.lock.bak"):  # fmt: skip
+        assert not looks_like_env_lock(name), name

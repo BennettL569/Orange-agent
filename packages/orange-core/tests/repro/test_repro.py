@@ -832,7 +832,7 @@ def test_lock_refusals(workspace: Workspace, tmp_path: Path, monkeypatch: pytest
 
     dangerous = b"NEVER-IN-PACKAGE\n"
     run: dict[str, Any] = {"exit_code": 0, "env_lock_sha256": SHA}  # a hash that matches nothing
-    expected: tuple[str, str] | None
+    expected: tuple[str, str]
     if case == "dotdot":
         (tmp_path / "outside.lock").write_bytes(dangerous)
         run["env_lock_path"] = "../outside.lock"
@@ -870,21 +870,16 @@ def test_lock_refusals(workspace: Workspace, tmp_path: Path, monkeypatch: pytest
         (workspace.root / "big.lock").write_bytes(dangerous)
         run["env_lock_path"] = "big.lock"
         expected = ("big.lock", "too_large")
-    else:  # notes.txt: a readable non-lock file is not pulled in; plain missing, nothing excluded
+    else:  # notes.txt: a readable file that is no lock is not pulled in, and the README says why
         (workspace.root / "notes.txt").write_bytes(dangerous)
         run["env_lock_path"] = "notes.txt"
-        expected = None
+        expected = ("notes.txt", "not_a_lock")
     rid = _lock_run(workspace, tmp_path, f"refuse-{case}", {}, run)
     pkg = build_repro(workspace, runs=[rid])
     r = pkg.manifest.runs[0]
     assert r.env_lock == "missing" and r.env_lock_file is None
     assert not any(data == dangerous for data in pkg.all_files().values())
-    if expected is None:
-        assert not any(e.item == "notes.txt" for e in pkg.manifest.excluded)
-    else:
-        assert (expected[0].format(rid=rid), expected[1]) in [
-            (e.item, e.reason) for e in pkg.manifest.excluded
-        ]
+    assert (expected[0].format(rid=rid), expected[1]) in [(e.item, e.reason) for e in pkg.manifest.excluded]
 
 
 @pytest.mark.parametrize("language", ["en", "zh-CN"])
@@ -1169,9 +1164,13 @@ def _lock_answer(workspace: Workspace, tmp_path: Path, path: str, data: bytes, *
         ({"data/sub": "../raw", "open": "data/sub"}, "raw/uv.lock", "open/uv.lock", "not_shared"),
         ({"references/pdf/sub": "../../pdfs", "open": "references/pdf/sub"}, "pdfs/uv.lock", "open/uv.lock", "not_shared"),
         ({".aws": "keys", "open": ".aws"}, "keys/uv.lock", "open/uv.lock", "hidden_file"),
-        # the folder a hidden name links to is private under its own name
-        ({".aws": "keys"}, "keys/uv.lock", "keys/uv.lock", "hidden_file"),
-        ({".git": "store"}, "store/config", "store/config", "not_shared"),
+        # a private folder under its own, visible name: only the file name tells
+        ({".git": "store"}, "store/config", "store/config", "not_a_lock"),
+        ({".aws": "keys"}, "keys/credentials", "keys/credentials", "not_a_lock"),
+        ({"sub/.aws": "../keys"}, "keys/credentials", "keys/credentials", "not_a_lock"),
+        ({".aws": "experiments/keys"}, "experiments/keys/id_rsa", "experiments/keys/id_rsa", "not_a_lock"),
+        ({"data/sub": "../extra"}, "extra/patients.csv", "extra/patients.csv", "not_a_lock"),
+        ({"data": "store", "store/sub": "../extra"}, "extra/patients.csv", "extra/patients.csv", "not_a_lock"),
         ({"loop": "loop2", "loop2": "loop"}, "x", "loop/uv.lock", None),
     ],
 )
@@ -1230,6 +1229,8 @@ def test_a_lock_in_a_shared_folder_of_the_workspace_is_included(
     exp = _exp_dir(workspace, rid)
     (exp / "env").symlink_to(workspace.root / "envs" / "base" if absolute else "../../envs/base")
     (workspace.root / ".latest").symlink_to(exp)
+    (workspace.root / ".active_env").symlink_to("envs/base")
+    (workspace.root / ".self").symlink_to(".")
     pkg = build_repro(workspace, runs=[rid])
     _assert_lock_in_package(pkg, rid, f"experiments/{exp.name.split('-')[0]}/env/uv.lock")
 

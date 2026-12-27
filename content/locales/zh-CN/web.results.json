@@ -230,5 +230,6 @@
   "web.results.repro.warning.code_failed": "运行 {run} 没有代码快照：git 执行失败。",
   "web.results.repro.warning.file_excluded": "未包含：{detail}。",
   "web.results.repro.reason.not_shared": "从不分享（内部文件、第三方论文或数据集）",
-  "web.results.repro.reason.hidden_file": "隐藏文件（可能含有 API 密钥等机密）"
+  "web.results.repro.reason.hidden_file": "隐藏文件（可能含有 API 密钥等机密）",
+  "web.results.repro.reason.not_a_lock": "文件名不像环境锁定文件"
 }

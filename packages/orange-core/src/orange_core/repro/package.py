@@ -61,7 +61,7 @@ from typing import IO, TYPE_CHECKING, Any
 
 from orange_core import __version__
 from orange_core.clock import utcnow
-from orange_core.compute.envlock import is_env_lock_name
+from orange_core.compute.envlock import is_env_lock_name, looks_like_env_lock
 from orange_core.compute.record import RunRecord
 from orange_core.compute.spec import check_relative_path
 from orange_core.datasets import DatasetService
@@ -687,7 +687,7 @@ class _Builder:
         """Experiment → lock SHA-256 → package path of the experiment's own copy."""
         self.run_locks: dict[str, _RunLock] = {}
         """Run id → what was found for its environment lock (decided in :meth:`finalize_locks`)."""
-        self._private_dirs: dict[tuple[int, int], str] | None = None
+        self._private_dirs: set[tuple[int, int]] | None = None
         self._snapshots: dict[tuple[str, str], tuple[str, _Member | None]] = {}
         """Code snapshot per (experiment, commit): several runs of one commit read git once."""
 
@@ -738,35 +738,17 @@ class _Builder:
         return member
 
     # --- runs -------------------------------------------------------------------------------------
-    def _private_ids(self) -> dict[tuple[int, int], str]:
-        """``(device, inode)`` → reason of the folders whose files are never packed. The identity decides,
-        not the spelling: a link ``data -> store`` or ``.aws -> keys`` makes ``store`` and ``keys``
-        private too, whatever name leads there."""
-        if self._private_dirs is not None:
-            return self._private_dirs
-        found: dict[tuple[int, int], str] = {}
-        experiments = self.root / "experiments"
-
-        def add(path: Path, reason: str) -> None:
-            with contextlib.suppress(OSError, RuntimeError):
-                info = path.stat()
-                if stat.S_ISDIR(info.st_mode):
-                    found.setdefault((info.st_dev, info.st_ino), reason)
-
-        for rel in ("data", ".orange", ".orange-cache", "references/pdf", "references/parsed"):
-            add(self.root / rel, "not_shared")
-        parents = [self.root]
-        with contextlib.suppress(OSError):
-            for exp in sorted(experiments.iterdir()):
-                parents += [exp, exp / "code"]
-        for parent in parents:
-            with contextlib.suppress(OSError, RuntimeError):
-                for entry in sorted(parent.iterdir()):
-                    # a hidden shortcut to an experiment or a run does not hide it
-                    if entry.name.startswith(".") and not (entry.is_symlink() and _inside(entry, experiments)):
-                        add(entry, "not_shared" if entry.name == ".git" else "hidden_file")
-        self._private_dirs = found
-        return found
+    def _private_ids(self) -> set[tuple[int, int]]:
+        """``(device, inode)`` of the folders whose files are never shared. The identity decides, not the
+        spelling: a link ``data -> store`` makes ``store`` private too, whatever name leads there."""
+        if self._private_dirs is None:
+            found = set()
+            for rel in ("data", ".orange", ".orange-cache", "references/pdf", "references/parsed"):
+                with contextlib.suppress(OSError, RuntimeError):
+                    info = (self.root / rel).stat()
+                    found.add((info.st_dev, info.st_ino))
+            self._private_dirs = found
+        return self._private_dirs
 
     def _passed(self, path: Path) -> list[Path] | None:
         """Every file and folder a lookup of ``path`` passes, link by link, relative to the workspace
@@ -821,9 +803,8 @@ class _Builder:
                 if rel.name.startswith("."):
                     return "hidden_file"
                 info = (self.root / rel).stat()
-                reason = self._private_ids().get((info.st_dev, info.st_ino))
-                if reason is not None:
-                    return reason
+                if (info.st_dev, info.st_ino) in self._private_ids():
+                    return "not_shared"
             return "link" if path.stat().st_nlink > 1 else None
         except (OSError, RuntimeError, ValueError):
             return "outside_workspace"
@@ -836,8 +817,9 @@ class _Builder:
         Looks where the run's ``env_lock_path`` points (run folder, the imported ``artifacts/`` name,
         experiment folder, workspace root), then at the run's files whose hash is the recorded one. The
         file with the recorded hash is taken; otherwise the first readable one that has a known lock name
-        or is a file of the run itself. So a file outside the run folder is included only when its SHA-256
-        is the recorded one or its name is a known lock name, and never one :meth:`lock_refusal` refuses."""
+        or is a file of the run itself. ``run.json`` may come from anyone, so a file that is not the run's
+        own counts only under a name locks go by (:func:`looks_like_env_lock`), whatever its hash:
+        ``keys/credentials`` or ``extra/patients.csv`` is never one. Nor is one :meth:`lock_refusal` refuses."""
         prov = record.provenance if record else None
         h = prov.env_lock_sha256 if prov else None
         p = prov.env_lock_path if prov else None
@@ -886,10 +868,14 @@ class _Builder:
             if refused is not None:
                 problems.append((shown(c), refused))
                 continue
+            own = _run_file_candidate(c, folder, run_files)
+            if not own and not looks_like_env_lock(c.name):
+                problems.append((shown(c), "not_a_lock"))
+                continue
             if h and sha == h:
                 out.found = _LockFile(c, sha, size)
                 return
-            if out.found is None and (is_env_lock_name(c.name) or _run_file_candidate(c, folder, run_files)):
+            if out.found is None and (own or is_env_lock_name(c.name)):
                 out.found = _LockFile(c, sha, size)
         out.problem = problems[0] if problems else None
 
@@ -1350,7 +1336,8 @@ def _warnings(manifest: ReproManifest) -> list[dict[str, str]]:
             out.append({"code": f"code_{run.code.snapshot}", "run": run.id})
     for ex in manifest.excluded:
         if ex.reason in (
-            "link", "outside_workspace", "too_large", "unreadable", "not_a_file", "not_shared", "hidden_file"
+            "link", "outside_workspace", "too_large", "unreadable", "not_a_file", "not_shared", "hidden_file",
+            "not_a_lock",
         ):
             out.append({"code": "file_excluded", "detail": f"{ex.item} ({ex.reason})"})
     return out

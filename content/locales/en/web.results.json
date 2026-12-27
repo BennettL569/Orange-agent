@@ -230,5 +230,6 @@
   "web.results.repro.warning.code_failed": "No code snapshot for run {run}: git failed.",
   "web.results.repro.warning.file_excluded": "Left out: {detail}.",
   "web.results.repro.reason.not_shared": "never shared (internal file, third-party paper or dataset)",
-  "web.results.repro.reason.hidden_file": "a hidden file (it may hold secrets such as API keys)"
+  "web.results.repro.reason.hidden_file": "a hidden file (it may hold secrets such as API keys)",
+  "web.results.repro.reason.not_a_lock": "its name is not that of an environment lock"
 }
