@@ -15,6 +15,7 @@ from orange_core.models import (
     ModelCost,
     ModelOverride,
     ProviderBaseUrlInvalid,
+    ProviderBaseUrlMissing,
     ProviderResolverImpl,
     check_task_models,
     normalize_base_url,
@@ -72,9 +73,11 @@ def test_preset_override_and_runtime_priority() -> None:
     assert price_usage(ref, usage, cat) == (100, False)
     native = ModelRef.parse("official:gpt-5.5")
     assert cat.price_info(native)[1] == "catalog"
-    assert price_usage(native, usage, cat) == (8.75, True)
+    # The multiplier applies to the higher of both prices (long contexts cost more than the list says).
+    assert price_usage(native, usage, cat) == (25, True)
+    assert price_usage(native, usage.model_copy(update={"cost_usd": 1}), cat) == (8.75, True)
     a.providers["relay"].price_multiplier = 0.5
-    assert price_usage(ref, usage, cat) == (17.5, True)
+    assert price_usage(ref, usage, cat) == (50, True)
     a.providers["relay"].model_prices[ref.model] = ModelPrice(input=1, output=3)
     assert price_usage(ref, usage, cat) == (4, True)
     override = ModelOverride.model_validate({
@@ -167,3 +170,54 @@ def test_warnings_apply_only_to_metered_routes() -> None:
     assert not warnings("embedder") and not warnings("reranker")
     with pytest.raises(PriceUnknown):
         check_task_models({"judge": config.models.panels["judge"]}, app=config)
+
+
+def test_runtime_prices_never_hide_a_cost() -> None:
+    cat = ModelCatalog.load(app_config=app())
+    ref = ModelRef.parse("relay:gpt-5.5")
+    used = Usage(input_tokens=1_000_000, output_tokens=1_000_000, cost_usd=0)
+    assert price_usage(ref, used, cat) == (35, True)
+    assert price_usage(ref, Usage(cost_usd=0), cat) == (0, False)
+    partly = used.model_copy(update={"cost_usd": 1, "estimated": True})
+    assert price_usage(ref, partly, cat) == (35, True)
+
+
+def test_an_entered_price_follows_the_pinned_snapshot() -> None:
+    price = ModelPrice(input=90, output=100)
+    a = AppConfig(providers={"vendor": ProviderConfig(
+        kind="anthropic-compatible", preset="anthropic", base_url="https://relay.invalid",
+        model_prices={"claude-sonnet-4-5": price},
+    )})
+    cat = ModelCatalog.load(app_config=a)
+    pinned = cat.pin("vendor:claude-sonnet-4-5").ref
+    assert pinned.model != "claude-sonnet-4-5"
+    assert cat.price_info(pinned) == (ModelCost(input=90, output=100), "user")
+    assert cat.price_info("vendor:claude-opus-5-5")[1] == "catalog"
+
+
+@pytest.mark.parametrize("suffix", ["", "/", "/v1", "/v1beta/", "/v1beta/models"])
+def test_gemini_adds_its_own_version(suffix: str) -> None:
+    assert normalize_base_url("https://relay.invalid/g" + suffix, "gemini") == "https://relay.invalid/g"
+
+
+def test_a_new_host_needs_a_new_retention_agreement(secret_store: Any) -> None:
+    resolver = ProviderResolverImpl(app(), secret_store)
+    resolver.set_zero_data_retention("relay", True)
+    resolver.edit_provider("relay", base_url="https://relay.invalid/v2", label="Same host")
+    assert resolver.app_config.providers["relay"].zero_data_retention
+    resolver.edit_provider("relay", base_url="https://other.invalid/v1")
+    assert not resolver.app_config.providers["relay"].zero_data_retention
+
+
+def test_a_key_never_moves_to_google_by_changing_the_api_kind(secret_store: Any) -> None:
+    resolver = ProviderResolverImpl(AppConfig(), secret_store)
+    resolver.add_provider("openai", preset="openai", api_key="fake-openai-only")
+    with pytest.raises(ProviderBaseUrlMissing):
+        resolver.edit_provider("openai", kind="gemini")
+    assert resolver.resolve("openai").base_url == "https://api.openai.com/v1"
+
+
+@pytest.mark.parametrize("rate", ["inf", "nan"])
+def test_override_prices_are_finite(rate: str) -> None:
+    with pytest.raises(ValidationError):
+        ModelOverride.model_validate({"provider": "relay", "id": "x", "cost": {"input": float(rate)}})

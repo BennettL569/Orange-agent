@@ -1092,3 +1092,15 @@ def test_relay_price_validation_and_version_hint(bare_server: FakeServer) -> Non
     })
     result = run_cli(["provider", "test", "rel"])
     assert result.exit_code == 1 and "https://rel.example/v1" in result.output
+
+
+def test_model_test_shows_the_status_and_missing_usage(bare_server: FakeServer) -> None:
+    bare_server.json("POST", "/providers/rel/test", {
+        "ok": False, "code": "connection.model_refused", "status": 503, "cost_usd": None, "usage_estimated": False,
+    })
+    refused = run_cli(["provider", "test", "rel", "--model", "m"])
+    assert refused.exit_code == 1 and "HTTP 503" in refused.output
+    bare_server.json("POST", "/providers/rel/test", {
+        "ok": True, "code": None, "latency_ms": 3, "cost_usd": 0.001, "usage_estimated": True,
+    })
+    assert t("cli.provider.test_usage_missing", "en")[:40] in run_cli(["provider", "test", "rel", "--model", "m"]).output

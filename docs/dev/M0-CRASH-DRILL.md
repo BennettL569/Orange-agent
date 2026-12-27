@@ -299,7 +299,8 @@ deduplication only ever applied to real second requests.
 * a marker without a charge means the earlier execution never returned. It is charged together with
   the next execution of the call, in one commit: `interrupted: true`, `cost_estimated: true`, the
   usage and cost of the execution that returned, `trace_id: null`;
-* calls that raise are still not charged (their marker is removed); a cancelled call (shutdown)
+* calls that raise were not charged at the time of this drill (their marker is removed). Since
+  2026-12-27 they are, with `failed: true`, when the error reports usage; a cancelled call (shutdown)
   keeps its marker and is charged as interrupted when its step runs again.
 
 `ChargeData` gained `attempt` / `interrupted`, written only when set; `BudgetService.record_charges`

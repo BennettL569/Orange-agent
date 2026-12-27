@@ -385,7 +385,9 @@ orange provider test relay-a --model gpt-5.5
 The connection test saves the model list. If it suggests adding `/v1`, run
 `orange provider edit relay-a --base-url https://a.example/v1` and test again.
 Omit `--refresh` to read the saved list. The `--model` test makes one short structured request
-outside the project budget. The relay may charge for it.
+outside the project budget. The relay may charge for it. The test tells you when a relay does not
+report token counts. Orange then estimates the cost from the text. It cannot count hidden reasoning,
+so the bill can be higher.
 
 Check prices against your bill. If the relay charges 1 CNY per listed USD, the multiplier is
 about 0.14 at 7.2 CNY/USD. An exact price overrides the multiplier. For example, to charge

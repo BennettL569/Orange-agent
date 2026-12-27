@@ -78,7 +78,7 @@ from typing import Any, Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from orange_core.config import AppConfig, BudgetSection, ProviderConfig
+from orange_core.config import AppConfig, BudgetSection, ModelPrice, ProviderConfig
 from orange_core.errors import PriceUnknown
 from orange_core.i18n import error_message
 from orange_core.models.errors import CatalogInvalid
@@ -158,10 +158,10 @@ class ModelCost(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    input: float | None = Field(default=None, ge=0)
-    output: float | None = Field(default=None, ge=0)
-    cache_read: float | None = Field(default=None, ge=0)
-    cache_write: float | None = Field(default=None, ge=0)
+    input: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    output: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    cache_read: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    cache_write: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
     def scaled(self, factor: float) -> ModelCost:
         if factor == 1:
@@ -272,10 +272,10 @@ class CatalogProvider(BaseModel):
 class _CostOverride(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    input: float | None = Field(default=None, ge=0)
-    output: float | None = Field(default=None, ge=0)
-    cache_read: float | None = Field(default=None, ge=0)
-    cache_write: float | None = Field(default=None, ge=0)
+    input: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    output: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    cache_read: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    cache_write: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
 
 class ModelOverride(BaseModel):
@@ -770,7 +770,7 @@ class ModelCatalog:
             info = self.lookup(ref)  # also merges partial overrides with the underlying price
             if info and info.cost:
                 return info.cost, "user"
-        if cfg and (price := cfg.model_prices.get(ref.model)) is not None:
+        if cfg and (price := self._entered_price(cfg, ref)) is not None:
             cost = ModelCost.model_validate(price.model_dump())
             return cost.scaled(1 / self._budget.usd_to_cny if price.currency == "CNY" else 1), "user"
         factor = cfg.price_multiplier if cfg and cfg.price_multiplier is not None else 1.0
@@ -788,9 +788,20 @@ class ModelCatalog:
             return ModelCost(input=0, output=0), "user"
         return None, "unknown"
 
-    def price_is_explicit(self, ref: ModelRef, source: PriceSource) -> bool:
-        cfg = self._providers.get(ref.provider)
-        return source == "user" or (cfg is not None and cfg.price_multiplier is not None)
+    def _entered_price(self, cfg: ProviderConfig, ref: ModelRef) -> ModelPrice | None:
+        """The price the user entered for ``ref``, also when they entered it for the alias that routing
+        replaced by this exact snapshot (``claude-sonnet-4-5`` → ``claude-sonnet-4-5-20250929``)."""
+        if (price := cfg.model_prices.get(ref.model)) is not None or self.preset_for(ref.provider) is None:
+            return price
+        for alias, entered in cfg.model_prices.items():
+            if self.pin(ModelRef(provider=ref.provider, model=alias)).ref.model == ref.model:
+                return entered
+        return None
+
+    def multiplier(self, provider: str) -> float | None:
+        """The price multiplier the user set for ``provider``."""
+        cfg = self._providers.get(provider)
+        return cfg.price_multiplier if cfg is not None else None
 
     def price_problem(self, ref: ModelRef, *, strict: bool = False) -> PriceUnknown | None:
         """Only configured providers are subject to the guard, except in a capped real baseline."""

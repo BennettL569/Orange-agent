@@ -214,7 +214,7 @@
         },
         "attempt": {
           "default": 0,
-          "description": "Earlier charged (or interrupted) executions of the same durable call (0 = the first; see the\nmodule docstring). Executions that failed are not charged and not counted.",
+          "description": "Earlier charged (or interrupted) executions of the same durable call (0 = the first; see the\nmodule docstring). Executions that failed before they used anything are not charged or counted.",
           "title": "Attempt",
           "type": "integer"
         },
@@ -270,6 +270,35 @@
           "default": null,
           "description": "AG-UI thread id of a chat turn (stage ``chat``).",
           "title": "Conversation Id"
+        },
+        "failed": {
+          "default": false,
+          "description": "The call raised an error after it had used tokens.",
+          "title": "Failed",
+          "type": "boolean"
+        },
+        "usage_estimated": {
+          "default": false,
+          "description": "The provider left token counts out; they were counted from the text.",
+          "title": "Usage Estimated",
+          "type": "boolean"
+        },
+        "usage_by_model": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Share of each model when more than one answered (see the module docstring).",
+          "title": "Usage By Model"
         }
       },
       "required": [

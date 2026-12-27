@@ -323,12 +323,12 @@ async def test_user_errors_outside_the_model_are_call_errors() -> None:
     runtime = function_model_runtime(lambda t: final({"label": "x", "score": 1}))
     call = make_call()
     refs = [call.model]
-    mapped = runtime._map_error(UserError("Processed history cannot be empty."), call, "trc_1", [], refs)
+    mapped = runtime._map_error(UserError("Processed history cannot be empty."), call, "trc_1", [], refs, {})
     assert type(mapped) is RuntimeFailure
     assert mapped.details["reason"] == "invalid_call" and mapped.details["trace_id"] == "trc_1"
     from_model = UserError("Set the `XYZ_API_KEY` environment variable")
     from_model._orange_from_model = True  # type: ignore[attr-defined]  # what _TaggedModel sets
-    assert type(runtime._map_error(from_model, call, "trc_1", [], refs)) is ModelUnavailable
+    assert type(runtime._map_error(from_model, call, "trc_1", [], refs, {})) is ModelUnavailable
 
 
 @pytest.mark.parametrize("allow_needs_input", [False, True])

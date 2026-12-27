@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -9,7 +10,6 @@ from typing import Any
 from orange_core.clock import format_ts, parse_ts, utcnow
 from orange_core.kb.files import atomic_write_text
 from orange_core.models import ModelCatalog, ModelCost
-from orange_core.models.errors import InvalidProviderId
 from orange_core.models.providers import PROVIDER_ID_RE
 from orange_core.paths import HomePaths
 from orange_core.runtime_api import ModelRef
@@ -40,9 +40,10 @@ def model_ids(data: Any) -> list[str] | None:
 
 
 def cache_path(home: Path, provider: str) -> Path:
-    if not PROVIDER_ID_RE.fullmatch(provider):
-        raise InvalidProviderId("invalid provider id", details={"provider": provider})
-    return HomePaths(home).cache / "provider-models" / f"{provider}.json"
+    # A hand-written config.toml may hold ids the forms refuse: their file is named by hash.
+    safe = PROVIDER_ID_RE.fullmatch(provider)
+    name = provider if safe else "sha256-" + hashlib.sha256(provider.encode()).hexdigest()[:32]
+    return HomePaths(home).cache / "provider-models" / f"{name}.json"
 
 
 class ModelList(BaseModel):
@@ -58,7 +59,7 @@ class ModelList(BaseModel):
             parse_ts(entry.fetched_at)
             if entry.base_url == base_url and model_ids({"data": entry.ids}) == entry.ids:
                 return entry
-        except (OSError, ValueError, InvalidProviderId):
+        except (OSError, ValueError):
             pass
         return None
 

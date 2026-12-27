@@ -10,7 +10,8 @@ Event types (all owned by this module)
          "served_model", "model_pinning", "model_release_date", "prompt_ref", "workspace_id",
          "point_id", "job_id", "stage", "card"?, "trace_id", "requests", "input_tokens",
          "output_tokens", "cache_read_tokens", "cache_write_tokens", "duration_s", "attempt"?,
-         "interrupted"?, "context"?, "params"?, "cached"?, "conversation_id"?}
+         "interrupted"?, "context"?, "params"?, "cached"?, "conversation_id"?, "failed"?,
+         "usage_estimated"?, "usage_by_model"?}
 
     ``card`` (only when set) names the card of an exploration round a call works on before the card
     is a point (``r<round>:<index>``: the cheap screen and the judges' pre-scores), so cost reports
@@ -38,6 +39,11 @@ Event types (all owned by this module)
 
     ``conversation_id`` (only for chat turns, stage ``chat``): the AG-UI thread id of the foreground
     conversation the model request belongs to.
+
+    ``failed`` (only when true): the call raised an error after it had used tokens; no result came of it.
+    ``usage_estimated`` (only when true): the provider left token counts out, Orange counted them from
+    the text. ``usage_by_model`` (only when more than one model of the chain answered): the share of each
+    model ref, priced separately; ``model`` is the one that answered last.
 
     ``cost_usd`` is the runtime-reported price, or — with ``cost_estimated=true`` — Orange's
     catalog price; ``None`` when no price is known (counted in ``unknown_cost_calls``, adds 0).
@@ -162,7 +168,7 @@ class ChargeData(BaseModel):
     duration_s: float | None = None
     attempt: int = 0
     """Earlier charged (or interrupted) executions of the same durable call (0 = the first; see the
-    module docstring). Executions that failed are not charged and not counted."""
+    module docstring). Executions that failed before they used anything are not charged or counted."""
     interrupted: bool = False
     """The execution never returned; its cost is an estimate (see the module docstring)."""
     context: dict[str, Any] | None = None
@@ -174,11 +180,17 @@ class ChargeData(BaseModel):
     """Served from the LLM request cache: nothing was sent, cost 0."""
     conversation_id: str | None = None
     """AG-UI thread id of a chat turn (stage ``chat``)."""
+    failed: bool = False
+    """The call raised an error after it had used tokens."""
+    usage_estimated: bool = False
+    """The provider left token counts out; they were counted from the text."""
+    usage_by_model: dict[str, dict[str, Any]] | None = None
+    """Share of each model when more than one answered (see the module docstring)."""
 
     def event_data(self) -> dict[str, Any]:
         """``data`` of the ``budget.charged`` event: ``card`` / ``attempt`` / ``interrupted`` /
-        ``context`` / ``params`` / ``cached`` / ``conversation_id`` only when set, so ordinary ledger
-        lines keep their shape."""
+        ``context`` / ``params`` / ``cached`` / ``conversation_id`` / ``failed`` / ``usage_estimated`` /
+        ``usage_by_model`` only when set, so ordinary ledger lines keep their shape."""
         data = self.model_dump(mode="json")
         if self.context is None:
             data.pop("context", None)
@@ -194,6 +206,9 @@ class ChargeData(BaseModel):
             data.pop("cached", None)
         if self.conversation_id is None:
             data.pop("conversation_id", None)
+        for name in ("failed", "usage_estimated", "usage_by_model"):
+            if not data[name]:
+                del data[name]
         return data
 
 

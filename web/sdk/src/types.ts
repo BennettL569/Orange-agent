@@ -2979,6 +2979,8 @@ export interface ConnectionTestResult {
   model_count?: number;
   suggested_base_url?: string;
   cost_usd?: number | null;
+  /** The service left token counts out, so `cost_usd` is an estimate from the text. */
+  usage_estimated?: boolean;
   ok: boolean;
   latency_ms?: number | null;
   message?: string | null;

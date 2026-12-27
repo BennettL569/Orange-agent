@@ -738,14 +738,17 @@ def _render_test(state: AppState, target: str, result: dict[str, Any]) -> None:
         code = result.get("code")
         detail = str(result.get("message") or "")
         if isinstance(code, str) and code:
-            if code == "connection.base_url_needs_version":
-                detail = msg(f"errors.{code}", suggested_base_url=result["suggested_base_url"])
+            if code in ("connection.base_url_needs_version", "connection.model_refused"):
+                values = {key: result[key] for key in ("suggested_base_url", "status") if key in result}
+                detail = msg(f"errors.{code}", **values)
             elif not code.startswith("models."):
                 detail = label(f"errors.{code}", detail or code)
         state.text(msg("cli.test.failed", id=target, message=detail or "—"), style="bold red")
     if "cost_usd" in result:
         cost = result["cost_usd"]
         state.text(msg("cli.provider.test_cost", amount=f"{cost:.8g}" if cost is not None else "—"))
+    if result.get("usage_estimated"):
+        state.text(msg("cli.provider.test_usage_missing"), style="yellow")
 
 
 @provider_app.command("test", cls=LocalizedCommand)

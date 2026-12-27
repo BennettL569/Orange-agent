@@ -1687,5 +1687,6 @@
   "cli.provider.refresh_hint": "Fetch the latest list with orange provider models {id} --refresh.",
   "cli.provider.price_cleared": "Cleared the custom price for {ref}.",
   "cli.provider.price_set": "Saved the custom price for {ref}.",
-  "cli.provider.test_cost": "Test cost (USD) {amount}"
+  "cli.provider.test_cost": "Test cost (USD) {amount}",
+  "cli.provider.test_usage_missing": "The service does not report how many tokens a request used. Orange estimates them from the text, so the recorded cost can differ from your bill."
 }

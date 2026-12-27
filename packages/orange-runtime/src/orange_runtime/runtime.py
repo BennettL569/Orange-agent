@@ -46,17 +46,20 @@ Mistakes in the call's own configuration are :class:`RuntimeFailure`, never :cla
 ``reserved_tool_name`` / ``duplicate_tool_name``), a tool whose signature has no schema, an
 ``output_type`` pydantic cannot describe as JSON schema, ... - always with ``details["trace_id"]``.
 
-Every raised error carries ``details["trace_id"]`` and, when any model request completed,
-``details["usage"]`` (a ``Usage`` dump) so the budget ledger can charge failed calls too.
+Every raised error carries ``details["trace_id"]`` and, when any model request completed or was sent
+and its answer lost, ``details["usage"]`` (a ``Usage`` dump) and ``details["usage_by_model"]`` (the same
+per model ref): the budget ledger charges failed calls too. Token counts a provider leaves out are
+estimated (:mod:`orange_runtime.usage`).
 ``asyncio.CancelledError`` (the awaiting task was cancelled) always propagates untouched.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import asynccontextmanager
 from importlib import metadata as importlib_metadata
 from typing import Any, TypeVar
@@ -95,17 +98,18 @@ from pydantic_ai import (
     capture_run_messages,
 )
 from pydantic_ai.messages import ModelMessage, ModelResponse
-from pydantic_ai.models import Model
+from pydantic_ai.models import Model, ModelRequestParameters
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
-from pydantic_ai.usage import RunUsage
+from pydantic_ai.usage import RequestUsage, RunUsage
 
 from orange_runtime import __version__ as _orange_runtime_version
 from orange_runtime.errors import UsageLimitReached, api_error_summary, is_transient_api_error
 from orange_runtime.limits import ProviderLimiterRegistry, rate_limited
 from orange_runtime.models import ModelCache, ModelFactory, build_model
 from orange_runtime.tools import DEFAULT_TOOL_RETRIES, tool_from_spec
+from orange_runtime.usage import request_usage, unanswered_usage
 
 __all__ = [
     "NEEDS_INPUT_TOOL",
@@ -177,10 +181,26 @@ def usage_from_messages(messages: Sequence[ModelMessage]) -> Usage:
 
 
 class _ServedBy:
-    """Records which configured model answered (per call; shared by the call's model wrappers)."""
+    """Records which configured model answered and what each one used (per call; shared by the call's
+    model wrappers)."""
 
     def __init__(self) -> None:
         self.ref: ModelRef | None = None
+        self._requests: list[tuple[str, Usage, RequestUsage | None]] = []
+
+    def add(self, ref: ModelRef, usage: Usage, reported: RequestUsage | None = None) -> None:
+        self._requests.append((ref.ref, usage, reported))
+
+    def by_model(self) -> dict[str, Usage]:
+        """Usage per model ref (empty when nothing was sent), the model of the last request at the end."""
+        parts: dict[str, Usage] = {}
+        for ref, usage, reported in self._requests:
+            # pydantic-ai prices a response only after the model returned it.
+            cost = reported.cost if reported is not None and not usage.estimated else None
+            if cost is not None:
+                usage = usage.model_copy(update={"cost_usd": float(cost)})
+            parts[ref] = parts.pop(ref, Usage()) + usage
+        return parts
 
 
 def _flag_model_error(exc: UserError) -> None:
@@ -204,13 +224,29 @@ class _TaggedModel(WrapperModel):
         self.orange_ref = ref
         self.orange_served = served
 
-    async def request(self, *args: Any, **kwargs: Any) -> ModelResponse:
+    async def request(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> ModelResponse:
         try:
-            response = await self.wrapped.request(*args, **kwargs)
+            response = await self.wrapped.request(messages, model_settings, model_request_parameters)
         except UserError as exc:
             _flag_model_error(exc)
             raise
+        except (asyncio.CancelledError, UnexpectedModelBehavior):
+            # Sent, and billed by most providers, but the answer is lost: timeout, stop, unreadable reply.
+            self.orange_served.add(self.orange_ref, unanswered_usage(messages, model_request_parameters))
+            raise
         self.orange_served.ref = self.orange_ref
+        self.orange_served.add(
+            self.orange_ref,
+            request_usage(
+                response.usage, messages=messages, params=model_request_parameters, response=response
+            ),
+            response.usage,
+        )
         return response
 
     def prepare_request(self, *args: Any, **kwargs: Any) -> Any:
@@ -312,7 +348,7 @@ class PydanticAIRuntime:
                     metadata={"orange_trace_id": trace_id, "role": call.role, "prompt_ref": call.prompt_ref},
                 )
         except BaseException as exc:
-            mapped = self._map_error(exc, call, trace_id, messages, refs)
+            mapped = self._map_error(exc, call, trace_id, messages, refs, served.by_model())
             if mapped is exc:
                 raise
             raise mapped from exc
@@ -324,6 +360,7 @@ class PydanticAIRuntime:
                 if not tokens:
                     self._active.pop(trace_id, None)
 
+        by_model = served.by_model()
         output: Any = result.output
         needs_input: NeedsInput | None = None
         if isinstance(output, NeedsInput) and not _is_needs_input_type(call.output_type):
@@ -331,7 +368,8 @@ class PydanticAIRuntime:
         return AgentResult[call.output_type](  # type: ignore[name-defined]
             output=output,
             needs_input=needs_input,
-            usage=map_usage(result.usage),
+            usage=sum(by_model.values(), Usage()) if by_model else map_usage(result.usage),
+            usage_by_model=by_model if len(by_model) > 1 else {},
             model=served.ref or refs[0],
             prompt_ref=call.prompt_ref,
             trace_id=trace_id,
@@ -378,7 +416,9 @@ class PydanticAIRuntime:
                 continue
             try:
                 provider = self.resolver.resolve(ref.provider)
-                base = rate_limited(self.models.get(ref, provider), provider, self.limiters)
+                # Inside the limiter: a call stopped while it waits for a slot has sent nothing.
+                tagged = _TaggedModel(self.models.get(ref, provider), ref, served)
+                base = rate_limited(tagged, provider, self.limiters)
             except ModelUnavailable as exc:
                 problems.append({"model": ref.ref, "code": exc.code, "message": redact(exc.message)})
                 log.warning("model %s unavailable for role %s: %s", ref.ref, call.role, redact(exc.message))
@@ -388,7 +428,7 @@ class PydanticAIRuntime:
                     {"model": ref.ref, "code": ModelUnavailable.code, "message": redact(str(exc))}
                 )
                 continue
-            models.append(_TaggedModel(base, ref, served))
+            models.append(base)
             refs.append(ref)
         if not models:
             raise ModelUnavailable(
@@ -465,18 +505,27 @@ class PydanticAIRuntime:
         trace_id: str,
         messages: Sequence[ModelMessage],
         refs: list[ModelRef],
+        by_model: Mapping[str, Usage],
     ) -> BaseException:
         """The Orange error to raise for ``exc`` (``exc`` itself when it must propagate unchanged)."""
         if not isinstance(exc, Exception):  # CancelledError, KeyboardInterrupt, SystemExit
             return exc
-        usage = _failure_usage(exc, messages)
+        usage = sum(by_model.values(), Usage()) if by_model else _failure_usage(exc, messages)
         details: dict[str, Any] = {"trace_id": trace_id, "role": call.role, "models": [r.ref for r in refs]}
+        spent: dict[str, Any] = {}
         if usage is not None:
-            details["usage"] = usage.model_dump()
+            spent["usage"] = usage.model_dump()
+        if by_model:
+            spent["usage_by_model"] = {ref: part.model_dump() for ref, part in by_model.items()}
         if isinstance(exc, OrangeError):
             for key, value in details.items():
                 exc.details.setdefault(key, value)
+            # A tool may pass on the error of a call of its own, which was charged there: never twice.
+            for key in ("usage", "usage_by_model"):
+                exc.details.pop(key, None)
+            exc.details.update(spent)
             return exc
+        details.update(spent)
         if isinstance(exc, RunTimedOut):
             return AgentTimeout(
                 f"agent call for role {call.role!r} timed out after {call.timeout_s:g}s", details=details

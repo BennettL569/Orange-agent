@@ -83,7 +83,9 @@ cache rates are finite and nonnegative per million tokens. Currency defaults to 
 `kind` cannot be cleared. Clear `base_url` only if the provider has a default endpoint.
 Use `null` for the default label, region or multiplier. `model_prices` replaces the whole
 map, and `null` or `{}` clears it. Keep unrelated entries when editing one price.
-Changing the host invalidates the old self-hosting confirmation.
+Changing the host invalidates the old self-hosting confirmation and clears `zero_data_retention`.
+The stored key and headers stay and go to the new address. A Gemini base URL is saved without its
+`/v1beta`, which the SDK adds.
 
 ```json
 {
@@ -199,20 +201,28 @@ Use `errors.connection.not_an_api` or `errors.connection.base_url_needs_version`
 {"model": "claude-sonnet-4-5"}
 ```
 
-This makes a real structured call with a 60-second deadline, 128 output tokens and no project
-tools or budget. The cost can be null. A successful response and two failure examples follow.
+This makes a real structured call with a 60-second deadline, up to 2,048 output tokens (reasoning
+models think first) and no project tools or budget. The cost can be null. `usage_estimated` is true
+when the service left token counts out and Orange counted them from the text. A refused request
+carries the upstream `status`: `connection.auth_failed` (401, 403), `connection.rate_limited` (429),
+`connection.no_credit` (402 or exhausted credit) or `connection.model_refused` (anything else, for
+example an unknown model). A successful response and failure examples follow.
 The test route returns HTTP 200 for diagnostic failures.
 
 ```json
-{"provider": "alpha", "ok": true, "code": null, "message": null, "latency_ms": 210, "cost_usd": 0.00225}
+{"provider": "alpha", "ok": true, "code": null, "message": null, "latency_ms": 210, "cost_usd": 0.00225, "usage_estimated": false}
 ```
 
 ```json
-{"provider": "alpha", "ok": false, "code": "runtime.output_invalid", "message": "The AI model returned output in an unexpected format.", "latency_ms": 4, "cost_usd": null}
+{"provider": "alpha", "ok": false, "code": "runtime.output_invalid", "message": "The AI model returned output in an unexpected format.", "latency_ms": 4, "cost_usd": 0.00225, "usage_estimated": false}
 ```
 
 ```json
-{"provider": "alpha", "ok": false, "code": "connection.auth_failed", "message": "The service rejected the API key.", "latency_ms": 3, "cost_usd": null}
+{"provider": "alpha", "ok": false, "code": "connection.auth_failed", "message": "The service rejected the API key.", "latency_ms": 3, "cost_usd": null, "usage_estimated": false, "status": 401}
+```
+
+```json
+{"provider": "alpha", "ok": false, "code": "connection.model_refused", "message": "The service answered HTTP 503 for this model. Check that it offers this model and that your account has credit.", "latency_ms": 3, "cost_usd": null, "usage_estimated": false, "status": 503}
 ```
 
 ## Discovery and prices
@@ -283,7 +293,8 @@ A failed upstream refresh preserves the previous cache and returns HTTP 502 with
 }
 ```
 
-`GET /models?provider=alpha` includes cached IDs for configured providers without a preset.
+`GET /models?provider=alpha` includes cached IDs for configured providers without a preset, and for every
+configured provider the IDs in its `model_prices`.
 All rows have `price_source`. Valid sources in both routes are `user`, `catalog`, `reference`,
 `local` and `unknown`. Rates are effective USD per million tokens. A null cache rate uses the input
 rate. Local component rows retain `component`, `installed` and `dimensions`.

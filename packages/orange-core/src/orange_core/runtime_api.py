@@ -162,6 +162,8 @@ class Usage(BaseModel):
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     cost_usd: float | None = None  # None when the price is unknown
+    estimated: bool = False
+    """Some tokens were counted from the text because the provider did not report them."""
 
     def __add__(self, other: Usage) -> Usage:
         cost = None if self.cost_usd is None and other.cost_usd is None else (self.cost_usd or 0) + (other.cost_usd or 0)
@@ -172,6 +174,7 @@ class Usage(BaseModel):
             cache_read_tokens=self.cache_read_tokens + other.cache_read_tokens,
             cache_write_tokens=self.cache_write_tokens + other.cache_write_tokens,
             cost_usd=cost,
+            estimated=self.estimated or other.estimated,
         )
 
 
@@ -215,6 +218,9 @@ class AgentResult(BaseModel, Generic[T]):
     cached: bool = False
     """The answer was served from the LLM request cache (:mod:`orange_core.llm_cache`): nothing was
     sent to a provider, ``usage`` is zero and the ledger records the call with ``cached=true``."""
+    usage_by_model: dict[str, Usage] = Field(default_factory=dict)
+    """``usage`` per model ref, only when more than one model of the chain answered requests of this call
+    (a fallback took over halfway): each part is priced with its own model."""
 
     def require_output(self) -> T:
         if self.output is None:

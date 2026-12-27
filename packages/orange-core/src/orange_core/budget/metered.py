@@ -16,7 +16,7 @@ For every call:
    ``None`` (unknown price; counted, adds 0, logged as a warning). The catalog is loaded by
    default (bundled snapshot + ``~/.orange/models.toml``, bound to ``~/.orange/config.toml``
    providers), because some runtimes never report prices (genai-prices has no Qwen / DashScope
-   prices);
+   prices). When a fallback took over during the call, each model's share has its own price;
 4. pin the served model id (:meth:`~orange_core.models.catalog.ModelCatalog.pin`): the ledger
    records the exact snapshot id plus ``model_pinning`` / ``model_release_date`` (plan §5.9);
 5. record the call parameters (``params``: temperature, max_output_tokens, max_requests, timeout_s,
@@ -57,8 +57,10 @@ A marker left by a call that is never executed again (its job was cancelled) is 
 The result is returned unchanged. A call that pushes a scope over its limit is **not** turned into
 an error after the fact (the answer was paid for); the *next* pre-check fails instead.
 
-Calls that raise inside the inner runtime are not charged: the contract gives no usage for them
-(their marker is removed). Cancellation (``asyncio.CancelledError``, e.g. a server shutdown) keeps the
+Calls that raise inside the inner runtime are charged when the error says what they used
+(``details["usage"]``, ``details["usage_by_model"]``: an answer that never fitted its schema, a timeout
+halfway): ``failed=true``, one execution like any other. Without usage nothing was spent: no charge, and
+the marker is removed. Cancellation (``asyncio.CancelledError``, e.g. a server shutdown) keeps the
 marker: the request may have been sent, and the recovered step charges it as interrupted.
 
 Blocking work (file lock, ``fsync``) runs in a worker thread so the event loop stays responsive,
@@ -74,7 +76,7 @@ import json
 import logging
 import math
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
@@ -84,8 +86,8 @@ from pydantic import BaseModel
 from orange_core.budget.events import ChargeData
 from orange_core.budget.service import BudgetService, InvalidBudgetAmount
 from orange_core.config import AppConfig, ConfigError, load_app_config
-from orange_core.errors import ReadOnlyWorkspace
-from orange_core.events import Actor, Event
+from orange_core.errors import OrangeError, ReadOnlyWorkspace
+from orange_core.events import Actor
 from orange_core.models.catalog import ModelCatalog, Pinning, PinResult
 from orange_core.models.errors import CatalogInvalid
 from orange_core.runtime_api import AgentCall, AgentResult, AgentRuntime, CallAttribution, ModelRef, Usage
@@ -105,6 +107,7 @@ __all__ = [
     "default_catalog",
     "parse_estimate",
     "pin_model",
+    "price_parts",
     "price_result",
     "price_usage",
     "warn_unknown_price",
@@ -125,19 +128,46 @@ INFLIGHT_DIR = "budget-inflight"
 
 
 def price_usage(served: ModelRef, usage: Usage, catalog: ModelCatalog | None) -> tuple[float | None, bool]:
-    """User prices beat runtime estimates. Otherwise prefer the runtime over list prices."""
-    if catalog is not None:
-        rates, source = catalog.price_info(served)
-        if rates and (usage.cost_usd is None or catalog.price_is_explicit(served, source)):
-            price = rates.price_usd(usage)
-            if price is not None:
-                return price, True
-    return usage.cost_usd, False
+    """``(cost_usd, estimated)`` of ``usage``. The user's own price beats everything. A multiplier applies
+    to the list price or to the runtime's price, whichever is higher (the runtime knows the surcharge for
+    long contexts). Otherwise the runtime's price wins, unless it says that used tokens were free while
+    the list has a price."""
+    reported = usage.cost_usd
+    if catalog is None:
+        return reported, False
+    rates, source = catalog.price_info(served)
+    listed = rates.price_usd(usage) if rates else None
+    if listed is None:
+        return reported, False
+    if source == "user" or reported is None:
+        return listed, True
+    if usage.estimated:  # the reported price leaves out the requests without token counts
+        return max(listed, reported), True
+    factor = catalog.multiplier(served.provider)
+    if factor is not None:
+        return max(listed, reported * factor), True
+    if reported == 0 and listed > 0:
+        return listed, True
+    return reported, False
+
+
+def price_parts(
+    served: ModelRef, usage: Usage, by_model: Mapping[str, Usage], catalog: ModelCatalog | None
+) -> tuple[float | None, bool]:
+    """:func:`price_usage` of a call that several models may have answered (``by_model``). A share without a
+    known price adds nothing, and the sum counts as estimated."""
+    if not by_model:
+        return price_usage(served, usage, catalog)
+    prices = [price_usage(ModelRef.parse(ref), part, catalog) for ref, part in by_model.items()]
+    known = [cost for cost, _ in prices if cost is not None]
+    if not known:
+        return None, False
+    return sum(known), len(known) < len(prices) or any(estimated for _, estimated in prices)
 
 
 def price_result(result: AgentResult[Any], catalog: ModelCatalog | None) -> tuple[float | None, bool]:
     """``(cost_usd, estimated)`` for a finished call, using the ledger pricing rules."""
-    return price_usage(result.model, result.usage, catalog)
+    return price_parts(result.model, result.usage, result.usage_by_model, catalog)
 
 
 def clean_params(params: dict[str, Any]) -> dict[str, Any]:
@@ -188,12 +218,15 @@ def build_charge(
     params: dict[str, Any] | None = None,
     cached: bool = False,
     conversation_id: str | None = None,
+    usage_by_model: Mapping[str, Usage] | None = None,
+    failed: bool = False,
 ) -> ChargeData:
     """The ``budget.charged`` payload of one finished model call: the model pinned to its exact
     snapshot, priced by the runtime or the catalog, with its call parameters and the provenance of the
     briefing and skills added to its instructions (``context``). Shared by
     :class:`MeteredRuntime` and the chat's :class:`~orange_core.budget.meter.RequestMeter`."""
-    cost, estimated = price_usage(served, usage, catalog)
+    parts = usage_by_model or {}
+    cost, estimated = price_parts(served, usage, parts, catalog)
     pin = pin_model(catalog, served)
     recorded = pin.ref if pin is not None else served
     if pin is not None and pin.pinning is Pinning.UNPINNED:
@@ -224,6 +257,11 @@ def build_charge(
         params=params,
         cached=cached,
         conversation_id=conversation_id,
+        failed=failed,
+        usage_estimated=usage.estimated,
+        usage_by_model={
+            ref: part.model_dump(exclude_defaults=True) for ref, part in parts.items()
+        } if len(parts) > 1 else None,
     )
 
 
@@ -414,18 +452,16 @@ class MeteredRuntime:
         estimate = parse_estimate(call.metadata.get(ESTIMATE_KEY))
         await self._offload(self.budget.check_call, call.attribution, estimate)
         key = charge_idem(call)
-        if key is None:
-            result = await self.inner.run(call)
-            await self._offload(self._charge, call, result)
-            return result
-        execution = await self._offload(self._begin, key)
+        execution = await self._offload(self._begin, key) if key is not None else None
         try:
             result = await self.inner.run(call)
-        except Exception:
-            # not charged (no usage); executions that were interrupted earlier stay pending
-            await self._offload(self._abandon, execution)
+        except Exception as exc:
+            try:
+                await self._offload(self._settle_failure, call, exc, execution)
+            except Exception:  # the caller needs the reason the call failed, not this one
+                log.exception("cannot charge the failed call of role %s", call.role)
             raise
-        await self._offload(self._settle, call, result, execution)
+        await self._offload(self._settle, call, self.charge_data(call, result), execution)
         return result
 
     # --- executions (module docstring) -----------------------------------------------------------
@@ -453,14 +489,25 @@ class MeteredRuntime:
         else:
             self._inflight.clear(execution.key)
 
-    def _settle(self, call: AgentCall[Any], result: AgentResult[Any], execution: _Execution) -> None:
-        data = self.charge_data(call, result)
+    def _settle_failure(self, call: AgentCall[Any], exc: Exception, execution: _Execution | None) -> None:
+        data = self.failure_data(call, exc)
+        if data is not None:
+            self._settle(call, data, execution)
+        elif execution is not None:  # nothing spent; executions interrupted earlier stay pending
+            self._abandon(execution)
+
+    def _settle(self, call: AgentCall[Any], data: ChargeData, execution: _Execution | None) -> None:
+        if execution is None:
+            self.budget.record_charge(data, actor=Actor.agent(call.role), idem=None)
+            warn_unknown_price(data)
+            return
         entries: list[tuple[ChargeData, str | None]] = [
             (
                 data.model_copy(
                     update={
                         "attempt": n,
                         "interrupted": True,
+                        "failed": False,
                         "cost_estimated": True,
                         "trace_id": None,
                         "duration_s": None,
@@ -499,10 +546,35 @@ class MeteredRuntime:
             context=_context(result),
             params=_params(call, result),
             cached=result.cached,
+            usage_by_model=result.usage_by_model,
         )
 
-    def _charge(self, call: AgentCall[Any], result: AgentResult[Any]) -> Event:
-        data = self.charge_data(call, result)
-        event = self.budget.record_charge(data, actor=Actor.agent(call.role), idem=charge_idem(call))
-        warn_unknown_price(data)
-        return event
+    def failure_data(self, call: AgentCall[Any], exc: Exception) -> ChargeData | None:
+        """The ``budget.charged`` payload of a call that raised ``exc``, ``None`` when it used nothing."""
+        details = exc.details if isinstance(exc, OrangeError) else {}
+        try:
+            parts = {
+                str(ref): Usage.model_validate(part)
+                for ref, part in (details.get("usage_by_model") or {}).items()
+            }
+            usage = Usage.model_validate(details.get("usage") or {})
+            served = ModelRef.parse(list(parts)[-1]) if parts else call.model
+        except (AttributeError, TypeError, ValueError):
+            log.warning("ignoring malformed usage of a failed call of role %s", call.role)
+            return None
+        if not (usage.input_tokens or usage.output_tokens or usage.cost_usd):
+            return None
+        trace_id = details.get("trace_id")
+        return build_charge(
+            catalog=self.catalog,
+            role=call.role,
+            attribution=call.attribution,
+            requested=call.model,
+            served=served,
+            usage=usage,
+            prompt_ref=call.prompt_ref,
+            trace_id=trace_id if isinstance(trace_id, str) else None,
+            params=call_params(call),
+            usage_by_model=parts,
+            failed=True,
+        )

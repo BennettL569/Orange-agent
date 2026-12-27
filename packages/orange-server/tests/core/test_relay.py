@@ -18,7 +18,7 @@ from orange_core.errors import BudgetExceeded, PriceUnknown
 from orange_core.runtime_api import AgentCall, CallAttribution, ModelRef
 from orange_runtime.runtime import PydanticAIRuntime
 from orange_server.provider_models import MAX_BODY, cache_path, model_ids
-from orange_server.routes.providers import run_probe
+from orange_server.routes.providers import PROBE_OUTPUT_TOKENS, run_probe
 from pydantic import BaseModel
 
 ALIAS = "claude-sonnet-4-5"
@@ -166,7 +166,7 @@ def test_structured_model_probe_without_workspace(relay: Relay, api: Any) -> Non
     [(url, _, body)] = relay.calls
     assert url == "/alpha/v1/chat/completions" and body["model"] == ALIAS
     assert [item["function"]["name"] for item in body["tools"]] == ["final_result"]
-    assert body.get("max_tokens", body.get("max_completion_tokens")) == 128
+    assert body.get("max_tokens", body.get("max_completion_tokens")) == PROBE_OUTPUT_TOKENS
     assert api.post(path, {"model": "foo-1"}).json()["cost_usd"] is None
     assert api.post(path, {"model": "bad-output"}).json()["ok"] is False
     api.put("/api/providers/alpha/key", {"api_key": "fake-wrong-key"})
@@ -327,4 +327,108 @@ def test_anthropic_sdk_appends_version_once_and_never_follows_redirects(
     result = api.post(path, {"model": "claude-opus-5-5"}).json()
     assert result["ok"] and result["cost_usd"] == pytest.approx(0.003), (result, seen)
     assert not api.post(path, {"model": "redirect"}).json()["ok"]
-    assert seen == [("/anthropic/v1/messages", True, 128)] * 2
+    assert seen == [("/anthropic/v1/messages", True, PROBE_OUTPUT_TOKENS)] * 2
+
+
+def test_model_test_names_the_reason(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def send(self: Any, request: Any) -> Any:
+        status = json.loads(await request.aread())["model"]
+        body = {"error": {"message": f"no channel, key {KEYS['alpha']}", "code": "refused"}}
+        return httpx2.Response(int(status), json=body)
+
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", send)
+    api.post("/api/providers", {
+        "id": "alpha", "kind": "openai-compatible", "api_key": KEYS["alpha"], "base_url": "https://relay.invalid/v1",
+    })
+    for status, code in {
+        "503": "connection.model_refused", "404": "connection.model_refused", "429": "connection.rate_limited",
+        "402": "connection.no_credit", "403": "connection.auth_failed",
+    }.items():
+        response = api.post("/api/providers/alpha/test", {"model": status})
+        result = response.json()
+        assert (result["ok"], result["code"]) == (False, code) and result["message"]
+        assert KEYS["alpha"] not in response.text
+        if code == "connection.model_refused":
+            assert result["status"] == int(status) and status in result["message"]
+
+    async def redirect(self: Any, request: Any) -> Any:
+        return httpx2.Response(307, headers={"Location": "https://other.invalid"})
+
+    async def broken(self: Any, request: Any) -> Any:
+        raise httpx2.ConnectError("refused")
+
+    for handler in (redirect, broken):
+        monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", handler)
+        result = api.post("/api/providers/alpha/test", {"model": "x"}).json()
+        assert not result["ok"] and result["code"] in ("connection.unreachable", "connection.model_refused"), result
+
+
+@pytest.mark.parametrize("usage", [None, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}])
+def test_model_test_shows_a_cost_without_token_counts(relay: Relay, api: Any, usage: Any) -> None:
+    answer = relay.answer
+
+    def without_usage(path: str, auth: str, raw: bytes) -> tuple[int, bytes]:
+        status, payload = answer(path, auth, raw)
+        body = json.loads(payload)
+        body.pop("usage")
+        return status, json.dumps({**body, **({"usage": usage} if usage else {})}).encode()
+
+    relay.answer = without_usage  # type: ignore[method-assign]
+    relay.add(api, "alpha")
+    result = api.post("/api/providers/alpha/test", {"model": ALIAS}).json()
+    assert result["ok"] and result["usage_estimated"] and result["cost_usd"] > 0
+
+
+def test_anthropic_relays_get_the_key_in_both_headers(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = []
+
+    async def send(self: Any, request: Any) -> Any:
+        await request.aread()
+        seen.append((request.url.host, request.headers.get("authorization"), request.headers.get("x-api-key")))
+        return httpx2.Response(401, json={"type": "error", "error": {"type": "x", "message": "x"}})
+
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", send)
+    key = KEYS["alpha"]
+    api.post("/api/providers", {
+        "id": "alpha", "kind": "anthropic-compatible", "api_key": key, "base_url": "https://relay.invalid",
+    })
+    api.post("/api/providers", {"id": "anthropic", "api_key": key})
+    for pid in ("alpha", "anthropic"):
+        api.post(f"/api/providers/{pid}/test", {"model": "claude-opus-5-5"})
+    assert seen == [("relay.invalid", "Bearer " + key, key), ("api.anthropic.com", "Bearer " + key, None)]
+
+
+def test_gemini_relay_lists_callable_ids(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    urls = []
+
+    def models(self: Any, request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        return httpx.Response(200, json={"models": [{"name": "models/gemini-2.5-pro"}, {"name": "gemini-2.5-pro"}]})
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", models)
+    api.post("/api/providers", {
+        "id": "alpha", "kind": "gemini", "api_key": KEYS["alpha"], "base_url": "https://relay.invalid/g/v1beta/",
+    })
+    [item] = api.get("/api/providers/alpha/models?refresh=true").json()["items"]
+    assert urls == ["https://relay.invalid/g/v1beta/models"]
+    assert item["model"] == "gemini-2.5-pro" and item["price"]["source"] == "reference"
+
+
+def test_ids_the_forms_refuse_have_a_cache_file_inside_the_cache(orange_home: Path) -> None:
+    folder = cache_path(orange_home, "alpha").parent
+    for pid in ("MixedCase", "../../config", "a/b"):
+        path = cache_path(orange_home, pid)
+        assert path.parent == folder and path.name.startswith("sha256-")
+
+
+def test_models_with_an_entered_price_can_be_picked(api: Any) -> None:
+    price = {"input": 1, "output": 2}
+    api.post("/api/providers", {
+        "id": "alpha", "kind": "openai-compatible", "api_key": KEYS["alpha"], "base_url": "https://relay.invalid/v1",
+        "model_prices": {"glm-9-unlisted": price},
+    })
+    api.post("/api/providers", {"id": "dashscope", "api_key": KEYS["alpha"], "model_prices": {"glm-9-new": price}})
+    for ref in ("alpha:glm-9-unlisted", "dashscope:glm-9-new"):
+        items = api.get("/api/models?provider=" + ref.split(":")[0]).json()["items"]
+        [item] = [m for m in items if m["id"] == ref]
+        assert item["price_source"] == "user" and item["cost"]["output"] == 2 and item["family"] == "glm"

@@ -21,7 +21,8 @@
   ``RUN_ERROR`` with code ``budget.exceeded``); after each request one ``budget.charged`` is written
   with that request's usage and the model that answered. A streamed request that ends early (an
   error while consuming it, a client disconnect, a cancellation) is charged with the usage known so
-  far; a request that failed before answering is not charged.
+  far; a request that failed before answering is not charged. Token counts the provider leaves out are
+  estimated from the text (:mod:`orange_runtime.usage`).
 
 :func:`load_skill_catalog` lists the same skills for a host (``GET /skills``, a CLI ``/skill`` menu).
 """
@@ -49,17 +50,18 @@ from orange_core.runtime_api import (
 from orange_core.secrets import redact
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent, DeferredToolRequests
-from pydantic_ai.models import Model
+from pydantic_ai.messages import ModelMessage, ModelResponse
+from pydantic_ai.models import Model, ModelRequestParameters
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
-from pydantic_ai.usage import RequestUsage
 from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_ai_harness import AskUser, Skills
 
 from orange_runtime.limits import ProviderLimiterRegistry, rate_limited
 from orange_runtime.models import ModelCache, ModelFactory
 from orange_runtime.tools import DEFAULT_TOOL_RETRIES, tool_from_spec
+from orange_runtime.usage import request_usage
 
 if TYPE_CHECKING:
     from orange_core.budget.meter import RequestMeter
@@ -149,21 +151,6 @@ async def load_skill_catalog(skill_dirs: Sequence[Path]) -> SkillCatalog:
     return SkillCatalog(skills=infos, skipped=[redact(str(s)) for s in catalog.skipped])
 
 
-def _usage(request_usage: RequestUsage | None) -> Usage:
-    """Orange ``Usage`` of one model request (``requests=1``; a provider-reported price is kept)."""
-    if request_usage is None:
-        return Usage(requests=1)
-    cost = getattr(request_usage, "cost", None)
-    return Usage(
-        requests=1,
-        input_tokens=request_usage.input_tokens,
-        output_tokens=request_usage.output_tokens,
-        cache_read_tokens=request_usage.cache_read_tokens,
-        cache_write_tokens=request_usage.cache_write_tokens,
-        cost_usd=float(cost) if cost is not None else None,
-    )
-
-
 class MeteredChatModel(WrapperModel):
     """Meters every request of the wrapped model (see the module docstring): ``meter.check()`` before,
     one ``budget.charged`` after, attributed to ``ref`` (the model of the chain that answered)."""
@@ -174,46 +161,70 @@ class MeteredChatModel(WrapperModel):
         self.orange_requested = requested
         self.orange_meter = meter
 
-    async def request(self, *args: Any, **kwargs: Any) -> Any:
+    async def request(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> ModelResponse:
         await self.orange_meter.acheck()
         started = time.perf_counter()
-        response = await self.wrapped.request(*args, **kwargs)
+        response = await self.wrapped.request(messages, model_settings, model_request_parameters)
         await self.orange_meter.acharge(
             requested=self.orange_requested,
             served=self.orange_ref,
-            usage=_usage(getattr(response, "usage", None)),
+            usage=request_usage(
+                response.usage, messages=messages, params=model_request_parameters, response=response
+            ),
             duration_s=round(time.perf_counter() - started, 6),
         )
         return response
 
     @asynccontextmanager
-    async def request_stream(self, *args: Any, **kwargs: Any):  # type: ignore[override]
+    async def request_stream(  # type: ignore[override]
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+        run_context: Any = None,
+    ):
         await self.orange_meter.acheck()
         started = time.perf_counter()
         opened: Any = None
         try:
-            async with self.wrapped.request_stream(*args, **kwargs) as stream:
+            async with self.wrapped.request_stream(
+                messages, model_settings, model_request_parameters, run_context
+            ) as stream:
                 opened = stream
                 yield stream
         except BaseException:
             if opened is not None:
                 # The request was answered (the provider bills it): charge what is known so far. No
                 # ``await`` here - in a cancelled scope every await would raise again.
-                self._charge_now(opened, started)
+                self._charge_now(self._stream_usage(opened, messages, model_request_parameters), started)
             raise
         await self.orange_meter.acharge(
             requested=self.orange_requested,
             served=self.orange_ref,
-            usage=_usage(getattr(opened, "usage", None)),
+            usage=self._stream_usage(opened, messages, model_request_parameters),
             duration_s=round(time.perf_counter() - started, 6),
         )
 
-    def _charge_now(self, stream: Any, started: float) -> None:
+    @staticmethod
+    def _stream_usage(
+        stream: Any, messages: list[ModelMessage], params: ModelRequestParameters
+    ) -> Usage:
+        response = stream.get() if hasattr(stream, "get") else None
+        return request_usage(
+            getattr(stream, "usage", None), messages=messages, params=params, response=response
+        )
+
+    def _charge_now(self, usage: Usage, started: float) -> None:
         try:
             self.orange_meter.charge(
                 requested=self.orange_requested,
                 served=self.orange_ref,
-                usage=_usage(getattr(stream, "usage", None)),
+                usage=usage,
                 duration_s=round(time.perf_counter() - started, 6),
             )
         except Exception as exc:  # never hide the original error

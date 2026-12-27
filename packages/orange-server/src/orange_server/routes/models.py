@@ -107,10 +107,17 @@ def list_models(
         if pid == LOCAL_PROVIDER_ID:
             continue
         entries = catalog.models(pid)
-        if catalog.preset_for(pid) is None and pid in state.app_config.providers:
+        if (config := state.app_config.providers.get(pid)) is not None:
             status = state.provider_resolver.status(pid)
-            cache = ModelList.read(state.settings.home, pid, status.base_url)
-            for model in cache.ids if cache else []:
+            ids: list[str] = []
+            if catalog.preset_for(pid) is None:
+                cache = ModelList.read(state.settings.home, pid, status.base_url)
+                ids += cache.ids if cache else []
+            # A model the user entered a price for is in use, listed or not (new models, silent relays).
+            known = {info.id for info in entries}
+            for model in dict.fromkeys([*ids, *config.model_prices]):
+                if model in known:
+                    continue
                 ref = ModelRef(provider=pid, model=model)
                 entries.append(ModelInfo(
                     id=model, provider=pid, protocol=status.protocol,

@@ -69,6 +69,8 @@
   "errors.doctor.venue_profiles_unverified": "The checksum list of the built-in venue profiles is missing, so they were loaded without verification. Reinstall Orange.",
   "errors.doctor.venue_profiles_invalid": "{count, plural, one {One of your venue profile files could not be read and was skipped} other {# of your venue profile files could not be read and were skipped}}: {files}",
   "errors.doctor.venue_profiles_broken": "The built-in venue profiles cannot be loaded ({error}). Reinstall Orange.",
+  "errors.connection.model_refused": "The service answered HTTP {status} for this model. Check that it offers this model and that your account has credit.",
+  "errors.connection.no_credit": "The service says that your account has no credit or quota left.",
   "errors.connection.not_an_api": "The address did not return a JSON model list. Check the API base URL.",
   "errors.connection.base_url_needs_version": "The API address needs a version. Use {suggested_base_url}."
 }

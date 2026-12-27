@@ -45,7 +45,11 @@ router = APIRouter(tags=["providers"])
 log = logging.getLogger(__name__)
 
 TEST_TIMEOUT_S = 10.0
+#: Reasoning models think before they answer; with less room they fail a test they would pass in use.
+PROBE_OUTPUT_TOKENS = 2048
 USER_AGENT = "orange-server/0.1 (connection test)"
+
+_VERSION = re.compile(r"(?:^|/)v\d+[a-z0-9.-]*(?:/|$)", re.I)
 
 _DEFAULT_BASES = {
     ApiProtocol.OPENAI_CHAT: "https://api.openai.com/v1",
@@ -241,7 +245,7 @@ def probe_request(resolved: ResolvedProvider) -> tuple[str, dict[str, str]]:
                 # Relay list endpoints may expect the Bearer header the Anthropic SDK uses.
                 headers["Authorization"] = f"Bearer {resolved.api_key}"
     elif resolved.protocol is ApiProtocol.GEMINI:
-        url = _join(base, "models")
+        url = _join(base, "models") if _VERSION.search(urlsplit(base).path) else _join(base, "v1beta/models")
         if resolved.api_key:
             headers["x-goog-api-key"] = resolved.api_key
     else:
@@ -293,9 +297,6 @@ def _probe_once(
     return status, code, None
 
 
-_VERSION = re.compile(r"(?:^|/)v\d+[a-z0-9.-]*(?:/|$)", re.I)
-
-
 def run_probe(
     url: str, headers: dict[str, str], *, timeout: float = TEST_TIMEOUT_S,
     model_list: bool = True, collected: list[str] | None = None,
@@ -333,6 +334,8 @@ def _discover(state: AppState, resolved: ResolvedProvider) -> tuple[dict[str, An
     result["provider"] = resolved.id
     entry = None
     if result["ok"] and resolved.id in state.app_config.providers:
+        if resolved.protocol is ApiProtocol.GEMINI:  # listed as "models/<id>", called and priced as "<id>"
+            ids = list(dict.fromkeys(mid.removeprefix("models/") for mid in ids))
         # Treat even the ids as untrusted: do not persist credentials reflected by an endpoint.
         if key := resolved.api_key:
             ids = [mid for mid in ids if mid != key and (len(key) < 8 or key not in mid)]
@@ -369,6 +372,23 @@ class _ProbeAnswer(BaseModel):
     ok: Literal[True]
 
 
+def _probe_failure(exc: OrangeError, params: dict[str, Any]) -> str:
+    """Why the service refused the test request, in terms the user can act on (``params`` gets the HTTP
+    status). ``runtime.model_unavailable`` alone would say that no model is configured."""
+    errors = exc.details.get("errors")
+    if not errors:
+        return exc.code
+    kind, status = errors[0].get("type"), errors[0].get("status_code")
+    if kind == "ModelQuotaExceededError" or status == 402:
+        return "connection.no_credit"
+    if status is None:
+        answered = kind in ("ModelInvalidResponseError", "ModelEmptyResponseError")
+        return "connection.http_error" if answered else "connection.unreachable"
+    params["status"] = status
+    known = {401: "connection.auth_failed", 403: "connection.auth_failed", 429: "connection.rate_limited"}
+    return known.get(status, "connection.model_refused")
+
+
 async def _test_model(state: AppState, ref: ModelRef) -> dict[str, Any]:
     """A deliberate paid diagnostic, independent of workspaces, demo runtimes and job tools."""
     from orange_runtime.models import build_probe_model
@@ -380,22 +400,25 @@ async def _test_model(state: AppState, ref: ModelRef) -> dict[str, Any]:
         role="provider_test", model=ref, attribution=CallAttribution(role="provider_test"),
         prompt_ref="provider_test@1", instructions="Return the structured result.",
         user_prompt="Set ok to true.", output_type=_ProbeAnswer,
-        max_requests=1, max_output_tokens=128, timeout_s=60,
+        max_requests=1, max_output_tokens=PROBE_OUTPUT_TOKENS, timeout_s=60,
     )
     started = time.perf_counter()
     code = None
     cost = None
+    usage_missing = False
+    params: dict[str, Any] = {"provider": ref.provider}
     try:
         async with asyncio.timeout(60):
             result = await runtime.run(call)
-            result.require_output()
             cost, _ = price_result(result, catalog)
+            usage_missing = result.usage.estimated
+            result.require_output()
     except OrangeError as exc:
-        code = exc.code
-        if any(e.get("status_code") in (401, 403) for e in exc.details.get("errors", [])):
-            code = "connection.auth_failed"
+        code = _probe_failure(exc, params)
         if "usage" in exc.details:
-            cost, _ = price_usage(ref, Usage.model_validate(exc.details["usage"]), catalog)
+            usage = Usage.model_validate(exc.details["usage"])
+            cost, _ = price_usage(ref, usage, catalog)
+            usage_missing = usage.estimated
     except TimeoutError:
         code = "connection.timeout"
     except Exception:
@@ -403,8 +426,10 @@ async def _test_model(state: AppState, ref: ModelRef) -> dict[str, Any]:
         code = "runtime.failure"
     return {
         "provider": ref.provider, "ok": code is None, "code": code,
-        "message": error_message(code, provider=ref.provider) if code else None,
+        "message": error_message(code, **params) if code else None,
         "latency_ms": round((time.perf_counter() - started) * 1000), "cost_usd": cost,
+        "usage_estimated": usage_missing,
+        **({"status": params["status"]} if "status" in params else {}),
     }
 
 

@@ -205,6 +205,10 @@ def anthropic_sdk_provider(provider: ResolvedProvider) -> Any:
         api_key=require_api_key(provider), base_url=provider.base_url or _ANTHROPIC_DEFAULT_URL
     )
     scrub_sdk_client(sdk.client)
+    if provider.preset is None and provider.api_key:
+        # The SDK sends the key as ``Authorization: Bearer``; some relays only read ``x-api-key``.
+        client: Any = sdk.client
+        client._custom_headers = {**client._custom_headers, "x-api-key": provider.api_key}
     return sdk
 
 

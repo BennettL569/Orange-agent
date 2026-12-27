@@ -627,7 +627,7 @@ export interface ChargeData {
   cache_read_tokens?: number;
   cache_write_tokens?: number;
   duration_s?: number | null;
-  /** Earlier charged (or interrupted) executions of the same durable call (0 = the first; see the module docstring). Executions that failed are not charged and not counted. */
+  /** Earlier charged (or interrupted) executions of the same durable call (0 = the first; see the module docstring). Executions that failed before they used anything are not charged or counted. */
   attempt?: number;
   /** The execution never returned; its cost is an estimate (see the module docstring). */
   interrupted?: boolean;
@@ -639,6 +639,12 @@ export interface ChargeData {
   cached?: boolean;
   /** AG-UI thread id of a chat turn (stage ``chat``). */
   conversation_id?: string | null;
+  /** The call raised an error after it had used tokens. */
+  failed?: boolean;
+  /** The provider left token counts out; they were counted from the text. */
+  usage_estimated?: boolean;
+  /** Share of each model when more than one answered (see the module docstring). */
+  usage_by_model?: Record<string, Record<string, unknown>> | null;
   [key: string]: unknown;
 }
 

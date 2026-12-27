@@ -80,8 +80,21 @@ last slash, ignoring case and treating dots and dashes alike. Prefer vendors who
 the model's family, then the largest input plus output rate. Suffixes remain significant.
 This lookup never changes routing, pinning or the identifier on the wire.
 
-An explicit price or multiplier takes precedence over reported `usage.cost_usd`. Otherwise the
-runtime's reported cost wins. Token-derived costs carry `cost_estimated=true`. Both meters check
+An explicit price takes precedence over reported `usage.cost_usd`. It also covers the exact snapshot
+that routing puts in place of an alias. A multiplier applies to the listed or the reported cost,
+whichever is higher (the runtime knows long-context surcharges). Otherwise the runtime's reported
+cost wins, except a reported zero for used tokens that have a listed price. Token-derived costs carry
+`cost_estimated=true`.
+
+Some relays leave token counts out or send zeros. `orange_runtime/usage.py` then counts the missing
+side from the text (one token per CJK character, one per three other characters) and sets
+`Usage.estimated`, in the ledger `usage_estimated`. Hidden reasoning tokens cannot be counted. A
+structured call that fails after it used tokens is charged with `failed=true`. A timeout, a stop or an
+unreadable answer counts the text that was sent. When a fallback takes over during a call, every
+model's share is priced separately (`usage_by_model`). Parallel calls can still pass a limit together:
+a limit is checked before each call and stops the next one.
+
+Both meters check
 configured remote primaries and fallbacks before spending. Task overrides and judge panels also
 undergo price checks. An unknown rate is a configuration error, `budget.price_unknown`. It fails
 the job without a model retry. Routing surfaces `models.warning.price_unknown` ahead of time.

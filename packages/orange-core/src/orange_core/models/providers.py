@@ -203,6 +203,8 @@ class ProviderStatus(BaseModel):
     """Effective per-minute request limit (``None`` = none)."""
 
 
+#: The version segment google-genai adds to a Gemini base URL itself.
+_GEMINI_VERSION = re.compile(r"/v1(?:beta|alpha)?$")
 _ENDPOINT = re.compile(r"/(?:chat/completions|completions|responses|embeddings|messages|models)$")
 
 
@@ -214,6 +216,8 @@ def normalize_base_url(url: str, kind: str) -> str:
         base = base[: -len(match.group())].rstrip("/")
     if kind == "anthropic-compatible" and urlsplit(base).path.endswith("/v1"):
         base = base[:-3].rstrip("/")
+    if kind == "gemini" and (match := _GEMINI_VERSION.search(urlsplit(base).path)):
+        base = base[: -len(match.group())].rstrip("/")
     return base
 
 
@@ -555,7 +559,7 @@ class ProviderResolverImpl:
             raise RegionUnavailable(f"unknown region {region!r}", details={"provider": pid, "region": region})
         if preset_obj is not None and not base_url:
             same_wire = kind == preset_obj.kind
-            if not same_wire and kind != "gemini" and not preset_obj.supports_kind(kind):
+            if not same_wire and not preset_obj.supports_kind(kind):
                 # never pair this kind's protocol with the preset's URL for another protocol
                 raise ProviderBaseUrlMissing(
                     f"preset {preset_obj.id!r} has no {kind} endpoint; provider {pid!r} needs a base_url",
@@ -683,6 +687,8 @@ class ProviderResolverImpl:
             )
             if not data["base_url"] or data["kind"] == "gemini":
                 data.update(self_hosted=False, self_hosted_host=None)
+            if host_of_url(data["base_url"]) != host_of_url(self._base_url(cfg, preset)):
+                data["zero_data_retention"] = False  # the agreement was with the previous service
             try:
                 updated = ProviderConfig.model_validate(data)
             except ValueError as exc:
