@@ -1145,7 +1145,7 @@ export const dataflow: DataFlowReport = {
       status: 'active',
       models: [
         { ref: 'anthropic:claude-sonnet-4-5-20250929', provider: 'anthropic', position: 'primary', hosts: ['api.anthropic.com'], locality: 'remote', configured: true, enabled: true, zero_data_retention: false, zdr: false, data_policy: { basis: 'vendor_policy', training_use: 'no', retention: '30 days', source_url: 'https://www.anthropic.com/legal/commercial-terms', checked_at: '2026-11-01' } },
-        { ref: 'deepseek:deepseek-reasoner-v3.2', provider: 'deepseek', position: 'fallback', hosts: ['api.deepseek.com'], locality: 'remote', configured: true, enabled: true, zero_data_retention: false, zdr: false, data_policy: { basis: 'vendor_policy', training_use: 'unknown' } },
+        { ref: 'deepseek:deepseek-reasoner-v3.2', provider: 'deepseek', position: 'fallback', hosts: ['api.deepseek.com'], locality: 'remote', configured: true, enabled: true, zero_data_retention: false, zdr: false, data_policy: { basis: 'vendor_policy', training_use: 'unknown', source_url: 'https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html', checked_at: '2026-12-27' } },
       ],
       detail: {},
     },

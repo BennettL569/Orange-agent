@@ -90,6 +90,53 @@ describe('privacy settings (plan §5.18)', () => {
     expect(requestsTo(backend, 'PUT', /^\/providers\/anthropic\/zero_data_retention$/)[0]?.body).toEqual({ zero_data_retention: true });
     expect(within(row).getByText('zero data retention (your statement)')).toBeTruthy();
   });
+
+  it('distinguishes unchecked unknown, checked-but-unstated unknown, and unpaid_only policies, and shows the built-in disclaimer', async () => {
+    const backend = createMockBackend();
+    backend.state.providers[0] = {
+      ...backend.state.providers[0]!,
+      data_policy: {
+        basis: 'vendor_policy',
+        training_use: 'unknown',
+        source_url: 'https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html',
+        checked_at: '2026-12-27',
+      },
+    };
+    backend.state.providers[1] = {
+      ...backend.state.providers[1]!,
+      data_policy: {
+        basis: 'vendor_policy',
+        training_use: 'unpaid_only',
+        source_url: 'https://aistudio.google.com/docs/terms',
+        checked_at: '2026-12-27',
+      },
+    };
+    backend.state.providers[2] = {
+      ...backend.state.providers[2]!,
+      data_policy: {
+        basis: 'vendor_policy',
+        training_use: 'unknown',
+        source_url: 'https://unchecked.example/terms',
+        checked_at: null,
+      },
+    };
+    renderApp(wsPath('/settings'), { backend });
+    const section = await screen.findByRole('region', { name: 'Model providers' });
+    const note = await within(section).findByTestId('builtin-policy-note');
+    expect(note.textContent).toMatch(/official API/i);
+    expect(note.textContent).toMatch(/relays/i);
+
+    const deepseek = within(section).getByTestId('data-policy-deepseek');
+    expect(within(deepseek).getByText('Checked: the policy does not say whether API content is used for training')).toBeTruthy();
+    expect(within(deepseek).queryByText('Not checked')).toBeNull();
+
+    const unpaid = within(section).getByTestId('data-policy-anthropic');
+    expect(within(unpaid).getByText('Used to improve products on the free tier, not when you pay')).toBeTruthy();
+
+    const unchecked = within(section).getByTestId('data-policy-qwen');
+    expect(within(unchecked).getByText('Not checked')).toBeTruthy();
+    expect(within(unchecked).queryByText(/policy does not say/)).toBeNull();
+  });
 });
 
 describe('agent permissions (plan D1′)', () => {

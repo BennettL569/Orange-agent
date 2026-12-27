@@ -265,3 +265,20 @@ def test_provider_is_local_rule(presets: dict[str, ProviderPreset]) -> None:
     assert not local("ollama", ProviderConfig(kind="openai-compatible", preset="ollama"))
     assert not local("x", ProviderConfig(kind="local", base_url="https://ollama.com/v1"))
     assert local("x", ProviderConfig(kind="local", base_url="http://127.0.0.1:11434/v1"))
+
+
+def test_all_cloud_presets_have_checked_policies_and_labels(presets: dict[str, ProviderPreset]) -> None:
+    assert presets["google"].data_policy.training_use is TrainingUse.UNPAID_ONLY
+    assert presets["deepseek"].data_policy.training_use is TrainingUse.UNKNOWN
+    assert presets["deepseek"].data_policy.checked_at is not None
+    for p in presets.values():
+        if p.local:
+            continue
+        assert p.data_policy.checked_at is not None, p.id
+        assert p.data_policy.source_url and p.data_policy.source_url.startswith("https://"), p.id
+        assert p.data_policy.note, p.id
+    for lang in ("en", "zh-CN"):
+        for use in TrainingUse:
+            key = f"models.training_use.{use.value}"
+            assert i18n.t(key, lang) != key
+        assert i18n.t("models.training_use.not_stated", lang) != "models.training_use.not_stated"

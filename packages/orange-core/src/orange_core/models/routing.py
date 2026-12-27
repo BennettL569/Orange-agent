@@ -36,7 +36,7 @@ is checked later by :class:`~orange_core.models.providers.ProviderResolverImpl` 
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
@@ -296,10 +296,37 @@ def _privacy_violation(
     return None
 
 
-def _pin(catalog: ModelCatalog, ref: ModelRef, warnings: list[RouteWarning]) -> ModelRef:
+def _is_known_model(
+    catalog: ModelCatalog,
+    app: AppConfig,
+    ref: ModelRef,
+    known_models: Mapping[str, Collection[str]] | None,
+) -> bool:
+    """True when ``ref`` is known via ``model_prices`` (any configured provider) or the
+    caller-supplied ``known_models`` (cached model list of a configured non-preset provider)."""
+    cfg = app.providers.get(ref.provider)
+    if cfg is None:
+        return False
+    if ref.model in cfg.model_prices:
+        return True
+    if catalog.preset_for(ref.provider) is None and known_models is not None:
+        return ref.model in known_models.get(ref.provider, ())
+    return False
+
+
+def _pin(
+    catalog: ModelCatalog,
+    ref: ModelRef,
+    warnings: list[RouteWarning],
+    *,
+    app: AppConfig,
+    known_models: Mapping[str, Collection[str]] | None = None,
+) -> ModelRef:
     result = catalog.pin(ref)
-    if result.pinning is Pinning.UNKNOWN and catalog.is_local(ref.provider):
-        return result.ref  # local models are never in the catalog; not worth a warning
+    if result.pinning is Pinning.UNKNOWN and (
+        catalog.is_local(ref.provider) or _is_known_model(catalog, app, ref, known_models)
+    ):
+        return result.ref  # local, priced, or discovered relay models: not worth an unknown-model warning
     if result.warning is not None:
         details: dict[str, Any] = {"requested": ref.ref, "resolved": result.ref.ref}
         if result.release_date:
@@ -336,6 +363,7 @@ def resolve_role(
     task_override: str | ModelRef | None = None,
     catalog: ModelCatalog | None = None,
     required: bool = True,
+    known_models: Mapping[str, Collection[str]] | None = None,
 ) -> RoutePlan:
     """Concrete models for ``role``.
 
@@ -365,7 +393,9 @@ def resolve_role(
 
     cat = _catalog(catalog, app)
     source, configured_as, value = primary_raw
-    primary = _pin(cat, _parse_ref(value, role=role, level=source), warnings)
+    primary = _pin(
+        cat, _parse_ref(value, role=role, level=source), warnings, app=app, known_models=known_models
+    )
 
     fallbacks: list[ModelRef] = []
     fallback_source = RouteSource.UNSET
@@ -373,7 +403,13 @@ def resolve_role(
     if found is not None:
         fallback_source, _key, values = found
         for item in values:
-            ref = _pin(cat, _parse_ref(item, role=role, level=fallback_source), warnings)
+            ref = _pin(
+                cat,
+                _parse_ref(item, role=role, level=fallback_source),
+                warnings,
+                app=app,
+                known_models=known_models,
+            )
             if ref != primary and ref not in fallbacks:
                 fallbacks.append(ref)
 
@@ -410,6 +446,7 @@ def resolve_all(
     app: AppConfig,
     project: ProjectConfig | None = None,
     catalog: ModelCatalog | None = None,
+    known_models: Mapping[str, Collection[str]] | None = None,
 ) -> dict[str, RoutePlan]:
     """Plans of every LLM role (``source="unset"`` where nothing is configured) for settings pages.
 
@@ -426,7 +463,9 @@ def resolve_all(
         if not spec.uses_llm:
             continue
         if spec.needs_panel:
-            plan = _panel_route(spec.id, app=app, project=project, catalog=cat)
+            plan = _panel_route(
+                spec.id, app=app, project=project, catalog=cat, known_models=known_models
+            )
             legacy = _lookup(_levels(app, project), "roles", spec.id)
             if legacy is not None:
                 ref = str(legacy[2])
@@ -440,7 +479,14 @@ def resolve_all(
             plans[spec.id] = plan
             continue
         try:
-            plan = resolve_role(spec.id, app=app, project=project, catalog=cat, required=False)
+            plan = resolve_role(
+                spec.id,
+                app=app,
+                project=project,
+                catalog=cat,
+                required=False,
+                known_models=known_models,
+            )
         except (InvalidModelRef, PrivacyModeViolation) as exc:
             plan = RoutePlan(
                 role=spec.id, warnings=[RouteWarning(code=f"errors.{exc.code}", details=exc.details)]
@@ -450,10 +496,15 @@ def resolve_all(
 
 
 def _panel_route(
-    name: str, *, app: AppConfig, project: ProjectConfig | None, catalog: ModelCatalog
+    name: str,
+    *,
+    app: AppConfig,
+    project: ProjectConfig | None,
+    catalog: ModelCatalog,
+    known_models: Mapping[str, Collection[str]] | None = None,
 ) -> RoutePlan:
     try:
-        panel = plan_panel(name, app=app, project=project, catalog=catalog)
+        panel = plan_panel(name, app=app, project=project, catalog=catalog, known_models=known_models)
     except PanelUnset:
         return RoutePlan(role=name)
     except RoutingError as exc:
@@ -496,6 +547,7 @@ def plan_panel(
     catalog: ModelCatalog | None = None,
     min_size: int | None = None,
     min_families: int | None = None,
+    known_models: Mapping[str, Collection[str]] | None = None,
 ) -> PanelPlan:
     """Validated panel ``name`` with provenance and warnings (see :func:`resolve_panel`)."""
     spec = ROLES.get(base_role(name))
@@ -526,7 +578,9 @@ def plan_panel(
     warnings: list[RouteWarning] = []
     members: list[ModelRef] = []
     for item in raw_members:
-        ref = _pin(cat, _parse_ref(item, role=name, level=source), warnings)
+        ref = _pin(
+            cat, _parse_ref(item, role=name, level=source), warnings, app=app, known_models=known_models
+        )
         if ref not in members:
             members.append(ref)
     refused = [v for ref in members if (v := _privacy_violation(cat, app, project, name, ref)) is not None]
