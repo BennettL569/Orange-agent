@@ -29,7 +29,7 @@ need them are left out of :func:`~orange_capabilities.toolset`):
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable
 from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -133,19 +133,18 @@ class ToolServices:
         registry); literature, knowledge base, direction, jobs and ``start_job`` are passed in.
 
         Hosts that already have the explore engine's bundle should prefer
-        ``ToolServices.wrap(explore_services, start_job=...)``: its point service weighs composite
-        scores by each target's tier, as the pipelines do. Here the same tier weighting is used when
-        ``orange_core.explore.services.tier_weight_profile`` is available, else every target uses the
-        standard weights."""
+        ``ToolServices.wrap(explore_services, start_job=...)``. Both weigh composite scores by each
+        target's tier (:mod:`orange_core.venues.weights`), as the pipelines do."""
         from orange_core.budget import BudgetService
         from orange_core.points import PointService
         from orange_core.questions import QuestionService
         from orange_core.venues.loader import VenueRegistry
+        from orange_core.venues.weights import registry_weight_profiles
 
         registry = venues if venues is not None else VenueRegistry.for_workspace(workspace)
         return cls(
             workspace=workspace,
-            points=PointService(workspace, profile_for=_tier_profiles(registry)),
+            points=PointService(workspace, profile_for=registry_weight_profiles(registry)),
             questions=QuestionService(workspace),
             venues=registry,
             budget=BudgetService(workspace),
@@ -163,24 +162,3 @@ class ToolServices:
         values: dict[str, Any] = {f.name: getattr(services, f.name, None) for f in fields(cls)}
         values.update(overrides)
         return cls(**values)
-
-
-def _tier_profiles(registry: VenueRegistry) -> Callable[[str], str] | None:
-    """``profile_for`` of :class:`~orange_core.points.PointService`: target id -> weight profile."""
-    try:
-        from orange_core.explore.services import tier_weight_profile
-    except ImportError:  # pragma: no cover - explore engine not installed
-        return None
-    cache: dict[str, str] = {}
-
-    def profile_for(target_id: str) -> str:
-        if target_id not in cache:
-            try:
-                profile = registry.get(target_id)
-            except Exception:  # unknown target or broken profile: standard weights
-                cache[target_id] = "standard"
-            else:
-                cache[target_id] = tier_weight_profile(profile.systems, profile.id)
-        return cache[target_id]
-
-    return profile_for

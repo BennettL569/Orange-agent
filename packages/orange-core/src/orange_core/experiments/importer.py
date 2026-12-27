@@ -624,17 +624,18 @@ def parse_source_record(raw: bytes | None) -> tuple[dict[str, Any], list[str]]:
         return {}, ["run_json_not_object"]
     flat: dict[str, Any] = {}
     nested = data.get("provenance")
-    if isinstance(nested, dict):
-        flat.update(nested)
-    for key, value in data.items():
-        if key != "provenance":
-            flat[_ALIASES.get(key, key)] = value
-    if "seed" in flat and "seeds" not in flat:
+    top = {k: v for k, v in data.items() if k != "provenance"}
+    for source in (nested if isinstance(nested, dict) else {}, top):
+        for key, value in source.items():
+            name = _ALIASES.get(key, key)
+            if value is not None or name not in flat:  # an explicit null says nothing
+                flat[name] = value
+    if "seed" in flat and flat.get("seeds") is None:
         flat["seeds"] = flat.pop("seed")
     lock = flat.get("env_lock")
     if isinstance(lock, dict):
         for key in ("sha256", "path"):
-            if flat.get(f"env_lock_{key}") is None:  # an explicit null says nothing
+            if flat.get(f"env_lock_{key}") is None:
                 flat[f"env_lock_{key}"] = lock.get(key)
         unknown = any(v is not None for k, v in lock.items() if k not in ("sha256", "path"))
         if flat["env_lock_sha256"] is not None or not unknown:

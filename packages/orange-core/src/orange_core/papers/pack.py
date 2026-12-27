@@ -435,7 +435,7 @@ def _point_card_json(
     if evidence is not None and not evidence.valid:
         # numbers of invalid evidence must not reach a paper; the package only says that it is invalid
         kept = ("void_runs", "card_changed", "recorded_at")
-        out["experiment_evidence"] = {"valid": False, **{k: data["experiment_evidence"][k] for k in kept}}
+        out["experiment_evidence"] = {"valid": False, **{k: data["experiment_evidence"].get(k) for k in kept}}
     elif evidence is not None:
         out["experiment_evidence"] = {"valid": True, **data["experiment_evidence"]}
     out["verified"] = verified

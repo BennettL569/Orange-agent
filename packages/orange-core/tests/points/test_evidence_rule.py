@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from fractions import Fraction
 from itertools import combinations, product
 from math import comb, erfc, sqrt
@@ -352,3 +353,18 @@ def test_loss_count_matches_the_definition(paired: bool) -> None:
             losses = sum(x <= y for x in fm for y in fb)
             expected = gap > 0 and gap**2 > var(fm) + var(fb) and 10 * losses <= len(fm) * len(fb)
         assert result.stable is expected, (m, b)
+
+
+@pytest.mark.parametrize(
+    ("method", "baseline", "sign"),
+    [
+        ([1.7e308, 1.6e308, 1.5e308], [-1.7e308, -1.6e308, -1.5e308], 1),
+        ([-1.7e308, -1.6e308, -1.5e308], [1.7e308, 1.6e308, 1.5e308], -1),
+        ([1.7e308, -1.7e308, 1.7e308], [0.0, 0.0, 0.0], 1),
+    ],
+)
+def test_a_result_beyond_the_float_range_is_clamped(method: list[float], baseline: list[float], sign: int) -> None:
+    result = assess_arms(arm(method), arm(baseline), better="higher", ablation_runs=0)
+    assert result.difference is not None and math.isfinite(result.difference)
+    assert math.copysign(1, result.difference) == sign
+    assert result.method.std is not None and math.isfinite(result.method.std)

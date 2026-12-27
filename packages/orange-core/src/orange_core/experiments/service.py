@@ -419,7 +419,14 @@ class ExperimentService:
             if new is RunMark.VOID:
                 from orange_core.points.service import PointService  # points reads experiments too
 
-                PointService(self.ws).refresh_conclusions()
+                points = self.ws.state.points.points
+                used = [
+                    pid
+                    for pid, p in points.items()
+                    if p.experiment_evidence is not None and run.id in p.experiment_evidence.void_runs
+                ]
+                if used:
+                    PointService(self.ws).refresh_conclusions(used)
             return self.get_run(run.id)
 
     @staticmethod

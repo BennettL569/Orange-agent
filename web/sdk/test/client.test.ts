@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError, CLIENT_HEADER, createClient, type FetchLike } from '../src/client';
-import { stripOptionNumber } from '../src/normalize';
+import { stripOptionNumber, toPointRow } from '../src/normalize';
 
 interface Call {
   url: string;
@@ -248,6 +248,13 @@ describe('client', () => {
     expect(point.experiment_evidence?.card_changed).toBe(true);
     expect(point.experiment_evidence?.valid).toBe(false);
     expect(point.outdated_verdicts).toEqual(['tier/x']);
+    // a verdict older than the evidence is never the best one of a row
+    const fit = (target_id: string, level: string) => ({ target_id, level, confidence: 'high', gaps: [] });
+    const row = (outdated_verdicts: string[]) =>
+      toPointRow({ id: 'P0001', highest_target: null, venue_fit: [fit('a', 'meets'), fit('b', 'borderline')], outdated_verdicts }).best;
+    expect(row([])).toEqual({ target_id: 'a', level: 'meets' });
+    expect(row(['a'])).toEqual({ target_id: 'b', level: 'borderline' });
+    expect(row(['a', 'b'])).toBeNull();
     expect((await client.getPoint('w1', 'P0002')).outdated_verdicts).toEqual([]); // older answers
   });
 });

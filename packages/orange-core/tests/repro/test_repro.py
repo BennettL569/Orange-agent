@@ -1150,3 +1150,98 @@ def test_a_backtick_in_a_lock_path_cannot_break_the_readme(workspace: Workspace,
     rid = _lock_run(workspace, tmp_path, "tick", {}, {"exit_code": 0, "env_lock_path": "x`y.lock"})
     pkg = build_repro(workspace, runs=[rid])
     assert "x`y" not in pkg.files["README.md"].decode("utf-8")
+
+
+def _lock_answer(workspace: Workspace, tmp_path: Path, path: str, data: bytes, *, hashed: bool = True) -> Any:
+    run: dict[str, Any] = {"exit_code": 0, "env_lock_path": path}
+    if hashed:
+        run["env_lock_sha256"] = hashlib.sha256(data).hexdigest()
+    rid = _lock_run(workspace, tmp_path, "answer", {}, run)
+    pkg = build_repro(workspace, runs=[rid])
+    return pkg.manifest.runs[0], pkg, {e.reason for e in pkg.manifest.excluded}
+
+
+@pytest.mark.parametrize(
+    ("links", "stored", "path", "reason"),
+    [
+        # a link in the middle of the way into or out of a private folder
+        ({"data": "store", "store/sub": "../extra"}, "extra/uv.lock", "store/sub/uv.lock", "not_shared"),
+        ({"data/sub": "../raw", "open": "data/sub"}, "raw/uv.lock", "open/uv.lock", "not_shared"),
+        ({"references/pdf/sub": "../../pdfs", "open": "references/pdf/sub"}, "pdfs/uv.lock", "open/uv.lock", "not_shared"),
+        ({".aws": "keys", "open": ".aws"}, "keys/uv.lock", "open/uv.lock", "hidden_file"),
+        # the folder a hidden name links to is private under its own name
+        ({".aws": "keys"}, "keys/uv.lock", "keys/uv.lock", "hidden_file"),
+        ({".git": "store"}, "store/config", "store/config", "not_shared"),
+        ({"loop": "loop2", "loop2": "loop"}, "x", "loop/uv.lock", None),
+    ],
+)
+def test_links_on_the_way_to_a_lock(
+    workspace: Workspace, tmp_path: Path, links: dict[str, str], stored: str, path: str, reason: str | None
+) -> None:
+    root = workspace.root
+    for name in (".git", "data"):
+        if name in links and (root / name).exists():
+            shutil.rmtree(root / name)
+    (root / stored).parent.mkdir(parents=True, exist_ok=True)
+    (root / stored).write_bytes(PRIVATE)
+    for name, target in links.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).symlink_to(target)
+    run, pkg, reasons = _lock_answer(workspace, tmp_path, path, PRIVATE)
+    assert run.env_lock == "missing" and PRIVATE not in pkg.all_files().values()
+    assert reason is None or reason in reasons
+
+
+def test_an_experiment_env_linked_through_a_hidden_link_gives_no_lock(workspace: Workspace, tmp_path: Path) -> None:
+    rid = _lock_run(workspace, tmp_path, "hidden-env", {}, {"exit_code": 0})
+    (workspace.root / "keys").mkdir()
+    (workspace.root / "keys" / "uv.lock").write_bytes(PRIVATE)
+    (workspace.root / ".aws").symlink_to("keys")
+    (_exp_dir(workspace, rid) / "env").symlink_to("../../.aws")
+    pkg = build_repro(workspace, runs=[rid])
+    assert PRIVATE not in pkg.all_files().values()
+    assert "hidden_file" in {e.reason for e in pkg.manifest.excluded}
+
+
+@pytest.mark.parametrize("where", ["data/patients.csv", "references/pdf/paper.pdf", ".aws/credentials", "outside"])
+@pytest.mark.parametrize("hashed", [True, False])
+def test_a_hard_link_is_never_the_lock(workspace: Workspace, tmp_path: Path, where: str, hashed: bool) -> None:
+    source = tmp_path / "outside" if where == "outside" else workspace.root / where
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(PRIVATE)
+    os.link(source, workspace.root / "uv.lock")
+    run, pkg, reasons = _lock_answer(workspace, tmp_path, "uv.lock", PRIVATE, hashed=hashed)
+    assert run.env_lock == "missing" and PRIVATE not in pkg.all_files().values()
+    assert "link" in reasons
+
+
+@pytest.mark.parametrize("absolute", [True, False])
+def test_a_lock_in_a_shared_folder_of_the_workspace_is_included(
+    workspace: Workspace, tmp_path: Path, absolute: bool
+) -> None:
+    """Links as such are fine: experiments that share one environment folder, a shortcut to a run."""
+    lock = b"shared-lock\n"
+    rid = _lock_run(
+        workspace, tmp_path, "shared", {},
+        {"exit_code": 0, "env_lock": {"path": "env/uv.lock", "sha256": hashlib.sha256(lock).hexdigest()}},
+    )  # fmt: skip
+    (workspace.root / "envs" / "base").mkdir(parents=True)
+    (workspace.root / "envs" / "base" / "uv.lock").write_bytes(lock)
+    exp = _exp_dir(workspace, rid)
+    (exp / "env").symlink_to(workspace.root / "envs" / "base" if absolute else "../../envs/base")
+    (workspace.root / ".latest").symlink_to(exp)
+    pkg = build_repro(workspace, runs=[rid])
+    _assert_lock_in_package(pkg, rid, f"experiments/{exp.name.split('-')[0]}/env/uv.lock")
+
+
+def test_a_backtick_in_an_included_lock_name(workspace: Workspace, tmp_path: Path) -> None:
+    lock = b"lock\n"
+    sha = hashlib.sha256(lock).hexdigest()
+    rid = _lock_run(
+        workspace, tmp_path, "ticked", {"my`lock.txt": lock},
+        {"exit_code": 0, "env_lock": {"path": "my`lock.txt", "sha256": sha}},
+    )  # fmt: skip
+    pkg = build_repro(workspace, runs=[rid])
+    _assert_lock_in_package(pkg, rid, f"env/{sha[:12]}/my_lock.txt")
+    assert pkg.files[f"env/{sha[:12]}/my_lock.txt"] == lock
+    assert "my`lock" not in pkg.files["README.md"].decode("utf-8")

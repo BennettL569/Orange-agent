@@ -1897,7 +1897,8 @@ def _finish_point_locked(s: ExploreServices, pid: str, payload: dict[str, Any]) 
                 outcome, reason = PointStatus.INCONCLUSIVE.value, gone
             elif "evidence_refuted" in codes:
                 reason = ",".join(part for part in parts if part != "evidence_refuted")
-        elif kind == "experiment":
+        elif kind == "experiment" or (evidence_changed and payload.get("verdicts")):
+            # verified or below_bar was decided by verdicts made with the evidence that is gone
             outcome, reason = PointStatus.INCONCLUSIVE.value, gone
     if p.status is PointStatus.VERIFYING:
         s.points.finish_verification(

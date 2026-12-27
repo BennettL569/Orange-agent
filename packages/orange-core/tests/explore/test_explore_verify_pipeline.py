@@ -331,6 +331,50 @@ async def test_a_void_before_finish_gives_inconclusive(
     assert findings and pid in findings[0].text
 
 
+@pytest.mark.parametrize("level", ["meets", "borderline", "below"])
+@pytest.mark.parametrize("change", ["void", "edit"])
+async def test_an_outcome_decided_by_lost_verdicts_is_inconclusive(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: str, change: str
+) -> None:
+    """Weak evidence takes the reasoning path, but the venue verdicts were made with it."""
+    s = _services(workspace, runtime=_evidence_runtime([]))
+    s.direction.set_text("Multi-hop question answering", expected_revision=0, actor=Actor.user())
+    score = {"value": 4, "evidence": ["x"], "judges": [{"model": f"{f}:m", "family": f, "value": 4} for f in "abc"]}
+    pid = s.points.create_candidate(  # the agent's own point: below_bar would archive it at once
+        title="Voting for multi-hop questions", problem="p", hypothesis="Voting helps", method="Vote",
+        scores={d: score for d in "NSFVC"},
+    ).id  # fmt: skip
+    s.points.transition(pid, "enqueue")
+    request = _evidence_request(s, tmp_path, pid, "weak", seeds=2)
+    s.points.record_evidence(pid, request)
+
+    async def assess(s_: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        version = s_.venues.get(payload["target"]).profile_version
+        return {"verdict": {"target_id": payload["target"], "level": level, "profile_version": version}}
+
+    finish = pipelines._finish_point
+
+    def change_first(s_: Any, pid_: str, payload: dict[str, Any]) -> dict[str, Any]:
+        assert payload["verdicts"] and payload["outcome"] in ("verified", "below_bar")
+        if change == "void":
+            ExperimentService(workspace).mark_run(request.method[0], "void", reason="bad data")
+        else:
+            s_.points.update_fields(pid_, {"hypothesis": "Voting hurts"}, actor=Actor.user())
+        return finish(s_, pid_, payload)
+
+    monkeypatch.setattr(pipelines, "_assess_venue", assess)
+    monkeypatch.setattr(pipelines, "_finish_point", change_first)
+    job = s.jobs.create("verify", {}, actor=Actor.user())
+    result = await verify_pipeline(
+        AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid], depth="quick")
+    )
+    assert result.outcomes[pid] == "inconclusive", result
+    done = s.points.get(pid)
+    assert done.status is PointStatus.INCONCLUSIVE and done.venue_fit == []
+    assert done.history[-1].reason == ("evidence_run_void" if change == "void" else "evidence_card_changed")
+    assert done.conclusion.value.value not in ("recommend", "not_recommended")
+
+
 @pytest.mark.parametrize(
     ("refuting", "novelty", "expected", "reason"),
     [

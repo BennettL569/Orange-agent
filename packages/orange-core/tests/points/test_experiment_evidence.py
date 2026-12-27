@@ -990,3 +990,92 @@ def test_all_excluded_e_cites_the_named_runs_and_can_be_rescored(
     pipelines._record_rescore(make_demo_services(workspace), p.id, PANEL_SCORES, "rescore")
     assert points.get(p.id).scores["E"].value == 1
     assert "E" not in list(workspace.events.iter_events(0))[-1].data["scores"]
+
+
+# ----------------------------------------------------------------------------- second review
+
+
+@pytest.mark.parametrize(
+    ("target", "scores", "expected"),
+    [
+        ("tier/ccf-a-ai-ml-conf", {"N": 2, "S": 2, "F": 5, "V": 5, "C": 5}, Conclusion.DOABLE_WITH_GAPS),
+        ("tier/ccf-c-ai-ml-conf", {"N": 2, "S": 2, "F": 4, "V": 4, "C": 4}, Conclusion.RECOMMEND),
+    ],
+)
+def test_a_void_run_leaves_unrelated_conclusions_alone(
+    svc: ExperimentService, workspace: Workspace, tmp_path: Path, target: str, scores: dict[str, int], expected: Any
+) -> None:
+    """The two targets weigh the scores differently; with the standard weights both conclusions flip."""
+    from orange_core.config import VenueTarget
+    from orange_core.venues.loader import VenueRegistry
+
+    config = workspace.config.model_copy(deep=True)
+    config.venues.targets = [VenueTarget(id=target, priority="primary")]
+    workspace.save_config(config)
+    points = PointService(workspace)
+    version = VenueRegistry.for_workspace(workspace).get(target).profile_version
+    other = make_point(
+        workspace, "P0001", "verified", evidence_type="reasoning",
+        scores={
+            d: {"value": v, "evidence": ["x"], "judges": [{"model": f"{f}:m", "family": f, "value": v} for f in "abc"]}
+            for d, v in scores.items()
+        },
+        reasoning_reviews=[{"model": f"{f}:m", "family": f, "passed": True} for f in ("openai", "anthropic")],
+    )  # fmt: skip
+    points.record_venue_verdicts(other.id, [{"target_id": target, "level": "meets", "profile_version": version}])
+    points.refresh_conclusions()
+    before = points.get(other.id)
+    assert before.conclusion.value is expected
+    unrelated = points.add_user_point("another point")
+    used = make_point(workspace, "P0009", "inconclusive", scores=NF_SCORES, hypothesis="H")
+    points.record_evidence(used.id, request := stable_request(svc, tmp_path, used.id))
+
+    svc.mark_run(good_run(svc, tmp_path, "loose", 0.5, 1, point_id=unrelated.id), "void", reason="bad")
+    svc.mark_run(request.method[0], "void", reason="bad")
+
+    after = points.get(other.id)
+    assert (after.revision, after.conclusion) == (before.revision, before.conclusion)
+    assert points.get(used.id).conclusion.reason_key == "points.reason.evidence_void"
+    # a recomputation of every point by a service made without weights gives the same answer
+    assert PointService(workspace).refresh_conclusions() == []
+
+
+def test_a_preview_carries_the_revision_it_was_computed_from(
+    svc: ExperimentService, workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from orange_core.points import experiment_evidence
+
+    points = PointService(workspace)
+    pid = points.add_user_point("a point", hypothesis="Old hypothesis").id
+    req = stable_request(svc, tmp_path, pid)
+    revision = points.get(pid).revision
+    real = experiment_evidence.collect_evidence
+
+    def with_an_edit(*args: Any) -> Any:
+        out = real(*args)
+        points.edit(pid, {"hypothesis": "Opposite hypothesis"}, expected_revision=revision)
+        return out
+
+    monkeypatch.setattr(experiment_evidence, "collect_evidence", with_an_edit)
+    preview = points.preview_evidence(pid, req)
+    monkeypatch.undo()
+    assert preview.revision == revision
+    with pytest.raises(ConflictError):
+        points.record_evidence(pid, req, expected_revision=preview.revision)
+
+
+def test_the_card_of_invalid_evidence_without_a_date(
+    svc: ExperimentService, workspace: Workspace, tmp_path: Path
+) -> None:
+    from orange_core.papers.pack import PointNotes, _point_card_json
+
+    points = PointService(workspace)
+    pid = points.add_user_point("a point", hypothesis="H").id
+    point = points.record_evidence(pid, stable_request(svc, tmp_path, pid))
+    assert point.experiment_evidence is not None
+    point.experiment_evidence.card_changed = True
+    point.experiment_evidence.recorded_at = None
+    card = _point_card_json(point, PointNotes(), True, "en")
+    assert card["experiment_evidence"] == {
+        "valid": False, "void_runs": [], "card_changed": True, "recorded_at": None,
+    }  # fmt: skip

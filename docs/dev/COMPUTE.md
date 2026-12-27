@@ -623,7 +623,7 @@ selected → 422 `repro.nothing_to_export`.
   apply), sorted by path, mtime = the commit's committer time, uid / gid 0 without names, mode 0644 / 0755
   from git, symbolic links as links; submodules and paths with `.` / `..` / `.git` parts are left out. The
   same commit gives the same bytes. The commit must be a hex id (as `run.json` validates).
-* `env/<sha12>/` — the environment lock included for a run (`_Builder.env_lock`), stored once per SHA-256
+* `env/<sha12>/` — the environment lock included for a run (`_Builder.find_env_lock`, `finalize_locks`), stored once per SHA-256
   (`env/<first 12 hex>/<file name>`); a lock several runs share is one file, and a run whose lock is the
   experiment's own points at `experiments/<E>/…` instead. Candidates, in order without repeats: at
   `env_lock_path` (when it passes `check_relative_path`) the run folder, the imported `artifacts/` name
@@ -634,7 +634,9 @@ selected → 422 `repro.nothing_to_export`.
   or a `.git/` (`script_not_shared` → `not_shared`; letter case and Unicode look-alikes do not matter, and a folder
   that `data/` or another private folder links to is private under its own name too). A file is never included when
   any part of its path inside the workspace starts with `.`, whatever its hash (`hidden_file`; `.env`, `.aws/` hold
-  secrets). Both rules hold for the path as written and with its links resolved, and for the experiment's own locks. A path `check_relative_path` refuses is a
+  secrets). Both rules hold for everything the path passes, link by link, for a folder that a hidden
+  name links to (`.aws -> keys`, `.git -> store`), and for the experiment's own locks. A hard link is never packed
+  (`link`): the same file may be a data file or lie outside the workspace. A path `check_relative_path` refuses is a
   problem `runs/<R>: <path>` (control characters and backticks replaced by `?`, cut to 200 characters):
   `outside_workspace` when it is absolute, starts with `~`, a backslash or a drive letter, or has a `..` part, else
   `unreadable`.

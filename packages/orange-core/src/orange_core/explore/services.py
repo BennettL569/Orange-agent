@@ -47,6 +47,7 @@ from orange_core.questions import QuestionService
 from orange_core.runtime_api import AgentCall, AgentRuntime, CallAttribution, Embedder, ModelRef
 from orange_core.venues.errors import VenueNotFound
 from orange_core.venues.loader import VenueRegistry
+from orange_core.venues.weights import WEIGHT_PROFILE_ORDER, tier_weight_profile
 
 if TYPE_CHECKING:
     from orange_core.kb.service import KnowledgeBase
@@ -70,8 +71,6 @@ DEFAULT_USER_PROMPT = (
     "structured result."
 )
 
-#: Weight profiles of :data:`orange_core.points.scoring.WEIGHT_PROFILES`, lowest bar first.
-WEIGHT_PROFILE_ORDER: tuple[str, ...] = ("entry", "standard", "top")
 
 #: Output fields that carry literature queries (the retrieval-language exception applies to them).
 QUERY_FIELDS = frozenset({"search_queries", "queries"})
@@ -107,42 +106,6 @@ def query_output_fields(output_type: type[BaseModel]) -> tuple[str, ...]:
 
     walk(output_type, "")
     return tuple(dict.fromkeys(found))
-
-#: (evaluation system, tier) → weight profile. Plan §5.3: top venues weigh N and E, lower tiers F and V.
-_TIER_PROFILES: dict[str, dict[str, str]] = {
-    "ccf": {"A": "top", "B": "standard", "C": "entry"},
-    "core": {"A*": "top", "A": "top", "B": "standard", "C": "entry"},
-    "jcr": {"Q1": "top", "Q2": "standard", "Q3": "entry", "Q4": "entry"},
-    "cas2025": {"1": "top", "2": "standard", "3": "entry", "4": "entry"},
-    "xinrui2026": {"1": "top", "2": "standard", "3": "entry", "4": "entry"},
-    "sjr": {"Q1": "top", "Q2": "standard", "Q3": "entry", "Q4": "entry"},
-    "sci": {"indexed": "standard"},
-    "scopus": {"indexed": "entry"},
-    "ei": {"indexed": "entry"},
-    "pku_core": {"core": "entry"},
-    "cssci": {"core": "entry", "extended": "entry"},
-    "cscd": {"core": "entry", "extended": "entry"},
-    "doaj": {"listed": "entry"},
-    "openalex": {"listed": "entry"},
-}
-
-
-def tier_weight_profile(systems: Mapping[str, Any], profile_id: str = "") -> str:
-    """Weight profile (``top`` / ``standard`` / ``entry``) of a venue or tier profile from its ranks
-    (the highest bar any of its systems implies); ``standard`` when nothing is known. Workshop /
-    preprint profiles are ``entry``."""
-    best: str | None = None
-    for system_id, rank in systems.items():
-        tier = getattr(rank, "tier", rank)
-        profile = _TIER_PROFILES.get(str(system_id), {}).get(str(tier))
-        if profile is None:
-            continue
-        if best is None or WEIGHT_PROFILE_ORDER.index(profile) > WEIGHT_PROFILE_ORDER.index(best):
-            best = profile
-    if best is None and ("workshop" in profile_id or "preprint" in profile_id):
-        return "entry"
-    return best or "standard"
-
 
 @dataclass
 class ExploreServices:

@@ -115,7 +115,8 @@ function anyNeedsReview(scores: unknown): boolean {
 /** Accepts a core `PointSummary`, a full `ResearchPoint`, or anything in between. */
 export function toPointRow(input: unknown): PointRow {
   const raw: Raw = isObj(input) ? input : {};
-  const fits = arr(raw.venue_fit).filter(isObj) as unknown as VenueFit[];
+  const outdated = strings(raw.outdated_verdicts);
+  const fits = (arr(raw.venue_fit).filter(isObj) as unknown as VenueFit[]).filter((f) => !outdated.includes(f.target_id));
   const bestTarget = strOrNull(raw.best_target);
   const highest = isObj(raw.highest_target) ? raw.highest_target : null;
   const best = bestTarget

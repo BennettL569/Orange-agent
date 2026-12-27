@@ -36,7 +36,7 @@ ENVIRONMENT_NAMES = ("requirements.txt", "environment.yml", "environment.yaml")
 
 _COMMENT_RE = re.compile(r"(^|\s+)#.*$")
 #: ``--hash=…`` options count only at the end of a requirement (where pip reads them).
-_HASHES_RE = re.compile(r"(\s+--hash[=\s]\s*\S+)+$")
+_HASHES_RE = re.compile(r"(\s+--hash(?:=|\s+)\w+:[0-9A-Fa-f]+)+$")
 #: Options that change where packages come from, not which ones are installed. With exactly one value:
 _VALUE_OPTIONS = frozenset(
     {"--index-url", "--extra-index-url", "--find-links", "--trusted-host", "--no-binary", "--only-binary"}
@@ -44,13 +44,13 @@ _VALUE_OPTIONS = frozenset(
 #: … and without one.
 _PLAIN_OPTIONS = frozenset({"--no-index", "--prefer-binary", "--require-hashes", "--pre"})
 _PINNED_RE = re.compile(
-    r"^[A-Za-z0-9][A-Za-z0-9._-]*\s*(\[[^\]]*\])?\s*(===?\s*[^\s*;,#]+|@\s*(?P<url>\S+))\s*(;.*)?$"
+    r"^[A-Za-z0-9][A-Za-z0-9._-]*\s*(\[[^\]]*\])?\s*(===?\s*[A-Za-z0-9][A-Za-z0-9.!+_-]*|@\s*(?P<url>\S+))\s*(;.*)?$"
 )
 #: A direct URL pins only when it is ``http(s)://…``, or ``git+https://`` / ``git+http://`` /
 #: ``git+ssh://`` whose path ends in ``@<40 hex>`` (an optional ``#…`` fragment may follow; a commit id
 #: inside the fragment or a query pins nothing). Schemes are case-insensitive; anything else (a branch, a relative path, ``file:``, ``git+file:``) is not pinned.
 _URL_PINNED_RE = re.compile(
-    r"(?:https?://\S+|git\+(?:https?|ssh)://[^\s#?]*@[0-9a-fA-F]{40}(?:#\S*)?)",
+    r"(?:https?://\S+|git\+(?:https?|ssh)://[^\s/#?]+/[^\s#?]*@[0-9a-fA-F]{40}(?:#\S*)?)",
     re.IGNORECASE,
 )
 

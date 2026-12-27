@@ -806,6 +806,12 @@ def test_pinned_requirements_with_a_bom_is_detected(svc: ExperimentService, tmp_
         ({"env_lock": {"hash": SHA}}, None, None),
         ({"env_lock": {"path": "uv.lock", "hash": SHA}}, None, "uv.lock"),
         ({"env_lock": {}}, LOCK_SHA, "artifacts/uv.lock"),
+        # … whatever level or spelling the null is on
+        ({"provenance": {"env_lock_sha256": SHA}, "env_lock_sha256": None}, SHA, None),
+        ({"provenance": {"env_lock": {"path": "uv.lock", "sha256": SHA}}, "env_lock": None}, SHA, "uv.lock"),
+        ({"env_lock_hash": SHA, "env_lock_sha256": None}, SHA, None),
+        ({"env_lock_sha256": None, "env_lock_hash": SHA}, SHA, None),
+        ({"provenance": {"env_lock_hash": SHA}}, SHA, None),
     ],
 )
 def test_an_unclear_env_lock_is_never_replaced(

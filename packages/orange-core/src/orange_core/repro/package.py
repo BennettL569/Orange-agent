@@ -134,6 +134,7 @@ _READ_FLAGS = (
 )
 _NAME_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 _COMMIT_RE = re.compile(r"[0-9a-fA-F]{7,64}")
+_MAX_LINKS = 40
 _PATH_UNSAFE_RE = re.compile(r"[\x00-\x1f\x7f`]")
 
 
@@ -657,7 +658,7 @@ class _LockFile:
 
     @property
     def dest(self) -> str:
-        return f"env/{self.sha[:12]}/{self.path.name}"
+        return f"env/{self.sha[:12]}/{_PATH_UNSAFE_RE.sub('_', self.path.name)}"
 
 
 @dataclass
@@ -686,7 +687,7 @@ class _Builder:
         """Experiment → lock SHA-256 → package path of the experiment's own copy."""
         self.run_locks: dict[str, _RunLock] = {}
         """Run id → what was found for its environment lock (decided in :meth:`finalize_locks`)."""
-        self._private_dirs: set[tuple[int, int]] | None = None
+        self._private_dirs: dict[tuple[int, int], str] | None = None
         self._snapshots: dict[tuple[str, str], tuple[str, _Member | None]] = {}
         """Code snapshot per (experiment, commit): several runs of one commit read git once."""
 
@@ -737,42 +738,95 @@ class _Builder:
         return member
 
     # --- runs -------------------------------------------------------------------------------------
-    def _private_ids(self) -> set[tuple[int, int]]:
-        """``(device, inode)`` of the folders whose files are never shared. The identity decides, not the
-        spelling: a link ``data -> store`` makes ``store`` private too, whatever name leads there."""
-        if self._private_dirs is None:
-            found = set()
-            for rel in ("data", ".orange", ".orange-cache", "references/pdf", "references/parsed"):
-                with contextlib.suppress(OSError):
-                    info = (self.root / rel).stat()
-                    found.add((info.st_dev, info.st_ino))
-            self._private_dirs = found
-        return self._private_dirs
+    def _private_ids(self) -> dict[tuple[int, int], str]:
+        """``(device, inode)`` → reason of the folders whose files are never packed. The identity decides,
+        not the spelling: a link ``data -> store`` or ``.aws -> keys`` makes ``store`` and ``keys``
+        private too, whatever name leads there."""
+        if self._private_dirs is not None:
+            return self._private_dirs
+        found: dict[tuple[int, int], str] = {}
+        experiments = self.root / "experiments"
+
+        def add(path: Path, reason: str) -> None:
+            with contextlib.suppress(OSError, RuntimeError):
+                info = path.stat()
+                if stat.S_ISDIR(info.st_mode):
+                    found.setdefault((info.st_dev, info.st_ino), reason)
+
+        for rel in ("data", ".orange", ".orange-cache", "references/pdf", "references/parsed"):
+            add(self.root / rel, "not_shared")
+        parents = [self.root]
+        with contextlib.suppress(OSError):
+            for exp in sorted(experiments.iterdir()):
+                parents += [exp, exp / "code"]
+        for parent in parents:
+            with contextlib.suppress(OSError, RuntimeError):
+                for entry in sorted(parent.iterdir()):
+                    # a hidden shortcut to an experiment or a run does not hide it
+                    if entry.name.startswith(".") and not (entry.is_symlink() and _inside(entry, experiments)):
+                        add(entry, "not_shared" if entry.name == ".git" else "hidden_file")
+        self._private_dirs = found
+        return found
+
+    def _passed(self, path: Path) -> list[Path] | None:
+        """Every file and folder a lookup of ``path`` passes, link by link, relative to the workspace
+        (``None`` when it leaves the workspace). Resolving all links at once would hide a private folder
+        in the middle (``open -> data/sub``, ``data/sub -> ../store``)."""
+        try:
+            todo = list(path.relative_to(self.root).parts)
+        except ValueError:
+            return None
+        at: list[str] = []
+        passed: list[Path] = []
+        links = 0
+        while todo:
+            part = todo.pop(0)
+            if part == "..":
+                if not at:
+                    return None
+                at.pop()
+                continue
+            at.append(part)
+            here = self.root.joinpath(*at)
+            passed.append(Path(*at))
+            if not here.is_symlink():
+                continue
+            links += 1
+            if links > _MAX_LINKS:
+                return None
+            target = Path(os.readlink(here))
+            at.pop()
+            if target.is_absolute():
+                base = next((b for b in (target, *target.parents) if b.exists() and b.samefile(self.root)), None)
+                if base is None:
+                    return None
+                at, target = [], target.relative_to(base)
+            todo = [*target.parts, *todo]
+        return passed
 
     def lock_refusal(self, path: Path) -> str | None:
         """Why a readable file inside the workspace may not be packed as an environment lock, or ``None``:
-        ``hidden_file`` when any part of its path starts with a dot (``.env``, ``.aws/credentials``,
-        ``.ssh/…`` hold secrets), ``not_shared`` inside a folder that is never shared. The path as named
-        and the path with every link resolved must both pass."""
+        ``hidden_file`` when anything on its way starts with a dot (``.env``, ``.aws/credentials``,
+        ``.ssh/…`` hold secrets), ``not_shared`` inside a folder that is never shared, ``link`` for a
+        hard link (the same file may also be a data file or lie outside the workspace)."""
         from orange_core.papers.figures import script_not_shared
 
         try:
-            named = path.relative_to(self.root)
-            real = path.resolve().relative_to(self.root)
-            for parent in (self.root / real).parents:
-                if parent == self.root:
-                    break
-                info = parent.stat()
-                if (info.st_dev, info.st_ino) in self._private_ids():
+            passed = self._passed(path)
+            if passed is None:
+                return "outside_workspace"
+            for rel in passed:
+                if script_not_shared(rel.as_posix()):
                     return "not_shared"
+                if rel.name.startswith("."):
+                    return "hidden_file"
+                info = (self.root / rel).stat()
+                reason = self._private_ids().get((info.st_dev, info.st_ino))
+                if reason is not None:
+                    return reason
+            return "link" if path.stat().st_nlink > 1 else None
         except (OSError, RuntimeError, ValueError):
             return "outside_workspace"
-        for rel in (named, real):
-            if script_not_shared(rel.as_posix()):
-                return "not_shared"
-            if any(part.startswith(".") for part in rel.parts):
-                return "hidden_file"
-        return None
 
     def find_env_lock(
         self, run: RunSummary, record: RunRecord | None, folder: Path | None, exp_dir: Path | None

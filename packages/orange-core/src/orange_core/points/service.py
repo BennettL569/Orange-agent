@@ -363,13 +363,17 @@ def _scores_json(scores: Mapping[Dimension | str, DimensionScore | Mapping[str, 
 class PointService:
     """Commands and queries over the research points of one workspace.
 
-    ``profile_for`` maps a target id to its weight profile (the venues module knows the tier of each
-    target); by default every target uses ``standard``.
+    ``profile_for`` maps a target id to its weight profile; by default the workspace's venue profiles
+    decide (:func:`orange_core.venues.weights.workspace_weight_profiles`), so every caller concludes alike.
     """
 
     def __init__(self, workspace: Workspace, *, profile_for: ProfileResolver | None = None) -> None:
         self.ws = workspace
-        self._profile_for = profile_for or (lambda _target: "standard")
+        if profile_for is None:
+            from orange_core.venues.weights import workspace_weight_profiles  # venues reads points too
+
+            profile_for = workspace_weight_profiles(workspace)
+        self._profile_for = profile_for
 
     # ========================================================================================
     # reading
@@ -1622,6 +1626,8 @@ class PointService:
         Raises the selection errors (:class:`EvidenceRunsRefused` / :class:`EvidenceSplitAmbiguous` /
         :class:`EvidenceMetricUnknown`) and :class:`~orange_core.points.evidence.EvidenceRefused`.
         """
+        # read first: an edit during the computation then makes recording this preview a conflict
+        revision = self._require(pid).revision
         _events, evidence, status_from, status_to, final_point = self._evidence_events(
             pid, request, Actor.user()
         )
@@ -1630,7 +1636,7 @@ class PointService:
             status_from=status_from,
             status_to=status_to,
             conclusion=self.conclusion_for(final_point),
-            revision=self._require(pid).revision,
+            revision=revision,
             point=final_point,
         )
 
@@ -1671,14 +1677,17 @@ class PointService:
                 self._commit([self._event(ev.PINNED if pinned else ev.UNPINNED, pid, actor)])
         return self.get(pid)
 
-    def refresh_conclusions(self, *, actor: Actor | None = None) -> builtins.list[str]:
-        """Recompute every card conclusion under the current configuration (e.g. after the targets
-        changed) and record the ones that changed (``point.concluded``). Returns their ids."""
+    def refresh_conclusions(
+        self, pids: Iterable[str] | None = None, *, actor: Actor | None = None
+    ) -> builtins.list[str]:
+        """Recompute the card conclusions of ``pids`` (default: every point) under the current
+        configuration (e.g. after the targets changed) and record the ones that changed
+        (``point.concluded``). Returns their ids."""
         actor = actor or Actor.system("points")
         with self.ws.transaction():
             events = []
-            for pid in sorted(self._state.points):
-                point = self._state.points[pid]
+            for pid in sorted(self._state.points if pids is None else set(pids)):
+                point = self._require(pid)
                 conclusion = self.conclusion_for(point)
                 if point.conclusion != conclusion:
                     events.append(

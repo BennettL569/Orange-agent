@@ -64,6 +64,10 @@ def test_pinned_requirements(text: str) -> None:
         "numpy --hash=sha256:abc ==1.0",
         "numpy==${VERSION}",
         "numpy==1.0 -e .",
+        "p @ git+https://user@deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",  # that is the host name
+        "numpy==1.26.4 --hash= -runpinned.txt",
+        "numpy===",
+        "numpy==1.0>=0.5",
     ],
 )
 def test_not_pinned_requirements(text: str) -> None:
