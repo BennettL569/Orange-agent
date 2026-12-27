@@ -142,6 +142,7 @@ def test_imports_lists_name_the_download_hosts(api: Any) -> None:
     data = api.get("/api/venues/imports").json()
     assert data["downloads"]["doaj"] == ["doaj.org", "doaj-live-journal-csv.s3.amazonaws.com"]
     assert data["downloads"]["ccf"] == ["www.ccf.org.cn", "api.openalex.org", "ccfddl.com"]
+    assert data["official_pages"] == {"ccf": ccf.CCF_LANDING_URL}
 
 
 def test_a_busy_imports_folder_is_409(api: Any, err: Any, monkeypatch: Any) -> None:
@@ -201,6 +202,7 @@ def synthetic_pdf(monkeypatch: Any) -> None:
 
     h = 11.05
     chunks = [
+        Chunk(1, 380.0, 550.0, 16.0, "（2026年）"),
         Chunk(1, 266.6, 504.3, 23.05, "中国计算机学会推荐国际学术会议"),
         Chunk(1, 70.4, 427.3, 15.95, "一、A 类"),
         Chunk(1, 85.7, 371.6, h, "序号"),
@@ -305,6 +307,98 @@ def test_download_failure_is_502(api: Any, state: Any, err: Any, synthetic_pdf: 
     state.extras["venues.delay_s"] = 0
     err(api.post("/api/venues/downloads/ccf", {}), 502, "venues.download_failed")
     err(api.post("/api/venues/downloads/doaj", {}), 502, "venues.download_failed")
+
+
+def test_download_ccf_refused_by_the_site_is_502(api: Any, state: Any, err: Any, synthetic_pdf: None) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.startswith(ccf.CCF_LANDING_URL) or url.startswith(ccf.CCF7_PDF_URL.split("?")[0]):
+            return httpx.Response(403, text="<html>challenge</html>")
+        raise httpx.ConnectError("no route", request=request)
+
+    state.extras["venues.http_transport"] = httpx.MockTransport(handler)
+    state.extras["venues.delay_s"] = 0
+    e = err(api.post("/api/venues/downloads/ccf", {}), 502, "venues.ccf_site_refused")
+    # the short landing page survives redaction (the direct PDF URL would not)
+    assert e["details"]["url"] == ccf.CCF_LANDING_URL
+    assert e["details"]["status"] == 403
+    assert api.get("/api/venues/imports").json()["items"] == []
+
+
+# ----------------------------------------------------------------------------- CCF file import
+
+
+def _pdf_b64() -> str:
+    return base64.b64encode(b"%PDF-1.4 synthetic").decode("ascii")
+
+
+def test_import_ccf_file_uploads_the_official_list(
+    api: Any, state: Any, ws_id: str, ow: Any, synthetic_pdf: None
+) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return _ccf_handler(request)
+
+    state.extras["venues.http_transport"] = httpx.MockTransport(handler)
+    state.extras["venues.delay_s"] = 0
+    r = api.post("/api/venues/imports/ccf", {"content_base64": _pdf_b64(), "workspace": ws_id})
+    assert r.status_code == 201, r.text
+    data = r.json()
+    assert data["report"]["official"] is True and data["report"]["user_file"] is True
+    assert data["report"]["counts"] == {"conference-A": 1}
+    assert data["report"]["hosts"] == ["api.openalex.org", "ccfddl.com"]
+    codes = {w["code"] for res in data["results"] for w in res["warnings"]}
+    assert {"ccf_from_file", "ccf_pdf_changed", "ccf_unconfirmed"} <= codes
+    assert len(_events(ow, "venue.imported")) == 1
+    assert seen and "www.ccf.org.cn" not in {x.url.host for x in seen}
+    ranks = api.get("/api/venues/ranks", params={"q": "ICLR"}).json()
+    assert [(x["system"], x["tier"]) for x in ranks["items"]] == [("ccf", "A")]
+    assert ranks["items"][0]["source"].startswith("pdf:sha256-")
+
+
+def test_import_ccf_file_works_offline(
+    api: Any, state: Any, ws_id: str, synthetic_pdf: None, monkeypatch: Any
+) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(500)
+
+    state.extras["venues.http_transport"] = httpx.MockTransport(handler)
+    state.extras["venues.delay_s"] = 0
+    r = api.patch(f"/api/workspaces/{ws_id}/config", {"literature": {"external_search": "off"}})
+    assert r.status_code == 200, r.text
+    r = api.post("/api/venues/imports/ccf", {"content_base64": _pdf_b64(), "workspace": ws_id})
+    assert r.status_code == 201, r.text
+    data = r.json()
+    assert data["report"]["official"] is True and data["report"]["hosts"] == []
+    codes = {w["code"] for res in data["results"] for w in res["warnings"]}
+    assert "ccf_enrichment_skipped" in codes
+    assert not seen
+    monkeypatch.setattr(state.settings, "runtime_mode", "demo")
+    r = api.post("/api/venues/imports/ccf", {"content_base64": _pdf_b64()})
+    assert r.status_code == 201, r.text
+    assert r.json()["report"]["official"] is True
+    assert not seen
+
+
+def test_import_ccf_file_bad_requests(api: Any, err: Any) -> None:
+    err(api.post("/api/venues/imports/ccf", {"content_base64": "%%%"}), 422, "validation_failed")
+    e = err(
+        api.post("/api/venues/imports/ccf", {"content_base64": _b64("<html>a page, not a PDF</html>")}),
+        422,
+        "venues.ccf_file_rejected",
+    )
+    assert e["details"]["reason"] == "not_pdf"
+    assert e["details"]["url"] == ccf.CCF_LANDING_URL
+    assert e["details"]["expected_edition"] == "7th-2026"
+    assert "a page, not a PDF" not in json.dumps(e)
+    # no path and no file name are accepted: content_base64 is the only source
+    err(api.post("/api/venues/imports/ccf", {"path": "/tmp/ccf.pdf"}), 422, "validation_failed")
+    err(api.post("/api/venues/imports/ccf", {}), 422, "validation_failed")
 
 
 def test_download_doaj(api: Any, state: Any, err: Any) -> None:

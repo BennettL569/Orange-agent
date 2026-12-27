@@ -917,13 +917,24 @@ class OrangeClient:
 
     def venue_lists(self, *, locale: str | None = None) -> dict[str, Any]:
         """``GET /venues/imports`` → ``{items: [{key, system, label, edition, count, sources, licenses,
-        retrieved_at, attributions, attribution_texts, unconfirmed, custom}], downloads: {ccf, doaj}}``."""
+        retrieved_at, attributions, attribution_texts, unconfirmed, custom}], downloads: {ccf, doaj},
+        official_pages: {ccf}}``."""
         return self._get("/venues/imports", locale=locale)
 
     def import_venue_list(self, body: dict[str, Any], *, locale: str | None = None) -> dict[str, Any]:
         """``POST /venues/imports`` (``{path | content_base64, system, edition, source, license,
         venue_type, tier, workspace}``) → ``{results, items}``. No read timeout: large exports take a moment."""
         return self.request("POST", "/venues/imports", json_body=body, params={"locale": locale}, timeout=IMPORT_TIMEOUT)
+
+    def import_ccf_file(
+        self, content_base64: str, *, workspace: str | None = None, locale: str | None = None
+    ) -> dict[str, Any]:
+        """``POST /venues/imports/ccf`` (the official CCF list as a PDF the user saved, base64; no path,
+        no file name) → ``{results, report, items}``. No read timeout: parsing the PDF takes a moment."""
+        body = {"content_base64": content_base64, **({"workspace": workspace} if workspace else {})}
+        return self.request(
+            "POST", "/venues/imports/ccf", json_body=body, params={"locale": locale}, timeout=IMPORT_TIMEOUT
+        )
 
     def remove_venue_list(self, key: str, *, locale: str | None = None) -> dict[str, Any]:
         """``DELETE /venues/imports/{key}`` → ``{removed}``."""

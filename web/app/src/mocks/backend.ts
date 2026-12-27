@@ -38,6 +38,7 @@ import {
   type ReferenceEntry,
   type RetractionReport,
   type RoleRouting,
+  type ImportCcfFileRequest,
   type ImportRankListRequest,
   type ResearchPoint,
   type ScoreDimension,
@@ -122,6 +123,8 @@ const DOWNLOAD_HOSTS = {
   ccf: ['www.ccf.org.cn', 'api.openalex.org', 'ccfddl.com'],
   doaj: ['doaj.org', 'doaj-live-journal-csv.s3.amazonaws.com'],
 };
+/** The CCF page to open in a browser when the site refuses automatic downloads (`CCF_LANDING_URL`). */
+const CCF_LANDING_URL = 'https://www.ccf.org.cn/Academic_Evaluation/By_category/';
 /** `cas` → `cas2025`, like orange_core.venues.systems.canonical_system_id. */
 const canonicalSystem = (id: string) => {
   const v = id.trim().toLowerCase().replace(/[\s-]+/g, '_');
@@ -142,6 +145,10 @@ function createState() {
     config: clone(fx.config),
     venues: clone(fx.venues),
     rankLists: clone(fx.rankLists),
+    /** `true` models www.ccf.org.cn refusing the automatic download (403): open data only, with the warning. */
+    ccfRefused: false,
+    /** `true` once a CCF PDF was uploaded (`POST /venues/imports/ccf`): a later refused download keeps it. */
+    ccfFileUploaded: false,
     providers: clone(fx.providers),
     models: clone(fx.models),
     routing: clone(fx.routing),
@@ -1462,7 +1469,8 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     }
 
     // ranking lists (app-level, ~/.orange/venues/imports)
-    if (path === '/venues/imports' && method === 'GET') return json({ items: state.rankLists, downloads: DOWNLOAD_HOSTS });
+    if (path === '/venues/imports' && method === 'GET')
+      return json({ items: state.rankLists, downloads: DOWNLOAD_HOSTS, official_pages: { ccf: CCF_LANDING_URL } });
     if (path === '/venues/imports' && method === 'POST') {
       const b = body as ImportRankListRequest;
       if (!b?.content_base64 === !b?.path) return error(422, 'validation_failed', 'give exactly one of path and content_base64');
@@ -1507,11 +1515,50 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       state.rankLists = state.rankLists.filter((l) => l.key !== key);
       return json({ removed: list });
     }
-    if ((m = path.match(/^\/venues\/downloads\/(ccf|doaj)$/)) && method === 'POST') {
-      const which = m[1] as 'ccf' | 'doaj';
+    // the official CCF list from a PDF the user saved: the download's CCF answer, read on this machine
+    const ccfFile = path === '/venues/imports/ccf' && method === 'POST';
+    if (ccfFile) {
+      const b = body as ImportCcfFileRequest;
+      const text = b?.content_base64 ? decodeBase64(b.content_base64) : '';
+      if (!text.startsWith('%PDF'))
+        return error(422, 'venues.ccf_file_rejected', 'the CCF PDF was rejected (not_pdf)', { reason: 'not_pdf', url: CCF_LANDING_URL });
+      state.ccfFileUploaded = true;
+    }
+    if (ccfFile || ((m = path.match(/^\/venues\/downloads\/(ccf|doaj)$/)) && method === 'POST')) {
+      const which = (ccfFile ? 'ccf' : m?.[1]) as 'ccf' | 'doaj';
       const system = which;
       const edition = which === 'ccf' ? '2026' : '2026-12-04';
       const count = which === 'ccf' ? 3 : 2;
+      // a refused download after a file upload keeps the stored official list (count 0, no rewrite)
+      if (which === 'ccf' && state.ccfRefused && state.ccfFileUploaded && !ccfFile) {
+        const warning = {
+          code: 'ccf_official_kept',
+          row: null,
+          params: { cause: 'refused', reason: 'www.ccf.org.cn refused the automatic download (HTTP 403)', url: CCF_LANDING_URL, edition },
+          message: 'The official CCF list could not be downloaded again.',
+        };
+        emit('venue.imported', null, { system, edition, count: 0, total: count, retrieved_at: now(), path: `venues/imports/${system}-${edition}.jsonl` });
+        return json(
+          {
+            results: [{ system, edition, count: 0, total: count, replaced: 0, skipped: 0, warnings: [warning] }],
+            items: state.rankLists,
+            report: {
+              edition,
+              official: true,
+              user_file: false,
+              counts: { 'journal-A': 1, 'conference-A': 1, 'conference-B': 1 },
+              matched: 2,
+              official_only: 1,
+              tier_conflicts: [],
+              unconfirmed: ['Some Workshop'],
+              official_error: 'www.ccf.org.cn refused the automatic download (HTTP 403)',
+              hosts: [],
+            },
+          },
+          201,
+        );
+      }
+      const refused = which === 'ccf' && state.ccfRefused && !ccfFile;
       const attributions = which === 'ccf' ? ['ccf_official', 'ccfddl'] : ['doaj'];
       const attribution_texts =
         which === 'ccf'
@@ -1529,7 +1576,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         retrieved_at: now(),
         attributions,
         attribution_texts,
-        unconfirmed: which === 'ccf' ? 1 : 0,
+        unconfirmed: which === 'ccf' && !refused ? 1 : 0,
         custom: false,
       };
       state.rankLists = [...state.rankLists.filter((l) => l.key !== list.key), list];
@@ -1538,19 +1585,39 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         which === 'ccf'
           ? {
               edition,
-              official: true,
-              counts: { 'journal-A': 1, 'conference-A': 1, 'conference-B': 1 },
-              matched: 2,
+              official: !refused,
+              user_file: ccfFile,
+              counts: refused ? {} : { 'journal-A': 1, 'conference-A': 1, 'conference-B': 1 },
+              matched: refused ? 0 : 2,
               official_only: 1,
               tier_conflicts: [],
-              unconfirmed: ['Some Workshop'],
-              official_error: null,
-              hosts: ['www.ccf.org.cn', 'api.openalex.org', 'ccfddl.com'],
+              unconfirmed: refused ? [] : ['Some Workshop'],
+              official_error: refused ? 'www.ccf.org.cn refused the automatic download (HTTP 403)' : null,
+              hosts: ccfFile ? [] : ['www.ccf.org.cn', 'api.openalex.org', 'ccfddl.com'],
             }
           : undefined;
+      const warnings = refused
+        ? [
+            {
+              code: 'ccf_official_unavailable',
+              row: null,
+              params: { cause: 'refused', reason: 'www.ccf.org.cn refused the automatic download (HTTP 403)', url: CCF_LANDING_URL },
+              message: 'The official CCF list was NOT used.',
+            },
+          ]
+        : ccfFile
+          ? [
+              {
+                code: 'ccf_from_file',
+                row: null,
+                params: { edition, sha256: fakeSha('ccf-pdf'), pinned: 'no' },
+                message: 'The official list was read from the PDF you provided.',
+              },
+            ]
+          : [];
       return json(
         {
-          results: [{ system, edition, count, total: count, replaced: 0, skipped: 0, warnings: [] }],
+          results: [{ system, edition, count, total: count, replaced: 0, skipped: 0, warnings }],
           items: state.rankLists,
           report,
           attribution_text,

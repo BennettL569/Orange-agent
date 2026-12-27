@@ -84,6 +84,7 @@ import type {
   ExternalReviewRequest,
   ExternalReviewResult,
   FigureInfo,
+  ImportCcfFileRequest,
   ImportDatasetRequest,
   ImportRankListRequest,
   ImportRunRequest,
@@ -512,11 +513,22 @@ export function createClient(options: ClientOptions = {}) {
     /** Ranking lists the user imported or downloaded (`~/.orange/venues/imports`; app-level), with the hosts each download contacts. */
     listRankLists: async (locale?: string): Promise<RankListsResponse> => {
       const body = await request<RankListsResponse | RankList[]>('GET', '/venues/imports', { query: { locale } });
-      return Array.isArray(body) ? { items: body } : { items: body.items ?? [], downloads: body.downloads };
+      return Array.isArray(body)
+        ? { items: body }
+        : { items: body.items ?? [], downloads: body.downloads, official_pages: body.official_pages };
     },
     /** Import a CSV list (an upload as base64, or a path on the server's machine); warnings in `locale`. */
     importRankList: (body: ImportRankListRequest, locale?: string) =>
       request<RankImportResponse>('POST', '/venues/imports', { body, query: { locale } }),
+    /**
+     * Import the official CCF list from a PDF the user saved from the CCF site (base64; no path, no
+     * file name). Same parser and stored result as `downloadRankList('ccf')`; www.ccf.org.cn is never
+     * contacted. Allowed when literature access is off (then without new ISSNs).
+     */
+    importCcfFile: (contentBase64: string, workspace?: WorkspaceId, locale?: string) => {
+      const body: ImportCcfFileRequest = { content_base64: contentBase64, ...(workspace ? { workspace } : {}) };
+      return request<RankDownloadResponse>('POST', '/venues/imports/ccf', { body, query: { locale } });
+    },
     removeRankList: (key: string, locale?: string) =>
       request<{ removed: RankList }>('DELETE', `/venues/imports/${seg(key)}`, { query: { locale } }),
     /** Offline lookup in the local lists by ISSN, name or short name. */

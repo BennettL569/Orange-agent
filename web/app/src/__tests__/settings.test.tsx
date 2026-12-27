@@ -224,6 +224,98 @@ describe('venue data (evaluation basis, flags, ranking lists)', () => {
     expect((await within(downloads).findByRole('alert')).textContent).toMatch(/Downloads are off/);
   });
 
+  it('imports the CCF list from a PDF the user saved, without the download route', async () => {
+    const { user, backend } = renderApp(wsPath('/settings'));
+    const section = await screen.findByRole('region', { name: 'Ranking lists' });
+    const downloads = within(section).getByTestId('rank-downloads');
+    // the page to open in a browser comes from GET /venues/imports → official_pages
+    const link = await within(downloads).findByRole('link', { name: 'Open the CCF page' });
+    expect(link.getAttribute('href')).toBe('https://www.ccf.org.cn/Academic_Evaluation/By_category/');
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toContain('noopener');
+    expect(within(downloads).getByText(/The CCF site often refuses automatic downloads/)).toBeTruthy();
+    // the file button names the open-data hosts it contacts (not the CCF site, which it never asks)
+    const hostsLine = within(downloads).getByText(/ISSNs and conference data are fetched from/);
+    expect(hostsLine.textContent).toContain('api.openalex.org');
+    expect(hostsLine.textContent).toContain('ccfddl.com');
+    expect(hostsLine.textContent).not.toContain('www.ccf.org.cn');
+
+    const input = within(downloads).getByTestId('ccf-file') as HTMLInputElement;
+    await user.upload(input, new File(['%PDF-1.4 synthetic'], 'ccf.pdf', { type: 'application/pdf' }));
+    const result = await within(downloads).findByTestId('ranking-result');
+    expect(result.textContent).toMatch(/Saved 3 entries for CCF recommended list \(2026\)/);
+    expect(result.textContent).toMatch(/read from the PDF you provided/); // ccf_from_file, in the warnings list
+    const req = requestsTo(backend, 'POST', /^\/venues\/imports\/ccf$/)[0]!;
+    expect(atob((req.body as { content_base64: string }).content_base64)).toBe('%PDF-1.4 synthetic');
+    expect((req.body as { workspace: string }).workspace).toBe(backend.state.workspaces[0]!.id);
+    expect(req.headers.get('X-Orange-Client')).toBe('web');
+    expect(requestsTo(backend, 'POST', /^\/venues\/downloads\/ccf$/)).toHaveLength(0);
+    expect(input.value).toBe(''); // the same file can be chosen again
+
+    // one result area: starting a download clears the upload's result
+    await user.click(within(downloads).getByRole('button', { name: 'Download the CCF list' }));
+    await waitFor(() => expect(requestsTo(backend, 'POST', /^\/venues\/downloads\/ccf$/)).toHaveLength(1));
+    await waitFor(() => expect(within(downloads).getAllByTestId('ranking-result')).toHaveLength(1));
+  });
+
+  it('shows the worded reason when the chosen file is not the CCF list', async () => {
+    const { user, backend } = renderApp(wsPath('/settings'));
+    const section = await screen.findByRole('region', { name: 'Ranking lists' });
+    const downloads = within(section).getByTestId('rank-downloads');
+    const input = within(downloads).getByTestId('ccf-file') as HTMLInputElement;
+    await user.upload(input, new File(['<html>a page saved as .pdf</html>'], 'page.pdf', { type: 'application/pdf' }));
+    const alert = await within(downloads).findByRole('alert');
+    expect(alert.textContent).toMatch(/The file is not a PDF/);
+    expect(alert.textContent).toContain('https://www.ccf.org.cn/Academic_Evaluation/By_category/');
+    expect(requestsTo(backend, 'POST', /^\/venues\/imports\/ccf$/)).toHaveLength(1);
+  });
+
+  it('refuses a PDF larger than 10 MB without sending it', async () => {
+    const { user, backend } = renderApp(wsPath('/settings'));
+    const section = await screen.findByRole('region', { name: 'Ranking lists' });
+    const downloads = within(section).getByTestId('rank-downloads');
+    const input = within(downloads).getByTestId('ccf-file') as HTMLInputElement;
+    const big = new File([new Uint8Array(10 * 1024 * 1024 + 1)], 'big.pdf', { type: 'application/pdf' });
+    await user.upload(input, big);
+    const alert = await within(downloads).findByRole('alert');
+    expect(alert.textContent).toMatch(/larger than 10 MB/);
+    expect(requestsTo(backend, 'POST', /^\/venues\/imports\/ccf$/)).toHaveLength(0);
+  });
+
+  it('shows the two steps outside the collapsed warnings when the CCF site refuses the download', async () => {
+    const backend = createMockBackend();
+    backend.state.ccfRefused = true;
+    const { user } = renderApp(wsPath('/settings'), { backend });
+    const section = await screen.findByRole('region', { name: 'Ranking lists' });
+    const downloads = within(section).getByTestId('rank-downloads');
+    await within(downloads).findByText(/Contacts www\.ccf\.org\.cn/); // the button is enabled once hosts are known
+    await user.click(within(downloads).getByRole('button', { name: 'Download the CCF list' }));
+    const result = await within(downloads).findByTestId('ranking-result');
+    expect(within(result).getByTestId('ccf-report').textContent).toMatch(/Official CCF list: not used/);
+    const note = within(result).getByRole('note');
+    expect(note.textContent).toMatch(/The official CCF list was NOT used/);
+    expect(note.textContent).toContain('https://www.ccf.org.cn/Academic_Evaluation/By_category/');
+    expect(note.textContent).toContain('--file');
+    expect(note.closest('details')).toBeNull(); // visible without expanding anything
+  });
+
+  it('shows a kept official list without a Saved line when a refused download follows a file upload', async () => {
+    const backend = createMockBackend();
+    const { user } = renderApp(wsPath('/settings'), { backend });
+    const section = await screen.findByRole('region', { name: 'Ranking lists' });
+    const downloads = within(section).getByTestId('rank-downloads');
+    const input = within(downloads).getByTestId('ccf-file') as HTMLInputElement;
+    await user.upload(input, new File(['%PDF-1.4 synthetic'], 'ccf.pdf', { type: 'application/pdf' }));
+    await within(downloads).findByTestId('ranking-result'); // the upload stored the official list
+    backend.state.ccfRefused = true;
+    await user.click(within(downloads).getByRole('button', { name: 'Download the CCF list' }));
+    const result = await within(downloads).findByTestId('ranking-result');
+    const note = within(result).getByRole('note');
+    expect(note.textContent).toMatch(/could not be downloaded again/);
+    expect(note.closest('details')).toBeNull();
+    expect(result.textContent).not.toMatch(/Saved .*CCF recommended list/); // a kept list was not written again
+  });
+
   it('keeps a basis system whose list was removed untickable only one way', async () => {
     const backend = createMockBackend();
     backend.state.config.venues!.systems = ['ccf', 'cas', 'abdc'];

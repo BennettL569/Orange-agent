@@ -38,6 +38,7 @@
   "errors.cli.venue.not_found": "There is no venue profile “{id}”{has_candidates, select, yes {. Did you mean: {candidates}?} other {.}}",
   "errors.cli.venue.not_a_target": "“{id}” is not a target venue of this project.",
   "errors.cli.venue.import.no_file": "“{path}” is not a file.",
+  "errors.cli.venue.download.file_only_ccf": "--file works only with ccf: “orange venue download ccf --file PDF”.",
   "errors.cli.venue.import.need_edition": "“{file}” has no edition column. Say which edition the list is, e.g. --edition \"JCR 2025\".",
   "errors.cli.venue.import.need_system": "“{file}” has no system column. Say which evaluation system the list is, e.g. --system jcr.",
   "errors.cli.web.no_port": "The server has no web address.",

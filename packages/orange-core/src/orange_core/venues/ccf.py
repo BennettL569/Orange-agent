@@ -14,11 +14,24 @@ button, or ``orange init --download-ccf``) :func:`download_ccf` fetches:
    with dblp keys);
 
 and reconciles them (:func:`reconcile`): **the official PDF wins**. A non-official CCF record that
-matches an official entry (by dblp key, then abbreviation, then name) becomes one record with the
-official tier and the other source's ISSN / abbreviation; a tier disagreement is listed in the report;
-non-official CCF records without an official match are kept but marked ``extra.unconfirmed``. If the
-official step fails (network, unexpected file, parse sanity check), the open sources are written as
-before with the warning ``ccf_official_unavailable``.
+matches an official entry becomes one record with the official tier and the other source's ISSN /
+abbreviation; a tier disagreement is listed in the report; non-official CCF records without an
+official match are kept but marked ``extra.unconfirmed``. Matching is by dblp key (kind-aware: a
+conference key never matches a journal; a key shared by differently-named entries is ambiguous and
+skipped), then abbreviation, then name. An official list replaces everything stored for that CCF
+edition — including matching entries of a CSV the user imported for the same edition, whose ISSN and
+short name are kept; entries it does not contain stay, marked ``unconfirmed``. Open entries already on
+this computer that were not fetched again are reconciled into it first, so their ISSNs and short names
+survive; the previous official list's enrichment is carried over when its sources were not fetched
+again (:func:`_carry_over`), so a repeated import without open data keeps its ISSNs.
+
+www.ccf.org.cn answers automated requests with a refusal (HTTP 403, a challenge page, HTML instead of
+the PDF): that is :class:`~orange_core.venues.errors.CcfSiteRefused`, and Orange never works around the
+site's bot protection. If the official step fails but the open sources answer, they are written with
+the warning ``ccf_official_unavailable`` — unless an official list of that edition is already stored,
+which is then kept untouched (``ccf_official_kept``). A PDF the user saved from a browser is imported
+by ``import_ccf_file`` with the same parser, reconciliation and stored result, without contacting
+www.ccf.org.cn at all.
 
 Only the hosts in :data:`CCF_HOSTS` are contacted (redirects to other hosts are refused,
 :mod:`orange_core.venues.fetch`); the PDF is parsed and the records written in a worker thread, off the
@@ -53,7 +66,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from orange_core.clock import utcnow
-from orange_core.venues.errors import VenueImportError
+from orange_core.venues.errors import CcfFileRejected, CcfSiteRefused, VenueImportError
 from orange_core.venues.importers import (
     CCF_EDITION,
     CCFDDL_ALLCONF_URL,
@@ -61,10 +74,13 @@ from orange_core.venues.importers import (
     ImportResult,
     ImportWarning,
     RankRecord,
+    _file_for,
     _warning,
+    _write_records,
     collect_ccf_open_records,
     imports_dir,
-    write_records,
+    imports_lock,
+    read_records,
 )
 from orange_core.venues.schema import VenueType
 
@@ -82,6 +98,7 @@ __all__ = [
     "download_ccf",
     "find_official_pdf",
     "find_official_pdf_link",
+    "import_ccf_file",
     "official_edition",
     "parse_ccf_official_chunks",
     "parse_ccf_official_pdf",
@@ -106,7 +123,9 @@ CCF_OFFICIAL_LICENSE = (
 )
 CCF_HOSTS = ("www.ccf.org.cn", "api.openalex.org", "ccfddl.com")
 MAX_PDF_BYTES = 10 * 1024 * 1024
+MAX_PDF_PAGES = 200  # the official 7th-edition file has 72
 MAX_PAGE_BYTES = 2 * 1024 * 1024
+_REFUSED_STATUSES = frozenset({401, 403, 405, 412, 429})
 _LINK_TITLE_RE = re.compile(r"推荐国际学术会议和期刊目录")
 # sanity floor per (kind, tier); the pinned 7th-edition PDF parses to journals A/B/C 37/113/145 and
 # conferences 58/132/196 (681 entries; every one of the 60 sections is numbered 1..n without a gap)
@@ -557,6 +576,11 @@ def _chunks_from_pdf(data: bytes) -> list[Chunk]:
     from pypdf import PdfReader
 
     reader = PdfReader(io.BytesIO(data))
+    if len(reader.pages) > MAX_PDF_PAGES:
+        raise VenueImportError(
+            f"the CCF list PDF has more than {MAX_PDF_PAGES} pages",
+            details={"reason": "too_many_pages"},
+        )
     out: list[Chunk] = []
     for number, page in enumerate(reader.pages, start=1):
 
@@ -581,7 +605,7 @@ def check_entries(entries: Sequence[CcfEntry]) -> dict[str, int]:
     if short:
         raise VenueImportError(
             "the CCF list could not be read reliably (its layout may have changed)",
-            details={"counts": counts, "too_few": short},
+            details={"counts": counts, "too_few": short, "reason": "layout"},
         )
     return counts
 
@@ -593,18 +617,55 @@ def parse_ccf_official_pdf(data: bytes, *, check: bool = True) -> list[CcfEntry]
 
 def _parse_pdf(data: bytes, *, check: bool = True) -> tuple[list[CcfEntry], int | None]:
     """``(entries, title-page year)`` of the official PDF (CPU work: run it in a thread)."""
+    from pypdf.errors import FileNotDecryptedError
+
     try:
         chunks = _chunks_from_pdf(data)
+    except VenueImportError:
+        raise
     except Exception as exc:
-        raise VenueImportError(f"the CCF list PDF cannot be read: {exc}") from exc
-    return _entries_checked(chunks, check), title_year(chunks)
-
-
-def _entries_checked(chunks: Sequence[Chunk], check: bool) -> list[CcfEntry]:
-    entries = parse_ccf_official_chunks(chunks)
+        reason = "encrypted" if isinstance(exc, FileNotDecryptedError) else "unreadable"
+        raise VenueImportError(
+            f"the CCF list PDF cannot be read: {exc}", details={"reason": reason}
+        ) from exc
+    try:
+        entries = parse_ccf_official_chunks(chunks)
+        year = title_year(chunks)
+    except Exception as exc:
+        raise VenueImportError(
+            "the CCF list could not be read reliably (its layout may have changed)",
+            details={"reason": "layout"},
+        ) from exc
     if check:
         check_entries(entries)
-    return entries
+    return entries, year
+
+
+def _read_user_pdf(data: bytes) -> tuple[list[CcfEntry], str, bool]:
+    """``(entries, edition, pinned)`` of a PDF the user saved (CPU work: run it in a thread).
+    Raises :class:`CcfFileRejected` when the file is not usable as the CCF list; the error never
+    carries pypdf's text, the file name or any file content."""
+
+    def rejected(reason: str) -> CcfFileRejected:
+        return CcfFileRejected(
+            f"the CCF PDF was rejected ({reason})",
+            details={"reason": reason, "url": CCF_LANDING_URL, "expected_edition": CCF_EDITION},
+        )
+
+    if len(data) > MAX_PDF_BYTES:
+        raise rejected("too_large")
+    if not data.startswith(b"%PDF"):
+        raise rejected("not_pdf")
+    pinned = hashlib.sha256(data).hexdigest() == CCF7_PDF_SHA256
+    try:
+        entries, year = _parse_pdf(data)
+        edition = official_edition(None, year, pinned_file=pinned)
+    except VenueImportError as exc:
+        reason = str(exc.details.get("reason") or "")
+        if reason not in ("encrypted", "unreadable", "unknown_edition"):
+            reason = "not_ccf_list"
+        raise rejected(reason) from None
+    return entries, edition, pinned
 
 
 # ----------------------------------------------------------------------------- reconcile
@@ -627,6 +688,7 @@ class CcfReport(BaseModel):
     pdf_sha256: str | None = None
     pdf_bytes: int | None = None
     checksum_matches_pinned: bool | None = None
+    user_file: bool = False  # the PDF was given by the user, not downloaded
     link_from_page: bool = False  # the PDF link was read from the CCF page (else: the pinned URL)
     counts: dict[str, int] = Field(default_factory=dict)  # official entries per kind-tier
     matched: int = 0
@@ -656,17 +718,27 @@ def reconcile(
     pdf_url: str,
     retrieved_at: datetime,
     edition: str = CCF_EDITION,
+    note: Mapping[str, Any] | None = None,
 ) -> tuple[list[RankRecord], CcfReport]:
-    """Merge the official entries with the non-official records (see the module docstring)."""
+    """Merge the official entries with the non-official records (see the module docstring).
+    ``note`` is merged into ``extra`` of every official record (e.g. the user-file provenance)."""
     report = CcfReport(edition=edition, official=True, pdf_url=pdf_url, retrieved_at=retrieved_at)
     for e in official:
         report.counts[f"{e.kind}-{e.tier}"] = report.counts.get(f"{e.kind}-{e.tier}", 0) + 1
-    by_dblp: dict[str, CcfEntry] = {}
+    by_dblp: dict[tuple[str, str], CcfEntry] = {}
+    ambiguous_dblp: set[tuple[str, str]] = set()
     by_abbr: dict[tuple[str, str], CcfEntry] = {}
     by_name: dict[tuple[str, str], CcfEntry] = {}
     for e in official:
         if e.dblp:
-            by_dblp.setdefault(e.dblp.split("/")[-1], e)
+            key = (e.kind, e.dblp.split("/")[-1])
+            first = by_dblp.get(key)
+            if first is None:
+                by_dblp[key] = e
+            elif _norm(first.name) != _norm(e.name):
+                # a key shared by differently-named entries (e.g. conf/ccs for CCS and AsiaCCS) is
+                # ambiguous: it must not match; the same journal in two fields keeps its first entry
+                ambiguous_dblp.add(key)
         if e.abbr:
             by_abbr.setdefault((e.kind, _norm(e.abbr)), e)
         by_name.setdefault((e.kind, _norm(e.name)), e)
@@ -680,8 +752,9 @@ def reconcile(
             continue
         kind = "conference" if rec.venue_type == VenueType.CONFERENCE else "journal"
         dblp = str((rec.extra or {}).get("dblp") or "").strip().lower().split("/")[-1]
+        dblp_key = (kind, dblp)
         match = (
-            (by_dblp.get(dblp) if dblp else None)
+            (by_dblp.get(dblp_key) if dblp and dblp_key not in ambiguous_dblp else None)
             or (by_abbr.get((kind, _norm(rec.abbr))) if rec.abbr else None)
             or by_name.get((kind, _norm(rec.name)))
         )
@@ -706,7 +779,7 @@ def reconcile(
         issn = next((m.issn for m in matches if m.issn), None)
         eissn = next((m.eissn for m in matches if m.eissn), None)
         licenses = [CCF_OFFICIAL_LICENSE, *sorted({m.license for m in matches if m.license})]
-        extra: dict[str, Any] = {"official": True, "field": e.field, "number": e.number}
+        extra: dict[str, Any] = {"official": True, "field": e.field, "number": e.number, **(note or {})}
         if e.dblp:
             extra["dblp"] = e.dblp
         if e.publisher:
@@ -770,6 +843,8 @@ async def _official(
     client: httpx.AsyncClient, landing_url: str | None, pdf_url: str | None, report: CcfReport
 ) -> tuple[list[CcfEntry], str]:
     """Entries of the official PDF and the edition they belong to (:func:`official_edition`)."""
+    from orange_core.venues.fetch import fetch
+
     hosts = tuple(h for h in {_CCF_SITE, _host(landing_url), _host(pdf_url)} if h)
     url = pdf_url
     link_text = ""
@@ -784,7 +859,17 @@ async def _official(
             log.info("CCF landing page unavailable (%s); using the pinned PDF URL", exc.message)
     pinned_url = url is None
     url = url or CCF7_PDF_URL
-    data = await _get_bytes(client, url, MAX_PDF_BYTES, hosts)
+    response = await fetch(client, url, hosts=hosts, limit=MAX_PDF_BYTES)
+    data = response.content
+    if response.status in _REFUSED_STATUSES or (
+        response.status < 400 and data.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"<")
+    ):
+        raise CcfSiteRefused(
+            f"www.ccf.org.cn refused the automatic download (HTTP {response.status})",
+            details={"url": CCF_LANDING_URL, "status": response.status},
+        )
+    if response.status >= 400:
+        raise VenueImportError(f"{url} returned HTTP {response.status}", details={"url": url})
     if not data.startswith(b"%PDF"):
         raise VenueImportError("the CCF download is not a PDF file", details={"url": url})
     report.pdf_url = url
@@ -795,6 +880,121 @@ async def _official(
     number = _edition_number(link_text) or (CCF7_EDITION_NUMBER if pinned_url else 0)
     edition = official_edition(number or None, year, pinned_file=bool(report.checksum_matches_pinned))
     return entries, edition
+
+
+def _carry_over(
+    records: list[RankRecord], previous: Sequence[RankRecord], sources: set[str]
+) -> list[RankRecord]:
+    """Keep the enrichment of the previous official list when its sources were not fetched again:
+    its ISSNs / short names, their attribution (``enriched_from``) and licence. The fresh official
+    tier always wins; a previous entry missing from the new list is gone (an erratum may remove it),
+    and no tier conflict is reported against a previous official record. If every old source was
+    fetched again now, the fresh data is authoritative and nothing is carried over."""
+    by_key: dict[tuple[Any, str, str], RankRecord] = {}
+    for rec in previous:
+        key = (rec.venue_type, str((rec.extra or {}).get("field") or ""), _norm(rec.name))
+        by_key.setdefault(key, rec)
+    out: list[RankRecord] = []
+    for rec in records:
+        extra = rec.extra or {}
+        old = (
+            by_key.get((rec.venue_type, str(extra.get("field") or ""), _norm(rec.name)))
+            if extra.get("official")
+            else None
+        )
+        old_sources = list((old.extra or {}).get("enriched_from") or []) if old is not None else []
+        if old is None or not any(s not in sources for s in old_sources):
+            out.append(rec)
+            continue
+        update: dict[str, Any] = {
+            "extra": {**extra, "enriched_from": sorted(set(extra.get("enriched_from") or []) | set(old_sources))}
+        }
+        if rec.issn is None and rec.eissn is None:
+            update["issn"], update["eissn"] = old.issn, old.eissn
+        if rec.abbr is None:
+            update["abbr"] = old.abbr
+        parts = dict.fromkeys([*(rec.license or "").split("; "), *(old.license or "").split("; ")])
+        update["license"] = "; ".join(p for p in parts if p)
+        out.append(rec.model_copy(update=update))
+    return out
+
+
+def _store_official(
+    entries: Sequence[CcfEntry],
+    fetched: Sequence[RankRecord],
+    *,
+    source: str,
+    edition: str,
+    retrieved_at: datetime,
+    note: Mapping[str, Any] | None,
+    home: Path | None,
+) -> tuple[list[ImportResult], CcfReport]:
+    """Store an official list: it replaces everything stored for that CCF edition. Open entries
+    already on this computer that were not fetched again are reconciled into it first, so their
+    ISSNs and short names survive; unmatched ones stay, marked ``unconfirmed``. The previous
+    official list's enrichment is carried over when its sources were not fetched again
+    (:func:`_carry_over`)."""
+    with imports_lock(home):
+        sources = {r.source for r in fetched}
+        existing = read_records(_file_for("ccf", edition, home))
+        previous = [r for r in existing if (r.extra or {}).get("official")]
+        stored = [r for r in existing if not (r.extra or {}).get("official") and r.source not in sources]
+        records, merged = reconcile(
+            entries,
+            [*fetched, *stored],
+            pdf_url=source,
+            retrieved_at=retrieved_at,
+            edition=edition,
+            note=note,
+        )
+        records = _carry_over(records, previous, sources)
+        official = [r for r in records if (r.extra or {}).get("official")]
+        merged.matched = sum(1 for r in official if (r.extra or {}).get("enriched_from"))
+        merged.official_only = len(official) - merged.matched
+        return _write_records(records, home, replace_all={("ccf", edition)}), merged
+
+
+async def _finish_official(
+    entries: Sequence[CcfEntry],
+    fetched: Sequence[RankRecord],
+    *,
+    source: str,
+    edition: str,
+    report: CcfReport,
+    warnings: list[ImportWarning],
+    home: Path | None,
+    note: Mapping[str, Any] | None = None,
+) -> CcfDownload:
+    """Store the official list (:func:`_store_official`), finish the report and write it."""
+    results, merged = await asyncio.to_thread(
+        _store_official,
+        entries,
+        fetched,
+        source=source,
+        edition=edition,
+        retrieved_at=report.retrieved_at or utcnow(),
+        note=note,
+        home=home,
+    )
+    report = report.model_copy(
+        update={
+            "official": True,
+            "edition": edition,
+            **{
+                k: getattr(merged, k)
+                for k in ("counts", "matched", "official_only", "tier_conflicts", "unconfirmed")
+            },
+        }
+    )
+    if report.tier_conflicts:
+        warnings.append(_warning("ccf_tier_conflicts", count=len(report.tier_conflicts)))
+    if report.unconfirmed:
+        warnings.append(_warning("ccf_unconfirmed", count=len(report.unconfirmed)))
+    for result in results:
+        if (result.system, result.edition) == ("ccf", edition):
+            result.warnings = [*warnings, *result.warnings]
+    await asyncio.to_thread(_write_report, report, home)
+    return CcfDownload(results=results, report=report)
 
 
 async def download_ccf(
@@ -814,19 +1014,28 @@ async def download_ccf(
 ) -> CcfDownload:
     """Download the CCF list (official PDF + open sources), reconcile, write it to the imports folder
     and store the report. ``client`` is the caller's (User-Agent, proxy, timeouts). Raises
-    :class:`VenueImportError` only when nothing at all could be obtained."""
+    :class:`VenueImportError` only when nothing at all could be obtained; a refused site with no open
+    data either is :class:`~orange_core.venues.errors.CcfSiteRefused`. A stored official list is never
+    overwritten by a failed download."""
     when = utcnow()
     report = CcfReport(retrieved_at=when)
     report.hosts = [h for h, on in zip(CCF_HOSTS, (official, openalex, ccfddl), strict=True) if on]
     warnings: list[ImportWarning] = []
     entries: list[CcfEntry] = []
     edition = CCF_EDITION
+    refused: CcfSiteRefused | None = None
+    unavailable: dict[str, Any] | None = None
     if official:
         try:
             entries, edition = await _official(client, landing_url, pdf_url, report)
         except VenueImportError as exc:
+            refused = exc if isinstance(exc, CcfSiteRefused) else None
             report.official_error = exc.message
-            warnings.append(_warning("ccf_official_unavailable", reason=exc.message))
+            unavailable = {
+                "cause": "refused" if refused else "other",
+                "reason": exc.message,
+                "url": CCF_LANDING_URL,
+            }
     others: list[RankRecord] = []
     open_error: VenueImportError | None = None
     if openalex or ccfddl:
@@ -843,40 +1052,177 @@ async def download_ccf(
                 retrieved_at=when,
             )
         except VenueImportError as exc:
-            if not entries:
-                raise
             open_error = exc
-            warnings.append(_warning("ccf_enrichment_unavailable", reason=exc.message))
+            if entries:
+                warnings.append(_warning("ccf_enrichment_unavailable", reason=exc.message))
     if entries:
-        records, merged = reconcile(
-            entries, others, pdf_url=report.pdf_url or CCF7_PDF_URL, retrieved_at=when, edition=edition
-        )
-        merged.hosts, merged.link_from_page = report.hosts, report.link_from_page
-        merged.pdf_sha256, merged.pdf_bytes = report.pdf_sha256, report.pdf_bytes
-        merged.checksum_matches_pinned = report.checksum_matches_pinned
-        report = merged
         if report.checksum_matches_pinned is False:
             warnings.append(_warning("ccf_pdf_changed", sha256=report.pdf_sha256 or ""))
         if edition != CCF_EDITION:
             warnings.append(_warning("ccf_new_edition", edition=edition))
-        if report.tier_conflicts:
-            warnings.append(_warning("ccf_tier_conflicts", count=len(report.tier_conflicts)))
-        if report.unconfirmed:
-            warnings.append(_warning("ccf_unconfirmed", count=len(report.unconfirmed)))
-    else:
-        records = others
-    if not records:
-        raise VenueImportError("no CCF records were downloaded", details={"error": str(open_error or "")})
-    results = await asyncio.to_thread(write_records, records, home=home)
-    official_key = ("ccf", edition) if entries else None
-    first_ccf = next((r for r in results if r.system == "ccf"), None)
-    for result in results:
-        mine = (result.system, result.edition) == official_key or (
-            official_key is None and result is first_ccf
+        return await _finish_official(
+            entries,
+            others,
+            source=report.pdf_url or CCF7_PDF_URL,
+            edition=edition,
+            report=report,
+            warnings=warnings,
+            home=home,
         )
+    if not others:
+        exc = open_error or VenueImportError(
+            "no CCF records were downloaded", details={"error": str(open_error or "")}
+        )
+        if refused is not None:
+            raise refused from exc
+        raise exc
+    results, kept_edition = await asyncio.to_thread(_store_open, others, home)
+    if kept_edition is None:
+        if unavailable is not None:
+            warnings.append(_warning("ccf_official_unavailable", **unavailable))
+    else:
+        if unavailable is not None:
+            warnings.append(_warning("ccf_official_kept", **{**unavailable, "edition": kept_edition}))
+        stored_report = read_report(home, kept_edition)
+        if stored_report is not None and stored_report.official:
+            report = stored_report.model_copy(update={"official_error": report.official_error})
+        else:
+            counts: dict[str, int] = {}
+            for rec in read_records(_file_for("ccf", kept_edition, home)):
+                if (rec.extra or {}).get("official"):
+                    kind = "conference" if rec.venue_type == VenueType.CONFERENCE else "journal"
+                    key = f"{kind}-{rec.tier}"
+                    counts[key] = counts.get(key, 0) + 1
+            report = CcfReport(
+                edition=kept_edition,
+                official=True,
+                retrieved_at=when,
+                counts=counts,
+                official_error=report.official_error,
+            )
+    target = ("ccf", kept_edition) if kept_edition else None
+    first_ccf = next((r for r in results if r.system == "ccf"), None)
+    # the warning goes to the kept result, else the first ccf result, else the first result at all
+    # (with only CORE records there is no ccf result, and the refusal must still be shown)
+    bearer = first_ccf or (results[0] if results else None)
+    for result in results:
+        mine = (result.system, result.edition) == target or (target is None and result is bearer)
         result.warnings = [*warnings, *result.warnings] if mine else list(result.warnings)
-    await asyncio.to_thread(_write_report, report, home)
+    if kept_edition is None:
+        await asyncio.to_thread(_write_report, report, home)
     return CcfDownload(results=results, report=report)
+
+
+def _store_open(
+    records: Sequence[RankRecord], home: Path | None
+) -> tuple[list[ImportResult], str | None]:
+    """Write the open records under one lock. A CCF edition whose stored file holds an official
+    record is not written: its kept file is reported first (count 0) and its edition returned."""
+    with imports_lock(home):
+        kept: dict[str, list[RankRecord]] = {}
+        for edition in sorted({r.edition for r in records if r.system == "ccf"}):
+            stored = read_records(_file_for("ccf", edition, home))
+            if any((r.extra or {}).get("official") for r in stored):
+                kept[edition] = stored
+        to_write = [r for r in records if not (r.system == "ccf" and r.edition in kept)]
+        results = _write_records(to_write, home)
+        kept_edition: str | None = None
+        for edition, stored in kept.items():
+            if kept_edition is None:
+                kept_edition = edition
+            results.insert(
+                0,
+                ImportResult(
+                    system="ccf",
+                    edition=edition,
+                    path=str(_file_for("ccf", edition, home)),
+                    count=0,
+                    total=len(stored),
+                    replaced=0,
+                    sources=sorted({r.source for r in stored}),
+                    license="; ".join(sorted({r.license for r in stored if r.license})) or None,
+                    retrieved_at=max(r.retrieved_at for r in stored),
+                ),
+            )
+        return results, kept_edition
+
+
+async def import_ccf_file(
+    data: bytes,
+    *,
+    client: httpx.AsyncClient | None,
+    home: Path | None = None,
+    openalex: bool = True,
+    ccfddl: bool = True,
+    api_key: str | None = None,
+    mailto: str | None = None,
+    delay_s: float = 1.0,
+    openalex_base: str = OPENALEX_BASE,
+    ccfddl_url: str = CCFDDL_ALLCONF_URL,
+) -> CcfDownload:
+    """Import the official CCF list from a PDF the user saved from the CCF site: the same parser,
+    reconciliation and stored result as :func:`download_ccf`, with the note that the file came from
+    the user (its SHA-256 and the edition). www.ccf.org.cn is never contacted. ``client=None`` means
+    no network: the list is stored with the ISSNs already on this computer, if any
+    (``ccf_enrichment_skipped``). An edition other than :data:`CCF_EDITION` is stored as its own list
+    without enrichment. Raises :class:`~orange_core.venues.errors.CcfFileRejected` when the file is
+    not usable as the list; nothing is written then."""
+    entries, edition, pinned = await asyncio.to_thread(_read_user_pdf, data)
+    when = utcnow()
+    sha = hashlib.sha256(data).hexdigest()
+    source = CCF7_PDF_URL if pinned else f"pdf:sha256-{sha[:12]}"
+    note = {"user_file": True, "pdf_sha256": sha}
+    report = CcfReport(
+        retrieved_at=when,
+        pdf_url=CCF7_PDF_URL if pinned else None,
+        pdf_sha256=sha,
+        pdf_bytes=len(data),
+        checksum_matches_pinned=pinned,
+        user_file=True,
+    )
+    warnings: list[ImportWarning] = [
+        _warning("ccf_from_file", edition=edition, sha256=sha, pinned="yes" if pinned else "no")
+    ]
+    fetched: list[RankRecord] = []
+    if edition != CCF_EDITION:
+        # the open data describes the 7th edition; merging it would damage the stored 7th-edition list
+        warnings.append(_warning("ccf_file_edition", edition=edition))
+    else:
+        if not pinned:
+            warnings.append(_warning("ccf_pdf_changed", sha256=sha))
+        if client is None:
+            warnings.append(_warning("ccf_enrichment_skipped"))
+        else:
+            report.hosts = [
+                h
+                for h, on in zip(("api.openalex.org", "ccfddl.com"), (openalex, ccfddl), strict=True)
+                if on
+            ]
+            try:
+                fetched = await collect_ccf_open_records(
+                    client,
+                    openalex=openalex,
+                    ccfddl=ccfddl,
+                    api_key=api_key,
+                    mailto=mailto,
+                    delay_s=delay_s,
+                    openalex_base=openalex_base,
+                    ccfddl_url=ccfddl_url,
+                    retrieved_at=when,
+                )
+            except VenueImportError as exc:
+                fetched = []
+                warnings.append(_warning("ccf_enrichment_unavailable", reason=exc.message))
+    return await _finish_official(
+        entries,
+        fetched,
+        source=source,
+        edition=edition,
+        report=report,
+        warnings=warnings,
+        home=home,
+        note=note,
+    )
 
 
 def _write_report(report: CcfReport, home: Path | None) -> None:

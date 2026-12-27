@@ -1219,6 +1219,8 @@ export interface RankList {
 export interface RankListsResponse {
   items: RankList[];
   downloads?: Partial<Record<'ccf' | 'doaj', string[]>>;
+  /** The page to open in a browser when the site refuses automatic downloads (`ccf`). */
+  official_pages?: Partial<Record<'ccf', string>>;
 }
 
 /** A non-fatal import finding: `code` + `params` render `venues.import.<code>` in the UI locale;
@@ -1266,6 +1268,15 @@ export interface RankImportResponse {
   items: RankList[];
 }
 
+/** `POST /venues/imports/ccf`: the official CCF list as a PDF the user saved from the CCF site.
+ * No path and no file name are accepted; the PDF is read on the server's machine. */
+export interface ImportCcfFileRequest {
+  /** The PDF, base64; at most 10 MiB of PDF. */
+  content_base64: string;
+  /** Record `venue.imported` in this workspace; its literature setting decides whether open data is fetched. */
+  workspace?: WorkspaceId;
+}
+
 /** Summary of the official CCF step of `POST /venues/downloads/ccf`. */
 export interface CcfReport {
   edition: string;
@@ -1274,6 +1285,8 @@ export interface CcfReport {
   pdf_url?: string | null;
   pdf_sha256?: string | null;
   checksum_matches_pinned?: boolean | null;
+  /** The PDF was given by the user, not downloaded. */
+  user_file?: boolean;
   /** Official entries per `<kind>-<tier>`. */
   counts: Record<string, number>;
   matched: number;

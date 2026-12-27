@@ -1519,7 +1519,7 @@
           "venues"
         ],
         "summary": "List Imports",
-        "description": "The imported ranking lists and the hosts each download contacts: ``{items: [{key, system, label,\nedition, count, sources, licenses, retrieved_at, attributions, attribution_texts, unconfirmed,\ncustom}], downloads: {ccf: [host…], doaj: [host…]}}``.",
+        "description": "The imported ranking lists and the hosts each download contacts: ``{items: [{key, system, label,\nedition, count, sources, licenses, retrieved_at, attributions, attribution_texts, unconfirmed,\ncustom}], downloads: {ccf: [host…], doaj: [host…]}, official_pages: {ccf: url}}``.\n``official_pages`` names the page to open in a browser when the site refuses automatic downloads.",
         "operationId": "list_imports_api_venues_imports_get",
         "parameters": [
           {
@@ -1686,6 +1686,68 @@
         }
       }
     },
+    "/api/venues/imports/ccf": {
+      "post": {
+        "tags": [
+          "venues"
+        ],
+        "summary": "Import Ccf File",
+        "description": "Import the official CCF list from a PDF the user saved from the CCF site: the same parser,\nreconciliation and stored result as ``POST /venues/downloads/ccf``, with the note that the file\ncame from the user (its SHA-256 and the edition). No path and no file name are accepted;\nwww.ccf.org.cn is never contacted. Allowed in demo mode and when literature access is off (then\nwithout new ISSNs). ``{results, report, items}``; a file that is not the list is 422\n``venues.ccf_file_rejected``.",
+        "operationId": "import_ccf_file_api_venues_imports_ccf_post",
+        "parameters": [
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Locale"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CcfFileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Import Ccf File Api Venues Imports Ccf Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/venues/ranks": {
       "get": {
         "tags": [
@@ -1775,7 +1837,7 @@
           "venues"
         ],
         "summary": "Download Ccf",
-        "description": "Download the CCF list: the official PDF from www.ccf.org.cn (parsed, never redistributed), with\nISSNs from OpenAlex (when enabled) and dblp keys / CORE ranks from ccf-deadlines. ``{results, report,\nitems}``.",
+        "description": "Download the CCF list: the official PDF from www.ccf.org.cn (parsed, never redistributed), with\nISSNs from OpenAlex (when enabled) and dblp keys / CORE ranks from ccf-deadlines. A site that\nrefuses automatic downloads with nothing else available is 502 ``venues.ccf_site_refused``.\n``{results, report, items}``.",
         "operationId": "download_ccf_api_venues_downloads_ccf_post",
         "parameters": [
           {
@@ -10910,6 +10972,34 @@
           "to"
         ],
         "title": "CacheMoveRequest"
+      },
+      "CcfFileRequest": {
+        "properties": {
+          "content_base64": {
+            "type": "string",
+            "maxLength": 14680064,
+            "minLength": 1,
+            "title": "Content Base64",
+            "description": "The PDF, base64; at most 10 MiB of PDF"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace",
+            "description": "Record venue.imported in this workspace; its literature setting decides whether open data is fetched"
+          }
+        },
+        "type": "object",
+        "required": [
+          "content_base64"
+        ],
+        "title": "CcfFileRequest"
       },
       "ChartRequest": {
         "properties": {

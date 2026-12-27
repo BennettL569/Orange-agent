@@ -5,6 +5,8 @@ from __future__ import annotations
 from orange_core.errors import NotFoundError, OrangeError, ValidationFailed
 
 __all__ = [
+    "CcfFileRejected",
+    "CcfSiteRefused",
     "ImportsBusy",
     "IncomparableTiers",
     "InvalidTier",
@@ -107,3 +109,17 @@ class VenueHostRefused(VenueImportError):
 
     code = "venues.host_refused"
     http_status = 502
+
+
+class CcfSiteRefused(VenueImportError):
+    """www.ccf.org.cn refused the automatic download (bot protection) and nothing else could be saved."""
+
+    code = "venues.ccf_site_refused"
+    http_status = 502
+
+
+class CcfFileRejected(VenueImportError):
+    """The PDF given by the user is not usable as the CCF list; nothing was imported."""
+
+    code = "venues.ccf_file_rejected"
+    http_status = 422

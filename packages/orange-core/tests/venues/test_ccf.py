@@ -13,6 +13,7 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
+from orange_core.i18n import t
 from orange_core.venues import ccf
 from orange_core.venues.ccf import (
     CCF7_PDF_URL,
@@ -24,17 +25,21 @@ from orange_core.venues.ccf import (
     download_ccf,
     find_official_pdf,
     find_official_pdf_link,
+    import_ccf_file,
     official_edition,
     parse_ccf_official_chunks,
     reconcile,
     report_path,
     title_year,
 )
-from orange_core.venues.errors import VenueImportError
+from orange_core.venues.errors import CcfSiteRefused, VenueImportError
 from orange_core.venues.importers import (
+    CCF_EDITION,
     CCFDDL_ALLCONF_URL,
     OPENALEX_BASE,
     RankRecord,
+    imports_dir,
+    list_imports,
     lookup_rank,
     read_records,
 )
@@ -362,12 +367,13 @@ async def test_download_ccf_fails_when_nothing_is_available(orange_home, fake_pd
 @pytest.mark.skipif(
     not os.environ.get("ORANGE_CCF_PDF"), reason="set ORANGE_CCF_PDF to a local copy of the list"
 )
-def test_parse_the_official_pdf():
+async def test_parse_the_official_pdf():
     """The pinned file (SHA-256 271b630b…) parses to journals 37/113/145 and conferences 58/132/196
-    (681 entries), as docs/dev/VENUES.md §4 states; every section is numbered 1..n without a gap."""
+    (681 entries), as docs/dev/VENUES.md §4 states; every section is numbered 1..n without a gap.
+    ``import_ccf_file`` stores the same 681 records as the official pinned list."""
     from orange_core.venues.ccf import CCF7_PDF_SHA256, _chunks_from_pdf, parse_ccf_official_pdf
 
-    data = Path(os.environ["ORANGE_CCF_PDF"]).read_bytes()
+    data = _read_bytes(Path(os.environ["ORANGE_CCF_PDF"]))
     entries = parse_ccf_official_pdf(data)
     by = {(e.kind, e.abbr): e for e in entries}
     assert by[("conference", "ICLR")].tier == "A"
@@ -388,6 +394,12 @@ def test_parse_the_official_pdf():
             "conference-B": 132,
             "conference-C": 196,
         }
+        outcome = await import_ccf_file(data, client=None)
+        assert outcome.report.user_file and outcome.report.checksum_matches_pinned is True
+        assert outcome.report.edition == CCF_EDITION
+        ccf_result = next(r for r in outcome.results if r.system == "ccf")
+        assert ccf_result.count == 681
+        assert all((r.extra or {}).get("official") for r in read_records(Path(ccf_result.path)))
 
 
 # ----------------------------------------------------------------------------- recorded excerpt
@@ -498,3 +510,244 @@ async def test_openalex_can_be_left_out(orange_home, fake_pdf):
         hosts = {c.request.url.host for c in mock.calls}
     assert "api.openalex.org" not in hosts and "api.openalex.org" not in outcome.report.hosts
     assert outcome.report.official
+
+
+# ----------------------------------------------------------------------------- refusal and storage
+
+
+@pytest.mark.parametrize(
+    ("status", "content", "cause"),
+    [
+        (403, b"<html>challenge</html>", "refused"),
+        (200, b"<html>not a pdf</html>", "refused"),
+        (200, b"\xef\xbb\xbf <html>challenge</html>", "refused"),
+        (503, b"busy", "other"),
+        (200, b"not a pdf at all", "other"),
+    ],
+)
+async def test_a_refused_download_names_the_cause_and_the_way_out(
+    orange_home, fake_pdf, status, content, cause
+):
+    with respx.mock() as mock:
+        mock.get(CCF_LANDING_URL).mock(return_value=httpx.Response(200, text="<html>moved</html>"))
+        mock.get(CCF7_PDF_URL).mock(return_value=httpx.Response(status, content=content))
+        _mock_open_sources(mock)
+        async with httpx.AsyncClient() as client:
+            outcome = await download_ccf(client, delay_s=0)
+    assert not outcome.report.official and outcome.report.official_error
+    ccf_result = next(r for r in outcome.results if r.system == "ccf")
+    warning = next(w for w in ccf_result.warnings if w.code == "ccf_official_unavailable")
+    assert warning.params["cause"] == cause
+    assert warning.params["url"] == CCF_LANDING_URL
+    for locale in ("en", "zh-CN"):
+        text = warning.text(locale)
+        assert CCF_LANDING_URL in text and "--file" in text
+
+
+async def test_refused_site_and_open_sources_down_raise_ccf_site_refused(orange_home, fake_pdf):
+    with respx.mock() as mock:
+        mock.get(CCF_LANDING_URL).mock(return_value=httpx.Response(403))
+        mock.get(CCF7_PDF_URL).mock(return_value=httpx.Response(403))
+        mock.get(f"{OPENALEX_BASE}/source-lists").mock(side_effect=httpx.ConnectError("offline"))
+        async with httpx.AsyncClient() as client:
+            with pytest.raises(CcfSiteRefused) as exc:
+                await download_ccf(client, delay_s=0, ccfddl=False)
+    assert exc.value.details == {"url": CCF_LANDING_URL, "status": 403}
+    assert exc.value.http_status == 502 and "403" in exc.value.message
+    for locale in ("en", "zh-CN"):
+        text = t("errors.venues.ccf_site_refused", locale, **exc.value.details)
+        assert CCF_LANDING_URL in text and "--file" in text
+    assert not imports_dir().exists() or list_imports() == []
+
+
+async def test_refused_site_and_empty_open_data_raise_ccf_site_refused(orange_home, fake_pdf):
+    with respx.mock() as mock:
+        mock.get(CCF_LANDING_URL).mock(return_value=httpx.Response(200, text="<html></html>"))
+        mock.get(CCF7_PDF_URL).mock(return_value=httpx.Response(403))
+        mock.get(f"{OPENALEX_BASE}/source-lists").mock(return_value=httpx.Response(200, json=[]))
+        mock.get(f"{OPENALEX_BASE}/sources").mock(
+            return_value=httpx.Response(200, json={"meta": {"count": 0}, "results": []})
+        )
+        mock.get(CCFDDL_ALLCONF_URL).mock(return_value=httpx.Response(200, json=[]))
+        async with httpx.AsyncClient() as client:
+            with pytest.raises(CcfSiteRefused):
+                await download_ccf(client, delay_s=0)
+    assert not imports_dir().exists() or list_imports() == []
+
+
+async def test_official_download_replaces_stored_open_entries_without_duplicates(orange_home, fake_pdf):
+    with respx.mock() as mock:
+        mock.get(CCF_LANDING_URL).mock(return_value=httpx.Response(200, text="<html></html>"))
+        mock.get(CCF7_PDF_URL).mock(return_value=httpx.Response(403))
+        _mock_open_sources(mock)
+        mock.get(f"{OPENALEX_BASE}/sources").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "meta": {"count": 1},
+                    "results": [
+                        {
+                            "id": "https://openalex.org/S1",
+                            "display_name": "Machine Learning",
+                            "issn_l": "0885-6125",
+                            "issn": ["0885-6125", "1573-0565"],
+                            "listed_in": ["ccf-a"],
+                            "host_organization_name": "Springer",
+                        }
+                    ],
+                },
+            )
+        )
+        async with httpx.AsyncClient() as client:
+            fallback = await download_ccf(client, delay_s=0)
+    assert not fallback.report.official
+    path = Path(next(r for r in fallback.results if r.system == "ccf").path)
+    stored = read_records(path)
+    assert stored and not any((r.extra or {}).get("official") for r in stored)
+    with respx.mock() as mock:
+        mock.get(CCF_LANDING_URL).mock(return_value=httpx.Response(200, text="<html></html>"))
+        mock.get(CCF7_PDF_URL).mock(return_value=httpx.Response(200, content=b"%PDF-1.4 synthetic"))
+        _mock_open_sources(mock)
+        async with httpx.AsyncClient() as client:
+            outcome = await download_ccf(client, delay_s=0)
+    assert outcome.report.official
+    records = read_records(path)
+    ccf_records = [r for r in records if r.system == "ccf"]
+    # 7 official entries + the one open conference without an official match; nothing stored twice
+    assert len(ccf_records) == 8
+    sig_tiers = [
+        r.tier for r in ccf_records if "sigmetrics" in str((r.extra or {}).get("dblp", "")).lower()
+    ]
+    assert sig_tiers == ["A"]
+    ml = next(r for r in ccf_records if r.name == "Machine Learning")
+    assert ml.extra["official"] and ml.tier == "A"
+    assert (ml.issn, ml.eissn) == ("0885-6125", "1573-0565")  # the stored open ISSN survived
+    xyz = next(r for r in ccf_records if r.abbr == "XYZ")
+    assert xyz.extra["unconfirmed"] is True and not xyz.extra.get("official")
+    assert any(r.system == "core" for r in outcome.results)
+    assert [r.tier for r in lookup_rank("PACT", systems=["ccf"])] == ["A"]
+
+
+def _read_bytes(path: Path) -> bytes:
+    return path.read_bytes()
+
+
+async def test_a_refused_download_keeps_the_stored_official_list(orange_home, fake_pdf):
+    with respx.mock() as mock:
+        mock.get(CCF_LANDING_URL).mock(return_value=httpx.Response(200, text="<html></html>"))
+        mock.get(CCF7_PDF_URL).mock(return_value=httpx.Response(200, content=b"%PDF-1.4 synthetic"))
+        _mock_open_sources(mock)
+        async with httpx.AsyncClient() as client:
+            first = await download_ccf(client, delay_s=0)
+    assert first.report.official
+    path = Path(next(r for r in first.results if r.system == "ccf").path)
+    data_before = _read_bytes(path)
+    report_before = _read_bytes(report_path())
+    with respx.mock() as mock:
+        mock.get(CCF_LANDING_URL).mock(return_value=httpx.Response(403))
+        mock.get(CCF7_PDF_URL).mock(return_value=httpx.Response(403))
+        _mock_open_sources(mock)
+        async with httpx.AsyncClient() as client:
+            second = await download_ccf(client, delay_s=0)
+    assert _read_bytes(path) == data_before
+    assert _read_bytes(report_path()) == report_before
+    kept = second.results[0]
+    assert kept.system == "ccf" and kept.edition == CCF_EDITION
+    assert kept.count == 0 and kept.total == len(read_records(path)) and kept.replaced == 0
+    assert kept.retrieved_at == first.report.retrieved_at
+    warning = next(w for w in kept.warnings if w.code == "ccf_official_kept")
+    assert warning.params["cause"] == "refused"
+    assert warning.params["edition"] == CCF_EDITION
+    assert warning.params["url"] == CCF_LANDING_URL
+    for locale in ("en", "zh-CN"):
+        text = warning.text(locale)
+        assert CCF_LANDING_URL in text and "--file" in text
+    assert second.report.official and second.report.official_error
+    assert second.report.edition == CCF_EDITION
+    core = next(r for r in second.results if r.system == "core")
+    assert core.count > 0 and read_records(Path(core.path))
+    assert [r.tier for r in lookup_rank("PACT", systems=["ccf"])] == ["A"]
+
+
+# ----------------------------------------------------------------------------- dblp matching rules
+
+
+@pytest.mark.parametrize("conf_dblp", ["conf/www", None])
+def test_dblp_matching_is_kind_aware(conf_dblp):
+    """A conference dblp key must not match a journal of the same short key (WWW)."""
+    journal = CcfEntry(
+        kind="journal", tier="B", field="F", number=1, name="World Wide Web", abbr="WWW", dblp="journals/www", page=1
+    )
+    conference = CcfEntry(
+        kind="conference", tier="A", field="F", number=1, name="The Web Conference", abbr="WWW", dblp=conf_dblp, page=1
+    )
+    open_conf = _rec(
+        name="The Web Conference",
+        abbr="WWW",
+        tier="A",
+        source=CCFDDL_ALLCONF_URL,
+        venue_type=VenueType.CONFERENCE,
+        extra={"dblp": "www"},
+    )
+    records, report = reconcile([journal, conference], [open_conf], pdf_url=CCF7_PDF_URL, retrieved_at=NOW)
+    official = [r for r in records if (r.extra or {}).get("official")]
+    enriched = [r for r in official if r.extra.get("enriched_from")]
+    assert len(enriched) == 1
+    assert enriched[0].name == "The Web Conference" and enriched[0].tier == "A"
+    assert report.tier_conflicts == []
+
+
+def test_an_ambiguous_dblp_key_falls_through_to_abbreviation():
+    """CCS (A) and AsiaCCS (C) share conf/ccs: each open record matches its own entry, no conflict."""
+    ccs = CcfEntry(
+        kind="conference", tier="A", field="F", number=1,
+        name="ACM Conference on Computer and Communications Security", abbr="CCS", dblp="conf/ccs", page=1,
+    )
+    asiaccs = CcfEntry(
+        kind="conference", tier="C", field="F", number=2,
+        name="ACM Asia Conference on Computer and Communications Security", abbr="AsiaCCS", dblp="conf/ccs", page=1,
+    )
+    open_ccs = _rec(
+        name="CCS", abbr="CCS", tier="A", source=CCFDDL_ALLCONF_URL, venue_type=VenueType.CONFERENCE, extra={"dblp": "ccs"}
+    )
+    open_asia = _rec(
+        name="AsiaCCS", abbr="AsiaCCS", tier="C", source=CCFDDL_ALLCONF_URL, venue_type=VenueType.CONFERENCE, extra={"dblp": "ccs"}
+    )
+    records, report = reconcile([ccs, asiaccs], [open_ccs, open_asia], pdf_url=CCF7_PDF_URL, retrieved_at=NOW)
+    assert report.tier_conflicts == []
+    by_abbr = {r.abbr: r for r in records if (r.extra or {}).get("official")}
+    assert by_abbr["CCS"].tier == "A" and by_abbr["CCS"].extra.get("enriched_from")
+    assert by_abbr["AsiaCCS"].tier == "C" and by_abbr["AsiaCCS"].extra.get("enriched_from")
+
+
+# ----------------------------------------------------------------------------- parser crash / CORE-only
+
+
+async def test_a_parser_crash_falls_back_to_the_open_sources(orange_home, monkeypatch):
+    monkeypatch.setattr(ccf, "_chunks_from_pdf", lambda data: [Chunk(page=1, x=90.0, y=400.0, size=11.0, text="7" * 5000)])
+    monkeypatch.setattr(ccf, "_EXPECTED_MIN", {})
+    with respx.mock() as mock:
+        mock.get(CCF_LANDING_URL).mock(return_value=httpx.Response(200, text="<html></html>"))
+        mock.get(CCF7_PDF_URL).mock(return_value=httpx.Response(200, content=b"%PDF-1.4 synthetic"))
+        _mock_open_sources(mock)
+        async with httpx.AsyncClient() as client:
+            outcome = await download_ccf(client, delay_s=0)
+    assert not outcome.report.official and outcome.report.official_error
+    warning = next(
+        w for r in outcome.results if r.system == "ccf" for w in r.warnings if w.code == "ccf_official_unavailable"
+    )
+    assert warning.params["cause"] == "other"
+
+
+async def test_refusal_warning_is_shown_when_only_core_records_remain(orange_home):
+    with respx.mock() as mock:
+        mock.get(CCF_LANDING_URL).mock(return_value=httpx.Response(200, text="<html></html>"))
+        mock.get(CCF7_PDF_URL).mock(return_value=httpx.Response(403))
+        mock.get(CCFDDL_ALLCONF_URL).mock(
+            return_value=httpx.Response(200, json=[{"title": "X", "description": "X", "rank": {"core": "A"}}])
+        )
+        async with httpx.AsyncClient() as client:
+            outcome = await download_ccf(client, delay_s=0, openalex=False)
+    assert not outcome.report.official
+    assert len(outcome.results) == 1 and outcome.results[0].system == "core"
+    assert "ccf_official_unavailable" in {w.code for w in outcome.results[0].warnings}

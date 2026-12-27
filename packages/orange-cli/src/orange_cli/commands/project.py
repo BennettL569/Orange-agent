@@ -123,16 +123,23 @@ def init_cmd(
         for code in warnings:
             state.text(label(f"workspace.{code}", code), style="yellow")
         if ccf is not None and ccf.get("ok"):
+            from orange_cli.commands.venues import _warning_lines
+
+            seen: set[tuple[Any, ...]] = set()
             for item in ccf.get("results") or []:
-                state.text(
-                    msg(
-                        "cli.venue.download.done",
-                        count=int(item.get("count") or 0),
-                        system=label(f"venues.system.{item.get('system')}", str(item.get("system"))),
-                        edition=str(item.get("edition") or "—"),
-                    ),
-                    style="green",
-                )
+                count = int(item.get("count") or 0)
+                total = int(item.get("total") or 0)
+                if not (count == 0 and total > 0):  # a kept list was not written again
+                    state.text(
+                        msg(
+                            "cli.venue.download.done",
+                            count=count,
+                            system=label(f"venues.system.{item.get('system')}", str(item.get("system"))),
+                            edition=str(item.get("edition") or "—"),
+                        ),
+                        style="green",
+                    )
+                _warning_lines(state, item.get("warnings") or [], seen)
         elif ccf is not None:
             state.text(msg("cli.init.ccf_failed", error=str(ccf.get("error") or "")), style="yellow")
         state.text(msg("cli.init.next_steps"), style="cyan")
@@ -159,11 +166,18 @@ def _init_download_ccf(state: AppState, root: Path) -> dict[str, Any]:
         return {"ok": False, "code": getattr(exc, "code", "error"), "error": str(exc)}
     raw = data.get("results") if isinstance(data, dict) else None
     results = [
-        {"system": r.get("system"), "edition": r.get("edition"), "count": r.get("count")}
+        {
+            "system": r.get("system"),
+            "edition": r.get("edition"),
+            "count": r.get("count"),
+            "total": r.get("total"),
+            "warnings": r.get("warnings") or [],
+        }
         for r in raw or []
         if isinstance(r, dict)
     ]
-    return {"ok": True, "results": results}
+    report = data.get("report") if isinstance(data, dict) and isinstance(data.get("report"), dict) else {}
+    return {"ok": True, "results": results, "official": report.get("official")}
 
 
 # ============================================================================================

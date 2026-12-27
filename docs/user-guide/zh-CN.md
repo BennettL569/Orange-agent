@@ -614,6 +614,7 @@ UTF-8 或 GBK 编码。文件没有版本列时需要 `--edition`。收录类名
 
 ```sh
 orange venue download ccf      # CCF 官方目录（www.ccf.org.cn），ISSN 来自 api.openalex.org，另访问 ccfddl.com
+orange venue download ccf --file ~/Downloads/ccf.pdf  # 从你在 CCF 网站保存的 PDF 读取官方目录（只在本机读取）
 orange venue download doaj     # DOAJ 期刊名单（doaj.org 及其文件存储 doaj-live-journal-csv.s3.amazonaws.com，约 25 MB；CC BY-SA 4.0）
 orange init my-project --download-ccf                 # 在初始化时执行同样的 CCF 下载
 orange venue facts "Journal of Computational Physics" # OpenAlex 信息（CC0）：出版社、开放获取、APC、h 指数
@@ -627,6 +628,15 @@ CCF 下载会读取官方 PDF（校验其 SHA-256 是否与测试过的版本一
 并附提示。`literature.external_search` 为 `off` 的项目和演示模式会拒绝下载；此时 `venue facts` 只读
 缓存。来自这些来源的数据会注明所需的全部出处（CCF 名单：官方目录与 ccf-deadlines MIT；DOAJ
 CC BY-SA 4.0；OpenAlex CC0）。
+
+CCF 网站经常拒绝自动下载。这时 Orange 会明确说明**没有使用**官方目录，改为保存公开数据（可能与
+官方等级不一致）。要使用官方目录：1. 在浏览器中打开 CCF 页面
+（https://www.ccf.org.cn/Academic_Evaluation/By_category/），保存目录的 PDF；2. 运行
+`orange venue download ccf --file PDF 文件`，或在**设置 → 分级名单**中点击**使用我下载的 PDF**。
+PDF 只在本机读取，不会访问 www.ccf.org.cn；用文件方式读取名单本身不需要联网（此时不会从 OpenAlex
+补充新的 ISSN）。不是 CCF 目录的文件会被拒绝；已保存的官方目录不会被失败的下载覆盖。
+官方目录还会替换你为同一版 CCF 目录导入的 CSV 中的对应条目；官方目录中没有的条目会保留，并标记为
+“未经官方确认”。再次读取同一份 PDF 时，即使没有联网，已保存的 ISSN 也会保留。
 
 **期刊/会议和结论上的标记。** 档案数据有到期日（录用率、评审标准、AI 使用政策等）。
 `orange venue list`/`show`、`orange point show` 和网页端会标出，`orange doctor` 会统计数据可能过时的档案数：

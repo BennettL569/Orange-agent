@@ -33,6 +33,7 @@ import {
   useComputeBackends,
   useConfig,
   useDownloadRankList,
+  useImportCcfFile,
   useImportRankList,
   usePatchAppConfig,
   usePatchConfig,
@@ -625,6 +626,8 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
 
 /** Largest CSV the server takes as an upload (`MAX_UPLOAD_BYTES` in routes/venues.py). */
 const MAX_UPLOAD_MB = 11;
+/** Largest PDF the server takes as the CCF list (`MAX_PDF_BYTES` in orange_core.venues.ccf). */
+const MAX_PDF_MB = 10;
 /** Row warnings shown after an import; the rest are summarised by the count of skipped rows. */
 const MAX_WARNINGS = 15;
 
@@ -660,8 +663,11 @@ function RankResults({
       seen.add(key);
       return true;
     });
-  const jcr = warnings.filter((w) => w.code === 'jcr_year_warning');
-  const others = warnings.filter((w) => w.code !== 'jcr_year_warning');
+  // warnings the user must see without expanding anything: the JCR data-year note, and the CCF
+  // official list not used / kept (their text holds the two steps and a URL)
+  const standout = new Set(['jcr_year_warning', 'ccf_official_unavailable', 'ccf_official_kept']);
+  const notes = warnings.filter((w) => standout.has(w.code));
+  const others = warnings.filter((w) => !standout.has(w.code));
   const report = 'report' in response ? response.report : undefined;
   // every attribution the written lists need (a CCF list mixes the official PDF and ccf-deadlines), once
   const written = response.items.filter((i) => response.results.some((r) => r.system === i.system && r.edition === i.edition));
@@ -675,12 +681,14 @@ function RankResults({
   ];
   return (
     <div className="mt-3 text-sm" data-testid="ranking-result">
-      {response.results.map((r) => (
-        <p key={`${r.system}-${r.edition}`}>
-          {t(done, { count: r.count, system: listLabel(r.system), edition: r.edition })}
-          {(r.skipped ?? 0) > 0 && ` ${t('web.settings.ranking.import.skipped', { count: r.skipped })}`}
-        </p>
-      ))}
+      {response.results.map((r) =>
+        r.count === 0 && r.total > 0 ? null : ( // a kept list was not written again: only its warnings
+          <p key={`${r.system}-${r.edition}`}>
+            {t(done, { count: r.count, system: listLabel(r.system), edition: r.edition })}
+            {(r.skipped ?? 0) > 0 && ` ${t('web.settings.ranking.import.skipped', { count: r.skipped })}`}
+          </p>
+        ),
+      )}
       {report && (
         <p className="muted text-xs" data-testid="ccf-report">
           {t('web.settings.ranking.download.report', {
@@ -692,8 +700,8 @@ function RankResults({
           })}
         </p>
       )}
-      {jcr.map((w, i) => (
-        <p key={`${w.code}-${i}`} role="note" className={`mt-2 rounded-md border px-3 py-2 text-xs ${TONE_CLASSES.warning}`}>
+      {notes.map((w, i) => (
+        <p key={`${w.code}-${i}`} role="note" className={`mt-2 break-words rounded-md border px-3 py-2 text-xs ${TONE_CLASSES.warning}`}>
           {warningText(w)}
         </p>
       ))}
@@ -810,7 +818,7 @@ function RankingListSettings({ ws }: { ws: WorkspaceId }) {
         </div>
       )}
       <RankImportForm ws={ws} />
-      <RankDownloads ws={ws} hosts={lists.data?.downloads} />
+      <RankDownloads ws={ws} hosts={lists.data?.downloads} officialPage={lists.data?.official_pages?.ccf} />
       <Dialog
         open={confirm !== null}
         onClose={() => setConfirm(null)}
@@ -948,18 +956,58 @@ function RankImportForm({ ws }: { ws: WorkspaceId }) {
 
 /**
  * Explicit downloads of the open lists (never automatic); each button names the hosts it contacts, as the
- * server lists them (`GET /venues/imports` → `downloads`). Until they are known, nothing can be started.
+ * server lists them (`GET /venues/imports` → `downloads`). Until they are known, nothing can be downloaded.
+ * Under the CCF button: import the official list from a PDF the user saved from the CCF site (the site
+ * often refuses automatic downloads); the PDF is read on this machine and works without network.
  */
-function RankDownloads({ ws, hosts }: { ws: WorkspaceId; hosts?: Partial<Record<'ccf' | 'doaj', string[]>> }) {
+function RankDownloads({
+  ws,
+  hosts,
+  officialPage,
+}: {
+  ws: WorkspaceId;
+  hosts?: Partial<Record<'ccf' | 'doaj', string[]>>;
+  officialPage?: string;
+}) {
   const { t } = useT();
   const download = useDownloadRankList(ws);
+  const importFile = useImportCcfFile(ws);
   const { readOnly, hint } = useReadOnly(ws);
   const errorText = useErrorText();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [problem, setProblem] = useState<string | null>(null);
   const sources = [
     { id: 'ccf', button: 'web.settings.ranking.download.ccf', hosts: 'web.settings.ranking.download.ccf_hosts' },
     { id: 'doaj', button: 'web.settings.ranking.download.doaj', hosts: 'web.settings.ranking.download.doaj_hosts' },
   ] as const;
   const running = download.isPending ? download.variables : null;
+  const busy = download.isPending || importFile.isPending;
+
+  // one result area: starting one of the two clears the other's result and the problem text
+  const startDownload = (which: 'ccf' | 'doaj') => {
+    setProblem(null);
+    importFile.reset();
+    download.mutate(which);
+  };
+
+  const onFile = async (file: File | null) => {
+    if (!file || readOnly) return;
+    setProblem(null);
+    download.reset();
+    if (file.size > MAX_PDF_MB * 1024 * 1024) {
+      setProblem(t('web.settings.ranking.download.ccf_file_too_big', { size: MAX_PDF_MB }));
+      return;
+    }
+    let content: string;
+    try {
+      content = await fileToBase64(file);
+    } catch (err) {
+      setProblem(errorText(err));
+      return;
+    }
+    importFile.mutate(content);
+  };
+
   return (
     <div className="mt-6 border-t border-stone-200/80 pt-4 dark:border-stone-800" data-testid="rank-downloads">
       <h3 className="mb-2 font-sans text-sm font-semibold">{t('web.settings.ranking.download.title')}</h3>
@@ -968,20 +1016,65 @@ function RankDownloads({ ws, hosts }: { ws: WorkspaceId; hosts?: Partial<Record<
           const named = hosts?.[s.id] ?? [];
           return (
             <div key={s.id}>
-              <button type="button" className="btn" disabled={download.isPending || named.length === 0 || readOnly} title={readOnly ? hint : undefined} onClick={() => download.mutate(s.id)}>
+              <button type="button" className="btn" disabled={busy || named.length === 0 || readOnly} title={readOnly ? hint : undefined} onClick={() => startDownload(s.id)}>
                 {running === s.id ? t('web.settings.ranking.download.running') : t(s.button)}
               </button>
               {named.length > 0 && <p className="muted mt-1 text-xs">{t(s.hosts, { hosts: named.join(', ') })}</p>}
+              {s.id === 'ccf' && (
+                <div className="mt-2">
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={busy || readOnly}
+                    title={readOnly ? hint : undefined}
+                    onClick={() => fileRef.current?.click()}
+                  >
+                    {importFile.isPending
+                      ? t('web.settings.ranking.download.ccf_file_running')
+                      : t('web.settings.ranking.download.ccf_file')}
+                  </button>
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept=".pdf,application/pdf"
+                    className="sr-only"
+                    tabIndex={-1}
+                    aria-hidden="true"
+                    data-testid="ccf-file"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0] ?? null;
+                      e.target.value = ''; // the same file can be chosen again
+                      void onFile(file);
+                    }}
+                  />
+                  <p className="muted mt-1 text-xs">{t('web.settings.ranking.download.ccf_file_hint')}</p>
+                  {named.filter((h) => h !== 'www.ccf.org.cn').length > 0 && (
+                    <p className="muted mt-1 text-xs">
+                      {t('web.settings.ranking.download.ccf_file_hosts', {
+                        hosts: named.filter((h) => h !== 'www.ccf.org.cn').join(', '),
+                      })}
+                    </p>
+                  )}
+                  {officialPage?.startsWith('https://') && (
+                    <a href={officialPage} target="_blank" rel="noopener noreferrer" className="text-xs underline">
+                      {t('web.settings.ranking.download.ccf_open_page')}
+                    </a>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}
       </div>
-      {download.isError && (
+      {(problem || download.isError || importFile.isError) && (
         <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-300">
-          {errorText(download.error)}
+          {problem ?? errorText(download.isError ? download.error : importFile.error)}
         </p>
       )}
-      <div aria-live="polite">{download.isSuccess && <RankResults response={download.data} done="web.settings.ranking.download.done" />}</div>
+      <div aria-live="polite">
+        {download.isSuccess && <RankResults response={download.data} done="web.settings.ranking.download.done" />}
+        {importFile.isSuccess && <RankResults response={importFile.data} done="web.settings.ranking.download.done" />}
+      </div>
     </div>
   );
 }

@@ -15,6 +15,7 @@ from orange_cli import __version__, sdk
 from orange_cli.commands import project
 from orange_cli.testing import BASE_URL, FakeServer, make_workspace, run_cli, write_server_json
 from orange_core.i18n import t
+from orange_core.venues import ccf
 
 LOCALES = ["en", "zh-CN"]
 
@@ -812,3 +813,92 @@ def test_init_download_ccf_opt_in(
         assert " ".join(t("cli.init.ccf_failed", lang, error=error).split()) in " ".join(
             result.output.split()
         )
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_init_download_ccf_refused_says_the_official_list_was_not_used(
+    tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch, lang: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    with FakeServer(orange_home) as fake:
+        fake.json("POST", "/workspaces", {"id": fake.ws, "name": "ws", "path": str(tmp_path / "ws")})
+        warning = {
+            "code": "ccf_official_unavailable",
+            "row": None,
+            "message": t(
+                "venues.import.ccf_official_unavailable",
+                lang,
+                cause="refused",
+                reason="HTTP 403",
+                url=ccf.CCF_LANDING_URL,
+            ),
+        }
+        result_ccf = {"system": "ccf", "edition": "7th-2026", "count": 2, "total": 2, "warnings": [warning]}
+        report = {
+            "official": False,
+            "counts": {},
+            "matched": 0,
+            "tier_conflicts": [],
+            "unconfirmed": [],
+            "hosts": ["www.ccf.org.cn", "api.openalex.org", "ccfddl.com"],
+        }
+        fake.json(
+            "POST", "/venues/downloads/ccf", {"results": [result_ccf], "report": report, "items": []}, status=201
+        )
+        result = run_cli(["init", "ws", "--no-git", "--download-ccf", "--lang", lang])
+        assert result.exit_code == 0, result.output
+        out = " ".join(result.output.split())
+        assert "⚠" in out and " ".join(warning["message"].split()) in out
+        assert ccf.CCF_LANDING_URL in out and "--file" in out
+        data = json.loads(
+            run_cli(["--json", "init", "ws2", "--no-git", "--download-ccf", "--lang", lang]).stdout
+        )
+        assert data["ccf"]["ok"] is True and data["ccf"]["official"] is False
+        assert data["ccf"]["results"][0]["total"] == 2
+        assert data["ccf"]["results"][0]["warnings"][0]["code"] == "ccf_official_unavailable"
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_init_download_ccf_kept_list_prints_no_saved_line(
+    tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch, lang: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    with FakeServer(orange_home) as fake:
+        fake.json("POST", "/workspaces", {"id": fake.ws, "name": "ws", "path": str(tmp_path / "ws")})
+        warning = {
+            "code": "ccf_official_kept",
+            "row": None,
+            "message": t(
+                "venues.import.ccf_official_kept",
+                lang,
+                cause="refused",
+                reason="HTTP 403",
+                url=ccf.CCF_LANDING_URL,
+                edition="7th-2026",
+            ),
+        }
+        kept = {"system": "ccf", "edition": "7th-2026", "count": 0, "total": 681, "warnings": [warning]}
+        core = {"system": "core", "edition": "ccfddl", "count": 1, "total": 1, "warnings": []}
+        report = {
+            "official": True,
+            "counts": {"conference-A": 58},
+            "matched": 0,
+            "tier_conflicts": [],
+            "unconfirmed": [],
+            "hosts": [],
+        }
+        fake.json(
+            "POST", "/venues/downloads/ccf", {"results": [kept, core], "report": report, "items": []}, status=201
+        )
+        result = run_cli(["init", "ws", "--no-git", "--download-ccf", "--lang", lang])
+        assert result.exit_code == 0, result.output
+        out = " ".join(result.output.split())
+        saved_zero = t(
+            "cli.venue.download.done", lang, count=0, system=t("venues.system.ccf", lang), edition="7th-2026"
+        )
+        assert " ".join(saved_zero.split()) not in out
+        assert "⚠" in out and " ".join(warning["message"].split()) in out
+        saved_core = t(
+            "cli.venue.download.done", lang, count=1, system=t("venues.system.core", lang), edition="ccfddl"
+        )
+        assert " ".join(saved_core.split()) in out

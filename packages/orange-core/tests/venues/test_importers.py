@@ -169,6 +169,29 @@ def test_reimport_replaces_same_source_only(tmp_path):
     assert result.count == 1 and result.total == 2
 
 
+def test_write_records_replace_all_replaces_the_whole_edition(orange_home):
+    from orange_core.venues.importers import _write_records, imports_lock
+
+    base = {"system": "ccf", "edition": "7th-2026"}
+    write_records(
+        [
+            _rec(name="Open Journal", source="open", tier="B", **base),
+            _rec(name="Manual Journal", source="manual", tier="C", **base),
+            _rec(name="Older Edition", source="open", tier="A", system="ccf", edition="2022"),
+        ]
+    )
+    official = [_rec(name="Open Journal", source="pdf", tier="A", extra={"official": True}, **base)]
+    with imports_lock():
+        (result,) = _write_records(official, None, replace_all={("ccf", "7th-2026")})
+    assert (result.count, result.total, result.replaced) == (1, 1, 2)
+    assert [(r.name, r.tier) for r in read_records(Path(result.path))] == [("Open Journal", "A")]
+    assert [r.name for r in read_records(imports_dir() / "ccf-2022.jsonl")] == ["Older Edition"]
+    # without replace_all only the same source is replaced (write_records is unchanged)
+    with imports_lock():
+        (again,) = _write_records([_rec(name="Second", source="pdf2", tier="B", **base)], None)
+    assert again.total == 2 and again.replaced == 0
+
+
 def test_edition_slug():
     assert edition_slug("JCR 2025") == "jcr-2025"
     assert edition_slug("7th edition (2026)") == "7th-edition-2026"

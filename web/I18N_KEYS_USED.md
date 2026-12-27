@@ -44,6 +44,7 @@ Run `pnpm --dir web test` — `i18n.test.tsx` also checks that every static `web
 | `venues.confidence.low_estimate` | — | ✓ | Low-confidence estimate (non-CS / Chinese-language targets, §5.4 item 5): badge title in Settings, ≈ marker and legend in the venue-fit matrix |
 | `venues.verified.no` | — | ✓ | Title of the “Modified file” badge (built-in profile whose SHA-256 does not match) |
 | `venues.data.unconfirmed` | — | ✓ | Settings → Ranking lists (CCF entries the official list does not confirm) |
+| `venues.import.<code>` | jcr_year_warning, ccf_official_unavailable, ccf_official_kept, ccf_from_file, ccf_pdf_changed, ccf_tier_conflicts, ccf_unconfirmed, … | ✓ | Settings → Ranking lists (warnings of an import or download, rendered from `code` + `params`; the refusal notes stand outside the collapsed list) |
 | `venues.feasibility.<code>` | language_unsupported, ai_disclosure_required, ai_policy_stale, … | ✓ | Format / policy notes of a verdict (falls back to the note's own message) |
 | `venues.record.*` | title, scope, scope_verdict.<v>, similarity, similarity_basis, similarity_exemplars, skipped, judges, judge, judge_failed, strengths, weaknesses, missing, caps, composite, ranks, basis, prompts, notes | ✓ | Judgment record in the venue-fit matrix (§5.4 item 3) |
 | `venues.cap.<cap>` | threshold_major, threshold_minor, feasibility_blocking, partial_scope | ✓ | Judgment record: why a level was capped |

@@ -466,7 +466,8 @@ export interface paths {
          * List Imports
          * @description The imported ranking lists and the hosts each download contacts: ``{items: [{key, system, label,
          *     edition, count, sources, licenses, retrieved_at, attributions, attribution_texts, unconfirmed,
-         *     custom}], downloads: {ccf: [host…], doaj: [host…]}}``.
+         *     custom}], downloads: {ccf: [host…], doaj: [host…]}, official_pages: {ccf: url}}``.
+         *     ``official_pages`` names the page to open in a browser when the site refuses automatic downloads.
          */
         get: operations["list_imports_api_venues_imports_get"];
         put?: never;
@@ -505,6 +506,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/venues/imports/ccf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import Ccf File
+         * @description Import the official CCF list from a PDF the user saved from the CCF site: the same parser,
+         *     reconciliation and stored result as ``POST /venues/downloads/ccf``, with the note that the file
+         *     came from the user (its SHA-256 and the edition). No path and no file name are accepted;
+         *     www.ccf.org.cn is never contacted. Allowed in demo mode and when literature access is off (then
+         *     without new ISSNs). ``{results, report, items}``; a file that is not the list is 422
+         *     ``venues.ccf_file_rejected``.
+         */
+        post: operations["import_ccf_file_api_venues_imports_ccf_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/venues/ranks": {
         parameters: {
             query?: never;
@@ -538,8 +564,9 @@ export interface paths {
         /**
          * Download Ccf
          * @description Download the CCF list: the official PDF from www.ccf.org.cn (parsed, never redistributed), with
-         *     ISSNs from OpenAlex (when enabled) and dblp keys / CORE ranks from ccf-deadlines. ``{results, report,
-         *     items}``.
+         *     ISSNs from OpenAlex (when enabled) and dblp keys / CORE ranks from ccf-deadlines. A site that
+         *     refuses automatic downloads with nothing else available is 502 ``venues.ccf_site_refused``.
+         *     ``{results, report, items}``.
          */
         post: operations["download_ccf_api_venues_downloads_ccf_post"];
         delete?: never;
@@ -3174,6 +3201,19 @@ export interface components {
              */
             to: "home" | "workspace";
         };
+        /** CcfFileRequest */
+        CcfFileRequest: {
+            /**
+             * Content Base64
+             * @description The PDF, base64; at most 10 MiB of PDF
+             */
+            content_base64: string;
+            /**
+             * Workspace
+             * @description Record venue.imported in this workspace; its literature setting decides whether open data is fetched
+             */
+            workspace?: string | null;
+        };
         /** ChartRequest */
         ChartRequest: {
             /**
@@ -5307,6 +5347,43 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    import_ccf_file_api_venues_imports_ccf_post: {
+        parameters: {
+            query?: {
+                locale?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CcfFileRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };

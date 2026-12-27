@@ -4,6 +4,11 @@
   ranks the user imported), the configured targets and the evaluation systems.
 * ``GET|POST /venues/imports``, ``DELETE /venues/imports/{key}`` — the ranking lists the user holds
   (``~/.orange/venues/imports``): list, import a CSV (a local path or an upload), remove one.
+  ``GET`` also names the official page of each list whose site refuses automatic downloads
+  (``official_pages``).
+* ``POST /venues/imports/ccf`` — import the official CCF list from a PDF the user saved from the CCF
+  site (base64 in JSON; no path, no file name). Same parser and stored result as the download;
+  www.ccf.org.cn is never contacted. Allowed offline (then without new ISSNs).
 * ``GET /venues/ranks?q=`` — imported ranks of a venue by ISSN, name or short name.
 * ``POST /venues/downloads/ccf``, ``POST /venues/downloads/doaj`` — explicit downloads (refused with
   409 ``venues.offline`` in demo mode and for a workspace whose literature access is off). Only the
@@ -27,6 +32,7 @@ from fastapi import APIRouter, Body, Query
 from orange_core.errors import ValidationFailed
 from orange_core.i18n import t
 from orange_core.venues.errors import (
+    CcfSiteRefused,
     VenueDownloadFailed,
     VenueHostRefused,
     VenueImportError,
@@ -36,6 +42,7 @@ from orange_core.venues.errors import (
 from pydantic import BaseModel, Field, model_validator
 
 from orange_server.routes import ActorDep, LocalPath, StateDep, WorkspaceDep, items
+from orange_server.routes.points import MAX_PDF_BASE64_CHARS, decode_base64
 from orange_server.state import AppState
 
 router = APIRouter(tags=["venues"])
@@ -142,11 +149,17 @@ def download_hosts() -> dict[str, list[str]]:
 def list_imports(state: StateDep, locale: Annotated[str | None, Query()] = None) -> dict[str, Any]:
     """The imported ranking lists and the hosts each download contacts: ``{items: [{key, system, label,
     edition, count, sources, licenses, retrieved_at, attributions, attribution_texts, unconfirmed,
-    custom}], downloads: {ccf: [host…], doaj: [host…]}}``."""
+    custom}], downloads: {ccf: [host…], doaj: [host…]}, official_pages: {ccf: url}}``.
+    ``official_pages`` names the page to open in a browser when the site refuses automatic downloads."""
+    from orange_core.venues.ccf import CCF_LANDING_URL
     from orange_core.venues.data import list_rank_lists
 
     loc = _locale(state, locale)
-    return items([_list_json(i, loc) for i in list_rank_lists()], downloads=download_hosts())
+    return items(
+        [_list_json(i, loc) for i in list_rank_lists()],
+        downloads=download_hosts(),
+        official_pages={"ccf": CCF_LANDING_URL},
+    )
 
 
 class ImportListRequest(BaseModel):
@@ -248,6 +261,55 @@ def remove_list(state: StateDep, key: str, locale: Annotated[str | None, Query()
     return {"removed": _list_json(remove_rank_list(key), _locale(state, locale))}
 
 
+class CcfFileRequest(BaseModel):
+    content_base64: str = Field(
+        min_length=1, max_length=MAX_PDF_BASE64_CHARS, description="The PDF, base64; at most 10 MiB of PDF"
+    )
+    workspace: str | None = Field(
+        default=None,
+        description=(
+            "Record venue.imported in this workspace; its literature setting decides whether open data "
+            "is fetched"
+        ),
+    )
+
+
+@router.post("/venues/imports/ccf", status_code=201)
+async def import_ccf_file(
+    state: StateDep,
+    actor: ActorDep,
+    body: Annotated[CcfFileRequest, Body()],
+    locale: Annotated[str | None, Query()] = None,
+) -> dict[str, Any]:
+    """Import the official CCF list from a PDF the user saved from the CCF site: the same parser,
+    reconciliation and stored result as ``POST /venues/downloads/ccf``, with the note that the file
+    came from the user (its SHA-256 and the edition). No path and no file name are accepted;
+    www.ccf.org.cn is never contacted. Allowed in demo mode and when literature access is off (then
+    without new ISSNs). ``{results, report, items}``; a file that is not the list is 422
+    ``venues.ccf_file_rejected``."""
+    from orange_core.venues.ccf import import_ccf_file as run
+
+    loc = _locale(state, locale)
+    ws = state.workspaces.get(body.workspace).workspace if body.workspace else None
+    data = decode_base64(body.content_base64, ValidationFailed, "file")
+    offline = state.settings.runtime_mode == "demo" or _external_search(state, ws) == "off"
+    use_openalex, key, mailto = _openalex_settings(state, ws)
+    client = None if offline else _client(state)
+    try:
+        outcome = await run(
+            data,
+            client=client,
+            openalex=use_openalex,
+            api_key=key,
+            mailto=mailto,
+            delay_s=state.extras.get("venues.delay_s", 1.0),
+        )
+    finally:
+        if client is not None:
+            await client.aclose()
+    return await _ccf_response(state, ws, actor, outcome, loc)
+
+
 @router.get("/venues/ranks")
 def find_ranks(
     state: StateDep,
@@ -323,6 +385,19 @@ def _openalex_settings(state: AppState, ws: Any) -> tuple[bool, str | None, str 
     return "openalex" in settings.sources, key, settings.mailto
 
 
+async def _ccf_response(state: AppState, ws: Any, actor: Any, outcome: Any, loc: str) -> dict[str, Any]:
+    """Record the import and answer ``{results, report, items}`` (the CCF download and file import)."""
+    from orange_core.venues.data import list_rank_lists, record_results
+
+    await asyncio.to_thread(record_results, ws, outcome.results, actor)
+    lists = await asyncio.to_thread(list_rank_lists)
+    return {
+        "results": [_result_json(r, loc) for r in outcome.results],
+        "report": outcome.report.model_dump(mode="json"),
+        "items": [_list_json(i, loc) for i in lists],
+    }
+
+
 @router.post("/venues/downloads/ccf", status_code=201)
 async def download_ccf(
     state: StateDep,
@@ -331,10 +406,10 @@ async def download_ccf(
     locale: Annotated[str | None, Query()] = None,
 ) -> dict[str, Any]:
     """Download the CCF list: the official PDF from www.ccf.org.cn (parsed, never redistributed), with
-    ISSNs from OpenAlex (when enabled) and dblp keys / CORE ranks from ccf-deadlines. ``{results, report,
-    items}``."""
+    ISSNs from OpenAlex (when enabled) and dblp keys / CORE ranks from ccf-deadlines. A site that
+    refuses automatic downloads with nothing else available is 502 ``venues.ccf_site_refused``.
+    ``{results, report, items}``."""
     from orange_core.venues.ccf import download_ccf as run
-    from orange_core.venues.data import list_rank_lists, record_results
 
     loc = _locale(state, locale)
     ws = state.workspaces.get(body.workspace).workspace if body.workspace else None
@@ -349,17 +424,11 @@ async def download_ccf(
                 mailto=mailto,
                 delay_s=state.extras.get("venues.delay_s", 1.0),
             )
-    except VenueHostRefused:
+    except (VenueHostRefused, CcfSiteRefused):
         raise
     except VenueImportError as exc:
         raise VenueDownloadFailed(exc.message, details=exc.details) from exc
-    await asyncio.to_thread(record_results, ws, outcome.results, actor)
-    lists = await asyncio.to_thread(list_rank_lists)
-    return {
-        "results": [_result_json(r, loc) for r in outcome.results],
-        "report": outcome.report.model_dump(mode="json"),
-        "items": [_list_json(i, loc) for i in lists],
-    }
+    return await _ccf_response(state, ws, actor, outcome, loc)
 
 
 @router.post("/venues/downloads/doaj", status_code=201)

@@ -10,5 +10,13 @@
   "errors.venues.offline": "Downloads are off: literature network access is set to off, or Orange runs in demo mode.",
   "errors.venues.download_failed": "The ranking list could not be downloaded or read.",
   "errors.venues.imports_busy": "Another Orange process is changing the ranking lists. Nothing was changed; try again in a moment.",
-  "errors.venues.host_refused": "The download was redirected to a host it does not name. Orange did not contact that host and nothing was downloaded."
+  "errors.venues.host_refused": "The download was redirected to a host it does not name. Orange did not contact that host and nothing was downloaded.",
+  "errors.venues.ccf_site_refused": "The CCF site refuses automatic downloads, and the open data could not be downloaded either. Nothing was changed. To use the official list: 1. open {url} in your browser and save the PDF of the list; 2. load it with “orange venue download ccf --file PDF”, or in Settings → Ranking lists with “Use a PDF I downloaded”.",
+  "errors.venues.ccf_file_rejected": "{reason} Nothing was imported. Orange expects the official CCF recommended list, 7th edition (2026): open {url} in your browser, save the original PDF (do not print the page to a PDF), then choose that file.",
+  "errors.venues.ccf_file_rejected.reason.too_large": "The file is larger than 10 MB.",
+  "errors.venues.ccf_file_rejected.reason.not_pdf": "The file is not a PDF.",
+  "errors.venues.ccf_file_rejected.reason.encrypted": "The PDF is protected with a password.",
+  "errors.venues.ccf_file_rejected.reason.unreadable": "The PDF is damaged and cannot be read.",
+  "errors.venues.ccf_file_rejected.reason.unknown_edition": "The PDF does not say which edition of the CCF list it is.",
+  "errors.venues.ccf_file_rejected.reason.not_ccf_list": "The PDF could not be read as the CCF recommended list."
 }
