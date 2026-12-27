@@ -13,7 +13,10 @@ All notable changes to Orange are listed here. The format follows
   ledger with a fixed rule (no model): E = 3 needs 3 seeds per side and a consistent advantage, 4 adds an ablation,
   5 adds p < 0.05, and a consistent disadvantage refutes. The rigor checklist is recorded as the user's statement.
   The web dialog shows each run's experiment, seeds and values. Venue verdicts are reassessed afterwards, so targets
-  that require experiments can now reach "meets". Voiding a used run invalidates the evidence.
+  that require experiments can now reach "meets". Voiding a used run, or changing the point's hypothesis or method,
+  invalidates the evidence; venue verdicts made before the latest change of the evidence are marked as older than it
+  and no longer support a recommendation until the point is assessed again. Every logged seed counts: a run whose
+  seeds are ambiguous is left out with the reason. The dialog records exactly what was previewed.
 - **The official CCF list can be loaded from a PDF you saved**: `orange venue download ccf --file PATH` (`-f`),
   `POST /venues/imports/ccf` and Settings → Ranking lists → "Use a PDF I downloaded" import the list with the same
   parser and stored result as the download. The PDF is read on this computer, www.ccf.org.cn is never contacted, and
@@ -21,11 +24,13 @@ All notable changes to Orange are listed here. The format follows
   (`venues.ccf_file_rejected`).
 - **Reproduction packages carry each run's lock**: found by the recorded hash or path, checked against the SHA-256,
   stored once per distinct hash (`env/<sha12>/`); the README names it and warns when it differs (`env_lock_differs`)
-  or is not in it (`env_lock_missing`). Hidden files such as `.env` are never included. The contract line appears
-  only when a contract exists.
+  or is not in it (`env_lock_missing`). Files in hidden folders (`.env`, `.aws/` …) and in folders that are never
+  shared are never included, whatever link or spelling leads there. The contract line appears only when a contract
+  exists.
 - **Import records the environment lock**: when `run.json` names none and the folder holds exactly one lock
   (`uv.lock`, `pixi.lock`, `poetry.lock`, `conda-lock.yml`, `Manifest.toml` …, or a fully pinned `requirements.txt`),
-  Orange records it and says so (`env_lock_detected`); what `run.json` says is never changed.
+  Orange records it and says so (`env_lock_detected`); what `run.json` says is never changed, and nothing is detected
+  when `run.json` cannot be read.
 - **Outdated web builds are reported**: `packaging/install.sh --source <checkout>` and `orange doctor` warn when the
   checkout's web build is older than its web sources or message catalogs (`doctor.web_assets_outdated`).
 - **A hint when an English paper's title is Chinese.** `orange paper new` and the web "Start a paper" dialog point
