@@ -56,7 +56,7 @@ from orange_core.literature import Work, title_similarity
 
 from orange_evals import adapters
 from orange_evals.datasets import Dataset, NoveltyFreshItem, NoveltyPriorItem
-from orange_evals.literature import EvalLiterature, open_literature
+from orange_evals.literature import EvalLiterature, open_literature, set_vocabulary
 from orange_evals.metrics import false_refutation_rate, recall_at_k
 from orange_evals.runners.base import LedgerUsage, RunContext, SetResult, Stopwatch, finish
 from orange_evals.runtime import RuntimeUnavailable, new_workspace, services_for
@@ -215,11 +215,11 @@ class Expander:
     """The verify pipeline's search-term expansion (``literature_scout.search_terms``) — real runtime
     only."""
 
-    def __init__(self, ctx: RunContext, lit: EvalLiterature, set_name: str) -> None:
+    def __init__(self, ctx: RunContext, set_name: str) -> None:
         env = ctx.env()
         env.require(["literature_scout"])
         self.ws = new_workspace(ctx.scratch / set_name / "ws-scout")
-        self.services = services_for(self.ws, env, lit.service)
+        self.services = services_for(self.ws, env)
         self.calls = 0
         self.errors = 0
         self.usage = LedgerUsage()
@@ -241,11 +241,11 @@ class Expander:
         return pipelines.expansion_queries(out)
 
 
-def _open_expander(ctx: RunContext, lit: EvalLiterature, set_name: str) -> Expander | None:
+def _open_expander(ctx: RunContext, set_name: str) -> Expander | None:
     if ctx.runtime == "demo":  # the expansion is a real model call (recorded ones replay too)
         return None
     try:
-        return Expander(ctx, lit, set_name)
+        return Expander(ctx, set_name)
     except RuntimeUnavailable:
         return None
 
@@ -260,15 +260,26 @@ async def run_prior(ds: Dataset[NoveltyPriorItem], ctx: RunContext) -> SetResult
     watch = Stopwatch()
     items = list(ds.limit(ctx.limit).items)
     result = SetResult(set=set_name, version=ds.header.version, n_items=len(items))
+    expander = _open_expander(ctx, set_name)
+    expansions: dict[str, list[str] | None] = {}
+    vocabulary = None
+    if expander is not None and ctx.literature_mode in ("record", "record-missing"):
+        # Profiles are fixed before the first response. Keep terms for both lookups, including
+        # English queries that stand in for a CJK card, and pay for each expansion only once.
+        vocabulary = set_vocabulary(set_name) or frozenset()
+        for item in items:
+            queries = expansions[item.id] = await expander.expand(item)
+            if queries:
+                vocabulary |= adapters.idea_vocabulary({**item.idea.as_card(), "queries": queries})
     lit = open_literature(
         set_name,
         ctx.literature_mode,
         scratch=ctx.scratch / set_name,
         privacy=ctx.privacy,
         fixtures_dir=ctx.fixtures_dir,
+        vocabulary=vocabulary,
     )
     critic, critic_skip = _open_critic(ctx, lit, set_name)
-    expander = _open_expander(ctx, lit, set_name)
     rows: list[dict[str, Any]] = []
     try:
         for n, item in enumerate(items, start=1):
@@ -278,7 +289,7 @@ async def run_prior(ds: Dataset[NoveltyPriorItem], ctx: RunContext) -> SetResult
             expanded_rank: int | None = None
             expanded_queries: list[str] | None = None
             if expander is not None:
-                expanded_queries = await expander.expand(item)
+                expanded_queries = expansions[item.id] if item.id in expansions else await expander.expand(item)
                 if expanded_queries:
                     more = await retrieve(
                         lit, item, per_query=PER_QUERY, limit=adapters.VERIFY_WORKS, expanded=expanded_queries

@@ -956,7 +956,9 @@ orange point restore P0009
   to OpenAlex, Crossref and arXiv: several queries of 4 key terms of the title, problem, method and
   claimed delta, plus one query that accepts papers matching *any* of the 10 strongest of those
   keywords. It then follows OpenAlex's citation links of the best hits (only the papers' public ids are
-  sent) and finally ranks everything on your computer against the whole card. A paper whose record
+  sent) and finally ranks the results on your computer. For a card written mainly in Chinese, Japanese
+  or Korean that has English queries, Orange uses those queries to represent the card for search and
+  ranking, including semantic search in `full` mode. A paper whose record
   carries no abstract cannot be compared that way: if its title contains every keyword of one of the
   queries it keeps its place, otherwise it comes after the papers with an abstract, so the novelty check
   can miss it. Agent points also use
@@ -966,6 +968,10 @@ orange point restore P0009
   search queries (provenance in `evidence.md`) and reused next time. Switch this off with
   `orange config set literature.query_expansion false`; it is skipped when no model is set for
   `literature_scout`.
+- Reviewers also see cited works that Orange can identify, including works cited in the title,
+  datasets or risks. If a search returns papers but the reviewer names no valid closest work,
+  Orange clears its earlier suggestions on an agent point. A search with no results leaves the list
+  alone. Orange preserves a list you edited, even if you cleared it.
 - A point with a conclusion (verified, below the bar, rejected) that is flagged "~ needs re-checking"
   (the direction changed, or you edited point.md and ran `point sync`) can be verified again with
   `orange point verify`; a conclusion nothing has invalidated is not re-verified.
@@ -978,6 +984,10 @@ orange point restore P0009
   are recorded in `critique.md`, `orange point show` and the Revisions section on the web point page. For
   an agent point that already ended `rejected`, `inconclusive` or `below_bar` with stored failed reviews,
   `orange point verify P0007 --revise` starts directly with that revision without paying the first pass again.
+  It uses your earlier edits as the starting point. If you edit the card during review or revision,
+  Orange skips the rewrite and records why. If an explicit revision fails or the explorer gives up,
+  the previous verdict and reasons stand. Resuming a verification job skips points it already finished,
+  even if their verdict was inconclusive.
 - Agent points that fail a gate are archived as negative memory with the reason, so they are never
   proposed again.
 

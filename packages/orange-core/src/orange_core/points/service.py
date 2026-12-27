@@ -1082,6 +1082,7 @@ class PointService:
         ethics_block: str | None = None,
         upgrade_experiment: str | None = None,
         reason: str | None = None,
+        archive_below_bar: bool = True,
         expected_revision: int | None = None,
         actor: Actor | None = None,
         idem: str | None = None,
@@ -1093,7 +1094,8 @@ class PointService:
         ``validation.upgrade_experiment``). ``verified`` with evidence type ``reasoning`` (given here or
         already on the point) requires an upgrade experiment, given here or already in the plan
         (:class:`UpgradeExperimentMissing`). An agent-generated point that ends ``below_bar`` is
-        archived as negative memory right away (plan §5.2); user points stay visible.
+        archived as negative memory right away (plan §5.2), except when restoring a verdict after
+        an unsuccessful revision (``archive_below_bar=False``). User points stay visible.
         """
         actor = actor or Actor.agent("verifier")
         try:
@@ -1150,7 +1152,7 @@ class PointService:
                     ),
                 )
             )
-            if to is PointStatus.BELOW_BAR and point.origin is Origin.AGENT:
+            if archive_below_bar and to is PointStatus.BELOW_BAR and point.origin is Origin.AGENT:
                 plan_transition(to, Action.ARCHIVE)
                 events.append(
                     self._event(

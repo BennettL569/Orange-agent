@@ -199,5 +199,5 @@
   "explore.finding.draft_needs_input": "{pid} needs your answer ({question}) before its card can be drafted.",
   "explore.finding.point_revised": "{pid} \"{title}\" was revised from the reasoning reviews and verified again.",
   "explore.finding.revision_given_up": "{pid} \"{title}\" was not revised because its core idea cannot be saved: {reason}",
-  "explore.finding.revision_failed": "{pid} \"{title}\" got no usable revision, the first verdict stands ({reason, select, error {the call failed} unchanged {nothing was changed} other {the revised card is incomplete}})."
+  "explore.finding.revision_failed": "{pid} \"{title}\" got no usable revision, the first verdict stands ({reason, select, error {the call failed} unchanged {nothing was changed} card_changed {the card was edited during review or revision} other {the revised card is incomplete}})."
 }

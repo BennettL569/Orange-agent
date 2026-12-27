@@ -272,11 +272,14 @@ ZH_CARD = {
 }
 
 
-def test_a_chinese_card_ranks_works_by_its_english_queries_not_by_stray_latin_words() -> None:
+@pytest.mark.parametrize("prefix", [[], ["标签延迟", "误报", "校准", "序贯检验", "漂移"]])
+async def test_a_chinese_card_ranks_works_by_its_english_queries_not_by_stray_latin_words(
+    prefix: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """First real run: "filtration" and "oracle" in a Chinese card put membranes and an operating-room trial
     called ORACLE before every paper on concept drift."""
     from orange_core.literature.model import Work, WorkIds
-    from orange_core.literature.rerank import rerank
+    from orange_core.literature.service import SearchResults
 
     def work(n: int, title: str, abstract: str) -> Work:
         return Work(ids=WorkIds(doi=f"10.1000/{n}"), title=title, abstract=abstract)
@@ -286,12 +289,28 @@ def test_a_chinese_card_ranks_works_by_its_english_queries_not_by_stray_latin_wo
         work(2, "Filtration membranes for water separation", "Filtration of particles by a membrane. " * 6),
         work(3, "Concept drift detection with delayed labels", "Label delay in stream drift detection. " * 6),
     ]
-    assert rerank(works, pipelines.idea_fields(ZH_CARD))[0] != 2  # the defect
-    assert rerank(works, pipelines.idea_fields(pipelines._search_card(ZH_CARD)))[0] == 2
+    async def search(query: str, **kwargs: Any) -> SearchResults:
+        # Keep all three candidates in the pool regardless of which queries found them.
+        return SearchResults(query=query, outgoing_query=query, privacy_mode="keywords_only", works=works)
 
-    sent = pipelines.verify_queries(ZH_CARD, language="en")
+    svc = FakeLiteratureService()
+    monkeypatch.setattr(svc, "search", search)
+    card = {**ZH_CARD, "queries": [*prefix, *ZH_CARD["queries"]]}
+    sent = pipelines.verify_queries(card, language="en")
+    found = await pipelines.novelty_lookup(svc, pipelines._lookup_card(card), sent, limit=3)
+    assert len(found.works) == 3 and found.works[0].key == works[2].key
     assert sent[:3] == ZH_CARD["queries"]
     assert not any("filtration" in q or "oracle" in q for q in sent), sent
+
+
+async def test_full_semantic_search_uses_the_english_card() -> None:
+    from orange_core.literature import LiteratureSettings
+
+    svc = FakeLiteratureService(config=LiteratureSettings(external_search="full"))
+    found = await pipelines.verify_literature(svc, ZH_CARD, language="en")
+    assert found.semantic_query and not contains_cjk(found.semantic_query)
+    assert ZH_CARD["queries"][0] in found.semantic_query
+    assert ZH_CARD["queries"][1] in found.semantic_query
 
 
 @pytest.mark.parametrize("card", [

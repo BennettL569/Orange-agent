@@ -573,7 +573,7 @@ def idea_vocabulary(card: dict[str, Any]) -> frozenset[str]:
     """Every term the local re-ranking of ``card`` can match in a work: what a stored abstract profile
     must keep for that ordering to be exact (:mod:`orange_core.literature.terms`; the evals build their
     fixtures' profiles from it)."""
-    return query_vocabulary(idea_fields(card))
+    return query_vocabulary(idea_fields(_search_card(card)))
 
 
 async def novelty_lookup(
@@ -613,7 +613,7 @@ async def novelty_lookup(
         idea=idea_fields(source),
         citations=True,
         seed_filter=seed_filter,
-        semantic_text=_semantic_text(literature, card),
+        semantic_text=_semantic_text(literature, source),
     )
 
 
@@ -708,7 +708,9 @@ def _lookup_card(card: dict[str, Any]) -> dict[str, Any]:
     """The JSON-serialisable card part a novelty lookup step reads (its text and its own queries:
     an explorer card's ``search_queries``, a point's ``queries``)."""
     out: dict[str, Any] = {name: str(card.get(name) or "") for name in IDEA_FIELDS}
-    out["queries"] = [str(q) for q in list(card.get("queries") or card.get("search_queries") or [])[:4]]
+    own = [str(q) for q in card.get("queries") or card.get("search_queries") or []]
+    # the English ones first (what ``_search_card`` ranks by): they may follow four or more CJK ones
+    out["queries"] = ([q for q in own if not contains_cjk(q)] or own)[:4]
     return out
 
 
@@ -1150,8 +1152,21 @@ def _preflight_prices(s: ExploreServices, *roles: str) -> None:
             continue
 
 
-def _verification_settings(s: ExploreServices, depth: Any, *, revise: bool = False) -> dict[str, Any]:
+def _verification_settings(
+    s: ExploreServices, depth: Any, *, revise: bool = False, resume_job_id: str | None = None
+) -> dict[str, Any]:
     settings = common_settings(s, depth)
+    if resume_job_id:
+        # A finished point can already be queued again, and an inconclusive one can be retried.
+        # Only this job's committed finish transitions count, including a batch's suffixed idems.
+        record = s.workspace.state.jobs.get(resume_job_id)
+        settings["finished"] = {
+            e.subject: e.data["to"]
+            for e in s.workspace.events.effective_events(record.created_seq if record else 0)
+            if e.type == "point.transitioned"
+            and e.data.get("action") == Action.FINISH_VERIFY.value
+            and _idem_attempt(e.idem, resume_job_id) is not None
+        }
     revise_after = bool(getattr(s.workspace.config.points, "revise_after_review", True))
     settings["revise_after_review"] = revise_after
     roles = ["novelty_critic"]
@@ -1317,6 +1332,7 @@ async def _record_literature_use(
 
 #: Reference works of the user put into a verification's candidate pool (on top of ``VERIFY_WORKS``).
 MAX_REFERENCE_WORKS = 5
+MAX_REFERENCE_LOOKUPS = 15
 
 
 async def _point_references(
@@ -1383,7 +1399,7 @@ def _record_references(
         refs = merge_references(point.user_inputs.references, fresh)
         inputs = point.user_inputs.model_copy(update={"references": refs})
         patch: dict[str, Any] = {"user_inputs": inputs.model_dump(mode="json")}
-        if not point.closest_work:
+        if not _user_edited(s, pid, frozenset({"closest_work"})) and not point.closest_work:
             works = closest_from_references(refs)
             if works:
                 patch["closest_work"] = [w.model_dump(mode="json") for w in works]
@@ -1407,8 +1423,8 @@ async def _card_literature(
     and the judges always see them (plan §5.2.1). ``reference_works``: the verified records the point
     keeps of them (``WorkRef`` dicts), used for a key no enabled service looks up by id — an OpenReview id,
     which is verified through its title — so such a work is not left out of the pool. ``cited``: keys the
-    card's own text quotes, looked up and added the same way: a reviewer who does not get a work the card
-    rests on can only call it unverified. A key no service knows is not added."""
+    card's own text quotes. Up to MAX_REFERENCE_WORKS distinct cited works are added, with at most
+    MAX_REFERENCE_LOOKUPS key lookups in total. Unknown keys do not count as works."""
     with count_literature_calls() as calls:
         try:
             if card is None:
@@ -1428,40 +1444,47 @@ async def _card_literature(
                 "citation_lookups": list(found.citation_lookups),
                 "answered": found.answered,
             }
-        supplied = []
+        supplied: dict[str, dict[str, Any]] = {}
         kept = {str(w["key"]): w for w in reference_works if isinstance(w, Mapping) and w.get("key")}
-        for key in dict.fromkeys(
-            [*list(dict.fromkeys(references))[:MAX_REFERENCE_WORKS], *list(cited)[:MAX_REFERENCE_WORKS]]
-        ):
+        given_keys = list(dict.fromkeys(references))[:MAX_REFERENCE_WORKS]
+        cited_count = 0
+        for attempt, key in enumerate(dict.fromkeys([*given_keys, *cited])):
+            if attempt >= MAX_REFERENCE_LOOKUPS or cited_count >= MAX_REFERENCE_WORKS:
+                break
             try:
                 work = await s.literature.get(key)
             except LookupUnsupported:
-                if (ref := kept.get(key)) is not None:
-                    supplied.append(_kept_work_summary(ref))
-                continue
+                if (ref := kept.get(key)) is None:
+                    continue
+                summary = _kept_work_summary(ref)
             except LiteratureError:
                 continue
-            if work is not None:
-                supplied.append(work_summary(work))
+            else:
+                if work is None:
+                    continue
+                summary = work_summary(work)
+            if summary["key"] not in supplied:
+                supplied[summary["key"]] = summary
+                if key not in given_keys:
+                    cited_count += 1
         if supplied:
-            seen = {w["key"] for w in supplied}
-            result["works"] = supplied + [w for w in result["works"] if w["key"] not in seen]
-            if given := seen.intersection(references):
+            result["works"] = list(supplied.values()) + [w for w in result["works"] if w["key"] not in supplied]
+            if given := supplied.keys() & set(references):
                 result["user_references"] = sorted(given)
     await _record_literature_use(s, calls, usage)
     return result
 
 
 def _kept_work_summary(ref: Mapping[str, Any]) -> dict[str, Any]:
-    """A :func:`work_summary` of a work the point keeps as a ``WorkRef`` dict (no abstract, no citations)."""
+    """A stored ``WorkRef`` or a first-pass work in :func:`work_summary` form."""
     return {
         "key": str(ref["key"]),
         "title": ref.get("title") or str(ref["key"]),
         "year": ref.get("year"),
         "venue": ref.get("venue"),
-        "cited_by": None,
+        "cited_by": ref.get("cited_by"),
         "url": ref.get("url"),
-        "abstract": "",
+        "abstract": ref.get("abstract") or "",
     }
 
 
@@ -1643,13 +1666,15 @@ def _verification_queue(s: ExploreServices, limit: int, job_id: str) -> list[str
     return list(dict.fromkeys([*queued, *stranded]))[:limit]
 
 
-#: Card fields a revision may replace (:func:`_apply_revision`).
+#: User edits of these fields rule out automatic revision.
 _REVISED_FIELDS: frozenset[str] = frozenset(
-    {"title", "problem", "hypothesis", "method", "claimed_delta", "resources", "validation"}
+    {"title", "problem", "hypothesis", "motivation", "method", "claimed_delta", "resources", "validation"}
 )
 
 
-def _user_edited(s: ExploreServices, pid: str, fields: frozenset[str] = _REVISED_FIELDS) -> bool:
+def _user_edited(
+    s: ExploreServices, pid: str, fields: frozenset[str] = _REVISED_FIELDS, *, since: int = 0
+) -> bool:
     """Whether the user changed one of ``fields`` (default: the card's text, which Orange then never
     revises on its own)."""
     return any(
@@ -1657,7 +1682,7 @@ def _user_edited(s: ExploreServices, pid: str, fields: frozenset[str] = _REVISED
         and e.subject == pid
         and e.actor.kind == "user"
         and not fields.isdisjoint(e.data.get("patch") or {})
-        for e in s.workspace.events.effective_events(0)
+        for e in s.workspace.events.effective_events(since)
     )
 
 
@@ -1666,10 +1691,28 @@ def _cited_keys(*texts: str | None) -> list[str]:
     return list(dict.fromkeys(key for text in texts for _start, _end, key in quoted_keys(text or "")))
 
 
+def _point_card(p: Any) -> dict[str, Any]:
+    """The individual fields rendered by card_text, also compared before applying a revision."""
+    return {
+        "title": p.title,
+        "problem": p.problem,
+        "hypothesis": p.hypothesis,
+        "motivation": p.motivation,
+        "method": p.method,
+        "claimed_delta": p.claimed_delta,
+        "datasets": list(p.resources.datasets),
+        "validation_idea": p.validation.mve_plan,
+        "risks": list(p.risks),
+    }
+
+
 def _load_point(s: ExploreServices, pid: str) -> dict[str, Any] | None:
-    if not s.points.exists(pid):
-        return None
-    p = s.points.get(pid)
+    with s.workspace.transaction():
+        if not s.points.exists(pid):
+            return None
+        p = s.points.get(pid)
+        snapshot_seq = s.workspace.events.last_seq
+    card = _point_card(p)
     user = p.user_inputs
     rev_pending = revision_pending(p)
     return {
@@ -1680,19 +1723,10 @@ def _load_point(s: ExploreServices, pid: str) -> dict[str, Any] | None:
         if user
         else [],
         "unresolved_refs": bool(user and any(pending_references(user))),
-        "cited": _cited_keys(
-            p.problem, p.hypothesis, p.motivation, p.method, p.claimed_delta, p.validation.mve_plan
-        ),
+        "cited": _cited_keys(card_text(card)),
         "id": p.id,
-        "title": p.title,
-        "problem": p.problem,
-        "hypothesis": p.hypothesis,
-        "motivation": p.motivation,
-        "method": p.method,
-        "claimed_delta": p.claimed_delta,
-        "datasets": list(p.resources.datasets),
-        "validation_idea": p.validation.mve_plan,
-        "risks": list(p.risks),
+        "snapshot_seq": snapshot_seq,
+        **card,
         "status": p.status.value,
         "origin": p.origin.value,
         "needs_input": p.flags.needs_input,
@@ -2121,12 +2155,10 @@ def _finish_point_locked(s: ExploreServices, pid: str, payload: dict[str, Any]) 
         p = s.points.get(pid)
     closest = payload.get("closest_work")  # absent in payloads recorded before it existed
     if (
-        closest
+        closest is not None
         and p.status is PointStatus.VERIFYING
-        and (
-            not p.closest_work
-            or (p.origin is Origin.AGENT and not _user_edited(s, pid, frozenset({"closest_work"})))
-        )
+        and not _user_edited(s, pid, frozenset({"closest_work"}))
+        and (p.origin is Origin.AGENT or not p.closest_work)
     ):
         # the card shows the works this verification compared it with, not those of an earlier search;
         # works the user gave or chose stay
@@ -3021,6 +3053,11 @@ def _apply_revision(s: ExploreServices, pid: str, payload: dict[str, Any], idem:
     with s.workspace.transaction():
         if s.workspace.events.get_by_idem(idem) is None:
             p = s.points.get(pid)
+            snapshot = payload["snapshot"]
+            if any(snapshot.get(k) != v for k, v in _point_card(p).items()) or _user_edited(
+                s, pid, since=payload["check_edits_since"]
+            ):
+                return {"skipped": "card_changed"}
             out = payload["output"]
             patch: dict[str, Any] = {}
             previous: dict[str, Any] = {}
@@ -3146,6 +3183,7 @@ async def _verify_pass(
     pass_tag: str,
     *,
     force_rescore: bool = False,
+    previous_works: Sequence[dict[str, Any]] = (),
 ) -> dict[str, Any]:
     """One literature + novelty + score + reasoning pass of verification (step prefix ``pass_tag``).
 
@@ -3200,7 +3238,11 @@ async def _verify_pass(
         _lookup_card(snap),
         usage=_literature_usage(run, f"{pass_tag}:lit", "verify", pid),
         references=snap.get("references", ()),
-        reference_works=[*_reference_works(snap), *snap.get("closest", ())],
+        reference_works=[
+            *_reference_works(snap),
+            *snap.get("closest", ()),
+            *(w for w in previous_works if w["key"] in snap.get("cited", ())),
+        ],
         cited=snap.get("cited", ()),
     )
     works = lit["works"]
@@ -3402,6 +3444,19 @@ async def _verify_pass(
     }
 
 
+async def _revision_call(s: ExploreServices, spec: LlmSpec) -> dict[str, Any]:
+    # Record preparation errors as failed calls. Replaying an older raised error still aborts as before.
+    try:
+        return await _llm_step(s, spec)
+    except (BudgetExceeded, JobPaused, JobCancelled):
+        raise
+    except PriceUnknown as exc:
+        # A route changed after preflight. Pause the active job before an unpriced call.
+        raise BudgetExceeded(exc.message, details=exc.details) from exc
+    except OrangeError as exc:
+        return {"error": {"code": exc.code, "message": str(exc)}}
+
+
 async def _revise_step(
     run: _Run,
     pid: str,
@@ -3412,15 +3467,18 @@ async def _revise_step(
     reviews: Sequence[Mapping[str, Any]],
     upgrade: str,
     works: Sequence[dict[str, Any]],
-) -> tuple[dict[str, Any] | None, str, list[dict[str, Any]]]:
-    """Run one ``explorer.revise_card`` step; returns ``(result_for_apply | None, status, findings)``."""
+    on_demand: bool = False,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Propose and conditionally apply one revision, returning the revised snapshot and findings."""
     await run.progress(
         f"{tag}:revise",
         "verifying",
         agents=[run.agent("explorer", "revising_point", point_id=pid)],
     )
-    res = await run.llm(
+    res = await run.step(
         f"{tag}:revise",
+        _revision_call,
+        run.s,
         run.spec(
             f"{tag}:revise",
             "explorer",
@@ -3440,7 +3498,7 @@ async def _revise_step(
     findings: list[dict[str, Any]] = []
     if res.get("error") or not res.get("output"):
         findings.append(_finding("revision_failed", point_id=pid, pid=pid, title=snap["title"], reason="error"))
-        return None, "error", findings
+        return None, findings
     allowed = {w["key"] for w in works}
     marker = t("explore.scrubbed_reference", run.locale)
     clean, discarded = _sanitize_revision_output(res["output"], allowed, marker)
@@ -3457,18 +3515,38 @@ async def _revise_step(
             findings.append(
                 _finding("revision_failed", point_id=pid, pid=pid, title=snap["title"], reason=status)
             )
-        return None, status, findings
-    return (
+        return None, findings
+    revised = await run.step(
+        f"{tag}:revise:apply",
+        _apply_revision,
+        run.s,
+        pid,
         {
+            "snapshot": snap,
+            "check_edits_since": snap.get("snapshot_seq", 0) if on_demand else 0,
             "output": clean,
             "reviews": list(reviews),
             "model": res.get("model") or "",
             "prompt_ref": res.get("prompt_ref") or "",
             "trace_id": res.get("trace_id") or "",
         },
-        "ok",
-        findings,
+        run.idem(tag, "revise", "apply"),
     )
+    if reason := revised.get("skipped"):
+        findings.append(_finding("revision_failed", point_id=pid, pid=pid, title=snap["title"], reason=reason))
+        return None, findings
+    findings.append(_finding("point_revised", point_id=pid, pid=pid, title=revised["title"]))
+    return revised, findings
+
+
+def _keep_verdict(s: ExploreServices, pid: str, idem: str) -> dict[str, Any]:
+    """An unsuccessful --revise restores the last decision, including its original reasons."""
+    with s.workspace.transaction():
+        p = s.points.get(pid)
+        last = next(h for h in reversed(p.history) if h.action == Action.FINISH_VERIFY.value)
+        if p.status is PointStatus.VERIFYING:
+            s.points.finish_verification(pid, last.to, reason=last.reason, archive_below_bar=False, idem=idem)
+        return {"outcome": last.to.value, "reason": last.reason}
 
 
 async def _verify_body(
@@ -3492,59 +3570,21 @@ async def _verify_body(
         stored_reviews = list(snap.get("reasoning_reviews") or [])
         stored_upgrade = str(snap.get("upgrade_experiment") or "")
         stored_works = [_kept_work_summary(w) for w in snap.get("closest") or [] if isinstance(w, Mapping) and w.get("key")]
-        rev_payload, _status, rev_findings = await _revise_step(
-            run, pid, snap, st, tag, reviews=stored_reviews, upgrade=stored_upgrade, works=stored_works
+        revised, rev_findings = await _revise_step(
+            run, pid, snap, st, tag,
+            reviews=stored_reviews, upgrade=stored_upgrade, works=stored_works, on_demand=True,
         )
         findings.extend(rev_findings)
-        if rev_payload is None:
-            # give_up, LLM error, empty or unchanged -> the stored verdict stands without a new pass.
-            scores_now = {k: float(v["value"]) for k, v in snap["scores"].items()}
-            dims = {Dimension(k): v for k, v in scores_now.items()}
-            review_models = [ReasoningReview.model_validate(r) for r in stored_reviews]
-            final = classify_verification(
-                dims,
-                evidence_type=EvidenceType.REASONING,
-                meets_save_rule=True,
-                reasoning_reviews=review_models,
-                refuted=False,
-                ethics_blocked=bool(snap.get("ethics_block")),
-            )
-            outcome = final.outcome
-            reasons = list(final.reasons)
-            if depth != "quick":
-                reasons.append("mve_fallback_reasoning")
-            finished = await run.step(
-                f"{tag}:finish",
-                _finish_point,
-                s,
-                pid,
-                {
-                    "outcome": outcome.value,
-                    "scores": {},
-                    "reviews": None,
-                    "refuted_by": None,
-                    "verdicts": [],
-                    "upgrade": "",
-                    "reason": ",".join(reasons),
-                    "search_queries": [],
-                    "idem": run.idem(tag, "finish"),
-                    "evidence_type": EvidenceType.REASONING.value,
-                    "evidence_stamp": snap.get("evidence_stamp"),
-                },
-            )
-            if finished.get("outcome") != outcome.value:
-                outcome = PointStatus(finished["outcome"])
-            if finished.get("reason"):
-                reasons = finished["reason"].split(",")
+        if revised is None:
+            finished = await run.step(f"{tag}:finish", _keep_verdict, s, pid, run.idem(tag, "finish"))
+            outcome = PointStatus(finished["outcome"])
+            reasons = (finished.get("reason") or "").split(",")
             findings.append(
                 _finding(outcome.value, point_id=pid, pid=pid, title=snap["title"], reasons=", ".join(reasons))
             )
             await run.findings(f"{tag}:findings", run.round or None, findings)
             return outcome.value
-        snap = await run.step(
-            f"{tag}:revise:apply", _apply_revision, s, pid, rev_payload, run.idem(tag, "revise", "apply")
-        )
-        findings.append(_finding("point_revised", point_id=pid, pid=pid, title=snap["title"]))
+        snap = revised
         active = await _verify_pass(run, pid, snap, st, f"{tag}:rev1", force_rescore=True)
         if active.get("error"):
             return "error"
@@ -3571,7 +3611,7 @@ async def _verify_body(
             )
         )
         if eligible:
-            rev_payload, _status, rev_findings = await _revise_step(
+            revised, rev_findings = await _revise_step(
                 run,
                 pid,
                 snap,
@@ -3582,17 +3622,11 @@ async def _verify_body(
                 works=pass1["works"],
             )
             findings.extend(rev_findings)
-            if rev_payload is not None:
-                snap = await run.step(
-                    f"{tag}:revise:apply",
-                    _apply_revision,
-                    s,
-                    pid,
-                    rev_payload,
-                    run.idem(tag, "revise", "apply"),
+            if revised is not None:
+                snap = revised
+                pass2 = await _verify_pass(
+                    run, pid, snap, st, f"{tag}:rev1", force_rescore=True, previous_works=pass1["works"]
                 )
-                findings.append(_finding("point_revised", point_id=pid, pid=pid, title=snap["title"]))
-                pass2 = await _verify_pass(run, pid, snap, st, f"{tag}:rev1", force_rescore=True)
                 if pass2.get("error"):
                     return "error"
                 findings.extend(pass2["findings"])
@@ -3754,7 +3788,10 @@ async def _verify_body(
             "upgrade": upgrade,
             "reason": ",".join(reasons),
             "search_queries": expanded,
-            "closest_work": [_work_ref(by_key[c["key"]], c["differences"]) for c in screen["closest"]],
+            "closest_work": (
+                [_work_ref(by_key[c["key"]], c["differences"]) for c in screen["closest"]]
+                if active["works"] else None
+            ),
             "idem": run.idem(tag, "finish"),
             "evidence_type": evidence_kind.value,
             "evidence_stamp": snap.get("evidence_stamp"),
@@ -4297,7 +4334,10 @@ async def verify_pipeline(ctx: JobContext, services: ExploreServices, params: Ve
         if start.get("terminal"):
             return make(start["terminal"], "already_finished")
         st = dict(
-            await run.step("verify:settings", _verification_settings, s, params.depth, revise=params.revise)
+            await run.step(
+                "verify:settings", _verification_settings, s, params.depth, revise=params.revise,
+                resume_job_id=run.job_id if run.attempt else None,
+            )
         )
         run.acc.settings = st
         st["panel"] = await run.step("verify:panel", _panel, s)
@@ -4309,6 +4349,11 @@ async def verify_pipeline(ctx: JobContext, services: ExploreServices, params: Ve
         )
         for k, pid in enumerate(dict.fromkeys(params.point_ids)):
             await run.control(f"v{k}:control")
+            if pid in st.get("finished", {}):
+                outcomes[pid] = st["finished"][pid]
+                if outcomes[pid] == "verified":
+                    run.acc.points_verified.append(pid)
+                continue
             prep = await run.step(
                 f"v{k}:request",
                 _request_verification,

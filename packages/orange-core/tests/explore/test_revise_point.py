@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 from orange_core.config import VenueTarget
+from orange_core.errors import BudgetExceeded, OrangeError, PriceUnknown
 from orange_core.events import Actor
 from orange_core.experiments import ExperimentService
 from orange_core.explore import pipelines
@@ -23,6 +24,7 @@ from orange_core.explore.contracts import VerifyParams
 from orange_core.explore.demo import demo_handler
 from orange_core.explore.pipelines import NON_PERSPECTIVE_EXPLORERS, verify_pipeline
 from orange_core.explore.schemas import RevisedCard
+from orange_core.explore.services import ExploreServices
 from orange_core.explore.testing import (
     AutoAnswerJobContext,
     DoubleExecJobContext,
@@ -31,7 +33,9 @@ from orange_core.explore.testing import (
     make_demo_services,
 )
 from orange_core.jobs import Control, JobState
+from orange_core.literature import Work, WorkIds
 from orange_core.literature.testing import FakeLiteratureService
+from orange_core.models.errors import RoleUnset
 from orange_core.points import Action, PointReviseRefused, PointStatus, revision_pending
 from orange_core.points.experiment_evidence import EvidenceRequest
 from orange_core.runtime_api import AgentCall, AgentTimeout, CallAttribution
@@ -103,6 +107,19 @@ def _meets_assessor() -> Any:
     return fake
 
 
+def _stored_verdict(s: Any, pid: str, status: str = "inconclusive") -> None:
+    s.points.transition(pid, Action.START_VERIFY)
+    s.points.finish_verification(
+        pid, status, evidence_type="reasoning", reason="prior_reason,another_reason",
+        reasoning_reviews=[
+            {"model": "demo:gpt-demo-1", "family": "gpt", "passed": False, "rationale": OBJECTION_1},
+            {"model": "demo:claude-demo-1", "family": "claude", "passed": False, "rationale": OBJECTION_2},
+        ],
+    )
+    if status == "below_bar":
+        s.points.restore(pid)
+
+
 def _setup(ws: Workspace, *, runtime: Any = None, revise_after_review: bool = True, depth: str = "standard") -> Any:
     cfg = ws.config.model_copy(deep=True)
     cfg.venues.targets = [VenueTarget(id="tier/ccf-c-ai-ml-conf", priority="primary")]
@@ -162,6 +179,7 @@ def _make_runtime(
     revision_response: dict[str, Any] | Exception | None = None,
     pass2_judge_value: int = 4,
     screen_n: int = 3,
+    closest: list[str] | None = None,
     refuted_by: str | None = None,
     pass1_f_override: int | None = None,
     captured: list[AgentCall[Any]] | None = None,
@@ -187,6 +205,8 @@ def _make_runtime(
             return _scripted_revision()
         produced = demo_handler(call)
         if prompt == "novelty_critic.screen":
+            if closest is not None:
+                produced = {**produced, "closest": [{"key": k} for k in closest]}
             if refuted_by == "__FIRST_WORK__":
                 m = re.search(r"\[((?:doi|arxiv|openalex|dblp|pmid|openreview):[^\]\s]+)\]", call.instructions)
                 assert m is not None, "no work key in novelty screen prompt"
@@ -366,11 +386,47 @@ async def test_a_verification_replaces_the_closest_works_of_an_earlier_search(
         assert keys and OLD_WORK["key"] not in keys
 
 
+@pytest.mark.parametrize("closest", [[], ["doi:10.1000/invented"]])
+@pytest.mark.parametrize("found", [True, False])
+async def test_empty_screen_clears_agent_works_only_after_a_hit(
+    workspace: Workspace, closest: list[str], found: bool
+) -> None:
+    s = _setup(workspace, runtime=_make_runtime(reason_sequence=[False, False], closest=closest), depth="quick")
+    if not found:
+        s.literature = FakeLiteratureService()
+    pid = _agent_point(s)
+    s.points.update_fields(pid, {"closest_work": [OLD_WORK]}, actor=Actor.agent("explorer"))
+    job = s.jobs.create("verify", {"ids": [pid]}, actor=Actor.user())
+    rec = RecordingJobContext(s, job.id)
+    result = await verify_pipeline(rec, s, VerifyParams(job_id=job.id, point_ids=[pid]))
+    assert result.outcomes[pid] == "rejected"
+    assert bool(next(v for _, n, v in rec.records if n.endswith(":lit"))["works"]) is found
+    assert [w.key for w in s.points.get(pid).closest_work] == ([] if found else [OLD_WORK["key"]])
+
+
+@pytest.mark.parametrize("resolve_reference", [False, True])
+async def test_user_cleared_closest_works_stay_empty(workspace: Workspace, resolve_reference: bool) -> None:
+    s = _setup(workspace, runtime=_make_runtime(reason_sequence=[False, False]), depth="quick")
+    if resolve_reference:
+        pid = s.points.add_user_point(
+            "Self-consistency voting", hypothesis="Voting helps", method="Compare votes", papers=["arXiv:1706.03762"]
+        ).id
+    else:
+        pid = _agent_point(s)
+    p = s.points.update_fields(pid, {"closest_work": [OLD_WORK]}, actor=Actor.agent("explorer"))
+    s.points.edit(pid, {"closest_work": []}, expected_revision=p.revision)
+    job = s.jobs.create("verify", {"ids": [pid]}, actor=Actor.user())
+    rec = RecordingJobContext(s, job.id)
+    await verify_pipeline(rec, s, VerifyParams(job_id=job.id, point_ids=[pid]))
+    assert next(v for _, n, v in rec.records if n.endswith(":screen"))["output"]["closest"]
+    if resolve_reference:
+        assert s.points.get(pid).user_inputs.references[0].status == "resolved"
+    assert s.points.get(pid).closest_work == []
+
+
 async def test_reviewers_get_the_works_the_card_cites(workspace: Workspace) -> None:
     """First real run: the revised card rested on a theorem of a real paper the second search did not return;
     both reviewers failed the point because the paper was "unverified"."""
-    from orange_core.literature.model import Work, WorkIds
-
     captured: list[AgentCall[Any]] = []
     runtime = _make_runtime(reason_sequence=[True, True], captured=captured)
     s = _setup(workspace, runtime=runtime, depth="standard")
@@ -391,9 +447,133 @@ async def test_reviewers_get_the_works_the_card_cites(workspace: Workspace) -> N
         assert "10.1000/invented" not in listed
 
 
+def test_citations_include_title_datasets_and_risks(workspace: Workspace) -> None:
+    s = _setup(workspace)
+    pid = _agent_point(s, title="Build on doi:10.1000/title", datasets=["doi:10.1000/data"])
+    s.points.update_fields(
+        pid, {"risks": ["See doi:10.1000/risk and doi:10.1000/title"]}, actor=Actor.agent("explorer")
+    )
+    snap = pipelines._load_point(s, pid)
+    assert snap and snap["cited"] == ["doi:10.1000/title", "doi:10.1000/data", "doi:10.1000/risk"]
+
+
+@pytest.mark.parametrize(("unknown", "added"), [(6, 5), (14, 1), (20, 0)])
+async def test_cited_works_count_hits_and_bound_lookups(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch, unknown: int, added: int
+) -> None:
+    s = _setup(workspace)
+    seen = []
+    keys = [f"doi:10.1000/w{i}" for i in range(unknown + 7)]
+
+    async def lookup(key: str) -> Work | None:
+        seen.append(key)
+        if key in keys[:unknown]:
+            return None
+        return Work(ids=WorkIds(doi=key.removeprefix("doi:")), title="Known paper")
+
+    monkeypatch.setattr(s.literature, "get", lookup)
+    lit = await pipelines._card_literature(s, [], 1, cited=[keys[0], *keys])
+    assert seen == keys[:min(15, unknown + pipelines.MAX_REFERENCE_WORKS)]
+    assert [w["key"] for w in lit["works"]] == keys[unknown:unknown + added]
+
+
+async def test_revision_keeps_cited_first_pass_openreview_work(workspace: Workspace) -> None:
+    work = Work(ids=WorkIds(openreview="gbxhesw4UH"), title="Lanczos spectral operator",
+                abstract="The original argument.", sources_seen=["openalex"])
+    captured: list[AgentCall[Any]] = []
+
+    def drop_first_hit(call: AgentCall[Any]) -> None:
+        if call.prompt_ref.startswith("explorer.revise_card"):
+            s.literature.works.clear()
+
+    runtime = _make_runtime(
+        reason_sequence=[False] * 4, captured=captured, on_call=drop_first_hit,
+        revision_response=_scripted_revision(method=f"Use the bound from {work.key} with randomized delay."),
+    )
+    s = _setup(workspace, runtime=runtime)
+    s.literature = FakeLiteratureService([work])
+    pid = _agent_point(s)
+    job = s.jobs.create("verify", {"ids": [pid]}, actor=Actor.user())
+    result = await verify_pipeline(AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid]))
+    assert result.outcomes[pid] == "rejected"
+    prompts = [c.instructions for c in captured if c.prompt_ref.startswith("judge.reasoning_verify")]
+    assert len(prompts) == 4
+    for prompt in prompts:
+        listed = prompt.rsplit("<works>", 1)[1]
+        assert f"[{work.key}] {work.title}" in listed and "The original argument." in listed
+
+
 # --------------------------------------------------------------------------------------------
 # Fallback cases: give_up, LLM error, unchanged/empty card
 # --------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("revise", "edit"), [
+    (False, "reviewer"), (False, "explorer"), (False, "agent"), (True, "explorer"), (True, "undo"),
+])
+async def test_revision_skips_edits_since_the_snapshot(workspace: Workspace, revise: bool, edit: str) -> None:
+    def edit_card(call: AgentCall[Any]) -> None:
+        prompt = "judge.reasoning_verify" if edit == "reviewer" else "explorer.revise_card"
+        if not call.prompt_ref.startswith(prompt):
+            return
+        p = s.points.get(pid)
+        if edit == "agent":
+            s.points.update_fields(pid, {"method": "Concurrent edit"}, actor=Actor.agent("explorer"))
+        else:
+            changed = s.points.edit(pid, {"method": "Concurrent edit"}, expected_revision=p.revision)
+            if edit == "undo":
+                s.points.edit(pid, {"method": p.method}, expected_revision=changed.revision)
+
+    s = _setup(workspace, runtime=_make_runtime(reason_sequence=[False, False], on_call=edit_card))
+    pid = _agent_point(s)
+    if revise:
+        _stored_verdict(s, pid)
+        s.points.edit(pid, {"method": "Earlier edit"}, expected_revision=s.points.get(pid).revision)
+    job = s.jobs.create("verify", {"point_ids": [pid], "revise": revise}, actor=Actor.user())
+    params = VerifyParams(job_id=job.id, point_ids=[pid], revise=revise)
+    rec = RecordingJobContext(s, job.id)
+    result = await verify_pipeline(rec, s, params)
+    assert result.outcomes[pid] == ("inconclusive" if revise else "rejected")
+    point = s.points.get(pid)
+    assert point.method == ("Earlier edit" if edit == "undo" else "Concurrent edit")
+    assert not point.revisions and not any(":rev1:" in step for step in rec.steps)
+    assert f"v0:{pid}:revise:apply" in rec.steps
+    finding = next(e.data for e in workspace.events.effective_events() if e.data.get("kind") == "revision_failed")
+    assert finding["data"]["reason"] == "card_changed"
+    assert "edited" in finding["text"]
+    assert "编辑" in pipelines.finding_text("revision_failed", finding["data"], "", "zh-CN")
+    replay = ReplayJobContext(rec.records, job.id, workspace.id)
+    assert await verify_pipeline(replay, s, params) == result and replay.exhausted
+
+
+@pytest.mark.parametrize("error", [RoleUnset, OrangeError, BudgetExceeded, PriceUnknown])
+async def test_revision_preparation_error_keeps_verdict_or_pauses(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch, error: type[OrangeError]
+) -> None:
+    original = ExploreServices.make_call
+
+    def prepare(self: Any, role: str, prompt_id: str, *args: Any, **kwargs: Any) -> Any:
+        if prompt_id == "explorer.revise_card":
+            raise error("cannot prepare revision")
+        return original(self, role, prompt_id, *args, **kwargs)
+
+    monkeypatch.setattr(ExploreServices, "make_call", prepare)
+    s = _setup(workspace, runtime=_make_runtime(reason_sequence=[False, False]))
+    pid = _agent_point(s)
+    job = s.jobs.create("verify", {"ids": [pid]}, actor=Actor.user())
+    params = VerifyParams(job_id=job.id, point_ids=[pid])
+    rec = RecordingJobContext(s, job.id)
+    result = await verify_pipeline(rec, s, params)
+    failures = [e.data for e in workspace.events.effective_events() if e.data.get("kind") == "revision_failed"]
+    if error in (BudgetExceeded, PriceUnknown):
+        assert result.outcome == "paused" and result.reason == "budget"
+        assert s.points.get(pid).status is PointStatus.QUEUED and not failures
+    else:
+        assert result.outcome == "done" and result.outcomes[pid] == "rejected"
+        assert failures[0]["data"]["reason"] == "error"
+        assert len(s.points.get(pid).reasoning_reviews) == 2
+    replay = ReplayJobContext(rec.records, job.id, workspace.id)
+    assert await verify_pipeline(replay, s, params) == result and replay.exhausted
 
 
 async def test_give_up_keeps_first_verdict_and_card_unchanged(workspace: Workspace) -> None:
@@ -493,6 +673,7 @@ async def test_unchanged_or_empty_revised_card_keeps_first_verdict(workspace: Wo
 
 @pytest.mark.parametrize(("patch", "revised"), [
     ({"hypothesis": "My own wording of the hypothesis."}, False),
+    ({"motivation": "My reason to pursue this problem."}, False),
     ({"risks": ["a risk I noted"]}, True),  # no text a revision would replace
 ])
 async def test_a_card_the_user_edited_is_not_revised_on_its_own(
@@ -507,7 +688,7 @@ async def test_a_card_the_user_edited_is_not_revised_on_its_own(
     await verify_pipeline(AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid]))
     assert any(c.prompt_ref.startswith("explorer.revise_card") for c in captured) is revised
     if not revised:
-        assert s.points.get(pid).hypothesis == patch["hypothesis"]
+        assert s.points.get(pid).model_dump(include=set(patch)) == patch
 
 
 async def test_user_added_point_is_never_revised(workspace: Workspace) -> None:
@@ -696,6 +877,10 @@ async def test_crash_replay_and_double_execution_of_revision(
         seq_before = ws.events.last_seq
 
         dead = make_demo_services(ws, runtime=FakeRuntime(), literature=FakeLiteratureService([]))
+        # An older recorded load and apply carried no edit boundary.
+        for kind, _, value in rec.records:
+            if kind == "step" and isinstance(value, dict):
+                value.pop("snapshot_seq", None)
         replay = ReplayJobContext(rec.records, job.id, ws.id)
         second = await verify_pipeline(replay, dead, params)
         assert second.model_dump() == first.model_dump()
@@ -885,6 +1070,74 @@ async def test_job_budget_pause_after_revise_resumes_same_job_without_second_rev
 # --------------------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("revise", [False, True])
+async def test_resumed_verify_charges_only_unfinished_points(workspace: Workspace, revise: bool) -> None:
+    # The first point ends inconclusive and remains eligible for a retry or an explicit revision.
+    runtime = _make_runtime(reason_sequence=[True, False, False, False])
+    s = _setup(workspace, runtime=runtime, revise_after_review=False)
+    first, second = _agent_point(s), _agent_point(s, title="Second candidate")
+    if revise:
+        _stored_verdict(s, first)
+    _stored_verdict(s, second)  # the same status, from outside this job
+    ids = [first, second]
+    job = s.jobs.create("verify", {"point_ids": ids, "revise": revise}, actor=Actor.user())
+    params = VerifyParams(job_id=job.id, point_ids=ids, revise=revise)
+
+    class PauseAtSecond(RecordingJobContext):
+        async def step(self, name: str, fn: Any, *args: Any, **kwargs: Any) -> Any:
+            if name == "v1:request":
+                s.budget.set_limit("job", job.id, 0.0, actor=Actor.user())
+            return await super().step(name, fn, *args, **kwargs)
+
+    initial = PauseAtSecond(s, job.id)
+    paused = await verify_pipeline(initial, s, params)
+    assert paused.reason == "budget" and paused.outcomes == {first: "inconclusive"}
+    before = s.points.get(first)
+    charges = s.budget.charges(job_id=job.id, point_id=first)
+    assert charges and s.points.get(second).status is PointStatus.QUEUED
+    s.budget.raise_limit("job", job.id, 50.0, actor=Actor.user())
+    s.jobs.request_control(job.id, Control.RUN, actor=Actor.user())
+    rec = RecordingJobContext(s, job.id)
+    resumed = await verify_pipeline(rec, s, params)
+    assert s.budget.charges(job_id=job.id, point_id=first) == charges
+    assert s.budget.charges(job_id=job.id, point_id=second)
+    assert resumed.outcomes == {first: "inconclusive", second: "rejected"}
+    assert "v0:request" not in rec.steps and "v1:request" in rec.steps
+    assert s.points.get(first) == before
+    replay = ReplayJobContext(rec.records, job.id, workspace.id)
+    assert await verify_pipeline(replay, s, params) == resumed and replay.exhausted
+    # A resumed attempt recorded before the finished map existed still visits both points,
+    # even though the live log now holds both finish events.
+    for kind, name, value in initial.records:
+        if kind == "step" and name == "verify:start":
+            value["attempt"] = 1
+        if kind == "step" and isinstance(value, dict):
+            value.pop("finished", None)
+            value.pop("snapshot_seq", None)
+    legacy = ReplayJobContext(initial.records, job.id, workspace.id)
+    assert await verify_pipeline(legacy, s, params) == paused and legacy.exhausted
+
+
+@pytest.mark.parametrize("status", ["inconclusive", "below_bar"])
+@pytest.mark.parametrize("failure", ["give_up", "error"])
+async def test_failed_on_demand_revision_preserves_stored_verdict(
+    workspace: Workspace, status: str, failure: str
+) -> None:
+    response = _scripted_revision(give_up=True) if failure == "give_up" else AgentTimeout("timeout")
+    s = _setup(workspace, runtime=_make_runtime(reason_sequence=[], revision_response=response))
+    pid = _agent_point(s)
+    _stored_verdict(s, pid, status)
+    before = s.points.get(pid)
+    job = s.jobs.create("verify", {"point_ids": [pid], "revise": True}, actor=Actor.user())
+    params = VerifyParams(job_id=job.id, point_ids=[pid], revise=True)
+    result = await verify_pipeline(AutoAnswerJobContext(s, job.id), s, params)
+    point = s.points.get(pid)
+    assert result.outcomes[pid] == status == point.status.value
+    assert point.history[-1].reason == "prior_reason,another_reason"
+    assert point.reasoning_reviews == before.reasoning_reviews and point.scores == before.scores
+    assert not point.revisions and point.evidence_type == before.evidence_type
+
+
 @pytest.mark.parametrize("initial_status", ["rejected", "inconclusive", "below_bar"])
 async def test_on_demand_revise_skips_first_pass_and_verifies_revised_card(
     workspace: Workspace, monkeypatch: pytest.MonkeyPatch, initial_status: str
@@ -917,6 +1170,7 @@ async def test_on_demand_revise_skips_first_pass_and_verifies_revised_card(
         # Agent below_bar points are auto-archived; restore puts them back in below_bar.
         s.points.restore(pid)
     assert s.points.get(pid).status.value == initial_status
+    s.points.edit(pid, {"method": "Edited before the explicit request"}, expected_revision=s.points.get(pid).revision)
 
     job = s.jobs.create("verify", {"point_ids": [pid], "revise": True}, actor=Actor.user())
     res = await verify_pipeline(

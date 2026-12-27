@@ -1396,6 +1396,10 @@ All notable changes to Orange are listed here. The format follows
   words of the card ("filtration", "EF", "ORACLE") could match them, and works of other fields came first. Such a card is
   now searched and ranked by its own English search queries. Novelty scores given to Chinese cards before this
   change are not reliable: verify the point again.
+- **A revision never overwrites what you changed meanwhile.** If the card was edited while the reviewers or the explorer
+  ran, Orange keeps your text and the first verdict and says so. A revision that fails on demand keeps the stored
+  verdict and its reasons.
+- **A resumed verification job skips the points it had finished**, instead of verifying, revising and charging them again.
 - **Reviewers get the works a card cites.** A work named in the card but not returned by the search of that verification
   was missing from the reviewers' list, so they called it unverified and failed the point. A key that no service knows
   still counts as unverified.
@@ -1407,9 +1411,9 @@ All notable changes to Orange are listed here. The format follows
   novelty, scoring and reasoning review from the start; the reviewers are not told that it is a revision. Points you
   added, and cards whose text you edited, are never rewritten on their own. The earlier text, the objections and the answers stay on the point. Setting:
   `[points] revise_after_review`; for points that already failed: `orange point verify P0001 --revise`.
-- **A literature source that keeps answering "too many requests" gets a rest** of 2 minutes, doubled up to 15, and
-  searches go on with the other sources. arXiv asks to retry after one second and refuses again, so an exploration
-  could spend many minutes repeating requests that were all refused.
+- **Literature requests that keep being answered "too many requests" (HTTP 429) get a rest** of 2 minutes, doubled up
+  to 15, per service and kind of request: OpenAlex lookups by id go on while its keyword search rests. Any other
+  answer breaks the streak, and a good answer still in flight ends the rest.
 - **A resumed exploration continues the interrupted round** instead of running, and paying for, the explorers, the
   novelty screen and the judges again. This holds after a budget pause, a pause by you and an interruption; only a round
   stopped before its ideas were recorded starts over. Ideas that all judges had scored are kept when the budget ends.
