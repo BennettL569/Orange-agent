@@ -75,9 +75,9 @@ describe('explore panel: window, consent and errors', () => {
     await screen.findByTestId('job-J0003');
     await user.click(screen.getByRole('button', { name: 'Start exploration' }));
     const dialog = await screen.findByRole('dialog', { name: 'Start an exploration window' });
-    // Orange cannot run experiments yet: no GPU-hour field, and the standard hint says so
+    // Orange does not run experiments: no GPU-hour field, and the standard hint says so
     expect(within(dialog).queryByLabelText(/GPU-hour limit/)).toBeNull();
-    expect(within(dialog).getByText(/cannot run experiments yet/)).toBeTruthy();
+    expect(within(dialog).getByText(/Orange does not run experiments/)).toBeTruthy();
     await user.click(within(dialog).getByLabelText(/Keep this computer awake during the window/));
     await user.click(within(dialog).getByRole('button', { name: 'Start' }));
     const alert = await within(dialog).findByRole('alert');

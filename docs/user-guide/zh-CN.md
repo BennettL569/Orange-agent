@@ -325,13 +325,16 @@ orange provider test deepseek
 
 ```sh
 orange model list --provider deepseek     # 可用的模型 id（来自 models.dev 目录快照）
-orange model set --app orchestrator        deepseek:deepseek-v4-pro
-orange model set --app direction_clarifier deepseek:deepseek-v4-pro
+orange model set --app orchestrator        dashscope:deepseek-v4.1-flash
+orange model set --app direction_clarifier dashscope:deepseek-v4.1-flash
 orange model set --app explorer            deepseek:deepseek-flash
 orange model set --app literature_scout    dashscope:qwen-plus
 orange model set --app novelty_critic      moonshot:kimi-k3
 orange model set --app venue_assessor      dashscope:qwen-max
 ```
+
+同一个模型在不同服务商那里的 id 可能不同：DeepSeek V4.1 Flash 在百炼是 `deepseek-v4.1-flash`，在 DeepSeek 官方接口是
+`deepseek-flash`。请以 `orange model list --provider <服务商>` 列出的 id 为准。
 
 | 角色 | 做什么 | 建议 |
 |---|---|---|
@@ -352,8 +355,8 @@ orange model set --app venue_assessor      dashscope:qwen-max
 每个角色可以有一组按顺序排列的**备用模型**，主模型不可用时依次尝试：
 
 ```sh
-orange model fallbacks explorer deepseek:deepseek-v4-pro moonshot:kimi-k3   # 项目级
-orange model fallbacks explorer --app deepseek:deepseek-v4-pro              # 全局默认
+orange model fallbacks explorer dashscope:deepseek-v4.1-flash moonshot:kimi-k3   # 项目级
+orange model fallbacks explorer --app dashscope:deepseek-v4.1-flash              # 全局默认
 orange model fallbacks explorer --clear                                     # 清除
 ```
 
@@ -367,7 +370,7 @@ orange model fallbacks explorer --clear                                     # �
 
 ```sh
 orange explore start --hours 4 -m explorer=moonshot:kimi-k3 \
-  -m judge=deepseek:deepseek-v4-pro,moonshot:kimi-k3,dashscope:qwen-max
+  -m judge=dashscope:deepseek-v4.1-flash,moonshot:kimi-k3,dashscope:qwen-max
 orange paper review 1 -m reviewer=moonshot:kimi-k3
 ```
 
@@ -388,8 +391,8 @@ orange paper review 1 -m reviewer=moonshot:kimi-k3
 输出打分：
 
 ```sh
-orange model panel judge deepseek:deepseek-v4-pro moonshot:kimi-k3 dashscope:qwen-max
-orange model panel --app deepseek:deepseek-v4-pro moonshot:kimi-k3 dashscope:qwen-max   # NAME 默认为 judge
+orange model panel judge dashscope:deepseek-v4.1-flash moonshot:kimi-k3 dashscope:qwen-max
+orange model panel --app dashscope:deepseek-v4.1-flash moonshot:kimi-k3 dashscope:qwen-max   # NAME 默认为 judge
 orange model panel judge --clear                          # 清除这个作用范围的评审团
 orange model routing
 ```
@@ -400,7 +403,7 @@ orange model routing
 评审团）。以前为评审团设置的单个模型会显示为“被忽略”，并提供**移除**按钮。也可以直接在配置文件里设置：
 
 ```sh
-orange config set --app models.panels.judge '["deepseek:deepseek-v4-pro", "moonshot:kimi-k3", "dashscope:qwen-max"]'
+orange config set --app models.panels.judge '["dashscope:deepseek-v4.1-flash", "moonshot:kimi-k3", "dashscope:qwen-max"]'
 ```
 
 `orange model routing` 列出每个角色实际使用的模型和设置来源；评审团一行会显示第一个成员，其余成员显示在
@@ -682,8 +685,8 @@ orange explore start --hours 2 --budget 30 --max-rounds 10 --depth quick --follo
 
 - `quick`：扩展文献检索、新颖性复核，再由 2 个家族的模型做推理验证。所有家族都通过才算“已验证（推理）”，
   意见分歧则为“不确定”。期刊评估按目标优先级逐个进行，任一目标满足保存规则就停止。
-- `standard`：目前和 quick 相同。Orange 还不能运行实验，所以和 quick 一样用推理验证，并记录原因
-  `mve_fallback_reasoning`。
+- `standard`：和 quick 相同。Orange 不运行实验，所以同样用推理验证，并记录原因 `mve_fallback_reasoning`。
+  要得到实验证据，请自己跑实验，再导入结果（第 14.2 节）。
 - `deep`：推理验证用 3 个家族；**每个**目标都做期刊评估，并加入额外的评审模型。
 
 控制探索：
@@ -1251,7 +1254,7 @@ uv run --with pypdfium2 --with pdfminer.six python scripts/bench_pdf_parsers.py 
 
 ## 14. 计算服务器与实验结果
 
-Orange 现在还不会自己运行实验（这个功能在计划中）。它已经能做的是：记住你用来计算的服务器，检查能不能连上，
+Orange 不运行实验，这是设计决定：实验由你在自己的电脑或服务器上跑。Orange 负责的是：记住你用来计算的服务器，检查能不能连上，
 并把你在那里算好的结果连同来源信息导入项目，写进证据账本（`results/ledger.jsonl`），以后论文里的数字都从这个
 账本引用。
 

@@ -429,6 +429,37 @@ def test_a_checkout_is_built_and_its_lock_exported_with_hashes(sandbox: dict[str
     assert record is not None and (record.source_kind, record.source) == ("checkout", str(checkout))
 
 
+def test_a_checkout_with_an_outdated_web_build_is_reported(sandbox: dict[str, Path], tmp_path: Path) -> None:
+    """The web UI of a checkout is a build artefact: older than its sources = the installed UI lacks changes."""
+    checkout = tmp_path / "Orange-agent"
+    (checkout / "packages" / "orange-cli").mkdir(parents=True)
+    (checkout / "packages" / "orange-cli" / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    index = checkout / "packages" / "orange-server" / "src" / "orange_server" / "static" / "index.html"
+    page = checkout / "web" / "app" / "src" / "App.tsx"
+    page_test = checkout / "web" / "app" / "src" / "__tests__" / "App.test.tsx"
+    catalog = checkout / "content" / "locales" / "en" / "web.json"
+    for path in (index, page, page_test, catalog):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+        os.utime(path, (1_000, 1_000))
+
+    def notes() -> str:
+        result = run_installer(sandbox, "--force", source=checkout)
+        assert result.returncode == 0, result.stderr
+        assert "has no web build" not in result.stdout
+        return result.stdout
+
+    assert "is older than its web sources" not in notes()
+    os.utime(page_test, (2_000, 2_000))  # a test is not part of the build
+    assert "is older than its web sources" not in notes()
+    os.utime(catalog, (2_000, 2_000))
+    assert "is older than its web sources" in notes()
+    os.utime(index, (3_000, 3_000))
+    assert "is older than its web sources" not in notes()
+    os.utime(page, (4_000, 4_000))
+    assert "is older than its web sources" in notes()
+
+
 def test_dry_run_of_a_git_source_clones_the_ref(sandbox: dict[str, Path]) -> None:
     if shutil.which("git") is None:
         pytest.skip("no git")

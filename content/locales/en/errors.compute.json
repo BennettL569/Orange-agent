@@ -1,6 +1,6 @@
 {
   "errors.compute.error": "Something went wrong with the compute server.",
-  "errors.compute.execution_not_available": "Orange cannot run experiments on “{backend}” yet; this is planned for a later version. Run the experiment yourself and bring the results in with: {command}",
+  "errors.compute.execution_not_available": "Orange does not run experiments on “{backend}”. Run the experiment yourself and bring the results in with: {command}",
   "errors.compute.invalid_spec": "The run description is not valid.",
   "errors.compute.invalid_backend": "The compute server settings are not valid (field “{field}”).",
   "errors.compute.backend_not_found": "There is no compute server named “{backend}”.",

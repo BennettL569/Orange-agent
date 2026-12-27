@@ -46,6 +46,7 @@ from orange_server.routes import StateDep
 from orange_server.routes.components import component_manager
 from orange_server.settings import PRIVACY_ENV_DEFAULTS
 from orange_server.state import AppState
+from orange_server.webui import build_outdated
 from orange_server.workspaces import OpenWorkspace, optional_import
 
 router = APIRouter(tags=["doctor"])
@@ -297,7 +298,9 @@ def machine_checks(
         _keyring_check(state, locale),
     ]
     web_root = state.settings.effective_web_root
-    if (web_root / "index.html").is_file():
+    if (web_root / "index.html").is_file() and build_outdated(web_root):
+        out.append(_check("web_assets", "warn", locale, code="doctor.web_assets_outdated", path=str(web_root)))
+    elif (web_root / "index.html").is_file():
         out.append(_check("web_assets", "ok", locale, key="web_assets_ok", path=str(web_root)))
     else:
         out.append(_check("web_assets", "warn", locale, code="doctor.web_assets_missing", path=str(web_root)))

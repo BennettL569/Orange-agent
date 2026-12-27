@@ -1,10 +1,10 @@
 {
   "compute.kind.local": "This computer",
   "compute.kind.ssh": "SSH server",
-  "compute.execution.planned": "Running experiments here is planned for a later version; import results instead.",
+  "compute.execution.planned": "Orange does not run experiments here; import the results you computed.",
   "compute.warning.probe_incomplete": "The server's answer was cut off; some facts may be missing.",
   "compute.warning.python3_missing": "python3 was not found on the server.",
-  "compute.warning.no_remote_workdir": "No working directory on the server is set yet (only needed once Orange runs experiments there).",
+  "compute.warning.no_remote_workdir": "No working directory on the server is set (optional, for your own reference).",
   "compute.provenance.complete": "Complete",
   "compute.provenance.partial": "Partial",
   "compute.mark.for_paper": "For paper",

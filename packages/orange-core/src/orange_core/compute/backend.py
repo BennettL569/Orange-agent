@@ -188,7 +188,7 @@ class DescriptorBackend:
 
     def _not_available(self, operation: str) -> ExecutionNotAvailable:
         return ExecutionNotAvailable(
-            f"running experiments on {self.id!r} is planned for a later version; "
+            f"Orange does not run experiments on {self.id!r}; "
             f"import results computed elsewhere with: {IMPORT_COMMAND}",
             details={
                 "backend": self.id,

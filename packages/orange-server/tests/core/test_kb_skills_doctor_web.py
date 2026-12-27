@@ -115,6 +115,35 @@ def test_doctor(api: Any, ws_id: str, ow: Any) -> None:
     assert any(c["id"] == "storage" and c["details"]["workspace_id"] == ws_id for c in one["checks"])
 
 
+def test_doctor_reports_a_web_build_older_than_its_sources(tmp_path: Path) -> None:
+    import os
+
+    from orange_server.webui import build_outdated
+
+    root = tmp_path / "packages" / "orange-server" / "src" / "orange_server" / "static"
+    page = tmp_path / "web" / "app" / "src" / "App.tsx"
+    page_test = tmp_path / "web" / "app" / "src" / "__tests__" / "App.test.tsx"
+    catalog = tmp_path / "content" / "locales" / "en" / "web.json"
+    index = root / "index.html"
+    for path in (index, page_test, catalog):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+        os.utime(path, (1_000, 1_000))
+    os.utime(catalog, (2_000, 2_000))
+    page.write_text("x", encoding="utf-8")
+    os.utime(page, (1_000, 1_000))
+    assert build_outdated(root) is True  # the catalog is part of the build
+    os.utime(index, (3_000, 3_000))
+    os.utime(page_test, (4_000, 4_000))
+    assert build_outdated(root) is False  # tests are not
+    os.utime(page, (4_000, 4_000))
+    assert build_outdated(root) is True
+    installed = tmp_path / "site-packages" / "orange_server" / "static"
+    installed.mkdir(parents=True)
+    (installed / "index.html").write_text("x", encoding="utf-8")
+    assert build_outdated(installed) is False  # no sources next to an installed Orange
+
+
 def test_doctor_without_job_engine(api: Any, ws_id: str, ow: Any, monkeypatch: Any) -> None:
     monkeypatch.setattr(ow, "_jobs", None)
     checks = {c["id"]: c for c in api.get("/api/doctor").json()["checks"]}

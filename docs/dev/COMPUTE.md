@@ -6,9 +6,9 @@ Plan references: D7 (experiment execution and sandbox), §5.1 (`experiments/`, `
 
 ## 0. Scope of this release
 
-The user decided **not** to build the experiment executor now. Orange does not run experiments on
+The user decided on 2026-11-28 **not** to build an experiment executor. Orange does not run experiments on
 this computer or on a server: no sandbox, no GPU runner, no job submission. What exists are the
-interfaces an executor will plug into, a real connection check for servers, and a bridge for
+interfaces an executor could plug into, a real connection check for servers, and a bridge for
 results computed elsewhere:
 
 | Built | Deferred (and why) |

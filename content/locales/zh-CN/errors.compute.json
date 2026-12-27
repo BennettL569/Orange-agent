@@ -1,6 +1,6 @@
 {
   "errors.compute.error": "计算服务器出了问题。",
-  "errors.compute.execution_not_available": "Orange 还不能在“{backend}”上运行实验，这个功能会在后续版本提供。请自己运行实验，然后用这个命令导入结果：{command}",
+  "errors.compute.execution_not_available": "Orange 不会在“{backend}”上运行实验。请自己运行实验，然后用这个命令导入结果：{command}",
   "errors.compute.invalid_spec": "运行描述无效。",
   "errors.compute.invalid_backend": "计算服务器的设置无效（字段“{field}”）。",
   "errors.compute.backend_not_found": "没有名为“{backend}”的计算服务器。",

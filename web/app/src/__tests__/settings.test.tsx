@@ -374,7 +374,7 @@ describe('research options (PATCH …/config {points})', () => {
     expect((within(section).getByLabelText('Default verification depth') as HTMLSelectElement).value).toBe('standard');
     expect((within(section).getByRole('radio', { name: /Balanced/ }) as HTMLInputElement).checked).toBe(true);
     // the honest depth hint is shown under the select
-    expect(within(section).getByTestId('research-depth-hint').textContent).toMatch(/cannot run experiments yet/);
+    expect(within(section).getByTestId('research-depth-hint').textContent).toMatch(/Orange does not run experiments/);
     const save = within(section).getByRole('button', { name: 'Save' });
     expect((save as HTMLButtonElement).disabled).toBe(true); // unchanged
 

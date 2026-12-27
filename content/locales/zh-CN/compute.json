@@ -1,10 +1,10 @@
 {
   "compute.kind.local": "这台电脑",
   "compute.kind.ssh": "SSH 服务器",
-  "compute.execution.planned": "在这里运行实验的功能会在后续版本提供，目前请导入结果。",
+  "compute.execution.planned": "Orange 不在这里运行实验，请导入你算好的结果。",
   "compute.warning.probe_incomplete": "服务器的回复不完整，部分信息可能缺失。",
   "compute.warning.python3_missing": "服务器上没有找到 python3。",
-  "compute.warning.no_remote_workdir": "还没有设置服务器上的工作目录（等 Orange 能在那里运行实验时才需要）。",
+  "compute.warning.no_remote_workdir": "还没有设置服务器上的工作目录（可选，仅作记录）。",
   "compute.provenance.complete": "完整",
   "compute.provenance.partial": "不完整",
   "compute.mark.for_paper": "论文用",

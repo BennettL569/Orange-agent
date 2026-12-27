@@ -371,13 +371,13 @@ the server's English fallback.
 
   * Variable `ORANGE_EVALS_CONFIG_TOML`: the whole `config.toml`. Use exact snapshot model ids from
     `content/catalog/models.json`. There are no keys in it (Orange stores only key ids), and the job
-    summary prints its routing. Example, checked against `orange_core.models.routing` on 2026-11-28
+    summary prints its routing. Example, checked against `orange_core.models.routing` on 2026-12-27
     (choose your own models):
 
     ```toml
-    [providers.deepseek]
+    [providers.dashscope]
     kind = "openai-compatible"
-    preset = "deepseek"
+    preset = "dashscope"
 
     [providers.moonshot]
     kind = "openai-compatible"
@@ -388,12 +388,12 @@ the server's English fallback.
     preset = "zai"
 
     [models.roles]
-    direction_clarifier = "deepseek:deepseek-v4-flash"
+    direction_clarifier = "dashscope:deepseek-v4.1-flash"
     novelty_critic = "zai:glm-5.1"
-    judge = "deepseek:deepseek-v4-pro"
+    judge = "dashscope:deepseek-v4.1-flash"
 
     [models.panels]
-    judge = ["deepseek:deepseek-v4-pro", "moonshot:kimi-k3", "zai:glm-5.1"]   # >= 3 models, >= 2 families
+    judge = ["dashscope:deepseek-v4.1-flash", "moonshot:kimi-k3", "zai:glm-5.1"]   # >= 3 models, >= 2 families
     ```
   * Secrets, one per provider used. The name is `ORANGE_SECRET_` plus the key id upper-cased
     (Orange's default key id is the provider id; use the preset id as provider id). The workflow
@@ -415,27 +415,27 @@ the server's English fallback.
   `venue_assessor`); the PR gate needs the PR-set roles (`direction_clarifier`, `novelty_critic`, the
   `judge` panel). Orange's judge panel needs **at least 3 models from at least 2 families**, so the smoke
   config is "the cheapest models that satisfy the panel rule" — one cheap model routed to every
-  single-model role, plus a 3-model panel from 2 cheap families. It is not literally one model. Example
+  single-model role, plus a 3-model panel of cheap models. It is not literally one model. Example
   `ORANGE_SMOKE_CONFIG_TOML` (passes `evals_weekly.py preflight --profile smoke`):
 
   ```toml
-  [providers.deepseek]
+  [providers.dashscope]
   kind = "openai-compatible"
-  preset = "deepseek"
+  preset = "dashscope"
 
   [providers.moonshot]
   kind = "openai-compatible"
   preset = "moonshot"
 
   [models.roles]
-  direction_clarifier = "deepseek:deepseek-v4-flash"
-  literature_scout = "deepseek:deepseek-v4-flash"
-  novelty_critic = "deepseek:deepseek-v4-flash"
-  venue_assessor = "deepseek:deepseek-v4-flash"
-  judge = "deepseek:deepseek-v4-flash"
+  direction_clarifier = "dashscope:deepseek-v4.1-flash"
+  literature_scout = "dashscope:deepseek-v4.1-flash"
+  novelty_critic = "dashscope:deepseek-v4.1-flash"
+  venue_assessor = "dashscope:deepseek-v4.1-flash"
+  judge = "dashscope:deepseek-v4.1-flash"
 
   [models.panels]
-  judge = ["deepseek:deepseek-v4-flash", "moonshot:kimi-k3", "deepseek:deepseek-v4-pro"]  # >= 3, >= 2 families
+  judge = ["dashscope:deepseek-v4.1-flash", "moonshot:kimi-k3", "dashscope:qwen3.8-flash"]  # >= 3, >= 2 families
   ```
 
   Shared optional variables: `ORANGE_EVALS_MONTHLY_BUDGET_CNY` (default 300, one budget for all paid

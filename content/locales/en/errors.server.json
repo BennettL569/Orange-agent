@@ -29,6 +29,7 @@
   "errors.doctor.server": "Orange server {version} (API {api_version}), runtime: {runtime_mode}.",
   "errors.doctor.keyring_error": "The secure key storage cannot be used ({error}).",
   "errors.doctor.keyring_unavailable": "No secure key storage is available. Set keys with ORANGE_SECRET_* environment variables, or install a keyring backend.",
+  "errors.doctor.web_assets_outdated": "The web interface in this source folder was built before the latest changes to its source, so recent changes are missing. Run scripts/build_web.sh.",
   "errors.doctor.web_assets_missing": "The web interface is not built. In the Orange source folder, run scripts/build_web.sh.",
   "errors.doctor.telemetry_changed": "Some telemetry or banner switches were changed in the environment: {names}.",
   "errors.doctor.llm_cache_on": "The LLM request cache is on (ORANGE_LLM_CACHE={mode}, {path}). It is meant for tests, evals and development only: answers may come from recordings instead of the model.",

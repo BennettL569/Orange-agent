@@ -14,7 +14,7 @@
 * ``PUT /workspaces/{ws}/compute/default`` ``{backend}`` → ``{default}``: writes ``[executors]
   default`` of ``orange.toml`` (unknown id → 404 ``compute.backend_not_found``).
 
-Orange does not run experiments yet: every backend reports ``execution: "planned"``.
+Orange does not run experiments: every backend reports ``execution: "planned"`` (a historical value).
 """
 
 from __future__ import annotations

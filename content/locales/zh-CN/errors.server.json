@@ -29,6 +29,7 @@
   "errors.doctor.server": "Orange 服务 {version}（API {api_version}），运行模式：{runtime_mode}。",
   "errors.doctor.keyring_error": "无法使用安全密钥存储（{error}）。",
   "errors.doctor.keyring_unavailable": "没有可用的安全密钥存储。请通过 ORANGE_SECRET_* 环境变量设置密钥，或安装 keyring 后端。",
+  "errors.doctor.web_assets_outdated": "这个源码目录里的网页界面构建得比源码早，缺少最近的改动。请运行 scripts/build_web.sh。",
   "errors.doctor.web_assets_missing": "网页界面尚未构建。请在 Orange 源码目录中运行 scripts/build_web.sh。",
   "errors.doctor.telemetry_changed": "环境变量中修改了部分遥测或横幅开关：{names}。",
   "errors.doctor.llm_cache_on": "LLM 请求缓存已开启（ORANGE_LLM_CACHE={mode}，{path}）。它只用于测试、评测和开发：回答可能来自录制内容而不是模型。",
