@@ -393,7 +393,7 @@ def _build_scores(
     rationales: dict[int, str] = {}
     for index, j in enumerate(valid):
         text, removed = scrub_keys(str(j["output"].get("rationale") or ""), allowed, marker)
-        rationales[index] = text[:300]
+        rationales[index] = text[:600]
         if scrubbed is not None:
             scrubbed.extend(k for k in removed if k not in scrubbed)
     scores: dict[str, Any] = {}

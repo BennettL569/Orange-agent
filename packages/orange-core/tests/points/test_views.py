@@ -183,6 +183,26 @@ def test_render_views_en(svc: PointService, workspace: Workspace) -> None:
     assert "not acceptance probabilities" in venue
 
 
+def test_one_reason_for_all_scores_is_printed_once(svc: PointService) -> None:
+    def scores(reasons: dict[str, str]) -> dict[str, Any]:
+        judges = [
+            {"model": "a:1", "family": "a", "value": 3, "rationale": "sound but narrow"},
+            {"model": "b:1", "family": "b", "value": 4},
+        ]
+        return {
+            dim: {"value": 3, "evidence": ["x"], "judges": [*judges, {"model": "c:1", "family": "c", "value": 3, "rationale": why}]}
+            for dim, why in reasons.items()
+        }
+
+    pid = _rich_point(svc)
+    svc.record_scores(pid, scores({d: f"reason {d}" for d in "NSFVC"}))
+    crit = render_views(svc.get(pid), "en")["critique.md"]
+    assert crit.count("sound but narrow") == 1 and "- `a:1` (a): sound but narrow" in crit
+    assert crit.count("- `a:1` (a) 3\n") == 5
+    assert "- `b:1` (b) 4\n" in crit
+    assert all(f"- `c:1` (c) 3: reason {d}" in crit for d in "NSFVC")
+
+
 def test_render_escapes_table_cells(svc: PointService) -> None:
     pid = _rich_point(svc)
     md = render_views(svc.get(pid), "en")["point.md"]

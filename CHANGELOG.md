@@ -1391,6 +1391,7 @@ All notable changes to Orange are listed here. The format follows
 - **A model call that timed out is not repeated unchanged.** The retry has twice the time and starts with the role's
   next fallback model.
 - `orange model routing` no longer calls a relay's own models unknown, and prints equal notes once.
+- `critique.md` prints a judge's reason once instead of under each of the five scores, and reasons are cut later.
 - **Relay usage counts against the budgets.** Relay models used to be recorded at 0, so no limit applied. They are now
   charged at the vendor's price times the multiplier, or at the price you entered, and a configured remote model or
   fallback without a known price is refused before any token is spent (`budget.price_unknown`).
