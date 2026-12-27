@@ -1396,6 +1396,8 @@ All notable changes to Orange are listed here. The format follows
   words of the card ("filtration", "EF", "ORACLE") could match them, and works of other fields came first. Such a card is
   now searched and ranked by its own English search queries. Novelty scores given to Chinese cards before this
   change are not reliable: verify the point again.
+- **A verification updates the closest works on the card.** The card kept the works of the first search, also after the
+  card had been revised. Works the user gave or chose are not replaced.
 - **A research point that fails the reasoning verification is revised once and checked again.** In the first real run
   the reviewers' objections were specific and mostly repairable, but the point just ended rejected. Now an explorer
   revises the card by the objections (or says why the idea cannot be saved), and the revised card goes through literature,

@@ -1643,13 +1643,14 @@ _REVISED_FIELDS: frozenset[str] = frozenset(
 )
 
 
-def _user_edited(s: ExploreServices, pid: str) -> bool:
-    """Whether the user changed the card's text: Orange then never revises it on its own."""
+def _user_edited(s: ExploreServices, pid: str, fields: frozenset[str] = _REVISED_FIELDS) -> bool:
+    """Whether the user changed one of ``fields`` (default: the card's text, which Orange then never
+    revises on its own)."""
     return any(
         e.type == "point.updated"
         and e.subject == pid
         and e.actor.kind == "user"
-        and not _REVISED_FIELDS.isdisjoint(e.data.get("patch") or {})
+        and not fields.isdisjoint(e.data.get("patch") or {})
         for e in s.workspace.events.effective_events(0)
     )
 
@@ -2103,6 +2104,21 @@ def _finish_point_locked(s: ExploreServices, pid: str, payload: dict[str, Any]) 
         # by a later verification instead of a new expansion)
         prov = {**p.provenance.model_dump(mode="json"), "search_queries": list(payload["search_queries"])}
         s.points.update_fields(pid, {"provenance": prov}, actor=Actor.agent("literature_scout"), idem=f"{idem}:queries")
+        p = s.points.get(pid)
+    closest = payload.get("closest_work")  # absent in payloads recorded before it existed
+    if (
+        closest
+        and p.status is PointStatus.VERIFYING
+        and (
+            not p.closest_work
+            or (p.origin is Origin.AGENT and not _user_edited(s, pid, frozenset({"closest_work"})))
+        )
+    ):
+        # the card shows the works this verification compared it with, not those of an earlier search;
+        # works the user gave or chose stay
+        s.points.update_fields(
+            pid, {"closest_work": closest}, actor=Actor.agent("novelty_critic"), idem=f"{idem}:closest"
+        )
         p = s.points.get(pid)
     outcome = payload["outcome"]
     reason = payload.get("reason")
@@ -3723,6 +3739,7 @@ async def _verify_body(
             "upgrade": upgrade,
             "reason": ",".join(reasons),
             "search_queries": expanded,
+            "closest_work": [_work_ref(by_key[c["key"]], c["differences"]) for c in screen["closest"]],
             "idem": run.idem(tag, "finish"),
             "evidence_type": evidence_kind.value,
             "evidence_stamp": snap.get("evidence_stamp"),

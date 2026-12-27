@@ -342,6 +342,29 @@ async def test_split_review_triggers_revision_and_can_pass(
     assert len(s.points.get(pid).revisions) == 1
 
 
+OLD_WORK = {"key": "doi:10.1000/membrane", "title": "Filtration membranes", "verified": True}
+
+
+@pytest.mark.parametrize("edited_by_user", [False, True])
+async def test_a_verification_replaces_the_closest_works_of_an_earlier_search(
+    workspace: Workspace, edited_by_user: bool
+) -> None:
+    runtime = _make_runtime(reason_sequence=[False, False, False, False])
+    s = _setup(workspace, runtime=runtime, depth="standard")
+    pid = _agent_point(s)
+    actor = Actor.user() if edited_by_user else Actor.agent("explorer")
+    s.points.update_fields(pid, {"closest_work": [OLD_WORK]}, actor=actor, idem="t:closest")
+
+    job = s.jobs.create("verify", {"ids": [pid]}, actor=Actor.user())
+    await verify_pipeline(AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid]))
+
+    keys = [w.key for w in s.points.get(pid).closest_work]
+    if edited_by_user:
+        assert keys == [OLD_WORK["key"]]
+    else:
+        assert keys and OLD_WORK["key"] not in keys
+
+
 # --------------------------------------------------------------------------------------------
 # Fallback cases: give_up, LLM error, unchanged/empty card
 # --------------------------------------------------------------------------------------------
