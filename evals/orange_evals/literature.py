@@ -276,7 +276,7 @@ def open_literature(
             )
         store = FixtureStore.load(path)
         transport = ReplayTransport(store)
-        limiters = RateLimiterRegistry({k: 0.0 for k in RATE_INTERVALS})
+        limiters = RateLimiterRegistry({k: 0.0 for k in RATE_INTERVALS}, backoff_enabled=False)
         sleep, retries = _no_sleep, 0
     elif mode == "record":
         store = FixtureStore.load(path)  # re-recording updates / extends the existing file

@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
+from orange_core.literature.errors import SourceRateLimited
 from orange_core.literature.terms import term_key
 from orange_evals.httpfixtures import (
     CONTACT_KEYS,
@@ -360,6 +361,26 @@ async def test_record_then_replay_round_trip(tmp_path: Path) -> None:
         with pytest.raises(FixtureMiss):
             await client.get("https://api.example.org/works", params={"q": "other"})
     assert replay.misses == ["GET https://api.example.org/works?q=other"]
+
+
+@pytest.mark.parametrize("body", [b"{}", b'{"retryAfter": 600}'])
+async def test_replay_429_does_not_hide_the_next_recorded_answer(tmp_path: Path, body: bytes) -> None:
+    from orange_evals.literature import open_literature
+
+    store = FixtureStore(path=tmp_path / "test.keywords_only.jsonl")
+    url = "https://api.openalex.org/works"
+    store.add(Exchange(f"GET {url}/W1", 429, "application/json", body))
+    store.add(Exchange(f"GET {url}/W2", 200, "application/json", b'{"id": "W2"}'))
+    store.save()
+    lit = open_literature("test", "replay", scratch=tmp_path / "s", fixtures_dir=tmp_path)
+    try:
+        with pytest.raises(SourceRateLimited) as info:
+            await lit.http.request("openalex", f"{url}/W1")
+        assert info.value.details["status"] == 429
+        assert (await lit.http.request("openalex", f"{url}/W2")).json() == {"id": "W2"}
+        assert not lit.misses
+    finally:
+        await lit.aclose()
 
 
 def test_exchange_binary_body_round_trip() -> None:

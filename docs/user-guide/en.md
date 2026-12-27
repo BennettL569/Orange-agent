@@ -651,10 +651,13 @@ project's `literature.sources`, the row notes that it will not be used yet.
 `orange api enable semantic_scholar` also switches on an entry you saved under another name (for
 example `orange api add s2 --kind semantic_scholar --key-stdin`); the confirmation names that entry.
 
-**Rate limits and today's usage.** Orange spaces its requests to each service, keeps answers in its
-cache (7 or 30 days, depending on the service) and waits when a service asks it to; while a service
-wants a wait longer than a minute, Orange does not send to it at all and reports the request as rate
-limited. `orange api list` and Settings → Literature and other APIs show for every service whether it
+**Rate limits and today's usage.** Orange spaces requests by kind and caches answers for 7 or 30 days,
+depending on the service. If the service asks for a wait longer than a minute, Orange reports that
+kind of request as rate limited without sending it. Consecutive HTTP 429 responses pause that kind of
+request for 2 minutes, doubling up to 15 minutes. For example, OpenAlex ID lookups can continue while
+keyword searches are paused. A successful request already in flight ends the pause early.
+
+`orange api list` and Settings → Literature and other APIs show for every service whether it
 is on, today's requests (OpenAlex: the credits used and left) and its status (Settings also shows
 Orange's pacing and how many requests the service says are left in its current window, until that
 window ends): **OK**, **Not used today**, **Waiting N s** (the service asked Orange to slow

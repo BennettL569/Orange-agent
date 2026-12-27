@@ -19,10 +19,10 @@
   too; while a back-off longer than ``max_retry_after`` is in force, requests of that bucket are refused
   locally, without being sent (:class:`~orange_core.literature.errors.SourceRateLimited` with
   ``details.local``).
-* **Rest**: ``max_retries + 1`` answers 429 in a row, of whichever requests of the bucket, give it a rest
-  (:data:`REST_SECONDS`, doubled each time up to :data:`MAX_REST_SECONDS`, forgotten at the first answer).
-  A service that says "retry in 1 s" and refuses again would otherwise be asked without end, and every
-  search would wait for all the attempts; during the rest searches go on with the other sources.
+* **Rest**: ``max_retries + 1`` consecutive HTTP 429 refusals across requests in one rate-limit bucket
+  pause that kind of request for :data:`REST_SECONDS`, doubling up to :data:`MAX_REST_SECONDS`.
+  Other buckets stay available. For example, OpenAlex ID lookups can continue while keyword search
+  rests. A non-429 response breaks the streak, even if the request was already in flight.
 * **Retries** on 429/5xx and request errors (network, broken encodings, redirect loops), honouring
   ``Retry-After`` (header or OpenAlex's
   ``retryAfter`` body field), at most ``max_retries`` times; a ``Retry-After`` longer than
@@ -309,19 +309,24 @@ class RateLimiter:
     next slot and is remembered until it ends (:meth:`backoff_remaining`).
     """
 
-    def __init__(self, interval: float, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self, interval: float, clock: Callable[[], float] = time.monotonic, *, backoff_enabled: bool = True
+    ) -> None:
         self.interval = max(0.0, float(interval))
         self._clock = clock
+        self._backoff_enabled = backoff_enabled
         self._lock = threading.Lock()
         self._next = float("-inf")
         self._backoff_until = float("-inf")
         self._rest_until = float("-inf")
         self._refused = 0  # answers 429 in a row
-        self._rests = 0  # rests in a row
+        self._rests = 0  # doublings, capped once the rest reaches MAX_REST_SECONDS
 
     def refused(self, limit: int) -> float:
-        """The service answered 429. The ``limit``-th time in a row, over all requests of the bucket, its
-        rest starts: returns the length (0: none started, or one is in force already)."""
+        """Count a 429 in this bucket. Return the rest length on the ``limit``-th consecutive refusal,
+        or zero if no rest started."""
+        if not self._backoff_enabled:
+            return 0.0
         with self._lock:
             now = self._clock()
             if now < self._rest_until:
@@ -331,10 +336,10 @@ class RateLimiter:
                 return 0.0
             seconds = min(MAX_REST_SECONDS, REST_SECONDS * 2**self._rests)
             self._refused = 0
-            self._rests += 1
-            self._next = max(self._next, now + seconds)
+            if seconds < MAX_REST_SECONDS:
+                self._rests += 1
+            # A response already in flight can end this rest without cancelling spacing or Retry-After.
             self._rest_until = now + seconds
-            self._backoff_until = max(self._backoff_until, self._rest_until)
             return seconds
 
     def resting(self) -> bool:
@@ -342,13 +347,14 @@ class RateLimiter:
             return self._clock() < self._rest_until
 
     def answered(self) -> None:
-        """The service answered: the next rest starts from :data:`REST_SECONDS` again."""
+        """A non-429 response ends this bucket's rest and resets its refusal count."""
         with self._lock:
             self._refused = self._rests = 0
+            self._rest_until = float("-inf")
 
     def defer(self, seconds: float) -> None:
         """No request before ``seconds`` from now (the service asked to wait, or Orange backs off)."""
-        if seconds <= 0:
+        if not self._backoff_enabled or seconds <= 0:
             return
         with self._lock:
             until = self._clock() + float(seconds)
@@ -358,31 +364,41 @@ class RateLimiter:
     def backoff_remaining(self) -> float:
         """Seconds until the current back-off ends (0 when none is in force)."""
         with self._lock:
-            return max(0.0, self._backoff_until - self._clock())
+            return max(0.0, max(self._backoff_until, self._rest_until) - self._clock())
 
-    def reserve(self) -> float:
-        """Reserve the next slot; returns how long the caller must wait before sending."""
+    def reserve(self, *, wait_for_rest: bool = True) -> float | None:
+        """Reserve the next slot and return its delay, or None if declining to wait out a rest."""
         with self._lock:
             now = self._clock()
-            start = max(now, self._next)
+            if not wait_for_rest and now < self._rest_until:
+                return None
+            start = max(now, self._next, self._rest_until)
             self._next = start + self.interval
             return start - now
 
-    async def acquire(self, sleep: Sleep = asyncio.sleep) -> float:
-        delay = self.reserve()
-        if delay > 0:
+    async def acquire(self, sleep: Sleep = asyncio.sleep, *, wait_for_rest: bool = True) -> float | None:
+        delay = self.reserve(wait_for_rest=wait_for_rest)
+        if delay is not None and delay > 0:
             await sleep(delay)
         return delay
 
 
 class RateLimiterRegistry:
-    """Named limiters (one per bucket). The process-wide default is :func:`global_rate_limiters`."""
+    """Named limiters (one per bucket). The process-wide default is :func:`global_rate_limiters`.
+
+    Offline replay can disable both 429 rests and Retry-After delays with ``backoff_enabled=False``.
+    """
 
     def __init__(
-        self, intervals: Mapping[str, float] | None = None, *, clock: Callable[[], float] = time.monotonic
+        self,
+        intervals: Mapping[str, float] | None = None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        backoff_enabled: bool = True,
     ) -> None:
         self._intervals = dict(RATE_INTERVALS if intervals is None else intervals)
         self._clock = clock
+        self._backoff_enabled = backoff_enabled
         self._limiters: dict[str, RateLimiter] = {}
         self._lock = threading.Lock()
 
@@ -391,7 +407,9 @@ class RateLimiterRegistry:
             limiter = self._limiters.get(bucket)
             if limiter is None:
                 interval = self._intervals.get(bucket, 1.0)
-                limiter = self._limiters[bucket] = RateLimiter(interval, clock=self._clock)
+                limiter = self._limiters[bucket] = RateLimiter(
+                    interval, clock=self._clock, backoff_enabled=self._backoff_enabled
+                )
             return limiter
 
     def interval(self, bucket: str) -> float:
@@ -948,7 +966,7 @@ class LiteratureHttp:
         Returns 2xx and other 4xx responses (callers interpret 400/404). Raises
         :class:`SourceAuthFailed` (401), :class:`SourceBlocked` (403, bot walls),
         :class:`SourceRateLimited` / :class:`CreditsExhausted` (429 after retries, daily budget, or —
-        without sending — while the bucket backs off longer than ``max_retry_after``) and
+        without sending — while the bucket rests or backs off longer than ``max_retry_after``) and
         :class:`SourceUnavailable` (5xx / network errors after retries), :class:`OfflineCacheMiss`.
 
         ``ttl`` sets the freshness of the stored response (default per service); ``max_age`` refuses
@@ -1032,8 +1050,9 @@ class LiteratureHttp:
         extra: dict[str, Any] = {"timeout": request_timeout} if request_timeout is not None else {}
         while True:
             self._refuse_during_long_backoff(service, limiter, shown)
-            await limiter.acquire(self._sleep)
-            self._refuse_during_long_backoff(service, limiter, shown)  # it may have started meanwhile
+            delay = await limiter.acquire(self._sleep, wait_for_rest=False)
+            # A rest may have started either at reservation or while waiting for the slot.
+            self._refuse_during_long_backoff(service, limiter, shown, reservation_refused=delay is None)
             record_literature_call(service)
             try:
                 log.debug("literature request %s %s", method, shown)
@@ -1080,8 +1099,9 @@ class LiteratureHttp:
                     details={"source": service, "url": shown, "account": account},
                 )
             error = _attempt_error(resp)
-            if resp.status_code not in _RETRY_STATUSES:
+            if resp.status_code != 429:
                 limiter.answered()
+            if resp.status_code not in _RETRY_STATUSES:
                 self._log(service, status=resp.status_code, headers=resp.headers, error=error)
                 return resp
             if not retry_timeouts and _is_server_timeout(resp):
@@ -1093,7 +1113,7 @@ class LiteratureHttp:
             if resp.status_code == 429 and not _is_server_timeout(resp):
                 rest = limiter.refused(self.max_retries + 1)
                 if rest:
-                    log.info("%s keeps answering 429; not asked again for %.0fs", service, rest)
+                    log.info("Pausing this kind of %s request for %.0fs after repeated 429s", service, rest)
             if (
                 rest
                 or attempt >= self.max_retries
@@ -1124,9 +1144,11 @@ class LiteratureHttp:
             attempt += 1
             await self._sleep(delay)
 
-    def _refuse_during_long_backoff(self, service: str, limiter: RateLimiter, shown: str) -> None:
+    def _refuse_during_long_backoff(
+        self, service: str, limiter: RateLimiter, shown: str, *, reservation_refused: bool = False
+    ) -> None:
         wait = limiter.backoff_remaining()
-        if wait > self.max_retry_after or limiter.resting():
+        if reservation_refused or wait > self.max_retry_after or limiter.resting():
             raise SourceRateLimited(
                 f"{service} asked Orange to wait; {wait:.0f} s left",
                 details={"source": service, "url": shown, "retry_after": round(wait, 1), "local": True},
