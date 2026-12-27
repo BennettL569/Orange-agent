@@ -1392,6 +1392,10 @@ All notable changes to Orange are listed here. The format follows
   English words. It used to search with those words alone (data-set and tool names) and found nothing about the topic.
 - Texts in Chinese, Japanese and Korean are asked for with “ ” quotes: a straight quote ended the JSON string early and
   the rest of the sentence was lost.
+- **A resumed exploration continues the interrupted round** instead of running, and paying for, the explorers, the
+  novelty screen and the judges again. This holds after a budget pause, a pause by you and an interruption; only a round
+  stopped before its ideas were recorded starts over. Ideas that all judges had scored are kept when the budget ends.
+- **Cancelling an exploration takes effect between its paid stages**, not only once the round has scored its ideas.
 - **A model call that timed out is not repeated unchanged.** The retry has twice the time and starts with the role's
   next fallback model.
 - `orange model routing` no longer calls a relay's own models unknown, and prints equal notes once.
