@@ -262,8 +262,9 @@ findings memory), so they cover every attempt; the final `job.progress` carries 
 
 **Recorded experiment evidence** (`docs/dev/EVIDENCE.md`). When it is valid and passing, verification makes no
 reasoning calls and classifies with evidence type `experiment` and the user's rigor answers (the save rule still
-applies). When recorded but not passing, the reasoning path runs; E = 0 rejects for every evidence kind. A used run
-voided during the job ends it `inconclusive` (`evidence_run_void`).
+applies). When recorded but not passing, the reasoning path runs; E = 0 rejects for every evidence kind. The `begin`
+step takes the evidence snapshot. If the evidence becomes invalid during the job, a verification that needed it ends
+`inconclusive` (`evidence_run_void` / `evidence_card_changed`) and the job's venue verdicts are not stored.
 
 ## 4. Questions & waiting
 

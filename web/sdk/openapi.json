@@ -1144,7 +1144,7 @@
           "points"
         ],
         "summary": "Record Evidence",
-        "description": "Record experiment evidence from imported runs (design §8.1); ``dry_run`` previews without\nwriting (works in a read-only workspace, ignores ``revision``).",
+        "description": "Record experiment evidence from imported runs (design §8.1); ``dry_run`` previews without\nwriting (works in a read-only workspace, ignores ``revision``) and answers with the ``revision`` it\nwas computed from: send that one to record exactly what was previewed.",
         "operationId": "record_evidence_api_workspaces__ws__points__pid__evidence_post",
         "parameters": [
           {

@@ -145,6 +145,7 @@ def _experiment_evidence(point: ResearchPoint) -> dict[str, Any] | None:
         "runs": [{"run": r.run_id, "arm": r.arm, "used": r.used} for r in evidence.runs[:30]],
         "rigor": {enum_value(k): v for k, v in evidence.rigor.items()},
         "valid": evidence.valid,
+        "card_changed_since": evidence.card_changed or None,
         "rigor_is_user_statement": True,
     }
 
@@ -219,6 +220,7 @@ def point_card(
                     "confidence": enum_value(v.confidence),
                     "gaps": [clip(g, SHORT_CHARS) for g in v.gaps[:5]],
                     "rationale": clip(v.rationale, SHORT_CHARS),
+                    "made_before_current_evidence": v.target_id in point.outdated_verdicts or None,
                 }
             )
             for v in point.venue_fit[:10]

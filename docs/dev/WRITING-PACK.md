@@ -86,7 +86,8 @@ single top folder named after the file.
   packed CSL items.
 * **Evidence.** The runs linked to the points (`ExperimentService.list_runs(point_id=…)`): their
   `run.json` and ledger entries. Void runs are left out and listed in `evidence/runs.json` and the
-  manifest; their ids appear in no path. Artifacts, logs and `run.source.json` are not copied. A run
+  manifest; their ids appear in no path. Experiment evidence that is no longer valid (a used run is void, or the
+  hypothesis or method changed) is reduced to `{valid: false, void_runs, card_changed, recorded_at}` in `card.json`. Artifacts, logs and `run.source.json` are not copied. A run
   with partial provenance adds `run_provenance_partial`. `run.json` is copied only when the run folder
   resolves inside the workspace and `run.json` is a regular file opened without following a link
   (`O_NOFOLLOW`), at most 4 MiB, that parses as a `RunRecord` (plan §5.17 item 6: in a shared project a

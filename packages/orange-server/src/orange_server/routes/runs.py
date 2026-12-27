@@ -167,12 +167,7 @@ def import_run(
 def mark_run(
     ow: WorkspaceDep, actor: ActorDep, rid: str, body: Annotated[MarkRunRequest, Body()]
 ) -> dict[str, Any]:
-    with ow.workspace.transaction():
-        run = ow.experiments.mark_run(
-            rid, body.mark, reason=body.reason, expected_revision=body.revision, actor=actor
-        )
-        if body.mark == "void":
-            # the conclusion changes with the mark (design §5): a voided run invalidates the
-            # experiment evidence that used it
-            ow.points.refresh_conclusions()
+    run = ow.experiments.mark_run(
+        rid, body.mark, reason=body.reason, expected_revision=body.revision, actor=actor
+    )
     return run.as_json()

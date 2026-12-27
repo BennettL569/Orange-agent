@@ -1440,7 +1440,7 @@ def _show_evidence(state: AppState, client: OrangeClient, point: dict[str, Any],
                 msg(
                     "cli.point.evidence.run_line",
                     run=str(run.get("id")),
-                    status=str(run.get("status")),
+                    status=label(f"compute.run_status.{run.get('status')}", str(run.get("status"))),
                     metrics=", ".join(run["metric_names"]) or "—",
                 )
             )

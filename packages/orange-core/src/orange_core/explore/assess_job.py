@@ -227,6 +227,7 @@ def fine_assessment_plan(
     if (
         existing
         and existing[-1].profile_version == current_version
+        and existing[-1].target_id not in point.outdated_verdicts
         and len(existing[-1].judges) >= FINE_JUDGES
         and not point.flags.stale
     ):

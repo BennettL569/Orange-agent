@@ -602,6 +602,15 @@ def test_conclusion_experiment_inconclusive() -> None:
     assert _c(p, 70) == (GAPS, "experiment_inconclusive", "strengthen_experiment", {"metric": "acc", "score": 2})
 
 
+def test_a_refuted_reasoning_stays_next_to_a_refuted_experiment() -> None:
+    reviews = [ReasoningReview(model=f"{f}:m", family=f, passed=False) for f in ("a", "b")]
+    result = classify_verification(
+        scores(**GOOD, E=0), evidence_type=REA, meets_save_rule=True, reasoning_reviews=reviews
+    )
+    assert result.outcome is PointStatus.REJECTED
+    assert result.reasons == ["evidence_refuted", "reasoning_refuted"]
+
+
 def test_conclusion_rigor_incomplete() -> None:
     rigor = {**ALL_R, RigorItem.NO_LEAKAGE: None}
     p = point(PointStatus.VERIFIED, scores=scores(**GOOD), experiment_evidence=evidence(3, rigor=rigor))
@@ -610,7 +619,9 @@ def test_conclusion_rigor_incomplete() -> None:
 
 def test_conclusion_passing_evidence_does_not_add_a_gap() -> None:
     p = point(PointStatus.VERIFIED, scores=scores(**GOOD, E=3), experiment_evidence=evidence(3))
-    assert _c(p, 70)[1] not in {"evidence_void", "experiment_inconclusive", "rigor_incomplete", "experiment_refutes"}
+    assert _c(p, 70) == (REC, "high_score", "assess_venues", {"score": 70})
+    p.experiment_evidence.rigor = {}
+    assert _c(p, 70) == (GAPS, "rigor_incomplete", "complete_rigor", {})
 
 
 @pytest.mark.parametrize("kind", [EXP, REA, None])

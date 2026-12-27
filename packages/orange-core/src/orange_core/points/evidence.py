@@ -2,13 +2,15 @@
 
 Pure: no I/O, no clock, no workspace. All arithmetic is exact (:class:`fractions.Fraction` of the
 values' ``repr``); squares are compared, never a root, and nothing is rounded before a comparison.
-Floats are produced only for display (``means``, ``stds``, ``p_value``).
+Floats are produced only for display (``means``, ``stds``, ``p_value``).  Large inputs stay fast: sums
+run over scaled integers, losses are counted by bisection, and the exact test has a size limit.
 
 Stable advantage needs ≥3 distinct known seeds per arm, a positive oriented mean difference ``D``,
 a mean advantage above one standard deviation of the difference, and at most 10 % ties or losses
-(paired: per seed; unpaired: over every cross pair). Significance is an exact two-sided test by
-integer dynamic programming over doubled midranks (Wilcoxon signed-rank paired, rank-sum permutation
-unpaired); ``p < 1/20`` is significant. See ``docs/dev/EVIDENCE.md`` for the rule text.
+(paired: per seed; unpaired: over every cross pair). Significance is an exact two-sided test over
+doubled midranks (Wilcoxon signed-rank paired, rank-sum permutation unpaired); ``p < 1/20`` is
+significant. Above :data:`EXACT_PAIRS` / :data:`EXACT_SEEDS` the normal approximation with tie and
+continuity correction replaces it (note ``p_approximate``). See ``docs/dev/EVIDENCE.md``.
 
 :func:`evidence_outcome` is the pure status rule (design §5): the point's status after a recording.
 """
@@ -16,6 +18,9 @@ unpaired); ``p < 1/20`` is significant. See ``docs/dev/EVIDENCE.md`` for the rul
 from __future__ import annotations
 
 import math
+import sys
+from bisect import bisect_left
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -46,9 +51,15 @@ __all__ = [
 ]
 
 #: Version of the E rule stored with every recorded evidence.
-EVIDENCE_RULE_VERSION = "experiment-evidence-1"
+EVIDENCE_RULE_VERSION = "experiment-evidence-2"
+
+#: Largest exact tests: pairs with a difference (paired), seeds of both arms together (unpaired).
+EXACT_PAIRS = 200
+EXACT_SEEDS = 100
 
 _SIGNIFICANCE = Fraction(1, 20)
+#: The square of the two-sided 5 % point of the normal distribution (1.959964^2).
+_Z2_SIGNIFICANT = Fraction("3.841458820694124")
 
 
 class EvidenceRefused(ConflictError):
@@ -95,15 +106,41 @@ class EvidenceResult:
     rule_version: str = EVIDENCE_RULE_VERSION
 
 
+def _scaled(values: Sequence[Fraction]) -> tuple[list[int], int]:
+    """The values as integers over one common denominator (exact, and much faster to add and sort)."""
+    denominator = math.lcm(*(v.denominator for v in values))
+    return [v.numerator * (denominator // v.denominator) for v in values], denominator
+
+
 def _mean(values: Sequence[Fraction]) -> Fraction:
-    return sum(values, Fraction(0)) / len(values)
+    scaled, denominator = _scaled(values)
+    return Fraction(sum(scaled), len(scaled) * denominator)
 
 
 def _sample_variance(values: Sequence[Fraction]) -> Fraction:
-    if len(values) < 2:
+    n = len(values)
+    if n < 2:
         return Fraction(0)
-    center = _mean(values)
-    return sum(((v - center) ** 2 for v in values), Fraction(0)) / (len(values) - 1)
+    scaled, denominator = _scaled(values)
+    total = sum(scaled)
+    return Fraction(n * sum(v * v for v in scaled) - total * total, n * (n - 1) * denominator**2)
+
+
+def _to_float(value: Fraction) -> float:
+    """``float(value)``; a value beyond the float range becomes the largest float of its sign."""
+    try:
+        return float(value)
+    except OverflowError:
+        return math.copysign(sys.float_info.max, value)
+
+
+def _sqrt(value: Fraction) -> float:
+    """The root of ``value`` >= 0, also where the float of ``value`` itself would over- or underflow."""
+    if value == 0:
+        return 0.0
+    shift = (256 - value.numerator.bit_length() + value.denominator.bit_length()) // 2
+    scaled = value * Fraction(4) ** shift
+    return _to_float(math.isqrt(scaled.numerator // scaled.denominator) / Fraction(2) ** shift)
 
 
 def _arm_units(observations: Sequence[Observation], sign: int) -> tuple[dict[int, Fraction], list[Fraction], bool]:
@@ -123,12 +160,15 @@ def _arm_units(observations: Sequence[Observation], sign: int) -> tuple[dict[int
 
 def _doubled_midranks(values: Sequence[Fraction]) -> list[int]:
     """Midranks for ties, doubled so every rank is an integer (positions are 1-based)."""
-    order = sorted(range(len(values)), key=lambda i: values[i])
-    ranks = [0] * len(values)
+    if not values:
+        return []
+    scaled, _ = _scaled(values)
+    order = sorted(range(len(scaled)), key=lambda i: scaled[i])
+    ranks = [0] * len(scaled)
     i = 0
     while i < len(order):
         j = i
-        while j + 1 < len(order) and values[order[j + 1]] == values[order[i]]:
+        while j + 1 < len(order) and scaled[order[j + 1]] == scaled[order[i]]:
             j += 1
         doubled = (i + 1) + (j + 1)
         for k in range(i, j + 1):
@@ -143,28 +183,48 @@ def _two_sided(observed: int, distribution: dict[int, int], total: int) -> Fract
     return min(Fraction(1), 2 * min(Fraction(le, total), Fraction(ge, total)))
 
 
+def _slots(packed: int, size: int) -> dict[int, int]:
+    """Unpack ``{sum: ways}`` from one integer with ``size`` bytes per sum."""
+    data = packed.to_bytes((packed.bit_length() + 7) // 8, "little")
+    return {
+        i // size: ways
+        for i in range(0, len(data), size)
+        if (ways := int.from_bytes(data[i : i + size], "little"))
+    }
+
+
 def _sign_flip_distribution(ranks: Sequence[int]) -> dict[int, int]:
-    distribution: dict[int, int] = {0: 1}
+    """How many of the ``2^n`` sign choices give each sum of positive ranks. All counts are kept in one
+    integer (a slot per sum, wide enough for ``2^n``), so adding a rank is one shift and one addition."""
+    size = len(ranks) // 8 + 1
+    packed = 1
     for rank in ranks:
-        nxt: dict[int, int] = {}
-        for value, count in distribution.items():
-            nxt[value] = nxt.get(value, 0) + count
-            nxt[value + rank] = nxt.get(value + rank, 0) + count
-        distribution = nxt
-    return distribution
+        packed += packed << (8 * size * rank)
+    return _slots(packed, size)
 
 
 def _rank_sum_distribution(ranks: Sequence[int], chosen: int) -> dict[int, int]:
-    distribution: dict[tuple[int, int], int] = {(0, 0): 1}
-    for rank in ranks:
-        nxt: dict[tuple[int, int], int] = {}
-        for (count, value), ways in distribution.items():
-            nxt[(count, value)] = nxt.get((count, value), 0) + ways
-            if count < chosen:
-                key = (count + 1, value + rank)
-                nxt[key] = nxt.get(key, 0) + ways
-        distribution = nxt
-    return {value: ways for (count, value), ways in distribution.items() if count == chosen}
+    """How many choices of ``chosen`` ranks give each rank sum (packed like the sign flips)."""
+    size = len(ranks) // 8 + 1
+    packed = [1] + [0] * chosen
+    for seen, rank in enumerate(ranks, start=1):
+        for count in range(min(seen, chosen), 0, -1):
+            packed[count] += packed[count - 1] << (8 * size * rank)
+    return _slots(packed[chosen], size)
+
+
+def _normal_test(doubled_sum: int, center: Fraction, variance: Fraction) -> tuple[float, bool]:
+    """Two-sided normal approximation of a rank statistic (given doubled) with continuity correction.
+    The decision compares ``z^2`` exactly; only the reported p is a float (never 0: its floor is the
+    smallest normal float)."""
+    deviation = max(Fraction(0), abs(Fraction(doubled_sum, 2) - center) - Fraction(1, 2))
+    z2 = deviation**2 / variance
+    return max(math.erfc(_sqrt(z2 / 2)), sys.float_info.min), z2 > _Z2_SIGNIFICANT
+
+
+def _tie_sum(ranks: Sequence[int]) -> int:
+    """``sum(t^3 - t)`` over the groups of equal ranks."""
+    return sum(t**3 - t for t in Counter(ranks).values())
 
 
 def _stable(
@@ -188,7 +248,8 @@ def _stable(
     a_values = [a_means[seed] for seed in sorted(a_means)]
     b_values = [b_means[seed] for seed in sorted(b_means)]
     gap = _mean(a_values) - _mean(b_values)
-    losses = sum(1 for a in a_values for b in b_values if a - b <= 0)
+    ordered = sorted(b_values)
+    losses = sum(len(ordered) - bisect_left(ordered, a) for a in a_values)  # pairs with a <= b
     return (
         gap > 0
         and gap**2 > _sample_variance(a_values) + _sample_variance(b_values)
@@ -198,8 +259,8 @@ def _stable(
 
 def _significance(
     m_means: dict[int, Fraction], b_means: dict[int, Fraction], *, paired: bool
-) -> tuple[Fraction | None, bool, list[str]]:
-    """Exact two-sided p of the stable advantage (``None`` = not tested), significant, notes."""
+) -> tuple[float | None, bool, list[str]]:
+    """Two-sided p of the stable advantage (``None`` = not tested), significant, notes."""
     notes: list[str] = []
     m_values = [m_means[seed] for seed in sorted(m_means)]
     b_values = [b_means[seed] for seed in sorted(b_means)]
@@ -210,6 +271,11 @@ def _significance(
         nonzero = [d for d in differences if d != 0]
         ranks = _doubled_midranks([abs(d) for d in nonzero])
         observed = sum(rank for d, rank in zip(nonzero, ranks, strict=True) if d > 0)
+        n = len(ranks)
+        if n > EXACT_PAIRS:
+            variance = Fraction(n * (n + 1) * (2 * n + 1), 24) - Fraction(_tie_sum(ranks), 48)
+            p, significant = _normal_test(observed, Fraction(n * (n + 1), 4), variance)
+            return p, significant, ["p_approximate"]
         distribution = _sign_flip_distribution(ranks)
         total = 2 ** len(ranks)
         smallest = Fraction(2, total)
@@ -217,21 +283,25 @@ def _significance(
         combined = m_values + b_values
         ranks = _doubled_midranks(combined)
         observed = sum(ranks[: len(m_values)])
+        n, n_m, n_b = len(ranks), len(m_values), len(b_values)
+        if n > EXACT_SEEDS:
+            variance = Fraction(n_m * n_b, 12) * (n + 1 - Fraction(_tie_sum(ranks), n * (n - 1)))
+            p, significant = _normal_test(observed, Fraction(n_m * (n + 1), 2), variance)
+            return p, significant, ["p_approximate"]
         distribution = _rank_sum_distribution(ranks, len(m_values))
         total = math.comb(len(combined), len(m_values))
         smallest = Fraction(2, total)
-    p = _two_sided(observed, distribution, total)
+    exact = _two_sided(observed, distribution, total)
     if smallest >= _SIGNIFICANCE:
         notes.append("too_few_seeds_for_test")
-    return p, p < _SIGNIFICANCE, notes
+    return float(exact), exact < _SIGNIFICANCE, notes
 
 
 def _stats(means: dict[int, Fraction], unknown: Sequence[Fraction], sign: int) -> ArmStats:
     seeds = sorted(means)
     units = [*means.values(), *unknown]
-    mean = float(sign * _mean(units)) if units else None
-    variance = _sample_variance([means[seed] for seed in seeds])
-    std = math.sqrt(float(variance)) if len(seeds) >= 2 else None
+    mean = _to_float(sign * _mean(units)) if units else None
+    std = _sqrt(_sample_variance([means[seed] for seed in seeds])) if len(seeds) >= 2 else None
     return ArmStats(seeds=seeds, n=len(units), mean=mean, std=std)
 
 
@@ -271,8 +341,7 @@ def assess_arms(
     p_value: float | None = None
     significant = False
     if stable:
-        p, significant, test_notes = _significance(m_means, b_means, paired=paired)
-        p_value = float(p) if p is not None else None
+        p_value, significant, test_notes = _significance(m_means, b_means, paired=paired)
         notes.extend(test_notes)
 
     if difference is None:
@@ -295,7 +364,7 @@ def assess_arms(
     return EvidenceResult(
         method=_stats(m_means, m_unknown, sign),
         baseline=_stats(b_means, b_unknown, sign),
-        difference=float(difference) if difference is not None else None,
+        difference=_to_float(difference) if difference is not None else None,
         paired=paired,
         stable=stable,
         p_value=p_value,
@@ -325,7 +394,8 @@ def evidence_outcome(point_after: ResearchPoint, previous_evidence: ExperimentEv
     """The status after recording evidence (design §5), pure. ``point_after`` is the point with the
     new evidence applied. The save rule is not applied here (only a verification applies it), so the
     classification always assumes it met. Raises :class:`EvidenceRefused` in ``verifying`` / ``draft``
-    / ``archived``; a point that keeps a reasoning verification is never downgraded.
+    / ``archived``. A point whose reasoning reviews all pass (two or more model families) keeps its
+    verification; one whose reviews all failed is ``rejected`` once its experiment no longer passes.
     """
     status = point_after.status
     if status in _REFUSED_STATUSES:
@@ -361,23 +431,20 @@ def evidence_outcome(point_after: ResearchPoint, previous_evidence: ExperimentEv
             return PointStatus.INCONCLUSIVE
         return status
     if status is PointStatus.VERIFIED:
-        if (
-            outcome is PointStatus.VERIFIED
-            or reasoning_verified(point_after.reasoning_reviews)
-            or point_after.evidence_type is EvidenceType.REASONING
-        ):
+        if outcome is PointStatus.VERIFIED or reasoning_verified(point_after.reasoning_reviews):
             return status
-        return outcome
+        return PointStatus.REJECTED if reasoning_refuted(point_after.reasoning_reviews) else outcome
     return status
 
 
 def assessment_evidence(point: ResearchPoint) -> dict[str, Any]:
     """What the venue assessor sees of the point's evidence (design §7):
-    ``{"evidence_type", "seeds", "rigor_passed"}``. Valid recorded evidence gives ``"experiment"``,
-    its seeds and whether every rigor item is true; otherwise the point's own ``evidence_type``
-    (``None`` when unverified) with unknown seeds and rigor (``None``)."""
+    ``{"evidence_type", "seeds", "rigor_passed"}``. Valid recorded evidence that compares at least one
+    method run with one baseline run gives ``"experiment"``, its seeds and whether every rigor item is
+    true; otherwise the point's own ``evidence_type`` (``None`` when unverified) with unknown seeds and
+    rigor (``None``)."""
     evidence = point.experiment_evidence
-    if evidence is not None and evidence.valid:
+    if evidence is not None and evidence.valid and evidence.compared:
         return {
             "evidence_type": EvidenceType.EXPERIMENT.value,
             "seeds": evidence.seeds,

@@ -235,8 +235,8 @@ class ExperimentEvidence(ExperimentEvidenceData):
     """The experiment evidence recorded for a point (``point.evidence_recorded``; design §4).
 
     Computed by :func:`~orange_core.points.experiment_evidence.collect_evidence` from imported runs
-    and the ledger under :data:`~orange_core.points.evidence.EVIDENCE_RULE_VERSION`. ``recorded_*``
-    and ``void_runs`` are filled by the reducer from the event, never taken from the event data
+    and the ledger under :data:`~orange_core.points.evidence.EVIDENCE_RULE_VERSION`. ``recorded_*``,
+    ``void_runs`` and ``card_changed`` are filled by the reducer, never taken from the event data
     (same idea as :class:`ScoreReview`)."""
 
     recorded_by: Actor | None = None
@@ -244,11 +244,19 @@ class ExperimentEvidence(ExperimentEvidenceData):
     recorded_seq: int = 0
     void_runs: list[str] = Field(default_factory=list)
     """Used runs voided after the recording (``run.marked``); any of them invalidates the evidence."""
+    card_changed: bool = False
+    """The hypothesis or the method changed after the recording: the runs tested another claim, so the
+    evidence is invalid until it is recorded again."""
 
     @property
     def valid(self) -> bool:
-        """False once a used run was voided."""
-        return not self.void_runs
+        """False once a used run was voided or the claim (hypothesis, method) changed."""
+        return not self.void_runs and not self.card_changed
+
+    @property
+    def compared(self) -> bool:
+        """At least one used method run and one used baseline run."""
+        return {"method", "baseline"} <= {run.arm for run in self.runs if run.used}
 
     @property
     def passes(self) -> bool:
@@ -493,6 +501,9 @@ class ResearchPoint(BaseModel):
     rubric_version: str | None = None
     """Rubric the scores were given under; scores of another version are *legacy* (not ranked)."""
     venue_fit: list[VenueVerdict] = Field(default_factory=list)
+    outdated_verdicts: list[str] = Field(default_factory=list)
+    """Targets whose verdict was made before the current evidence (recorded or invalidated since). Such
+    a verdict is still shown, but supports no recommendation until the target is assessed again."""
     primary_venue: str | None = None
     """Primary target confirmed when the point was selected."""
     evidence_type: EvidenceType | None = None

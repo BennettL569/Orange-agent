@@ -155,6 +155,7 @@
   "explore.reason.venue_assessment_failed": "the venue assessment failed",
   "explore.reason.mve_fallback_reasoning": "verified by reasoning (Orange does not run experiments; for an experiment verification, import your own runs and record them as evidence)",
   "explore.reason.evidence_run_void": "a run used as evidence was voided during the verification",
+  "explore.reason.evidence_card_changed": "the hypothesis or the method changed during the verification, so the evidence no longer applies",
   "explore.scrubbed_reference": "[unverified reference removed]",
   "explore.phase.outlining": "Proposing the outline",
   "explore.phase.drafting": "Writing sections",

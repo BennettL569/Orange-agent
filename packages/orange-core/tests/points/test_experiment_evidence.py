@@ -367,17 +367,11 @@ def test_duplicate_id_in_one_arm_counts_once(
     assert len(evidence.values) == 2
 
 
-@pytest.mark.parametrize(
-    ("run_seed", "seeds", "score", "reason"),
-    [(None, [1, 2, 3], 3, "stable"), (0, [1, 2], 2, "too_few_seeds")],
-)
-def test_final_value_uses_the_logged_seed(
+def test_seedless_final_value_uses_the_only_logged_seed(
     svc: ExperimentService, point: ResearchPoint, tmp_path: Path,
-    run_seed: int | None, seeds: list[int], score: int, reason: str,
 ) -> None:
     run = {"exit_code": 0}
-    if run_seed is not None:
-        run["seed"] = run_seed
+    seeds = [1, 2, 3]
 
     def arm(name: str, logged: float, final: int) -> list[str]:
         return [
@@ -389,14 +383,14 @@ def test_final_value_uses_the_logged_seed(
         ]
 
     req = request(
-        method=arm("method", 0.4 if run_seed is None else 0.84, 900), baseline=arm("base", 0.8, 860)
+        method=arm("method", 0.4, 900), baseline=arm("base", 0.8, 860)
     )
     ev = collect_evidence(svc.ws, point, req)
-    assert (ev.e_score, ev.reason) == (score, reason)
+    assert (ev.e_score, ev.reason) == (3, "stable")
     assert ev.method.seeds == ev.baseline.seeds == seeds
     assert ev.method.n == ev.baseline.n == len(seeds)
-    assert ev.method.mean == pytest.approx(0.902 if run_seed is None else 0.9015)
-    assert ev.baseline.mean == pytest.approx(0.862 if run_seed is None else 0.8615)
+    assert ev.method.mean == pytest.approx(0.902)
+    assert ev.baseline.mean == pytest.approx(0.862)
     finals = {e.id for e in svc.ledger() if Path(e.source.file).name == "metrics.json"}
     assert {v.entry_id for v in ev.values} == finals
     assert [v.seed for v in ev.values] == seeds * 2
@@ -795,3 +789,204 @@ def test_stale_revision_raises_conflict(
     with pytest.raises(ConflictError):
         points.record_evidence(point.id, req, expected_revision=999)
     assert points.get(point.id).experiment_evidence is None
+
+
+def test_seeded_final_preserves_the_losing_logged_seed(
+    svc: ExperimentService, point: ResearchPoint, tmp_path: Path
+) -> None:
+    both = do_import(
+        svc, tmp_path, "first", metrics=[acc_line(0.8, 1), acc_line(0.1, 2)],
+        final=[acc_line(0.9, 1)], run={"status": "succeeded"},
+    )
+    method = [both, good_run(svc, tmp_path, "m3", 0.92, 3), good_run(svc, tmp_path, "m4", 0.93, 4)]
+    baseline = import_arm(svc, tmp_path, point.id, "b", [0.5, 0.51, 0.52, 0.53])
+    ev = collect_evidence(svc.ws, point, request(method=method, baseline=baseline))
+    assert (ev.e_score, ev.reason) == (2, "not_stable")
+    assert {v.seed: v.value for v in ev.values if v.run_id == both} == {1: 0.9, 2: 0.1}
+    assert ev.paired and ev.seeds == 4
+
+
+@pytest.mark.parametrize("logged", [[1], [1, 2]])
+def test_single_run_seed_conflicts_with_the_log(
+    svc: ExperimentService, point: ResearchPoint, tmp_path: Path, logged: list[int]
+) -> None:
+    do_import(
+        svc, tmp_path, "m", metrics=[acc_line(0.84, seed) for seed in logged],
+        final={"acc": 0.9}, run={"exit_code": 0, "seed": 0},
+    )
+    good_run(svc, tmp_path, "b", 0.5, 1)
+    ev = collect_evidence(svc.ws, point, request())
+    assert reasons_of(ev)["R0001"] == "seeds_ambiguous"
+    assert ev.method.n == 0 and ev.used_run_ids == ["R0002"]
+
+
+FULL = {d: {"value": 4, "evidence": ["paper"]} for d in "NSFVC"}
+MEETS = {"target_id": "tier/ccf-a-ai-ml-conf", "level": "meets", "profile_version": "1"}
+
+
+@pytest.mark.parametrize("void", [False, True])
+def test_failed_reviews_do_not_become_reasoning_verification(
+    svc: ExperimentService, points: PointService, workspace: Workspace, tmp_path: Path, void: bool
+) -> None:
+    p = make_point(workspace, "P0001", "rejected", scores=FULL, reasoning_reviews=FAILED_REVIEWS)
+    req = stable_request(svc, tmp_path, p.id)
+    assert points.record_evidence(p.id, req).status is PointStatus.VERIFIED
+    if void:
+        svc.mark_run(req.method[0], "void", reason="wrong data")
+        after = points.get(p.id)
+        assert after.status is PointStatus.VERIFIED
+    else:
+        after = points.record_evidence(p.id, weak_request(svc, tmp_path, p.id))
+        assert after.status is PointStatus.REJECTED
+        assert after.conclusion.reason_key == "points.reason.reasoning_refuted"
+    assert after.evidence_type is None
+
+
+@pytest.mark.parametrize("field", ["hypothesis", "method"])
+def test_evidence_is_bound_to_the_claim(
+    svc: ExperimentService, points: PointService, workspace: Workspace, tmp_path: Path, field: str
+) -> None:
+    p = make_point(workspace, "P0001", "inconclusive", scores=FULL, hypothesis="Voting improves accuracy")
+    req = stable_request(svc, tmp_path, p.id)
+    points.record_evidence(p.id, req)
+    same = points.update_fields(p.id, {"hypothesis": " Voting  improves\naccuracy ", "method": "Vote"})
+    assert same.experiment_evidence.valid
+    points.record_venue_verdicts(p.id, [MEETS])
+    after = points.update_fields(p.id, {field: "A different claim"})
+    assert not after.experiment_evidence.valid and after.experiment_evidence.card_changed
+    assert "E" not in after.scores and not after.rigor and after.evidence_type is None
+    assert "evidence_card_changed" in after.flags.stale_reasons
+    assert after.outdated_verdicts == [MEETS["target_id"]]
+    assert after.conclusion.reason_key == "points.reason.evidence_card_changed"
+    again = points.record_evidence(p.id, req)
+    assert again.experiment_evidence.valid and "evidence_card_changed" not in again.flags.stale_reasons
+
+
+def test_replacing_evidence_retires_old_verdicts_per_target(
+    svc: ExperimentService, points: PointService, workspace: Workspace, tmp_path: Path
+) -> None:
+    p = make_point(workspace, "P0001", "inconclusive", scores=FULL)
+    req = stable_request(svc, tmp_path, p.id)
+    ablation = good_run(svc, tmp_path, "check", 0.7, 1)
+    first = points.record_evidence(p.id, req.model_copy(update={"ablation": [ablation]}))
+    assert first.experiment_evidence.e_score == 4
+    other = {**MEETS, "target_id": "tier/ccf-b-ai-ml-conf"}
+    assert points.record_venue_verdicts(p.id, [MEETS, other]).conclusion.value is Conclusion.RECOMMEND
+    after = points.record_evidence(p.id, req)
+    assert after.conclusion.value is Conclusion.DOABLE_WITH_GAPS
+    assert after.conclusion.reason_key == "points.reason.verdict_outdated"
+    assert points.summary(after).best_target is None
+    fresh = points.record_venue_verdicts(p.id, [other])
+    assert fresh.outdated_verdicts == [MEETS["target_id"]]
+    assert points.summary(fresh).best_target == other["target_id"]
+    assert fresh.conclusion.args["target"] == other["target_id"]
+    svc.mark_run(req.method[0], "void", reason="bad data")
+    assert points.summary(points.get(p.id)).best_target is None
+
+
+@pytest.mark.parametrize("change", ["void", "edit"])
+def test_invalid_evidence_in_writing_pack(
+    svc: ExperimentService, points: PointService, workspace: Workspace, tmp_path: Path, change: str
+) -> None:
+    from orange_core.papers.pack import build_writing_pack
+
+    p = make_point(workspace, "P0001", "inconclusive", scores=FULL, hypothesis="Improves accuracy")
+    req = stable_request(svc, tmp_path, p.id)
+    recorded = points.record_evidence(p.id, req).experiment_evidence
+    points.record_venue_verdicts(p.id, [MEETS])
+    if change == "void":
+        svc.mark_run(req.method[0], "void", reason="bad data")
+    else:
+        points.update_fields(p.id, {"hypothesis": "Reduces accuracy"})
+    points.refresh_conclusions()
+    pack = build_writing_pack(workspace, [p.id])
+    card = json.loads(pack.files[f"points/{p.id}/card.json"])
+    assert card["experiment_evidence"] == {
+        "valid": False, "void_runs": req.method[:1] if change == "void" else [],
+        "card_changed": change == "edit", "recorded_at": recorded.model_dump(mode="json")["recorded_at"],
+    }
+    assert card["outdated_verdicts"] == [MEETS["target_id"]]
+
+
+def test_direct_void_persists_conclusion(
+    svc: ExperimentService, points: PointService, workspace: Workspace, tmp_path: Path
+) -> None:
+    from orange_core.workspace import open_workspace
+
+    p = make_point(workspace, "P0001", "inconclusive", scores=FULL)
+    req = stable_request(svc, tmp_path, p.id)
+    assert points.record_evidence(p.id, req).conclusion.value is Conclusion.RECOMMEND
+    svc.mark_run(req.method[0], "void", reason="bad data")
+    with open_workspace(workspace.root, register=False) as reopened:
+        assert PointService(reopened).get(p.id).conclusion.reason_key == "points.reason.evidence_void"
+    assert points.get(p.id).conclusion == points.conclusion_for(points.get(p.id))
+
+
+def test_old_assessment_cannot_overwrite_new_evidence(
+    svc: ExperimentService, points: PointService, workspace: Workspace, tmp_path: Path
+) -> None:
+    from orange_core.explore import pipelines
+    from orange_core.explore.testing import make_demo_services
+    from orange_core.workspace import open_workspace
+
+    p = make_point(workspace, "P0001", "inconclusive", scores=FULL, hypothesis="H")
+    req = stable_request(svc, tmp_path, p.id)
+    with open_workspace(workspace.root, register=False) as old:
+        s = make_demo_services(old)
+        stamp = pipelines._evidence_stamp(s.points.get(p.id))
+        points.record_evidence(p.id, req)
+        points.record_venue_verdicts(p.id, [MEETS])
+        result = pipelines._record_assessed(s, p.id, {**MEETS, "level": "borderline"}, "old", stamp)
+        assert result == {"recorded": False, "reason": "evidence_changed"}
+        assert s.points.get(p.id).venue_fit[0].level == "meets"
+        stamp = pipelines._evidence_stamp(s.points.get(p.id))
+        points.update_fields(p.id, {"hypothesis": "Different"})
+        assert pipelines._record_assessed(s, p.id, MEETS, "edited", stamp)["reason"] == "evidence_changed"
+
+
+PANEL_SCORES = {
+    d: {
+        "value": 4, "evidence": ["paper"],
+        "judges": [{"model": f"{name}:m", "family": name, "value": 4} for name in ("a", "b", "c")],
+    }
+    for d in "NSFVC"
+}
+
+
+def test_old_rescore_does_not_resurrect_void_e(
+    svc: ExperimentService, points: PointService, workspace: Workspace, tmp_path: Path
+) -> None:
+    from orange_core.explore import pipelines
+    from orange_core.explore.testing import make_demo_services
+    from orange_core.workspace import open_workspace
+
+    p = make_point(workspace, "P0001", "verified", scores=FULL, rubric="old")
+    req = stable_request(svc, tmp_path, p.id)
+    points.record_evidence(p.id, req)
+    with open_workspace(workspace.root, register=False) as old:
+        s = make_demo_services(old)
+        assert s.points.get(p.id).scores["E"].value == 3
+        svc.mark_run(req.method[0], "void", reason="bad data")
+        points.transition(p.id, "recheck")
+        points.transition(p.id, "start_verify")
+        points.finish_verification(p.id, "verified", evidence_type="reasoning", upgrade_experiment="Test")
+        assert points.get(p.id).experiment_evidence is None
+        pipelines._record_rescore(s, p.id, PANEL_SCORES, "old-score")
+        assert "E" not in s.points.get(p.id).scores
+
+
+def test_all_excluded_e_cites_the_named_runs_and_can_be_rescored(
+    svc: ExperimentService, points: PointService, workspace: Workspace, tmp_path: Path
+) -> None:
+    from orange_core.explore import pipelines
+    from orange_core.explore.testing import make_demo_services
+
+    p = make_point(workspace, "P0001", "verified", scores=FULL, rubric="old")
+    for name, value in [("m", 0.9), ("b", 0.5)]:
+        do_import(svc, tmp_path, name, metrics=[acc_line(value, 1)], run={"exit_code": 1})
+    after = points.record_evidence(p.id, request(rigor=ALL_RIGOR))
+    assert after.experiment_evidence.reason == "no_usable_run"
+    assert after.scores["E"].evidence == ["R0001", "R0002"]
+    pipelines._record_rescore(make_demo_services(workspace), p.id, PANEL_SCORES, "rescore")
+    assert points.get(p.id).scores["E"].value == 1
+    assert "E" not in list(workspace.events.iter_events(0))[-1].data["scores"]

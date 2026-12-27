@@ -279,6 +279,8 @@ def _venues(r: _T, point: ResearchPoint, venue_id: str | None) -> list[str]:
             f"({r('papers.card.confidence', confidence=r(f'points.confidence.{v.confidence.value}'))})"
         )
         out.append("")
+        if v.target_id in point.outdated_verdicts:
+            out += [f"> {r('points.view.verdict_outdated')}", ""]
         if v.gaps:
             out.append(r("points.view.label_line", label=r("points.view.label.gaps")))
             out += [f"- {_cell(g)}" for g in v.gaps]

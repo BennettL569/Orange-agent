@@ -185,7 +185,7 @@ def test_without_options_shows_the_record_and_the_runs(server: FakeServer, lang:
     result = run_cli(["point", "evidence", "7", "--lang", lang])
     assert result.exit_code == 0, result.output
     assert t("points.evidence.none", lang) in result.output
-    assert t("cli.point.evidence.run_line", lang, run="R0001", status="succeeded", metrics="acc") in result.output
+    assert t("cli.point.evidence.run_line", lang, run="R0001", status=t("compute.run_status.succeeded", lang), metrics="acc") in result.output
 
 
 def test_without_options_offers_metrics_from_the_second_ledger_page(server: FakeServer) -> None:
@@ -223,3 +223,11 @@ def test_the_hint_shows_only_for_a_borderline_verdict_without_experiment() -> No
     assert hint not in _render({**POINT, "venue_fit": [fit("meets", "evidence_missing")]})
     assert hint not in _render({**POINT, "venue_fit": [fit("borderline", "novelty_low")]})
     assert t("points.evidence.title", "en") in _render({**POINT, "experiment_evidence": EVIDENCE})
+
+
+def test_show_marks_verdict_made_before_the_evidence() -> None:
+    text = _render({
+        **POINT, "venue_fit": [{"target_id": "tier/x", "level": "meets"}],
+        "outdated_verdicts": ["tier/x"],
+    })
+    assert "made before the current evidence" in text

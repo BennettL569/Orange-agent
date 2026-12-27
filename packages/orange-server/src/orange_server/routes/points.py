@@ -524,17 +524,18 @@ def review_score(
     return point_detail(ow, point)
 
 
-def _evidence_assessment(ow: Any, pid: str) -> dict[str, Any]:
+def _evidence_assessment(ow: Any, point: ResearchPoint) -> dict[str, Any]:
     """What happens after the recording (the ``AutoAssessor`` decides the same way when the event
-    arrives); ``unavailable`` without a job host, handled like :func:`_fine_assessment`."""
+    arrives); ``point`` is the point after it (simulated for a preview). ``unavailable`` without a job
+    host, handled like :func:`_fine_assessment`."""
     from orange_core.explore.assess_job import evidence_assessment_plan
 
     from orange_server.jobs.host import get_host
 
     try:
-        plan = evidence_assessment_plan(ow.points.get(pid), ow.workspace.config, ow.venues)
+        plan = evidence_assessment_plan(point, ow.workspace.config, ow.venues)
     except Exception as exc:  # the recording happened; the answer must not fail because of this
-        log.warning("cannot plan the evidence assessment of %s: %s", pid, exc)
+        log.warning("cannot plan the evidence assessment of %s: %s", point.id, exc)
         return {"targets": [], "planned": False, "reason": "unavailable"}
     if plan.planned and (get_host() is None or getattr(ow, "jobs", None) is None):
         return {"targets": plan.targets, "planned": False, "reason": "unavailable"}
@@ -547,22 +548,24 @@ async def record_evidence(
     ow: WorkspaceDep, actor: ActorDep, pid: str, body: Annotated[PointEvidenceRequest, Body()]
 ) -> dict[str, Any]:
     """Record experiment evidence from imported runs (design §8.1); ``dry_run`` previews without
-    writing (works in a read-only workspace, ignores ``revision``)."""
+    writing (works in a read-only workspace, ignores ``revision``) and answers with the ``revision`` it
+    was computed from: send that one to record exactly what was previewed."""
     if body.dry_run:
         preview = await run_in_threadpool(ow.points.preview_evidence, pid, body)
         return {
             "dry_run": True,
+            "revision": preview.revision,
             "evidence": preview.evidence.model_dump(mode="json"),
             "passes": preview.evidence.passes,
             "status": {"from": preview.status_from.value, "to": preview.status_to.value},
             "conclusion": preview.conclusion.model_dump(mode="json"),
-            "assessment": await run_in_threadpool(_evidence_assessment, ow, pid),
+            "assessment": await run_in_threadpool(_evidence_assessment, ow, preview.point),
         }
     point = await run_in_threadpool(
         ow.points.record_evidence, pid, body, expected_revision=body.revision, actor=actor
     )
     data = await run_in_threadpool(lambda: point_detail(ow, point))
-    data["assessment"] = await run_in_threadpool(_evidence_assessment, ow, pid)
+    data["assessment"] = await run_in_threadpool(_evidence_assessment, ow, point)
     return data
 
 

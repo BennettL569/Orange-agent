@@ -370,3 +370,120 @@ async def test_void_before_finish_removes_only_the_experiment_rejection(
     assert done.experiment_evidence is None and Dimension.E not in done.scores
     finding = next(f for f in workspace.state.memory.latest(30) if f.kind == expected)
     assert finding.data["reasons"] == reason.replace(",", ", ")
+
+
+# --- evidence that changes around a verification (second review of the evidence rule) ----------------
+
+
+async def _verify(s: Any, pid: str) -> Any:
+    job = s.jobs.create("verify", {}, actor=Actor.user())
+    return await verify_pipeline(
+        AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid], depth="quick")
+    )
+
+
+async def test_evidence_recorded_after_the_load_counts(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    s = _services(workspace, runtime=_evidence_runtime(calls))
+    s.direction.set_text("Multi-hop question answering", expected_revision=0, actor=Actor.user())
+    pid = _queued_point(s)
+    refuting = _evidence_request(s, tmp_path, pid, "late").model_copy(update={"better": "lower"})
+    begin = pipelines._begin_verification
+
+    def record_then_begin(*args: Any) -> dict[str, Any]:
+        s.points.record_evidence(pid, refuting)
+        return begin(*args)
+
+    monkeypatch.setattr(pipelines, "_begin_verification", record_then_begin)
+    monkeypatch.setattr(pipelines, "_assess_venue", _meets_assessor())
+    result = await _verify(s, pid)
+    assert result.outcomes[pid] == "rejected"
+    done = s.points.get(pid)
+    assert done.scores[Dimension.E].value == 0 and "evidence_refuted" in str(done.history[-1].reason)
+
+
+async def test_a_begin_step_recorded_without_the_snapshot_uses_the_loaded_one(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    s = _services(workspace, runtime=_evidence_runtime(calls))
+    s.direction.set_text("Multi-hop question answering", expected_revision=0, actor=Actor.user())
+    pid = _queued_point(s)
+    s.points.record_evidence(pid, _evidence_request(s, tmp_path, pid, "old"))
+    begin = pipelines._begin_verification
+    monkeypatch.setattr(pipelines, "_begin_verification", lambda *args: {"status": begin(*args)["status"]})
+    monkeypatch.setattr(pipelines, "_assess_venue", _meets_assessor())
+    assert (await _verify(s, pid)).outcomes[pid] == "verified"
+    assert "judge.reasoning_verify" not in calls
+    assert [v.level.value for v in s.points.get(pid).venue_fit] == ["meets"]
+
+
+@pytest.mark.parametrize("change", ["void", "edit"])
+async def test_verdicts_made_with_evidence_that_changed_are_not_kept(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    s = _services(workspace, runtime=_evidence_runtime([]))
+    s.direction.set_text("Multi-hop question answering", expected_revision=0, actor=Actor.user())
+    pid = _queued_point(s)
+    # incomplete rigor: the reasoning path verifies the point, the venues still see the experiment
+    request = _evidence_request(s, tmp_path, pid, "gone", rigor={})
+    s.points.record_evidence(pid, request)
+    monkeypatch.setattr(pipelines, "_assess_venue", _meets_assessor())
+    finish = pipelines._finish_point
+
+    def change_then_finish(s_: Any, pid_: str, payload: dict[str, Any]) -> dict[str, Any]:
+        assert [v["level"] for v in payload["verdicts"]] == ["meets"]
+        if change == "void":
+            ExperimentService(s_.workspace).mark_run(request.method[0], "void", reason="bad data")
+        else:
+            s_.points.update_fields(pid_, {"hypothesis": "Voting lowers latency."})
+        return finish(s_, pid_, payload)
+
+    monkeypatch.setattr(pipelines, "_finish_point", change_then_finish)
+    await _verify(s, pid)
+    done = s.points.get(pid)
+    assert done.venue_fit == [] and done.experiment_evidence is None
+    assert done.conclusion is not None and done.conclusion.reason_key != "points.reason.meets_target"
+
+
+async def test_invalid_evidence_is_not_used_and_new_verdicts_are_kept(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    s = _services(workspace, runtime=_evidence_runtime(calls))
+    s.direction.set_text("Multi-hop question answering", expected_revision=0, actor=Actor.user())
+    pid = _queued_point(s)
+    s.points.record_evidence(pid, _evidence_request(s, tmp_path, pid, "edited"))
+    s.points.update_fields(pid, {"method": "Use one long prompt instead."})
+    monkeypatch.setattr(pipelines, "_assess_venue", _meets_assessor())
+    assert (await _verify(s, pid)).outcomes[pid] == "verified"
+    assert "judge.reasoning_verify" in calls  # the old experiment tested another method
+    done = s.points.get(pid)
+    assert done.evidence_type is EvidenceType.REASONING and Dimension.E not in done.scores
+    assert [v.level.value for v in done.venue_fit] == ["meets"] and done.outdated_verdicts == []
+
+
+async def test_evidence_without_a_comparison_is_not_an_experiment_for_the_venue(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = _services(workspace, runtime=_evidence_runtime([]))
+    s.direction.set_text("Multi-hop question answering", expected_revision=0, actor=Actor.user())
+    pid = _queued_point(s)
+    request = _evidence_request(s, tmp_path, pid, "none")
+    ambiguous = []
+    for i, arm in enumerate(("m", "b")):
+        src = tmp_path / f"failed-{arm}"
+        src.mkdir()
+        (src / "run.json").write_text(json.dumps({"exit_code": 1, "note": arm}), encoding="utf-8")
+        (src / "metrics.jsonl").write_text(json.dumps({"name": "acc", "value": 0.5 + i, "seed": 1}) + "\n")
+        ambiguous.append(ExperimentService(s.workspace).import_run(src, point_id=pid).run.id)
+    s.points.record_evidence(
+        pid, request.model_copy(update={"method": [ambiguous[0]], "baseline": [ambiguous[1]]})
+    )
+    assert pipelines._assess_point_like(s.points.get(pid))["evidence_type"] is None
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(pipelines, "_assess_venue", _meets_assessor(lambda _s, p: seen.update(p["point"])))
+    await _verify(s, pid)
+    assert (seen["evidence_type"], seen["seeds"], seen["rigor_passed"]) == ("reasoning", None, None)

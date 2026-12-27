@@ -415,6 +415,7 @@ def _point_card_json(
         "rigor",
         "rubric_version",
         "venue_fit",
+        "outdated_verdicts",
         "primary_venue",
         "evidence_type",
         "experiment_evidence",
@@ -430,6 +431,13 @@ def _point_card_json(
     out: dict[str, Any] = {k: data[k] for k in keep if k in data}
     if isinstance(out.get("user_inputs"), dict):
         out["user_inputs"] = _user_inputs_json(out["user_inputs"])
+    evidence = point.experiment_evidence
+    if evidence is not None and not evidence.valid:
+        # numbers of invalid evidence must not reach a paper; the package only says that it is invalid
+        kept = ("void_runs", "card_changed", "recorded_at")
+        out["experiment_evidence"] = {"valid": False, **{k: data["experiment_evidence"][k] for k in kept}}
+    elif evidence is not None:
+        out["experiment_evidence"] = {"valid": True, **data["experiment_evidence"]}
     out["verified"] = verified
     out["flags"] = {
         "stale": point.flags.stale,

@@ -288,6 +288,10 @@ class EvidencePreview(BaseModel):
     status_to: PointStatus
     conclusion: CardConclusion
     """The card conclusion after the recording."""
+    revision: int
+    """The point's revision the preview was computed from (``expected_revision`` of the recording)."""
+    point: ResearchPoint
+    """The simulated point after the recording."""
 
 
 def title_from_idea(idea: str) -> str:
@@ -446,7 +450,11 @@ class PointService:
         """List row of ``point``."""
         threshold = VERDICT_ORDER[VerdictLevel(self.ws.config.venues.save_threshold)]
         rank = self._target_rank()
-        reached = [v for v in point.venue_fit if VERDICT_ORDER[v.level] >= threshold]
+        reached = [
+            v
+            for v in point.venue_fit
+            if VERDICT_ORDER[v.level] >= threshold and v.target_id not in point.outdated_verdicts
+        ]
         best: VenueVerdict | None = None
         if reached:
             best = max(reached, key=lambda v: (VERDICT_ORDER[v.level], -rank.get(v.target_id, len(rank))))
@@ -853,6 +861,7 @@ class PointService:
                 "flags",
                 "cost_usd",
                 "experiment_evidence",
+                "outdated_verdicts",
             },
         )
 
@@ -1589,7 +1598,8 @@ class PointService:
         point = self._require(pid)
         evidence = collect_evidence(self.ws, point, request)
         data = evidence.model_dump(
-            mode="json", exclude={"recorded_by", "recorded_at", "recorded_seq", "void_runs"}
+            mode="json",
+            exclude={"recorded_by", "recorded_at", "recorded_seq", "void_runs", "card_changed"},
         )
         events = [self._event(ev.EVIDENCE_RECORDED, pid, actor, {"evidence": data})]
         point_after = simulate(self._state, events, ts=utcnow()).get(pid)
@@ -1620,6 +1630,8 @@ class PointService:
             status_from=status_from,
             status_to=status_to,
             conclusion=self.conclusion_for(final_point),
+            revision=self._require(pid).revision,
+            point=final_point,
         )
 
     def record_evidence(

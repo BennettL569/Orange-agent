@@ -379,6 +379,7 @@ def test_readonly_notice_names_real_commands(svc: PointService, locale: str) -> 
         "restore",
         "sync",
         "confirm",
+        "assess",
     }
 
 

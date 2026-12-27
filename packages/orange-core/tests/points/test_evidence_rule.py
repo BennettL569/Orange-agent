@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 from itertools import combinations, product
-from math import comb
+from math import comb, erfc, sqrt
 
 import pytest
 from orange_core.points.evidence import (
@@ -92,7 +92,7 @@ def test_e_table(better: str, reason: str, method: list[float], baseline: list[f
     result = assess_arms(arm(method), arm(baseline, start=1), better=better, ablation_runs=ablation)
     assert result.e_score == e
     assert result.reason == reason
-    assert result.rule_version == EVIDENCE_RULE_VERSION == "experiment-evidence-1"
+    assert result.rule_version == EVIDENCE_RULE_VERSION == "experiment-evidence-2"
     assert result.seeds == min(len(method), len(baseline))
 
 
@@ -154,7 +154,7 @@ def test_unpaired_overlap_gives_2() -> None:
 
 def test_partly_shared_seeds_are_compared_unpaired() -> None:
     result = assess_arms(
-        arm([0.9, 1.0, 1.1]), arm([0.1, 0.2, 0.3], start=4), better="higher", ablation_runs=0
+        arm([0.9, 1.0, 1.1]), arm([0.1, 0.2, 0.3], start=3), better="higher", ablation_runs=0
     )
     assert not result.paired and result.stable and result.e_score == 3
     assert result.seeds == 3
@@ -256,3 +256,99 @@ def test_float_noise_is_kept_exact_by_repr() -> None:
     result = assess_arms(method, baseline, better="higher", ablation_runs=0)
     assert result.difference is not None and result.difference > 0.0
     assert result.e_score == 2
+
+
+@pytest.mark.parametrize("scale", [1e160, 1e-170])
+def test_representable_std_at_extreme_scales(scale: float) -> None:
+    method = arm([scale, 1.1 * scale, 1.2 * scale])
+    result = assess_arms(method, arm([0.0] * 3), better="higher", ablation_runs=0)
+    assert result.method.std == pytest.approx(scale / 10, rel=1e-12)
+
+
+def test_three_plus_five_can_be_significant() -> None:
+    result = assess_arms(
+        arm([0.90, 0.91, 0.92]), arm([0.50, 0.51, 0.52, 0.53, 0.54], start=4),
+        better="higher", ablation_runs=1,
+    )
+    assert result.e_score == 5 and result.p_value == pytest.approx(2 / 56)
+
+
+@pytest.mark.parametrize("paired", [False, True])
+def test_exact_limits_and_large_sample_fallback(paired: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    from orange_core.points import evidence
+
+    def compare(n: int):
+        return assess_arms(
+            arm([1000 + i for i in range(n)]), arm(list(range(n)), start=1 if paired else n + 1),
+            better="higher", ablation_runs=1,
+        )
+
+    limit = 200 if paired else 50
+    exact = compare(limit)
+    assert "p_approximate" not in exact.notes
+    assert exact.p_value == pytest.approx(2 / (2**200 if paired else comb(100, 50)), rel=1e-12)
+
+    def forbid_exact(*args):
+        pytest.fail("large input entered the exact rank distribution")
+
+    monkeypatch.setattr(evidence, "_rank_sum_distribution", forbid_exact)
+    monkeypatch.setattr(evidence, "_sign_flip_distribution", forbid_exact)
+    result = compare(201 if paired else 200)
+    assert result.e_score == 5 and "p_approximate" in result.notes
+    # Every paired difference is identical. In the unpaired case there are no ties.
+    if paired:
+        z = (201 - 2 / 202) / sqrt(201)
+    else:
+        z = (200 * 200 / 2 - 0.5) / sqrt(200 * 200 * 401 / 12)
+    assert result.p_value == pytest.approx(erfc(z / sqrt(2)), rel=1e-9)
+
+
+def test_unpaired_approximation_counts_ties_and_corrects_continuity() -> None:
+    # 101 observations, one block of 98 equal ranks, three separated wins.
+    result = assess_arms(
+        arm([1, 2, 3]), arm([0] * 98, start=4), better="higher", ablation_runs=1
+    )
+    variance = 3 * 98 / 12 * (102 - (98**3 - 98) / (101 * 100))
+    assert result.p_value == pytest.approx(erfc((147 - 0.5) / sqrt(2 * variance)), rel=1e-9)
+    assert "p_approximate" in result.notes and result.e_score == 5
+
+
+@pytest.mark.parametrize("paired", [False, True])
+def test_thousands_of_seeds_stay_fast(paired: bool) -> None:
+    from time import perf_counter
+
+    n = 5000
+    noise = [((i * 7919) % 1000) / 1000 for i in range(n)]
+    start = perf_counter()
+    result = assess_arms(
+        arm([2.0 + v for v in noise]), arm([0.5 + v for v in reversed(noise)], start=1 if paired else n + 1),
+        better="higher", ablation_runs=1,
+    )
+    elapsed = perf_counter() - start
+    assert result.e_score == 5 and result.p_value is not None and 0 < result.p_value < 1e-100
+    assert elapsed < 5, elapsed  # about half a second; the pairwise count needed minutes
+
+
+@pytest.mark.parametrize("paired", [False, True])
+def test_loss_count_matches_the_definition(paired: bool) -> None:
+    from random import Random
+
+    rng = Random(5)
+    for _ in range(200):
+        m = [rng.randint(0, 6) for _ in range(rng.randint(3, 9))]
+        b = [rng.randint(0, 5) for _ in range(len(m) if paired else rng.randint(3, 9))]
+        result = assess_arms(arm(m), arm(b, start=1 if paired else 100), better="higher", ablation_runs=0)
+        fm, fb = [Fraction(v) for v in m], [Fraction(v) for v in b]
+
+        def var(values: list[Fraction]) -> Fraction:
+            center = sum(values, Fraction(0)) / len(values)
+            return sum(((v - center) ** 2 for v in values), Fraction(0)) / (len(values) - 1)
+
+        gap = sum(fm) / len(fm) - sum(fb) / len(fb)
+        if paired:
+            d = [x - y for x, y in zip(fm, fb, strict=True)]
+            expected = gap > 0 and gap**2 > var(d) and 10 * sum(v <= 0 for v in d) <= len(d)
+        else:
+            losses = sum(x <= y for x in fm for y in fb)
+            expected = gap > 0 and gap**2 > var(fm) + var(fb) and 10 * losses <= len(fm) * len(fb)
+        assert result.stable is expected, (m, b)

@@ -55,7 +55,13 @@ def _verified(ow: Any, title: str) -> str:
     svc.transition(pid, "enqueue")
     svc.transition(pid, "start_verify")
     svc.finish_verification(
-        pid, "verified", evidence_type="reasoning", upgrade_experiment="Run it on 500 questions."
+        pid,
+        "verified",
+        evidence_type="reasoning",
+        reasoning_reviews=[
+            {"model": f"{family}:m", "family": family, "passed": True} for family in ("openai", "anthropic")
+        ],
+        upgrade_experiment="Run it on 500 questions.",
     )
     return pid
 
@@ -200,3 +206,27 @@ async def test_weak_refuted_and_foreign_runs(demo_server: Any, tmp_path: Path) -
     assert refused.json()["error"]["code"] == "point.evidence_runs_refused"
     assert {r["reason"] for r in refused.json()["error"]["details"]["runs"]} == {"other_point"}
     await _evidence_job(demo_server, ws, 3)
+
+
+async def test_the_preview_plans_for_the_point_after_the_recording(demo_server: Any, tmp_path: Path) -> None:
+    ws, ow = await _workspace(demo_server)
+    svc = ow.points
+    pid = svc.create_candidate(
+        title="Preview", problem="p", hypothesis="h", method="m", scores=GOOD
+    ).id
+    svc.transition(pid, "enqueue")
+    svc.transition(pid, "start_verify")
+    svc.finish_verification(pid, "inconclusive")
+    good = _runs(ow, tmp_path, pid, "method", [0.9, 0.91, 0.92])
+    bad = _runs(ow, tmp_path, pid, "baseline", [0.5, 0.51, 0.52])
+    url = f"/api/workspaces/{ws}/points/{pid}/evidence"
+    for method, baseline in ((bad, good), (good, bad)):  # refuted first (no assessment), then verified
+        before = svc.get(pid).revision
+        preview = (await demo_server.client.post(url, json=_body(method, baseline, dry_run=True))).json()
+        assert preview["revision"] == before == svc.get(pid).revision
+        r = await demo_server.client.post(url, json=_body(method, baseline, revision=preview["revision"]))
+        assert r.status_code == 200, r.text
+        assert r.json()["assessment"] == preview["assessment"]
+        assert r.json()["status"] == preview["status"]["to"]
+    stale = await demo_server.client.post(url, json=_body(good, bad, revision=preview["revision"]))
+    assert stale.status_code == 409, stale.text

@@ -75,8 +75,14 @@ def _split_key(value: str | None) -> str:
 
 def _run_observations(
     run: RunSummary, entries: list[LedgerEntry]
-) -> list[tuple[LedgerEntry, int | None]]:
-    """Resolve final and logged values for one run, metric and split, retaining the source entry."""
+) -> list[tuple[LedgerEntry, int | None]] | None:
+    """The values one run contributes for the chosen metric and split, each with its seed; ``None`` when
+    nobody can tell which seed the final value stands for (``seeds_ambiguous``).
+
+    The ledger holds one entry per seed (the ``metrics.json`` value, else the last logged one). Values of
+    different seeds are all kept, never relabelled. A final value without a seed belongs to the only
+    logged seed, or summarizes several (then the logged values count). ``run.json`` naming one seed while
+    the log names others is a contradiction. Unknown-seed values count only when no seed is known."""
     seeds = set(run.seeds.values())
     fallback = next(iter(seeds)) if len(seeds) == 1 else None
     final: list[tuple[LedgerEntry, int | None]] = []
@@ -85,21 +91,17 @@ def _run_observations(
         group = final if Path(entry.source.file).name == "metrics.json" else logged
         group.append((entry, entry.seed if entry.seed is not None else fallback))
 
-    if len(final) == 1 and logged:
-        entry, seed = final[0]
-        known = {s for _, s in logged if s is not None}
-        if len(known) <= 1:
-            return [(entry, next(iter(known), seed))]
-        if seed not in known:
-            # A single unmatched final value summarizes the run, not an extra seed.
-            return [(e, s) for e, s in logged if s is not None]
-
-    if final:
-        final_seeds = {s for _, s in final}
-        chosen = final + [(e, s) for e, s in logged if s is not None and s not in final_seeds]
-    else:
-        chosen = logged
-    return [(e, s) for e, s in chosen if s is not None] or chosen
+    known_logged = [(e, s) for e, s in logged if s is not None]
+    logged_seeds = {s for _, s in known_logged}
+    known_final = [(e, s) for e, s in final if s is not None]
+    if known_final:
+        final_seeds = {s for _, s in known_final}
+        if fallback is not None and final_seeds == {fallback} and logged_seeds - final_seeds:
+            return None
+        return known_final + [(e, s) for e, s in known_logged if s not in final_seeds]
+    if final and len(logged_seeds) == 1:
+        return [(final[0][0], next(iter(logged_seeds)))]
+    return known_logged or final or logged
 
 
 def collect_evidence(ws: Workspace, point: ResearchPoint, request: EvidenceRequest) -> ExperimentEvidence:
@@ -235,6 +237,7 @@ def collect_evidence(ws: Workspace, point: ResearchPoint, request: EvidenceReque
 
     used: dict[str, bool] = {}
     reasons: dict[str, str | None] = {}
+    resolved_values: dict[str, list[tuple[LedgerEntry, int | None]]] = {}
     for arm in _ARMS:
         seen_sha: dict[str, str] = {}
         for key in sorted(arms[arm]):
@@ -249,6 +252,10 @@ def collect_evidence(ws: Workspace, point: ResearchPoint, request: EvidenceReque
                 reason = "not_finite"
             elif run.content_sha256 and run.content_sha256 in seen_sha:
                 reason = "duplicate_files"
+            elif (found := _run_observations(run, entries)) is None:
+                reason = "seeds_ambiguous"
+            else:
+                resolved_values[key] = found
             if run.content_sha256:
                 seen_sha.setdefault(run.content_sha256, key)
             used[key] = reason is None
@@ -262,7 +269,7 @@ def collect_evidence(ws: Workspace, point: ResearchPoint, request: EvidenceReque
         for key in sorted(arms[arm]):
             if not used[key]:
                 continue
-            for entry, seed in _run_observations(named_runs[key], selected[key]):
+            for entry, seed in resolved_values[key]:
                 if entry.unit is None:
                     missing_unit = True
                 else:

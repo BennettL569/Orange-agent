@@ -25,6 +25,7 @@ from orange_core.errors import ValidationFailed
 from orange_core.points.model import (
     CardConclusion,
     DimensionScore,
+    ExperimentEvidence,
     JudgeScore,
     ReasoningReview,
     ResearchPoint,
@@ -407,6 +408,8 @@ def classify_verification(
     if e == 0:
         # a refuted hypothesis rejects for every evidence kind (design §6)
         rejected.append("evidence_refuted")
+        if reasoning_refuted(reasoning_reviews):
+            rejected.append("reasoning_refuted")  # stands on its own when the evidence is voided
     elif kind is EvidenceType.EXPERIMENT:
         if e is None:
             inconclusive.append("missing_evidence")
@@ -526,23 +529,27 @@ def build_conclusion(
 
     1. novelty refuted (refuted_by or N = 0), ethics block, status ``rejected``, N < 2 or F < 2
        → not recommended (next: archive / rethink); within ``rejected``, a refuted experiment
-       (E = 0, or valid recorded evidence with E = 0) gives ``evidence_refuted``. Voided evidence
-       gives ``evidence_void`` (next: record_evidence) unless every review from at least two model
-       families failed;
+       (E = 0, or valid recorded evidence with E = 0) gives ``evidence_refuted``. Invalid evidence
+       gives the reason of rule 3b unless every review from at least two model families failed, which
+       gives ``reasoning_refuted``;
     2. status ``below_bar`` → not recommended (next: retarget);
     2b. valid recorded evidence with E = 0 → not recommended, ``experiment_refutes`` (next:
        review_evidence);
     3. no current scores: legacy rubric → doable with gaps (next: rescore); never scored → not
        assessed yet (next: verify / wait for the verification / score);
-    3b. recorded experiment evidence with gaps → doable with gaps: invalid (a used run was voided)
-       → ``evidence_void`` (next: record_evidence); valid with E < 3 → ``experiment_inconclusive``
+    3b. recorded experiment evidence with gaps → doable with gaps: a used run was voided
+       → ``evidence_void`` (next: record_evidence); the hypothesis or method changed since →
+       ``evidence_card_changed`` (next: record_evidence_again); valid with E < 3 → ``experiment_inconclusive``
        (next: strengthen_experiment); valid with E ≥ 3 but the rigor checklist not all true →
        ``rigor_incomplete`` (next: complete_rigor);
     4. status ``inconclusive`` → doable with gaps (next: retry, or switch to reasoning verification;
        after a reasoning verification: retry or archive);
     5. with venue verdicts: the best target ``meets`` → recommend if the composite ≥ 60 and no
        dimension needs human review (else doable with gaps); best ``borderline`` → doable with gaps
-       (next: close the first gap for that target); otherwise not recommended (next: retarget);
+       (next: close the first gap for that target); otherwise not recommended (next: retarget).
+       Verdicts made before the current evidence (``point.outdated_verdicts``) do not count; when they
+       are all there is, or the others reach no target → doable with gaps, ``verdict_outdated``
+       (next: assess_again);
     6. without verdicts: composite ≥ 60 → recommend; ≥ 40 → doable with gaps (next: strengthen the
        weakest dimension); below → not recommended.
     """
@@ -551,6 +558,12 @@ def build_conclusion(
         step = "none" if point.negative_memory or result.value is Conclusion.NOT_RECOMMENDED else "restore"
         result = result.model_copy(update={"next_step_key": f"points.next_step.{step}"})
     return result
+
+
+def _invalid_evidence(value: Conclusion, evidence: ExperimentEvidence) -> CardConclusion:
+    if evidence.void_runs:
+        return _conclusion(value, "evidence_void", "record_evidence", {"runs": ", ".join(evidence.void_runs)})
+    return _conclusion(value, "evidence_card_changed", "record_evidence_again", {})
 
 
 def _judge(
@@ -587,8 +600,8 @@ def _judge(
         ):
             return _conclusion(not_rec, "evidence_refuted", "archive", {})
         if ev is not None and not ev.valid and not reasoning_refuted(point.reasoning_reviews):
-            return _conclusion(not_rec, "evidence_void", "record_evidence", {"runs": ", ".join(ev.void_runs)})
-        if point.evidence_type is EvidenceType.REASONING:
+            return _invalid_evidence(not_rec, ev)
+        if point.evidence_type is EvidenceType.REASONING or reasoning_refuted(point.reasoning_reviews):
             return _conclusion(not_rec, "reasoning_refuted", "archive", {})
         return _conclusion(not_rec, "rejected", "archive", {})
     if n is not None and n < _MIN_N:
@@ -620,7 +633,7 @@ def _judge(
     # 3b. recorded experiment evidence with gaps (design §7), all "doable with gaps"
     if ev is not None:
         if not ev.valid:
-            return _conclusion(gaps, "evidence_void", "record_evidence", {"runs": ", ".join(ev.void_runs)})
+            return _invalid_evidence(gaps, ev)
         if ev.e_score < 3:
             return _conclusion(
                 gaps,
@@ -642,7 +655,10 @@ def _judge(
     weakest_code = weakest.value if weakest is not None else None
 
     # 5. venue verdicts
-    best = best_verdict(verdicts, primary_target)
+    outdated = [v for v in verdicts if v.target_id in point.outdated_verdicts]
+    best = best_verdict([v for v in verdicts if v not in outdated], primary_target)
+    if outdated and (best is None or best.level not in (VerdictLevel.MEETS, VerdictLevel.BORDERLINE)):
+        return _conclusion(gaps, "verdict_outdated", "assess_again", {"id": point.id})
     if best is not None:
         target = best.target_id
         if best.level is VerdictLevel.MEETS:

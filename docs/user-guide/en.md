@@ -1110,18 +1110,24 @@ The evidence score E follows fixed rules (no model is called):
 | 2 | Right direction, but fewer than 3 seeds, or the advantage is within the variation between seeds |
 | 3 | At least 3 different seeds per side and a consistent advantage |
 | 4 | As 3, plus at least one ablation or robustness run |
-| 5 | As 4, plus statistical significance (p < 0.05; at least 6 paired seeds, or 4 per side unpaired) |
+| 5 | As 4, plus statistical significance (p < 0.05; at least 6 pairs with the same seeds or, with different seeds, for example 4 and 4 or 3 and 5) |
 
 Note:
 
-- A run must belong to the point, not be void, and have finished successfully: set `exit_code` in `run.json`, otherwise
-  its status is unknown and it does not count.
+- A run must belong to the point, not be void, and have finished successfully: set `exit_code` (or `status`) in
+  `run.json`, otherwise its status is unknown and it does not count.
 - Orange uses the final value in `metrics.json` when available for a seed and counts each run once per seed.
+- If `run.json` names one seed but the logged values belong to others, Orange does not guess: the run does not count.
+  Name the seed of each value and import the run again.
 - The rigor checklist (R) is **your statement**; Orange cannot check it. With any item failed or unanswered, the point
   is not experiment-verified.
 - Some tiers need E >= 4 (CCF-A, for example), so E = 3 is `Below` for them.
 - After recording, Orange assesses the venues again in the background (not with `venues.assess_on_select = false`).
 - Voiding a used run later (`orange run mark … void`) invalidates the evidence; record it again.
+- Changing the hypothesis or the method invalidates the evidence too, because the runs tested the old claim. If they
+  still apply, record the evidence again.
+- When the evidence changes, earlier venue verdicts are marked "made before the current evidence". They support no
+  recommendation until the target is assessed again.
 - Recording again replaces the evidence (the event log keeps the history). A read-only workspace can only preview.
 
 ## 9. The inbox

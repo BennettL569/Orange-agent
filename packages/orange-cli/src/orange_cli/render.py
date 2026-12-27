@@ -383,6 +383,7 @@ def _venue_table(point: Mapping[str, Any], targets: Mapping[str, Any] | None = N
     table.add_column(msg("cli.col.confidence"))
     table.add_column("±", justify="right")
     primary = point.get("primary_venue") or point.get("primary_target")
+    outdated = {s(t) for t in _items(point.get("outdated_verdicts"))}
     for target in ids:
         score = num(composites.get(target))
         name = Text(target + (" ★" if target == primary else ""), style="bold" if target == primary else "")
@@ -399,10 +400,13 @@ def _venue_table(point: Mapping[str, Any], targets: Mapping[str, Any] | None = N
             confidence.append(" ≈", style="yellow")
         if stale:
             confidence.append(" ⚠", style="yellow")
+        verdict = Text(verdict_label(level), style=VERDICT_STYLE.get(str(level), ""))
+        if target in outdated:
+            verdict.append(" †", style="yellow")
         table.add_row(
             name,
             shown,
-            Text(verdict_label(level), style=VERDICT_STYLE.get(str(level), "")),
+            verdict,
             msg("venues.matrix.gaps", count=len(gaps)),
             confidence,
             fmt_num(fit.get("disagreement")),
@@ -412,12 +416,15 @@ def _venue_table(point: Mapping[str, Any], targets: Mapping[str, Any] | None = N
 
 def _venue_notes(point: Mapping[str, Any], targets: Mapping[str, Any] | None = None) -> list[Text]:
     """Footnotes of the venue matrix: ``≈`` low-confidence estimate (no public review data to
-    calibrate the target, plan §5.4 item 5) and ``⚠`` profile data that had expired when the verdict
+    calibrate the target, plan §5.4 item 5), ``†`` verdict made before the current evidence, and ``⚠`` profile data that had expired when the verdict
     was made (§5.21), with the fields."""
     fits = [f for f in _items(point.get("venue_fit")) if isinstance(f, dict)]
     lines: list[Text] = []
     if any(_fit_flags(f, targets)[0] for f in fits):
         lines.append(Text("≈ " + msg("venues.confidence.low_estimate"), style="dim"))
+    outdated = {s(t) for t in _items(point.get("outdated_verdicts"))}
+    if any(s(f.get("target_id")) in outdated for f in fits):
+        lines.append(Text("† " + msg("points.view.verdict_outdated"), style="yellow"))
     for fit in fits:
         stale = _fit_flags(fit, targets)[1]
         if stale:
@@ -557,6 +564,8 @@ def evidence_block(evidence: Mapping[str, Any]) -> RenderableType:
     void = _items(evidence.get("void_runs"))
     if void:
         parts.append(Text(msg("points.evidence.void", runs=", ".join(map(str, void))), style="red"))
+    if evidence.get("card_changed"):
+        parts.append(Text(msg("points.evidence.card_changed"), style="red"))
     return Group(*parts)
 
 

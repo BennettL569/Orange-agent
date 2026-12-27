@@ -253,7 +253,8 @@ Workspace infrastructure (details in `docs/dev/WORKSPACE.md`):
   `paper.*` → papers; `reference.*` → references (`library.json` stays authoritative,
   `docs/dev/REFERENCES.md` §5); `dataset.*` → datasets.
 * `point.evidence_recorded {evidence}` stores the user's experiment evidence; the points reducer derives E, rigor and
-  the evidence type from it after every event that could overwrite them, and invalidates it on `run.marked` void
+  the evidence type from it after every event that could overwrite them, and invalidates it on `run.marked` void or
+  when the hypothesis or method changes; verdicts made before it are listed in `outdated_verdicts`
   (`docs/dev/EVIDENCE.md`).
 
 ## 5. AgentRuntime contract (`orange_core/runtime_api.py`)
@@ -440,7 +441,7 @@ inside `data` survive (the payload schemas accept both).
 | GET/PATCH `/workspaces/{ws}/points/{pid}` | detail / edit (`revision` required) |
 | POST `/workspaces/{ws}/points/{pid}/confirm` | `{revision?, patch?}`: confirm a card draft (`draft` → `unverified`, `confirm_draft`; open draft questions cancelled; queued at once with `verify_mode = "auto"`); not a draft → 409 `point.invalid_transition`; `patch` with a field that is not editable → 422 |
 | POST `/workspaces/{ws}/points/{pid}/{action}` | `verify, select, start_work, advance_stage, complete, archive, restore, purge, pin, unpin, pause, resume`; `verify` only queues (`enqueue` / `request_verify` / `retry`, or `recheck` of a verified / below_bar / rejected point flagged `stale`; else `details.reason = not_stale`); `start_work {stage?}` selected → in_progress; `advance_stage {stage, reason?}` (back needs a reason: `stage_backward_needs_reason`; `stage_missing`, `stage_unchanged`); `select {revision, direction_confirmed, primary_venue}` answers the point plus `fine_assessment: {target, planned, reason}` (what the `AutoAssessor` does next: `planned`, else `disabled`, `no_primary_venue`, `venue_not_found`, `tier_target`, `legacy_scores`, `not_scored`, `up_to_date`, `already_running`, `unavailable`); `purge {confirm: true}` archived only (no confirm → 422 `point.purge_not_confirmed`), 204; `resume` of a point paused by its own budget while that budget is used up → 409 `budget.point_exhausted` |
-| POST `/workspaces/{ws}/points/{pid}/evidence` | `{revision?, metric, split?, better, method, baseline, ablation?, rigor?, rigor_notes?, dry_run?}`: experiment evidence from imported runs (`docs/dev/EVIDENCE.md`); `point.evidence_recorded`; `dry_run` writes nothing; refusals 422 `point.evidence_runs_refused` / `point.evidence_split_ambiguous` / `point.evidence_metric_unknown`, 409 `point.evidence_refused` |
+| POST `/workspaces/{ws}/points/{pid}/evidence` | `{revision?, metric, split?, better, method, baseline, ablation?, rigor?, rigor_notes?, dry_run?}`: experiment evidence from imported runs (`docs/dev/EVIDENCE.md`); `point.evidence_recorded`; `dry_run` writes nothing and answers with the `revision` it was computed from (send it to record exactly that); refusals 422 `point.evidence_runs_refused` / `point.evidence_split_ambiguous` / `point.evidence_metric_unknown`, 409 `point.evidence_refused` |
 | POST `/workspaces/{ws}/points/{pid}/scores/{dimension}/review` | `{revision?, value?, note}`: settle a score flagged `needs_human_review` (keep the mean or set 0–5); `point.score_reviewed`; refusals 409 `point.score_review_refused` (`not_scored`, `not_flagged`, `legacy_scores`) |
 | POST `/workspaces/{ws}/points/{pid}/sync` | import edits of the generated `point.md` |
 | POST `/workspaces/{ws}/points:verify` | batch verify `{ids, depth?}` → `verify` job (route lives with the job routes) |

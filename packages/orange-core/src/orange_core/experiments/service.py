@@ -392,7 +392,9 @@ class ExperimentService:
         expected_revision: int | None = None,
         actor: Actor | None = None,
     ) -> RunSummary:
-        """Mark a run ``for_paper`` / ``void`` / ``none``. ``void`` is final (:class:`RunVoidFinal`)."""
+        """Mark a run ``for_paper`` / ``void`` / ``none``. ``void`` is final (:class:`RunVoidFinal`) and
+        invalidates the experiment evidence that used the run, so the conclusions of the affected
+        research points are updated in the same transaction."""
         try:
             new = RunMark(mark)
         except ValueError:
@@ -414,6 +416,10 @@ class ExperimentService:
             if new is RunMark.VOID and text is None:
                 raise RunVoidReasonRequired("say why the run is void", details={"run": run.id})
             self.ws.commit(self._marked_event(run, new, text, actor))
+            if new is RunMark.VOID:
+                from orange_core.points.service import PointService  # points reads experiments too
+
+                PointService(self.ws).refresh_conclusions()
             return self.get_run(run.id)
 
     @staticmethod

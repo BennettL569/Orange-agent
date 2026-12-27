@@ -416,8 +416,10 @@ def evidence_lines(evidence: ExperimentEvidence, locale: str) -> list[str]:
     """
     r = _R(locale)
     out = [f"## {r('points.evidence.title')}", ""]
-    if not evidence.valid:
+    if evidence.void_runs:
         out += [r("points.evidence.void", runs=", ".join(_cell(v) for v in evidence.void_runs)), ""]
+    if evidence.card_changed:
+        out += [r("points.evidence.card_changed"), ""]
     if evidence.recorded_by is not None:
         out += [
             r(
@@ -679,8 +681,11 @@ def _render_venue_md(r: _R, point: ResearchPoint, composites: Mapping[str, float
         if v is None:
             out.append(f"| {_cell(tid)}{primary} |{score} {r('points.view.not_assessed')} | — | — | — |")
             continue
+        verdict = r(f"points.verdict.{v.level.value}")
+        if tid in point.outdated_verdicts:
+            verdict += f" ({r('points.view.outdated')})"
         out.append(
-            f"| {_cell(tid)}{primary} |{score} {r(f'points.verdict.{v.level.value}')} | {len(v.gaps)} | "
+            f"| {_cell(tid)}{primary} |{score} {verdict} | {len(v.gaps)} | "
             f"{r(f'points.confidence.{v.confidence.value}')} | ±{_num(v.disagreement)} |"
         )
     out.append("")
@@ -692,6 +697,8 @@ def _render_venue_md(r: _R, point: ResearchPoint, composites: Mapping[str, float
 
     for v in point.venue_fit:
         out += [f"## {_cell(v.target_id)}", ""]
+        if v.target_id in point.outdated_verdicts:
+            out += [f"> {r('points.view.verdict_outdated')}", ""]
         flags = flag_lines(v, r.locale)
         if flags:
             out += [f"> {_cell(line)}" for line in flags] + [""]

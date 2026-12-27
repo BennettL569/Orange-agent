@@ -155,6 +155,7 @@
   "explore.reason.venue_assessment_failed": "期刊/会议适配评估失败",
   "explore.reason.mve_fallback_reasoning": "按推理验证（Orange 不运行实验；如需实验验证，请导入你自己跑出的结果并记录证据）",
   "explore.reason.evidence_run_void": "验证期间，用作证据的运行被作废",
+  "explore.reason.evidence_card_changed": "验证期间假设或方法被修改，原来的证据不再适用",
   "explore.scrubbed_reference": "[已删除未经核实的引用]",
   "explore.phase.outlining": "拟定大纲",
   "explore.phase.drafting": "撰写章节",

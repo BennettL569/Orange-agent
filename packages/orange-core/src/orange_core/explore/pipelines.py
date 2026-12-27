@@ -1469,16 +1469,21 @@ def _load_point(s: ExploreServices, pid: str) -> dict[str, Any] | None:
         "ethics_block": p.ethics_block,
         # recorded experiment evidence (design §6); absent in snapshots recorded before it existed,
         # so replays of those runs keep their step sequence
-        "experiment_evidence": (
-            {
-                "e_score": evidence.e_score,
-                "seeds": evidence.seeds,
-                "passes": evidence.passes,
-                "rigor_passed": all(evidence.rigor.get(item) is True for item in RigorItem),
-            }
-            if (evidence := p.experiment_evidence) is not None and evidence.valid
-            else None
-        ),
+        "experiment_evidence": _evidence_snapshot(p),
+    }
+
+
+def _evidence_snapshot(p: Any) -> dict[str, Any] | None:
+    """What a verification needs of the point's valid evidence (``None`` without any)."""
+    evidence = p.experiment_evidence
+    if evidence is None or not evidence.valid:
+        return None
+    return {
+        "e_score": evidence.e_score,
+        "seeds": evidence.seeds,
+        "passes": evidence.passes,
+        "rigor_passed": all(evidence.rigor.get(item) is True for item in RigorItem),
+        "compared": evidence.compared,
     }
 
 
@@ -1689,6 +1694,17 @@ def _owned_elsewhere(s: ExploreServices, point: Any, job_id: str) -> str | None:
 
 
 def _begin_verification(s: ExploreServices, pid: str, job_id: str, idem: str) -> dict[str, Any]:
+    """Take the point for this job and, in the same transaction, the evidence the verification uses:
+    evidence cannot be recorded while a point is ``verifying``, so nothing falls in between."""
+    with s.workspace.transaction():
+        result = _begin_verification_locked(s, pid, job_id, idem)
+        if "error" not in result:
+            p = s.points.get(pid)
+            result |= {"evidence": _evidence_snapshot(p), "evidence_stamp": _evidence_stamp(p)}
+        return result
+
+
+def _begin_verification_locked(s: ExploreServices, pid: str, job_id: str, idem: str) -> dict[str, Any]:
     p = s.points.get(pid)
     if p.status is PointStatus.QUEUED:
         try:
@@ -1866,18 +1882,23 @@ def _finish_point_locked(s: ExploreServices, pid: str, payload: dict[str, Any]) 
         if kind == "experiment"
         else evidence is not None and not evidence.valid
     )
+    stamp = payload.get("evidence_stamp")  # absent in payloads recorded before it existed
+    evidence_changed = unusable if stamp is None else _evidence_stamp(p) != stamp
     if unusable:
+        gone = "evidence_run_void"
+        if evidence is not None and evidence.card_changed and not evidence.void_runs:
+            gone = "evidence_card_changed"
         if kind == "experiment":
             evidence_type = None
         parts = (reason or "").split(",")
         codes = set(parts) - {"mve_fallback_reasoning"}
         if outcome == PointStatus.REJECTED.value:
             if codes == {"evidence_refuted"}:
-                outcome, reason = PointStatus.INCONCLUSIVE.value, "evidence_run_void"
+                outcome, reason = PointStatus.INCONCLUSIVE.value, gone
             elif "evidence_refuted" in codes:
                 reason = ",".join(part for part in parts if part != "evidence_refuted")
         elif kind == "experiment":
-            outcome, reason = PointStatus.INCONCLUSIVE.value, "evidence_run_void"
+            outcome, reason = PointStatus.INCONCLUSIVE.value, gone
     if p.status is PointStatus.VERIFYING:
         s.points.finish_verification(
             pid,
@@ -1886,7 +1907,8 @@ def _finish_point_locked(s: ExploreServices, pid: str, payload: dict[str, Any]) 
             scores=payload.get("scores") or None,
             reasoning_reviews=payload.get("reviews") or None,
             refuted_by=payload.get("refuted_by"),
-            verdicts=payload.get("verdicts") or None,
+            # verdicts made with evidence that has changed since are not worth keeping
+            verdicts=None if evidence_changed else payload.get("verdicts") or None,
             upgrade_experiment=payload.get("upgrade") or None,
             reason=reason,
             actor=Actor.agent("verifier"),
@@ -2697,6 +2719,8 @@ async def _verify_point(run: _Run, pid: str, tag: str) -> str:
     began = await run.step(f"{tag}:begin", _begin_verification, s, pid, run.job_id, run.idem(tag, "begin"))
     if began.get("error"):
         return "skipped"
+    if "evidence" in began:  # absent in steps recorded before the snapshot moved here
+        snap = {**snap, "experiment_evidence": began["evidence"], "evidence_stamp": began["evidence_stamp"]}
     try:
         return await _verify_body(run, pid, snap, st, tag)
     except Exception as exc:
@@ -2858,6 +2882,7 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
     else:
         scores_now.pop("E", None)
     passes = bool(ev_snap is not None and ev_snap["passes"])
+    compared = ev_snap if ev_snap is not None and ev_snap.get("compared", True) else None
 
     # reasoning verification by >= 2 model families (3 for deep); passing evidence replaces it
     verifiers: list[dict[str, Any]] = []
@@ -2992,9 +3017,10 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
             "scores": scores_now,
             "closest_work": [_work_ref(by_key[c["key"]], c["differences"]) for c in screen["closest"]]
             or snap["closest"],
-            "evidence_type": "experiment" if ev_snap is not None else "reasoning",
-            "seeds": ev_snap["seeds"] if ev_snap is not None else None,
-            "rigor_passed": ev_snap["rigor_passed"] if ev_snap is not None else None,
+            # the same rule as ``assessment_evidence``: only a comparison counts as an experiment
+            "evidence_type": "experiment" if compared is not None else "reasoning",
+            "seeds": compared["seeds"] if compared is not None else None,
+            "rigor_passed": compared["rigor_passed"] if compared is not None else None,
         }
         extra = [m["model"] for m in panel] if depth == "deep" else []
         from orange_core.shared_types import VenueVerdict
@@ -3079,6 +3105,7 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
             "search_queries": expanded,
             "idem": run.idem(tag, "finish"),
             "evidence_type": evidence_kind.value,
+            "evidence_stamp": snap.get("evidence_stamp"),
         },
     )
     if finished.get("outcome") != outcome.value:
@@ -3630,12 +3657,15 @@ def _rescore_check(s: ExploreServices, pid: str) -> str | None:
 
 def _record_rescore(s: ExploreServices, pid: str, scores: dict[str, Any], idem: str) -> dict[str, Any]:
     """Record the new scores under the current rubric. The evidence-strength score (E) and the rigor
-    checklist come from experiments, not from the panel: they are carried over unchanged."""
-    p = s.points.get(pid)
-    carried = dict(scores)
-    if Dimension.E in p.scores and "E" not in carried:
-        carried["E"] = p.scores[Dimension.E].model_dump(mode="json")
-    s.points.record_scores(pid, carried, RUBRIC_VERSION, actor=Actor.agent("judge"), idem=idem)
+    checklist come from experiments, not from the panel: the reducer derives E from recorded evidence,
+    and an E without such evidence (older logs) is carried over unchanged. Read and written in one
+    transaction, so evidence recorded or voided meanwhile counts."""
+    with s.workspace.transaction():
+        p = s.points.get(pid)
+        carried = dict(scores)
+        if p.experiment_evidence is None and Dimension.E in p.scores and "E" not in carried:
+            carried["E"] = p.scores[Dimension.E].model_dump(mode="json")
+        s.points.record_scores(pid, carried, RUBRIC_VERSION, actor=Actor.agent("judge"), idem=idem)
     return {"rubric_version": RUBRIC_VERSION}
 
 
@@ -3817,11 +3847,13 @@ def _assess_point_like(point: Any) -> dict[str, Any]:
 
 
 def _evidence_stamp(point: Any) -> str:
-    """``recorded_seq:void_count`` of the point's evidence (``""`` without evidence, design §7): a
-    recording or a void during an assess job changes it, so the job does not record its verdicts over
-    newer ones."""
+    """``recorded_seq:void_count`` of the point's evidence, plus ``:card`` once the claim changed (``""``
+    without evidence, design §7): a recording, a void or such an edit during a job changes it, so the
+    job does not record its verdicts over newer ones."""
     evidence = point.experiment_evidence
-    return f"{evidence.recorded_seq}:{len(evidence.void_runs)}" if evidence is not None else ""
+    if evidence is None:
+        return ""
+    return f"{evidence.recorded_seq}:{len(evidence.void_runs)}" + (":card" if evidence.card_changed else "")
 
 
 def _assess_record_idem(job_id: str, attempt: int, tag: str, target: str) -> str:
@@ -3893,11 +3925,12 @@ def _record_assessed(
     ``evidence_stamp``: what :func:`_assess_load` saw (``None`` = do not check, for snapshots recorded
     before the stamp existed); when the point's stamp differs, nothing is recorded and the target's
     outcome is ``skipped:evidence_changed`` (design §7)."""
-    if not s.points.exists(pid):
-        return {"recorded": False}
-    if evidence_stamp is not None and _evidence_stamp(s.points.get(pid)) != evidence_stamp:
-        return {"recorded": False, "reason": "evidence_changed"}
-    s.points.record_venue_verdicts(pid, [verdict], actor=Actor.agent("venue_assessor"), idem=idem)
+    with s.workspace.transaction():  # the comparison and the recording see the same, current state
+        if not s.points.exists(pid):
+            return {"recorded": False}
+        if evidence_stamp is not None and _evidence_stamp(s.points.get(pid)) != evidence_stamp:
+            return {"recorded": False, "reason": "evidence_changed"}
+        s.points.record_venue_verdicts(pid, [verdict], actor=Actor.agent("venue_assessor"), idem=idem)
     return {"recorded": True}
 
 

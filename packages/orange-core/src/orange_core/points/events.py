@@ -70,6 +70,7 @@ from orange_core.points.model import (
     ScoreReview,
     Transition,
 )
+from orange_core.points.scoring import reasoning_verified
 from orange_core.points.states import PRE_VERIFICATION_STATUSES, PointStatus, Stage
 from orange_core.shared_types import Dimension, EvidenceType, RigorItem, VenueVerdict
 
@@ -271,9 +272,11 @@ def _status(value: Any, default: PointStatus | None = None) -> PointStatus | Non
 
 
 def _evidence_fallback(point: ResearchPoint) -> None:
-    """Only an EXPERIMENT evidence kind falls back: to REASONING when reviews exist, else None."""
+    """Only an EXPERIMENT evidence kind falls back: to REASONING when the reasoning reviews verified the
+    point (two or more model families, all passed), else None."""
     if point.evidence_type is EvidenceType.EXPERIMENT:
-        point.evidence_type = EvidenceType.REASONING if point.reasoning_reviews else None
+        verified = reasoning_verified(point.reasoning_reviews)
+        point.evidence_type = EvidenceType.REASONING if verified else None
 
 
 def _apply_evidence(point: ResearchPoint) -> None:
@@ -289,7 +292,9 @@ def _apply_evidence(point: ResearchPoint) -> None:
         point.rigor = dict(evidence.rigor)
         if any(dim is not Dimension.E for dim in point.scores):
             point.scores[Dimension.E] = DimensionScore(
-                value=float(evidence.e_score), evidence=evidence.used_run_ids
+                value=float(evidence.e_score),
+                # without a usable run the score still cites what was looked at
+                evidence=evidence.used_run_ids or [run.run_id for run in evidence.runs],
             )
         else:
             point.scores.pop(Dimension.E, None)
@@ -301,6 +306,30 @@ def _apply_evidence(point: ResearchPoint) -> None:
         point.scores.pop(Dimension.E, None)
         point.rigor = {}
         _evidence_fallback(point)
+
+
+def _outdate_verdicts(point: ResearchPoint) -> None:
+    """The evidence changed: every stored verdict was made before it (cleared per target by a new one)."""
+    point.outdated_verdicts = [v.target_id for v in point.venue_fit]
+
+
+def _invalidate_evidence(point: ResearchPoint, reason: str) -> None:
+    """Common tail after recorded evidence became invalid (``void_runs`` / ``card_changed`` are set)."""
+    _apply_evidence(point)
+    _outdate_verdicts(point)
+    status = point.archived_from if point.status is PointStatus.ARCHIVED else point.status
+    if status not in PRE_VERIFICATION_STATUSES:
+        point.flags.stale = True
+        if reason not in point.flags.stale_reasons:
+            point.flags.stale_reasons.append(reason)
+
+
+#: Fields that state the claim the experiment tested: another text means another claim.
+_CLAIM_FIELDS = ("hypothesis", "method")
+
+
+def _claim(point: ResearchPoint) -> tuple[str, ...]:
+    return tuple(" ".join(getattr(point, name).split()) for name in _CLAIM_FIELDS)
 
 
 # --------------------------------------------------------------------------------------------
@@ -362,6 +391,7 @@ def _on_updated(state: PointsState, event: Event) -> None:
     if not isinstance(patch, dict):
         _skip(event, "patch is not an object")
         return
+    claim = _claim(point)
     for name, value in patch.items():
         if name not in PATCHABLE_FIELDS:
             continue
@@ -369,7 +399,13 @@ def _on_updated(state: PointsState, event: Event) -> None:
             _assign(point, name, copy.deepcopy(value))  # validated: an invalid value is not applied
         except ValidationError as exc:
             _skip(event, exc)
-    _apply_evidence(point)
+    evidence = point.experiment_evidence
+    # filling an empty field completes the claim; any other new text replaces it
+    if evidence is not None and any(old and old != new for old, new in zip(claim, _claim(point), strict=True)):
+        evidence.card_changed = True
+        _invalidate_evidence(point, "evidence_card_changed")
+    else:
+        _apply_evidence(point)
     _bump(state, point, event)
 
 
@@ -455,6 +491,8 @@ def _on_venue_assessed(state: PointsState, event: Event) -> None:
     for verdict in [*point.venue_fit, *new]:
         current[verdict.target_id] = verdict
     point.venue_fit = list(current.values())
+    fresh = {verdict.target_id for verdict in new}
+    point.outdated_verdicts = [target for target in point.outdated_verdicts if target not in fresh]
     _bump(state, point, event)
 
 
@@ -602,7 +640,7 @@ def _on_evidence_recorded(state: PointsState, event: Event) -> None:
     data = {
         k: v
         for k, v in raw.items()
-        if k not in ("recorded_by", "recorded_at", "recorded_seq", "void_runs")
+        if k not in ("recorded_by", "recorded_at", "recorded_seq", "void_runs", "card_changed")
     }
     try:
         evidence = ExperimentEvidence.model_validate(data)
@@ -612,12 +650,13 @@ def _on_evidence_recorded(state: PointsState, event: Event) -> None:
     point.experiment_evidence = evidence.model_copy(
         update={"recorded_by": event.actor, "recorded_at": event.ts, "recorded_seq": event.seq}
     )
-    reasons = [r for r in point.flags.stale_reasons if r != "evidence_run_void"]
+    reasons = [r for r in point.flags.stale_reasons if r not in ("evidence_run_void", "evidence_card_changed")]
     if len(reasons) != len(point.flags.stale_reasons):
         point.flags.stale_reasons = reasons
         if not reasons:
             point.flags.stale = False
     _apply_evidence(point)
+    _outdate_verdicts(point)
     _bump(state, point, event)
 
 
@@ -690,12 +729,7 @@ def _on_run_voided(state: PointsState, event: Event) -> None:
         if evidence is None or rid not in evidence.used_run_ids or rid in evidence.void_runs:
             continue
         evidence.void_runs.append(rid)
-        _apply_evidence(point)
-        status = point.archived_from if point.status is PointStatus.ARCHIVED else point.status
-        if status not in PRE_VERIFICATION_STATUSES:
-            point.flags.stale = True
-            if "evidence_run_void" not in point.flags.stale_reasons:
-                point.flags.stale_reasons.append("evidence_run_void")
+        _invalidate_evidence(point, "evidence_run_void")
         _changed(state, point.id, event)
 
 
