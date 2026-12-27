@@ -581,16 +581,38 @@ describe('literature APIs (GET /apis: usage and rate-limit status)', () => {
     expect(within(unpaywall).getByText(/Uses me@example\.edu/)).toBeTruthy();
     expect(within(unpaywall).getByText(/Today: 0 \/ 100,000 requests/)).toBeTruthy();
 
-    // Semantic Scholar: off, its terms shown; the switch turns it on
+    // Semantic Scholar: off, its terms shown; optional key shows neutral "No key (optional)", not green "Configured"
     const s2 = within(section).getByTestId('api-semantic_scholar');
     expect(within(s2).getByText('Off')).toBeTruthy();
+    expect(within(s2).getByText('No key (optional)')).toBeTruthy();
+    expect(within(s2).queryByText('Configured')).toBeNull();
+    expect(within(s2).queryByTestId('api-not-in-project-sources')).toBeNull();
     expect(within(s2).getByText(/non-commercial use only/)).toBeTruthy();
+    // Crossref (no key, takes mailto) keeps its Configured badge unchanged
+    expect(within(within(section).getByTestId('api-crossref')).getByText('Configured')).toBeTruthy();
+    const configRequestsBefore = requestsTo(backend, 'GET', /\/config$/).length;
     const toggle = within(s2).getByRole('checkbox', { name: 'Use Semantic Scholar' }) as HTMLInputElement;
     expect(toggle.checked).toBe(false);
     await user.click(toggle);
     expect(await screen.findByText('Semantic Scholar turned on.')).toBeTruthy();
     expect(requestsTo(backend, 'POST', /^\/apis$/)[0]?.body).toEqual({ id: 'semantic_scholar', kind: 'semantic_scholar', enabled: true });
     await waitFor(() => expect((within(within(section).getByTestId('api-semantic_scholar')).getByRole('checkbox') as HTMLInputElement).checked).toBe(true));
+    // Still no key stored: neutral "No key (optional)", NOT green "Configured"; and warns it is missing from project sources without an extra config request
+    const s2On = within(section).getByTestId('api-semantic_scholar');
+    expect(within(s2On).getByText('No key (optional)')).toBeTruthy();
+    expect(within(s2On).queryByText('Configured')).toBeNull();
+    expect(within(s2On).getByTestId('api-not-in-project-sources').textContent).toMatch(/not in this project's literature sources/i);
+    expect(requestsTo(backend, 'GET', /\/config$/).length).toBe(configRequestsBefore);
+    // Saving a key switches the badge to "API key stored"
+    await user.click(within(s2On).getByRole('button', { name: 'Configure Semantic Scholar' }));
+    await user.type(within(s2On).getByLabelText('API key'), 'fake-s2-key');
+    await user.click(within(s2On).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(within(within(section).getByTestId('api-semantic_scholar')).getByText('API key stored')).toBeTruthy());
+    expect(within(within(section).getByTestId('api-semantic_scholar')).queryByText('No key (optional)')).toBeNull();
+    // Adding semantic_scholar to this project's literature sources clears the notice
+    const litSection = screen.getByRole('region', { name: 'Literature sources' });
+    await user.click(within(litSection).getByRole('checkbox', { name: /^Semantic Scholar/ }));
+    await waitFor(() => expect(within(within(section).getByTestId('api-semantic_scholar')).queryByTestId('api-not-in-project-sources')).toBeNull());
 
     // every row has a test button; services without a key or an e-mail have nothing to configure
     const arxiv = within(section).getByTestId('api-arxiv');

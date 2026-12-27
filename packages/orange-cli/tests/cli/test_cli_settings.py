@@ -351,6 +351,41 @@ def test_model_routing_prints_warnings(server: FakeServer, lang: str) -> None:
     assert f"{t('models.role.explorer.name', lang)}: {t('models.pin.exact', lang)}" not in out
 
 
+@pytest.mark.parametrize("lang", LOCALES)
+def test_model_routing_deduplicates_equal_warnings(server: FakeServer, lang: str) -> None:
+    note = {"code": "models.pin.unknown", "ref": "relay:typo", "details": {"requested": "relay:typo"}}
+    server.json(
+        "GET",
+        "/models/routing",
+        {
+            "roles": [
+                {"role": "orchestrator", "model": "relay:typo", "source": "app", "fallbacks": [], "warnings": [note]},
+                {"role": "explorer", "model": "relay:typo", "source": "app", "fallbacks": [], "warnings": [note]},
+                {"role": "writer", "model": "relay:typo", "source": "app", "fallbacks": [], "warnings": [note]},
+                {
+                    "role": "reviewer",
+                    "model": "relay:other",
+                    "source": "app",
+                    "fallbacks": [],
+                    "warnings": [
+                        {"code": "models.pin.unknown", "ref": "relay:other", "details": {"requested": "relay:other"}}
+                    ],
+                },
+            ],
+            "providers": [],
+        },
+    )
+    result = run_cli(["model", "routing", "--lang", lang], env={"COLUMNS": "240"})
+    assert result.exit_code == 0, result.output
+    out = result.output
+    same_text = t("models.pin.unknown", lang, requested="relay:typo")
+    other_text = t("models.pin.unknown", lang, requested="relay:other")
+    grouped_roles = ", ".join(t(f"models.role.{r}.name", lang) for r in ("orchestrator", "explorer", "writer"))
+    assert out.count(same_text) == 1
+    assert f"{grouped_roles}: {same_text}" in out
+    assert f"{t('models.role.reviewer.name', lang)}: {other_text}" in out
+
+
 def test_model_set_prints_warnings_for_the_role(bare_server: FakeServer) -> None:
     bare_server.json(
         "PUT",
@@ -534,6 +569,83 @@ def test_provider_list_policy_lines(bare_server: FakeServer, lang: str) -> None:
     assert t("models.data_policy.local_inference", lang) in out
     # a provider that is no longer local has no policy line; nor does one without a policy
     assert "local-gone:" not in out and "no-policy:" not in out
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_provider_list_distinguishes_checked_unknown_and_unpaid_only(
+    bare_server: FakeServer, lang: str
+) -> None:
+    items = [
+        {
+            "id": "never-checked",
+            "label": "Never Checked",
+            "kind": "openai-compatible",
+            "region": "intl",
+            "key_present": False,
+            "enabled": True,
+            "configured": False,
+            "data_policy": {
+                "basis": "vendor_policy",
+                "training_use": "unknown",
+                "source_url": "https://unchecked.example/terms",
+                "checked_at": None,
+            },
+        },
+        {
+            "id": "checked-silent",
+            "label": "Checked Silent",
+            "kind": "openai-compatible",
+            "region": "cn",
+            "key_present": False,
+            "enabled": True,
+            "configured": False,
+            "data_policy": {
+                "basis": "vendor_policy",
+                "training_use": "unknown",
+                "source_url": "https://silent.example/privacy",
+                "checked_at": "2026-12-27",
+            },
+        },
+        {
+            "id": "google-like",
+            "label": "Google Like",
+            "kind": "gemini",
+            "region": "intl",
+            "key_present": False,
+            "enabled": True,
+            "configured": False,
+            "data_policy": {
+                "basis": "vendor_policy",
+                "training_use": "unpaid_only",
+                "source_url": "https://free-only.example/terms",
+                "checked_at": "2026-12-27",
+            },
+        },
+    ]
+    bare_server.json("GET", "/providers", {"items": items})
+    table = run_cli(["provider", "list", "--lang", lang], env={"COLUMNS": "240"})
+    assert table.exit_code == 0, table.output
+    assert t("models.training_use.unknown", lang) in table.output
+    assert t("models.training_use.not_stated", lang) in table.output
+    assert t("models.training_use.unpaid_only", lang) in table.output
+
+    with_policy = run_cli(["provider", "list", "--policy", "--lang", lang], env={"COLUMNS": "240"})
+    assert with_policy.exit_code == 0, with_policy.output
+    assert (
+        f"never-checked: {t('models.training_use.unknown', lang)}; "
+        f"{t('models.data_policy.unchecked', lang, source='https://unchecked.example/terms')}"
+        in with_policy.output
+    )
+    assert (
+        f"checked-silent: {t('models.training_use.not_stated', lang)}; "
+        f"{t('models.data_policy.checked', lang, date='2026-12-27', source='https://silent.example/privacy')}"
+        in with_policy.output
+    )
+    assert (
+        f"google-like: {t('models.training_use.unpaid_only', lang)}; "
+        f"{t('models.data_policy.checked', lang, date='2026-12-27', source='https://free-only.example/terms')}"
+        in with_policy.output
+    )
 
     route = bare_server.json("POST", "/providers", {**PROVIDERS[0], "id": "ds"})
     result = run_cli(

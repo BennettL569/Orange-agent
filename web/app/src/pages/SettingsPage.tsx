@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { useParams } from 'react-router';
 import {
   TARGET_PRIORITIES,
@@ -45,6 +46,7 @@ import {
   useVenues,
 } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
+import { qk } from '../api/keys';
 import { useToast } from '../components/Toasts';
 import { Badge, Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, Section, TONE_CLASSES, useErrorText, type Tone } from '../components/ui';
 import { SUPPORTED_LOCALES, type Locale } from '../i18n/catalogs';
@@ -149,7 +151,7 @@ export function SettingsPage() {
           <ResearchSettings ws={ws} />
           <RoutingSettings ws={ws} onOpenProviderPrices={(id) => setFocusProvider({ id, seq: Date.now() })} />
           <ProviderSettings ws={ws} focusProvider={focusProvider} />
-          <ApiSettings />
+          <ApiSettings ws={ws} />
           <LiteratureSettings ws={ws} />
           <ComputeSettings ws={ws} />
           <PrivacySettings ws={ws} />
@@ -1275,9 +1277,12 @@ const API_GROUPS = ['source', 'helper', 'other'] as const;
 
 /** Literature services (search sources and identifier helpers) and other APIs, each with today's usage,
  * its rate-limit / back-off status, an on/off switch and a test button (`GET /apis`, refreshed every 30 s). */
-function ApiSettings() {
+function ApiSettings({ ws }: { ws?: WorkspaceId }) {
   const { t } = useT();
   const apis = useApis();
+  // Read the project's literature sources only when already fetched by the page; never issue a new request.
+  const projectConfig = useQuery<ProjectConfig>({ queryKey: qk.config(ws ?? ''), enabled: false });
+  const projectSources = projectConfig.data?.literature?.sources;
   const rows = [...(apis.data ?? [])];
   for (const extra of EXTRA_APIS) if (!rows.some((a) => a.kind === extra.kind || a.id === extra.id)) rows.push(extra);
 
@@ -1298,7 +1303,7 @@ function ApiSettings() {
               <ul className="divide-y divide-stone-100 dark:divide-stone-800">
                 {items.map((a) => (
                   <li key={a.id} className="py-3" data-testid={`api-${a.id}`}>
-                    <ApiRow api={a} />
+                    <ApiRow api={a} projectSources={projectSources} />
                   </li>
                 ))}
               </ul>
@@ -1352,7 +1357,7 @@ function ApiStatusLine({ api, status }: { api: ApiInfo; status: ApiRateStatus })
   );
 }
 
-function ApiRow({ api }: { api: ApiInfo }) {
+function ApiRow({ api, projectSources }: { api: ApiInfo; projectSources?: string[] }) {
   const { t, label } = useT();
   const save = useSaveApi();
   const test = useTestApi();
@@ -1365,6 +1370,7 @@ function ApiRow({ api }: { api: ApiInfo }) {
   const name = api.label ?? api.id;
   const takesKey = api.accepts_key ?? true;
   const takesMailto = api.accepts_mailto ?? false;
+  const optionalKey = Boolean(api.key_optional);
   const isLiterature = Boolean(api.role);
 
   const submit = (e: FormEvent) => {
@@ -1398,9 +1404,19 @@ function ApiRow({ api }: { api: ApiInfo }) {
     <div>
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium">{name}</span>
-        {(takesKey || takesMailto) &&
-          (api.configured ? <Badge tone="success">{t('web.settings.apis.configured')}</Badge> : <Badge>{t('web.settings.apis.not_configured')}</Badge>)}
-        {takesKey && api.key_present && <Badge tone="success">{label('models.status.key_present')}</Badge>}
+        {optionalKey ? (
+          api.key_present ? (
+            <Badge tone="success">{label('models.status.key_present')}</Badge>
+          ) : (
+            <Badge>{t('web.settings.apis.no_key_optional')}</Badge>
+          )
+        ) : (
+          <>
+            {(takesKey || takesMailto) &&
+              (api.configured ? <Badge tone="success">{t('web.settings.apis.configured')}</Badge> : <Badge>{t('web.settings.apis.not_configured')}</Badge>)}
+            {takesKey && api.key_present && <Badge tone="success">{label('models.status.key_present')}</Badge>}
+          </>
+        )}
         {api.mailto_required && !(api.mailto_effective ?? api.mailto) && <Badge tone="warning">{t('web.settings.apis.needs_mailto')}</Badge>}
         {api.mailto && <span className="muted font-mono text-xs">{api.mailto}</span>}
         {!api.mailto && api.mailto_effective && (
@@ -1445,6 +1461,11 @@ function ApiRow({ api }: { api: ApiInfo }) {
         </span>
       </div>
       {api.rate_limit && <ApiStatusLine api={api} status={api.rate_limit} />}
+      {api.kind === 'semantic_scholar' && api.enabled && projectSources && !projectSources.includes('semantic_scholar') && (
+        <p className="mt-1 max-w-prose text-xs text-amber-800 dark:text-amber-200" data-testid="api-not-in-project-sources">
+          {t('web.settings.apis.not_in_project_sources')}
+        </p>
+      )}
       {api.terms && <p className="mt-1 max-w-prose text-xs text-amber-800 dark:text-amber-200">{label([`literature.api_status.${api.kind}_terms`, 'web.settings.apis.terms_fallback'])}</p>}
       {editing && (
         <form onSubmit={submit} className="mt-3 grid gap-x-3 sm:grid-cols-[1fr_1fr_auto] sm:items-start" autoComplete="off">

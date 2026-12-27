@@ -6,16 +6,11 @@ Shared by the writing package (:mod:`orange_core.papers.pack`: which of them are
 
 from __future__ import annotations
 
-import re
-
-from orange_core.literature.identifiers import make_key, parse_identifier, parse_key
+from orange_core.literature.identifiers import make_key, parse_identifier, parse_key, quoted_keys
 from orange_core.literature.library import LibraryEntry
 from orange_core.points.model import ResearchPoint
 
 __all__ = ["canonical_key", "entry_keys", "point_work_keys"]
-
-#: A work key quoted in score evidence (``doi:10.1/x``, ``arxiv:1706.03762``, ``pmid:…``, ``openreview:…`` …).
-KEY_RE = re.compile(r"\b(?:doi|arxiv|openalex|dblp|pmid|openreview):[^\s\]\)\[,;]+", re.IGNORECASE)
 
 
 def canonical_key(raw: str) -> str | None:
@@ -45,8 +40,8 @@ def point_work_keys(point: ResearchPoint) -> dict[str, str]:
         add(point.refuted_by.key, point.refuted_by.title)
     for score in point.scores.values():
         for item in score.evidence:
-            for match in KEY_RE.findall(item):
-                add(match)
+            for _start, _end, quoted in quoted_keys(item):
+                add(quoted)
     if point.user_inputs is not None:
         for paper in point.user_inputs.papers:
             parsed = parse_identifier(paper)

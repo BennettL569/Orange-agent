@@ -1150,6 +1150,12 @@ All notable changes to Orange are listed here. The format follows
 
 ### Changed
 
+- **Data-use notes of the built-in model providers were read on the vendors' own pages** (2026-12-27) instead of
+  "Not checked": Kimi, Model Studio, Zhipu, MiniMax, Volcengine Ark, SiliconFlow, OpenRouter, xAI and Mistral, each with
+  the page and a quote. "Checked, but the policy does not say" and "used on the free tier, not when you pay" (Google)
+  are labels of their own. The notes are for information only and do not hold for relays.
+- **A literature service whose key is optional says so** ("No key (optional)") instead of a green "Configured", and
+  Semantic Scholar tells you when it is on but not among the project's sources.
 - A refuted hypothesis (E = 0) now rejects a point for every evidence kind. A verdict that stops at "borderline" for
   want of an experiment says so and what to do.
 - **A refused CCF download is no longer hidden**: the CLI, the web and `orange init --download-ccf` say that the
@@ -1378,6 +1384,18 @@ All notable changes to Orange are listed here. The format follows
 
 ### Fixed
 
+- **Citations in Chinese text.** The check for invented citations ran on through `）`, `；`, `，` and the text after
+  them: it deleted sentences from scan reports and reviews, called retrieved papers unverified and dropped evidence
+  that cited them. A work key now ends where it ends, also with parentheses in its DOI, and a retrieved paper is
+  recognised however the model writes it (`arXiv:2607.00768v2`).
+- **The field scan of a direction written in Chinese asks for English search terms** even when the text contains a few
+  English words. It used to search with those words alone (data-set and tool names) and found nothing about the topic.
+- Texts in Chinese, Japanese and Korean are asked for with “ ” quotes: a straight quote ended the JSON string early and
+  the rest of the sentence was lost.
+- **A model call that timed out is not repeated unchanged.** The retry has twice the time and starts with the role's
+  next fallback model.
+- `orange model routing` no longer calls a relay's own models unknown, and prints equal notes once.
+- `critique.md` prints a judge's reason once instead of under each of the five scores, and reasons are cut later.
 - **Relay usage counts against the budgets.** Relay models used to be recorded at 0, so no limit applied. They are now
   charged at the vendor's price times the multiplier, or at the price you entered, and a configured remote model or
   fallback without a known price is refused before any token is spent (`budget.price_unknown`).

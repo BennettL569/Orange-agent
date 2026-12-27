@@ -18,7 +18,7 @@
 #   docs_url             vendor documentation
 #   models_dev_provider  models.dev provider id, or {cn, intl} when the catalog differs per region; null = none
 #   default_family       model family assumed for unknown model ids of this vendor (routing diversity checks)
-#   data_policy          {basis, training_use: unknown | no | yes | opt_out, retention, source_url, checked_at, note}
+#   data_policy          {basis, training_use: unknown | no | yes | opt_out | unpaid_only, retention, source_url, checked_at, note}
 #                        basis: vendor_policy (default) | local_inference.
 #                        vendor_policy: facts are only recorded after reading the cited page on `checked_at`;
 #                        everything else stays `unknown` with a link to check.
@@ -94,11 +94,11 @@ presets:
     models_dev_provider: google
     default_family: gemini
     data_policy:
-      training_use: "yes"
+      training_use: unpaid_only
       retention: "Paid Services: prompts and responses are logged for a limited period, only to detect policy violations (no duration stated)."
       source_url: "https://aistudio.google.com/docs/terms"
-      checked_at: "2026-11-27"
-      note: "Unpaid Services (free tier): submitted content and responses are used to provide, improve and develop Google products. Paid Services: prompts and responses are not used to improve products."
+      checked_at: "2026-12-27"
+      note: "\"When you use Unpaid Services, including, for example, Google AI Studio and the unpaid quota on Gemini API, Google uses the content you submit to the Services and any generated responses to provide, improve, and develop Google products and services and machine learning technologies\" (human reviewers may read it). \"When you use Paid Services, including, for example, the paid quota of the Gemini API, Google doesn't use your prompts ... or responses to improve our products\". In the EEA, Switzerland and the UK, the Paid Services data-use terms apply to free use too."
 
   - id: deepseek
     label: {en: DeepSeek, zh: 深度求索 DeepSeek}
@@ -121,8 +121,8 @@ presets:
       training_use: unknown
       retention: null
       source_url: "https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html"
-      checked_at: "2026-11-27"
-      note: "The (consumer) privacy policy lists training models on User Input, with a right to opt out, and keeps data for as long as the account exists; it does not separately address API / open-platform usage. Check the open-platform terms."
+      checked_at: "2026-12-27"
+      note: "Read the privacy policy: allows training on user input with \"the right to opt-out of using your Personal Data for training our models or optimizing our technologies\", but does not name API traffic specifically; end-user data of apps built on the open platform \"are not covered by this privacy policy\"."
 
   - id: moonshot
     label: {en: Moonshot AI (Kimi), zh: 月之暗面 Kimi}
@@ -136,17 +136,17 @@ presets:
       status: verified
       source_url: "https://platform.kimi.com/docs/guide/start-using-kimi-api"
       checked_at: "2026-11-27"
-      note: "cn from platform.kimi.com, intl from https://platform.kimi.ai/docs/guide/start-using-kimi-api"
+      note: "Open-platform (API) agreement: \"您授予我们一项免费的使用权，以在法律允许的范围内将您输入输出之内容及反馈用于模型服务优化。\" It names no way to object; the general user agreement it refers to (https://platform.kimi.com/docs/agreement/userservice) says to contact Moonshot if you do not want your content used for model training. Mainland China; no retention period stated."
     key_env: MOONSHOT_API_KEY
     docs_url: "https://platform.kimi.com/docs/guide/start-using-kimi-api"
     models_dev_provider: {cn: moonshotai-cn, intl: moonshotai}
     default_family: kimi
     data_policy:
-      training_use: unknown
+      training_use: opt_out
       retention: null
-      source_url: "https://platform.kimi.com/docs/guide/start-using-kimi-api"
-      checked_at: null
-      note: null
+      source_url: "https://platform.kimi.com/docs/agreement/modeluse"
+      checked_at: "2026-12-27"
+      note: "Open-platform (API) agreement: \"您授予我们一项免费的使用权，以在法律允许的范围内将您输入输出之内容及反馈用于模型服务优化。\" It names no way to object; the general user agreement it refers to (https://platform.kimi.com/docs/agreement/userservice) says to contact Moonshot if you do not want your content used for model training. Mainland China; no retention period stated."
 
   - id: dashscope
     label: {en: Alibaba Cloud Model Studio (Qwen), zh: 阿里云百炼（通义千问）}
@@ -168,11 +168,11 @@ presets:
     models_dev_provider: {cn: alibaba-cn, intl: alibaba}
     default_family: qwen
     data_policy:
-      training_use: unknown
+      training_use: "no"
       retention: null
-      source_url: "https://www.alibabacloud.com/help/en/model-studio/"
-      checked_at: null
-      note: null
+      source_url: "https://help.aliyun.com/zh/model-studio/privacy-notice"
+      checked_at: "2026-12-27"
+      note: "\"阿里云严格保护数据隐私，绝不会将您的数据用于模型训练。\" (Mainland China Model Studio; states call data are stored per applicable law without a numeric retention period. The page is a summary and does not mention third-party models offered on the platform.)"
 
   - id: zai
     label: {en: Zhipu GLM (BigModel / Z.ai), zh: 智谱 GLM（BigModel / Z.ai）}
@@ -192,11 +192,11 @@ presets:
     models_dev_provider: {cn: zhipuai, intl: zai}
     default_family: glm
     data_policy:
-      training_use: unknown
+      training_use: "no"
       retention: null
-      source_url: "https://docs.z.ai/guides/overview/quick-start"
-      checked_at: null
-      note: null
+      source_url: "https://docs.bigmodel.cn/cn/terms/privacy-policy"
+      checked_at: "2026-12-27"
+      note: "\"除法律法规另有规定、为您提供本服务所必需，未经您的单独同意，大模型开放平台原则上不会将您的数据用于模型训练或优化。\" (Mainland China open platform; no specific API payload retention period stated.)"
 
   - id: minimax
     label: {en: MiniMax, zh: MiniMax 稀宇科技}
@@ -218,11 +218,11 @@ presets:
     models_dev_provider: {cn: minimax-cn, intl: minimax}
     default_family: minimax
     data_policy:
-      training_use: unknown
+      training_use: opt_out
       retention: null
-      source_url: "https://platform.minimax.io/docs/guides/quickstart"
-      checked_at: null
-      note: null
+      source_url: "https://platform.minimax.cn/protocol/privacy-policy"
+      checked_at: "2026-12-27"
+      note: "\"在经安全加密技术处理、去标识化且无法重新识别特定个人的前提下，我们可能会将输入内容、输出内容、行为信息进行分析和用于模型训练，以不断调整优化模型效果和产品体验。如您不同意前述授权使用，您可以通过第九条约定的联系方式向我们撤回授权。\" (Mainland China open platform; no specific API payload retention period stated.)"
 
   - id: volcengine
     label: {en: Volcengine Ark (Doubao), zh: 火山方舟（豆包）}
@@ -242,11 +242,11 @@ presets:
     models_dev_provider: volcengine
     default_family: doubao
     data_policy:
-      training_use: unknown
+      training_use: "no"
       retention: null
-      source_url: "https://docs.volcengine.com/docs/82379/1330626"
-      checked_at: null
-      note: null
+      source_url: "https://ark.volcengine.com/region:cn-beijing/docs/volcengine-ark-platform-terms"
+      checked_at: "2026-12-27"
+      note: "\"未经您的单独同意，火山引擎不会存储和使用您的数据来训练或优化模型。\" (Mainland China Ark platform; separate opt-in agreements such as Coding/Agent Plan 个人版 or invitation tests allow training. Third-party models on Ark also follow their own provider's terms.)"
 
   - id: siliconflow
     label: {en: SiliconFlow, zh: 硅基流动 SiliconFlow}
@@ -260,17 +260,17 @@ presets:
       status: verified
       source_url: "https://docs.siliconflow.cn/cn/userguide/quickstart"
       checked_at: "2026-11-27"
-      note: "intl from https://docs.siliconflow.com/en/userguide/quickstart"
+      note: "\"无论您是否开启增强诊断，我们均不会将您的业务数据用于任何大模型的预训练、微调或其他模型训练用途。\" (Business data includes API inputs and outputs. Beijing SiliconFlow, mainland China site.)"
     key_env: SILICONFLOW_API_KEY
     docs_url: "https://docs.siliconflow.cn/cn/userguide/quickstart"
     models_dev_provider: {cn: siliconflow-cn, intl: siliconflow}
     default_family: null
     data_policy:
-      training_use: unknown
-      retention: null
-      source_url: "https://docs.siliconflow.cn/cn/userguide/quickstart"
-      checked_at: null
-      note: null
+      training_use: "no"
+      retention: "API business data are not stored long-term by default (destroyed from computing nodes after inference); up to 30 days if opt-in Enhanced Diagnostics is enabled."
+      source_url: "https://docs.siliconflow.cn/docs/legals/privacy-policy"
+      checked_at: "2026-12-27"
+      note: "\"无论您是否开启增强诊断，我们均不会将您的业务数据用于任何大模型的预训练、微调或其他模型训练用途。\" (Business data includes API inputs and outputs. Beijing SiliconFlow, mainland China site.)"
 
   - id: openrouter
     label: {en: OpenRouter, zh: OpenRouter}
@@ -292,9 +292,9 @@ presets:
     data_policy:
       training_use: unknown
       retention: null
-      source_url: "https://openrouter.ai/docs/quickstart"
-      checked_at: null
-      note: "Requests are forwarded to third-party model hosts whose own policies apply."
+      source_url: "https://openrouter.ai/docs/guides/privacy/provider-logging"
+      checked_at: "2026-12-27"
+      note: "OpenRouter itself: \"OpenRouter does not use your Inputs or Outputs for model training.\" (https://openrouter.ai/privacy) The model providers it forwards to have their own policies: \"If you opt out of training in your account settings, OpenRouter will not route to providers that train.\" The page does not state the default of that setting."
 
   - id: xai
     label: {en: xAI (Grok), zh: xAI（Grok）}
@@ -314,11 +314,11 @@ presets:
     models_dev_provider: xai
     default_family: grok
     data_policy:
-      training_use: unknown
-      retention: null
-      source_url: "https://docs.x.ai/docs/api-reference"
-      checked_at: null
-      note: null
+      training_use: "no"
+      retention: "By default, API requests and responses are stored (encrypted at rest) for 30 days for abuse/misuse auditing and then automatically deleted; ZDR is available."
+      source_url: "https://docs.grok.com/developers/faq/security"
+      checked_at: "2026-12-27"
+      note: "\"SpaceXSI never trains on your API inputs or outputs without your explicit permission.\" (xAI's API docs/terms now operate under SpaceXSI / docs.grok.com.)"
 
   - id: mistral
     label: {en: Mistral AI, zh: Mistral AI}
@@ -338,11 +338,11 @@ presets:
     models_dev_provider: mistral
     default_family: mistral
     data_policy:
-      training_use: unknown
-      retention: null
-      source_url: "https://docs.mistral.ai/api/"
-      checked_at: null
-      note: null
+      training_use: opt_out
+      retention: "API inputs and outputs are kept for 30 rolling days to monitor abuse by default (unless ZDR is activated); Agents and Fine-Tuning APIs retain longer."
+      source_url: "https://legal.mistral.ai/terms/privacy-policy/"
+      checked_at: "2026-12-27"
+      note: "\"Your Input and Output, subject to your opt-out.\" / \"Except for specific APIs, we keep your Input and Output for the period necessary to generate the Output and then for thirty (30) rolling days to monitor abuse (unless zero data retention is activated).\" (API opt-out toggle is in Admin → Privacy; Labs/Preview models cannot be opted out. The pages do not state outright that the setting starts switched on for paid API accounts.)"
 
   - id: ollama
     label: {en: Ollama (local), zh: Ollama（本地）}

@@ -669,6 +669,42 @@ async def test_a_reviewer_call_is_never_served_by_the_writers_family(workspace: 
     assert out["error"]["code"] == "models.same_family" and out["model"] == "demo:deepseek-demo-1", out
 
 
+async def test_a_call_that_timed_out_is_retried_with_more_time_and_the_next_model(
+    workspace: Workspace, tmp_path: Path
+) -> None:
+    from orange_core.explore.demo import build_demo_runtime
+    from orange_core.explore.pipelines import LlmSpec, _llm_step
+    from orange_core.papers.review_schemas import MethodsReviewDraft
+    from orange_core.papers.reviewing import reviewer_vars
+    from orange_core.runtime_api import AgentTimeout
+
+    class SlowOnce:
+        def __init__(self) -> None:
+            self.inner, self.calls = build_demo_runtime(), []
+
+        async def run(self, call: Any) -> Any:
+            self.calls.append(call)
+            if len(self.calls) == 1:
+                raise AgentTimeout("timed out")
+            return await self.inner.run(call)
+
+        def describe(self) -> dict[str, Any]:
+            return self.inner.describe()
+
+    _services0, _pid, st, _job = _reviewable(workspace, tmp_path)
+    variables = reviewer_vars(st, {}, {"numbered": "L1| Our method beats every baseline."})["methods"]
+    spec = LlmSpec(role="methods_reviewer", prompt_id="methods_reviewer.review", vars=variables,
+                   output_type=MethodsReviewDraft, stage="review", idem="J1:a0:r0:methods")  # fmt: skip
+    for fallbacks in ({"methods_reviewer": ["demo:deepseek-demo-2", "demo:qwen-demo-1"]}, {"methods_reviewer": []}):
+        slow = SlowOnce()
+        out = await _llm_step(_routed(workspace, {}, fallbacks=fallbacks, runtime=slow), spec)
+        first, second = slow.calls
+        assert out.get("output") and second.timeout_s == 2 * first.timeout_s
+        chain = [first.model, *first.fallback_models]
+        expected = chain[1:] or chain  # without a fallback the same model gets the longer time
+        assert [second.model, *second.fallback_models] == expected
+
+
 @pytest.mark.parametrize("kind", ["write", "review"])
 async def test_paper_jobs_reject_unpriced_fallback_before_work(
     kind: str, workspace: Workspace, tmp_path: Path,

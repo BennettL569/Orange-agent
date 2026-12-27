@@ -102,6 +102,33 @@ def test_scrub_keys_replaces_only_unknown_keys() -> None:
     assert "doi:10.9999" not in screened["rationale"] and discarded == ["doi:10.9999/made.up"]
 
 
+def test_scrub_keys_in_chinese_text_keeps_the_text_and_the_known_keys() -> None:
+    known = {"arxiv:2607.12229", "doi:10.1137/23m1549079", "doi:10.1016/s0893-6080(05)80131-5"}
+    text = (
+        "已有工作（arxiv:2607.12229）表明查询难度差异极大；理论界见doi:10.1137/23m1549079，但仍靠经验试错。"
+        "另见 arXiv:2607.12229v2、doi:10.1016/S0893-6080(05)80131-5。编造的（doi:10.9999/fake）也要删掉。"
+    )
+    clean, removed = scrub_keys(text, known, marker="[x]")
+    assert clean == text.replace("doi:10.9999/fake", "[x]")
+    assert removed == ["doi:10.9999/fake"]
+    # a key right behind a Chinese character is a key too
+    assert scrub_keys("见arxiv:9999.99999。", known, marker="[x]") == ("见[x]。", ["arxiv:9999.99999"])
+
+
+def test_known_keys_are_recognised_however_they_are_written() -> None:
+    known = {"arxiv:2607.12229", "doi:10.1/real"}
+    out = {
+        "n_score": 1,
+        "refuted_by": "arXiv:2607.12229v1",
+        "closest": [{"key": "arXiv:2607.12229", "differences": {}}, {"key": "doi:10.1/real", "differences": {}}],
+        "rationale": "r",
+    }
+    clean, discarded = sanitize_screen(out, known)
+    assert clean["refuted_by"] == "arxiv:2607.12229" and clean["n_score"] == 0
+    assert [c["key"] for c in clean["closest"]] == ["arxiv:2607.12229", "doi:10.1/real"]
+    assert discarded == []
+
+
 def test_ucb_score() -> None:
     assert ucb_score(None, 1, 0, 0.0) == 0.0
     assert ucb_score(60.0, 1, 0, 0.5) == pytest.approx(0.6 + 0.5 * math.sqrt(math.log(2)))
@@ -126,6 +153,18 @@ def test_build_scores_caps_novelty_and_filters_evidence() -> None:
     assert _build_scores(judgements[:2], n_cap=None, allowed=set()) is None  # < 3 judges
     same_family = [{**j, "family": "gpt"} for j in judgements]
     assert _build_scores(same_family, n_cap=None, allowed=set()) is None
+
+
+def test_evidence_that_cites_a_known_work_in_chinese_is_kept() -> None:
+    def judge(model: str, family: str) -> dict[str, Any]:
+        out = {d: {"value": 3, "evidence": ["卡片：假设"]} for d in "SFVC"}
+        out["N"] = {"value": 3, "evidence": ["最近的工作（arxiv:2607.00768）是算法，不是诊断", "见（arxiv:9999.99999）"]}
+        return {"output": {**out, "rationale": "r"}, "model": model, "family": family, "prompt_ref": "p"}
+
+    judged = [judge("a:gpt-x", "gpt"), judge("b:claude-x", "claude"), judge("c:qwen-x", "qwen")]
+    scores = _build_scores(judged, n_cap=3, allowed={"arxiv:2607.00768"})
+    assert scores is not None
+    assert scores["N"]["evidence"] == ["最近的工作（arxiv:2607.00768）是算法，不是诊断"]
 
 
 def test_tier_weight_profile() -> None:

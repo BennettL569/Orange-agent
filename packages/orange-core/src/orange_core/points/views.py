@@ -571,6 +571,16 @@ def _render_evidence_md(r: _R, point: ResearchPoint) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
+def _overall_rationales(point: ResearchPoint) -> dict[tuple[str, str], str]:
+    """``{(model, family): rationale}`` of the judges that gave one reason for all their scores: the panel's
+    calls do, and repeating it under every dimension buries what differs."""
+    said: dict[tuple[str, str], list[str]] = {}
+    for score in point.scores.values():
+        for judge in score.judges:
+            said.setdefault((judge.model, judge.family), []).append(judge.rationale)
+    return {who: texts[0] for who, texts in said.items() if len(texts) > 1 and texts[0] and len(set(texts)) == 1}
+
+
 def _render_critique_md(r: _R, point: ResearchPoint) -> str:
     out = [_header(point, "critique.md"), _notice(r, point, editable=False), ""]
     out += [f"# {r('points.view.title.critique', id=point.id, title=_cell(point.title))}", ""]
@@ -594,6 +604,9 @@ def _render_critique_md(r: _R, point: ResearchPoint) -> str:
     if point.risks:
         out += [f"## {r('points.view.heading.risks')}", ""] + [f"- {_cell(x)}" for x in point.risks] + [""]
     out += [f"## {r('points.view.heading.judges')}", ""]
+    overall = _overall_rationales(point)
+    if overall:
+        out += [f"- `{model}` ({family}): {_cell(text)}" for (model, family), text in overall.items()] + [""]
     any_judge = False
     for dim in (*PRE_DIMENSIONS, Dimension.E):
         score = point.scores.get(dim)
@@ -604,7 +617,9 @@ def _render_critique_md(r: _R, point: ResearchPoint) -> str:
         out.append(f"### {r(f'points.dimension.{dim.value}')} (±{_num(score.disagreement)}){flag}")
         out.append("")
         for judge in score.judges:
-            out.append(f"- `{judge.model}` ({judge.family}) {_num(judge.value)}: {_cell(judge.rationale)}")
+            said = (judge.model, judge.family) in overall or not judge.rationale
+            reason = "" if said else f": {_cell(judge.rationale)}"
+            out.append(f"- `{judge.model}` ({judge.family}) {_num(judge.value)}{reason}")
         out.append("")
         reviewed = _human_review_line(r, score)
         if reviewed is not None:

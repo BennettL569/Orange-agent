@@ -209,6 +209,27 @@ async def test_a_zh_direction_scan_runs_the_scout_and_sends_no_cjk(workspace: Wo
     assert not any(contains_cjk(q) for q in sent), sent
 
 
+@pytest.mark.parametrize(
+    ("text", "asks"),
+    [
+        # English data-set names in a Chinese direction do not describe its topic
+        ("标签延迟条件下的数据流概念漂移检测。数据：Electricity、INSECTS、Airlines 和合成流 SEA、Agrawal。", True),
+        ("Concept drift detection in data streams with delayed labels（标签延迟）.", False),
+    ],
+)
+async def test_a_mainly_chinese_direction_asks_the_scout(workspace: Workspace, text: str, asks: bool) -> None:
+    workspace = _zh(workspace)
+    svc = FakeLiteratureService()
+    s = make_demo_services(workspace, runtime=build_demo_runtime(), literature=svc)
+    s.direction.set_text(text, expected_revision=0, actor=Actor.user())
+    job = s.jobs.create("scan", {}, actor=Actor.user())
+    ctx = RecordingJobContext(s, job.id)
+    assert (await scan_pipeline(ctx, s, ScanParams(job_id=job.id))).outcome == "done"
+    assert ("scan:terms" in ctx.steps) is asks
+    sent = [q for source in svc.corpus_sources.values() for q in source.queries]
+    assert sent and not any(contains_cjk(q) for q in sent), sent
+
+
 async def test_a_zh_direction_scan_survives_a_failing_scout(
     workspace: Workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:

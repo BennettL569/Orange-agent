@@ -10,6 +10,7 @@ from orange_core.literature.identifiers import (
     arxiv_id_from_doi,
     canonical_key,
     make_key,
+    match_key,
     normalize_arxiv_id,
     normalize_dblp_key,
     normalize_doi,
@@ -19,6 +20,7 @@ from orange_core.literature.identifiers import (
     normalize_pmid,
     parse_identifier,
     parse_key,
+    quoted_keys,
     split_arxiv_version,
 )
 
@@ -276,3 +278,40 @@ def test_keys_and_precedence_of_pmid_and_openreview() -> None:
     assert canonical_key(pmid="32015507", openreview="gbxhesw4UH") == "pmid:32015507"
     assert canonical_key(openreview="gbxhesw4UH") == "openreview:gbxhesw4UH"
     assert canonical_key(doi="10.48550/arXiv.1706.03762", pmid="1") == "arxiv:1706.03762"
+
+
+KNOWN = {"doi:10.1016/s0893-6080(05)80131-5", "arxiv:2607.00768", "openreview:TCkshxuQ7u", "doi:10.1000/real"}
+
+
+@pytest.mark.parametrize(
+    ("text", "keys"),
+    [
+        ("（arxiv:2607.00768）表明低选择率下会失效；见 doi:10.1000/real，另见", ["arxiv:2607.00768", "doi:10.1000/real"]),
+        ("已有工作arxiv:2607.00768、openreview:TCkshxuQ7u。", ["arxiv:2607.00768", "openreview:TCkshxuQ7u"]),
+        ("(doi:10.1016/S0893-6080(05)80131-5)", ["doi:10.1016/s0893-6080(05)80131-5"]),
+        ("[arXiv:2607.00768v2](https://a.b)", ["arxiv:2607.00768"]),
+        ("**openreview:TCkshxuQ7u**, `doi:10.1000/real`.", ["openreview:TCkshxuQ7u", "doi:10.1000/real"]),
+        ("doi:10.1000/real;arxiv:2607.00768,x", ["doi:10.1000/real", "arxiv:2607.00768"]),
+        # a longer key is another work, not the known one
+        ("arxiv:2607.007681 doi:10.1000/real.v2 doi:10.1000/real-x", ["arxiv:2607.007681", "doi:10.1000/real.v2", "doi:10.1000/real-x"]),
+        ("doi:10.9999/x(05)1) doi:10.9999/y(见) doi:10.9999/z.", ["doi:10.9999/x(05)1", "doi:10.9999/y", "doi:10.9999/z"]),
+        ("arxiv: 见正文 doi:) none", []),
+    ],
+)  # fmt: skip
+def test_quoted_keys(text: str, keys: list[str]) -> None:
+    assert [key for _start, _end, key in quoted_keys(text, KNOWN)] == keys
+
+
+@given(st.text(alphabet="doiarxv:10./(),;[]）。，中 2607.00768", max_size=80))
+def test_quoted_keys_are_ordered_ascii_spans(text: str) -> None:
+    pos = 0
+    for start, end, key in quoted_keys(text, {"arxiv:2607.00768"}):
+        assert pos <= start < end <= len(text)
+        assert text[start:end].isascii() and ":" in text[start:end] and key
+        pos = end
+
+
+def test_match_key() -> None:
+    assert match_key("arXiv:2607.00768v3", KNOWN) == "arxiv:2607.00768"
+    assert match_key("doi:10.48550/arXiv.2607.00768", KNOWN) == "arxiv:2607.00768"
+    assert match_key("arxiv:2607.00769", KNOWN) is None and match_key("no key", KNOWN) is None

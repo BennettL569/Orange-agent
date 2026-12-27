@@ -432,3 +432,57 @@ def test_models_with_an_entered_price_can_be_picked(api: Any) -> None:
         items = api.get("/api/models?provider=" + ref.split(":")[0]).json()["items"]
         [item] = [m for m in items if m["id"] == ref]
         assert item["price_source"] == "user" and item["cost"]["output"] == 2 and item["family"] == "glm"
+
+
+def test_routing_omits_unknown_warning_for_cached_relay_and_priced_models(
+    api: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def models(self: Any, request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://relay.invalid/v1/models"
+        return httpx.Response(200, json={"data": [{"id": "glm-5.4"}]})
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", models)
+    price = {"input": 1, "output": 2}
+    assert (
+        api.post(
+            "/api/providers",
+            {
+                "id": "alpha",
+                "kind": "openai-compatible",
+                "api_key": KEYS["alpha"],
+                "base_url": "https://relay.invalid/v1",
+                "model_prices": {"priced-only": price},
+            },
+        ).status_code
+        == 201
+    )
+    assert api.post("/api/providers/alpha/test", {}).json()["ok"]
+    assert (
+        api.post(
+            "/api/providers",
+            {"id": "dashscope", "api_key": KEYS["alpha"], "model_prices": {"qwen-brand-new": price}},
+        ).status_code
+        == 201
+    )
+
+    routing = api.put(
+        "/api/models/routing",
+        {
+            "scope": "app",
+            "roles": {
+                "explorer": "alpha:glm-5.4",
+                "writer": "alpha:priced-only",
+                "reviewer": "alpha:typo-model",
+                "outliner": "dashscope:qwen-brand-new",
+                "typesetter": "dashscope:qwen-typo",
+            },
+        },
+    ).json()
+
+    for payload in (routing, api.get("/api/models/routing").json()):
+        by_role = {r["role"]: [w["code"] for w in r["warnings"]] for r in payload["roles"]}
+        assert "models.pin.unknown" not in by_role["explorer"]
+        assert "models.pin.unknown" not in by_role["writer"]
+        assert "models.pin.unknown" in by_role["reviewer"]
+        assert "models.pin.unknown" not in by_role["outliner"]
+        assert "models.pin.unknown" in by_role["typesetter"]

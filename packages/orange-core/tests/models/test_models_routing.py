@@ -153,6 +153,59 @@ def test_undated_flagged_and_local_unknown_not(catalog: ModelCatalog) -> None:
     assert [w.code for w in plan3.warnings] == ["models.pin.unknown"]
 
 
+def test_unknown_pin_warning_suppressed_for_known_relay_and_priced_models(catalog: ModelCatalog) -> None:
+    from orange_core.config import ModelPrice
+
+    price = ModelPrice(input=1.0, output=2.0)
+    a = AppConfig(
+        providers={
+            "my-relay": ProviderConfig(
+                kind="openai-compatible",
+                base_url="https://relay.invalid/v1",
+                model_prices={"glm-5.4-priced": price},
+            ),
+            "dashscope": ProviderConfig(
+                kind="openai-compatible",
+                preset="dashscope",
+                model_prices={"qwen-brand-new": price},
+            ),
+        },
+        models=ModelsSection(
+            roles={
+                "explorer": "my-relay:glm-5.4",
+                "writer": "my-relay:glm-5.4-priced",
+                "reviewer": "my-relay:glm-typo",
+                "outliner": "dashscope:qwen-brand-new",
+                "typesetter": "dashscope:qwen-cached-only",
+                "literature_scout": "dashscope:qwen-typo",
+            },
+            panels={"judge": ["my-relay:glm-5.4", "my-relay:claude-opus-5-5", "my-relay:deepseek-v4-pro"]},
+        ),
+    )
+    known = {
+        "my-relay": frozenset({"glm-5.4", "claude-opus-5-5", "deepseek-v4-pro"}),
+        # Preset providers must ignore cached lists and only suppress models in model_prices.
+        "dashscope": frozenset({"qwen-cached-only"}),
+    }
+    plans = resolve_all(app=a, catalog=catalog, known_models=known)
+
+    def pin_codes(role: str) -> list[str]:
+        return [w.code for w in plans[role].warnings if w.code.startswith("models.pin.")]
+
+    assert pin_codes("explorer") == []
+    assert pin_codes("writer") == []
+    assert pin_codes("judge") == []
+    assert pin_codes("reviewer") == ["models.pin.unknown"]
+    assert pin_codes("outliner") == []
+    assert pin_codes("typesetter") == ["models.pin.unknown"]
+    assert pin_codes("literature_scout") == ["models.pin.unknown"]
+    # Without known_models, model_prices still suppresses models.pin.unknown while cached-only relay warns.
+    without_cache = resolve_role("writer", app=a, catalog=catalog)
+    assert [w.code for w in without_cache.warnings if w.code.startswith("models.pin.")] == []
+    uncached_relay = resolve_role("explorer", app=a, catalog=catalog)
+    assert [w.code for w in uncached_relay.warnings if w.code.startswith("models.pin.")] == ["models.pin.unknown"]
+
+
 # --- errors ---------------------------------------------------------------------------------------------
 
 
