@@ -347,14 +347,15 @@ def lookup_rank(
     query: str, *, home: Path | None = None, systems: Iterable[str] | None = None
 ) -> list[RankRecord]:
     """All imported ranks for a journal / conference, by ISSN (either print or electronic) or by name /
-    abbreviation (case-, punctuation- and leading-"The"-insensitive). Sorted by system, then edition,
-    then tier (best first)."""
+    abbreviation (case-, punctuation- and leading-"The"-insensitive; spaces inside an abbreviation do
+    not matter either, ``PACMPL`` = ``PACM PL``). Sorted by system, then edition, then tier (best first)."""
     root = imports_dir(home)
     if not root.is_dir() or not query.strip():
         return []
     wanted = set(systems) if systems is not None else None
     issn = normalize_issn(query)
     key = _name_key(query)
+    short = key.replace(" ", "")
     hits: list[RankRecord] = []
     for path in sorted(root.glob("*.jsonl")):
         for rec in _cached_records(path):
@@ -363,7 +364,7 @@ def lookup_rank(
             if issn is not None:
                 if issn in (rec.issn, rec.eissn):
                     hits.append(rec)
-            elif key and (_name_key(rec.name) == key or (rec.abbr and _name_key(rec.abbr) == key)):
+            elif key and (_name_key(rec.name) == key or _name_key(rec.abbr or "").replace(" ", "") == short):
                 hits.append(rec)
 
     def order(rec: RankRecord) -> tuple[str, str, int]:

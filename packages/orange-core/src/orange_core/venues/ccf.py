@@ -47,6 +47,7 @@ changed instead of writing a wrong list.
 from __future__ import annotations
 
 import asyncio
+import bisect
 import hashlib
 import io
 import itertools
@@ -313,6 +314,29 @@ def _width(text: str, size: float) -> float:
     return sum(_char_em(ch) for ch in text.strip()) * size
 
 
+#: Glyph widths of Times Roman (1/1000 em), the font of the list's Latin text.
+_TIMES = {
+    ch: width
+    for width, letters in {
+        278: "ijlt", 333: "Ifr", 389: "Js", 444: "acez", 500: "bdghknopquvxy0123456789", 556: "FPS",
+        611: "ELTZ", 667: "BCR", 722: "ADGHKNOQUVXYw", 778: "m", 889: "M", 944: "W",
+    }.items()
+    for ch in letters
+}  # fmt: skip
+_SPLIT_WORD_GAP = 0.08  # em; a real space is >= 0.13 em (typically 0.26) in the official file
+
+
+def _splits_word(a: Chunk, b: Chunk) -> bool:
+    """Two runs of one word (``I`` + ``CSOC``): the second starts exactly where the first one ends."""
+    left, right = a.text.strip(), b.text.strip()
+    if b.text[:1].isspace() or a.text[-1:].isspace() or not (left + right).isascii():
+        return False
+    if not (left.isalpha() and right[:1].isalpha()):
+        return False
+    end = a.x + sum(_TIMES[ch] for ch in left) * a.size / 1000
+    return abs(b.x - end) <= _SPLIT_WORD_GAP * a.size
+
+
 def _cjk(ch: str) -> bool:
     return ord(ch) > 0x2E80
 
@@ -385,7 +409,13 @@ def _segments(line_chunks: Sequence[Chunk]) -> list[list[Chunk]]:
 
 
 def _seg_text(seg: Sequence[Chunk]) -> str:
-    return _join_words([c.text for c in seg])
+    words: list[str] = []
+    for i, c in enumerate(seg):
+        if i and _splits_word(seg[i - 1], c):
+            words[-1] = words[-1].rstrip() + c.text.lstrip()
+        else:
+            words.append(c.text)
+    return _join_words(words)
 
 
 def _header_centers(line: Sequence[Chunk]) -> dict[str, float]:
@@ -427,7 +457,8 @@ def parse_ccf_official_chunks(chunks: Iterable[Chunk]) -> list[CcfEntry]:
                 events.append((y, "tier", m.group(1)))
                 continue
             if big and (compact.startswith(("（", "(")) or pending_field is not None):
-                pending_field = [*(pending_field or []), compact]
+                pending_field = pending_field if pending_field is not None else []
+                pending_field.append(compact)
                 if compact.endswith(("）", ")")):
                     events.append((y, "field", "".join(pending_field).strip("（()）")))
                     pending_field = None
@@ -470,18 +501,33 @@ def _assign_rows(
     """``{row index: chunks}``: the lines between two non-row events (title, tier, header) are cut into
     blocks of closely spaced lines (a row's wrapped cells are centred on its number); a block with
     one row number belongs to that row, a block with several is split at the midpoints between them,
-    a block without a number goes to the nearest row of its region."""
+    a block without a number goes to the nearest row of its region. Every lookup is a binary search:
+    a hostile page with thousands of lines must not hold the server."""
     rows = [(y, payload) for y, kind, payload in events if kind == "row"]
     row_index = {y: i for i, (y, _p) in enumerate(sorted(rows, key=lambda r: -r[0]))}
     anchor_ids = {cid for _y, (_n, ids) in rows for cid in ids}
-    walls = sorted({y for y, kind, _ in events if kind != "row"}, reverse=True)
-    content = [line for line in lines if line[0].y not in set(walls)]
+    wall_set = {y for y, kind, _ in events if kind != "row"}
+    walls = sorted(wall_set)
+
+    def region_of(y: float) -> int:  # the number of walls below: one value per region
+        return bisect.bisect_right(walls, y)
+
+    def nearest(ys: Sequence[float], y: float, lo: int = 0, hi: int | None = None) -> float:
+        """The closest of ``ys[lo:hi]`` (ascending); of two equally close ones the upper."""
+        hi = len(ys) if hi is None else hi
+        i = bisect.bisect_left(ys, y, lo, hi)
+        return max(ys[max(lo, i - 1) : min(hi, i + 1)], key=lambda a: (-abs(a - y), a))
+
     cells: dict[int, list[Chunk]] = {}
     regions: dict[int, list[Sequence[Chunk]]] = {}
-    for line in content:
-        regions.setdefault(sum(1 for w in walls if w > line[0].y), []).append(line)
+    for line in lines:
+        if line[0].y not in wall_set:
+            regions.setdefault(region_of(line[0].y), []).append(line)
+    region_anchors: dict[int, list[float]] = {}
+    for y in sorted(row_index):
+        region_anchors.setdefault(region_of(y), []).append(y)
     for region, region_lines in regions.items():
-        anchors = sorted((y for y in row_index if sum(1 for w in walls if w > y) == region), reverse=True)
+        anchors = region_anchors.get(region)
         if not anchors:
             continue
         blocks: list[list[Sequence[Chunk]]] = []
@@ -492,18 +538,15 @@ def _assign_rows(
                 blocks.append([line])
         for block in blocks:
             top, bottom = block[0][0].y, block[-1][0].y
-            inside = [a for a in anchors if bottom - 0.5 <= a <= top + 0.5]
+            lo, hi = bisect.bisect_left(anchors, bottom - 0.5), bisect.bisect_right(anchors, top + 0.5)
             for line in block:
                 for c in line:
                     if id(c) in anchor_ids:
                         continue
-                    if len(inside) == 1:
-                        target = inside[0]
-                    elif inside:
-                        target = min(inside, key=lambda a: abs(a - c.y))
+                    if lo < hi:  # the block holds one or more row numbers
+                        target = nearest(anchors, c.y, lo, hi)
                     else:
-                        centre = (top + bottom) / 2
-                        target = min(anchors, key=lambda a: abs(a - centre))
+                        target = nearest(anchors, (top + bottom) / 2)
                     cells.setdefault(row_index[target], []).append(c)
     return cells
 
@@ -511,6 +554,10 @@ def _assign_rows(
 def _median_gap(ys: Sequence[float]) -> float | None:
     gaps = sorted(abs(a - b) for a, b in itertools.pairwise(ys) if abs(a - b) > 4)
     return gaps[len(gaps) // 2] if gaps else None
+
+
+#: A name whose last word needs another one: the next line belongs to it (``Proceedings of the`` / ``IEEE``).
+_UNFINISHED_RE = re.compile(r"(?:\b(?:the|of|for|on|in|and|at|to|with|by|from|a|an)|[&,/:-])$", re.IGNORECASE)
 
 
 def _row(table: _Table, number: int, chunks: Sequence[Chunk], page: int) -> CcfEntry | None:
@@ -539,9 +586,12 @@ def _row(table: _Table, number: int, chunks: Sequence[Chunk], page: int) -> CcfE
                 elif column == "num":
                     column = "abbr"
             columns.setdefault(column, []).append(text)
-    name = _join_lines("name", columns.get("name", []))
-    abbr = _join_lines("abbr", columns.get("abbr", [])) or None
+    names = columns.get("name", [])
     publisher = _join_lines("publisher", columns.get("publisher", [])) or None
+    if len(names) > 1 and names[-1] == publisher and not _UNFINISHED_RE.search(names[-2]):
+        names = names[:-1]  # a stray copy of the publisher on a line of its own (Euro-Par, page 7)
+    name = _join_lines("name", names)
+    abbr = _join_lines("abbr", columns.get("abbr", [])) or None
     url = _join_lines("url", columns.get("url", [])) or None
     if not name and abbr:  # a row whose only text is in the short-name column
         name, abbr = abbr, None
@@ -555,8 +605,6 @@ def _row(table: _Table, number: int, chunks: Sequence[Chunk], page: int) -> CcfE
         abbr = abbr[: m.start()].strip() or None
     if publisher and (m := _FORMER_RE.search(publisher)):
         publisher = publisher[: m.start()].strip() or None
-    if publisher and name.endswith(" " + publisher):  # a publisher word that wrapped into the name cell
-        name = name[: -len(publisher) - 1].strip()
     return CcfEntry(
         kind=table.kind,  # type: ignore[arg-type]
         tier=table.tier,  # type: ignore[arg-type]
@@ -711,6 +759,27 @@ def _norm(text: str | None) -> str:
     return text.replace(" ", "")
 
 
+class _Index:
+    """Official entries by one key. A key that differently named entries share (``conf/ccs`` for CCS and
+    AsiaCCS, ``FSE`` for Fast Software Encryption and Foundations of Software Engineering) matches
+    nothing: a wrong match would give a venue another one's tier. The same journal listed in two fields
+    keeps its first entry."""
+
+    def __init__(self) -> None:
+        self._entries: dict[tuple[str, str], list[CcfEntry]] = {}
+
+    def add(self, key: str, entry: CcfEntry) -> None:
+        if not key:
+            return
+        known = self._entries.setdefault((entry.kind, key), [])
+        if all(_norm(e.name) != _norm(entry.name) for e in known):
+            known.append(entry)
+
+    def get(self, key: str, kinds: Sequence[str]) -> CcfEntry | None:
+        found = [e for kind in kinds for e in self._entries.get((kind, key), ())] if key else []
+        return found[0] if len(found) == 1 else None
+
+
 def reconcile(
     official: Sequence[CcfEntry],
     others: Sequence[RankRecord],
@@ -725,38 +794,32 @@ def reconcile(
     report = CcfReport(edition=edition, official=True, pdf_url=pdf_url, retrieved_at=retrieved_at)
     for e in official:
         report.counts[f"{e.kind}-{e.tier}"] = report.counts.get(f"{e.kind}-{e.tier}", 0) + 1
-    by_dblp: dict[tuple[str, str], CcfEntry] = {}
-    ambiguous_dblp: set[tuple[str, str]] = set()
-    by_abbr: dict[tuple[str, str], CcfEntry] = {}
-    by_name: dict[tuple[str, str], CcfEntry] = {}
+    by_dblp, by_name, by_former, by_abbr = _Index(), _Index(), _Index(), _Index()
     for e in official:
-        if e.dblp:
-            key = (e.kind, e.dblp.split("/")[-1])
-            first = by_dblp.get(key)
-            if first is None:
-                by_dblp[key] = e
-            elif _norm(first.name) != _norm(e.name):
-                # a key shared by differently-named entries (e.g. conf/ccs for CCS and AsiaCCS) is
-                # ambiguous: it must not match; the same journal in two fields keeps its first entry
-                ambiguous_dblp.add(key)
-        if e.abbr:
-            by_abbr.setdefault((e.kind, _norm(e.abbr)), e)
-        by_name.setdefault((e.kind, _norm(e.name)), e)
-        if e.former_name:
-            by_name.setdefault((e.kind, _norm(e.former_name)), e)
+        by_dblp.add((e.dblp or "").split("/")[-1], e)
+        by_name.add(_norm(e.name), e)
+        by_former.add(_norm(e.former_name), e)
+        by_abbr.add(_norm(e.abbr), e)
     enriched: dict[int, list[RankRecord]] = {}
     out: list[RankRecord] = []
     for rec in others:
         if rec.system != "ccf":
             out.append(rec)  # CORE ranks etc. are untouched
             continue
-        kind = "conference" if rec.venue_type == VenueType.CONFERENCE else "journal"
-        dblp = str((rec.extra or {}).get("dblp") or "").strip().lower().split("/")[-1]
-        dblp_key = (kind, dblp)
+        dblp = str((rec.extra or {}).get("dblp") or "").strip().lower()
+        if rec.venue_type is not None:
+            kinds = ("conference",) if rec.venue_type == VenueType.CONFERENCE else ("journal",)
+        elif dblp.startswith(("conf/", "journals/")):
+            kinds = ("conference",) if dblp.startswith("conf/") else ("journal",)
+        else:
+            kinds = ("journal", "conference")  # a CSV without a type column says neither
         match = (
-            (by_dblp.get(dblp_key) if dblp and dblp_key not in ambiguous_dblp else None)
-            or (by_abbr.get((kind, _norm(rec.abbr))) if rec.abbr else None)
-            or by_name.get((kind, _norm(rec.name)))
+            by_dblp.get(dblp.split("/")[-1], kinds)
+            or by_name.get(_norm(rec.name), kinds)
+            or by_former.get(_norm(rec.name), kinds)
+            or by_abbr.get(_norm(rec.abbr), kinds)
+            # lists often have only the short name, in the name column
+            or by_abbr.get(_norm(rec.name), kinds)
         )
         if match is None:
             extra = {**(rec.extra or {}), "unconfirmed": True}
@@ -1117,10 +1180,11 @@ def _store_open(
     records: Sequence[RankRecord], home: Path | None
 ) -> tuple[list[ImportResult], str | None]:
     """Write the open records under one lock. A CCF edition whose stored file holds an official
-    record is not written: its kept file is reported first (count 0) and its edition returned."""
+    record is not written: its kept file is reported first (count 0) and its edition returned, also
+    when the open sources gave no CCF record at all (only CORE ranks)."""
     with imports_lock(home):
         kept: dict[str, list[RankRecord]] = {}
-        for edition in sorted({r.edition for r in records if r.system == "ccf"}):
+        for edition in sorted({CCF_EDITION, *(r.edition for r in records if r.system == "ccf")}):
             stored = read_records(_file_for("ccf", edition, home))
             if any((r.extra or {}).get("official") for r in stored):
                 kept[edition] = stored

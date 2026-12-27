@@ -994,6 +994,7 @@ function RankDownloads({
     if (!file || readOnly) return;
     setProblem(null);
     download.reset();
+    importFile.reset();
     if (file.size > MAX_PDF_MB * 1024 * 1024) {
       setProblem(t('web.settings.ranking.download.ccf_file_too_big', { size: MAX_PDF_MB }));
       return;

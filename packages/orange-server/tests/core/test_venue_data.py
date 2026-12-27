@@ -394,6 +394,8 @@ def test_import_ccf_file_bad_requests(api: Any, err: Any) -> None:
     )
     assert e["details"]["reason"] == "not_pdf"
     assert e["details"]["url"] == ccf.CCF_LANDING_URL
+    empty = err(api.post("/api/venues/imports/ccf", {"content_base64": ""}), 422, "venues.ccf_file_rejected")
+    assert empty["details"]["reason"] == "not_pdf"
     assert e["details"]["expected_edition"] == "7th-2026"
     assert "a page, not a PDF" not in json.dumps(e)
     # no path and no file name are accepted: content_base64 is the only source

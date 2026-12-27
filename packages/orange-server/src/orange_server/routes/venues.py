@@ -263,7 +263,7 @@ def remove_list(state: StateDep, key: str, locale: Annotated[str | None, Query()
 
 class CcfFileRequest(BaseModel):
     content_base64: str = Field(
-        min_length=1, max_length=MAX_PDF_BASE64_CHARS, description="The PDF, base64; at most 10 MiB of PDF"
+        max_length=MAX_PDF_BASE64_CHARS, description="The PDF, base64; at most 10 MiB of PDF"
     )
     workspace: str | None = Field(
         default=None,

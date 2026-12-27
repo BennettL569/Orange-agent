@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -394,12 +395,22 @@ async def test_parse_the_official_pdf():
             "conference-B": 132,
             "conference-C": 196,
         }
+        names = {e.abbr: e.name for e in entries}
+        assert names["JACM"] == "Journal of the ACM"
+        assert names["Proc. IEEE"] == "Proceedings of the IEEE"
+        assert names["NAACL"].endswith("Chapter of the Association for Computational Linguistics")
+        assert names["TACL"] == "Transactions of the Association for Computational Linguistics"
+        assert names["Euro-Par"] == "European Conference on Parallel and Distributed Computing"
+        assert names["CAVW"] == "Computer animation & virtual worlds"
+        assert "ICSOC" in names  # printed as two runs, ``I`` and ``CSOC``
         outcome = await import_ccf_file(data, client=None)
         assert outcome.report.user_file and outcome.report.checksum_matches_pinned is True
         assert outcome.report.edition == CCF_EDITION
         ccf_result = next(r for r in outcome.results if r.system == "ccf")
         assert ccf_result.count == 681
         assert all((r.extra or {}).get("official") for r in read_records(Path(ccf_result.path)))
+        for query in ("Journal of the ACM", "ICSOC", "PACMPL", "JCOMPLEXITY"):
+            assert len(lookup_rank(query)) == 1, query
 
 
 # ----------------------------------------------------------------------------- recorded excerpt
@@ -751,3 +762,123 @@ async def test_refusal_warning_is_shown_when_only_core_records_remain(orange_hom
     assert not outcome.report.official
     assert len(outcome.results) == 1 and outcome.results[0].system == "core"
     assert "ccf_official_unavailable" in {w.code for w in outcome.results[0].warnings}
+
+
+# ----------------------------------------------------------------------------- names, short names, matching
+
+
+def _table_row(cells: list[Chunk]) -> CcfEntry:
+    """One conference row (number at y = 400) under a header like the official one."""
+    head = [
+        C(1, 266, 520, "中国计算机学会推荐国际学术会议", 23.0),
+        C(1, 71, 480, "一、A 类", 16.0),
+        *(
+            C(1, x, 450, f" {label}")
+            for x, label in ((90, "序号"), (135, "会议简称"), (265, "会议全称"), (470, "出版社"), (560, "网址"))
+        ),
+        C(1, 95, 400, "1"),
+    ]
+    (entry,) = parse_ccf_official_chunks([*head, *cells])
+    return entry
+
+
+def test_a_name_that_ends_with_its_publisher_stays_whole():
+    row = _table_row(
+        [C(1, 140, 400, " JACM"), *_words(1, 250, 400, "Journal of the ACM"), C(1, 475, 400, " ACM")]
+    )
+    assert (row.name, row.publisher) == ("Journal of the ACM", "ACM")
+    # the last word on a line of its own still belongs to an unfinished name
+    row = _table_row([*_words(1, 250, 406, "Proceedings of the"), C(1, 280, 394, " IEEE"), C(1, 475, 400, " IEEE")])
+    assert row.name == "Proceedings of the IEEE"
+    # half of a wrapped publisher is not the publisher
+    row = _table_row(
+        [
+            *_words(1, 230, 406, "Transactions of the Association"),
+            C(1, 280, 394, " Linguistics"),
+            C(1, 470, 406, " Association"),
+            C(1, 470, 394, " Linguistics"),
+        ]
+    )
+    assert row.name == "Transactions of the Association Linguistics"
+    # a stray copy of the publisher under a finished name (Euro-Par in the official file)
+    row = _table_row(
+        [*_words(1, 230, 406, "European Conference on Computing"), C(1, 280, 394, " Springer"), C(1, 475, 400, " Springer")]
+    )
+    assert (row.name, row.publisher) == ("European Conference on Computing", "Springer")
+
+
+def test_a_word_printed_as_two_runs_is_joined():
+    size = 11.0
+    ends = 140.0 + 0.333 * size  # where the glyph "I" ends in Times
+    row = _table_row([C(1, 140, 400, " I", size), C(1, ends, 400, "CSOC", size), *_words(1, 250, 400, "A Name")])
+    assert row.abbr == "ICSOC"
+    row = _table_row([C(1, 140, 400, " I", size), C(1, ends + 2.7, 400, "CSOC", size), *_words(1, 250, 400, "A Name")])
+    assert row.abbr == "I CSOC"  # a real space
+
+
+def _entry(kind: str, abbr: str, name: str, tier: str, **kw) -> CcfEntry:
+    return CcfEntry(kind=kind, tier=tier, number=1, abbr=abbr, name=name, page=1, **kw)
+
+
+COLLISIONS = [
+    _entry("journal", "CC", "Computer Communications", "C"),
+    _entry("journal", "CC", "Computational Complexity", "B"),
+    _entry("conference", "FSE", "Fast Software Encryption", "B"),
+    _entry("conference", "FSE", "Foundations of Software Engineering", "A"),
+    _entry("journal", "WWW", "World Wide Web", "B"),
+    _entry("conference", "WWW", "The Web Conference", "A"),
+    _entry("conference", "ICLR", "International Conference on Learning Representations", "A"),
+]
+
+
+@pytest.mark.parametrize(
+    ("record", "matched"),
+    [
+        ({"name": "Computational Complexity", "abbr": "CC"}, "Computational Complexity"),
+        ({"name": "Foundations of Software Engineering", "abbr": "FSE"}, "Foundations of Software Engineering"),
+        ({"name": "The Web Conference", "abbr": "WWW"}, "The Web Conference"),
+        ({"name": "ICLR"}, "International Conference on Learning Representations"),
+        ({"name": "Learning Representations", "abbr": "ICLR"}, "International Conference on Learning Representations"),
+        ({"name": "FSE", "venue_type": VenueType.CONFERENCE}, None),  # two venues: never a guess
+        ({"name": "WWW"}, None),  # a journal and a conference
+        ({"name": "WWW", "venue_type": VenueType.CONFERENCE}, "The Web Conference"),
+        ({"name": "The Web Conference", "venue_type": VenueType.JOURNAL}, None),
+    ],
+)
+def test_a_shared_short_name_never_gives_another_venues_tier(record, matched):
+    base = {"system": "ccf", "tier": "A", "edition": CCF_EDITION, "source": "csv:x", "retrieved_at": NOW}
+    rec = RankRecord(**{**base, "issn": "1016-3328", **record})
+    records, report = reconcile(COLLISIONS, [rec], pdf_url="u", retrieved_at=NOW)
+    assert [r.name for r in records if (r.extra or {}).get("official") and r.issn] == ([matched] if matched else [])
+    assert len(report.unconfirmed) == (0 if matched else 1)
+
+
+def test_a_page_with_thousands_of_rows_is_parsed_quickly():
+    chunks = [
+        c
+        for i in range(5000)
+        for c in (C(1, 90, 1e6 - 20 * i, "序号"), C(1, 90, 1e6 - 20 * i - 10, str(i % 90 + 1)))
+    ]
+    start = time.perf_counter()
+    parse_ccf_official_chunks(chunks)
+    assert time.perf_counter() - start < 5  # about 0.02 s; the cubic version needed many minutes
+
+
+async def test_core_ranks_alone_never_touch_a_stored_official_list(orange_home, fake_pdf):
+    with respx.mock(assert_all_called=False) as mock:
+        _mock_open_sources(mock)
+        mock.get(CCF_LANDING_URL).mock(return_value=httpx.Response(404))
+        mock.get(url__startswith="https://www.ccf.org.cn/").mock(return_value=httpx.Response(200, content=b"%PDF-1.7"))
+        async with httpx.AsyncClient() as client:
+            assert (await download_ccf(client, delay_s=0)).report.official
+    before = _read_bytes(report_path())
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get(url__startswith="https://www.ccf.org.cn/").mock(return_value=httpx.Response(403))
+        mock.get(CCFDDL_ALLCONF_URL).mock(
+            return_value=httpx.Response(200, json=[{"title": "X", "description": "X", "rank": {"core": "A"}}])
+        )
+        async with httpx.AsyncClient() as client:
+            outcome = await download_ccf(client, delay_s=0, openalex=False)
+    assert outcome.report.official and _read_bytes(report_path()) == before
+    codes = {w.code for r in outcome.results for w in r.warnings}
+    assert "ccf_official_kept" in codes and "ccf_official_unavailable" not in codes

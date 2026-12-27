@@ -11044,7 +11044,6 @@
           "content_base64": {
             "type": "string",
             "maxLength": 14680064,
-            "minLength": 1,
             "title": "Content Base64",
             "description": "The PDF, base64; at most 10 MiB of PDF"
           },

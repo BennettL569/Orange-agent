@@ -280,6 +280,13 @@ describe('venue data (evaluation basis, flags, ranking lists)', () => {
     const alert = await within(downloads).findByRole('alert');
     expect(alert.textContent).toMatch(/larger than 10 MB/);
     expect(requestsTo(backend, 'POST', /^\/venues\/imports\/ccf$/)).toHaveLength(0);
+
+    // the result of an earlier file does not stay next to the refusal of this one
+    await user.upload(input, new File(['%PDF-1.7 list'], 'ccf.pdf', { type: 'application/pdf' }));
+    await within(downloads).findByText(/Saved \d+ entries/);
+    await user.upload(input, big);
+    expect((await within(downloads).findByRole('alert')).textContent).toMatch(/larger than 10 MB/);
+    expect(within(downloads).queryByText(/Saved \d+ entries/)).toBeNull();
   });
 
   it('shows the two steps outside the collapsed warnings when the CCF site refuses the download', async () => {

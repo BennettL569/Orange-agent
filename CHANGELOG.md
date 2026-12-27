@@ -1370,6 +1370,12 @@ All notable changes to Orange are listed here. The format follows
 
 ### Fixed
 
+- **CCF list: names, short names and matches.** Names that end with their publisher are no longer cut ("Journal of the
+  ACM", "Proceedings of the IEEE", NAACL), words printed in two pieces are joined (ICSOC), and an abbreviation is
+  found with or without its spaces (PACMPL). A short name that two venues share (FSE, CC, SEC, WWW) no longer gives one
+  the other's tier or ISSN, and a CSV without a type column also matches conferences. A refused download that brings
+  only CORE ranks keeps the stored official list's report.
+
 - **Chinese titles and names in an English paper build.** An English pdfLaTeX paper whose title, authors,
   keywords, sections or cited references contain Chinese (CJK) characters now loads CJKutf8 with the Arphic fonts
   (simplified `gbsn`, falling back per character to traditional `bsmi`) and prints them; Chinese in headings is set in

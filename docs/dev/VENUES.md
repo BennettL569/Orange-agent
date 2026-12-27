@@ -123,9 +123,11 @@ conferences A/B/C 58/132/196, 681 entries; each of the 60 sections is numbered 1
 title page and the first rows of one journal and one conference table) that the parser must turn into
 exactly the recorded entries. A different PDF is a warning (`ccf_pdf_changed`), not an error. The
 official PDF wins over the open sources (`ccf.reconcile`): tier conflicts are reported, open-only
-entries are kept and marked `unconfirmed`. Matching is by dblp key, then abbreviation, then name; the
-dblp key counts only within one kind (the conference `www` is not the journal World Wide Web), and a key
-shared by differently named official entries (CCS and AsiaCCS both point to `conf/ccs`) is not used.
+entries are kept and marked `unconfirmed`. Matching is by dblp key, then name, former name and
+abbreviation, only within one kind (the conference `www` is not the journal World Wide Web); a record
+without a type (a CSV without a type column) is looked up in both. A key shared by differently named
+official entries is never used: `conf/ccs` (CCS and AsiaCCS), `FSE` (Fast Software Encryption, B, and
+Foundations of Software Engineering, A), `SEC`, `CC`, or a short name that is a journal and a conference.
 The official list also replaces matching entries of a CSV the user imported for the same CCF edition;
 entries it does not contain stay, marked unconfirmed. When a list is stored again while some open
 source of the previous one is not fetched (network off, a source down or disabled), ISSNs, short names,
