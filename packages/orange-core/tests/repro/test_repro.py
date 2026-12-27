@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import io
+import itertools
 import json
 import os
 import shutil
@@ -920,8 +921,9 @@ def test_two_exports_with_a_lock_are_byte_identical(workspace: Workspace, tmp_pa
     d1.mkdir()
     d2 = tmp_path / "out2"
     d2.mkdir()
-    _, r1 = export_repro(workspace, runs=[rid], out=str(d1), as_zip=True, now=NOW)
+    pkg, r1 = export_repro(workspace, runs=[rid], out=str(d1), as_zip=True, now=NOW)
     _, r2 = export_repro(workspace, runs=[rid], out=str(d2), as_zip=True, now=NOW)
+    _assert_lock_in_package(pkg, rid, f"env/{sha[:12]}/uv.lock")
     assert r1.path.read_bytes() == r2.path.read_bytes()
 
 
@@ -1023,6 +1025,7 @@ def test_hidden_file_is_never_the_lock(workspace: Workspace, tmp_path: Path, whe
         ("env\\uv.lock", "unreadable"),
         ("..\\uv.lock", "outside_workspace"),
         ("C:\\x\\uv.lock", "outside_workspace"),
+        ("\\\\server\\share\\uv.lock", "outside_workspace"),
     ],
 )
 def test_refused_lock_path_cannot_break_the_readme(
@@ -1053,3 +1056,97 @@ def test_readme_does_not_say_a_refused_lock_was_removed(
     readme = build_repro(workspace, runs=[rid]).files["README.md"].decode("utf-8")
     assert t("repro.readme.lock_missing", "en") in readme
     assert t("repro.readme.status_missing", "en") not in readme
+
+
+# --- second review: private files, links, order ---------------------------------------------------
+
+PRIVATE = b"aws_secret_access_key = NEVER-IN-PACKAGE\n"
+
+
+@pytest.mark.parametrize("hashed", [True, False])
+@pytest.mark.parametrize(
+    ("path", "reason"),
+    [
+        (".aws/uv.lock", "hidden_file"),
+        ("sub/.secrets/uv.lock", "hidden_file"),
+        ("open/uv.lock", "hidden_file"),  # open -> .aws
+        ("data/uv.lock", "not_shared"),  # data -> datasets_store
+        ("datasets_store/uv.lock", "not_shared"),  # the same folder under its own name
+        ("references/pdf/uv.lock", "not_shared"),
+        ("reference\u017f/pdf/uv.lock", "not_shared"),
+        ("REFERENCES/PDF/uv.lock", "not_shared"),
+    ],
+)
+def test_private_folders_never_give_a_lock(
+    workspace: Workspace, tmp_path: Path, path: str, reason: str, hashed: bool
+) -> None:
+    root = workspace.root
+    for rel in (".aws", "sub/.secrets", "datasets_store", "references/pdf"):
+        (root / rel).mkdir(parents=True, exist_ok=True)
+        (root / rel / "uv.lock").write_bytes(PRIVATE)
+    (root / "open").symlink_to(".aws")
+    if (root / "data").is_dir():
+        shutil.rmtree(root / "data")
+    (root / "data").symlink_to("datasets_store")
+    run: dict[str, Any] = {"exit_code": 0, "env_lock_path": path}
+    if hashed:
+        run["env_lock_sha256"] = hashlib.sha256(PRIVATE).hexdigest()
+    rid = _lock_run(workspace, tmp_path, "private", {}, run)
+    pkg = build_repro(workspace, runs=[rid])
+    r = pkg.manifest.runs[0]
+    assert r.env_lock == "missing" and r.env_lock_file is None
+    assert PRIVATE not in pkg.all_files().values()
+    if (root / path).exists():  # the odd spellings only open the folder on macOS / Windows
+        assert reason in {e.reason for e in pkg.manifest.excluded}
+
+
+def test_a_hidden_folder_of_the_run_never_gives_a_lock(workspace: Workspace, tmp_path: Path) -> None:
+    rid = _lock_run(
+        workspace, tmp_path, "hidden-dir", {".env.d/prod": PRIVATE}, {"exit_code": 0, "env_lock_path": ".env.d/prod"}
+    )
+    pkg = build_repro(workspace, runs=[rid])
+    assert pkg.manifest.runs[0].env_lock == "missing"
+    assert PRIVATE not in pkg.all_files().values()
+
+
+def test_an_experiment_folder_linked_into_the_data_gives_no_lock(workspace: Workspace, tmp_path: Path) -> None:
+    rid = _lock_run(workspace, tmp_path, "linked-env", {}, {"exit_code": 0})
+    (workspace.root / "data").mkdir(exist_ok=True)
+    (workspace.root / "data" / "uv.lock").write_bytes(PRIVATE)
+    (_exp_dir(workspace, rid) / "env").symlink_to(workspace.root / "data")
+    pkg = build_repro(workspace, runs=[rid])
+    assert PRIVATE not in pkg.all_files().values()
+    assert any(e.reason == "not_shared" for e in pkg.manifest.excluded)
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(range(3))))
+def test_lock_answers_do_not_depend_on_the_order_of_the_runs(
+    workspace: Workspace, tmp_path: Path, order: tuple[int, ...]
+) -> None:
+    one, two = b"lock-one\n", b"lock-two\n"
+    sha = {data: hashlib.sha256(data).hexdigest() for data in (one, two)}
+    # recorded lock, file the folder holds now, its name
+    cases = [(one, two, "uv.lock"), (two, None, "uv.lock"), (one, one, "poetry.lock")]
+    ids: dict[int, str] = {}
+    for i in order:
+        recorded, now, name = cases[i]
+        files = {name: recorded} if now is not None else {}
+        run = {"exit_code": 0, "env_lock": {"path": name, "sha256": sha[recorded]}, "note": i}
+        ids[i] = _lock_run(workspace, tmp_path, f"order-{i}", files, run)
+        if now is not None and now != recorded:
+            folder = workspace.root / ExperimentService(workspace).get_run(ids[i]).dir
+            (folder / "artifacts" / name).write_bytes(now)
+    pkg = build_repro(workspace, runs=sorted(ids.values()))
+    found = {r.id: (r.env_lock, r.env_lock_file) for r in pkg.manifest.runs}
+    first, second = f"env/{sha[one][:12]}/poetry.lock", f"env/{sha[two][:12]}/uv.lock"
+    # every recorded lock is in one of the folders, so every run gets the one it recorded
+    assert [found[ids[i]] for i in range(3)] == [("match", first), ("match", second), ("match", first)]
+    assert sorted(k for k in pkg.files if k.startswith("env/")) == sorted([first, second])
+    assert pkg.files[first] == one and pkg.files[second] == two
+
+
+def test_a_backtick_in_a_lock_path_cannot_break_the_readme(workspace: Workspace, tmp_path: Path) -> None:
+    (workspace.root / "x`y.lock").symlink_to("elsewhere")
+    rid = _lock_run(workspace, tmp_path, "tick", {}, {"exit_code": 0, "env_lock_path": "x`y.lock"})
+    pkg = build_repro(workspace, runs=[rid])
+    assert "x`y" not in pkg.files["README.md"].decode("utf-8")

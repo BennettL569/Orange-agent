@@ -34,16 +34,23 @@ LOCK_NAMES = (
 #: Files that describe an environment but need not pin it.
 ENVIRONMENT_NAMES = ("requirements.txt", "environment.yml", "environment.yaml")
 
-_COMMENT_RE = re.compile(r"\s+#.*$")
-_HASH_RE = re.compile(r"\s+--hash=\S+")
+_COMMENT_RE = re.compile(r"(^|\s+)#.*$")
+#: ``--hash=…`` options count only at the end of a requirement (where pip reads them).
+_HASHES_RE = re.compile(r"(\s+--hash[=\s]\s*\S+)+$")
+#: Options that change where packages come from, not which ones are installed. With exactly one value:
+_VALUE_OPTIONS = frozenset(
+    {"--index-url", "--extra-index-url", "--find-links", "--trusted-host", "--no-binary", "--only-binary"}
+)
+#: … and without one.
+_PLAIN_OPTIONS = frozenset({"--no-index", "--prefer-binary", "--require-hashes", "--pre"})
 _PINNED_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9._-]*\s*(\[[^\]]*\])?\s*(===?\s*[^\s*;,#]+|@\s*(?P<url>\S+))\s*(;.*)?$"
 )
 #: A direct URL pins only when it is ``http(s)://…``, or ``git+https://`` / ``git+http://`` /
-#: ``git+ssh://`` ending in ``@<40 hex>`` (an optional ``#…`` fragment may follow). Schemes are
-#: case-insensitive; anything else (a branch, a relative path, ``file:``, ``git+file:``) is not pinned.
+#: ``git+ssh://`` whose path ends in ``@<40 hex>`` (an optional ``#…`` fragment may follow; a commit id
+#: inside the fragment or a query pins nothing). Schemes are case-insensitive; anything else (a branch, a relative path, ``file:``, ``git+file:``) is not pinned.
 _URL_PINNED_RE = re.compile(
-    r"(?:https?://\S+|git\+(?:https?|ssh)://\S*@[0-9a-fA-F]{40}(?:#\S*)?)",
+    r"(?:https?://\S+|git\+(?:https?|ssh)://[^\s#?]*@[0-9a-fA-F]{40}(?:#\S*)?)",
     re.IGNORECASE,
 )
 
@@ -61,26 +68,53 @@ def _line_pinned(line: str) -> bool:
     return True if url is None else _URL_PINNED_RE.fullmatch(url) is not None
 
 
+def _logical_lines(text: str) -> list[str]:
+    """The lines as pip reads them: every Unicode line end counts, a trailing ``\\`` continues the line,
+    and a comment line never continues (what follows it is a requirement of its own)."""
+    out: list[str] = []
+    open_line: str | None = None
+    for line in text.splitlines():
+        comment = _COMMENT_RE.match(line) is not None
+        if line.endswith("\\") and not comment:
+            open_line = (open_line or "") + line.strip("\\")
+            continue
+        out.append((open_line or "") + (f" {line}" if comment else line))
+        open_line = None
+    if open_line is not None:
+        out.append(open_line)
+    return out
+
+
+def _harmless_option(line: str) -> bool:
+    """One known option alone on its line; pip also accepts abbreviations and several options per line
+    (``--no-index -e .``), so anything else is treated as not pinned."""
+    if line in _PLAIN_OPTIONS:
+        return True
+    m = re.fullmatch(r"(--[a-z-]+)(?:=|\s+)([^\s-]\S*)", line)
+    return m is not None and m.group(1) in _VALUE_OPTIONS
+
+
 def is_pinned_requirements(text: str) -> bool:
     """True when every requirement line pins an exact version (``==`` / ``===``) or a direct URL that
     fixes the code, and there is at least one. A URL pins only when it is ``http(s)://…`` or a
     ``git+https://`` / ``git+http://`` / ``git+ssh://`` URL ending in ``@<40 hex>`` (an optional ``#…``
     fragment may follow); a branch/tag, a relative path and ``file:`` / ``git+file:`` URLs do not pin.
-    Includes (``-r`` / ``-c``), editables (``-e``) are not pinned; other ``--`` options (e.g.
-    ``--index-url``) are ignored."""
-    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\\\n", " ")
+    Includes (``-r`` / ``-c``), editables (``-e``), environment variables (``${NAME}``) and every line
+    this function does not fully understand are not pinned; a source option alone on its line (e.g.
+    ``--index-url URL``) is ignored."""
     kept: list[str] = []
-    for raw in text.split("\n"):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        line = _COMMENT_RE.sub("", line).strip()
-        line = _HASH_RE.sub("", line).strip()
+    for raw in _logical_lines(text):
+        line = _COMMENT_RE.sub("", raw).strip()
         if not line:
             continue
-        if line.startswith(("-r", "-c", "-e", "--requirement", "--constraint", "--editable")):
+        if "${" in line:
             return False
-        if line.startswith("--"):
+        if line.startswith("-"):
+            if not _harmless_option(line):
+                return False
             continue
+        line = _HASHES_RE.sub("", line)
+        if any(word.startswith("-") for word in line.split()):
+            return False
         kept.append(line)
     return bool(kept) and all(_line_pinned(line) for line in kept)

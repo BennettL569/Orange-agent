@@ -538,7 +538,10 @@ class ExperimentService:
             metrics, metric_warnings = parse_metrics(jsonl, final, limits, default_seed=single_seed(fields))
             warnings.extend(metric_warnings)
             sha_of = {c.rel: c.sha256 for c in copied}
-            found, lock_warnings = env_lock_fields(fields, scan, staging, sha_of)
+            found, lock_warnings = {}, []
+            if not {"run_json_unreadable", "run_json_not_object"} & set(record_warnings):
+                # an unreadable run.json may have named another lock: then nothing is detected
+                found, lock_warnings = env_lock_fields(fields, scan, staging, sha_of)
             fields.update(found)
             warnings.extend(lock_warnings)
             values = list(metrics.final.values())

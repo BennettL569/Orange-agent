@@ -289,7 +289,9 @@ or Unicode normalisation, which collide on APFS / NTFS) goes to `artifacts/_rena
 `orange_core.compute.envlock`) adds what the imported files say to what `run.json` records; what
 `run.json` says is never changed, and `run.source.json` stays byte for byte. If `run.json` already
 names a lock — `env_lock_sha256` (even an invalid one, later dropped), an `env_lock` value Orange does
-not understand (e.g. a plain string), or `spec.env_lock` — nothing is detected. If it names only
+not understand (e.g. a plain string), an `env_lock` object without `sha256` but
+with keys Orange does not know, or `spec.env_lock` — nothing is detected, and neither when `run.json` is
+unreadable or not an object. An explicit `null` says nothing. If it names only
 `env_lock_path`, the hash of exactly that file is filled in (a string that passes `check_relative_path`
 and exists in the scan; any file name, no pinned check); a path that is not in the folder adds nothing.
 Otherwise Orange looks at files directly in the folder, `env/`, `artifacts/`, `artifacts/env/` (in that
@@ -298,7 +300,8 @@ order): all files named in `LOCK_NAMES` (`uv.lock`, `pixi.lock`, `pylock.toml`, 
 none, the `requirements.txt` files that pass `is_pinned_requirements` (every package pinned to an exact
 `==` / `===` version, or `pkg @` an `http(s)://` URL or a `git+https://` / `git+http://` / `git+ssh://` URL
 ending in `@<40 hex>` with an optional `#…` fragment, schemes case-insensitive; a branch, a relative path,
-`file:` / `git+file:`, `-r` / `-c` / `-e` are not pinned; other `--` options are ignored; read at most 1 MiB,
+`file:` / `git+file:`, `-r` / `-c` / `-e`, `${NAME}` and every line Orange does not fully understand are not pinned; lines are split
+and joined as pip does; a source option alone on its line, e.g. `--index-url URL`, is ignored; read at most 1 MiB,
 UTF-8 with or without a BOM, larger or undecodable is not a lock).
 `environment.yml` / `.yaml` are never detected — they need not pin anything; name them in `run.json`.
 No candidate, or candidates with more than one distinct SHA-256, adds nothing (Orange does not guess;
@@ -628,14 +631,16 @@ selected → 422 `repro.nothing_to_export`.
   the run's `files` with that hash (sorted by path). Each is read with the usual no-link, inside-workspace,
   ≤ 5 MiB check (`_hash_copy`); a reason other than `missing` (`link`, `outside_workspace`, `too_large`,
   `unreadable`, `not_a_file`) is a problem, as is a resolved path under `.orange/`, `data/`, `references/pdf|parsed`
-  or a `.git/` (`script_not_shared` → `not_shared`). A file whose own or resolved name starts with `.` is never
-  included, whatever its hash (`hidden_file`; `.env` holds secrets). A path `check_relative_path` refuses is a
+  or a `.git/` (`script_not_shared` → `not_shared`; letter case and Unicode look-alikes do not matter, and a folder
+  that `data/` or another private folder links to is private under its own name too). A file is never included when
+  any part of its path inside the workspace starts with `.`, whatever its hash (`hidden_file`; `.env`, `.aws/` hold
+  secrets). Both rules hold for the path as written and with its links resolved, and for the experiment's own locks. A path `check_relative_path` refuses is a
   problem `runs/<R>: <path>` (control characters and backticks replaced by `?`, cut to 200 characters):
-  `outside_workspace` when it is absolute, starts with `~` or a drive letter, or has a `..` part, else
+  `outside_workspace` when it is absolute, starts with `~`, a backslash or a drive letter, or has a `..` part, else
   `unreadable`.
   A readable lock whose hash equals the recorded one is `match`, whatever its name. Without a match among the
-  candidates, a lock already in the package (an experiment's own or another run's) with the recorded hash is
-  `match` too, independent of the order of the runs. Otherwise the first readable candidate that has a known
+  candidates, the lock found for another run or an experiment's own lock with the recorded hash is `match` too.
+  This is decided once all runs are known, so the order of the runs does not matter. Otherwise the first readable candidate that has a known
   lock name (`is_env_lock_name`) or is a file of the run itself is included: `differs` when a hash was
   recorded, else `not_recorded` (included but unchecked). So a file outside the run folder is included only
   when its SHA-256 is the recorded one or its name is a known lock name. Nothing to include: `missing`, and

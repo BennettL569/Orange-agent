@@ -795,3 +795,41 @@ def test_pinned_requirements_with_a_bom_is_detected(svc: ExperimentService, tmp_
     (src / "requirements.txt").write_bytes(b"\xef\xbb\xbfnumpy==1.26.4\n")
     out = svc.import_run(src)
     assert "env_lock_detected:artifacts/requirements.txt" in out.warnings
+
+
+@pytest.mark.parametrize(
+    ("run_json", "sha", "path"),
+    [
+        # an explicit null next to the nested form says nothing: the nested hash is what run.json says
+        ({"env_lock_sha256": None, "env_lock": {"path": "uv.lock", "sha256": SHA}}, SHA, "uv.lock"),
+        # a hash under a name Orange does not know: nothing is filled in or detected
+        ({"env_lock": {"hash": SHA}}, None, None),
+        ({"env_lock": {"path": "uv.lock", "hash": SHA}}, None, "uv.lock"),
+        ({"env_lock": {}}, LOCK_SHA, "artifacts/uv.lock"),
+    ],
+)
+def test_an_unclear_env_lock_is_never_replaced(
+    svc: ExperimentService, tmp_path: Path, run_json: dict[str, Any], sha: str | None, path: str | None
+) -> None:
+    src = tmp_path / "unclear"
+    src.mkdir()
+    (src / "uv.lock").write_bytes(b"lock")
+    (src / "metrics.json").write_text('{"acc": 1}')
+    (src / "run.json").write_text(json.dumps({"exit_code": 0, **run_json}))
+    out = svc.import_run(src)
+    record = svc.run_record(out.run.id)
+    assert record is not None
+    assert (record.provenance.env_lock_sha256, record.provenance.env_lock_path) == (sha, path)
+
+
+@pytest.mark.parametrize("raw", ['{"env_lock_sha256": "aaa', '["not an object"]'])
+def test_an_unreadable_run_json_detects_no_lock(svc: ExperimentService, tmp_path: Path, raw: str) -> None:
+    src = tmp_path / "corrupt"
+    src.mkdir()
+    (src / "uv.lock").write_bytes(b"lock")
+    (src / "metrics.json").write_text('{"acc": 1}')
+    (src / "run.json").write_text(raw)
+    out = svc.import_run(src)
+    record = svc.run_record(out.run.id)
+    assert record is not None and record.provenance.env_lock_sha256 is None
+    assert not any(w.startswith("env_lock_detected") for w in out.warnings)

@@ -23,6 +23,8 @@ from orange_core.compute.envlock import (
         "p @ git+https://github.com/a/b@deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
         "p @ git+https://github.com/a/b@deadbeefdeadbeefdeadbeefdeadbeefdeadbeef#egg=p",
         "p @ HTTPS://x/y.whl",
+        "--extra-index-url=https://x/?a=b\n--no-binary :all:\n--no-index\nnumpy==1.26.4\n",
+        "numpy==1.26.4 # a note\n",
     ],
 )
 def test_pinned_requirements(text: str) -> None:
@@ -46,6 +48,22 @@ def test_pinned_requirements(text: str) -> None:
         "p @ ./x.whl",
         "p @ File:///x",
         "p @ git+file:///x",
+        # each of these makes pip install something that is not pinned
+        "--index-url https://pypi.org/simple -r unpinned.txt\nnumpy==1.26.4\n",
+        "--no-index -e .\nnumpy==1.26.4\n",
+        "--no-index \\\n-e .\nnumpy==1.26.4\n",
+        "--edit .\nnumpy==1.26.4\n",
+        "--requirem unpinned.txt\nnumpy==1.26.4\n",
+        "# note\x0cflask\nnumpy==1.26.4\n",
+        "# note\u2028flask\nnumpy==1.26.4\n",
+        "# note\x85flask\nnumpy==1.26.4\n",
+        "# note \\\nflask\nnumpy==1.26.4\n",
+        "p @ git+https://github.com/a/b@main#@deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+        "p @ git+https://github.com/a/b#egg=p&x=@deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+        "p @ git+https://github.com/a/b?x=@deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+        "numpy --hash=sha256:abc ==1.0",
+        "numpy==${VERSION}",
+        "numpy==1.0 -e .",
     ],
 )
 def test_not_pinned_requirements(text: str) -> None:

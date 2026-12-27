@@ -631,10 +631,15 @@ def parse_source_record(raw: bytes | None) -> tuple[dict[str, Any], list[str]]:
             flat[_ALIASES.get(key, key)] = value
     if "seed" in flat and "seeds" not in flat:
         flat["seeds"] = flat.pop("seed")
-    if isinstance(flat.get("env_lock"), dict):
-        lock = flat.pop("env_lock")
-        flat.setdefault("env_lock_sha256", lock.get("sha256"))
-        flat.setdefault("env_lock_path", lock.get("path"))
+    lock = flat.get("env_lock")
+    if isinstance(lock, dict):
+        for key in ("sha256", "path"):
+            if flat.get(f"env_lock_{key}") is None:  # an explicit null says nothing
+                flat[f"env_lock_{key}"] = lock.get(key)
+        unknown = any(v is not None for k, v in lock.items() if k not in ("sha256", "path"))
+        if flat["env_lock_sha256"] is not None or not unknown:
+            flat.pop("env_lock")
+        # else: it may name the hash in a way Orange does not know; kept, so nothing is detected
     return flat, warnings
 
 

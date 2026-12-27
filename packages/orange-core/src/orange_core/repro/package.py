@@ -39,6 +39,7 @@ manifest and ``CHECKSUMS.sha256`` always agree with them; the export path does n
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import json
@@ -144,9 +145,9 @@ def _sanitize_lock_path(path: str) -> str:
 
 def _refused_lock_path_reason(path: str) -> str:
     """Why ``check_relative_path`` refused a lock path: ``outside_workspace`` when it is absolute, starts
-    with ``~`` or a drive letter, or has a ``..`` part (``/`` or ``\\`` separators); every other refusal
-    (backslash, control character, blank) is ``unreadable``."""
-    if path.startswith(("/", "~")) or re.match(r"^[A-Za-z]:", path):
+    with ``~``, a backslash or a drive letter, or has a ``..`` part (``/`` or ``\\`` separators); every
+    other refusal (inner backslash, control character, blank) is ``unreadable``."""
+    if path.startswith(("/", "~", "\\")) or re.match(r"^[A-Za-z]:", path):
         return "outside_workspace"
     if ".." in re.split(r"[/\\]", path):
         return "outside_workspace"
@@ -646,6 +647,31 @@ def _file_status(recorded: str | None, sha: str | None) -> str:
     return "match" if sha == recorded.lower().removeprefix("sha256:") else "differs"
 
 
+@dataclass(frozen=True)
+class _LockFile:
+    """A readable lock file that may be shared: where it is, its content and its name in the package."""
+
+    path: Path
+    sha: str
+    size: int
+
+    @property
+    def dest(self) -> str:
+        return f"env/{self.sha[:12]}/{self.path.name}"
+
+
+@dataclass
+class _RunLock:
+    """What one run recorded about its environment lock and what was found for it."""
+
+    experiment: str
+    sha: str | None = None
+    recorded: bool = False
+    found: _LockFile | None = None
+    """The file with the recorded hash, else the first other file that may stand in for it."""
+    problem: tuple[str, str] | None = None
+
+
 class _Builder:
     def __init__(self, ws: Workspace, *, include_code: bool) -> None:
         self.ws = ws
@@ -658,16 +684,9 @@ class _Builder:
         self.warnings: list[dict[str, str]] = []
         self.exp_locks: dict[str, dict[str, str]] = {}
         """Experiment → lock SHA-256 → package path of the experiment's own copy."""
-        self.locks: dict[str, str] = {}
-        """Lock SHA-256 → package path (one lock shared by several runs is stored once)."""
-        self.pending_locks: dict[str, _Member] = {}
-        """Package path → lock member, stored only in the final pass (a run upgraded to ``match`` must
-        not leave its previously included different file behind)."""
-        self.lock_problems: dict[str, tuple[str, str]] = {}
-        """Run id → the first problem found while looking for its lock (listed in ``excluded`` only when
-        the run stays ``missing``)."""
-        self.run_lock_hashes: dict[str, str | None] = {}
-        """Run id → the environment-lock SHA-256 the run recorded (``None`` when it recorded none)."""
+        self.run_locks: dict[str, _RunLock] = {}
+        """Run id → what was found for its environment lock (decided in :meth:`finalize_locks`)."""
+        self._private_dirs: set[tuple[int, int]] | None = None
         self._snapshots: dict[tuple[str, str], tuple[str, _Member | None]] = {}
         """Code snapshot per (experiment, commit): several runs of one commit read git once."""
 
@@ -718,59 +737,69 @@ class _Builder:
         return member
 
     # --- runs -------------------------------------------------------------------------------------
-    def _store_lock(self, eid: str, path: Path, sha: str, size: int) -> str:
-        """The package path of a lock, stored once per SHA-256 (the experiment's own copy wins). The
-        member is only remembered here; :meth:`finalize_locks` writes the ones a run still names."""
-        own = self.exp_locks.get(eid, {}).get(sha)
-        if own is not None:
-            return own
-        shared = self.locks.get(sha)
-        if shared is not None:
-            return shared
-        dest = f"env/{sha[:12]}/{path.name}"
-        self.pending_locks[dest] = _Member(sha, size, _Copy(path, self.root, MAX_SMALL_FILE_BYTES))
-        self.locks[sha] = dest
-        return dest
+    def _private_ids(self) -> set[tuple[int, int]]:
+        """``(device, inode)`` of the folders whose files are never shared. The identity decides, not the
+        spelling: a link ``data -> store`` makes ``store`` private too, whatever name leads there."""
+        if self._private_dirs is None:
+            found = set()
+            for rel in ("data", ".orange", ".orange-cache", "references/pdf", "references/parsed"):
+                with contextlib.suppress(OSError):
+                    info = (self.root / rel).stat()
+                    found.add((info.st_dev, info.st_ino))
+            self._private_dirs = found
+        return self._private_dirs
 
-    def env_lock(
-        self, run: RunSummary, record: RunRecord | None, folder: Path | None, exp_dir: Path | None
-    ) -> tuple[str, str | None]:
-        """``(status, package path)`` of the run's environment lock (``docs/dev/COMPUTE.md`` §12).
-
-        Looks where the run's ``env_lock_path`` points (run folder, the imported ``artifacts/`` name,
-        experiment folder, workspace root), then at the run's files whose hash is the recorded one.
-        A readable lock whose hash matches is ``match``; a lock already in the package (the experiment's
-        own or another run's) with the recorded hash is ``match`` too. Without a match, the first readable
-        candidate that is a known lock name or a file of the run itself is included (``differs`` with a
-        recorded hash, else ``not_recorded``); anything else is ``missing``. A file outside the run folder
-        is included only when its SHA-256 is the recorded one or its name is a known lock name; never a
-        hidden file, never from ``.orange/``, ``data/``, ``references/pdf|parsed`` or ``.git/``. The first
-        problem is kept in :attr:`lock_problems` (listed in ``excluded`` by :meth:`finalize_locks` only
-        when the run stays ``missing``)."""
+    def lock_refusal(self, path: Path) -> str | None:
+        """Why a readable file inside the workspace may not be packed as an environment lock, or ``None``:
+        ``hidden_file`` when any part of its path starts with a dot (``.env``, ``.aws/credentials``,
+        ``.ssh/…`` hold secrets), ``not_shared`` inside a folder that is never shared. The path as named
+        and the path with every link resolved must both pass."""
         from orange_core.papers.figures import script_not_shared
 
+        try:
+            named = path.relative_to(self.root)
+            real = path.resolve().relative_to(self.root)
+            for parent in (self.root / real).parents:
+                if parent == self.root:
+                    break
+                info = parent.stat()
+                if (info.st_dev, info.st_ino) in self._private_ids():
+                    return "not_shared"
+        except (OSError, RuntimeError, ValueError):
+            return "outside_workspace"
+        for rel in (named, real):
+            if script_not_shared(rel.as_posix()):
+                return "not_shared"
+            if any(part.startswith(".") for part in rel.parts):
+                return "hidden_file"
+        return None
+
+    def find_env_lock(
+        self, run: RunSummary, record: RunRecord | None, folder: Path | None, exp_dir: Path | None
+    ) -> None:
+        """Find the run's environment lock (``docs/dev/COMPUTE.md`` §12); :meth:`finalize_locks` decides.
+
+        Looks where the run's ``env_lock_path`` points (run folder, the imported ``artifacts/`` name,
+        experiment folder, workspace root), then at the run's files whose hash is the recorded one. The
+        file with the recorded hash is taken; otherwise the first readable one that has a known lock name
+        or is a file of the run itself. So a file outside the run folder is included only when its SHA-256
+        is the recorded one or its name is a known lock name, and never one :meth:`lock_refusal` refuses."""
         prov = record.provenance if record else None
         h = prov.env_lock_sha256 if prov else None
         p = prov.env_lock_path if prov else None
         rid = run.id
-        self.run_lock_hashes[rid] = h
-        if not h and not p:
-            return "not_recorded", None
+        out = self.run_locks[rid] = _RunLock(experiment=run.experiment_id, sha=h, recorded=bool(h or p))
+        if not out.recorded:
+            return
         problems: list[tuple[str, str]] = []
-        candidates: list[Path] = []
-        seen: set[Path] = set()
+        candidates: dict[Path, None] = {}
         run_files = {f.path for f in record.files} if record else set()
 
-        def push(c: Path) -> None:
-            if c not in seen:
-                seen.add(c)
-                candidates.append(c)
-
-        def wrel(c: Path) -> str:
+        def shown(c: Path) -> str:
             try:
-                return c.relative_to(self.root).as_posix()
+                return _sanitize_lock_path(c.relative_to(self.root).as_posix())
             except ValueError:
-                return str(c)
+                return _sanitize_lock_path(str(c))
 
         rel: str | None = None
         if p:
@@ -780,73 +809,75 @@ class _Builder:
                 problems.append((f"runs/{rid}: {_sanitize_lock_path(p)}", _refused_lock_path_reason(p)))
         if rel is not None:
             if folder is not None:
-                push(folder / rel)
-                push(folder / destination_name(rel))
+                candidates[folder / rel] = None
+                candidates[folder / destination_name(rel)] = None
             if exp_dir is not None:
-                push(exp_dir / rel)
-            push(self.root / rel)
+                candidates[exp_dir / rel] = None
+            candidates[self.root / rel] = None
         if h and record is not None and folder is not None:
             for f in sorted(record.files, key=lambda f: f.path):
                 if f.sha256 != h:
                     continue
                 try:
-                    frel = check_relative_path(f.path)
+                    candidates[folder / check_relative_path(f.path)] = None
                 except ValueError:
                     continue
-                push(folder / frel)
-        readable: list[tuple[Path, str, int]] = []
         for c in candidates:
             sha, size, reason = _hash_copy(c, self.root, MAX_SMALL_FILE_BYTES)
             if sha is None:
                 if reason != "missing":
-                    problems.append((wrel(c), reason or "unreadable"))
+                    problems.append((shown(c), reason or "unreadable"))
                 continue
-            try:
-                resolved = c.resolve()
-                crel = resolved.relative_to(self.root).as_posix()
-            except (OSError, RuntimeError, ValueError):
-                resolved = None
-                crel = wrel(c)
-            if c.name.startswith(".") or (resolved is not None and resolved.name.startswith(".")):
-                problems.append((crel, "hidden_file"))
-                continue
-            if script_not_shared(crel.lower()):
-                problems.append((crel, "not_shared"))
+            refused = self.lock_refusal(c)
+            if refused is not None:
+                problems.append((shown(c), refused))
                 continue
             if h and sha == h:
-                return "match", self._store_lock(run.experiment_id, c, sha, size)
-            readable.append((c, sha, size))
-        if h:
-            already = self.exp_locks.get(run.experiment_id, {}).get(h) or self.locks.get(h)
-            if already is not None:
-                return "match", already
-        for c, sha, size in readable:
-            if is_env_lock_name(c.name) or _run_file_candidate(c, folder, run_files):
-                return ("differs" if h else "not_recorded"), self._store_lock(run.experiment_id, c, sha, size)
-        if problems:
-            self.lock_problems[rid] = problems[0]
-        return "missing", None
+                out.found = _LockFile(c, sha, size)
+                return
+            if out.found is None and (is_env_lock_name(c.name) or _run_file_candidate(c, folder, run_files)):
+                out.found = _LockFile(c, sha, size)
+        out.problem = problems[0] if problems else None
 
     def finalize_locks(self, repro_runs: list[ReproRun]) -> None:
-        """Reconcile lock statuses once every run is built, so the answer does not depend on run order:
-        a run whose recorded hash is already in the package becomes ``match``; the locks a run still names
-        are stored (a run upgraded from ``differs`` to ``match`` does not leave its different file behind
-        unless another run names it); each run still ``missing`` lists its first problem in ``excluded``."""
+        """Decide every run's lock once all runs are known, so the answer does not depend on their order.
+
+        A recorded hash that any lock of the package's runs or experiments has is ``match`` (the
+        experiment's own copy first). Otherwise the run's own file is included as ``differs`` (a hash was
+        recorded) or ``not_recorded`` (included but unchecked); without one the run is ``missing`` and its
+        first problem is listed in ``excluded``. Each content is stored once; only named files are."""
+        files: dict[str, _LockFile] = {}
+        for lock in self.run_locks.values():
+            if lock.found is not None:
+                known = files.get(lock.found.sha)
+                key = (lock.found.path.name, lock.found.path.as_posix())
+                if known is None or key < (known.path.name, known.path.as_posix()):
+                    files[lock.found.sha] = lock.found
+        copies: dict[str, str] = {}
+        for own in self.exp_locks.values():
+            for sha, dest in own.items():
+                copies[sha] = min(dest, copies.get(sha, dest))
+
+        def place(lock: _RunLock, sha: str) -> str | None:
+            dest = self.exp_locks.get(lock.experiment, {}).get(sha) or copies.get(sha)
+            if dest is None and sha in files:
+                dest = files[sha].dest
+                source = _Copy(files[sha].path, self.root, MAX_SMALL_FILE_BYTES)
+                self.files[dest] = _Member(sha, files[sha].size, source)
+            return dest
+
         for i, r in enumerate(repro_runs):
-            h = self.run_lock_hashes.get(r.id)
-            if h and r.env_lock in ("missing", "differs"):
-                dest = self.locks.get(h)
-                if dest is not None:
-                    repro_runs[i] = r.model_copy(update={"env_lock": "match", "env_lock_file": dest})
-        named = {r.env_lock_file for r in repro_runs if r.env_lock_file}
-        for dest, member in self.pending_locks.items():
-            if dest in named:
-                self.files[dest] = member
-        for r in repro_runs:
-            if r.env_lock == "missing":
-                problem = self.lock_problems.get(r.id)
-                if problem is not None:
-                    self.exclude(*problem)
+            lock = self.run_locks[r.id]
+            status, dest = "missing", None
+            if not lock.recorded:
+                status = "not_recorded"
+            elif lock.sha and (dest := place(lock, lock.sha)) is not None:
+                status = "match"
+            elif lock.found is not None:
+                status, dest = ("differs" if lock.sha else "not_recorded"), place(lock, lock.found.sha)
+            elif lock.problem is not None:
+                self.exclude(*lock.problem)
+            repro_runs[i] = r.model_copy(update={"env_lock": status, "env_lock_file": dest})
 
     def run(self, run: RunSummary) -> ReproRun:
         rid = run.id
@@ -883,7 +914,7 @@ class _Builder:
         ]
         prov = record.provenance if record else None
         exp_dir = self._experiment_dir(run.experiment_id)
-        env_lock_status, env_lock_file = self.env_lock(run, record, folder, exp_dir)
+        self.find_env_lock(run, record, folder, exp_dir)
         contract_sha = (
             _hash_copy(exp_dir / "contract.yaml", self.root, MAX_SMALL_FILE_BYTES)[0] if exp_dir else None
         )
@@ -912,8 +943,8 @@ class _Builder:
             command=record.command if record else None,
             seeds=prov.seeds if prov else None,
             data_manifest=data_status,
-            env_lock=env_lock_status,  # type: ignore[arg-type]
-            env_lock_file=env_lock_file,
+            env_lock="missing",  # decided for all runs together in finalize_locks
+            env_lock_file=None,
             contract=contract,  # type: ignore[arg-type]
             code=ReproCode(
                 commit=commit, dirty=prov.git_dirty if prov else None, snapshot=snapshot, file=code_file
@@ -938,10 +969,13 @@ class _Builder:
             return
         base = f"experiments/{eid}"
         for lock in ("env/uv.lock", "env/pixi.lock", "pixi.lock"):
+            reason = self.lock_refusal(folder / lock) if (folder / lock).is_file() else None
+            if reason is not None:
+                self.exclude(f"{base}/{lock}", reason)
+                continue
             member = self.copy(folder / lock, f"{base}/{lock}")
             if member is not None:
-                self.exp_locks.setdefault(eid, {})[member.sha] = f"{base}/{lock}"
-                self.locks.setdefault(member.sha, f"{base}/{lock}")
+                self.exp_locks.setdefault(eid, {}).setdefault(member.sha, f"{base}/{lock}")
 
     def experiment(self, eid: str) -> None:
         folder = self._experiment_dir(eid)

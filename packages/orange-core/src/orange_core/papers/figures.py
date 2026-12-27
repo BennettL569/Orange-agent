@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -133,8 +134,10 @@ _NOT_SHARED_PREFIXES: tuple[tuple[str, ...], ...] = (
 def script_not_shared(script: str) -> bool:
     """A figure's ``script`` (workspace-relative) lies in a folder that is never shared: ``.orange/``,
     ``.orange-cache/``, ``references/pdf/``, ``references/parsed/``, ``data/`` or any ``.git/`` (reproduction
-    packages leave it out; registering a figure refuses it)."""
-    parts = tuple(p for p in script.strip().replace("\\", "/").split("/") if p not in ("", "."))
+    packages leave it out; registering a figure refuses it). Letter case and Unicode look-alikes do not
+    matter: macOS and Windows open ``DATA/`` and ``reference\u017f/`` as ``data/`` and ``references/``."""
+    text = unicodedata.normalize("NFKC", script.strip()).casefold().replace("\\", "/")
+    parts = tuple(p for p in text.split("/") if p not in ("", "."))
     if ".git" in parts:
         return True
     return any(parts[: len(prefix)] == prefix for prefix in _NOT_SHARED_PREFIXES)

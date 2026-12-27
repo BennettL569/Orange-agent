@@ -1839,7 +1839,8 @@ and `CHECKSUMS.sha256` (`sha256sum -c CHECKSUMS.sha256`) describe and check the 
 - With `--paper`, the runs are those whose values the paper uses (`\ov{…}`) plus those behind its figures and
   tables. Void runs are never included.
 - Each run's environment lock is included, whatever its file name, and checked against the SHA-256 the run
-  recorded. The README names the file for each run and says when it differs or was not found.
+  recorded. The README names the file for each run and says when it differs or was not found. Hidden files and
+  folders (such as `.env` or `.aws/`), the folders that are never shared and files over 5 MiB are never included.
 - **The data files themselves are not included**, nor large artifacts (checkpoints; they are listed with size and
   SHA-256) or the PDFs of your library: share data where their licence allows and point to them in the README.
 - The package goes to `results/repro/` (not in git) unless you give `--out`; Orange never overwrites an existing
