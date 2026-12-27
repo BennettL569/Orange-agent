@@ -216,9 +216,8 @@ async def test_persistent_429_raises_rate_limited(tmp_path: Path) -> None:
 
 
 @respx.mock
-async def test_a_source_that_keeps_refusing_gets_a_rest(tmp_path: Path) -> None:
-    """arXiv answers "retry after 1 s" and refuses again: it is left alone for a while, longer each time,
-    and asked normally again after its first answer."""
+async def test_a_bucket_that_keeps_refusing_gets_a_rest(tmp_path: Path) -> None:
+    """Repeated 429s in the arXiv bucket lengthen each rest until a request succeeds."""
     route = respx.get(AX).mock(return_value=httpx.Response(429, headers={"retry-after": "1"}))
     timer = FakeTimer()
     http = make_test_http(tmp_path, timer=timer, max_retries=3, use_cache=False)
@@ -251,15 +250,93 @@ async def test_a_source_that_keeps_refusing_gets_a_rest(tmp_path: Path) -> None:
 
 
 @respx.mock
-async def test_requests_in_line_are_dropped_when_the_rest_starts(tmp_path: Path) -> None:
-    route = respx.get(AX).mock(return_value=httpx.Response(429, headers={"retry-after": "1"}))
+async def test_503_breaks_a_streak_of_429s(tmp_path: Path) -> None:
+    route = respx.get(AX).mock(side_effect=[httpx.Response(s) for s in (429, 503, 429, 200)])
+    http = make_test_http(tmp_path, max_retries=1, use_cache=False)
+    with pytest.raises(SourceUnavailable):
+        await http.request("arxiv", AX)
+    assert (await http.request("arxiv", AX)).status == 200
+    assert route.call_count == 4
+
+
+@respx.mock
+@pytest.mark.parametrize("retry_after", [1, 10])
+async def test_in_flight_success_ends_rest_but_keeps_spacing_and_retry_after(
+    tmp_path: Path, retry_after: int
+) -> None:
     timer = FakeTimer()
+    http = make_test_http(tmp_path, timer=timer, max_retries=0, use_cache=False)
+    limiter = http.limiters.get("arxiv")
+
+    async def in_flight(request: httpx.Request) -> httpx.Response:
+        with pytest.raises(SourceRateLimited):
+            await http.request("arxiv", AX, params={"id_list": "busy"})
+        assert limiter.resting()
+        return httpx.Response(200)
+
+    respx.get(AX, params={"id_list": "first"}).mock(side_effect=in_flight)
+    respx.get(AX, params={"id_list": "busy"}).mock(
+        return_value=httpx.Response(429, headers={"Retry-After": str(retry_after)})
+    )
+    respx.get(AX, params={"id_list": "next"}).mock(return_value=httpx.Response(200))
+    await http.request("arxiv", AX, params={"id_list": "first"})
+    assert not limiter.resting()
+    assert limiter.backoff_remaining() == retry_after
+    assert (await http.request("arxiv", AX, params={"id_list": "next"})).status == 200
+    assert timer.sleeps == [3.0, max(3.0, retry_after)]
+
+
+@respx.mock
+async def test_rest_starting_at_reservation_refuses_without_sleep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    timer = FakeTimer()
+    http = make_test_http(tmp_path, timer=timer)
+    limiter = http.limiters.get("arxiv")
+    reserve = limiter.reserve
+
+    def reserve_during_rest(**kwargs: Any) -> float | None:
+        limiter.refused(1)  # another request got a 429 just after the preflight check
+        return reserve(**kwargs)
+
+    monkeypatch.setattr(limiter, "reserve", reserve_during_rest)
+    route = respx.get(AX).mock(return_value=httpx.Response(200))
+    with pytest.raises(SourceRateLimited) as info:
+        await http.request("arxiv", AX)
+    assert info.value.details["local"] is True
+    assert info.value.details["retry_after"] == 120
+    assert not timer.sleeps and not route.called
+
+
+@respx.mock
+async def test_openalex_rest_only_affects_the_refusing_bucket(tmp_path: Path) -> None:
+    http = make_test_http(tmp_path, max_retries=0, use_cache=False)
+    route = respx.get(OA).mock(side_effect=[httpx.Response(s) for s in (429, 200, 200)])
+    with pytest.raises(SourceRateLimited):
+        await http.request("openalex", OA, bucket="openalex_search")
+    assert (await http.request("openalex", OA, bucket="openalex_semantic")).status == 200
+    assert (await http.request("openalex", OA)).status == 200
+    with pytest.raises(SourceRateLimited) as info:
+        await http.request("openalex", OA, bucket="openalex_search")
+    assert info.value.details["local"] is True and route.call_count == 3
+
+
+@respx.mock
+async def test_requests_in_line_are_dropped_when_the_rest_starts(tmp_path: Path) -> None:
+    class YieldingTimer(FakeTimer):
+        async def sleep(self, seconds: float) -> None:
+            await super().sleep(seconds)
+            await asyncio.sleep(0)  # let other requests run before this one retries
+
+    route = respx.get(AX).mock(return_value=httpx.Response(429, headers={"retry-after": "1"}))
+    timer = YieldingTimer()
     http = make_test_http(tmp_path, timer=timer, max_retries=3, use_cache=False)
     results = await asyncio.gather(
         *(http.request("arxiv", AX, params={"id_list": str(i)}) for i in range(10)), return_exceptions=True
     )
     assert all(isinstance(r, SourceRateLimited) for r in results)
-    assert route.call_count == 4  # the source was refused four times, not each of the ten requests
+    assert route.call_count == 4  # four refusals across the bucket
+    assert len({call.request.url.params["id_list"] for call in route.calls}) == 4
     assert http.limiters.get("arxiv").backoff_remaining() == pytest.approx(120.0, abs=1.0)  # one rest
 
 
@@ -282,6 +359,9 @@ def test_the_rest_has_an_upper_limit() -> None:
         rests.append(limiter.refused(2))
         timer.advance(rests[-1] + 1)
     assert rests == [120.0, 240.0, 480.0, 900.0, 900.0, 900.0]
+    for _ in range(1100):  # an unbounded exponent eventually overflows even with the cap
+        assert limiter.refused(1) == 900.0
+        timer.advance(900.0)
 
 
 @respx.mock
