@@ -24,7 +24,6 @@ import asyncio
 import json
 import logging
 import math
-import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -89,6 +88,7 @@ from orange_core.literature import (
     query_signature,
 )
 from orange_core.literature.errors import LookupUnsupported
+from orange_core.literature.identifiers import match_key, quoted_keys
 from orange_core.literature.keywords import extract_keywords, normalize_query
 from orange_core.literature.queries import NoveltyCandidates, any_query, contains_cjk
 from orange_core.literature.rerank import query_vocabulary
@@ -105,6 +105,7 @@ from orange_core.points.scoring import (
 from orange_core.runtime_api import (
     AgentCall,
     AgentResult,
+    AgentTimeout,
     ModelRef,
     ModelUnavailable,
     NeedsInput,
@@ -229,7 +230,6 @@ MAX_VERIFY_FAILURES = 3
 MAX_SCOPE_ASKS = 3
 KNOWN_POINTS_IN_CONTEXT = 40
 FINDINGS_IN_CONTEXT = 20
-_KEY_RE = re.compile(r"\b(?:doi|arxiv|openalex|dblp|pmid|openreview):[^\s\]\)\[,;]+", re.IGNORECASE)
 _DIMS = ("N", "S", "F", "V", "C")
 
 
@@ -308,20 +308,24 @@ def sanitize_screen(
     closest: list[dict[str, Any]] = []
     seen: set[str] = set()
     for item in output.get("closest") or []:
-        key = str(item.get("key") or "").strip()
-        if key in allowed and key not in seen:
+        raw = str(item.get("key") or "").strip()
+        key = match_key(raw, allowed)
+        if key is None:
+            if raw:
+                discarded.append(raw)
+        elif key not in seen:
             seen.add(key)
             closest.append({"key": key, "differences": dict(item.get("differences") or {})})
-        elif key and key not in allowed:
-            discarded.append(key)
     n_score = int(output.get("n_score", 0))
     refuted = output.get("refuted_by")
     refuted = str(refuted).strip() if refuted else None
-    if refuted and refuted not in allowed:
-        discarded.append(refuted)
-        refuted = None
-        if n_score == 0:
-            n_score = 2
+    if refuted:
+        known = match_key(refuted, allowed)
+        if known is None:
+            discarded.append(refuted)
+            if n_score == 0:
+                n_score = 2
+        refuted = known
     if refuted:
         n_score = 0
     rationale, scrubbed = scrub_keys(str(output.get("rationale") or ""), allowed, marker)
@@ -341,8 +345,7 @@ def ucb_score(composite: float | None, round_no: int, rounds_considered: int, c:
 def _clean_evidence(items: Iterable[str], allowed: set[str]) -> list[str]:
     out: list[str] = []
     for item in items:
-        keys = {k.rstrip(".") for k in _KEY_RE.findall(item)}
-        if any(k not in allowed for k in keys):
+        if any(key not in allowed for _start, _end, key in quoted_keys(item, allowed)):
             continue  # cites a work that was not retrieved
         if item not in out:
             out.append(item)
@@ -356,16 +359,16 @@ def scrub_keys(
     ``marker`` (anti-hallucination: an invented citation must not survive in stored text). Returns
     ``(text, removed_keys)``."""
     removed: list[str] = []
-
-    def _sub(match: re.Match[str]) -> str:
-        raw = match.group(0)
-        key = raw.rstrip(".")
+    out: list[str] = []
+    pos = 0
+    text = text or ""
+    for start, end, key in quoted_keys(text, allowed):
         if key in allowed:
-            return raw
+            continue
         removed.append(key)
-        return marker + raw[len(key) :]
-
-    return _KEY_RE.sub(_sub, text or ""), list(dict.fromkeys(removed))
+        out += [text[pos:start], marker]
+        pos = end
+    return "".join([*out, text[pos:]]), list(dict.fromkeys(removed))
 
 
 def _mean(values: Sequence[float]) -> float:
@@ -747,7 +750,10 @@ def _result_payload(s: ExploreServices, result: AgentResult[Any]) -> dict[str, A
 
 async def _llm_step(s: ExploreServices, spec: LlmSpec) -> dict[str, Any]:
     """Run one structured call through the metered runtime. Runtime failures are retried once and
-    then returned as ``{"error": {...}}`` (the pipeline decides); budget and routing errors raise."""
+    then returned as ``{"error": {...}}`` (the pipeline decides); budget and routing errors raise.
+
+    A call that timed out is not repeated unchanged (it would most likely time out, and be charged,
+    again): the retry has twice the time and starts with the role's next fallback model, if any."""
     attribution = s.attribution(
         spec.role, stage=spec.stage, job_id=spec.job_id, point_id=spec.point_id, card=spec.card
     )
@@ -767,6 +773,8 @@ async def _llm_step(s: ExploreServices, spec: LlmSpec) -> dict[str, Any]:
         )
         if spec.avoid_families is not None:
             call = _within_family_rule(s, call, spec.avoid_families)
+        if isinstance(last, AgentTimeout):
+            call = _after_timeout(call)
         try:
             result = await s.runtime.run(call)
         except ModelUnavailable as exc:
@@ -790,6 +798,14 @@ async def _llm_step(s: ExploreServices, spec: LlmSpec) -> dict[str, Any]:
         return _result_payload(s, result)
     assert last is not None
     return {"error": {"code": last.code, "message": last.message}, "model": None, "family": ""}
+
+
+def _after_timeout(call: AgentCall[Any]) -> AgentCall[Any]:
+    """The retry of a call that timed out: twice the time, the next fallback model first."""
+    update: dict[str, Any] = {"timeout_s": call.timeout_s * 2}
+    if call.fallback_models:
+        update |= {"model": call.fallback_models[0], "fallback_models": call.fallback_models[1:]}
+    return call.model_copy(update=update)
 
 
 def _within_family_rule(s: ExploreServices, call: AgentCall[Any], avoid: tuple[str, ...]) -> AgentCall[Any]:
@@ -2432,8 +2448,9 @@ async def _scan(run: _Run, text: str, sha: str, name: str) -> dict[str, Any]:
     dropped: list[str] = []
     marker = t("explore.scrubbed_reference", run.locale)
     for sub in out["subdirections"]:
-        keys = [k for k in sub.get("key_works") or [] if k in allowed]
-        dropped += [k for k in sub.get("key_works") or [] if k not in allowed]
+        named = {k: match_key(str(k).strip(), allowed) for k in sub.get("key_works") or []}
+        keys = list(dict.fromkeys(known for known in named.values() if known is not None))
+        dropped += [k for k, known in named.items() if known is None]
         summary, scrubbed = scrub_keys(str(sub.get("summary") or ""), allowed, marker)
         dropped += scrubbed
         subs.append({**sub, "key_works": keys, "summary": summary})
@@ -2955,9 +2972,8 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
             out = r["output"]
             chain = out.get("literature_chain") or []
             argument, scrubbed_keys = scrub_keys(str(out.get("argument") or ""), allowed, marker)
-            invented = {str(link.get("key")) for link in chain if link.get("key") not in allowed} | set(
-                scrubbed_keys
-            )
+            linked = {str(link.get("key")) for link in chain}
+            invented = {k for k in linked if match_key(k, allowed) is None} | set(scrubbed_keys)
             if invented:
                 findings.append(
                     _finding("hallucinated_keys", point_id=pid, count=len(invented), title=snap["title"])
@@ -2967,7 +2983,7 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
                     "model": r.get("model") or member["model"],
                     "family": r.get("family") or member["family"],
                     "passed": bool(out["passes"]),
-                    "rationale": argument[:500],
+                    "rationale": argument[:2000],
                 }
             )
             upgrade_text = scrub_keys(str(out.get("upgrade_experiment") or ""), allowed, marker)[0].strip()

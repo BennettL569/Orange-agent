@@ -19,6 +19,7 @@ OpenAlex and ``arxiv:`` from the arXiv API.
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from enum import StrEnum
 from urllib.parse import unquote
 
@@ -33,6 +34,7 @@ __all__ = [
     "is_arxiv_doi",
     "is_openreview_url",
     "make_key",
+    "match_key",
     "normalize_arxiv_id",
     "normalize_dblp_key",
     "normalize_doi",
@@ -42,6 +44,7 @@ __all__ = [
     "normalize_pmid",
     "parse_identifier",
     "parse_key",
+    "quoted_keys",
     "split_arxiv_version",
 ]
 
@@ -318,6 +321,78 @@ def parse_key(key: str) -> tuple[KeyScheme, str]:
     canonical = make_key(scheme, value.strip())
     s, _, v = canonical.partition(":")
     return KeyScheme(s), v
+
+
+#: Start of a work key quoted in running text and the characters that can follow it. Keys are ASCII, so
+#: full-width punctuation and Chinese text end one; no ``\\b`` in front, because a key may directly follow a
+#: Chinese character (``见arxiv:1706.03762``).
+_QUOTED_KEY_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:doi|arxiv|openalex|dblp|pmid|openreview):(?=[A-Za-z0-9])[!-Z^-z~]+", re.IGNORECASE
+)
+_MAX_KEY = 300
+_KEY_TAIL = ".:!?'\"`*_>&/-"
+
+
+def _ends_key(rest: str) -> bool:
+    """Whether a key can end right before ``rest`` (``.`` ends one, ``.v2`` does not)."""
+    if not rest or rest[0] in "(),;<\"`":
+        return True
+    return rest[0] in _KEY_TAIL and not (len(rest) > 1 and rest[1].isalnum())
+
+
+def match_key(raw: str, known: Collection[str]) -> str | None:
+    """The key of ``known`` that ``raw`` names, also when it is written differently (``arXiv:1706.03762v2``)."""
+    if raw in known:
+        return raw
+    try:
+        scheme, value = parse_key(raw)
+    except InvalidIdentifier:
+        return None
+    key = f"{scheme.value}:{value}"
+    return key if key in known else None
+
+
+def quoted_keys(text: str, known: Collection[str] = ()) -> list[tuple[int, int, str]]:
+    """``(start, end, key)`` of every work key quoted in ``text``, in order.
+
+    ``key`` is the matching entry of ``known`` if there is one, else the text as written. A key of ``known``
+    is recognised whatever punctuation it contains (``doi:10.1016/s0893-6080(05)80131-5``); any other key
+    ends at a comma, a semicolon or an unbalanced parenthesis, without trailing punctuation.
+    """
+    found: list[tuple[int, int, str]] = []
+    pos = 0
+    while m := _QUOTED_KEY_RE.search(text, pos):
+        start, run = m.start(), m.group(0)
+        first = run.index(":") + 2
+        key = None
+        size = 0
+        if known:
+            for size in range(min(len(run), _MAX_KEY), first - 1, -1):
+                if _ends_key(run[size:]) and (key := match_key(run[:size], known)):
+                    # ``parse_key`` drops trailing punctuation: leave it in the text
+                    while size > first and match_key(run[: size - 1], known) == key and not run[size - 1].isalnum():
+                        size -= 1
+                    break
+        if key is None:
+            depth, size = 0, len(run)
+            opened: list[int] = []
+            for i, ch in enumerate(run):
+                if ch in ",;" or (ch == ")" and depth == 0):
+                    size = i
+                    break
+                if ch == "(":
+                    depth += 1
+                    opened.append(i)
+                elif ch == ")":
+                    depth -= 1
+                    opened.pop()
+            if opened and opened[0] >= first:
+                size = min(size, opened[0])
+            size = max(first, len(run[:size].rstrip(_KEY_TAIL)))
+            key = run[:size]
+        found.append((start, start + size, key))
+        pos = start + size
+    return found
 
 
 def parse_identifier(text: str) -> tuple[KeyScheme, str] | None:
