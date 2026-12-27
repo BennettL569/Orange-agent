@@ -604,7 +604,11 @@ def test_over_long_notes_of_a_revision_are_cut_not_refused() -> None:
 
     card = RevisedCard.model_validate(
         {
+            "problem": "p",
             "hypothesis": "h" * 900,
+            "method": "m",
+            "claimed_delta": "c",
+            "validation_idea": "v",
             "changes": [{"objection": "o" * 5000, "response": "r" * 5000}] * 30,
             "datasets": ["d"] * 9,
             "search_queries": ["q"] * 9,
@@ -615,6 +619,22 @@ def test_over_long_notes_of_a_revision_are_cut_not_refused() -> None:
     assert len(card.changes[0].objection) == len(card.changes[0].response) == MAX_REVISION_CHANGE_CHARS
     assert (len(card.datasets), len(card.search_queries)) == (5, 4)
     assert len(card.give_up_reason) == MAX_REVISION_CHANGE_CHARS
+
+
+def test_a_revision_with_lost_fields_is_asked_for_again() -> None:
+    """Seen with a real model: a plain quotation mark ended ``problem`` early and every field up to
+    ``validation_idea`` was lost; the call was paid for and nothing could be used."""
+    from pydantic import ValidationError
+
+    garbled = {
+        "title": "干预式过滤搜索失效归因",
+        "problem": "Curator 与 SIEVE 均将主因指向过滤诱导",
+        "validation_idea": "单机 2 小时内完成。",
+    }
+    with pytest.raises(ValidationError, match="empty: hypothesis, method, claimed_delta") as refused:
+        RevisedCard.model_validate(garbled)
+    assert "quotation marks" in str(refused.value)
+    assert RevisedCard.model_validate({"give_up": True, "give_up_reason": "already done"}).give_up
 
 
 async def test_llm_error_in_revision_keeps_first_verdict(workspace: Workspace) -> None:

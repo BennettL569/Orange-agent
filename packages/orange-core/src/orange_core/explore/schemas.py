@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from orange_core.runtime_api import SourcedAssumption
 
@@ -278,6 +278,18 @@ class RevisedCard(_Out):
     changes: list[RevisionChangeOut] = Field(default_factory=list)
     give_up: bool = False
     give_up_reason: str = ""
+
+    @model_validator(mode="after")
+    def _complete(self) -> RevisedCard:
+        """A card with holes is asked for again. An unescaped quotation mark can end a text early, and the
+        fields after it are lost; half a revision would be paid for and then thrown away."""
+        needed = ("problem", "hypothesis", "method", "claimed_delta", "validation_idea")
+        if not self.give_up and (missing := [name for name in needed if not getattr(self, name)]):
+            raise ValueError(
+                f"empty: {', '.join(missing)}. Return the whole card again with every field filled in (or set give_up). "
+                'Inside a text write quotation marks as “ ” or 「 」, never as a plain ", which ends the text early.'
+            )
+        return self
 
     @field_validator("give_up_reason")
     @classmethod
