@@ -371,13 +371,16 @@ orange provider test deepseek
 
 ```sh
 orange model list --provider deepseek     # model ids (models.dev catalog snapshot)
-orange model set --app orchestrator        deepseek:deepseek-v4-pro
-orange model set --app direction_clarifier deepseek:deepseek-v4-pro
+orange model set --app orchestrator        dashscope:deepseek-v4.1-flash
+orange model set --app direction_clarifier dashscope:deepseek-v4.1-flash
 orange model set --app explorer            deepseek:deepseek-flash
 orange model set --app literature_scout    dashscope:qwen-plus
 orange model set --app novelty_critic      moonshot:kimi-k3
 orange model set --app venue_assessor      dashscope:qwen-max
 ```
+
+The same model can have different ids at different providers: DeepSeek V4.1 Flash is `deepseek-v4.1-flash` at
+DashScope and `deepseek-flash` at DeepSeek's own API. Use the ids that `orange model list --provider <id>` shows.
 
 | Role | What it does | Suggestion |
 |---|---|---|
@@ -398,8 +401,8 @@ Routing has three levels: task > project (`orange model set` without `--app`, wr
 Each role can have an ordered list of **fallback models**, tried when the main model is unavailable:
 
 ```sh
-orange model fallbacks explorer deepseek:deepseek-v4-pro moonshot:kimi-k3   # project scope
-orange model fallbacks explorer --app deepseek:deepseek-v4-pro              # app default
+orange model fallbacks explorer dashscope:deepseek-v4.1-flash moonshot:kimi-k3   # project scope
+orange model fallbacks explorer --app dashscope:deepseek-v4.1-flash              # app default
 orange model fallbacks explorer --clear                                     # remove them
 ```
 
@@ -414,7 +417,7 @@ The task level is for one job only. Every command that starts a job takes `--mod
 
 ```sh
 orange explore start --hours 4 -m explorer=moonshot:kimi-k3 \
-  -m judge=deepseek:deepseek-v4-pro,moonshot:kimi-k3,dashscope:qwen-max
+  -m judge=dashscope:deepseek-v4.1-flash,moonshot:kimi-k3,dashscope:qwen-max
 orange paper review 1 -m reviewer=moonshot:kimi-k3
 ```
 
@@ -440,8 +443,8 @@ The panel scores idea cards and verifies reasoning. It needs at least 3 members 
 model families, so that no vendor's models grade their own output:
 
 ```sh
-orange model panel judge deepseek:deepseek-v4-pro moonshot:kimi-k3 dashscope:qwen-max
-orange model panel --app deepseek:deepseek-v4-pro moonshot:kimi-k3 dashscope:qwen-max   # NAME defaults to judge
+orange model panel judge dashscope:deepseek-v4.1-flash moonshot:kimi-k3 dashscope:qwen-max
+orange model panel --app dashscope:deepseek-v4.1-flash moonshot:kimi-k3 dashscope:qwen-max   # NAME defaults to judge
 orange model panel judge --clear                          # remove the panel at this scope
 orange model routing
 ```
@@ -454,7 +457,7 @@ panel then applies). An old single-model value for the judge is shown as ignored
 button. You can also set the panel in the config file directly:
 
 ```sh
-orange config set --app models.panels.judge '["deepseek:deepseek-v4-pro", "moonshot:kimi-k3", "dashscope:qwen-max"]'
+orange config set --app models.panels.judge '["dashscope:deepseek-v4.1-flash", "moonshot:kimi-k3", "dashscope:qwen-max"]'
 ```
 
 `orange model routing` lists the model each role actually uses and where the setting comes from.

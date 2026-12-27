@@ -187,18 +187,21 @@ orange model list --provider deepseek                            # 查看可用�
 **为每个角色指定模型**（`--app` 表示全局默认，不加则只对当前项目生效）：
 
 ```sh
-orange model set --app orchestrator        deepseek:deepseek-v4-pro
-orange model set --app direction_clarifier deepseek:deepseek-v4-pro
+orange model set --app orchestrator        dashscope:deepseek-v4.1-flash
+orange model set --app direction_clarifier dashscope:deepseek-v4.1-flash
 orange model set --app explorer            deepseek:deepseek-flash
 orange model set --app literature_scout    dashscope:qwen-plus
 orange model set --app novelty_critic      moonshot:kimi-k3        # 最好与 explorer 不同家族
 orange model set --app venue_assessor      dashscope:qwen-max
 ```
 
+同一个模型在不同服务商那里的 id 可能不同：DeepSeek V4.1 Flash 在百炼是 `deepseek-v4.1-flash`，在 DeepSeek 官方接口是
+`deepseek-flash`。请以 `orange model list --provider <服务商>` 列出的 id 为准。
+
 **评审团（judge）** 至少需要 3 个模型，且来自至少 2 个家族：
 
 ```sh
-orange config set --app models.panels.judge '["deepseek:deepseek-v4-pro", "moonshot:kimi-k3", "dashscope:qwen-max"]'
+orange config set --app models.panels.judge '["dashscope:deepseek-v4.1-flash", "moonshot:kimi-k3", "dashscope:qwen-max"]'
 orange model routing                 # 检查每个角色的路由，评审团不满足条件时会报错
 ```
 

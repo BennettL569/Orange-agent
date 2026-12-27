@@ -208,18 +208,21 @@ Presets: `openai`, `anthropic`, `google`, `deepseek`, `moonshot`, `dashscope`, `
 applies to the current project only.
 
 ```sh
-orange model set --app orchestrator        deepseek:deepseek-v4-pro
-orange model set --app direction_clarifier deepseek:deepseek-v4-pro
+orange model set --app orchestrator        dashscope:deepseek-v4.1-flash
+orange model set --app direction_clarifier dashscope:deepseek-v4.1-flash
 orange model set --app explorer            deepseek:deepseek-flash
 orange model set --app literature_scout    dashscope:qwen-plus
 orange model set --app novelty_critic      moonshot:kimi-k3        # preferably another family than the explorer
 orange model set --app venue_assessor      dashscope:qwen-max
 ```
 
+The same model can have different ids at different providers: DeepSeek V4.1 Flash is `deepseek-v4.1-flash` at
+DashScope and `deepseek-flash` at DeepSeek's own API. Use the ids that `orange model list --provider <id>` shows.
+
 **The judge panel** needs at least 3 models from at least 2 families:
 
 ```sh
-orange config set --app models.panels.judge '["deepseek:deepseek-v4-pro", "moonshot:kimi-k3", "dashscope:qwen-max"]'
+orange config set --app models.panels.judge '["dashscope:deepseek-v4.1-flash", "moonshot:kimi-k3", "dashscope:qwen-max"]'
 orange model routing                 # shows every role; an invalid panel is reported
 ```
 
