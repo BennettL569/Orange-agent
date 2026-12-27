@@ -112,14 +112,15 @@ class AssessParams(BaseModel):
     """Venue assessment of points (plan D11a option C, §5.4 items 2–3): every judge of the panel plus the
     ``venue_assessor`` models assess each point against ``targets`` (``None`` → the point's primary venue,
     its own venue, then the configured targets). Records verdicts only: no status, save-rule or ``stale``
-    change. ``trigger`` ``selected``: the fine assessment started after the point was selected.
+    change. ``trigger`` ``selected``: the fine assessment started after the point was selected;
+    ``evidence``: the re-assessment started after experiment evidence was recorded (design §7).
     ``budget`` (display currency) caps the job; ``None`` → no job cap."""
 
     job_id: str
     point_ids: list[str]
     targets: list[str] | None = None
     budget: float | None = None
-    trigger: Literal["user", "selected"] = "user"
+    trigger: Literal["user", "selected", "evidence"] = "user"
     models: TaskModelsParam = Field(default=None, description=TASK_MODELS_DESCRIPTION)
 
 

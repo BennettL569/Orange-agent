@@ -25,6 +25,7 @@ __all__ = [
     "bar",
     "cell",
     "conclusion_line",
+    "evidence_block",
     "money",
     "option_text",
     "point_detail",
@@ -429,6 +430,16 @@ def _venue_notes(point: Mapping[str, Any], targets: Mapping[str, Any] | None = N
     return lines
 
 
+_EXPERIMENT_GAPS = frozenset({"evidence_missing", "experiment_required", "experiment_pending"})
+
+
+def _stops_without_experiment(fit: Mapping[str, Any]) -> bool:
+    """Design §9: the verdict is ``borderline`` for want of experiment evidence."""
+    record = _dict(fit.get("record"))
+    codes = {_dict(g).get("code") for g in _items(record.get("threshold_gaps"))}
+    return fit.get("level") == "borderline" and bool(codes & _EXPERIMENT_GAPS)
+
+
 def _gap_lines(point: Mapping[str, Any]) -> list[Text]:
     """The gaps of each target (already worded by the server), so "3 gaps" can be acted on."""
     fits = [f for f in _items(point.get("venue_fit")) if isinstance(f, dict)]
@@ -439,6 +450,9 @@ def _gap_lines(point: Mapping[str, Any]) -> list[Text]:
             continue
         lines.append(Text(msg("cli.point.gaps_for", target=s(fit.get("target_id"))), style="bold"))
         lines.extend(Text(f"  • {gap}") for gap in gaps)
+    for fit in fits:
+        if _stops_without_experiment(fit):
+            lines.append(Text(f"{s(fit.get('target_id'))}: {msg('venues.gap.evidence_hint')}", style="yellow"))
     for fit in fits:
         # stale-data notes are already the ⚠ footnote of the matrix
         shown = {"profile_stale", "ai_policy_stale"} if _items(fit.get("stale_fields")) else set()
@@ -453,6 +467,102 @@ def _gap_lines(point: Mapping[str, Any]) -> list[Text]:
             text = label(f"venues.feasibility.{note['code']}", s(note.get("message") or note["code"]), **params)
             lines.append(Text(f"  · {text}", style="dim"))
     return lines
+
+
+def evidence_block(evidence: Mapping[str, Any]) -> RenderableType:
+    """The recorded (or previewed) experiment evidence: E with its explanation, runs, the user's R
+    statement."""
+    method, baseline = _dict(evidence.get("method")), _dict(evidence.get("baseline"))
+    better = str(evidence.get("better"))
+    head = f"{s(evidence.get('metric'))} · " + label(f"points.evidence.better.{better}", better)
+    if evidence.get("split"):
+        head += f" · {evidence['split']}"
+    if evidence.get("unit"):
+        head += f" · {evidence['unit']}"
+    parts: list[RenderableType] = [Text(msg("points.evidence.title"), style="bold underline"), Text(head)]
+
+    values: dict[str, list[Mapping[str, Any]]] = {}
+    for value in _items(evidence.get("values")):
+        values.setdefault(str(_dict(value).get("run_id")), []).append(_dict(value))
+    table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+    for key in ("arm", "run", "seed", "value", "used"):
+        table.add_column(msg(f"cli.point.evidence.col.{key}"), overflow="fold")
+    for run in (_dict(r) for r in _items(evidence.get("runs"))):
+        arm = str(run.get("arm"))
+        rows = values.get(str(run.get("run_id"))) or [{}]
+        if run.get("used"):
+            used = msg("cli.point.evidence.used")
+        else:
+            reason = str(run.get("reason"))
+            used = label(f"points.evidence.run_reason.{reason}", reason)
+        for row in rows:
+            table.add_row(
+                cell(label(f"points.evidence.arm.{arm}", arm)),
+                cell(run.get("run_id")),
+                cell(row.get("seed")),
+                cell(row.get("value")),
+                cell(used),
+            )
+    parts.append(table)
+
+    for arm, stats in (("method", method), ("baseline", baseline)):
+        parts.append(
+            Text(
+                msg(
+                    "cli.point.evidence.arm_stats",
+                    arm=label(f"points.evidence.arm.{arm}", arm),
+                    mean=_stat(stats.get("mean")),
+                    std=_stat(stats.get("std")),
+                )
+            )
+        )
+    reason = str(evidence.get("reason"))
+    explanation = label(
+        f"points.evidence.reason.{reason}",
+        reason,
+        method=len(_items(method.get("seeds"))),
+        baseline=len(_items(baseline.get("seeds"))),
+    )
+    score = s(evidence.get("e_score"))
+    parts.append(Text(msg("cli.point.evidence.score_line", score=score, explanation=explanation), style="bold"))
+    if evidence.get("p_value") is not None:
+        parts.append(Text(msg("cli.point.evidence.p_value", p=_stat(evidence["p_value"]))))
+    for note in _items(evidence.get("notes")):
+        parts.append(Text("  · " + label(f"points.evidence.note.{note}", str(note)), style="dim"))
+
+    date = str(evidence.get("recorded_at") or "")[:10]
+    if date:
+        actor = _dict(evidence.get("recorded_by"))
+        parts.append(
+            Text(
+                msg(
+                    "points.evidence.recorded_by",
+                    actor=f"{s(actor.get('kind'))}:{s(actor.get('id'))}",
+                    date=date,
+                    version=s(evidence.get("rule_version")),
+                )
+            )
+        )
+        parts.append(Text(msg("points.evidence.statement", date=date), style="italic"))
+    rigor = _dict(evidence.get("rigor"))
+    notes = _dict(evidence.get("rigor_notes"))
+    for item in RIGOR_ITEMS:
+        answer = {True: "passed", False: "failed"}.get(rigor.get(item), "unanswered")
+        line = f"  {label(f'points.rigor.{item}', item)}: {msg(f'cli.point.evidence.answer.{answer}')}"
+        if notes.get(item):
+            line += f" — {notes[item]}"
+        parts.append(Text(line))
+    if any(rigor.get(item) is not True for item in RIGOR_ITEMS):
+        parts.append(Text(msg("points.evidence.rigor_open"), style="yellow"))
+    void = _items(evidence.get("void_runs"))
+    if void:
+        parts.append(Text(msg("points.evidence.void", runs=", ".join(map(str, void))), style="red"))
+    return Group(*parts)
+
+
+def _stat(value: Any) -> str:
+    number = num(value)
+    return "—" if number is None else f"{number:.4g}"
 
 
 def _closest_table(point: Mapping[str, Any]) -> Table | None:
@@ -546,6 +656,11 @@ def point_detail(
     parts.append(venue if venue is not None else Text(msg("points.view.no_verdicts"), style="dim"))
     parts.extend(_venue_notes(point, targets))
     parts.extend(_gap_lines(point))
+
+    evidence = point.get("experiment_evidence")
+    if isinstance(evidence, Mapping):
+        parts.append(Text(""))
+        parts.append(evidence_block(evidence))
 
     closest = _closest_table(point)
     if closest is not None:

@@ -538,7 +538,83 @@ export interface DraftInfo {
   error: string | null;
 }
 
+export type EvidenceArmName = 'method' | 'baseline' | 'ablation';
+
+export interface EvidenceRunRow {
+  run_id: string;
+  experiment_id: string;
+  arm: EvidenceArmName;
+  used: boolean;
+  /** `points.evidence.run_reason.<code>`; null when used. */
+  reason?: string | null;
+}
+
+export interface EvidenceArmStats {
+  seeds: number[];
+  n: number;
+  mean: number | null;
+  std: number | null;
+}
+
+/** Core `ExperimentEvidence`: E from imported runs; the rigor answers are the user's own statement. */
+export interface ExperimentEvidence {
+  metric: string;
+  split?: string | null;
+  unit?: string | null;
+  better: 'higher' | 'lower';
+  runs: EvidenceRunRow[];
+  values: { run_id: string; entry_id: string; seed: number | null; value: number }[];
+  method: EvidenceArmStats;
+  baseline: EvidenceArmStats;
+  difference: number | null;
+  paired: boolean;
+  stable: boolean;
+  p_value: number | null;
+  seeds: number;
+  e_score: number;
+  reason: string;
+  notes: string[];
+  rule_version: string;
+  rigor: Partial<Record<keyof Rigor, boolean | null>>;
+  rigor_notes?: Partial<Record<keyof Rigor, string>>;
+  recorded_by?: EventActor | null;
+  recorded_at?: Timestamp | null;
+  recorded_seq?: number;
+  void_runs?: string[];
+  /** Computed by the server for GET /points/{pid}. */
+  valid?: boolean;
+  passes?: boolean;
+}
+
+export interface EvidenceRequest {
+  revision?: number;
+  metric: string;
+  split?: string;
+  better: 'higher' | 'lower';
+  method: string[];
+  baseline: string[];
+  ablation?: string[];
+  rigor?: Partial<Record<keyof Rigor, boolean | null>>;
+  rigor_notes?: Partial<Record<keyof Rigor, string>>;
+}
+
+export interface EvidenceAssessment {
+  targets: string[];
+  planned: boolean;
+  reason: string | null;
+}
+
+export interface EvidencePreview {
+  dry_run: true;
+  evidence: ExperimentEvidence;
+  passes: boolean;
+  status: { from: PointStatus; to: PointStatus };
+  conclusion: CardConclusion;
+  assessment: EvidenceAssessment;
+}
+
 export interface ResearchPoint {
+  experiment_evidence?: ExperimentEvidence | null;
   /** `P0001` */
   id: string;
   slug: string;

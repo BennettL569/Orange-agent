@@ -1,0 +1,230 @@
+import { useId, useState, type FormEvent } from 'react';
+import { isApiError, RIGOR_ITEMS, type EvidenceAssessment, type EvidencePreview, type EvidenceRequest, type Rigor, type ResearchPoint, type WorkspaceId } from '@orange/sdk';
+import { usePointLedger, usePreviewEvidence, useRecordEvidence, useRuns } from '../api/hooks';
+import { useReadOnly } from '../api/useReadOnly';
+import { useT, type Translator } from '../i18n/useT';
+import { EvidenceSummary } from './EvidenceSection';
+import { useToast } from './Toasts';
+import { Dialog, ErrorState, isStaleConflict, Loading, TONE_CLASSES, useErrorText } from './ui';
+
+type Role = '' | 'method' | 'baseline' | 'ablation';
+type Answer = '' | 'yes' | 'no';
+
+function notPlannedReason({ t, tryT }: Pick<Translator, 't' | 'tryT'>, reason: string | null): string {
+  if (reason === 'no_targets' || reason === 'disabled' || reason === 'unavailable') return t(`web.point.evidence_record.reason.${reason}`);
+  return tryT(`web.points.assess.skip.${reason}`) ?? reason ?? '';
+}
+
+/**
+ * Choose metric, direction, runs per arm and the rigor answers; preview (`dry_run`), then record. The
+ * values always come from the evidence ledger: nothing numeric is typed here.
+ */
+export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point: ResearchPoint; onClose: () => void }) {
+  const tr = useT();
+  const { t, label } = tr;
+  const toast = useToast();
+  const errorText = useErrorText();
+  const runs = useRuns(ws, point.id);
+  const ledger = usePointLedger(ws, point.id);
+  const preview = usePreviewEvidence(ws, point.id);
+  const record = useRecordEvidence(ws, point.id);
+  const { readOnly, hint } = useReadOnly(ws);
+  const [metric, setMetric] = useState('');
+  const [split, setSplit] = useState('');
+  const [better, setBetter] = useState<'' | 'higher' | 'lower'>('');
+  const [roles, setRoles] = useState<Record<string, Role>>({});
+  const [answers, setAnswers] = useState<Partial<Record<keyof Rigor, Answer>>>({});
+  const [notes, setNotes] = useState<Partial<Record<keyof Rigor, string>>>({});
+  const [result, setResult] = useState<EvidencePreview | null>(null);
+  const [failure, setFailure] = useState<unknown>(null);
+  const id = useId();
+
+  const entries = ledger.data?.items ?? [];
+  const metrics = [...new Set(entries.map((e) => e.name))].sort();
+  const splits = [...new Set(entries.filter((e) => e.name === metric).map((e) => e.split ?? ''))].sort();
+  const picked = (role: Role) => Object.keys(roles).filter((r) => roles[r] === role).sort();
+
+  /** Any change makes the preview stale: recording needs a preview of exactly what is sent. */
+  const changed = <T,>(set: (v: T) => void) => (v: T) => {
+    set(v);
+    setResult(null);
+    setFailure(null);
+  };
+
+  const body = (): EvidenceRequest => ({
+    metric,
+    better: better as 'higher' | 'lower',
+    method: picked('method'),
+    baseline: picked('baseline'),
+    ablation: picked('ablation'),
+    ...(split && splits.length > 1 ? { split: split === '-' ? '' : split } : {}),
+    rigor: Object.fromEntries(RIGOR_ITEMS.map((i) => [i, answers[i] ? answers[i] === 'yes' : null])),
+    rigor_notes: Object.fromEntries(RIGOR_ITEMS.filter((i) => notes[i]?.trim()).map((i) => [i, notes[i]!.trim()])),
+  });
+  const ready = metric !== '' && better !== '' && picked('method').length > 0 && picked('baseline').length > 0;
+
+  const submitPreview = (e: FormEvent) => {
+    e.preventDefault();
+    if (!ready) return;
+    setFailure(null);
+    preview.mutate(body(), { onSuccess: setResult, onError: setFailure });
+  };
+
+  const announce = (a: EvidenceAssessment) =>
+    toast.push(
+      a.planned
+        ? { kind: 'success', message: t('web.point.evidence_record.assessing', { id: point.id, count: a.targets.length }) }
+        : { kind: 'warning', message: t('web.point.evidence_record.not_assessed', { reason: notPlannedReason(tr, a.reason) }) },
+    );
+
+  const save = () => {
+    if (readOnly || !result) return;
+    setFailure(null);
+    record.mutate(
+      { ...body(), revision: point.revision },
+      {
+        onSuccess: ({ assessment }) => {
+          announce(assessment);
+          onClose();
+        },
+        onError: (err) => {
+          setResult(null);
+          setFailure(err);
+        },
+      },
+    );
+  };
+
+  const refused =
+    isApiError(failure) && failure.code === 'point.evidence_runs_refused' ? ((failure.details.runs ?? []) as { run: string; reason: string }[]) : [];
+  const status = (s: string) => label(`points.status.${s}`);
+
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={t('web.point.evidence_record.button')}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            {t('common.cancel')}
+          </button>
+          <button type="submit" form={id} className="btn" disabled={!ready || preview.isPending} aria-busy={preview.isPending}>
+            {t('web.point.evidence_record.preview')}
+          </button>
+          <button type="button" className="btn btn-primary" onClick={save} disabled={!result || record.isPending || readOnly} title={readOnly ? hint : undefined} aria-busy={record.isPending}>
+            {t('web.point.evidence_record.record')}
+          </button>
+        </>
+      }
+    >
+      {runs.isError || ledger.isError ? (
+        <ErrorState error={runs.error ?? ledger.error} />
+      ) : !runs.data || !ledger.data ? (
+        <Loading />
+      ) : runs.data.length === 0 ? (
+        <p className="text-sm">{t('web.point.evidence_record.no_runs')}</p>
+      ) : (
+        <form id={id} onSubmit={submitPreview} className="grid gap-3 text-sm">
+          <p className="muted">{t('web.point.evidence_record.intro')}</p>
+          <label className="grid gap-1">
+            <span className="label">{t('web.point.evidence_record.metric')}</span>
+            <select className="input" value={metric} onChange={(e) => { changed(setMetric)(e.target.value); setSplit(''); }}>
+              <option value="">—</option>
+              {metrics.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          </label>
+          {splits.length > 1 && (
+            <label className="grid gap-1">
+              <span className="label">{t('web.point.evidence_record.split')}</span>
+              <select className="input" value={split} onChange={(e) => changed(setSplit)(e.target.value)}>
+                <option value="">—</option>
+                {splits.map((s) => (
+                  <option key={s} value={s || '-'}>
+                    {s || t('web.point.evidence_record.no_split')}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <label className="grid gap-1">
+            <span className="label">{t('web.point.evidence_record.direction')}</span>
+            <select className="input" value={better} onChange={(e) => changed(setBetter)(e.target.value as '' | 'higher' | 'lower')}>
+              <option value="">—</option>
+              <option value="higher">{label('points.evidence.better.higher')}</option>
+              <option value="lower">{label('points.evidence.better.lower')}</option>
+            </select>
+          </label>
+          <fieldset className="grid gap-1">
+            <legend className="label">{t('web.point.evidence_record.runs')}</legend>
+            {runs.data.map((r) => (
+              <label key={r.id} className="flex items-center justify-between gap-2">
+                <span className="font-mono">{r.id}</span>
+                <select className="input w-56" aria-label={r.id} value={roles[r.id] ?? ''} disabled={r.mark === 'void'} onChange={(e) => changed(setRoles)({ ...roles, [r.id]: e.target.value as Role })}>
+                  <option value="">{t(r.mark === 'void' ? 'web.point.evidence_record.void' : 'web.point.evidence_record.unused')}</option>
+                  {(['method', 'baseline', 'ablation'] as const).map((role) => (
+                    <option key={role} value={role}>
+                      {label(`points.evidence.arm.${role}`)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
+          </fieldset>
+          <fieldset className="grid gap-2">
+            <legend className="label">{label('points.view.heading.rigor')}</legend>
+            {RIGOR_ITEMS.map((item) => (
+              <div key={item} className="grid gap-1">
+                <label className="flex items-center justify-between gap-2">
+                  <span>{label(`points.rigor.${item}`)}</span>
+                  <select className="input w-40" value={answers[item] ?? ''} onChange={(e) => changed(setAnswers)({ ...answers, [item]: e.target.value as Answer })}>
+                    <option value="">{t('web.point.evidence_record.unanswered')}</option>
+                    <option value="yes">{t('web.point.evidence_record.passed')}</option>
+                    <option value="no">{t('web.point.evidence_record.failed')}</option>
+                  </select>
+                </label>
+                <input
+                  className="input w-full text-xs"
+                  aria-label={t('web.point.evidence_record.note', { item: label(`points.rigor.${item}`) })}
+                  placeholder={t('web.point.evidence_record.note', { item: label(`points.rigor.${item}`) })}
+                  maxLength={500}
+                  value={notes[item] ?? ''}
+                  onChange={(e) => changed(setNotes)({ ...notes, [item]: e.target.value })}
+                />
+              </div>
+            ))}
+          </fieldset>
+          {result && (
+            <div className="grid gap-2 rounded-md border border-line p-3" data-testid="evidence-preview">
+              <EvidenceSummary ws={ws} evidence={result.evidence} />
+              <p>
+                {result.status.from === result.status.to
+                  ? t('web.point.evidence_record.status_same', { status: status(result.status.from) })
+                  : t('web.point.evidence_record.status_change', { from: status(result.status.from), to: status(result.status.to) })}
+              </p>
+              {result.evidence.e_score < 3 && <p className={`rounded border px-3 py-1.5 text-xs ${TONE_CLASSES.warning}`}>{label('points.evidence.lowers_verdict')}</p>}
+            </div>
+          )}
+          {failure !== null && (
+            <div role="alert" className={`rounded-md border px-3 py-2 ${TONE_CLASSES.danger}`}>
+              <p>{isStaleConflict(failure) ? t('web.points.conflict') : errorText(failure)}</p>
+              {refused.length > 0 && (
+                <ul className="list-disc pl-5">
+                  {refused.map((r) => (
+                    <li key={r.run}>
+                      <span className="font-mono">{r.run}</span> {label(`points.evidence.run_reason.${r.reason}`)}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </form>
+      )}
+    </Dialog>
+  );
+}

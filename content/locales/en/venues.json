@@ -121,6 +121,8 @@
   "venues.verified.no": "This built-in profile does not match its checksum.",
   "venues.gap.score_missing": "{dimension} has not been scored yet; this target expects at least {required, number}.",
   "venues.gap.experiment_pending": "This target expects experimental evidence; plan an experiment.",
+  "venues.gap.rigor_incomplete": "The rigor checklist of the experiment evidence has not fully passed.",
+  "venues.gap.evidence_hint": "Stops at “borderline” without experiment evidence: import runs and record evidence.",
   "venues.feasibility.article_type_unknown": "“{article_type}” is not a known article type, so it was not checked against this target (accepted: {accepted}).",
   "venues.language.en": "English",
   "venues.language.zh-CN": "Chinese (Simplified)",

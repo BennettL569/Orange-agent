@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +10,15 @@ import pytest
 from orange_core.config import patch_config
 from orange_core.events import Actor, NewEvent
 from orange_core.points import PointNotFound, PointService
-from orange_core.points.states import Action
+from orange_core.points.model import (
+    DimensionScore,
+    EvidenceArm,
+    EvidenceRun,
+    EvidenceValue,
+    ExperimentEvidence,
+    ResearchPoint,
+)
+from orange_core.points.states import Action, PointStatus
 from orange_core.points.views import (
     VIEW_FILES,
     PointViewMissing,
@@ -24,6 +33,7 @@ from orange_core.points.views import (
     write_all_views,
     write_views,
 )
+from orange_core.shared_types import Dimension, EvidenceType, Origin, RigorItem
 from orange_core.workspace import Workspace
 
 PANEL = (("openai:gpt-5", "openai"), ("anthropic:claude", "anthropic"), ("deepseek:v3", "deepseek"))
@@ -443,3 +453,120 @@ def test_sync_never_imports_an_empty_title(svc: PointService, workspace: Workspa
     path = write_views(workspace, p.id).directory / "point.md"
     edit_section(path, "title", "#")
     assert sync_from_markdown(workspace, p.id).patch == {}
+
+
+# --- experiment evidence views (design §8.5, test 20) -------------------------------------------
+
+
+def _evidence_point(void: bool = False) -> ResearchPoint:
+    evidence = ExperimentEvidence(
+        metric="acc",
+        better="higher",
+        split="test",
+        unit="%",
+        runs=[
+            EvidenceRun(run_id="R0001", experiment_id="E0001", arm="method", used=True),
+            EvidenceRun(run_id="R0002", experiment_id="E0001", arm="baseline", used=True),
+            EvidenceRun(run_id="R0003", experiment_id="E0001", arm="ablation", used=False, reason="metric_missing"),
+        ],
+        values=[
+            EvidenceValue(run_id="R0001", entry_id="led_1", seed=1, value=0.9),
+            EvidenceValue(run_id="R0001", entry_id="led_2", seed=2, value=0.95),
+            EvidenceValue(run_id="R0001", entry_id="led_3", seed=3, value=1.0),
+            EvidenceValue(run_id="R0002", entry_id="led_4", seed=1, value=0.5),
+            EvidenceValue(run_id="R0002", entry_id="led_5", seed=2, value=0.55),
+            EvidenceValue(run_id="R0002", entry_id="led_6", seed=3, value=0.6),
+        ],
+        method=EvidenceArm(seeds=[1, 2, 3], n=3, mean=0.95, std=0.05),
+        baseline=EvidenceArm(seeds=[1, 2, 3], n=3, mean=0.55, std=0.05),
+        difference=0.4,
+        paired=True,
+        stable=True,
+        p_value=0.25,
+        seeds=3,
+        e_score=3,
+        reason="stable",
+        notes=["seed_repeated"],
+        rule_version="experiment-evidence-1",
+        rigor={item: True for item in RigorItem},
+        rigor_notes={RigorItem.NO_LEAKAGE: "train | test\nkept separate"},
+        recorded_by=Actor.user("web"),
+        recorded_at=datetime(2026, 12, 1, 12, tzinfo=UTC),
+        recorded_seq=5,
+        void_runs=["R0001"] if void else [],
+    )
+    return ResearchPoint(
+        id="P0001",
+        origin=Origin.USER,
+        title="Sparse attention",
+        status=PointStatus.VERIFIED,
+        evidence_type=EvidenceType.EXPERIMENT,
+        rubric_version="rubric-1",
+        scores={Dimension.N: DimensionScore(value=3), Dimension.E: DimensionScore(value=3)},
+        rigor=evidence.rigor,
+        experiment_evidence=evidence,
+    )
+
+
+@pytest.mark.parametrize("locale", ["en", "zh-CN"])
+def test_evidence_views_show_runs_seeds_rule_version_statement_and_void(locale: str) -> None:
+    files = render_views(_evidence_point(), locale)
+    for name in ("point.md", "evidence.md"):
+        text = files[name]
+        assert "R0001" in text and "R0002" in text and "R0003" in text  # the named runs
+        if locale == "en":
+            assert "Method: seeds 1, 2, 3; mean 0.95; standard deviation 0.05" in text
+            assert "Baseline: seeds 1, 2, 3; mean 0.55; standard deviation 0.05" in text
+            assert "`R0001` — used" in text and "`R0001` — yes" not in text
+        else:
+            assert "方法：种子 1, 2, 3；均值 0.95；标准差 0.05" in text
+            assert "基线：种子 1, 2, 3；均值 0.55；标准差 0.05" in text
+            assert "`R0001` — 已使用" in text and "`R0001` — 是" not in text
+        assert "p = 0.25" in text
+        assert "experiment-evidence-1" in text  # rule version
+        assert "2026-12-01" in text  # recording date
+    ev = files["evidence.md"]
+    item = "No data leakage" if locale == "en" else "没有数据泄漏"
+    line = next(line for line in ev.splitlines() if item in line)
+    assert r"train \| test kept separate" in line
+    if locale == "en":
+        assert "## Experiment evidence" in files["point.md"] and "## Experiment evidence" in ev
+        assert "Your statement, 2026-12-01" in ev
+        assert "The method beats the baseline consistently." in ev  # E explanation, not the anchor
+        assert "does not have this metric" in ev  # excluded ablation run reason
+    else:
+        assert "## 实验证据" in files["point.md"] and "## 实验证据" in ev
+        assert "这是你在 2026-12-01 做出的声明" in ev
+        assert "方法稳定优于基线。" in ev
+        assert "没有这个指标" in ev
+    # a voided used run shows the void warning in both files
+    void_files = render_views(_evidence_point(void=True), locale)
+    for name in ("point.md", "evidence.md"):
+        text = void_files[name]
+        if locale == "en":
+            assert "No longer valid: R0001 was voided." in text
+        else:
+            assert "证据已失效：R0001 已作废。" in text
+
+
+def test_evidence_statistics_precision_and_missing_values() -> None:
+    p = _evidence_point()
+    ev = p.experiment_evidence
+    assert ev is not None
+    ev.method.mean, ev.method.std = 0.912345, 0.00123456
+    ev.baseline = EvidenceArm(seeds=[], n=0, mean=None, std=None)
+    ev.p_value = None
+    text = render_views(p, "en")["point.md"]
+    assert "mean 0.9123; standard deviation 0.001235" in text
+    assert "Baseline: seeds —; mean —; standard deviation —" in text
+    assert "p = " not in text
+
+
+def test_evidence_block_is_outside_the_editable_markers() -> None:
+    point = _evidence_point()
+    text = render_views(point, "en")["point.md"]
+    _header, fields = parse_point_md(text)
+    assert set(fields) == {"title", "problem", "hypothesis", "motivation", "method"}
+    assert "## Experiment evidence" in text
+    # the evidence block is not an editable section, so syncing never imports it
+    assert "experiment_evidence" not in fields

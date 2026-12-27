@@ -793,10 +793,13 @@ Verification depth:
   model families. If all families pass, the point is "verified (reasoning)"; if they disagree, it is
   "inconclusive". Venue assessment goes through the targets by priority and stops as soon as one
   target satisfies the save rule.
-- `standard`: the same as quick for now. Orange cannot run experiments yet, so it verifies by
-  reasoning like quick and records the reason `mve_fallback_reasoning`.
+- `standard`: follows the same steps as `quick` and records `mve_fallback_reasoning` when it uses
+  reasoning verification. Orange uses runs you import for experiment verification (see 8.3).
 - `deep`: reasoning verification by three families; venue assessment for **every** target, with
   extra judge models.
+
+At any depth, if the point has valid experiment evidence with E ≥ 3 and every rigor item passed (see 8.3),
+Orange skips all reasoning verification calls. If the other checks pass, the result is "verified (experiment)".
 
 Control:
 
@@ -1065,6 +1068,44 @@ read on this machine first, with hidden text left out. Every imported idea is th
 The import's job page lists the drafts it added, the ideas it left out as duplicates (with the point
 each one repeats) and says when the source was cut: only its first 60,000 characters are read, so import
 a long document's later part (e.g. a paper's future work) separately.
+
+### 8.3 Record experiment evidence
+
+Orange does not run experiments. After you run them elsewhere and import them with `orange run import --point` (see
+14.2), you can record those runs as the experiment evidence of a research point:
+
+```sh
+orange point evidence P0007                      # what is recorded, and the runs of this point
+orange point evidence P0007 --metric acc --better higher \
+    --method R0001,R0002,R0003 --baseline R0004,R0005,R0006 \
+    --ablation R0007 --rigor all=yes --dry-run   # preview only; without --dry-run it asks, then records
+```
+
+In the web app, use **Record experiment evidence** on the point page: preview, then record. The values always come from
+the evidence ledger; you cannot type them in.
+
+The evidence score E follows fixed rules (no model is called):
+
+| E | What it needs |
+|---|---|
+| 0 | At least 3 seeds per side and the method is consistently worse than the baseline (refuted) |
+| 1 | No usable run, or no advantage |
+| 2 | Right direction, but fewer than 3 seeds, or the advantage is within the variation between seeds |
+| 3 | At least 3 different seeds per side and a consistent advantage |
+| 4 | As 3, plus at least one ablation or robustness run |
+| 5 | As 4, plus statistical significance (p < 0.05; at least 6 paired seeds, or 4 per side unpaired) |
+
+Note:
+
+- A run must belong to the point, not be void, and have finished successfully: set `exit_code` in `run.json`, otherwise
+  its status is unknown and it does not count.
+- Orange uses the final value in `metrics.json` when available for a seed and counts each run once per seed.
+- The rigor checklist (R) is **your statement**; Orange cannot check it. With any item failed or unanswered, the point
+  is not experiment-verified.
+- Some tiers need E >= 4 (CCF-A, for example), so E = 3 is `Below` for them.
+- After recording, Orange assesses the venues again in the background (not with `venues.assess_on_select = false`).
+- Voiding a used run later (`orange run mark … void`) invalidates the evidence; record it again.
+- Recording again replaces the evidence (the event log keeps the history). A read-only workspace can only preview.
 
 ## 9. The inbox
 
@@ -1642,6 +1683,8 @@ def write_run_json(seed: int, started: float, exit_code: int = 0) -> None:
 - `orange run show` has a **Data** line: whether the run's `data_manifest_sha256` is the SHA-256 of the
   project's current `data/MANIFEST.sha256` (14.3) — "same data", "data changed since the run", "not recorded
   by the run". An import whose `run.json` records another manifest says so.
+
+Imported results can be recorded as a point's experiment evidence; see 8.3.
 
 ### 14.3 Datasets: where the data come from
 

@@ -32,6 +32,9 @@ import type {
   UploadPointPdfRequest,
   AssessPlan,
   AssessRequest,
+  EvidenceAssessment,
+  EvidencePreview,
+  EvidenceRequest,
   AddProviderRequest,
   AiUseView,
   AnswerRequest,
@@ -474,6 +477,14 @@ export function createClient(options: ClientOptions = {}) {
       normalizePoint(
         await request<RawPoint>('POST', `${ws(id)}/points/${seg(pid)}/scores/${seg(dimension)}/review`, { body }),
       ),
+    /** What recording this evidence would do (`dry_run`): writes nothing. */
+    previewEvidence: (id: WorkspaceId, pid: string, body: EvidenceRequest) =>
+      request<EvidencePreview>('POST', `${ws(id)}/points/${seg(pid)}/evidence`, { body: { ...body, dry_run: true } }),
+    /** Record experiment evidence from imported runs; returns the point and what is assessed next. */
+    recordEvidence: async (id: WorkspaceId, pid: string, body: EvidenceRequest) => {
+      const raw = await request<RawPoint & { assessment: EvidenceAssessment }>('POST', `${ws(id)}/points/${seg(pid)}/evidence`, { body });
+      return { point: normalizePoint(raw), assessment: raw.assessment };
+    },
     /** What `assessPoints` would do (`dry_run`): points, skipped ones and each point's targets. */
     assessPlan: (id: WorkspaceId, ids: string[], targets?: string[]) =>
       request<AssessPlan>('POST', `${ws(id)}/points:assess`, { body: { ids, ...(targets ? { targets } : {}), dry_run: true } }),

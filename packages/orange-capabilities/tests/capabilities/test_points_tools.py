@@ -21,8 +21,10 @@ from orange_capabilities.tools.points import (
 )
 from orange_core.errors import ConflictError, ValidationFailed
 from orange_core.events import Actor
+from orange_core.experiments import ExperimentService
 from orange_core.literature import InvalidIdentifier
 from orange_core.points import Action, InvalidTransition, PointNotFound, PointStatus
+from orange_core.points.experiment_evidence import EvidenceRequest
 from orange_core.points.model import ValidationKind
 from orange_core.runtime_api import ToolContext
 from orange_core.workspace import Workspace
@@ -66,6 +68,31 @@ def test_list_points_ranks_filters_and_limits(
     services.points.archive(weak.id, "not interesting")
     assert weak.id not in [r["id"] for r in tools.list_points(ctx)["items"]]
     assert [r["id"] for r in tools.list_points(ctx, status=PointStatus.ARCHIVED)["items"]] == [weak.id]
+
+
+def test_experiment_evidence_is_read_only_for_the_agent(
+    ctx: ToolContext, services: ToolServices, scores: Scores, ws: Workspace, tmp_path: Path
+) -> None:
+    point = services.points.create_candidate(title="Evidence", problem="p", hypothesis="h", scores=scores(4))
+    src = tmp_path / "runs"
+    ids: dict[str, list[str]] = {"method": [], "baseline": []}
+    for arm, base in (("method", 0.9), ("baseline", 0.5)):
+        for seed in (1, 2, 3):
+            folder = src / f"{arm}{seed}"
+            folder.mkdir(parents=True)
+            (folder / "run.json").write_text('{"exit_code": 0}', encoding="utf-8")
+            line = f'{{"name": "acc", "value": {base + seed / 100}, "seed": {seed}}}\n'
+            (folder / "metrics.jsonl").write_text(line, encoding="utf-8")
+            (folder / "stdout.log").write_text(f"{arm} {seed}\n", encoding="utf-8")
+            ids[arm].append(ExperimentService(ws).import_run(folder, point_id=point.id).run.id)
+    services.points.record_evidence(point.id, EvidenceRequest(metric="acc", better="higher", **ids))
+
+    card = tools.get_point(ctx, point.id)
+    assert_json_safe(card, tmp_path)
+    evidence = card["experiment_evidence"]
+    assert evidence["e_score"] == 3 and evidence["valid"] is True
+    assert evidence["rigor_is_user_statement"] is True and len(evidence["runs"]) == 6
+    assert not [name for name in tools.__all__ if "evidence" in name]
 
 
 def test_get_point_is_compact_and_complete(

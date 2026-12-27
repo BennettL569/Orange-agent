@@ -404,6 +404,7 @@ def _scalar_args(details: dict[str, Any]) -> dict[str, Any]:
 _DETAIL_CODES = frozenset({"validation_failed", "config.invalid", "config.parse_error"})
 #: Error codes whose ``details.reason`` is a stable code, worded by ``<prefix>.<reason>``.
 _REASON_TEXTS: dict[str, str] = {
+    "point.evidence_refused": "points.status",
     "point.invalid_transition": "points.transition_error",
     "point.score_review_refused": "points.score_review_error",
 }

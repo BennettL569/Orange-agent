@@ -164,6 +164,8 @@ Rendering: `venue-fit.md` and the CLI use `orange_core.venues.record_text` (`fla
 Marks: `⚠` data may be outdated, `≈` low-confidence estimate, `✗` a built-in profile that did not
 verify.
 
+With experiment evidence (`docs/dev/EVIDENCE.md`) the assessment receives the evidence type and seed count. A bar with `requires_experiment` or `E_min` adds the minor gap `rigor_incomplete` when the user's rigor checklist has not fully passed. A `borderline` verdict that stops for want of an experiment shows the hint `venues.gap.evidence_hint` (web, CLI, `venue-fit.md`). Recording evidence starts an `assess` job with `trigger: "evidence"` against the point's default targets (`[venues] assess_on_select` turns it off); a job that loaded older evidence records nothing (`skipped:evidence_changed`).
+
 ## 6. Auto-generated fields (§5.4 item 1, §5.21)
 
 Three profile fields come from OpenAlex (CC0) rather than from a person (`orange_core.venues.openalex_data`;

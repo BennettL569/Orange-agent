@@ -1,11 +1,14 @@
-"""Research-point endpoints: list / detail / add / edit / actions / sync."""
+"""Research-point endpoints: list / detail / add / edit / actions / sync / experiment evidence."""
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
 from orange_core.events import Actor
+from orange_core.shared_types import RigorItem
 
 
 def _judges(values: list[float]) -> list[dict[str, Any]]:
@@ -293,3 +296,138 @@ def test_sync_view(api: Any, manual: str, ow: Any) -> None:
     assert body["result"]["point_id"] == p["id"]
     assert body["result"]["conflicts"] == []
     assert body["point"]["id"] == p["id"]
+
+
+# --- experiment evidence (design §8.1, test 24) -----------------------------------------------------
+
+
+def _import_run(ow: Any, tmp_path: Path, name: str, value: float, seed: int, point_id: str) -> str:
+    src = tmp_path / name
+    src.mkdir(parents=True, exist_ok=True)
+    (src / "run.json").write_text(json.dumps({"exit_code": 0}), encoding="utf-8")
+    (src / "metrics.jsonl").write_text(
+        json.dumps({"name": "acc", "value": value, "seed": seed}) + "\n", encoding="utf-8"
+    )
+    (src / "stdout.log").write_text(f"run {name}\n", encoding="utf-8")
+    return str(ow.experiments.import_run(src, point_id=point_id).run.id)
+
+
+def _evidence_body(ow: Any, tmp_path: Path, pid: str, tag: str = "ev", **over: Any) -> dict[str, Any]:
+    mids = [_import_run(ow, tmp_path, f"{tag}-m{i}", 0.9 + 0.05 * i, i, pid) for i in range(1, 4)]
+    bids = [_import_run(ow, tmp_path, f"{tag}-b{i}", 0.5 + 0.05 * i, i, pid) for i in range(1, 4)]
+    body: dict[str, Any] = {
+        "metric": "acc",
+        "better": "higher",
+        "method": mids,
+        "baseline": bids,
+        "rigor": {item.value: True for item in RigorItem},
+    }
+    body.update(over)
+    return body
+
+
+def _scored_verified(ow: Any) -> str:
+    pid = _make_verified(ow)
+    ow.points.record_scores(pid, _scores())
+    return pid
+
+
+def test_evidence_dry_run_writes_nothing_and_works_read_only(
+    api: Any, manual: str, ow: Any, tmp_path: Path
+) -> None:
+    pid = _scored_verified(ow)
+    rev = ow.points.get(pid).revision
+    url = f"/api/workspaces/{manual}/points/{pid}/evidence"
+    body = _evidence_body(ow, tmp_path, pid)
+    r = api.post(url, {**body, "dry_run": True, "revision": 999})  # revision ignored on a dry run
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["dry_run"] is True
+    assert out["evidence"]["e_score"] == 3 and out["passes"] is True
+    assert out["status"] == {"from": "verified", "to": "verified"}
+    assert out["conclusion"]["value"] in {"recommend", "doable_with_gaps", "not_recommended"}
+    assert set(out["assessment"]) == {"targets", "planned", "reason"}
+    assert ow.points.get(pid).revision == rev
+    assert ow.points.get(pid).experiment_evidence is None
+    # read-only: the preview still works, the real call is refused
+    ow.workspace.read_only = True
+    try:
+        assert api.post(url, {**body, "dry_run": True}).status_code == 200
+        assert api.post(url, body).status_code == 423
+    finally:
+        ow.workspace.read_only = False
+    assert ow.points.get(pid).experiment_evidence is None
+
+
+def test_evidence_record_returns_detail_and_assessment(
+    api: Any, manual: str, ow: Any, tmp_path: Path
+) -> None:
+    pid = _scored_verified(ow)
+    rev = ow.points.get(pid).revision
+    body = _evidence_body(ow, tmp_path, pid)
+    r = api.post(f"/api/workspaces/{manual}/points/{pid}/evidence", {**body, "revision": rev})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["experiment_evidence"]["e_score"] == 3
+    assert out["experiment_evidence"]["valid"] is True and out["experiment_evidence"]["passes"] is True
+    assert out["scores"]["E"]["value"] == 3.0
+    assert out["evidence_type"] == "experiment"
+    assert out["revision"] == rev + 1
+    # no job host in this app: a planned assessment cannot start here
+    assert set(out["assessment"]) == {"targets", "planned", "reason"}
+    assert out["assessment"]["planned"] is False
+    # the detail route carries the computed flags too
+    detail = api.get(f"/api/workspaces/{manual}/points/{pid}").json()
+    assert detail["experiment_evidence"]["valid"] is True and detail["experiment_evidence"]["passes"] is True
+
+
+def test_evidence_route_is_not_swallowed_by_the_action_route(
+    api: Any, manual: str, ow: Any, tmp_path: Path, err: Any
+) -> None:
+    pid = _scored_verified(ow)
+    body = _evidence_body(ow, tmp_path, pid, tag="route")
+    r = api.post(f"/api/workspaces/{manual}/points/{pid}/evidence", {**body, "dry_run": True})
+    assert r.status_code == 200, r.text  # not the generic action route's 422 "unknown action"
+    e = err(api.post(f"/api/workspaces/{manual}/points/{pid}/explode", {}), 422, "validation_failed")
+    assert "verify" in e["details"]["allowed"]
+
+
+def test_evidence_error_codes(api: Any, manual: str, ow: Any, tmp_path: Path, err: Any) -> None:
+    pid = _scored_verified(ow)
+    url = f"/api/workspaces/{manual}/points/{pid}/evidence"
+    body = _evidence_body(ow, tmp_path, pid, tag="err")
+    err(api.post(url, {**body, "metric": "nope"}), 422, "point.evidence_metric_unknown")
+    err(api.post(url, {**body, "rigor": {"bogus": True}}), 422, "validation_failed")
+    err(api.post(url, {**body, "method": []}), 422, "validation_failed")
+    e = err(api.post(url, {**body, "method": ["R9999"]}), 422, "point.evidence_runs_refused")
+    assert {"run": "R9999", "reason": "not_found"} in e["details"]["runs"]
+    other = ow.points.add_user_point("another idea", actor=Actor.user()).id
+    rid = _import_run(ow, tmp_path, "other-run", 0.9, 1, other)
+    e = err(api.post(url, {**body, "method": [rid]}), 422, "point.evidence_runs_refused")
+    assert {"run": rid, "reason": "other_point"} in e["details"]["runs"]
+    err(api.post(url, {**body, "revision": 999}), 409, "conflict")
+    # an ambiguous split
+    multi = tmp_path / "multi"
+    multi.mkdir()
+    (multi / "run.json").write_text(json.dumps({"exit_code": 0}), encoding="utf-8")
+    (multi / "metrics.jsonl").write_text(
+        json.dumps({"name": "acc", "value": 0.9, "seed": 1, "split": "test"})
+        + "\n"
+        + json.dumps({"name": "acc", "value": 0.8, "seed": 2, "split": "dev"})
+        + "\n",
+        encoding="utf-8",
+    )
+    (multi / "stdout.log").write_text("multi\n", encoding="utf-8")
+    mrid = str(ow.experiments.import_run(multi, point_id=pid).run.id)
+    bid = _import_run(ow, tmp_path, "base-for-split", 0.5, 1, pid)
+    e = err(
+        api.post(url, {"metric": "acc", "better": "higher", "method": [mrid], "baseline": [bid]}),
+        422,
+        "point.evidence_split_ambiguous",
+    )
+    assert e["details"]["splits"] == ["", "dev", "test"]  # the baseline has no split
+    # a status that cannot record
+    draft = ow.points.add_user_point("a draft idea", draft=True, actor=Actor.user()).id
+    dbody = _evidence_body(ow, tmp_path, draft, tag="draft")
+    e = err(api.post(f"/api/workspaces/{manual}/points/{draft}/evidence", dbody), 409, "point.evidence_refused")
+    assert e["details"]["reason"] == "draft"

@@ -1,0 +1,797 @@
+"""Selecting runs and values for experiment evidence (design §2, tests 9–11 of §11).
+
+Real imports through :class:`ExperimentService` (helper in the style of ``test_run_import.py``);
+``collect_evidence`` must refuse or exclude runs exactly as designed and write nothing.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from orange_core.clock import frozen_clock, utcnow
+from orange_core.errors import ConflictError, ReadOnlyWorkspace
+from orange_core.events import Actor, NewEvent
+from orange_core.experiments import ExperimentService
+from orange_core.experiments.ledger import append_entries
+from orange_core.experiments.model import LedgerEntry, LedgerSource
+from orange_core.points.evidence import EvidenceRefused
+from orange_core.points.experiment_evidence import EvidenceRequest, collect_evidence
+from orange_core.points.model import ExperimentEvidence, ResearchPoint
+from orange_core.points.service import (
+    EvidenceMetricUnknown,
+    EvidenceRunsRefused,
+    EvidenceSplitAmbiguous,
+    PointService,
+)
+from orange_core.points.states import PointStatus
+from orange_core.shared_types import Conclusion, RigorItem
+from orange_core.workspace import Workspace
+from pydantic import ValidationError
+
+
+def acc_line(value: float, seed: int | None = None, **extra: Any) -> dict[str, Any]:
+    line: dict[str, Any] = {"name": "acc", "value": value}
+    if seed is not None:
+        line["seed"] = seed
+    line.update(extra)
+    return line
+
+
+def make_source(root: Path, metrics: list[dict[str, Any]], run: dict[str, Any] | None = None) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    if run is not None:
+        (root / "run.json").write_text(json.dumps(run), encoding="utf-8")
+    (root / "metrics.jsonl").write_text("".join(json.dumps(m) + "\n" for m in metrics), encoding="utf-8")
+    (root / "stdout.log").write_text(f"run {root.name}\n", encoding="utf-8")
+    return root
+
+
+def do_import(
+    svc: ExperimentService,
+    tmp_path: Path,
+    name: str,
+    *,
+    metrics: list[dict[str, Any]],
+    final: dict[str, float] | list[dict[str, Any]] | None = None,
+    point_id: str | None = "P0001",
+    run: dict[str, Any] | None = None,
+    experiment_id: str | None = None,
+    allow_duplicate: bool = False,
+) -> str:
+    src = make_source(tmp_path / name, metrics, run=run)
+    if final is not None:
+        (src / "metrics.json").write_text(json.dumps(final), encoding="utf-8")
+    outcome = svc.import_run(
+        src, point_id=point_id, experiment_id=experiment_id, allow_duplicate=allow_duplicate
+    )
+    return outcome.run.id
+
+
+def good_run(svc: ExperimentService, tmp_path: Path, name: str, value: float, seed: int, **kw: Any) -> str:
+    return do_import(svc, tmp_path, name, metrics=[acc_line(value, seed)], run={"exit_code": 0}, **kw)
+
+
+def request(**over: Any) -> EvidenceRequest:
+    base: dict[str, Any] = {"metric": "acc", "better": "higher", "method": ["R0001"], "baseline": ["R0002"]}
+    base.update(over)
+    return EvidenceRequest(**base)
+
+
+def reasons_of(evidence: ExperimentEvidence) -> dict[str, str | None]:
+    return {run.run_id: run.reason for run in evidence.runs}
+
+
+@pytest.fixture
+def points(workspace: Workspace) -> PointService:
+    return PointService(workspace)
+
+
+@pytest.fixture
+def point(points: PointService) -> ResearchPoint:
+    return points.add_user_point("does sparse attention beat the baseline?", hypothesis="H")
+
+
+@pytest.fixture
+def svc(workspace: Workspace) -> ExperimentService:
+    return ExperimentService(workspace)
+
+
+# --- 9. refusals --------------------------------------------------------------------------------
+
+
+def test_refused_not_found(svc: ExperimentService, point: ResearchPoint, tmp_path: Path) -> None:
+    good_run(svc, tmp_path, "base", 0.5, 1)
+    with pytest.raises(EvidenceRunsRefused) as exc:
+        collect_evidence(svc.ws, point, request(method=["R9999", "garbage"], baseline=["R0001"]))
+    assert exc.value.code == "point.evidence_runs_refused"
+    assert exc.value.details["point_id"] == point.id
+    assert exc.value.details["runs"] == [
+        {"run": "R9999", "reason": "not_found"},
+        {"run": "garbage", "reason": "not_found"},
+    ]
+
+
+def test_refused_other_point(
+    svc: ExperimentService, points: PointService, point: ResearchPoint, tmp_path: Path
+) -> None:
+    other = points.add_user_point("another idea")
+    good_run(svc, tmp_path, "other", 0.9, 1, point_id=other.id)
+    good_run(svc, tmp_path, "base", 0.5, 1)
+    with pytest.raises(EvidenceRunsRefused) as exc:
+        collect_evidence(svc.ws, point, request(method=["R0001"], baseline=["R0002"]))
+    assert exc.value.details["runs"] == [{"run": "R0001", "reason": "other_point"}]
+
+
+def test_refused_no_point(svc: ExperimentService, point: ResearchPoint, tmp_path: Path) -> None:
+    good_run(svc, tmp_path, "orphan", 0.9, 1, point_id=None)
+    good_run(svc, tmp_path, "base", 0.5, 1)
+    with pytest.raises(EvidenceRunsRefused) as exc:
+        collect_evidence(svc.ws, point, request(method=["R0001"], baseline=["R0002"]))
+    assert exc.value.details["runs"] == [{"run": "R0001", "reason": "no_point"}]
+
+
+def test_refused_void(svc: ExperimentService, point: ResearchPoint, tmp_path: Path) -> None:
+    good_run(svc, tmp_path, "method", 0.9, 1)
+    good_run(svc, tmp_path, "base", 0.5, 1)
+    svc.mark_run("R0001", "void", reason="bad data")
+    with pytest.raises(EvidenceRunsRefused) as exc:
+        collect_evidence(svc.ws, point, request())
+    assert exc.value.details["runs"] == [{"run": "R0001", "reason": "void"}]
+
+
+def test_refused_two_arms(svc: ExperimentService, point: ResearchPoint, tmp_path: Path) -> None:
+    good_run(svc, tmp_path, "method", 0.9, 1)
+    with pytest.raises(EvidenceRunsRefused) as exc:
+        collect_evidence(svc.ws, point, request(method=["R0001"], baseline=["R0001"]))
+    assert exc.value.details["runs"] == [{"run": "R0001", "reason": "two_arms"}]
+
+
+def test_refused_same_files_reports_both_runs(
+    svc: ExperimentService, point: ResearchPoint, tmp_path: Path
+) -> None:
+    src = make_source(tmp_path / "shared", [acc_line(0.9, 1)], run={"exit_code": 0})
+    first = svc.import_run(src, point_id=point.id).run.id
+    second = svc.import_run(src, point_id=point.id, allow_duplicate=True).run.id
+    with pytest.raises(EvidenceRunsRefused) as exc:
+        collect_evidence(svc.ws, point, request(method=[first], baseline=[second]))
+    assert exc.value.details["runs"] == [
+        {"run": first, "reason": "same_files"},
+        {"run": second, "reason": "same_files"},
+    ]
+
+
+def test_refused_unit_mismatch_minority_and_tie(
+    svc: ExperimentService, point: ResearchPoint, tmp_path: Path
+) -> None:
+    do_import(svc, tmp_path, "m1", metrics=[acc_line(0.9, 1, unit="%")], run={"exit_code": 0})
+    do_import(svc, tmp_path, "m2", metrics=[acc_line(0.91, 1, unit="%")], run={"exit_code": 0})
+    do_import(
+        svc,
+        tmp_path,
+        "b1",
+        metrics=[acc_line(0.5, 1, unit="fraction")],
+        run={"exit_code": 0},
+    )
+    with pytest.raises(EvidenceRunsRefused) as exc:
+        collect_evidence(svc.ws, point, request(method=["R0001", "R0002"], baseline=["R0003"]))
+    assert exc.value.details["runs"] == [{"run": "R0003", "reason": "unit_mismatch"}]
+    with pytest.raises(EvidenceRunsRefused) as exc:
+        collect_evidence(svc.ws, point, request(method=["R0001"], baseline=["R0003"]))
+    assert exc.value.details["runs"] == [
+        {"run": "R0001", "reason": "unit_mismatch"},
+        {"run": "R0003", "reason": "unit_mismatch"},
+    ]
+
+
+def test_refused_all_bad_runs_at_once_and_nothing_written(
+    svc: ExperimentService, points: PointService, point: ResearchPoint, tmp_path: Path, workspace: Workspace
+) -> None:
+    other = points.add_user_point("another idea")
+    good_run(svc, tmp_path, "void", 0.9, 1)
+    svc.mark_run("R0001", "void", reason="bad data")
+    good_run(svc, tmp_path, "other", 0.9, 1, point_id=other.id)
+    seq = workspace.events.last_seq
+    ledger = svc.ledger_path.read_bytes()
+    with pytest.raises(EvidenceRunsRefused) as exc:
+        collect_evidence(svc.ws, point, request(method=["R9999", "R0001"], baseline=["R0002"]))
+    assert exc.value.details["runs"] == [
+        {"run": "R9999", "reason": "not_found"},
+        {"run": "R0001", "reason": "void"},
+        {"run": "R0002", "reason": "other_point"},
+    ]
+    assert workspace.events.last_seq == seq
+    assert svc.ledger_path.read_bytes() == ledger
+
+
+def test_refused_runs_take_precedence_over_metric_and_split(
+    svc: ExperimentService, points: PointService, point: ResearchPoint, tmp_path: Path
+) -> None:
+    # all runs non-existent: reported as not_found, not as an unknown metric
+    with pytest.raises(EvidenceRunsRefused) as exc:
+        collect_evidence(svc.ws, point, request(method=["R9998"], baseline=["R9999"]))
+    assert exc.value.details["runs"] == [
+        {"run": "R9998", "reason": "not_found"},
+        {"run": "R9999", "reason": "not_found"},
+    ]
+    # a refused run together with an unknown metric: the refusal wins
+    other = points.add_user_point("another idea")
+    good_run(svc, tmp_path, "other", 0.9, 1, point_id=other.id)
+    do_import(svc, tmp_path, "base", metrics=[{"name": "loss", "value": 0.5}], run={"exit_code": 0})
+    with pytest.raises(EvidenceRunsRefused) as exc:
+        collect_evidence(svc.ws, point, request(metric="acc", method=["R0001"], baseline=["R0002"]))
+    assert exc.value.details["runs"] == [{"run": "R0001", "reason": "other_point"}]
+    # a refused run together with an ambiguous split: the refusal wins
+    do_import(
+        svc,
+        tmp_path,
+        "multi",
+        metrics=[acc_line(0.5, 1, split="test"), acc_line(0.4, 2, split="dev")],
+        run={"exit_code": 0},
+    )
+    with pytest.raises(EvidenceRunsRefused) as exc:
+        collect_evidence(svc.ws, point, request(method=["R0001"], baseline=["R0003"]))
+    assert exc.value.details["runs"] == [{"run": "R0001", "reason": "other_point"}]
+
+
+def test_unit_mismatch_reported_with_other_refusals(
+    svc: ExperimentService, point: ResearchPoint, tmp_path: Path
+) -> None:
+    do_import(svc, tmp_path, "m1", metrics=[acc_line(0.9, 1, unit="%")], run={"exit_code": 0})
+    do_import(svc, tmp_path, "m2", metrics=[acc_line(0.91, 1, unit="%")], run={"exit_code": 0})
+    do_import(svc, tmp_path, "b1", metrics=[acc_line(0.5, 1, unit="fraction")], run={"exit_code": 0})
+    with pytest.raises(EvidenceRunsRefused) as exc:
+        collect_evidence(
+            svc.ws, point, request(method=["R0001", "R0002"], baseline=["R0003", "R9999"])
+        )
+    assert exc.value.details["runs"] == [
+        {"run": "R9999", "reason": "not_found"},
+        {"run": "R0003", "reason": "unit_mismatch"},
+    ]
+
+
+def test_request_validation(point: ResearchPoint) -> None:
+    with pytest.raises(ValidationError):
+        request(method=[])
+    with pytest.raises(ValidationError):
+        request(baseline=[])
+    with pytest.raises(ValidationError):
+        request(rigor={"bogus": True})
+    with pytest.raises(ValidationError):
+        request(method=[f"R{i:04d}" for i in range(1, 202)])
+    with pytest.raises(ValidationError):
+        request(rigor_notes={"no_leakage": "x" * 501})
+    with pytest.raises(ValidationError):
+        EvidenceRequest(metric="acc", better="higher", method=["R0001"], baseline=["R0002"], extra=1)
+
+
+# --- 10. exclusions -----------------------------------------------------------------------------
+
+
+def test_exclusions_listed_and_not_counted(
+    svc: ExperimentService, point: ResearchPoint, tmp_path: Path, workspace: Workspace
+) -> None:
+    good_run(svc, tmp_path, "good", 0.9, 1)
+    do_import(svc, tmp_path, "failed", metrics=[acc_line(0.8, 1)], run={"exit_code": 1})
+    do_import(svc, tmp_path, "nometric", metrics=[{"name": "loss", "value": 0.5}], run={"exit_code": 0})
+    src = make_source(tmp_path / "good", [acc_line(0.9, 1)], run={"exit_code": 0})
+    svc.import_run(src, point_id=point.id, allow_duplicate=True)  # R0004: same files as R0001
+    do_import(svc, tmp_path, "unknown", metrics=[acc_line(0.7, 1)])  # no run.json: status unknown
+    good_run(svc, tmp_path, "base", 0.5, 1)
+    seq = workspace.events.last_seq
+    evidence = collect_evidence(
+        svc.ws,
+        point,
+        request(method=["R0001", "R0002", "R0003", "R0004", "R0005"], baseline=["R0006"]),
+    )
+    assert workspace.events.last_seq == seq
+    assert reasons_of(evidence) == {
+        "R0001": None,
+        "R0002": "not_succeeded",
+        "R0003": "metric_missing",
+        "R0004": "duplicate_files",
+        "R0005": "not_succeeded",
+        "R0006": None,
+    }
+    assert evidence.used_run_ids == ["R0001", "R0006"]
+    assert {v.run_id for v in evidence.values} == {"R0001", "R0006"}
+    assert evidence.method.seeds == [1] and evidence.method.n == 1
+    assert evidence.e_score == 2 and evidence.reason == "too_few_seeds"
+    assert evidence.difference == pytest.approx(0.4)
+
+
+def test_not_finite_excludes_the_whole_run(
+    svc: ExperimentService, point: ResearchPoint, tmp_path: Path
+) -> None:
+    good_run(svc, tmp_path, "m1", 0.9, 1)
+    rid = good_run(svc, tmp_path, "m2", 0.8, 2)
+    good_run(svc, tmp_path, "base", 0.5, 1)
+    run = svc.get_run(rid)
+    append_entries(
+        svc.ledger_path,
+        [
+            LedgerEntry(
+                id="led_manual_nan",
+                run_id=rid,
+                experiment_id=run.experiment_id,
+                point_id=run.point_id,
+                import_id=run.import_id,
+                name="acc",
+                value=float("nan"),
+                seed=2,
+                source=LedgerSource(file=f"{run.dir}/metrics.jsonl", sha256="c" * 64),
+                imported_at=utcnow(),
+            )
+        ],
+    )
+    evidence = collect_evidence(svc.ws, point, request(method=["R0001", "R0002"], baseline=["R0003"]))
+    assert reasons_of(evidence)["R0002"] == "not_finite"
+    assert evidence.used_run_ids == ["R0001", "R0003"]
+
+
+def test_ablation_exclusion_does_not_raise_e(
+    svc: ExperimentService, point: ResearchPoint, tmp_path: Path
+) -> None:
+    for i, (m, b) in enumerate([(0.9, 0.5), (0.95, 0.55), (1.0, 0.6)], start=1):
+        good_run(svc, tmp_path, f"m{i}", m, i)
+        good_run(svc, tmp_path, f"b{i}", b, i)
+    do_import(svc, tmp_path, "abl-bad", metrics=[acc_line(0.7, 1)], run={"exit_code": 1})
+    good_run(svc, tmp_path, "abl-ok", 0.7, 1)
+    without = collect_evidence(
+        svc.ws, point, request(method=["R0001", "R0003", "R0005"], baseline=["R0002", "R0004", "R0006"], ablation=["R0007"])
+    )
+    assert without.e_score == 3 and reasons_of(without)["R0007"] == "not_succeeded"
+    with_used = collect_evidence(
+        svc.ws,
+        point,
+        request(
+            method=["R0001", "R0003", "R0005"],
+            baseline=["R0002", "R0004", "R0006"],
+            ablation=["R0007", "R0008"],
+        ),
+    )
+    assert with_used.e_score == 4 and with_used.reason == "stable_checked"
+
+
+def test_duplicate_id_in_one_arm_counts_once(
+    svc: ExperimentService, point: ResearchPoint, tmp_path: Path
+) -> None:
+    good_run(svc, tmp_path, "m1", 0.9, 1)
+    good_run(svc, tmp_path, "base", 0.5, 1)
+    evidence = collect_evidence(svc.ws, point, request(method=["R0001", "R0001", "r1"], baseline=["R0002"]))
+    assert [run.run_id for run in evidence.runs] == ["R0001", "R0002"]
+    assert len(evidence.values) == 2
+
+
+@pytest.mark.parametrize(
+    ("run_seed", "seeds", "score", "reason"),
+    [(None, [1, 2, 3], 3, "stable"), (0, [1, 2], 2, "too_few_seeds")],
+)
+def test_final_value_uses_the_logged_seed(
+    svc: ExperimentService, point: ResearchPoint, tmp_path: Path,
+    run_seed: int | None, seeds: list[int], score: int, reason: str,
+) -> None:
+    run = {"exit_code": 0}
+    if run_seed is not None:
+        run["seed"] = run_seed
+
+    def arm(name: str, logged: float, final: int) -> list[str]:
+        return [
+            do_import(
+                svc, tmp_path, f"{name}{seed}", run=run, metrics=[acc_line(logged, seed)],
+                final={"acc": (final + seed) / 1000},
+            )
+            for seed in seeds
+        ]
+
+    req = request(
+        method=arm("method", 0.4 if run_seed is None else 0.84, 900), baseline=arm("base", 0.8, 860)
+    )
+    ev = collect_evidence(svc.ws, point, req)
+    assert (ev.e_score, ev.reason) == (score, reason)
+    assert ev.method.seeds == ev.baseline.seeds == seeds
+    assert ev.method.n == ev.baseline.n == len(seeds)
+    assert ev.method.mean == pytest.approx(0.902 if run_seed is None else 0.9015)
+    assert ev.baseline.mean == pytest.approx(0.862 if run_seed is None else 0.8615)
+    finals = {e.id for e in svc.ledger() if Path(e.source.file).name == "metrics.json"}
+    assert {v.entry_id for v in ev.values} == finals
+    assert [v.seed for v in ev.values] == seeds * 2
+
+
+def test_multi_seed_run_ignores_final_mean(
+    svc: ExperimentService, point: ResearchPoint, tmp_path: Path
+) -> None:
+    do_import(
+        svc, tmp_path, "method", run={"exit_code": 0}, final={"acc": 0.9},
+        metrics=[acc_line(0.85, 1), acc_line(0.89, 2), acc_line(0.96, 3)],
+    )
+    good_run(svc, tmp_path, "base", 0.5, 1)
+    ev = collect_evidence(svc.ws, point, request())
+    assert ev.method.n == 3
+    assert {v.seed: v.value for v in ev.values if v.run_id == "R0001"} == {1: 0.85, 2: 0.89, 3: 0.96}
+
+
+def test_per_seed_finals_win_and_keep_other_known_seeds(
+    svc: ExperimentService, point: ResearchPoint, tmp_path: Path
+) -> None:
+    do_import(
+        svc, tmp_path, "method", run={"exit_code": 0},
+        metrics=[acc_line(0.4, 1), acc_line(0.5, 2), acc_line(0.8, 3), acc_line(0.6)],
+        final=[acc_line(0.9, 1), acc_line(0.91, 2)],
+    )
+    good_run(svc, tmp_path, "base", 0.5, 1)
+    ev = collect_evidence(svc.ws, point, request())
+    assert {v.seed: v.value for v in ev.values if v.run_id == "R0001"} == {1: 0.9, 2: 0.91, 3: 0.8}
+
+
+def test_seed_fallback_from_the_run(svc: ExperimentService, point: ResearchPoint, tmp_path: Path) -> None:
+    do_import(
+        svc,
+        tmp_path,
+        "m1",
+        metrics=[acc_line(0.9)],
+        run={"exit_code": 0, "seeds": {"torch": 7}},
+    )
+    run = svc.get_run("R0001")
+    append_entries(
+        svc.ledger_path,
+        [
+            LedgerEntry(
+                id="led_manual_seedless",
+                run_id="R0001",
+                experiment_id=run.experiment_id,
+                point_id=run.point_id,
+                import_id=run.import_id,
+                name="acc",
+                value=0.95,
+                seed=None,
+                source=LedgerSource(file=f"{run.dir}/metrics.jsonl", sha256="c" * 64),
+                imported_at=utcnow(),
+            )
+        ],
+    )
+    do_import(
+        svc,
+        tmp_path,
+        "base",
+        metrics=[acc_line(0.5)],
+        run={"exit_code": 0, "seeds": {"torch": 1, "numpy": 2}},
+    )
+    evidence = collect_evidence(svc.ws, point, request())
+    assert [v.seed for v in evidence.values if v.run_id == "R0001"] == [7, 7]
+    assert [v.seed for v in evidence.values if v.run_id == "R0002"] == [None]
+    assert evidence.method.seeds == [7] and evidence.baseline.seeds == []
+    assert "seed_unknown" in evidence.notes
+
+
+# --- 11. split, metric, mixed experiments -------------------------------------------------------
+
+
+def test_split_ambiguous(svc: ExperimentService, point: ResearchPoint, tmp_path: Path) -> None:
+    do_import(
+        svc,
+        tmp_path,
+        "m1",
+        metrics=[acc_line(0.9, 1, split="test"), acc_line(0.8, 2, split="dev")],
+        run={"exit_code": 0},
+    )
+    do_import(svc, tmp_path, "base", metrics=[acc_line(0.5, 1, split="test")], run={"exit_code": 0})
+    with pytest.raises(EvidenceSplitAmbiguous) as exc:
+        collect_evidence(svc.ws, point, request())
+    assert exc.value.code == "point.evidence_split_ambiguous"
+    assert exc.value.details == {"metric": "acc", "splits": ["dev", "test"]}
+    chosen = collect_evidence(svc.ws, point, request(split="test"))
+    assert chosen.split == "test"
+
+
+def test_split_none_counts_as_a_split(svc: ExperimentService, point: ResearchPoint, tmp_path: Path) -> None:
+    do_import(
+        svc,
+        tmp_path,
+        "m1",
+        metrics=[acc_line(0.9, 1), acc_line(0.8, 2, split="test")],
+        run={"exit_code": 0},
+    )
+    good_run(svc, tmp_path, "base", 0.5, 1)
+    with pytest.raises(EvidenceSplitAmbiguous) as exc:
+        collect_evidence(svc.ws, point, request())
+    assert exc.value.details["splits"] == ["", "test"]
+
+
+def test_metric_unknown(svc: ExperimentService, point: ResearchPoint, tmp_path: Path) -> None:
+    good_run(svc, tmp_path, "m1", 0.9, 1)
+    good_run(svc, tmp_path, "base", 0.5, 1)
+    with pytest.raises(EvidenceMetricUnknown) as exc:
+        collect_evidence(svc.ws, point, request(metric="accc"))
+    assert exc.value.code == "point.evidence_metric_unknown"
+    assert exc.value.details == {"metric": "accc", "available": ["acc"]}
+    with pytest.raises(EvidenceMetricUnknown):
+        collect_evidence(svc.ws, point, request(split="nope"))
+
+
+def test_metric_unknown_available_at_most_50(
+    svc: ExperimentService, point: ResearchPoint, tmp_path: Path
+) -> None:
+    do_import(
+        svc,
+        tmp_path,
+        "many",
+        metrics=[{"name": f"m{i:02d}", "value": 0.1} for i in range(60)],
+        run={"exit_code": 0},
+    )
+    good_run(svc, tmp_path, "base", 0.5, 1)
+    with pytest.raises(EvidenceMetricUnknown) as exc:
+        collect_evidence(svc.ws, point, request(metric="missing", method=["R0001"], baseline=["R0002"]))
+    available = exc.value.details["available"]
+    assert len(available) == 50 and available == sorted(available)
+    assert available[0] == "acc" and "m48" in available and "m49" not in available
+
+
+def test_unit_missing_note_uses_only_compared_values(
+    svc: ExperimentService, point: ResearchPoint, tmp_path: Path
+) -> None:
+    method = do_import(
+        svc, tmp_path, "method", run={"exit_code": 0},
+        metrics=[acc_line(80 + i, i, unit="%") for i in range(3)],
+    )
+    baseline = do_import(
+        svc, tmp_path, "base", run={"exit_code": 0},
+        metrics=[acc_line(0.85 + i / 100, i) for i in range(3)],
+    )
+    mixed = collect_evidence(svc.ws, point, request(method=[method], baseline=[baseline]))
+    assert mixed.e_score == 3 and mixed.unit == "%"
+    assert "unit_missing" in mixed.notes
+    # The unseeded summary, excluded run and ablation do not contribute compared values.
+    stated = do_import(
+        svc, tmp_path, "stated", run={"exit_code": 0}, final={"acc": 86},
+        metrics=[acc_line(85 + i, i, unit="%") for i in range(3)],
+    )
+    failed = do_import(svc, tmp_path, "failed", run={"exit_code": 1}, metrics=[acc_line(0.8)])
+    same = collect_evidence(
+        svc.ws, point, request(method=[method, failed], baseline=[stated], ablation=[baseline])
+    )
+    assert "unit_missing" not in same.notes
+
+
+def test_mixed_experiments_note(svc: ExperimentService, point: ResearchPoint, tmp_path: Path) -> None:
+    good_run(svc, tmp_path, "m1", 0.9, 1)
+    good_run(svc, tmp_path, "b1", 0.5, 1, experiment_id="E0001")
+    good_run(svc, tmp_path, "b2", 0.5, 1)
+    same = collect_evidence(svc.ws, point, request(method=["R0001"], baseline=["R0002"]))
+    assert "mixed_experiments" not in same.notes
+    mixed = collect_evidence(svc.ws, point, request(method=["R0001"], baseline=["R0003"]))
+    assert "mixed_experiments" in mixed.notes
+
+
+# --- 12–15. recording: status rule, recorder, preview, revision (design §5) ---------------------
+
+NF_SCORES = {"N": {"value": 3}, "F": {"value": 3}}
+ALL_RIGOR = {item: True for item in RigorItem}
+FAILED_REVIEWS = [
+    {"model": "openai:gpt", "family": "openai", "passed": False},
+    {"model": "anthropic:claude", "family": "anthropic", "passed": False},
+]
+
+
+def make_point(
+    workspace: Workspace, pid: str, status: str, *, scores: dict | None = None, rubric: str = "rubric-1", **extra: Any
+) -> ResearchPoint:
+    card: dict[str, Any] = {"origin": "user", "status": status, "title": "T", "slug": "t"}
+    if scores is not None:
+        card["scores"] = scores
+        card["rubric_version"] = rubric
+    card.update(extra)
+    workspace.commit(
+        NewEvent(type="point.created", actor=Actor.user(), subject=pid, data={"display_id": pid, "point": card})
+    )
+    return workspace.state.points.get(pid)
+
+
+def import_arm(svc: ExperimentService, tmp_path: Path, point_id: str, prefix: str, values: list[float]) -> list[str]:
+    tag = uuid.uuid4().hex[:8]
+    return [
+        good_run(svc, tmp_path, f"{prefix}{i}-{tag}", v, i, point_id=point_id)
+        for i, v in enumerate(values, start=1)
+    ]
+
+
+def stable_request(
+    svc: ExperimentService, tmp_path: Path, point_id: str, *, refuting: bool = False, rigor: dict | None = None
+) -> EvidenceRequest:
+    method = [0.5, 0.55, 0.6] if refuting else [0.9, 0.95, 1.0]
+    baseline = [0.9, 0.95, 1.0] if refuting else [0.5, 0.55, 0.6]
+    mids = import_arm(svc, tmp_path, point_id, "m", method)
+    bids = import_arm(svc, tmp_path, point_id, "b", baseline)
+    return request(method=mids, baseline=bids, rigor=ALL_RIGOR if rigor is None else rigor)
+
+
+def weak_request(svc: ExperimentService, tmp_path: Path, point_id: str) -> EvidenceRequest:
+    mids = import_arm(svc, tmp_path, point_id, "m", [0.9, 0.95])
+    bids = import_arm(svc, tmp_path, point_id, "b", [0.5, 0.55])
+    return request(method=mids, baseline=bids, rigor=ALL_RIGOR)
+
+
+@pytest.mark.parametrize("status", ["verifying", "draft", "archived"])
+def test_record_refused_in_these_statuses(
+    svc: ExperimentService, points: PointService, workspace: Workspace, tmp_path: Path, status: str
+) -> None:
+    point = make_point(workspace, "P0001", status, scores=NF_SCORES)
+    req = stable_request(svc, tmp_path, point.id)
+    with pytest.raises(EvidenceRefused) as exc:
+        points.record_evidence(point.id, req)
+    assert exc.value.http_status == 409
+    assert exc.value.details["reason"] == status
+    with pytest.raises(EvidenceRefused):
+        points.preview_evidence(point.id, req)
+    assert points.get(point.id).experiment_evidence is None
+
+
+@pytest.mark.parametrize(
+    "status", ["candidate", "unverified", "queued", "selected", "in_progress", "completed"]
+)
+def test_record_leaves_pre_verification_and_active_statuses(
+    svc: ExperimentService, points: PointService, workspace: Workspace, tmp_path: Path, status: str
+) -> None:
+    extra = {"stage": "planning"} if status == "in_progress" else {}
+    point = make_point(workspace, "P0001", status, scores=NF_SCORES, **extra)
+    req = stable_request(svc, tmp_path, point.id)
+    preview = points.preview_evidence(point.id, req)
+    assert preview.status_from == preview.status_to == PointStatus(status)
+    after = points.record_evidence(point.id, req)
+    assert after.status is PointStatus(status)
+    assert after.experiment_evidence is not None and after.experiment_evidence.e_score == 3
+
+
+def test_record_unchanged_when_n_or_f_missing_or_legacy(
+    svc: ExperimentService, points: PointService, workspace: Workspace, tmp_path: Path
+) -> None:
+    missing = make_point(workspace, "P0001", "verified", scores={"N": {"value": 3}})
+    assert points.record_evidence(missing.id, stable_request(svc, tmp_path, missing.id)).status is PointStatus.VERIFIED
+    legacy = make_point(workspace, "P0002", "verified", scores=NF_SCORES, rubric="rubric-0")
+    assert points.record_evidence(legacy.id, stable_request(svc, tmp_path, legacy.id)).status is PointStatus.VERIFIED
+
+
+@pytest.mark.parametrize("status", ["inconclusive", "below_bar"])
+def test_record_inconclusive_and_below_bar_follow_the_classification(
+    svc: ExperimentService, points: PointService, workspace: Workspace, tmp_path: Path, status: str
+) -> None:
+    passing = make_point(workspace, "P0001", status, scores=NF_SCORES)
+    assert points.record_evidence(passing.id, stable_request(svc, tmp_path, passing.id)).status is PointStatus.VERIFIED
+    refuting = make_point(workspace, "P0002", status, scores=NF_SCORES)
+    assert points.record_evidence(refuting.id, stable_request(svc, tmp_path, refuting.id, refuting=True)).status is PointStatus.REJECTED
+    weak = make_point(workspace, "P0003", status, scores=NF_SCORES)
+    assert points.record_evidence(weak.id, weak_request(svc, tmp_path, weak.id)).status is PointStatus(status)
+
+
+def test_record_rejected_cases(
+    svc: ExperimentService, points: PointService, workspace: Workspace, tmp_path: Path
+) -> None:
+    # better evidence replaces a refutation: rejected -> verified
+    p = make_point(workspace, "P0001", "rejected", scores=NF_SCORES)
+    points.record_evidence(p.id, stable_request(svc, tmp_path, p.id, refuting=True))
+    assert points.get(p.id).status is PointStatus.REJECTED
+    assert points.get(p.id).experiment_evidence.e_score == 0
+    assert points.record_evidence(p.id, stable_request(svc, tmp_path, p.id)).status is PointStatus.VERIFIED
+    # weak evidence after E=0: rejected -> inconclusive
+    q = make_point(workspace, "P0002", "rejected", scores=NF_SCORES)
+    points.record_evidence(q.id, stable_request(svc, tmp_path, q.id, refuting=True))
+    assert points.record_evidence(q.id, weak_request(svc, tmp_path, q.id)).status is PointStatus.INCONCLUSIVE
+    # weak evidence with no previous E=0: stays rejected
+    r = make_point(workspace, "P0003", "rejected", scores=NF_SCORES)
+    assert points.record_evidence(r.id, weak_request(svc, tmp_path, r.id)).status is PointStatus.REJECTED
+
+
+def test_weak_evidence_after_refutation_keeps_reasoning_rejection(
+    svc: ExperimentService, points: PointService, workspace: Workspace, tmp_path: Path
+) -> None:
+    p = make_point(
+        workspace, "P0001", "rejected", scores=NF_SCORES,
+        evidence_type="reasoning", reasoning_reviews=FAILED_REVIEWS,
+    )
+    refuted = points.record_evidence(p.id, stable_request(svc, tmp_path, p.id, refuting=True))
+    assert refuted.status is PointStatus.REJECTED and refuted.experiment_evidence.e_score == 0
+    weak = points.record_evidence(p.id, weak_request(svc, tmp_path, p.id))
+    assert weak.experiment_evidence.e_score == 2
+    assert weak.status is PointStatus.REJECTED
+    assert points.record_evidence(p.id, stable_request(svc, tmp_path, p.id)).status is PointStatus.VERIFIED
+
+
+def test_voided_refutation_distinguishes_failed_reviews_from_inconclusive_reasoning(
+    svc: ExperimentService, points: PointService, workspace: Workspace, tmp_path: Path
+) -> None:
+    for pid, status, reviews in [("P0001", "inconclusive", []), ("P0002", "rejected", FAILED_REVIEWS)]:
+        make_point(
+            workspace, pid, status, scores=NF_SCORES, evidence_type="reasoning", reasoning_reviews=reviews
+        )
+        req = stable_request(svc, tmp_path, pid, refuting=True)
+        rejected = points.record_evidence(pid, req)
+        assert rejected.status is PointStatus.REJECTED
+        assert rejected.conclusion.reason_key == "points.reason.evidence_refuted"
+        svc.mark_run(req.method[0], "void", reason="bad data")
+    points.refresh_conclusions()
+    p = points.get("P0001")
+    assert p.status is PointStatus.REJECTED
+    assert p.conclusion.value is Conclusion.NOT_RECOMMENDED
+    assert p.conclusion.reason_key == "points.reason.evidence_void"
+    assert p.conclusion.args == {"runs": "R0001"}
+    assert p.conclusion.next_step_key == "points.next_step.record_evidence"
+    assert points.get("P0002").conclusion.reason_key == "points.reason.reasoning_refuted"
+
+
+def test_record_verified_cases(
+    svc: ExperimentService, points: PointService, workspace: Workspace, tmp_path: Path
+) -> None:
+    # passing evidence keeps verified
+    p = make_point(workspace, "P0001", "verified", scores=NF_SCORES)
+    assert points.record_evidence(p.id, stable_request(svc, tmp_path, p.id)).status is PointStatus.VERIFIED
+    # refuting evidence downgrades a verified point with no reasoning verification
+    q = make_point(workspace, "P0002", "verified", scores=NF_SCORES)
+    assert points.record_evidence(q.id, stable_request(svc, tmp_path, q.id, refuting=True)).status is PointStatus.REJECTED
+    # a reasoning-verified point is never downgraded
+    reviews = [
+        {"model": "openai:gpt", "family": "openai", "passed": True},
+        {"model": "anthropic:claude", "family": "anthropic", "passed": True},
+    ]
+    r = make_point(
+        workspace, "P0003", "verified", scores=NF_SCORES, evidence_type="reasoning", reasoning_reviews=reviews
+    )
+    after = points.record_evidence(r.id, stable_request(svc, tmp_path, r.id, refuting=True))
+    assert after.status is PointStatus.VERIFIED
+    # never downgraded, but the refuting experiment is not recommended (design §7, test 12)
+    assert after.conclusion.value is Conclusion.NOT_RECOMMENDED
+    assert after.conclusion.reason_key == "points.reason.experiment_refutes"
+
+
+def test_recorder_and_time_from_event_and_second_replaces(
+    svc: ExperimentService, points: PointService, workspace: Workspace, tmp_path: Path
+) -> None:
+    point = make_point(workspace, "P0001", "verified", scores=NF_SCORES)
+    ts = datetime(2026, 12, 1, 12, tzinfo=UTC)
+    with frozen_clock(ts):
+        points.record_evidence(point.id, stable_request(svc, tmp_path, point.id), actor=Actor.user("web"))
+    ev = points.get(point.id).experiment_evidence
+    assert ev.recorded_by == Actor.user("web")
+    assert ev.recorded_at == ts
+    first_seq = ev.recorded_seq
+    assert first_seq > 0
+    points.record_evidence(point.id, stable_request(svc, tmp_path, point.id), actor=Actor.user("cli"))
+    ev2 = points.get(point.id).experiment_evidence
+    assert ev2.recorded_by == Actor.user("cli")
+    assert ev2.recorded_seq > first_seq
+    assert ev2.void_runs == [] and ev2.valid
+
+
+def test_preview_writes_nothing_and_works_read_only(
+    svc: ExperimentService, points: PointService, workspace: Workspace, tmp_path: Path
+) -> None:
+    point = make_point(workspace, "P0001", "inconclusive", scores=NF_SCORES)
+    req = stable_request(svc, tmp_path, point.id)
+    seq = workspace.events.last_seq
+    preview = points.preview_evidence(point.id, req)
+    assert workspace.events.last_seq == seq
+    assert preview.status_from is PointStatus.INCONCLUSIVE
+    assert preview.status_to is PointStatus.VERIFIED
+    assert preview.evidence.e_score == 3 and preview.conclusion is not None
+    workspace.read_only = True
+    try:
+        assert points.preview_evidence(point.id, req).status_to is PointStatus.VERIFIED
+        with pytest.raises(ReadOnlyWorkspace):
+            points.record_evidence(point.id, req)
+    finally:
+        workspace.read_only = False
+    assert workspace.events.last_seq == seq
+    assert points.get(point.id).experiment_evidence is None
+
+
+def test_stale_revision_raises_conflict(
+    svc: ExperimentService, points: PointService, workspace: Workspace, tmp_path: Path
+) -> None:
+    point = make_point(workspace, "P0001", "verified", scores=NF_SCORES)
+    req = stable_request(svc, tmp_path, point.id)
+    with pytest.raises(ConflictError):
+        points.record_evidence(point.id, req, expected_revision=999)
+    assert points.get(point.id).experiment_evidence is None

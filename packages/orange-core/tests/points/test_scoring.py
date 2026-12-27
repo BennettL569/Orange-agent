@@ -10,7 +10,15 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from orange_core.i18n import t
-from orange_core.points.model import DimensionScore, JudgeScore, ReasoningReview, ResearchPoint
+from orange_core.points.model import (
+    DimensionScore,
+    EvidenceArm,
+    EvidenceRun,
+    ExperimentEvidence,
+    JudgeScore,
+    ReasoningReview,
+    ResearchPoint,
+)
 from orange_core.points.scoring import (
     ANCHORS,
     RUBRIC_VERSION,
@@ -432,8 +440,8 @@ REA = EvidenceType.REASONING
         (
             {**GOOD, "E": 0},
             {"evidence_type": REA, "reasoning_reviews": _reviews(True, True)},
-            PointStatus.VERIFIED,
-            ["passed"],
+            PointStatus.REJECTED,
+            ["evidence_refuted"],
         ),
         (
             GOOD,
@@ -540,6 +548,82 @@ def test_conclusion_inconclusive() -> None:
     # after a reasoning verification, "switch to reasoning verification" makes no sense
     reasoned = p.model_copy(update={"evidence_type": EvidenceType.REASONING})
     assert _c(reasoned, 70)[:3] == (GAPS, "inconclusive", "retry_or_archive")
+
+
+# --- experiment evidence conclusions (design §7, test 19) ---------------------------------------
+
+
+def evidence(
+    e_score: int, *, void: bool = False, rigor: dict | None = None, metric: str = "acc"
+) -> ExperimentEvidence:
+    return ExperimentEvidence(
+        metric=metric,
+        better="higher",
+        runs=[
+            EvidenceRun(run_id="R0001", experiment_id="E0001", arm="method", used=True),
+            EvidenceRun(run_id="R0002", experiment_id="E0001", arm="baseline", used=True),
+        ],
+        values=[],
+        method=EvidenceArm(seeds=[1], n=1, mean=0.9, std=None),
+        baseline=EvidenceArm(seeds=[1], n=1, mean=0.5, std=None),
+        difference=0.4,
+        paired=True,
+        stable=False,
+        p_value=None,
+        seeds=1,
+        e_score=e_score,
+        reason="stable",
+        notes=[],
+        rule_version="experiment-evidence-1",
+        rigor=ALL_R if rigor is None else rigor,
+        void_runs=["R0001"] if void else [],
+    )
+
+
+def test_conclusion_rejected_with_valid_refuting_evidence() -> None:
+    p = point(
+        PointStatus.REJECTED, scores=scores(**GOOD, E=4), evidence_type=REA, experiment_evidence=evidence(0)
+    )
+    assert _c(p, 50)[:3] == (NR, "evidence_refuted", "archive")
+
+
+def test_conclusion_experiment_refutes() -> None:
+    p = point(PointStatus.VERIFIED, scores=scores(**GOOD), experiment_evidence=evidence(0))
+    assert _c(p, 70) == (NR, "experiment_refutes", "review_evidence", {"metric": "acc"})
+
+
+def test_conclusion_evidence_void() -> None:
+    p = point(PointStatus.VERIFIED, scores=scores(**GOOD), experiment_evidence=evidence(3, void=True))
+    assert _c(p, 70) == (GAPS, "evidence_void", "record_evidence", {"runs": "R0001"})
+
+
+def test_conclusion_experiment_inconclusive() -> None:
+    p = point(PointStatus.VERIFIED, scores=scores(**GOOD), experiment_evidence=evidence(2))
+    assert _c(p, 70) == (GAPS, "experiment_inconclusive", "strengthen_experiment", {"metric": "acc", "score": 2})
+
+
+def test_conclusion_rigor_incomplete() -> None:
+    rigor = {**ALL_R, RigorItem.NO_LEAKAGE: None}
+    p = point(PointStatus.VERIFIED, scores=scores(**GOOD), experiment_evidence=evidence(3, rigor=rigor))
+    assert _c(p, 70) == (GAPS, "rigor_incomplete", "complete_rigor", {})
+
+
+def test_conclusion_passing_evidence_does_not_add_a_gap() -> None:
+    p = point(PointStatus.VERIFIED, scores=scores(**GOOD, E=3), experiment_evidence=evidence(3))
+    assert _c(p, 70)[1] not in {"evidence_void", "experiment_inconclusive", "rigor_incomplete", "experiment_refutes"}
+
+
+@pytest.mark.parametrize("kind", [EXP, REA, None])
+def test_e_zero_rejects_for_every_evidence_kind(kind: EvidenceType | None) -> None:
+    result = classify_verification(
+        scores(**GOOD, E=0),
+        evidence_type=kind,
+        meets_save_rule=True,
+        rigor=ALL_R,
+        reasoning_reviews=_reviews(True, True),
+    )
+    assert result.outcome is PointStatus.REJECTED
+    assert "evidence_refuted" in result.reasons
 
 
 def test_conclusion_with_verdicts() -> None:

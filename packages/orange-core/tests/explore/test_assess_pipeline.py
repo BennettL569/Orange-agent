@@ -3,13 +3,16 @@ job, its planning helpers, and the user's own venue during verification."""
 
 from __future__ import annotations
 
+import json
 import re
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from orange_core.config import VenueTarget
 from orange_core.events import Actor
+from orange_core.experiments import ExperimentService
 from orange_core.explore import pipelines
 from orange_core.explore.assess_job import (
     FINE_JUDGES,
@@ -28,8 +31,9 @@ from orange_core.jobs import JobState
 from orange_core.kb.testing import HashEmbedder
 from orange_core.literature.http import record_literature_call
 from orange_core.points import Action, PointStatus
+from orange_core.points.experiment_evidence import EvidenceRequest
 from orange_core.runtime_api import AgentCall
-from orange_core.shared_types import EvidenceType
+from orange_core.shared_types import EvidenceType, RigorItem
 from orange_core.testing import FakeRuntime
 from orange_core.venues.similarity import clear_vector_cache
 from orange_core.workspace import Workspace
@@ -629,3 +633,147 @@ async def test_the_scope_similarity_reaches_the_recorded_verdict(workspace: Work
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}\.\.\d{4}-\d{2}-\d{2}", scope.similarity_window or "")
     uses = [u for u in s.budget.literature_uses(job_id=job.id) if u.stage == "venue_assess"]
     assert len(uses) == 1 and uses[0].point_id == pid and uses[0].requests == {"openalex": 1}
+
+
+# --- recorded experiment evidence (design §7, test 22) ----------------------------------------------
+
+
+def _import_run(s: Any, tmp_path: Path, name: str, value: float, seed: int, point_id: str) -> str:
+    src = tmp_path / name
+    src.mkdir(parents=True, exist_ok=True)
+    (src / "run.json").write_text(json.dumps({"exit_code": 0}), encoding="utf-8")
+    (src / "metrics.jsonl").write_text(
+        json.dumps({"name": "acc", "value": value, "seed": seed}) + "\n", encoding="utf-8"
+    )
+    (src / "stdout.log").write_text(f"run {name}\n", encoding="utf-8")
+    return str(ExperimentService(s.workspace).import_run(src, point_id=point_id).run.id)
+
+
+def _evidence_request(s: Any, tmp_path: Path, pid: str, tag: str, *, refuting: bool = False) -> EvidenceRequest:
+    method = [0.5, 0.55, 0.6] if refuting else [0.9, 0.95, 1.0]
+    baseline = [0.9, 0.95, 1.0] if refuting else [0.5, 0.55, 0.6]
+    mids = [_import_run(s, tmp_path, f"{tag}-m{i}", v, i, pid) for i, v in enumerate(method, start=1)]
+    bids = [_import_run(s, tmp_path, f"{tag}-b{i}", v, i, pid) for i, v in enumerate(baseline, start=1)]
+    return EvidenceRequest(
+        metric="acc",
+        better="higher",
+        method=mids,
+        baseline=bids,
+        rigor={item: True for item in RigorItem},
+    )
+
+
+async def test_assess_job_passes_evidence_seeds_and_type_to_the_assessor(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[dict[str, Any]] = []
+    original = pipelines._assess_venue
+
+    async def capture(s: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        seen.append(payload["point"])
+        return await original(s, payload)
+
+    monkeypatch.setattr(pipelines, "_assess_venue", capture)
+    s = _services(workspace)
+    pid = _verified(s)
+    s.points.record_evidence(pid, _evidence_request(s, tmp_path, pid, "ok"))
+    job = s.jobs.create("assess", {"point_ids": [pid]}, actor=Actor.user())
+    result = await assess_pipeline(
+        AutoAnswerJobContext(s, job.id), s, AssessParams(job_id=job.id, point_ids=[pid])
+    )
+    assert result.outcomes[pid]["tier/ccf-c-ai-ml-conf"] in {"meets", "borderline", "below"}, result
+    assert seen[0]["evidence_type"] == "experiment"
+    assert seen[0]["seeds"] == 3
+    assert seen[0]["rigor_passed"] is True
+    assert seen[0]["scores"]["E"] == 3.0
+
+
+async def test_a_recording_during_the_job_is_not_overwritten(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The job loaded the point before the recording (stamp ``""``): its verdict must not replace
+    what the newer evidence says (design §7)."""
+    s = _services(workspace)
+    pid = _verified(s)
+    request = _evidence_request(s, tmp_path, pid, "during")
+
+    async def record_during(s_: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        s_.points.record_evidence(pid, request)
+        version = s_.venues.get(payload["target"]).profile_version
+        return {"verdict": {"target_id": payload["target"], "level": "below", "profile_version": version}}
+
+    monkeypatch.setattr(pipelines, "_assess_venue", record_during)
+    job = s.jobs.create("assess", {"point_ids": [pid]}, actor=Actor.user())
+    result = await assess_pipeline(
+        AutoAnswerJobContext(s, job.id), s, AssessParams(job_id=job.id, point_ids=[pid])
+    )
+    assert result.outcomes[pid] == {"tier/ccf-c-ai-ml-conf": "skipped:evidence_changed"}
+    assert result.summary["assessed"] == 0
+    assert s.points.get(pid).venue_fit == []
+    assert not [e for e in s.workspace.events.iter_events() if e.type == "point.venue_assessed"]
+    assert s.points.get(pid).experiment_evidence is not None  # the recording itself stands
+
+
+async def test_a_second_recording_during_the_job_is_not_overwritten(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = _services(workspace)
+    pid = _verified(s)
+    s.points.record_evidence(pid, _evidence_request(s, tmp_path, pid, "first"))
+    newer = _evidence_request(s, tmp_path, pid, "second")
+
+    async def record_during(s_: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        s_.points.record_evidence(pid, newer)
+        version = s_.venues.get(payload["target"]).profile_version
+        return {"verdict": {"target_id": payload["target"], "level": "below", "profile_version": version}}
+
+    monkeypatch.setattr(pipelines, "_assess_venue", record_during)
+    job = s.jobs.create("assess", {"point_ids": [pid]}, actor=Actor.user())
+    result = await assess_pipeline(
+        AutoAnswerJobContext(s, job.id), s, AssessParams(job_id=job.id, point_ids=[pid])
+    )
+    assert result.outcomes[pid] == {"tier/ccf-c-ai-ml-conf": "skipped:evidence_changed"}
+    assert s.points.get(pid).venue_fit == []
+
+
+async def test_a_void_during_the_job_is_not_overwritten(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = _services(workspace)
+    pid = _verified(s)
+    request = _evidence_request(s, tmp_path, pid, "voided")
+    s.points.record_evidence(pid, request)
+
+    async def void_during(s_: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        ExperimentService(s_.workspace).mark_run(request.method[0], "void", reason="bad data")
+        version = s_.venues.get(payload["target"]).profile_version
+        return {"verdict": {"target_id": payload["target"], "level": "meets", "profile_version": version}}
+
+    monkeypatch.setattr(pipelines, "_assess_venue", void_during)
+    job = s.jobs.create("assess", {"point_ids": [pid]}, actor=Actor.user())
+    result = await assess_pipeline(
+        AutoAnswerJobContext(s, job.id), s, AssessParams(job_id=job.id, point_ids=[pid])
+    )
+    assert result.outcomes[pid] == {"tier/ccf-c-ai-ml-conf": "skipped:evidence_changed"}
+    assert s.points.get(pid).venue_fit == []
+    assert not s.points.get(pid).experiment_evidence.valid
+
+
+async def test_unchanged_evidence_is_recorded_and_old_snapshots_skip_the_check(
+    workspace: Workspace, tmp_path: Path
+) -> None:
+    s = _services(workspace)
+    pid = _verified(s)
+    s.points.record_evidence(pid, _evidence_request(s, tmp_path, pid, "stable"))
+    job = s.jobs.create("assess", {"point_ids": [pid]}, actor=Actor.user())
+    result = await assess_pipeline(
+        AutoAnswerJobContext(s, job.id), s, AssessParams(job_id=job.id, point_ids=[pid])
+    )
+    assert result.outcomes[pid]["tier/ccf-c-ai-ml-conf"] in {"meets", "borderline", "below"}, result
+    assert len(s.points.get(pid).venue_fit) == 1
+    # ``None`` (a snapshot recorded before the stamp existed): record without checking
+    verdict = {"target_id": "venue/jcp", "level": "meets", "profile_version": "1"}
+    assert pipelines._record_assessed(s, pid, verdict, "manual:old") == {"recorded": True}
+    assert pipelines._assess_load(s, pid, None)["evidence_stamp"] != ""
+    bare = _verified(s, "A point without evidence")
+    assert pipelines._assess_load(s, bare, None)["evidence_stamp"] == ""

@@ -93,6 +93,7 @@ from orange_core.literature.keywords import extract_keywords, normalize_query
 from orange_core.literature.queries import NoveltyCandidates, any_query, contains_cjk
 from orange_core.literature.rerank import query_vocabulary
 from orange_core.points import Action, InvalidTransition, PointStatus
+from orange_core.points.evidence import assessment_evidence
 from orange_core.points.scoring import (
     ANCHORS,
     RUBRIC_VERSION,
@@ -110,7 +111,7 @@ from orange_core.runtime_api import (
     RuntimeFailure,
     SourcedAssumption,
 )
-from orange_core.shared_types import Dimension, EvidenceType, VerdictLevel, WorkRef
+from orange_core.shared_types import Dimension, EvidenceType, RigorItem, VerdictLevel, WorkRef
 
 __all__ = [
     "ACTIVITY_KEYS",
@@ -1466,6 +1467,18 @@ def _load_point(s: ExploreServices, pid: str) -> dict[str, Any] | None:
         "has_pre_scores": not is_legacy(p) and all(Dimension(d) in p.scores for d in _DIMS),
         "user_inputs": p.user_inputs.model_dump(mode="json") if p.user_inputs else None,
         "ethics_block": p.ethics_block,
+        # recorded experiment evidence (design §6); absent in snapshots recorded before it existed,
+        # so replays of those runs keep their step sequence
+        "experiment_evidence": (
+            {
+                "e_score": evidence.e_score,
+                "seeds": evidence.seeds,
+                "passes": evidence.passes,
+                "rigor_passed": all(evidence.rigor.get(item) is True for item in RigorItem),
+            }
+            if (evidence := p.experiment_evidence) is not None and evidence.valid
+            else None
+        ),
     }
 
 
@@ -1823,10 +1836,17 @@ class _IdemRuntime:
 
 
 def _finish_point(s: ExploreServices, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+    # A run cannot be voided between the validity check and the transition.
+    with s.workspace.transaction():
+        return _finish_point_locked(s, pid, payload)
+
+
+def _finish_point_locked(s: ExploreServices, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
     idem = payload["idem"]
+    kind = payload.get("evidence_type", "reasoning")
     p = s.points.get(pid)
-    if p.status is PointStatus.VERIFYING and p.validation.kind.value != "reasoning":
-        validation = {**p.validation.model_dump(mode="json"), "kind": "reasoning"}
+    if p.status is PointStatus.VERIFYING and p.validation.kind.value != kind:
+        validation = {**p.validation.model_dump(mode="json"), "kind": kind}
         s.points.update_fields(
             pid, {"validation": validation}, actor=Actor.agent("verifier"), idem=f"{idem}:plan"
         )
@@ -1837,21 +1857,42 @@ def _finish_point(s: ExploreServices, pid: str, payload: dict[str, Any]) -> dict
         prov = {**p.provenance.model_dump(mode="json"), "search_queries": list(payload["search_queries"])}
         s.points.update_fields(pid, {"provenance": prov}, actor=Actor.agent("literature_scout"), idem=f"{idem}:queries")
         p = s.points.get(pid)
+    outcome = payload["outcome"]
+    reason = payload.get("reason")
+    evidence_type: EvidenceType | None = EvidenceType(kind)
+    evidence = p.experiment_evidence
+    unusable = (
+        evidence is None or not evidence.valid or not evidence.passes
+        if kind == "experiment"
+        else evidence is not None and not evidence.valid
+    )
+    if unusable:
+        if kind == "experiment":
+            evidence_type = None
+        parts = (reason or "").split(",")
+        codes = set(parts) - {"mve_fallback_reasoning"}
+        if outcome == PointStatus.REJECTED.value:
+            if codes == {"evidence_refuted"}:
+                outcome, reason = PointStatus.INCONCLUSIVE.value, "evidence_run_void"
+            elif "evidence_refuted" in codes:
+                reason = ",".join(part for part in parts if part != "evidence_refuted")
+        elif kind == "experiment":
+            outcome, reason = PointStatus.INCONCLUSIVE.value, "evidence_run_void"
     if p.status is PointStatus.VERIFYING:
         s.points.finish_verification(
             pid,
-            payload["outcome"],
-            evidence_type=EvidenceType.REASONING,
+            outcome,
+            evidence_type=evidence_type,
             scores=payload.get("scores") or None,
             reasoning_reviews=payload.get("reviews") or None,
             refuted_by=payload.get("refuted_by"),
             verdicts=payload.get("verdicts") or None,
             upgrade_experiment=payload.get("upgrade") or None,
-            reason=payload.get("reason"),
+            reason=reason,
             actor=Actor.agent("verifier"),
             idem=idem,
         )
-    return {"outcome": payload["outcome"]}
+    return {"outcome": outcome, "reason": reason}
 
 
 def _write_report(s: ExploreServices, job_id: str, payload: dict[str, Any], idem: str) -> str:
@@ -2809,73 +2850,85 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
         score_update = built
         scores_now = {k: v["value"] for k, v in built.items()}
 
-    # reasoning verification by >= 2 model families (3 for deep)
+    # recorded experiment evidence decides E (design §6); ``snap.get`` keeps the step sequence of
+    # runs recorded before the key existed
+    ev_snap = snap.get("experiment_evidence")
+    if ev_snap is not None:
+        scores_now["E"] = float(ev_snap["e_score"])
+    else:
+        scores_now.pop("E", None)
+    passes = bool(ev_snap is not None and ev_snap["passes"])
+
+    # reasoning verification by >= 2 model families (3 for deep); passing evidence replaces it
     verifiers: list[dict[str, Any]] = []
-    for member in panel:
-        if member["family"] and member["family"] not in {v["family"] for v in verifiers}:
-            verifiers.append(member)
-    verifiers = verifiers[: 3 if depth == "deep" else 2]
+    if not passes:
+        for member in panel:
+            if member["family"] and member["family"] not in {v["family"] for v in verifiers}:
+                verifiers.append(member)
+        verifiers = verifiers[: 3 if depth == "deep" else 2]
     await run.progress(
         tag, "verifying", agents=[run.agent("judge", "reasoning", point_id=pid, models=len(verifiers))]
     )
-    reason_calls = []
-    for k, member in enumerate(verifiers):
-        name = f"{tag}:reason:{k}"
-        reason_calls.append(
-            run.llm(
-                name,
-                run.spec(
+    reviews: list[dict[str, Any]] = []
+    upgrade = ""
+    if not passes:
+        reason_calls = []
+        for k, member in enumerate(verifiers):
+            name = f"{tag}:reason:{k}"
+            reason_calls.append(
+                run.llm(
                     name,
-                    "judge",
-                    "judge.reasoning_verify",
-                    {
-                        "card": card,
-                        "works": works_text(works),
-                        "scores": ", ".join(f"{d}={scores_now[d]:.1f}" for d in _DIMS if d in scores_now)
-                        or "none",
-                        "novelty": novelty_text,
-                        "mve_limits": st["constraints"],
-                    },
-                    ReasoningVerdict,
-                    "verify",
-                    point_id=pid,
-                    model_override=member["model"],
-                ),
+                    run.spec(
+                        name,
+                        "judge",
+                        "judge.reasoning_verify",
+                        {
+                            "card": card,
+                            "works": works_text(works),
+                            "scores": ", ".join(f"{d}={scores_now[d]:.1f}" for d in _DIMS if d in scores_now)
+                            or "none",
+                            "novelty": novelty_text,
+                            "mve_limits": st["constraints"],
+                        },
+                        ReasoningVerdict,
+                        "verify",
+                        point_id=pid,
+                        model_override=member["model"],
+                    ),
+                )
             )
-        )
-    reasoned = await _gather(reason_calls)
-    reviews = []
-    upgrades: list[tuple[int, str]] = []
-    for r, member in zip(reasoned, verifiers, strict=True):
-        if r.get("error") or not r.get("output"):
-            continue
-        out = r["output"]
-        chain = out.get("literature_chain") or []
-        argument, scrubbed_keys = scrub_keys(str(out.get("argument") or ""), allowed, marker)
-        invented = {str(link.get("key")) for link in chain if link.get("key") not in allowed} | set(
-            scrubbed_keys
-        )
-        if invented:
-            findings.append(
-                _finding("hallucinated_keys", point_id=pid, count=len(invented), title=snap["title"])
+        reasoned = await _gather(reason_calls)
+        upgrades: list[tuple[int, str]] = []
+        for r, member in zip(reasoned, verifiers, strict=True):
+            if r.get("error") or not r.get("output"):
+                continue
+            out = r["output"]
+            chain = out.get("literature_chain") or []
+            argument, scrubbed_keys = scrub_keys(str(out.get("argument") or ""), allowed, marker)
+            invented = {str(link.get("key")) for link in chain if link.get("key") not in allowed} | set(
+                scrubbed_keys
             )
-        reviews.append(
-            {
-                "model": r.get("model") or member["model"],
-                "family": r.get("family") or member["family"],
-                "passed": bool(out["passes"]),
-                "rationale": argument[:500],
-            }
-        )
-        upgrade_text = scrub_keys(str(out.get("upgrade_experiment") or ""), allowed, marker)[0].strip()
-        if upgrade_text:
-            upgrades.append((0 if out["passes"] else 1, upgrade_text))
-    upgrade = min(upgrades, key=lambda u: u[0])[1] if upgrades else ""
-    if len({r["family"] for r in reviews}) < 2:
-        await run.step(
-            f"{tag}:abort", _abort_verification, s, pid, "verification_error", run.idem(tag, "abort")
-        )
-        return "error"
+            if invented:
+                findings.append(
+                    _finding("hallucinated_keys", point_id=pid, count=len(invented), title=snap["title"])
+                )
+            reviews.append(
+                {
+                    "model": r.get("model") or member["model"],
+                    "family": r.get("family") or member["family"],
+                    "passed": bool(out["passes"]),
+                    "rationale": argument[:500],
+                }
+            )
+            upgrade_text = scrub_keys(str(out.get("upgrade_experiment") or ""), allowed, marker)[0].strip()
+            if upgrade_text:
+                upgrades.append((0 if out["passes"] else 1, upgrade_text))
+        upgrade = min(upgrades, key=lambda u: u[0])[1] if upgrades else ""
+        if len({r["family"] for r in reviews}) < 2:
+            await run.step(
+                f"{tag}:abort", _abort_verification, s, pid, "verification_error", run.idem(tag, "abort")
+            )
+            return "error"
 
     refuted_ref = _work_ref(by_key[screen["refuted_by"]]) if screen["refuted_by"] else None
     from orange_core.points import ReasoningReview
@@ -2883,11 +2936,14 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
     review_models = [ReasoningReview.model_validate(r) for r in reviews]
     dims = {Dimension(k): v for k, v in scores_now.items()}
     ethics = bool(snap.get("ethics_block"))
+    evidence_kind = EvidenceType.EXPERIMENT if passes else EvidenceType.REASONING
+    evidence_rigor = {item: True for item in RigorItem} if passes else None
     provisional = classify_verification(
         dims,
-        evidence_type=EvidenceType.REASONING,
+        evidence_type=evidence_kind,
         meets_save_rule=True,
         reasoning_reviews=review_models,
+        rigor=evidence_rigor,
         refuted=refuted_ref is not None,
         ethics_blocked=ethics,
     )
@@ -2936,7 +2992,9 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
             "scores": scores_now,
             "closest_work": [_work_ref(by_key[c["key"]], c["differences"]) for c in screen["closest"]]
             or snap["closest"],
-            "evidence_type": "reasoning",
+            "evidence_type": "experiment" if ev_snap is not None else "reasoning",
+            "seeds": ev_snap["seeds"] if ev_snap is not None else None,
+            "rigor_passed": ev_snap["rigor_passed"] if ev_snap is not None else None,
         }
         extra = [m["model"] for m in panel] if depth == "deep" else []
         from orange_core.shared_types import VenueVerdict
@@ -2990,9 +3048,10 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
         # without configured targets the user's venue is recorded only: ``meets`` stays True
     final = classify_verification(
         dims,
-        evidence_type=EvidenceType.REASONING,
+        evidence_type=evidence_kind,
         meets_save_rule=meets,
         reasoning_reviews=review_models,
+        rigor=evidence_rigor,
         refuted=refuted_ref is not None,
         ethics_blocked=ethics,
     )
@@ -3000,11 +3059,11 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
     reasons = list(final.reasons)
     if outcome is PointStatus.VERIFIED and venue_failed:
         outcome, reasons = PointStatus.INCONCLUSIVE, ["venue_assessment_failed"]
-    if outcome is PointStatus.VERIFIED and not upgrade.strip():
+    if not passes and outcome is PointStatus.VERIFIED and not upgrade.strip():
         outcome, reasons = PointStatus.INCONCLUSIVE, ["upgrade_experiment_missing"]
-    if depth != "quick":
+    if not passes and depth != "quick":
         reasons.append("mve_fallback_reasoning")
-    await run.step(
+    finished = await run.step(
         f"{tag}:finish",
         _finish_point,
         s,
@@ -3019,8 +3078,15 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
             "reason": ",".join(reasons),
             "search_queries": expanded,
             "idem": run.idem(tag, "finish"),
+            "evidence_type": evidence_kind.value,
         },
     )
+    if finished.get("outcome") != outcome.value:
+        # Older finish steps returned only the changed outcome.
+        outcome = PointStatus(finished["outcome"])
+        reasons = ["evidence_run_void"]
+    if finished.get("reason"):
+        reasons = finished["reason"].split(",")
     if refuted_ref:
         findings.append(
             _finding(
@@ -3746,8 +3812,16 @@ def _assess_point_like(point: Any) -> dict[str, Any]:
         "claimed_increment": point.claimed_delta,
         "scores": {} if is_legacy(point) else {d.value: sc.value for d, sc in point.scores.items()},
         "closest_work": [w.model_dump(mode="json") for w in point.closest_work],
-        "evidence_type": point.evidence_type.value if point.evidence_type is not None else None,
+        **assessment_evidence(point),
     }
+
+
+def _evidence_stamp(point: Any) -> str:
+    """``recorded_seq:void_count`` of the point's evidence (``""`` without evidence, design §7): a
+    recording or a void during an assess job changes it, so the job does not record its verdicts over
+    newer ones."""
+    evidence = point.experiment_evidence
+    return f"{evidence.recorded_seq}:{len(evidence.void_runs)}" if evidence is not None else ""
 
 
 def _assess_record_idem(job_id: str, attempt: int, tag: str, target: str) -> str:
@@ -3808,13 +3882,21 @@ def _assess_load(
         "targets": resolved,
         "unknown": unknown,
         "done": _assessed_earlier(s, job_id, attempt, tag, resolved),
+        "evidence_stamp": _evidence_stamp(point),
     }
 
 
-def _record_assessed(s: ExploreServices, pid: str, verdict: dict[str, Any], idem: str) -> dict[str, Any]:
-    """Record one target's verdict (``point.venue_assessed`` replaces the earlier verdict of that target)."""
+def _record_assessed(
+    s: ExploreServices, pid: str, verdict: dict[str, Any], idem: str, evidence_stamp: str | None = None
+) -> dict[str, Any]:
+    """Record one target's verdict (``point.venue_assessed`` replaces the earlier verdict of that target).
+    ``evidence_stamp``: what :func:`_assess_load` saw (``None`` = do not check, for snapshots recorded
+    before the stamp existed); when the point's stamp differs, nothing is recorded and the target's
+    outcome is ``skipped:evidence_changed`` (design §7)."""
     if not s.points.exists(pid):
         return {"recorded": False}
+    if evidence_stamp is not None and _evidence_stamp(s.points.get(pid)) != evidence_stamp:
+        return {"recorded": False, "reason": "evidence_changed"}
     s.points.record_venue_verdicts(pid, [verdict], actor=Actor.agent("venue_assessor"), idem=idem)
     return {"recorded": True}
 
@@ -3879,14 +3961,18 @@ async def _assess_point(
                 per[target] = f"failed:{res.get('error') or 'error'}"
                 findings.append(_finding("venue_failed", point_id=pid, target=target, error=res.get("error")))
                 continue
-            await run.step(
+            recorded = await run.step(
                 f"{tag}:record:{j}",
                 _record_assessed,
                 s,
                 pid,
                 verdict,
                 _assess_record_idem(run.job_id, run.attempt, tag, target),
+                loaded.get("evidence_stamp"),
             )
+            if recorded.get("reason") == "evidence_changed":
+                per[target] = "skipped:evidence_changed"
+                continue
             per[target] = str(verdict.get("level"))
             findings.append(
                 _finding(

@@ -1138,6 +1138,72 @@
         }
       }
     },
+    "/api/workspaces/{ws}/points/{pid}/evidence": {
+      "post": {
+        "tags": [
+          "points"
+        ],
+        "summary": "Record Evidence",
+        "description": "Record experiment evidence from imported runs (design §8.1); ``dry_run`` previews without\nwriting (works in a read-only workspace, ignores ``revision``).",
+        "operationId": "record_evidence_api_workspaces__ws__points__pid__evidence_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PointEvidenceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Record Evidence Api Workspaces  Ws  Points  Pid  Evidence Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{ws}/points/{pid}/{action}": {
       "post": {
         "tags": [
@@ -12329,6 +12395,115 @@
         "type": "object",
         "title": "PointActionRequest"
       },
+      "PointEvidenceRequest": {
+        "properties": {
+          "metric": {
+            "type": "string",
+            "title": "Metric"
+          },
+          "split": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split"
+          },
+          "better": {
+            "type": "string",
+            "enum": [
+              "higher",
+              "lower"
+            ],
+            "title": "Better"
+          },
+          "method": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Method"
+          },
+          "baseline": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Baseline"
+          },
+          "ablation": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Ablation"
+          },
+          "rigor": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/RigorItem"
+            },
+            "type": "object",
+            "title": "Rigor"
+          },
+          "rigor_notes": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/RigorItem"
+            },
+            "type": "object",
+            "title": "Rigor Notes"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision",
+            "description": "Revision the client last saw (stale → 409)"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "description": "Preview only: writes nothing, ignores revision",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "metric",
+          "better",
+          "method",
+          "baseline"
+        ],
+        "title": "PointEvidenceRequest",
+        "description": "Body of ``POST …/points/{pid}/evidence``: the evidence request (design §2) plus ``revision``\nand ``dry_run``. Unknown rigor items are a validation error (422)."
+      },
       "PutDirectionRequest": {
         "properties": {
           "text": {
@@ -12892,6 +13067,18 @@
         },
         "type": "object",
         "title": "ReviewRequest"
+      },
+      "RigorItem": {
+        "type": "string",
+        "enum": [
+          "preregistered_metric",
+          "fair_baseline",
+          "no_leakage",
+          "sealed_evaluator",
+          "no_post_hoc_metric_swap"
+        ],
+        "title": "RigorItem",
+        "description": "R checklist (post-verification, pass/fail per item)."
       },
       "RollbackRequest": {
         "properties": {

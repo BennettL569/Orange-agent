@@ -25,7 +25,8 @@
   a retry after a client gave up) → 409 ``run.already_imported`` with ``details.run``, unless
   ``allow_duplicate``.
 * ``POST …/runs/{rid}/mark`` ``{mark: for_paper|void|none, reason?, revision?}`` → the run. ``void``
-  needs a reason and is final; void runs can never be cited.
+  needs a reason and is final; void runs can never be cited. Voiding a run used as experiment
+  evidence invalidates that evidence and refreshes the card conclusions in the same transaction.
 """
 
 from __future__ import annotations
@@ -166,7 +167,12 @@ def import_run(
 def mark_run(
     ow: WorkspaceDep, actor: ActorDep, rid: str, body: Annotated[MarkRunRequest, Body()]
 ) -> dict[str, Any]:
-    run = ow.experiments.mark_run(
-        rid, body.mark, reason=body.reason, expected_revision=body.revision, actor=actor
-    )
+    with ow.workspace.transaction():
+        run = ow.experiments.mark_run(
+            rid, body.mark, reason=body.reason, expected_revision=body.revision, actor=actor
+        )
+        if body.mark == "void":
+            # the conclusion changes with the mark (design §5): a voided run invalidates the
+            # experiment evidence that used it
+            ow.points.refresh_conclusions()
     return run.as_json()

@@ -117,6 +117,8 @@ class Action(StrEnum):
     ARCHIVE = "archive"
     RESTORE = "restore"
     PURGE = "purge"
+    APPLY_EVIDENCE = "apply_evidence"
+    """Internal: record experiment evidence (``PointService.record_evidence``); not a user action."""
 
 
 #: Results of ``finish_verify`` (plan §5.2 "conclusion states").
@@ -245,6 +247,19 @@ def plan_transition(
         if status is S.ARCHIVED:
             raise InvalidTransition(status, action)
         return TransitionResult(S.ARCHIVED)
+
+    if action is A.APPLY_EVIDENCE:
+        if status not in (S.VERIFIED, S.INCONCLUSIVE, S.BELOW_BAR, S.REJECTED):
+            raise InvalidTransition(status, action)
+        if outcome is None:
+            raise InvalidTransition(status, action, "missing_outcome")
+        try:
+            result = PointStatus(outcome)
+        except ValueError:
+            raise InvalidTransition(status, action, "invalid_outcome", outcome=str(outcome)) from None
+        if result not in (S.VERIFIED, S.INCONCLUSIVE, S.REJECTED):
+            raise InvalidTransition(status, action, "invalid_outcome", outcome=str(outcome))
+        return TransitionResult(result)
 
     if status is S.DRAFT:
         if action is A.CONFIRM:
@@ -385,6 +400,8 @@ def allowed_actions(
         "primary_venue": "?" if primary_venue is None else primary_venue,
     }
     for action in Action:
+        if action is Action.APPLY_EVIDENCE:
+            continue  # internal: only PointService.record_evidence applies it
         candidates: Iterable[dict[str, Any]]
         if action is Action.FINISH_VERIFY:
             candidates = [{"outcome": PointStatus.VERIFIED}]

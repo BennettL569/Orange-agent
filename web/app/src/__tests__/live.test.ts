@@ -30,6 +30,13 @@ describe('applyEvent', () => {
     for (const key of keys) expect(invalidated).toContain(JSON.stringify(key));
   });
 
+  it('run events invalidate the points (voiding a run changes the evidence of a point)', () => {
+    const qc = new QueryClient();
+    const spy = vi.spyOn(qc, 'invalidateQueries');
+    applyEvent(qc, 'w', ev('run.marked', 'R0001'));
+    expect(spy).toHaveBeenCalledWith({ queryKey: qk.points('w') });
+  });
+
   it('job.progress patches cached jobs in place without refetching', () => {
     const qc = new QueryClient();
     const job: Job = { id: 'J1', kind: 'explore', state: 'running', params: {}, progress: null, created_at: '2026-11-27T00:00:00Z' };

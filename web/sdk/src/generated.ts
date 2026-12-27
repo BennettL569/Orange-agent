@@ -354,6 +354,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{ws}/points/{pid}/evidence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record Evidence
+         * @description Record experiment evidence from imported runs (design §8.1); ``dry_run`` previews without
+         *     writing (works in a read-only workspace, ignores ``revision``).
+         */
+        post: operations["record_evidence_api_workspaces__ws__points__pid__evidence_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{ws}/points/{pid}/{action}": {
         parameters: {
             query?: never;
@@ -3742,6 +3763,47 @@ export interface components {
              */
             confirm?: boolean;
         };
+        /**
+         * PointEvidenceRequest
+         * @description Body of ``POST …/points/{pid}/evidence``: the evidence request (design §2) plus ``revision``
+         *     and ``dry_run``. Unknown rigor items are a validation error (422).
+         */
+        PointEvidenceRequest: {
+            /** Metric */
+            metric: string;
+            /** Split */
+            split?: string | null;
+            /**
+             * Better
+             * @enum {string}
+             */
+            better: "higher" | "lower";
+            /** Method */
+            method: string[];
+            /** Baseline */
+            baseline: string[];
+            /** Ablation */
+            ablation?: string[];
+            /** Rigor */
+            rigor?: {
+                [key: string]: boolean | null;
+            };
+            /** Rigor Notes */
+            rigor_notes?: {
+                [key: string]: string;
+            };
+            /**
+             * Revision
+             * @description Revision the client last saw (stale → 409)
+             */
+            revision?: number | null;
+            /**
+             * Dry Run
+             * @description Preview only: writes nothing, ignores revision
+             * @default false
+             */
+            dry_run?: boolean;
+        };
         /** PutDirectionRequest */
         PutDirectionRequest: {
             /** Text */
@@ -3986,6 +4048,12 @@ export interface components {
                 [key: string]: string | string[];
             } | null;
         };
+        /**
+         * RigorItem
+         * @description R checklist (post-verification, pass/fail per item).
+         * @enum {string}
+         */
+        RigorItem: "preregistered_metric" | "fair_baseline" | "no_leakage" | "sealed_evaluator" | "no_post_hoc_metric_swap";
         /** RollbackRequest */
         RollbackRequest: {
             /**
@@ -5009,6 +5077,45 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ScoreReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    record_evidence_api_workspaces__ws__points__pid__evidence_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PointEvidenceRequest"];
             };
         };
         responses: {

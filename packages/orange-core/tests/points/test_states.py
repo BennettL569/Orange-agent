@@ -60,6 +60,11 @@ def expected(status: PointStatus, action: Action, origin: Origin) -> PointStatus
         (S.IN_PROGRESS, A.COMPLETE): S.COMPLETED,
         (S.ARCHIVED, A.RESTORE): S.VERIFIED,  # FULL_CTX archived_from
         (S.ARCHIVED, A.PURGE): S.ARCHIVED,
+        # apply_evidence is internal; FULL_CTX outcome is verified
+        (S.VERIFIED, A.APPLY_EVIDENCE): S.VERIFIED,
+        (S.INCONCLUSIVE, A.APPLY_EVIDENCE): S.VERIFIED,
+        (S.BELOW_BAR, A.APPLY_EVIDENCE): S.VERIFIED,
+        (S.REJECTED, A.APPLY_EVIDENCE): S.VERIFIED,
     }
     return table.get((status, action))
 
@@ -99,8 +104,9 @@ def test_every_status_and_action_has_stable_values() -> None:
     ]
     assert [s.value for s in Stage] == ["planning", "experimenting", "analyzing", "writing", "reviewing"]
     assert STAGE_ORDER == tuple(Stage)
-    assert len(Action) == 17
+    assert len(Action) == 18
     assert Action.RECHECK.value == "recheck"
+    assert Action.APPLY_EVIDENCE.value == "apply_evidence"
 
 
 @pytest.mark.parametrize("status", [S.VERIFIED, S.BELOW_BAR, S.REJECTED])
@@ -176,6 +182,54 @@ def test_finish_verify_needs_outcome() -> None:
     with pytest.raises(InvalidTransition) as info:
         plan_transition(S.VERIFYING, A.FINISH_VERIFY)
     assert info.value.reason == "missing_outcome"
+
+
+# --- apply_evidence (design §5, test 18) --------------------------------------------------------
+
+
+@pytest.mark.parametrize("status", [S.VERIFIED, S.INCONCLUSIVE, S.BELOW_BAR, S.REJECTED])
+@pytest.mark.parametrize("outcome", [S.VERIFIED, S.INCONCLUSIVE, S.REJECTED])
+def test_apply_evidence_transitions(status: PointStatus, outcome: PointStatus) -> None:
+    assert next_status(status, A.APPLY_EVIDENCE, outcome=outcome) is outcome
+
+
+@pytest.mark.parametrize(
+    "status",
+    [s for s in PointStatus if s not in (S.VERIFIED, S.INCONCLUSIVE, S.BELOW_BAR, S.REJECTED)],
+)
+def test_apply_evidence_refused_from_other_statuses(status: PointStatus) -> None:
+    with pytest.raises(InvalidTransition):
+        plan_transition(status, A.APPLY_EVIDENCE, outcome=S.VERIFIED)
+
+
+def test_apply_evidence_needs_a_valid_outcome() -> None:
+    with pytest.raises(InvalidTransition) as info:
+        plan_transition(S.VERIFIED, A.APPLY_EVIDENCE)
+    assert info.value.reason == "missing_outcome"
+    for bad in (S.BELOW_BAR, S.SELECTED, "bogus"):
+        with pytest.raises(InvalidTransition) as info:
+            plan_transition(S.VERIFIED, A.APPLY_EVIDENCE, outcome=bad)
+        assert info.value.reason == "invalid_outcome"
+
+
+@pytest.mark.parametrize("status", list(PointStatus))
+def test_apply_evidence_absent_from_allowed_actions(status: PointStatus) -> None:
+    extra: dict[str, object] = {}
+    if status is S.IN_PROGRESS:
+        extra["stage"] = Stage.PLANNING
+    if status is S.ARCHIVED:
+        extra["archived_from"] = S.VERIFIED
+    assert A.APPLY_EVIDENCE not in allowed_actions(_point(status, **extra))
+
+
+def test_apply_evidence_refused_by_generic_transition(workspace) -> None:
+    from orange_core.points.service import PointService
+
+    svc = PointService(workspace)
+    point = svc.add_user_point("an idea")
+    with pytest.raises(InvalidTransition) as info:
+        svc.transition(point.id, A.APPLY_EVIDENCE, outcome=S.VERIFIED)
+    assert info.value.reason == "not_allowed"
 
 
 @pytest.mark.parametrize(
@@ -297,8 +351,10 @@ def test_allowed_actions_match_table(status: PointStatus, origin: Origin) -> Non
     if status is S.ARCHIVED:
         extra["archived_from"] = S.VERIFIED
     got = set(allowed_actions(_point(status, origin, **extra)))
-    # recheck needs the stale flag, which these points do not carry
-    want = {a for a in Action if expected(status, a, origin) is not None and a is not A.RECHECK}
+    # recheck needs the stale flag, which these points do not carry; apply_evidence is internal
+    want = {
+        a for a in Action if expected(status, a, origin) is not None and a not in (A.RECHECK, A.APPLY_EVIDENCE)
+    }
     assert got == want
     stale = _point(status, origin, flags=PointFlags(stale=True), **extra)
     assert (A.RECHECK in allowed_actions(stale)) is (expected(status, A.RECHECK, origin) is not None)

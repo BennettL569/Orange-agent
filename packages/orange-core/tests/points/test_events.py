@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import shutil
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -10,9 +12,16 @@ from orange_core.clock import frozen_clock
 from orange_core.events import Actor, NewEvent, registered_slices
 from orange_core.events.registry_modules import SLICE_MODULES
 from orange_core.points.events import EVENT_TYPES, PointsState, simulate
-from orange_core.points.model import ResearchPoint
+from orange_core.points.model import (
+    EvidenceArm,
+    EvidenceRun,
+    EvidenceValue,
+    ExperimentEvidence,
+    ResearchPoint,
+)
+from orange_core.points.scoring import build_conclusion
 from orange_core.points.states import PointStatus, Stage
-from orange_core.shared_types import Dimension, Origin, RigorItem, VerdictLevel
+from orange_core.shared_types import Conclusion, Dimension, EvidenceType, Origin, RigorItem, VerdictLevel
 from orange_core.workspace import Workspace, open_workspace
 
 USER = Actor.user()
@@ -51,7 +60,7 @@ def _no_strict_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_slice_is_registered_and_listed() -> None:
     assert "points" in registered_slices()
     assert "orange_core.points.events" in SLICE_MODULES
-    assert len(EVENT_TYPES) == len(set(EVENT_TYPES)) == 15
+    assert len(EVENT_TYPES) == len(set(EVENT_TYPES)) == 16
 
 
 def test_created(workspace: Workspace) -> None:
@@ -436,3 +445,210 @@ def test_malformed_payloads_are_ignored(workspace: Workspace) -> None:
     emit(workspace, "point.pinned", "P0003", {"conclusion": {"value": "bogus"}})
     p = workspace.state.points.get("P0003")
     assert p.pinned and p.conclusion is None and p.revision == 3
+
+
+# --- experiment evidence (design §4, tests 16–17 without the conclusion) ------------------------
+
+
+def evidence_payload(**over: Any) -> dict[str, Any]:
+    evidence = ExperimentEvidence(
+        metric="acc",
+        better="higher",
+        runs=[
+            EvidenceRun(run_id="R0001", experiment_id="E0001", arm="method", used=True),
+            EvidenceRun(run_id="R0002", experiment_id="E0001", arm="baseline", used=True),
+            EvidenceRun(
+                run_id="R0003", experiment_id="E0001", arm="ablation", used=False, reason="metric_missing"
+            ),
+        ],
+        values=[
+            EvidenceValue(run_id="R0001", entry_id="led_1", seed=1, value=0.9),
+            EvidenceValue(run_id="R0002", entry_id="led_2", seed=1, value=0.5),
+        ],
+        method=EvidenceArm(seeds=[1], n=1, mean=0.9, std=None),
+        baseline=EvidenceArm(seeds=[1], n=1, mean=0.5, std=None),
+        difference=0.4,
+        paired=True,
+        stable=False,
+        p_value=None,
+        seeds=1,
+        e_score=3,
+        reason="stable",
+        notes=[],
+        rule_version="experiment-evidence-1",
+        rigor={item: True for item in RigorItem},
+    )
+    data = evidence.model_dump(
+        mode="json", exclude={"recorded_by", "recorded_at", "recorded_seq", "void_runs"}
+    )
+    data.update(over)
+    return data
+
+
+def void_run(workspace: Workspace, rid: str) -> None:
+    emit(
+        workspace,
+        "run.marked",
+        rid,
+        {"mark": "void", "previous": "none", "reason": "bad data", "experiment_id": "E0001", "point_id": None},
+    )
+
+
+def test_scored_and_finish_verify_do_not_replace_valid_evidence(workspace: Workspace) -> None:
+    create(workspace, status="verifying", scores={"N": {"value": 3}}, rubric_version="rubric-1")
+    emit(workspace, "point.evidence_recorded", "P0001", {"evidence": evidence_payload()}, USER)
+    p = workspace.state.points.get("P0001")
+    assert p.experiment_evidence is not None and p.experiment_evidence.valid
+    assert p.experiment_evidence.recorded_by == USER
+    assert p.experiment_evidence.recorded_seq == workspace.events.last_seq
+    assert p.experiment_evidence.recorded_at is not None
+    assert p.experiment_evidence.void_runs == []
+    assert p.scores[Dimension.E].value == 3
+    assert p.scores[Dimension.E].evidence == ["R0001", "R0002"]
+    assert p.evidence_type is EvidenceType.EXPERIMENT
+    assert all(p.rigor[item] is True for item in RigorItem)
+    # a new rubric replaces all scores and rigor, but the evidence re-derives E and R
+    emit(
+        workspace,
+        "point.scored",
+        "P0001",
+        {
+            "scores": {"N": {"value": 4}, "E": {"value": 1}},
+            "rubric_version": "rubric-2",
+            "rigor": {"no_leakage": False},
+        },
+    )
+    p = workspace.state.points.get("P0001")
+    assert p.rubric_version == "rubric-2" and p.scores[Dimension.N].value == 4
+    assert p.scores[Dimension.E].value == 3
+    assert p.rigor[RigorItem.NO_LEAKAGE] is True
+    assert p.evidence_type is EvidenceType.EXPERIMENT
+    # a reasoning finish_verify does not replace the evidence either
+    emit(
+        workspace,
+        "point.transitioned",
+        "P0001",
+        {"action": "finish_verify", "from": "verifying", "to": "verified", "evidence_type": "reasoning"},
+    )
+    p = workspace.state.points.get("P0001")
+    assert p.status is PointStatus.VERIFIED
+    assert p.evidence_type is EvidenceType.EXPERIMENT
+    assert p.scores[Dimension.E].value == 3
+    assert p.experiment_evidence is not None and p.experiment_evidence.valid
+
+
+def test_evidence_without_other_scores_does_not_add_e(workspace: Workspace) -> None:
+    create(workspace)
+    emit(workspace, "point.evidence_recorded", "P0001", {"evidence": evidence_payload()}, USER)
+    p = workspace.state.points.get("P0001")
+    assert Dimension.E not in p.scores
+    assert all(p.rigor[item] is True for item in RigorItem)
+    assert p.evidence_type is EvidenceType.EXPERIMENT
+
+
+def test_weak_evidence_falls_back_to_reasoning(workspace: Workspace) -> None:
+    reviews = [
+        {"model": "openai:gpt", "family": "openai", "passed": True},
+        {"model": "anthropic:claude", "family": "anthropic", "passed": True},
+    ]
+    create(
+        workspace,
+        status="verified",
+        evidence_type="experiment",
+        scores={"N": {"value": 3}},
+        rubric_version="rubric-1",
+        reasoning_reviews=reviews,
+    )
+    emit(workspace, "point.evidence_recorded", "P0001", {"evidence": evidence_payload(e_score=2)}, USER)
+    p = workspace.state.points.get("P0001")
+    assert p.scores[Dimension.E].value == 2
+    assert p.evidence_type is EvidenceType.REASONING
+    assert p.experiment_evidence is not None and not p.experiment_evidence.passes
+
+
+def test_void_of_a_used_run_invalidates_evidence(workspace: Workspace) -> None:
+    create(
+        workspace,
+        status="verified",
+        evidence_type="experiment",
+        scores={"N": {"value": 3}},
+        rubric_version="rubric-1",
+    )
+    emit(workspace, "point.evidence_recorded", "P0001", {"evidence": evidence_payload()}, USER)
+    rev = workspace.state.points.get("P0001").revision
+    # voiding an excluded run changes nothing
+    void_run(workspace, "R0003")
+    p = workspace.state.points.get("P0001")
+    assert p.experiment_evidence.void_runs == [] and p.experiment_evidence.valid
+    assert p.scores[Dimension.E].value == 3 and not p.flags.stale and p.revision == rev
+    # voiding a used run invalidates the evidence in the same reducer
+    void_run(workspace, "R0001")
+    p = workspace.state.points.get("P0001")
+    assert p.experiment_evidence.void_runs == ["R0001"] and not p.experiment_evidence.valid
+    assert Dimension.E not in p.scores and p.rigor == {}
+    assert p.evidence_type is None
+    assert p.flags.stale and p.flags.stale_reasons == ["evidence_run_void"]
+    assert p.revision == rev  # cross-module: no revision bump
+    # the conclusion names the voided evidence (design §7)
+    conclusion = build_conclusion(p, 70)
+    assert conclusion.value is Conclusion.DOABLE_WITH_GAPS
+    assert conclusion.reason_key == "points.reason.evidence_void"
+    assert conclusion.next_step_key == "points.next_step.record_evidence"
+    assert conclusion.args == {"runs": "R0001"}
+    void_run(workspace, "R0001")  # void is final; a second mark changes nothing more
+    assert workspace.state.points.get("P0001").experiment_evidence.void_runs == ["R0001"]
+    # recording again replaces the evidence and drops the stale reason
+    emit(workspace, "point.evidence_recorded", "P0001", {"evidence": evidence_payload()}, USER)
+    p = workspace.state.points.get("P0001")
+    assert p.experiment_evidence.valid and p.experiment_evidence.void_runs == []
+    assert p.scores[Dimension.E].value == 3 and p.evidence_type is EvidenceType.EXPERIMENT
+    assert not p.flags.stale and p.flags.stale_reasons == []
+    # a finish_verify after a void replaces the invalid evidence
+    void_run(workspace, "R0002")
+    emit(
+        workspace,
+        "point.transitioned",
+        "P0001",
+        {"action": "finish_verify", "from": "verified", "to": "inconclusive", "evidence_type": "reasoning"},
+    )
+    p = workspace.state.points.get("P0001")
+    assert p.experiment_evidence is None
+    assert p.evidence_type is EvidenceType.REASONING and Dimension.E not in p.scores
+
+
+def test_void_does_not_flag_pre_verification_points(workspace: Workspace) -> None:
+    create(workspace, "P0002", origin="user", status="unverified")
+    emit(workspace, "point.evidence_recorded", "P0002", {"evidence": evidence_payload()}, USER)
+    void_run(workspace, "R0001")
+    p = workspace.state.points.get("P0002")
+    assert not p.experiment_evidence.valid
+    assert not p.flags.stale and p.flags.stale_reasons == []
+
+
+def test_evidence_replay_gives_the_same_state(workspace: Workspace) -> None:
+    create(workspace, status="verified", scores={"N": {"value": 3}}, rubric_version="rubric-1")
+    emit(workspace, "point.evidence_recorded", "P0001", {"evidence": evidence_payload()}, USER)
+    void_run(workspace, "R0001")
+    before = {pid: p.model_dump(mode="json") for pid, p in workspace.state.points.points.items()}
+    root = workspace.root
+    workspace.close()
+    reopened = open_workspace(root, strict_reducers=True)
+    try:
+        after = {pid: p.model_dump(mode="json") for pid, p in reopened.state.points.points.items()}
+        assert after == before
+    finally:
+        reopened.close()
+
+
+def test_v010_fixture_loads_without_evidence(tmp_path: Path, orange_home: Path) -> None:
+    sample = Path(__file__).resolve().parents[1] / "fixtures" / "workspaces" / "v0.1.0" / "workspace"
+    root = tmp_path / "ws"
+    shutil.copytree(sample, root)
+    ws = open_workspace(root, strict_reducers=True)
+    try:
+        assert not ws.state.errors
+        assert len(ws.state.points) > 0
+        for point in ws.state.points.values():
+            assert point.experiment_evidence is None
+    finally:
+        ws.close()

@@ -36,11 +36,13 @@ from orange_core.errors import ConflictError, NotFoundError, ValidationFailed
 from orange_core.events.envelope import Actor, Event, NewEvent
 from orange_core.points import events as ev
 from orange_core.points.events import PointsState, simulate
+from orange_core.points.evidence import evidence_outcome
 from orange_core.points.model import (
     EDITABLE_FIELDS,
     PATCHABLE_FIELDS,
     CardConclusion,
     DimensionScore,
+    ExperimentEvidence,
     ImportOrigin,
     PointFlag,
     PointSummary,
@@ -86,10 +88,15 @@ from orange_core.shared_types import (
 
 if TYPE_CHECKING:  # pragma: no cover
     from orange_core.config import ProjectConfig
+    from orange_core.points.experiment_evidence import EvidenceRequest
     from orange_core.points.views import SyncResult
     from orange_core.workspace import Workspace
 
 __all__ = [
+    "EvidenceMetricUnknown",
+    "EvidencePreview",
+    "EvidenceRunsRefused",
+    "EvidenceSplitAmbiguous",
     "FieldNotEditable",
     "InvalidFlag",
     "InvalidScore",
@@ -189,6 +196,30 @@ class PurgeNotConfirmed(ValidationFailed):
     code = "point.purge_not_confirmed"
 
 
+class EvidenceRunsRefused(ValidationFailed):
+    """Some named runs cannot be used as evidence for this point (design §2); nothing is computed.
+    ``details``: ``point_id``, ``runs`` — ``[{"run", "reason"}]`` for every bad run, reason codes
+    ``not_found``, ``other_point``, ``no_point``, ``void``, ``two_arms``, ``same_files``,
+    ``unit_mismatch`` (``points.evidence.run_reason.<code>``)."""
+
+    code = "point.evidence_runs_refused"
+
+
+class EvidenceSplitAmbiguous(ValidationFailed):
+    """The metric has values for several data splits and no split was chosen (``details.metric``,
+    ``details.splits`` — ``""`` stands for no split). Modelled on
+    :class:`~orange_core.results.errors.AmbiguousValues`."""
+
+    code = "point.evidence_split_ambiguous"
+
+
+class EvidenceMetricUnknown(ValidationFailed):
+    """No named run has an entry of the metric and split (``details.metric``, ``details.available``
+    — the sorted metric names of the named runs, at most 50). Catches typing errors."""
+
+    code = "point.evidence_metric_unknown"
+
+
 def single_line(text: str) -> str:
     """``text`` with all whitespace runs (newlines included) collapsed to one space, stripped. Titles
     are always stored in this form (they are rendered as a single Markdown heading line)."""
@@ -246,6 +277,17 @@ class NegativeMemoryItem(BaseModel):
     origin: Origin
     status: PointStatus
     """``archived`` (negative memory) or ``rejected`` (``include_rejected=True``)."""
+
+
+class EvidencePreview(BaseModel):
+    """What recording experiment evidence would do (:meth:`PointService.preview_evidence`); writes
+    nothing (design §5). ``status_to`` equals ``status_from`` when the status does not change."""
+
+    evidence: ExperimentEvidence
+    status_from: PointStatus
+    status_to: PointStatus
+    conclusion: CardConclusion
+    """The card conclusion after the recording."""
 
 
 def title_from_idea(idea: str) -> str:
@@ -810,6 +852,7 @@ class PointService:
                 "conclusion",
                 "flags",
                 "cost_usd",
+                "experiment_evidence",
             },
         )
 
@@ -876,6 +919,10 @@ class PointService:
                 actor=actor,
                 idem=idem,
             )
+        if action is Action.APPLY_EVIDENCE:
+            # internal: only record_evidence applies it, never the generic action route
+            point = self._require(pid)
+            raise InvalidTransition(point.status, action, "not_allowed")
         with self.ws.transaction():
             if self._replayed(idem) is not None:
                 return self.get(pid)
@@ -1525,6 +1572,77 @@ class PointService:
                         {"flag": PointFlag.STALE.value, "value": True, "reason": "new_literature"},
                     )
                 )
+            self._commit(events, idem)
+        return self.get(pid)
+
+    # --- experiment evidence (design §5) ---------------------------------------------------------
+    def _evidence_events(
+        self, pid: str, request: EvidenceRequest, actor: Actor
+    ) -> tuple[builtins.list[NewEvent], ExperimentEvidence, PointStatus, PointStatus, ResearchPoint]:
+        """Build the evidence event (and the transition when the status changes) and simulate them.
+
+        Reads only: no transaction, no write. Raises the selection errors and
+        :class:`~orange_core.points.evidence.EvidenceRefused`.
+        """
+        from orange_core.points.experiment_evidence import collect_evidence
+
+        point = self._require(pid)
+        evidence = collect_evidence(self.ws, point, request)
+        data = evidence.model_dump(
+            mode="json", exclude={"recorded_by", "recorded_at", "recorded_seq", "void_runs"}
+        )
+        events = [self._event(ev.EVIDENCE_RECORDED, pid, actor, {"evidence": data})]
+        point_after = simulate(self._state, events, ts=utcnow()).get(pid)
+        new_status = evidence_outcome(point_after, point.experiment_evidence)
+        if new_status != point.status:
+            events.append(
+                self._event(
+                    ev.TRANSITIONED,
+                    pid,
+                    actor,
+                    self._transition_data(point, Action.APPLY_EVIDENCE, new_status, "experiment_evidence"),
+                )
+            )
+        final_point = simulate(self._state, events, ts=utcnow()).get(pid)
+        return events, evidence, point.status, new_status, final_point
+
+    def preview_evidence(self, pid: str, request: EvidenceRequest) -> EvidencePreview:
+        """What recording ``request`` would do; writes nothing and works in a read-only workspace.
+
+        Raises the selection errors (:class:`EvidenceRunsRefused` / :class:`EvidenceSplitAmbiguous` /
+        :class:`EvidenceMetricUnknown`) and :class:`~orange_core.points.evidence.EvidenceRefused`.
+        """
+        _events, evidence, status_from, status_to, final_point = self._evidence_events(
+            pid, request, Actor.user()
+        )
+        return EvidencePreview(
+            evidence=evidence,
+            status_from=status_from,
+            status_to=status_to,
+            conclusion=self.conclusion_for(final_point),
+        )
+
+    def record_evidence(
+        self,
+        pid: str,
+        request: EvidenceRequest,
+        *,
+        expected_revision: int | None = None,
+        actor: Actor | None = None,
+        idem: str | None = None,
+    ) -> ResearchPoint:
+        """Record experiment evidence (``point.evidence_recorded`` plus, when the status changes,
+        ``point.transitioned`` with reason ``experiment_evidence``), in one batch. Recording again
+        simply replaces the evidence. Raises :class:`~orange_core.errors.ConflictError` for a stale
+        ``expected_revision`` and :class:`~orange_core.points.evidence.EvidenceRefused` in a status
+        that cannot record."""
+        actor = actor or Actor.user()
+        with self.ws.transaction():
+            if self._replayed(idem) is not None:
+                return self.get(pid)
+            point = self._require(pid)
+            self._check_revision(point, expected_revision)
+            events, *_ = self._evidence_events(pid, request, actor)
             self._commit(events, idem)
         return self.get(pid)
 

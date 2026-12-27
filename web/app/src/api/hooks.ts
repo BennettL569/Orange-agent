@@ -2,6 +2,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 import { useIntl } from 'react-intl';
 import { ACTIVE_JOB_STATES } from '@orange/sdk';
 import type {
+  EvidenceRequest,
   AcceptReviewRequest,
   AddPointRequest,
   PdfUpload,
@@ -26,6 +27,7 @@ import type {
   JobControl,
   JobKind,
   JobState,
+  LedgerItem,
   MarkPaperRequest,
   OrangeClient,
   OutlineActionRequest,
@@ -663,6 +665,40 @@ export const useReviewScore = (ws: WorkspaceId) => {
       }),
     onSuccess: (updated) => qc.setQueryData(qk.point(ws, updated.id), updated),
     onSettled: () => void qc.invalidateQueries({ queryKey: qk.points(ws) }),
+  });
+};
+
+export const usePreviewEvidence = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  return useMutation({ mutationFn: (body: EvidenceRequest) => client.previewEvidence(ws, pid, body) });
+};
+
+export const useRecordEvidence = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: EvidenceRequest) => client.recordEvidence(ws, pid, body),
+    onSuccess: ({ point }) => qc.setQueryData(qk.point(ws, point.id), point),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.points(ws) });
+      void qc.invalidateQueries({ queryKey: qk.jobs(ws) });
+    },
+  });
+};
+
+/** The ledger entries of a point's runs (metric names for the evidence dialog). */
+export const usePointLedger = (ws: WorkspaceId, point: string) => {
+  const client = useClient();
+  return useQuery({
+    queryKey: [...qk.runs(ws), 'ledger', point],
+    queryFn: async () => {
+      const items: LedgerItem[] = [];
+      for (;;) {
+        const page = await client.listLedger(ws, { point, limit: 2000, offset: items.length });
+        items.push(...page.items);
+        if (!page.items.length || items.length >= page.total) return { items, total: page.total };
+      }
+    },
   });
 };
 

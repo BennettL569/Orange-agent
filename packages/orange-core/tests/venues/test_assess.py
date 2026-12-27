@@ -852,6 +852,98 @@ def test_scrub_probabilities_decimals_and_phrasings(text, expected):
     assert scrub_probabilities(text) == (text if expected is None else expected)
 
 
+def test_rigor_incomplete_gap(reg):
+    """Design §7: experiment evidence whose rigor checklist did not fully pass is a minor gap, but
+    only for a bar that requires experiments or sets E_min."""
+    profile = _tier(reg, "ccf-b-ai-ml-conf")
+    scores = {"N": 4, "S": 3, "E": 3}
+    items = threshold_gap_items(scores, profile, evidence_type="experiment", seeds=3, rigor_passed=False)
+    assert [(g.code.value, g.severity) for g in items] == [("rigor_incomplete", "minor")]
+    # seeds satisfy min_seeds and every rigor item passed: no gap at all
+    assert threshold_gap_items(scores, profile, evidence_type="experiment", seeds=3, rigor_passed=True) == []
+    # unknown rigor (old snapshots): no gap
+    assert threshold_gap_items(scores, profile, evidence_type="experiment", seeds=3) == []
+    # reasoning evidence: the experiment gaps say it, not the rigor checklist
+    assert [
+        g.code.value
+        for g in threshold_gap_items(scores, profile, evidence_type="reasoning", rigor_passed=False)
+    ] == ["experiment_required", "min_seeds"]
+    # a bar without experiment requirement and without E_min never asks for the checklist
+    workshop = _tier(reg, "workshop-preprint")
+    assert (
+        threshold_gap_items({"N": 2, "S": 1}, workshop, evidence_type="experiment", rigor_passed=False) == []
+    )
+    # E_min alone is enough (no requires_experiment)
+    sci = _tier(reg, "sci-q1-signal-control")
+    assert [
+        g.code.value
+        for g in threshold_gap_items({"N": 3, "S": 3, "E": 3}, sci, evidence_type="experiment", rigor_passed=False)
+    ] == ["rigor_incomplete"]
+
+
+def test_rigor_incomplete_is_localized(reg):
+    profile = _tier(reg, "ccf-b-ai-ml-conf")
+    scores = {"N": 4, "S": 3, "E": 3}
+    en = threshold_gaps(
+        scores, profile, evidence_type="experiment", seeds=3, rigor_passed=False, locale="en"
+    )
+    assert en == ["The rigor checklist of the experiment evidence has not fully passed."]
+    zh = threshold_gaps(
+        scores, profile, evidence_type="experiment", seeds=3, rigor_passed=False, locale="zh-CN"
+    )
+    assert zh == ["实验证据的严谨性清单还没有全部通过。"]
+
+
+def test_coerce_point_rigor_passed():
+    assert coerce_point({"title": "x", "rigor_passed": False}).rigor_passed is False
+    assert coerce_point({"title": "x", "rigor_passed": True}).rigor_passed is True
+    assert coerce_point({"title": "x", "rigor_passed": "yes"}).rigor_passed is None
+    assert coerce_point({"title": "x"}).rigor_passed is None
+    assert coerce_point(SimpleNamespace(title="x", rigor_passed=False)).rigor_passed is False
+
+
+async def test_rigor_incomplete_caps_at_borderline(reg, prompts):
+    point = {**STRONG_POINT, "scores": {"N": 4.5, "S": 4, "E": 4}, "seeds": 5, "rigor_passed": False}
+    rt = scripted(scope(5), [review("meets")] * 3)
+    result = await run(rt, reg.get("tier/ccf-a-ai-ml-conf"), point, prompts)
+    assert result.verdict.level == VerdictLevel.BORDERLINE
+    assert result.caps == ["threshold_minor"]
+    assert "The rigor checklist of the experiment evidence has not fully passed." in result.verdict.gaps
+    rt2 = scripted(scope(5), [review("meets")] * 3)
+    ok = await run(rt2, reg.get("tier/ccf-a-ai-ml-conf"), {**point, "rigor_passed": True}, prompts)
+    assert ok.verdict.level == VerdictLevel.MEETS
+
+
+async def test_evidence_hint_in_record_lines(reg, prompts):
+    """Design §9: a borderline verdict stopped by an evidence gap shows the hint (rendered from the
+    code at display time); other verdicts and verdicts without a record show nothing."""
+    from orange_core.venues.record_text import record_lines
+
+    hint_en = "Stops at “borderline” without experiment evidence: import runs and record evidence."
+    hint_zh = "没有实验证据，最多只能到“边缘”：请导入实验结果并记录证据。"
+    rt = scripted(scope(4), [review("meets")] * 3)
+    point = {**STRONG_POINT, "scores": {"N": 4.5, "S": 4}, "evidence_type": None, "seeds": None}
+    v = (await run(rt, reg.get("tier/ccf-a-ai-ml-conf"), point, prompts)).verdict
+    assert v.level == VerdictLevel.BORDERLINE
+    assert "evidence_missing" in {g.code for g in v.record.threshold_gaps}
+    assert hint_en in "\n".join(record_lines(v, "en"))
+    assert hint_zh in "\n".join(record_lines(v, "zh-CN"))
+    # reasoning-only evidence: experiment_required also triggers the hint
+    rt2 = scripted(scope(4), [review("meets")] * 3)
+    reasoning = {**STRONG_POINT, "scores": {"N": 4.5, "S": 4, "E": 4}, "evidence_type": "reasoning", "seeds": None}
+    v2 = (await run(rt2, reg.get("tier/ccf-a-ai-ml-conf"), reasoning, prompts)).verdict
+    assert v2.level == VerdictLevel.BORDERLINE
+    assert hint_en in "\n".join(record_lines(v2, "en"))
+    # borderline for another reason (partial scope, no threshold gaps): no hint
+    rt3 = scripted(scope(2, "partial"), [review("meets")] * 3)
+    v3 = (await run(rt3, reg.get("tier/ccf-a-ai-ml-conf"), prompts=prompts)).verdict
+    assert v3.level == VerdictLevel.BORDERLINE and v3.record.threshold_gaps == []
+    assert hint_en not in "\n".join(record_lines(v3, "en"))
+    # a verdict without a record shows nothing
+    old = VenueVerdict.model_validate({"target_id": "venue/jcp", "level": "borderline"})
+    assert hint_en not in "\n".join(record_lines(old, "en"))
+
+
 def test_experiment_pending_vs_required_wording(reg):
     profile = _tier(reg, "ccf-a-ai-ml-conf")
     pending = threshold_gaps({"N": 4, "S": 3}, profile, locale="en")

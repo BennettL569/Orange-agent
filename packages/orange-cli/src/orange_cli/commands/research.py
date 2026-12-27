@@ -67,6 +67,11 @@ class ScoreDimension(StrEnum):
     E = "E"
 
 
+class Better(StrEnum):
+    higher = "higher"
+    lower = "lower"
+
+
 class Origin(StrEnum):
     agent = "agent"
     user = "user"
@@ -1258,6 +1263,189 @@ def point_assess(
         state.text(msg("cli.point.verify_follow_hint", id=jid), style="dim")
 
     state.result({"job": job, "point_ids": todo, "skipped": skipped, "targets": per_point}, show)
+
+
+@point_app.command("evidence", cls=LocalizedCommand)
+@cli_command
+def point_evidence(
+    ctx: typer.Context,
+    pid: Annotated[str, typer.Argument()],
+    metric: Annotated[str | None, typer.Option("--metric")] = None,
+    better: Annotated[Better | None, typer.Option("--better")] = None,
+    method: Annotated[list[str] | None, typer.Option("--method")] = None,
+    baseline: Annotated[list[str] | None, typer.Option("--baseline")] = None,
+    ablation: Annotated[list[str] | None, typer.Option("--ablation")] = None,
+    split: Annotated[str | None, typer.Option("--split")] = None,
+    rigor: Annotated[list[str] | None, typer.Option("--rigor")] = None,
+    note: Annotated[list[str] | None, typer.Option("--note")] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+) -> None:
+    """Record experiment evidence for a point from imported runs (``POST …/points/{pid}/evidence``).
+    Always previews first; asks before recording. Without options: show what is recorded and the
+    point's runs."""
+    state = get_state(ctx)
+    client = state.client()
+    point = _get_point(state, client, pid)
+    real_id = str(point.get("id") or normalize_id(pid, "P"))
+    required = {"--metric": metric, "--better": better, "--method": method, "--baseline": baseline}
+    extra = [split, ablation, rigor, note]
+    if not any(required.values()) and not any(extra) and not dry_run:
+        _show_evidence(state, client, point, real_id)
+        return
+    missing = [name for name, value in required.items() if not value]
+    if missing:
+        raise typer.BadParameter(msg("cli.point.evidence.missing_options", options=", ".join(missing)))
+    body: dict[str, Any] = {
+        "metric": metric,
+        "better": better.value if better else None,
+        "method": _run_ids(method),
+        "baseline": _run_ids(baseline),
+        "ablation": _run_ids(ablation),
+        "rigor": _rigor_answers(rigor),
+        "rigor_notes": _rigor_notes(note),
+    }
+    if split is not None:
+        body["split"] = split
+    try:
+        preview = state.ws_call(client.record_evidence, real_id, {**body, "dry_run": True})
+    except OrangeApiError as exc:
+        _show_evidence_error_details(state, exc)
+        raise
+    assessment = preview.get("assessment") or {}
+    if not state.json_output:
+        state.print(render.evidence_block(preview.get("evidence") or {}))
+        status = preview.get("status") or {}
+        state.text(_status_line(status.get("from"), status.get("to")))
+        line = render.conclusion_line(preview)
+        if line is not None:
+            state.print(line)
+        if int((preview.get("evidence") or {}).get("e_score") or 0) < 3:
+            state.text(msg("points.evidence.lowers_verdict"), style="yellow")
+        if assessment.get("planned"):
+            state.text(msg("cli.point.evidence.targets", targets=", ".join(assessment["targets"])))
+        else:
+            state.text(
+                msg("cli.point.evidence.wont_assess", reason=_not_assessed_reason(assessment.get("reason"))),
+                style="yellow",
+            )
+    if dry_run:
+        state.result(preview, lambda: state.text(msg("cli.point.evidence.dry_run"), style="dim"))
+        return
+    confirm(state, msg("cli.point.evidence.confirm", id=real_id), yes=yes)
+    result = state.ws_call(
+        client.record_evidence, real_id, {**body, "revision": int(point.get("revision") or 0)}
+    )
+
+    def show() -> None:
+        state.text(msg("cli.point.evidence.done", id=real_id), style="green")
+        outcome = result.get("assessment") or {}
+        targets = outcome.get("targets") or []
+        if outcome.get("planned"):
+            state.text(msg("cli.point.evidence.assessing", id=real_id, count=len(targets)))
+        else:
+            state.text(
+                msg("cli.point.evidence.not_assessed", reason=_not_assessed_reason(outcome.get("reason"))),
+                style="yellow",
+            )
+
+    state.result(result, show)
+
+
+def _run_ids(values: list[str] | None) -> list[str]:
+    """``--method R0001,R0002`` (repeatable) → ids without duplicates."""
+    out = [normalize_id(part.strip(), "R") for value in values or [] for part in value.split(",") if part.strip()]
+    return list(dict.fromkeys(out))
+
+
+def _rigor_answers(values: list[str] | None) -> dict[str, bool]:
+    """``ITEM=yes|no`` (repeatable); ``all=yes`` first, a named item overrides it."""
+    everything: dict[str, bool] = {}
+    named: dict[str, bool] = {}
+    for value in values or []:
+        item, _, answer = value.partition("=")
+        item, answer = item.strip(), answer.strip().lower()
+        if answer not in ("yes", "no") or (item != "all" and item not in render.RIGOR_ITEMS):
+            raise typer.BadParameter(
+                msg("cli.point.evidence.bad_rigor", value=value, items=", ".join(render.RIGOR_ITEMS))
+            )
+        if item == "all":
+            everything = dict.fromkeys(render.RIGOR_ITEMS, answer == "yes")
+        else:
+            named[item] = answer == "yes"
+    return {**everything, **named}
+
+
+def _rigor_notes(values: list[str] | None) -> dict[str, str]:
+    notes: dict[str, str] = {}
+    for value in values or []:
+        item, sep, text = value.partition("=")
+        item, text = item.strip(), text.strip()
+        if not sep or not text or item not in render.RIGOR_ITEMS:
+            raise typer.BadParameter(
+                msg("cli.point.evidence.bad_note", value=value, items=", ".join(render.RIGOR_ITEMS))
+            )
+        notes[item] = text
+    return notes
+
+
+def _status_line(before: Any, after: Any) -> str:
+    first = label(f"points.status.{before}", str(before))
+    if before == after:
+        return msg("cli.point.evidence.status_same", status=first)
+    return msg("cli.point.evidence.status_change", **{"from": first, "to": label(f"points.status.{after}", str(after))})
+
+
+def _not_assessed_reason(reason: Any) -> str:
+    """The wording of the fine-assessment / assess-skip reasons, plus ``no_targets``."""
+    if reason == "no_targets":
+        return msg("cli.point.evidence.no_targets")
+    for prefix in ("cli.point.fine_assessment.reason.", "cli.point.assess_skip."):
+        text = label(prefix + str(reason), "")
+        if text:
+            return text
+    return str(reason)
+
+
+def _show_evidence_error_details(state: AppState, exc: OrangeApiError) -> None:
+    details = exc.details or {}
+    if exc.code == "point.evidence_runs_refused":
+        for item in details.get("runs") or []:
+            reason = str(item.get("reason"))
+            state.note(f"{item.get('run')}: {label(f'points.evidence.run_reason.{reason}', reason)}")
+    elif exc.code == "point.evidence_split_ambiguous" and details.get("splits"):
+        splits = [split or msg("cli.point.evidence.no_split") for split in details["splits"]]
+        state.note(msg("cli.point.evidence.splits", splits=", ".join(splits)))
+    elif exc.code == "point.evidence_metric_unknown" and details.get("available"):
+        state.note(msg("cli.point.evidence.available", metrics=", ".join(details["available"])))
+
+
+def _show_evidence(state: AppState, client: OrangeClient, point: dict[str, Any], pid: str) -> None:
+    runs = state.ws_call(client.list_runs, point=pid)
+    metrics: dict[str, set[str]] = {}
+    for entry in state.ws_call(client.list_ledger, point=pid):
+        metrics.setdefault(str(entry.get("run_id")), set()).add(str(entry.get("name")))
+    listed = [{**run, "metric_names": sorted(metrics.get(str(run.get("id")), set()))} for run in runs]
+    evidence = point.get("experiment_evidence")
+
+    def show() -> None:
+        if evidence:
+            state.print(render.evidence_block(evidence))
+        else:
+            state.text(msg("points.evidence.none"), style="dim")
+        if not listed:
+            state.text(msg("cli.point.evidence.no_runs", id=pid), style="yellow")
+        for run in listed:
+            state.text(
+                msg(
+                    "cli.point.evidence.run_line",
+                    run=str(run.get("id")),
+                    status=str(run.get("status")),
+                    metrics=", ".join(run["metric_names"]) or "—",
+                )
+            )
+
+    state.result({"point_id": pid, "experiment_evidence": evidence, "runs": listed}, show)
 
 
 def _rescore_basis(basis: Any) -> str:

@@ -11,6 +11,8 @@ Write rules:
   reference verified by itself.
 * ``request_verification`` only queues the point (``enqueue`` / ``request_verify`` / ``retry``);
   verifying costs money and is done by an exploration or verification job.
+* Experiment evidence is read-only here (``experiment_evidence`` of the card): recording it is the
+  user's action (CLI or web), so no tool writes it. Its rigor answers are the user's own statement.
 """
 
 from __future__ import annotations
@@ -129,6 +131,24 @@ def _conclusion(point: ResearchPoint) -> dict[str, Any] | None:
     )
 
 
+def _experiment_evidence(point: ResearchPoint) -> dict[str, Any] | None:
+    evidence = point.experiment_evidence
+    if evidence is None:
+        return None
+    return {
+        "metric": clip(evidence.metric, SHORT_CHARS),
+        "better": evidence.better,
+        "e_score": evidence.e_score,
+        "reason": evidence.reason,
+        "seeds": evidence.seeds,
+        "p_value": evidence.p_value,
+        "runs": [{"run": r.run_id, "arm": r.arm, "used": r.used} for r in evidence.runs[:30]],
+        "rigor": {enum_value(k): v for k, v in evidence.rigor.items()},
+        "valid": evidence.valid,
+        "rigor_is_user_statement": True,
+    }
+
+
 def point_card(
     point: ResearchPoint,
     points: PointService,
@@ -188,6 +208,7 @@ def point_card(
         "risks": [clip(r, SHORT_CHARS) for r in point.risks[:10]],
         "closest_work": [_work_ref(w) for w in point.closest_work[:MAX_CLOSEST_WORK]],
         "scores": scores,
+        "experiment_evidence": _experiment_evidence(point),
         "needs_human_review": any(s.needs_human_review for s in point.scores.values()) or None,
         "rigor": {enum_value(k): v for k, v in point.rigor.items()},
         "venue_fit": [
