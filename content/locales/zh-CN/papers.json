@@ -284,6 +284,7 @@
   "papers.build.timeout": "编译超过 {detail} 秒，已被停止",
   "papers.build.engine_failed": "TeX 引擎异常退出，退出码 {detail}",
   "papers.build.missing_character": "PDF 里显示不了字符 {key}：这次编译用的字体里没有它，TeX 会直接漏掉。如果它在标题、作者或关键词里（paper.toml），请换一种写法，比如用英文标题、用拼音写姓名；如果在正文里，请换成别的字符，或者改用对应的 LaTeX 命令；公式里的中文请放进 \\text'{…}'；网址里的中文请写成百分号编码（%E4……）",
+  "papers.build.missing_characters_truncated": "这次编译漏掉的字符太多，列不全，所以没有保留 PDF。请先换掉已列出的字符，再重新编译",
   "papers.build.cjk_support_missing": "这篇英文论文里有中文等 CJK 字符（第一个是“{token}”），但本机的 TeX 缺少显示它们的文件（{detail}）。可以改用英文标题、用拼音写姓名（paper.toml），正文里也不写中文；也可以安装这些文件：sudo tlmgr install cjk arphic（TeX Live、MacTeX），或者 sudo apt install latex-cjk-common latex-cjk-chinese-arphic-gbsn00lp latex-cjk-chinese-arphic-bsmi00lp（Debian、Ubuntu）",
   "papers.gate.authors": "没有作者：请在 paper.toml 里至少写一位作者",
   "papers.gate.lint_numbers": "有 {count} 个数字不是来自证据账本（orange paper lint-numbers）",

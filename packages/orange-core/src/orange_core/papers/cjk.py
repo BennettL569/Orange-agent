@@ -22,6 +22,7 @@ __all__ = [
     "CJK_RE",
     "first_cjk",
     "first_fallback_cjk",
+    "in_gb2312",
     "template_has_cjk",
 ]
 
@@ -44,12 +45,16 @@ def first_cjk(text: str) -> str | None:
 
 def first_fallback_cjk(text: str) -> str | None:
     """The first CJK character outside GB 2312, for which we also need the bsmi font."""
-    for match in CJK_RE.finditer(text):
-        try:
-            match[0].encode("gb2312")
-        except UnicodeEncodeError:
-            return match[0]
-    return None
+    return next((m[0] for m in CJK_RE.finditer(text) if not in_gb2312(m[0])), None)
+
+
+def in_gb2312(char: str) -> bool:
+    """Whether ``char`` belongs to GB 2312, which the gbsn font prints (all but ― and ・)."""
+    try:
+        char.encode("gb2312")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def template_has_cjk(template_text: str) -> bool:

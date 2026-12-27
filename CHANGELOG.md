@@ -1380,11 +1380,13 @@ All notable changes to Orange are listed here. The format follows
   keywords, sections or cited references contain Chinese (CJK) characters now loads CJKutf8 with the Arphic fonts
   (simplified `gbsn`, falling back per character to traditional `bsmi`) and prints them; Chinese in headings is set in
   normal weight. In formulas, use `\text{…}` for Chinese and `\todo` markers switch to text mode automatically.
-  An English paper without CJK characters is unchanged.
+  An English paper that prints no CJK characters is unchanged, also when a label or a link target has some. DOIs and
+  web addresses in the references are percent-encoded; Chinese in a printed address (`\url`, `\path|…|`) is refused.
 - **A character no font can print fails the build.** Every `Missing character` line (and LaTeX's Unicode /
   no-glyph / font-plane errors) is now a `missing_character` error naming the character and its place, instead of a
   silent gap in the PDF — in all engines and languages, Chinese papers included. Missing CJK TeX files stop the build
   before TeX runs (`cjk_support_missing`), and `MKTEXTFM=0` keeps kpathsea from writing into the user's TeX tree.
+  Section text cannot redefine or bypass the commands that print a CJK character or report a lost one.
 - CCF list: a conference is no longer matched to a journal with the same dblp short key (e.g. WWW), which reported
   false tier differences; a malformed PDF is refused instead of crashing the import.
 - The stage badge on the Skills settings page now shows the stage name in your language (for

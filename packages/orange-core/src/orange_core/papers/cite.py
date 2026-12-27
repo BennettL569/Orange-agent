@@ -319,7 +319,7 @@ BIB_HEADER = (
 )
 
 
-# Preserve printable ASCII, including existing percent escapes, in URLs printed by bibliography styles.
+# Preserve printable ASCII, including existing percent escapes, in URLs and DOIs printed by bibliography styles.
 _URL_SAFE = "".join(chr(i) for i in range(32, 127))
 
 
@@ -331,8 +331,9 @@ def render_bib(paper_id: str, keys: Iterable[str], entries: Iterable[LibraryEntr
         if entry.citekey not in wanted or not entry.citable:
             continue
         item = entry.csl.copy()
-        if url := item.get("URL"):
-            item["URL"] = quote(str(url), safe=_URL_SAFE)
+        for name in ("URL", "DOI"):
+            if value := item.get(name):
+                item[name] = quote(str(value), safe=_URL_SAFE)
         items.append(item)
     header = BIB_HEADER.format(pid=paper_id)
     return render_bibtex(items, header=header) if items else header

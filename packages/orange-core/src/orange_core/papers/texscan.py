@@ -39,6 +39,7 @@ __all__ = [
     "code_view",
     "control_symbols",
     "control_words",
+    "printed_text",
     "read_group",
     "regions",
     "skip_space",
@@ -54,6 +55,28 @@ VERBATIM_ENVS = frozenset(
 )  # fmt: skip
 #: Commands whose (first) braced argument is a URL, read with ``%`` as an ordinary character.
 URL_COMMANDS = frozenset({"url", "nolinkurl", "path", "href", "hyperref", "hyperimage", "hyperbaseurl"})
+#: ``url.sty`` commands that also accept a non-brace delimiter (``\path|…|``, ``\url +…+``).
+_DELIMITED_URL_COMMANDS = frozenset({"url", "nolinkurl", "path"})
+_PRINTED_URL_COMMANDS = frozenset({"url", "nolinkurl", "path"})
+_TIKZ_ENVS = frozenset({"tikzpicture", "tikzpicture*"})
+_SINGLE_REF_COMMANDS = frozenset(
+    {
+        "ref", "eqref", "pageref", "autoref", "cref", "Cref", "cpageref", "Cpageref", "nameref",
+        "vref", "vpageref", "labelcref", "labelcpageref", "namecref", "nameCref", "lcnamecref",
+        "namecrefs", "nameCrefs",
+    }
+)  # fmt: skip
+_RANGE_REF_COMMANDS = frozenset({"crefrange", "Crefrange", "cpagerefrange", "Cpagerefrange"})
+_PATH_ONE_ARG_COMMANDS = frozenset(
+    {"input", "include", "subfile", "verbatiminput", "InputIfFileExists", "IfFileExists"}
+)
+_PATH_OPT_ARG_COMMANDS = frozenset({"lstinputlisting", "includepdf"})
+_PATH_TWO_ARG_COMMANDS = frozenset({"import", "subimport", "includefrom", "subincludefrom"})
+_CITE_CMD_RE = re.compile(
+    r"^(?:[cpftsa]|paren|foot|text|smart|super|auto|full|footfull|no|vol|pvol|fvol|ftvol|svol|tvol|"
+    r"avol|note|pnote|fnote)?cite[a-z]*$",
+    re.IGNORECASE,
+)
 _END_RE: dict[str, re.Pattern[str]] = {}
 
 
@@ -109,6 +132,42 @@ class Region:
     start: int
     end: int
     kind: Literal["comment", "verbatim", "url"]
+    command: str | None = None
+
+
+def _is_tikz_group(text: str, i: int, opener: str) -> bool:
+    """Whether ``[…]`` or ``(…)`` at ``i`` after ``\\path`` closes cleanly before any unbraced
+    repetition of ``opener`` (TikZ options ``\\path[draw]`` or coordinates ``\\path (0,0)`` rather
+    than ``url.sty``'s ``\\path[a/b[``)."""
+    closer = _CLOSE[opener]
+    depth = 0
+    j = i + 1
+    n = len(text)
+    while j < n:
+        ch = text[j]
+        if ch == "\\":
+            j += 2
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+        elif depth == 0:
+            if ch == closer:
+                return True
+            if ch == opener:
+                return False
+            if ch == "\n":
+                # do not cross a blank line when looking for a TikZ option/coordinate closer
+                m = j + 1
+                while m < n and text[m] in " \t\r":
+                    m += 1
+                if m < n and text[m] == "\n":
+                    return False
+        j += 1
+    return False
 
 
 def _end_re(env: str) -> re.Pattern[str]:
@@ -145,6 +204,7 @@ def regions(text: str) -> list[Region]:
     out: list[Region] = []
     n = len(text)
     i = 0
+    tikz_depth = 0
     while i < n:
         ch = text[i]
         if ch == "%":
@@ -178,6 +238,9 @@ def regions(text: str) -> list[Region]:
             i = j  # an unclosed \verb is a TeX error; read on as code
             continue
         if name in URL_COMMANDS:
+            if name == "path" and tikz_depth > 0:
+                i = j
+                continue
             k = skip_space(text, j)
             if name == "href" and k < n and text[k] == "[":
                 opt = read_group(text, k, "[")
@@ -185,20 +248,40 @@ def regions(text: str) -> list[Region]:
             if k < n and text[k] == "{":
                 close = _braced_end(text, k)
                 if close is not None:
-                    out.append(Region(k + 1, close, "url"))
+                    out.append(Region(k + 1, close, "url", name))
                     i = close + 1
                     continue
+            elif name in _DELIMITED_URL_COMMANDS and k < n and text[k] != "}":
+                delim = text[k]
+                if not (name == "path" and delim in ("[", "(") and _is_tikz_group(text, k, delim)):
+                    close = text.find(delim, k + 1)
+                    if close >= 0:
+                        out.append(Region(k + 1, close, "url", name))
+                        i = close + 1
+                        continue
             i = j
             continue
         if name == "begin":
             k = skip_space(text, j)
             group = read_group(text, k)
-            if group is not None and group[0].strip() in VERBATIM_ENVS:
+            if group is not None:
                 env = group[0].strip()
-                m = _end_re(env).search(text, group[1])
-                stop = m.start() if m else n
-                out.append(Region(group[1], stop, "verbatim"))
-                i = m.end() if m else n
+                if env in VERBATIM_ENVS:
+                    m = _end_re(env).search(text, group[1])
+                    stop = m.start() if m else n
+                    out.append(Region(group[1], stop, "verbatim"))
+                    i = m.end() if m else n
+                    continue
+                if env in _TIKZ_ENVS:
+                    tikz_depth += 1
+                    i = group[1]
+                    continue
+        if name == "end":
+            k = skip_space(text, j)
+            group = read_group(text, k)
+            if group is not None and group[0].strip() in _TIKZ_ENVS:
+                tikz_depth = max(0, tikz_depth - 1)
+                i = group[1]
                 continue
         i = j
     return out
@@ -228,6 +311,153 @@ def code_view(text: str) -> str:
     """``text`` with comments, verbatim text and URL arguments replaced by spaces: what TeX reads as
     commands and prose (same length, same line breaks)."""
     return _blank(text, regions(text))
+
+
+def _blank_spans(text: str, spans: list[tuple[int, int]]) -> str:
+    if not spans:
+        return text
+    chars = list(text)
+    for start, end in spans:
+        for k in range(start, end):
+            if chars[k] not in "\r\n":
+                chars[k] = " "
+    return "".join(chars)
+
+
+def printed_text(text: str) -> str:
+    """``text`` with comments and non-printed command arguments replaced by spaces (same length,
+    same line breaks): URL targets of ``\\href`` / ``\\hyperref`` / ``\\hyperimage`` /
+    ``\\hyperbaseurl``, keys of ``\\label`` and ``\\ref``-like commands, citation keys of ``\\cite``
+    variants (keeping printed pre-/post-notes), and paths of ``\\includegraphics`` / ``\\input``-like
+    commands. Verbatim text and printed URL commands (``\\url``, ``\\nolinkurl``, ``\\path``) stay."""
+    regs = regions(text)
+    spans: list[tuple[int, int]] = [
+        (r.start, r.end)
+        for r in regs
+        if r.kind == "comment" or (r.kind == "url" and r.command not in _PRINTED_URL_COMMANDS)
+    ]
+    no_comments = _blank(text, [r for r in regs if r.kind == "comment"])
+    code = _blank(text, regs)
+    n = len(no_comments)
+
+    def blank_group(i: int, opener: str = "{") -> int | None:
+        g = read_group(no_comments, i, opener)
+        if g is None:
+            return None
+        spans.append((i + 1, g[1] - 1))
+        return g[1]
+
+    def skip_star(i: int) -> int:
+        i = skip_space(no_comments, i)
+        return skip_space(no_comments, i + 1) if i < n and no_comments[i] == "*" else i
+
+    for offset, name in control_words(text):
+        if code[offset] != "\\":
+            continue  # inside a comment, verbatim text or URL argument
+        i = skip_space(no_comments, offset + 1 + len(name))
+        if name == "href":
+            if i < n and no_comments[i] == "[":
+                end = blank_group(i, "[")
+                if end is not None:
+                    i = skip_space(no_comments, end)
+            blank_group(i)
+        elif name == "hyperref":
+            if i < n and no_comments[i] == "[":
+                blank_group(i, "[")
+            elif i < n and no_comments[i] == "{":
+                # \hyperref{url}{category}{name}{text}: first 3 args are non-printed, 4th is printed
+                for _ in range(3):
+                    end = blank_group(i)
+                    if end is None:
+                        break
+                    i = skip_space(no_comments, end)
+        elif name == "label":
+            if i < n and no_comments[i] == "[":
+                end = blank_group(i, "[")
+                if end is not None:
+                    i = skip_space(no_comments, end)
+            blank_group(i)
+        elif name in _SINGLE_REF_COMMANDS:
+            i = skip_star(i)
+            if name == "vpageref":
+                for _ in range(2):
+                    opt = read_group(no_comments, i, "[")
+                    if opt is None:
+                        break
+                    i = skip_space(no_comments, opt[1])
+            blank_group(i)
+        elif name in _RANGE_REF_COMMANDS:
+            i = skip_star(i)
+            end = blank_group(i)
+            if end is not None:
+                blank_group(skip_space(no_comments, end))
+        elif name == "includegraphics":
+            i = skip_star(i)
+            for _ in range(2):
+                if i < n and no_comments[i] == "[":
+                    end = blank_group(i, "[")
+                    if end is None:
+                        break
+                    i = skip_space(no_comments, end)
+            blank_group(i)
+        elif name in _PATH_ONE_ARG_COMMANDS:
+            blank_group(skip_star(i))
+        elif name in _PATH_OPT_ARG_COMMANDS:
+            i = skip_star(i)
+            if i < n and no_comments[i] == "[":
+                end = blank_group(i, "[")
+                if end is not None:
+                    i = skip_space(no_comments, end)
+            blank_group(i)
+        elif name in _PATH_TWO_ARG_COMMANDS:
+            i = skip_star(i)
+            end = blank_group(i)
+            if end is not None:
+                blank_group(skip_space(no_comments, end))
+        elif _CITE_CMD_RE.match(name) and name.casefold() != "citetext":
+            folded = name.casefold()
+            i = skip_star(i)
+            is_vol = folded.endswith(("volcite", "volcites"))
+            is_multi = folded.endswith(("cites", "footcitetexts"))
+            if is_multi:
+                for _ in range(2):
+                    paren = read_group(no_comments, i, "(")
+                    if paren is None:
+                        break
+                    i = skip_space(no_comments, paren[1])
+            while True:
+                if is_vol:
+                    opt = read_group(no_comments, i, "[")
+                    if opt is not None:
+                        i = skip_space(no_comments, opt[1])
+                    vol = read_group(no_comments, i, "{")
+                    if vol is None:
+                        break
+                    i = skip_space(no_comments, vol[1])
+                    page = read_group(no_comments, i, "[")
+                    if page is not None:
+                        i = skip_space(no_comments, page[1])
+                    end = blank_group(i)
+                else:
+                    for _ in range(2):
+                        opt = read_group(no_comments, i, "[")
+                        if opt is None:
+                            break
+                        i = skip_space(no_comments, opt[1])
+                    end = blank_group(i)
+                if end is None:
+                    break
+                i = skip_space(no_comments, end)
+                if not is_multi:
+                    if folded in ("citefield", "citelist", "citename"):
+                        opt = read_group(no_comments, i, "[")
+                        if opt is not None:
+                            i = skip_space(no_comments, opt[1])
+                        blank_group(i)
+                    break
+                if i >= n or no_comments[i] not in "[{":
+                    break
+    return _blank_spans(text, spans)
 
 
 @dataclass

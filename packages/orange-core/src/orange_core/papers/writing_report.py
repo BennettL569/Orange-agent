@@ -112,7 +112,7 @@ def render_write_report(settings: dict[str, Any], job_id: str, payload: dict[str
             if err.get("line"):
                 where += f":{err['line']}"
             code = str(err.get("code"))
-            if code in ("missing_character", "cjk_support_missing"):
+            if code in ("missing_character", "missing_characters_truncated", "cjk_support_missing"):
                 text = t(
                     f"papers.build.{code}",
                     lang,

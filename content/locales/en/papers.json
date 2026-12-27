@@ -284,6 +284,7 @@
   "papers.build.timeout": "the build took longer than {detail} s and was stopped",
   "papers.build.engine_failed": "the TeX engine stopped with exit code {detail}",
   "papers.build.missing_character": "the PDF cannot show the character {key}: the fonts of this build have no glyph for it, and TeX would leave it out. In the title, the authors or the keywords (paper.toml), write it another way, for example an English title or a name in Latin letters; in the text, replace the character or use a LaTeX command for it; inside a formula, put Chinese in \\text'{…}'; in a web address, use its percent-encoded form (%E4…)",
+  "papers.build.missing_characters_truncated": "this build lost more characters than Orange can list, so no PDF was kept. Replace the characters that are listed, then build again",
   "papers.build.cjk_support_missing": "this English paper contains Chinese (CJK) characters (the first one: {token}), but the TeX installation lacks the files that print them ({detail}). Either use an English title and names in Latin letters (paper.toml) and no Chinese in the sections, or install the files: sudo tlmgr install cjk arphic (TeX Live, MacTeX), or sudo apt install latex-cjk-common latex-cjk-chinese-arphic-gbsn00lp latex-cjk-chinese-arphic-bsmi00lp (Debian, Ubuntu)",
   "papers.gate.authors": "no author: name at least one human author in paper.toml",
   "papers.gate.lint_numbers": "{count, plural, one {# number does} other {# numbers do}} not come from the ledger (orange paper lint-numbers)",

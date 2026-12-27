@@ -284,6 +284,124 @@ def test_truncated_log_keeps_missing_characters(tmp_path: Path, monkeypatch: pyt
     assert [(e.kind, e.char) for e in parse_log(text).errors] == [("missing_character", "𒀀")]
 
 
+def test_missing_character_ignores_non_diagnostic_lines_and_keeps_location() -> None:
+    log = (
+        "Overfull \\hbox (12.0pt too wide) in paragraph at lines 2--3\n"
+        "\\T1/lmtt/m/n/10.95 Missing character: There is no X (U+0058) in font VeryLongFont0123456789!\n"
+        "Underfull \\hbox (badness 10000) in paragraph at lines 4--5\n"
+        "\\OT1/cmr/m/n/10 Missing character: There is no Y (U+0059) in font cmr10!\n"
+        "l.5 \\texttt{Missing character: There is no Z (U+005A) in font foo!}\n"
+        "  Missing character: There is no W (U+0057) in font foo!\n"
+        "Note: Missing character: There is no Q (U+0051) in font foo!\n"
+    )
+    assert parse_log(log).errors == []
+
+    located = (
+        "(./sections/introduction.tex\n"
+        "./sections/introduction.tex:4: Missing character: There is no 𒀀 (U+12000) in font [lmroman10-regular]:mapping=tex-text;.\n"
+        "! Missing character: There is no 한 (U+D55C) in font STSong.\n"
+        "l.7 Real error here: 한\n"
+        "Missing character: There is no ạ (U+1EA1) in font cmr10!\n"
+        ")\n"
+    )
+    report = parse_log(located, file_map={"sections/introduction.tex": "papers/W0001/sections/introduction.tex"})
+    assert [(e.kind, e.char, e.file, e.line) for e in report.errors] == [
+        ("missing_character", "𒀀", "papers/W0001/sections/introduction.tex", 4),
+        ("missing_character", "한", "papers/W0001/sections/introduction.tex", 7),
+        ("missing_character", "ạ", None, None),
+    ]
+
+
+def test_read_log_skips_noise_bounds_memory_and_reports_overflow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from orange_core.papers import texlog
+
+    monkeypatch.setattr(texlog, "MAX_LOG_BYTES", 128)
+    # 1. nullfont, invisible, prose, and duplicate lines do not exhaust the head cap
+    p1 = tmp_path / "noise.log"
+    p1.write_text(
+        "Missing character: There is no a in font nullfont!\n" * 1000
+        + "Missing character: There is no \u200b (U+200B) in font cmr10!\n" * 200
+        + "\\T1/lmtt/m/n/10.95 Missing character: There is no X (U+0058) in font tt!\n" * 200
+        + "Missing character: There is no 𒀀 (U+12000) in font lmroman12-regular!\n" * 200
+        + "filler\n" * 40,
+        encoding="utf-8",
+    )
+    t1, trunc1 = read_log(p1)
+    assert trunc1
+    assert [(e.kind, e.char) for e in parse_log(t1, truncated=True).errors] == [("missing_character", "𒀀")]
+
+    # 2. long diagnostic-prefixed lines stay bounded in bytes AND produce an error (never silent)
+    p2 = tmp_path / "long_lines.log"
+    p2.write_text(
+        ("Missing character: There is no a in font nullfont! " + "x" * 10_000 + "\n") * 200
+        + "tail\n" * 50,
+        encoding="utf-8",
+    )
+    t2, trunc2 = read_log(p2)
+    assert trunc2 and len(t2.encode("utf-8")) < 1024
+    r2 = parse_log(t2, truncated=True)
+    assert any(e.kind == "missing_characters_truncated" for e in r2.errors), r2.errors
+
+    # 3. single huge line without newline: non-diagnostic stays clean, diagnostic fails closed
+    p3 = tmp_path / "single_clean.log"
+    p3.write_text("a" * 200_000, encoding="utf-8")
+    t3, trunc3 = read_log(p3)
+    assert trunc3 and len(t3.encode("utf-8")) == 128 and parse_log(t3, truncated=True).errors == []
+
+    p4 = tmp_path / "single_diag.log"
+    p4.write_text("Missing character: There is no X (U+0058) in font " + "a" * 200_000, encoding="utf-8")
+    t4, trunc4 = read_log(p4)
+    assert trunc4 and len(t4.encode("utf-8")) < 1024
+    assert any(e.kind == "missing_characters_truncated" for e in parse_log(t4, truncated=True).errors)
+
+    # 4. hitting the real line cap reports overflow too
+    monkeypatch.setattr(texlog, "MAX_LOG_BYTES", 4096)
+    monkeypatch.setattr(texlog, "MAX_HEAD_MISSING_LINES", 3)
+    p5 = tmp_path / "cap.log"
+    lines = [f"Missing character: There is no {chr(0x4E00 + i)} (U+{0x4E00 + i:04X}) in font f!\n" for i in range(5)]
+    p5.write_text("".join(lines) + "filler\n" * 700, encoding="utf-8")
+    t5, trunc5 = read_log(p5)
+    assert trunc5
+    r5 = parse_log(t5, truncated=True)
+    assert any(e.kind == "missing_characters_truncated" for e in r5.errors), r5.errors
+    assert len([e for e in r5.errors if e.kind == "missing_character"]) == 3
+
+
+def test_compile_build_deletes_pdf_on_truncated_missing_characters(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from orange_core.papers import build as build_mod
+    from orange_core.papers import service as service_mod
+    from orange_core.papers import texlog
+    from orange_core.papers.engine import RunOutcome, TexEngine
+
+    monkeypatch.setattr(texlog, "MAX_LOG_BYTES", 128)
+    engine = TexEngine(kind="docker", docker="/t/docker", image="texlive/texlive:x")
+    monkeypatch.setattr(service_mod, "discover_engine", lambda *a, **k: engine)
+
+    def fake_run(tex: TexEngine, build_dir: Path, **kwargs: Any) -> RunOutcome:
+        (build_dir / "main.pdf").write_bytes(b"%PDF-1.4\n")
+        (build_dir / "main.log").write_text(
+            ("Missing character: There is no a in font nullfont! " + "x" * 10_000 + "\n") * 5
+            + "Output written on main.pdf (1 page, 100 bytes).\n"
+            + "tail\n" * 40,
+            encoding="utf-8",
+        )
+        return RunOutcome(returncode=0, duration_s=0.1)
+
+    monkeypatch.setattr(build_mod, "run_build", fake_run)
+    svc = PaperService(workspace)
+    paper = svc.create(title="Graph transfer", authors=["Ada Lovelace"])
+    folder = workspace.root / paper.dir
+    _write(folder, "sections/introduction.tex", "\\section{Intro}\nPlain English.\n")
+    result = svc.build(paper.id, timeout_s=30)
+    assert not result.ok and result.stage == "compile" and result.pdf is None
+    assert not (folder / "build/main.pdf").exists()
+    assert any(e.code == "missing_characters_truncated" for e in result.errors)
+
+
 # ============================================================================================
 # real compiles
 # ============================================================================================
@@ -729,6 +847,126 @@ def test_a_chinese_paper_never_loses_a_character(workspace: Workspace) -> None:
     assert errs[0].key == "𒀀 (U+12000)"
     assert errs[0].file == f"{paper.dir}/sections/introduction.tex"
     assert errs[0].line == 2
+
+
+@needs_tex
+def test_overfull_hbox_quoting_missing_character_builds(workspace: Workspace) -> None:
+    svc = PaperService(workspace)
+    paper = svc.create(title="TeX Log Analysis", authors=["Ada Lovelace"])
+    folder = workspace.root / paper.dir
+    _write(
+        folder,
+        "sections/introduction.tex",
+        "\\section{Intro}\n"
+        "\\texttt{Missing character: There is no X (U+0058) in font VeryLongExampleFontName01234567890123456789!}\n",
+    )
+    result = svc.build(paper.id, timeout_s=300)
+    assert result.ok, [e.model_dump() for e in result.errors]
+    assert (folder / "build/main.pdf").is_file()
+
+
+@needs_tex
+def test_english_paper_with_non_printed_cjk_builds_without_cjk_preamble(workspace: Workspace) -> None:
+    from orange_core.papers.cjk import CJK_PREAMBLE
+    from orange_core.papers.visible import extract_visible_text
+
+    svc = PaperService(workspace)
+    paper = svc.create(title="Graph transfer", authors=["Ada Lovelace"])
+    folder = workspace.root / paper.dir
+    _write(
+        folder,
+        "sections/introduction.tex",
+        "\\section{Intro}\\label{sec:方法}\n"
+        "See Section~\\ref{sec:方法}, page~\\pageref{sec:方法}, \\autoref{sec:方法}, \\nameref{sec:方法}, "
+        "and \\href{https://example.org/中文}{English site}.\n"
+        "\\begin{equation}\\label{eq:公式} x = 1 \\end{equation}\n"
+        "Equation~\\eqref{eq:公式}.\n",
+    )
+    result = svc.build(paper.id, timeout_s=300)
+    assert result.ok, [e.model_dump() for e in result.errors]
+    assert CJK_PREAMBLE not in (folder / "main.tex").read_text(encoding="utf-8")
+    text = extract_visible_text(folder / "build/main.pdf").text
+    assert "English site" in text and "??" not in text, text
+
+
+@needs_tex
+def test_plane_error_on_a_mixed_line_names_the_lost_character(workspace: Workspace) -> None:
+    missing = _missing_cjk_files()
+    if missing:
+        pytest.skip(f"the CJK fonts are not installed (kpsewhich misses {', '.join(missing)})")
+    svc = PaperService(workspace)
+    paper = svc.create(title="图神经网络", authors=["Ada Lovelace"])
+    folder = workspace.root / paper.dir
+    _write(folder, "sections/introduction.tex", "\\section{Intro}\nStep ① and then ⓐ.\n")
+    result = svc.build(paper.id, timeout_s=300)
+    assert not result.ok and result.pdf is None
+    errs = [e for e in result.errors if e.code == "missing_character"]
+    assert len(errs) == 1, [e.model_dump() for e in result.errors]
+    assert (errs[0].file, errs[0].line, errs[0].key) == (
+        f"{paper.dir}/sections/introduction.tex",
+        2,
+        "ⓐ (U+24D0)",
+    )
+
+
+@needs_tex
+def test_cited_unicode_doi_is_percent_encoded_in_pdf(workspace: Workspace) -> None:
+    from orange_core.literature.model import WorkType
+    from orange_core.papers.visible import extract_visible_text
+
+    entry_work = work("10.1000/中文", "Graph transfer", retracted=False).model_copy(
+        update={"type": WorkType.JOURNAL_ARTICLE}
+    )
+    Library.for_workspace(workspace).add(
+        entry_work,
+        citekey="unicode2024doi",
+        verification=record("doi:10.1000/中文"),
+    )
+    svc = PaperService(workspace)
+    paper = svc.create(title="Graph transfer", authors=["Ada Lovelace"])
+    folder = workspace.root / paper.dir
+    _write(folder, "sections/introduction.tex", "\\section{Intro}\nPrior work [@unicode2024doi].\n")
+    result = svc.build(paper.id, timeout_s=300)
+    assert result.ok, [e.model_dump() for e in result.errors]
+    text = extract_visible_text(folder / "build/main.pdf").text
+    assert "10.1000/%E4%B8%AD%E6%96%87" in text and "äÿ" not in text, text
+
+
+@needs_xetex
+def test_xelatex_tracinglostchars_uses_reported_line(workspace: Workspace) -> None:
+    import shutil
+
+    from orange_core.papers.templates import get_template
+
+    tpl = get_template(None, "article-zh-cn")
+    custom = workspace.root / ".orange" / "templates" / "zh-trace"
+    shutil.copytree(tpl.root, custom)
+    (custom / "template.toml").write_text(
+        (custom / "template.toml").read_text(encoding="utf-8").replace('id = "article-zh-cn"', 'id = "zh-trace"'),
+        encoding="utf-8",
+    )
+    main = custom / tpl.spec.main
+    main.write_text(
+        main.read_text(encoding="utf-8").replace("\\begin{document}", "\\tracinglostchars=3\n\\begin{document}"),
+        encoding="utf-8",
+    )
+    svc = PaperService(workspace)
+    paper = svc.create(title="测试", paper_language="zh-CN", template="zh-trace", authors=["张三"])
+    folder = workspace.root / paper.dir
+    _write(
+        folder,
+        "sections/introduction.tex",
+        "\\section{引言}\n第一行。\n\\href{https://example.org/𒀀}{link}.\n第四行出错：𒀀\n",
+    )
+    result = svc.build(paper.id, timeout_s=300)
+    assert not result.ok and result.pdf is None
+    errs = [e for e in result.errors if e.code == "missing_character"]
+    assert len(errs) == 1, [e.model_dump() for e in result.errors]
+    assert (errs[0].file, errs[0].line, errs[0].key) == (
+        f"{paper.dir}/sections/introduction.tex",
+        4,
+        "𒀀 (U+12000)",
+    )
 
 
 INPUTS = FigureInputs(

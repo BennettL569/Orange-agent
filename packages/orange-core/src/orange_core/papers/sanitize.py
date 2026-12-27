@@ -141,7 +141,15 @@ FORBIDDEN_STRICT: frozenset[str] = frozenset(
         "Acrobatmenu", "TextField", "CheckBox", "ChoiceMenu", "PushButton", "Submit", "Reset", "Form",
         # bibliography (the template prints it; cite only as [@citekey])
         "bibliography", "bibliographystyle", "addbibresource", "addglobalbib", "addsectionbib",
-        "printbibliography", "nocite", "bibitem",
+        "printbibliography", "nocite", "bibitem", "CJKbibliography",
+        # CJK.sty file-reading, hook, encoding, and csname-defining commands (legitimate ctex/xeCJK
+        # body commands such as \CJKfamily and \CJKglue stay allowed)
+        "CJKcaption", "CJKaddEncHook", "CJKfontenc", "CJKenc", "CJKencfamily", "CJKencshape",
+        "CJKshape", "CJKchar", "CJKhdef", "CJKhlet", "CJKvdef", "CJKvlet", "CJKverbatim",
+        "CJKtilde", "standardtilde",
+        # LaTeX2e hook manipulation (could remove orange-cjk hooks or patch \CJKsymbol)
+        "AddToHook", "AddToHookNext", "RemoveFromHook", "DeclareHookRule",
+        "ActivateGenericHook", "DisableGenericHook", "ClearHookCode", "SetHookCode",
         # package commands that read files
         "pgfimage", "pgfdeclareimage", "pgfplotstableread", "DTLloaddb", "DTLloadrawdb", "csvreader",
         "csvautotabular", "csvautobooktabular", "externaldocument", "loadglsentries", "tikzexternalize",
@@ -184,8 +192,19 @@ _ENV_RENEW = frozenset(
 PROTECTED_MACROS = frozenset({"ov", "ovn", "orangeraw", "orangedisclosure", "orangedisclosuretext", "todo"})
 #: Commands whose meaning the checks rely on: never redefined in section text either.
 _NO_REDEFINE = PROTECTED_MACROS | frozenset(
-    {"begin", "end", "input", "include", "includegraphics", "href", "url", "nolinkurl", "hyperref",
-     "hyperimage", "hyperbaseurl", "verb", "label", "ref", "protect"}
+    {
+        "begin", "end", "input", "include", "includegraphics", "href", "url", "nolinkurl", "path",
+        "hyperref", "hyperimage", "hyperbaseurl", "verb", "label", "ref", "protect",
+        # CJK preamble and CJK.sty / UTF8.chr character-printing and error-reporting macros
+        "CJKsymbol", "CJKpunctsymbol", "CJKsymbols", "CJKbold", "CJKnormal", "CJKboldshift",
+        "CJKtemp", "Unicode", "CJKCJKchar", "CJKhangulchar", "CJKlatinchar", "CJKhwkatakana",
+        "CJKnohwkatakana", "CJKspace", "CJKnospace", "CJKkern", "CJKindent", "CJKtolerance",
+        "CJKhook", "CJKuppercase", "CJKfamily",
+        "PackageError", "ClassError", "GenericError", "errmessage",
+        "fontfamily", "selectfont", "symbol", "char",
+        "ifmmode", "iffontchar", "ifnum", "ifx", "ifdefined", "else", "fi", "numexpr", "number",
+        "relax", "advance", "multiply", "divide", "the", "expandafter",
+    }
 )  # fmt: skip
 _FORBIDDEN_ENVS = frozenset(
     {"filecontents", "filecontents*", "luacode", "luacode*", "luadirect", "VerbatimOut", "verbatimwrite",

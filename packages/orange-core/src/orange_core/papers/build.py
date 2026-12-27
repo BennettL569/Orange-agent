@@ -56,6 +56,7 @@ from orange_core.papers.cjk import (
     CJK_RE,
     first_cjk,
     first_fallback_cjk,
+    in_gb2312,
     template_has_cjk,
 )
 from orange_core.papers.engine import TexEngine, run_build
@@ -66,7 +67,7 @@ from orange_core.papers.sanitize import SanitizeReport, sanitize_paper, sanitize
 from orange_core.papers.scaffold import section_title
 from orange_core.papers.templates import TEX_EXTENSIONS, BibConfig, Template, choose_bibliography
 from orange_core.papers.texlog import LogIssue, parse_blg, parse_log, read_log
-from orange_core.papers.texscan import code_view, regions, strip_comments
+from orange_core.papers.texscan import code_view, printed_text, regions, strip_comments
 from orange_core.papers.values import (
     VALUES_FILE,
     VALUES_JSON,
@@ -103,6 +104,8 @@ MAIN_HEADER = (
 )
 #: ``SOURCE_DATE_EPOCH`` of a paper without a recorded creation time (1980-01-01T00:00:00Z).
 DEFAULT_SOURCE_DATE_EPOCH = 315_532_800
+_PRINTED_URL_COMMANDS = frozenset({"url", "nolinkurl", "path"})
+_MAX_PLANE_CANDIDATES = 5
 
 Stage = Literal["prepare", "sanitize", "citations", "figures", "compile", "done"]
 
@@ -377,7 +380,7 @@ def _printed_texts(prepared: Prepared) -> list[tuple[str, str]]:
             if value is not None:
                 out.append(("paper.toml", value))
     out += [("paper.toml", keyword) for keyword in toml.keywords]
-    sections = [(rel, strip_comments(text)) for rel, text in prepared.sources.items()]
+    sections = [(rel, printed_text(text)) for rel, text in prepared.sources.items()]
     out += [
         (VALUES_FILE, v.unit) for v in prepared.values.values if any(v.key in text for _, text in sections)
     ]
@@ -390,36 +393,45 @@ def _printed_texts(prepared: Prepared) -> list[tuple[str, str]]:
 def _place_character(prepared: Prepared, issue: LogIssue) -> tuple[str | None, int | None, str | None]:
     """(file, line, key) of a character TeX could not print: the section line the log names, else the
     first place in what TeX prints (:func:`_printed_texts`), else what the log gave. A character
-    matches when it is ``issue.char`` or, without one, lies in ``issue.plane``."""
+    matches when it is ``issue.char`` or, without one, lies in ``issue.plane``. A plane-level error is
+    one of the fallback font, so the characters of that place outside GB 2312 are named (all of the
+    plane when there is none), in reading order, at most 5."""
     rel_dir = prepared.rel_dir
 
-    def first_match(text: str) -> str | None:
-        for c in text:
-            if issue.char is not None:
-                if c == issue.char:
-                    return c
-            elif issue.plane is not None and ord(c) >> 8 == issue.plane:
-                return c
-        return None
+    def matches(text: str) -> list[str]:
+        if issue.char is not None:
+            return [issue.char] if issue.char in text else []
+        if issue.plane is None:
+            return []
+        found = [c for c in dict.fromkeys(text) if ord(c) >> 8 == issue.plane]
+        return ([c for c in found if not in_gb2312(c)] or found)[:_MAX_PLANE_CANDIDATES]
 
-    def key_of(c: str | None) -> str | None:
-        return f"{c} (U+{ord(c):04X})" if c is not None else issue.key
+    def key_of(chars: list[str]) -> str | None:
+        if not chars:
+            return issue.key
+        return ", ".join(f"{c} (U+{ord(c):04X})" for c in chars)
 
-    # 1. the log names a section file and a line: keep them, name the character of that source line
+    # 1. the log names a section file and a line: keep them, name the character(s) of that source line
     if issue.file is not None and issue.line is not None:
         rel = issue.file.removeprefix(f"{rel_dir}/")
         if rel in prepared.sources:
-            lines = prepared.sources[rel].splitlines()
+            lines = printed_text(prepared.sources[rel]).splitlines()
             text = lines[issue.line - 1] if 1 <= issue.line <= len(lines) else ""
-            return issue.file, issue.line, key_of(first_match(text))
-    # 2. the first match in what TeX prints (a section keeps its line; paper.toml / library.bib / the
-    #    disclosure have none)
-    for place, text in _printed_texts(prepared):
+            return issue.file, issue.line, key_of(matches(text))
+    # 2. the first match in what TeX prints (a section keeps its line; paper.toml / library.bib /
+    #    orange-values.tex / the disclosure have none and combine all texts of that place for a plane)
+    printed = _printed_texts(prepared)
+    for idx, (place, text) in enumerate(printed):
         for lineno, line_text in enumerate(text.splitlines(), start=1):
-            c = first_match(line_text)
-            if c is not None:
-                line = lineno if place in prepared.sources else None
-                return f"{rel_dir}/{place}", line, key_of(c)
+            found = matches(line_text)
+            if not found:
+                continue
+            if place in prepared.sources:
+                return f"{rel_dir}/{place}", lineno, key_of(found)
+            if issue.char is None and issue.plane is not None:
+                combined = "\n".join(part for p, part in printed[idx:] if p == place)
+                found = matches(combined)
+            return f"{rel_dir}/{place}", None, key_of(found)
     # 3. nothing found: keep what the log gave
     return issue.file, issue.line, issue.key
 
@@ -596,10 +608,10 @@ def prepare(
         # Printed URLs treat UTF-8 as individual bytes, even with a template's own CJK support.
         for rel, text in sources.items():
             for region in regions(text):
-                if region.kind != "url":
+                if region.kind != "url" or region.command not in _PRINTED_URL_COMMANDS:
                     continue
                 match = CJK_RE.search(text, region.start, region.end)
-                if match and re.search(r"\\(?:url|nolinkurl|path)\s*\{$", text[:region.start]):
+                if match:
                     char = match[0]
                     issues.append(
                         BuildIssue(
@@ -980,7 +992,7 @@ def compile_build(prepared: Prepared, engine: TexEngine, build: Path, *, timeout
         data = pdf.read_bytes()
         result.pdf = f"{rel}/{BUILD_DIR}/main.pdf"
         result.pdf_sha256 = _sha(data)
-    elif any(e.code == "missing_character" for e in result.errors):
+    elif any(e.code in ("missing_character", "missing_characters_truncated") for e in result.errors):
         pdf.unlink(missing_ok=True)
     elif pdf.is_file() and not ok:
         result.pdf = None

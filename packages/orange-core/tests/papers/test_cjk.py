@@ -264,12 +264,13 @@ def test_traditional_font_is_checked_only_when_needed(tmp_path: Path) -> None:
     assert (issue.token, issue.detail) == ("图", "gbsnu4e.tfm, bsmiu4e.tfm")
 
 
-@pytest.mark.parametrize("code", ["cjk_support_missing", "missing_character"])
+@pytest.mark.parametrize("code", ["cjk_support_missing", "missing_character", "missing_characters_truncated"])
 @pytest.mark.parametrize("lang", ["en", "zh-CN"])
 def test_messages_say_what_to_do(code: str, lang: str) -> None:
     text = t(f"papers.build.{code}", lang, key="喆 (U+5586)", token="图", detail="gbsnu4e.tfm")
     assert text != f"papers.build.{code}"
-    assert "paper.toml" in text
+    if code in ("cjk_support_missing", "missing_character"):
+        assert "paper.toml" in text
     if code == "missing_character":
         assert r"\text{" in text and "%E4" in text
 
@@ -330,3 +331,224 @@ def test_write_report_localizes_the_character_errors(lang: str) -> None:
     assert t("papers.build.cjk_support_missing", lang, token="图", detail="gbsnu4e.tfm") in report
     assert "missing_character" not in report and "cjk_support_missing" not in report
     assert "engine_failed" in report  # every other code stays the raw code
+
+
+def test_cjk_redefine_and_caption_stop_at_sanitize(tmp_path: Path) -> None:
+    template = get_template(None, "article-en")
+    redef = _prepare(
+        tmp_path / "redef",
+        _toml(title="图神经网络"),
+        template=template,
+        section_texts={"introduction": "\\section{Intro}\n\\renewcommand{\\CJKsymbol}[1]{}\nDrop: 喆.\n"},
+    )
+    assert not redef.ok and redef.stage == "sanitize"
+    assert any(i.code == "redefines_protected" and i.token == "\\CJKsymbol" for i in redef.issues)
+    cap = _prepare(
+        tmp_path / "cap",
+        _toml(title="图神经网络"),
+        template=template,
+        section_texts={"introduction": "\\section{Intro}\n\\CJKcaption{/tmp/secret}\n"},
+    )
+    assert not cap.ok and cap.stage == "sanitize"
+    assert any(i.code == "forbidden_command" and i.token == "\\CJKcaption" for i in cap.issues)
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        r"\path|data/中文/file.csv|",
+        r"\path+data/中文/file.csv+",
+        r"\path |data/中文/file.csv|",
+        r"\path {data/中文/file.csv}",
+        r"\path%data/中文/file.csv%",
+        r"\path[data/中文/file.csv[",
+        r"\path(data/中文/file.csv(",
+        r"\url {https://example.org/中文}",
+        r"\url|https://example.org/中文|",
+        r"\nolinkurl|https://example.org/中文|",
+        r"\nolinkurl +https://example.org/中文+",
+        r"\nolinkurl {https://example.org/中文}",
+    ],
+)
+def test_delimited_printed_cjk_urls_stop_before_tex(tmp_path: Path, snippet: str) -> None:
+    prepared = _prepare(
+        tmp_path,
+        _toml(),
+        template=get_template(None, "article-en"),
+        section_texts={"introduction": f"See\n{snippet}\n"},
+    )
+    assert not prepared.ok
+    assert any(
+        (i.stage, i.code, i.file, i.line, i.key)
+        == ("prepare", "missing_character", "papers/W0001/sections/introduction.tex", 2, "中 (U+4E2D)")
+        for i in prepared.issues
+    ), [i.model_dump() for i in prepared.issues]
+
+
+def test_delimited_ascii_paths_and_tikz_paths_stay_allowed(tmp_path: Path) -> None:
+    from orange_core.papers.texscan import code_view, regions
+
+    template = get_template(None, "article-en")
+    prepared = _prepare(
+        tmp_path / "ascii",
+        _toml(),
+        template=template,
+        section_texts={
+            "introduction": (
+                "\\section{Intro}\n"
+                "\\path|data/ascii/file.csv| \\path +a/b+ \\path {c/d} "
+                "\\nolinkurl|x/y| \\url {https://example.org/a}\n"
+            )
+        },
+    )
+    assert prepared.ok, [i.model_dump() for i in prepared.issues]
+    # TikZ \path inside tikzpicture and \path[draw] outside are not url.sty commands
+    tikz = (
+        "\\begin{tikzpicture}\n"
+        "  \\path (0,0) -- (1,1);\n"
+        "  \\path (0,0) node {中文} -- (1,1);\n"
+        "  \\path[draw] (0,0) -- [bend left] (1,1);\n"
+        "\\end{tikzpicture}\n"
+        "\\path[draw] (0,0) node {中文} -- [bend left] (1,1);\n"
+        "\\path[draw] (0,0) -- (1,1);\n"
+        "See [@key].\n"
+    )
+    assert [r for r in regions(tikz) if r.kind == "url"] == []
+    assert "[@key]" in code_view(tikz)
+    # \url with CJK inside tikzpicture is still refused
+    tpl_tikz = Template(
+        spec=template.spec.model_copy(update={"environments": [*template.spec.environments, "tikzpicture"]}),
+        root=template.root,
+        layer=template.layer,
+    )
+    ok_tikz = _prepare(
+        tmp_path / "tikz_ok",
+        _toml(),
+        template=tpl_tikz,
+        section_texts={
+            "introduction": (
+                "\\begin{tikzpicture}\n"
+                "  \\path (0,0) -- (1,1);\n"
+                "  \\path (0,0) node {中文} -- (1,1);\n"
+                "\\end{tikzpicture}\n"
+                "\\path[draw] (0,0) node {中文} -- [bend left] (1,1);\n"
+            )
+        },
+    )
+    assert ok_tikz.ok and CJK_PREAMBLE in ok_tikz.generated["main.tex"]
+    bad_tikz = _prepare(
+        tmp_path / "tikz_bad",
+        _toml(),
+        template=tpl_tikz,
+        section_texts={
+            "introduction": "\\begin{tikzpicture}\n  \\path (0,0) node {\\url{https://example.org/中文}};\n\\end{tikzpicture}\n"
+        },
+    )
+    assert not bad_tikz.ok and any(i.code == "missing_character" for i in bad_tikz.issues)
+
+
+@pytest.mark.parametrize(
+    ("section", "loaded"),
+    [
+        (r"\href{https://example.org/中文}{English site}", False),
+        (r"\href[pdfnewwindow]{https://example.org/中文}{English site}", False),
+        (r"\section{Intro}\label{sec:方法}" "\n" r"See \ref{sec:方法}, \eqref{sec:方法}, \pageref{sec:方法}.", False),
+        (r"\section{Intro}\label{sec:方法}" "\n" r"See \autoref{sec:方法}, \cref{sec:方法}, \Cref{sec:方法}, \nameref{sec:方法}.", False),
+        (r"\section{Intro}\label{sec:方法}" "\n" r"See \hyperref[sec:方法]{English link}.", False),
+        (r"\hyperref{https://example.org/中文}{cat}{name}{English link}", False),
+        (r"\hyperimage{https://example.org/中文}{English img}", False),
+        (r"\hyperbaseurl{https://example.org/中文}English text.", False),
+        (r"\href{https://example.org/中文}{中文网站}", True),
+        (r"\section{方法}\label{sec:方法}" "\n" r"See \ref{sec:方法}.", True),
+        (r"\verb|\label{sec:方法}|", True),
+    ],
+)
+def test_non_printed_cjk_arguments_do_not_load_cjk(tmp_path: Path, section: str, loaded: bool) -> None:
+    template = get_template(None, "article-en")
+    engine = _Engine(missing=CJK_FILES)
+    prepared = _prepare(tmp_path, _toml(), template=template, engine=engine, section_texts={"introduction": section})
+    assert (CJK_PREAMBLE in prepared.generated["main.tex"]) is loaded
+    if loaded:
+        assert not prepared.ok and any(i.code == "cjk_support_missing" for i in prepared.issues)
+    else:
+        assert prepared.ok, [i.model_dump() for i in prepared.issues]
+        assert not (set(engine.asked) & set(CJK_FILES))
+
+
+def test_printed_text_strips_cite_and_path_keys_but_keeps_printed_notes() -> None:
+    from orange_core.papers.texscan import printed_text
+
+    raw = (
+        r"\cite{中文键} \citep{中文键} \citet[see][第 3 页]{中文键} "
+        r"\parencites[前注]{甲}{乙} \includegraphics[width=\linewidth]{figures/中文.png} "
+        r"\input{sections/中文} \include{sections/中文}"
+    )
+    out = printed_text(raw)
+    assert "中文键" not in out and "figures/中文.png" not in out and "sections/中文" not in out
+    assert "甲" not in out and "乙" not in out
+    assert "第 3 页" in out and "前注" in out
+
+
+def test_place_character_names_the_lost_character_of_a_plane(tmp_path: Path) -> None:
+    from orange_core.papers.build import _place_character
+    from orange_core.papers.texlog import LogIssue
+
+    prepared = _prepare(
+        tmp_path,
+        _toml(title="图神经网络 ①", keywords=["ⓐ"]),
+        template=get_template(None, "article-en"),
+        section_texts={
+            "introduction": (
+                "\\section{Introduction}\n"
+                "Step ① and then ⓐ and ① again. % ②\n"
+                "Many: ①②③④⑤⑥⑦\n"
+                "\\href{https://example.org/𒀀}{link}.\n"
+                "Real error here: 𒀀\n"
+            )
+        },
+    )
+    assert prepared.ok, [i.model_dump() for i in prepared.issues]
+    rel = "papers/W0001"
+    sec = f"{rel}/sections/introduction.tex"
+
+    def issue(**kw: Any) -> LogIssue:
+        return LogIssue(severity="error", kind="missing_character", message="m", **kw)
+
+    # ① is in GB 2312, so the simplified font prints it: only ⓐ can be the lost one
+    assert _place_character(prepared, issue(plane=0x24, file=sec, line=2)) == (sec, 2, "ⓐ (U+24D0)")
+    # no such character on the line: every candidate, capped at 5 in reading order
+    assert _place_character(prepared, issue(plane=0x24, file=sec, line=3)) == (
+        sec,
+        3,
+        "① (U+2460), ② (U+2461), ③ (U+2462), ④ (U+2463), ⑤ (U+2464)",
+    )
+    # Across paper.toml fields (title + keywords)
+    assert _place_character(prepared, issue(plane=0x24, file=f"{rel}/main.tex", line=30)) == (
+        f"{rel}/paper.toml",
+        None,
+        "ⓐ (U+24D0)",
+    )
+    # Reported line wins over earlier \href URL, and \href URL is skipped even without line
+    assert _place_character(prepared, issue(char="𒀀", file=sec, line=5)) == (sec, 5, "𒀀 (U+12000)")
+    assert _place_character(prepared, issue(char="𒀀")) == (sec, 5, "𒀀 (U+12000)")
+
+
+def test_bibliography_encodes_only_non_ascii_doi_characters(tmp_path: Path) -> None:
+    entries = []
+    dois = ["10.1000/中文", "10.1000/182(a)_b-c.d/e%20f"]
+    for index, doi in enumerate(dois):
+        key = f"doi{index}"
+        item = work_to_csl(work(doi, "Graph transfer"), key)
+        item["DOI"] = doi
+        entries.append(LibraryEntry(citekey=key, verified=True, retracted=False, csl=item))
+    prepared = _prepare(
+        tmp_path,
+        _toml(),
+        template=get_template(None, "article-en"),
+        library=entries,
+        section_texts={"introduction": "Prior work [@doi0; @doi1].\n"},
+    )
+    assert prepared.ok, [i.model_dump() for i in prepared.issues]
+    bib = prepared.generated["library.bib"]
+    assert "10.1000/%E4%B8%AD%E6%96%87" in bib and dois[1] in bib
+    assert [entry.csl["DOI"] for entry in entries] == dois

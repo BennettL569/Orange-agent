@@ -22,9 +22,23 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-__all__ = ["LogIssue", "LogReport", "parse_blg", "parse_log", "read_log"]
+__all__ = [
+    "MAX_HEAD_LINE_BYTES",
+    "MAX_HEAD_MISSING_BYTES",
+    "MAX_HEAD_MISSING_LINES",
+    "MAX_LOG_BYTES",
+    "LogIssue",
+    "LogReport",
+    "parse_blg",
+    "parse_log",
+    "read_log",
+]
 
 MAX_LOG_BYTES = 16 * 1024 * 1024
+MAX_HEAD_MISSING_LINES = 1000
+MAX_HEAD_MISSING_BYTES = 256 * 1024
+MAX_HEAD_LINE_BYTES = 4096
+_HEAD_OVERFLOW_LINE = "! Orange: missing-character lines dropped from truncated log."
 _FILE_LINE = re.compile(
     r"^(?P<file>(?:\./)?[^\s:()][^:\n]*?\.(?:tex|sty|cls|bbl|aux|def|cfg|ltx|clo|fd|toc|bcf)):(?P<line>\d+): (?P<msg>.+)$"
 )
@@ -52,7 +66,7 @@ _UNICODE_CHAR = re.compile(r"LaTeX Error: Unicode character (?P<char>.+?) \((?P<
 _NO_GLYPH = re.compile(r"Package orange-cjk Error: No glyph for character (?P<plane>[0-9a-f]+)/(?P<code>\d+)")
 _FONT_PLANE = re.compile(r"Font C70/\S*?/(?P<plane>[0-9a-f]{2,4})=\S+ .*not loadable")
 _MISSING_CHAR = re.compile(
-    r"Missing character: There is no (?P<char>.+?)(?: \((?P<cp>U\+[0-9A-F]+)\))? in font (?P<font>.+?)[!.]?\s*$"
+    r"^Missing character: There is no (?P<char>.+?)(?: \((?P<cp>U\+[0-9A-F]+)\))? in font (?P<font>.+?)[!.]?\s*$"
 )
 #: Categories of a character nothing visible is lost with (control, format, space / line / paragraph).
 _INVISIBLE = frozenset({"Cc", "Cf", "Zs", "Zl", "Zp"})
@@ -61,6 +75,7 @@ Kind = Literal[
     "error",
     "unknown_value_key",
     "missing_character",
+    "missing_characters_truncated",
     "undefined_reference",
     "undefined_citation",
     "duplicate_label",
@@ -95,25 +110,108 @@ class LogReport(BaseModel):
         return self.model_dump(mode="json")
 
 
+def _match_missing_char_line(line: str) -> tuple[re.Match[str], str | None, int | None, bool] | None:
+    """Match a real ``Missing character:`` diagnostic at the start of ``line``, optionally after
+    ``"! "`` or TeX's ``"<file>:<line>: "`` prefix. Returns ``(match, file, line, is_bang)``."""
+    if (mc := _MISSING_CHAR.match(line)) is not None:
+        return mc, None, None, False
+    if (m := _FILE_LINE.match(line)) is not None:
+        if (mc := _MISSING_CHAR.match(m.group("msg"))) is not None:
+            return mc, m.group("file"), int(m.group("line")), False
+    elif (b := _BANG.match(line)) is not None:
+        if (mc := _MISSING_CHAR.match(b.group("msg"))) is not None:
+            return mc, None, None, True
+    return None
+
+
+def _is_missing_char_prefix(prefix: str) -> bool:
+    """Whether an overlong line prefix begins like a real ``Missing character:`` diagnostic."""
+    if prefix.startswith(("Missing character:", "! Missing character:")):
+        return True
+    m = _FILE_LINE.match(prefix)
+    return m is not None and m.group("msg").startswith("Missing character:")
+
+
+def _missing_char_info(mc: re.Match[str]) -> tuple[str | None, str, tuple[str, str]] | None:
+    """``(char_or_none, display_key, dedupe_key)`` of a ``Missing character:`` match, or ``None``
+    for ``nullfont`` and invisible characters."""
+    font = mc.group("font")
+    if font == "nullfont":
+        return None
+    cp = int(mc.group("cp")[2:], 16) if mc.group("cp") else None
+    text = mc.group("char")
+    if cp is not None:
+        c = _char(cp)
+    elif len(text) == 1 and text != "\ufffd":
+        c = text
+    else:
+        c = None
+    if c is not None:
+        if unicodedata.category(c) in _INVISIBLE or 0xFE00 <= ord(c) <= 0xFE0F:
+            return None  # nothing visible is lost
+        return c, _char_key(c), ("c", c)
+    key = f"U+{cp:04X}" if cp is not None else f"\ufffd ({font})"
+    return None, key, ("f", font)
+
+
 def read_log(path: Path) -> tuple[str, bool]:
-    """The log's tail and whether it was cut. Keep up to 1000 lost-character lines from the head."""
+    """The log's tail and whether it was cut. Keep real lost-character diagnostics from the head
+    (skipping ``nullfont``, invisible and duplicate ones before counting), bounded in both line count
+    and bytes; if any real missing-character diagnostic in the head cannot be kept, prepend a
+    sentinel line so :func:`parse_log` reports an error rather than passing silently."""
     try:
         with path.open("rb") as log:
-            cut = log.seek(0, 2) - MAX_LOG_BYTES
+            size = log.seek(0, 2)
+            cut = size - MAX_LOG_BYTES
             log.seek(0)
             if cut <= 0:
                 return log.read().decode("utf-8", "replace"), False
+            head_byte_limit = min(MAX_HEAD_MISSING_BYTES, MAX_LOG_BYTES)
             head: list[bytes] = []
+            head_bytes = 0
+            seen: set[tuple[str, str]] = set()
+            overflow = False
             offset = 0
-            for line in log:
-                if b"Missing character:" in line:
-                    # A line crossing the cut continues in the tail.
-                    head.append(line[:cut - offset])
-                offset += len(line)
-                if offset >= cut or len(head) >= 1000:
+            while offset < cut:
+                chunk = log.readline(MAX_HEAD_LINE_BYTES + 1)
+                if not chunk:
                     break
+                next_offset = offset + len(chunk)
+                complete = chunk.endswith(b"\n") or next_offset >= size
+                if not complete:
+                    if _is_missing_char_prefix(chunk.decode("utf-8", "replace")):
+                        overflow = True
+                        break
+                    offset = next_offset
+                    while offset < cut:
+                        discard = log.readline(65536)
+                        if not discard:
+                            offset = cut
+                            break
+                        offset += len(discard)
+                        if discard.endswith(b"\n"):
+                            break
+                    continue
+                matched = None
+                if b"Missing character:" in chunk:  # almost no line has it: skip the slower match
+                    matched = _match_missing_char_line(chunk.decode("utf-8", "replace"))
+                if matched is not None:
+                    info = _missing_char_info(matched[0])
+                    if info is not None and info[2] not in seen:
+                        # A line crossing the cut continues in the tail.
+                        kept = chunk[: cut - offset]
+                        if len(head) >= MAX_HEAD_MISSING_LINES or head_bytes + len(kept) > head_byte_limit:
+                            overflow = True
+                            break
+                        seen.add(info[2])
+                        head.append(kept)
+                        head_bytes += len(kept)
+                offset = next_offset
             log.seek(cut)
-            data = b"".join(head) + log.read()
+            tail = log.read(MAX_LOG_BYTES)
+            if overflow:
+                head.insert(0, (_HEAD_OVERFLOW_LINE + "\n").encode("utf-8"))
+            data = b"".join(head) + tail
     except OSError:
         return "", False
     return data.decode("utf-8", "replace"), True
@@ -178,51 +276,64 @@ def parse_log(text: str, *, file_map: Mapping[str, str] | None = None, truncated
         seen.add(mark)
         (report.errors if issue.severity == "error" else report.warnings).append(issue)
 
-    def missing_character(mc: re.Match[str], line: str) -> None:
-        font = mc.group("font")
-        if font == "nullfont":
+    def missing_character(
+        mc: re.Match[str], msg: str, *, file: str | None = None, lineno: int | None = None
+    ) -> None:
+        info = _missing_char_info(mc)
+        if info is None:
             return
-        cp = int(mc.group("cp")[2:], 16) if mc.group("cp") else None
-        text = mc.group("char")
-        if cp is not None:
-            c = _char(cp)
-        elif len(text) == 1 and text != "\ufffd":
-            c = text
-        else:
-            c = None
-        if c is not None:
-            if unicodedata.category(c) in _INVISIBLE or 0xFE00 <= ord(c) <= 0xFE0F:
-                return  # nothing visible is lost
-            if c in reported_chars:
+        c, key, dedupe_key = info
+        if dedupe_key[0] == "c":
+            if dedupe_key[1] in reported_chars:
                 return  # one issue per character, whatever font reports it
-            reported_chars.add(c)
-            key = _char_key(c)
+            reported_chars.add(dedupe_key[1])
         else:
-            if font in unknown_fonts:
+            if dedupe_key[1] in unknown_fonts:
                 return  # an unknown character once per font
-            unknown_fonts.add(font)
-            key = f"U+{cp:04X}" if cp is not None else f"\ufffd ({font})"
-        add(LogIssue(severity="error", kind="missing_character", message=line.strip()[:500], char=c, key=key))
+            unknown_fonts.add(dedupe_key[1])
+        add(
+            LogIssue(
+                severity="error",
+                kind="missing_character",
+                message=msg[:500],
+                file=file,
+                line=lineno,
+                char=c,
+                key=key,
+            )
+        )
 
     for idx, line in enumerate(lines):
-        if (mc := _MISSING_CHAR.search(line)) is not None:
-            # a Missing character line is this one issue, not also a _FILE_LINE / _BANG error
-            missing_character(mc, line)
-        elif m := _FILE_LINE.match(line):
-            msg = m.group("msg").strip()
-            kind, key, char, plane = _classify(msg)
+        if line.strip() == _HEAD_OVERFLOW_LINE:
             add(
                 LogIssue(
                     severity="error",
-                    kind=kind,
-                    message=msg[:500],
-                    file=_map(m.group("file"), fmap),
-                    line=int(m.group("line")),
-                    key=key,
-                    char=char,
-                    plane=plane,
+                    kind="missing_characters_truncated",
+                    message=_HEAD_OVERFLOW_LINE.removeprefix("! "),
                 )
             )
+        elif (mc := _MISSING_CHAR.match(line)) is not None:
+            missing_character(mc, line.strip())
+        elif m := _FILE_LINE.match(line):
+            msg = m.group("msg").strip()
+            file = _map(m.group("file"), fmap)
+            lineno = int(m.group("line"))
+            if (mc := _MISSING_CHAR.match(m.group("msg"))) is not None:
+                missing_character(mc, msg, file=file, lineno=lineno)
+            else:
+                kind, key, char, plane = _classify(msg)
+                add(
+                    LogIssue(
+                        severity="error",
+                        kind=kind,
+                        message=msg[:500],
+                        file=file,
+                        line=lineno,
+                        key=key,
+                        char=char,
+                        plane=plane,
+                    )
+                )
         else:
             b = _BANG.match(line)
             if b:
@@ -233,19 +344,23 @@ def parse_log(text: str, *, file_map: Mapping[str, str] | None = None, truncated
                     if lm:
                         lineno = int(lm.group("line"))
                         break
-                kind, key, char, plane = _classify(msg)
-                add(
-                    LogIssue(
-                        severity="error",
-                        kind=kind,
-                        message=msg[:500],
-                        file=_map(stack[-1], fmap) if stack else None,
-                        line=lineno,
-                        key=key,
-                        char=char,
-                        plane=plane,
+                file = _map(stack[-1], fmap) if stack else None
+                if (mc := _MISSING_CHAR.match(b.group("msg"))) is not None:
+                    missing_character(mc, msg, file=file, lineno=lineno)
+                else:
+                    kind, key, char, plane = _classify(msg)
+                    add(
+                        LogIssue(
+                            severity="error",
+                            kind=kind,
+                            message=msg[:500],
+                            file=file,
+                            line=lineno,
+                            key=key,
+                            char=char,
+                            plane=plane,
+                        )
                     )
-                )
         current = _map(stack[-1], fmap) if stack else None
         if (w := _UNDEF_REF.search(line)) is not None:
             add(

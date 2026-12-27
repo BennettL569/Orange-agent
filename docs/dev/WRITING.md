@@ -422,7 +422,9 @@ many name characters, including 臺 灣 昇 玥 珺).
 
 Orange adds the preamble for `en` papers on `pdflatex` when the template has no CJK support of its
 own and `build._printed_texts` finds a CJK character. It checks the title, author fields, keywords,
-section text without comments, cited library entries and disclosure. It includes a ledger unit
+the printed section text, cited library entries and disclosure. `texscan.printed_text` leaves out
+comments and arguments that are not printed: the target of `\href`, keys of `\label`, `\ref` and
+`\cite`, and file paths. It includes a ledger unit
 when the value's key occurs in the comment-free sections. Template detection ignores comments
 and recognizes `CJK` (including `xeCJK`) or `ctex` without a preceding ASCII letter, so `\doctext`
 does not interfere.
@@ -559,8 +561,9 @@ writes into the user's TeX tree, `~/Library/texlive/…`), `max_print_line=1000`
 512 MiB — 1 GiB where the shell counts 1 KiB blocks —, 900 CPU seconds); a wall-clock timeout
 (10–1800 s, default 180) that kills the process group (and `docker kill`s a container); stdout /
 stderr go to `build/orange-build.{out,err}` and only their last 64 KiB are read back. For logs larger
-than 16 MiB, `read_log` prepends up to 1,000 lines containing `Missing character:` from the discarded
-head to the last 16 MiB and sets `truncated`.
+than 16 MiB, `read_log` prepends the lost-character lines of the discarded head to the last 16 MiB and
+sets `truncated`. It skips repeated, `nullfont` and invisible characters and keeps at most 1,000 lines
+or 256 KiB; when that is not enough the build fails with `missing_characters_truncated`.
 Docker uses `--network none --read-only --tmpfs /tmp:rw,exec,nosuid,nodev,size=256m`
 (biber's PAR::Packer unpacks shared libraries into /tmp; Docker tmpfs is noexec by default),
 `TMPDIR=/tmp`, `--cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 2g`,
@@ -705,7 +708,9 @@ is not a letter (`\gdef@x` is `\gdef` followed by `@x`). Refused:
   `\pdfunescapehex`, `\pdfmatch`, `\XeTeXpicfile`, `\everypar`, `\csstring`; allowed exceptions:
   `\input`, `\include`, `\includegraphics` with a safe path, `\LuaTeX`, `\LuaLaTeX`, `\XeTeX`,
   `\XeLaTeX`, `\specialrule`, `\texorpdfstring`);
-* `\tracinglostchars`, which could silence the warnings about lost characters;
+* `\tracinglostchars`, which could silence the warnings about lost characters; the hook commands
+  (`\AddToHook`, `\RemoveFromHook` …) and the `CJK.sty` commands that read files or define glyphs
+  (`\CJKcaption`, `\CJKchar`, `\CJKenc` …);
 * everything that changes how TeX reads input or builds names or text that TeX reads again:
   `\catcode` and the other code tables, `^^` notation (`^^5c` is a backslash), `\csname`,
   `\ifcsname`, `\UseName`, `\csuse`/`\csdef`…, `\scantokens`, `\endlinechar`, `\makeatletter`,
@@ -721,7 +726,9 @@ is not a letter (`\gdef@x` is `\gdef` followed by `@x`). Refused:
   and actions (`\hypersetup`, `\Acrobatmenu`, `\TextField` …); bibliography commands; redefining with
   `\newcommand` & co. Orange's macros (`\ov`, `\ovn`, `\orangeraw`, `\orangedisclosure`, `\todo`),
   the commands the checks rely on (`\begin`, `\end`, `\input`, `\include`, `\includegraphics`,
-  `\href`, `\url`, `\verb`, `\label`, `\ref`, `\protect` …) or any refused name; the defined name
+  `\href`, `\url`, `\path`, `\verb`, `\label`, `\ref`, `\protect` …), the commands that print a CJK
+  character or report a lost one (`\CJKsymbol`, `\PackageError`, `\iffontchar` …) or any refused name;
+  the defined name
   must be a literal control word (`\renewcommand{#1}` inside a macro would let `\x{\ov}` redefine
   `\ov`);
 * **environments**: `\begin{…}` / `\end{…}` must name the environment literally (`[A-Za-z]+`,
@@ -789,9 +796,9 @@ primitives, `\special`, and unsafe paths in `\input`, `\include`, `\includegraph
 **Printed URLs.** In an English pdfLaTeX paper, `\url`, `\nolinkurl` and `\path` can print the
 individual bytes of a CJK character as unrelated glyphs. Even if the template loads its own CJK
 support, `prepare` reports `missing_character` with the file, line and first such character in each
-address. Use percent encoding in the source. The target of `\href` is allowed because only its
+address, also with other delimiters (`\path|…|`). Use percent encoding in the source. The target of `\href` is allowed because only its
 link text is printed. For `library.bib`, `cite.render_bib` percent-encodes non-ASCII characters in
-a copy of each cited item's URL, preserving printable ASCII and existing percent escapes.
+a copy of each cited item's URL and DOI, preserving printable ASCII and existing percent escapes.
 
 **Log parsing** (`texlog.py`): `file:line: message` errors (`-file-line-error`), `! …` errors with
 the line of the following `l.<n>`, `unknown_value_key`; warnings `undefined_reference`,
@@ -803,7 +810,8 @@ heuristic); `.blg` of biber (`ERROR -`, `WARN -`) and BibTeX (`Warning--…`, `�
 A character no font can print is `missing_character`, recognised in LaTeX's `Unicode character …
 (U+…)` error, the CJK fonts' `Package orange-cjk Error: No glyph for character <plane>/<code>` and
 `Font C70/…/<plane>=… not loadable` errors (a whole plane, no single character), and **every**
-`Missing character: There is no … in font …` line, including lines ending in `.` or `!`.
+`Missing character: There is no … in font …` line, including lines ending in `.` or `!`. The message
+must start the line (after `! ` or `<file>:<line>: `), so the same words quoted from the paper do not count.
 In all engines and languages, a lost character fails the build and `compile_build` removes
 `build/main.pdf` so the incomplete PDF cannot be opened by mistake. The parser ignores `nullfont`
 and invisible characters (control and format characters, spaces and variation selectors U+FE00–FE0F).
@@ -812,11 +820,13 @@ It reports a known character once across fonts and an unknown character once per
 
 `build._place_character` uses the section file and line named in the log when available. Otherwise
 the first match in `_printed_texts` (including units from `orange-values.tex`) gives the file and,
-for a section, its line. If there is no match, the log's location is kept. XeTeX's lost-character
-line has no location, so the first occurrence Orange names may differ from the one that failed.
-The key is the character and its code point (`喆 (U+5586)`), the plane's range for a font-plane
-error or just the code point for a surrogate or a value above U+10FFFF.
-For both `missing_character` and `cjk_support_missing` (§5), the writing report
+for a section, its line. If there is no match, the log's location is kept. Unless
+`\tracinglostchars=3` adds one, XeTeX's lost-character line has no location, so the first occurrence
+Orange names may differ from the one that failed. The key is the character and its code point
+(`喆 (U+5586)`), or just the code point for a surrogate or a value above U+10FFFF. A font-plane error
+names no character: the key lists up to five of that place in the plane, those outside GB 2312 if there
+are any (the simplified font prints GB 2312 but for ― and ・), else the plane's range.
+For `missing_character`, `missing_characters_truncated` and `cjk_support_missing` (§5), the writing report
 (`writing_report.py`) prints the localized `papers.build.<code>` message.
 
 ## 7. AI-use ledger, disclosure, figures

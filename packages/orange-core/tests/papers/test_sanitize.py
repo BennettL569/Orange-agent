@@ -402,3 +402,69 @@ def test_scanner_views() -> None:
     assert "b" in view and "f" in view and "v" not in view.split("\\end")[0].split("verbatim}")[-1]
     assert [name for _, name in control_words("\\gdef@x \\ab")] == ["gdef", "ab"]
     assert [name for _, name in control_words("\\gdef@x", at_letter=True)] == ["gdef@x"]
+
+
+@pytest.mark.parametrize(
+    ("text", "code", "token"),
+    [
+        ("\\renewcommand{\\CJKsymbol}[1]{}", "redefines_protected", "\\CJKsymbol"),
+        ("\\renewcommand*\\CJKsymbol[1]{}", "redefines_protected", "\\CJKsymbol"),
+        ("\\newcommand{\\CJKpunctsymbol}[1]{}", "redefines_protected", "\\CJKpunctsymbol"),
+        ("\\providecommand{\\CJKsymbols}[2]{}", "redefines_protected", "\\CJKsymbols"),
+        ("\\DeclareRobustCommand{\\CJKsymbol}[1]{}", "redefines_protected", "\\CJKsymbol"),
+        ("\\RenewDocumentCommand{\\CJKsymbol}{m}{}", "redefines_protected", "\\CJKsymbol"),
+        ("\\DeclareDocumentCommand{\\CJKpunctsymbol}{m}{}", "redefines_protected", "\\CJKpunctsymbol"),
+        ("\\renewcommand{\\CJKbold}{}", "redefines_protected", "\\CJKbold"),
+        ("\\renewcommand{\\CJKnormal}{}", "redefines_protected", "\\CJKnormal"),
+        ("\\renewcommand{\\CJKboldshift}{0pt}", "redefines_protected", "\\CJKboldshift"),
+        ("\\renewcommand{\\Unicode}[2]{}", "redefines_protected", "\\Unicode"),
+        ("\\renewcommand{\\PackageError}[3]{}", "redefines_protected", "\\PackageError"),
+        ("\\renewcommand{\\fontfamily}[1]{}", "redefines_protected", "\\fontfamily"),
+        ("\\renewcommand{\\selectfont}{}", "redefines_protected", "\\selectfont"),
+        ("\\renewcommand{\\symbol}[1]{}", "redefines_protected", "\\symbol"),
+        ("\\renewcommand{\\ifmmode}{\\iffalse}", "redefines_protected", "\\ifmmode"),
+        ("\\renewcommand{\\iffontchar}{\\iftrue}", "redefines_protected", "\\iffontchar"),
+        ("\\def\\CJKsymbol#1{}", "forbidden_command", "\\def"),
+        ("\\let\\CJKsymbol\\relax", "forbidden_command", "\\let"),
+        ("\\csname CJKsymbol\\endcsname", "forbidden_command", "\\csname"),
+        ("\\CJKcaption{/tmp/secret}", "forbidden_command", "\\CJKcaption"),
+        ("\\CJKaddEncHook{UTF8}{x}", "forbidden_command", "\\CJKaddEncHook"),
+        ("\\CJKfontenc{UTF8}{}", "forbidden_command", "\\CJKfontenc"),
+        ("\\CJKenc{GB}", "forbidden_command", "\\CJKenc"),
+        ("\\CJKencfamily{UTF8}{bsmi}", "forbidden_command", "\\CJKencfamily"),
+        ("\\CJKencshape{UTF8}{bsmi}", "forbidden_command", "\\CJKencshape"),
+        ("\\CJKshape{bsmi}", "forbidden_command", "\\CJKshape"),
+        ("\\CJKchar[GB]{161}{161}", "forbidden_command", "\\CJKchar"),
+        ("\\CJKhdef{m/n/55/134}{}", "forbidden_command", "\\CJKhdef"),
+        ("\\CJKhlet{a}{b}", "forbidden_command", "\\CJKhlet"),
+        ("\\CJKvdef{m/n/55/134}{}", "forbidden_command", "\\CJKvdef"),
+        ("\\CJKvlet{a}{b}", "forbidden_command", "\\CJKvlet"),
+        ("\\CJKverbatim", "forbidden_command", "\\CJKverbatim"),
+        ("\\CJKbibliography{secret}", "forbidden_command", "\\CJKbibliography"),
+        ("\\CJKinput{secret}", "forbidden_command", "\\CJKinput"),
+        ("\\CJKinclude{secret}", "forbidden_command", "\\CJKinclude"),
+        ("\\AddToHook{enddocument}{x}", "forbidden_command", "\\AddToHook"),
+        ("\\RemoveFromHook{enddocument}[orange-cjk]", "forbidden_command", "\\RemoveFromHook"),
+        ("\\DeclareHookRule{enddocument}{a}{before}{b}", "forbidden_command", "\\DeclareHookRule"),
+        ("\\begin{CJK}{UTF8}{gbsn}x\\end{CJK}", "environment_not_allowed", "CJK"),
+        ("\\renewenvironment{CJK}[2]{}{}", "environment_not_allowed", "CJK"),
+    ],
+)
+def test_cjk_macros_cannot_be_redefined_or_abused(text: str, code: str, token: str) -> None:
+    found = codes(text)
+    assert (code, token) in found, found
+
+
+def test_a_template_with_its_own_cjk_support_may_allow_its_environment() -> None:
+    text = "\\begin{CJK*}{UTF8}{gbsn}中文\\end{CJK*}"
+    assert sanitize_text(text, file="s.tex", environments=["CJK*"]) == []
+
+
+def test_legitimate_ctex_xecjk_commands_stay_allowed() -> None:
+    text = (
+        "{\\CJKfamily{zhkai}楷体}\\CJKglue 正文 "
+        "\\renewcommand{\\CJKglue}{\\hskip 0pt plus 0.08\\baselineskip} "
+        "\\CJKspace \\CJKnospace \\CJKunderline{下划线} \\songti \\heiti"
+    )
+    assert codes(text) == []
+
