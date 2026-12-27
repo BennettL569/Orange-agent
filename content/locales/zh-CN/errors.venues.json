@@ -10,5 +10,13 @@
   "errors.venues.offline": "下载已关闭：文献联网访问设为关闭，或 Orange 正在演示模式下运行。",
   "errors.venues.download_failed": "无法下载或读取该分级目录。",
   "errors.venues.imports_busy": "另一个 Orange 进程正在修改排名列表，本次没有做任何改动，请稍后再试。",
-  "errors.venues.host_refused": "下载被重定向到一个事先未列出的主机。Orange 没有访问该主机，也没有下载任何内容。"
+  "errors.venues.host_refused": "下载被重定向到一个事先未列出的主机。Orange 没有访问该主机，也没有下载任何内容。",
+  "errors.venues.ccf_site_refused": "CCF 网站拒绝自动下载，公开数据也没能下载。没有做任何改动。要使用官方目录：1. 在浏览器中打开 {url}，保存目录的 PDF；2. 运行“orange venue download ccf --file PDF 文件”，或在“设置 → 分级名单”中点击“使用我下载的 PDF”。",
+  "errors.venues.ccf_file_rejected": "{reason}没有导入任何内容。需要的是 CCF 官方推荐目录第七版（2026）：在浏览器中打开 {url}，保存原始 PDF（不要把网页打印成 PDF），再选择该文件。",
+  "errors.venues.ccf_file_rejected.reason.too_large": "文件超过 10 MB。",
+  "errors.venues.ccf_file_rejected.reason.not_pdf": "该文件不是 PDF。",
+  "errors.venues.ccf_file_rejected.reason.encrypted": "该 PDF 有密码保护。",
+  "errors.venues.ccf_file_rejected.reason.unreadable": "该 PDF 已损坏，无法读取。",
+  "errors.venues.ccf_file_rejected.reason.unknown_edition": "该 PDF 没有写明是哪一版 CCF 目录。",
+  "errors.venues.ccf_file_rejected.reason.not_ccf_list": "无法把该 PDF 识别为 CCF 推荐目录。"
 }

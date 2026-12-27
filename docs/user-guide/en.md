@@ -699,6 +699,7 @@ contacts. Nothing about your project is sent.
 
 ```sh
 orange venue download ccf      # official CCF list (www.ccf.org.cn), ISSNs from api.openalex.org, ccfddl.com
+orange venue download ccf --file ~/Downloads/ccf.pdf  # the official list from a PDF you saved from the CCF site (read on this computer)
 orange venue download doaj     # DOAJ journal list (doaj.org and its file store doaj-live-journal-csv.s3.amazonaws.com, about 25 MB; CC BY-SA 4.0)
 orange init my-project --download-ccf                 # the same CCF download, as an init step
 orange venue facts "Journal of Computational Physics" # OpenAlex facts (CC0): publisher, OA, APC, h-index
@@ -715,6 +716,18 @@ list does not confirm. When the CCF publishes a new edition, the list is stored 
 refuse downloads; `venue facts` then answers from the cache only. Data from these sources is shown
 with every attribution it needs (a CCF list: the official list and ccf-deadlines MIT; DOAJ CC BY-SA
 4.0; OpenAlex CC0).
+
+The CCF site often refuses automatic downloads. Orange then says plainly that the official list was
+**not** used and saves the open data instead, which may differ from the official tiers. To use the
+official list: 1. open the CCF page (https://www.ccf.org.cn/Academic_Evaluation/By_category/) in your
+browser and save the PDF of the list; 2. load it with `orange venue download ccf --file PDF`, or in
+**Settings → Ranking lists** with **Use a PDF I downloaded**. The PDF is read on this computer;
+www.ccf.org.cn is never contacted, and the file option works without network for the list itself
+(then without new ISSNs from OpenAlex). A file that is not the CCF list is refused, and an official
+list already saved is never overwritten by a failed download. The official list also replaces
+matching entries of a CSV you imported for the same CCF edition (their ISSN and short name are kept);
+entries it does not contain stay, marked unconfirmed. Loading the same PDF again keeps the ISSNs
+already stored, even without network.
 
 **Marks on venues and verdicts.** Profile data has expiry dates (acceptance rates, review criteria,
 AI-use policy …). `orange venue list`/`show`, `orange point show` and the web board mark it, and

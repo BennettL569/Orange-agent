@@ -84,6 +84,7 @@ const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   getVenues: (c) => c.getVenues('w1', 'en'),
   listRankLists: (c) => c.listRankLists('en'),
   importRankList: (c) => c.importRankList({ content_base64: 'bmFtZQo=', filename: 'list.csv', edition: 'JCR 2025', workspace: 'w1' }, 'en'),
+  importCcfFile: (c) => c.importCcfFile('JVBERi0=', 'w1', 'en'),
   removeRankList: (c) => c.removeRankList('jcr-jcr-2025', 'en'),
   lookupRanks: (c) => c.lookupRanks('0021-9991', ['jcr', 'ccf'], 'en'),
   downloadRankList: (c) => c.downloadRankList('ccf', 'w1', 'en'),

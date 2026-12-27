@@ -19,6 +19,7 @@ check (§5.8).
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Iterable
 from enum import StrEnum
 from pathlib import Path
@@ -819,7 +820,7 @@ def _warning_lines(state: AppState, warnings: list[Any], seen: set[tuple[Any, ..
         if w.get("row") is not None:
             continue
         text = str(w.get("message") or w.get("code") or "")
-        if w.get("code") == "jcr_year_warning":
+        if w.get("code") in ("jcr_year_warning", "ccf_official_unavailable", "ccf_official_kept"):
             state.text("")
             state.text("⚠ " + text, style="bold yellow")
             state.text("")
@@ -1073,34 +1074,73 @@ def _download_attributions(
 
 @venue_app.command("download", cls=LocalizedCommand)
 @cli_command
-def venue_download(ctx: typer.Context, source: Annotated[DownloadSource, typer.Argument()]) -> None:
+def venue_download(
+    ctx: typer.Context,
+    source: Annotated[DownloadSource, typer.Argument()],
+    file: Annotated[Path | None, typer.Option("--file", "-f")] = None,
+) -> None:
     """Download an open list on this machine (``POST /venues/downloads/{ccf|doaj}``): the CCF list (the
     official PDF from www.ccf.org.cn, with ISSNs from OpenAlex and dblp keys / CORE ranks from
     ccf-deadlines) or the DOAJ journal list. Only the named hosts are contacted; nothing about the
-    project is sent. A project whose literature access is off refuses (``venues.offline``)."""
+    project is sent. A project whose literature access is off refuses (``venues.offline``).
+    ``--file PATH`` (ccf only) instead reads the official list from a PDF the user saved from the CCF
+    site (``POST /venues/imports/ccf``); the PDF is read on this machine and www.ccf.org.cn is never
+    contacted."""
     state = get_state(ctx)
     which = source.value
-    state.note(msg("cli.venue.download.hosts", hosts=", ".join(download_hosts(which))))
+    if file is not None and which != "ccf":
+        raise CliError(
+            "cli.venue.download.file_only_ccf", "--file works only with ccf", exit_code=2
+        )
     client = state.client()
-    data = _in_workspace(
-        state, lambda ws: client.download_venue_list(which, workspace=ws, locale=state.locale)
-    )
+    if file is not None:
+        from orange_core.venues.ccf import CCF_LANDING_URL, MAX_PDF_BYTES
+
+        path = file.expanduser().resolve()
+        if not path.is_file():
+            raise CliError("cli.venue.import.no_file", f"{path} is not a file", details={"path": str(path)})
+        if path.stat().st_size > MAX_PDF_BYTES:
+            raise CliError(
+                "venues.ccf_file_rejected",
+                "the PDF is larger than the import limit",
+                details={"reason": "too_large", "url": CCF_LANDING_URL},
+            )
+        hosts = tuple(h for h in download_hosts("ccf") if h != "www.ccf.org.cn")
+        state.note(msg("cli.venue.download.file_note", file=str(path), hosts=", ".join(hosts)))
+        content = base64.b64encode(path.read_bytes()).decode("ascii")
+        data = _in_workspace(
+            state, lambda ws: client.import_ccf_file(content, workspace=ws, locale=state.locale)
+        )
+    else:
+        state.note(msg("cli.venue.download.hosts", hosts=", ".join(download_hosts(which))))
+        data = _in_workspace(
+            state, lambda ws: client.download_venue_list(which, workspace=ws, locale=state.locale)
+        )
     results = _results(data)
     report = data.get("report") if isinstance(data, dict) and isinstance(data.get("report"), dict) else None
     attributions = _download_attributions(which, results, report)
+    # open data reused from this computer (a kept official list, merged ISSNs) needs its attribution too
+    written = {(r.get("system"), r.get("edition")) for r in results}
+    reused = [i for i in _lists(data) if (i.get("system"), i.get("edition")) in written]
+    for line in _list_attribution_lines(reused):
+        if line not in attributions:
+            attributions.append(line)
 
     def show() -> None:
         seen: set[tuple[Any, ...]] = set()
         for result in results:
-            state.text(
-                msg(
-                    "cli.venue.download.done",
-                    count=int(result.get("count") or 0),
-                    system=_system_label(result.get("system")),
-                    edition=render.s(result.get("edition")),
-                ),
-                style="green",
-            )
+            count = int(result.get("count") or 0)
+            total = int(result.get("total") or 0)
+            if not (count == 0 and total > 0):  # a kept list was not written again
+                state.text(
+                    msg(
+                        "cli.venue.download.done",
+                        count=count,
+                        system=_system_label(result.get("system")),
+                        edition=render.s(result.get("edition")),
+                    ),
+                    style="green",
+                )
             _warning_lines(state, result.get("warnings") or [], seen)
         if report is not None:
             state.text(_report_line(report))

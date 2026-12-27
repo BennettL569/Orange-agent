@@ -256,6 +256,18 @@ export const useDownloadRankList = (ws: WorkspaceId) => {
   });
 };
 
+/** Import the official CCF list from a PDF the user saved from the CCF site (read on this machine;
+ * works without network for the list itself). */
+export const useImportCcfFile = (ws: WorkspaceId) => {
+  const client = useClient();
+  const { locale } = useIntl();
+  const changed = useRankListsChanged(ws);
+  return useMutation({
+    mutationFn: (contentBase64: string) => client.importCcfFile(contentBase64, ws, locale),
+    onSettled: changed,
+  });
+};
+
 /** App-level settings (`~/.orange/config.toml`, without secrets). */
 export const useAppConfig = () => {
   const client = useClient();

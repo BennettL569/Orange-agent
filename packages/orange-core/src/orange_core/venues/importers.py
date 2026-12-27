@@ -3,7 +3,8 @@
 Records live in ``~/.orange/venues/imports/<system>-<edition>.jsonl`` — one :class:`RankRecord` per
 line, each carrying ``source``, ``edition``, ``retrieved_at`` and ``license``. A file may hold records
 from several sources (e.g. CCF journals from OpenAlex and CCF conferences from ccf-deadlines); a
-re-import replaces only the records of the same ``source``.
+re-import replaces only the records of the same ``source`` — except an official CCF list, which
+replaces its whole edition (:mod:`orange_core.venues.ccf`).
 
 Importers:
 
@@ -33,7 +34,7 @@ import os
 import re
 import tempfile
 import unicodedata
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -244,7 +245,12 @@ def write_records(records: Sequence[RankRecord], *, home: Path | None = None) ->
         return _write_records(records, home)
 
 
-def _write_records(records: Sequence[RankRecord], home: Path | None) -> list[ImportResult]:
+def _write_records(
+    records: Sequence[RankRecord],
+    home: Path | None,
+    *,
+    replace_all: Collection[tuple[str, str]] = (),
+) -> list[ImportResult]:
     groups: dict[tuple[str, str], list[RankRecord]] = {}
     for rec in records:
         groups.setdefault((rec.system, rec.edition), []).append(rec)
@@ -253,7 +259,9 @@ def _write_records(records: Sequence[RankRecord], home: Path | None) -> list[Imp
         path = _file_for(system, edition, home)
         sources = sorted({r.source for r in recs})
         existing = read_records(path)
-        kept = [r for r in existing if r.source not in sources]
+        kept = (
+            [] if (system, edition) in replace_all else [r for r in existing if r.source not in sources]
+        )
         merged = [*kept, *recs]
         _atomic_write(path, (r.model_dump_json(exclude_defaults=False) for r in merged))
         licenses = sorted({r.license for r in recs if r.license})

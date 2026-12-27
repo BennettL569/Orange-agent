@@ -110,6 +110,7 @@ Only on an explicit user action, never at start-up or in a background job:
 | Source | Command / route | Hosts | Licence, attribution |
 |---|---|---|---|
 | Official CCF list (PDF, 7th edition) | `orange venue download ccf`, `orange init --download-ccf`, Settings button, `POST /venues/downloads/ccf` | www.ccf.org.cn | not redistributed (`venues.attribution.ccf_official`) |
+| Official CCF list from a PDF the user saved | `orange venue download ccf --file PATH`, Settings → Ranking lists → "Use a PDF I downloaded", `POST /venues/imports/ccf` | none for the list itself (open-data enrichment as below; skipped offline) | not redistributed (`venues.attribution.ccf_official`) |
 | CCF journals with ISSNs | same download, only when OpenAlex is enabled (app `[apis]` and the project's `literature.sources`) | api.openalex.org | CC0 (`venues.attribution.openalex`) |
 | CCF conferences, dblp keys, CORE ranks | same download | ccfddl.com | MIT (`venues.attribution.ccfddl`) |
 | DOAJ journal list | `orange venue download doaj`, Settings button, `POST /venues/downloads/doaj` | doaj.org, which redirects to doaj-live-journal-csv.s3.amazonaws.com (`DOAJ_CSV_URL`, ~25 MB, size-capped stream) | CC BY-SA 4.0 (`venues.attribution.doaj`) |
@@ -122,14 +123,47 @@ conferences A/B/C 58/132/196, 681 entries; each of the 60 sections is numbered 1
 title page and the first rows of one journal and one conference table) that the parser must turn into
 exactly the recorded entries. A different PDF is a warning (`ccf_pdf_changed`), not an error. The
 official PDF wins over the open sources (`ccf.reconcile`): tier conflicts are reported, open-only
-entries are kept and marked `unconfirmed`. If the official step fails, the open sources are written
-with `ccf_official_unavailable`.
+entries are kept and marked `unconfirmed`. Matching is by dblp key, then abbreviation, then name; the
+dblp key counts only within one kind (the conference `www` is not the journal World Wide Web), and a key
+shared by differently named official entries (CCS and AsiaCCS both point to `conf/ccs`) is not used.
+The official list also replaces matching entries of a CSV the user imported for the same CCF edition;
+entries it does not contain stay, marked unconfirmed. When a list is stored again while some open
+source of the previous one is not fetched (network off, a source down or disabled), ISSNs, short names,
+`enriched_from` and licence parts are carried over from the stored official records (`ccf._carry_over`),
+never the tier. www.ccf.org.cn answers automated requests with a refusal
+(HTTP 401/403/405/412/429, or an HTML challenge page instead of the PDF): that is `CcfSiteRefused`,
+and Orange never works around the site's bot protection. If the open sources fail too (or return no
+records), the download raises it (502 `venues.ccf_site_refused`, `details.url` is the landing page);
+otherwise the open sources are written with `ccf_official_unavailable` — `params.cause` is `refused`
+for a site refusal and `other` for any other failure, with `reason` and the landing `url`. An official
+list of that edition already on this computer is kept untouched instead (`ccf_official_kept`): its
+data file and report are not rewritten, its result reports count 0 with the stored date, and CORE
+ranks are still refreshed.
 
 Edition: the landing page's newest "第N版 … 目录" link names the edition; the year comes from the
 link text or the PDF's title page (`ccf.official_edition`: `7th-2026` for the pinned file, `8th-2027`,
 `8th` without a year). A list whose edition cannot be derived is refused (`unknown_edition`) rather
 than stored under the 7th edition's label; an edition other than `CCF_EDITION` adds
 `venues.import.ccf_new_edition` and its own report (`ccf-<edition>.report.json`).
+
+From a file (`ccf.import_ccf_file`, `POST /venues/imports/ccf`): a PDF the user saved from the CCF
+site, uploaded as base64 — no path and no file name are accepted. Limits: `MAX_PDF_BYTES` (10 MiB)
+and `MAX_PDF_PAGES` (200; the official file has 72). A file that is not usable as the list is 422
+`venues.ccf_file_rejected` with `details.reason` — `too_large`, `not_pdf`, `encrypted`, `unreadable`,
+`unknown_edition`, `not_ccf_list` (a changed layout or too many pages) — and nothing is written; the
+error never carries pypdf's text, the file name or any file content. The pinned file is accepted as
+the official 7th edition (source `CCF7_PDF_URL`); any other file gets the source
+`pdf:sha256-<first 12 hex of its SHA-256>`, and every official record carries the note
+`extra.user_file = true` and `extra.pdf_sha256` (`report.user_file`). The edition comes from the
+title-page year (`official_edition(None, year, pinned_file=…)`): 2026 → `7th-2026` (a changed file
+adds `ccf_pdf_changed`); another year → its own list with `ccf_file_edition` and no enrichment, since
+the open data describes the 7th edition. An official list replaces everything stored for that CCF
+edition (`importers._write_records(..., replace_all={("ccf", edition)})` under one `imports_lock`):
+open entries already on this computer that were not fetched again are reconciled into it first, so
+their ISSNs and short names survive, and unmatched ones stay, marked `unconfirmed`. Network rule:
+www.ccf.org.cn is never contacted; with the network off (demo mode or `external_search = off`,
+`client=None`) the list is stored without new ISSNs (`ccf_enrichment_skipped`), and a failing
+enrichment stores it anyway with `ccf_enrichment_unavailable`.
 
 Hosts: every request of a download, redirects included, goes through `venues.fetch.fetch`, which
 follows redirects itself and refuses a host outside the download's list before anything is sent (502
@@ -139,7 +173,9 @@ writes run in a worker thread (`asyncio.to_thread`), so a download never blocks 
 
 Privacy: the routes refuse downloads in demo mode and when the project's
 `literature.external_search` is `off` (409 `venues.offline`); `venue facts` then reads the literature
-cache only. Requests carry the literature User-Agent; the polite-pool `mailto` is added only for
+cache only. The CCF file route (`POST /venues/imports/ccf`) is allowed in both cases: offline it
+stores the list without new ISSNs (`ccf_enrichment_skipped`). Requests carry the literature
+User-Agent; the polite-pool `mailto` is added only for
 api.openalex.org and api.crossref.org (`fetch.headers_for`), never for the CCF site, ccfddl.com, doaj.org
 or a redirect target. Nothing about the project is sent. Tests inject an `httpx.MockTransport` through
 `state.extras["venues.http_transport"]`; no test touches the network.

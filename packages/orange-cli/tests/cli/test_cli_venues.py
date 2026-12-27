@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -12,6 +13,7 @@ import pytest
 from orange_cli import sdk
 from orange_cli.testing import FakeServer, make_workspace, run_cli
 from orange_core.i18n import t
+from orange_core.venues import ccf
 
 LOCALES = ["en", "zh-CN"]
 
@@ -631,6 +633,196 @@ def test_venue_download_doaj_and_refusal(server: FakeServer) -> None:
     result = run_cli(["venue", "download", "doaj"])
     assert result.exit_code == 1 and _flat(t("errors.venues.offline", "en")) in _flat(result.output)
     assert run_cli(["venue", "download", "everything"]).exit_code == 2
+
+
+# ============================================================================================
+# venue download ccf --file (a PDF the user saved from the CCF site)
+# ============================================================================================
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_venue_download_ccf_file_sends_the_pdf(server: FakeServer, tmp_path: Path, lang: str) -> None:
+    pdf = tmp_path / "ccf.pdf"
+    pdf.write_bytes(b"%PDF-1.4 synthetic")
+    warning = {"code": "ccf_from_file", "row": None, "message": "Read from the PDF you provided."}
+    results = [
+        _import_result(system="ccf", edition="7th-2026", count=1, total=1, skipped=0, warnings=[warning])
+    ]
+    report = {
+        "official": True,
+        "user_file": True,
+        "counts": {"conference-A": 1},
+        "matched": 0,
+        "tier_conflicts": [],
+        "unconfirmed": [],
+        "hosts": [],
+    }
+    items = [
+        {"key": "ccf-7th-2026", "system": "ccf", "edition": "7th-2026", "attributions": ["ccf_official"]}
+    ]
+    route = server.json(
+        "POST", "/venues/imports/ccf", {"results": results, "report": report, "items": items}, status=201
+    )
+    download = server.route("POST", "/venues/downloads/ccf")
+    result = run_cli(["venue", "download", "ccf", "--file", str(pdf), "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(route) == {
+        "content_base64": base64.b64encode(b"%PDF-1.4 synthetic").decode("ascii"),
+        "workspace": server.ws,
+    }
+    assert route.calls.last.request.url.params["locale"] == lang
+    assert not download.called  # the file never goes through the download route
+    out = _flat(result.output)
+    hosts = "api.openalex.org, ccfddl.com"  # www.ccf.org.cn is never contacted
+    assert _flat(t("cli.venue.download.file_note", lang, file=str(pdf.resolve()), hosts=hosts)) in out
+    ccf_label = t("venues.system.ccf", lang)
+    assert _flat(t("cli.venue.download.done", lang, count=1, system=ccf_label, edition="7th-2026")) in out
+    assert _flat(t("venues.attribution.ccf_official", lang)) in out
+    assert run_cli(["venue", "download", "ccf", "-f", str(pdf)]).exit_code == 0  # short option
+    data = json.loads(run_cli(["--json", "venue", "download", "ccf", "--file", str(pdf)]).stdout)
+    assert data["report"]["user_file"] is True
+
+
+def test_venue_download_ccf_file_missing(server: FakeServer, tmp_path: Path) -> None:
+    route = server.route("POST", "/venues/imports/ccf")
+    missing = tmp_path / "nope.pdf"
+    result = run_cli(["venue", "download", "ccf", "--file", str(missing)])
+    assert result.exit_code == 1 and not route.called
+    path = str(missing.resolve())
+    assert _flat(t("errors.cli.venue.import.no_file", "en", path=path)) in _flat(result.output)
+
+
+def test_venue_download_ccf_file_too_large(server: FakeServer, tmp_path: Path) -> None:
+    from orange_core.venues.ccf import MAX_PDF_BYTES
+
+    big = tmp_path / "big.pdf"
+    with open(big, "wb") as fh:  # a sparse file: the size is checked before anything is read
+        fh.truncate(MAX_PDF_BYTES + 1)
+    route = server.route("POST", "/venues/imports/ccf")
+    result = run_cli(["venue", "download", "ccf", "--file", str(big)])
+    assert result.exit_code == 1 and not route.called
+    out = _flat(result.output)
+    assert _flat(t("errors.venues.ccf_file_rejected.reason.too_large", "en")) in out
+    assert ccf.CCF_LANDING_URL in out
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_venue_download_file_only_ccf(server: FakeServer, tmp_path: Path, lang: str) -> None:
+    pdf = tmp_path / "list.pdf"
+    pdf.write_bytes(b"%PDF-1.4 synthetic")
+    result = run_cli(["venue", "download", "doaj", "--file", str(pdf), "--lang", lang])
+    assert result.exit_code == 2
+    assert _flat(t("errors.cli.venue.download.file_only_ccf", lang)) in _flat(result.output)
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_venue_download_ccf_file_rejected_by_the_server(
+    server: FakeServer, tmp_path: Path, lang: str
+) -> None:
+    pdf = tmp_path / "page.pdf"
+    pdf.write_bytes(b"%PDF-1.4 not the list")
+    server.error(
+        "POST",
+        "/venues/imports/ccf",
+        "venues.ccf_file_rejected",
+        422,
+        "the CCF PDF was rejected (not_ccf_list)",
+        reason="not_ccf_list",
+        url=ccf.CCF_LANDING_URL,
+        expected_edition="7th-2026",
+    )
+    result = run_cli(["venue", "download", "ccf", "--file", str(pdf), "--lang", lang])
+    assert result.exit_code == 1
+    out = _flat(result.output)
+    assert _flat(t("errors.venues.ccf_file_rejected.reason.not_ccf_list", lang)) in out
+    assert ccf.CCF_LANDING_URL in out
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_venue_download_refused_prints_the_way_out(server: FakeServer, lang: str) -> None:
+    warning = {
+        "code": "ccf_official_unavailable",
+        "row": None,
+        "message": t(
+            "venues.import.ccf_official_unavailable",
+            lang,
+            cause="refused",
+            reason="HTTP 403",
+            url=ccf.CCF_LANDING_URL,
+        ),
+    }
+    results = [_import_result(system="ccf", edition="7th-2026", count=2, total=2, skipped=0, warnings=[warning])]
+    report = {
+        "official": False,
+        "counts": {},
+        "matched": 0,
+        "tier_conflicts": [],
+        "unconfirmed": [],
+        "hosts": ["www.ccf.org.cn", "api.openalex.org", "ccfddl.com"],
+    }
+    server.json(
+        "POST", "/venues/downloads/ccf", {"results": results, "report": report, "items": []}, status=201
+    )
+    result = run_cli(["venue", "download", "ccf", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    out = _flat(result.output)
+    assert "⚠" in out and _flat(warning["message"]) in out
+    assert ccf.CCF_LANDING_URL in out and "--file" in out
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_venue_download_kept_list_prints_no_saved_line(server: FakeServer, lang: str) -> None:
+    warning = {
+        "code": "ccf_official_kept",
+        "row": None,
+        "message": t(
+            "venues.import.ccf_official_kept",
+            lang,
+            cause="refused",
+            reason="HTTP 403",
+            url=ccf.CCF_LANDING_URL,
+            edition="7th-2026",
+        ),
+    }
+    results = [
+        _import_result(system="ccf", edition="7th-2026", count=0, total=681, skipped=0, warnings=[warning]),
+        _import_result(system="core", edition="ccfddl", count=10, total=10, skipped=0, warnings=[]),
+    ]
+    report = {
+        "official": True,
+        "counts": {"conference-A": 58},
+        "matched": 0,
+        "tier_conflicts": [],
+        "unconfirmed": [],
+        "hosts": [],
+    }
+    items = [
+        {
+            "key": "ccf-7th-2026",
+            "system": "ccf",
+            "edition": "7th-2026",
+            "attributions": ["ccf_official", "openalex", "ccfddl"],
+        },
+        {"key": "core-ccfddl", "system": "core", "edition": "ccfddl", "attributions": ["ccfddl"]},
+    ]
+    server.json(
+        "POST", "/venues/downloads/ccf", {"results": results, "report": report, "items": items}, status=201
+    )
+    result = run_cli(["venue", "download", "ccf", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    out = _flat(result.output)
+    saved_zero = t(
+        "cli.venue.download.done", lang, count=0, system=t("venues.system.ccf", lang), edition="7th-2026"
+    )
+    assert _flat(saved_zero) not in out  # the kept list was not written again
+    assert "⚠" in out and _flat(warning["message"]) in out
+    saved_core = t(
+        "cli.venue.download.done", lang, count=10, system=t("venues.system.core", lang), edition="ccfddl"
+    )
+    assert _flat(saved_core) in out
+    # open data reused from this computer needs its attribution even though hosts is empty
+    assert _flat(t("venues.attribution.openalex", lang)) in out
+    assert out.count(_flat(t("venues.attribution.ccfddl", lang))) == 1
 
 
 @pytest.mark.parametrize("lang", LOCALES)
