@@ -860,6 +860,7 @@
   "cli.run.ledger_count": "已向账本写入 {count} 个指标值。",
   "cli.run.duplicate_of": "同样的文件已经作为运行 {run} 导入过，这次是第二份。",
   "cli.run.renamed": "有一个文件改存为 {path}，因为已经有别的文件用了这个名字。",
+  "cli.run.env_lock_detected": "run.json 没有写明环境锁定文件；在文件夹里找到了 {path}，已记录下来。",
   "cli.run.partial": "来源信息不完整（缺少：{fields}），所以这次运行标记为“不完整”。",
   "cli.run.stored_at": "保存在 {dir}。",
   "cli.run.none": "还没有运行记录。用“orange run import 文件夹”导入一个。",

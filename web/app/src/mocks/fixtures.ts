@@ -1059,7 +1059,7 @@ export const runs: RunSummary[] = [
     backend_id: null,
     backend_host: null,
     provenance: 'partial',
-    missing_provenance: ['contract_sha256', 'git_commit', 'seeds'],
+    missing_provenance: ['git_commit', 'seeds'],
     seeds: {},
     labels: {},
     metrics: { rel_l2: 0.31 },

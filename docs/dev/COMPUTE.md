@@ -88,7 +88,7 @@ written by Orange only. Schema: `schemas/compute/run.schema.json` (generated, se
 | Field | Content |
 |---|---|
 | `schema_version`, `run_id`, `experiment_id`, `point_id`, `origin` (`import` / `executor`), `status` | identity |
-| `provenance.contract_sha256` | hash of the experiment's `contract.yaml` |
+| `provenance.contract_sha256` | hash of the experiment's `contract.yaml`; optional (older and external records); not required |
 | `provenance.git_commit`, `git_dirty`, `git_dirty_sha256` | code commit; whether the tree was dirty; hash of `git diff HEAD` |
 | `provenance.config_sha256`, `env_lock_sha256` (+ `env_lock_path`), `data_manifest_sha256` | config, environment lock, the workspace's `data/MANIFEST.sha256` |
 | `provenance.seeds` | `{name: int}` |
@@ -101,12 +101,20 @@ written by Orange only. Schema: `schemas/compute/run.schema.json` (generated, se
 | `provenance_status`, `missing_provenance` | `complete` / `partial` |
 | `extra` | keys of an imported `run.json` Orange does not know (kept, never interpreted) |
 
-**Provenance completeness.** `PROVENANCE_FIELDS` = contract hash, git commit, git dirty state (clean,
+**Provenance completeness.** `PROVENANCE_FIELDS` = git commit, git dirty state (clean,
 or dirty *with* the diff hash), config hash, env-lock hash, data-manifest hash, seeds, hardware
 (at least one fact about the machine: OS, arch, CPU, CPUs, memory, GPUs, driver or CUDA; `{}` or a
 host name alone does not count), start, end, exit code. A run missing any of them is accepted and marked `partial`; every list
 (CLI, web) shows it. `cost` and `trace_id` are recorded when known but not required: a run on the
 user's own server has no metered cost, and only runs Orange starts have a trace.
+
+The contract hash used to be required. Older events and `run.json` files therefore list
+`contract_sha256` in `missing_provenance`; nothing is rewritten. One shared function,
+`current_provenance(status, missing)` (`orange_core.compute.record`), corrects a stored list **when
+read**: it drops `RETIRED_PROVENANCE_FIELDS` (`contract_sha256`), and a `partial` run left with no
+missing name becomes `complete` (a `partial` run with an empty list stays `partial` — the reason is
+unknown). The `experiments` reducer (`_on_run_imported`) and `ExperimentService.run_record` both call
+it, so lists, the run page, the CLI and every package agree.
 
 ## 4. Backends (`orange_core.compute.backend`)
 
@@ -276,6 +284,28 @@ that keep their name are placed first; a later file whose destination is taken (
 `artifacts/x.txt`, a file `ckpt` next to a folder `artifacts/ckpt/`, names that differ only in case
 or Unicode normalisation, which collide on APFS / NTFS) goes to `artifacts/_renamed/<path>`
 (`_renamed-2/` … if needed) with the warning `renamed:<new path>`.
+
+**Environment lock.** `env_lock_fields` (`orange_core.experiments.importer`, using
+`orange_core.compute.envlock`) adds what the imported files say to what `run.json` records; what
+`run.json` says is never changed, and `run.source.json` stays byte for byte. If `run.json` already
+names a lock — `env_lock_sha256` (even an invalid one, later dropped), an `env_lock` value Orange does
+not understand (e.g. a plain string), or `spec.env_lock` — nothing is detected. If it names only
+`env_lock_path`, the hash of exactly that file is filled in (a string that passes `check_relative_path`
+and exists in the scan; any file name, no pinned check); a path that is not in the folder adds nothing.
+Otherwise Orange looks at files directly in the folder, `env/`, `artifacts/`, `artifacts/env/` (in that
+order): all files named in `LOCK_NAMES` (`uv.lock`, `pixi.lock`, `pylock.toml`, `poetry.lock`,
+`pdm.lock`, `Pipfile.lock`, `conda-lock.yml` / `.yaml`, `Manifest.toml`, `renv.lock`); if there are
+none, the `requirements.txt` files that pass `is_pinned_requirements` (every package pinned to an exact
+`==` / `===` version, or `pkg @` an `http(s)://` URL or a `git+https://` / `git+http://` / `git+ssh://` URL
+ending in `@<40 hex>` with an optional `#…` fragment, schemes case-insensitive; a branch, a relative path,
+`file:` / `git+file:`, `-r` / `-c` / `-e` are not pinned; other `--` options are ignored; read at most 1 MiB,
+UTF-8 with or without a BOM, larger or undecodable is not a lock).
+`environment.yml` / `.yaml` are never detected — they need not pin anything; name them in `run.json`.
+No candidate, or candidates with more than one distinct SHA-256, adds nothing (Orange does not guess;
+the run lists the environment lock as missing). Otherwise the first candidate (folder order, then name)
+is recorded as `env_lock_path` (relative to the run folder, e.g. `artifacts/uv.lock`) and
+`env_lock_sha256`, with the information warning `env_lock_detected:<path>` (CLI dim, web run-import
+warning).
 
 **Duplicates.** `content_sha256` = SHA-256 over the sorted (path, size, SHA-256) of the stored files.
 An import whose fingerprint matches a run that is not void is refused with 409
@@ -554,12 +584,16 @@ selected → 422 `repro.nothing_to_export`.
 **Contents** (`<name>/`):
 
 * `README.md` — what is inside and, per run, the command, the code commit and its dirty state, the environment
-  lock, the contract, the data manifest, seeds and artifacts, with honesty notes (partial provenance, data that
+  lock (the included file and its status: `match`, `differs`, `missing`, `not_recorded`, or `unchecked` when a
+  file was included without a recorded hash), the contract (only when the run or the experiment folder has one),
+  the data manifest, seeds and artifacts, with honesty notes (partial provenance, data that
   changed since the run, files that changed since the import, code snapshots that could not be made). Catalog
   strings in the workspace's agent language.
 * `manifest.json` — `schemas/repro/manifest.schema.json` (`ReproManifest`): scope, per run its provenance,
-  `data_manifest` (`match|differs|not_recorded|no_manifest`), `env_lock` / `contract`
-  (`match|differs|missing|not_recorded`), code (`commit`, `dirty`, `snapshot`: `included|no_repo|missing_commit|
+  `data_manifest` (`match|differs|not_recorded|no_manifest`), `env_lock`
+  (`match|differs|missing|not_recorded`) and `env_lock_file` (the included lock's package path, optional),
+  `contract` (`match|differs|missing|not_recorded`; absent when neither the run nor the experiment folder has
+  one), code (`commit`, `dirty`, `snapshot`: `included|no_repo|missing_commit|
   too_large|excluded|failed|not_recorded`), `files_changed`, artifacts (path, size, SHA-256); the paper's values
   (key, entry, run), figures, tables, the number of datasets, the paper's last build (engine, image digest,
   `sources_sha256`, PDF SHA-256), what was left out and why, and the SHA-256 of every file.
@@ -567,7 +601,12 @@ selected → 422 `repro.nothing_to_export`.
 * `runs/<R>/` — `run.json` byte for byte, `run.source.json`, `cmd.sh`, `metrics.json(l)`, `stdout.log`,
   `stderr.log` when present, and the run's `ledger.jsonl`. **No `artifacts/`** (listed with size and SHA-256 so
   they can be verified). A file whose hash no longer matches `run.json` is copied and flagged (`files_changed`).
-* `experiments/<E>/` — `contract.yaml`, `configs/**` (≤ 500 files, 20 MiB), `env/uv.lock` / `pixi.lock`, and,
+  The copied `run.json` stays byte for byte and may still list `contract_sha256` in `missing_provenance` (an
+  older import); `manifest.json`, `README.md` and the writing package's `evidence/runs.json` show the corrected
+  list (`current_provenance`, §3) — nothing is rewritten.
+* `experiments/<E>/` — `contract.yaml`, `configs/**` (≤ 500 files, 20 MiB), the experiment's own `env/uv.lock` /
+  `env/pixi.lock` / `pixi.lock` (copied **before** the runs, so a run whose lock is the experiment's points at
+  this copy), and,
   when `experiments/<E>/code/` is a git repository that has the run's commit, `code-<commit12>.tar` unless
   `--no-code` (≤ 200 MiB of file contents, checked from `git ls-tree -l` before any file is read; made once per
   experiment and commit, however many runs share it). **Not `git archive`**: it converts files as a checkout
@@ -579,6 +618,26 @@ selected → 422 `repro.nothing_to_export`.
   apply), sorted by path, mtime = the commit's committer time, uid / gid 0 without names, mode 0644 / 0755
   from git, symbolic links as links; submodules and paths with `.` / `..` / `.git` parts are left out. The
   same commit gives the same bytes. The commit must be a hex id (as `run.json` validates).
+* `env/<sha12>/` — the environment lock included for a run (`_Builder.env_lock`), stored once per SHA-256
+  (`env/<first 12 hex>/<file name>`); a lock several runs share is one file, and a run whose lock is the
+  experiment's own points at `experiments/<E>/…` instead. Candidates, in order without repeats: at
+  `env_lock_path` (when it passes `check_relative_path`) the run folder, the imported `artifacts/` name
+  (`destination_name`), the experiment folder and the workspace root; then, when `env_lock_sha256` is recorded,
+  the run's `files` with that hash (sorted by path). Each is read with the usual no-link, inside-workspace,
+  ≤ 5 MiB check (`_hash_copy`); a reason other than `missing` (`link`, `outside_workspace`, `too_large`,
+  `unreadable`, `not_a_file`) is a problem, as is a resolved path under `.orange/`, `data/`, `references/pdf|parsed`
+  or a `.git/` (`script_not_shared` → `not_shared`). A file whose own or resolved name starts with `.` is never
+  included, whatever its hash (`hidden_file`; `.env` holds secrets). A path `check_relative_path` refuses is a
+  problem `runs/<R>: <path>` (control characters and backticks replaced by `?`, cut to 200 characters):
+  `outside_workspace` when it is absolute, starts with `~` or a drive letter, or has a `..` part, else
+  `unreadable`.
+  A readable lock whose hash equals the recorded one is `match`, whatever its name. Without a match among the
+  candidates, a lock already in the package (an experiment's own or another run's) with the recorded hash is
+  `match` too, independent of the order of the runs. Otherwise the first readable candidate that has a known
+  lock name (`is_env_lock_name`) or is a file of the run itself is included: `differs` when a hash was
+  recorded, else `not_recorded` (included but unchecked). So a file outside the run folder is included only
+  when its SHA-256 is the recorded one or its name is a known lock name. Nothing to include: `missing`, and
+  only the **first** problem of the run is listed in `excluded`.
 * `data/` — `MANIFEST.sha256`, `DATASHEET.md` and `datasets.json` (the registry). **Never the data files**
   (licences, size): the manifest says which files a run needs.
 * `paper/` (paper scope) — `paper.toml`, `values.json`, `orange-values.tex`, `build.json`.
@@ -592,8 +651,9 @@ reason `not_shared`. Every
 file is read without following links and must lie inside the workspace (else it is listed in `excluded` with the
 reason; `data/MANIFEST.sha256` and `DATASHEET.md` must lie inside the real `data/` folder, which may be a link to
 another disk). The README gives each reason in the workspace's language (`repro.readme.reason_<code>`).
-Warnings (`provenance_partial`, `data_manifest_differs`, `files_changed`, `code_<snapshot>`,
-`file_excluded`) are returned with the result and printed by the CLI.
+Warnings (`provenance_partial`, `data_manifest_differs`, `files_changed`, `env_lock_differs` (detail: the
+included lock's package path), `env_lock_missing`, `code_<snapshot>`, `file_excluded`) are returned with the
+result and printed by the CLI; the web builds the message key from the code.
 
 **Memory.** The export is a stream: gathering keeps only each member's source (a path to copy, a generator for
 generated text, a code snapshot written to a temporary tar file), its size and its SHA-256 — never its bytes.

@@ -18,7 +18,7 @@
   "compute.provenance.field.git_commit": "git 提交",
   "compute.provenance.field.git_dirty": "未提交的改动",
   "compute.provenance.field.config_sha256": "配置哈希",
-  "compute.provenance.field.env_lock_sha256": "环境锁哈希",
+  "compute.provenance.field.env_lock_sha256": "环境锁定文件哈希",
   "compute.provenance.field.data_manifest_sha256": "数据清单哈希",
   "compute.provenance.field.seeds": "随机种子",
   "compute.provenance.field.hardware": "硬件信息",

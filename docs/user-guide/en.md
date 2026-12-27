@@ -1580,33 +1580,55 @@ What the folder may contain:
 
 | File | Content |
 |---|---|
-| `run.json` | provenance: `git_commit`, `git_dirty` (+ `git_dirty_sha256`), `contract_sha256`, `config_sha256`, `env_lock` (`{path, sha256}`), `data_manifest_sha256`, `seeds` (or `seed`), `hardware`, `started_at`, `ended_at`, `exit_code`, `cost`, `argv`, `labels`; other keys are kept as they are |
+| `run.json` | provenance: `git_commit`, `git_dirty` (+ `git_dirty_sha256`), `config_sha256`, `env_lock` (`{path, sha256}`), `data_manifest_sha256`, `seeds` (or `seed`), `hardware`, `started_at`, `ended_at`, `exit_code`, `cost`, `argv`, `labels`; other keys are kept as they are; `contract_sha256` is accepted but not needed |
 | `metrics.jsonl` | one JSON object per line: `{"name": "bleu", "value": 31.5, "split": "test", "seed": 7, "step": 200}` or `{"step": 200, "loss": 0.31, "acc": 0.92}` |
 | `metrics.json` | final values: `{"acc": 0.93}` or `{"acc": {"value": 0.93, "split": "test"}}` |
 | `stdout.log`, `stderr.log`, `cmd.sh` | logs and the command line |
 | `artifacts/…` and anything else | stored under `artifacts/` |
 
-A small helper for the end of a training script (`seed` and `started` are your own variables;
-times may be ISO strings or Unix seconds):
+A small helper for the end of a training script. Call it in your code's git repository with the run's
+folder; it fills in every field a **complete** run needs (times may be ISO strings or Unix seconds;
+`data/MANIFEST.sha256` is the project's data manifest, see 14.3):
 
 ```python
-import json, platform, subprocess, sys, time
+import hashlib, json, pathlib, platform, shutil, subprocess, sys, time
 
-def write_run_json(seed: int, started: float, exit_code: int = 0) -> None:
-    git = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True).stdout.strip()
-    json.dump({"git_commit": git("rev-parse", "HEAD"), "git_dirty": bool(git("status", "--porcelain")),
-               "seed": seed, "argv": sys.argv, "started_at": started, "ended_at": time.time(),
-               "exit_code": exit_code,
-               "hardware": {"hostname": platform.node(), "os": platform.platform()}},
-              open("run.json", "w"))
+def write_run_json(folder: str, *, seed: int, started: float, config: str, env_lock: str = "uv.lock",
+                   data_manifest: str = "data/MANIFEST.sha256", exit_code: int = 0) -> None:
+    git = lambda *a: subprocess.run(["git", *a], capture_output=True, check=True).stdout
+    sha = lambda data: hashlib.sha256(data).hexdigest()
+    file_sha = lambda path: sha(pathlib.Path(path).read_bytes())
+    dirty = bool(git("status", "--porcelain").strip())
+    out = pathlib.Path(folder)
+    out.mkdir(parents=True, exist_ok=True)
+    shutil.copy(env_lock, out)  # the reproduction package takes the lock file from here
+    record = {
+        "git_commit": git("rev-parse", "HEAD").decode().strip(),
+        "git_dirty": dirty, "git_dirty_sha256": sha(git("diff", "HEAD")) if dirty else None,
+        "config_sha256": file_sha(config),
+        "env_lock": {"path": pathlib.Path(env_lock).name, "sha256": file_sha(env_lock)},
+        "data_manifest_sha256": file_sha(data_manifest),
+        "seed": seed, "argv": sys.argv, "started_at": started, "ended_at": time.time(),
+        "exit_code": exit_code,
+        "hardware": {"hostname": platform.node(), "os": platform.platform()},
+    }
+    (out / "run.json").write_text(json.dumps(record, indent=2))
 ```
 
+- Put your run folders in `.gitignore`, otherwise they count as uncommitted changes. Commit new code files
+  (or at least `git add` them) before the run: `git diff HEAD` does not see files git does not know.
 - The folder is copied into `experiments/E0001-<title>/runs/R0001/`; your original is not changed.
   The metric values go to `results/ledger.jsonl`: one entry per metric (and split / seed), the
   final value from `metrics.json`, otherwise the last value logged. The ledger is only ever
   appended to by Orange; do not edit it by hand.
 - If provenance fields are missing, the import still works and the run is marked **partial**;
   `orange run show` lists what is missing. Complete provenance is what makes a number reproducible.
+  Complete means: commit, clean tree or the hash of the uncommitted changes, config, environment lock,
+  data manifest, seeds, hardware, start and end time, exit code.
+- If `run.json` names no environment lock but the folder holds exactly one (`uv.lock`, `pixi.lock`,
+  `poetry.lock`, `conda-lock.yml`, `Manifest.toml` …, or a `requirements.txt` in which every package is
+  pinned), Orange records it and says so. What `run.json` says is never changed. Name any other file,
+  such as `environment.yml`, in `env_lock` yourself.
 - Your `run.json` is kept unchanged next to Orange's own record, as `run.source.json`. Two files that
   would get the same name (`x.txt` and `artifacts/x.txt`) are both kept: the second goes to
   `artifacts/_renamed/`, and the import says so.
@@ -1743,7 +1765,7 @@ orange repro export --paper W0001 --out ~/Desktop/repro-W0001 --no-code
 ```
 
 A reproduction package is what someone needs to rerun your experiments: per run its `run.json`, command line,
-metrics, logs and ledger values; per experiment its contract, configurations, environment lock and — when the
+metrics, logs and ledger values; per experiment its configurations, environment lock and — when the
 experiment's `code/` is a git repository that has the run's commit — a snapshot of that commit's files as
 stored in git (Orange reads them from git itself and runs none of the repository's filters, so a Git LFS file
 stays a pointer; `--no-code` leaves the snapshot out); the dataset registry with `MANIFEST.sha256` and `DATASHEET.md`; for a paper also its
@@ -1754,6 +1776,8 @@ and `CHECKSUMS.sha256` (`sha256sum -c CHECKSUMS.sha256`) describe and check the 
 
 - With `--paper`, the runs are those whose values the paper uses (`\ov{…}`) plus those behind its figures and
   tables. Void runs are never included.
+- Each run's environment lock is included, whatever its file name, and checked against the SHA-256 the run
+  recorded. The README names the file for each run and says when it differs or was not found.
 - **The data files themselves are not included**, nor large artifacts (checkpoints; they are listed with size and
   SHA-256) or the PDFs of your library: share data where their licence allows and point to them in the README.
 - The package goes to `results/repro/` (not in git) unless you give `--out`; Orange never overwrites an existing

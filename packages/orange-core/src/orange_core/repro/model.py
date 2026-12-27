@@ -65,7 +65,11 @@ class ReproRun(_Model):
     seeds: dict[str, int] | None = None
     data_manifest: Literal["match", "differs", "not_recorded", "no_manifest"]
     env_lock: FileStatus
-    contract: FileStatus
+    env_lock_file: str | None = None
+    """Path in the package of the environment lock included for the run (``env/<sha12>/<name>`` or
+    ``experiments/<E>/...``); ``None`` when no lock was included."""
+    contract: FileStatus | None = None
+    """``None`` (left out of the JSON) when neither the run nor the experiment folder has a contract."""
     code: ReproCode
     files: list[str] = Field(default_factory=list)
     """Files of the run copied into ``runs/<R>/``."""

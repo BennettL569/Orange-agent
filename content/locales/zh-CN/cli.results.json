@@ -116,6 +116,8 @@
   "cli.repro.warning.provenance_partial": "运行 {run} 的来源信息不完整（缺少：{detail}）。",
   "cli.repro.warning.data_manifest_differs": "运行 {run} 记录的数据与当前的 data/MANIFEST.sha256 不一致。",
   "cli.repro.warning.files_changed": "运行 {run} 的文件在导入之后改过：{detail}。",
+  "cli.repro.warning.env_lock_differs": "运行 {run} 的环境锁定文件和它记录的不是同一份（SHA-256 不一致）：{detail}。",
+  "cli.repro.warning.env_lock_missing": "运行 {run} 记录的环境锁定文件不在复现包里：没有找到，或者不能放入。",
   "cli.repro.warning.code_missing_commit": "运行 {run} 没有代码快照：实验仓库里没有它的提交。",
   "cli.repro.warning.code_no_repo": "运行 {run} 没有代码快照：实验的 code/ 文件夹不是 git 仓库。",
   "cli.repro.warning.code_too_large": "运行 {run} 没有代码快照：代码太大。",

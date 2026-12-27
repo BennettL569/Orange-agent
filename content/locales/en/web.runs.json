@@ -118,6 +118,7 @@
   "web.runs.import.warning.data_manifest_differs": "The recorded data manifest differs from the current one.",
   "web.runs.import.warning.no_run_json": "No run.json: provenance is partial.",
   "web.runs.import.warning.renamed": "A file was renamed to {path} to avoid a name collision.",
+  "web.runs.import.warning.env_lock_detected": "run.json names no environment lock; {path} was found in the folder and recorded.",
   "web.runs.import.warning.hardware_keys_dropped": "Some hardware fields were not understood and were left out.",
   "web.runs.import.warning.extra_dropped": "Some extra run.json fields were too large and were left out.",
   "web.runs.import.warning.labels_truncated": "Too many labels; only the first were kept.",

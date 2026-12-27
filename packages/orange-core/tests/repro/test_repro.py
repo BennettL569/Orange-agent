@@ -481,7 +481,8 @@ def test_streaming_matches_in_memory_with_code(
         src = tmp_path / f"with-commit-{seed}"
         src.mkdir()
         (src / "run.json").write_text(
-            json.dumps({"exit_code": 0, "commit": commit, "seed": seed}), encoding="utf-8"
+            json.dumps({"exit_code": 0, "commit": commit, "seed": seed, "contract_sha256": SHA}),
+            encoding="utf-8",
         )
         (src / "metrics.json").write_text(json.dumps({"acc": 0.9}), encoding="utf-8")
         run_ids.append(exp.import_run(src, experiment_id=runs["experiment"]).run.id)
@@ -666,3 +667,389 @@ def test_lazy_files_keys_never_read_content(
     assert "README.md" in pkg.files.keys()
     assert len(pkg.files) == len(pkg.manifest.files)
     assert list(pkg.files) == sorted(pkg.manifest.files)
+
+
+# --- each run's environment lock ------------------------------------------------------------------
+
+
+def _lock_run(
+    workspace: Workspace,
+    tmp_path: Path,
+    name: str,
+    files: dict[str, bytes],
+    run: dict[str, Any],
+    *,
+    experiment_id: str | None = None,
+) -> str:
+    """Import a folder holding ``files`` and ``run.json``; return the new run's id."""
+    src = tmp_path / "lock-src" / name
+    src.mkdir(parents=True)
+    for rel, data in files.items():
+        path = src / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    (src / "run.json").write_text(json.dumps(run), encoding="utf-8")
+    (src / "metrics.json").write_text(json.dumps({"acc": 0.9}), encoding="utf-8")
+    (src / "stdout.log").write_text(f"run {name}\n", encoding="utf-8")
+    return ExperimentService(workspace).import_run(src, title=name, experiment_id=experiment_id).run.id
+
+
+def _exp_dir(workspace: Workspace, rid: str) -> Path:
+    return (workspace.root / ExperimentService(workspace).get_run(rid).dir).parent.parent
+
+
+def test_lock_stored_with_the_run(workspace: Workspace, tmp_path: Path) -> None:
+    lock = b"uv-lock-bytes\n"
+    sha = hashlib.sha256(lock).hexdigest()
+    rid = _lock_run(
+        workspace, tmp_path, "stored", {"uv.lock": lock},
+        {"exit_code": 0, "env_lock": {"path": "uv.lock", "sha256": sha}},
+    )  # fmt: skip
+    pkg = build_repro(workspace, runs=[rid])
+    run = pkg.manifest.runs[0]
+    dest = f"env/{sha[:12]}/uv.lock"
+    assert run.env_lock == "match" and run.env_lock_file == dest
+    files = pkg.all_files()
+    assert files[dest] == lock
+    assert dest in pkg.manifest.files and dest in files["CHECKSUMS.sha256"].decode("utf-8")
+    assert f"`{dest}`" in files["README.md"].decode("utf-8")
+    assert not any(w["code"] in ("env_lock_differs", "env_lock_missing") for w in pkg.warnings)
+
+
+@pytest.mark.parametrize("name", ["conda-lock.yml", "Manifest.toml", "deps.freeze"])
+@pytest.mark.parametrize("absolute", [False, True])
+def test_lock_found_by_hash_only(workspace: Workspace, tmp_path: Path, name: str, absolute: bool) -> None:
+    lock = b"hash-only-lock\n"
+    sha = hashlib.sha256(lock).hexdigest()
+    run: dict[str, Any] = {"exit_code": 0, "env_lock_sha256": sha}
+    if absolute:
+        run["env_lock_path"] = str(tmp_path / "abs" / name)
+    rid = _lock_run(workspace, tmp_path, f"hash-{name}-{absolute}", {name: lock}, run)
+    pkg = build_repro(workspace, runs=[rid])
+    r = pkg.manifest.runs[0]
+    assert r.env_lock == "match" and r.env_lock_file == f"env/{sha[:12]}/{name}"
+    assert pkg.files[r.env_lock_file] == lock
+
+
+@pytest.mark.parametrize("location", ["experiment", "root"])
+def test_lock_found_by_path(workspace: Workspace, tmp_path: Path, location: str) -> None:
+    lock = b"path-lock\n"
+    sha = hashlib.sha256(lock).hexdigest()
+    rid = _lock_run(workspace, tmp_path, f"path-{location}", {}, {"exit_code": 0, "env_lock_path": "poetry.lock"})
+    target = _exp_dir(workspace, rid) if location == "experiment" else workspace.root
+    (target / "poetry.lock").write_bytes(lock)
+    pkg = build_repro(workspace, runs=[rid])
+    r = pkg.manifest.runs[0]
+    assert r.env_lock == "not_recorded" and r.env_lock_file == f"env/{sha[:12]}/poetry.lock"
+    assert pkg.files[r.env_lock_file] == lock
+
+
+def test_two_runs_share_one_lock(workspace: Workspace, tmp_path: Path) -> None:
+    lock = b"shared-lock\n"
+    sha = hashlib.sha256(lock).hexdigest()
+    run = {"exit_code": 0, "env_lock": {"path": "uv.lock", "sha256": sha}}
+    a = _lock_run(workspace, tmp_path, "share-a", {"uv.lock": lock}, run)
+    eid = ExperimentService(workspace).get_run(a).experiment_id
+    b = _lock_run(workspace, tmp_path, "share-b", {"uv.lock": lock}, run, experiment_id=eid)
+    pkg = build_repro(workspace, runs=[a, b])
+    dest = f"env/{sha[:12]}/uv.lock"
+    assert [r.env_lock_file for r in pkg.manifest.runs] == [dest, dest]
+    assert all(r.env_lock == "match" for r in pkg.manifest.runs)
+    assert sum(p.startswith("env/") for p in pkg.files) == 1
+    assert pkg.files[dest] == lock
+
+
+def test_run_lock_equals_experiment_lock(workspace: Workspace, tmp_path: Path) -> None:
+    lock = b"experiment-uv-lock\n"
+    sha = hashlib.sha256(lock).hexdigest()
+    rid = _lock_run(
+        workspace, tmp_path, "exp-lock", {},
+        {"exit_code": 0, "env_lock": {"path": "env/uv.lock", "sha256": sha}},
+    )  # fmt: skip
+    exp_dir = _exp_dir(workspace, rid)
+    (exp_dir / "env").mkdir(parents=True, exist_ok=True)
+    (exp_dir / "env" / "uv.lock").write_bytes(lock)
+    pkg = build_repro(workspace, runs=[rid])
+    r = pkg.manifest.runs[0]
+    eid = r.experiment
+    assert r.env_lock == "match" and r.env_lock_file == f"experiments/{eid}/env/uv.lock"
+    assert not any(p.startswith("env/") for p in pkg.files)
+    assert pkg.files[f"experiments/{eid}/env/uv.lock"] == lock
+
+
+def test_changed_lock_is_included_as_differs(workspace: Workspace, tmp_path: Path) -> None:
+    original = b"original-lock\n"
+    sha = hashlib.sha256(original).hexdigest()
+    rid = _lock_run(
+        workspace, tmp_path, "changed", {"uv.lock": original},
+        {"exit_code": 0, "env_lock": {"path": "uv.lock", "sha256": sha}},
+    )  # fmt: skip
+    run_dir = workspace.root / ExperimentService(workspace).get_run(rid).dir
+    (run_dir / "artifacts" / "uv.lock").write_bytes(b"changed-lock\n")
+    pkg = build_repro(workspace, runs=[rid])
+    r = pkg.manifest.runs[0]
+    changed_sha = hashlib.sha256(b"changed-lock\n").hexdigest()
+    assert r.env_lock == "differs" and r.env_lock_file == f"env/{changed_sha[:12]}/uv.lock"
+    assert pkg.files[r.env_lock_file] == b"changed-lock\n"
+    assert {"code": "env_lock_differs", "run": rid, "detail": r.env_lock_file} in pkg.warnings
+    assert t("repro.readme.status_differs", "en") in pkg.files["README.md"].decode("utf-8")
+
+
+def test_missing_lock_warns(workspace: Workspace, tmp_path: Path) -> None:
+    sha = hashlib.sha256(b"absent\n").hexdigest()
+    rid = _lock_run(
+        workspace, tmp_path, "absent", {},
+        {"exit_code": 0, "env_lock": {"path": "uv.lock", "sha256": sha}},
+    )  # fmt: skip
+    pkg = build_repro(workspace, runs=[rid])
+    r = pkg.manifest.runs[0]
+    assert r.env_lock == "missing" and r.env_lock_file is None
+    assert {"code": "env_lock_missing", "run": rid} in pkg.warnings
+
+
+def test_old_import_path_without_hash_is_unchecked(workspace: Workspace, tmp_path: Path) -> None:
+    lock = b"old-import-lock\n"
+    rid = _lock_run(workspace, tmp_path, "old", {"uv.lock": lock}, {"exit_code": 0})
+    run_dir = workspace.root / ExperimentService(workspace).get_run(rid).dir
+    record = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    record["provenance"]["env_lock_sha256"] = None  # an old import named the path but recorded no hash
+    (run_dir / "run.json").write_text(json.dumps(record), encoding="utf-8")
+    pkg = build_repro(workspace, runs=[rid])
+    r = pkg.manifest.runs[0]
+    sha = hashlib.sha256(lock).hexdigest()
+    assert r.env_lock == "not_recorded" and r.env_lock_file == f"env/{sha[:12]}/uv.lock"
+    assert pkg.files[r.env_lock_file] == lock
+    assert t("repro.readme.status_unchecked", "en") in pkg.files["README.md"].decode("utf-8")
+
+
+@pytest.mark.parametrize(
+    "case", ["dotdot", "absolute", "link", "linked_dir", "orange", "data", "too_large", "notes"]
+)
+def test_lock_refusals(workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    """A named lock that cannot be shared is left out; its bytes are in no package member."""
+    import orange_core.repro.package as package_mod
+
+    dangerous = b"NEVER-IN-PACKAGE\n"
+    run: dict[str, Any] = {"exit_code": 0, "env_lock_sha256": SHA}  # a hash that matches nothing
+    expected: tuple[str, str] | None
+    if case == "dotdot":
+        (tmp_path / "outside.lock").write_bytes(dangerous)
+        run["env_lock_path"] = "../outside.lock"
+        expected = ("runs/{rid}: ../outside.lock", "outside_workspace")
+    elif case == "absolute":
+        (tmp_path / "abs.lock").write_bytes(dangerous)
+        run["env_lock_path"] = str(tmp_path / "abs.lock")
+        expected = ("runs/{rid}: " + str(tmp_path / "abs.lock"), "outside_workspace")
+    elif case == "link":
+        outside = tmp_path / "outside.lock"
+        outside.write_bytes(dangerous)
+        os.symlink(outside, workspace.root / "linked.lock")
+        run["env_lock_path"] = "linked.lock"
+        expected = ("linked.lock", "link")
+    elif case == "linked_dir":
+        outdir = tmp_path / "outdir"
+        outdir.mkdir()
+        (outdir / "uv.lock").write_bytes(dangerous)
+        os.symlink(outdir, workspace.root / "linkeddir")
+        run["env_lock_path"] = "linkeddir/uv.lock"
+        expected = ("linkeddir/uv.lock", "outside_workspace")
+    elif case == "orange":
+        (workspace.root / ".orange").mkdir(exist_ok=True)
+        (workspace.root / ".orange" / "uv.lock").write_bytes(dangerous)
+        run["env_lock_path"] = ".orange/uv.lock"
+        expected = (".orange/uv.lock", "not_shared")
+    elif case == "data":
+        (workspace.root / "data").mkdir(exist_ok=True)
+        (workspace.root / "data" / "uv.lock").write_bytes(dangerous)
+        run["env_lock_path"] = "data/uv.lock"
+        expected = ("data/uv.lock", "not_shared")
+    elif case == "too_large":
+        monkeypatch.setattr(package_mod, "MAX_SMALL_FILE_BYTES", 10)
+        dangerous = b"0123456789ABCDEF"
+        (workspace.root / "big.lock").write_bytes(dangerous)
+        run["env_lock_path"] = "big.lock"
+        expected = ("big.lock", "too_large")
+    else:  # notes.txt: a readable non-lock file is not pulled in; plain missing, nothing excluded
+        (workspace.root / "notes.txt").write_bytes(dangerous)
+        run["env_lock_path"] = "notes.txt"
+        expected = None
+    rid = _lock_run(workspace, tmp_path, f"refuse-{case}", {}, run)
+    pkg = build_repro(workspace, runs=[rid])
+    r = pkg.manifest.runs[0]
+    assert r.env_lock == "missing" and r.env_lock_file is None
+    assert not any(data == dangerous for data in pkg.all_files().values())
+    if expected is None:
+        assert not any(e.item == "notes.txt" for e in pkg.manifest.excluded)
+    else:
+        assert (expected[0].format(rid=rid), expected[1]) in [
+            (e.item, e.reason) for e in pkg.manifest.excluded
+        ]
+
+
+@pytest.mark.parametrize("language", ["en", "zh-CN"])
+@pytest.mark.parametrize(("recorded", "yaml"), [(False, False), (True, False), (False, True)])
+def test_contract_is_optional(
+    workspace: Workspace, tmp_path: Path, language: str, recorded: bool, yaml: bool
+) -> None:
+    workspace.config.locale.agent_language = language  # type: ignore[misc]
+    run: dict[str, Any] = {"exit_code": 0}
+    if recorded:
+        run["contract_sha256"] = SHA
+    rid = _lock_run(workspace, tmp_path, f"contract-{recorded}-{yaml}-{language}", {}, run)
+    if yaml:
+        (_exp_dir(workspace, rid) / "contract.yaml").write_text("goal: x\n", encoding="utf-8")
+    pkg = build_repro(workspace, runs=[rid])
+    r = pkg.manifest.runs[0]
+    readme = pkg.files["README.md"].decode("utf-8")
+    if not recorded and not yaml:
+        assert "contract" not in r.model_dump(mode="json", exclude_none=True)
+        assert "contract" not in readme and "契约" not in readme
+    else:
+        assert r.contract is not None
+        assert t("repro.readme.contract", language) in readme
+
+
+def test_two_exports_with_a_lock_are_byte_identical(workspace: Workspace, tmp_path: Path) -> None:
+    lock = b"identical-lock\n"
+    sha = hashlib.sha256(lock).hexdigest()
+    rid = _lock_run(
+        workspace, tmp_path, "identical", {"uv.lock": lock},
+        {"exit_code": 0, "env_lock": {"path": "uv.lock", "sha256": sha}},
+    )  # fmt: skip
+    d1 = tmp_path / "out1"
+    d1.mkdir()
+    d2 = tmp_path / "out2"
+    d2.mkdir()
+    _, r1 = export_repro(workspace, runs=[rid], out=str(d1), as_zip=True, now=NOW)
+    _, r2 = export_repro(workspace, runs=[rid], out=str(d2), as_zip=True, now=NOW)
+    assert r1.path.read_bytes() == r2.path.read_bytes()
+
+
+def _assert_lock_in_package(pkg: Any, rid: str, dest: str) -> None:
+    r = next(r for r in pkg.manifest.runs if r.id == rid)
+    assert r.env_lock == "match" and r.env_lock_file == dest
+    assert {"code": "env_lock_missing", "run": rid} not in pkg.warnings
+    assert not any(e.item.endswith("uv.lock") for e in pkg.manifest.excluded)
+
+
+@pytest.mark.parametrize("recorded_path", [False, True])
+def test_lock_equal_to_the_experiment_lock_is_match(
+    workspace: Workspace, tmp_path: Path, recorded_path: bool
+) -> None:
+    lock = b"experiment-own-lock\n"
+    sha = hashlib.sha256(lock).hexdigest()
+    run: dict[str, Any] = {"exit_code": 0, "env_lock_sha256": sha}
+    if recorded_path:
+        run["env_lock_path"] = str(tmp_path / "elsewhere" / "uv.lock")
+    rid = _lock_run(workspace, tmp_path, "exp-own", {}, run)
+    exp = _exp_dir(workspace, rid)
+    (exp / "env").mkdir(exist_ok=True)
+    (exp / "env" / "uv.lock").write_bytes(lock)
+    pkg = build_repro(workspace, runs=[rid])
+    dest = f"experiments/{exp.name.split('-')[0]}/env/uv.lock"
+    _assert_lock_in_package(pkg, rid, dest)
+    assert [n for n, data in pkg.all_files().items() if data == lock] == [dest]
+
+
+@pytest.mark.parametrize("holder_first", [False, True])
+def test_lock_held_by_another_run_is_match(
+    workspace: Workspace, tmp_path: Path, holder_first: bool
+) -> None:
+    lock = b"shared-between-runs\n"
+    sha = hashlib.sha256(lock).hexdigest()
+    run: dict[str, Any] = {"exit_code": 0, "env_lock_sha256": sha}
+    ids: dict[bool, str] = {}
+    for holder in (holder_first, not holder_first):
+        files = {"uv.lock": lock} if holder else {}
+        ids[holder] = _lock_run(workspace, tmp_path, f"holder-{holder}", files, run)
+    pkg = build_repro(workspace, runs=list(ids.values()))
+    dest = f"env/{sha[:12]}/uv.lock"
+    for rid in ids.values():
+        _assert_lock_in_package(pkg, rid, dest)
+    assert [n for n, data in pkg.all_files().items() if data == lock] == [dest]
+
+
+def test_changed_lock_with_an_unusual_name_is_included(workspace: Workspace, tmp_path: Path) -> None:
+    sha = hashlib.sha256(b"frozen\n").hexdigest()
+    rid = _lock_run(
+        workspace, tmp_path, "freeze-changed", {"deps.freeze": b"frozen\n"},
+        {"exit_code": 0, "env_lock": {"path": "deps.freeze", "sha256": sha}},
+    )  # fmt: skip
+    run_dir = workspace.root / ExperimentService(workspace).get_run(rid).dir
+    (run_dir / "artifacts" / "deps.freeze").write_bytes(b"thawed\n")
+    pkg = build_repro(workspace, runs=[rid])
+    r = pkg.manifest.runs[0]
+    assert r.env_lock == "differs" and r.env_lock_file is not None
+    assert pkg.files[r.env_lock_file] == b"thawed\n"
+    assert {"code": "env_lock_differs", "run": rid, "detail": r.env_lock_file} in pkg.warnings
+
+
+def test_unhashed_lock_with_an_unusual_name_is_included(workspace: Workspace, tmp_path: Path) -> None:
+    lock = b"frozen-without-hash\n"
+    rid = _lock_run(
+        workspace, tmp_path, "freeze-old", {"deps.freeze": lock},
+        {"exit_code": 0, "env_lock_path": "deps.freeze"},
+    )  # fmt: skip
+    run_dir = workspace.root / ExperimentService(workspace).get_run(rid).dir
+    record = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    record["provenance"]["env_lock_sha256"] = None
+    (run_dir / "run.json").write_text(json.dumps(record), encoding="utf-8")
+    pkg = build_repro(workspace, runs=[rid])
+    r = pkg.manifest.runs[0]
+    assert r.env_lock == "not_recorded" and r.env_lock_file is not None
+    assert pkg.files[r.env_lock_file] == lock
+    assert t("repro.readme.status_unchecked", "en") in pkg.files["README.md"].decode("utf-8")
+
+
+@pytest.mark.parametrize("where", ["root", "run"])
+def test_hidden_file_is_never_the_lock(workspace: Workspace, tmp_path: Path, where: str) -> None:
+    secret = b"API_KEY=NEVER-IN-PACKAGE\n"
+    run: dict[str, Any] = {"exit_code": 0, "env_lock_path": ".env"}
+    if where == "root":
+        (workspace.root / ".env").write_bytes(secret)
+        run["env_lock_sha256"] = hashlib.sha256(secret).hexdigest()
+    rid = _lock_run(workspace, tmp_path, f"hidden-{where}", {".env": secret} if where == "run" else {}, run)
+    pkg = build_repro(workspace, runs=[rid])
+    r = pkg.manifest.runs[0]
+    assert r.env_lock == "missing" and r.env_lock_file is None
+    assert secret not in pkg.all_files().values()
+    assert any(e.reason == "hidden_file" for e in pkg.manifest.excluded)
+
+
+@pytest.mark.parametrize(
+    ("path", "reason"),
+    [
+        ("x`\n\n## Fake heading\n\n```sh\nrm -rf ~\n```", "unreadable"),
+        ("env\\uv.lock", "unreadable"),
+        ("..\\uv.lock", "outside_workspace"),
+        ("C:\\x\\uv.lock", "outside_workspace"),
+    ],
+)
+def test_refused_lock_path_cannot_break_the_readme(
+    workspace: Workspace, tmp_path: Path, path: str, reason: str
+) -> None:
+    rid = _lock_run(
+        workspace, tmp_path, "refused", {},
+        {"exit_code": 0, "env_lock_sha256": SHA, "env_lock_path": path},
+    )  # fmt: skip
+    pkg = build_repro(workspace, runs=[rid])
+    [item] = [e for e in pkg.manifest.excluded if e.item.startswith(f"runs/{rid}: ")]
+    assert item.reason == reason and "\n" not in item.item and "`" not in item.item
+    readme = pkg.files["README.md"].decode("utf-8")
+    assert "## Fake heading" not in readme.splitlines()
+
+
+def test_readme_does_not_say_a_refused_lock_was_removed(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import orange_core.repro.package as package_mod
+
+    monkeypatch.setattr(package_mod, "MAX_SMALL_FILE_BYTES", 10)
+    (workspace.root / "big.lock").write_bytes(b"0123456789ABCDEF")
+    rid = _lock_run(
+        workspace, tmp_path, "big", {},
+        {"exit_code": 0, "env_lock_sha256": SHA, "env_lock_path": "big.lock"},
+    )  # fmt: skip
+    readme = build_repro(workspace, runs=[rid]).files["README.md"].decode("utf-8")
+    assert t("repro.readme.lock_missing", "en") in readme
+    assert t("repro.readme.status_missing", "en") not in readme

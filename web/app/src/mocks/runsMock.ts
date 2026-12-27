@@ -144,7 +144,7 @@ export function createRunsMock(deps: RunsMockDeps) {
       backend_id: (body.backend as string) ?? null,
       backend_host: null,
       provenance: 'partial',
-      missing_provenance: ['contract_sha256', 'git_commit'],
+      missing_provenance: ['git_commit'],
       seeds: {},
       labels: (body.labels as Record<string, string>) ?? {},
       metrics: { acc: 0.9 },
@@ -165,11 +165,11 @@ export function createRunsMock(deps: RunsMockDeps) {
       source: { file: `${run.dir}/metrics.json`, sha256: fakeSha(rid), key: 'acc' }, imported_at: now(),
     };
     deps.ledger.push(entry);
-    state.records[rid] = { run_id: rid, experiment_id: eid, point_id: point, status: 'succeeded', exit_code: 0, provenance: {}, provenance_status: 'partial', missing_provenance: ['contract_sha256', 'git_commit'], files: [] };
+    state.records[rid] = { run_id: rid, experiment_id: eid, point_id: point, status: 'succeeded', exit_code: 0, provenance: {}, provenance_status: 'partial', missing_provenance: ['git_commit'], files: [] };
     state.curves[rid] = { run: rid, source: null, metrics: [], series: [], truncated: false, skipped: 0, lines: 0 };
     const prev = state.importedPaths.get(path);
     const warnings = [
-      ...(path.includes('links') ? ['symlink_skipped:latest', 'renamed:artifacts/_renamed/notes.txt', 'provenance_partial'] : []),
+      ...(path.includes('links') ? ['symlink_skipped:latest', 'renamed:artifacts/_renamed/notes.txt', 'env_lock_detected:artifacts/uv.lock', 'provenance_partial'] : []),
       ...(prev && body.allow_duplicate ? [`duplicate_of:${prev}`] : []),
     ];
     state.importedPaths.set(path, rid);

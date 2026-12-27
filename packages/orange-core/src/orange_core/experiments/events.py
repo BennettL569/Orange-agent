@@ -30,7 +30,7 @@ from datetime import datetime
 from typing import Any
 
 from orange_core.clock import parse_ts
-from orange_core.compute.record import RunCost
+from orange_core.compute.record import RunCost, current_provenance
 from orange_core.events import EntityRow, Event, register_slice
 from orange_core.experiments.model import RUN_PREFIX, Experiment, RunMark, RunSummary
 from orange_core.ids import DISPLAY_ID_RE
@@ -128,6 +128,10 @@ def _on_run_imported(state: ExperimentsState, event: Event) -> None:
     missing = data.get("missing_provenance")
     seeds = data.get("seeds") if isinstance(data.get("seeds"), dict) else {}
     labels = data.get("labels") if isinstance(data.get("labels"), dict) else {}
+    status, kept = current_provenance(
+        "complete" if data.get("provenance") == "complete" else "partial",
+        tuple(x for x in missing if isinstance(x, str)) if isinstance(missing, list) else (),
+    )
     try:
         run = RunSummary(
             id=rid,
@@ -142,10 +146,8 @@ def _on_run_imported(state: ExperimentsState, event: Event) -> None:
             ended_at=_ts(data.get("ended_at")),
             backend_id=_str(backend.get("id")),
             backend_host=_str(backend.get("host")),
-            provenance="complete" if data.get("provenance") == "complete" else "partial",
-            missing_provenance=tuple(x for x in missing if isinstance(x, str))
-            if isinstance(missing, list)
-            else (),
+            provenance=status,
+            missing_provenance=tuple(kept),
             seeds={k: v for k, v in seeds.items() if isinstance(k, str) and _int(v) is not None},
             labels={k: v for k, v in labels.items() if isinstance(k, str) and isinstance(v, str)},
             metrics=_metrics(data.get("metrics")),

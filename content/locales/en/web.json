@@ -471,7 +471,6 @@
   "web.settings.updates.remind": "Remind me of new versions",
   "web.settings.updates.remind_hint": "A notice at the top of this page and one line after a CLI command, at most once a day per version.",
   "web.settings.updates.saved": "Update settings saved.",
-  "web.settings.budget.contract_approval_over": "Ask before experiment contracts above ({currency})",
   "web.settings.budget.currency": "Currency",
   "web.settings.budget.currency.cny": "CNY (¥)",
   "web.settings.budget.currency.usd": "USD ($)",

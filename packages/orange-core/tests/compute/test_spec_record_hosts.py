@@ -14,6 +14,7 @@ from orange_core.compute import (
     RunRecord,
     RunSpec,
     check_relative_path,
+    current_provenance,
     missing_provenance,
     normalize_sha256,
     parse_run_spec,
@@ -116,7 +117,6 @@ def _complete() -> RunRecord:
         ended_at=datetime(2026, 11, 1, 1, tzinfo=UTC),
         exit_code=0,
         provenance=Provenance(
-            contract_sha256=SHA,
             git_commit="ABCDEF1",
             git_dirty=False,
             config_sha256=SHA,
@@ -161,6 +161,32 @@ def test_record_rejects_bad_hashes_and_commits() -> None:
         Provenance(config_sha256="xyz")
     with pytest.raises(ValidationError):
         Provenance(git_commit="not-a-commit")
+
+
+def test_contract_hash_is_kept_but_not_required() -> None:
+    base = _complete()
+    assert base.provenance.contract_sha256 is None
+    assert base.with_provenance_status().provenance_status == "complete"
+    with_contract = base.model_copy(
+        update={"provenance": base.provenance.model_copy(update={"contract_sha256": SHA})}
+    ).with_provenance_status()
+    assert with_contract.provenance.contract_sha256 == SHA
+    assert with_contract.provenance_status == "complete" and with_contract.missing_provenance == []
+    with pytest.raises(ValidationError):
+        Provenance(contract_sha256="not-a-hash")
+
+
+@pytest.mark.parametrize(
+    ("status", "missing", "expected"),
+    [
+        ("partial", ["contract_sha256"], ("complete", [])),
+        ("partial", ["contract_sha256", "git_commit"], ("partial", ["git_commit"])),
+        ("partial", [], ("partial", [])),
+        ("complete", [], ("complete", [])),
+    ],
+)
+def test_current_provenance(status: str, missing: list[str], expected: tuple[str, list[str]]) -> None:
+    assert current_provenance(status, missing) == expected  # type: ignore[arg-type]
 
 
 # --- hosts --------------------------------------------------------------------------------------

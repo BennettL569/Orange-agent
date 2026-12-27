@@ -100,6 +100,9 @@ describe('cost baseline (settings → budget)', () => {
     await screen.findByText('Settings saved.');
     const patch = requestsTo(backend, 'PATCH', /^\/workspaces\/[^/]+\/config$/).at(-1);
     expect((patch?.body as { budget: { verify_cost_target: number } }).budget.verify_cost_target).toBe(4);
+    // the unused contract-approval setting is gone from the form and the PATCH body (the stored value survives)
+    expect(document.querySelector('#b-contract_approval_over')).toBeNull();
+    expect((patch?.body as { budget: Record<string, unknown> }).budget).not.toHaveProperty('contract_approval_over');
   });
 
   it('shows the Chinese texts', async () => {

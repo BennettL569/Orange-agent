@@ -276,15 +276,35 @@
           "title": "Env Lock",
           "type": "string"
         },
-        "contract": {
-          "enum": [
-            "match",
-            "differs",
-            "missing",
-            "not_recorded"
+        "env_lock_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "title": "Contract",
-          "type": "string"
+          "default": null,
+          "title": "Env Lock File"
+        },
+        "contract": {
+          "anyOf": [
+            {
+              "enum": [
+                "match",
+                "differs",
+                "missing",
+                "not_recorded"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Contract"
         },
         "code": {
           "$ref": "#/$defs/ReproCode"
@@ -318,7 +338,6 @@
         "provenance",
         "data_manifest",
         "env_lock",
-        "contract",
         "code"
       ],
       "title": "ReproRun",

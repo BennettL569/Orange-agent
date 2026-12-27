@@ -273,6 +273,10 @@ describe('Data & figures: reproduction packages', () => {
     expect(result.textContent).toContain('2 runs, 3 ledger values, 1 figure, 1 table, 2 datasets');
     expect(within(result).getByRole('link', { name: 'Download' }).getAttribute('href')).toMatch(/\/repro\/repro-W0001-20261204-120000\.zip$/);
     expect(within(result).getByRole('list', { name: 'Warnings' }).textContent).toContain('Run R0002 recorded a data manifest that differs');
+    // the mocked env_lock_missing warning of R0003 is localized text, not the raw code
+    const warnings = within(result).getByRole('list', { name: 'Warnings' });
+    expect(warnings.textContent).toContain('The environment lock that run R0003 recorded is not in the package');
+    expect(warnings.textContent).not.toContain('env_lock_missing');
     const [req] = requestsTo(backend, 'POST', /\/repro$/);
     expect(req?.body).toEqual({ paper: 'W0001', zip: true, include_code: true });
   });

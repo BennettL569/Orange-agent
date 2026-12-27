@@ -61,7 +61,7 @@
         },
         "contract_approval_over": {
           "default": 20.0,
-          "description": "Experiment contracts estimated above this cost need explicit approval.",
+          "description": "Unused: Orange does not run experiments, so there is nothing to approve. Still accepted so that\nexisting orange.toml files load.",
           "minimum": 0,
           "title": "Contract Approval Over",
           "type": "number"
