@@ -96,7 +96,8 @@ the server's English fallback.
     2. TeX Live from the runner's Ubuntu archive, the packages as they are that day (`TEX_PACKAGES` in
        the job's `env`): `apt-get install --no-install-recommends latexmk texlive-latex-base
        texlive-latex-recommended texlive-latex-extra lmodern texlive-xetex texlive-luatex
-       texlive-lang-chinese texlive-bibtex-extra texlive-fonts-recommended unicode-data biber` (before
+       texlive-lang-chinese texlive-bibtex-extra texlive-fonts-recommended unicode-data biber
+       latex-cjk-common latex-cjk-chinese-arphic-gbsn00lp latex-cjk-chinese-arphic-bsmi00lp` (before
        biber: 45 .deb files, 415 MB to download, 984 MB installed). Since 2026-12-10 the **.deb files
        are cached**; the cache never decides what is installed.
        * Why: the archive mirror (`azure.archive.ubuntu.com`, from the runner's
@@ -155,13 +156,18 @@ the server's English fallback.
        development Mac; the `gbt7714` BibTeX fallback that users without a working biber get is compiled
        here by `test_tex_build.py::test_a_chinese_paper_falls_back_to_gbt7714_when_biber_does_not_run`,
        which makes biber count as broken (`engine._program_works`) and asserts the fallback style and a
-       clean build. Not installed: poppler-utils (nothing calls `pdftotext`; PDF text is read with pypdf, CID fonts without
+       clean build. `latex-cjk-common` + `latex-cjk-chinese-arphic-gbsn00lp` / `-bsmi00lp` give CJKutf8
+       and the Arphic Type 1 fonts (`gbsn` simplified, `bsmi` traditional) that an English paper with
+       Chinese characters loads (`docs/dev/WRITING.md` §5); Debian ships these apart from
+       `texlive-lang-chinese`, so they are named explicitly. Not installed: poppler-utils (nothing calls
+       `pdftotext`; PDF text is read with pypdf, CID fonts without
        `/ToUnicode` — Fandol — through Orange's tables of the Adobe collections, `docs/dev/WRITING.md`
        part 3 §2);
     3. a check that `latexmk pdflatex xelatex lualatex luaotfload-tool bibtex biber kpsewhich` are on `PATH`
        and `kpsewhich` finds the template files (`lmodern.sty`, `natbib.sty`, `ctexart.cls`, the Fandol
        fonts, `gbt7714.sty`, `pzdr.tfm`, `ScriptExtensions.txt`, `biblatex.sty`, `gb7714-2015.bbx` /
-       `.cbx` …); it prints the versions (`biber --version` must succeed: a biber that does not start
+       `.cbx`, and the CJK files `CJKutf8.sty`, `c70gbsn.fd`, `gbsnu4e.tfm`, `gbsnu4e.pfb`, `c70bsmi.fd`,
+       `bsmiu4e.tfm`, `bsmiu4e.pfb`). It prints the versions (`biber --version` must succeed: a biber that does not start
        would make the biber test fail under `ORANGE_REQUIRE_TEX=1`, `orange_core.testing_tex`) and the TeX
        trees the recorder check accepts;
     4. `luaotfload-tool --update`: the font name database is built here, not inside a test's 120 s

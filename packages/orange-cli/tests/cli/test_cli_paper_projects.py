@@ -108,6 +108,29 @@ def test_new_refused_for_an_ai_author(server: FakeServer) -> None:
 
 
 @pytest.mark.parametrize("lang", LOCALES)
+@pytest.mark.parametrize(
+    ("title", "paper_language", "hint"),
+    [
+        ("图神经网络的迁移", "en", True),
+        ("图神经网络的迁移", "zh-CN", False),
+        ("Graph transfer", "en", False),
+    ],
+)
+def test_new_hints_at_a_chinese_title_of_an_english_paper(
+    server: FakeServer, lang: str, title: str, paper_language: str, hint: bool
+) -> None:
+    """The hint comes from the response (the language may come from the project): a Chinese title of an
+    English paper is pointed out, a zh-CN paper or an English title is not; the exit code stays 0."""
+    server.json(
+        "POST", server.wpath("/papers"), {**PAPER, "title": title, "paper_language": paper_language}, status=201
+    )
+    result = run_cli(["paper", "new", title, "--lang", lang])
+    assert result.exit_code == 0, result.output
+    expected = t("cli.paper.title_language_hint", lang, path="papers/W0001-neurips")
+    assert (expected in result.output) is hint
+
+
+@pytest.mark.parametrize("lang", LOCALES)
 def test_list_and_show(server: FakeServer, lang: str) -> None:
     server.json("GET", server.wpath("/papers"), {"items": [PAPER]})
     result = run_cli(["paper", "list", "--lang", lang])

@@ -804,6 +804,7 @@
   "web.paper.new.points": "基于 {count} 个研究点：{ids}。",
   "web.paper.new.no_points": "没有选研究点：论文从空白开始（之后可以在 paper.toml 里补上研究点）。",
   "web.paper.new.paper_title": "标题",
+  "web.paper.new.title_language_hint": "论文语言是英文，标题却是中文：投稿英文期刊/会议需要英文标题。可以先创建，以后在论文文件夹的 paper.toml 里修改 title。",
   "web.paper.new.type": "论文类型",
   "web.paper.new.type_hint": "决定默认有哪些章节。综述、理论论文和立场论文不需要实验。",
   "web.paper.new.language": "论文语言",

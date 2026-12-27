@@ -41,6 +41,7 @@ orange_core.papers
   .figures    figure provenance (.provenance.json)
   .aiuse      ai-use.jsonl, disclosure statement
   .build      prepare → materialize → compile; main.tex rendering
+  .cjk        CJK characters in an English paper: when to load CJKutf8, the preamble, the files it needs
   .engine     TeX engine discovery (D10 order), argv, environment, limits, run
   .recorder   the recorder check: what TeX, BibTeX / biber and xdvipdfmx read and wrote, every pass
               (._texpass runs each pass and keeps its record), the XDV check
@@ -413,6 +414,39 @@ title and authors (LaTeX-escaped from `paper.toml`), abstract, keywords, body (`
 sections), back matter (acknowledgements, the AI-use statement, references, appendix). Without
 citations no bibliography is set up.
 
+**CJK characters in an English paper** (`cjk.py`). The English template uses pdfLaTeX with Latin
+Modern, which lacks CJK glyphs. Keeping pdfLaTeX preserves the template's punctuation and
+compatibility with venue classes. When needed, `main.tex` loads **CJKutf8** with the Arphic Type 1
+fonts. It tries `gbsn` (simplified) first and falls back per character to `bsmi` (traditional and
+many name characters, including 臺 灣 昇 玥 珺).
+
+Orange adds the preamble for `en` papers on `pdflatex` when the template has no CJK support of its
+own and `build._printed_texts` finds a CJK character. It checks the title, author fields, keywords,
+section text without comments, cited library entries and disclosure. It includes a ledger unit
+when the value's key occurs in the comment-free sections. Template detection ignores comments
+and recognizes `CJK` (including `xeCJK`) or `ctex` without a preceding ASCII letter, so `\doctext`
+does not interfere.
+Plain English papers keep a byte-identical `main.tex`. Chinese papers and XeLaTeX / LuaLaTeX
+templates supply their own fonts.
+
+`cjk.CJK_PREAMBLE` goes before the bibliography package. It saves LaTeX's UTF-8 byte definitions
+before `\begin{CJK}` and restores them afterwards so labels, link targets and `\MakeUppercase`
+keep working. Only the final typesetting step goes to CJK. LaTeX releases before June 2022 keep
+CJK's own byte definitions. The preamble disables `CJK@addcmap` when pdfTeX writes `/ToUnicode`,
+uses `CJK` to preserve spaces after Chinese words and closes the group before natbib compares
+citations. Chinese in headings and `\textbf` uses normal weight because CJK bold would print
+each glyph three times (`引引引言言言` in extracted text).
+
+`kpsewhich` checks `CJKutf8.sty`, `c70gbsn.fd`, `gbsnu4e.tfm` and `gbsnu4e.pfb`. Only a CJK
+character outside GB 2312 triggers checks for `c70bsmi.fd`, `bsmiu4e.tfm` and `bsmiu4e.pfb`.
+The plane-4e files represent each font. A missing file stops the build at `prepare` with
+`cjk_support_missing`. A character neither font can print fails the build with `missing_character` (§6).
+
+**Formulas.** Direct Chinese text in a formula such as `$L_{训练}$` raises `missing_character`
+because the math font could print a different glyph. Use `$L_{\text{训练}}$` or `\mbox{…}` to
+switch to text mode. In zh-CN papers and English papers with Orange's CJK preamble the protected
+`\todo` command puts its contents in `\mbox` automatically in math mode, including in `align` cells.
+
 ## 6. Build and build security
 
 `PaperService.build(pid, engine="auto", timeout_s=180)` — synchronous; the durable job comes in B2:
@@ -519,11 +553,15 @@ environment (`PATH` with the TeX binaries, `HOME`, `TMPDIR`, locale, user; never
 `TEXINPUTS` or `TEXMFOUTPUT`; `SOURCE_DATE_EPOCH` / `FORCE_SOURCE_DATE=1` from the paper, above);
 kpathsea `shell_escape=f` (also disables the restricted command
 list), `openout_any=p` (no writes outside the build folder, no dot files; tested), `openin_any=p`,
-`max_print_line=1000`; POSIX limits via `/bin/sh -c 'ulimit -f … ; ulimit -t …; exec "$@"'` (file size
+`MKTEXTFM=0` (no `mktextfm`: an unknown character range would otherwise make kpathsea run it, and it
+writes into the user's TeX tree, `~/Library/texlive/…`), `max_print_line=1000`; POSIX limits via
+`/bin/sh -c 'ulimit -f … ; ulimit -t …; exec "$@"'` (file size
 512 MiB — 1 GiB where the shell counts 1 KiB blocks —, 900 CPU seconds); a wall-clock timeout
 (10–1800 s, default 180) that kills the process group (and `docker kill`s a container); stdout /
-stderr go to `build/orange-build.{out,err}` and only their last 64 KiB are read back; logs are read up
-to 16 MiB. Docker: `--network none --read-only --tmpfs /tmp:rw,exec,nosuid,nodev,size=256m`
+stderr go to `build/orange-build.{out,err}` and only their last 64 KiB are read back. For logs larger
+than 16 MiB, `read_log` prepends up to 1,000 lines containing `Missing character:` from the discarded
+head to the last 16 MiB and sets `truncated`.
+Docker uses `--network none --read-only --tmpfs /tmp:rw,exec,nosuid,nodev,size=256m`
 (biber's PAR::Packer unpacks shared libraries into /tmp; Docker tmpfs is noexec by default),
 `TMPDIR=/tmp`, `--cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 2g`,
 the host uid / gid, only `build/` mounted.
@@ -667,6 +705,7 @@ is not a letter (`\gdef@x` is `\gdef` followed by `@x`). Refused:
   `\pdfunescapehex`, `\pdfmatch`, `\XeTeXpicfile`, `\everypar`, `\csstring`; allowed exceptions:
   `\input`, `\include`, `\includegraphics` with a safe path, `\LuaTeX`, `\LuaLaTeX`, `\XeTeX`,
   `\XeLaTeX`, `\specialrule`, `\texorpdfstring`);
+* `\tracinglostchars`, which could silence the warnings about lost characters;
 * everything that changes how TeX reads input or builds names or text that TeX reads again:
   `\catcode` and the other code tables, `^^` notation (`^^5c` is a backslash), `\csname`,
   `\ifcsname`, `\UseName`, `\csuse`/`\csdef`…, `\scantokens`, `\endlinechar`, `\makeatletter`,
@@ -747,12 +786,38 @@ code the user installs: it refuses `\write18`, `\ShellEscape`, Lua, `\openin` / 
 primitives, `\special`, and unsafe paths in `\input`, `\include`, `\includegraphics`,
 `\InputIfFileExists`, `\IfFileExists`, `\graphicspath` (codes prefixed `template_`).
 
+**Printed URLs.** In an English pdfLaTeX paper, `\url`, `\nolinkurl` and `\path` can print the
+individual bytes of a CJK character as unrelated glyphs. Even if the template loads its own CJK
+support, `prepare` reports `missing_character` with the file, line and first such character in each
+address. Use percent encoding in the source. The target of `\href` is allowed because only its
+link text is printed. For `library.bib`, `cite.render_bib` percent-encodes non-ASCII characters in
+a copy of each cited item's URL, preserving printable ASCII and existing percent escapes.
+
 **Log parsing** (`texlog.py`): `file:line: message` errors (`-file-line-error`), `! …` errors with
 the line of the following `l.<n>`, `unknown_value_key`; warnings `undefined_reference`,
 `undefined_citation`, `duplicate_label`, `overfull_box`, `underfull_box`,
 `undefined_references_summary` (the file of a warning comes from TeX's `(file … )` nesting, a
 heuristic); `.blg` of biber (`ERROR -`, `WARN -`) and BibTeX (`Warning--…`, `…---line N of file F`,
 `I couldn't open …`); the page count from `Output written on …`.
+
+A character no font can print is `missing_character`, recognised in LaTeX's `Unicode character …
+(U+…)` error, the CJK fonts' `Package orange-cjk Error: No glyph for character <plane>/<code>` and
+`Font C70/…/<plane>=… not loadable` errors (a whole plane, no single character), and **every**
+`Missing character: There is no … in font …` line, including lines ending in `.` or `!`.
+In all engines and languages, a lost character fails the build and `compile_build` removes
+`build/main.pdf` so the incomplete PDF cannot be opened by mistake. The parser ignores `nullfont`
+and invisible characters (control and format characters, spaces and variation selectors U+FE00–FE0F).
+It reports a known character once across fonts and an unknown character once per font. A
+`==> Fatal error occurred` line is kept only when it is the first error.
+
+`build._place_character` uses the section file and line named in the log when available. Otherwise
+the first match in `_printed_texts` (including units from `orange-values.tex`) gives the file and,
+for a section, its line. If there is no match, the log's location is kept. XeTeX's lost-character
+line has no location, so the first occurrence Orange names may differ from the one that failed.
+The key is the character and its code point (`喆 (U+5586)`), the plane's range for a font-plane
+error or just the code point for a surrogate or a value above U+10FFFF.
+For both `missing_character` and `cjk_support_missing` (§5), the writing report
+(`writing_report.py`) prints the localized `papers.build.<code>` message.
 
 ## 7. AI-use ledger, disclosure, figures
 
@@ -888,16 +953,26 @@ travel as codes with arguments.
 `test_paper_project.py` (creation, refusals, AI authors, paper.toml sync and validation, rebuild,
 marks and gates, writing hooks, AI-use), `test_values.py`, `test_lint_numbers.py`,
 `test_cite_gate.py` (also locators, every cite command, verbatim), `test_sanitize.py` (malicious
-inputs, environment tricks, name builders, links, verbatim / comment tricks on raw text, paths, a
-section or `\input` file linked inside the paper refused, template mode), `test_tex_build.py` (discovery order, Docker never pulled, argv, clean environment,
-log parsing, the recorder rules, Tectonic refused, the review's exploits never reaching TeX,
+inputs including `\tracinglostchars=0`, environment tricks, name builders, links, verbatim / comment
+tricks on raw text, paths, a section or `\input` file linked inside the paper refused, template mode),
+`test_tex_build.py` (discovery order, Docker never pulled, argv, clean environment including `MKTEXTFM=0`
+locally and in Docker, log parsing including missing characters, planes, keys, `nullfont`, invisible
+characters, deduplication across fonts, invalid code points, period-terminated lines, lost characters
+in the head of a cut log and fatal summaries, the recorder rules, Tectonic refused, the review's
+exploits never reaching TeX,
 `SOURCE_DATE_EPOCH` from the paper only (never the user's shell; Docker too), a build step executed
 again recording what `build/` holds — the same PDF once, another PDF under `<key>:rev<n>` and served,
 a failed build then fixed —, and real compiles: shell escape and outside writes blocked, timeout, the
 recorder file of every pass kept (latexmk and plain passes), the recorder stopping a read with the
 sanitizer switched off, an English paper with citations, values and a figure, unsafe sources never
-reaching TeX, the macro failing on an unknown key, a Chinese paper with GB/T 7714, the submittable
-state following the sources and blocked by `??`, two builds of the same sources byte-identical with
+reaching TeX, the macro failing on an unknown key, a Chinese paper with GB/T 7714, an English paper
+with a Chinese title, authors, affiliation, distinct keyword, heading, `\textbf` and a cited Chinese
+reference (every glyph printed once, the same PDF twice), Chinese in labels, link targets
+and `\MakeUppercase`, raw Chinese in math rejected and `\text{…}` extracted, Chinese `\todo` markers
+in prose, formulas, `align` cells and headings, a character no font has reported with
+its place (an author name in `paper.toml`, a Hangul character in a section of a Chinese-titled paper, a
+Vietnamese character in a section of an English paper), the incomplete zh-CN PDF removed, the
+submittable state following the sources and blocked by `??`, two builds of the same sources byte-identical with
 pdfLaTeX / XeLaTeX (English / Chinese template; the fixed `/ID`, `/CreationDate` and `\today` the
 paper's creation time) and with LuaLaTeX at the engine), `test_tex_recorder.py` (the recorder rules
 one by one: trees that are the root, the home folder or a parent of it, or hold the paper; whole-folder
@@ -911,7 +986,10 @@ refusal, more than 20 violations without log text, an error inside the check, Do
 the PDF served only with its build's hash; and real builds with the sanitizer off: XeLaTeX with a
 figure, then a read and a `pdf:fstream`, a `\bibdata` with and without latexmk, a write of
 `orange-values.tex`, an ordinary XDV file passing), `test_aiuse_templates.py` (also the fixed `/ID`
-of `main.tex`);
+of `main.tex`), `test_cjk.py` (template detection, units of used and unused values, math-safe `\todo`,
+plain English `main.tex` byte-identical, conditional traditional font checks, printed URLs and
+`\href` targets, bibliography URL encoding, bilingual advice, `_place_character`'s three
+branches; the writing report localizing the character errors);
 `packages/orange-server/tests/core/test_papers_projects_api.py`;
 `packages/orange-cli/tests/cli/test_cli_paper_projects.py`. Tests that compile carry a marker
 (`orange_core.testing_tex`, loaded by the root `conftest.py`): `@pytest.mark.needs_tex` (also
@@ -1852,7 +1930,13 @@ own (the server refuses what is not allowed, and the page shows the refusal with
   (`listExperiments`, none preselected) and citable runs (`RunPicker`); the for-paper runs of the chosen
   points and experiments are used, an unmarked run only when ticked here, a void run never. `experiments`
   and `runs` are sent only when non-empty. The paper exists even when the writing job is refused (e.g.
-  `papers.ai_text_prohibited`); the page opens and says why.
+  `papers.ai_text_prohibited`); the page opens and says why. When the language is English and the title
+  contains a Han character, the title field shows a non-blocking hint (`web.paper.new.title_language_hint`,
+  linked with `aria-describedby`): an English submission needs an English title; "Create paper" stays
+  enabled. The point's title (often Chinese) is the default title, so the hint is there as soon as the
+  dialog opens. The title is changed only by editing `title` in `paper.toml` (picked up at the next
+  operation, `paper.updated`); there is no CLI command and no web form for it. `orange paper new` prints
+  the same hint (`cli.paper.title_language_hint`) when the created paper is English with a Chinese title.
 * **Paper page** (`/w/<ws>/papers/<ID>`, `PaperDetailPage.tsx`, `PaperPanels.tsx`, `PaperReviews.tsx`):
   header with status, type, language, target, points, the user actions the paper allows now
   (`actions`; cancel / archive ask for an optional reason and send the paper's `revision`; while a job of

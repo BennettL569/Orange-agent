@@ -61,6 +61,7 @@ export function NewPaperDialog({
   const runs = useRuns(ws);
   const ids = { title: useId(), type: useId(), language: useId(), venue: useId(), keywords: useId(), authors: useId() };
   const chosenLanguage = language ?? defaultLanguage(config.data?.locale.paper_language);
+  const titleHint = chosenLanguage === 'en' && /\p{Script=Han}/u.test(title);
   const chosenVenue = venue ?? primary;
   const busy = create.isPending || write.isPending;
 
@@ -137,7 +138,11 @@ export function NewPaperDialog({
         <p className="mb-3 text-sm" data-testid="new-paper-points">
           {points.length > 0 ? t('web.paper.new.points', { count: points.length, ids: points.join(', ') }) : t('web.paper.new.no_points')}
         </p>
-        <Field label={t('web.paper.new.paper_title')} htmlFor={ids.title}>
+        <Field
+          label={t('web.paper.new.paper_title')}
+          htmlFor={ids.title}
+          hint={titleHint ? t('web.paper.new.title_language_hint') : undefined}
+        >
           <input id={ids.title} className="input" value={title} onChange={(e) => setTitle(e.target.value)} required maxLength={500} />
         </Field>
         <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-2">

@@ -49,6 +49,15 @@ from orange_core.literature.library import LibraryEntry
 from orange_core.papers import aiuse, recorder
 from orange_core.papers import files as paper_files
 from orange_core.papers.cite import BIB_FILE, CiteReport, check_citations, convert_citations, render_bib
+from orange_core.papers.cjk import (
+    CJK_FALLBACK_FILES,
+    CJK_FILES,
+    CJK_PREAMBLE,
+    CJK_RE,
+    first_cjk,
+    first_fallback_cjk,
+    template_has_cjk,
+)
 from orange_core.papers.engine import TexEngine, run_build
 from orange_core.papers.figures import FigureInputs, check_figure, provenance_path
 from orange_core.papers.lint import lint_text
@@ -56,8 +65,8 @@ from orange_core.papers.model import PaperToml
 from orange_core.papers.sanitize import SanitizeReport, sanitize_paper, sanitize_template_files
 from orange_core.papers.scaffold import section_title
 from orange_core.papers.templates import TEX_EXTENSIONS, BibConfig, Template, choose_bibliography
-from orange_core.papers.texlog import parse_blg, parse_log, read_log
-from orange_core.papers.texscan import code_view
+from orange_core.papers.texlog import LogIssue, parse_blg, parse_log, read_log
+from orange_core.papers.texscan import code_view, regions, strip_comments
 from orange_core.papers.values import (
     VALUES_FILE,
     VALUES_JSON,
@@ -259,13 +268,16 @@ def render_main(
     disclosure: aiuse.Disclosure,
     present: Iterable[str],
     pdf_id_seed: str = "",
+    cjk: bool = False,
 ) -> str:
     """``main.tex`` from the template's marker text (pure).
 
     The preamble fixes the PDF's trailer ``/ID`` (:func:`pdf_id_tex`), which TeX would otherwise
     derive from the clock: the first 32 hex digits of the SHA-256 of ``pdf_id_seed`` (the sources'
     fingerprint: ``main.tex`` names the section files, it does not contain them) and of the rest of
-    this ``main.tex``. Identical sources give the same ``/ID``; changed sources give another one."""
+    this ``main.tex``. Identical sources give the same ``/ID``; changed sources give another one.
+    ``cjk``: load CJKutf8 with the Arphic fonts (:data:`~orange_core.papers.cjk.CJK_PREAMBLE`) before
+    the bibliography package, for an English pdfLaTeX paper that prints Chinese characters."""
     lang = toml.paper_language
     have = set(present)
 
@@ -273,11 +285,18 @@ def render_main(
         return f"\\input{{sections/{name}}}\n" if f"sections/{name}.tex" in have else ""
 
     todo_label = escape_latex(t("papers.tex.todo_label", lang))
+    todo_body = f"\\textcolor{{red}}{{[\\textbf{{{todo_label}:}} #2]}}"
+    if lang == "zh-CN" or cjk:
+        # A protected command also works at the start of an align cell and in headings.
+        todo = f"\\NewDocumentCommand\\todo{{O{{}} m}}{{\\ifmmode\\mbox{{{todo_body}}}\\else{todo_body}\\fi}}\n"
+    else:
+        todo = f"\\newcommand\\todo[2][]{{{todo_body}}}\n"
     preamble = (
         "% --- Orange ---\n"
-        f"\\input{{{VALUES_FILE}}}\n"
+        + (CJK_PREAMBLE if cjk else "")
+        + f"\\input{{{VALUES_FILE}}}\n"
         f"\\input{{{aiuse.DISCLOSURE_FILE}}}\n"
-        f"\\newcommand\\todo[2][]{{\\textcolor{{red}}{{[\\textbf{{{todo_label}:}} #2]}}}}\n"
+        + todo
         + _bib_preamble(bib, has_citations)
     )
     abstract = ""
@@ -342,6 +361,67 @@ def _fingerprint(parts: Iterable[tuple[str, bytes]]) -> str:
     for name, data in sorted(parts):
         h.update(name.encode("utf-8") + b"\0" + _sha(data).encode("ascii") + b"\n")
     return h.hexdigest()
+
+
+def _printed_texts(prepared: Prepared) -> list[tuple[str, str]]:
+    """``(place, text)`` of everything TeX prints, in order (place: paper-relative path): the title,
+    the authors' names, affiliations and emails, the keywords, units of ledger values whose keys
+    occur in the comment-free sections, the sections themselves, the cited library entries and the
+    disclosure. Needs ``generated[BIB_FILE]`` and
+    ``generated[DISCLOSURE_FILE]``."""
+    toml = prepared.toml
+    gen = prepared.generated
+    out: list[tuple[str, str]] = [("paper.toml", toml.title)]
+    for author in toml.authors:
+        for value in (author.name, author.affiliation, author.email):
+            if value is not None:
+                out.append(("paper.toml", value))
+    out += [("paper.toml", keyword) for keyword in toml.keywords]
+    sections = [(rel, strip_comments(text)) for rel, text in prepared.sources.items()]
+    out += [
+        (VALUES_FILE, v.unit) for v in prepared.values.values if any(v.key in text for _, text in sections)
+    ]
+    out += sections
+    out.append((BIB_FILE, gen.get(BIB_FILE, "")))
+    out.append((aiuse.DISCLOSURE_FILE, strip_comments(gen.get(aiuse.DISCLOSURE_FILE, ""))))
+    return out
+
+
+def _place_character(prepared: Prepared, issue: LogIssue) -> tuple[str | None, int | None, str | None]:
+    """(file, line, key) of a character TeX could not print: the section line the log names, else the
+    first place in what TeX prints (:func:`_printed_texts`), else what the log gave. A character
+    matches when it is ``issue.char`` or, without one, lies in ``issue.plane``."""
+    rel_dir = prepared.rel_dir
+
+    def first_match(text: str) -> str | None:
+        for c in text:
+            if issue.char is not None:
+                if c == issue.char:
+                    return c
+            elif issue.plane is not None and ord(c) >> 8 == issue.plane:
+                return c
+        return None
+
+    def key_of(c: str | None) -> str | None:
+        return f"{c} (U+{ord(c):04X})" if c is not None else issue.key
+
+    # 1. the log names a section file and a line: keep them, name the character of that source line
+    if issue.file is not None and issue.line is not None:
+        rel = issue.file.removeprefix(f"{rel_dir}/")
+        if rel in prepared.sources:
+            lines = prepared.sources[rel].splitlines()
+            text = lines[issue.line - 1] if 1 <= issue.line <= len(lines) else ""
+            return issue.file, issue.line, key_of(first_match(text))
+    # 2. the first match in what TeX prints (a section keeps its line; paper.toml / library.bib / the
+    #    disclosure have none)
+    for place, text in _printed_texts(prepared):
+        for lineno, line_text in enumerate(text.splitlines(), start=1):
+            c = first_match(line_text)
+            if c is not None:
+                line = lineno if place in prepared.sources else None
+                return f"{rel_dir}/{place}", line, key_of(c)
+    # 3. nothing found: keep what the log gave
+    return issue.file, issue.line, issue.key
 
 
 def prepare(
@@ -511,6 +591,43 @@ def prepare(
         )
         prepared.stage = "prepare"
         template_text = ""
+    english_pdftex = lang == "en" and template.spec.engine == "pdflatex"
+    if english_pdftex:
+        # Printed URLs treat UTF-8 as individual bytes, even with a template's own CJK support.
+        for rel, text in sources.items():
+            for region in regions(text):
+                if region.kind != "url":
+                    continue
+                match = CJK_RE.search(text, region.start, region.end)
+                if match and re.search(r"\\(?:url|nolinkurl|path)\s*\{$", text[:region.start]):
+                    char = match[0]
+                    issues.append(
+                        BuildIssue(
+                            severity="error", stage="prepare", code="missing_character", file=ws_rel(rel),
+                            line=text.count("\n", 0, match.start()) + 1, key=f"{char} (U+{ord(char):04X})",
+                        )
+                    )  # fmt: skip
+                    if prepared.stage == "done":
+                        prepared.stage = "prepare"
+    printed = _printed_texts(prepared) if english_pdftex and not template_has_cjk(template_text) else []
+    first = next(((p, c) for p, text in printed if (c := first_cjk(text))), None)
+    if first is not None and engine is not None:
+        lacking = [f for f in CJK_FILES if not engine.has_tex_file(f)]
+        place, char = first
+        fallback_char = next(((p, c) for p, text in printed if (c := first_fallback_cjk(text))), None)
+        if fallback_char is not None:
+            if not lacking:
+                place, char = fallback_char
+            lacking.extend(f for f in CJK_FALLBACK_FILES if not engine.has_tex_file(f))
+        if lacking:
+            issues.append(
+                BuildIssue(
+                    severity="error", stage="prepare", code="cjk_support_missing",
+                    file=ws_rel(place), token=char, detail=", ".join(lacking),
+                )
+            )  # fmt: skip
+            if prepared.stage == "done":
+                prepared.stage = "prepare"
     # the fingerprint covers the inputs, not the engine's bibliography choice; it seeds the PDF's
     # trailer /ID in main.tex (main.tex itself is derived from these inputs)
     parts: list[tuple[str, bytes]] = []
@@ -561,6 +678,7 @@ def prepare(
             disclosure=disclosure,
             present=present,
             pdf_id_seed=prepared.sources_sha256,
+            cjk=first is not None,
         )
     return prepared
 
@@ -811,15 +929,18 @@ def compile_build(prepared: Prepared, engine: TexEngine, build: Path, *, timeout
         "undefined_references_summary" in kinds and not result.undefined_citations
     )
     for issue in report.errors:
+        file, line, key = issue.file, issue.line, issue.key
+        if issue.kind == "missing_character":
+            file, line, key = _place_character(prepared, issue)
         result.errors.append(
             BuildIssue(
                 severity="error",
                 stage="compile",
                 code=issue.kind,
-                file=issue.file,
-                line=issue.line,
+                file=file,
+                line=line,
                 message=issue.message,
-                key=issue.key,
+                key=key,
             )
         )
     for issue in report.warnings:
@@ -859,6 +980,8 @@ def compile_build(prepared: Prepared, engine: TexEngine, build: Path, *, timeout
         data = pdf.read_bytes()
         result.pdf = f"{rel}/{BUILD_DIR}/main.pdf"
         result.pdf_sha256 = _sha(data)
+    elif any(e.code == "missing_character" for e in result.errors):
+        pdf.unlink(missing_ok=True)
     elif pdf.is_file() and not ok:
         result.pdf = None
     return result
