@@ -32,6 +32,7 @@ def codes(text: str) -> list[tuple[str, str | None]]:
         ("\\directlua{os.execute('id')}", "forbidden_command", "\\directlua"),
         ("\\latelua{io.open('/etc/passwd')}", "forbidden_command", "\\latelua"),
         ("\\special{! (ps) run}", "forbidden_command", "\\special"),
+        ("\\tracinglostchars=0", "forbidden_command", "\\tracinglostchars"),
         ("\\catcode`\\@=11", "forbidden_command", "\\catcode"),
         ("\\csname write\\endcsname18{id}", "forbidden_command", "\\csname"),
         ("\\expandafter\\let\\expandafter\\x\\csname input\\endcsname", "forbidden_command", "\\let"),

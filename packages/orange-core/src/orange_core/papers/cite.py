@@ -28,6 +28,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Literal
+from urllib.parse import quote
 
 from pydantic import BaseModel, Field
 
@@ -318,9 +319,20 @@ BIB_HEADER = (
 )
 
 
+# Preserve printable ASCII, including existing percent escapes, in URLs printed by bibliography styles.
+_URL_SAFE = "".join(chr(i) for i in range(32, 127))
+
+
 def render_bib(paper_id: str, keys: Iterable[str], entries: Iterable[LibraryEntry]) -> str:
     """``library.bib`` of the cited citable entries, sorted by key (deterministic)."""
     wanted = set(keys)
-    items = [e.csl for e in sorted(entries, key=lambda e: e.citekey) if e.citekey in wanted and e.citable]
+    items = []
+    for entry in sorted(entries, key=lambda e: e.citekey):
+        if entry.citekey not in wanted or not entry.citable:
+            continue
+        item = entry.csl.copy()
+        if url := item.get("URL"):
+            item["URL"] = quote(str(url), safe=_URL_SAFE)
+        items.append(item)
     header = BIB_HEADER.format(pid=paper_id)
     return render_bibtex(items, header=header) if items else header

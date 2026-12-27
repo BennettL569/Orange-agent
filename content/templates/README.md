@@ -9,6 +9,12 @@ third-party conference or journal style files are bundled.
 | `article-en` | pdfLaTeX | English | natbib + BibTeX, `plainnat` (author–year) |
 | `article-zh-cn` | XeLaTeX + ctex | Simplified Chinese | GB/T 7714-2015 via `biblatex-gb7714-2015` (biber); fallbacks: `gbt7714` (BibTeX), then `unsrtnat` (numeric, not GB/T 7714) |
 
+An English pdfLaTeX template gets CJK support when it needs it: if the paper prints a Chinese (CJK)
+character, `main.tex` loads CJKutf8 with the Arphic fonts (simplified `gbsn`, falling back per character
+to traditional `bsmi`); otherwise it stays unchanged. A XeLaTeX / LuaLaTeX template loads a CJK font
+itself (the built-in `article-zh-cn` uses ctex); Orange adds nothing to it, and a character its fonts
+lack fails the build (`docs/dev/WRITING.md` §5–6).
+
 A template is a folder `<id>/` with `template.toml` and a `main.tex` that contains Orange's
 markers (`@@ORANGE_HEADER@@`, `@@ORANGE_PREAMBLE@@`, `@@ORANGE_TITLE@@`, `@@ORANGE_AUTHORS@@`,
 `@@ORANGE_ABSTRACT@@`, `@@ORANGE_KEYWORDS@@`, `@@ORANGE_BODY@@`, `@@ORANGE_BACKMATTER@@`). Your own

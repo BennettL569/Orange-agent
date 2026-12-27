@@ -119,6 +119,7 @@ FORBIDDEN_STRICT: frozenset[str] = frozenset(
         # code execution, engine and PDF internals
         "directlua", "latelua", "luaexec", "luadirect", "ShellEscape", "DelayedShellEscape",
         "special", "primitive", "outer", "dump", "Uchar", "Ucharcat",
+        "tracinglostchars",  # setting it to zero would hide lost characters
         # input reading, catcodes and names or text built from strings
         "catcode", "lccode", "uccode", "sfcode", "mathcode", "delcode", "csname", "endcsname",
         "ifcsname", "scantokens", "scantextokens", "endlinechar", "newlinechar", "escapechar",

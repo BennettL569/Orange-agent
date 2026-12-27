@@ -798,6 +798,7 @@
   "web.paper.new.points": "{count, plural, one {From research point {ids}.} other {From # research points: {ids}.}}",
   "web.paper.new.no_points": "No research point: the paper starts empty (you can list points in paper.toml later).",
   "web.paper.new.paper_title": "Title",
+  "web.paper.new.title_language_hint": "The title is in Chinese, but the paper language is English: an English submission needs an English title. You can create the paper now and change title in its paper.toml later.",
   "web.paper.new.type": "Paper type",
   "web.paper.new.type_hint": "Decides the default sections. Surveys, theory and position papers need no experiments.",
   "web.paper.new.language": "Paper language",

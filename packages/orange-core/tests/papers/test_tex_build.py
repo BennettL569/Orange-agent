@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from orange_core.errors import ReadOnlyWorkspace
+from orange_core.literature import Library
 from orange_core.papers import PaperNotFound, PaperService, TexEngineNotFound
 from orange_core.papers.engine import (
     DEFAULT_DOCKER_IMAGE,
@@ -26,13 +27,23 @@ from orange_core.papers.engine import (
 from orange_core.papers.errors import FigureInputsInvalid
 from orange_core.papers.figures import FigureInputs, check_figure, write_provenance
 from orange_core.papers.recorder import check_records, tex_trees
-from orange_core.papers.texlog import parse_blg, parse_log
+from orange_core.papers.texlog import parse_blg, parse_log, read_log
 from orange_core.workspace import Workspace
+
+from .conftest import record, work
 
 # Real compiles: skipped without TeX Live, a failure in the CI job ``tex`` (ORANGE_REQUIRE_TEX=1,
 # orange_core.testing_tex).
 needs_tex = pytest.mark.needs_tex
 needs_xetex = pytest.mark.needs_tex("xelatex")
+
+
+def _missing_cjk_files() -> list[str]:
+    """The CJK files missing from the TeX installation, including the traditional font."""
+    from orange_core.papers.cjk import CJK_FALLBACK_FILES, CJK_FILES
+
+    engine = discover_engine("texlive", program="pdflatex")
+    return [f for f in (*CJK_FILES, *CJK_FALLBACK_FILES) if not engine.has_tex_file(f)]
 
 
 # ============================================================================================
@@ -107,6 +118,7 @@ def test_docker_is_used_only_with_the_image_present(tmp_path: Path, monkeypatch:
     ):
         assert flag in argv
     assert "shell_escape=f" in argv and "openout_any=p" in argv and f"{tmp_path}:/work" in argv
+    assert "MKTEXTFM=0" in argv
     assert argv[argv.index(engine.image) + 1 :][:3] == ["latexmk", "-norc", "-xelatex"]
 
 
@@ -135,6 +147,7 @@ def test_environment_is_clean_and_paranoid(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("TEXMFOUTPUT", "/")
     env = tex_env(TexEngine(kind="texlive", programs={"pdflatex": "/opt/tex/bin/pdflatex"}), None)
     assert env["openin_any"] == "p" and env["openout_any"] == "p" and env["shell_escape"] == "f"
+    assert env["MKTEXTFM"] == "0"  # no mktextfm: it writes into the user's TeX tree
     assert env["PATH"].split(os.pathsep)[0] == "/opt/tex/bin"
     assert "ORANGE_SECRET_OPENAI" not in env and "TEXINPUTS" not in env and "TEXMFOUTPUT" not in env
 
@@ -200,6 +213,75 @@ def test_parse_blg() -> None:
     bibtex = "Warning--I didn't find a database entry for \"smith2020\"\nI couldn't open database file library.bib\n"
     report = parse_blg(bibtex)
     assert report.warnings[0].key == "smith2020" and report.errors[0].kind == "bibliography_error"
+
+
+def test_parse_log_missing_characters() -> None:
+    """A character no font can print is ``missing_character``: LaTeX's Unicode error, the CJK fonts'
+    no-glyph and font-plane errors, and every ``Missing character:`` line. ``nullfont`` and invisible
+    characters are ignored, a character is reported once whatever font names it, and the fatal line is
+    dropped after another error but kept when it is the only one."""
+    log = (
+        "./main.tex:34: LaTeX Error: Unicode character 图 (U+56FE)\n"
+        "./s.tex:1: Package orange-cjk Error: No glyph for character 55/134.\n"
+        "./s.tex:1: Font C70/gbsn/m/n/10.95/1e=gbsnu1e at 10.95pt not loadable: Metric (TFM) file not found.\n"
+        "./s.tex:1:  ==> Fatal error occurred, no output PDF file produced!\n"
+        "Missing character: There is no 𒀀 (U+12000) in font [lmroman12-regular]:mapping=tex-text;!\n"
+        "Missing character: There is no 한 (U+D55C) in font STSong/OT:script=hani;language=dflt;!\n"
+        "Missing character: There is no 한 (U+D55C) in font AnotherFont!\n"  # same character, second font: once
+        "Missing character: There is no a in font nullfont!\n"  # nullfont: ignored
+        "Missing character: There is no ​ (U+200B) in font [lmroman12-regular]:mapping=tex-text;!\n"  # invisible
+    )
+    report = parse_log(
+        log, file_map={"main.tex": "papers/W0001/main.tex", "s.tex": "papers/W0001/sections/s.tex"}
+    )
+    assert [(e.kind, e.char, e.plane, e.key) for e in report.errors] == [
+        ("missing_character", "图", None, "图 (U+56FE)"),
+        ("missing_character", "喆", None, "喆 (U+5586)"),  # 55/134 = 0x5586
+        ("missing_character", None, 0x1E, "U+1E00–U+1EFF"),  # plane 1e holds ạ U+1EA1
+        ("missing_character", "𒀀", None, "𒀀 (U+12000)"),
+        ("missing_character", "한", None, "한 (U+D55C)"),
+    ]
+    assert [(e.file, e.line) for e in report.errors] == [
+        ("papers/W0001/main.tex", 34),
+        ("papers/W0001/sections/s.tex", 1),
+        ("papers/W0001/sections/s.tex", 1),
+        (None, None),  # a Missing character line has no location of its own
+        (None, None),
+    ]
+    assert not any("Fatal error" in e.message for e in report.errors)  # dropped after an error
+    alone = parse_log("./s.tex:1:  ==> Fatal error occurred, no output PDF file produced!\n")
+    assert [e.kind for e in alone.errors] == ["error"]  # kept when it is the only error
+    assert alone.errors[0].message.startswith("==> Fatal error occurred")
+    dotted = parse_log(
+        "./s.tex:3: Missing character: There is no 𒀀 (U+12000) in font [lmroman12-regular]:mapping=tex-text;.\n"
+        "Missing character: There is no a in font nullfont.\n"
+    )
+    assert [(e.kind, e.char) for e in dotted.errors] == [("missing_character", "𒀀")]
+    invalid = parse_log(
+        "Missing character: There is no X (U+110000) in font abc!\n"
+        "Missing character: There is no Y (U+D800) in font abc.\n"
+        "Missing character: There is no X (U+D800) in font def!\n"
+        "! LaTeX Error: Unicode character X (U+D800)\n"
+        "./s.tex:1: Package orange-cjk Error: No glyph for character 1100/0.\n"
+    )
+    assert [(e.kind, e.char, e.key) for e in invalid.errors] == [
+        ("missing_character", None, "U+110000"),
+        ("missing_character", None, "U+D800"),
+        ("missing_character", None, "U+D800"),
+        ("missing_character", None, "U+110000"),
+    ]
+
+
+def test_truncated_log_keeps_missing_characters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from orange_core.papers import texlog
+
+    monkeypatch.setattr(texlog, "MAX_LOG_BYTES", 64)
+    path = tmp_path / "main.log"
+    path.write_text("Missing character: There is no 𒀀 (U+12000) in font abc!\n" + "filler\n" * 20,
+                    encoding="utf-8")
+    text, truncated = read_log(path)
+    assert truncated and text.endswith("filler\n" * 9)
+    assert [(e.kind, e.char) for e in parse_log(text).errors] == [("missing_character", "𒀀")]
 
 
 # ============================================================================================
@@ -477,6 +559,176 @@ def test_a_chinese_paper_falls_back_to_gbt7714_when_biber_does_not_run(
     assert "biber" not in result.engine["programs"]
     assert result.bibliography == "gbt7714/gbt7714-numerical (bibtex)" and result.bibliography_fallback
     assert result.cited == [paper_ws["good"]] and result.undefined_citations == 0
+
+
+@needs_tex
+def test_an_english_paper_with_chinese_title_and_authors_builds(workspace: Workspace) -> None:
+    """An English pdfLaTeX paper with a Chinese title, authors, affiliation, keyword, heading, bold
+    text and a cited Chinese reference builds with CJKutf8 + the Arphic fonts: every character is
+    printed once (Chinese in headings is normal weight, not poor-man's bold), nothing is lost, and the
+    same sources give the same PDF."""
+    missing = _missing_cjk_files()
+    if missing:
+        pytest.skip(f"the CJK fonts are not installed (kpsewhich misses {', '.join(missing)})")
+    from orange_core.papers.visible import extract_visible_text
+
+    Library.for_workspace(workspace).add(
+        work("10.1000/zh", "图神经网络综述", retracted=False),
+        citekey="zhang2024zh",
+        verification=record("doi:10.1000/zh"),
+    )
+    svc = PaperService(workspace)
+    paper = svc.create(
+        title="图神经网络的迁移：臺灣",
+        authors=[{"name": "张三", "affiliation": "清华大学"}, {"name": "李玥昇"}],
+        keywords=["迁移学习方法"],
+    )
+    folder = workspace.root / paper.dir
+    _write(
+        folder,
+        "sections/introduction.tex",
+        "\\section{引言}\n这是中文段落，包含\\textbf{粗体}。已有工作[@zhang2024zh]。\n",
+    )
+    first, second, pdf = _two_builds(svc, paper.id, folder)
+    assert first.program == second.program == "pdflatex"
+    assert second.pdf_sha256 == first.pdf_sha256
+    text = extract_visible_text(pdf).text
+    for part in (
+        "图神经网络的迁移：臺灣", "张三", "清华大学", "李玥昇", "迁移学习方法", "引言", "粗体", "图神经网络综述",
+    ):
+        assert part in text, (part, text)
+    assert "引引" not in text and "粗粗" not in text  # normal weight, each glyph once per occurrence
+    log = (folder / "build" / "main.log").read_bytes().decode("utf-8", "replace")
+    assert "Missing character" not in log
+
+
+@needs_tex
+def test_chinese_in_a_formula_is_never_a_wrong_glyph(workspace: Workspace) -> None:
+    missing = _missing_cjk_files()
+    if missing:
+        pytest.skip(f"the CJK fonts are not installed (kpsewhich misses {', '.join(missing)})")
+    from orange_core.papers.visible import extract_visible_text
+
+    svc = PaperService(workspace)
+    paper = svc.create(title="Graph transfer", authors=["Ada Lovelace"])
+    folder = workspace.root / paper.dir
+    section = "sections/introduction.tex"
+    _write(folder, section, "\\section{Introduction}\nLoss $L_{训练}$\n")
+    result = svc.build(paper.id, timeout_s=300)
+    assert not result.ok and result.pdf is None
+    assert [(e.code, e.key, e.file, e.line) for e in result.errors] == [
+        ("missing_character", "训 (U+8BAD)", f"{paper.dir}/{section}", 2)
+    ]
+    _write(folder, section, "\\section{Introduction}\nLoss $\\text{训练}$\n")
+    fixed = svc.build(paper.id, timeout_s=300)
+    assert fixed.ok, [e.model_dump() for e in fixed.errors]
+    assert "训练" in extract_visible_text(folder / "build/main.pdf").text
+
+
+@needs_tex
+def test_chinese_in_labels_links_and_uppercase_builds(workspace: Workspace) -> None:
+    missing = _missing_cjk_files()
+    if missing:
+        pytest.skip(f"the CJK fonts are not installed (kpsewhich misses {', '.join(missing)})")
+    from orange_core.papers.visible import extract_visible_text
+
+    svc = PaperService(workspace)
+    paper = svc.create(title="Graph transfer", authors=["Ada Lovelace"])
+    folder = workspace.root / paper.dir
+    _write(
+        folder,
+        "sections/introduction.tex",
+        "\\section{Introduction}\n\\subsection{方法}\\label{sec:方法}\nSee \\ref{sec:方法}. "
+        "\\href{https://example.org/中文}{English site}. \\MakeUppercase{abc 中}\n",
+    )
+    result = svc.build(paper.id, timeout_s=300)
+    assert result.ok, [e.model_dump() for e in result.errors]
+    text = extract_visible_text(folder / "build/main.pdf").text
+    assert "方法" in text and "English site" in text and "ABC 中" in text and "??" not in text, text
+
+
+@needs_xetex
+def test_chinese_todos_in_text_formulas_and_headings(workspace: Workspace) -> None:
+    from orange_core.papers.visible import extract_visible_text
+
+    svc = PaperService(workspace)
+    paper = svc.create(title="Graph transfer", paper_language="zh-CN", authors=["Ada Lovelace"])
+    folder = workspace.root / paper.dir
+    _write(
+        folder,
+        "sections/introduction.tex",
+        "\\section{引言}\n正文 \\todo{一} $x_{\\todo{二}}$ "
+        "\\begin{align} \\todo{三} & = \\todo{四} \\end{align} \\subsection{题 \\todo{五}}\n",
+    )
+    result = svc.build(paper.id, timeout_s=300)
+    assert result.ok, [e.model_dump() for e in result.errors]
+    text = extract_visible_text(folder / "build/main.pdf").text
+    assert all(c in text for c in "一二三四五"), text
+
+
+@needs_tex
+@pytest.mark.parametrize("case", ["author", "hangul_section", "viet_section"])
+def test_a_character_no_font_has_is_reported(workspace: Workspace, case: str) -> None:
+    """A character no font can print fails the build (no PDF) and is named with its place: an author
+    name (paper.toml), a Hangul character in a section of a paper with a Chinese title, and a Vietnamese
+    character in a section of a purely English paper (no CJK support loaded)."""
+    missing = _missing_cjk_files()
+    if missing:
+        pytest.skip(f"the CJK fonts are not installed (kpsewhich misses {', '.join(missing)})")
+    svc = PaperService(workspace)
+    if case == "author":
+        paper = svc.create(title="Graph transfer", authors=[{"name": "李喆"}])
+        folder = workspace.root / paper.dir
+        result = svc.build(paper.id, timeout_s=300)
+        assert not result.ok and result.pdf is None
+        errs = [e for e in result.errors if e.code == "missing_character"]
+        assert len(errs) == 1, [e.model_dump() for e in result.errors]
+        assert errs[0].key == "喆 (U+5586)"
+        assert errs[0].file is not None and errs[0].file.endswith("paper.toml")
+    elif case == "hangul_section":
+        paper = svc.create(title="图神经网络", authors=["张三"])
+        folder = workspace.root / paper.dir
+        _write(folder, "sections/introduction.tex", "\\section{Introduction}\n한\n")
+        result = svc.build(paper.id, timeout_s=300)
+        assert not result.ok and result.pdf is None
+        errs = [e for e in result.errors if e.code == "missing_character"]
+        assert len(errs) == 1, [e.model_dump() for e in result.errors]
+        assert errs[0].key == "한 (U+D55C)"
+        assert errs[0].file == f"{paper.dir}/sections/introduction.tex"
+        assert errs[0].line == 2
+    else:  # viet_section: a purely English paper, so no CJK support is loaded
+        paper = svc.create(title="Graph transfer", authors=["Ada Lovelace"])
+        folder = workspace.root / paper.dir
+        _write(folder, "sections/introduction.tex", "\\section{Introduction}\nạ\n")
+        result = svc.build(paper.id, timeout_s=300)
+        assert not result.ok and result.pdf is None
+        errs = [e for e in result.errors if e.code == "missing_character"]
+        assert len(errs) == 1, [e.model_dump() for e in result.errors]
+        assert errs[0].key == "ạ (U+1EA1)"
+        assert errs[0].file == f"{paper.dir}/sections/introduction.tex"
+        assert errs[0].line == 2
+
+
+@needs_xetex
+def test_a_chinese_paper_never_loses_a_character(workspace: Workspace) -> None:
+    """A zh-CN paper (XeLaTeX, its own fonts) builds with an English title and authors; a character its
+    fonts lack (𒀀) is an error naming the section and line — never a silent gap in the PDF."""
+    svc = PaperService(workspace)
+    paper = svc.create(title="Graph transfer", paper_language="zh-CN", authors=["Ada Lovelace"])
+    folder = workspace.root / paper.dir
+    _write(folder, "sections/introduction.tex", "\\section{引言}\n这是中文。\n")
+    first = svc.build(paper.id, timeout_s=300)
+    assert first.ok, [e.model_dump() for e in first.errors]
+    assert first.program == "xelatex"
+    _write(folder, "sections/introduction.tex", "\\section{引言}\n这是中文𒀀。\n")
+    result = svc.build(paper.id, timeout_s=300)
+    assert not result.ok and result.pdf is None
+    assert not (folder / "build/main.pdf").exists()
+    errs = [e for e in result.errors if e.code == "missing_character"]
+    assert len(errs) == 1, [e.model_dump() for e in result.errors]
+    assert errs[0].key == "𒀀 (U+12000)"
+    assert errs[0].file == f"{paper.dir}/sections/introduction.tex"
+    assert errs[0].line == 2
 
 
 INPUTS = FigureInputs(

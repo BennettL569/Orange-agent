@@ -158,12 +158,16 @@ jobs:
       # the archive's biblatex). With biber working every Chinese paper here takes biblatex-gb7714-2015,
       # so the gbt7714 BibTeX fallback (what users without a working biber get, the development Mac
       # among them) is compiled by its own test, which makes biber count as broken
-      # (test_tex_build.py::test_a_chinese_paper_falls_back_to_gbt7714_when_biber_does_not_run). No
+      # (test_tex_build.py::test_a_chinese_paper_falls_back_to_gbt7714_when_biber_does_not_run).
+      # latex-cjk-common + latex-cjk-chinese-arphic-gbsn00lp / -bsmi00lp: CJKutf8 and the Arphic Type 1
+      # fonts (gbsn simplified, bsmi traditional) an English paper with Chinese characters loads
+      # (docs/dev/WRITING.md §5); Debian ships these apart from texlive-lang-chinese. No
       # poppler-utils: nothing calls pdftotext (PDF text is read with pypdf).
       TEX_PACKAGES: >-
         latexmk texlive-latex-base texlive-latex-recommended texlive-latex-extra lmodern
         texlive-xetex texlive-luatex texlive-lang-chinese texlive-bibtex-extra
         texlive-fonts-recommended unicode-data biber
+        latex-cjk-common latex-cjk-chinese-arphic-gbsn00lp latex-cjk-chinese-arphic-bsmi00lp
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -289,7 +293,8 @@ jobs:
           done
           for file in lmodern.sty natbib.sty plainnat.bst ctexart.cls ctex-fontset-fandol.def \
               FandolSong-Regular.otf gbt7714.sty gbt7714-numerical.bst luaotfload.sty pzdr.tfm \
-              ScriptExtensions.txt biblatex.sty gb7714-2015.bbx gb7714-2015.cbx; do
+              ScriptExtensions.txt biblatex.sty gb7714-2015.bbx gb7714-2015.cbx \
+              CJKutf8.sty c70gbsn.fd gbsnu4e.tfm gbsnu4e.pfb c70bsmi.fd bsmiu4e.tfm bsmiu4e.pfb; do
             kpsewhich "$file" >/dev/null || { echo "::error title=TeX::kpsewhich does not find $file"; missing=1; }
           done
           if [[ "$missing" != 0 ]]; then exit 1; fi

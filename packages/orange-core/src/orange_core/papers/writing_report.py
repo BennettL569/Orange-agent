@@ -111,7 +111,18 @@ def render_write_report(settings: dict[str, Any], job_id: str, payload: dict[str
             where = str(err.get("file") or "")
             if err.get("line"):
                 where += f":{err['line']}"
-            out.append(f"- {where} {err.get('code')}".rstrip())
+            code = str(err.get("code"))
+            if code in ("missing_character", "cjk_support_missing"):
+                text = t(
+                    f"papers.build.{code}",
+                    lang,
+                    key=err.get("key") or "",
+                    token=err.get("token") or "",
+                    detail=err.get("detail") or "",
+                )
+            else:
+                text = code
+            out.append(f"- {where} {text}".rstrip())
     for fix in payload.get("fixes") or []:
         out.append(
             t("papers.writing.report.fix", lang, round=int(fix.get("round") or 0), changed=len(fix.get("changed") or []),

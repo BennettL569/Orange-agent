@@ -29,6 +29,9 @@ __all__ = ["lint_numbers_cmd", "paper_app", "warning_message"]
 
 paper_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
 
+#: Han characters of a title (local on purpose: importing orange_core.papers would slow every command).
+_HAN_RE = re.compile("[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]")
+
 
 def warning_message(warning: dict[str, Any]) -> str:
     """Localized text of a writing-package warning (``papers.warning.<code>``)."""
@@ -217,6 +220,8 @@ def paper_new(
         state.text(msg("cli.paper.created", id=pid, path=render.s(paper.get("dir"))), style="green")
         if not paper.get("authors"):
             state.text(msg("cli.paper.no_authors_hint", id=pid), style="yellow")
+        if paper.get("paper_language") == "en" and _HAN_RE.search(render.s(paper.get("title"))):
+            state.text(msg("cli.paper.title_language_hint", path=render.s(paper.get("dir"))), style="yellow")
         state.text(msg("cli.paper.new_hint", id=pid), style="dim")
 
     state.result(paper, show)

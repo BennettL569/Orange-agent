@@ -1827,6 +1827,10 @@ orange paper mark W1 submittable                # only when every check passes
   `paper_language`) picks the template: `article-en` (pdfLaTeX) or `article-zh-cn` (XeLaTeX + ctex,
   references in GB/T 7714-2015). Your own template (for example with a venue's official class file)
   goes into `~/.orange/templates/<id>/` or the project's `.orange/templates/<id>/` (`docs/dev/WRITING.md` §5).
+  An English paper needs an English title for submission: Orange points it out when the title is Chinese
+  (you can go on; change `title` in `paper.toml` any time, the next build uses it). Chinese names and words
+  in an English paper are printed (normal weight also in headings); a rare character the font lacks stops
+  the build and is named, with its place. Inside a formula, put Chinese text in `\text{…}`, as in `$L_{\text{训练}}$`.
 - **Files.** You edit `paper.toml` (title, authors, points, experiments, runs, sections, value
   formats), `outline.md` and `sections/*.tex`. `main.tex`, `orange-values.tex`, `library.bib` and
   `disclosure.tex` are generated: they say so in their first line and are rewritten. `build/` stays
@@ -1898,7 +1902,9 @@ orange paper mark W1 submittable                # only when every check passes
   Chinese papers then use the `gbt7714` BibTeX style instead of biblatex). Errors and warnings
   are shown with file and line. On Ubuntu or Debian these packages are enough (the set Orange's own
   tests compile with): `sudo apt install --no-install-recommends latexmk texlive-latex-extra lmodern`,
-  and for papers in Chinese also `texlive-xetex texlive-lang-chinese texlive-bibtex-extra`.
+  and for papers in Chinese also `texlive-xetex texlive-lang-chinese texlive-bibtex-extra`; for Chinese
+  (CJK) characters in an English paper also
+  `latex-cjk-common latex-cjk-chinese-arphic-gbsn00lp latex-cjk-chinese-arphic-bsmi00lp`.
 - **The same sources give the same PDF.** Building unchanged sources again gives a byte-identical
   `build/main.pdf`, so a writing or self-check job that has to repeat a build (after a crash, say)
   still serves and reviews the PDF it recorded. For that, TeX takes every date from the time the paper
@@ -2144,7 +2150,10 @@ page show the same paper, and the page updates itself while a job runs.
 1. **Start a paper.** On a point page, the **Papers** box lists the papers that use the point and has
    **Start a paper**. For several points, open **Research points**, switch to **List**, tick them and
    click **Start a paper**. The dialog asks for the title (the point's title by default), the paper type,
-   the language, the target venue (the project's primary target by default) and the authors. Authors are
+   the language, the target venue (the project's primary target by default) and the authors. When the
+   language is English and the title contains Chinese, a hint under the title says an English submission
+   needs an English title (the point's title is often Chinese, so it shows as soon as the dialog opens);
+   it does not block creating the paper, and `title` can be changed in `paper.toml` later. Authors are
    people: Orange and AI models are refused. Their names stay in `paper.toml` on this computer and are
    only printed in the PDF. The collapsed **Experiments and runs this paper uses** part lets you tick
    experiments and citable runs: the for-paper runs of the chosen points and experiments are used, an

@@ -12,7 +12,8 @@ Every run:
   and ``shell_escape=f`` in the environment, which also disables the restricted list);
 * ``latexmk -norc``: no ``latexmkrc`` is read (they are Perl code: the user's, the system's, or one
   planted next to the sources);
-* kpathsea ``openout_any=p`` (no writes outside the build folder, no dot files) and ``openin_any=p``
+* kpathsea ``openout_any=p`` (no writes outside the build folder, no dot files), ``MKTEXTFM=0`` (no
+  ``mktextfm``: it writes into the user's TeX tree) and ``openin_any=p``
   — the latter is a no-op since TeX Live 2026, so reading is restricted by the sanitizer and checked
   after the build: TeX runs with ``-recorder`` and **every** pass runs through
   :mod:`~orange_core.papers._texpass` (latexmk's, ``$bibtex`` / ``$biber`` included, and Orange's own
@@ -407,6 +408,7 @@ def tex_env(
             "openin_any": "p",
             "openout_any": "p",
             "shell_escape": "f",
+            "MKTEXTFM": "0",  # no mktextfm: it writes into the user's TeX tree
             "max_print_line": "1000",
             "error_line": "254",
             "half_error_line": "238",
@@ -481,6 +483,7 @@ def docker_run_argv(
         ("openin_any", "p"),
         ("openout_any", "p"),
         ("shell_escape", "f"),
+        ("MKTEXTFM", "0"),  # no mktextfm: it writes into the user's TeX tree
         ("max_print_line", "1000"),
         *_source_date_env(source_date_epoch).items(),
     ):

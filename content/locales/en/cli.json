@@ -963,6 +963,7 @@
   "cli.opt.paper.mark.reason": "Why (kept with the change).",
   "cli.paper.created": "Created paper {id} in {path}.",
   "cli.paper.no_authors_hint": "No author yet: add the people who write the paper to paper.toml ([[authors]] name = …).",
+  "cli.paper.title_language_hint": "The title is in Chinese, but this is an English paper: an English submission needs an English title. You can go on; to change it later, edit title in {path}/paper.toml (the next build uses it). For a paper in Chinese, create it with --paper-lang zh-CN.",
   "cli.paper.new_hint": "Next: fill in outline.md, then `orange paper mark {id} confirm-outline`; check with `orange paper build {id}`.",
   "cli.paper.none": "No papers yet. Create one with `orange paper new \"<title>\"`.",
   "cli.paper.col.type": "Type",

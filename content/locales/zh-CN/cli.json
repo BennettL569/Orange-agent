@@ -963,6 +963,7 @@
   "cli.opt.paper.mark.reason": "原因（会随这次修改一起保存）。",
   "cli.paper.created": "已在 {path} 新建论文 {id}。",
   "cli.paper.no_authors_hint": "还没有作者：请把写这篇论文的人加到 paper.toml（[[authors]] name = …）。",
+  "cli.paper.title_language_hint": "这是英文论文，标题却是中文：投稿英文期刊/会议需要英文标题。可以先继续，以后在 {path}/paper.toml 里修改 title 就行，下次编译时生效。如果要写中文论文，新建时请加 --paper-lang zh-CN。",
   "cli.paper.new_hint": "下一步：补充 outline.md，然后运行 `orange paper mark {id} confirm-outline`；用 `orange paper build {id}` 检查编译。",
   "cli.paper.none": "还没有论文。用 `orange paper new \"<标题>\"` 新建一篇。",
   "cli.paper.col.type": "类型",

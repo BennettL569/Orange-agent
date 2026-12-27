@@ -1497,7 +1497,7 @@ orange paper pack P0007 --zip --out ~/Desktop        # 打成一个 zip，放进
 检查每个数字和每条引用，并安全地编译出 PDF。
 
 ```sh
-orange paper new "图神经网络的迁移" --type empirical --venue venue/neurips \
+orange paper new "Transfer Learning with Graph Neural Networks" --type empirical --venue venue/neurips \
   -p P0007 -e E0001 -a "张三"                   # → papers/W0001-neurips/
 orange paper show W1                            # 状态、文件、下一步可以做什么
 orange paper values W1                          # 根据账本生成 orange-values.tex，列出可用的数值键
@@ -1512,6 +1512,9 @@ orange paper mark W1 submittable                # 所有检查都通过时才能
   没有实验的论文也可以。`--paper-lang en | zh-CN`（默认用项目的 `paper_language`）决定模板：`article-en`
   （pdfLaTeX）或 `article-zh-cn`（XeLaTeX + ctex，参考文献按 GB/T 7714-2015）。你自己的模板（比如期刊官方的
   文档类）放在 `~/.orange/templates/<编号>/` 或项目的 `.orange/templates/<编号>/`（见 `docs/dev/WRITING.md` §5）。
+  英文论文投稿需要英文标题：标题是中文时 Orange 会提示（可以先继续，之后随时在 `paper.toml` 里改 `title`，
+  下次编译时生效）。英文论文里的中文姓名和词语会印出来（在标题里也是正常字重，不会加粗成重影）；字体里没有的
+  生僻字会让编译停下，并指出是哪个字、在什么位置。公式里的中文请放进 `\text{…}`，例如 `$L_{\text{训练}}$`。
 - **文件。** 你编辑 `paper.toml`（标题、作者、研究点、实验、运行、章节、数值格式）、`outline.md` 和
   `sections/*.tex`。`main.tex`、`orange-values.tex`、`library.bib` 和 `disclosure.tex` 是生成的，第一行会注明，
   会被重新生成覆盖。`build/` 不进 git。
@@ -1561,7 +1564,8 @@ orange paper mark W1 submittable                # 所有检查都通过时才能
   （没有 TeX、Docker 镜像没装、biber 装了却启动不了——这时中文论文用 BibTeX 的 `gbt7714` 样式，而不是 biblatex）。
   错误和警告都会给出文件和行号。在 Ubuntu 或 Debian 上装这些包就够了（Orange 自己的测试就用这一组编译）：
   `sudo apt install --no-install-recommends latexmk texlive-latex-extra lmodern`；写中文论文还要加上
-  `texlive-xetex texlive-lang-chinese texlive-bibtex-extra`。
+  `texlive-xetex texlive-lang-chinese texlive-bibtex-extra`；英文论文里要印中文（CJK）字符，还要加上
+  `latex-cjk-common latex-cjk-chinese-arphic-gbsn00lp latex-cjk-chinese-arphic-bsmi00lp`。
 - **同样的源文件，同样的 PDF。** 源文件没有改动时再编译一次，得到的 `build/main.pdf` 逐字节相同；所以写作任务或
   自查任务（比如在崩溃之后）不得不重做一次编译时，仍然能提供并审阅它记录下的那份 PDF。为此 TeX 用到的所有日期都取
   论文项目创建的时间，而不是当前时间：PDF 的创建日期就是这个时间，章节里的 `\today` 印出的也是论文创建的那一天。
@@ -1743,7 +1747,9 @@ Orange 读不出的字形（字体没有给出对应的 Unicode）会作为一�
 
 1. **开始写论文。** 研究点页面的“论文”栏会列出用到这个研究点的论文，并有“开始写论文”按钮。要用几个研究点一起写，打开
    “研究点”，切换到“列表”，勾选后点“开始写论文”。对话框里填标题（默认是研究点的标题）、论文类型、语言、投稿目标
-   （默认是项目的首选目标）和作者。作者只能是人：Orange 和 AI 模型会被拒绝。姓名只保存在本机的 `paper.toml` 里，只会印在
+   （默认是项目的首选目标）和作者。语言是英文而标题里有中文时，标题下方会提示英文投稿需要英文标题（研究点的标题
+   常是中文，所以一打开对话框就能看到）；这不阻止创建，之后可以在 `paper.toml` 里改 `title`。作者只能是人：Orange 和
+   AI 模型会被拒绝。姓名只保存在本机的 `paper.toml` 里，只会印在
    PDF 上。折叠的“本论文使用的实验与运行”部分可以勾选实验和可引用的运行：所选研究点和实验中“用于论文”的运行会被使用，
    未标记的运行只有在这里勾选后才使用，作废的运行永远不使用。默认勾选“马上开始写作任务”：Orange 创建论文后立即启动
    写作任务（15.2 节），然后打开这篇论文的页面。导航栏的“论文”列出所有论文，以及它们的状态、最近一次编译和自查情况。

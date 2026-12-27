@@ -90,6 +90,46 @@ describe('starting a paper from research points', () => {
     const alert = await within(dialog).findByRole('alert');
     expect(alert.textContent).toMatch(/ChatGPT/);
   });
+
+  it('hints at a Chinese title of an English paper and keeps Create paper enabled', async () => {
+    const { user } = renderApp(wsPath('/papers'));
+    await user.click(await screen.findByRole('button', { name: 'New paper' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Start a paper' });
+    const title = within(dialog).getByLabelText('Title') as HTMLInputElement;
+    const submit = within(dialog).getByRole('button', { name: 'Create paper' }) as HTMLButtonElement;
+    const hintText = () => {
+      const id = title.getAttribute('aria-describedby');
+      return id ? (document.getElementById(id)?.textContent ?? null) : null;
+    };
+    await user.type(title, 'Graph transfer');
+    expect(hintText()).toBeNull(); // an English title: no hint
+    await user.clear(title);
+    await user.type(title, '图神经网络的迁移');
+    expect(hintText()).toContain('an English submission needs an English title'); // linked via aria-describedby
+    expect(submit.disabled).toBe(false); // the hint does not block creating the paper
+    await user.selectOptions(within(dialog).getByLabelText('Paper language'), 'zh-CN');
+    expect(hintText()).toBeNull(); // a Chinese paper needs no such hint
+    await user.selectOptions(within(dialog).getByLabelText('Paper language'), 'en');
+    await user.clear(title);
+    await user.type(title, 'Graph transfer');
+    expect(hintText()).toBeNull();
+  });
+
+  it('shows the hint at once when the point title is Chinese', async () => {
+    const backend = createMockBackend();
+    const point = backend.state.points.find((p) => p.id === 'P0001');
+    expect(point).toBeTruthy();
+    point!.title = '图神经网络的迁移';
+    const { user } = renderApp(wsPath('/points/P0001'), { backend });
+    const section = await screen.findByRole('region', { name: 'Papers' });
+    await user.click(within(section).getByRole('button', { name: 'Start a paper' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Start a paper' });
+    const title = within(dialog).getByLabelText('Title') as HTMLInputElement;
+    expect(title.value).toBe('图神经网络的迁移'); // the point's title is the default title
+    const id = title.getAttribute('aria-describedby');
+    expect(id).toBeTruthy();
+    expect(document.getElementById(id!)?.textContent).toContain('an English submission needs an English title');
+  });
 });
 
 describe('paper page: outline', () => {
