@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import UTC, datetime, timedelta
@@ -212,6 +213,64 @@ async def test_persistent_429_raises_rate_limited(tmp_path: Path) -> None:
     respx.get(OA).mock(return_value=httpx.Response(429, headers={"retry-after": "1"}))
     with pytest.raises(SourceRateLimited):
         await make_test_http(tmp_path, max_retries=2).request("openalex", OA)
+
+
+@respx.mock
+async def test_a_source_that_keeps_refusing_gets_a_rest(tmp_path: Path) -> None:
+    """arXiv answers "retry after 1 s" and refuses again: it is left alone for a while, longer each time,
+    and asked normally again after its first answer."""
+    route = respx.get(AX).mock(return_value=httpx.Response(429, headers={"retry-after": "1"}))
+    timer = FakeTimer()
+    http = make_test_http(tmp_path, timer=timer, max_retries=3, use_cache=False)
+
+    async def refused(sent: int) -> dict[str, Any]:
+        before = route.call_count
+        with pytest.raises(SourceRateLimited) as info:
+            await http.request("arxiv", AX, params={"id_list": "1"})
+        assert route.call_count - before == sent
+        return info.value.details
+
+    await refused(4)
+    slept = len(timer.sleeps)
+    assert (await refused(0))["local"] is True  # not sent, and not waited for
+    timer.advance(110)
+    await refused(0)  # also near the end of the rest
+    assert len(timer.sleeps) == slept
+    timer.advance(11)
+    await refused(4)
+    timer.advance(121)
+    await refused(0)  # the second rest is longer
+    timer.advance(120)
+
+    route.mock(return_value=httpx.Response(200, text="<feed/>"))
+    assert (await http.request("arxiv", AX, params={"id_list": "1"})).status == 200
+    route.mock(return_value=httpx.Response(429, headers={"retry-after": "1"}))
+    await refused(4)
+    timer.advance(121)
+    await refused(4)  # after an answer the rest is short again
+
+
+@respx.mock
+async def test_requests_in_line_are_dropped_when_the_rest_starts(tmp_path: Path) -> None:
+    route = respx.get(AX).mock(return_value=httpx.Response(429, headers={"retry-after": "1"}))
+    timer = FakeTimer()
+    http = make_test_http(tmp_path, timer=timer, max_retries=3, use_cache=False)
+    results = await asyncio.gather(
+        *(http.request("arxiv", AX, params={"id_list": str(i)}) for i in range(10)), return_exceptions=True
+    )
+    assert all(isinstance(r, SourceRateLimited) for r in results)
+    assert route.call_count < 40  # not every request tried four times
+    assert http.limiters.get("arxiv").rest() == 0.0  # one rest, not one for each request
+
+
+def test_the_rest_has_an_upper_limit() -> None:
+    timer = FakeTimer()
+    limiter = RateLimiter(3.0, clock=timer)
+    rests = []
+    for _ in range(6):
+        rests.append(limiter.rest())
+        timer.advance(rests[-1] + 1)
+    assert rests == [120.0, 240.0, 480.0, 900.0, 900.0, 900.0]
 
 
 @respx.mock
