@@ -369,6 +369,10 @@ orange provider test deepseek
 
 #### Third-party relays
 
+The web page is the easiest way: open Settings → Model providers, choose **Add relay**, and enter a name,
+the API URL, the key and a price multiplier. You can add as many as you need. **Models & prices** lists the
+models, takes prices and tests a model. The commands below do the same.
+
 Give each relay a distinct provider ID and enter its own API key. Replace the example addresses
 with the API bases from the relay. New IDs with a base URL default to the OpenAI-compatible API.
 Use the second command for an Anthropic-compatible relay.

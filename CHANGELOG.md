@@ -8,6 +8,14 @@ All notable changes to Orange are listed here. The format follows
 
 ### Added
 
+- **Third-party relays and custom endpoints, as many as you need.** Settings → Model providers has a group of its own
+  for them: "Add relay" asks for a name, the API URL, the key and an optional price multiplier, then tests the
+  connection; the protocol, the ID and the region are under Advanced. Entries can be edited and deleted (the dialog
+  names the roles that use them). "Models & prices" lists the models a service reports with their effective prices,
+  takes exact USD or CNY prices, also for models that are not listed, and tests one model with a short paid call. The
+  CLI has the same: `orange provider add --price-multiplier`, `edit`, `remove`, `models`, `price` and `test --model`.
+- **Connection tests recognise a wrong address**: an API URL without its version gets a suggestion that one click
+  applies, and a web page is no longer taken for an API. A refused model test names the reason.
 - **Imported experiment results now raise a point's evidence score (E).** `orange point evidence`, the point page's
   "Record experiment evidence" dialog and `POST …/points/{pid}/evidence` compare method and baseline runs from the
   ledger with a fixed rule (no model): E = 3 needs 3 seeds per side and a consistent advantage, 4 adds an ablation,
@@ -1370,6 +1378,13 @@ All notable changes to Orange are listed here. The format follows
 
 ### Fixed
 
+- **Relay usage counts against the budgets.** Relay models used to be recorded at 0, so no limit applied. They are now
+  charged at the vendor's price times the multiplier, or at the price you entered, and a configured remote model or
+  fallback without a known price is refused before any token is spent (`budget.price_unknown`).
+- **Costs that were missing from the ledger**: calls that failed after using tokens are charged, usage a service does
+  not report is estimated from the text and marked as such, and each model of a fallback chain has its own price.
+- An entered price also applies when an alias resolves to an exact snapshot; Anthropic-compatible relays get the key in
+  both common headers; Gemini models are listed under the IDs that calls use.
 - **CCF list: names, short names and matches.** Names that end with their publisher are no longer cut ("Journal of the
   ACM", "Proceedings of the IEEE", NAACL), words printed in two pieces are joined (ICSOC), and an abbreviation is
   found with or without its spaces (PACMPL). A short name that two venues share (FSE, CC, SEC, WWW) no longer gives one

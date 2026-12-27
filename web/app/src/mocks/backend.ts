@@ -10,7 +10,9 @@ import {
   type AnswerRequest,
   type CacheLocationKind,
   type ChecklistEntry,
+  type ConnectionTestResult,
   type DataFlowReport,
+  type EditProviderRequest,
   type EventSourceFactory,
   type EventSourceLike,
   type EventDataByType,
@@ -19,6 +21,8 @@ import {
   type HistoryStatus,
   type Job,
   type JobProgress,
+  type ModelInfo,
+  type ModelPrice,
   type OrangeEvent,
   type OrphanedJob,
   type PermissionAction,
@@ -27,6 +31,7 @@ import {
   type PermissionsReport,
   type IgnoredProjectSetting,
   type PermissionsSettings,
+  type PriceSource,
   type ProjectPermissionsSettings,
   type PointAction,
   type PointActionRequest,
@@ -135,6 +140,55 @@ const canonicalSystem = (id: string) => {
 /** UTF-8 text of a base64 upload. */
 const decodeBase64 = (b64: string) => new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
 
+/** Reference USD prices per 1M tokens for mock relay repricing (mirrors orange_core catalog). */
+const MOCK_REF_PRICES: Record<string, { input: number; output: number; family: string; type?: string | null }> = {
+  'claude-sonnet-4-5': { input: 3, output: 15, family: 'claude' },
+  'claude-sonnet-4-5-20250929': { input: 3, output: 15, family: 'claude' },
+  'claude-haiku-4-5-20251001': { input: 0.8, output: 4, family: 'claude' },
+  'gpt-4o-mini': { input: 0.15, output: 0.6, family: 'gpt' },
+  'deepseek-v3.2': { input: 0.27, output: 1.1, family: 'deepseek' },
+  'deepseek-reasoner-v3.2': { input: 0.55, output: 2.19, family: 'deepseek' },
+  'qwen3-max-2025-09-23': { input: 1.2, output: 6, family: 'qwen' },
+  'bge-m3': { input: 0, output: 0, family: 'bge', type: 'embedding' },
+};
+
+function inferModelType(modelId: string): string | null {
+  const leaf = modelId.split('/').pop()?.toLowerCase() ?? '';
+  if (leaf.includes('rerank')) return 'reranking';
+  if (leaf.includes('embedding') || leaf.includes('embed-') || leaf.startsWith('bge-')) return 'embedding';
+  return null;
+}
+
+function mockHost(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+const ENDPOINT_SUFFIX = /\/(?:chat\/completions|completions|responses|embeddings|messages|models)$/;
+
+function normalizeMockUrl(raw: string, kind: ProviderKind): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('?') || trimmed.includes('#') || /\s/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (!parsed.hostname || parsed.username || parsed.password) return null;
+    let base = trimmed.replace(/\/+$/, '');
+    const m = ENDPOINT_SUFFIX.exec(parsed.pathname.replace(/\/+$/, ''));
+    if (m) base = base.slice(0, -m[0].length).replace(/\/+$/, '');
+    if (kind === 'anthropic-compatible' && new URL(base).pathname.endsWith('/v1')) {
+      base = base.slice(0, -3).replace(/\/+$/, '');
+    }
+    return base;
+  } catch {
+    return null;
+  }
+}
+
 function createState() {
   return {
     workspaces: clone(fx.workspaces),
@@ -153,6 +207,14 @@ function createState() {
     ccfFileUploaded: false,
     providers: clone(fx.providers),
     models: clone(fx.models),
+    /** Cached discovered model lists per provider (`GET /providers/{id}/models`). */
+    providerModels: {} as Record<string, { base_url: string | null; fetched_at: string; ids: string[] }>,
+    /** Optional per-provider discovered model ids returned on refresh / test (tests). */
+    providerModelCatalog: {} as Record<string, string[]>,
+    /** Optional per-provider connection test override (tests: e.g. `base_url_needs_version`). */
+    providerTestResults: {} as Record<string, ConnectionTestResult>,
+    /** Optional per-`provider:model` paid probe override (tests). */
+    providerModelTestResults: {} as Record<string, ConnectionTestResult>,
     routing: clone(fx.routing),
     apis: clone(fx.apis),
     appConfig: clone(fx.appConfig),
@@ -1210,6 +1272,78 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } });
   };
 
+  // -- provider discovery, repricing & routing helpers -------------------------------------------
+  const providerModelPrice = (p: ProviderInfo, modelId: string) => {
+    const usdToCny = state.config.budget?.usd_to_cny ?? 7.2;
+    const userPrice = p.model_prices?.[modelId];
+    if (userPrice) {
+      const scale = userPrice.currency === 'CNY' ? 1 / usdToCny : 1;
+      return {
+        input: userPrice.input * scale,
+        output: userPrice.output * scale,
+        cache_read: userPrice.cache_read != null ? userPrice.cache_read * scale : null,
+        cache_write: userPrice.cache_write != null ? userPrice.cache_write * scale : null,
+        source: 'user' as PriceSource,
+      };
+    }
+    if (p.local) {
+      return { input: 0, output: 0, cache_read: null, cache_write: null, source: 'local' as PriceSource };
+    }
+    const factor = p.price_multiplier ?? 1;
+    const ref = MOCK_REF_PRICES[modelId];
+    if (ref) {
+      return {
+        input: ref.input * factor,
+        output: ref.output * factor,
+        cache_read: null,
+        cache_write: null,
+        source: (p.preset ? 'catalog' : 'reference') as PriceSource,
+      };
+    }
+    if (factor === 0) {
+      return { input: 0, output: 0, cache_read: null, cache_write: null, source: 'user' as PriceSource };
+    }
+    return { input: null, output: null, cache_read: null, cache_write: null, source: 'unknown' as PriceSource };
+  };
+
+  const discoverIds = (p: ProviderInfo): string[] => {
+    if (state.providerModelCatalog[p.id]) return [...state.providerModelCatalog[p.id]!];
+    if (p.preset) return state.models.filter((m) => m.provider === p.id).map((m) => m.id.slice(p.id.length + 1));
+    return ['claude-sonnet-4-5', 'gpt-4o-mini', 'custom-foo-1'];
+  };
+
+  const routingView = () => {
+    const byId = new Map(state.providers.map((p) => [p.id, p]));
+    const roles = state.routing.roles.map((r) => {
+      const baseWarnings = (r.warnings ?? []).filter((w) => w.code !== 'models.warning.price_unknown');
+      const nextWarnings = [...baseWarnings];
+      if (r.model) {
+        const sep = r.model.indexOf(':');
+        if (sep > 0) {
+          const pid = r.model.slice(0, sep);
+          const mid = r.model.slice(sep + 1);
+          const p = byId.get(pid);
+          if (p && p.configured && !p.local) {
+            const pr = providerModelPrice(p, mid);
+            if (pr.input === null || pr.output === null) {
+              nextWarnings.push({
+                code: 'models.warning.price_unknown',
+                ref: r.model,
+                details: {
+                  model: r.model,
+                  provider: pid,
+                  command: `orange provider price ${pid} ${mid} --input X --output Y`,
+                },
+              });
+            }
+          }
+        }
+      }
+      return { ...r, warnings: nextWarnings };
+    });
+    return { ...state.routing, roles, providers: state.providers };
+  };
+
   // -- request router ------------------------------------------------------------------------------
   const handle = (method: string, path: string, query: URLSearchParams, body: unknown): Response => {
     const ws = `/workspaces/${fx.WS_ID}`;
@@ -1282,8 +1416,43 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       p.zdr = p.zero_data_retention || p.locality === 'this_machine' || p.locality === 'own_server';
       return json(p);
     }
-    if (path === '/models' && method === 'GET') return json({ items: state.models });
-    if (path === '/models/routing' && method === 'GET') return json(state.routing);
+    if (path === '/models' && method === 'GET') {
+      const onlyProvider = query.get('provider');
+      const liveIds = new Set(state.providers.map((p) => p.id));
+      const out: ModelInfo[] = state.models.filter(
+        (m) => (m.provider === 'local' || liveIds.has(m.provider)) && (!onlyProvider || m.provider === onlyProvider),
+      );
+      const seen = new Set(out.map((m) => m.id));
+      for (const p of state.providers) {
+        if (onlyProvider && p.id !== onlyProvider) continue;
+        if (!p.configured) continue;
+        const cache = p.preset ? undefined : state.providerModels[p.id];
+        const cached = cache && cache.base_url === (p.base_url ?? null) ? cache.ids : [];
+        for (const mid of [...cached, ...Object.keys(p.model_prices ?? {})]) {
+          const refId = `${p.id}:${mid}`;
+          if (seen.has(refId)) continue;
+          seen.add(refId);
+          const pr = providerModelPrice(p, mid);
+          const meta = MOCK_REF_PRICES[mid];
+          out.push({
+            id: refId,
+            provider: p.id,
+            model: mid,
+            name: mid,
+            family: meta?.family ?? null,
+            protocol: p.kind === 'anthropic-compatible' ? 'anthropic-messages' : 'openai-chat',
+            cost:
+              pr.input !== null && pr.output !== null
+                ? { input: pr.input, output: pr.output, cache_read: pr.cache_read, cache_write: pr.cache_write }
+                : null,
+            price_source: pr.source,
+            type: meta?.type ?? inferModelType(mid),
+          });
+        }
+      }
+      return json({ items: out, total: out.length });
+    }
+    if (path === '/models/routing' && method === 'GET') return json(routingView());
     if (path === '/models/routing' && method === 'PUT') {
       const b = body as {
         scope: 'app' | 'project';
@@ -1331,7 +1500,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         if (!KNOWN_ROLES.has(name)) return error(422, 'models.role_unknown', `unknown role ${name}`, { role: name, known: [...KNOWN_ROLES] });
         if (!PANEL_ROLES.has(name)) return error(422, 'models.not_panel', `${name} is not a panel role`, { role: name });
         const members = [...new Set(refs.map((x) => x.trim()).filter((x) => x.length > 0))];
-        const familyOf = (m: string) => state.models.find((x) => x.id === m)?.family;
+        const familyOf = (m: string) => state.models.find((x) => x.id === m)?.family ?? MOCK_REF_PRICES[m.split(':').slice(1).join(':')]?.family;
         const families = new Set(members.map(familyOf).filter((f): f is string => Boolean(f)));
         if (members.length < PANEL_MIN_SIZE) {
           return error(422, 'models.panel_too_small', `panel ${name} has ${members.length} distinct models`, { panel: name, size: members.length, min_size: PANEL_MIN_SIZE, members });
@@ -1345,37 +1514,158 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         applyPanel(r);
       }
       emit('config.changed', null, { changed: ['models.roles'], source: 'api' });
-      return json(state.routing);
+      return json(routingView());
     }
     if (path === '/providers' && method === 'GET') return json({ items: state.providers });
     if (path === '/providers' && method === 'POST') {
-      const b = body as { id: string; label?: string; kind: ProviderKind; base_url?: string; region?: 'cn' | 'intl'; api_key?: string };
+      const b = body as {
+        id: string;
+        label?: string;
+        kind: ProviderKind;
+        base_url?: string;
+        region?: 'cn' | 'intl' | null;
+        api_key?: string;
+        preset?: string;
+        self_hosted?: boolean;
+        price_multiplier?: number | null;
+        model_prices?: Record<string, ModelPrice> | null;
+      };
       if (b.id === 'local') {
         // reserved for Orange's own local models (optional components), as on the server
         return error(422, 'models.reserved_provider_id', 'provider id local is reserved', { provider: b.id, reason: 'reserved' });
       }
+      if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(b.id)) {
+        return error(422, 'models.invalid_provider_id', `provider id ${b.id} is invalid`, { provider: b.id });
+      }
       if (state.providers.some((p) => p.id === b.id)) {
         return error(409, 'models.provider_exists', `provider ${b.id} already exists`, { provider: b.id });
       }
+      const normalizedUrl = b.base_url ? normalizeMockUrl(b.base_url, b.kind) : null;
+      if (b.base_url && !normalizedUrl) {
+        return error(422, 'models.invalid_base_url', 'Use an HTTPS API URL without credentials, query or fragment.');
+      }
       // The key itself is deliberately not stored anywhere in the mock either.
-      const loopback = b.base_url ? ['localhost', '127.0.0.1', '[::1]'].includes(new URL(b.base_url).hostname) : false;
-      const thisMachine = b.kind === 'local' && (!b.base_url || loopback);
+      const loopback = normalizedUrl ? ['localhost', '127.0.0.1', '[::1]'].includes(new URL(normalizedUrl).hostname) : false;
+      const thisMachine = b.kind === 'local' && (!normalizedUrl || loopback);
       const p: ProviderInfo = {
         id: b.id,
-        label: b.label ?? b.id,
+        label: b.label || b.id,
         kind: b.kind,
-        base_url: b.base_url ?? null,
+        base_url: normalizedUrl,
+        preset: b.preset ?? null,
         configured: true,
         key_present: Boolean(b.api_key),
         enabled: true,
         region: b.region ?? null,
+        custom: !b.preset && !thisMachine,
+        price_multiplier: b.price_multiplier ?? null,
+        model_prices: b.model_prices ? { ...b.model_prices } : {},
         locality: thisMachine ? 'this_machine' : 'remote',
         local: thisMachine,
         // the server's rule, simplified: an own address that is not this computer (and not Gemini)
-        can_self_host: Boolean(b.base_url) && b.kind !== 'gemini' && !thisMachine,
+        can_self_host: Boolean(normalizedUrl) && b.kind !== 'gemini' && !thisMachine,
       };
       state.providers.push(p);
       return json(p, 201);
+    }
+    if ((m = path.match(/^\/providers\/([^/]+)$/)) && method === 'PATCH') {
+      const pid = decodeURIComponent(m[1]!);
+      const p = state.providers.find((x) => x.id === pid);
+      if (!p) return error(404, 'models.provider_not_found', 'There is no such provider.', { provider: pid });
+      const b = (body ?? {}) as EditProviderRequest;
+      if ('label' in b) p.label = b.label?.trim() || p.id;
+      if ('kind' in b && b.kind) p.kind = b.kind;
+      if ('region' in b) p.region = b.region ?? null;
+      if ('base_url' in b) {
+        const oldHost = mockHost(p.base_url);
+        const nextUrl = b.base_url ? normalizeMockUrl(b.base_url, p.kind) : null;
+        if (b.base_url && !nextUrl) {
+          return error(422, 'models.invalid_base_url', 'Use an HTTPS API URL without credentials, query or fragment.');
+        }
+        p.base_url = nextUrl;
+        const newHost = mockHost(p.base_url);
+        if (oldHost !== newHost && p.self_hosted) {
+          p.self_hosted_issue = 'stale';
+          p.locality = 'remote';
+          p.local = false;
+          p.server_host = null;
+        }
+        if (state.providerTestResults[pid]?.suggested_base_url && state.providerTestResults[pid]?.suggested_base_url === p.base_url) {
+          delete state.providerTestResults[pid];
+        }
+      }
+      if ('price_multiplier' in b) p.price_multiplier = b.price_multiplier ?? null;
+      if ('model_prices' in b) p.model_prices = b.model_prices ? { ...b.model_prices } : {};
+      return json(p);
+    }
+    if ((m = path.match(/^\/providers\/([^/]+)$/)) && method === 'DELETE') {
+      const pid = decodeURIComponent(m[1]!);
+      const idx = state.providers.findIndex((x) => x.id === pid);
+      if (idx < 0) return error(404, 'models.provider_not_found', 'There is no such provider.', { provider: pid });
+      state.providers.splice(idx, 1);
+      delete state.providerModels[pid];
+      delete state.providerTestResults[pid];
+      return new Response(null, { status: 204 });
+    }
+    if ((m = path.match(/^\/providers\/([^/]+)\/usage$/)) && method === 'GET') {
+      const pid = decodeURIComponent(m[1]!);
+      const p = state.providers.find((x) => x.id === pid);
+      if (!p || !p.configured) return error(404, 'models.provider_not_found', 'There is no such provider.', { provider: pid });
+      const wsParam = query.get('workspace');
+      const prefix = `${pid}:`;
+      const appRoles: string[] = [];
+      const projectRoles: string[] = [];
+      for (const r of state.routing.roles) {
+        const usesApp =
+          Boolean(r.app?.startsWith(prefix)) ||
+          Boolean(r.panel?.app?.some((ref) => ref.startsWith(prefix))) ||
+          Boolean(r.fallbacks_at?.app?.some((ref) => ref.startsWith(prefix)));
+        if (usesApp) appRoles.push(r.role);
+        if (wsParam) {
+          const usesProject =
+            Boolean(r.project?.startsWith(prefix)) ||
+            Boolean(r.panel?.project?.some((ref) => ref.startsWith(prefix))) ||
+            Boolean(r.fallbacks_at?.project?.some((ref) => ref.startsWith(prefix)));
+          if (usesProject) projectRoles.push(r.role);
+        }
+      }
+      return json({ app: appRoles, project: projectRoles });
+    }
+    if ((m = path.match(/^\/providers\/([^/]+)\/models$/)) && method === 'GET') {
+      const pid = decodeURIComponent(m[1]!);
+      const p = state.providers.find((x) => x.id === pid);
+      if (!p || !p.configured) return error(404, 'models.provider_not_found', 'There is no such provider.', { provider: pid });
+      const refresh = query.get('refresh') === 'true';
+      if (refresh) {
+        const override = state.providerTestResults[pid];
+        if (override && !override.ok) {
+          return error(502, override.code ?? 'connection.http_error', override.message ?? 'Probe failed.', override as unknown as Record<string, unknown>);
+        }
+        if (!p.key_present && p.kind !== 'local') {
+          const details = { ok: false, code: 'models.key_missing', message: 'No API key configured.', latency_ms: null, provider: pid };
+          return error(502, 'models.key_missing', 'No API key configured.', details);
+        }
+        const ids = discoverIds(p);
+        state.providerModels[pid] = { base_url: p.base_url ?? null, fetched_at: now(), ids };
+      }
+      const cache = state.providerModels[pid];
+      if (!cache || cache.base_url !== (p.base_url ?? null)) {
+        return json({ items: [], fetched_at: null, stale: true });
+      }
+      return json({
+        items: cache.ids.map((mid) => {
+          const meta = MOCK_REF_PRICES[mid];
+          return {
+            id: `${pid}:${mid}`,
+            model: mid,
+            family: meta?.family ?? null,
+            type: meta?.type ?? inferModelType(mid),
+            price: providerModelPrice(p, mid),
+          };
+        }),
+        fetched_at: cache.fetched_at,
+        stale: false,
+      });
     }
     if ((m = path.match(/^\/providers\/([^/]+)\/key$/)) && method === 'PUT') {
       // Set / replace a key (also for built-in presets). The key itself is not stored by the mock.
@@ -1386,9 +1676,28 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       return json(p);
     }
     if ((m = path.match(/^\/providers\/([^/]+)\/test$/)) && method === 'POST') {
-      const p = state.providers.find((x) => x.id === decodeURIComponent(m![1]!));
+      const pid = decodeURIComponent(m![1]!);
+      const p = state.providers.find((x) => x.id === pid);
       if (!p) return error(404, 'not_found', 'Unknown provider.');
-      return json(p.key_present || p.kind === 'local' ? { ok: true, latency_ms: 240 } : { ok: false, message: 'No API key configured.', code: 'secrets.not_found' });
+      const reqModel = (body as { model?: string } | undefined)?.model;
+      if (reqModel) {
+        const override = state.providerModelTestResults[`${pid}:${reqModel}`];
+        if (override) return json(override);
+        if (!p.key_present && p.kind !== 'local') {
+          return json({ provider: pid, ok: false, code: 'models.key_missing', message: 'No API key configured.', latency_ms: null, cost_usd: null });
+        }
+        return json({ provider: pid, ok: true, code: null, message: null, latency_ms: 210, cost_usd: 0.00225 });
+      }
+      const override = state.providerTestResults[pid];
+      if (override) return json(override);
+      if (!p.key_present && p.kind !== 'local') {
+        return json({ provider: pid, ok: false, message: 'No API key configured.', code: 'secrets.not_found', latency_ms: null });
+      }
+      const ids = discoverIds(p);
+      if (p.configured) {
+        state.providerModels[pid] = { base_url: p.base_url ?? null, fetched_at: now(), ids };
+      }
+      return json({ provider: pid, ok: true, status: 200, model_count: ids.length, code: null, message: null, latency_ms: 120 });
     }
     if (path === '/apis' && method === 'GET') return json({ items: state.apis });
     if (path === '/apis' && method === 'POST') {

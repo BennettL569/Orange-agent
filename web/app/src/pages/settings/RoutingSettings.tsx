@@ -1,29 +1,53 @@
-import { Fragment, useEffect, useId, useState } from 'react';
+import { Fragment, useEffect, useId, useMemo, useState } from 'react';
 import type { ModelInfo, ModelRouting, PutRoutingRequest, RoleRouting, RouteWarning, RoutingScope, WorkspaceId } from '@orange/sdk';
-import { useModels, usePutRouting, useRouting } from '../../api/hooks';
+import { useModels, useProviders, usePutRouting, useRouting } from '../../api/hooks';
 import { useReadOnly } from '../../api/useReadOnly';
 import { useToast } from '../../components/Toasts';
 import { Badge, ErrorState, Loading, Section, TONE_CLASSES, detailValues, useErrorText } from '../../components/ui';
 import { useT } from '../../i18n/useT';
 import { LOCAL_PROVIDER, ModelSelect, modelsForKind } from './ModelSelect';
+import { isCustomProvider } from './providerUtils';
 
 /**
  * Model routing (plan §5.7, §5.9): the model each role uses at the project or app scope. Panel roles
  * (the judge) are edited as a panel (≥ 3 models from ≥ 2 families); every other role has a single
  * model and an editable ordered fallback list. Routing notes (pinning, dropped fallbacks, an ignored
- * single model, invalid panels) are shown per role; an alias warns after saving, never before.
+ * single model, invalid panels, unknown prices) are shown per role; an alias warns after saving, never before.
  */
-export function RoutingSettings({ ws }: { ws: WorkspaceId }) {
+export function RoutingSettings({
+  ws,
+  onOpenProviderPrices,
+}: {
+  ws: WorkspaceId;
+  onOpenProviderPrices?: (providerId: string) => void;
+}) {
   const { t, label, roleLabel, tryT } = useT();
   const [scope, setScope] = useState<RoutingScope>('project');
   const routing = useRouting(ws);
   const models = useModels();
+  const providerList = useProviders();
   const put = usePutRouting(ws);
   const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   // project routing is written to orange.toml (refused read-only); app routing to ~/.orange/config.toml
   const writeBlocked = readOnly && scope === 'project';
+
+  const providerLabels = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const p of providerList.data ?? []) {
+      if (p.id !== LOCAL_PROVIDER && p.label) map[p.id] = p.label;
+    }
+    for (const p of routing.data?.providers ?? []) {
+      if (p.id !== LOCAL_PROVIDER && p.label) map[p.id] = p.label;
+    }
+    return map;
+  }, [providerList.data, routing.data?.providers]);
+
+  const hasCustomProviders = useMemo(
+    () => (routing.data?.providers ?? providerList.data ?? []).some(isCustomProvider),
+    [routing.data?.providers, providerList.data],
+  );
 
   const valueAt = (r: RoleRouting): string => {
     const scoped = scope === 'app' ? r.app : r.project;
@@ -111,7 +135,19 @@ export function RoutingSettings({ ws }: { ws: WorkspaceId }) {
                       </th>
                       <td>
                         {isPanel ? (
-                          <PanelEditor r={r} scope={scope} ws={ws} models={models.data ?? []} providers={providers} save={save} pending={put.isPending} blocked={writeBlocked} hint={hint} />
+                          <PanelEditor
+                            r={r}
+                            scope={scope}
+                            ws={ws}
+                            models={models.data ?? []}
+                            providers={providers}
+                            providerLabels={providerLabels}
+                            hasCustomProviders={hasCustomProviders}
+                            save={save}
+                            pending={put.isPending}
+                            blocked={writeBlocked}
+                            hint={hint}
+                          />
                         ) : (
                           <ModelSelect
                             id={`route-${r.role}`}
@@ -119,11 +155,14 @@ export function RoutingSettings({ ws }: { ws: WorkspaceId }) {
                             value={valueAt(r)}
                             models={modelsForKind(models.data ?? [], r.kind)}
                             providers={providers}
+                            providerLabels={providerLabels}
                             disabled={put.isPending || writeBlocked}
                             title={writeBlocked ? hint : undefined}
                             onChange={(m) => change(r.role, m)}
                             inheritLabel={scope === 'project' ? t('web.settings.routing.inherit_app') : t('web.settings.routing.unset')}
-                            otherFor={r.kind === 'embedding' || r.kind === 'reranking' ? roleLabel(r.role) : undefined}
+                            otherFor={
+                              r.kind === 'embedding' || r.kind === 'reranking' || hasCustomProviders ? roleLabel(r.role) : undefined
+                            }
                           />
                         )}
                       </td>
@@ -137,14 +176,31 @@ export function RoutingSettings({ ws }: { ws: WorkspaceId }) {
                         {isPanel ? (
                           r.fallbacks.length ? r.fallbacks.join(', ') : <span className="muted">—</span>
                         ) : (
-                          <FallbackEditor r={r} scope={scope} ws={ws} models={models.data ?? []} providers={providers} save={save} pending={put.isPending} blocked={writeBlocked} hint={hint} />
+                          <FallbackEditor
+                            r={r}
+                            scope={scope}
+                            ws={ws}
+                            models={models.data ?? []}
+                            providers={providers}
+                            providerLabels={providerLabels}
+                            hasCustomProviders={hasCustomProviders}
+                            save={save}
+                            pending={put.isPending}
+                            blocked={writeBlocked}
+                            hint={hint}
+                          />
                         )}
                       </td>
                     </tr>
                     {notes.length > 0 && (
                       <tr>
                         <td colSpan={4} className="pt-0">
-                          <RoleWarnings role={r.role} warnings={notes} />
+                          <RoleWarnings
+                            role={r.role}
+                            warnings={notes}
+                            providerLabels={providerLabels}
+                            onOpenProviderPrices={onOpenProviderPrices}
+                          />
                         </td>
                       </tr>
                     )}
@@ -160,7 +216,17 @@ export function RoutingSettings({ ws }: { ws: WorkspaceId }) {
 }
 
 /** Per-role routing notes (Part B): `models.pin.resolved` is informational, everything else a warning. */
-function RoleWarnings({ role, warnings }: { role: string; warnings: RouteWarning[] }) {
+function RoleWarnings({
+  role,
+  warnings,
+  providerLabels,
+  onOpenProviderPrices,
+}: {
+  role: string;
+  warnings: RouteWarning[];
+  providerLabels: Record<string, string>;
+  onOpenProviderPrices?: (providerId: string) => void;
+}) {
   const { t, tryT, roleLabel } = useT();
   return (
     <ul
@@ -168,14 +234,34 @@ function RoleWarnings({ role, warnings }: { role: string; warnings: RouteWarning
       className="grid gap-1 pb-2"
       data-testid={`route-warnings-${role}`}
     >
-      {warnings.map((w, i) => (
-        <li
-          key={`${w.code}-${i}`}
-          className={`rounded-md border px-2 py-1 text-xs ${w.code === 'models.pin.resolved' ? TONE_CLASSES.info : TONE_CLASSES.warning}`}
-        >
-          {tryT(w.code, detailValues(w.details)) ?? w.code}
-        </li>
-      ))}
+      {warnings.map((w, i) => {
+        const providerId =
+          w.code === 'models.warning.price_unknown'
+            ? typeof w.details?.provider === 'string'
+              ? w.details.provider
+              : (w.ref?.split(':')[0] ?? null)
+            : null;
+        const providerName = providerId ? providerLabels[providerId] : undefined;
+        return (
+          <li
+            key={`${w.code}-${i}`}
+            className={`rounded-md border px-2 py-1 text-xs ${w.code === 'models.pin.resolved' ? TONE_CLASSES.info : TONE_CLASSES.warning}`}
+          >
+            <span>{tryT(w.code, detailValues(w.details)) ?? w.code}</span>
+            {providerId && (
+              <a
+                href={`#provider-${providerId}`}
+                className="ml-2 inline-block font-medium underline"
+                onClick={() => onOpenProviderPrices?.(providerId)}
+              >
+                {providerName
+                  ? t('web.settings.routing.set_price_link', { provider: providerName })
+                  : t('web.settings.routing.set_price_link_generic')}
+              </a>
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -186,6 +272,8 @@ type EditorProps = {
   ws: WorkspaceId;
   models: ModelInfo[];
   providers: string[];
+  providerLabels: Record<string, string>;
+  hasCustomProviders: boolean;
   save: (body: PutRoutingRequest, role: string) => void;
   pending: boolean;
   /** Project-scope writes refused (read-only workspace): Save / Clear disabled with the hint. */
@@ -194,7 +282,7 @@ type EditorProps = {
 };
 
 /** The judge panel editor: an ordered member list, a live size / family check, Save and Clear. */
-function PanelEditor({ r, scope, ws, models, providers, save, pending, blocked, hint }: EditorProps) {
+function PanelEditor({ r, scope, ws, models, providers, providerLabels, save, pending, blocked, hint }: EditorProps) {
   const { t, roleLabel } = useT();
   const stored = r.panel?.[scope] ?? [];
   const storedKey = JSON.stringify(stored);
@@ -243,6 +331,7 @@ function PanelEditor({ r, scope, ws, models, providers, save, pending, blocked, 
         value=""
         models={modelsForKind(models, 'chat')}
         providers={providers}
+        providerLabels={providerLabels}
         disabled={pending}
         onChange={(m) => {
           if (m && !members.includes(m)) setMembers([...members, m]);
@@ -300,7 +389,7 @@ function PanelEditor({ r, scope, ws, models, providers, save, pending, blocked, 
 }
 
 /** The editable fallback list of a non-panel role: the effective list, then an inline editor on demand. */
-function FallbackEditor({ r, scope, ws, models, providers, save, pending, blocked, hint }: EditorProps) {
+function FallbackEditor({ r, scope, ws, models, providers, providerLabels, hasCustomProviders, save, pending, blocked, hint }: EditorProps) {
   const { t, roleLabel } = useT();
   const [open, setOpen] = useState(false);
   const stored = r.fallbacks_at?.[scope] ?? [];
@@ -367,12 +456,13 @@ function FallbackEditor({ r, scope, ws, models, providers, save, pending, blocke
             value=""
             models={modelsForKind(models, r.kind)}
             providers={providers}
+            providerLabels={providerLabels}
             disabled={pending}
             onChange={(m) => {
               if (m && !list.includes(m)) setList([...list, m]);
             }}
             inheritLabel={t('web.settings.routing.fallback_add_placeholder')}
-            otherFor={r.kind === 'embedding' || r.kind === 'reranking' ? roleLabel(r.role) : undefined}
+            otherFor={r.kind === 'embedding' || r.kind === 'reranking' || hasCustomProviders ? roleLabel(r.role) : undefined}
           />
           <div className="flex flex-wrap gap-2">
             <button type="button" className="btn btn-sm btn-primary" aria-label={t('web.settings.routing.fallback_save_aria', { role: roleLabel(r.role) })} disabled={unchanged || pending || blocked} title={blocked ? hint : undefined} onClick={() => save(fallbackBody({ [r.role]: list }), r.role)}>

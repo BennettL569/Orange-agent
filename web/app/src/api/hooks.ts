@@ -7,6 +7,9 @@ import type {
   AddPointRequest,
   PdfUpload,
   AddProviderRequest,
+  EditProviderRequest,
+  ProviderInfo,
+  TestProviderRequest,
   AddReferenceRequest,
   AnswerRequest,
   AppConfigPatch,
@@ -307,6 +310,27 @@ export const useModels = () => {
 export const useProviders = () => {
   const client = useClient();
   return useQuery({ queryKey: qk.providers(), queryFn: () => client.listProviders() });
+};
+
+/** Cached models of a configured provider (`refresh=false`: never touches the network). */
+export const useProviderModels = (pid: string, enabled = true) => {
+  const client = useClient();
+  return useQuery({
+    queryKey: qk.providerModels(pid),
+    queryFn: () => client.getProviderModels(pid, false),
+    enabled: enabled && Boolean(pid),
+  });
+};
+
+/** Roles (app + project) that reference a provider, checked before deleting it. */
+export const useProviderUsage = (pid: string | null, ws?: WorkspaceId) => {
+  const client = useClient();
+  return useQuery({
+    queryKey: qk.providerUsage(pid ?? '', ws),
+    queryFn: () => client.getProviderUsage(pid!, ws || undefined),
+    enabled: Boolean(pid),
+    staleTime: 0,
+  });
 };
 
 /** Everything that can contact something outside this computer (plan §5.18). */
@@ -1009,6 +1033,7 @@ export const usePutRouting = (ws?: WorkspaceId) => {
       void qc.invalidateQueries({ queryKey: ['routing'] });
       // the models per role are the data-flow report's main content
       void qc.invalidateQueries({ queryKey: ['dataflow'] });
+      void qc.invalidateQueries({ queryKey: ['provider-usage'] });
     },
   });
 };
@@ -1029,6 +1054,55 @@ export const useAddProvider = () => {
       void qc.invalidateQueries({ queryKey: ['routing'] });
       void qc.invalidateQueries({ queryKey: qk.models() });
       void qc.invalidateQueries({ queryKey: ['dataflow'] });
+      void qc.invalidateQueries({ queryKey: qk.providerModels() });
+    },
+  });
+};
+
+export const useEditProvider = () => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { id: string; body: EditProviderRequest }) => client.editProvider(v.id, v.body),
+    onSettled: (_data, _err, v) => {
+      void qc.invalidateQueries({ queryKey: qk.providers() });
+      void qc.invalidateQueries({ queryKey: ['routing'] });
+      void qc.invalidateQueries({ queryKey: qk.models() });
+      void qc.invalidateQueries({ queryKey: ['dataflow'] });
+      void qc.invalidateQueries({ queryKey: qk.providerModels(v.id) });
+    },
+  });
+};
+
+export const useRemoveProvider = () => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => client.removeProvider(id),
+    onSuccess: (_data, id) => {
+      // Take the entry off the page first: a mounted one would ask for the deleted provider's models.
+      qc.setQueryData<ProviderInfo[]>(qk.providers(), (list) => list?.filter((p) => p.id !== id));
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.providers() });
+      void qc.invalidateQueries({ queryKey: ['routing'] });
+      void qc.invalidateQueries({ queryKey: qk.models() });
+      void qc.invalidateQueries({ queryKey: ['dataflow'] });
+      void qc.invalidateQueries({ queryKey: ['provider-usage'] });
+    },
+  });
+};
+
+export const useRefreshProviderModels = () => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (pid: string) => client.getProviderModels(pid, true),
+    onSuccess: (data, pid) => {
+      qc.setQueryData(qk.providerModels(pid), data);
+      void qc.invalidateQueries({ queryKey: qk.models() });
+      void qc.invalidateQueries({ queryKey: ['routing'] });
+      void qc.invalidateQueries({ queryKey: qk.providers() });
     },
   });
 };
@@ -1039,17 +1113,33 @@ export const useSetProviderKey = () => {
   return useMutation({
     gcTime: 0,
     mutationFn: (v: { id: string; key: OneTimeSecret }) => client.setProviderKey(v.id, { api_key: v.key.take() ?? '' }),
-    onSettled: () => {
+    onSettled: (_data, _err, v) => {
       void qc.invalidateQueries({ queryKey: qk.providers() });
       void qc.invalidateQueries({ queryKey: ['routing'] });
+      void qc.invalidateQueries({ queryKey: qk.models() });
       void qc.invalidateQueries({ queryKey: ['dataflow'] });
+      void qc.invalidateQueries({ queryKey: qk.providerModels(v.id) });
     },
   });
 };
 
 export const useTestProvider = () => {
   const client = useClient();
-  return useMutation({ mutationFn: (pid: string) => client.testProvider(pid) });
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: string | { id: string; body?: TestProviderRequest }) =>
+      typeof v === 'string' ? client.testProvider(v) : client.testProvider(v.id, v.body ?? {}),
+    onSuccess: (result, v) => {
+      const pid = typeof v === 'string' ? v : v.id;
+      const isModelProbe = typeof v !== 'string' && Boolean(v.body?.model);
+      if (!isModelProbe && result.ok) {
+        // A successful connection test caches the endpoint's model list on the server.
+        void qc.invalidateQueries({ queryKey: qk.providerModels(pid) });
+        void qc.invalidateQueries({ queryKey: qk.models() });
+        void qc.invalidateQueries({ queryKey: ['routing'] });
+      }
+    },
+  });
 };
 
 export const useSaveApi = () => {
@@ -1101,10 +1191,12 @@ export const useSetProviderSelfHosted = () => {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (v: { id: string; selfHosted: boolean }) => client.setProviderSelfHosted(v.id, v.selfHosted),
-    onSettled: () => {
+    onSettled: (_data, _err, v) => {
       void qc.invalidateQueries({ queryKey: qk.providers() });
       void qc.invalidateQueries({ queryKey: ['routing'] });
+      void qc.invalidateQueries({ queryKey: qk.models() });
       void qc.invalidateQueries({ queryKey: ['dataflow'] });
+      void qc.invalidateQueries({ queryKey: qk.providerModels(v.id) });
     },
   });
 };

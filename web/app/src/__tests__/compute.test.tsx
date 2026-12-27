@@ -66,20 +66,23 @@ describe('self-hosted model servers (settings → providers)', () => {
     const local = (await within(section).findByText('Local (Ollama)')).closest('tr')!;
     expect(within(local).getByText('This computer')).toBeTruthy();
 
-    await user.click(within(section).getByRole('button', { name: 'Add provider' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Add a model provider' });
-    await user.type(within(dialog).getByLabelText('ID'), 'lab');
+    await user.click(within(section).getByRole('button', { name: 'Add relay' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Add a relay or custom endpoint' });
+    await user.type(within(dialog).getByLabelText('API URL'), 'http://gpu-box:8000/v1');
+    await user.click(within(dialog).getByRole('button', { name: 'Advanced' }));
+    const idInput = within(dialog).getByLabelText('ID');
+    await user.clear(idInput);
+    await user.type(idInput, 'lab');
     await user.selectOptions(within(dialog).getByLabelText('Protocol'), 'local');
-    await user.type(within(dialog).getByLabelText('Base URL'), 'http://gpu-box:8000/v1');
     const flag = within(dialog).getByLabelText('This is a model server I run myself (lab or cloud machine)');
     expect(flag.getAttribute('aria-describedby')).toBe('pv-self-hosted-hint');
     await user.click(flag);
-    await user.click(within(dialog).getByRole('button', { name: 'Add provider' }));
-    await screen.findByText('Provider lab added.');
+    await user.click(within(dialog).getByRole('button', { name: 'Add relay' }));
+    await screen.findByText('lab added.');
     expect(requestsTo(backend, 'POST', /^\/providers$/)[0]?.body).toMatchObject({ id: 'lab', kind: 'local', self_hosted: true });
 
-    // the mock answers unflagged; mark it as the user's own server from the table
-    const row = (await within(section).findByText('http://gpu-box:8000/v1')).closest('tr')!;
+    // the mock answers unflagged; mark it as the user's own server from the custom entry
+    const row = (await within(section).findByTestId('provider-lab'));
     expect(within(row).getByText('Server on the network (not marked as yours)')).toBeTruthy();
     await user.click(within(row).getByRole('button', { name: 'Mark as my server' }));
     expect(await within(row).findByText('Your server gpu-box')).toBeTruthy();
@@ -102,7 +105,7 @@ describe('self-hosted model servers (settings → providers)', () => {
     expect(await within(vllm).findByText('Your server gpu-box')).toBeTruthy();
     expect(requestsTo(backend, 'PUT', /^\/providers\/vllm\/self_hosted$/)[0]?.body).toEqual({ self_hosted: true });
 
-    const lab = within(section).getByText('https://api.example-cloud.com/v1').closest('tr')!;
+    const lab = within(section).getByTestId('provider-lab');
     expect(within(lab).getByText(/Marked as your server for a different address/)).toBeTruthy();
     expect(within(lab).getByRole('button', { name: 'Mark as my server' })).toBeTruthy(); // confirm again
     // DeepSeek (a vendor's own address) gets no toggle

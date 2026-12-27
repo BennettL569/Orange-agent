@@ -147,8 +147,8 @@ export function WorkspaceLayout() {
         </div>
       </div>
       <main id="main" tabIndex={-1} className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 focus:outline-none">
-        <ReadOnlyBanner key={ws} ws={ws} />
-        {summary.data && <StorageBanner key={ws} ws={ws} summary={summary.data} />}
+        <ReadOnlyBanner key={`read-only-${ws}`} ws={ws} />
+        {summary.data && <StorageBanner key={`storage-${ws}`} ws={ws} summary={summary.data} />}
         <Outlet />
       </main>
     </WorkspaceLive>

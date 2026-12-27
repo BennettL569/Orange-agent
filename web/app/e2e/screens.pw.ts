@@ -102,3 +102,151 @@ for (const locale of LOCALES) {
     }
   }
 }
+
+/**
+ * Relay settings screens:
+ * 1. Add relay dialog (`settings-relay-add`)
+ * 2. Settings with two relays, one with an unknown-price model and its model list open (`settings-relays`)
+ * 3. Delete relay dialog naming affected roles (`settings-relay-delete`)
+ * Checked across en-XA & zh-CN at desktop widths, plus zh-CN at 390px mobile and dark mode.
+ */
+const RELAY_SCENARIOS: readonly {
+  locale: 'en-XA' | 'zh-CN';
+  width: number;
+  height: number;
+  theme: 'light' | 'dark';
+  dir: string;
+}[] = [
+  { locale: 'en-XA', width: 1280, height: 800, theme: 'light', dir: path.join('screens', 'en-XA', '1280') },
+  { locale: 'en-XA', width: 1024, height: 768, theme: 'light', dir: path.join('screens', 'en-XA', '1024') },
+  { locale: 'zh-CN', width: 1280, height: 800, theme: 'light', dir: path.join('screens', 'zh-CN', '1280') },
+  { locale: 'zh-CN', width: 1024, height: 768, theme: 'light', dir: path.join('screens', 'zh-CN', '1024') },
+  { locale: 'zh-CN', width: 390, height: 844, theme: 'light', dir: path.join('screens', 'zh-CN', '390') },
+  { locale: 'zh-CN', width: 1280, height: 800, theme: 'dark', dir: path.join('screens', 'zh-CN-dark', '1280') },
+  { locale: 'zh-CN', width: 390, height: 844, theme: 'dark', dir: path.join('screens', 'zh-CN-dark', '390') },
+];
+
+async function checkAndRecord(
+  page: Page,
+  meta: { name: string; locale: string; width: number; rel: string; pseudo: boolean },
+): Promise<void> {
+  const result: DetectResult = await page.evaluate(detectLayoutIssues, {
+    badgeSelector: '.badge',
+    namespaces: NAMESPACES,
+    pseudo: meta.pseudo,
+  });
+  await mkdir(FINDINGS_DIR, { recursive: true });
+  await writeFile(
+    path.join(FINDINGS_DIR, `${meta.locale}-${meta.width}-${meta.name}.json`),
+    JSON.stringify({
+      page: meta.name,
+      locale: meta.locale,
+      width: meta.width,
+      screenshot: meta.rel,
+      overflow: result.overflow,
+      findings: result.findings,
+    }),
+    'utf8',
+  );
+  const failing = result.findings.filter((f) => f.kind !== 'possible-hardcoded');
+  const detail = failing.map((f) => `  [${f.kind}] ${f.where}: ${f.text}`).join('\n');
+  expect(failing, `layout issues on ${meta.name} (${meta.locale}, ${meta.width}px):\n${detail}`).toHaveLength(0);
+}
+
+for (const sc of RELAY_SCENARIOS) {
+  test(`settings-relays · ${sc.locale} · ${sc.theme} · ${sc.width}`, async ({ page }) => {
+    await page.setViewportSize({ width: sc.width, height: sc.height });
+    await page.addInitScript(
+      ({ loc, th }) => {
+        localStorage.setItem('orange.locale', loc);
+        localStorage.setItem('orange.theme', th);
+      },
+      { loc: sc.locale, th: sc.theme },
+    );
+    await page.goto(`/w/${WS}/settings`, { waitUntil: 'load' });
+    await settle(page);
+
+    const localeTag = sc.theme === 'dark' ? `${sc.locale}-dark` : sc.locale;
+    await mkdir(sc.dir, { recursive: true });
+
+    // 1. Add relay dialog
+    await page.getByTestId('add-relay-btn').click();
+    await page.waitForSelector('[role="dialog"]');
+    await page.waitForTimeout(200);
+    const addPath = path.join(sc.dir, 'settings-relay-add.png');
+    await page.screenshot({ path: addPath, fullPage: false });
+    await checkAndRecord(page, {
+      name: 'settings-relay-add',
+      locale: localeTag,
+      width: sc.width,
+      rel: addPath,
+      pseudo: sc.locale === 'en-XA',
+    });
+
+    // Add first relay (Chinese name → id derived from host `alpha-relay`, multiplier 0.14).
+    const name1 = sc.locale === 'zh-CN' ? '主力中转站' : 'Alpha Relay';
+    const id1 = sc.locale === 'zh-CN' ? 'alpha-relay' : 'alpha-relay';
+    await page.locator('#pv-label').fill(name1);
+    await page.locator('#pv-url').fill('https://api.alpha-relay.example/v1');
+    await page.locator('#pv-key').fill('sk-demo-alpha');
+    await page.locator('#pv-multiplier').fill('0.14');
+    await page.locator('button[type="submit"][form="add-provider"]').click();
+    await page.waitForSelector(`[data-testid="provider-${id1}"]`);
+    // Wait for automatic connection test to finish & populate discovered models.
+    await page.waitForTimeout(450);
+
+    // Add second relay (free multiplier 0).
+    const name2 = sc.locale === 'zh-CN' ? '备用中转' : 'Beta Relay';
+    const id2 = sc.locale === 'zh-CN' ? 'beta-relay' : 'beta-relay';
+    await page.getByTestId('add-relay-btn').click();
+    await page.waitForSelector('[role="dialog"]');
+    await page.locator('#pv-label').fill(name2);
+    await page.locator('#pv-url').fill('https://api.beta-relay.example/v1');
+    await page.locator('#pv-key').fill('sk-demo-beta');
+    await page.locator('#pv-multiplier').fill('0');
+    await page.locator('button[type="submit"][form="add-provider"]').click();
+    await page.waitForSelector(`[data-testid="provider-${id2}"]`);
+    await page.waitForTimeout(450);
+
+    // Route Reviewer to the unknown-price model so the delete dialog lists an active role too.
+    await page.locator('#route-reviewer').selectOption(`${id1}:custom-foo-1`);
+    await page.waitForSelector('[data-testid="route-warnings-reviewer"]');
+
+    // Expand Relay 1's Models & prices list (shows scaled price + unknown-price warning).
+    await page.getByTestId(`models-toggle-${id1}`).click();
+    await page.waitForSelector(`[data-testid="provider-models-${id1}"]`);
+    await page.waitForSelector(`[data-testid="provider-model-custom-foo-1"]`);
+    // Dismiss transient toasts so they do not cover the model list in the screenshot.
+    const toastClose = page.locator('[aria-live] button');
+    while ((await toastClose.count()) > 0) {
+      await toastClose.first().click();
+    }
+    await page.waitForTimeout(200);
+
+    // 2. Settings with two relays and model list open
+    const relaysPath = path.join(sc.dir, 'settings-relays.png');
+    await page.locator('#settings-providers').screenshot({ path: relaysPath });
+    await checkAndRecord(page, {
+      name: 'settings-relays',
+      locale: localeTag,
+      width: sc.width,
+      rel: relaysPath,
+      pseudo: sc.locale === 'en-XA',
+    });
+
+    // 3. Delete relay dialog (names affected roles and warns about key deletion)
+    await page.getByTestId(`delete-provider-${id1}`).click();
+    await page.waitForSelector('[role="dialog"]');
+    await page.waitForSelector('[data-testid="delete-provider-usage"]');
+    await page.waitForTimeout(200);
+    const delPath = path.join(sc.dir, 'settings-relay-delete.png');
+    await page.screenshot({ path: delPath, fullPage: false });
+    await checkAndRecord(page, {
+      name: 'settings-relay-delete',
+      locale: localeTag,
+      width: sc.width,
+      rel: delPath,
+      pseudo: sc.locale === 'en-XA',
+    });
+  });
+}

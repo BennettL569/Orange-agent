@@ -25,6 +25,7 @@ export function ModelSelect({
   value,
   models,
   providers,
+  providerLabels,
   disabled,
   title,
   onChange,
@@ -36,6 +37,8 @@ export function ModelSelect({
   value: string;
   models: ModelInfo[];
   providers: string[];
+  /** Optional display labels per provider id (used as `<optgroup label>` instead of raw ids). */
+  providerLabels?: Record<string, string>;
   disabled?: boolean;
   title?: string;
   onChange: (model: string) => void;
@@ -84,15 +87,18 @@ export function ModelSelect({
       >
         <option value="">{inheritLabel}</option>
         {value && !known && <option value={value}>{value}</option>}
-        {[...groups.entries()].map(([provider, list]) => (
-          <optgroup key={provider} label={providers.includes(provider) ? provider : `${provider} ✕`}>
-            {list.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.installed === false ? `${m.id} (${t('web.settings.routing.not_installed')})` : m.id}
-              </option>
-            ))}
-          </optgroup>
-        ))}
+        {[...groups.entries()].map(([provider, list]) => {
+          const groupName = provider === LOCAL_PROVIDER ? provider : (providerLabels?.[provider] || provider);
+          return (
+            <optgroup key={provider} label={providers.includes(provider) ? groupName : `${groupName} ✕`}>
+              {list.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.installed === false ? `${m.id} (${t('web.settings.routing.not_installed')})` : m.id}
+                </option>
+              ))}
+            </optgroup>
+          );
+        })}
         {otherFor !== undefined && <option value={OTHER_MODEL}>{t('web.settings.routing.other')}</option>}
       </select>
       {otherFor !== undefined && other !== null && (

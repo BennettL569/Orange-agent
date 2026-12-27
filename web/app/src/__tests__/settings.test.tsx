@@ -43,11 +43,12 @@ describe('provider keys', () => {
 
   it('adds a provider without keeping the key in mutation state, and explains a duplicate id', async () => {
     const { user, backend, queryClient } = renderApp(wsPath('/settings'));
-    await user.click(await screen.findByRole('button', { name: 'Add provider' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Add a model provider' });
-    await user.type(within(dialog).getByLabelText('ID'), 'deepseek');
+    await user.click(await screen.findByRole('button', { name: 'Add relay' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Add a relay or custom endpoint' });
     await user.type(within(dialog).getByLabelText('API key'), KEY);
-    await user.click(within(dialog).getByRole('button', { name: 'Add provider' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Advanced' }));
+    await user.type(within(dialog).getByLabelText('ID'), 'deepseek');
+    await user.click(within(dialog).getByRole('button', { name: 'Add relay' }));
     const alert = await within(dialog).findByRole('alert');
     expect(alert.textContent).toBe('A provider named “deepseek” already exists.');
     expect((within(dialog).getByLabelText('API key') as HTMLInputElement).value).toBe('');

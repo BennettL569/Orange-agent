@@ -11,8 +11,6 @@ import {
   type ComputeCheckReport,
   type ConnectionTestResult,
   type ProjectConfig,
-  type ProviderInfo,
-  type ProviderKind,
   type RankDownloadResponse,
   type RankImportResponse,
   type RankImportWarning,
@@ -24,7 +22,6 @@ import {
   type WorkspaceId,
 } from '@orange/sdk';
 import {
-  useAddProvider,
   useApis,
   useAppConfig,
   useBudget,
@@ -37,18 +34,13 @@ import {
   useImportRankList,
   usePatchAppConfig,
   usePatchConfig,
-  useProviders,
   useRankLists,
   useRemoveComputeBackend,
   useRemoveRankList,
   useSaveApi,
   useSaveComputeBackend,
-  useSetProviderKey,
-  useSetProviderSelfHosted,
-  useSetProviderZeroDataRetention,
   useTestApi,
   useTestComputeBackend,
-  useTestProvider,
   useUpdates,
   useVenues,
 } from '../api/hooks';
@@ -58,11 +50,11 @@ import { Badge, Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, Sect
 import { SUPPORTED_LOCALES, type Locale } from '../i18n/catalogs';
 import { useLocale } from '../i18n/I18nProvider';
 import { useT } from '../i18n/useT';
-import { safeHttpUrl } from '../lib/safeUrl';
 import { OneTimeSecret } from '../lib/secret';
 import { usePageTitle } from '../lib/usePageTitle';
 import { PermissionsSettings } from './settings/PermissionsSettings';
 import { PrivacySettings } from './settings/PrivacySettings';
+import { ProviderSettings } from './settings/ProviderSettings';
 import { ResearchSettings } from './settings/ResearchSettings';
 import { RoutingSettings } from './settings/RoutingSettings';
 import { SkillsSettings } from './settings/SkillsSettings';
@@ -117,6 +109,7 @@ export function SettingsPage() {
   const { t } = useT();
   usePageTitle(t('web.settings.title'), ws);
   const [active, setActive] = useActiveSettingsSection();
+  const [focusProvider, setFocusProvider] = useState<{ id: string; seq: number } | null>(null);
   return (
     <>
       <PageHeader title={t('web.settings.title')} subtitle={t('web.settings.subtitle')} />
@@ -154,8 +147,8 @@ export function SettingsPage() {
           <RankingListSettings ws={ws} />
           <BudgetSettings ws={ws} />
           <ResearchSettings ws={ws} />
-          <RoutingSettings ws={ws} />
-          <ProviderSettings />
+          <RoutingSettings ws={ws} onOpenProviderPrices={(id) => setFocusProvider({ id, seq: Date.now() })} />
+          <ProviderSettings ws={ws} focusProvider={focusProvider} />
           <ApiSettings />
           <LiteratureSettings ws={ws} />
           <ComputeSettings ws={ws} />
@@ -1257,9 +1250,7 @@ function CostBaseline({ ws }: { ws: WorkspaceId }) {
   );
 }
 
-// -- providers -----------------------------------------------------------------------------------------
-
-const PROVIDER_KINDS: ProviderKind[] = ['openai-compatible', 'anthropic-compatible', 'gemini', 'local'];
+// -- shared connection status for non-model APIs -----------------------------------------------------
 
 function TestResult({ result }: { result: ConnectionTestResult | undefined }) {
   const { t, tryT } = useT();
@@ -1270,415 +1261,6 @@ function TestResult({ result }: { result: ConnectionTestResult | undefined }) {
         ? t('web.settings.test.ok', { ms: result.latency_ms ?? 0 })
         : t('web.settings.test.failed', { message: (result.code ? tryT(`errors.${result.code}`) : null) ?? result.message ?? '' })}
     </span>
-  );
-}
-
-function ProviderSettings() {
-  const { t, label } = useT();
-  const providers = useProviders();
-  const test = useTestProvider();
-  const [results, setResults] = useState<Record<string, ConnectionTestResult>>({});
-  const [adding, setAdding] = useState(false);
-  const [keyFor, setKeyFor] = useState<string | null>(null);
-  const errorText = useErrorText();
-
-  const runTest = (id: string) =>
-    test.mutate(id, {
-      onSuccess: (r) => setResults((prev) => ({ ...prev, [id]: r })),
-      onError: (err) => setResults((prev) => ({ ...prev, [id]: { ok: false, message: errorText(err) } })),
-    });
-
-  return (
-    <Section
-      id="settings-providers"
-      title={t('web.settings.providers.title')}
-      actions={
-        <button type="button" className="btn btn-sm btn-primary" onClick={() => setAdding(true)}>
-          {t('web.settings.providers.add')}
-        </button>
-      }
-    >
-      <p className="muted mb-3 text-sm">{t('web.settings.providers.keys_note')}</p>
-      {providers.isPending ? (
-        <Loading />
-      ) : providers.isError ? (
-        <ErrorState error={providers.error} onRetry={() => void providers.refetch()} />
-      ) : providers.data.length === 0 ? (
-        <EmptyState>{t('web.settings.providers.empty')}</EmptyState>
-      ) : (
-        <div className="orange-scrollbar overflow-x-auto">
-          <table className="data-table min-w-[700px]">
-            <thead>
-              <tr>
-                <th scope="col">{t('web.settings.providers.name')}</th>
-                <th scope="col">{t('web.settings.providers.kind')}</th>
-                <th scope="col">{t('web.settings.providers.region')}</th>
-                <th scope="col">{t('web.settings.providers.status')}</th>
-                <th scope="col">{t('web.settings.providers.test')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {providers.data.map((p) => (
-                <tr key={p.id}>
-                  <th scope="row" className="font-medium">
-                    {p.label}
-                    <div className="muted font-mono text-xs font-normal">{p.base_url ?? p.id}</div>
-                  </th>
-                  <td className="text-xs">{label(`models.kind.${p.kind}`)}</td>
-                  <td className="text-xs">
-                    <ProviderWhere provider={p} />
-                    <ProviderDataPolicyNote provider={p} />
-                  </td>
-                  <td>
-                    <span className="flex flex-wrap gap-1">
-                      {!p.enabled && <Badge>{label('models.status.disabled')}</Badge>}
-                      {p.kind === 'local' ? null : p.key_present ? (
-                        <Badge tone="success">{label('models.status.key_present')}</Badge>
-                      ) : (
-                        <Badge tone="warning">{label('models.status.key_missing')}</Badge>
-                      )}
-                    </span>
-                  </td>
-                  <td>
-                    <div className="flex flex-col items-start gap-1">
-                      <div className="flex flex-wrap gap-1.5">
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => runTest(p.id)}
-                          disabled={test.isPending && test.variables === p.id}
-                          aria-label={t('web.settings.test.aria', { name: p.label })}
-                        >
-                          {t('web.settings.test.button')}
-                        </button>
-                        {selfHostedAction(p) && <SelfHostedToggle provider={p} action={selfHostedAction(p)!} />}
-                        {p.configured && p.locality === 'remote' && <ZdrToggle provider={p} />}
-                        {p.kind !== 'local' && (
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            aria-expanded={keyFor === p.id}
-                            aria-label={t(p.key_present ? 'web.settings.providers.replace_key_aria' : 'web.settings.providers.set_key_aria', { name: p.label })}
-                            onClick={() => setKeyFor((cur) => (cur === p.id ? null : p.id))}
-                          >
-                            {t(p.key_present ? 'web.settings.providers.replace_key' : 'web.settings.providers.set_key')}
-                          </button>
-                        )}
-                      </div>
-                      <TestResult result={results[p.id]} />
-                      {keyFor === p.id && <ProviderKeyForm provider={p} onDone={() => setKeyFor(null)} />}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      <AddProviderDialog open={adding} onClose={() => setAdding(false)} />
-    </Section>
-  );
-}
-
-/**
- * Data-flow column: where prompts go. A server on the network counts as the user's own only when they
- * marked it so (`self_hosted`) for its current address; only then does a "local models only" project
- * accept it. A flag that does not count (`self_hosted_issue`) is explained below the place.
- */
-function ProviderWhere({ provider: p }: { provider: ProviderInfo }) {
-  const { t, label } = useT();
-  let where;
-  if (p.locality === 'this_machine') where = label('models.locality.this_machine');
-  else if (p.locality === 'own_server') where = t('models.locality.own_server', { host: p.server_host ?? '' });
-  else if ((p.kind === 'local' && p.base_url) || p.can_self_host) where = label('models.locality.network_unflagged');
-  else where = label(`models.region.${p.region ?? (p.kind === 'local' ? 'local' : 'intl')}`);
-  return (
-    <>
-      {where}
-      {p.self_hosted_issue && <div className="mt-0.5 text-amber-700 dark:text-amber-300">{label(`models.self_hosted_issue.${p.self_hosted_issue}`)}</div>}
-    </>
-  );
-}
-
-/**
- * The vendor's data-retention statement (with its source and date) and whether a "zero-data-retention
- * providers only" project accepts the provider. A local runtime's statement is derived from running
- * locally, not from a vendor page, and is shown only while the provider stays local.
- */
-function ProviderDataPolicyNote({ provider: p }: { provider: ProviderInfo }) {
-  const { t, label } = useT();
-  const policy = p.data_policy;
-  const source = safeHttpUrl(policy?.source_url);
-  return (
-    <div className="muted mt-0.5" data-testid={`data-policy-${p.id}`}>
-      {policy && policy.basis === 'local_inference' && p.local ? (
-        <span className="block">{label('models.data_policy.local_inference')}</span>
-      ) : policy ? (
-        <>
-          <span className="block">{label(`models.training_use.${policy.training_use}`)}</span>
-          {policy.retention && <span className="block">{t('models.data_policy.retention_stated')}</span>}
-          {source && (
-            <a className="block underline" href={source} target="_blank" rel="noreferrer">
-              {policy.checked_at
-                ? t('models.data_policy.checked', { date: policy.checked_at, source: policy.source_url })
-                : t('models.data_policy.unchecked', { source: policy.source_url })}
-            </a>
-          )}
-        </>
-      ) : null}
-      {p.zero_data_retention && <Badge tone="info">{t('web.settings.providers.zdr_badge')}</Badge>}
-    </div>
-  );
-}
-
-/** "My account with this provider has a zero-data-retention agreement" — the user's statement; Orange cannot verify it. */
-function ZdrToggle({ provider }: { provider: ProviderInfo }) {
-  const { t } = useT();
-  const set = useSetProviderZeroDataRetention();
-  const toast = useToast();
-  const errorText = useErrorText();
-  const on = provider.zero_data_retention === true;
-  return (
-    <button
-      type="button"
-      className="btn btn-sm"
-      aria-pressed={on}
-      disabled={set.isPending}
-      title={t('web.settings.providers.zdr_hint')}
-      onClick={() =>
-        set.mutate({ id: provider.id, zdr: !on }, { onError: (err) => toast.push({ kind: 'error', message: errorText(err) }) })
-      }
-    >
-      {t(on ? 'web.settings.providers.zdr_off' : 'web.settings.providers.zdr_on')}
-    </button>
-  );
-}
-
-/**
- * What the self-hosted button does for a provider, from the server's rule (`can_self_host`): turn the
- * flag off while it counts, turn it on (or confirm it again for a changed address) when it may be set,
- * and offer to clear a flag that can never count (a vendor address, public plain http).
- */
-function selfHostedAction(p: ProviderInfo): 'on' | 'off' | null {
-  if (!p.configured) return null;
-  if (p.locality === 'own_server') return 'off';
-  if (p.can_self_host) return 'on';
-  if (p.self_hosted) return 'off';
-  return null;
-}
-
-function SelfHostedToggle({ provider, action }: { provider: ProviderInfo; action: 'on' | 'off' }) {
-  const { t } = useT();
-  const set = useSetProviderSelfHosted();
-  const toast = useToast();
-  const errorText = useErrorText();
-  return (
-    <button
-      type="button"
-      className="btn btn-sm"
-      aria-pressed={provider.locality === 'own_server'}
-      disabled={set.isPending}
-      title={t('web.settings.providers.self_hosted_hint')}
-      onClick={() =>
-        set.mutate(
-          { id: provider.id, selfHosted: action === 'on' },
-          { onError: (err) => toast.push({ kind: 'error', message: errorText(err) }) },
-        )
-      }
-    >
-      {t(action === 'off' ? 'web.settings.providers.self_hosted_off' : 'web.settings.providers.self_hosted_on')}
-    </button>
-  );
-}
-
-/**
- * Set or replace the key of an existing provider (incl. built-in presets such as DashScope):
- * `PUT /providers/{id}/key {api_key}`. The field is cleared as soon as the request is sent.
- */
-function ProviderKeyForm({ provider, onDone }: { provider: ProviderInfo; onDone: () => void }) {
-  const { t } = useT();
-  const setKey = useSetProviderKey();
-  const toast = useToast();
-  const errorText = useErrorText();
-  const [value, setValue] = useState('');
-  const id = useId();
-
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    if (!value) return;
-    const key = new OneTimeSecret(value);
-    setValue('');
-    setKey.mutate(
-      { id: provider.id, key },
-      {
-        onSuccess: () => {
-          toast.push({ kind: 'success', message: t('web.settings.providers.key_saved', { name: provider.label }) });
-          onDone();
-        },
-      },
-    );
-  };
-
-  return (
-    <form onSubmit={submit} className="mt-1 grid w-full max-w-sm gap-1" autoComplete="off" data-testid={`key-form-${provider.id}`}>
-      <Field label={t('web.settings.providers.api_key')} htmlFor={id} hint={t('web.settings.providers.api_key_hint')}>
-        <input
-          id={id}
-          type="password"
-          className="input font-mono"
-          autoComplete="new-password"
-          spellCheck={false}
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          required
-        />
-      </Field>
-      {setKey.isError && (
-        <p role="alert" className="text-xs text-red-700 dark:text-red-300">
-          {errorText(setKey.error)}
-        </p>
-      )}
-      <div className="flex gap-1.5">
-        <button type="submit" className="btn btn-sm btn-primary" disabled={!value || setKey.isPending}>
-          {t('web.settings.providers.save_key')}
-        </button>
-        <button type="button" className="btn btn-sm" onClick={onDone}>
-          {t('common.cancel')}
-        </button>
-      </div>
-    </form>
-  );
-}
-
-const EMPTY_PROVIDER = {
-  id: '',
-  label: '',
-  kind: 'openai-compatible' as ProviderKind,
-  base_url: '',
-  region: 'intl' as 'cn' | 'intl',
-  api_key: '',
-  self_hosted: false,
-};
-
-/**
- * The key lives only in this component's state until it is POSTed once (then the field is cleared);
- * it travels in a {@link OneTimeSecret}, so it is not kept in the mutation cache either.
- */
-function AddProviderDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { t, label } = useT();
-  const add = useAddProvider();
-  const toast = useToast();
-  const errorText = useErrorText();
-  const [form, setForm] = useState(EMPTY_PROVIDER);
-
-  const close = () => {
-    setForm(EMPTY_PROVIDER);
-    add.reset();
-    onClose();
-  };
-
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    const key = new OneTimeSecret(form.api_key);
-    setForm((f) => ({ ...f, api_key: '' }));
-    add.mutate(
-      {
-        body: {
-          id: form.id.trim(),
-          label: form.label.trim() || undefined,
-          kind: form.kind,
-          base_url: form.base_url.trim() || undefined,
-          region: form.region,
-          self_hosted: form.self_hosted || undefined,
-        },
-        key: key.present ? key : undefined,
-      },
-      {
-        onSuccess: (p) => {
-          toast.push({ kind: 'success', message: t('web.settings.providers.added', { name: p.label || p.id }) });
-          close();
-        },
-      },
-    );
-  };
-
-  return (
-    <Dialog
-      open={open}
-      onClose={close}
-      title={t('web.settings.providers.add_title')}
-      footer={
-        <>
-          <button type="button" className="btn" onClick={close}>
-            {t('common.cancel')}
-          </button>
-          <button type="submit" form="add-provider" className="btn btn-primary" disabled={add.isPending || !form.id.trim()}>
-            {t('web.settings.providers.add_submit')}
-          </button>
-        </>
-      }
-    >
-      <form id="add-provider" onSubmit={submit} autoComplete="off">
-        <div className="grid gap-x-3 sm:grid-cols-2">
-          <Field label={t('web.settings.providers.id')} htmlFor="pv-id" hint={t('web.settings.providers.id_hint')}>
-            <input id="pv-id" className="input font-mono" value={form.id} pattern="[a-z0-9][a-z0-9_-]*" onChange={(e) => setForm({ ...form, id: e.target.value })} required />
-          </Field>
-          <Field label={t('web.settings.providers.label')} htmlFor="pv-label">
-            <input id="pv-label" className="input" value={form.label} onChange={(e) => setForm({ ...form, label: e.target.value })} />
-          </Field>
-          <Field label={t('web.settings.providers.kind')} htmlFor="pv-kind">
-            <select id="pv-kind" className="input" value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value as ProviderKind })}>
-              {PROVIDER_KINDS.map((k) => (
-                <option key={k} value={k}>
-                  {label(`models.kind.${k}`)}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label={t('web.settings.providers.region')} htmlFor="pv-region">
-            <select id="pv-region" className="input" value={form.region} onChange={(e) => setForm({ ...form, region: e.target.value as 'cn' | 'intl' })}>
-              <option value="intl">{label('models.region.intl')}</option>
-              <option value="cn">{label('models.region.cn')}</option>
-            </select>
-          </Field>
-        </div>
-        <Field label={t('web.settings.providers.base_url')} htmlFor="pv-url">
-          <input id="pv-url" type="url" className="input font-mono" placeholder="https://api.example.com/v1" value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} />
-        </Field>
-        <div className="mb-3">
-          <label className="flex items-start gap-2 text-sm" htmlFor="pv-self-hosted">
-            <input
-              id="pv-self-hosted"
-              type="checkbox"
-              className="mt-1"
-              checked={form.self_hosted}
-              aria-describedby="pv-self-hosted-hint"
-              onChange={(e) => setForm({ ...form, self_hosted: e.target.checked })}
-            />
-            <span>{t('web.settings.providers.self_hosted')}</span>
-          </label>
-          <p id="pv-self-hosted-hint" className="muted mt-1 text-xs">
-            {t('web.settings.providers.self_hosted_hint')}
-          </p>
-        </div>
-        <Field label={t('web.settings.providers.api_key')} htmlFor="pv-key" hint={t('web.settings.providers.api_key_hint')}>
-          <input
-            id="pv-key"
-            type="password"
-            className="input font-mono"
-            autoComplete="new-password"
-            spellCheck={false}
-            value={form.api_key}
-            onChange={(e) => setForm({ ...form, api_key: e.target.value })}
-          />
-        </Field>
-        {add.isError && (
-          <p role="alert" className="text-sm text-red-700 dark:text-red-300">
-            {errorText(add.error)}
-          </p>
-        )}
-      </form>
-    </Dialog>
   );
 }
 

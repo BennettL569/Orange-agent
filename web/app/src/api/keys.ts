@@ -62,6 +62,8 @@ export const qk = {
   routing: (ws?: WorkspaceId) => ['routing', ws ?? 'app'] as const,
   models: () => ['models'] as const,
   providers: () => ['providers'] as const,
+  providerModels: (pid?: string) => (pid ? (['provider-models', pid] as const) : (['provider-models'] as const)),
+  providerUsage: (pid: string, ws?: WorkspaceId) => ['provider-usage', pid, ws ?? 'app'] as const,
   apis: () => ['apis'] as const,
   compute: (ws?: WorkspaceId) => ['compute', ws ?? 'app'] as const,
   /** Data-flow report (depends on the app config, the providers and the project's privacy modes). */
