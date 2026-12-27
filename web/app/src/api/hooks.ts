@@ -682,7 +682,13 @@ export const useReviewScore = (ws: WorkspaceId) => {
 
 export const usePreviewEvidence = (ws: WorkspaceId, pid: string) => {
   const client = useClient();
-  return useMutation({ mutationFn: (body: EvidenceRequest) => client.previewEvidence(ws, pid, body) });
+  return useMutation({
+    // the answer stays tied to the request and the revision it was made for: only that may be recorded
+    mutationFn: async (request: EvidenceRequest) => {
+      const result = await client.previewEvidence(ws, pid, request);
+      return { request, revision: result.revision, result };
+    },
+  });
 };
 
 export const useRecordEvidence = (ws: WorkspaceId, pid: string) => {

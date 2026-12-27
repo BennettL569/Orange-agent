@@ -458,8 +458,9 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     const threshold = LEVEL_RANK[state.config.venues?.save_threshold ?? 'borderline'];
     const order = [...targets()].sort((a, b) => (PRIORITY_RANK[a.priority] ?? 3) - (PRIORITY_RANK[b.priority] ?? 3)).map((x) => x.id);
     const rank = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length);
+    const outdated = new Set(p.outdated_verdicts ?? []);
     const best = p.venue_fit
-      .filter((v) => LEVEL_RANK[v.level] >= threshold)
+      .filter((v) => !outdated.has(v.target_id) && LEVEL_RANK[v.level] >= threshold)
       .sort((a, b) => LEVEL_RANK[b.level] - LEVEL_RANK[a.level] || rank(a.target_id) - rank(b.target_id))[0];
     const scored = (d: 'N' | 'F') => p.scores[d]?.value ?? null;
     return {
@@ -2123,8 +2124,18 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         return error(409, 'conflict', `${p.id} was changed elsewhere (revision ${p.revision}, request had ${b?.revision}).`, { expected: b?.revision, actual: p.revision });
       const refused = cardPatchErrors(b.patch ?? {});
       if (refused.length) return error(422, 'validation_failed', 'invalid point patch', { errors: refused });
-      Object.assign(p, b.patch ?? {}, { revision: p.revision + 1, updated_at: now() });
-      emit('point.updated', p.id, { patch: b.patch ?? {} }, WEB_USER);
+      const patch = b.patch ?? {};
+      const normText = (v: unknown) => (typeof v === 'string' ? v.trim().replace(/\s+/g, ' ') : '');
+      const claimChanged = (['hypothesis', 'method'] as const).some(
+        (k) => k in patch && normText(p[k]) !== '' && normText(patch[k]) !== normText(p[k]),
+      );
+      Object.assign(p, patch, { revision: p.revision + 1, updated_at: now() });
+      if (claimChanged && p.experiment_evidence) {
+        p.experiment_evidence = { ...p.experiment_evidence, card_changed: true, valid: false };
+        if (p.evidence_type === 'experiment') p.evidence_type = null;
+        p.outdated_verdicts = p.venue_fit.map((f) => f.target_id);
+      }
+      emit('point.updated', p.id, { patch }, WEB_USER);
       return json(detail(p));
     }
     if (sub === '/points:import' && method === 'POST') {
@@ -2153,6 +2164,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       const arm = (name: 'method' | 'baseline', mean: number) => ({ seeds: (b[name] ?? []).map((_, i) => i + 1), n: b[name]?.length ?? 0, mean, std: 0.01 });
       const evidence: ExperimentEvidence = {
         metric: b.metric,
+        split: b.split ?? null,
         better: b.better,
         runs: named.map(({ arm: a, id }) => ({ run_id: id, experiment_id: 'E0001', arm: a, used: true, reason: null })),
         values: [],
@@ -2170,13 +2182,15 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         rigor: b.rigor ?? {},
         rigor_notes: b.rigor_notes ?? {},
         void_runs: [],
+        card_changed: false,
       };
       const assessment = { targets: ['tier/ccf-b-ai-ml-conf'], planned: true, reason: null };
       if (b.dry_run) {
-        return json({ dry_run: true, evidence, passes: true, status: { from: p.status, to: p.status }, conclusion: p.conclusion, assessment });
+        return json({ dry_run: true, revision: p.revision, evidence, passes: true, status: { from: p.status, to: p.status }, conclusion: p.conclusion, assessment });
       }
       p.experiment_evidence = { ...evidence, recorded_by: WEB_USER, recorded_at: now(), valid: true, passes: true };
       p.evidence_type = 'experiment';
+      p.outdated_verdicts = p.venue_fit.map((f) => f.target_id);
       touch(p);
       emit('point.evidence_recorded', p.id, { evidence } as never, WEB_USER);
       return json({ ...detail(p), assessment });

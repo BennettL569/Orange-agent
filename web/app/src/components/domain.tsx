@@ -4,6 +4,7 @@ import type {
   ConclusionValue,
   Confidence,
   EvidenceType,
+  ExperimentEvidence,
   JobState,
   PaperStatus,
   PointFlags,
@@ -56,7 +57,7 @@ export function OriginBadge({ origin }: { origin: PointOrigin }) {
 
 const VERIFIED_STATUSES: readonly PointStatus[] = ['verified', 'selected', 'in_progress', 'completed'];
 
-type EvidencePoint = { status: PointStatus; evidence_type: EvidenceType | null };
+type EvidencePoint = { status: PointStatus; evidence_type: EvidenceType | null; experiment_evidence?: ExperimentEvidence | null };
 
 /** "Verified (reasoning)" vs "Verified (experiment)" (plan §5.3). */
 export function EvidenceBadge({ point }: { point: EvidencePoint }) {
@@ -75,9 +76,15 @@ export function EvidenceBadge({ point }: { point: EvidencePoint }) {
 export function EvidenceNote({ point }: { point: EvidencePoint }) {
   const { t } = useT();
   if (!point.evidence_type || !VERIFIED_STATUSES.includes(point.status)) return null;
+  const key =
+    point.evidence_type === 'experiment'
+      ? 'web.point.evidence_hint.experiment'
+      : point.experiment_evidence
+        ? 'web.point.evidence_hint.reasoning_with_experiment'
+        : 'web.point.evidence_hint.reasoning';
   return (
     <p className="muted text-xs" data-testid="evidence-note">
-      {t(`web.point.evidence_hint.${point.evidence_type}`)}
+      {t(key)}
     </p>
   );
 }

@@ -17,9 +17,9 @@ export const TONE_CLASSES: Record<Tone, string> = {
   teal: 'border-teal-300 bg-teal-50 text-teal-800 dark:border-teal-700/70 dark:bg-teal-950/60 dark:text-teal-100',
 };
 
-export function Badge({ tone = 'neutral', children, title }: { tone?: Tone; children: ReactNode; title?: string }) {
+export function Badge({ tone = 'neutral', children, title, className = '' }: { tone?: Tone; children: ReactNode; title?: string; className?: string }) {
   return (
-    <span className={`badge ${TONE_CLASSES[tone]}`} title={title}>
+    <span className={`badge ${TONE_CLASSES[tone]}${className ? ` ${className}` : ''}`} title={title}>
       {children}
     </span>
   );

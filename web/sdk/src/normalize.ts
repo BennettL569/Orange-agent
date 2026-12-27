@@ -311,6 +311,7 @@ export function normalizePoint(input: unknown): ResearchPoint {
         notes: normalizeNotes(f.notes),
         record: normalizeRecord(f.record),
       })),
+    outdated_verdicts: strings(raw.outdated_verdicts),
     primary_venue: strOrNull(raw.primary_venue),
     status: str(raw.status, 'candidate') as PointStatus,
     stage: strOrNull(raw.stage) as PointStage | null,

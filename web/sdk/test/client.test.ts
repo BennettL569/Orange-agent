@@ -225,6 +225,31 @@ describe('client', () => {
     expect(calls[0]!.init.method).toBe('PUT');
     expect(header(calls[0]!.init, CLIENT_HEADER)).toBe('web');
   });
+
+  it('previews evidence with dry_run and preserves revision and card_changed', async () => {
+    const arm = { seeds: [1, 2, 3], n: 3, mean: 0.9, std: 0.01 };
+    const evidence = {
+      metric: 'acc', better: 'higher', runs: [], values: [], method: arm, baseline: arm,
+      difference: 0.1, paired: true, stable: true, p_value: null, seeds: 3, e_score: 3,
+      reason: 'stable', notes: [], rule_version: 'experiment-evidence-1', rigor: {},
+      void_runs: [], card_changed: true, valid: false,
+    };
+    const { calls, fetch } = recorder((call) =>
+      call.url.endsWith('/evidence')
+        ? json({ dry_run: true, revision: 7, evidence, passes: false, status: { from: 'verified', to: 'verified' }, conclusion: { value: 'doable_with_gaps', reason_key: '', next_step_key: '', args: {} }, assessment: { targets: [], planned: false, reason: 'disabled' } })
+        : json({ id: 'P0001', title: 'T', origin: 'agent', status: 'verified', experiment_evidence: evidence, ...(call.url.endsWith('P0001') ? { outdated_verdicts: ['tier/x', 3] } : {}) }),
+    );
+    const client = createClient({ fetch });
+    const preview = await client.previewEvidence('w1', 'P0001', { metric: 'acc', better: 'higher', method: ['R0001'], baseline: ['R0002'] });
+    expect(JSON.parse(calls[0]!.init.body as string)).toMatchObject({ dry_run: true, metric: 'acc' });
+    expect(preview.revision).toBe(7);
+    expect(preview.evidence.card_changed).toBe(true);
+    const point = await client.getPoint('w1', 'P0001');
+    expect(point.experiment_evidence?.card_changed).toBe(true);
+    expect(point.experiment_evidence?.valid).toBe(false);
+    expect(point.outdated_verdicts).toEqual(['tier/x']);
+    expect((await client.getPoint('w1', 'P0002')).outdated_verdicts).toEqual([]); // older answers
+  });
 });
 
 describe('stripOptionNumber', () => {

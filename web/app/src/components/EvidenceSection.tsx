@@ -59,6 +59,8 @@ export function EvidenceSection({ ws, point: p }: { ws: WorkspaceId; point: Rese
   const { readOnly, hint } = useReadOnly(ws);
   const [open, setOpen] = useState(false);
   const e = p.experiment_evidence;
+  const hasVoid = (e?.void_runs?.length ?? 0) > 0;
+  const cardChanged = Boolean(e?.card_changed);
   const date = e?.recorded_at ? formatDate(e.recorded_at) : '';
   const actor = e?.recorded_by;
   const actorName = !actor ? '—' : actor.kind === 'user' ? t('common.actor.user') : actor.kind === 'agent' ? t('common.actor.agent', { name: roleLabel(actor.id) }) : t('common.actor.system');
@@ -77,10 +79,11 @@ export function EvidenceSection({ ws, point: p }: { ws: WorkspaceId; point: Rese
         <p className="muted text-sm">{label('points.evidence.none')}</p>
       ) : (
         <div className="grid gap-3">
-          {(e.void_runs?.length ?? 0) > 0 && (
-            <p role="alert" className={`rounded border px-3 py-1.5 text-sm ${TONE_CLASSES.danger}`}>
-              {label('points.evidence.void', { runs: e.void_runs!.join(', ') })}
-            </p>
+          {(hasVoid || cardChanged) && (
+            <div role="alert" className={`grid gap-1 rounded border px-3 py-1.5 text-sm ${TONE_CLASSES.danger}`}>
+              {hasVoid && <p>{label('points.evidence.void', { runs: e.void_runs!.join(', ') })}</p>}
+              {cardChanged && <p>{label('points.evidence.card_changed')}</p>}
+            </div>
           )}
           <EvidenceSummary ws={ws} evidence={e} />
           <div className="text-sm" data-testid="evidence-statement">

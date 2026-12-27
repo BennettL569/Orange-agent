@@ -249,11 +249,20 @@ function Scores({ ws, point: p, primaryTarget }: { ws: WorkspaceId; point: Resea
         {t('web.point.scores_legend')}
       </p>
       <ul className="grid gap-1" aria-label={t('web.point.section.scores')} aria-describedby={`legend-${p.id}`}>
-        {SCORE_DIMENSIONS.map((d) => (
-          <li key={d}>
-            <DimensionRow dim={d} score={p.scores[d]} explanation={d === 'E' && p.experiment_evidence && (p.experiment_evidence.void_runs?.length ?? 0) === 0 ? evidenceExplanation({ label }, p.experiment_evidence) : undefined} onReview={p.legacy_scores ? undefined : () => setReviewing(d)} reviewDisabled={readOnly} reviewTitle={readOnly ? hint : undefined} />
-          </li>
-        ))}
+        {SCORE_DIMENSIONS.map((d) => {
+          const validEvidence =
+            p.experiment_evidence &&
+            p.experiment_evidence.valid !== false &&
+            !p.experiment_evidence.card_changed &&
+            (p.experiment_evidence.void_runs?.length ?? 0) === 0
+              ? p.experiment_evidence
+              : null;
+          return (
+            <li key={d}>
+              <DimensionRow dim={d} score={p.scores[d]} explanation={d === 'E' && validEvidence ? evidenceExplanation({ label }, validEvidence) : undefined} onReview={p.legacy_scores ? undefined : () => setReviewing(d)} reviewDisabled={readOnly} reviewTitle={readOnly ? hint : undefined} />
+            </li>
+          );
+        })}
         <li>
           <RigorRow point={p} passed={rigor.passed} known={rigor.known} total={rigor.total} />
         </li>
@@ -460,6 +469,8 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
   const targets = venues.data?.targets ?? [];
   const priorityOf = (id: string) => (id === primaryTarget ? 'primary' : (targets.find((x) => x.id === id)?.priority ?? null));
   const fits = new Map(point.venue_fit.map((f) => [f.target_id, f]));
+  const outdated = new Set(point.outdated_verdicts ?? []);
+  const anyOutdated = point.venue_fit.some((f) => outdated.has(f.target_id));
   const composites = point.composites ?? {};
   const ids = [...new Set([...Object.keys(composites), ...fits.keys()])].sort((a, b) => {
     const pa = priorityOf(a);
@@ -517,9 +528,10 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
                   (n) => !(stale.length > 0 && (n.code === 'profile_stale' || n.code === 'ai_policy_stale')),
                 );
                 const hasDetails = !!f && (f.gaps.length > 0 || !!f.rationale || notes.length > 0 || !!f.record);
+                const isOutdated = !!f && outdated.has(id);
                 return (
                   <tr key={id} data-testid={`venue-${id}`}>
-                    <th scope="row" className="font-medium">
+                    <th scope="row" className="font-medium break-words">
                       {venueName(id)}
                       {spread && <span className="muted block text-xs font-normal">{t('web.point.venue.spread', { spread })}</span>}
                       {stale.length > 0 && (
@@ -542,7 +554,17 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
                     {f ? (
                       <>
                         <td>
-                          <LevelBadge level={f.level} />
+                          <div className="flex flex-wrap items-center gap-1">
+                            <LevelBadge level={f.level} />
+                            {isOutdated && (
+                              <span data-testid="venue-outdated">
+                                <Badge tone="warning" title={t('web.point.venue.outdated_hint')} className="w-max max-w-28 rounded-md px-1.5 py-0.5 text-left leading-4 whitespace-normal">
+                                  {t('web.point.venue.outdated')}
+                                </Badge>
+                                <span className="sr-only"> — {t('web.point.venue.outdated_hint')}</span>
+                              </span>
+                            )}
+                          </div>
                           {stopsWithoutExperiment(f) && (
                             <p className="muted mt-1 max-w-56 text-xs" data-testid="evidence-hint">
                               {label('venues.gap.evidence_hint')}
@@ -604,6 +626,11 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
         </div>
       )}
       {anySpread && <p className="muted mt-2 text-xs">{t('web.point.venue.spread_legend')}</p>}
+      {anyOutdated && (
+        <p className="muted mt-2 text-xs" aria-hidden="true">
+          {t('web.point.venue.outdated_hint')}
+        </p>
+      )}
       {anyLowOnly && (
         <p className="muted mt-2 text-xs" aria-hidden="true">
           ≈ {label('venues.confidence.low_estimate')}

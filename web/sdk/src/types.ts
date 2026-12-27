@@ -581,6 +581,8 @@ export interface ExperimentEvidence {
   recorded_at?: Timestamp | null;
   recorded_seq?: number;
   void_runs?: string[];
+  /** Hypothesis or method changed after the recording (`valid` is then false). */
+  card_changed?: boolean;
   /** Computed by the server for GET /points/{pid}. */
   valid?: boolean;
   passes?: boolean;
@@ -606,6 +608,8 @@ export interface EvidenceAssessment {
 
 export interface EvidencePreview {
   dry_run: true;
+  /** Point revision used for this preview. Send it unchanged when recording. */
+  revision: number;
   evidence: ExperimentEvidence;
   passes: boolean;
   status: { from: PointStatus; to: PointStatus };
@@ -633,6 +637,8 @@ export interface ResearchPoint {
   rigor: Partial<Rigor>;
   rubric_version?: string | null;
   venue_fit: VenueFit[];
+  /** Targets whose stored verdict was made before the current evidence (missing in old answers → `[]`). */
+  outdated_verdicts?: string[];
   /** Primary target confirmed when the point was selected. */
   primary_venue?: string | null;
   status: PointStatus;

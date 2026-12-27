@@ -1,5 +1,5 @@
 import { useId, useState, type FormEvent } from 'react';
-import { isApiError, RIGOR_ITEMS, type EvidenceAssessment, type EvidencePreview, type EvidenceRequest, type LedgerItem, type Rigor, type ResearchPoint, type RunSummary, type WorkspaceId } from '@orange/sdk';
+import { isApiError, RIGOR_ITEMS, type EvidenceAssessment, type EvidenceRequest, type LedgerItem, type Rigor, type ResearchPoint, type RunSummary, type WorkspaceId } from '@orange/sdk';
 import { usePointLedger, usePreviewEvidence, useRecordEvidence, useRuns } from '../api/hooks';
 import { useExperiments } from '../api/runsHooks';
 import { useReadOnly } from '../api/useReadOnly';
@@ -22,8 +22,8 @@ const MAX_VALUES = 4;
  * What tells one run from another when choosing its role: the experiment, the seeds and, once a metric is
  * chosen, its values in the ledger (`R0003` alone says nothing).
  */
-function runDetails({ t }: Pick<Translator, 't'>, run: RunSummary, title: string | undefined, entries: LedgerItem[], metric: string, split: string): string {
-  const own = entries.filter((e) => e.run_id === run.id && e.name === metric && (split === '' || (e.split ?? '') === (split === '-' ? '' : split)));
+function runDetails({ t }: Pick<Translator, 't'>, run: RunSummary, title: string | undefined, entries: LedgerItem[], metric: string, split: string | undefined): string {
+  const own = entries.filter((e) => e.run_id === run.id && e.name === metric && (split === undefined || (e.split ?? '') === split));
   const seeds = [...new Set([...Object.values(run.seeds), ...own.map((e) => e.seed)].filter((s): s is number => typeof s === 'number'))].sort((a, b) => a - b);
   const values = own.slice(0, MAX_VALUES).map((e) => String(e.value));
   if (own.length > MAX_VALUES) values.push('…');
@@ -52,25 +52,28 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
   const record = useRecordEvidence(ws, point.id);
   const { readOnly, hint } = useReadOnly(ws);
   const [metric, setMetric] = useState('');
-  const [split, setSplit] = useState('');
+  // undefined leaves the split unspecified. The empty string explicitly selects unsplit entries.
+  const [selectedSplit, setSplit] = useState<string>();
   const [better, setBetter] = useState<'' | 'higher' | 'lower'>('');
   const [roles, setRoles] = useState<Record<string, Role>>({});
   const [answers, setAnswers] = useState<Partial<Record<keyof Rigor, Answer>>>({});
   const [notes, setNotes] = useState<Partial<Record<keyof Rigor, string>>>({});
-  const [result, setResult] = useState<EvidencePreview | null>(null);
-  const [failure, setFailure] = useState<unknown>(null);
+  const snapshot = preview.data;
+  const result = snapshot?.result;
+  const failure = preview.error ?? record.error;
   const id = useId();
 
   const entries = ledger.data?.items ?? [];
   const metrics = [...new Set(entries.map((e) => e.name))].sort();
   const splits = [...new Set(entries.filter((e) => e.name === metric).map((e) => e.split ?? ''))].sort();
+  const split = splits.length > 1 ? selectedSplit : undefined;
   const picked = (role: Role) => Object.keys(roles).filter((r) => roles[r] === role).sort();
 
-  /** Any change makes the preview stale: recording needs a preview of exactly what is sent. */
+  /** Reset detaches the mutation observer, so a late response cannot revive an edited preview. */
   const changed = <T,>(set: (v: T) => void) => (v: T) => {
     set(v);
-    setResult(null);
-    setFailure(null);
+    preview.reset();
+    if (record.isError) record.reset();
   };
 
   const body = (): EvidenceRequest => ({
@@ -79,7 +82,7 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
     method: picked('method'),
     baseline: picked('baseline'),
     ablation: picked('ablation'),
-    ...(split && splits.length > 1 ? { split: split === '-' ? '' : split } : {}),
+    ...(split !== undefined ? { split } : {}),
     rigor: Object.fromEntries(RIGOR_ITEMS.map((i) => [i, answers[i] ? answers[i] === 'yes' : null])),
     rigor_notes: Object.fromEntries(RIGOR_ITEMS.filter((i) => notes[i]?.trim()).map((i) => [i, notes[i]!.trim()])),
   });
@@ -87,9 +90,9 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
 
   const submitPreview = (e: FormEvent) => {
     e.preventDefault();
-    if (!ready) return;
-    setFailure(null);
-    preview.mutate(body(), { onSuccess: setResult, onError: setFailure });
+    if (!ready || record.isPending) return;
+    record.reset();
+    preview.mutate(body());
   };
 
   const announce = (a: EvidenceAssessment) =>
@@ -100,19 +103,15 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
     );
 
   const save = () => {
-    if (readOnly || !result) return;
-    setFailure(null);
+    if (readOnly || !snapshot || preview.isPending || record.isPending) return;
     record.mutate(
-      { ...body(), revision: point.revision },
+      { ...snapshot.request, revision: snapshot.revision },
       {
         onSuccess: ({ assessment }) => {
           announce(assessment);
           onClose();
         },
-        onError: (err) => {
-          setResult(null);
-          setFailure(err);
-        },
+        onError: preview.reset,
       },
     );
   };
@@ -131,10 +130,10 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
           <button type="button" className="btn" onClick={onClose}>
             {t('common.cancel')}
           </button>
-          <button type="submit" form={id} className="btn" disabled={!ready || preview.isPending} aria-busy={preview.isPending}>
+          <button type="submit" form={id} className="btn" disabled={!ready || preview.isPending || record.isPending} aria-busy={preview.isPending}>
             {t('web.point.evidence_record.preview')}
           </button>
-          <button type="button" className="btn btn-primary" onClick={save} disabled={!result || record.isPending || readOnly} title={readOnly ? hint : undefined} aria-busy={record.isPending}>
+          <button type="button" className="btn btn-primary" onClick={save} disabled={!result || preview.isPending || record.isPending || readOnly} title={readOnly ? hint : undefined} aria-busy={record.isPending}>
             {t('web.point.evidence_record.record')}
           </button>
         </>
@@ -151,7 +150,7 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
           <p className="muted">{t('web.point.evidence_record.intro')}</p>
           <label className="grid gap-1">
             <span className="label">{t('web.point.evidence_record.metric')}</span>
-            <select className="input" value={metric} onChange={(e) => { changed(setMetric)(e.target.value); setSplit(''); }}>
+            <select className="input" value={metric} onChange={(e) => { changed(setMetric)(e.target.value); setSplit(undefined); }}>
               <option value="">—</option>
               {metrics.map((m) => (
                 <option key={m} value={m}>
@@ -163,10 +162,10 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
           {splits.length > 1 && (
             <label className="grid gap-1">
               <span className="label">{t('web.point.evidence_record.split')}</span>
-              <select className="input" value={split} onChange={(e) => changed(setSplit)(e.target.value)}>
+              <select className="input" value={split === undefined ? '' : `=${split}`} onChange={(e) => changed(setSplit)(e.target.value ? e.target.value.slice(1) : undefined)}>
                 <option value="">—</option>
                 {splits.map((s) => (
-                  <option key={s} value={s || '-'}>
+                  <option key={s} value={`=${s}`}>
                     {s || t('web.point.evidence_record.no_split')}
                   </option>
                 ))}

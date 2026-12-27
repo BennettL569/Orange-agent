@@ -366,7 +366,8 @@ export interface paths {
         /**
          * Record Evidence
          * @description Record experiment evidence from imported runs (design §8.1); ``dry_run`` previews without
-         *     writing (works in a read-only workspace, ignores ``revision``).
+         *     writing (works in a read-only workspace, ignores ``revision``) and answers with the ``revision`` it
+         *     was computed from: send that one to record exactly what was previewed.
          */
         post: operations["record_evidence_api_workspaces__ws__points__pid__evidence_post"];
         delete?: never;
