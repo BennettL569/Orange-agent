@@ -187,3 +187,5 @@ def test_language_instruction():
     assert "Japanese" in language_instruction("ja")
     assert "xx-YY" in language_instruction("xx_yy")
     assert zh.isascii() is False  # includes the native name 简体中文
+    # a straight quote in CJK text often ends the JSON string early
+    assert "“ ”" in zh and "“ ”" in language_instruction("ja") and "“ ”" not in en

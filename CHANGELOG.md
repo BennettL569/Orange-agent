@@ -1388,6 +1388,10 @@ All notable changes to Orange are listed here. The format follows
   them: it deleted sentences from scan reports and reviews, called retrieved papers unverified and dropped evidence
   that cited them. A work key now ends where it ends, also with parentheses in its DOI, and a retrieved paper is
   recognised however the model writes it (`arXiv:2607.00768v2`).
+- **The field scan of a direction written in Chinese asks for English search terms** even when the text contains a few
+  English words. It used to search with those words alone (data-set and tool names) and found nothing about the topic.
+- Texts in Chinese, Japanese and Korean are asked for with “ ” quotes: a straight quote ended the JSON string early and
+  the rest of the sentence was lost.
 - **A model call that timed out is not repeated unchanged.** The retry has twice the time and starts with the role's
   next fallback model.
 - `orange model routing` no longer calls a relay's own models unknown, and prints equal notes once.

@@ -90,7 +90,7 @@ from orange_core.literature import (
 from orange_core.literature.errors import LookupUnsupported
 from orange_core.literature.identifiers import match_key, quoted_keys
 from orange_core.literature.keywords import extract_keywords, normalize_query
-from orange_core.literature.queries import NoveltyCandidates, any_query, contains_cjk
+from orange_core.literature.queries import NoveltyCandidates, any_query, contains_cjk, mainly_cjk
 from orange_core.literature.rerank import query_vocabulary
 from orange_core.points import Action, InvalidTransition, PointStatus
 from orange_core.points.evidence import assessment_evidence
@@ -1022,6 +1022,8 @@ def common_settings(s: ExploreServices, depth: Any) -> dict[str, Any]:
         # the derived retrieval language (plan §5.13): recorded here so a replay reads the same value;
         # absent from runs recorded before it existed (they keep their original queries and instructions)
         "retrieval_language": s.retrieval_language,
+        # a direction written in Chinese gets the scout's English queries also when it contains English words
+        "scan_terms_for_cjk": True,
         "depth": str(getattr(depth, "value", depth) or cfg.points.verify_depth),
         "locale": cfg.locale.agent_language,
         "currency": cfg.budget.currency,
@@ -2382,9 +2384,10 @@ async def _scan(run: _Run, text: str, sha: str, name: str) -> dict[str, Any]:
     st = run.acc.settings
     retrieval = st.get("retrieval_language")
     first = next((line.strip() for line in text.splitlines() if line.strip()), text)
-    # When the direction text yields no retrieval-language term (e.g. an all-Chinese direction while
-    # the sources are searched in English) and this is a durable job with a routed scout, ask the
-    # literature scout for English keyword queries first — as the verify expansion does. Otherwise
+    # When the direction is written in Chinese while the sources are searched in English and this is a
+    # durable job with a routed scout, ask the literature scout for English keyword queries first — as
+    # the verify expansion does. The few English words of such a text (data sets, tools, hardware) are no
+    # description of its topic: "electricity insects airlines" finds nothing about concept drift. Otherwise
     # build_queries falls back to all terms (step 4) so the scan still retrieves something.
     scan_queries: list[str] | None = None
     base = build_queries(title=first[:300], problem=text[:2000], max_queries=3, language=retrieval).queries
@@ -2393,7 +2396,10 @@ async def _scan(run: _Run, text: str, sha: str, name: str) -> dict[str, Any]:
         and normalize_locale(retrieval) == "en"
         and st.get("query_expansion")
         and run.has_job
-        and not any(not contains_cjk(q) for q in base)
+        and (
+            not any(not contains_cjk(q) for q in base)
+            or (bool(st.get("scan_terms_for_cjk")) and mainly_cjk(text))
+        )
     ):
         try:
             terms = await run.llm(

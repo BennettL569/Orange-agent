@@ -100,6 +100,7 @@ __all__ = [
     "cheap_novelty_candidates",
     "contains_cjk",
     "key_terms",
+    "mainly_cjk",
     "normalize_query",
     "query_signature",
     "us_spelling",
@@ -227,6 +228,13 @@ def contains_cjk(text: str) -> bool:
     """True when ``text`` contains CJK characters (Han, kana, Hangul) — the retrieval-language check
     for queries already written (a point's own queries, a scout output)."""
     return bool(_CJK_TERM_RE.search(text))
+
+
+def mainly_cjk(text: str, share: float = 0.2) -> bool:
+    """True when at least ``share`` of the letters of ``text`` are CJK: a text written in Chinese, Japanese
+    or Korean, whatever English names it contains (one CJK character says about as much as a few letters)."""
+    letters = [c for c in text if c.isalpha()]
+    return bool(letters) and sum(1 for c in letters if contains_cjk(c)) >= share * len(letters)
 
 
 class QuerySet(BaseModel):

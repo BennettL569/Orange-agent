@@ -348,6 +348,14 @@ _LANGUAGE_NAMES = {
 }
 
 
+#: Models that write CJK text often leave a straight quote inside a JSON string unescaped; it then ends the
+#: string, and some services repair such an answer by dropping the rest of the sentence.
+_CJK_QUOTES = (
+    ' Inside text values quote with “ ” (or 「 」), never with the straight double quote character ("), which '
+    "would end the JSON string."
+)
+
+
 def language_instruction(lang: str) -> str:
     """English instruction telling the model which language to write natural-language output in.
 
@@ -367,6 +375,7 @@ def language_instruction(lang: str) -> str:
         "Keep JSON keys, enum values, identifiers, code, file paths, citation keys and paper titles exactly "
         "as specified or as in the source (do not translate them). Technical terms without an established "
         f"translation may stay in English. Language tag: {tag}."
+        + (_CJK_QUOTES if tag.split("-")[0] in ("zh", "ja", "ko") else "")
     )
 
 
