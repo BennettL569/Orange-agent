@@ -522,11 +522,12 @@ def verify_queries(card: dict[str, Any], language: str | None = None) -> list[st
     else:
         own = own_all[:4]
     queries = own
+    source = _search_card(card)
     queries += build_queries(
-        title=card.get("title"),
-        problem=card.get("problem"),
-        method=card.get("method"),
-        claimed_delta=card.get("claimed_delta"),
+        title=source.get("title"),
+        problem=source.get("problem"),
+        method=source.get("method"),
+        claimed_delta=source.get("claimed_delta"),
         max_queries=VERIFY_QUERIES,
         language=language,
     ).queries
@@ -546,6 +547,21 @@ def verify_queries(card: dict[str, Any], language: str | None = None) -> list[st
 
 #: Card fields the local re-ranking reads (on this machine only: the full text never leaves it).
 IDEA_FIELDS = ("title", "problem", "hypothesis", "method", "claimed_delta")
+
+
+def _search_card(card: dict[str, Any]) -> dict[str, Any]:
+    """``card`` as the literature search and the local ranking read it. The works are in English: of a card
+    written in Chinese, Japanese or Korean only the stray Latin words could match them ("filtration", "EF",
+    a data set's name), which filled the pool with works of other fields. Such a card is represented by its own
+    English search queries, one per text field, so that a term several queries share weighs most."""
+    text = " ".join(str(card.get(name) or "") for name in IDEA_FIELDS)
+    own = [
+        q for q in map(str, card.get("queries") or card.get("search_queries") or []) if q.strip() and not contains_cjk(q)
+    ]
+    if not own or not mainly_cjk(text):
+        return card
+    by_field = dict(zip(("title", "method", "claimed_delta", "problem"), own, strict=False))
+    return {**card, **{name: by_field.get(name, "") for name in IDEA_FIELDS}}
 
 
 def idea_fields(card: dict[str, Any]) -> dict[str, str]:
@@ -578,13 +594,14 @@ async def novelty_lookup(
     default) OpenAlex also gets one semantic search of the card's title, problem and method (10 more
     credits). ``seed_filter``: which works may seed the citation stage (default: the first hits; the
     novelty-fresh eval admits only works published before its cutoff)."""
+    source = _search_card(card)
     wide = any_query(
         queries,
-        title=card.get("title"),
+        title=source.get("title"),
         keywords=[str(q) for q in list(card.get("queries") or [])],
-        problem=card.get("problem"),
-        method=card.get("method"),
-        claimed_delta=card.get("claimed_delta"),
+        problem=source.get("problem"),
+        method=source.get("method"),
+        claimed_delta=source.get("claimed_delta"),
     )
     return await cheap_novelty_candidates(
         literature,
@@ -593,7 +610,7 @@ async def novelty_lookup(
         limit=limit,
         metered_searches=METERED_SEARCHES,
         any_queries=[wide] if wide else [],
-        idea=idea_fields(card),
+        idea=idea_fields(source),
         citations=True,
         seed_filter=seed_filter,
         semantic_text=_semantic_text(literature, card),

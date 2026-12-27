@@ -256,3 +256,48 @@ async def test_a_zh_direction_scan_survives_a_failing_scout(
     assert "scan:literature" in ctx.steps
     sent = [q for source in svc.corpus_sources.values() for q in source.queries]
     assert sent  # fallback queries still search
+
+
+ZH_CARD = {
+    "title": "误差相关标签延迟下 e 值序贯检验的误报失效与有界缓冲修正",
+    "problem": "标签延迟时，按到达顺序累积证据的检验是否仍能控制误报，目前没有系统的研究。",
+    "hypothesis": "延迟与误差相关时 E[e | F_arrival] ≤ 1 不再成立，对到达 filtration 可测的缓冲修正可以恢复校准。",
+    "method": "对到达 filtration 定义有界缓冲 B 的生成序 e 过程，用 B=∞ 的离线 oracle 度量额外的保守性。",
+    "claimed_delta": "首次把延迟与误差的相关性和误报控制联系起来。",
+    "queries": [
+        "delayed labels concept drift detection false alarm rate",
+        "sequential test delayed feedback calibration",
+        "label delay selection bias drift detection",
+    ],
+}
+
+
+def test_a_chinese_card_ranks_works_by_its_english_queries_not_by_stray_latin_words() -> None:
+    """First real run: "filtration" and "oracle" in a Chinese card put membranes and an operating-room trial
+    called ORACLE before every paper on concept drift."""
+    from orange_core.literature.model import Work, WorkIds
+    from orange_core.literature.rerank import rerank
+
+    def work(n: int, title: str, abstract: str) -> Work:
+        return Work(ids=WorkIds(doi=f"10.1000/{n}"), title=title, abstract=abstract)
+
+    works = [
+        work(1, "Operating room air filtration: the ORACLE trial", "Air filtration and surgical infections. " * 6),
+        work(2, "Filtration membranes for water separation", "Filtration of particles by a membrane. " * 6),
+        work(3, "Concept drift detection with delayed labels", "Label delay in stream drift detection. " * 6),
+    ]
+    assert rerank(works, pipelines.idea_fields(ZH_CARD))[0] != 2  # the defect
+    assert rerank(works, pipelines.idea_fields(pipelines._search_card(ZH_CARD)))[0] == 2
+
+    sent = pipelines.verify_queries(ZH_CARD, language="en")
+    assert sent[:3] == ZH_CARD["queries"]
+    assert not any("filtration" in q or "oracle" in q for q in sent), sent
+
+
+@pytest.mark.parametrize("card", [
+    {"title": "Drift detection with delayed labels", "method": "An e-process.", "queries": ["concept drift"]},
+    {"title": "标签延迟下的漂移检测", "method": "序贯检验", "queries": []},
+    {"title": "标签延迟下的漂移检测", "method": "序贯检验", "queries": ["标签延迟 漂移"]},
+])
+def test_other_cards_are_searched_as_they_are(card: dict[str, Any]) -> None:
+    assert pipelines._search_card(card) is card
