@@ -137,5 +137,6 @@
   "models.warning.zdr_only_dropped": "Fallback {ref} was skipped because this project allows only zero-data-retention providers.",
   "models.role.approval_reviewer.name": "Approval reviewer",
   "models.role.approval_reviewer.description": "Decides the chat agent's approval requests for you when the automatic reviewer is on; when it cannot decide, the request comes back to you.",
-  "models.data_policy.retention_stated": "The vendor specifies a retention period. See the policy source."
+  "models.data_policy.retention_stated": "The vendor specifies a retention period. See the policy source.",
+  "models.warning.price_unknown": "No price for {model}. Calls will stop until you set one in Settings → Providers or run {command}. Zero is allowed."
 }

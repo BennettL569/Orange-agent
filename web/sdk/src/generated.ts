@@ -1791,6 +1791,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/providers/{provider_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Provider
+         * @description Remove ``[providers.<id>]`` and its key (unless another provider shares the key id).
+         */
+        delete: operations["remove_provider_api_providers__provider_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Edit Provider
+         * @description Edit configured providers. Null resets optional fields. The price map is replaced in full.
+         */
+        patch: operations["edit_provider_api_providers__provider_id__patch"];
+        trace?: never;
+    };
+    "/api/providers/{provider_id}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Provider Usage
+         * @description Explicit role, panel and fallback references at each scope, before removal.
+         */
+        get: operations["provider_usage_api_providers__provider_id__usage_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/providers/{provider_id}/key": {
         parameters: {
             query?: never;
@@ -1870,21 +1914,21 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/providers/{provider_id}": {
+    "/api/providers/{provider_id}/models": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Provider Models
+         * @description Read cached ids without network access, or refresh them explicitly using the stored key.
+         */
+        get: operations["provider_models_api_providers__provider_id__models_get"];
         put?: never;
         post?: never;
-        /**
-         * Remove Provider
-         * @description Remove ``[providers.<id>]`` and its key (unless another provider shares the key id).
-         */
-        delete: operations["remove_provider_api_providers__provider_id__delete"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1901,7 +1945,7 @@ export interface paths {
         put?: never;
         /**
          * Test Provider
-         * @description Check that the provider is reachable with the stored key (10 s timeout).
+         * @description Test model discovery, or make one short structured model call when a model id is provided.
          */
         post: operations["test_provider_api_providers__provider_id__test_post"];
         delete?: never;
@@ -3024,18 +3068,24 @@ export interface components {
         };
         /** AddProviderRequest */
         AddProviderRequest: {
-            /** Id */
-            id: string;
             /** Label */
             label?: string | null;
             /** Kind */
             kind?: ("openai-compatible" | "anthropic-compatible" | "gemini" | "local") | null;
-            /** Preset */
-            preset?: string | null;
             /** Base Url */
             base_url?: string | null;
             /** Region */
             region?: ("cn" | "intl") | null;
+            /** Price Multiplier */
+            price_multiplier?: number | null;
+            /** Model Prices */
+            model_prices?: {
+                [key: string]: components["schemas"]["ModelPrice"];
+            } | null;
+            /** Id */
+            id: string;
+            /** Preset */
+            preset?: string | null;
             /** Api Key */
             api_key?: string | null;
             /**
@@ -3390,6 +3440,23 @@ export interface components {
              */
             workspace?: string | null;
         };
+        /** EditProviderRequest */
+        EditProviderRequest: {
+            /** Label */
+            label?: string | null;
+            /** Kind */
+            kind?: ("openai-compatible" | "anthropic-compatible" | "gemini" | "local") | null;
+            /** Base Url */
+            base_url?: string | null;
+            /** Region */
+            region?: ("cn" | "intl") | null;
+            /** Price Multiplier */
+            price_multiplier?: number | null;
+            /** Model Prices */
+            model_prices?: {
+                [key: string]: components["schemas"]["ModelPrice"];
+            } | null;
+        };
         /** EnableRequest */
         EnableRequest: {
             /** Enabled */
@@ -3652,6 +3719,41 @@ export interface components {
              * @description Revision the client last saw (stale → 409)
              */
             revision?: number | null;
+        };
+        /**
+         * ModelPrice
+         * @description User's final rates per million tokens, in the indicated currency.
+         */
+        ModelPrice: {
+            /**
+             * Input
+             * @description Uncached input price.
+             */
+            input: number;
+            /**
+             * Output
+             * @description Output price.
+             */
+            output: number;
+            /**
+             * Cache Read
+             * @description Cache read price, defaults to the input price.
+             */
+            cache_read?: number | null;
+            /**
+             * Cache Write
+             * @description Cache write price, defaults to the input price.
+             */
+            cache_write?: number | null;
+            /**
+             * Currency
+             * @description Currency of these rates.
+             * @default USD
+             * @enum {string}
+             */
+            currency?: "USD" | "CNY";
+        } & {
+            [key: string]: unknown;
         };
         /** OpenWorkspaceRequest */
         OpenWorkspaceRequest: {
@@ -4267,6 +4369,11 @@ export interface components {
              * @default false
              */
             overwrite?: boolean;
+        };
+        /** TestProviderRequest */
+        TestProviderRequest: {
+            /** Model */
+            model?: string | null;
         };
         /** UpdateDatasetRequest */
         UpdateDatasetRequest: {
@@ -8432,6 +8539,107 @@ export interface operations {
             };
         };
     };
+    remove_provider_api_providers__provider_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    edit_provider_api_providers__provider_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EditProviderRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    provider_usage_api_providers__provider_id__usage_get: {
+        parameters: {
+            query?: {
+                workspace?: string | null;
+            };
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string[];
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     set_provider_key_api_providers__provider_id__key_put: {
         parameters: {
             query?: never;
@@ -8580,9 +8788,11 @@ export interface operations {
             };
         };
     };
-    remove_provider_api_providers__provider_id__delete: {
+    provider_models_api_providers__provider_id__models_get: {
         parameters: {
-            query?: never;
+            query?: {
+                refresh?: boolean;
+            };
             header?: never;
             path: {
                 provider_id: string;
@@ -8592,11 +8802,15 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Successful Response */
-            204: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
             };
             /** @description Validation Error */
             422: {
@@ -8618,7 +8832,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TestProviderRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

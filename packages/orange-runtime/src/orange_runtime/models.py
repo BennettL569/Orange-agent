@@ -64,6 +64,7 @@ __all__ = [
     "ModelFactory",
     "anthropic_sdk_provider",
     "build_model",
+    "build_probe_model",
     "gemini_provider",
     "openai_sdk_provider",
     "provider_fingerprint",
@@ -306,6 +307,15 @@ def build_model(ref: ModelRef, provider: ResolvedProvider) -> Model:
             f"cannot set up model {ref.ref}: {redact(str(exc))[:300]}",
             details={"model": ref.ref, "provider": provider.id, "reason": type(exc).__name__},
         ) from exc
+
+
+def build_probe_model(ref: ModelRef, provider: ResolvedProvider) -> Model:
+    """Same structured path as a role, with no implicit SDK HTTP retries for the diagnostic."""
+    model = build_model(ref, provider)
+    client = getattr(model, "client", None)
+    if client is not None and hasattr(client, "max_retries"):
+        client.max_retries = 0
+    return model
 
 
 class ModelCache:

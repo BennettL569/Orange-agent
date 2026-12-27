@@ -24,7 +24,8 @@ from typing import TYPE_CHECKING, Any, get_args, get_origin
 from pydantic import BaseModel
 
 from orange_core.agent_context import AgentContextRuntime
-from orange_core.budget import BudgetService, MeteredRuntime, default_catalog
+from orange_core.budget import BudgetService, MeteredRuntime
+from orange_core.budget.metered import metering_catalog
 from orange_core.config import AppConfig
 from orange_core.explore.direction import DirectionService
 from orange_core.explore.jobs import JobService
@@ -204,6 +205,14 @@ class ExploreServices:
             catalog=self.catalog,
         )
 
+    def require_priced_role(self, role: str) -> RoutePlan:
+        """Preflight a role and its whole fallback chain before a job starts spending."""
+        plan = self.route(role)
+        plan.require_primary()
+        if self.catalog is not None:
+            self.catalog.require_prices(plan.models)
+        return plan
+
     def task_plans(self) -> dict[str, RoutePlan]:
         """Plans of the roles the task overrides (panels excluded), for family-rule checks
         (``check_constraints(..., others=...)``)."""
@@ -214,13 +223,16 @@ class ExploreServices:
         one); raises the routing errors."""
         override = task_model_for(self.task_models, "judge")
         members = None if override is None else ([override] if isinstance(override, str) else list(override))
-        return plan_panel(
+        panel = plan_panel(
             "judge",
             app=self.app_config,
             project=self.workspace.config,
             task_override=members,
             catalog=self.catalog,
-        ).members
+        )
+        if self.catalog is not None:
+            self.catalog.require_prices(panel.members)
+        return panel.members
 
     def family_of(self, ref: ModelRef | str) -> str | None:
         if self.catalog is not None:
@@ -245,9 +257,7 @@ class ExploreServices:
 
     def router_fn(self, role: str) -> list[ModelRef]:
         """``RouterFn`` for :mod:`orange_core.venues.assess` (primary + fallbacks of ``role``)."""
-        plan = self.route(role)
-        plan.require_primary()
-        return plan.models
+        return self.require_priced_role(role).models
 
     # --- calls --------------------------------------------------------------------------------
     def make_call(
@@ -344,11 +354,10 @@ def build_services(
     call gets the project briefing and the skills of its stage
     (:class:`~orange_core.agent_context.AgentContextRuntime`).
     """
-    if catalog is None:
-        catalog = default_catalog(app_config)
     budget = BudgetService(workspace)
     if isinstance(runtime, MeteredRuntime):
         metered = runtime
+        metered.catalog = metering_catalog(workspace, catalog or runtime.catalog, app_config)
         if not isinstance(runtime.inner, AgentContextRuntime):
             runtime.inner = AgentContextRuntime(runtime.inner, workspace)
         inner = runtime.inner
@@ -382,7 +391,7 @@ def build_services(
         prompts=prompts if prompts is not None else PromptRegistry.for_workspace(workspace.paths.prompts_dir),
         jobs=JobService(workspace),
         direction=DirectionService(workspace),
-        catalog=catalog,
+        catalog=metered.catalog,
         kb=kb,
         secrets=secrets,
     )

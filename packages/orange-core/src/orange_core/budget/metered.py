@@ -4,13 +4,14 @@ For every call:
 
 0. refuse to run on a **read-only** workspace (:class:`~orange_core.errors.ReadOnlyWorkspace`): the
    spend could not be recorded, so no money is spent either;
-1. **pre-check** the project budget, the job budget (``call.attribution.job_id``) and the point
+1. require prices for configured remote models including every fallback, then **pre-check**
+   the project budget, the job budget (``call.attribution.job_id``) and the point
    budget (``call.attribution.point_id``) — :class:`~orange_core.errors.BudgetExceeded` is raised
    *before* any tokens are spent. ``call.metadata["budget_estimate_usd"]`` (optional, a finite
    number >= 0, else :class:`~orange_core.budget.service.InvalidBudgetAmount`) is checked against
    what remains;
 2. run the inner runtime;
-3. price the call: ``result.usage.cost_usd`` when the runtime reported it, else the catalog price
+3. price the call: explicit prices first, then the runtime, then the catalog or reference price
    (:meth:`~orange_core.models.catalog.ModelCatalog.price_usd`, ``cost_estimated=True``), else
    ``None`` (unknown price; counted, adds 0, logged as a warning). The catalog is loaded by
    default (bundled snapshot + ``~/.orange/models.toml``, bound to ``~/.orange/config.toml``
@@ -124,17 +125,18 @@ INFLIGHT_DIR = "budget-inflight"
 
 
 def price_usage(served: ModelRef, usage: Usage, catalog: ModelCatalog | None) -> tuple[float | None, bool]:
-    """``(cost_usd, estimated)`` of ``usage`` on ``served``: runtime price, else catalog price, else unknown."""
-    if usage.cost_usd is not None:
-        return float(usage.cost_usd), False
-    if catalog is None:
-        return None, False
-    price = catalog.price_usd(served, usage)
-    return (price, True) if price is not None else (None, False)
+    """User prices beat runtime estimates. Otherwise prefer the runtime over list prices."""
+    if catalog is not None:
+        rates, source = catalog.price_info(served)
+        if rates and (usage.cost_usd is None or catalog.price_is_explicit(served, source)):
+            price = rates.price_usd(usage)
+            if price is not None:
+                return price, True
+    return usage.cost_usd, False
 
 
 def price_result(result: AgentResult[Any], catalog: ModelCatalog | None) -> tuple[float | None, bool]:
-    """``(cost_usd, estimated)`` for a finished call: runtime price, else catalog price, else unknown."""
+    """``(cost_usd, estimated)`` for a finished call, using the ledger pricing rules."""
     return price_usage(result.model, result.usage, catalog)
 
 
@@ -318,8 +320,8 @@ def default_catalog(app_config: AppConfig | None = None) -> ModelCatalog | None:
     """The bundled catalog + user overrides, bound to ``app_config`` (default: ``~/.orange/config.toml``).
 
     Never raises: a broken ``models.toml`` falls back to the snapshot alone, a broken ``config.toml``
-    to unbound provider ids, and a missing / broken snapshot to ``None`` (prices then unknown) —
-    each with a warning.
+    to unbound provider ids, and a missing snapshot to provider-only pricing (or ``None`` without
+    configured providers). Each fallback logs a warning.
     """
     if app_config is None:
         try:
@@ -337,7 +339,20 @@ def default_catalog(app_config: AppConfig | None = None) -> ModelCatalog | None:
             "no model catalog for budget pricing; prices the runtime does not report stay unknown: %s",
             exc.message,
         )
+        if app_config is not None and app_config.providers:
+            # Keep the guard and explicit provider prices even without the bundled catalog.
+            return ModelCatalog({}, providers=app_config.providers)
         return None
+
+
+def metering_catalog(
+    workspace: Workspace, catalog: ModelCatalog | None, app_config: AppConfig | None
+) -> ModelCatalog | None:
+    if catalog is None:
+        catalog = default_catalog(app_config)
+    elif app_config is not None:
+        catalog = catalog.with_providers(app_config.providers)
+    return catalog.with_budget(workspace.config.budget) if catalog is not None else None
 
 
 def _context(result: AgentResult[Any]) -> dict[str, Any] | None:
@@ -377,11 +392,7 @@ class MeteredRuntime:
         self.inner = inner
         self.workspace = workspace
         self.budget = budget if budget is not None else BudgetService(workspace)
-        if catalog is None:
-            catalog = default_catalog(app_config)
-        elif app_config is not None:
-            catalog = catalog.with_providers(app_config.providers)
-        self.catalog: ModelCatalog | None = catalog
+        self.catalog = metering_catalog(workspace, catalog, app_config)
         self._inflight = _InFlight(workspace.paths.budget_inflight)
 
     def describe(self) -> dict[str, Any]:
@@ -398,6 +409,8 @@ class MeteredRuntime:
                 "this workspace is read-only (written by a newer Orange); LLM calls cannot be charged to it",
                 details={"workspace": str(self.workspace.root)},
             )
+        if self.catalog is not None:
+            self.catalog.require_prices([call.model, *call.fallback_models])
         estimate = parse_estimate(call.metadata.get(ESTIMATE_KEY))
         await self._offload(self.budget.check_call, call.attribution, estimate)
         key = charge_idem(call)

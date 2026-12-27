@@ -3,5 +3,6 @@
   "errors.budget.invalid_amount": "The budget amount is not valid.",
   "errors.budget.no_limit": "The {scope, select, project {project} job {job} other {point}} budget has no limit, so there is nothing to raise.",
   "errors.budget.job_finished": "Job {job_id} has already ended, so its budget cannot be used any more.",
-  "errors.budget.point_exhausted": "The budget of this research point is used up: raise it before resuming the point."
+  "errors.budget.point_exhausted": "The budget of this research point is used up: raise it before resuming the point.",
+  "errors.budget.price_unknown": "Price unknown for {model}. Set a price in Settings → Providers or run {command}. Use 0 for a free model."
 }

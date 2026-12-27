@@ -26,12 +26,14 @@ from orange_core.components import LOCAL_PROVIDER_ID, local_model, local_model_e
 from orange_core.config import AppConfig, ModelsSection
 from orange_core.errors import ValidationFailed
 from orange_core.models import ROLES, ModelCatalog, RoleUnknown, resolve_all
+from orange_core.models.catalog import ModelInfo
 from orange_core.models.errors import InvalidModelRef, ModelKindMismatch, NotAPanel, PanelRole
 from orange_core.models.roles import is_known_role
 from orange_core.models.routing import check_panel, is_panel_role
 from orange_core.runtime_api import ModelRef
 from pydantic import BaseModel, Field
 
+from orange_server.provider_models import ModelList
 from orange_server.routes import ActorDep, StateDep, items
 from orange_server.routes.components import component_manager
 from orange_server.routes.providers import provider_json
@@ -53,8 +55,8 @@ def catalog_for(state: AppState) -> ModelCatalog:
     return ModelCatalog.load(app_config=state.app_config)
 
 
-def model_json(provider_id: str, info: Any) -> dict[str, Any]:
-    cost = info.cost.model_dump(mode="json") if info.cost is not None else None
+def model_json(provider_id: str, info: ModelInfo, catalog: ModelCatalog) -> dict[str, Any]:
+    cost, source = catalog.price_info(ModelRef(provider=provider_id, model=info.id))
     return {
         "id": f"{provider_id}:{info.id}",
         "provider": provider_id,
@@ -64,7 +66,8 @@ def model_json(provider_id: str, info: Any) -> dict[str, Any]:
         "protocol": info.protocol.value if hasattr(info.protocol, "value") else info.protocol,
         "context_window": info.context,
         "max_output": info.max_output,
-        "cost": cost,
+        "cost": cost.model_dump() if cost else None,
+        "price_source": source,
         "release_date": info.release_date,
         "status": info.status,
         "deprecated": info.deprecated,
@@ -103,10 +106,20 @@ def list_models(
     for pid in providers:
         if pid == LOCAL_PROVIDER_ID:
             continue
-        for info in catalog.models(pid):
+        entries = catalog.models(pid)
+        if catalog.preset_for(pid) is None and pid in state.app_config.providers:
+            status = state.provider_resolver.status(pid)
+            cache = ModelList.read(state.settings.home, pid, status.base_url)
+            for model in cache.ids if cache else []:
+                ref = ModelRef(provider=pid, model=model)
+                entries.append(ModelInfo(
+                    id=model, provider=pid, protocol=status.protocol,
+                    family=catalog.family_of(ref), type=catalog.model_type(ref),
+                ))
+        for info in entries:
             if info.deprecated and not include_deprecated:
                 continue
-            data = model_json(pid, info)
+            data = model_json(pid, info, catalog)
             if data["id"] not in seen:
                 seen.add(data["id"])
                 out.append(data)
@@ -129,7 +142,8 @@ def local_models_json(state: AppState) -> list[dict[str, Any]]:
                 "protocol": None,
                 "context_window": None,
                 "max_output": None,
-                "cost": None,
+                "cost": {"input": 0.0, "output": 0.0, "cache_read": None, "cache_write": None},
+                "price_source": "local",
                 "release_date": None,
                 "status": None,
                 "deprecated": False,

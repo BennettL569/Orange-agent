@@ -152,3 +152,19 @@ async def test_a_budget_used_up_during_a_turn_ends_it_with_a_budget_error(jobs_s
     assert errors and errors[0]["code"] == "budget.exceeded"
     assert calls == [0]
     assert [row["stage"] for row in charges(jobs_server, ws) if row.get("role") == "orchestrator"] == ["chat"]
+
+
+async def test_unknown_fallback_price_refuses_chat_before_any_request(jobs_server: Any) -> None:
+    ws = await jobs_server.new_workspace()
+    state = jobs_server.state
+    state.app_config = AppConfig.model_validate({
+        "providers": {"relay": {"kind": "openai-compatible", "base_url": "https://relay.invalid/v1"}},
+        "models": {"roles": {"orchestrator": "relay:gpt-5.5"}, "fallbacks": {"orchestrator": ["relay:foo-1"]}},
+    })
+    seen = []
+    state.extras["chat_resolver"] = FakeResolver()
+    state.extras["chat_model_factory"] = lambda ref, provider: seen.append(ref)
+    response = await jobs_server.client.post(f"/api/workspaces/{ws}/chat", json=run_input("hi"))
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "budget.price_unknown"
+    assert not seen and not charges(jobs_server, ws)

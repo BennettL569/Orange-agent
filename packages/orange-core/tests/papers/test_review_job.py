@@ -667,3 +667,30 @@ async def test_a_reviewer_call_is_never_served_by_the_writers_family(workspace: 
     served = ServedBy(build_demo_runtime(), served="demo:deepseek-demo-1")
     out = await _llm_step(_routed(workspace, {}, fallbacks=fallbacks, runtime=served), spec)
     assert out["error"]["code"] == "models.same_family" and out["model"] == "demo:deepseek-demo-1", out
+
+
+@pytest.mark.parametrize("kind", ["write", "review"])
+async def test_paper_jobs_reject_unpriced_fallback_before_work(
+    kind: str, workspace: Workspace, tmp_path: Path,
+) -> None:
+    from orange_core.config import ProviderConfig
+    from orange_core.explore.demo import demo_app_config, demo_literature
+    from orange_core.explore.services import build_services
+    from orange_core.testing import FakeRuntime
+
+    app = demo_app_config()
+    app.providers["relay"] = ProviderConfig(kind="openai-compatible", base_url="https://relay.invalid/v1")
+    role = "section_writer" if kind == "write" else "citation_reviewer"
+    app.models.fallbacks[role] = ["relay:foo-1"]
+    runtime = FakeRuntime()
+    services = build_services(workspace, runtime=runtime, app_config=app, literature=demo_literature())
+    if kind == "write":
+        _, pid = _setup(workspace, tmp_path)
+        params = _job(services, pid)
+        result = await write_pipeline(AutoAnswerJobContext(services, params.job_id), services, params)
+    else:
+        _, pid, _, job_id = _reviewable(workspace, tmp_path)
+        review = ReviewParams(job_id=job_id, paper_id=pid)
+        result = await review_pipeline(AutoAnswerJobContext(services, job_id), services, review)
+    assert result.outcome == "failed" and result.reason == "budget.price_unknown"
+    assert not runtime.calls and not services.budget.charges()

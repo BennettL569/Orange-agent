@@ -63,6 +63,7 @@ __all__ = [
     "LiteratureSection",
     "LocaleSection",
     "MirrorsSection",
+    "ModelPrice",
     "ModelsSection",
     "MveSection",
     "PermissionMode",
@@ -474,6 +475,21 @@ class ProjectConfig(_Section):
 # ============================================================================================
 
 
+class ModelPrice(_Section):
+    """User's final rates per million tokens, in the indicated currency."""
+
+    input: float = Field(ge=0, allow_inf_nan=False)
+    """Uncached input price."""
+    output: float = Field(ge=0, allow_inf_nan=False)
+    """Output price."""
+    cache_read: float | None = Field(None, ge=0, allow_inf_nan=False)
+    """Cache read price, defaults to the input price."""
+    cache_write: float | None = Field(None, ge=0, allow_inf_nan=False)
+    """Cache write price, defaults to the input price."""
+    currency: Literal["USD", "CNY"] = "USD"
+    """Currency of these rates."""
+
+
 class ProviderConfig(_Section):
     """``[providers.<id>]`` — a model provider (plan §5.9). Keys live in the keyring; only ``key_ref`` is stored."""
 
@@ -487,6 +503,10 @@ class ProviderConfig(_Section):
     """Id of the API key in the secret store (``orange_core.secrets``); never the key itself."""
     label: str | None = None
     """Display name."""
+    price_multiplier: float | None = Field(None, ge=0, le=1000, allow_inf_nan=False)
+    """Factor applied to catalog and reference prices. Zero means free."""
+    model_prices: dict[str, ModelPrice] = Field(default_factory=dict, exclude_if=lambda prices: not prices)
+    """Exact model id to final price. Overrides the multiplier."""
     enabled: bool = True
     """Disabled providers are never routed to."""
     preset: str | None = None

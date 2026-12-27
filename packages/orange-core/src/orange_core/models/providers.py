@@ -52,12 +52,12 @@ import re
 import threading
 from collections.abc import Mapping
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from orange_core.components.definitions import LOCAL_PROVIDER_ID
-from orange_core.config import AppConfig, ProviderConfig
+from orange_core.config import AppConfig, ModelPrice, ProjectConfig, ProviderConfig
 from orange_core.errors import OrangeError, ValidationFailed
 from orange_core.hosts import host_of_url
 from orange_core.models.errors import (
@@ -101,6 +101,7 @@ __all__ = [
     "RegionUnavailable",
     "check_self_hosted",
     "is_local_provider",
+    "normalize_base_url",
     "referencing_roles",
     "validate_base_url",
 ]
@@ -136,7 +137,7 @@ def provider_hosts(cfg: ProviderConfig, preset: ProviderPreset | None) -> list[s
     """Host names a provider's requests go to: its own ``base_url``'s host, else the preset's URL for
     the configured region and wire protocol (data-flow display, egress allow-list, plan §5.18)."""
     if cfg.base_url:
-        host = urlparse(cfg.base_url).hostname
+        host = host_of_url(cfg.base_url)
         return [host] if host else []
     if preset is None or not preset.supports_kind(cfg.kind):
         return []
@@ -160,6 +161,9 @@ class ProviderStatus(BaseModel):
     base_url: str | None = None
     hosts: list[str] = Field(default_factory=list)
     enabled: bool = True
+    custom: bool = False
+    price_multiplier: float | None = None
+    model_prices: dict[str, ModelPrice] = Field(default_factory=dict)
     configured: bool
     """True when ``[providers.<id>]`` exists (False for implicit / available presets)."""
     local: bool = False
@@ -199,14 +203,37 @@ class ProviderStatus(BaseModel):
     """Effective per-minute request limit (``None`` = none)."""
 
 
+_ENDPOINT = re.compile(r"/(?:chat/completions|completions|responses|embeddings|messages|models)$")
+
+
+def normalize_base_url(url: str, kind: str) -> str:
+    """Reduce a pasted endpoint to the SDK base. Never reflect URL credentials in an error."""
+    base = validate_base_url(url, allow_http=True).rstrip("/")
+    path = urlsplit(base).path
+    if match := _ENDPOINT.search(path):
+        base = base[: -len(match.group())].rstrip("/")
+    if kind == "anthropic-compatible" and urlsplit(base).path.endswith("/v1"):
+        base = base[:-3].rstrip("/")
+    return base
+
+
 def validate_base_url(url: str, *, allow_http: bool) -> str:
     """``url`` if it is an absolute http(s) URL; plain ``http`` only to loopback / private hosts or
     when ``allow_http`` (keyless local runtimes) — API keys never travel unencrypted over the internet."""
-    parsed = urlparse(url.strip())
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+    url = url.strip()
+    try:
+        parsed = urlparse(url)
+        _ = parsed.port
+        if (
+            parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None
+            or "?" in url or "#" in url or "\\" in url or any(ch.isspace() or not ch.isprintable() for ch in url)
+        ):
+            raise ValueError
+    except ValueError:
         raise InvalidBaseUrl(
-            f"base_url must be an absolute http(s) URL, got {url!r}", details={"base_url": url}
-        )
+            "Use an absolute HTTP(S) API URL without credentials, query or fragment.",
+            details={"base_url": "…"},
+        ) from None
     if parsed.scheme == "http" and not allow_http and not is_private_host(parsed.hostname):
         raise InvalidBaseUrl(
             f"base_url {url!r} uses plain http to a public host; use https",
@@ -249,8 +276,8 @@ def check_self_hosted(
     return host_of_url(base_url) or ""  # never empty here: no host is refused above
 
 
-def referencing_roles(app: AppConfig, provider_id: str) -> list[str]:
-    """App-level roles / panels / fallbacks that route to ``provider_id`` (warn before removing it)."""
+def referencing_roles(app: AppConfig | ProjectConfig, provider_id: str) -> list[str]:
+    """App or project roles / panels / fallbacks that route to ``provider_id`` (warn before removing it)."""
     prefix = f"{provider_id}:"
     found: list[str] = []
     models = app.models
@@ -348,7 +375,7 @@ class ProviderResolverImpl:
     def _base_url(cfg: ProviderConfig, preset: ProviderPreset | None) -> str | None:
         """The user's URL, else the preset's URL **for ``cfg.kind``** (alt URLs when the kind differs)."""
         if cfg.base_url:
-            return cfg.base_url
+            return normalize_base_url(cfg.base_url, cfg.kind)
         if preset is not None:
             return preset.base_url(cfg.region, kind=cfg.kind)
         return None
@@ -376,7 +403,12 @@ class ProviderResolverImpl:
             raise ProviderDisabled(f"provider {provider_id!r} is disabled", details={"provider": provider_id})
         protocol = self._protocol(cfg, preset)
         native = preset.native if preset is not None and self._uses_preset_wire(cfg, preset) else None
-        base_url = self._base_url(cfg, preset)
+        try:
+            base_url = self._base_url(cfg, preset)
+        except InvalidBaseUrl as exc:
+            raise ProviderBaseUrlInvalid(
+                exc.message, details={"provider": provider_id, **exc.details}
+            ) from exc
         if base_url is None and native is None and protocol is not ApiProtocol.GEMINI:
             raise ProviderBaseUrlMissing(
                 f"provider {provider_id!r} has no base_url", details={"provider": provider_id}
@@ -460,6 +492,10 @@ class ProviderResolverImpl:
             and locality != "this_machine"
             and self_hosted_refusal(cfg.kind, cfg.base_url, self._presets) is None
         )
+        try:
+            base_url = self._base_url(cfg, preset)
+        except InvalidBaseUrl:
+            base_url = None
         return ProviderStatus(
             id=provider_id,
             label=label,
@@ -468,7 +504,10 @@ class ProviderResolverImpl:
             protocol=self._protocol(cfg, preset),
             native=preset.native if preset is not None and self._uses_preset_wire(cfg, preset) else None,
             region=cfg.region or (preset.default_region if preset else None),
-            base_url=self._base_url(cfg, preset),
+            base_url=base_url,
+            custom=configured and preset is None and not local,
+            price_multiplier=cfg.price_multiplier,
+            model_prices=cfg.model_prices,
             hosts=provider_hosts(cfg, preset),
             enabled=cfg.enabled,
             configured=configured,
@@ -507,43 +546,11 @@ class ProviderResolverImpl:
         return out
 
     # --- management ------------------------------------------------------------------------------
-    def add_provider(
-        self,
-        provider_id: str | None = None,
-        *,
-        preset: str | None = None,
-        kind: str | None = None,
-        base_url: str | None = None,
-        region: str | None = None,
-        api_key: str | None = None,
-        key_ref: str | None = None,
-        label: str | None = None,
-        enabled: bool = True,
-        headers: Mapping[str, str] | None = None,
-        replace: bool = False,
-        self_hosted: bool = False,
-    ) -> AppConfig:
-        """Add (or with ``replace`` overwrite) ``[providers.<id>]``; store ``api_key`` in the secret store.
-
-        ``provider_id`` defaults to the preset id. ``self_hosted`` marks a model server the user runs
-        (checked by :func:`check_self_hosted`). Returns the new app config (not saved).
-        """
-        pid = provider_id or preset
-        if not pid or not PROVIDER_ID_RE.match(pid):
-            raise InvalidProviderId(
-                f"provider id must match {PROVIDER_ID_RE.pattern}, got {pid!r}", details={"provider": pid}
-            )
-        if pid == LOCAL_PROVIDER_ID:
-            raise ReservedProviderId(
-                f"provider id {pid!r} is reserved for Orange's own local models (optional components)",
-                details={"provider": pid, "reason": "reserved"},
-            )
-        preset_obj = get_preset(preset, self._presets) if preset else None
-        kind = kind or (preset_obj.kind if preset_obj else None)
-        if kind is None:
-            raise ValidationFailed(
-                "either a preset or a kind is required", details={"provider": pid, "field": "kind"}
-            )
+    @staticmethod
+    def _endpoint(
+        pid: str, preset_obj: ProviderPreset | None, kind: str, region: str | None,
+        base_url: str | None, *, has_key: bool,
+    ) -> tuple[str | None, bool]:
         if region is not None and region not in ("cn", "intl"):
             raise RegionUnavailable(f"unknown region {region!r}", details={"provider": pid, "region": region})
         if preset_obj is not None and not base_url:
@@ -571,11 +578,53 @@ class ProviderResolverImpl:
                 )
         keyless = kind == "local" or bool(preset_obj and preset_obj.keyless and preset_obj.kind == kind)
         if base_url:
-            base_url = validate_base_url(base_url, allow_http=keyless and not api_key)
+            base_url = validate_base_url(normalize_base_url(base_url, kind), allow_http=keyless and not has_key)
         elif preset_obj is None and kind != "gemini":
             raise ProviderBaseUrlMissing(
                 f"provider {pid!r} needs a base_url (no preset)", details={"provider": pid}
             )
+        return base_url or None, keyless
+
+    def add_provider(
+        self,
+        provider_id: str | None = None,
+        *,
+        preset: str | None = None,
+        kind: str | None = None,
+        base_url: str | None = None,
+        region: str | None = None,
+        api_key: str | None = None,
+        key_ref: str | None = None,
+        label: str | None = None,
+        enabled: bool = True,
+        headers: Mapping[str, str] | None = None,
+        replace: bool = False,
+        self_hosted: bool = False,
+        price_multiplier: float | None = None,
+        model_prices: dict[str, ModelPrice] | None = None,
+    ) -> AppConfig:
+        """Add (or with ``replace`` overwrite) ``[providers.<id>]``; store ``api_key`` in the secret store.
+
+        ``provider_id`` defaults to the preset id. ``self_hosted`` marks a model server the user runs
+        (checked by :func:`check_self_hosted`). Returns the new app config (not saved).
+        """
+        pid = provider_id or preset
+        if not pid or not PROVIDER_ID_RE.match(pid):
+            raise InvalidProviderId(
+                f"provider id must match {PROVIDER_ID_RE.pattern}, got {pid!r}", details={"provider": pid}
+            )
+        if pid == LOCAL_PROVIDER_ID:
+            raise ReservedProviderId(
+                f"provider id {pid!r} is reserved for Orange's own local models (optional components)",
+                details={"provider": pid, "reason": "reserved"},
+            )
+        preset_obj = get_preset(preset, self._presets) if preset else None
+        kind = kind or (preset_obj.kind if preset_obj else None)
+        if kind is None:
+            raise ValidationFailed(
+                "either a preset or a kind is required", details={"provider": pid, "field": "kind"}
+            )
+        base_url, keyless = self._endpoint(pid, preset_obj, kind, region, base_url, has_key=bool(api_key))
         self_hosted_host = check_self_hosted(pid, kind, base_url, self._presets) if self_hosted else None
         if api_key is not None and not api_key.strip():
             raise ValidationFailed("the API key is empty", details={"provider": pid, "field": "api_key"})
@@ -599,6 +648,8 @@ class ProviderResolverImpl:
                 preset=preset_obj.id if preset_obj else None,
                 self_hosted=self_hosted,
                 self_hosted_host=self_hosted_host,
+                price_multiplier=price_multiplier,
+                model_prices=model_prices or {},
                 **extra,
             )
         except ValueError as exc:
@@ -613,6 +664,33 @@ class ProviderResolverImpl:
             self._app = self._app.model_copy(update={"providers": providers})
             return self._app
 
+    def edit_provider(self, provider_id: str, **fields: Any) -> AppConfig:
+        """Apply only submitted fields. Preserve unrelated settings and the original host attestation."""
+        allowed = {"label", "kind", "region", "base_url", "price_multiplier", "model_prices"}
+        with self._lock:
+            cfg = self._app.providers.get(provider_id)
+            if cfg is None:
+                raise ProviderNotFound("unknown provider", details={"provider": provider_id})
+            if fields.keys() - allowed or ("kind" in fields and fields["kind"] is None):
+                raise ValidationFailed("invalid provider edit", details={"provider": provider_id})
+            if "model_prices" in fields and fields["model_prices"] is None:
+                fields["model_prices"] = {}
+            data = {**cfg.model_dump(), **fields}
+            preset = self._presets.get(cfg.preset or provider_id)
+            data["base_url"], _ = self._endpoint(
+                provider_id, preset, data["kind"], data["region"], data["base_url"],
+                has_key=bool(cfg.key_ref and self._has_key(cfg.key_ref)),
+            )
+            if not data["base_url"] or data["kind"] == "gemini":
+                data.update(self_hosted=False, self_hosted_host=None)
+            try:
+                updated = ProviderConfig.model_validate(data)
+            except ValueError as exc:
+                raise ValidationFailed("invalid provider settings", details={"provider": provider_id}) from exc
+            providers = {**self._app.providers, provider_id: updated}
+            self._app = self._app.model_copy(update={"providers": providers})
+            return self._app
+
     def remove_provider(self, provider_id: str, *, delete_key: bool = True) -> AppConfig:
         """Remove ``[providers.<id>]`` (and its key unless another provider shares the key id)."""
         with self._lock:
@@ -620,9 +698,11 @@ class ProviderResolverImpl:
             if cfg is None:
                 raise ProviderNotFound(f"unknown provider {provider_id!r}", details={"provider": provider_id})
             providers = {k: v for k, v in self._app.providers.items() if k != provider_id}
-            if delete_key and cfg.key_ref and not any(c.key_ref == cfg.key_ref for c in providers.values()):
+            keyless = self._keyless(cfg, self._presets.get(cfg.preset or provider_id))
+            ref = cfg.key_ref or (None if keyless else provider_id)
+            if delete_key and ref and not any((c.key_ref or pid) == ref for pid, c in providers.items()):
                 try:
-                    self._secrets.delete(cfg.key_ref)
+                    self._secrets.delete(ref)
                 except (SecretsUnavailable, InvalidKeyRef) as exc:
                     log.warning("could not delete the key of provider %s: %s", provider_id, exc.message)
             self._app = self._app.model_copy(update={"providers": providers})

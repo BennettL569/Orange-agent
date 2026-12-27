@@ -58,11 +58,36 @@ Every charge (`budget.charged`, `ChargeData`) now also records:
 `PromptRegistry`. Each turn builds a `RequestMeter` (`orange_core.budget.meter`) with stage `chat`,
 role `orchestrator`, the prompt ref, the params, the briefing's provenance (`context`) and the
 conversation id. Before the agent runs,
-`meter.check()` enforces the project budget and read-only mode (402 `budget.exceeded` / 423, before
-any model call). `MeteredChatModel` then checks before every model request and charges after it with
+`meter.check(*plan.models)` checks prices, the project budget and read-only mode (422 `budget.price_unknown`,
+402 `budget.exceeded` or 423 before any model call). `MeteredChatModel` then checks before every model request and charges after it with
 the request's own usage and duration. A stream that is abandoned or fails after it was opened is
 charged synchronously with what it consumed (the provider bills it anyway). A turn is limited to
 `CHAT_MAX_REQUESTS_PER_TURN` (50) model requests.
+
+### Provider prices and relays
+
+The ledger, discovery results and model pickers use `ModelCatalog.price_info`. Rates are USD per
+million tokens. In descending priority, use the merged `[[models]]` cost in `models.toml`, the
+exact `[providers.<id>.model_prices]` entry, then the preset's catalog price. For a configured
+remote provider without a preset, look up a vendor reference instead. Only catalog and reference
+rates take `price_multiplier` (0–1000, default 1). Local models without a price cost zero.
+An explicit zero multiplier can also mark an unlisted model free. Convert CNY prices at the
+project's `BudgetSection.usd_to_cny`, or its default for workspace-independent views.
+Cache read and write rates default to the input rate.
+
+`reference_price` searches nonzero snapshot entries by the whole ID, then the component after the
+last slash, ignoring case and treating dots and dashes alike. Prefer vendors whose preset declares
+the model's family, then the largest input plus output rate. Suffixes remain significant.
+This lookup never changes routing, pinning or the identifier on the wire.
+
+An explicit price or multiplier takes precedence over reported `usage.cost_usd`. Otherwise the
+runtime's reported cost wins. Token-derived costs carry `cost_estimated=true`. Both meters check
+configured remote primaries and fallbacks before spending. Task overrides and judge panels also
+undergo price checks. An unknown rate is a configuration error, `budget.price_unknown`. It fails
+the job without a model retry. Routing surfaces `models.warning.price_unknown` ahead of time.
+Embeddings and reranking remain outside the ledger. Unconfigured test and demo providers keep
+their previous behavior. The [provider API examples](api-notes/relay-core.md) cover discovery,
+workspace-free diagnostics, URL normalization and removal.
 
 ## 4. The LLM request cache (`orange_core/llm_cache.py`)
 
@@ -108,7 +133,7 @@ replays them with no provider and enforces the LLM gates as for a real run.
 * Start-time check (`orange_server.jobs.runner.check_job_models` → `check_task_models`): every
   override is resolved with `resolve_role(task_override=…)` / `plan_panel(task_override=…)` against
   the app and project routing and checked with `check_constraints` against the other overridden
-  roles: panel size and families, reviewer ≠ writer family, `local_models_only`, `zdr_only`. A refusal is a 422
+  roles: panel size and families, reviewer ≠ writer family, `local_models_only`, `zdr_only` and prices for configured remote models. A refusal is a 422
   routing error and no job is created. Provider availability (a key, a reachable server) is not
   checked here; the call fails like any other call to a missing provider.
 * In the pipelines: `services = services.for_task(params.models)` at the entry of the explore,

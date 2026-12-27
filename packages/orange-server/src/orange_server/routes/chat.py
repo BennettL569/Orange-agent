@@ -224,9 +224,10 @@ def _build_agent(state: Any, ow: Any, conversation_id: str | None = None, user_r
         context=context,
         conversation_id=conversation_id,
         catalog=_catalog(state, ow),
+        app_config=state.app_config,
     )
     # Refuse the turn before any model is contacted (402 budget.exceeded / 423 workspace.read_only).
-    meter.check()
+    meter.check(*plan.models)
     resolver = state.extras.get("chat_resolver") or state.provider_resolver
     return build_chat_agent(
         model_ref=model_ref,

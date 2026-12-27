@@ -20,6 +20,7 @@ from orange_core.models.catalog import (
     ModelOverride,
     Pinning,
     PinResult,
+    PriceSource,
     SnapshotMeta,
     load_overrides,
 )
@@ -71,6 +72,7 @@ from orange_core.models.providers import (
     RegionUnavailable,
     check_self_hosted,
     is_local_provider,
+    normalize_base_url,
     referencing_roles,
 )
 from orange_core.models.roles import ROLES, Permission, RoleSpec, Tier, base_role, get_role, llm_roles
@@ -121,6 +123,7 @@ __all__ = [
     "PinResult",
     "Pinning",
     "PresetUnknown",
+    "PriceSource",
     "PrivacyModeViolation",
     "ProviderBaseUrlInvalid",
     "ProviderBaseUrlMissing",
@@ -161,6 +164,7 @@ __all__ = [
     "llm_roles",
     "load_overrides",
     "load_presets",
+    "normalize_base_url",
     "normalize_task_models",
     "plan_panel",
     "provider_is_local",

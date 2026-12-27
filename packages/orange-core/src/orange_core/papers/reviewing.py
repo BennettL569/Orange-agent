@@ -214,7 +214,7 @@ def _r_settings(s: ExploreServices, params: ReviewParams, job_id: str) -> dict[s
         revise_blocked = "ai_text_prohibited"  # Orange writes no text for such a venue (D11c)
     roles = list(REVIEW_ROLES) + (list(_REVISE_ROLES) if revise_blocked is None else [])
     for role in roles:  # a routing problem fails the job before anything is reviewed
-        s.route(role).require_primary()
+        s.require_priced_role(role)
     # a reviewer of the writer's family would share its blind spots: checked against the configured
     # writers and the models that wrote the text; the calls are held to it too (fallbacks, served model)
     family_rule = _family_rule(s, paper.id)

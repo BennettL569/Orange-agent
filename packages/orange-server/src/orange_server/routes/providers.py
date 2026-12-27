@@ -10,25 +10,33 @@ API keys are written to the secret store only (OS keyring), never to config file
 responses only say ``key_present``. ``PUT /providers/{id}/key`` also works for built-in presets that
 are not configured yet (the preset is added with its defaults first).
 
-Connection test: one lightweight authenticated request with a 10 s timeout — ``GET <base>/models``
-(OpenAI-compatible and local), ``GET <base>/v1/models`` (Anthropic) or ``GET <base>/models``
-(Gemini). The result is ``{ok, latency_ms, message, code, status}``; ``code`` is a message key suffix
-(``errors.<code>``).
+Connection tests require a bounded JSON model list, saved for configured providers. A missing
+version segment can trigger one more probe within the 10 s deadline. Supplying a model instead
+runs one short, potentially billable structured call outside any workspace.
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
+import re
 import time
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Body, Query, Response
-from orange_core.config import AppConfig
+from orange_core.budget import price_result, price_usage
+from orange_core.config import AppConfig, ModelPrice
 from orange_core.errors import OrangeError
-from orange_core.runtime_api import ApiProtocol, ResolvedProvider
-from pydantic import BaseModel, Field
+from orange_core.i18n import error_message
+from orange_core.models import ModelCatalog, ProviderNotFound, referencing_roles
+from orange_core.runtime_api import AgentCall, ApiProtocol, CallAttribution, ModelRef, ResolvedProvider, Usage
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 
+from orange_server.provider_models import MAX_BODY, ModelList, cache_path, model_ids
 from orange_server.routes import StateDep, items
 from orange_server.settings import is_loopback_host
 from orange_server.state import AppState
@@ -47,13 +55,20 @@ _DEFAULT_BASES = {
 }
 
 
-class AddProviderRequest(BaseModel):
-    id: str = Field(min_length=1, max_length=64)
+class EditProviderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     label: str | None = Field(default=None, max_length=200)
     kind: Literal["openai-compatible", "anthropic-compatible", "gemini", "local"] | None = None
-    preset: str | None = Field(default=None, max_length=64)
     base_url: str | None = Field(default=None, max_length=2_000)
     region: Literal["cn", "intl"] | None = None
+    price_multiplier: float | None = Field(None, ge=0, le=1000, allow_inf_nan=False)
+    model_prices: dict[str, ModelPrice] | None = None
+
+
+class AddProviderRequest(EditProviderRequest):
+    id: str = Field(min_length=1, max_length=64)
+    preset: str | None = Field(default=None, max_length=64)
     api_key: str | None = Field(default=None, max_length=8_192, repr=False)
     enabled: bool = True
     replace: bool = False
@@ -117,9 +132,39 @@ def add_provider(state: StateDep, body: Annotated[AddProviderRequest, Body()]) -
             enabled=body.enabled,
             replace=body.replace,
             self_hosted=body.self_hosted,
+            price_multiplier=body.price_multiplier,
+            model_prices=body.model_prices,
         )
     )
     return _status(state, body.id)
+
+
+@router.patch("/providers/{provider_id}")
+def edit_provider(state: StateDep, provider_id: str, body: EditProviderRequest) -> dict[str, Any]:
+    """Edit configured providers. Null resets optional fields. The price map is replaced in full."""
+    resolver = state.provider_resolver
+    patch = body.model_dump(exclude_unset=True)
+    state.edit_app_config(lambda _: resolver.edit_provider(provider_id, **patch))
+    return _status(state, provider_id)
+
+
+def _configured(state: AppState, provider_id: str) -> AppConfig:
+    app = state.app_config
+    if provider_id not in app.providers:
+        raise ProviderNotFound("unknown provider", details={"provider": provider_id})
+    return app
+
+
+@router.get("/providers/{provider_id}/usage")
+def provider_usage(state: StateDep, provider_id: str, workspace: str | None = None) -> dict[str, list[str]]:
+    """Explicit role, panel and fallback references at each scope, before removal."""
+    app = _configured(state, provider_id)
+    project: list[str] = []
+    if workspace:
+        ow = state.workspaces.get(workspace)
+        ow.check_config_file()
+        project = referencing_roles(ow.workspace.config, provider_id)
+    return {"app": referencing_roles(app, provider_id), "project": project}
 
 
 @router.put("/providers/{provider_id}/key")
@@ -174,6 +219,7 @@ def remove_provider(state: StateDep, provider_id: str) -> Response:
     """Remove ``[providers.<id>]`` and its key (unless another provider shares the key id)."""
     resolver = state.provider_resolver
     state.edit_app_config(lambda _current: resolver.remove_provider(provider_id))
+    cache_path(state.settings.home, provider_id).unlink(missing_ok=True)
     return Response(status_code=204)
 
 
@@ -191,6 +237,9 @@ def probe_request(resolved: ResolvedProvider) -> tuple[str, dict[str, str]]:
         headers["anthropic-version"] = "2023-06-01"
         if resolved.api_key:
             headers["x-api-key"] = resolved.api_key
+            if resolved.preset is None:
+                # Relay list endpoints may expect the Bearer header the Anthropic SDK uses.
+                headers["Authorization"] = f"Bearer {resolved.api_key}"
     elif resolved.protocol is ApiProtocol.GEMINI:
         url = _join(base, "models")
         if resolved.api_key:
@@ -202,65 +251,177 @@ def probe_request(resolved: ResolvedProvider) -> tuple[str, dict[str, str]]:
     return url, headers
 
 
-def run_probe(url: str, headers: dict[str, str], *, timeout: float = TEST_TIMEOUT_S) -> dict[str, Any]:
-    """Perform one GET and classify the outcome (no secrets in the result)."""
-    started = time.perf_counter()
-    # environment proxies are for remote endpoints; a local one (Ollama, LM Studio …) is never proxied
-    local = is_loopback_host(httpx.URL(url).host or "")
+def _read_ids(response: httpx.Response, deadline: float) -> list[str] | None:
+    size = response.headers.get("content-length", "")
+    if size.isdecimal() and int(size) > MAX_BODY:
+        return None
+    body = bytearray()
+    for chunk in response.iter_bytes():
+        if time.perf_counter() > deadline:
+            raise httpx.ReadTimeout("probe deadline")
+        if len(body) + len(chunk) > MAX_BODY:
+            return None
+        body.extend(chunk)
     try:
+        return model_ids(json.loads(body))
+    except (ValueError, RecursionError):
+        return None
+
+
+def _probe_once(
+    url: str, headers: dict[str, str], *, timeout: float, model_list: bool,
+) -> tuple[int | None, str | None, list[str] | None]:
+    deadline = time.perf_counter() + timeout
+    try:
+        local = is_loopback_host(httpx.URL(url).host or "")
         with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=not local) as client:
-            response = client.get(url, headers=headers)
+            with client.stream("GET", url, headers={"Accept-Encoding": "identity", **headers}) as response:
+                status = response.status_code
+                if response.is_success:
+                    if not model_list:
+                        return status, None, None
+                    ids = _read_ids(response, deadline)
+                    return status, "connection.not_an_api" if ids is None else None, ids
     except httpx.TimeoutException:
-        return {
-            "ok": False,
-            "code": "connection.timeout",
-            "message": "The endpoint did not answer in time.",
-            "latency_ms": None,
-        }
-    except httpx.HTTPError as exc:
-        log.info("connection test to %s failed: %s", httpx.URL(url).host, type(exc).__name__)
-        return {
-            "ok": False,
-            "code": "connection.unreachable",
-            "message": "The endpoint could not be reached.",
-            "latency_ms": None,
-        }
-    latency = round((time.perf_counter() - started) * 1000)
-    status = response.status_code
-    if 200 <= status < 300:
-        return {"ok": True, "code": None, "message": None, "latency_ms": latency, "status": status}
-    if status in (401, 403):
-        code, message = "connection.auth_failed", "The endpoint rejected the API key."
-    elif status == 429:
-        code, message = (
-            "connection.rate_limited",
-            "The endpoint is rate limiting requests; the key may still be valid.",
-        )
-    elif status == 404:
-        code, message = (
-            "connection.not_found",
-            "The endpoint was reached but the test URL does not exist; check the base URL.",
-        )
+        return None, "connection.timeout", None
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+        return None, "connection.unreachable", None
+    code = {
+        401: "connection.auth_failed", 403: "connection.auth_failed",
+        429: "connection.rate_limited", 404: "connection.not_found",
+    }.get(status, "connection.http_error")
+    return status, code, None
+
+
+_VERSION = re.compile(r"(?:^|/)v\d+[a-z0-9.-]*(?:/|$)", re.I)
+
+
+def run_probe(
+    url: str, headers: dict[str, str], *, timeout: float = TEST_TIMEOUT_S,
+    model_list: bool = True, collected: list[str] | None = None,
+) -> dict[str, Any]:
+    """Validate the endpoint. A working alternate path is a suggestion, never a silent change."""
+    started = time.perf_counter()
+    status, code, ids = _probe_once(url, headers, timeout=timeout, model_list=model_list)
+    result: dict[str, Any] = {}
+    if ids is not None:
+        result["model_count"] = len(ids)
+        if collected is not None:
+            collected.extend(ids)
+    if model_list and code in ("connection.not_found", "connection.not_an_api"):
+        base = url.removesuffix("/models")
+        remaining = timeout - (time.perf_counter() - started)
+        if remaining > 0 and not _VERSION.search(urlsplit(base).path):
+            _, alternate_error, _ = _probe_once(
+                base + "/v1/models", headers, timeout=remaining, model_list=True
+            )
+            if alternate_error is None:
+                code = "connection.base_url_needs_version"
+                result["suggested_base_url"] = base + "/v1"
+    if status is not None:
+        result["status"] = status
+    return {
+        **result, "ok": code is None, "code": code,
+        "message": error_message(code, **result) if code else None,
+        "latency_ms": round((time.perf_counter() - started) * 1000) if status is not None else None,
+    }
+
+
+def _discover(state: AppState, resolved: ResolvedProvider) -> tuple[dict[str, Any], ModelList | None]:
+    ids: list[str] = []
+    result = run_probe(*probe_request(resolved), collected=ids)
+    result["provider"] = resolved.id
+    entry = None
+    if result["ok"] and resolved.id in state.app_config.providers:
+        # Treat even the ids as untrusted: do not persist credentials reflected by an endpoint.
+        if key := resolved.api_key:
+            ids = [mid for mid in ids if mid != key and (len(key) < 8 or key not in mid)]
+            result["model_count"] = len(ids)
+        entry = ModelList.save(state.settings.home, resolved.id, resolved.base_url, ids)
+    return result, entry
+
+
+@router.get("/providers/{provider_id}/models")
+def provider_models(state: StateDep, provider_id: str, refresh: bool = False) -> dict[str, Any]:
+    """Read cached ids without network access, or refresh them explicitly using the stored key."""
+    app = _configured(state, provider_id)
+    resolver = state.provider_resolver
+    if refresh:
+        result, entry = _discover(state, resolver.resolve(provider_id))
+        if not result["ok"]:
+            error = OrangeError(result["message"], details=result)
+            error.code = result["code"]
+            error.http_status = 502
+            raise error
     else:
-        code, message = "connection.http_error", f"The endpoint answered with HTTP {status}."
-    return {"ok": False, "code": code, "message": message, "latency_ms": latency, "status": status}
+        base = resolver.status(provider_id).base_url
+        entry = ModelList.read(state.settings.home, provider_id, base)
+    if entry is None:
+        return {"items": [], "fetched_at": None, "stale": True}
+    return entry.render(provider_id, ModelCatalog.load(app_config=app))
+
+
+class TestProviderRequest(BaseModel):
+    model: str | None = Field(None, min_length=1, max_length=200)
+
+
+class _ProbeAnswer(BaseModel):
+    ok: Literal[True]
+
+
+async def _test_model(state: AppState, ref: ModelRef) -> dict[str, Any]:
+    """A deliberate paid diagnostic, independent of workspaces, demo runtimes and job tools."""
+    from orange_runtime.models import build_probe_model
+    from orange_runtime.runtime import PydanticAIRuntime
+
+    catalog = ModelCatalog.load(app_config=state.app_config)
+    runtime = PydanticAIRuntime(state.provider_resolver, model_factory=build_probe_model, output_retries=0)
+    call = AgentCall(
+        role="provider_test", model=ref, attribution=CallAttribution(role="provider_test"),
+        prompt_ref="provider_test@1", instructions="Return the structured result.",
+        user_prompt="Set ok to true.", output_type=_ProbeAnswer,
+        max_requests=1, max_output_tokens=128, timeout_s=60,
+    )
+    started = time.perf_counter()
+    code = None
+    cost = None
+    try:
+        async with asyncio.timeout(60):
+            result = await runtime.run(call)
+            result.require_output()
+            cost, _ = price_result(result, catalog)
+    except OrangeError as exc:
+        code = exc.code
+        if any(e.get("status_code") in (401, 403) for e in exc.details.get("errors", [])):
+            code = "connection.auth_failed"
+        if "usage" in exc.details:
+            cost, _ = price_usage(ref, Usage.model_validate(exc.details["usage"]), catalog)
+    except TimeoutError:
+        code = "connection.timeout"
+    except Exception:
+        # SDK exceptions and provider response bodies can contain authentication data.
+        code = "runtime.failure"
+    return {
+        "provider": ref.provider, "ok": code is None, "code": code,
+        "message": error_message(code, provider=ref.provider) if code else None,
+        "latency_ms": round((time.perf_counter() - started) * 1000), "cost_usd": cost,
+    }
 
 
 @router.post("/providers/{provider_id}/test")
-def test_provider(state: StateDep, provider_id: str) -> dict[str, Any]:
-    """Check that the provider is reachable with the stored key (10 s timeout)."""
+async def test_provider(
+    state: StateDep, provider_id: str, body: TestProviderRequest | None = None,
+) -> dict[str, Any]:
+    """Test model discovery, or make one short structured model call when a model id is provided."""
     try:
-        resolved = state.provider_resolver.resolve(provider_id)
+        resolved = await run_in_threadpool(state.provider_resolver.resolve, provider_id)
     except OrangeError as exc:
-        return {"ok": False, "code": exc.code, "message": exc.message, "latency_ms": None}
-    url, headers = probe_request(resolved)
-    if not url:
         return {
-            "ok": False,
-            "code": "models.base_url_missing",
-            "message": "No base URL is configured.",
-            "latency_ms": None,
+            "provider": provider_id, "ok": False, "code": exc.code,
+            "message": error_message(exc.code, **exc.details), "latency_ms": None,
+            **({"cost_usd": None} if body and body.model else {}),
         }
-    result = run_probe(url, headers)
-    result["provider"] = provider_id
+    if body and body.model:
+        return await _test_model(state, ModelRef(provider=provider_id, model=body.model))
+    result, _ = await run_in_threadpool(_discover, state, resolved)
     return result

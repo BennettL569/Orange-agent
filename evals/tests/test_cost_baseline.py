@@ -106,3 +106,22 @@ def test_default_cost_cap(script: ModuleType) -> None:
         script.resolve_max_cost("real", 0)
     with pytest.raises(SystemExit):
         script.main(["--max-cost", "-1"])
+
+
+def test_real_refuses_unknown_fallback_before_creating_workspace(
+    script: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from orange_core.config import AppConfig, save_app_config
+
+    app = AppConfig.model_validate({
+        "providers": {"relay": {"kind": "openai-compatible", "base_url": "https://relay.invalid/v1"}},
+        "models": {
+            "roles": {r: "relay:gpt-5.5" for r in ("explorer", "novelty_critic", "direction_clarifier", "venue_assessor")},
+            "panels": {"judge": ["relay:gpt-5.5", "relay:claude-opus-5.5", "relay:kimi-k3"]},
+            "fallbacks": {"explorer": ["relay:foo-1"]},
+        },
+    })
+    save_app_config(app)
+    out = tmp_path / "real"
+    assert script.main(["--runtime", "real", "--out", str(out)]) == 2
+    assert "budget.price_unknown" in capsys.readouterr().err and not out.exists()

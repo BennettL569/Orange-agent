@@ -34,7 +34,7 @@ from pydantic import BaseModel
 from rapidfuzz import fuzz
 
 from orange_core.budget.events import LiteratureUseData
-from orange_core.errors import BudgetExceeded, OrangeError
+from orange_core.errors import BudgetExceeded, OrangeError, PriceUnknown
 from orange_core.events import Actor, NewEvent
 from orange_core.explore import events as xev
 from orange_core.explore.contracts import (
@@ -927,6 +927,8 @@ def _explore_settings(
         for p in dict.fromkeys(cfg.explore.explorers)
         if p not in NON_PERSPECTIVE_EXPLORERS and f"explorer.{p}" in available
     ] or list(KNOWN_PERSPECTIVES)
+    # Preflight all parallel perspectives together, before the direction gate spends tokens.
+    _preflight_prices(s, *(f"explorer.{p}" for p in explorers), "direction_clarifier")
     progress = start.get("progress") or {}
     if params.budget is not None:
         status = s.budget.status("job", job_id)
@@ -940,7 +942,7 @@ def _explore_settings(
                 idem=f"{job_id}:budget",
             )
     return {
-        **common_settings(s, params.depth),
+        **_verification_settings(s, params.depth),
         "hours": float(params.hours or cfg.explore.max_hours),
         "max_rounds": max(1, min(int(params.max_rounds or cfg.explore.max_rounds), MAX_ROUNDS_CAP)),
         "top_k": max(1, int(params.top_k or cfg.explore.top_k)),
@@ -959,6 +961,28 @@ def _explore_settings(
         "points_dropped": int(progress.get("points_dropped") or 0),
         "budget": params.budget,
     }
+
+
+def _preflight_prices(s: ExploreServices, *roles: str) -> None:
+    """Check routed models together, leaving optional roles and other routing errors to their stage."""
+    for role in roles:
+        try:
+            s.require_priced_role(role)
+        except PriceUnknown:
+            raise
+        except OrangeError:
+            continue
+
+
+def _verification_settings(s: ExploreServices, depth: Any) -> dict[str, Any]:
+    settings = common_settings(s, depth)
+    roles = ["novelty_critic"]
+    if settings.get("query_expansion"):
+        roles.append("literature_scout")
+    if settings.get("targets"):
+        roles.append("venue_assessor")
+    _preflight_prices(s, *roles)
+    return settings
 
 
 def _routed(s: ExploreServices, role: str) -> bool:
@@ -1804,7 +1828,7 @@ async def _assess_venue(s: ExploreServices, payload: dict[str, Any]) -> dict[str
             systems=systems,
             scope_similarity=similarity,
         )
-    except BudgetExceeded:
+    except (BudgetExceeded, PriceUnknown):
         raise
     except (VenueAssessmentFailed, RuntimeFailure, OrangeError) as exc:
         return {"error": exc.code}
@@ -2368,7 +2392,7 @@ async def _scan(run: _Run, text: str, sha: str, name: str) -> dict[str, Any]:
                     language=retrieval,
                 ),
             )
-        except BudgetExceeded:
+        except (BudgetExceeded, PriceUnknown):
             raise
         except OrangeError as exc:
             terms = {"error": {"code": exc.code, "message": str(exc)}}
@@ -2767,7 +2791,7 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
                     language=retrieval,
                 ),
             )
-        except BudgetExceeded:
+        except (BudgetExceeded, PriceUnknown):
             raise
         except OrangeError as exc:
             terms = {"error": {"code": exc.code, "message": str(exc)}}
@@ -3598,7 +3622,7 @@ async def verify_pipeline(ctx: JobContext, services: ExploreServices, params: Ve
         start = await run.start()
         if start.get("terminal"):
             return make(start["terminal"], "already_finished")
-        st = dict(await run.step("verify:settings", common_settings, s, params.depth))
+        st = dict(await run.step("verify:settings", _verification_settings, s, params.depth))
         run.acc.settings = st
         st["panel"] = await run.step("verify:panel", _panel, s)
         run.max_rounds = 1
@@ -3825,8 +3849,11 @@ _LEVELS = frozenset(level.value for level in VerdictLevel)
 def _assess_panel(s: ExploreServices) -> list[dict[str, Any]]:
     """The judge panel as extra judges of a fine assessment; ``[]`` when it cannot be built (the
     ``venue_assessor`` models still judge: a routing gap never fails the job)."""
+    _preflight_prices(s, "venue_assessor")
     try:
         return _panel(s)
+    except PriceUnknown:
+        raise
     except OrangeError as exc:
         log.info("assess: no judge panel (%s); the venue_assessor models judge alone", exc.code)
         return []

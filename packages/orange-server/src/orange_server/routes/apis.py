@@ -347,7 +347,7 @@ def test_api(state: StateDep, api_id: str) -> dict[str, Any]:
             "message": "This API cannot be tested.",
             "latency_ms": None,
         }
-    result = run_probe(*probe)
+    result = run_probe(*probe, model_list=False)
     _record_probe(kind, result)
     result["api"] = api_id
     return result

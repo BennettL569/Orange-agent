@@ -121,3 +121,36 @@ async def test_in_memory_checkpoint_pause(workspace: Workspace) -> None:
     ctx.control = Control.PAUSE
     res = await explore_pipeline(ctx, s, ExploreParams(job_id=job.id))
     assert res.outcome == "paused" and res.reason == "user" and res.rounds == 0
+
+
+@pytest.mark.parametrize(("kind", "role"), [
+    ("explore", "judge"), ("verify", "judge"), ("assess", "judge"),
+    ("explore", "explorer.gap"), ("verify", "novelty_critic"), ("assess", "venue_assessor"),
+])
+async def test_unknown_price_fails_job_before_any_call(kind: str, role: str, workspace: Workspace) -> None:
+    from orange_core.config import ProviderConfig
+    from orange_core.explore.contracts import AssessParams, VerifyParams
+    from orange_core.explore.demo import demo_app_config, demo_literature
+    from orange_core.explore.pipelines import assess_pipeline, verify_pipeline
+    from orange_core.explore.services import build_services
+
+    app = demo_app_config()
+    app.providers["relay"] = ProviderConfig(kind="openai-compatible", base_url="https://relay.invalid/v1")
+    if role == "judge":
+        app.models.panels["judge"][-1] = "relay:kimi-unknown"
+    else:
+        app.models.fallbacks[role] = ["relay:kimi-unknown"]
+    runtime = FakeRuntime(default=demo_handler)
+    services = build_services(workspace, runtime=runtime, app_config=app, literature=demo_literature())
+    services.direction.set_text(DIRECTION, expected_revision=0, actor=Actor.user())
+    job = services.jobs.create(kind, {}, actor=Actor.user())
+    ctx = AutoAnswerJobContext(services, job.id)
+    if kind == "explore":
+        result = await explore_pipeline(ctx, services, ExploreParams(job_id=job.id))
+    elif kind == "verify":
+        result = await verify_pipeline(ctx, services, VerifyParams(job_id=job.id, point_ids=["P0001"]))
+    else:
+        result = await assess_pipeline(ctx, services, AssessParams(job_id=job.id, point_ids=["P0001"]))
+    assert result.outcome == "failed" and result.reason == "budget.price_unknown"
+    assert "relay:kimi-unknown" in services.jobs.get(job.id).error
+    assert not runtime.calls and not services.budget.charges()

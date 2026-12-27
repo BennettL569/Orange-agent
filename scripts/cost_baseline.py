@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import sys
 import tempfile
 from datetime import UTC, datetime
@@ -73,10 +74,28 @@ def _answer(question: Any) -> str | tuple[str, int | None]:
 def resolve_max_cost(runtime: str, max_cost: float | None) -> float | None:
     """The cost cap of a run (CNY): ``max_cost`` if given, else 30 CNY for the real runtime, else none."""
     if max_cost is not None:
-        if max_cost <= 0:
+        if not math.isfinite(max_cost) or max_cost <= 0:
             raise ValueError("--max-cost must be a positive amount")
         return float(max_cost)
     return REAL_DEFAULT_MAX_COST if runtime == "real" else None
+
+
+def _check_real_prices(app: Any) -> None:
+    """Even implicit presets need verifiable prices for an unattended capped run."""
+    from orange_core.errors import OrangeError
+    from orange_core.models import ModelCatalog, plan_panel, resolve_role
+    from orange_evals.runtime import RuntimeUnavailable
+
+    try:
+        catalog = ModelCatalog.load(app_config=app)
+        roles = {"explorer", "novelty_critic", "direction_clarifier", "venue_assessor", "literature_scout"}
+        roles.update(r for r in app.models.roles.keys() | app.models.fallbacks.keys() if r.startswith("explorer."))
+        for role in sorted(roles):
+            plan = resolve_role(role, app=app, catalog=catalog, required=False)
+            catalog.require_prices(plan.models, strict=True)
+        catalog.require_prices(plan_panel("judge", app=app, catalog=catalog).members, strict=True)
+    except OrangeError as exc:
+        raise RuntimeUnavailable(f"{exc.code}: {exc}") from None
 
 
 async def run_baseline(
@@ -105,9 +124,11 @@ async def run_baseline(
     from orange_core.literature import LiteratureService
     from orange_evals.runtime import make_env, new_workspace, services_for
 
+    max_cost = resolve_max_cost(runtime, max_cost)
     env = make_env(runtime)  # type: ignore[arg-type]
     if env.kind == "real":
         env.require(["explorer", "novelty_critic", "direction_clarifier", "venue_assessor"], panel=True)
+        _check_real_prices(env.app_config)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     run_dir = out_dir / f"cost-baseline-{stamp}"
     run_dir.mkdir(parents=True, exist_ok=False)

@@ -229,6 +229,8 @@ def _chat_model(
     meter: RequestMeter | None = None,
     limiters: ProviderLimiterRegistry | None = None,
 ) -> Model:
+    if meter is not None and hasattr(meter, "check_prices"):
+        meter.check_prices(model_ref, *fallback_models)
     models: list[Model] = []
     problems: list[str] = []
     for ref in [model_ref, *fallback_models]:

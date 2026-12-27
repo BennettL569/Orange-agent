@@ -34,7 +34,7 @@
   "errors.cli.point.empty_idea": "想法不能为空。",
   "errors.cli.point.unreadable": "无法读取研究点 {point_id}。",
   "errors.cli.point.venue_required": "请用 --venue 指定主目标。",
-  "errors.cli.provider.kind_required": "请用 --preset 指定预设，或用 --kind 指定协议。",
+  "errors.cli.provider.kind_required": "请用 --preset 指定预设，或用 --base-url 填写中转站的 API 地址。",
   "errors.cli.venue.not_found": "没有期刊/会议画像“{id}”{has_candidates, select, yes {。你是不是要找：{candidates}？} other {。}}",
   "errors.cli.venue.not_a_target": "“{id}”不是本项目的目标期刊/会议。",
   "errors.cli.venue.import.no_file": "“{path}”不是文件。",
@@ -66,5 +66,8 @@
   "errors.cli.self.downgrade": "Orange {version} 比已安装的 {current} 更旧。不支持退回旧版本：你的工作空间可能已经是更新的格式。",
   "errors.cli.self.version_not_found": "版本发布列表中没有 {version} 这个版本。",
   "errors.cli.self.confirm_required": "更新需要你的确认。",
-  "errors.cli.self.not_installable": "版本 {version} 没有安装文件（SHA256SUMS 和 install.sh），Orange 无法自行安装它。请手动安装：{command}"
+  "errors.cli.self.not_installable": "版本 {version} 没有安装文件（SHA256SUMS 和 install.sh），Orange 无法自行安装它。请手动安装：{command}",
+  "errors.cli.provider.price_invalid": "请同时填写 --input 和 --output，价格须为非负有限数。如要清除价格，请单独用 --clear。",
+  "errors.cli.provider.multiplier_invalid": "价格倍率必须在 0 到 1000 之间。",
+  "errors.cli.provider.edit_empty": "请指定要修改的设置。可运行 orange provider edit --help 查看选项。"
 }

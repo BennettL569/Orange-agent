@@ -1803,7 +1803,48 @@ export type ProviderLocality = 'this_machine' | 'own_server' | 'remote';
  */
 export type SelfHostedIssue = 'stale' | 'vendor_host' | 'plain_http_public';
 
+export type PriceSource = 'user' | 'catalog' | 'reference' | 'local' | 'unknown';
+
+/** Final provider rates per million tokens. Currency defaults to USD. */
+export type ModelPrice = {
+  input: number;
+  output: number;
+  cache_read?: number | null;
+  cache_write?: number | null;
+  currency?: 'USD' | 'CNY';
+};
+
+/** Effective USD per million tokens. A null cache rate inherits the input rate. */
+export interface ModelCost {
+  input: number | null;
+  output: number | null;
+  cache_read: number | null;
+  cache_write: number | null;
+}
+
+export interface ProviderModel {
+  id: string;
+  model: string;
+  family: string | null;
+  type: string | null;
+  price: ModelCost & { source: PriceSource };
+}
+
+export interface ProviderModels {
+  items: ProviderModel[];
+  fetched_at: string | null;
+  stale: boolean;
+}
+
+export interface ProviderUsage {
+  app: string[];
+  project: string[];
+}
+
 export interface ProviderInfo {
+  price_multiplier?: number | null;
+  model_prices?: Record<string, ModelPrice>;
+  custom?: boolean;
   id: string;
   label: string;
   kind: ProviderKind;
@@ -1864,6 +1905,9 @@ export interface PutRoutingRequest {
 }
 
 export interface ModelInfo {
+  model?: string;
+  price_source?: PriceSource;
+  cost?: ModelCost | null;
   /** `provider:model` exact snapshot id. */
   id: string;
   provider: string;
@@ -1887,12 +1931,25 @@ export interface SetProviderKeyRequest {
   api_key: string;
 }
 
-export interface AddProviderRequest {
+export interface EditProviderRequest {
+  label?: string | null;
+  kind?: ProviderKind;
+  base_url?: string | null;
+  region?: 'cn' | 'intl' | null;
+  price_multiplier?: number | null;
+  /** Replaces the whole map. Null clears all per-model prices. */
+  model_prices?: Record<string, ModelPrice> | null;
+}
+
+export interface TestProviderRequest {
+  model?: string;
+}
+
+export interface AddProviderRequest extends EditProviderRequest {
   id: string;
-  label?: string;
-  kind: ProviderKind;
-  base_url?: string;
-  region?: 'cn' | 'intl';
+  preset?: string;
+  enabled?: boolean;
+  replace?: boolean;
   /** Sent once; stored in the OS keyring by the server; never echoed back. */
   api_key?: string;
   /** "I run this model server myself" (lab or cloud machine). */
@@ -2917,6 +2974,11 @@ export interface ReviewRoundDetail {
 }
 
 export interface ConnectionTestResult {
+  provider?: string;
+  status?: number;
+  model_count?: number;
+  suggested_base_url?: string;
+  cost_usd?: number | null;
   ok: boolean;
   latency_ms?: number | null;
   message?: string | null;

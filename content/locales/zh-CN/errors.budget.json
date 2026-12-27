@@ -3,5 +3,6 @@
   "errors.budget.invalid_amount": "预算金额无效。",
   "errors.budget.no_limit": "{scope, select, project {项目} job {这个作业的} other {这个研究点的}}预算不限额，无需追加。",
   "errors.budget.job_finished": "作业 {job_id} 已经结束，追加的预算无法再使用。",
-  "errors.budget.point_exhausted": "这个研究点的预算已用完：请先追加预算再恢复。"
+  "errors.budget.point_exhausted": "这个研究点的预算已用完：请先追加预算再恢复。",
+  "errors.budget.price_unknown": "无法确定 {model} 的价格。请在“设置 → 模型服务商”中填写价格，或运行 {command}。免费模型可以填 0。"
 }

@@ -1026,6 +1026,7 @@ class OrangeClient:
         label: str | None = None,
         api_key: str | None = None,
         self_hosted: bool | None = None,
+        price_multiplier: float | None = None,
     ) -> dict[str, Any]:
         """The key is sent once and stored in the keyring by the server; it is never echoed."""
         body = _drop_none(
@@ -1038,6 +1039,7 @@ class OrangeClient:
                 "label": label,
                 "api_key": api_key,
                 "self_hosted": self_hosted or None,
+                "price_multiplier": price_multiplier,
             }
         )
         return self._post("/providers", body)
@@ -1078,8 +1080,22 @@ class OrangeClient:
     def set_provider_key(self, provider_id: str, api_key: str) -> dict[str, Any]:
         return self.request("PUT", f"/providers/{_seg(provider_id)}/key", json_body={"api_key": api_key})
 
-    def test_provider(self, provider_id: str) -> dict[str, Any]:
-        return self._post(f"/providers/{_seg(provider_id)}/test")
+    def test_provider(self, provider_id: str, model: str | None = None) -> dict[str, Any]:
+        return self._post(
+            f"/providers/{_seg(provider_id)}/test", _drop_none({"model": model}), timeout=70 if model else None
+        )
+
+    def edit_provider(self, provider_id: str, changes: dict[str, Any]) -> dict[str, Any]:
+        return self.request("PATCH", f"/providers/{_seg(provider_id)}", json_body=changes)
+
+    def provider_models(self, provider_id: str, refresh: bool = False) -> dict[str, Any]:
+        return self._get(f"/providers/{_seg(provider_id)}/models", refresh=refresh)
+
+    def provider_usage(self, provider_id: str, workspace: str | None = None) -> dict[str, Any]:
+        return self._get(f"/providers/{_seg(provider_id)}/usage", workspace=workspace)
+
+    def remove_provider(self, provider_id: str) -> None:
+        self.request("DELETE", f"/providers/{_seg(provider_id)}")
 
     def list_apis(self) -> list[dict[str, Any]]:
         return unwrap_items(self._get("/apis"))

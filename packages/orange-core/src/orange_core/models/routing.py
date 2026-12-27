@@ -308,6 +308,14 @@ def _pin(catalog: ModelCatalog, ref: ModelRef, warnings: list[RouteWarning]) -> 
     return result.ref
 
 
+def _price_warnings(cat: ModelCatalog, refs: Sequence[ModelRef]) -> list[RouteWarning]:
+    return [
+        RouteWarning(code="models.warning.price_unknown", ref=ref.ref, details=problem.details)
+        for ref in refs
+        if (problem := cat.price_problem(ref)) is not None
+    ]
+
+
 def _catalog(catalog: ModelCatalog | None, app: AppConfig) -> ModelCatalog:
     """The given catalog bound to ``app``'s providers (provider ids → presets / regions / locality)."""
     if catalog is None:
@@ -383,6 +391,8 @@ def resolve_role(
             RouteWarning(code=f"models.warning.{reason}_dropped", ref=ref.ref, details={"ref": ref.ref})
         )
     fallbacks = kept
+    if spec is None or spec.kind == "chat":
+        warnings.extend(_price_warnings(cat, [primary, *fallbacks]))
 
     return RoutePlan(
         role=role,
@@ -554,6 +564,7 @@ def plan_panel(
     for ref, fam in families.items():
         if fam is None:
             warnings.append(RouteWarning(code="models.warning.family_unknown", ref=ref, details={"ref": ref}))
+    warnings.extend(_price_warnings(cat, members))
     return PanelPlan(name=name, members=members, families=families, source=source, warnings=warnings)
 
 
@@ -851,6 +862,10 @@ def check_task_models(
             ref = value if isinstance(value, str) else value[0]
             plan = resolve_role(role, app=app, project=project, task_override=ref, catalog=cat)
             plans[role] = role_plans[role] = plan
+    for role, route in plans.items():
+        spec = ROLES.get(base_role(role))
+        if spec is None or spec.kind == "chat":
+            cat.require_prices(route.members if isinstance(route, PanelPlan) else route.models)
     for plan in role_plans.values():
         check_constraints(plan, app=app, project=project, catalog=cat, others=role_plans)
     return plans

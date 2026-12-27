@@ -367,6 +367,42 @@ orange provider test deepseek
   The next call uses the new values; no restart is needed. A local model server is often best with
   `max_concurrent 1` or `2`.
 
+#### Third-party relays
+
+Give each relay a distinct provider ID and enter its own API key. Replace the example addresses
+with the API bases from the relay. New IDs with a base URL default to the OpenAI-compatible API.
+Use the second command for an Anthropic-compatible relay.
+
+```sh
+orange provider add relay-a --base-url https://a.example/v1 --price-multiplier 0.14 --key-stdin
+orange provider add relay-b --kind anthropic-compatible --base-url https://b.example --key-stdin
+orange provider test relay-a
+orange provider models relay-a --refresh
+orange provider models relay-b --refresh
+orange provider test relay-a --model gpt-5.5
+```
+
+The connection test saves the model list. If it suggests adding `/v1`, run
+`orange provider edit relay-a --base-url https://a.example/v1` and test again.
+Omit `--refresh` to read the saved list. The `--model` test makes one short structured request
+outside the project budget. The relay may charge for it.
+
+Check prices against your bill. If the relay charges 1 CNY per listed USD, the multiplier is
+about 0.14 at 7.2 CNY/USD. An exact price overrides the multiplier. For example, to charge
+2 CNY for input and 8 CNY for output per million tokens, use
+`orange provider price relay-a foo-1 --input 2 --output 8 --currency CNY`.
+Use 0 for both rates for a free model. `orange provider price relay-a foo-1 --clear` removes the price.
+
+Use the exact IDs each relay lists. For example, if both lists offer the models below, you can
+mix them on one judge panel. `orange provider remove relay-b` shows affected roles before you confirm.
+
+```sh
+orange model panel judge relay-a:gpt-5.5 relay-b:claude-opus-5-5 relay-a:kimi-k3
+```
+
+**Privacy and model identity.** The relay can read everything sent to it and may substitute another
+model. Orange cannot verify which model answered, even after a successful test.
+
 ### 4.2 Route roles to models
 
 ```sh
@@ -1170,8 +1206,10 @@ orange budget raise 2 --point P0012 # more budget for one research point
 orange explore resume
 ```
 
-Every model call is recorded in the cost ledger. `budget.currency` is CNY by default; USD prices are
-converted with `budget.usd_to_cny`. A model without a known price is recorded as unknown, never as 0.
+The cost ledger records project model calls. `budget.currency` defaults to CNY and `budget.usd_to_cny`
+sets the exchange rate. If a configured remote model or any fallback has no known price, Orange
+blocks the request before spending tokens. Set the missing price in Settings → Model providers
+or with `orange provider price` (section 4.1). Older ledger entries with unknown prices stay unknown.
 When the money runs out the job pauses (reason: budget); add budget and resume it. In the web job
 page a budget-paused job shows **Add budget and continue**: pick the job's or the project's budget,
 enter an amount, and Orange raises it and resumes the job (if the other budget is still used up, the

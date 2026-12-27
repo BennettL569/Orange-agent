@@ -36,6 +36,8 @@ import type {
   EvidencePreview,
   EvidenceRequest,
   AddProviderRequest,
+  EditProviderRequest,
+  TestProviderRequest,
   AiUseView,
   AnswerRequest,
   ApiInfo,
@@ -126,6 +128,8 @@ import type {
   ProjectConfig,
   PermissionsReport,
   ProviderInfo,
+  ProviderModels,
+  ProviderUsage,
   PutDirectionRequest,
   PutRoutingRequest,
   Question,
@@ -706,11 +710,18 @@ export function createClient(options: ClientOptions = {}) {
     putRouting: (body: PutRoutingRequest) => request<ModelRouting>('PUT', '/models/routing', { body }),
     listProviders: async () => unwrapList(await request<ListResponse<ProviderInfo>>('GET', '/providers')),
     addProvider: (body: AddProviderRequest) => request<ProviderInfo>('POST', '/providers', { body }),
+    editProvider: (pid: string, body: EditProviderRequest) =>
+      request<ProviderInfo>('PATCH', `/providers/${seg(pid)}`, { body }),
+    removeProvider: (pid: string) => request<void>('DELETE', `/providers/${seg(pid)}`),
+    getProviderUsage: (pid: string, workspace?: WorkspaceId) =>
+      request<ProviderUsage>('GET', `/providers/${seg(pid)}/usage`, { query: { workspace } }),
+    getProviderModels: (pid: string, refresh = false) =>
+      request<ProviderModels>('GET', `/providers/${seg(pid)}/models`, { query: { refresh } }),
     /** Set or replace the API key of an existing provider (incl. built-in presets). */
     setProviderKey: (pid: string, body: SetProviderKeyRequest) =>
       request<ProviderInfo>('PUT', `/providers/${seg(pid)}/key`, { body }),
-    testProvider: (pid: string) =>
-      request<ConnectionTestResult>('POST', `/providers/${seg(pid)}/test`, { body: {} }),
+    testProvider: (pid: string, body: TestProviderRequest = {}) =>
+      request<ConnectionTestResult>('POST', `/providers/${seg(pid)}/test`, { body }),
     /** Set or clear "I run this model server myself" (needs the provider's own base_url). */
     setProviderSelfHosted: (pid: string, selfHosted: boolean) =>
       request<ProviderInfo>('PUT', `/providers/${seg(pid)}/self_hosted`, { body: { self_hosted: selfHosted } }),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import date, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -50,6 +51,11 @@ class Kind(StrEnum):
     anthropic_compatible = "anthropic-compatible"
     gemini = "gemini"
     local = "local"
+
+
+class Currency(StrEnum):
+    usd = "USD"
+    cny = "CNY"
 
 
 class BudgetBy(StrEnum):
@@ -493,6 +499,11 @@ def provider_list(
     )
 
 
+def _check_multiplier(value: float | None) -> None:
+    if value is not None and not 0 <= value <= 1000:
+        raise CliError("cli.provider.multiplier_invalid")
+
+
 @provider_app.command("add", cls=LocalizedCommand)
 @cli_command
 def provider_add(
@@ -505,16 +516,22 @@ def provider_add(
     name: Annotated[str | None, typer.Option("--label")] = None,
     key_stdin: Annotated[bool, typer.Option("--key-stdin")] = False,
     self_hosted: Annotated[bool, typer.Option("--self-hosted")] = False,
+    price_multiplier: Annotated[float | None, typer.Option("--price-multiplier")] = None,
 ) -> None:
+    from orange_core.models.presets import get_preset, load_presets
+
     state = get_state(ctx)
+    _check_multiplier(price_multiplier)
+    if not preset and provider_id in load_presets():
+        preset = provider_id
     keyless = False
     resolved_kind = kind.value if kind else None
     if preset:
-        from orange_core.models.presets import get_preset
-
         spec = get_preset(preset)  # raises PresetUnknown (models.preset_unknown)
         keyless = spec.keyless
         resolved_kind = resolved_kind or spec.kind
+    elif base_url:
+        resolved_kind = resolved_kind or Kind.openai_compatible.value
     if resolved_kind is None:
         raise CliError("cli.provider.kind_required", "give --preset or --kind")
     api_key = read_secret(
@@ -532,6 +549,7 @@ def provider_add(
         label=name,
         api_key=api_key,
         self_hosted=self_hosted,
+        price_multiplier=price_multiplier,
     )
 
     def show() -> None:
@@ -540,8 +558,119 @@ def provider_add(
             state.text(msg("cli.provider.own_server", host=render.s(info.get("server_host"))), style="dim")
         if not info.get("key_present") and not keyless:
             state.text(msg("cli.provider.key_hint", id=provider_id), style="dim")
+        state.text(msg("cli.provider.next", id=provider_id), style="dim")
 
     state.result(info, show)
+
+
+@provider_app.command("edit", cls=LocalizedCommand)
+@cli_command
+def provider_edit(
+    ctx: typer.Context,
+    provider_id: Annotated[str, typer.Argument()],
+    base_url: Annotated[str | None, typer.Option("--base-url")] = None,
+    name: Annotated[str | None, typer.Option("--label")] = None,
+    kind: Annotated[Kind | None, typer.Option("--kind")] = None,
+    region: Annotated[Region | None, typer.Option("--region")] = None,
+    price_multiplier: Annotated[float | None, typer.Option("--price-multiplier")] = None,
+) -> None:
+    state = get_state(ctx)
+    _check_multiplier(price_multiplier)
+    changes = {
+        "base_url": base_url, "label": name, "kind": kind, "region": region,
+        "price_multiplier": price_multiplier,
+    }
+    patch = {k: v for k, v in changes.items() if v is not None}
+    if not patch:
+        raise CliError("cli.provider.edit_empty")
+    info = state.client().edit_provider(provider_id, patch)
+    state.result(info, lambda: state.text(msg("cli.provider.edited", id=provider_id), style="green"))
+
+
+@provider_app.command("remove", cls=LocalizedCommand)
+@cli_command
+def provider_remove(
+    ctx: typer.Context,
+    provider_id: Annotated[str, typer.Argument()],
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+) -> None:
+    state = get_state(ctx)
+    client = state.client()
+    workspace = state.open_on_server() if state.workspace(required=False) is not None else None
+    usage = client.provider_usage(provider_id, workspace)
+    for scope in ("app", "project"):
+        if roles := usage.get(scope):
+            state.text(msg(f"cli.provider.usage.{scope}", roles=", ".join(roles)), style="yellow")
+    confirm(state, msg("cli.provider.confirm_remove", id=provider_id), yes=yes)
+    client.remove_provider(provider_id)
+    state.result(
+        {"removed": provider_id, "usage": usage},
+        lambda: state.text(msg("cli.provider.removed", id=provider_id), style="green"),
+    )
+
+
+@provider_app.command("models", cls=LocalizedCommand)
+@cli_command
+def provider_models(
+    ctx: typer.Context,
+    provider_id: Annotated[str, typer.Argument()],
+    refresh: Annotated[bool, typer.Option("--refresh")] = False,
+) -> None:
+    state = get_state(ctx)
+    data = state.client().provider_models(provider_id, refresh)
+
+    def show() -> None:
+        table = _table(
+            (msg("cli.provider.col.model"), {"overflow": "fold"}),
+            (msg("cli.model.col.family"), {}),
+            (msg("cli.provider.col.price"), {"justify": "right"}),
+            (msg("cli.provider.col.source"), {}),
+        )
+        for item in data["items"]:
+            price = item["price"]
+            amounts = " / ".join("—" if price[k] is None else f"{price[k]:g}" for k in ("input", "output"))
+            table.add_row(
+                render.cell(item["model"]), render.cell(item.get("family")), amounts,
+                render.cell(msg(f"cli.provider.source.{price['source']}")),
+            )
+        if data["items"]:
+            state.print(table)
+        state.text(msg("cli.model.count", count=len(data["items"])))
+        if data.get("stale"):
+            state.text(msg("cli.provider.refresh_hint", id=provider_id), style="yellow")
+
+    state.result(data, show)
+
+
+@provider_app.command("price", cls=LocalizedCommand)
+@cli_command
+def provider_price(
+    ctx: typer.Context,
+    provider_id: Annotated[str, typer.Argument()],
+    model: Annotated[str, typer.Argument()],
+    input_price: Annotated[float | None, typer.Option("--input")] = None,
+    output_price: Annotated[float | None, typer.Option("--output")] = None,
+    currency: Annotated[Currency, typer.Option("--currency", case_sensitive=False)] = Currency.usd,
+    clear: Annotated[bool, typer.Option("--clear")] = False,
+) -> None:
+    state = get_state(ctx)
+    rates = (input_price, output_price)
+    if (clear and rates != (None, None)) or (
+        not clear and any(v is None or not math.isfinite(v) or v < 0 for v in rates)
+    ):
+        raise CliError("cli.provider.price_invalid")
+    client = state.client()
+    provider = next((p for p in client.list_providers() if p["id"] == provider_id and p["configured"]), None)
+    if provider is None:
+        raise CliError("models.provider_not_found", details={"provider": provider_id})
+    prices = dict(provider.get("model_prices") or {})
+    if clear:
+        prices.pop(model, None)
+    else:
+        prices[model] = {"input": input_price, "output": output_price, "currency": currency.value}
+    info = client.edit_provider(provider_id, {"model_prices": prices})
+    key = "cli.provider.price_cleared" if clear else "cli.provider.price_set"
+    state.result(info, lambda: state.text(msg(key, ref=f"{provider_id}:{model}"), style="green"))
 
 
 @provider_app.command("self-hosted", cls=LocalizedCommand)
@@ -603,19 +732,31 @@ def _render_test(state: AppState, target: str, result: dict[str, Any]) -> None:
             "cli.test.ok", id=target, latency=int(latency) if isinstance(latency, (int, float)) else "—"
         )
         state.text(text, style="green")
+        if "model_count" in result:
+            state.text(msg("cli.model.count", count=result["model_count"]))
     else:
         code = result.get("code")
         detail = str(result.get("message") or "")
         if isinstance(code, str) and code:
-            detail = label(f"errors.{code}", detail or code)
+            if code == "connection.base_url_needs_version":
+                detail = msg(f"errors.{code}", suggested_base_url=result["suggested_base_url"])
+            elif not code.startswith("models."):
+                detail = label(f"errors.{code}", detail or code)
         state.text(msg("cli.test.failed", id=target, message=detail or "—"), style="bold red")
+    if "cost_usd" in result:
+        cost = result["cost_usd"]
+        state.text(msg("cli.provider.test_cost", amount=f"{cost:.8g}" if cost is not None else "—"))
 
 
 @provider_app.command("test", cls=LocalizedCommand)
 @cli_command
-def provider_test(ctx: typer.Context, provider_id: Annotated[str, typer.Argument()]) -> None:
+def provider_test(
+    ctx: typer.Context,
+    provider_id: Annotated[str, typer.Argument()],
+    model: Annotated[str | None, typer.Option("--model")] = None,
+) -> None:
     state = get_state(ctx)
-    result = state.client().test_provider(provider_id)
+    result = state.client().test_provider(provider_id, model)
     state.result(result, lambda: _render_test(state, provider_id, result))
     if not result.get("ok"):
         raise typer.Exit(1)

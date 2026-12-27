@@ -112,3 +112,17 @@ async def test_paper_routes_take_models(jobs_server: Any) -> None:
     )
     assert r.status_code == 422, r.text
     assert r.json()["error"]["code"] == "models.same_family"
+
+
+async def test_unpriced_task_override_is_refused_before_creation(jobs_server: Any) -> None:
+    ws = await jobs_server.new_workspace()
+    jobs_server.state.app_config = AppConfig.model_validate({
+        "providers": {"relay": {"kind": "openai-compatible", "base_url": "https://relay.invalid/v1"}},
+    })
+    r = await jobs_server.client.post(
+        f"/api/workspaces/{ws}/points:verify",
+        json={"ids": ["P0001"], "models": {"novelty_critic": "relay:foo-1"}},
+    )
+    assert r.status_code == 422, r.text
+    assert r.json()["error"]["code"] == "budget.price_unknown"
+    assert not (await jobs_server.client.get(f"/api/workspaces/{ws}/jobs")).json()["items"]

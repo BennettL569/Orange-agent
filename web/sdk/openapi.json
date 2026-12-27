@@ -6693,6 +6693,161 @@
         }
       }
     },
+    "/api/providers/{provider_id}": {
+      "patch": {
+        "tags": [
+          "providers"
+        ],
+        "summary": "Edit Provider",
+        "description": "Edit configured providers. Null resets optional fields. The price map is replaced in full.",
+        "operationId": "edit_provider_api_providers__provider_id__patch",
+        "parameters": [
+          {
+            "name": "provider_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Provider Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditProviderRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Edit Provider Api Providers  Provider Id  Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "providers"
+        ],
+        "summary": "Remove Provider",
+        "description": "Remove ``[providers.<id>]`` and its key (unless another provider shares the key id).",
+        "operationId": "remove_provider_api_providers__provider_id__delete",
+        "parameters": [
+          {
+            "name": "provider_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Provider Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/providers/{provider_id}/usage": {
+      "get": {
+        "tags": [
+          "providers"
+        ],
+        "summary": "Provider Usage",
+        "description": "Explicit role, panel and fallback references at each scope, before removal.",
+        "operationId": "provider_usage_api_providers__provider_id__usage_get",
+        "parameters": [
+          {
+            "name": "provider_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Provider Id"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Workspace"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "title": "Response Provider Usage Api Providers  Provider Id  Usage Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/providers/{provider_id}/key": {
       "put": {
         "tags": [
@@ -6912,14 +7067,14 @@
         }
       }
     },
-    "/api/providers/{provider_id}": {
-      "delete": {
+    "/api/providers/{provider_id}/models": {
+      "get": {
         "tags": [
           "providers"
         ],
-        "summary": "Remove Provider",
-        "description": "Remove ``[providers.<id>]`` and its key (unless another provider shares the key id).",
-        "operationId": "remove_provider_api_providers__provider_id__delete",
+        "summary": "Provider Models",
+        "description": "Read cached ids without network access, or refresh them explicitly using the stored key.",
+        "operationId": "provider_models_api_providers__provider_id__models_get",
         "parameters": [
           {
             "name": "provider_id",
@@ -6929,11 +7084,30 @@
               "type": "string",
               "title": "Provider Id"
             }
+          },
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Refresh"
+            }
           }
         ],
         "responses": {
-          "204": {
-            "description": "Successful Response"
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Provider Models Api Providers  Provider Id  Models Get"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -6954,7 +7128,7 @@
           "providers"
         ],
         "summary": "Test Provider",
-        "description": "Check that the provider is reachable with the stored key (10 s timeout).",
+        "description": "Test model discovery, or make one short structured model call when a model id is provided.",
         "operationId": "test_provider_api_providers__provider_id__test_post",
         "parameters": [
           {
@@ -6967,6 +7141,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TestProviderRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -10470,12 +10661,6 @@
       },
       "AddProviderRequest": {
         "properties": {
-          "id": {
-            "type": "string",
-            "maxLength": 64,
-            "minLength": 1,
-            "title": "Id"
-          },
           "label": {
             "anyOf": [
               {
@@ -10505,18 +10690,6 @@
             ],
             "title": "Kind"
           },
-          "preset": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 64
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Preset"
-          },
           "base_url": {
             "anyOf": [
               {
@@ -10543,6 +10716,51 @@
               }
             ],
             "title": "Region"
+          },
+          "price_multiplier": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Multiplier"
+          },
+          "model_prices": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ModelPrice"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Prices"
+          },
+          "id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Id"
+          },
+          "preset": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset"
           },
           "api_key": {
             "anyOf": [
@@ -10573,6 +10791,7 @@
             "default": false
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id"
@@ -11493,6 +11712,96 @@
         "type": "object",
         "title": "DownloadRequest"
       },
+      "EditProviderRequest": {
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "openai-compatible",
+                  "anthropic-compatible",
+                  "gemini",
+                  "local"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "base_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "cn",
+                  "intl"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region"
+          },
+          "price_multiplier": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Multiplier"
+          },
+          "model_prices": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ModelPrice"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Prices"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "EditProviderRequest"
+      },
       "EnableRequest": {
         "properties": {
           "enabled": {
@@ -12146,6 +12455,66 @@
           "mark"
         ],
         "title": "MarkRunRequest"
+      },
+      "ModelPrice": {
+        "properties": {
+          "input": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Input",
+            "description": "Uncached input price."
+          },
+          "output": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Output",
+            "description": "Output price."
+          },
+          "cache_read": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Read",
+            "description": "Cache read price, defaults to the input price."
+          },
+          "cache_write": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Write",
+            "description": "Cache write price, defaults to the input price."
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "USD",
+              "CNY"
+            ],
+            "title": "Currency",
+            "description": "Currency of these rates.",
+            "default": "USD"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "input",
+          "output"
+        ],
+        "title": "ModelPrice",
+        "description": "User's final rates per million tokens, in the indicated currency."
       },
       "OpenWorkspaceRequest": {
         "properties": {
@@ -13662,6 +14031,25 @@
           "metrics"
         ],
         "title": "TableRequest"
+      },
+      "TestProviderRequest": {
+        "properties": {
+          "model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          }
+        },
+        "type": "object",
+        "title": "TestProviderRequest"
       },
       "UpdateDatasetRequest": {
         "properties": {

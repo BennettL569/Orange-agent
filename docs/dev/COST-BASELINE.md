@@ -111,7 +111,10 @@ other failures. With the demo runtime `ORANGE_HOME` is a temporary folder unless
 
 `--runtime real` spends money on the configured providers and sends keyword queries to the
 literature APIs (`[literature] external_search = keywords_only`); it needs routed roles and a judge
-panel in `~/.orange/config.toml`.
+panel in `~/.orange/config.toml`. Before creating the scratch workspace it checks all selected
+exploration roles, their fallback chains and judge panel members, including implicit presets.
+An unknown remote price refuses the run with `budget.price_unknown` (exit 2). Set the actual
+rates with `orange provider price` before retrying. The cap must be finite and positive.
 
 Cost cap: `--max-cost <CNY>` sets the scratch workspace's `[budget] project_limit` (and
 `[budget] currency = "CNY"`). It defaults to 30 CNY with `--runtime real` and to no cap with the demo

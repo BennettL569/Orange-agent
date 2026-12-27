@@ -294,7 +294,7 @@ def _w_settings(s: ExploreServices, params: WriteParams, job_id: str) -> dict[st
     profile = s.venues.get(toml.venue) if toml.venue and s.venues.has(toml.venue) else None
     policy = getattr(profile, "ai_policy", None)
     for role in WRITING_ROLES:  # a routing problem fails the job before anything is asked
-        s.route(role).require_primary()
+        s.require_priced_role(role)
     lang = toml.paper_language
     sections = [(name, section_title(name, lang)) for name in [*toml.sections, *toml.appendix]]
     names = [n for n, _ in sections]

@@ -1039,3 +1039,56 @@ def test_settings_tables_print_server_text_verbatim(server: FakeServer) -> None:
         result = run_cli(args)
         assert result.exit_code == 0, (args, result.output)
         assert TRAP in result.output, (args, result.output)
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_relay_lifecycle(bare_server: FakeServer, lang: str) -> None:
+    fake = bare_server
+    rel = {"id": "rel", "kind": "openai-compatible", "configured": True}
+    add = fake.json("POST", "/providers", rel)
+    edit = fake.json("PATCH", "/providers/rel", rel)
+    test = fake.json("POST", "/providers/rel/test", {"ok": True, "cost_usd": 0.00225})
+    models = fake.json("GET", "/providers/rel/models", {
+        "items": [{"model": "gpt-5.5", "family": "gpt", "price": {
+            "input": 2.5, "output": 15, "source": "reference",
+        }}], "stale": False,
+    })
+    fake.json("GET", "/providers/rel/usage", {"app": ["judge"], "project": []})
+    delete = fake.json("DELETE", "/providers/rel", status=204)
+    fake.json("GET", "/providers", {"items": [{**rel, "model_prices": {"keep": {"input": 1, "output": 2}}}]})
+
+    def invoke(*args: str) -> str:
+        result = run_cli(["provider", args[0], "rel", *args[1:], "--lang", lang])
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    out = invoke("add", "--base-url", "https://relay.invalid/v1", "--price-multiplier", "0.5")
+    assert body(add)["kind"] == rel["kind"] and body(add)["price_multiplier"] == 0.5
+    assert "orange provider test rel" in out and "orange provider models rel" in out
+    invoke("edit", "--price-multiplier", "0", "--label", "A")
+    assert body(edit) == {"price_multiplier": 0, "label": "A"}
+    assert "0.00225" in invoke("test", "--model", "gpt-5.5")
+    assert body(test) == {"model": "gpt-5.5"}
+    out = invoke("models", "--refresh")
+    assert models.calls.last.request.url.params["refresh"] == "true"
+    assert "gpt-5.5" in out and "2.5 / 15" in out and t("cli.provider.source.reference", lang) in out
+    invoke("price", "foo", "--input", "0", "--output", "7", "--currency", "CNY")
+    assert body(edit)["model_prices"] == {
+        "keep": {"input": 1, "output": 2}, "foo": {"input": 0, "output": 7, "currency": "CNY"},
+    }
+    invoke("price", "keep", "--clear")
+    assert body(edit) == {"model_prices": {}}
+    decline = run_cli(["provider", "remove", "rel", "--lang", lang], input="n\n")
+    assert decline.exit_code == 1 and "judge" in decline.output and not delete.called
+    assert "judge" in invoke("remove", "--yes") and delete.called
+
+
+def test_relay_price_validation_and_version_hint(bare_server: FakeServer) -> None:
+    for args in (["edit", "rel", "--price-multiplier", "nan"], ["price", "rel", "m", "--input", "1"],
+                 ["price", "rel", "m", "--input", "0", "--output", "inf"]):
+        assert run_cli(["provider", *args]).exit_code == 1
+    bare_server.json("POST", "/providers/rel/test", {
+        "ok": False, "code": "connection.base_url_needs_version", "suggested_base_url": "https://rel.example/v1",
+    })
+    result = run_cli(["provider", "test", "rel"])
+    assert result.exit_code == 1 and "https://rel.example/v1" in result.output

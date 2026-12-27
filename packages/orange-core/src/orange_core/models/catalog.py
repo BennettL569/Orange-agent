@@ -66,16 +66,21 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shlex
 import threading
 import tomllib
 from collections.abc import Iterable, Mapping, Sequence
+from copy import copy
 from enum import StrEnum
+from functools import cached_property
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from orange_core.config import AppConfig, ProviderConfig
+from orange_core.config import AppConfig, BudgetSection, ProviderConfig
+from orange_core.errors import PriceUnknown
+from orange_core.i18n import error_message
 from orange_core.models.errors import CatalogInvalid
 from orange_core.models.families import family_from_model_id, lineage
 from orange_core.models.presets import (
@@ -101,6 +106,7 @@ __all__ = [
     "ModelOverride",
     "PinResult",
     "Pinning",
+    "PriceSource",
     "SnapshotMeta",
     "is_dated_id",
     "is_latest_alias",
@@ -140,6 +146,13 @@ def is_latest_alias(model_id: str) -> bool:
 # ============================================================================================
 
 
+PriceSource = Literal["user", "catalog", "reference", "local", "unknown"]
+
+
+def _reference_key(model_id: str) -> str:
+    return model_id.lower().replace(".", "-")
+
+
 class ModelCost(BaseModel):
     """USD per 1M tokens (models.dev convention). ``None`` = unknown."""
 
@@ -149,6 +162,11 @@ class ModelCost(BaseModel):
     output: float | None = Field(default=None, ge=0)
     cache_read: float | None = Field(default=None, ge=0)
     cache_write: float | None = Field(default=None, ge=0)
+
+    def scaled(self, factor: float) -> ModelCost:
+        if factor == 1:
+            return self
+        return ModelCost(**{k: v * factor for k, v in self.model_dump(exclude_none=True).items()})
 
     def price_usd(self, usage: Usage) -> float | None:
         """Price of ``usage`` in USD, or ``None`` if a price this usage needs is unknown."""
@@ -171,6 +189,14 @@ class ModelCost(BaseModel):
                 return None
             total += tokens * price
         return total / 1_000_000
+
+
+class _Reference(NamedTuple):
+    provider: str
+    model: str
+    cost: ModelCost
+    type: str | None
+    family: str | None
 
 
 class ModelCapabilities(BaseModel):
@@ -396,12 +422,12 @@ class ModelCatalog:
         presets: Mapping[str, ProviderPreset] | None = None,
         providers: Mapping[str, ProviderConfig] | None = None,
     ) -> None:
+        self._budget = BudgetSection()
         self._doc = document
         self._catalog: Mapping[str, Any] = document.get("providers", {})
         self._overrides: dict[tuple[str, str], ModelOverride] = {}
         for ov in overrides:
             self._overrides[(ov.provider, ov.id)] = ov  # later entries win
-        self._override_list = list(overrides)
         self._presets: Mapping[str, ProviderPreset] = presets if presets is not None else load_presets()
         self._providers: Mapping[str, ProviderConfig] = dict(providers or {})
 
@@ -423,7 +449,17 @@ class ModelCatalog:
 
     def with_providers(self, providers: Mapping[str, ProviderConfig]) -> ModelCatalog:
         """Same data, bound to another provider configuration."""
-        return ModelCatalog(self._doc, self._override_list, presets=self._presets, providers=providers)
+        if self._providers == providers:
+            return self
+        bound = copy(self)
+        bound._providers = dict(providers)
+        return bound
+
+    def with_budget(self, budget: BudgetSection) -> ModelCatalog:
+        """Use the workspace FX rate for explicit CNY prices (app-level views use BudgetSection defaults)."""
+        bound = copy(self)
+        bound._budget = budget
+        return bound
 
     # --- metadata --------------------------------------------------------------------------------
     @property
@@ -663,21 +699,118 @@ class ModelCatalog:
         return preset.default_family if preset else None
 
     # --- prices ------------------------------------------------------------------------------------
-    def price_usd(self, ref: ModelRef | str, usage: Usage) -> float | None:
-        """USD price of ``usage`` on ``ref`` from catalog prices; ``None`` if unknown (never a guess).
+    @cached_property
+    def _references(self) -> dict[str, list[_Reference]]:
+        # Index only the immutable vendor snapshot. An override for one provider must never
+        # change a different provider's reference price, alias pinning or family.
+        index: dict[str, list[_Reference]] = {}
+        for key, provider in self._catalog.items():
+            for mid, raw in (provider.get("models") or {}).items():
+                if not isinstance(raw, dict) or not raw.get("cost"):
+                    continue
+                cost = ModelCost.model_validate(raw["cost"])
+                if not (cost.input or cost.output):
+                    continue
+                entry = _Reference(key, mid, cost, raw.get("type"), lineage(raw.get("family")))
+                index.setdefault(_reference_key(mid), []).append(entry)
+        return index
 
-        Used when the runtime reports ``usage.cost_usd = None``. Local providers without a catalog
-        price cost ``0.0``.
-        """
-        ref = _as_ref(ref)
+    def _reference(self, model_id: str) -> _Reference | None:
+        key = _reference_key(model_id)
+        candidates = self._references.get(key) or self._references.get(key.rsplit("/", 1)[-1])
+        if not candidates:
+            return None
+        family = family_from_model_id(model_id)
+        if not family:
+            families = {item.family for item in candidates if item.family}
+            family = next(iter(families)) if len(families) == 1 else None
+        preferred = {
+            provider
+            for preset in self._presets.values()
+            if family and preset.default_family == family
+            for provider in preset.models_dev_providers()
+        }
+        # Provider and id break equal-price ties independently of snapshot iteration order.
+        return max(
+            candidates,
+            key=lambda item: (
+                item.provider in preferred,
+                (item.cost.input or 0) + (item.cost.output or 0),
+                item.provider,
+                item.model,
+            ),
+        )
+
+    def reference_price(self, model_id: str) -> ModelCost | None:
+        """Vendor list price for the same id, never an approximate match or a routing alias."""
+        entry = self._reference(model_id)
+        return entry.cost if entry else None
+
+    def model_type(self, ref: ModelRef) -> str | None:
+        """Picker hint only. Never infer a new model id from discovery."""
         info = self.lookup(ref)
-        if info is not None and info.cost is not None:
-            price = info.cost.price_usd(usage)
-            if price is not None:
-                return price
-        if self.is_local(ref.provider):
-            return 0.0
+        if info and info.type:
+            return info.type
+        entry = self._reference(ref.model)
+        if entry and entry.type:
+            return entry.type
+        name = ref.model.rsplit("/", 1)[-1].lower()
+        if "rerank" in name:
+            return "reranking"
+        if "embedding" in name or "embed-" in name or name.startswith("bge-"):
+            return "embedding"
         return None
+
+    def price_info(self, ref: ModelRef | str) -> tuple[ModelCost | None, PriceSource]:
+        """Effective USD rates per million tokens, shared by meters, discovery and the pickers."""
+        ref = _as_ref(ref)
+        cfg = self._providers.get(ref.provider)
+        ov = self._override_for(ref.provider, ref.model)
+        if ov and ov.cost is not None:
+            info = self.lookup(ref)  # also merges partial overrides with the underlying price
+            if info and info.cost:
+                return info.cost, "user"
+        if cfg and (price := cfg.model_prices.get(ref.model)) is not None:
+            cost = ModelCost.model_validate(price.model_dump())
+            return cost.scaled(1 / self._budget.usd_to_cny if price.currency == "CNY" else 1), "user"
+        factor = cfg.price_multiplier if cfg and cfg.price_multiplier is not None else 1.0
+        if cfg is None or self.preset_for(ref.provider):
+            info = self.lookup(ref)
+            if info and info.cost:
+                return info.cost.scaled(factor), "catalog"
+        elif not self.is_local(ref.provider):
+            reference = self.reference_price(ref.model)
+            if reference:
+                return reference.scaled(factor), "reference"
+        if self.is_local(ref.provider):
+            return ModelCost(input=0, output=0), "local"
+        if factor == 0:
+            return ModelCost(input=0, output=0), "user"
+        return None, "unknown"
+
+    def price_is_explicit(self, ref: ModelRef, source: PriceSource) -> bool:
+        cfg = self._providers.get(ref.provider)
+        return source == "user" or (cfg is not None and cfg.price_multiplier is not None)
+
+    def price_problem(self, ref: ModelRef, *, strict: bool = False) -> PriceUnknown | None:
+        """Only configured providers are subject to the guard, except in a capped real baseline."""
+        if (ref.provider not in self._providers and not strict) or self.is_local(ref.provider):
+            return None
+        cost, _ = self.price_info(ref)
+        if cost is not None and cost.input is not None and cost.output is not None:
+            return None
+        command = shlex.join(["orange", "provider", "price", ref.provider, ref.model]) + " --input X --output Y"
+        details = {"model": ref.ref, "provider": ref.provider, "command": command}
+        return PriceUnknown(error_message(PriceUnknown.code, **details), details=details)
+
+    def require_prices(self, refs: Iterable[ModelRef], *, strict: bool = False) -> None:
+        for ref in refs:
+            if problem := self.price_problem(ref, strict=strict):
+                raise problem
+
+    def price_usd(self, ref: ModelRef | str, usage: Usage) -> float | None:
+        cost, _ = self.price_info(ref)
+        return cost.price_usd(usage) if cost is not None else None
 
     def estimate_usd(self, ref: ModelRef | str, *, input_tokens: int, output_tokens: int) -> float | None:
         """Pre-call cost estimate for budget checks (no cache discount)."""

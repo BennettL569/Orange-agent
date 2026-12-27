@@ -137,5 +137,6 @@
   "models.warning.zdr_only_dropped": "已跳过备用模型 {ref}：本项目只允许使用零数据保留的服务商。",
   "models.role.approval_reviewer.name": "审批审查员",
   "models.role.approval_reviewer.description": "开启自动审查后，代你决定对话助手的审批请求；无法决定时，请求会交回给你。",
-  "models.data_policy.retention_stated": "提供方规定了数据保留期限，详情请参阅政策来源。"
+  "models.data_policy.retention_stated": "提供方规定了数据保留期限，详情请参阅政策来源。",
+  "models.warning.price_unknown": "{model} 未定价，暂时无法调用。请在“设置 → 模型服务商”中填写价格，或运行 {command}。免费模型可填 0。"
 }

@@ -34,7 +34,7 @@
   "errors.cli.point.empty_idea": "The idea is empty.",
   "errors.cli.point.unreadable": "The research point {point_id} could not be read.",
   "errors.cli.point.venue_required": "Choose the primary target with --venue.",
-  "errors.cli.provider.kind_required": "Give a preset with --preset, or a protocol with --kind.",
+  "errors.cli.provider.kind_required": "Give a preset with --preset or a relay API address with --base-url.",
   "errors.cli.venue.not_found": "There is no venue profile “{id}”{has_candidates, select, yes {. Did you mean: {candidates}?} other {.}}",
   "errors.cli.venue.not_a_target": "“{id}” is not a target venue of this project.",
   "errors.cli.venue.import.no_file": "“{path}” is not a file.",
@@ -66,5 +66,8 @@
   "errors.cli.self.downgrade": "Orange {version} is older than the installed {current}. Going back is not supported: your workspaces may already be in a newer format.",
   "errors.cli.self.version_not_found": "There is no release {version} in the release list.",
   "errors.cli.self.confirm_required": "Updating needs your confirmation.",
-  "errors.cli.self.not_installable": "Release {version} has no installer files (SHA256SUMS and install.sh), so Orange cannot install it by itself. Install it by hand: {command}"
+  "errors.cli.self.not_installable": "Release {version} has no installer files (SHA256SUMS and install.sh), so Orange cannot install it by itself. Install it by hand: {command}",
+  "errors.cli.provider.price_invalid": "Give finite, non-negative --input and --output prices, or use --clear alone.",
+  "errors.cli.provider.multiplier_invalid": "The price multiplier must be between 0 and 1000.",
+  "errors.cli.provider.edit_empty": "Specify a setting to change. See orange provider edit --help."
 }

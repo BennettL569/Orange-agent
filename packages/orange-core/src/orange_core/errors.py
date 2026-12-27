@@ -43,6 +43,12 @@ class ReadOnlyWorkspace(OrangeError):
     http_status = 423
 
 
+class PriceUnknown(ValidationFailed):
+    """A configured remote model cannot be charged to a budget."""
+
+    code = "budget.price_unknown"
+
+
 class BudgetExceeded(OrangeError):
     code = "budget.exceeded"
     http_status = 402

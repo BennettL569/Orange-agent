@@ -29,7 +29,7 @@ import asyncio
 import logging
 from typing import Any
 
-from orange_core.budget.metered import build_charge, default_catalog, warn_unknown_price
+from orange_core.budget.metered import build_charge, metering_catalog, warn_unknown_price
 from orange_core.budget.service import BudgetService
 from orange_core.config import AppConfig
 from orange_core.errors import ReadOnlyWorkspace
@@ -73,20 +73,21 @@ class RequestMeter:
         self.context = dict(context) if context else None
         self.conversation_id = conversation_id
         self.budget = budget if budget is not None else BudgetService(workspace)
-        if catalog is None:
-            catalog = default_catalog(app_config)
-        elif app_config is not None:
-            catalog = catalog.with_providers(app_config.providers)
-        self.catalog: ModelCatalog | None = catalog
+        self.catalog = metering_catalog(workspace, catalog, app_config)
 
     # --- synchronous -------------------------------------------------------------------------------
-    def check(self) -> None:
-        """Raise ``ReadOnlyWorkspace`` / ``BudgetExceeded`` when the next request may not be sent."""
+    def check_prices(self, *models: ModelRef) -> None:
+        if self.catalog is not None:
+            self.catalog.require_prices(models)
+
+    def check(self, *models: ModelRef) -> None:
+        """Check write access, prices of the supplied chain and remaining budget before sending."""
         if self.workspace.read_only:
             raise ReadOnlyWorkspace(
                 "this workspace is read-only (written by a newer Orange); model requests cannot be charged to it",
                 details={"workspace": str(self.workspace.root)},
             )
+        self.check_prices(*models)
         self.budget.check_call(self.attribution)
 
     def charge(

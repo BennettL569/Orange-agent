@@ -321,6 +321,38 @@ orange provider test deepseek
 
   下一次调用就按新值执行，不需要重启。本地模型服务器通常设成 `max_concurrent 1` 或 `2` 比较合适。
 
+#### 第三方中转站
+
+每个中转站用不同的服务商 ID，分别输入各自的 API 密钥。把下方示例地址换成中转站提供的 API 基础地址。
+新 ID 只填地址时默认使用 OpenAI 兼容接口，第二条命令演示如何再接入一家使用 Anthropic 兼容接口的中转站。
+
+```sh
+orange provider add relay-a --base-url https://a.example/v1 --price-multiplier 0.14 --key-stdin
+orange provider add relay-b --kind anthropic-compatible --base-url https://b.example --key-stdin
+orange provider test relay-a
+orange provider models relay-a --refresh
+orange provider models relay-b --refresh
+orange provider test relay-a --model gpt-5.5
+```
+
+连接测试成功后会保存模型列表。如果提示地址缺少 `/v1`，运行
+`orange provider edit relay-a --base-url https://a.example/v1` 再测试。去掉 `--refresh` 可查看已保存的列表。
+带 `--model` 的测试会实际调用一次模型，检查能否返回结构化结果。这次请求不计入项目预算，中转站可能收费。
+
+请对照中转站账单核实价格。假如官方标价每 1 美元，中转站实收 1 元人民币，按 1 美元兑 7.2 元人民币算，倍率约为 0.14。
+也可以单独给某个模型定价。例如，输入和输出每百万 token 分别收 2 元和 8 元，运行
+`orange provider price relay-a foo-1 --input 2 --output 8 --currency CNY`。单独定价后不再乘倍率。
+免费模型两项都填 0。用 `orange provider price relay-a foo-1 --clear` 清除单独定价。
+
+模型 ID 按各站列表原样填写。如果两家分别提供下列模型，可以把它们放进同一个评审团。
+移除中转站时，`orange provider remove relay-b` 会列出受影响的角色，等你确认。
+
+```sh
+orange model panel judge relay-a:gpt-5.5 relay-b:claude-opus-5-5 relay-a:kimi-k3
+```
+
+**隐私与模型身份。** 中转站能看到你发给它的全部内容，也可能改用其他模型回答。即使测试通过，Orange 也无法核实实际回答的是哪个模型。
+
 ### 4.2 为角色指定模型
 
 ```sh
@@ -977,8 +1009,9 @@ orange budget raise 2 --point P0012 # 给某个研究点追加
 orange explore resume
 ```
 
-所有模型调用都会记账（`budget.currency` 默认人民币，美元价格按 `budget.usd_to_cny` 换算）。价格未知的模型
-记为“未知”，不会算成 0。预算用完时作业会暂停（原因：预算），追加后可以继续。网页端作业页面上，因预算暂停的作业
+项目里的模型调用会记账（`budget.currency` 默认人民币，美元价格按 `budget.usd_to_cny` 换算）。
+已配置的远程模型或任一备用模型价格未知时，Orange 会在请求发出前拦截。可在“设置 → 模型服务商”中补填价格，
+也可以用 `orange provider price`（见 4.1 节）。历史账单中的未知价格仍显示为“未知”。预算用完时作业会暂停（原因：预算），追加后可以继续。网页端作业页面上，因预算暂停的作业
 会显示**追加预算并继续**：选择给这个作业还是给项目追加预算，输入金额，Orange 会追加并继续作业（如果另一个范围的
 预算仍用完，对话框会保持打开，让你继续追加那一个）。进行中的作业若有预算，则有**追加预算**按钮。
 每个点的单次验证还有自己的上限 `budget.per_point_verify`（默认 10）。某个点用完时只暂停这个点（看板上显示 ‖，

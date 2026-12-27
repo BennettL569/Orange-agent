@@ -360,3 +360,18 @@ def test_drift_venue_constants_covered() -> None:
     assert host_of(CCF7_PDF_URL) in CCF_HOSTS and host_of(CCF_LANDING_URL) in CCF_HOSTS
     assert host_of(DOAJ_CSV_URL) in DOAJ_HOSTS
     assert set(CCF_HOSTS) | set(DOAJ_HOSTS) <= registry_hosts()
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "relay.example.org"])
+def test_compatible_relay_is_third_party_even_on_loopback(host: str, catalog: ModelCatalog) -> None:
+    app = AppConfig(providers={"relay": ProviderConfig(kind="openai-compatible", base_url=f"https://{host}/v1")})
+    project = ProjectConfig()
+    project.models.roles["explorer"] = "relay:claude-opus-5.5"
+    report = data_flow(app, project, catalog=catalog)
+    entry = _entry(report, "model.explorer")
+    assert entry.endpoints == [host] and entry.models[0].locality == "remote"
+    assert catalog.with_providers(app.providers).price_info("relay:claude-opus-5.5")[1] == "reference"
+    assert not entry.models[0].zdr and not entry.detail.get("local")
+    assert host in _entry(report, "connections.provider_test").endpoints
+    project.privacy.local_models_only = True
+    assert _entry(data_flow(app, project, catalog=catalog), "model.explorer").status == "refused"

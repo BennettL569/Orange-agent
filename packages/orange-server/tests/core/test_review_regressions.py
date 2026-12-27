@@ -484,7 +484,7 @@ def test_connection_test_of_a_local_provider_bypasses_proxies(monkeypatch: pytes
 
     def client(*args: Any, **kwargs: Any) -> httpx.Client:
         seen.append(kwargs.get("trust_env", True))
-        return real_client(*args, transport=httpx.MockTransport(lambda r: httpx.Response(200)), **kwargs)
+        return real_client(*args, transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"data": []})), **kwargs)
 
     monkeypatch.setattr(providers.httpx, "Client", client)
     assert providers.run_probe("http://127.0.0.1:11434/v1/models", {})["ok"] is True

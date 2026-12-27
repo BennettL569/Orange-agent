@@ -1520,5 +1520,6 @@
   "web.point.evidence_record.reason.disabled": "turned off (venues.assess_on_select = false)",
   "web.point.evidence_record.reason.unavailable": "background jobs are not available",
   "web.point.evidence_record.statement_title": "Your statement",
-  "web.point.evidence_record.arm": "{arm}: seeds {seeds}; mean {mean}; standard deviation {std}"
+  "web.point.evidence_record.arm": "{arm}: seeds {seeds}; mean {mean}; standard deviation {std}",
+  "web.settings.providers.relay_note": "The relay can read everything you send. Orange cannot verify which model actually answers."
 }

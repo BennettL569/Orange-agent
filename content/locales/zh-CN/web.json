@@ -1522,5 +1522,6 @@
   "web.point.evidence_record.reason.disabled": "已关闭（venues.assess_on_select = false）",
   "web.point.evidence_record.reason.unavailable": "后台任务不可用",
   "web.point.evidence_record.statement_title": "你的声明",
-  "web.point.evidence_record.arm": "{arm}：种子 {seeds}；均值 {mean}；标准差 {std}"
+  "web.point.evidence_record.arm": "{arm}：种子 {seeds}；均值 {mean}；标准差 {std}",
+  "web.settings.providers.relay_note": "中转站能看到发送给它的全部内容。Orange 无法核实实际回答的是哪个模型。"
 }

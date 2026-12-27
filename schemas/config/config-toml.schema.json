@@ -430,6 +430,68 @@
       "title": "MirrorsSection",
       "type": "object"
     },
+    "ModelPrice": {
+      "additionalProperties": true,
+      "description": "User's final rates per million tokens, in the indicated currency.",
+      "properties": {
+        "input": {
+          "description": "Uncached input price.",
+          "minimum": 0,
+          "title": "Input",
+          "type": "number"
+        },
+        "output": {
+          "description": "Output price.",
+          "minimum": 0,
+          "title": "Output",
+          "type": "number"
+        },
+        "cache_read": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Cache read price, defaults to the input price.",
+          "title": "Cache Read"
+        },
+        "cache_write": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Cache write price, defaults to the input price.",
+          "title": "Cache Write"
+        },
+        "currency": {
+          "default": "USD",
+          "description": "Currency of these rates.",
+          "enum": [
+            "USD",
+            "CNY"
+          ],
+          "title": "Currency",
+          "type": "string"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "title": "ModelPrice",
+      "type": "object"
+    },
     "ModelsSection": {
       "additionalProperties": true,
       "description": "``[models]`` — role → model routing (plan §5.7). Same shape at app and project level.",
@@ -633,6 +695,29 @@
           "default": null,
           "description": "Display name.",
           "title": "Label"
+        },
+        "price_multiplier": {
+          "anyOf": [
+            {
+              "maximum": 1000,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Factor applied to catalog and reference prices. Zero means free.",
+          "title": "Price Multiplier"
+        },
+        "model_prices": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ModelPrice"
+          },
+          "description": "Exact model id to final price. Overrides the multiplier.",
+          "title": "Model Prices",
+          "type": "object"
         },
         "enabled": {
           "default": true,
