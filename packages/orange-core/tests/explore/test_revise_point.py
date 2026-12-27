@@ -318,7 +318,8 @@ async def test_reject_revise_reject_is_final_no_third_pass(workspace: Workspace)
     assert point.status is PointStatus.REJECTED
     assert len(point.revisions) == 1
     assert all(not r.passed for r in point.reasoning_reviews)
-    assert point.revisions[0].reviews[0].rationale == OBJECTION_1
+    # the two reviewers run at the same time: either may be asked first
+    assert {r.rationale for r in point.revisions[0].reviews} == {OBJECTION_1, OBJECTION_2}
 
 
 async def test_split_review_triggers_revision_and_can_pass(
@@ -363,6 +364,31 @@ async def test_a_verification_replaces_the_closest_works_of_an_earlier_search(
         assert keys == [OLD_WORK["key"]]
     else:
         assert keys and OLD_WORK["key"] not in keys
+
+
+async def test_reviewers_get_the_works_the_card_cites(workspace: Workspace) -> None:
+    """First real run: the revised card rested on a theorem of a real paper the second search did not return;
+    both reviewers failed the point because the paper was "unverified"."""
+    from orange_core.literature.model import Work, WorkIds
+
+    captured: list[AgentCall[Any]] = []
+    runtime = _make_runtime(reason_sequence=[True, True], captured=captured)
+    s = _setup(workspace, runtime=runtime, depth="standard")
+    s.literature.add(
+        Work(ids=WorkIds(doi="10.1000/anchor"), title="Zymurgy of barley", year=2017, sources_seen=["crossref"])
+    )
+    pid = _agent_point(
+        s, method="Take the condition of doi:10.1000/anchor; the bound of doi:10.1000/invented is not used."
+    )
+    job = s.jobs.create("verify", {"ids": [pid]}, actor=Actor.user())
+    await verify_pipeline(AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid]))
+
+    prompts = [c.instructions for c in captured if c.prompt_ref.startswith("judge.reasoning_verify")]
+    assert prompts
+    for text in prompts:
+        listed = text.rsplit("<works>", 1)[1]
+        assert "[doi:10.1000/anchor]" in listed and "Zymurgy of barley" in listed
+        assert "10.1000/invented" not in listed
 
 
 # --------------------------------------------------------------------------------------------

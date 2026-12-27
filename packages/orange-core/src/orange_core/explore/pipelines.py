@@ -1399,13 +1399,16 @@ async def _card_literature(
     usage: dict[str, Any] | None = None,
     references: Sequence[str] = (),
     reference_works: Sequence[Mapping[str, Any]] = (),
+    cited: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Step body of a card's / point's novelty lookup (:func:`novelty_lookup`; ``card=None``: the
     queries alone, as before). ``references``: keys of works the user gave with the point (resolved and
     verified): they are looked up and put first in the pool, on top of ``limit``, so the novelty critic
     and the judges always see them (plan §5.2.1). ``reference_works``: the verified records the point
     keeps of them (``WorkRef`` dicts), used for a key no enabled service looks up by id — an OpenReview id,
-    which is verified through its title — so such a work is not left out of the pool."""
+    which is verified through its title — so such a work is not left out of the pool. ``cited``: keys the
+    card's own text quotes, looked up and added the same way: a reviewer who does not get a work the card
+    rests on can only call it unverified. A key no service knows is not added."""
     with count_literature_calls() as calls:
         try:
             if card is None:
@@ -1427,7 +1430,9 @@ async def _card_literature(
             }
         supplied = []
         kept = {str(w["key"]): w for w in reference_works if isinstance(w, Mapping) and w.get("key")}
-        for key in list(dict.fromkeys(references))[:MAX_REFERENCE_WORKS]:
+        for key in dict.fromkeys(
+            [*list(dict.fromkeys(references))[:MAX_REFERENCE_WORKS], *list(cited)[:MAX_REFERENCE_WORKS]]
+        ):
             try:
                 work = await s.literature.get(key)
             except LookupUnsupported:
@@ -1441,7 +1446,8 @@ async def _card_literature(
         if supplied:
             seen = {w["key"] for w in supplied}
             result["works"] = supplied + [w for w in result["works"] if w["key"] not in seen]
-            result["user_references"] = sorted(seen)
+            if given := seen.intersection(references):
+                result["user_references"] = sorted(given)
     await _record_literature_use(s, calls, usage)
     return result
 
@@ -1655,6 +1661,11 @@ def _user_edited(s: ExploreServices, pid: str, fields: frozenset[str] = _REVISED
     )
 
 
+def _cited_keys(*texts: str | None) -> list[str]:
+    """The work keys a card's text quotes, in order, without duplicates."""
+    return list(dict.fromkeys(key for text in texts for _start, _end, key in quoted_keys(text or "")))
+
+
 def _load_point(s: ExploreServices, pid: str) -> dict[str, Any] | None:
     if not s.points.exists(pid):
         return None
@@ -1669,6 +1680,9 @@ def _load_point(s: ExploreServices, pid: str) -> dict[str, Any] | None:
         if user
         else [],
         "unresolved_refs": bool(user and any(pending_references(user))),
+        "cited": _cited_keys(
+            p.problem, p.hypothesis, p.motivation, p.method, p.claimed_delta, p.validation.mve_plan
+        ),
         "id": p.id,
         "title": p.title,
         "problem": p.problem,
@@ -3186,7 +3200,8 @@ async def _verify_pass(
         _lookup_card(snap),
         usage=_literature_usage(run, f"{pass_tag}:lit", "verify", pid),
         references=snap.get("references", ()),
-        reference_works=_reference_works(snap),
+        reference_works=[*_reference_works(snap), *snap.get("closest", ())],
+        cited=snap.get("cited", ()),
     )
     works = lit["works"]
     allowed = {w["key"] for w in works}
