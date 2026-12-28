@@ -542,6 +542,7 @@ class PointService:
             paused=point.flags.paused,
             failed=point.flags.failed,
             stale=point.flags.stale,
+            revision_pending=revision_pending(point),
             negative_memory=point.negative_memory,
             revision=point.revision,
             created_at=point.created_at,
@@ -946,6 +947,9 @@ class PointService:
         negative_memory: bool = False,
         evidence_type: EvidenceType | str | None = None,
         revise: bool = False,
+        queued_from: PointStatus | str | None = None,
+        restore_stale: bool = False,
+        stale_reasons: Sequence[str] = (),
     ) -> ResearchPoint | None:
         """Apply a state-machine action (plan §5.2); raises :class:`InvalidTransition`.
 
@@ -1010,6 +1014,8 @@ class PointService:
                 paused=point.flags.paused,
                 stale=point.flags.stale,
                 revise=revise,
+                revision_pending=revision_pending(point),
+                queued_from=queued_from,
                 direction_confirmed=direction_confirmed,
                 primary_venue=primary_venue,
                 stage=stage,
@@ -1031,6 +1037,24 @@ class PointService:
                 events.append(
                     self._event(ev.FLAGGED, pid, actor, {"flag": PointFlag.STALE.value, "value": False})
                 )
+            if action is Action.DEQUEUE and (restore_stale or stale_reasons):
+                # undo the stale clearing that accompanied queuing (e.g. a cancelled verify job)
+                reasons = [r for r in dict.fromkeys(stale_reasons) if isinstance(r, str) and r]
+                if reasons:
+                    for stale_reason in reasons:
+                        if not (point.flags.stale and stale_reason in point.flags.stale_reasons):
+                            events.append(
+                                self._event(
+                                    ev.FLAGGED,
+                                    pid,
+                                    actor,
+                                    {"flag": PointFlag.STALE.value, "value": True, "reason": stale_reason},
+                                )
+                            )
+                elif restore_stale and not point.flags.stale:
+                    events.append(
+                        self._event(ev.FLAGGED, pid, actor, {"flag": PointFlag.STALE.value, "value": True})
+                    )
             self._commit(events, idem)
         return self.get(pid)
 

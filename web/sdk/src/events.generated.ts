@@ -219,6 +219,8 @@ export interface JobProgressSnapshot {
   sections_done?: number;
   review_round?: number | null;
   open_blockers?: number;
+  /** Explore job: ``[points] verify_mode`` captured for the running attempt. */
+  verify_mode?: 'auto' | 'manual' | null;
   [key: string]: unknown;
 }
 

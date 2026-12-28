@@ -431,3 +431,54 @@ def test_evidence_error_codes(api: Any, manual: str, ow: Any, tmp_path: Path, er
     dbody = _evidence_body(ow, tmp_path, draft, tag="draft")
     e = err(api.post(f"/api/workspaces/{manual}/points/{draft}/evidence", dbody), 409, "point.evidence_refused")
     assert e["details"]["reason"] == "draft"
+
+
+def test_list_and_detail_expose_revision_pending_and_verify_allows_recheck(
+    api: Any, manual: str, ow: Any, err: Any
+) -> None:
+    from datetime import UTC, datetime
+
+    pid = ow.points.create_candidate({"title": "Revisable idea"}, scores=_scores()).id
+    ow.points.transition(pid, "enqueue")
+    ow.points.transition(pid, "start_verify")
+    ow.points.finish_verification(pid, "rejected", evidence_type="reasoning")
+
+    detail = api.get(f"/api/workspaces/{manual}/points/{pid}").json()
+    assert detail["revision_pending"] is False
+    assert "can_revise" not in detail
+    rows = api.get(f"/api/workspaces/{manual}/points").json()["items"]
+    assert next(r for r in rows if r["id"] == pid)["revision_pending"] is False
+    # Non-stale rejected without pending revision cannot be rechecked
+    e = err(
+        api.post(f"/api/workspaces/{manual}/points/{pid}/verify", {"revision": detail["revision"]}),
+        409,
+        "point.invalid_transition",
+    )
+    assert e["details"]["reason"] == "not_stale"
+
+    # Record a card revision after finish_verify -> revision_pending becomes True on list & detail
+    ow.points.update_fields(
+        pid,
+        {
+            "title": "Revised idea",
+            "revisions": [
+                {
+                    "previous": {"title": "Revisable idea"},
+                    "reviews": [],
+                    "changes": [{"objection": "gap", "response": "filled"}],
+                    "model": "demo:m",
+                    "ts": datetime(2026, 12, 28, tzinfo=UTC).isoformat(),
+                }
+            ],
+        },
+        actor=Actor.agent("explorer"),
+    )
+    detail2 = api.get(f"/api/workspaces/{manual}/points/{pid}").json()
+    assert detail2["revision_pending"] is True
+    assert detail2["flags"]["stale"] is False
+    rows2 = api.get(f"/api/workspaces/{manual}/points").json()["items"]
+    assert next(r for r in rows2 if r["id"] == pid)["revision_pending"] is True
+
+    queued = api.post(f"/api/workspaces/{manual}/points/{pid}/verify", {"revision": detail2["revision"]})
+    assert queued.status_code == 200, queued.text
+    assert queued.json()["status"] == "queued"

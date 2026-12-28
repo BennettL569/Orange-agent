@@ -698,6 +698,8 @@ export interface ResearchPoint {
   assumptions?: PointAssumption[];
   /** Audit trail of card revisions made after failed reasoning reviews. */
   revisions?: PointRevision[];
+  /** Latest card revision waits for its verification (computed by the server). */
+  revision_pending?: boolean;
 }
 
 /** What the server does after a select (`[venues] assess_on_select`). */
@@ -755,6 +757,8 @@ export interface PointSummary {
   paused: boolean;
   failed: boolean;
   stale: boolean;
+  /** Latest card revision waits for its verification. */
+  revision_pending?: boolean;
   negative_memory?: boolean;
   /** Requested addition: any dimension has `needs_human_review` (judge disagreement > 1). */
   needs_human_review?: boolean;

@@ -14,6 +14,7 @@ import { useVenueName } from './venueNames';
 type ActionPoint = Pick<PointRow, 'id' | 'title' | 'revision' | 'status' | 'pinned' | 'flags'> & {
   primary_target?: string | null;
   stage?: PointStage | null;
+  revision_pending?: boolean | null;
 };
 
 /** Actions that open a dialog first instead of running at once. */

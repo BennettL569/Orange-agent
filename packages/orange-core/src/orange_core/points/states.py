@@ -11,7 +11,7 @@ Main statuses and transitions (``ctx`` = keyword arguments of :func:`plan_transi
     candidate   --enqueue-->        queued
     candidate   --age_out-->        archived
     unverified  --request_verify--> queued
-    queued      --dequeue-->        unverified (origin=user) | candidate (origin=agent)
+    queued      --dequeue-->        queued_from | unverified (origin=user) | candidate (origin=agent)
     queued      --start_verify-->   verifying          (refused while needs_input or paused)
     verifying   --finish_verify-->  verified | inconclusive | below_bar | rejected   (ctx outcome)
     verifying   --abort-->          queued
@@ -46,6 +46,7 @@ __all__ = [
     "ACTIVE_WORK_STATUSES",
     "CONCLUDED_STATUSES",
     "PRE_VERIFICATION_STATUSES",
+    "QUEUEABLE_STATUSES",
     "STAGE_ORDER",
     "VERIFICATION_OUTCOMES",
     "Action",
@@ -128,6 +129,17 @@ VERIFICATION_OUTCOMES: frozenset[PointStatus] = frozenset(
 #: Statuses before any verification result exists.
 PRE_VERIFICATION_STATUSES: frozenset[PointStatus] = frozenset(
     {PointStatus.DRAFT, PointStatus.CANDIDATE, PointStatus.UNVERIFIED, PointStatus.QUEUED, PointStatus.VERIFYING}
+)
+#: Statuses a point may be queued from for verification (and returned to by ``dequeue``).
+QUEUEABLE_STATUSES: frozenset[PointStatus] = frozenset(
+    {
+        PointStatus.CANDIDATE,
+        PointStatus.UNVERIFIED,
+        PointStatus.INCONCLUSIVE,
+        PointStatus.VERIFIED,
+        PointStatus.BELOW_BAR,
+        PointStatus.REJECTED,
+    }
 )
 #: Statuses that carry a verification conclusion.
 CONCLUDED_STATUSES: frozenset[PointStatus] = VERIFICATION_OUTCOMES
@@ -217,13 +229,17 @@ def plan_transition(
     paused: bool = False,
     stale: bool = False,
     revise: bool = False,
+    revision_pending: bool = False,
+    queued_from: PointStatus | str | None = None,
 ) -> TransitionResult:
     """Pure transition function (plan §5.2). Raises :class:`InvalidTransition`.
 
     Context keywords:
 
-    * ``origin`` — needed by ``dequeue`` (back to the origin's entry status) and as the fallback of
-      ``restore`` when ``archived_from`` is unknown;
+    * ``origin`` — needed by ``dequeue`` (back to the origin's entry status when ``queued_from`` is
+      not given) and as the fallback of ``restore`` when ``archived_from`` is unknown;
+    * ``queued_from`` — status the point had before a verify job queued it (``dequeue`` returns to
+      any :data:`QUEUEABLE_STATUSES` value);
     * ``outcome`` — ``finish_verify``: one of :data:`VERIFICATION_OUTCOMES`;
     * ``direction_confirmed`` / ``primary_venue`` — ``select`` needs both;
     * ``stage`` — target stage of ``start_work`` (default planning) and ``advance_stage`` (required);
@@ -231,8 +247,9 @@ def plan_transition(
     * ``reason`` — makes a backward ``advance_stage`` legal;
     * ``archived_from`` — status before archiving (``restore``);
     * ``needs_input`` / ``paused`` — flags; ``start_verify`` is refused while either is set;
-    * ``stale`` — flag; ``recheck`` (a concluded point back to the queue) needs it: a verification
-      result is only re-checked after something invalidated it (direction change, edit, targets).
+    * ``stale`` — flag; ``recheck`` (a concluded point back to the queue) needs it (or a pending
+      revision / on-demand ``revise`` for ``below_bar`` / ``rejected``): a verification result is
+      only re-checked after something invalidated it (direction change, edit, targets).
     """
     try:
         status = PointStatus(status)
@@ -280,6 +297,16 @@ def plan_transition(
 
     elif status is S.QUEUED:
         if action is A.DEQUEUE:
+            if queued_from is not None:
+                try:
+                    target = PointStatus(queued_from)
+                except ValueError:
+                    raise InvalidTransition(
+                        status, action, "not_allowed", queued_from=str(queued_from)
+                    ) from None
+                if target not in QUEUEABLE_STATUSES:
+                    raise InvalidTransition(status, action, "not_allowed", queued_from=target.value)
+                return TransitionResult(target)
             if origin is None:
                 raise InvalidTransition(status, action, "missing_origin")
             return TransitionResult(_entry_status(origin, status, action))
@@ -309,7 +336,7 @@ def plan_transition(
             return TransitionResult(S.QUEUED)
 
     if action is A.RECHECK and status in (S.VERIFIED, S.BELOW_BAR, S.REJECTED):
-        if not stale and not (revise and status in (S.BELOW_BAR, S.REJECTED)):
+        if not stale and not revision_pending and not (revise and status in (S.BELOW_BAR, S.REJECTED)):
             raise InvalidTransition(status, action, "not_stale")
         return TransitionResult(S.QUEUED)
 
@@ -389,6 +416,8 @@ def allowed_actions(
     ``primary_venue=""`` is passed. ``advance_stage`` is listed when some target stage is reachable
     (backward moves count only while ``reason_available``).
     """
+    from orange_core.points.model import revision_pending
+
     actions: list[Action] = []
     base: dict[str, Any] = {
         "origin": point.origin,
@@ -397,6 +426,7 @@ def allowed_actions(
         "needs_input": point.flags.needs_input,
         "paused": point.flags.paused,
         "stale": point.flags.stale,
+        "revision_pending": revision_pending(point),
         "direction_confirmed": True if direction_confirmed is None else direction_confirmed,
         "primary_venue": "?" if primary_venue is None else primary_venue,
     }

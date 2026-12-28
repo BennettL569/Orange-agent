@@ -841,6 +841,8 @@ def _apply_if_unchanged(
             return False
         if host.live_workflow_ids_for(ows.id, job.id):
             return False
+        if target == JobState.CANCELLED and current.state != JobState.CANCELLED and current.kind is JobKind.VERIFY:
+            _report_stopped(ows, job.id, JobState.CANCELLED, reason or "user")
         changed = set_state_if_changed(host, ows, job.id, target, reason=reason, error=error)
     if changed and target in TERMINAL_STATES:
         record_receipt(host, ows, job.id)

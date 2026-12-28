@@ -75,6 +75,8 @@ export interface PointRow {
   /** Hard gates pass (null = unknown). */
   passes_gates: boolean | null;
   needs_human_review: boolean;
+  /** Latest card revision waits for its verification (from the server). */
+  revision_pending: boolean;
   flags: PointFlags;
   cost_usd: number;
   pinned: boolean;
@@ -140,6 +142,7 @@ export function toPointRow(input: unknown): PointRow {
     legacy_scores: bool(raw.legacy_scores) || bool(raw.rubric_outdated),
     passes_gates: typeof raw.passes_gates === 'boolean' ? raw.passes_gates : null,
     needs_human_review: bool(raw.needs_human_review) || anyNeedsReview(raw.scores),
+    revision_pending: bool(raw.revision_pending),
     flags: normalizeFlags(raw),
     cost_usd: num(raw.cost_usd) ?? 0,
     pinned: bool(raw.pinned),
@@ -346,6 +349,7 @@ export function normalizePoint(input: unknown): ResearchPoint {
       : {}),
     assumptions: normalizeAssumptions(raw.assumptions),
     revisions: normalizeRevisions(raw.revisions),
+    revision_pending: bool(raw.revision_pending),
     experiment_evidence: normalizeEvidence(raw.experiment_evidence),
   };
 }

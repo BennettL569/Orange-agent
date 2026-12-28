@@ -508,6 +508,13 @@ def settle_orphan(host: JobHost, ows: Any, job_id: str, decision: str | None) ->
     with host.job_lock(ows.id, job_id):
         entry = registry.get(ows.id, job_id)
         if decision == "abandon":
+            try:
+                view = ows.jobs.get(job_id)
+                needs_release = view.kind is JobKind.VERIFY and view.state != JobState.CANCELLED
+            except Exception:
+                needs_release = False
+            if needs_release:
+                _report_cancelled(ows, job_id, REASON_ORPHAN_ABANDONED)
             set_state_if_changed(host, ows, job_id, JobState.CANCELLED, reason=REASON_ORPHAN_ABANDONED)
         elif entry is not None:
             restore_from_orphan(host, ows, job_id, entry)
@@ -515,6 +522,15 @@ def settle_orphan(host: JobHost, ows: Any, job_id: str, decision: str | None) ->
     if decision == "abandon":
         _release_questions(ows, job_id)
         record_receipt(host, ows, job_id)
+
+
+def _report_cancelled(ows: Any, job_id: str, reason: str) -> None:
+    try:
+        from orange_core.explore.pipelines import report_stopped_job
+
+        report_stopped_job(ows.services, job_id, outcome="cancelled", reason=reason)
+    except Exception as exc:
+        log.warning("cannot finalize cancelled job %s: %s", job_id, redact(str(exc))[:200])
 
 
 def _release_questions(ows: Any, job_id: str) -> None:
@@ -648,27 +664,47 @@ async def run_job(kind: str, ws_id: str, ws_path: str, job_id: str, params_json:
         else:
             state, reason, error = _final_state(kind, result)
 
-        def finish() -> JobState:
+        def finish() -> tuple[JobState, str | None]:
             # The exploration engine records most outcomes itself; a terminal state it wrote wins.
             with host.job_lock(ows.id, job_id):
                 try:
-                    current = ows.jobs.get(job_id).state
+                    view = ows.jobs.get(job_id)
+                    current: JobState | None = view.state
+                    control: Control | None = view.control
                 except Exception:
-                    current = None
-                final = current if current in TERMINAL_STATES else state
+                    current, control = None, None
+                target_state, target_reason, target_error = state, reason, error
+                final = current if current in TERMINAL_STATES else target_state
+                if final not in TERMINAL_STATES and control == Control.CANCEL:
+                    # Cancel arrived cooperatively while the pipeline was finalizing a non-terminal
+                    # state (e.g. a budget pause) with no checkpoint left; no execution remains to
+                    # honour it, so apply the cancellation now.
+                    target_state, target_reason, target_error = JobState.CANCELLED, "user", None
+                    final = JobState.CANCELLED
                 if final != current:
-                    set_state_if_changed(host, ows, job_id, state, reason=reason, error=error)
+                    if target_state == JobState.CANCELLED:
+                        _report_cancelled(ows, job_id, target_reason or "user")
+                    set_state_if_changed(
+                        host, ows, job_id, target_state, reason=target_reason, error=target_error
+                    )
+                elif final == JobState.CANCELLED and kind == JobKind.VERIFY.value:
+                    # Replay of an older cancelled verify run whose recorded cancel step did not
+                    # release the queue: run the idempotent release outside recorded steps.
+                    _report_cancelled(ows, job_id, target_reason or "user")
             if final == JobState.CANCELLED:
                 _release_questions(ows, job_id)
-            return final
+            return final, target_reason
 
-        final = await asyncio.to_thread(finish)
+        final, final_reason = await asyncio.to_thread(finish)
         if final in TERMINAL_STATES:
             await asyncio.to_thread(record_receipt, host, ows, job_id)
+        outcome = getattr(result, "outcome", None) or state.value
+        if final == JobState.CANCELLED and state != JobState.CANCELLED:
+            outcome = "cancelled"
         return {
-            "outcome": getattr(result, "outcome", None) or state.value,
+            "outcome": outcome,
             "state": final.value,
-            "reason": reason,
+            "reason": final_reason,
             "result": _dump_result(result),
         }
     finally:

@@ -258,6 +258,8 @@ class JobProgressSnapshot(BaseModel):
     sections_done: int = 0
     review_round: int | None = None
     open_blockers: int = 0
+    verify_mode: Literal["auto", "manual"] | None = None
+    """Explore job: ``[points] verify_mode`` captured for the running attempt."""
 
 
 class JobProgressEnvelope(BaseModel):
