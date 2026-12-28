@@ -20,7 +20,15 @@ from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.usage import RequestUsage
 
-__all__ = ["estimate_tokens", "input_text", "output_text", "request_usage", "unanswered_usage"]
+__all__ = [
+    "estimate_tokens",
+    "input_text",
+    "output_text",
+    "request_usage",
+    "request_usage_from_json",
+    "text_usage",
+    "unanswered_usage",
+]
 
 #: Characters per token of alphabetic text. Real text has about four, code and JSON about three.
 _CHARS_PER_TOKEN = 3
@@ -104,6 +112,78 @@ def request_usage(
     if not usage.cost_usd:  # a price of zero tokens says nothing about this request
         missing["cost_usd"] = None
     return usage.model_copy(update={**missing, "estimated": True})
+
+
+def _token_count(raw: dict[str, Any], *names: str) -> int:
+    for name in names:
+        value = raw.get(name)
+        if value is None:
+            continue
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return value
+    return 0
+
+
+def _reported_cost(raw: dict[str, Any]) -> float | None:
+    for name in ("cost_usd", "cost"):
+        value = raw.get(name)
+        if value is None:
+            continue
+        if (
+            isinstance(value, int | float)
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+            and value >= 0
+        ):
+            return float(value)
+    return None
+
+
+def request_usage_from_json(raw: Any) -> RequestUsage | None:
+    """Provider JSON ``usage`` as safe ``RequestUsage``; malformed counts are left for estimation."""
+    if not isinstance(raw, dict):
+        return None
+    return RequestUsage(
+        input_tokens=_token_count(raw, "input_tokens", "prompt_tokens", "total_tokens"),
+        output_tokens=_token_count(raw, "output_tokens", "completion_tokens"),
+        cache_read_tokens=_token_count(raw, "cache_read_tokens"),
+        cache_write_tokens=_token_count(raw, "cache_write_tokens"),
+        cost=_reported_cost(raw),
+    )
+
+
+def text_usage(
+    reported: RequestUsage | None, texts: Iterable[str], *, estimate_missing: bool = True
+) -> Usage:
+    """Usage of one text-only embedding / reranking request, estimating omitted input counts."""
+    usage = Usage(requests=1)
+    if reported is not None:
+        safe = request_usage_from_json(
+            {
+                "input_tokens": getattr(reported, "input_tokens", None),
+                "output_tokens": getattr(reported, "output_tokens", None),
+                "cache_read_tokens": getattr(reported, "cache_read_tokens", None),
+                "cache_write_tokens": getattr(reported, "cache_write_tokens", None),
+                "cost_usd": getattr(reported, "cost", None),
+            }
+        )
+        usage = Usage(
+            requests=1,
+            input_tokens=safe.input_tokens if safe is not None else 0,
+            output_tokens=safe.output_tokens if safe is not None else 0,
+            cache_read_tokens=safe.cache_read_tokens if safe is not None else 0,
+            cache_write_tokens=safe.cache_write_tokens if safe is not None else 0,
+            cost_usd=safe.cost if safe is not None else None,
+        )
+    if estimate_missing and usage.input_tokens <= 0:
+        update: dict[str, Any] = {
+            "input_tokens": estimate_tokens(texts),
+            "estimated": True,
+        }
+        if not usage.cost_usd:
+            update["cost_usd"] = None
+        usage = usage.model_copy(update=update)
+    return usage
 
 
 def unanswered_usage(messages: Sequence[ModelMessage], params: ModelRequestParameters | None) -> Usage:

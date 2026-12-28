@@ -6,7 +6,9 @@
   never the environment). OpenAI-protocol providers (OpenAI, DashScope, Zhipu, Ollama, vLLM, ...) use
   ``OpenAIEmbeddingModel``; Gemini uses ``GoogleEmbeddingModel``; Anthropic has no embedding API.
   Every batch request holds a slot of the provider's process-wide request limiter
-  (:mod:`orange_runtime.limits`), shared with the chat models of the same provider.
+  (:mod:`orange_runtime.limits`), shared with the chat models of the same provider. With a workspace
+  :class:`~orange_core.budget.RequestMeter`, every remote batch is budget-checked and charged; local
+  and self-hosted models bypass metering.
 * :class:`HashEmbedder` - deterministic, offline, dependency-free embedder for tests and dry runs.
   Unlike an "all ones" fake it has real similarity behaviour: texts are hashed into a signed
   feature vector of words, character trigrams and CJK bigrams, so texts sharing vocabulary have a
@@ -33,6 +35,7 @@ import unicodedata
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Literal
 
+from orange_core.budget import RequestMeter
 from orange_core.components.local_models import LocalEmbedder, LocalReranker, is_local_ref, local_model
 from orange_core.runtime_api import (
     ApiProtocol,
@@ -53,6 +56,7 @@ from pydantic_ai.usage import RequestUsage
 from orange_runtime.errors import api_error_summary, is_transient_api_error
 from orange_runtime.limits import ProviderLimiter, ProviderLimiterRegistry, global_provider_limiters
 from orange_runtime.models import gemini_provider, openai_sdk_provider
+from orange_runtime.usage import request_usage_from_json, text_usage
 
 if TYPE_CHECKING:
     from orange_core.components.manager import ComponentManager
@@ -100,6 +104,57 @@ def build_embedding_model(ref: ModelRef, provider: ResolvedProvider) -> Embeddin
     )
 
 
+def _remote(meter: RequestMeter | None, ref: ModelRef) -> bool:
+    return meter is not None and (meter.catalog is None or not meter.catalog.is_local(ref.provider))
+
+
+async def _check(meter: RequestMeter | None, ref: ModelRef) -> None:
+    if _remote(meter, ref):
+        await meter.acheck(ref)
+
+
+def _exception_usage(exc: Exception) -> RequestUsage | None:
+    details = getattr(exc, "details", None)
+    body = getattr(exc, "body", None)
+    for raw in (
+        getattr(exc, "usage", None),
+        details.get("usage") if isinstance(details, dict) else None,
+        body.get("usage") if isinstance(body, dict) else None,
+    ):
+        if isinstance(raw, RequestUsage):
+            return raw
+        if (usage := request_usage_from_json(raw)) is not None:
+            return usage
+    return None
+
+
+async def _charge(
+    meter: RequestMeter | None,
+    requested: ModelRef,
+    result: EmbeddingResult | None,
+    texts: list[str],
+    *,
+    request_id: int | None,
+    failed: bool,
+    reported: RequestUsage | None = None,
+) -> None:
+    if (result is None and reported is None) or not _remote(meter, requested):
+        return
+    usage = text_usage(result.usage if result is not None else reported, texts, estimate_missing=not failed)
+    if failed and not (usage.input_tokens or usage.output_tokens or usage.cost_usd):
+        return
+    answered_as = result.model_name if result is not None else None
+    served_name = answered_as.strip() if isinstance(answered_as, str) else ""
+    served = ModelRef(provider=requested.provider, model=served_name or requested.model)
+    await meter.acharge(
+        requested=requested,
+        served=served,
+        usage=usage,
+        request_id=request_id,
+        failed=failed,
+    )
+
+
 class PydanticAIEmbedder:
     """:class:`~orange_core.runtime_api.Embedder` backed by a provider's embedding API.
 
@@ -115,6 +170,7 @@ class PydanticAIEmbedder:
         batch_size: texts per API request.
         model_factory: ``(ref, provider) -> EmbeddingModel`` (tests pass a :class:`HashEmbeddingModel`).
         limiters: per-provider request limiters (default: the process-wide registry).
+        meter: workspace request meter for remote batches; ``None`` keeps unmetered standalone use.
     """
 
     def __init__(
@@ -127,6 +183,7 @@ class PydanticAIEmbedder:
         batch_size: int = 64,
         model_factory: EmbeddingModelFactory | None = None,
         limiters: ProviderLimiterRegistry | None = None,
+        meter: RequestMeter | None = None,
     ) -> None:
         if dimensions < 1:
             raise ValueError("dimensions must be positive")
@@ -142,6 +199,7 @@ class PydanticAIEmbedder:
         self._embedder: _PAIEmbedder | None = None
         self._limiter: ProviderLimiter | None = None
         self._limiters = limiters or global_provider_limiters()
+        self._meter = meter
 
     def _get(self) -> _PAIEmbedder:
         if self._embedder is None:
@@ -151,6 +209,25 @@ class PydanticAIEmbedder:
             self._limiter = self._limiters.for_provider(provider)
             self._embedder = _PAIEmbedder(model, settings=settings, instrument=False)
         return self._embedder
+
+    def _validate(self, result: EmbeddingResult, batch: list[str]) -> list[list[float]]:
+        if len(result.embeddings) != len(batch):
+            raise RuntimeFailure(
+                f"embedding model {self.model_ref.ref} returned {len(result.embeddings)} vectors for {len(batch)} texts"
+            )
+        vectors: list[list[float]] = []
+        for vector in result.embeddings:
+            if len(vector) != self.dimensions:
+                raise RuntimeFailure(
+                    f"embedding model {self.model_ref.ref} returned {len(vector)} dimensions, expected {self.dimensions}",
+                    details={
+                        "model": self.model_ref.ref,
+                        "expected": self.dimensions,
+                        "got": len(vector),
+                    },
+                )
+            vectors.append([float(x) for x in vector])
+        return vectors
 
     async def embed(self, texts: list[str], *, kind: str = "document") -> list[list[float]]:
         """Embed ``texts`` (``kind``: ``"document"`` or ``"query"``), batching requests."""
@@ -163,10 +240,23 @@ class PydanticAIEmbedder:
         vectors: list[list[float]] = []
         for start in range(0, len(texts), self.batch_size):
             batch = texts[start : start + self.batch_size]
+            result: EmbeddingResult | None = None
+            request_id = self._meter.next_request_id() if _remote(self._meter, self.model_ref) else None
+            await _check(self._meter, self.model_ref)
             try:
                 async with self._limiter.slot():
                     result = await embedder.embed(batch, input_type=kind)  # type: ignore[arg-type]
+                    batch_vectors = self._validate(result, batch)
             except ModelAPIError as exc:
+                await _charge(
+                    self._meter,
+                    self.model_ref,
+                    None,
+                    batch,
+                    request_id=request_id,
+                    failed=True,
+                    reported=_exception_usage(exc),
+                )
                 raise ModelUnavailable(
                     f"embedding request to {self.model_ref.ref} failed ({type(exc).__name__})",
                     details={
@@ -176,25 +266,34 @@ class PydanticAIEmbedder:
                     },
                 ) from exc
             except UserError as exc:
+                await _charge(
+                    self._meter,
+                    self.model_ref,
+                    None,
+                    batch,
+                    request_id=request_id,
+                    failed=True,
+                    reported=_exception_usage(exc),
+                )
                 raise ModelUnavailable(
                     f"embedding model {self.model_ref.ref} is misconfigured: {redact(str(exc))[:300]}",
                     details={"model": self.model_ref.ref},
                 ) from exc
-            if len(result.embeddings) != len(batch):
-                raise RuntimeFailure(
-                    f"embedding model {self.model_ref.ref} returned {len(result.embeddings)} vectors for {len(batch)} texts"
+            except Exception as exc:
+                await _charge(
+                    self._meter,
+                    self.model_ref,
+                    result,
+                    batch,
+                    request_id=request_id,
+                    failed=True,
+                    reported=_exception_usage(exc),
                 )
-            for vector in result.embeddings:
-                if len(vector) != self.dimensions:
-                    raise RuntimeFailure(
-                        f"embedding model {self.model_ref.ref} returned {len(vector)} dimensions, expected {self.dimensions}",
-                        details={
-                            "model": self.model_ref.ref,
-                            "expected": self.dimensions,
-                            "got": len(vector),
-                        },
-                    )
-                vectors.append([float(x) for x in vector])
+                raise
+            await _charge(
+                self._meter, self.model_ref, result, batch, request_id=request_id, failed=False
+            )
+            vectors.extend(batch_vectors)
         return vectors
 
 
@@ -204,6 +303,7 @@ async def probe_dimensions(
     *,
     model_factory: EmbeddingModelFactory | None = None,
     limiters: ProviderLimiterRegistry | None = None,
+    meter: RequestMeter | None = None,
 ) -> int:
     """The vector size ``model`` returns, found by embedding one short text (one API request, holding a
     slot of the provider's request limiter like every other request: ``limiters``, default the
@@ -217,12 +317,14 @@ async def probe_dimensions(
     provider = resolver.resolve(model.provider)
     embedding_model = (model_factory or build_embedding_model)(model, provider)
     limiter = (limiters or global_provider_limiters()).for_provider(provider)
+    texts = ["dimension probe"]
+    request_id = meter.next_request_id() if _remote(meter, model) else None
+    await _check(meter, model)
     try:
         async with limiter.slot():
-            result = await _PAIEmbedder(embedding_model, instrument=False).embed(
-                ["dimension probe"], input_type="document"
-            )
+            result = await _PAIEmbedder(embedding_model, instrument=False).embed(texts, input_type="document")
     except ModelAPIError as exc:
+        await _charge(meter, model, None, texts, request_id=request_id, failed=True, reported=_exception_usage(exc))
         raise ModelUnavailable(
             f"embedding request to {model.ref} failed ({type(exc).__name__})",
             details={
@@ -232,14 +334,17 @@ async def probe_dimensions(
             },
         ) from exc
     except UserError as exc:
+        await _charge(meter, model, None, texts, request_id=request_id, failed=True, reported=_exception_usage(exc))
         raise ModelUnavailable(
             f"embedding model {model.ref} is misconfigured: {redact(str(exc))[:300]}",
             details={"model": model.ref},
         ) from exc
     if not result.embeddings or not len(result.embeddings[0]):
+        await _charge(meter, model, result, texts, request_id=request_id, failed=True)
         raise ModelUnavailable(
             f"embedding model {model.ref} returned no vector", details={"model": model.ref}
         )
+    await _charge(meter, model, result, texts, request_id=request_id, failed=False)
     return len(result.embeddings[0])
 
 
@@ -263,6 +368,7 @@ def build_embedder(
     batch_size: int = 64,
     model_factory: EmbeddingModelFactory | None = None,
     manager: ComponentManager | None = None,
+    meter: RequestMeter | None = None,
 ) -> Embedder:
     """The :class:`~orange_core.runtime_api.Embedder` for ``ref`` (the ``embedder`` role's model; the
     knowledge-base wiring, ``orange_server.knowledge``, calls it).
@@ -287,6 +393,7 @@ def build_embedder(
         request_dimensions=request_dimensions,
         batch_size=batch_size,
         model_factory=model_factory,
+        meter=meter,
     )
 
 
@@ -295,6 +402,7 @@ def build_reranker(
     resolver: ProviderResolver | None = None,
     *,
     manager: ComponentManager | None = None,
+    meter: RequestMeter | None = None,
 ) -> Reranker:
     """The :class:`~orange_core.runtime_api.Reranker` for ``ref`` (the ``reranker`` role's model).
 
@@ -313,7 +421,7 @@ def build_reranker(
             details={"model": model.ref, "provider": model.provider, "reason": "no_resolver"},
         )
     check_rerank_provider(model, resolver.resolve(model.provider))
-    return HttpReranker(model, resolver)
+    return HttpReranker(model, resolver, meter=meter)
 
 
 # --- hash embeddings --------------------------------------------------------------------------------

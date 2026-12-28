@@ -279,7 +279,11 @@ async def test_search_knowledge(
 
 
 async def test_grep_knowledge(
-    services: ToolServices, ws: Workspace, orange_home: Path, tmp_path: Path
+    services: ToolServices,
+    ws: Workspace,
+    orange_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert (await kb_tools.grep_knowledge(tool_context(services), "mesh"))["available"] is False
     notes = ws.paths.knowledge / "solver.md"
@@ -288,6 +292,11 @@ async def test_grep_knowledge(
     kb = KnowledgeBase(ws, builtin_root=tmp_path / "no-builtin")
     await kb.refresh()
     ctx = tool_context(ToolServices.wrap(services, kb=kb))
+
+    def no_metering(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("literal grep needs no request metering context")
+
+    monkeypatch.setattr(kb_tools, "request_metering", no_metering)
     out = await kb_tools.grep_knowledge(ctx, "gmres(30)")
     assert_json_safe(out, tmp_path, orange_home)
     assert out["total"] == 1 and out["items"][0]["source"] == "knowledge/solver.md"

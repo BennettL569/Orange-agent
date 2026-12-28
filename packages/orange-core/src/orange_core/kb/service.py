@@ -65,6 +65,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import hashlib
 import json
 import logging
@@ -82,7 +83,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
 
-from orange_core.errors import OrangeError, PermissionDenied, ReadOnlyWorkspace
+from orange_core.budget.meter import in_durable_job
+from orange_core.errors import BudgetExceeded, OrangeError, PermissionDenied, ReadOnlyWorkspace
 from orange_core.events import Actor, NewEvent
 from orange_core.kb.errors import (
     KbEmbedderMissing,
@@ -174,6 +176,9 @@ AUTO_REFRESH_WAIT_S = 15.0
 #: doubled with every further failure up to :data:`REFRESH_RETRY_MAX_S`.
 REFRESH_RETRY_MIN_S = 30.0
 REFRESH_RETRY_MAX_S = 3600.0
+#: The same limit when the vectors wait for a price or for more budget: such a retry sends no request
+#: while it is still refused, and indexing goes on soon after the user has fixed it.
+REFUSED_RETRY_MAX_S = 300.0
 #: Session views kept per knowledge base (:meth:`KnowledgeBase.with_session`).
 _SESSION_VIEWS = 32
 #: Source files larger than this are not indexed (reported as a problem).
@@ -188,8 +193,8 @@ def _running_loop() -> asyncio.AbstractEventLoop | None:
         return None
 
 
-def _retry_delay(attempts: int) -> float:
-    return min(REFRESH_RETRY_MAX_S, REFRESH_RETRY_MIN_S * 2 ** max(0, min(attempts, 32) - 1))
+def _retry_delay(attempts: int, limit: float = REFRESH_RETRY_MAX_S) -> float:
+    return min(limit, REFRESH_RETRY_MIN_S * 2 ** max(0, min(attempts, 32) - 1))
 
 
 @dataclass
@@ -406,6 +411,18 @@ class KnowledgeBase:
         model_id = str(self.embedder.model_id)
         readable = re.sub(r"[^A-Za-z0-9._-]+", "-", model_id).strip("-.")[:40] or "embedder"
         return f"{readable}-{hashlib.sha256(model_id.encode('utf-8')).hexdigest()[:8]}"
+
+    def update_models(self, *, embedder: Embedder | None, reranker: Reranker | None) -> None:
+        """Replace rebuilt model wiring without losing indexes, retrievers or cached session views."""
+        self.embedder = embedder
+        self.reranker = reranker
+        for retriever in self._retrievers.values():
+            retriever.embedder = embedder
+        for view in self._sessions.values():
+            view.embedder = embedder
+            view.reranker = reranker
+            for retriever in view._retrievers.values():
+                retriever.embedder = embedder
 
     def with_session(self, session_id: str) -> KnowledgeBase:
         """A view of this knowledge base with the ``session`` layer (L4) of chat session ``session_id``
@@ -791,14 +808,15 @@ class KnowledgeBase:
         Unchanged files (same SHA-256) are skipped; an index built with another embedder or chunker
         is rebuilt (``rebuild=True`` forces it). A layer whose index has vectors while this knowledge
         base has no embedder is **skipped** with an ``embedder_missing`` problem (``rebuild=True``
-        or ``on_embedder_missing="rebuild"`` rebuilds it keyword-only). A failing embedding model does
-        not fail the refresh: the files are indexed without vectors (``embed_failed`` problem). Writes
+        or ``on_embedder_missing="rebuild"`` rebuilds it keyword-only). An ordinary embedding provider
+        failure does not fail the refresh: the files are indexed without vectors (``embed_failed`` problem).
+        Budget and unknown-price refusals keep their original error. Writes
         ``kb.indexed`` for every layer that changed (never for the session layer) and refreshes
         ``kb.lock.json`` when a workspace is present (a lock failure is a problem, not an error). The
         layers are refreshed independently: when one fails, the others are still refreshed and the
         first error is raised at the end.
         """
-        report, errors = await self._refresh_layers(layers, rebuild=rebuild, actor=actor)
+        report, errors = await self._refresh_layers(layers, rebuild=rebuild, actor=actor, strict_embed=True)
         if errors:
             raise next(iter(errors.values()))
         return report
@@ -809,6 +827,7 @@ class KnowledgeBase:
         *,
         rebuild: bool,
         actor: Actor | None,
+        strict_embed: bool = False,
     ) -> tuple[RefreshReport, dict[KbLayer, Exception]]:
         """:meth:`refresh` without raising: the report of the layers that were refreshed and the error
         of each layer that failed."""
@@ -819,7 +838,7 @@ class KnowledgeBase:
             if layer not in wanted:
                 continue
             try:
-                result = await self._refresh_layer(layer, report, rebuild=rebuild)
+                result = await self._refresh_layer(layer, report, rebuild=rebuild, strict_embed=strict_embed)
                 if result is None:
                     continue
                 report.layers.append(result)
@@ -863,7 +882,9 @@ class KnowledgeBase:
             },
         )
 
-    async def _refresh_layer(self, layer: KbLayer, report: RefreshReport, *, rebuild: bool) -> SyncReport | None:
+    async def _refresh_layer(
+        self, layer: KbLayer, report: RefreshReport, *, rebuild: bool, strict_embed: bool = False
+    ) -> SyncReport | None:
         """Scan and sync one layer (scan problems and ``embedder_missing`` go to ``report``); ``None``
         when there was nothing to do or the layer was skipped."""
         self._check_open()
@@ -875,12 +896,12 @@ class KnowledgeBase:
             return None  # nothing to index and no index to clean up
         try:
             try:
-                return await retriever.sync(scan.sources, rebuild=rebuild)
+                return await retriever.sync(scan.sources, rebuild=rebuild, strict_embed=strict_embed)
             except KbEmbedderMissing:
                 if self.on_embedder_missing != "rebuild":
                     raise
                 log.info("rebuilding the %s knowledge index without vectors", layer.value)
-                return await retriever.sync(scan.sources, rebuild=True)
+                return await retriever.sync(scan.sources, rebuild=True, strict_embed=strict_embed)
         except KbEmbedderMissing as exc:
             log.warning("not refreshing the %s knowledge index: %s", layer.value, exc.message)
             report.problems.append(
@@ -978,6 +999,7 @@ class KnowledgeBase:
         *,
         rebuild: bool = False,
         actor: Actor | None = None,
+        strict_embed: bool = False,
         after: asyncio.Task[RefreshReport | None] | None = None,
     ) -> RefreshReport | None:
         """The body of the single-flight refresh task. The layers that succeeded are recorded; a failed
@@ -987,7 +1009,9 @@ class KnowledgeBase:
         if after is not None and not after.done():
             with contextlib.suppress(Exception):
                 await asyncio.shield(after)  # one refresh at a time per knowledge base
-        report, errors = await self._refresh_layers(list(stale), rebuild=rebuild, actor=actor)
+        report, errors = await self._refresh_layers(
+            list(stale), rebuild=rebuild, actor=actor, strict_embed=strict_embed
+        )
         now = time.time()
         synced = {r.layer: r for r in report.layers}
         for layer, fingerprint in stale.items():
@@ -1002,7 +1026,9 @@ class KnowledgeBase:
             result = synced.get(layer)
             if result is not None and result.embed_failed is not None and result.vectors_pending:
                 attempts = previous.attempts + 1 if previous is not None and previous.kind == "vectors" else 1
-                self._retries[layer] = _Retry("vectors", fingerprint, attempts, now + _retry_delay(attempts))
+                refused = "reason" in result.embed_failed.args  # price unknown or budget used up
+                delay = _retry_delay(attempts, REFUSED_RETRY_MAX_S if refused else REFRESH_RETRY_MAX_S)
+                self._retries[layer] = _Retry("vectors", fingerprint, attempts, now + delay)
             else:
                 self._retries.pop(layer, None)
         if len(errors) < len(stale):
@@ -1020,7 +1046,9 @@ class KnowledgeBase:
     ) -> asyncio.Task[RefreshReport | None]:
         previous = self._refresh_task if self._refresh_loop is loop else None
         task = loop.create_task(
-            self._run_refresh(stale, after=previous, **kwargs), name="orange-kb-refresh"
+            self._run_refresh(stale, after=previous, **kwargs),
+            name="orange-kb-refresh",
+            context=contextvars.Context(),
         )
         # a refresh nobody waits for must not log "exception was never retrieved"
         task.add_done_callback(lambda t: t.cancelled() or t.exception())
@@ -1041,7 +1069,7 @@ class KnowledgeBase:
         if self._parent is not None:
             await self._parent.refresh_if_needed(wait_s=wait_s)
         stale = {layer: (await asyncio.to_thread(self._fingerprint, layer))[0] for layer in self._own_layers()}
-        task = self._start(loop, stale, rebuild=rebuild, actor=actor)
+        task = self._start(loop, stale, rebuild=rebuild, actor=actor, strict_embed=True)
         if wait_s is None:
             return await asyncio.shield(task)
         done, _ = await asyncio.wait({task}, timeout=max(0.0, wait_s)) if wait_s > 0 else (set(), set())
@@ -1145,7 +1173,9 @@ class KnowledgeBase:
                 raise ValueError(f"{len(scores)} scores for {len(hits)} passages")
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # a failing reranker must never break search
+        except Exception as exc:
+            if isinstance(exc, BudgetExceeded) and in_durable_job():
+                raise
             log.warning("reranker unavailable (%s); keeping the fused order", exc)
             return hits
         safe = [x if math.isfinite(x) else -math.inf for x in scores]

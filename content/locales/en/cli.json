@@ -731,6 +731,7 @@
   "cli.budget.stage.venue_assess": "Venue fit",
   "cli.budget.stage.report": "Report",
   "cli.budget.stage.chat": "Chat",
+  "cli.budget.stage.kb": "Knowledge base",
   "cli.budget.no_spend": "Nothing spent yet.",
   "cli.budget.breakdown_unavailable": "This server does not provide this breakdown yet. Try another one with --by role, stage, point or model.",
   "cli.budget.col.calls": "Calls",

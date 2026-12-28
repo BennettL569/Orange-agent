@@ -227,6 +227,8 @@ def build_charge(
     :class:`MeteredRuntime` and the chat's :class:`~orange_core.budget.meter.RequestMeter`."""
     parts = usage_by_model or {}
     cost, estimated = price_parts(served, usage, parts, catalog)
+    if cost is None and served != requested:
+        cost, estimated = price_usage(requested, usage, catalog)
     pin = pin_model(catalog, served)
     recorded = pin.ref if pin is not None else served
     if pin is not None and pin.pinning is Pinning.UNPINNED:

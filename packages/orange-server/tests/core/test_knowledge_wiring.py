@@ -14,6 +14,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+from orange_core.config import ModelPrice, ProviderConfig
+from orange_core.errors import PriceUnknown
 from orange_core.events import Actor
 from orange_core.kb.session import MAX_SESSION_FILE_BYTES
 from orange_runtime.embeddings import HashEmbeddingModel, PydanticAIEmbedder
@@ -47,6 +50,25 @@ def _save(ow: Any, **sections: dict[str, Any]) -> None:
     ws = ow.workspace
     update = {name: getattr(ws.config, name).model_copy(update=values) for name, values in sections.items()}
     ws.save_config(ws.config.model_copy(update=update), actor=Actor.user())
+
+
+def _provider(
+    state: Any,
+    *,
+    prices: dict[str, ModelPrice] | None = None,
+    multiplier: float | None = None,
+    self_hosted: bool = False,
+) -> None:
+    config = state.app_config.model_copy(deep=True)
+    config.providers["vllm"] = ProviderConfig(
+        kind="openai-compatible",
+        base_url="https://vllm.invalid/v1",
+        model_prices=prices or {},
+        price_multiplier=multiplier,
+        self_hosted=self_hosted,
+        self_hosted_host="vllm.invalid" if self_hosted else None,
+    )
+    state.set_app_config(config)
 
 
 class LengthReranker:
@@ -170,6 +192,82 @@ def test_a_routed_reranker_reorders_the_hits(api: Any, ws_id: str, ow: Any, stat
     hits = asyncio.run(ow.kb.search("meshing", k=2))
     assert reranker.calls == 1 and "rerank" in hits[0].matched_by
     assert hits[0].source_path.endswith("short.md")
+
+
+def test_live_models_and_session_views_follow_price_multiplier_fx_and_self_hosted_changes(
+    api: Any, ws_id: str, ow: Any, state: Any
+) -> None:
+    _provider(state)
+    _offline_models(state, dims=16)
+    _save(ow, kb={"embedding_dimensions": 16})
+    _route(api, ws_id, embedder="vllm:qwen3-embedding", reranker="vllm:bge-reranker-v2-m3")
+    kb = ow.kb.current()
+    view = kb.with_session("live-models")
+    project = kb.retriever("project")
+    session = view.retriever("session")
+    old_embedder, old_reranker = kb.embedder, kb.reranker
+    with pytest.raises(PriceUnknown):
+        asyncio.run(kb.embedder.embed(["refused"]))
+
+    prices = {
+        "qwen3-embedding": ModelPrice(input=2, output=0),
+        "bge-reranker-v2-m3": ModelPrice(input=3, output=0),
+    }
+    _provider(state, prices=prices)
+
+    def assert_updated() -> None:
+        assert ow.kb.current() is kb and kb.with_session("live-models") is view
+        assert view.embedder is kb.embedder and view.reranker is kb.reranker
+        assert project.embedder is kb.embedder and session.embedder is kb.embedder
+
+    assert_updated()
+    assert kb.embedder is not old_embedder and kb.reranker is not old_reranker
+    asyncio.run(kb.embedder.embed(["priced"]))
+    charges = [event for event in ow.workspace.events.read_all() if event.type == "budget.charged"]
+    assert len(charges) == 1 and charges[0].data["cost_usd"] > 0
+
+    _provider(state, prices=prices, multiplier=4)
+    assert_updated()
+    assert kb.embedder._meter.catalog.multiplier("vllm") == 4
+    assert kb.reranker._meter.catalog.multiplier("vllm") == 4
+
+    _save(ow, budget={"usd_to_cny": 9.0})
+    assert_updated()
+    assert kb.embedder._meter.catalog._budget.usd_to_cny == 9
+    assert view.reranker._meter.catalog._budget.usd_to_cny == 9
+
+    _provider(state, prices=prices, multiplier=4, self_hosted=True)
+    _save(ow, budget={"project_limit": 0})
+    assert_updated()
+    assert kb.embedder._meter.catalog.is_local("vllm")
+    assert not kb.reranker._remote()
+    asyncio.run(kb.embedder.embed(["own server"]))
+    assert len([event for event in ow.workspace.events.read_all() if event.type == "budget.charged"]) == 1
+
+
+@pytest.mark.parametrize("refusal", ["price", "budget"])
+def test_a_price_or_budget_refused_probe_is_not_cached_for_five_minutes(
+    api: Any, ws_id: str, ow: Any, state: Any, refusal: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    prices = {"qwen3-embedding": ModelPrice(input=2, output=0)}
+    _provider(state, prices={} if refusal == "price" else prices)
+    _offline_models(state, dims=16)
+    if refusal == "budget":
+        _save(ow, budget={"project_limit": 0})
+    _route(api, ws_id, embedder="vllm:qwen3-embedding")
+    for _ in range(3):
+        asyncio.run(knowledge.watch_once(ow, state))
+    assert _status(api, ws_id)["embedder"]["state"] == "pending"
+    assert not ow.__dict__.get("_kb_probe_failed")
+    assert caplog.text.count("cannot find the vector size of") == 1  # said once, not every ten seconds
+
+    if refusal == "price":
+        _provider(state, prices=prices)
+    else:
+        _save(ow, budget={"project_limit": 1})
+    asyncio.run(knowledge.watch_once(ow, state))
+    embedder = _status(api, ws_id)["embedder"]
+    assert embedder["state"] == "ready" and embedder["dimensions"] == 16
 
 
 # --- Orange's own local models (optional components) -----------------------------------------------

@@ -348,7 +348,8 @@ class KbProblem(BaseModel):
     args: dict[str, Any] = Field(default_factory=dict)
     """Code-specific values: ``reason`` (ingest_failed: a ``kb.ingest.reason.<reason>`` key),
     ``max_bytes`` (too_large), ``model_id`` (embedder_missing, embed_failed), ``count`` (embed_failed:
-    files without vectors), ``glyphs`` / ``pages`` / ``fonts``
+    files without vectors), ``reason`` (embed_failed: price_unknown / budget_exceeded),
+    ``glyphs`` / ``pages`` / ``fonts``
     (partly_unreadable: the count, the 1-based pages as ``1–3, 7``, the font names)."""
     message: str = ""
 
@@ -373,7 +374,13 @@ class KbProblem(BaseModel):
             sep = "、" if locale and locale.lower().startswith("zh") else ", "
             args["reasons"] = sep.join(t(f"kb.hidden_reason.{r}", locale) for r in reasons)
         layer = t(f"kb.layer.{self.layer.value}", locale) if self.layer is not None else ""
-        return t(f"kb.problem.{self.code.value}", locale, layer=layer, path=self.path or "", **args)
+        code = self.code.value
+        if self.code is KbProblemCode.EMBED_FAILED and self.args.get("reason") in (
+            "budget_exceeded",
+            "price_unknown",
+        ):
+            code = f"{code}_{self.args['reason']}"
+        return t(f"kb.problem.{code}", locale, layer=layer, path=self.path or "", **args)
 
 
 #: Stable ``reason`` values of ingest failures (``KbIngestError.details["reason"]``), localized as
