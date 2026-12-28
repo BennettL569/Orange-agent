@@ -697,6 +697,8 @@
   "cli.kb.reason.no_embeddings": "它的 provider 没有嵌入接口",
   "cli.kb.reason.no_rerank": "它的 provider 没有重排接口",
   "cli.kb.reason.probe_failed": "它没有回应查询向量维度的请求",
+  "cli.kb.reason.price_unknown": "嵌入模型价格未知，Orange 无法请求它的向量维度",
+  "cli.kb.reason.budget_exceeded": "预算已用完，Orange 无法请求它的向量维度",
   "cli.kb.reason.invalid_route": "模型路由的值无效",
   "cli.kb.reason.not_installed": "它的可选组件还没有安装（orange component install）",
   "cli.kb.reason.invalid_dimensions": "kb.embedding_dimensions 不是这个模型能给出的维度",

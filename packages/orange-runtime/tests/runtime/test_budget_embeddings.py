@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import json
+import struct
 import time
 from dataclasses import replace
 from datetime import date
@@ -38,7 +41,12 @@ from orange_core.testing import FakeRuntime
 from orange_core.venues.loader import VenueRegistry
 from orange_core.venues.similarity import venue_scope_similarity
 from orange_core.workspace import Workspace
-from orange_runtime.embeddings import HashEmbeddingModel, PydanticAIEmbedder, probe_dimensions
+from orange_runtime.embeddings import (
+    HashEmbeddingModel,
+    PydanticAIEmbedder,
+    build_embedding_model,
+    probe_dimensions,
+)
 from orange_runtime.limits import ProviderLimiterRegistry
 from orange_runtime.rerankers import HttpReranker
 from orange_runtime.testing import FakeResolver
@@ -800,6 +808,110 @@ async def test_malformed_embedding_usage_is_estimated_after_the_paid_answer(
     [event] = _charges(workspace)
     assert event.data["usage_estimated"] is True
     assert event.data["input_tokens"] == estimate_tokens(["paid text"])
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        {},
+        {"usage": None},
+        {"usage": {"total_tokens": 100}},
+        {"usage": {"prompt_tokens": "malformed", "total_tokens": "malformed"}},
+        {"usage": {"prompt_tokens": 100, "total_tokens": 100}},
+    ],
+)
+async def test_real_openai_embedding_success_usage_is_never_lost(
+    workspace: Workspace, usage: dict[str, Any]
+) -> None:
+    import httpx2
+
+    calls: list[httpx2.Request] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        calls.append(request)
+        vector: Any = [0.25, 0.75]
+        if json.loads(request.content).get("encoding_format") == "base64":  # what the SDK asks OpenAI for
+            vector = base64.b64encode(struct.pack("<2f", *vector)).decode()
+        return httpx2.Response(
+            200,
+            json={
+                "object": "list",
+                "data": [{"object": "embedding", "index": 0, "embedding": vector}],
+                "model": "embed",
+                **usage,
+            },
+        )
+
+    def factory(ref: ModelRef, provider: ResolvedProvider) -> Any:
+        model = build_embedding_model(ref, provider)
+        model._provider.client._client._transport = httpx2.MockTransport(answer)  # type: ignore[attr-defined]
+        return model
+
+    meter, resolver = _meter(workspace, "embedder")
+    embedder = PydanticAIEmbedder(
+        ModelRef.parse("remote:embed"),
+        resolver,
+        dimensions=2,
+        model_factory=factory,
+        meter=meter,
+    )
+    vectors = await embedder.embed(["paid text"])
+    assert vectors == [[0.25, 0.75]] and len(calls) == 1
+    [event] = _charges(workspace)
+    reported = usage.get("usage")
+    counted = isinstance(reported, dict) and reported.get("prompt_tokens") == 100
+    expected = 100 if counted else estimate_tokens(["paid text"])
+    assert event.data["input_tokens"] == expected
+    assert event.data["cost_usd"] == pytest.approx(expected * 2 / 1_000_000)
+    assert event.data.get("usage_estimated", False) is not counted
+
+
+async def test_real_openai_embedding_error_accounting_and_retries_are_unchanged(
+    workspace: Workspace,
+) -> None:
+    import httpx2
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(400, json={"error": {"message": "bad request"}, "usage": {"total_tokens": 45}})
+
+    def factory(ref: ModelRef, provider: ResolvedProvider) -> Any:
+        model = build_embedding_model(ref, provider)
+        assert model._provider.client.max_retries == 2  # type: ignore[attr-defined]
+        model._provider.client._client._transport = httpx2.MockTransport(answer)  # type: ignore[attr-defined]
+        return model
+
+    meter, resolver = _meter(workspace, "embedder")
+    embedder = PydanticAIEmbedder(
+        ModelRef.parse("remote:embed"),
+        resolver,
+        dimensions=2,
+        model_factory=factory,
+        meter=meter,
+    )
+    with pytest.raises(ModelUnavailable):
+        await embedder.embed(["text"])
+    assert _charges(workspace) == []
+
+
+async def test_unpriced_served_alias_with_a_reported_zero_cost_uses_the_requested_price(
+    workspace: Workspace,
+) -> None:
+    meter, resolver = _meter(workspace, "reranker")
+    calls: list[httpx.Request] = []
+    response = httpx.Response(
+        200,
+        json={
+            "model": "served-alias",
+            "usage": {"prompt_tokens": 100, "cost": 0},
+            "results": [{"index": 0, "relevance_score": 1.0}],
+        },
+    )
+    reranker = _reranker(meter, resolver, response, calls)
+    assert await reranker.rerank("q", ["doc"]) == [1.0]
+    [event] = _charges(workspace)
+    assert event.data["model"] == "remote:served-alias"
+    assert event.data["requested_model"] == "remote:rank"
+    assert event.data["cost_usd"] == pytest.approx(100 * 3 / 1_000_000)
 
 
 @pytest.mark.parametrize("refusal", ["price", "budget"])

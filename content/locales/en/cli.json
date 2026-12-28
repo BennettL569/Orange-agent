@@ -697,6 +697,8 @@
   "cli.kb.reason.no_embeddings": "its provider has no embedding API",
   "cli.kb.reason.no_rerank": "its provider has no rerank API",
   "cli.kb.reason.probe_failed": "it did not answer the request for its vector size",
+  "cli.kb.reason.price_unknown": "its price is unknown, so Orange cannot request its vector size",
+  "cli.kb.reason.budget_exceeded": "the budget is used up, so Orange cannot request its vector size",
   "cli.kb.reason.invalid_route": "the routing value is not valid",
   "cli.kb.reason.not_installed": "its optional component is not installed (orange component install)",
   "cli.kb.reason.invalid_dimensions": "kb.embedding_dimensions is not a size this model can give",

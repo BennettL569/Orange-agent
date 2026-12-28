@@ -18,7 +18,9 @@ runtime wraps every model of the chat chain so that
 
 Foreground charges have no idempotency key. A durable step can supply one with
 :func:`request_metering`; its step idem plus the meter's role, model and request number keys the charge.
-Requests that raised are charged only when they returned usage, as in :class:`MeteredRuntime`.
+Attempt selection and the charge append share one workspace transaction, so concurrent executions of one
+step cannot lose charges. Requests that raised are charged only when they returned usage, as in
+:class:`MeteredRuntime`.
 
 The ``a``-prefixed methods run the blocking work (workspace transaction, file lock, ``fsync``) in a
 worker thread so the event loop stays responsive. This module is framework-free (no pydantic-ai).
@@ -171,10 +173,6 @@ class RequestMeter:
             if step_idem and request_id is not None
             else None
         )
-        attempt = 0
-        if key is not None:
-            while self.workspace.events.get_by_idem(attempt_idem(key, attempt)) is not None:
-                attempt += 1
         data = build_charge(
             catalog=self.catalog,
             role=self.attribution.role,
@@ -190,13 +188,20 @@ class RequestMeter:
             conversation_id=self.conversation_id,
             failed=failed,
         )
-        if attempt:
-            data = data.model_copy(update={"attempt": attempt})
-        event = self.budget.record_charge(
-            data,
-            actor=Actor.agent(self.attribution.role),
-            idem=attempt_idem(key, attempt) if key is not None else None,
-        )
+        if key is None:
+            event = self.budget.record_charge(data, actor=Actor.agent(self.attribution.role), idem=None)
+        else:
+            with self.workspace.transaction():
+                attempt = 0
+                while self.workspace.events.get_by_idem(attempt_idem(key, attempt)) is not None:
+                    attempt += 1
+                if attempt:
+                    data = data.model_copy(update={"attempt": attempt})
+                event = self.budget.record_charge(
+                    data,
+                    actor=Actor.agent(self.attribution.role),
+                    idem=attempt_idem(key, attempt),
+                )
         warn_unknown_price(data)
         return event
 

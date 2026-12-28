@@ -2068,25 +2068,27 @@ async def _assess_venue(s: ExploreServices, payload: dict[str, Any]) -> dict[str
     # Its OpenAlex requests are counted like every other lookup (``budget.literature_used``, stage
     # ``venue_assess``; M0 P1-4 cost baseline).
     with count_literature_calls() as calls, request_metering(attribution, idem=payload.get("idem")):
-        similarity = await venue_scope_similarity(
-            profile,
-            payload["point"],
-            literature=s.literature,
-            embedder=s.embedder(),
-            today=utcnow().date(),
-            demo=s.demo,
-        )
-    await _record_literature_use(
-        s,
-        calls,
-        {
-            "job_id": payload.get("job_id"),
-            "point_id": payload.get("point_id"),
-            "stage": "venue_assess",
-            "card": None,
-            "idem": payload.get("idem"),
-        },
-    )
+        try:
+            similarity = await venue_scope_similarity(
+                profile,
+                payload["point"],
+                literature=s.literature,
+                embedder=s.embedder(),
+                today=utcnow().date(),
+                demo=s.demo,
+            )
+        finally:
+            await _record_literature_use(
+                s,
+                calls,
+                {
+                    "job_id": payload.get("job_id"),
+                    "point_id": payload.get("point_id"),
+                    "stage": "venue_assess",
+                    "card": None,
+                    "idem": payload.get("idem"),
+                },
+            )
     try:
         verdict = await assess_point(
             runtime,

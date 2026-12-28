@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from orange_core.kb.errors import KbEmbedderMissing, KbIndexError
 from orange_core.kb.ingest import ChunkingOptions
-from orange_core.kb.model import KbLayer, KbProblemCode, MediaType
+from orange_core.kb.model import Chunk, Document, KbLayer, KbProblemCode, MediaType
 from orange_core.kb.retriever import (
     FTS_LANCE,
     FTS_PYTHON,
@@ -414,6 +414,62 @@ async def test_embedding_stops_at_the_first_failing_batch(tmp_path: Path) -> Non
     assert r.status().chunks > EMBED_BATCH
     # for a while, search does not call the model that just failed
     assert (await r.search("solvers", 2)) and len(calls) == 1
+
+
+async def test_partial_vector_recovery_stores_each_successful_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from orange_core.kb.retriever import EMBED_BATCH
+
+    lay = Layer(tmp_path, fts_backend="python")
+    lay.write("a.md", "stored rows are used instead of reading this source again")
+    count = 2 * EMBED_BATCH + 21
+    document = Document(
+        doc_id="project:a.md",
+        layer=KbLayer.PROJECT,
+        relpath="a.md",
+        media_type=MediaType.MARKDOWN,
+        content_sha256="unused",
+    )
+    chunks = [
+        Chunk(
+            chunk_id=f"project:a.md#{i:04d}",
+            doc_id="project:a.md",
+            ordinal=i,
+            text=f"Paragraph {i} about solver variant {i}.",
+        )
+        for i in range(count)
+    ]
+    monkeypatch.setattr("orange_core.kb.retriever.ingest_file", lambda *args, **kwargs: (document, chunks))
+    emb = HashEmbedder(model_id="test:partial", dimensions=8)
+    calls: list[int] = []
+    embedded: list[str] = []
+
+    async def fail_every_second_batch(texts: list[str], *, kind: str = "document") -> list[list[float]]:
+        calls.append(len(texts))
+        if len(calls) % 2 == 0:
+            raise TimeoutError("rate limited")
+        embedded.extend(texts)
+        return [emb.vector(text) for text in texts]
+
+    emb.embed = fail_every_second_batch  # type: ignore[method-assign]
+    r = lay.retriever(embedder=emb)
+    first = await r.sync(lay.sources())
+    assert first.vectors_pending == ["a.md"] and calls == [EMBED_BATCH, EMBED_BATCH]
+
+    second = await r.sync(lay.sources())
+    assert calls[2:] == [EMBED_BATCH, 21]
+    assert second.vectors_added == ["a.md"] and second.vectors_pending == ["a.md"]
+    assert second.embed_failed is not None
+    table = r._open_table()
+    assert table is not None
+    rows = table.search().select(["vector"]).limit(2 * EMBED_BATCH + 21).to_list()
+    assert sum(row["vector"] is not None for row in rows) == 2 * EMBED_BATCH
+
+    third = await r.sync(lay.sources())
+    assert calls[4:] == [21]
+    assert third.vectors_added == ["a.md"] and third.vectors_pending == []
+    assert len(embedded) == len(set(embedded)) == 2 * EMBED_BATCH + 21
 
 
 async def test_icu_index_failure_falls_back_to_python(

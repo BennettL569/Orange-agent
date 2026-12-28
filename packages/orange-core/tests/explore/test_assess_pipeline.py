@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from orange_core.config import VenueTarget
+from orange_core.errors import BudgetExceeded
 from orange_core.events import Actor
 from orange_core.experiments import ExperimentService
 from orange_core.explore import pipelines
@@ -633,6 +634,36 @@ async def test_the_scope_similarity_reaches_the_recorded_verdict(workspace: Work
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}\.\.\d{4}-\d{2}-\d{2}", scope.similarity_window or "")
     uses = [u for u in s.budget.literature_uses(job_id=job.id) if u.stage == "venue_assess"]
     assert len(uses) == 1 and uses[0].point_id == pid and uses[0].requests == {"openalex": 1}
+
+
+async def test_venue_budget_pause_still_records_completed_literature_requests(workspace: Workspace) -> None:
+    class PausedEmbedder:
+        model_id = "test:paused"
+
+        async def embed(self, texts: list[str], *, kind: str = "document") -> list[list[float]]:
+            raise BudgetExceeded("embedding budget is used up")
+
+    lit = _VenueWorks()
+    s = make_demo_services(
+        workspace,
+        literature=lit,
+        kb=SimpleNamespace(embedder=PausedEmbedder()),
+    )
+    s.demo = False
+    payload = {
+        "target": "venue/jcp",
+        "point": {"title": "Neural operator surrogates", "problem": "Turbulent flow prediction."},
+        "idem": "J0001:a0:v0:venue:0",
+        "job_id": "J0001",
+        "point_id": "P0001",
+        "locale": "en",
+        "systems": [],
+    }
+    with pytest.raises(BudgetExceeded):
+        await pipelines._assess_venue(s, payload)
+    [use] = s.budget.literature_uses(job_id="J0001")
+    assert use.point_id == "P0001" and use.stage == "venue_assess"
+    assert use.requests == {"openalex": 1}
 
 
 # --- recorded experiment evidence (design §7, test 22) ----------------------------------------------

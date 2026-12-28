@@ -12,7 +12,9 @@ indexed (plan §5.8, §5.7, §D8, §5.1 "Orange watches knowledge/ and rebuilds 
   local model (``local:qwen3-embedding-0.6b``, the optional ``qwen3-embedding`` component,
   ``docs/dev/COMPONENTS.md``) a ``LocalEmbedder`` — its size is known (1024; ``[kb]
   embedding_dimensions`` truncates it, Matryoshka), nothing is probed, nothing leaves the computer.
-* ``pending`` — the size is not known yet: keyword-only until :func:`kb_watch_loop` has probed it.
+* ``pending`` — the size is not known yet: keyword-only until :func:`kb_watch_loop` has probed it. A
+  ``price_unknown`` or ``budget_exceeded`` reason explains a refused probe without entering the failure
+  cooldown; status localizes it and an explicit workspace refresh retries the probe strictly.
 * ``unusable`` — routed but not usable now (``reason``: ``local_only`` — the project allows only local
   models; ``provider_unavailable``; ``no_embeddings`` — the provider has no embedding API;
   ``probe_failed``; ``not_installed`` — the component of a ``local:`` model is not installed (nothing is
@@ -84,6 +86,7 @@ __all__ = [
     "kb_settings",
     "kb_watch_loop",
     "knowledge_base_for",
+    "refresh_workspace",
     "stop_indexing",
     "watch_once",
     "wiring_json",
@@ -125,14 +128,18 @@ class KbWiring:
     reranker: Reranker | None = field(default=None, repr=False)
 
 
-def wiring_json(wiring: KbWiring) -> dict[str, Any]:
+def wiring_json(wiring: KbWiring, locale: str | None = None) -> dict[str, Any]:
+    from orange_core.i18n import t
+
+    reason = wiring.embedder_reason
     return {
         "embedder": {
             "state": wiring.embedder_state,
             "model": wiring.embedder_ref,
             "model_id": wiring.embedder.model_id if wiring.embedder is not None else None,
             "dimensions": wiring.dimensions,
-            "reason": wiring.embedder_reason,
+            "reason": reason,
+            "reason_message": t(f"cli.kb.reason.{reason}", locale) if reason else None,
         },
         "reranker": {
             "state": wiring.reranker_state,
@@ -282,6 +289,7 @@ def _build_wiring(
     project_config: Any | None,
     probe_failed: dict[str, float],
     workspace: Workspace | None = None,
+    probe_refused: dict[str, str] | None = None,
 ) -> KbWiring:
     """The wiring for a project (``project_config``) or, with ``None``, for the app level alone. Both roles
     are built by :func:`orange_runtime.embeddings.build_embedder` / ``build_reranker``: ``local:…`` refs
@@ -338,6 +346,7 @@ def _build_wiring(
                     wiring.embedder_state, wiring.embedder_reason = "unusable", "probe_failed"
                 else:
                     wiring.embedder_state = "pending"
+                    wiring.embedder_reason = (probe_refused or {}).get(emb_ref.ref)
             else:
                 from orange_runtime.embeddings import build_embedder
 
@@ -418,7 +427,11 @@ def _entry(ow: OpenWorkspace, state: AppState) -> _KbEntry:
         if entry is not None and entry.signature == signature:
             return entry
         wiring = _build_wiring(
-            state, ow.workspace.config, ow.__dict__.get("_kb_probe_failed", {}), workspace=ow.workspace
+            state,
+            ow.workspace.config,
+            ow.__dict__.get("_kb_probe_failed", {}),
+            workspace=ow.workspace,
+            probe_refused=ow.__dict__.get("_kb_probe_refusal_reasons", {}),
         )
         if entry is not None and entry.wiring.key == wiring.key:
             kb = entry.kb  # same models: keep the instance (its fingerprints, hash cache, sessions)
@@ -554,6 +567,50 @@ async def _probe(state: AppState, ref: ModelRef, workspace: Workspace | None = N
     )
 
 
+def _remember_probe_refusal(ow: OpenWorkspace, ref: ModelRef, exc: BudgetExceeded | PriceUnknown) -> None:
+    reason = "price_unknown" if isinstance(exc, PriceUnknown) else "budget_exceeded"
+    ow.__dict__.setdefault("_kb_probe_refusal_reasons", {})[ref.ref] = reason
+    ow.__dict__.setdefault("_kb_probe_failed", {}).pop(ref.ref, None)
+
+
+def _clear_probe_refusal(ow: OpenWorkspace, ref: ModelRef) -> None:
+    ow.__dict__.pop("_kb_probe_refused", None)
+    ow.__dict__.setdefault("_kb_probe_refusal_reasons", {}).pop(ref.ref, None)
+
+
+async def refresh_workspace(
+    ow: OpenWorkspace,
+    state: AppState,
+    *,
+    rebuild: bool = False,
+    wait_s: float | None = None,
+    actor: Any = None,
+) -> Any:
+    """Explicitly probe a pending vector size, then refresh the workspace's indexes. A refused price or
+    budget is raised; a service that does not answer leaves the refresh keyword-only, as in a watch round."""
+    entry = await asyncio.to_thread(_entry, ow, state)
+    if entry.wiring.embedder_state == "pending" and entry.wiring.embedder_ref is not None:
+        ref = ModelRef.parse(entry.wiring.embedder_ref)
+        try:
+            # A caller that does not wait for the indexing does not wait long for the size either.
+            dims = await asyncio.wait_for(_probe(state, ref, ow.workspace), timeout=10 if wait_s == 0 else 60)
+        except (BudgetExceeded, PriceUnknown) as exc:
+            _remember_probe_refusal(ow, ref, exc)
+            invalidate(ow)
+            raise
+        except Exception as exc:
+            log.warning("cannot find the vector size of %s: %s", ref.ref, exc)
+            _clear_probe_refusal(ow, ref)
+            ow.__dict__.setdefault("_kb_probe_failed", {})[ref.ref] = time.time()
+        else:
+            _clear_probe_refusal(ow, ref)
+            await asyncio.to_thread(_write_probe_cache, ref.ref, int(dims))
+            _bump_probe_generation(state)
+        invalidate(ow)
+        entry = await asyncio.to_thread(_entry, ow, state)
+    return await entry.kb.refresh_now(rebuild=rebuild, wait_s=wait_s, actor=actor)
+
+
 async def _sync_skills_lock(ow: OpenWorkspace, kb: KnowledgeBase, *, locked: bool) -> None:
     """Rewrite ``kb.lock.json`` when a skill folder changed (the lock pins the effective skills; ``orange
     skill add`` writes it itself, a skill edited by hand is noticed here). ``locked``: a refresh just
@@ -586,12 +643,13 @@ async def watch_once(ow: OpenWorkspace, state: AppState, *, wait: bool = False) 
                 if ow.__dict__.get("_kb_probe_refused") != refused:
                     log.warning("cannot find the vector size of %s: %s", ref.ref, exc)
                     ow.__dict__["_kb_probe_refused"] = refused
-                ow.__dict__.setdefault("_kb_probe_failed", {}).pop(ref.ref, None)
+                _remember_probe_refusal(ow, ref, exc)
             except Exception as exc:
                 log.warning("cannot find the vector size of %s: %s", ref.ref, exc)
+                ow.__dict__.setdefault("_kb_probe_refusal_reasons", {}).pop(ref.ref, None)
                 ow.__dict__.setdefault("_kb_probe_failed", {})[ref.ref] = time.time()
             else:
-                ow.__dict__.pop("_kb_probe_refused", None)
+                _clear_probe_refusal(ow, ref)
                 await asyncio.to_thread(_write_probe_cache, ref.ref, int(dims))
                 _bump_probe_generation(state)  # the home wiring and other workspaces use it too
             invalidate(ow)
