@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated, Any
 
+from orange_core.budget import request_metering
 from orange_core.runtime_api import ToolContext
 from pydantic import Field
 
@@ -110,7 +111,8 @@ async def search_knowledge(
     if kb is None:
         return {"available": False, "items": [], "total": 0}
     scrub = PathScrubber.for_services(services)
-    hits = await kb.search(query, max(1, min(k, MAX_HITS)))
+    with request_metering(ctx.attribution):
+        hits = await kb.search(query, max(1, min(k, MAX_HITS)))
     items = []
     for hit in hits:
         pages = _pages(hit)

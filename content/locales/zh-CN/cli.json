@@ -731,6 +731,7 @@
   "cli.budget.stage.venue_assess": "期刊适配",
   "cli.budget.stage.report": "报告",
   "cli.budget.stage.chat": "对话",
+  "cli.budget.stage.kb": "知识库",
   "cli.budget.no_spend": "还没有任何花费。",
   "cli.budget.breakdown_unavailable": "当前服务暂不提供这种分类统计。可以用 --by role、stage、point 或 model 查看其他分类。",
   "cli.budget.col.calls": "调用次数",

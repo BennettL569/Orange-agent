@@ -1247,6 +1247,14 @@ The cost ledger records project model calls. `budget.currency` defaults to CNY a
 sets the exchange rate. If a configured remote model or any fallback has no known price, Orange
 blocks the request before spending tokens. Set the missing price in Settings → Model providers
 or with `orange provider price` (section 4.1). Older ledger entries with unknown prices stay unknown.
+Remote embedding and reranking requests, including vector-size probes, are checked and charged per batch
+under the roles `embedder` and `reranker`, with their job and research point when they belong to one.
+The ledger uses the reported input tokens, or an estimate marked as estimated when the service omits
+them. Local and self-hosted models are free. An unknown price makes optional semantic search and
+reranking continue without vectors or reranking. A used-up budget does the same outside durable jobs;
+inside one it pauses the job instead of recording degraded results. Background indexing still writes
+the keyword rows, reports why vectors are pending, and adds them later without ingesting the files again.
+An index refresh you start explicitly shows the price or budget error.
 When the money runs out the job pauses (reason: budget); add budget and resume it. In the web job
 page a budget-paused job shows **Add budget and continue**: pick the job's or the project's budget,
 enter an amount, and Orange raises it and resumes the job (if the other budget is still used up, the

@@ -40,6 +40,8 @@
   "kb.problem.builtin_unverified": "无法用 Orange 的校验值核对内置知识文件 {path}。",
   "kb.problem.hidden_text_removed": "{path} 含有读者看不到的文字（第 {pages} 页共 {pieces} 处：{reasons}）。Orange 只索引了可见文字；PDF 中的隐藏文字可能是在试图操纵 AI，请核实这个文件的来源。",
   "kb.problem.embed_failed": "嵌入模型 {model_id} 没有响应，因此{layer}中的 {count} 个文件暂时只能按关键词检索。Orange 会自动重试，补上缺少的向量，不需要重新读取文件。",
+  "kb.problem.embed_failed_price_unknown": "尚未配置嵌入模型 {model_id} 的价格，因此{layer}中的 {count} 个文件暂时只能按关键词检索。Orange 会自动重试，补上缺少的向量，不需要重新读取文件。",
+  "kb.problem.embed_failed_budget_exceeded": "预算已用完，因此{layer}中的 {count} 个文件暂时只能按关键词检索，暂不通过 {model_id} 生成新向量。Orange 会自动重试，补上缺少的向量，不需要重新读取文件。",
   "kb.ingest.reason.encrypted": "PDF 设有密码保护",
   "kb.ingest.reason.invalid_pdf": "PDF 文件已损坏或不是 PDF",
   "kb.ingest.reason.not_utf8": "文件不是 UTF-8 编码的文本",

@@ -156,7 +156,7 @@ async def test_a_failed_refresh_backs_off_and_a_change_is_retried_at_once(
     real = kb._refresh_layer
     calls: list[KbLayer] = []
 
-    async def boom(layer: KbLayer, report: object, *, rebuild: bool) -> None:
+    async def boom(layer: KbLayer, report: object, *, rebuild: bool, strict_embed: bool = False) -> None:
         calls.append(layer)
         raise OSError("disk full")
 
@@ -189,10 +189,12 @@ async def test_one_failing_layer_does_not_stop_the_others(
     kb = KnowledgeBase(workspace, fts_backend="python")
     real = kb._refresh_layer
 
-    async def user_fails(layer: KbLayer, report: object, *, rebuild: bool) -> object:
+    async def user_fails(
+        layer: KbLayer, report: object, *, rebuild: bool, strict_embed: bool = False
+    ) -> object:
         if layer is KbLayer.USER:
             raise KbIndexError("the knowledge index is busy (another Orange process is indexing)")
-        return await real(layer, report, rebuild=rebuild)  # type: ignore[arg-type]
+        return await real(layer, report, rebuild=rebuild, strict_embed=strict_embed)  # type: ignore[arg-type]
 
     monkeypatch.setattr(kb, "_refresh_layer", user_fails)
     with pytest.raises(KbIndexError):

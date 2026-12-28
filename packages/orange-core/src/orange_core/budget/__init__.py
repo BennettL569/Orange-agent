@@ -22,7 +22,7 @@ from orange_core.budget.events import (
     LimitSetData,
     RaisedData,
 )
-from orange_core.budget.meter import RequestMeter
+from orange_core.budget.meter import RequestMeter, in_durable_job, request_metering
 from orange_core.budget.metered import (
     ESTIMATE_KEY,
     IDEM_KEY,
@@ -76,7 +76,9 @@ __all__ = [
     "charge_idem",
     "clean_params",
     "default_catalog",
+    "in_durable_job",
     "parse_estimate",
     "price_result",
     "price_usage",
+    "request_metering",
 ]

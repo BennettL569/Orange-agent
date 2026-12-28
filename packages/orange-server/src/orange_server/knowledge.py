@@ -24,7 +24,10 @@ indexed (plan §5.8, §5.7, §D8, §5.1 "Orange watches knowledge/ and rebuilds 
 
 A ``ready`` embedder whose API fails (offline, out of credit, rate-limited) does not stop indexing: the
 files are indexed without vectors and the vectors are retried with a back-off
-(:class:`~orange_core.kb.service.KnowledgeBase`, ``GET /kb/status`` ``retry_at``).
+(:class:`~orange_core.kb.service.KnowledgeBase`, ``GET /kb/status`` ``retry_at``). A remote request is
+budget-checked first. Watcher / auto-refresh indexing treats a used-up budget or unknown price like an
+unavailable embedder, with a specific pending-vector problem; an explicit refresh shows its error.
+Successful remote batches write ``budget.charged``. Probe refusals do not enter the failure cache.
 
 **Reranker** (``reranker`` role, :func:`orange_runtime.embeddings.build_reranker`): an
 :class:`~orange_runtime.rerankers.HttpReranker` when a model is routed to a provider with a ``/rerank``
@@ -40,8 +43,9 @@ refuses both (``local_only``).
 ``ToolServices.kb``): every call goes to the workspace's *current* :class:`KnowledgeBase`, rebuilt when
 the routing, a probed vector size (any workspace's: :func:`_probe_generation`) or the ``[kb]`` settings
 change. :func:`kb_watch_loop` runs in the app
-lifespan — not a durable (DBOS) job: indexing is a cache rebuild that is cheap to redo, has no
-side effects outside the index and must keep running while no job does. Every
+lifespan — not a durable (DBOS) job: indexing is a cache rebuild that is cheap to redo, whose only
+side effects are the index and its remote-request ledger entries, and must keep running while no job
+does. Every
 :data:`WATCH_INTERVAL_S` seconds it probes pending vector sizes, refreshes the changed layers of every
 open workspace (``[kb] watch``, single-flight, files still being written wait for the next round) and
 drops idle chat-session attachments.
@@ -59,6 +63,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from orange_core.errors import BudgetExceeded, PriceUnknown
 from orange_core.kb.files import atomic_write_text
 from orange_core.kb.service import KnowledgeBase
 from orange_core.kb.session import sweep_sessions
@@ -66,6 +71,8 @@ from orange_core.paths import home_paths
 from orange_core.runtime_api import Embedder, ModelRef, Reranker
 
 if TYPE_CHECKING:
+    from orange_core.workspace import Workspace
+
     from orange_server.state import AppState
     from orange_server.workspaces import OpenWorkspace
 
@@ -256,7 +263,26 @@ def _local_problem(exc: Exception) -> str:
     return "provider_unavailable"
 
 
-def _build_wiring(state: AppState, project_config: Any | None, probe_failed: dict[str, float]) -> KbWiring:
+def _request_meter(state: AppState, workspace: Workspace | None, role: str) -> Any:
+    if workspace is None:
+        return None
+    from orange_core.budget import RequestMeter
+    from orange_core.runtime_api import CallAttribution
+
+    return RequestMeter(
+        workspace,
+        attribution=CallAttribution(role=role, workspace_id=workspace.id, stage="kb"),
+        prompt_ref=None,
+        app_config=state.app_config,
+    )
+
+
+def _build_wiring(
+    state: AppState,
+    project_config: Any | None,
+    probe_failed: dict[str, float],
+    workspace: Workspace | None = None,
+) -> KbWiring:
     """The wiring for a project (``project_config``) or, with ``None``, for the app level alone. Both roles
     are built by :func:`orange_runtime.embeddings.build_embedder` / ``build_reranker``: ``local:…`` refs
     by Orange's optional components, any other by the routed provider."""
@@ -322,6 +348,7 @@ def _build_wiring(state: AppState, project_config: Any | None, probe_failed: dic
                     dimensions=int(dims),
                     request_dimensions=request_dims and dims_setting is not None,
                     model_factory=factory,
+                    meter=_request_meter(state, workspace, "embedder"),
                 )
                 wiring.embedder_state = "ready"
 
@@ -340,7 +367,11 @@ def _build_wiring(state: AppState, project_config: Any | None, probe_failed: dic
                 from orange_runtime.rerankers import check_rerank_provider
 
                 check_rerank_provider(rr_ref, resolver.resolve(rr_ref.provider))
-                wiring.reranker = factory(rr_ref) if factory is not None else build_reranker(rr_ref, resolver)
+                wiring.reranker = (
+                    factory(rr_ref)
+                    if factory is not None
+                    else build_reranker(rr_ref, resolver, meter=_request_meter(state, workspace, "reranker"))
+                )
             wiring.reranker_state = "ready"
         except ModelUnavailable as exc:
             reason = str(exc.details.get("reason") or "")
@@ -386,10 +417,12 @@ def _entry(ow: OpenWorkspace, state: AppState) -> _KbEntry:
         entry = ow.__dict__.get("_kb_entry")
         if entry is not None and entry.signature == signature:
             return entry
-        wiring = _build_wiring(state, ow.workspace.config, ow.__dict__.get("_kb_probe_failed", {}))
+        wiring = _build_wiring(
+            state, ow.workspace.config, ow.__dict__.get("_kb_probe_failed", {}), workspace=ow.workspace
+        )
         if entry is not None and entry.wiring.key == wiring.key:
             kb = entry.kb  # same models: keep the instance (its fingerprints, hash cache, sessions)
-            kb.reranker = wiring.reranker
+            kb.update_models(embedder=wiring.embedder, reranker=wiring.reranker)
         else:
             kb = KnowledgeBase(
                 ow.workspace,
@@ -454,7 +487,7 @@ def _home_entry(state: AppState) -> _KbEntry:
     wiring = _build_wiring(state, None, {})
     if entry is not None and entry.wiring.key == wiring.key:
         kb = entry.kb
-        kb.reranker = wiring.reranker
+        kb.update_models(embedder=wiring.embedder, reranker=wiring.reranker)
     else:
         kb = KnowledgeBase(
             None,
@@ -506,14 +539,19 @@ class LiveKnowledgeBase:
 Probe = Callable[[ModelRef], Awaitable[int]]
 
 
-async def _probe(state: AppState, ref: ModelRef) -> int:
+async def _probe(state: AppState, ref: ModelRef, workspace: Workspace | None = None) -> int:
     custom: Probe | None = state.extras.get("kb_probe")
     if custom is not None:
         return await custom(ref)
     from orange_runtime.embeddings import probe_dimensions
 
     resolver = state.extras.get("kb_resolver") or state.provider_resolver
-    return await probe_dimensions(ref, resolver, model_factory=state.extras.get("kb_embedding_model_factory"))
+    return await probe_dimensions(
+        ref,
+        resolver,
+        model_factory=state.extras.get("kb_embedding_model_factory"),
+        meter=_request_meter(state, workspace, "embedder"),
+    )
 
 
 async def _sync_skills_lock(ow: OpenWorkspace, kb: KnowledgeBase, *, locked: bool) -> None:
@@ -539,13 +577,21 @@ async def watch_once(ow: OpenWorkspace, state: AppState, *, wait: bool = False) 
         if wiring.embedder_state == "pending" and wiring.embedder_ref is not None:
             ref = ModelRef.parse(wiring.embedder_ref)
             try:
-                dims = await asyncio.wait_for(_probe(state, ref), timeout=60)
+                dims = await asyncio.wait_for(_probe(state, ref, ow.workspace), timeout=60)
             except asyncio.CancelledError:
                 raise
+            except (BudgetExceeded, PriceUnknown) as exc:
+                # Asked again every round (nothing was sent), so the reason is logged once, not every round.
+                refused = (ref.ref, type(exc).__name__)
+                if ow.__dict__.get("_kb_probe_refused") != refused:
+                    log.warning("cannot find the vector size of %s: %s", ref.ref, exc)
+                    ow.__dict__["_kb_probe_refused"] = refused
+                ow.__dict__.setdefault("_kb_probe_failed", {}).pop(ref.ref, None)
             except Exception as exc:
                 log.warning("cannot find the vector size of %s: %s", ref.ref, exc)
                 ow.__dict__.setdefault("_kb_probe_failed", {})[ref.ref] = time.time()
             else:
+                ow.__dict__.pop("_kb_probe_refused", None)
                 await asyncio.to_thread(_write_probe_cache, ref.ref, int(dims))
                 _bump_probe_generation(state)  # the home wiring and other workspaces use it too
             invalidate(ow)

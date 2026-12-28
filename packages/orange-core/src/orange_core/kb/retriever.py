@@ -38,8 +38,9 @@ index with vectors is then left alone (``sync`` raises :class:`~orange_core.kb.e
 unless ``rebuild=True``) instead of silently dropping and later re-buying every vector. Indexes are
 caches and can always be deleted.
 
-An embedding model that fails (offline, out of credit, rate-limited, a vector size that no longer matches)
-never stops indexing: the rows of new and changed files are written **without vectors** (null in the
+An embedding provider failure (offline, out of credit, rate-limited, a vector size that no longer matches)
+never stops indexing, and background budget / price refusals are handled the same way: the rows of new and
+changed files are written **without vectors** (null in the
 ``vector`` column, which vector search skips) and their documents are marked ``vectors_pending``, so they
 are searchable by keywords at once. The next sync that reaches the model adds the missing vectors from the
 stored rows — the files are not read again (:attr:`SyncReport.vectors_added`); the caller decides when to
@@ -110,7 +111,9 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, runtime_check
 
 from pydantic import BaseModel, Field
 
+from orange_core.budget.meter import in_durable_job
 from orange_core.clock import format_ts, utcnow
+from orange_core.errors import BudgetExceeded, PriceUnknown, ReadOnlyWorkspace
 from orange_core.kb.bm25 import BM25Index
 from orange_core.kb.errors import KbEmbedderMissing, KbIndexError
 from orange_core.kb.files import atomic_write_text
@@ -716,12 +719,14 @@ class LanceRetriever:
 
     # --- embedding ----------------------------------------------------------------------------
     async def _embed_batch(self, batch: list[str], kind: str) -> list[list[float]]:
-        """One embedding request; :class:`KbIndexError` when it fails or answers with something else
-        than one finite vector of the index's size per text."""
+        """One embedding request; :class:`KbIndexError` for provider / vector failures. Budget, price
+        and read-only refusals propagate unchanged so an explicit index build shows the real error."""
         assert self.embedder is not None
         dims = self._embedder_dims()
         try:
             vectors = await self.embedder.embed(batch, kind=kind)
+        except (BudgetExceeded, PriceUnknown, ReadOnlyWorkspace):
+            raise
         except Exception as exc:
             # Only the exception type: its text may contain an endpoint URL or a key.
             raise KbIndexError(
@@ -756,7 +761,7 @@ class LanceRetriever:
         return out
 
     async def _embed_partial(
-        self, texts: list[str], kind: str
+        self, texts: list[str], kind: str, *, strict_embed: bool = False
     ) -> tuple[list[list[float] | None], KbIndexError | None]:
         """The vectors of ``texts`` batch by batch, stopping at the first failing batch (no point in
         sending the rest to a model that just failed): ``None`` for that batch and every later text,
@@ -770,18 +775,31 @@ class LanceRetriever:
                 self._embed_down_until = time.monotonic() + EMBED_COOLDOWN_S
                 out.extend([None] * (len(texts) - start))
                 return out, exc
+            except (BudgetExceeded, PriceUnknown) as exc:
+                if strict_embed or (isinstance(exc, BudgetExceeded) and in_durable_job()):
+                    raise
+                reason = "budget_exceeded" if isinstance(exc, BudgetExceeded) else "price_unknown"
+                out.extend([None] * (len(texts) - start))
+                return out, KbIndexError(
+                    "the embedding request was refused",
+                    details={"model_id": self.embedder.model_id, "error": type(exc).__name__, "reason": reason},
+                )
         if texts:
             self._embed_down_until = 0.0
         return out, None
 
     # --- indexing -----------------------------------------------------------------------------
-    async def sync(self, sources: list[SourceFile], *, rebuild: bool = False) -> SyncReport:
+    async def sync(
+        self, sources: list[SourceFile], *, rebuild: bool = False, strict_embed: bool = False
+    ) -> SyncReport:
         """Make the index reflect ``sources`` (all files of the layer): ingest new / changed files
         (by SHA-256), drop removed ones, rebuild everything when the configuration changed or
         ``rebuild`` is set. Files that cannot be ingested — for *any* reason — are reported in
         ``failed`` and skipped until their content changes. When the embedding model fails, the files
         are indexed without vectors (``vectors_pending``, ``embed_failed``; module docstring) and a
-        later sync adds them without reading the files again. Raises :class:`KbIndexError` if storage
+        later sync adds them without reading the files again. Background syncs treat budget / price
+        refusals the same way; ``strict_embed=True`` (an explicit refresh) raises them before the commit.
+        Raises :class:`KbIndexError` if storage
         fails (the previous index stays usable), :class:`KbEmbedderMissing` when the index has vectors
         but no embedder was given (pass ``rebuild=True`` to rebuild it without vectors). Blocking
         work (ingestion, LanceDB writes) runs in worker threads."""
@@ -800,11 +818,13 @@ class LanceRetriever:
             ) from exc
         try:
             self._check_open()
-            return await self._sync_locked(sources, rebuild=rebuild)
+            return await self._sync_locked(sources, rebuild=rebuild, strict_embed=strict_embed)
         finally:
             lock.release()
 
-    async def _sync_locked(self, sources: list[SourceFile], *, rebuild: bool) -> SyncReport:
+    async def _sync_locked(
+        self, sources: list[SourceFile], *, rebuild: bool, strict_embed: bool = False
+    ) -> SyncReport:
         meta = await asyncio.to_thread(self.read_meta)
         if not rebuild and (missing := self.embedder_missing(meta)) is not None:
             raise KbEmbedderMissing(
@@ -973,7 +993,7 @@ class LanceRetriever:
         if self.embedder is not None and (rows or catch_up):
             texts = [c.search_text for c in chunks_all]
             texts.extend(str(r.get("search_text") or "") for rel in catch_up for r in stored[rel])
-            vectors, embed_error = await self._embed_partial(texts, "document")
+            vectors, embed_error = await self._embed_partial(texts, "document", strict_embed=strict_embed)
             missing: set[str] = set()
             for row, vec in zip(rows, vectors, strict=False):
                 row["vector"] = vec
@@ -1196,7 +1216,9 @@ class LanceRetriever:
             try:
                 vec = (await self._embed([query], "query"))[0]
                 found = await asyncio.to_thread(self._vector_search, table, vec, n, filters)
-            except Exception as exc:  # an unreachable embedder must not break keyword search
+            except Exception as exc:
+                if isinstance(exc, BudgetExceeded) and in_durable_job():
+                    raise
                 log.warning("vector search unavailable for %s (%s); using BM25 only", self.layer.value, exc)
                 if isinstance(exc, KbIndexError):
                     self._embed_down_until = time.monotonic() + EMBED_COOLDOWN_S
@@ -1318,10 +1340,14 @@ def _partly_unreadable_problem(layer: KbLayer, relpath: str, fonts: list[Undecod
 def _embed_failed_problem(layer: KbLayer, model_id: str, count: int, exc: KbIndexError) -> KbProblem:
     """``embed_failed``: never the exception text (it may hold an endpoint or a key), only its type."""
     cause = str(exc.details.get("error") or exc.message)
+    args: dict[str, Any] = {"model_id": model_id, "count": count}
+    reason = exc.details.get("reason")
+    if reason in ("budget_exceeded", "price_unknown"):
+        args["reason"] = reason
     return KbProblem(
         code=KbProblemCode.EMBED_FAILED,
         layer=layer,
-        args={"model_id": model_id, "count": count},
+        args=args,
         message=(
             f"the embedding model {model_id} failed ({cause}); {count} file(s) of the {layer.value} layer "
             "are searchable by keywords only until it answers again"

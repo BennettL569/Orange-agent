@@ -18,13 +18,15 @@ works and ``k = min(5, n - 1)``:
   *other* works (how close the venue's papers are to each other);
 * ``value = clamp(raw / reference, 0, 1)``: 1.0 means "as close to the venue's papers as they are to each other".
 
-**Graceful skip.** :func:`venue_scope_similarity` returns ``None`` (logged at info level, never raised) when no
+**Graceful skip.** :func:`venue_scope_similarity` returns ``None`` (logged at info level) when no
 embedder is routed (checked first: then no request is made at all), in demo mode, when OpenAlex is not enabled
 for the project, when the profile has neither an OpenAlex source nor exemplars, with fewer than
-:data:`MIN_WORKS` reference works, and on any literature or embedder error (offline cache misses included). The
+:data:`MIN_WORKS` reference works, and on literature or embedder errors (offline cache misses included). The
 assessment then runs on the judge's fit alone, as before.
 
-Embedding calls are not metered by the budget (the same as the knowledge base's embeddings).
+Remote embedding calls use the workspace's :class:`~orange_core.budget.RequestMeter`, with the attribution
+of the surrounding assessment step. Unknown prices skip this optional similarity everywhere. Budget exhaustion
+skips it outside a durable job and propagates inside one so the job pauses.
 """
 
 from __future__ import annotations
@@ -41,6 +43,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
 
+from orange_core.budget.meter import in_durable_job
+from orange_core.errors import BudgetExceeded
 from orange_core.literature.sources.openalex import work_from_openalex
 
 if TYPE_CHECKING:
@@ -266,8 +270,7 @@ async def venue_scope_similarity(
     today: date,
     demo: bool = False,
 ) -> ScopeSimilarity | None:
-    """The calibrated similarity of ``point_like`` to the venue's recent papers, or ``None`` when it cannot
-    be computed (module docstring: never raises)."""
+    """The calibrated similarity, or ``None`` after an optional failure; job budget errors propagate."""
     if embedder is None:
         return None  # checked first: no embedder → no request at all
     if demo or literature is None:
@@ -302,6 +305,8 @@ async def venue_scope_similarity(
             window_from=window_from,
             window_to=window_to,
         )
-    except Exception as exc:  # literature, offline cache miss, embedder: the assessment goes on without it
+    except Exception as exc:
+        if isinstance(exc, BudgetExceeded) and in_durable_job():
+            raise
         log.info("scope similarity for %s skipped: %s", profile.id, type(exc).__name__)
         return None

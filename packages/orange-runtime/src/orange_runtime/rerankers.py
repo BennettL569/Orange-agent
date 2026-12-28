@@ -18,8 +18,11 @@ Every request holds a slot of the provider's process-wide request limiter (:mod:
 ``[providers.<id>] max_concurrent`` / ``requests_per_minute``), shared with the chat and embedding models
 of the same provider.
 
-Every failure raises :class:`~orange_core.runtime_api.ModelUnavailable`; the knowledge base then keeps
-its fused order (:meth:`orange_core.kb.service.KnowledgeBase.search`).
+Provider failures raise :class:`~orange_core.runtime_api.ModelUnavailable`; the knowledge base then keeps
+its fused order (:meth:`orange_core.kb.service.KnowledgeBase.search`). With a workspace
+:class:`~orange_core.budget.RequestMeter`, every remote request is checked before entering the limiter and
+charged. Optional callers continue without reranking on unknown prices everywhere and on budget exhaustion
+outside durable jobs; a durable job receives ``BudgetExceeded``. Local and self-hosted models are free.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ import math
 from typing import Any
 
 import httpx
+from orange_core.budget import RequestMeter
 from orange_core.runtime_api import (
     ApiProtocol,
     ModelRef,
@@ -36,8 +40,10 @@ from orange_core.runtime_api import (
     ResolvedProvider,
 )
 from orange_core.secrets import redact
+from pydantic_ai.usage import RequestUsage
 
 from orange_runtime.limits import ProviderLimiterRegistry, global_provider_limiters
+from orange_runtime.usage import request_usage_from_json, text_usage
 
 __all__ = ["HttpReranker", "check_rerank_provider"]
 
@@ -58,7 +64,7 @@ class HttpReranker:
     """:class:`~orange_core.runtime_api.Reranker` over ``POST {base_url}/rerank`` (module docstring).
 
     ``transport``: an ``httpx`` transport (tests pass ``httpx.MockTransport``); ``limiters``: per-provider
-    request limiters (default: the process-wide registry)."""
+    request limiters (default: the process-wide registry); ``meter``: optional workspace request meter."""
 
     def __init__(
         self,
@@ -68,6 +74,7 @@ class HttpReranker:
         timeout_s: float = _TIMEOUT_S,
         transport: httpx.AsyncBaseTransport | None = None,
         limiters: ProviderLimiterRegistry | None = None,
+        meter: RequestMeter | None = None,
     ) -> None:
         self.model_ref = model
         self.model_id = model.ref
@@ -75,6 +82,7 @@ class HttpReranker:
         self._timeout_s = timeout_s
         self._transport = transport
         self._limiters = limiters or global_provider_limiters()
+        self._meter = meter
 
     def _endpoint(self) -> tuple[str, dict[str, str], ResolvedProvider]:
         provider = self._resolver.resolve(self.model_ref.provider)
@@ -84,6 +92,36 @@ class HttpReranker:
         if provider.api_key:
             headers["Authorization"] = f"Bearer {provider.api_key}"
         return provider.base_url.rstrip("/") + "/rerank", headers, provider
+
+    def _remote(self) -> bool:
+        meter = self._meter
+        return meter is not None and (meter.catalog is None or not meter.catalog.is_local(self.model_ref.provider))
+
+    async def _check(self) -> None:
+        if self._remote():
+            await self._meter.acheck(self.model_ref)
+
+    async def _charge(
+        self,
+        texts: list[str],
+        reported: RequestUsage | None,
+        served: ModelRef,
+        *,
+        request_id: int | None,
+        failed: bool,
+    ) -> None:
+        if not self._remote():
+            return
+        usage = text_usage(reported, texts, estimate_missing=not failed)
+        if failed and not (usage.input_tokens or usage.output_tokens or usage.cost_usd):
+            return
+        await self._meter.acharge(
+            requested=self.model_ref,
+            served=served,
+            usage=usage,
+            request_id=request_id,
+            failed=failed,
+        )
 
     async def rerank(self, query: str, documents: list[str]) -> list[float]:
         """One relevance score per document (in the order given)."""
@@ -97,6 +135,9 @@ class HttpReranker:
             "documents": documents,
             "top_n": len(documents),
         }
+        texts = [query, *documents]
+        request_id = self._meter.next_request_id() if self._remote() else None
+        await self._check()
         try:
             async with (
                 limiter.slot(),
@@ -110,7 +151,16 @@ class HttpReranker:
                 f"rerank request to {self.model_ref.ref} failed ({type(exc).__name__})",
                 details={"model": self.model_ref.ref, "transient": True},
             ) from exc
+        payload = _payload(response)
+        served_name = (
+            payload.get("model").strip()
+            if isinstance(payload, dict) and isinstance(payload.get("model"), str)
+            else ""
+        )
+        served = ModelRef(provider=self.model_ref.provider, model=served_name or self.model_ref.model)
+        reported = _usage(payload)
         if response.status_code >= 400:
+            await self._charge(texts, reported, served, request_id=request_id, failed=True)
             raise ModelUnavailable(
                 f"rerank request to {self.model_ref.ref} failed (HTTP {response.status_code})",
                 details={
@@ -120,12 +170,35 @@ class HttpReranker:
                     "body": redact(response.text)[:300],
                 },
             )
-        return _scores(self.model_ref, response, len(documents))
+        try:
+            scores = _scores(self.model_ref, payload, len(documents))
+        except ModelUnavailable:
+            await self._charge(texts, reported, served, request_id=request_id, failed=True)
+            raise
+        await self._charge(texts, reported, served, request_id=request_id, failed=False)
+        return scores
 
 
-def _scores(ref: ModelRef, response: httpx.Response, n: int) -> list[float]:
+def _payload(response: httpx.Response) -> Any:
     try:
-        payload: Any = response.json()
+        return response.json()
+    except ValueError:
+        return None
+
+
+def _usage(payload: Any) -> RequestUsage | None:
+    if not isinstance(payload, dict):
+        return None
+    usage = request_usage_from_json(payload.get("usage"))
+    meta = payload.get("meta")
+    meta_usage = request_usage_from_json(meta.get("tokens")) if isinstance(meta, dict) else None
+    if usage is not None and (usage.input_tokens or usage.output_tokens or usage.cost is not None):
+        return usage
+    return meta_usage or usage
+
+
+def _scores(ref: ModelRef, payload: Any, n: int) -> list[float]:
+    try:
         results = payload["results"] if isinstance(payload, dict) else payload
         scores = [-math.inf] * n
         seen = 0

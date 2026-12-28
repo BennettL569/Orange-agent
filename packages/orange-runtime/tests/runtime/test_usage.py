@@ -23,7 +23,7 @@ from orange_core.runtime_api import (
 from orange_runtime.limits import ProviderLimiterRegistry
 from orange_runtime.runtime import OUTPUT_TOOL, PydanticAIRuntime
 from orange_runtime.testing import FakeResolver
-from orange_runtime.usage import estimate_tokens, request_usage
+from orange_runtime.usage import estimate_tokens, request_usage, request_usage_from_json, text_usage
 from pydantic import BaseModel
 from pydantic_ai import ModelHTTPError, ModelInvalidResponseError
 from pydantic_ai.messages import (
@@ -216,3 +216,26 @@ async def test_an_error_of_a_nested_call_is_not_charged_twice() -> None:
     with pytest.raises(OutputValidationFailed) as error:
         await rt.run(call(tools=[ToolSpec(name="nested", description="Nested.", func=nested)]))
     assert error.value.details["usage"]["input_tokens"] == 300  # three requests of this call
+
+
+@pytest.mark.parametrize(
+    ("raw", "tokens"),
+    [
+        ({"total_tokens": 19}, 19),
+        ({"input_tokens": None, "prompt_tokens": 40}, 40),
+        ({"input_tokens": "bad", "total_tokens": 22}, 22),
+        ({"input_tokens": True, "prompt_tokens": 23}, 23),
+    ],
+)
+def test_json_usage_accepts_valid_non_boolean_token_counts(raw: dict[str, Any], tokens: int) -> None:
+    usage = request_usage_from_json(raw)
+    assert usage is not None and usage.input_tokens == tokens
+
+
+@pytest.mark.parametrize("cost", [True, False, float("nan"), float("inf"), "1.0"])
+def test_json_usage_rejects_malformed_cost_and_estimates_bad_counts(cost: Any) -> None:
+    usage = request_usage_from_json({"prompt_tokens": "bad", "cost": cost})
+    assert usage is not None and usage.input_tokens == 0 and usage.cost is None
+    estimated = text_usage(usage, ["paid text"])
+    assert estimated.estimated and estimated.input_tokens == estimate_tokens(["paid text"])
+    assert estimated.cost_usd is None

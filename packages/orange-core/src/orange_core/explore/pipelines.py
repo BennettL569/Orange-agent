@@ -34,6 +34,7 @@ from pydantic import BaseModel
 from rapidfuzz import fuzz
 
 from orange_core.budget.events import LiteratureUseData
+from orange_core.budget.meter import in_durable_job, request_metering
 from orange_core.errors import BudgetExceeded, OrangeError, PriceUnknown
 from orange_core.events import Actor, Event, NewEvent
 from orange_core.explore import events as xev
@@ -1281,15 +1282,22 @@ def _round_context(s: ExploreServices) -> dict[str, Any]:
     }
 
 
-async def _round_context_and_knowledge(s: ExploreServices) -> dict[str, Any]:
+async def _round_context_and_knowledge(
+    s: ExploreServices, metering: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """:func:`_round_context` plus the knowledge-base passages for the direction (``"knowledge"``).
 
     One durable step, not two: the knowledge base used to be absent in every server, so a run recorded
     then has no separate knowledge step, and adding one would shift the step sequence it replays.
     A context recorded without ``"knowledge"`` reads as ``"none"``."""
-    context = _round_context(s)
-    context["knowledge"] = await _kb_snippets(s, context["direction"])
-    return context
+    usage = metering or {}
+    attribution = s.attribution(
+        "embedder", stage=str(usage.get("stage") or "explore"), job_id=usage.get("job_id")
+    )
+    with request_metering(attribution, idem=usage.get("idem")):
+        context = _round_context(s)
+        context["knowledge"] = await _kb_snippets(s, context["direction"])
+        return context
 
 
 async def _kb_snippets(s: ExploreServices, text: str) -> str:
@@ -1297,7 +1305,9 @@ async def _kb_snippets(s: ExploreServices, text: str) -> str:
         return "none"
     try:
         hits = await s.kb.search(text[:500], k=4)
-    except Exception as exc:  # the knowledge base is optional context
+    except Exception as exc:
+        if isinstance(exc, BudgetExceeded) and in_durable_job():
+            raise
         log.warning("knowledge-base search failed: %s", exc)
         return "none"
     lines = [f"- {h.title or h.doc_id}: {' '.join(h.text.split())[:300]}" for h in hits]
@@ -2057,7 +2067,7 @@ async def _assess_venue(s: ExploreServices, payload: dict[str, Any]) -> dict[str
     # mode, offline without a cached answer, …; computed inside this step, so the step sequence is unchanged).
     # Its OpenAlex requests are counted like every other lookup (``budget.literature_used``, stage
     # ``venue_assess``; M0 P1-4 cost baseline).
-    with count_literature_calls() as calls:
+    with count_literature_calls() as calls, request_metering(attribution, idem=payload.get("idem")):
         similarity = await venue_scope_similarity(
             profile,
             payload["point"],
@@ -4117,7 +4127,16 @@ async def _explore_generate(
     tag = f"r{rnd}"
 
     await run.progress(tag, "context")
-    context = await run.step(f"{tag}:context", _round_context_and_knowledge, s)
+    context = await run.step(
+        f"{tag}:context",
+        _round_context_and_knowledge,
+        s,
+        {
+            "job_id": run.job_id if run.has_job else None,
+            "stage": "explore",
+            "idem": run.idem(f"{tag}:context"),
+        },
+    )
     knowledge = str(context.get("knowledge") or "none")
     known = context["known"][-KNOWN_POINTS_IN_CONTEXT:]
     negative = context["negative"][-KNOWN_POINTS_IN_CONTEXT:]

@@ -275,8 +275,19 @@ module; it is the source of truth). Key rules:
   Question options are plain text and never carry numbering prefixes ("1. …"); clients number them.
 * `usage` is always filled (zeros allowed for fakes); `cost_usd=None` when the price is unknown.
 * Budget enforcement and ledger writes are done by `orange_core.budget.MeteredRuntime`, a
-  decorator around any runtime. Chat uses `RequestMeter`. Both check configured remote model prices,
-  including fallbacks, before sending requests. See [provider prices](MODEL-RUNTIME.md#provider-prices-and-relays).
+  decorator around any runtime. Chat uses `RequestMeter`; remote embedding and reranking batches use it
+  too, with job / point attribution supplied by their surrounding durable step and charge idempotency
+  keys when that step has an idem. Local and self-hosted models bypass these meters. All paths check
+  configured remote model prices, including fallbacks, before sending requests and before taking a
+  provider-limiter slot. Request numbers belong to the `request_metering` scope; a re-executed paid
+  request uses the next unused `attempt_idem` key. A recorded durable step neither resends nor
+  recharges embedding / reranking requests on replay. Price or provider changes rebuild the live KB's
+  meters and propagate them to cached retrievers and session views. Background refreshes run with an
+  isolated context and charge the workspace at stage `kb`. Unknown prices leave optional semantic
+  operations unavailable; budget exhaustion propagates in a durable job, while non-job searches keep
+  keyword results without reranking. Non-explicit indexing commits keyword rows with pending vectors
+  and a localized reason; explicit refreshes show the refusal. See
+  [provider prices](MODEL-RUNTIME.md#provider-prices-and-relays).
 * Role → model resolution happens **before** the call (`orange_core.models.routing`); the
   runtime receives concrete `ModelRef`s and resolves credentials through `ProviderResolver`.
 * `orange_core.agent_context.AgentContextRuntime` (inside `MeteredRuntime`, built by `build_services`) adds

@@ -40,6 +40,8 @@
   "kb.problem.builtin_unverified": "The built-in knowledge file {path} could not be verified against Orange's checksums.",
   "kb.problem.hidden_text_removed": "{path} contains text a reader cannot see ({pieces, plural, one {# piece} other {# pieces}} on page(s) {pages}: {reasons}). Orange indexed only the visible text; hidden text in a PDF can be an attempt to steer an AI, so check where this file came from.",
   "kb.problem.embed_failed": "The embedding model {model_id} did not answer, so {count, plural, one {# file} other {# files}} ({layer}) can be found by keywords only for now. Orange retries automatically and adds the missing vectors without reading the files again.",
+  "kb.problem.embed_failed_price_unknown": "The price of embedding model {model_id} is not configured, so {count, plural, one {# file} other {# files}} ({layer}) can be found by keywords only for now. Orange retries automatically and adds the missing vectors without reading the files again.",
+  "kb.problem.embed_failed_budget_exceeded": "The budget is used up, so {count, plural, one {# file} other {# files}} ({layer}) can be found by keywords only without new vectors from {model_id} for now. Orange retries automatically and adds the missing vectors without reading the files again.",
   "kb.ingest.reason.encrypted": "the PDF is password-protected",
   "kb.ingest.reason.invalid_pdf": "the PDF file is damaged or not a PDF",
   "kb.ingest.reason.not_utf8": "the file is not UTF-8 text",
