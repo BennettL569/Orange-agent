@@ -675,3 +675,43 @@ async def test_request_meter_checks_the_project_budget_and_read_only(workspace: 
     ref = ModelRef.parse("x:unknown-model")
     event = await meter.acharge(requested=ref, served=ref, usage=Usage(requests=1))
     assert event.data["cost_usd"] is None and "params" not in event.data
+
+
+async def test_durable_request_attempts_are_selected_and_charged_atomically(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from orange_core.budget import RequestMeter, request_metering
+
+    original = workspace.events.get_by_idem
+
+    def slow_lookup(idem: str) -> Any:
+        time.sleep(0.02)
+        return original(idem)
+
+    monkeypatch.setattr(workspace.events, "get_by_idem", slow_lookup)
+    attribution = CallAttribution(role="embedder", workspace_id=workspace.id, stage="explore")
+    meter = RequestMeter(
+        workspace,
+        attribution=attribution,
+        prompt_ref=None,
+        catalog=ModelCatalog({}),
+    )
+    requested = ModelRef.parse("x:embed")
+
+    async def charge() -> Any:
+        with request_metering(attribution, idem="J0001:step"):
+            return await meter.acharge(
+                requested=requested,
+                served=requested,
+                usage=Usage(requests=1, input_tokens=10),
+                request_id=0,
+            )
+
+    await asyncio.gather(*(charge() for _ in range(6)))
+    entries = charges(workspace)
+    base = "budget.charged:J0001:step:embedder:x:embed:0"
+    assert len(entries) == 6
+    assert {event.idem for event in entries} == {attempt_idem(base, n) for n in range(6)}
+    assert sorted(event.data.get("attempt", 0) for event in entries) == list(range(6))

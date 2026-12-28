@@ -274,20 +274,25 @@ module; it is the source of truth). Key rules:
   pipeline creates the question in a step and waits with `ctx.wait_for_answer` (`DBOS.recv`), §6.
   Question options are plain text and never carry numbering prefixes ("1. …"); clients number them.
 * `usage` is always filled (zeros allowed for fakes); `cost_usd=None` when the price is unknown.
+  An answer whose usage is missing or incomplete keeps its vectors, and its input tokens are estimated.
 * Budget enforcement and ledger writes are done by `orange_core.budget.MeteredRuntime`, a
   decorator around any runtime. Chat uses `RequestMeter`; remote embedding and reranking batches use it
   too, with job / point attribution supplied by their surrounding durable step and charge idempotency
   keys when that step has an idem. Local and self-hosted models bypass these meters. All paths check
   configured remote model prices, including fallbacks, before sending requests and before taking a
-  provider-limiter slot. Request numbers belong to the `request_metering` scope; a re-executed paid
-  request uses the next unused `attempt_idem` key. A recorded durable step neither resends nor
-  recharges embedding / reranking requests on replay. Price or provider changes rebuild the live KB's
-  meters and propagate them to cached retrievers and session views. Background refreshes run with an
-  isolated context and charge the workspace at stage `kb`. Unknown prices leave optional semantic
-  operations unavailable; budget exhaustion propagates in a durable job, while non-job searches keep
-  keyword results without reranking. Non-explicit indexing commits keyword rows with pending vectors
-  and a localized reason; explicit refreshes show the refusal. See
-  [provider prices](MODEL-RUNTIME.md#provider-prices-and-relays).
+  provider-limiter slot. An unpriced served alias is priced by the requested model even when its answer
+  reports zero cost. Request numbers belong to the `request_metering` scope; a re-executed paid request
+  uses the next unused `attempt_idem` key, selected and appended in one workspace transaction. A recorded
+  durable step neither resends nor recharges embedding / reranking requests on replay. Price or provider
+  changes rebuild the live KB's meters and propagate them to cached retrievers and session views.
+  Background refreshes run with an isolated context and charge the workspace at stage `kb`. Unknown prices
+  leave optional semantic operations unavailable; budget exhaustion propagates in a durable job, while
+  non-job searches keep keyword results without reranking. Non-explicit indexing commits every successful
+  vector batch and marks incomplete documents `vectors_pending` with a localized reason; catch-up submits
+  only rows still missing vectors. A failed explicit refresh preserves that retry, and session reads
+  schedule due catch-up without waiting; catch-up itself never touches the idle marker. Explicit refreshes
+  show the refusal. Venue assessment records completed literature requests in `finally`, including when an
+  embedding budget pause propagates. See [provider prices](MODEL-RUNTIME.md#provider-prices-and-relays).
 * Role → model resolution happens **before** the call (`orange_core.models.routing`); the
   runtime receives concrete `ModelRef`s and resolves credentials through `ProviderResolver`.
 * `orange_core.agent_context.AgentContextRuntime` (inside `MeteredRuntime`, built by `build_services`) adds
@@ -507,8 +512,8 @@ inside `data` survive (the payload schemas accept both).
 | POST `…/papers/{pid}/review`, GET `…/papers/{pid}/reviews`, GET `…/papers/{pid}/reviews/{round\|latest}`, POST `…/papers/{pid}/review/accept`, GET/POST `…/papers:review-external` | start the `review` job `{rounds?, revise?, engine?, timeout_s?, budget?}` (202; refusals: 404, `papers.invalid_transition`, `papers.review_running`); the pre-submission self-check rounds / one round with its Markdown and response; accept the latest round's open blockers (all, or the ticked `items`) or waive the self-check `{reason, items?}`; the external-review preflight (GET: `{models, needs_confirmation, remote_fallbacks, warning, default_dir}`) and review someone else's manuscript (POST `{path \| name + content_base64, out?, confirm_remote?}`, exactly one source; an upload ≤ 10 MiB is validated, kept in a private temp folder outside every workspace and deleted after the review; 409 `papers.external_review_remote` unless every reviewer is local or the run is confirmed; results only under `~/.orange/reviews/external/` or `out`; the response carries `items`) (`docs/dev/WRITING.md` part 3) |
 | GET/POST `/kb`, GET/POST `/skills` | knowledge packs and skills by layer; POST `/kb` `{path, scope, workspace?, kind: auto\|pack\|files, subdir?, overwrite?, replace?}` adds a pack or Markdown / text / PDF files and folders, indexed in the background when a workspace is given (`indexing: true`) |
 | GET `/skills/overrides?workspace=`, POST `/skills/{name}/override`, GET `/skills/{name}/diff`, POST `/skills/{name}/keep`, GET `/skills/{name}/scripts`, POST/DELETE `/skills/{name}/confirm` | builtin-skill override lifecycle (plan §5.8, §5.17 item 9; `orange_core.skills.manage`): list the copies whose builtin changed or was removed `{items}` / copy a builtin into a writable layer `{scope, workspace?, overwrite?}` (201; 409 `skills.exists`) / the copy→builtin and builtin-as-copied→builtin diffs (untrusted text) / keep my copy (re-points its source at the builtin now; 409 `skills.builtin_removed`) / the script files + strict hash for informed consent / record consent `{scope, workspace?, expected_sha256?}` (409 `skills.changed` when the files changed since) or withdraw it `{revoked}`. Without `scope`, the nearest writable layer with the skill is used (project when a workspace has one, else user; 404 `skills.not_found`). Scripts are never run automatically |
-| GET `/kb/status?workspace=&locale=` | index health per layer (files, passages, failures, hidden text, rebuild reasons), the embedder / reranker wiring (`state`: `unset`, `ready`, `pending`, `unusable` with a `reason`), `watch`, the running / last background refresh |
-| POST `/kb/refresh` | `{workspace?, rebuild?, wait?, locale?}`: index changed files now (`rebuild`: from scratch); `wait` returns the report, else 202 while it runs in the background (behind a refresh already running) |
+| GET `/kb/status?workspace=&locale=` | index health per layer (files, passages, failures, hidden text, rebuild reasons), the embedder / reranker wiring (`state`: `unset`, `ready`, `pending`, `unusable` with a `reason`; embedder `reason_message` is localized), `watch`, the running / last background refresh. Pending probes refused for `price_unknown` / `budget_exceeded` keep that reason without a five-minute cooldown |
+| POST `/kb/refresh` | `{workspace?, rebuild?, wait?, locale?}`: index changed files now (`rebuild`: from scratch); a workspace with a pending vector size first retries its probe strictly and returns a localized price / budget refusal; `wait` returns the report, else 202 while indexing runs in the background (behind a refresh already running) |
 | GET `/workspaces/{ws}/cache`, POST `…/cache/move` | cache location `{location, path, size_bytes, storage_warnings}` / move it `{to: home|workspace}` (maintenance, below) |
 | GET `/workspaces/{ws}/history?limit=&skip=`, GET `…/history/{version}`, POST `…/history/{version}/rollback` | saved versions `{status: ok|no_repo|unavailable, items: [{commit, short, at, subject, author_name, by_orange, reasons}], has_more, hide_git, auto_commit}` / rollback preview (`changed_files`, `blockers`, `can_rollback`; changes nothing) / roll back `{confirm: true}` (maintenance, below) |
 | GET `/doctor` | health checks (with `?workspace=`: also `schema` and `cache`); `tex` reports the engine a paper build would use (`orange_core.papers.engine.engine_report`, reused for 60 s): `info` when TeX Live or the TeX Live Docker image builds, `warn` with a hint when nothing does; `tex_biber` / `tex_tectonic` when biber does not start / Tectonic is installed (its builds are refused); `skill_overrides` warns when a copied builtin changed or was removed in this Orange version (user layer machine-wide, project layer per workspace) |

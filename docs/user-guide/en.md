@@ -586,13 +586,17 @@ knowledge base starts using it within a few seconds (and re-indexes, as for any 
 - Orange asks the embedding model once for the size of its vectors and remembers it. To set it
   yourself: `orange config set kb.embedding_dimensions 1024`. Models that can shorten their vectors
   (such as `text-embedding-3-*` or Qwen3-Embedding) are asked for that size with
-  `orange config set kb.request_dimensions true`.
+  `orange config set kb.request_dimensions true`. If an unknown price or an exhausted budget prevents
+  the probe, `orange kb status` says which; `orange kb refresh` retries it and shows the error.
 - Changing the embedding model rebuilds the index in the background; until that is done, search
   uses keywords.
 - If the embedding model stops answering (offline, out of credit, too many requests), new and changed
-  files are still indexed and found by their words at once. Orange adds their vectors later by itself,
-  without reading the files again: it tries after 30 seconds, then waits twice as long after each
-  failure, up to an hour. `orange kb status` shows how many files are waiting and when the next try is;
+  files are still indexed and found by their words at once. Every successful batch is kept, and later
+  retries embed only the passages still missing a vector, without reading the files again: Orange tries
+  after 30 seconds, then waits twice as long after each failure, up to an hour (five minutes when only a
+  price or budget is missing). A failed manual refresh
+  leaves the automatic retry in place. Chat attachments recover after a later search, without making
+  that search wait. `orange kb status` shows how many files are waiting and when the next try is;
   `orange kb refresh` tries now.
 - Only embedding models can be set for `embedder`, only reranking models for `reranker`, and neither
   for a chat role: Orange refuses a model its catalog knows as another kind (a name it does not know,
@@ -1247,8 +1251,9 @@ blocks the request before spending tokens. Set the missing price in Settings →
 or with `orange provider price` (section 4.1). Older ledger entries with unknown prices stay unknown.
 Remote embedding and reranking requests, including vector-size probes, are checked and charged per batch
 under the roles `embedder` and `reranker`, with their job and research point when they belong to one.
-The ledger uses the reported input tokens, or an estimate marked as estimated when the service omits
-them. Local and self-hosted models are free. An unknown price makes optional semantic search and
+The ledger uses the reported input tokens, or an estimate marked as estimated when they are missing. If the server answers under an unpriced model name, the
+requested model's price applies even when the answer reports zero cost. Local and self-hosted models
+are free. An unknown price makes optional semantic search and
 reranking continue without vectors or reranking. A used-up budget does the same outside durable jobs;
 inside one it pauses the job instead of recording degraded results. Background indexing still writes
 the keyword rows, reports why vectors are pending, and adds them later without ingesting the files again.
@@ -1309,7 +1314,8 @@ with `orange config set budget.verify_cost_target 3` or in the web settings (Bud
 same numbers in a compact table.
 
 Literature requests are counted for every job and every point: each request sent to a service,
-retries included. Answers from Orange's own cache cost nothing and are counted separately. Lookups
+retries included. Venue lookups already completed remain counted if the following embedding request
+pauses the job for budget. Answers from Orange's own cache cost nothing and are counted separately. Lookups
 outside a job (in the chat, or `orange api test`) are not part of the report. Workspaces that ran
 explorations before this version have no literature counts for those runs (the report says so).
 

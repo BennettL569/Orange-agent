@@ -27,7 +27,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Body, Query
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
-from orange_core.errors import ValidationFailed
+from orange_core.errors import BudgetExceeded, PriceUnknown, ValidationFailed
 from pydantic import BaseModel, Field
 
 from orange_server.routes import ActorDep, LocalPath, StateDep, items
@@ -213,21 +213,43 @@ async def kb_status(
 
     if workspace:
         ow = await run_in_threadpool(state.workspaces.get, workspace)
-        out.update(wiring_json(await run_in_threadpool(wiring_for, ow, state)))
+        out.update(wiring_json(await run_in_threadpool(wiring_for, ow, state), loc))
     else:
-        out.update(wiring_json(await run_in_threadpool(home_wiring, state)))
+        out.update(wiring_json(await run_in_threadpool(home_wiring, state), loc))
     return out
 
 
 @router.post("/kb/refresh", responses={202: {"description": "Refresh started in the background"}})
 async def kb_refresh(state: StateDep, actor: ActorDep, body: Annotated[RefreshRequest, Body()]) -> Any:
     loc = body.locale or state.app_config.locale.ui_locale
-    kb = await run_in_threadpool(_knowledge_base, state, body.workspace)
+    try:
+        if body.workspace:
+            from orange_server.knowledge import refresh_workspace
+
+            ow = await run_in_threadpool(state.workspaces.get, body.workspace)
+            report = await refresh_workspace(
+                ow,
+                state,
+                rebuild=body.rebuild,
+                wait_s=None if body.wait else 0,
+                actor=actor,
+            )
+        else:
+            kb = await run_in_threadpool(_knowledge_base, state, None)
+            report = await kb.refresh_now(rebuild=body.rebuild, actor=actor)
+    except (BudgetExceeded, PriceUnknown) as exc:
+        from orange_core.i18n import error_message
+
+        from orange_server.errors import error_response
+
+        return error_response(
+            exc.http_status,
+            exc.code,
+            error_message(exc.code, loc, **exc.details),
+            exc.details,
+        )
     if body.wait or not body.workspace:
-        # one refresh at a time per knowledge base (after the watcher's, if one is running)
-        report = await kb.refresh_now(rebuild=body.rebuild, actor=actor)
         return _report_json(report, loc)
-    await kb.refresh_now(rebuild=body.rebuild, wait_s=0, actor=actor)
     return JSONResponse({"started": True}, status_code=202)
 
 

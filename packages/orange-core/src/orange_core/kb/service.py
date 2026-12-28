@@ -38,9 +38,11 @@ nearest enclosing pack) and loose Markdown / text / PDF files. Hidden files and 
 * **Back-off.** Layers are refreshed independently. A layer whose refresh failed is not retried for the
   same folder state before :data:`REFRESH_RETRY_MIN_S` seconds, doubling with every failure up to
   :data:`REFRESH_RETRY_MAX_S` (a change in the folder is retried at once). When the embedding model
-  fails, the files are indexed without vectors (keyword-searchable) and adding their vectors is retried
-  on the same schedule (:attr:`KnowledgeBase.next_retry_at`). Search and grep never wait for a layer that
+  fails, the files are indexed with any missing vectors (keyword-searchable) and adding their vectors is
+  retried on the same schedule (:attr:`KnowledgeBase.next_retry_at`). Search and grep never wait for a layer that
   is backing off, nor for such a vector retry; :meth:`KnowledgeBase.refresh_now` ignores the back-off.
+  A failed strict refresh leaves an existing vector retry in place, and a session read schedules its due
+  vector retry without waiting; the retry itself never touches the session's idle marker.
 
 With a workspace, mutations are recorded as ``kb.*`` events (:mod:`orange_core.kb.events`) and
 ``.orange/kb.lock.json`` (:mod:`orange_core.kb.lock`) is kept up to date. A read-only workspace
@@ -1017,6 +1019,8 @@ class KnowledgeBase:
         for layer, fingerprint in stale.items():
             previous = self._retries.get(layer)
             if layer in errors:  # not recorded as done: retried for this folder state after a back-off
+                if previous is not None and previous.kind == "vectors" and previous.fingerprint == fingerprint:
+                    continue  # a failed strict refresh must not disable pending-vector recovery
                 attempts = 1
                 if previous is not None and previous.kind == "failed" and previous.fingerprint == fingerprint:
                     attempts = previous.attempts + 1
@@ -1136,6 +1140,8 @@ class KnowledgeBase:
     async def _before_read(self) -> None:
         if self.auto_refresh:
             await self.refresh_if_needed(wait_s=AUTO_REFRESH_WAIT_S, retries=False)
+            if self._session_id is not None:
+                await self.refresh_if_needed(wait_s=0)
         if self._session_id is not None and self.workspace is not None:
             await asyncio.to_thread(touch_session, self.workspace, self._session_id)
 

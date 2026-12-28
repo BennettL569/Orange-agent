@@ -18,6 +18,7 @@ import pytest
 from orange_core.config import ModelPrice, ProviderConfig
 from orange_core.errors import PriceUnknown
 from orange_core.events import Actor
+from orange_core.i18n import error_message, t
 from orange_core.kb.session import MAX_SESSION_FILE_BYTES
 from orange_runtime.embeddings import HashEmbeddingModel, PydanticAIEmbedder
 from orange_runtime.testing import FakeResolver
@@ -268,6 +269,58 @@ def test_a_price_or_budget_refused_probe_is_not_cached_for_five_minutes(
     asyncio.run(knowledge.watch_once(ow, state))
     embedder = _status(api, ws_id)["embedder"]
     assert embedder["state"] == "ready" and embedder["dimensions"] == 16
+
+
+@pytest.mark.parametrize("refusal", ["price", "budget"])
+def test_refused_probe_status_and_explicit_refresh_explain_the_reason(
+    api: Any, ws_id: str, ow: Any, state: Any, refusal: str
+) -> None:
+    prices = {"qwen3-embedding": ModelPrice(input=2, output=0)}
+    _provider(state, prices={} if refusal == "price" else prices)
+    _offline_models(state, dims=16)
+    if refusal == "budget":
+        _save(ow, budget={"project_limit": 0})
+    _route(api, ws_id, embedder="vllm:qwen3-embedding")
+    asyncio.run(knowledge.watch_once(ow, state))
+    reason = "price_unknown" if refusal == "price" else "budget_exceeded"
+
+    for locale in ("en", "zh-CN"):
+        status = api.get("/api/kb/status", params={"workspace": ws_id, "locale": locale}).json()
+        embedder = status["embedder"]
+        assert embedder["state"] == "pending" and embedder["reason"] == reason
+        assert embedder["reason_message"] == t(f"cli.kb.reason.{reason}", locale)
+        refreshed = api.post(
+            "/api/kb/refresh",
+            {"workspace": ws_id, "wait": True, "locale": locale},
+        )
+        assert refreshed.status_code == (422 if refusal == "price" else 402), refreshed.text
+        error = refreshed.json()["error"]
+        assert error["message"] == error_message(error["code"], locale, **error["details"])
+    assert not ow.__dict__.get("_kb_probe_failed")
+
+    if refusal == "price":
+        _provider(state, prices=prices)
+    else:
+        _save(ow, budget={"project_limit": 1})
+    refreshed = api.post("/api/kb/refresh", {"workspace": ws_id, "wait": True})
+    assert refreshed.status_code == 200, refreshed.text
+    assert _status(api, ws_id)["embedder"]["state"] == "ready"
+
+
+def test_an_explicit_refresh_indexes_by_keywords_when_the_embedding_service_is_unreachable(
+    api: Any, ws_id: str, ow: Any, state: Any
+) -> None:
+    async def probe(ref: Any) -> int:
+        raise ConnectionError("offline")
+
+    state.extras["kb_probe"] = probe
+    _route(api, ws_id, embedder="vllm:qwen3-embedding")
+    (ow.workspace.paths.knowledge / "shell.md").write_text("Shell elements for thin plates.\n", encoding="utf-8")
+    refreshed = api.post("/api/kb/refresh", {"workspace": ws_id, "wait": True})
+    assert refreshed.status_code == 200, refreshed.text
+    embedder = _status(api, ws_id)["embedder"]
+    assert (embedder["state"], embedder["reason"]) == ("unusable", "probe_failed")
+    assert asyncio.run(ow.kb.current().search("thin plates"))
 
 
 # --- Orange's own local models (optional components) -----------------------------------------------

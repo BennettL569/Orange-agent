@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from orange_core.errors import NotFoundError, ValidationFailed
+from orange_core.errors import NotFoundError, PriceUnknown, ValidationFailed
 from orange_core.kb import service as service_mod
 from orange_core.kb.errors import KbIndexError, KbNoWorkspace
 from orange_core.kb.ingest import load_source, read_pdf
@@ -301,6 +301,38 @@ async def test_search_does_not_wait_for_a_vector_retry(
     await asyncio.wait_for(task, timeout=10)
 
 
+async def test_failed_manual_refresh_preserves_the_pending_vector_retry(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = workspace.paths.knowledge
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "a.md").write_text("# A\n\nalpha beta\n", encoding="utf-8")
+    clock = _Clock(monkeypatch)
+    emb = _FlakyEmbedder()
+    real_embed = HashEmbedder.embed
+
+    async def refused(self: HashEmbedder, texts: list[str], *, kind: str = "document") -> list[list[float]]:
+        if emb.down:
+            raise PriceUnknown("embedding price is unknown")
+        return await real_embed(self, texts, kind=kind)
+
+    emb.embed = refused.__get__(emb)  # type: ignore[method-assign]
+    kb = KnowledgeBase(workspace, embedder=emb, fts_backend="python", auto_refresh=True)
+    first = await kb.refresh_if_needed()
+    assert first is not None and first.layers[0].vectors_pending == ["a.md"]
+    assert kb._retries[KbLayer.PROJECT].kind == "vectors"
+
+    with pytest.raises(PriceUnknown):
+        await kb.refresh_now()
+    assert kb._retries[KbLayer.PROJECT].kind == "vectors"
+
+    emb.down = False
+    clock.advance(REFRESH_RETRY_MIN_S + 1)
+    report = await kb.refresh_if_needed()
+    assert report is not None and report.layers[0].vectors_pending == []
+    assert report.layers[0].vectors_added == ["a.md"]
+
+
 async def test_refresh_now_queues_behind_a_running_refresh(
     workspace: Workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -453,6 +485,35 @@ async def test_a_session_view_searches_its_attachments_too(workspace: Workspace)
     remove_attachment(workspace, "thread-1", "draft.md")
     assert [h.layer for h in await view.search("meshing", k=2)] == [KbLayer.PROJECT]
     assert drop_session(workspace, "thread-1") and not session_root(workspace, "thread-1").exists()
+
+
+async def test_session_search_schedules_pending_vectors_without_waiting(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = _Clock(monkeypatch)
+    emb = _FlakyEmbedder()
+    kb = KnowledgeBase(workspace, embedder=emb, fts_backend="python", auto_refresh=True)
+    add_attachment(workspace, "thread-vectors", "draft.md", b"# Draft\n\nAttached meshing draft.\n")
+    view = kb.with_session("thread-vectors")
+    first = await view.refresh_if_needed(wait_s=None)
+    assert first is not None and first.layers[0].vectors_pending == ["draft.md"]
+    previous = view._refresh_task
+    gate = asyncio.Event()
+    real_embed = HashEmbedder.embed
+
+    async def slow(self: HashEmbedder, texts: list[str], *, kind: str = "document") -> list[list[float]]:
+        await gate.wait()
+        return await real_embed(self, texts, kind=kind)
+
+    emb.embed = slow.__get__(emb)  # type: ignore[method-assign]
+    clock.advance(REFRESH_RETRY_MIN_S + 1)
+    hits = await asyncio.wait_for(view.search("attached", k=1), timeout=5)
+    assert hits and hits[0].matched_by == ["bm25"]
+    task = view._refresh_task
+    assert task is not previous and task is not None and not task.done()
+    gate.set()
+    await asyncio.wait_for(asyncio.shield(task), timeout=10)
+    assert view.retriever(KbLayer.SESSION).status().vectors_pending == 0
 
 
 def test_session_attachments_are_limited(workspace: Workspace) -> None:

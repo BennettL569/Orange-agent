@@ -39,12 +39,12 @@ unless ``rebuild=True``) instead of silently dropping and later re-buying every 
 caches and can always be deleted.
 
 An embedding provider failure (offline, out of credit, rate-limited, a vector size that no longer matches)
-never stops indexing, and background budget / price refusals are handled the same way: the rows of new and
-changed files are written **without vectors** (null in the
-``vector`` column, which vector search skips) and their documents are marked ``vectors_pending``, so they
-are searchable by keywords at once. The next sync that reaches the model adds the missing vectors from the
-stored rows — the files are not read again (:attr:`SyncReport.vectors_added`); the caller decides when to
-retry (:class:`~orange_core.kb.service.KnowledgeBase` backs off). Embedding stops at the first failing
+never stops indexing, and background budget / price refusals are handled the same way: successful batches
+are stored, the remaining rows of new and changed files get null vectors (which vector search skips), and
+their documents are marked ``vectors_pending``, so they are searchable by keywords at once. The next sync
+that reaches the model submits only the stored rows still missing a vector — the files are not read again
+(:attr:`SyncReport.vectors_added`); the caller decides when to retry
+(:class:`~orange_core.kb.service.KnowledgeBase` backs off). Embedding stops at the first failing
 batch, and for :data:`EMBED_COOLDOWN_S` seconds after a failure search uses BM25 alone instead of calling
 the model for every query. Writers serialise on ``chunks_<layer>.lock`` (``filelock``);
 readers never lock (Lance is MVCC).
@@ -331,7 +331,7 @@ class SyncReport(BaseModel):
     """PDFs ingested in this sync without text a reader cannot see: relpath → :class:`KbProblem`
     (``hidden_text_removed``; a possible prompt injection, plan §5.17 item 7)."""
     vectors_added: list[str] = Field(default_factory=list)
-    """Files indexed earlier without vectors whose vectors this sync added (from the stored rows)."""
+    """Files indexed earlier with missing vectors for which this sync added at least one vector."""
     vectors_pending: list[str] = Field(default_factory=list)
     """Files of the layer still without (all of) their vectors after this sync."""
     embed_failed: KbProblem | None = None
@@ -987,12 +987,16 @@ class LanceRetriever:
                         "search_text": chunk.search_text,
                     }
                 )
-        # 1b) vectors: the new rows first, then the stored rows of files that still lack theirs. A
-        #     failure leaves the rest without vectors (null); those files stay keyword-searchable
+        # 1b) vectors: the new rows first, then only the stored rows that still lack theirs. Every
+        #     successful batch is written, even when a later batch fails; the other rows keep their
+        #     existing vectors and the affected files stay keyword-searchable until complete.
         embed_error: KbIndexError | None = None
         if self.embedder is not None and (rows or catch_up):
+            missing_stored = {
+                rel: [row for row in stored[rel] if row.get("vector") is None] for rel in catch_up
+            }
             texts = [c.search_text for c in chunks_all]
-            texts.extend(str(r.get("search_text") or "") for rel in catch_up for r in stored[rel])
+            texts.extend(str(row.get("search_text") or "") for rel in catch_up for row in missing_stored[rel])
             vectors, embed_error = await self._embed_partial(texts, "document", strict_embed=strict_embed)
             missing: set[str] = set()
             for row, vec in zip(rows, vectors, strict=False):
@@ -1004,14 +1008,17 @@ class LanceRetriever:
             offset = len(rows)
             for rel in catch_up:
                 old_rows = stored[rel]
-                got = vectors[offset : offset + len(old_rows)]
-                offset += len(old_rows)
-                if len(got) == len(old_rows) and all(v is not None for v in got):
-                    for row, vec in zip(old_rows, got, strict=True):
-                        row["vector"] = vec
+                missing_rows = missing_stored[rel]
+                got = vectors[offset : offset + len(missing_rows)]
+                offset += len(missing_rows)
+                for row, vec in zip(missing_rows, got, strict=True):
+                    row["vector"] = vec
+                if any(vec is not None for vec in got) or not missing_rows:
                     rows.extend(old_rows)
                     report.vectors_added.append(rel)
-                    new_docs[rel] = meta.docs[rel].model_copy(update={"vectors_pending": False})
+                    new_docs[rel] = meta.docs[rel].model_copy(
+                        update={"vectors_pending": any(row.get("vector") is None for row in old_rows)}
+                    )
 
         # 2) write (blocking LanceDB calls, off the event loop; the file lock is still held)
         changed = bool(report.removed or todo or full or report.vectors_added)
@@ -1029,12 +1036,11 @@ class LanceRetriever:
         return report
 
     def _stored_rows(self, meta: IndexMeta, relpaths: list[str]) -> dict[str, list[dict[str, Any]]]:
-        """Every column but the vector of the stored rows of ``relpaths`` (by ordinal), to add their
-        vectors without reading the files again."""
+        """The stored rows of ``relpaths`` (by ordinal), including vectors already paid for."""
         table = self._open_table(self._table_of(meta))
         if table is None:
             return {}
-        columns = [f.name for f in self._schema(None)]
+        columns = [f.name for f in self._schema(meta.embedder_dimensions)]
         out: dict[str, list[dict[str, Any]]] = {rel: [] for rel in relpaths}
         for start in range(0, len(relpaths), _DELETE_BATCH):
             batch = relpaths[start : start + _DELETE_BATCH]
