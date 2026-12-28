@@ -2,7 +2,7 @@
 import { renderHook, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import type { Job } from '@orange/sdk';
-import { allowedActions } from '../lib/points';
+import { allowedActions, batchVerifiable, blockedReason } from '../lib/points';
 import { createMockBackend } from '../mocks/backend';
 import { historyReason } from '../pages/PointDetailPage';
 import { isMultiChoice, scopeAnswerBody } from '../pages/InboxPage';
@@ -41,6 +41,18 @@ describe('Verify starts a verification when no exploration runs', () => {
     expect(allowedActions({ status: 'verified', pinned: false, flags: { stale: true } })).toContain('verify');
     expect(allowedActions({ status: 'rejected', pinned: false, flags: { stale: true } })).toContain('verify');
     expect(allowedActions({ status: 'queued', pinned: false, flags: { needs_input: true } })).not.toContain('verify');
+  });
+
+  it('offers Verify and batch selection for a non-stale concluded point with a pending revision', () => {
+    for (const status of ['rejected', 'below_bar', 'verified'] as const) {
+      expect(allowedActions({ status, pinned: false, flags: {} })).not.toContain('verify');
+      expect(batchVerifiable({ status, pinned: false, flags: {} })).toBe(false);
+      expect(allowedActions({ status, pinned: false, flags: {}, revision_pending: true })).toContain('verify');
+      expect(batchVerifiable({ status, pinned: false, flags: {}, revision_pending: true })).toBe(true);
+      expect(allowedActions({ status, pinned: false, flags: { paused: true }, revision_pending: true })).not.toContain('verify');
+      expect(blockedReason({ status, pinned: false, flags: { paused: true }, revision_pending: true })).toBe('paused');
+      expect(batchVerifiable({ status, pinned: false, flags: { needs_input: true }, revision_pending: true })).toBe(false);
+    }
   });
 });
 

@@ -638,6 +638,8 @@ class PointSummary(BaseModel):
     paused: bool = False
     failed: bool = False
     stale: bool = False
+    revision_pending: bool = False
+    """Latest card revision waits for its verification."""
     negative_memory: bool = False
     revision: int = 0
     created_at: datetime | None = None

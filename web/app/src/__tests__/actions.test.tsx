@@ -36,6 +36,38 @@ describe('point actions: errors that are not stale revisions', () => {
     expect(within(card).queryByRole('button', { name: /^Verify P0003/ })).toBeNull();
     expect(within(card).getByRole('button', { name: /^Archive P0003/ })).toBeTruthy();
   });
+
+  it('offers and runs Verify for a non-stale rejected point with a pending revision on board and detail', async () => {
+    // Without a pending revision, non-stale rejected P0005 has no Verify button
+    const plain = createMockBackend();
+    plain.state.jobs = plain.state.jobs.filter((j) => j.kind !== 'explore');
+    const first = renderApp(wsPath('/points'), { backend: plain });
+    const plainCard = await screen.findByTestId('card-P0005');
+    expect(within(plainCard).queryByRole('button', { name: /^Verify P0005/ })).toBeNull();
+    first.unmount();
+
+    // With a pending revision from the server, Verify is offered on the board card and succeeds
+    const boardBackend = createMockBackend();
+    boardBackend.state.jobs = boardBackend.state.jobs.filter((j) => j.kind !== 'explore');
+    boardBackend.state.points.find((p) => p.id === 'P0005')!.revision_pending = true;
+    const { user, unmount } = renderApp(wsPath('/points'), { backend: boardBackend });
+    const card = await screen.findByTestId('card-P0005');
+    await user.click(within(card).getByRole('button', { name: /^Verify P0005/ }));
+    await waitFor(() => expect(requestsTo(boardBackend, 'POST', /\/points\/P0005\/verify$/)).toHaveLength(1));
+    await waitFor(() => expect(boardBackend.state.points.find((p) => p.id === 'P0005')!.status).toBe('queued'));
+    expect(requestsTo(boardBackend, 'POST', /\/points:verify$/)[0]?.body).toEqual({ ids: ['P0005'] });
+    unmount();
+
+    // Same on the point detail page (PointActions fed from GET /points/{pid})
+    const detailBackend = createMockBackend();
+    detailBackend.state.jobs = detailBackend.state.jobs.filter((j) => j.kind !== 'explore');
+    detailBackend.state.points.find((p) => p.id === 'P0005')!.revision_pending = true;
+    const detail = renderApp(wsPath('/points/P0005'), { backend: detailBackend });
+    const verifyBtn = await screen.findByRole('button', { name: /^Verify P0005/ });
+    await detail.user.click(verifyBtn);
+    await waitFor(() => expect(requestsTo(detailBackend, 'POST', /\/points\/P0005\/verify$/)).toHaveLength(1));
+    await waitFor(() => expect(detailBackend.state.points.find((p) => p.id === 'P0005')!.status).toBe('queued'));
+  });
 });
 
 describe('selecting a verified point (plan §5.2)', () => {

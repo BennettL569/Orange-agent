@@ -2,7 +2,8 @@
 
 * ``GET …/points?status=&origin=&archived=&sort=`` → ``{items: [PointSummary + needs_human_review]}``
 * ``GET …/points/{pid}`` → the core ``ResearchPoint`` plus computed ``composite``, ``composites``,
-  ``primary_target``, ``legacy_scores``, ``passes_gates``, ``needs_human_review``, ``highest_target``,
+  ``primary_target``, ``legacy_scores``, ``passes_gates``, ``needs_human_review``, ``revision_pending``,
+  ``highest_target``,
   ``can_revise``
 * ``POST …/points`` ``{idea, title?, hypothesis?, method?, dataset?, datasets?, papers?, pdfs?, venue?, draft?}``
   → 201 point (+ ``draft_job``). ``papers``: DOIs, arXiv ids, OpenAlex / DBLP keys or titles; ``pdfs``: at most 5,
@@ -28,7 +29,7 @@
   ``revision`` is 409 ``conflict``; refusals are 409 ``point.invalid_transition`` with
   ``details.reason``. ``verify`` is ``enqueue`` (candidate) / ``request_verify`` (unverified) /
   ``retry`` (inconclusive) / ``recheck`` (verified, below_bar, rejected - only while flagged
-  ``stale``, else ``details.reason = not_stale``); a point already queued or verifying is returned
+  ``stale`` or with ``revision_pending``, else ``details.reason = not_stale``); a point already queued or verifying is returned
   unchanged. The action only queues the point: ``POST …/points:verify`` starts a verification job.
   ``select`` also answers ``fine_assessment: {target, planned, reason}`` (plan D11a option C): ``planned``
   → the job host starts an ``assess`` job against the primary venue's profile in the background; else
@@ -81,7 +82,14 @@ from orange_core.explore.references import (
     store_reference_pdf,
     stored_file,
 )
-from orange_core.points import Action, InvalidTransition, PointStatus, PurgeNotConfirmed, ResearchPoint
+from orange_core.points import (
+    Action,
+    InvalidTransition,
+    PointStatus,
+    PurgeNotConfirmed,
+    ResearchPoint,
+    revision_pending,
+)
 from orange_core.points.drafting import confirm_draft
 from orange_core.points.experiment_evidence import EvidenceRequest
 from orange_core.points.model import ReferencePdf
@@ -221,8 +229,11 @@ def _has_active_verify_job(ow: OpenWorkspace, pid: str) -> bool:
 
 
 def _can_revise(ow: OpenWorkspace, point: ResearchPoint) -> bool:
-    """Whether the point may be revised from its stored failed reasoning reviews right now."""
-    if revise_refusal_reason(point) is not None:
+    """Whether the point may be revised from its stored failed reasoning reviews right now.
+
+    Not while its latest revision still waits for a verification: a job would score that card without
+    revising it again, which is what Verify offers."""
+    if revise_refusal_reason(point) is not None or revision_pending(point):
         return False
     if point.flags.needs_input or point.flags.paused:
         return False
@@ -241,6 +252,7 @@ def point_detail(ow: OpenWorkspace, point: ResearchPoint) -> dict[str, Any]:
     data["passes_gates"] = passes_ranking_gates(point)
     data["needs_human_review"] = _needs_review(point)
     data["can_revise"] = _can_revise(ow, point)
+    data["revision_pending"] = revision_pending(point)
     data["highest_target"] = (
         {"target_id": summary.best_target, "level": summary.best_level.value if summary.best_level else None}
         if summary.best_target

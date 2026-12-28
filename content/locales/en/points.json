@@ -330,6 +330,8 @@
   "points.next_step.retry_or_archive": "Retry with more budget, or archive it.",
   "points.transition_reason.selected": "Selected for verification by the exploration (among the best candidates of the round)",
   "points.transition_reason.verify_job": "Verification requested",
+  "points.transition_reason.verify_cancelled": "Verification job was cancelled",
+  "points.transition_reason.verify_paused": "Verification job was paused",
   "points.transition_reason.budget": "The budget ran out; it is verified after the resume",
   "points.transition_reason.verification_error": "The verification failed; it is retried",
   "points.view.col.composite": "Score (0–100)",

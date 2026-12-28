@@ -322,6 +322,23 @@
           "default": 0,
           "title": "Open Blockers",
           "type": "integer"
+        },
+        "verify_mode": {
+          "anyOf": [
+            {
+              "enum": [
+                "auto",
+                "manual"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Explore job: ``[points] verify_mode`` captured for the running attempt.",
+          "title": "Verify Mode"
         }
       },
       "title": "JobProgressSnapshot",

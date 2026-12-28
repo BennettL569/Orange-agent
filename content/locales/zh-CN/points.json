@@ -330,6 +330,8 @@
   "points.next_step.retry_or_archive": "追加预算重跑，或者归档。",
   "points.transition_reason.selected": "被探索选中进入验证（本轮最佳候选之一）",
   "points.transition_reason.verify_job": "已请求验证",
+  "points.transition_reason.verify_cancelled": "验证作业已取消",
+  "points.transition_reason.verify_paused": "验证作业已暂停",
   "points.transition_reason.budget": "预算用完；继续运行后再验证",
   "points.transition_reason.verification_error": "验证出错，会重试",
   "points.view.col.composite": "综合分（0–100）",

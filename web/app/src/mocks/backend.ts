@@ -515,6 +515,15 @@ export function createMockBackend(options: MockBackendOptions = {}) {
   const primaryTarget = (p: ResearchPoint) =>
     p.primary_venue ?? targets().find((x) => x.priority === 'primary')?.id ?? targets()[0]?.id ?? null;
 
+  /** Matches core `revision_pending(point)` (orange_core/points/model.py); also honours an explicit fixture flag. */
+  const isRevisionPending = (p: ResearchPoint): boolean => {
+    if (typeof p.revision_pending === 'boolean') return p.revision_pending;
+    const latest = p.revisions?.at(-1)?.seq;
+    if (typeof latest !== 'number') return false;
+    const lastFinish = Math.max(0, ...(p.history ?? []).filter((h) => h.action === 'finish_verify').map((h) => h.seq ?? 0));
+    return latest > lastFinish;
+  };
+
   /** Core `PointService.summary()` (orange_core/points/service.py), as the real list endpoint returns it. */
   const summaryRow = (p: ResearchPoint): PointSummary => {
     const threshold = LEVEL_RANK[state.config.venues?.save_threshold ?? 'borderline'];
@@ -546,6 +555,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       paused: p.flags.paused,
       failed: p.flags.failed,
       stale: p.flags.stale,
+      revision_pending: isRevisionPending(p),
       negative_memory: false,
       needs_human_review: Object.values(p.scores).some((d) => d?.needs_human_review),
       revision: p.revision,
@@ -578,8 +588,8 @@ export function createMockBackend(options: MockBackendOptions = {}) {
   const hasActiveVerifyJob = (pid: string): boolean =>
     state.jobs.some((j) => j.kind === 'verify' && ACTIVE_JOB_STATES.includes(j.state) && verifyJobTargets(j).includes(pid));
   const canRevise = (p: fx.MockPoint): boolean =>
-    reviseRefusalReason(p, false) === null && !p.flags.needs_input && !p.flags.paused && !hasActiveVerifyJob(p.id);
-  const detail = (p: fx.MockPoint) => ({ ...p, primary_target: primaryTarget(p), can_revise: canRevise(p) });
+    reviseRefusalReason(p, false) === null && !isRevisionPending(p) && !p.flags.needs_input && !p.flags.paused && !hasActiveVerifyJob(p.id);
+  const detail = (p: fx.MockPoint) => ({ ...p, primary_target: primaryTarget(p), can_revise: canRevise(p), revision_pending: isRevisionPending(p) });
 
   /** UI action → core state-machine action, per status (plan §5.2). */
   const VERIFY_ACTION: Partial<Record<PointStatus, string>> = { candidate: 'enqueue', unverified: 'request_verify', inconclusive: 'retry' };
@@ -606,7 +616,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         if (from === 'queued' || from === 'verifying') return null; // returned unchanged
         const recheck =
           (from === 'verified' || from === 'below_bar' || from === 'rejected') &&
-          (p.flags.stale || (Boolean(body.revise) && (from === 'below_bar' || from === 'rejected')));
+          (p.flags.stale || isRevisionPending(p) || (Boolean(body.revise) && (from === 'below_bar' || from === 'rejected')));
         const core = recheck ? 'recheck' : VERIFY_ACTION[from];
         if (!core) return ['verified', 'below_bar', 'rejected'].includes(from) ? invalid('not_stale') : invalid('not_allowed');
         if (p.flags.needs_input) return invalid('needs_input');

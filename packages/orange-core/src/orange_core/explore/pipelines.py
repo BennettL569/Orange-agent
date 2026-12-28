@@ -21,6 +21,7 @@ recorded run can be replayed step by step.
 from __future__ import annotations
 
 import asyncio
+import heapq
 import json
 import logging
 import math
@@ -34,7 +35,7 @@ from rapidfuzz import fuzz
 
 from orange_core.budget.events import LiteratureUseData
 from orange_core.errors import BudgetExceeded, OrangeError, PriceUnknown
-from orange_core.events import Actor, NewEvent
+from orange_core.events import Actor, Event, NewEvent
 from orange_core.explore import events as xev
 from orange_core.explore.contracts import (
     AnalyzeParams,
@@ -78,7 +79,7 @@ from orange_core.explore.schemas import (
 )
 from orange_core.explore.services import ExploreServices
 from orange_core.i18n import normalize_locale, t
-from orange_core.jobs import JobCancelled, JobContext, JobPaused, JobState
+from orange_core.jobs import JobCancelled, JobContext, JobKind, JobPaused, JobState
 from orange_core.literature import (
     LiteratureCalls,
     LiteratureError,
@@ -103,6 +104,7 @@ from orange_core.points import (
     RevisionChange,
     revision_pending,
 )
+from orange_core.points.events import project_point
 from orange_core.points.evidence import assessment_evidence
 from orange_core.points.scoring import (
     ANCHORS,
@@ -114,6 +116,7 @@ from orange_core.points.scoring import (
     pre_gate_failures,
 )
 from orange_core.points.service import single_line
+from orange_core.points.states import QUEUEABLE_STATUSES
 from orange_core.runtime_api import (
     AgentCall,
     AgentResult,
@@ -1169,6 +1172,9 @@ def _verification_settings(
         }
     revise_after = bool(getattr(s.workspace.config.points, "revise_after_review", True))
     settings["revise_after_review"] = revise_after
+    # Between the paid stages of a verification: honour cancel requests instead of paying the rest
+    # (absent in runs recorded before this existed, so replays keep their recorded step sequence).
+    settings["verify_stage_cancel"] = True
     roles = ["novelty_critic"]
     if settings.get("query_expansion"):
         roles.append("literature_scout")
@@ -2280,6 +2286,10 @@ def report_stopped_job(
         from orange_core.papers.reviewing import report_stopped_review_job  # it imports this module
 
         return report_stopped_review_job(s, job_id, outcome=outcome)
+    if job.kind.value == "verify":
+        if outcome == "cancelled":
+            _release_verify_queue(s, job_id)
+        return None
     if job.kind.value != "explore":
         return None
     payload = {
@@ -2298,12 +2308,250 @@ def report_stopped_job(
     return rel
 
 
+#: Actions by which a point enters the verification queue.
+_QUEUE_ACTIONS: frozenset[str] = frozenset(
+    {Action.ENQUEUE.value, Action.REQUEST_VERIFY.value, Action.RETRY.value, Action.RECHECK.value}
+)
+#: Status transitions that keep a point inside the same verification queue entry.
+_IN_QUEUE_ACTIONS: frozenset[str] = frozenset({Action.START_VERIFY.value, Action.ABORT.value})
+
+
+def _job_point_ids(params: Mapping[str, Any] | None) -> list[str]:
+    """Point ids named in a job's ``params`` (accepting older ``ids`` as well as ``point_ids``)."""
+    raw = (params or {}).get("point_ids") or (params or {}).get("ids") or []
+    return list(dict.fromkeys(p for p in raw if isinstance(p, str) and p))
+
+
+#: States where an exploration is mid-attempt and keeps the ``verify_mode`` captured at start.
+_MID_ATTEMPT_EXPLORE_STATES: frozenset[JobState] = frozenset(
+    {JobState.RUNNING, JobState.WAITING_INPUT, JobState.ORPHANED}
+)
+
+
+def _exploration_verifies_queue(s: ExploreServices, job: Any) -> bool:
+    """Whether active exploration ``job`` will verify queued points on its own."""
+    if job.kind is not JobKind.EXPLORE or job.state not in ACTIVE_STATES:
+        return False
+    if job.state in _MID_ATTEMPT_EXPLORE_STATES:
+        recorded = (job.progress or {}).get("verify_mode")
+        if recorded in ("auto", "manual"):
+            return recorded == "auto"
+    return s.workspace.config.points.verify_mode == "auto"
+
+
+def _cancel_dequeue_source(
+    point_events: Sequence[Event],
+    job_id: str,
+    *,
+    named: bool,
+    cancelled_seq: int | None,
+) -> tuple[int, PointStatus] | None:
+    """Return ``(queued_seq, prior_status)`` when cancelling verify job ``job_id`` should dequeue
+    the point whose events are ``point_events``, else ``None``.
+
+    A queued, unfinished point returns to its pre-queue status when its current queue stay was
+    entered by (a) ``job_id`` itself, or (b) a user request (``actor.kind == "user"``) while
+    ``job_id`` names it in its ``point_ids`` (and the request predates ``job_id``'s cancellation,
+    if ``job_id`` is already terminal). Points already finished by ``job_id``, points that left
+    the queue afterwards (except an archive/restore round trip back to ``queued``), purged points,
+    and points queued by Orange itself (``verify_mode = "auto"``, an exploration, another job, an
+    agent) return ``None``.
+    """
+    last_queue: Event | None = None
+    left_after = False
+    archived_while_queued = False
+    for event in point_events:
+        if event.type == "point.transitioned":
+            action = event.data.get("action")
+            if action == Action.FINISH_VERIFY.value and _idem_attempt(event.idem, job_id) is not None:
+                return None
+            if action in _QUEUE_ACTIONS and event.data.get("to") == PointStatus.QUEUED.value:
+                last_queue = event
+                left_after = False
+                archived_while_queued = False
+            elif action not in _IN_QUEUE_ACTIONS:
+                left_after = True
+                archived_while_queued = False
+        elif event.type == "point.archived":
+            archived_while_queued = last_queue is not None and not left_after
+            left_after = True
+        elif event.type == "point.restored":
+            if archived_while_queued and event.data.get("to") == PointStatus.QUEUED.value:
+                left_after = False
+            else:
+                left_after = True
+            archived_while_queued = False
+        elif event.type == "point.purged":
+            last_queue = None
+            left_after = True
+            archived_while_queued = False
+    if last_queue is None or left_after:
+        return None
+    if cancelled_seq is not None and last_queue.seq > cancelled_seq:
+        return None
+    queued_by_this_job = _idem_attempt(last_queue.idem, job_id) is not None
+    queued_by_user = named and last_queue.actor.kind == "user"
+    if not (queued_by_this_job or queued_by_user):
+        return None
+    try:
+        prior = PointStatus(last_queue.data.get("from"))
+    except ValueError:
+        return None
+    if prior not in QUEUEABLE_STATUSES:
+        return None
+    return last_queue.seq, prior
+
+
+def _release_verify_queue(s: ExploreServices, job_id: str) -> list[str]:
+    """Return every queued, unfinished point of cancelled verify job ``job_id`` back to the status
+    (and ``stale`` flag / reasons) it had before being queued, when (a) ``job_id`` queued it itself
+    or (b) ``job_id`` names it in ``point_ids`` and its last queuing request was made by the user.
+
+    Points queued by Orange itself (``verify_mode = "auto"``, an exploration, another job, an agent)
+    stay queued even when ``job_id`` names them; points another live verify job names or is
+    verifying, or that a live exploration whose verify mode consumes the queue will verify, are not
+    dequeued; explorations and other job kinds are untouched. Reads the effective event log at most
+    once per release. Idempotent per ``(job_id, point_id)`` so double cancellation or a crash midway
+    never writes twice."""
+    with s.workspace.transaction():
+        if not s.jobs.exists(job_id):
+            return []
+        record = s.workspace.state.jobs.get(job_id)
+        if record is None or record.kind != JobKind.VERIFY.value:
+            return []
+
+        active_pids = {
+            p.id
+            for p in s.workspace.state.points.values()
+            if p.status in (PointStatus.QUEUED, PointStatus.VERIFYING)
+        }
+        if not active_pids:
+            return []
+
+        named_pids = _job_point_ids(record.params)
+        named_set = set(named_pids)
+        queued_by_job: list[str] = []
+        started_by_job: list[str] = []
+        cancelled_seq: int | None = None
+        point_events: dict[str, list[Event]] = {}
+        run_void_events: list[Event] = []
+        start_verify_owner: dict[str, str | None] = {}
+
+        for event in s.workspace.events.effective_events(0):
+            etype = event.type
+            if (
+                event.seq > record.created_seq
+                and event.subject == job_id
+                and etype == "job.state_changed"
+                and event.data.get("to") == JobState.CANCELLED.value
+            ):
+                cancelled_seq = event.seq
+                continue
+            if etype == "run.marked":
+                if event.data.get("mark") == "void":
+                    run_void_events.append(event)
+                continue
+            pid = event.subject or (event.data.get("display_id") if etype == "point.created" else None)
+            if not isinstance(pid, str) or pid not in active_pids:
+                continue
+            if etype.startswith("point."):
+                point_events.setdefault(pid, []).append(event)
+            if etype == "point.transitioned":
+                action = event.data.get("action")
+                if action == Action.START_VERIFY.value:
+                    idem = event.idem
+                    start_verify_owner[pid] = idem.split(":", 1)[0] if idem and ":" in idem else None
+                if event.seq > record.created_seq and _idem_attempt(event.idem, job_id) is not None:
+                    if action == Action.START_VERIFY.value and pid not in started_by_job:
+                        started_by_job.append(pid)
+                    elif (
+                        action in _QUEUE_ACTIONS
+                        and event.data.get("to") == PointStatus.QUEUED.value
+                        and pid not in queued_by_job
+                    ):
+                        queued_by_job.append(pid)
+
+        candidates = [
+            pid
+            for pid in dict.fromkeys([*queued_by_job, *started_by_job, *named_pids])
+            if pid in active_pids
+        ]
+        if not candidates:
+            return []
+
+        other_live_pids: set[str] = set()
+        exploration_verifies = False
+        for other in s.jobs.list():
+            if other.id == job_id or other.state not in ACTIVE_STATES:
+                continue
+            if other.kind is JobKind.VERIFY:
+                other_live_pids.update(_job_point_ids(other.params))
+            elif _exploration_verifies_queue(s, other):
+                exploration_verifies = True
+
+        released: list[str] = []
+        for pid in candidates:
+            abort_idem = f"{job_id}:cancel_abort:{pid}"
+            dequeue_idem = f"{job_id}:cancel_dequeue:{pid}"
+            if not s.points.exists(pid):
+                continue
+            point = s.points.get(pid)
+            if point.status is PointStatus.VERIFYING:
+                if start_verify_owner.get(pid) != job_id:
+                    continue
+                s.points.transition(
+                    pid,
+                    Action.ABORT,
+                    actor=Actor.system("verify"),
+                    reason="verify_cancelled",
+                    idem=abort_idem,
+                )
+                point = s.points.get(pid)
+            if s.workspace.events.get_by_idem(dequeue_idem) is not None:
+                continue
+            if point.status is not PointStatus.QUEUED:
+                continue
+            if pid in other_live_pids or (exploration_verifies and not point.flags.failed):
+                continue
+            pid_events = point_events.get(pid, ())
+            source = _cancel_dequeue_source(
+                pid_events,
+                job_id,
+                named=pid in named_set,
+                cancelled_seq=cancelled_seq,
+            )
+            if source is None:
+                continue
+            queued_seq, prior_status = source
+            replay_events: Iterable[Event] = (
+                heapq.merge(pid_events, run_void_events, key=lambda e: e.seq)
+                if run_void_events
+                else pid_events
+            )
+            prior_point = project_point(replay_events, pid, before_seq=queued_seq)
+            restore_stale = bool(prior_point is not None and prior_point.flags.stale)
+            stale_reasons = list(prior_point.flags.stale_reasons) if restore_stale and prior_point else []
+            s.points.transition(
+                pid,
+                Action.DEQUEUE,
+                actor=Actor.system("verify"),
+                reason="verify_cancelled",
+                idem=dequeue_idem,
+                queued_from=prior_status,
+                restore_stale=restore_stale,
+                stale_reasons=stale_reasons,
+            )
+            released.append(pid)
+        return released
+
+
 def _cancel_job(s: ExploreServices, job_id: str, idem: str) -> None:
-    _set_job_state(s, job_id, JobState.CANCELLED.value, "user", None, idem)
     try:
         s.questions.cancel_open("job_cancelled", Actor.system("explore"), job_id=job_id)
     except OrangeError as exc:  # pragma: no cover - defensive
         log.warning("could not cancel the questions of %s: %s", job_id, exc.code)
+    _release_verify_queue(s, job_id)
+    _set_job_state(s, job_id, JobState.CANCELLED.value, "user", None, idem)
 
 
 # ============================================================================================
@@ -2399,6 +2647,8 @@ class _Run:
             "verdict": verdict,
             **(extra or {}),
         }
+        if self.kind == "explore" and "verify_mode" in acc.settings:
+            data.setdefault("verify_mode", acc.settings["verify_mode"])
         await self.step(
             f"{name}:progress:{phase}",
             _write_progress,
@@ -2421,6 +2671,14 @@ class _Run:
         cards of an unfinished round are not recorded and would be paid for again; it is honoured as soon
         as the round's candidates exist (:meth:`control`)."""
         if not self.acc.settings.get("stage_cancel"):
+            return
+        if await self.step(name, _control, self.s, self.job_id) == "cancel":
+            raise JobCancelled("cancel requested")
+
+    async def stop_verify_if_cancelled(self, name: str) -> None:
+        """Between the paid stages of a verification job: honour a cancel request instead of paying
+        the remaining calls."""
+        if not self.acc.settings.get("verify_stage_cancel"):
             return
         if await self.step(name, _control, self.s, self.job_id) == "cancel":
             raise JobCancelled("cancel requested")
@@ -3165,9 +3423,17 @@ async def _verify_point(
         return await _verify_body(run, pid, snap, st, tag, start_with_revise=start_with_revise)
     except Exception as exc:
         # never leave the point ``verifying``: it goes back to the queue (budget: retried after the
-        # resume; any other error counts towards MAX_VERIFY_FAILURES), then the error propagates -
-        # except when the point's own budget ran out: then only this point stops
-        reason = "budget" if isinstance(exc, BudgetExceeded) else "verification_error"
+        # resume; cancel / pause: not counted as a failure; any other error counts towards
+        # MAX_VERIFY_FAILURES), then the error propagates - except when the point's own budget ran
+        # out: then only this point stops
+        if isinstance(exc, BudgetExceeded):
+            reason = "budget"
+        elif isinstance(exc, JobCancelled):
+            reason = "verify_cancelled"
+        elif isinstance(exc, JobPaused):
+            reason = "verify_paused"
+        else:
+            reason = "verification_error"
         await run.step(f"{tag}:abort", _abort_verification, s, pid, reason, run.idem(tag, "abort"))
         if point_budget_exhausted(exc, pid):
             assert isinstance(exc, BudgetExceeded)
@@ -3248,6 +3514,7 @@ async def _verify_pass(
     works = lit["works"]
     allowed = {w["key"] for w in works}
     by_key = {w["key"]: w for w in works}
+    await run.stop_verify_if_cancelled(f"{pass_tag}:screen:cancel")
     critic = await run.step(f"{pass_tag}:critic", _pick_critic, s, _families(s, snap["models"]))
     card = card_text(snap)
     screen_res = await run.llm(
@@ -3275,6 +3542,7 @@ async def _verify_pass(
             run.idem(pass_tag, "abort"),
         )
         return {"error": True}
+    await run.stop_verify_if_cancelled(f"{pass_tag}:reason:cancel")
     marker = t("explore.scrubbed_reference", run.locale)
     screen, discarded = sanitize_screen(screen_res["output"], allowed, marker)
     if discarded:
@@ -3575,6 +3843,7 @@ async def _verify_body(
             reviews=stored_reviews, upgrade=stored_upgrade, works=stored_works, on_demand=True,
         )
         findings.extend(rev_findings)
+        await run.stop_verify_if_cancelled(f"{tag}:revise:cancel")
         if revised is None:
             finished = await run.step(f"{tag}:finish", _keep_verdict, s, pid, run.idem(tag, "finish"))
             outcome = PointStatus(finished["outcome"])
@@ -3622,6 +3891,7 @@ async def _verify_body(
                 works=pass1["works"],
             )
             findings.extend(rev_findings)
+            await run.stop_verify_if_cancelled(f"{tag}:revise:cancel")
             if revised is not None:
                 snap = revised
                 pass2 = await _verify_pass(
@@ -3728,6 +3998,7 @@ async def _verify_body(
                 and save_decision(counted, targets, st["save_threshold"]).saved
             ):
                 break  # quick / standard: the save rule is met on one target already (plan §5.4)
+            await run.stop_verify_if_cancelled(f"{tag}:venue:{k}:cancel")
             name = f"{tag}:venue:{k}"
             res = await run.step(
                 name,

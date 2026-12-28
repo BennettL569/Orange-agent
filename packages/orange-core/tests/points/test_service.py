@@ -830,3 +830,106 @@ def test_get_returns_copies(manual: PointService) -> None:
     copy.flags.open_blocking_questions.add("Q9")
     assert manual.get(p.id).title == p.title
     assert not manual.get(p.id).flags.needs_input
+
+
+def test_dequeue_with_queued_from_restores_status_stale_and_conclusion(
+    manual: PointService, workspace: Workspace
+) -> None:
+    from orange_core.points.events import project_point
+
+    p = candidate(manual)
+    to_verifying(manual, p.id)
+    manual.finish_verification(
+        p.id,
+        PointStatus.VERIFIED,
+        evidence_type="reasoning",
+        verdicts=[{"target_id": "ccf-a", "level": "meets"}],
+        upgrade_experiment="3-seed subset run",
+    )
+    manual.set_flag(p.id, "stale", True, "direction_changed")
+    manual.set_flag(p.id, "stale", True, "point_edited")
+    before = manual.get(p.id)
+    assert before.status is PointStatus.VERIFIED
+    assert before.flags.stale and before.flags.stale_reasons == ["direction_changed", "point_edited"]
+
+    seq_before_queue = workspace.events.last_seq
+    queued = manual.request_verification(p.id, actor=Actor.system("verify"), reason="verify_job", idem="J1:a0:v0:request")
+    assert queued.status is PointStatus.QUEUED and not queued.flags.stale and queued.flags.stale_reasons == []
+
+    # project_point reconstructs the exact stale reasons right before queuing (also works on old logs)
+    replayed = project_point(workspace.events.effective_events(0), p.id, before_seq=seq_before_queue + 1)
+    assert replayed is not None
+    assert replayed.status is PointStatus.VERIFIED
+    assert replayed.flags.stale and replayed.flags.stale_reasons == ["direction_changed", "point_edited"]
+
+    restored = manual.transition(
+        p.id,
+        Action.DEQUEUE,
+        actor=Actor.system("verify"),
+        reason="verify_cancelled",
+        idem="J1:cancel_dequeue:" + p.id,
+        queued_from=PointStatus.VERIFIED,
+        restore_stale=True,
+        stale_reasons=replayed.flags.stale_reasons,
+    )
+    assert restored is not None
+    assert restored.status is PointStatus.VERIFIED
+    assert restored.flags.stale and restored.flags.stale_reasons == ["direction_changed", "point_edited"]
+    assert restored.scores == before.scores
+    assert restored.venue_fit == before.venue_fit
+    assert restored.conclusion == before.conclusion
+    assert restored.history[-1].action == "dequeue" and restored.history[-1].reason == "verify_cancelled"
+
+    # Idempotency: replaying the same dequeue writes nothing twice
+    seq_after = workspace.events.last_seq
+    again = manual.transition(
+        p.id,
+        Action.DEQUEUE,
+        actor=Actor.system("verify"),
+        reason="verify_cancelled",
+        idem="J1:cancel_dequeue:" + p.id,
+        queued_from=PointStatus.VERIFIED,
+        restore_stale=True,
+        stale_reasons=replayed.flags.stale_reasons,
+    )
+    assert again is not None and workspace.events.last_seq == seq_after
+
+
+def test_point_summary_exposes_revision_pending(manual: PointService) -> None:
+    from datetime import UTC, datetime
+
+    p = candidate(manual)
+    to_verifying(manual, p.id)
+    manual.finish_verification(p.id, PointStatus.REJECTED, evidence_type="reasoning")
+    assert manual.summary(manual.get(p.id)).revision_pending is False
+
+    manual.update_fields(
+        p.id,
+        {
+            "title": "Revised title",
+            "revisions": [
+                {
+                    "previous": {"title": p.title},
+                    "reviews": [],
+                    "changes": [{"objection": "flaw", "response": "fixed"}],
+                    "model": "demo:m",
+                    "ts": datetime(2026, 12, 28, tzinfo=UTC).isoformat(),
+                }
+            ],
+        },
+        actor=Actor.agent("explorer"),
+    )
+    assert manual.summary(manual.get(p.id)).revision_pending is True
+    assert manual.list()[0].revision_pending is True
+
+    # Next verification completes -> revision_pending clears
+    manual.transition(p.id, Action.RECHECK)
+    manual.transition(p.id, Action.START_VERIFY)
+    manual.finish_verification(
+        p.id,
+        PointStatus.VERIFIED,
+        evidence_type="reasoning",
+        verdicts=[{"target_id": "ccf-a", "level": "meets"}],
+        upgrade_experiment="3-seed run",
+    )
+    assert manual.summary(manual.get(p.id)).revision_pending is False

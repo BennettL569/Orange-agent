@@ -272,6 +272,19 @@ describe('client', () => {
     await client.batchVerify('w1', ['P0007'], 'deep', true);
     expect(JSON.parse(calls[2]!.init.body as string)).toEqual({ ids: ['P0007'], depth: 'deep', revise: true });
   });
+
+  it('normalises revision_pending from server list and detail responses without guessing', async () => {
+    const { fetch } = recorder((call) =>
+      call.url.endsWith('/points')
+        ? json({ items: [{ id: 'P0005', title: 'R', origin: 'agent', status: 'rejected', revision_pending: true }] })
+        : json({ id: 'P0005', title: 'R', origin: 'agent', status: 'rejected', revision_pending: true }),
+    );
+    const client = createClient({ fetch });
+    const [row] = await client.listPoints('w1');
+    expect(row?.revision_pending).toBe(true);
+    expect((await client.getPoint('w1', 'P0005')).revision_pending).toBe(true);
+    expect(toPointRow({ id: 'P0001', status: 'rejected' }).revision_pending).toBe(false);
+  });
 });
 
 describe('stripOptionNumber', () => {

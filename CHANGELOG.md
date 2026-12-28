@@ -8,6 +8,10 @@ All notable changes to Orange are listed here. The format follows
 
 ### Added
 
+- **Revise a point by the reviews from its page.** "Revise by the reviews" appears for a point of Orange's that failed
+  its reasoning review; the dialog says what happens and that it costs model calls, and starts the same job as
+  `orange point verify <id> --revise`, at standard or deep depth. `GET …/points/{pid}` reports `can_revise`; while a
+  revision still waits for its verification the page offers Verify instead (`revision_pending`).
 - **Third-party relays and custom endpoints, as many as you need.** Settings → Model providers has a group of its own
   for them: "Add relay" asks for a name, the API URL, the key and an optional price multiplier, then tests the
   connection; the protocol, the ID and the region are under Advanced. Entries can be edited and deleted (the dialog
@@ -1384,6 +1388,11 @@ All notable changes to Orange are listed here. The format follows
 
 ### Fixed
 
+- **Cancelling a verification job no longer leaves its points stuck in "queued".** Each unfinished point returns to the
+  status, scores and "needs re-checking" mark it had before, whether the job was running, pending, paused by a budget
+  limit, abandoned after a crash or cancelled by an older version. Points that Orange queued itself, or that another
+  live job or an exploration will verify, stay queued. A cancel now takes effect between the paid stages of a point;
+  after the last paid call its verdict is kept.
 - **Citations in Chinese text.** The check for invented citations ran on through `）`, `；`, `，` and the text after
   them: it deleted sentences from scan reports and reviews, called retrieved papers unverified and dropped evidence
   that cited them. A work key now ends where it ends, also with parentheses in its DOI, and a retrieved paper is

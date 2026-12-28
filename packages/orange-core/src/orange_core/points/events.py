@@ -94,6 +94,7 @@ __all__ = [
     "UPDATED",
     "VENUE_ASSESSED",
     "PointsState",
+    "project_point",
     "simulate",
 ]
 
@@ -816,6 +817,25 @@ register_slice(SLICE_NAME, initial=PointsState, reducers=_REDUCERS, entity_rows=
 from orange_core.points.event_payloads import register_payloads as _register_payloads  # noqa: E402
 
 _register_payloads()
+
+
+def project_point(
+    events: Iterable[Event], pid: str, *, before_seq: int | None = None
+) -> ResearchPoint | None:
+    """Replay ``events`` (up to ``before_seq`` exclusive) for one point ``pid``.
+
+    Includes ``run.marked`` events so experiment-evidence invalidation and its stale reasons match
+    the live projection at ``before_seq`` — including on event logs written by older versions.
+    """
+    state = PointsState()
+    for event in events:
+        if before_seq is not None and event.seq >= before_seq:
+            break
+        if event.subject == pid or event.type == "run.marked":
+            reducer = _REDUCERS.get(event.type)
+            if reducer is not None:
+                reducer(state, event)
+    return state.get(pid)
 
 
 def simulate(

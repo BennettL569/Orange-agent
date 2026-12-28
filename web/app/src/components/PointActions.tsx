@@ -15,6 +15,7 @@ type ActionPoint = Pick<PointRow, 'id' | 'title' | 'revision' | 'status' | 'pinn
   primary_target?: string | null;
   stage?: PointStage | null;
   can_revise?: boolean;
+  revision_pending?: boolean | null;
 };
 
 /** Actions that open a dialog first instead of running at once. */

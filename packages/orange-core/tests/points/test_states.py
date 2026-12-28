@@ -8,8 +8,9 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from orange_core.errors import OrangeError
-from orange_core.points.model import PointFlags, ResearchPoint
+from orange_core.points.model import PointFlags, PointRevision, ResearchPoint
 from orange_core.points.states import (
+    QUEUEABLE_STATUSES,
     STAGE_ORDER,
     VERIFICATION_OUTCOMES,
     Action,
@@ -114,9 +115,36 @@ def test_recheck_needs_the_stale_flag(status: PointStatus) -> None:
     """Regression: a concluded point flagged "needs re-checking" (direction changed, point.md edited
     and synced) could never be verified again; one that nothing invalidated still cannot."""
     assert plan_transition(status, A.RECHECK, stale=True).status is S.QUEUED
+    assert plan_transition(status, A.RECHECK, revision_pending=True).status is S.QUEUED
     with pytest.raises(InvalidTransition) as info:
         plan_transition(status, A.RECHECK)
     assert info.value.details["reason"] == "not_stale"
+
+
+@pytest.mark.parametrize("target", sorted(QUEUEABLE_STATUSES))
+def test_dequeue_can_return_to_any_queueable_status(target: PointStatus) -> None:
+    assert plan_transition(S.QUEUED, A.DEQUEUE, queued_from=target).status is target
+    assert plan_transition(S.QUEUED, A.DEQUEUE, queued_from=target.value).status is target
+
+
+@pytest.mark.parametrize(
+    "bad", [s for s in PointStatus if s not in QUEUEABLE_STATUSES] + ["bogus"]
+)
+def test_dequeue_refuses_non_queueable_targets(bad: PointStatus | str) -> None:
+    with pytest.raises(InvalidTransition) as info:
+        plan_transition(S.QUEUED, A.DEQUEUE, queued_from=bad)
+    assert info.value.reason == "not_allowed"
+
+
+def test_allowed_actions_permits_recheck_when_revision_is_pending() -> None:
+    from datetime import UTC, datetime
+
+    rev = PointRevision(ts=datetime(2026, 12, 28, tzinfo=UTC), seq=5)
+    for status in (S.REJECTED, S.BELOW_BAR, S.VERIFIED):
+        plain = _point(status)
+        assert A.RECHECK not in allowed_actions(plain)
+        with_rev = _point(status, revisions=[rev])
+        assert A.RECHECK in allowed_actions(with_rev)
 
 
 def test_invalid_transition_error_contract() -> None:

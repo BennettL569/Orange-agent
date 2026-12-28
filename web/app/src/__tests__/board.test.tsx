@@ -104,4 +104,25 @@ describe('board: §5.3.1 list details', () => {
     expect(within(card).getByTestId('composite-P0002').textContent).toBe('Score51');
     expect(screen.getByRole('region', { name: /Research point board/ })).toBeTruthy();
   });
+
+  it('includes a non-stale concluded point with revision_pending in batch verification selection', async () => {
+    const backend = createMockBackend();
+    backend.state.jobs = backend.state.jobs.filter((j) => j.kind !== 'explore');
+    backend.state.points.find((p) => p.id === 'P0005')!.revision_pending = true; // rejected, non-stale
+    const { user } = renderApp(wsPath('/points?view=list'), { backend });
+    await screen.findByTestId('row-P0005');
+    // Tick P0005 (rejected + revision_pending) and P0009 (below_bar, not stale, no pending revision)
+    await user.click(screen.getByRole('checkbox', { name: 'Tick P0005' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Tick P0009' }));
+    const batchBtn = screen.getByTestId('batch-verify') as HTMLButtonElement;
+    expect(batchBtn.disabled).toBe(false);
+    expect(batchBtn.textContent).toContain('1');
+
+    await user.click(batchBtn);
+    await waitFor(() => expect(requestsTo(backend, 'POST', /\/points:verify$/)).toHaveLength(1));
+    expect(requestsTo(backend, 'POST', /\/points\/P0005\/verify$/)).toHaveLength(1);
+    expect(requestsTo(backend, 'POST', /\/points\/P0009\/verify$/)).toHaveLength(0);
+    expect(requestsTo(backend, 'POST', /\/points:verify$/)[0]?.body).toEqual({ ids: ['P0005'] });
+    expect(backend.state.points.find((p) => p.id === 'P0005')!.status).toBe('queued');
+  });
 });
