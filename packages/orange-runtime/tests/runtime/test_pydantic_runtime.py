@@ -244,6 +244,23 @@ async def test_failed_calls_report_trace_id_and_partial_usage() -> None:
     assert details["usage"]["input_tokens"] == 80
 
 
+async def test_a_revision_with_lost_fields_is_completed_in_the_same_call() -> None:
+    from orange_core.explore.schemas import RevisedCard
+
+    asked: list[str] = []
+    whole = {"title": "t", "problem": "p", "hypothesis": "h", "method": "m", "claimed_delta": "c", "validation_idea": "v"}
+
+    def reply(messages: list[Any], info: AgentInfo) -> ModelResponse:
+        asked.append(str(messages[-1]))
+        out = whole if len(asked) > 1 else {"title": "t", "problem": "p", "validation_idea": "v"}
+        return ModelResponse(parts=[ToolCallPart(OUTPUT_TOOL, out)])
+
+    runtime = PydanticAIRuntime(FakeResolver(), model_factory=lambda ref, provider: FunctionModel(reply))
+    result = await runtime.run(make_call(output_type=RevisedCard))
+    assert result.require_output().method == "m"
+    assert len(asked) == 2 and "empty: hypothesis, method, claimed_delta" in asked[1]
+
+
 async def test_timeout_details() -> None:
     async def slow(turn: Turn):
         await asyncio.sleep(5)

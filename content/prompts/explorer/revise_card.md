@@ -36,6 +36,9 @@ written. Never cite papers, authors, years or results from memory.
 
 ## What to return
 
+Fill in every field unless you give up. Inside a text write quotation marks as “ ” or 「 」, never as a plain `"`:
+it can end the text early, and everything after it is lost.
+
 - `title`: specific updated title (at most about 15 words).
 - `problem`: the revised problem statement.
 - `hypothesis`: the revised falsifiable hypothesis (direction and mechanism).

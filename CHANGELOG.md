@@ -1399,6 +1399,8 @@ All notable changes to Orange are listed here. The format follows
 - **A revision never overwrites what you changed meanwhile.** If the card was edited while the reviewers or the explorer
   ran, Orange keeps your text and the first verdict and says so. A revision that fails on demand keeps the stored
   verdict and its reasons.
+- **A revision with missing fields is asked for again at once.** In a real run a plain quotation mark ended a text early,
+  the fields after it were lost, and the paid revision was thrown away. The model is now told what is missing.
 - **A resumed verification job skips the points it had finished**, instead of verifying, revising and charging them again.
 - **Reviewers get the works a card cites.** A work named in the card but not returned by the search of that verification
   was missing from the reviewers' list, so they called it unverified and failed the point. A key that no service knows
