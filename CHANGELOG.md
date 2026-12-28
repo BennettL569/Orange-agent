@@ -1401,6 +1401,8 @@ All notable changes to Orange are listed here. The format follows
   verdict and its reasons.
 - **A revision with missing fields is asked for again at once.** In a real run a plain quotation mark ended a text early,
   the fields after it were lost, and the paid revision was thrown away. The model is now told what is missing.
+- **A revised card no longer tells its next reviewers that it was revised.** Some cards said "the reviewer pointed out" or
+  "the original card", although the second review is meant to be independent of the first.
 - **A resumed verification job skips the points it had finished**, instead of verifying, revising and charging them again.
 - **Reviewers get the works a card cites.** A work named in the card but not returned by the search of that verification
   was missing from the reviewers' list, so they called it unverified and failed the point. A key that no service knows
