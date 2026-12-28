@@ -1081,10 +1081,19 @@ class LanceRetriever:
                 if table is None:  # vanished since the check: rebuild next time
                     raise KbIndexError("the knowledge index table is missing", details={"table": name})
                 # Every document about to be written is deleted first — added ones included — so a
-                # replay after an interrupted sync never duplicates rows or keeps stale text.
+                # replay after an interrupted sync never duplicates rows or keeps stale text. Rows that
+                # only get a vector are updated in place instead: a failed write loses neither the
+                # passages nor the vectors that were already paid for.
+                if report.vectors_added:
+                    docs = {f"{self.layer.value}:{rel}" for rel in report.vectors_added}
+                    filled = [r for r in rows if r["doc_id"] in docs and r["vector"] is not None]
+                    rows = [row for row in rows if row["doc_id"] not in docs]
+                    if filled:
+                        table.merge_insert("chunk_id").when_matched_update_all().execute(
+                            pa.Table.from_pylist(filled, schema=schema)
+                        )
                 stale = [
-                    f"{self.layer.value}:{rel}"
-                    for rel in (*report.removed, *report.updated, *report.added, *report.vectors_added)
+                    f"{self.layer.value}:{rel}" for rel in (*report.removed, *report.updated, *report.added)
                 ]
                 for start in range(0, len(stale), _DELETE_BATCH):
                     batch = stale[start : start + _DELETE_BATCH]

@@ -472,6 +472,47 @@ async def test_partial_vector_recovery_stores_each_successful_batch(
     assert len(embedded) == len(set(embedded)) == 2 * EMBED_BATCH + 21
 
 
+async def test_a_failed_vector_write_keeps_the_passages_and_the_paid_vectors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lay = Layer(tmp_path, fts_backend="python")
+    lay.write("a.md", "# A\n\nalpha beta gamma\n")
+    emb = HashEmbedder(model_id="test:disk", dimensions=8)
+    real = emb.embed
+    down = True
+
+    async def embed(texts: list[str], *, kind: str = "document") -> list[list[float]]:
+        if down:
+            raise TimeoutError("offline")
+        return await real(texts, kind=kind)
+
+    emb.embed = embed  # type: ignore[method-assign]
+    r = lay.retriever(embedder=emb)
+    assert (await r.sync(lay.sources())).vectors_pending == ["a.md"]
+    down = False
+
+    class DiskFull:
+        def __init__(self, table: object) -> None:
+            self._table = table
+
+        def __getattr__(self, name: str) -> object:
+            if name in ("add", "merge_insert"):
+                raise OSError("no space left on device")
+            return getattr(self._table, name)
+
+    open_table = r._open_table
+    with monkeypatch.context() as patch:
+        patch.setattr(r, "_open_table", lambda *args: DiskFull(open_table(*args)))
+        with pytest.raises(KbIndexError):
+            await r.sync(lay.sources())
+    table = r._open_table()
+    assert table is not None and table.count_rows() == 1  # still there, found by keywords
+    done = await r.sync(lay.sources())
+    assert done.vectors_added == ["a.md"] and done.vectors_pending == []
+    table = r._open_table()
+    assert table is not None and table.count_rows() == 1
+
+
 async def test_icu_index_failure_falls_back_to_python(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
