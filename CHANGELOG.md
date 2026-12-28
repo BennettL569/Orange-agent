@@ -1393,6 +1393,7 @@ All notable changes to Orange are listed here. The format follows
   job, point or chat that caused it; indexing appears as "Knowledge base" in `orange budget --by stage`. Models on this
   computer and on your own server stay free. Without a price, or when the budget is used up, search and indexing go on
   by keywords, say why, and add the missing vectors within minutes of the fix; a running job pauses at its limit.
+  Vectors that were paid for are kept when a later request fails, so a retry buys only the missing ones.
 - **Cancelling a verification job no longer leaves its points stuck in "queued".** Each unfinished point returns to the
   status, scores and "needs re-checking" mark it had before, whether the job was running, pending, paused by a budget
   limit, abandoned after a crash or cancelled by an older version. Points that Orange queued itself, or that another
