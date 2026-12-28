@@ -675,14 +675,16 @@ async def run_job(kind: str, ws_id: str, ws_path: str, job_id: str, params_json:
                     current, control = None, None
                 target_state, target_reason, target_error = state, reason, error
                 final = current if current in TERMINAL_STATES else target_state
-                if final not in TERMINAL_STATES and control == Control.CANCEL:
+                late_cancel = final not in TERMINAL_STATES and control == Control.CANCEL
+                if late_cancel:
                     # Cancel arrived cooperatively while the pipeline was finalizing a non-terminal
                     # state (e.g. a budget pause) with no checkpoint left; no execution remains to
                     # honour it, so apply the cancellation now.
                     target_state, target_reason, target_error = JobState.CANCELLED, "user", None
                     final = JobState.CANCELLED
                 if final != current:
-                    if target_state == JobState.CANCELLED:
+                    # A pipeline that honoured the cancel wrote its own report; a late cancel has none yet.
+                    if late_cancel or (target_state == JobState.CANCELLED and kind == JobKind.VERIFY.value):
                         _report_cancelled(ows, job_id, target_reason or "user")
                     set_state_if_changed(
                         host, ows, job_id, target_state, reason=target_reason, error=target_error
