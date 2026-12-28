@@ -1020,7 +1020,14 @@ class KnowledgeBase:
             previous = self._retries.get(layer)
             if layer in errors:  # not recorded as done: retried for this folder state after a back-off
                 if previous is not None and previous.kind == "vectors" and previous.fingerprint == fingerprint:
-                    continue  # a failed strict refresh must not disable pending-vector recovery
+                    # Only vectors are missing, and they stay due: after a failed manual refresh at the same
+                    # time as before, after a failed retry later (each try may buy them again).
+                    if not strict_embed:
+                        attempts = previous.attempts + 1
+                        self._retries[layer] = _Retry(
+                            "vectors", fingerprint, attempts, now + _retry_delay(attempts)
+                        )
+                    continue
                 attempts = 1
                 if previous is not None and previous.kind == "failed" and previous.fingerprint == fingerprint:
                     attempts = previous.attempts + 1
@@ -1137,11 +1144,24 @@ class KnowledgeBase:
         return any(s.needs_rebuild for s in self.status())
 
     # --- search -------------------------------------------------------------------------------
+    def _start_due_vectors(self) -> None:
+        """Start this instance's due retry of missing vectors, if any, without waiting for it."""
+        if self.refreshing or (self.workspace is not None and self.workspace.closed):
+            return
+        now = time.time()
+        due = {
+            layer: retry.fingerprint
+            for layer, retry in self._retries.items()
+            if retry.kind == "vectors" and now >= retry.at
+        }
+        if due:
+            self._start(asyncio.get_running_loop(), due)
+
     async def _before_read(self) -> None:
         if self.auto_refresh:
             await self.refresh_if_needed(wait_s=AUTO_REFRESH_WAIT_S, retries=False)
             if self._session_id is not None:
-                await self.refresh_if_needed(wait_s=0)
+                self._start_due_vectors()  # the watcher does not visit sessions
         if self._session_id is not None and self.workspace is not None:
             await asyncio.to_thread(touch_session, self.workspace, self._session_id)
 

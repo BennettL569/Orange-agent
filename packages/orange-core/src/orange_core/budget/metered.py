@@ -228,7 +228,7 @@ def build_charge(
     parts = usage_by_model or {}
     cost, estimated = price_parts(served, usage, parts, catalog)
     served_rates = catalog.price_info(served)[0] if catalog is not None else None
-    if served != requested and served_rates is None:
+    if served != requested and (served_rates is None or served_rates.price_usd(usage) is None):
         cost, estimated = price_usage(requested, usage, catalog)
     pin = pin_model(catalog, served)
     recorded = pin.ref if pin is not None else served

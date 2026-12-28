@@ -323,6 +323,26 @@ def test_an_explicit_refresh_indexes_by_keywords_when_the_embedding_service_is_u
     assert asyncio.run(ow.kb.current().search("thin plates"))
 
 
+def test_a_refresh_that_does_not_wait_leaves_the_probe_to_the_next_watch_round(
+    api: Any, ws_id: str, ow: Any, state: Any
+) -> None:
+    probed: list[str] = []
+
+    async def probe(ref: Any) -> int:
+        probed.append(ref.ref)
+        return 16
+
+    _provider(state)
+    _offline_models(state)
+    state.extras["kb_probe"] = probe
+    _route(api, ws_id, embedder="vllm:qwen3-embedding")
+    refused = api.post("/api/kb/refresh", {"workspace": ws_id})  # the price is checked at once
+    assert refused.status_code == 422 and probed == []
+    _provider(state, prices={"qwen3-embedding": ModelPrice(input=2, output=0)})
+    assert api.post("/api/kb/refresh", {"workspace": ws_id}).status_code == 202
+    assert probed == [] and _status(api, ws_id)["embedder"]["state"] == "pending"
+
+
 # --- Orange's own local models (optional components) -----------------------------------------------
 
 

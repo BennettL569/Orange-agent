@@ -29,6 +29,7 @@ from orange_core.i18n import error_message, t
 from orange_core.kb.model import Hit, KbLayer
 from orange_core.kb.service import KnowledgeBase
 from orange_core.literature.testing import FakeLiteratureService
+from orange_core.models.catalog import ModelOverride
 from orange_core.runtime_api import (
     ApiProtocol,
     CallAttribution,
@@ -893,10 +894,16 @@ async def test_real_openai_embedding_error_accounting_and_retries_are_unchanged(
     assert _charges(workspace) == []
 
 
+@pytest.mark.parametrize("incomplete_alias", [False, True])
 async def test_unpriced_served_alias_with_a_reported_zero_cost_uses_the_requested_price(
-    workspace: Workspace,
+    workspace: Workspace, incomplete_alias: bool
 ) -> None:
     meter, resolver = _meter(workspace, "reranker")
+    if incomplete_alias:  # ~/.orange/models.toml has only an output price for it
+        override = ModelOverride.model_validate(
+            {"provider": "remote", "id": "served-alias", "cost": {"output": 5}}
+        )
+        meter.catalog._overrides[("remote", "served-alias")] = override
     calls: list[httpx.Request] = []
     response = httpx.Response(
         200,

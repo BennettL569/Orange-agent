@@ -487,6 +487,60 @@ async def test_a_session_view_searches_its_attachments_too(workspace: Workspace)
     assert drop_session(workspace, "thread-1") and not session_root(workspace, "thread-1").exists()
 
 
+async def test_a_failed_vector_retry_backs_off_instead_of_buying_the_vectors_again_and_again(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = _Clock(monkeypatch)
+    emb = _FlakyEmbedder()
+    kb = KnowledgeBase(workspace, embedder=emb, fts_backend="python", auto_refresh=True)
+    add_attachment(workspace, "thread-disk", "draft.md", b"# Draft\n\nAttached meshing draft.\n")
+    view = kb.with_session("thread-disk")
+    await view.refresh_if_needed()
+    emb.down = False
+    tries: list[KbLayer] = []
+
+    async def disk_full(layer: KbLayer, *args: object, **kwargs: object) -> None:
+        tries.append(layer)
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(view, "_refresh_layer", disk_full)
+    clock.advance(REFRESH_RETRY_MIN_S + 1)
+    for _ in range(3):
+        assert await view.grep("meshing")
+        if view._refresh_task is not None:
+            await asyncio.wait({view._refresh_task})
+    assert tries == [KbLayer.SESSION]
+    retry = view._retries[KbLayer.SESSION]
+    assert retry.kind == "vectors" and retry.at > clock.time()
+
+
+async def test_a_session_read_scans_each_folder_once_and_retries_only_its_own_vectors(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = workspace.paths.knowledge
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "a.md").write_text("# A\n\nalpha beta\n", encoding="utf-8")
+    clock = _Clock(monkeypatch)
+    emb = _FlakyEmbedder()
+    kb = KnowledgeBase(workspace, embedder=emb, fts_backend="python", auto_refresh=True)
+    add_attachment(workspace, "thread-scan", "draft.md", b"# Draft\n\nAttached meshing draft.\n")
+    view = kb.with_session("thread-scan")
+    await view.refresh_if_needed()
+    clock.advance(REFRESH_RETRY_MIN_S + 1)
+    emb.down = False
+    scanned: list[KbLayer] = []
+    for instance in (kb, view):
+        real = instance._fingerprint
+        monkeypatch.setattr(instance, "_fingerprint", lambda layer, real=real: (scanned.append(layer), real(layer))[1])
+    before = kb._refresh_task
+    assert await view.grep("meshing")
+    assert len(scanned) == len(set(scanned))
+    assert kb._refresh_task is before  # the project's own retry is the watcher's
+    assert view._refresh_task is not None
+    await asyncio.wait({view._refresh_task})
+    assert view.retriever(KbLayer.SESSION).status().vectors_pending == 0
+
+
 async def test_session_search_schedules_pending_vectors_without_waiting(
     workspace: Workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:

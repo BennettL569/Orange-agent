@@ -587,13 +587,19 @@ async def refresh_workspace(
     actor: Any = None,
 ) -> Any:
     """Explicitly probe a pending vector size, then refresh the workspace's indexes. A refused price or
-    budget is raised; a service that does not answer leaves the refresh keyword-only, as in a watch round."""
+    budget is raised; a service that does not answer leaves the refresh keyword-only, as in a watch round.
+    With ``wait_s=0`` only price and budget are checked here: the next watch round sends the probe."""
     entry = await asyncio.to_thread(_entry, ow, state)
     if entry.wiring.embedder_state == "pending" and entry.wiring.embedder_ref is not None:
         ref = ModelRef.parse(entry.wiring.embedder_ref)
+        dims: int | None = None
         try:
-            # A caller that does not wait for the indexing does not wait long for the size either.
-            dims = await asyncio.wait_for(_probe(state, ref, ow.workspace), timeout=10 if wait_s == 0 else 60)
+            if wait_s == 0:
+                meter = _request_meter(state, ow.workspace, "embedder")
+                if not meter.catalog.is_local(ref.provider):
+                    await meter.acheck(ref)
+            else:
+                dims = await asyncio.wait_for(_probe(state, ref, ow.workspace), timeout=60)
         except (BudgetExceeded, PriceUnknown) as exc:
             _remember_probe_refusal(ow, ref, exc)
             invalidate(ow)
@@ -604,8 +610,9 @@ async def refresh_workspace(
             ow.__dict__.setdefault("_kb_probe_failed", {})[ref.ref] = time.time()
         else:
             _clear_probe_refusal(ow, ref)
-            await asyncio.to_thread(_write_probe_cache, ref.ref, int(dims))
-            _bump_probe_generation(state)
+            if dims is not None:
+                await asyncio.to_thread(_write_probe_cache, ref.ref, int(dims))
+                _bump_probe_generation(state)
         invalidate(ow)
         entry = await asyncio.to_thread(_entry, ow, state)
     return await entry.kb.refresh_now(rebuild=rebuild, wait_s=wait_s, actor=actor)
