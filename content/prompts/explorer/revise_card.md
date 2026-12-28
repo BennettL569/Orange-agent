@@ -27,6 +27,9 @@ answers the reviewers' objections — or to give up honestly if the core idea ca
   unrelated topic. If the objections show that the core idea is fundamentally flawed, already done
   or cannot be repaired within the project limits, set `give_up` to `true`, explain why in
   `give_up_reason`, and do not force a fake fix.
+- **Write the card as a text of its own.** Its next reviewers are not told that it was revised. In every
+  field except `changes` and `give_up_reason`, do not mention reviewers, objections, an earlier card or
+  what was changed; state the point as it now is.
 - **Stay within the project limits** listed below (time, compute, budget, public or synthetic data).
 
 ## Citation rules (strict)

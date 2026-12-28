@@ -287,6 +287,8 @@ async def test_reject_revise_pass_records_audit_fresh_scores_and_blinded_prompts
     assert "Reviewer 1 (FAILED)" in rc.instructions
     assert "Reviewer 2 (FAILED)" in rc.instructions
     assert OBJECTION_1 in rc.instructions and OBJECTION_2 in rc.instructions
+    # real cards said "the reviewer pointed out", which told the second reviewers of the revision
+    assert "do not mention reviewers, objections, an earlier card" in " ".join(rc.instructions.split())
     for leaked in ("gpt", "claude", "demo:gpt-demo-1", "demo:claude-demo-1"):
         assert leaked not in rc.instructions.lower()
 
