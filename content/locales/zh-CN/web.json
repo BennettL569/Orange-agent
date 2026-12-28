@@ -1631,5 +1631,16 @@
   "web.point.revisions.field.claimed_delta": "声称的增量",
   "web.point.revisions.field.datasets": "数据集",
   "web.point.revisions.field.validation_idea": "验证方案",
-  "web.point.revisions.field.search_queries": "检索查询"
+  "web.point.revisions.field.search_queries": "检索查询",
+  "web.points.action.revise": "按意见修订",
+  "web.points.action_aria.revise": "按意见修订 {id}：{title}",
+  "web.points.revise.title": "按意见修订 {id}",
+  "web.points.revise.intro": "Orange 会根据评审意见把这张卡片修订一次，然后重新检索文献、检查新颖性、打分并复核；修订前的内容会保留在修订记录中。",
+  "web.points.revise.cost_note": "这次修订和重新验证都需要调用模型，费用计入该研究点的预算。",
+  "web.points.revise.depth": "验证深度",
+  "web.points.revise.depth_hint.standard": "由两个模型家族复核修订后的卡片；期刊/会议评估只要有一个目标达到保存标准即停止。",
+  "web.points.revise.depth_hint.deep": "由第三个模型家族额外复核修订后的卡片，并对每个目标用额外评审模型做期刊/会议评估。",
+  "web.points.revise.submit": "开始修订",
+  "web.points.revise.started": "正在按意见修订并重新验证 {id}（作业 {job}）。",
+  "web.points.revise.unavailable": "该研究点当前无法修订——研究点已变更，或已有验证作业正在运行。"
 }

@@ -87,3 +87,93 @@ describe('applyEvent: dependencies core defines', () => {
     for (const key of keys) expect(invalidated).toContain(JSON.stringify(key));
   });
 });
+
+describe('applyEvent: verify job lifecycle refreshes point details', () => {
+  const verifyJob = (id = 'J0042'): Job => ({
+    id,
+    kind: 'verify',
+    state: 'running',
+    params: { point_ids: ['P0007'] },
+    progress: null,
+    created_at: '2026-12-27T12:00:00Z',
+  });
+  const exploreJob = (id = 'J0043'): Job => ({
+    id,
+    kind: 'explore',
+    state: 'running',
+    params: {},
+    progress: null,
+    created_at: '2026-12-27T12:00:00Z',
+  });
+
+  it('invalidates points on job.created for verify jobs, but not for other job kinds', () => {
+    const qc = new QueryClient();
+    const spy = vi.spyOn(qc, 'invalidateQueries');
+    applyEvent(qc, 'w', ev('job.created', 'J0042', { display_id: 'J0042', kind: 'verify' }));
+    expect(spy).toHaveBeenCalledWith({ queryKey: qk.points('w') });
+
+    spy.mockClear();
+    applyEvent(qc, 'w', ev('job.created', 'J0043', { display_id: 'J0043', kind: 'explore' }));
+    expect(spy).not.toHaveBeenCalledWith({ queryKey: qk.points('w') });
+  });
+
+  it.each([
+    ['job.state_changed', { from: 'running', to: 'completed' }],
+    ['job.completed', {}],
+    ['job.finished', {}],
+    ['job.failed', { error: 'timeout' }],
+    ['job.cancelled', {}],
+  ] as const)('invalidates points on %s for a cached verify job, but not a cached explore job', (type, data) => {
+    const qc = new QueryClient();
+    qc.setQueryData(qk.job('w', 'J0042'), verifyJob('J0042'));
+    qc.setQueryData(qk.job('w', 'J0043'), exploreJob('J0043'));
+    const spy = vi.spyOn(qc, 'invalidateQueries');
+
+    applyEvent(qc, 'w', ev(type, 'J0042', { ...data }));
+    expect(spy).toHaveBeenCalledWith({ queryKey: qk.points('w') });
+
+    spy.mockClear();
+    applyEvent(qc, 'w', ev(type, 'J0043', { ...data }));
+    expect(spy).not.toHaveBeenCalledWith({ queryKey: qk.points('w') });
+  });
+
+  it('recognizes verify jobs from summary.running_jobs, jobList, and earlier job.created events', () => {
+    // summary.running_jobs
+    const qc1 = new QueryClient();
+    qc1.setQueryData(qk.summary('w'), { running_jobs: [verifyJob('J0050')] });
+    const spy1 = vi.spyOn(qc1, 'invalidateQueries');
+    applyEvent(qc1, 'w', ev('job.state_changed', 'J0050', { from: 'running', to: 'cancelled' }));
+    expect(spy1).toHaveBeenCalledWith({ queryKey: qk.points('w') });
+
+    // jobList
+    const qc2 = new QueryClient();
+    qc2.setQueryData(qk.jobList('w'), [verifyJob('J0051')]);
+    const spy2 = vi.spyOn(qc2, 'invalidateQueries');
+    applyEvent(qc2, 'w', ev('job.failed', 'J0051', { error: 'boom' }));
+    expect(spy2).toHaveBeenCalledWith({ queryKey: qk.points('w') });
+
+    // remembered from job.created before any refetch populated the job cache
+    const qc3 = new QueryClient();
+    applyEvent(qc3, 'w', ev('job.created', 'J0052', { display_id: 'J0052', kind: 'verify' }));
+    applyEvent(qc3, 'w', ev('job.created', 'J0053', { display_id: 'J0053', kind: 'explore' }));
+    const spy3 = vi.spyOn(qc3, 'invalidateQueries');
+    applyEvent(qc3, 'w', ev('job.state_changed', 'J0052', { from: 'pending', to: 'failed' }));
+    expect(spy3).toHaveBeenCalledWith({ queryKey: qk.points('w') });
+    spy3.mockClear();
+    applyEvent(qc3, 'w', ev('job.state_changed', 'J0053', { from: 'pending', to: 'failed' }));
+    expect(spy3).not.toHaveBeenCalledWith({ queryKey: qk.points('w') });
+  });
+
+  it('does not invalidate points on job.progress or non-lifecycle verify job events', () => {
+    const qc = new QueryClient();
+    qc.setQueryData(qk.job('w', 'J0042'), verifyJob('J0042'));
+    const spy = vi.spyOn(qc, 'invalidateQueries');
+
+    applyEvent(qc, 'w', ev('job.progress', 'J0042', { progress: { phase: 'verifying' }, state: 'running' }));
+    applyEvent(qc, 'w', ev('job.control_requested', 'J0042', { control: 'pause' }));
+    applyEvent(qc, 'w', ev('job.workflow_attached', 'J0042', { workflow_id: 'wf-1' }));
+    applyEvent(qc, 'w', ev('job.receipt_recorded', 'J0042', { passed: true }));
+
+    expect(spy).not.toHaveBeenCalledWith({ queryKey: qk.points('w') });
+  });
+});

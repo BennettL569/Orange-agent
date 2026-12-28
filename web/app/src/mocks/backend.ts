@@ -553,12 +553,38 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       updated_at: p.updated_at,
     };
   };
-  const detail = (p: ResearchPoint) => ({ ...p, primary_target: primaryTarget(p) });
+  const REVISABLE_STATUSES: readonly PointStatus[] = ['rejected', 'inconclusive', 'below_bar'];
+  const verifyJobTargets = (j: Job): string[] => {
+    const raw = j.params?.point_ids ?? j.params?.ids;
+    if (Array.isArray(raw)) return raw.filter((x): x is string => typeof x === 'string');
+    if (typeof raw === 'string') return raw.split(',').map((x) => x.trim()).filter(Boolean);
+    return [];
+  };
+  const reviseRefusalReason = (p: fx.MockPoint, allowQueued = false): string | null => {
+    if (p.origin !== 'agent') return 'user_origin';
+    const allowed = allowQueued ? [...REVISABLE_STATUSES, 'queued'] : REVISABLE_STATUSES;
+    if (!allowed.includes(p.status)) return 'wrong_status';
+    const n = p.scores.N?.value ?? null;
+    const f = p.scores.F?.value ?? null;
+    const e = p.scores.E?.value ?? null;
+    if (p.refuted_by || p.ethics_block || (n !== null && n < 2) || (f !== null && f < 2)) return 'hard_gate';
+    const ev = p.experiment_evidence;
+    if ((ev && ev.valid !== false && !ev.card_changed && (ev.void_runs?.length ?? 0) === 0) || (p.evidence_type === 'experiment' && e === 0)) {
+      return 'experiment_evidence';
+    }
+    if (!(p.reasoning_reviews ?? []).some((r) => !r.passed)) return 'no_failed_review';
+    return null;
+  };
+  const hasActiveVerifyJob = (pid: string): boolean =>
+    state.jobs.some((j) => j.kind === 'verify' && ACTIVE_JOB_STATES.includes(j.state) && verifyJobTargets(j).includes(pid));
+  const canRevise = (p: fx.MockPoint): boolean =>
+    reviseRefusalReason(p, false) === null && !p.flags.needs_input && !p.flags.paused && !hasActiveVerifyJob(p.id);
+  const detail = (p: fx.MockPoint) => ({ ...p, primary_target: primaryTarget(p), can_revise: canRevise(p) });
 
   /** UI action → core state-machine action, per status (plan §5.2). */
   const VERIFY_ACTION: Partial<Record<PointStatus, string>> = { candidate: 'enqueue', unverified: 'request_verify', inconclusive: 'retry' };
 
-  const pointAction = (p: ResearchPoint, action: PointAction, body: PointActionRequest): Response | null => {
+  const pointAction = (p: fx.MockPoint, action: PointAction, body: PointActionRequest): Response | null => {
     const from = p.status;
     const invalid = (reason: string) =>
       error(409, 'point.invalid_transition', `action '${action}' is not allowed for a point in status '${from}' (${reason})`, {
@@ -573,8 +599,14 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     };
     switch (action) {
       case 'verify': {
+        if (body.revise) {
+          const reason = reviseRefusalReason(p, false);
+          if (reason) return error(409, 'point.revise_refused', `research point ${p.id} cannot be revised (${reason})`, { point_id: p.id, reason });
+        }
         if (from === 'queued' || from === 'verifying') return null; // returned unchanged
-        const recheck = (from === 'verified' || from === 'below_bar' || from === 'rejected') && p.flags.stale;
+        const recheck =
+          (from === 'verified' || from === 'below_bar' || from === 'rejected') &&
+          (p.flags.stale || (Boolean(body.revise) && (from === 'below_bar' || from === 'rejected')));
         const core = recheck ? 'recheck' : VERIFY_ACTION[from];
         if (!core) return ['verified', 'below_bar', 'rejected'].includes(from) ? invalid('not_stale') : invalid('not_allowed');
         if (p.flags.needs_input) return invalid('needs_input');
@@ -2608,8 +2640,41 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     }
 
     if (sub === '/points:verify' && method === 'POST') {
-      const b = body as { ids?: string[]; depth?: string };
-      return json(newJob('verify', { point_ids: b?.ids ?? [], ...(b?.depth ? { depth: b.depth } : {}) }), 202);
+      if (state.workspaces[0]!.read_only) return error(423, 'workspace.read_only', 'This workspace is read-only.');
+      const b = body as { ids?: string[]; depth?: string; revise?: boolean };
+      const ids = b?.ids ?? [];
+      if (b?.revise) {
+        for (const id of ids) {
+          const p = state.points.find((x) => x.id === id);
+          if (!p) return error(404, 'point.not_found', `research point ${id} does not exist`, { point_id: id });
+          const reason = reviseRefusalReason(p, true);
+          if (reason) return error(409, 'point.revise_refused', `research point ${id} cannot be revised (${reason})`, { point_id: id, reason });
+        }
+      }
+      const job = newJob('verify', {
+        point_ids: ids,
+        ...(b?.depth ? { depth: b.depth } : {}),
+        ...(b?.revise ? { revise: true } : {}),
+      });
+      if (b?.revise) {
+        for (const id of ids) {
+          const p = state.points.find((x) => x.id === id);
+          if (p && p.status !== 'verifying') {
+            if (p.status !== 'queued') {
+              const from = p.status;
+              const core = from === 'inconclusive' ? 'retry' : 'recheck';
+              p.status = 'queued';
+              p.flags = { ...p.flags, stale: false };
+              touch(p, { action: core, from, to: 'queued' });
+              emit('point.transitioned', p.id, { from, to: 'queued', action: core, reason: 'revise_requested' }, WEB_USER);
+            }
+            p.status = 'verifying';
+            touch(p, { action: 'start_verify', from: 'queued', to: 'verifying' });
+            emit('point.transitioned', p.id, { from: 'queued', to: 'verifying', action: 'start_verify' }, { kind: 'system', id: 'verify' });
+          }
+        }
+      }
+      return json(job, 202);
     }
 
     if (sub === '/questions' && method === 'GET') {

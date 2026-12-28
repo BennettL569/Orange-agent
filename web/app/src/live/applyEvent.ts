@@ -31,6 +31,48 @@ export function mergeJobProgress(job: Job, update: { progress: Partial<JobProgre
   };
 }
 
+const JOB_LIFECYCLE_EVENTS: ReadonlySet<string> = new Set([
+  'job.created',
+  'job.state_changed',
+  'job.completed',
+  'job.finished',
+  'job.failed',
+  'job.cancelled',
+]);
+
+/** Remember job kinds seen on `job.created` per QueryClient before cache refetches land. */
+const seenJobKinds = new WeakMap<QueryClient, Map<string, string>>();
+
+function rememberJobKind(qc: QueryClient, ws: WorkspaceId, subject: string, kind: string): void {
+  let kinds = seenJobKinds.get(qc);
+  if (!kinds) {
+    kinds = new Map();
+    seenJobKinds.set(qc, kinds);
+  }
+  kinds.set(`${ws}\0${subject}`, kind);
+}
+
+/** Resolve a job's kind from the event payload, cached job/summary queries, or an earlier `job.created`. */
+function resolveJobKind(qc: QueryClient, ws: WorkspaceId, subject: string | undefined, data: unknown): string | undefined {
+  if (data && typeof data === 'object' && typeof (data as { kind?: unknown }).kind === 'string') {
+    const d = data as { kind: string; display_id?: unknown };
+    const id = subject ?? (typeof d.display_id === 'string' ? d.display_id : undefined);
+    if (id) rememberJobKind(qc, ws, id, d.kind);
+    return d.kind;
+  }
+  if (!subject) return undefined;
+  const direct = qc.getQueryData<Job>(qk.job(ws, subject));
+  if (direct?.kind) return direct.kind;
+  for (const [, jobs] of qc.getQueriesData<Job[]>({ queryKey: [...qk.jobs(ws), 'list'] })) {
+    const found = Array.isArray(jobs) ? jobs.find((j) => j.id === subject) : undefined;
+    if (found?.kind) return found.kind;
+  }
+  const summary = qc.getQueryData<WorkspaceSummary>(qk.summary(ws));
+  const running = Array.isArray(summary?.running_jobs) ? summary.running_jobs.find((j) => j.id === subject) : undefined;
+  if (running?.kind) return running.kind;
+  return seenJobKinds.get(qc)?.get(`${ws}\0${subject}`);
+}
+
 /**
  * Map a domain event to cache updates. Most events just invalidate the affected queries (only
  * mounted queries refetch); `job.progress` patches cached jobs in place because it is frequent.
@@ -105,6 +147,11 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
         invalidate(qk.jobs(ws));
         invalidate(qk.summary(ws));
         if (subject) invalidate(qk.report(ws, subject));
+        if (JOB_LIFECYCLE_EVENTS.has(event.type)) {
+          // `can_revise` on point details depends on whether an active `verify` job targets the point.
+          const kind = resolveJobKind(qc, ws, subject, event.data);
+          if (kind === undefined || kind === 'verify') invalidate(qk.points(ws));
+        }
       }
       break;
     }

@@ -346,6 +346,7 @@ export function normalizePoint(input: unknown): ResearchPoint {
       : {}),
     assumptions: normalizeAssumptions(raw.assumptions),
     revisions: normalizeRevisions(raw.revisions),
+    can_revise: bool(raw.can_revise),
     experiment_evidence: normalizeEvidence(raw.experiment_evidence),
   };
 }

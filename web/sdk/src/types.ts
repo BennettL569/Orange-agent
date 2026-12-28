@@ -698,6 +698,8 @@ export interface ResearchPoint {
   assumptions?: PointAssumption[];
   /** Audit trail of card revisions made after failed reasoning reviews. */
   revisions?: PointRevision[];
+  /** Whether the server allows on-demand revision from stored failed reasoning reviews right now. */
+  can_revise?: boolean;
 }
 
 /** What the server does after a select (`[venues] assess_on_select`). */

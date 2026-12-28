@@ -609,6 +609,31 @@ async function startVerification(client: OrangeClient, ws: WorkspaceId, pid: str
   if (!busy) await client.batchVerify(ws, [pid], depth);
 }
 
+/**
+ * Revise an eligible agent point once from its stored failed reasoning reviews and verify the revised
+ * card again (`POST …/points:verify {ids, depth, revise: true}` — the same job as
+ * `orange point verify <pid> --revise`).
+ */
+export const useRevisePoint = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { point: Pick<ResearchPoint, 'id'>; depth: Extract<ExploreDepth, 'standard' | 'deep'> }) =>
+      client.batchVerify(ws, [v.point.id], v.depth, true),
+    onSuccess: (job, v) => {
+      qc.setQueryData(qk.job(ws, job.id), job);
+      qc.setQueryData<ResearchPoint>(qk.point(ws, v.point.id), (cur) =>
+        cur ? { ...cur, status: cur.status === 'verifying' ? 'verifying' : 'queued', can_revise: false } : cur,
+      );
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.points(ws) });
+      void qc.invalidateQueries({ queryKey: qk.summary(ws) });
+      void qc.invalidateQueries({ queryKey: qk.jobs(ws) });
+    },
+  });
+};
+
 /** What a batch verification did (see {@link useBatchVerify}). */
 export interface BatchVerifyResult {
   /** The verification job started for the queued points; null when none was needed. */

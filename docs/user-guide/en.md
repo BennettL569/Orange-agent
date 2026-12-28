@@ -986,7 +986,9 @@ orange point restore P0009
   reviews). Points you added, and cards whose text you edited, are never rewritten on their own. Each revision's earlier fields, objections and responses
   are recorded in `critique.md`, `orange point show` and the Revisions section on the web point page. For
   an agent point that already ended `rejected`, `inconclusive` or `below_bar` with stored failed reviews,
-  `orange point verify P0007 --revise` starts directly with that revision without paying the first pass again.
+  `orange point verify P0007 --revise` (or the **Revise by the reviews** button among the point's actions
+  on the web point page, where you confirm and choose `standard` or `deep` depth) starts directly with that
+  revision without paying the first pass again.
   It uses your earlier edits as the starting point. If you edit the card during review or revision,
   Orange skips the rewrite and records why. If an explicit revision fails or the explorer gives up,
   the previous verdict and reasons stand. Resuming a verification job skips points it already finished,

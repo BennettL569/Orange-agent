@@ -388,3 +388,99 @@ def test_point_verify_revise_action_refusals_and_revisions_in_response(
     e = err(_act(api, manual, no_fail_pt, "verify", revise=True), 409, "point.revise_refused")
     assert e["details"]["reason"] == "no_failed_review"
 
+
+def _agent_point_with_outcome(
+    ow: Any,
+    outcome: str,
+    *,
+    reviews: list[dict[str, Any]] | None = None,
+    refuted: bool = False,
+    archive_below_bar: bool = False,
+) -> str:
+    pid = ow.points.create_candidate(
+        title=f"Agent {outcome}", problem="p", hypothesis="Old hyp", method="Old method", scores=GOOD
+    ).id
+    ow.points.transition(pid, "enqueue")
+    ow.points.transition(pid, "start_verify")
+    ow.points.finish_verification(
+        pid,
+        outcome,
+        evidence_type="reasoning",
+        refuted_by={"key": "doi:10.1/prior", "title": "Prior", "verified": True} if refuted else None,
+        reasoning_reviews=(
+            reviews
+            if reviews is not None
+            else [
+                {"model": "a:1", "family": "a", "passed": False, "rationale": "flaw 1"},
+                {"model": "b:1", "family": "b", "passed": False, "rationale": "flaw 2"},
+            ]
+        ),
+        upgrade_experiment="3-seed ablation" if outcome == "verified" else None,
+        archive_below_bar=archive_below_bar,
+    )
+    return pid
+
+
+def test_point_detail_can_revise_eligibility(api: Any, manual: str, ow: Any) -> None:
+    from orange_core.jobs import JobInfo, JobKind, JobState
+
+    # Eligible statuses: rejected, inconclusive, below_bar (agent origin, failed reasoning reviews, gates pass)
+    for outcome in ("rejected", "inconclusive", "below_bar"):
+        pid = _agent_point_with_outcome(ow, outcome)
+        detail = api.get(f"/api/workspaces/{manual}/points/{pid}").json()
+        assert detail["status"] == outcome
+        assert detail["can_revise"] is True
+
+    # Ineligible: user point, hard gate failed, no failed review, verified, queued, verifying
+    user_pid = ow.points.add_user_point("User idea", actor=Actor.user()).id
+    assert api.get(f"/api/workspaces/{manual}/points/{user_pid}").json()["can_revise"] is False
+
+    refuted_pid = _agent_point_with_outcome(ow, "rejected", refuted=True)
+    assert api.get(f"/api/workspaces/{manual}/points/{refuted_pid}").json()["can_revise"] is False
+
+    no_fail_pid = _agent_point_with_outcome(
+        ow, "rejected", reviews=[{"model": "a:1", "family": "a", "passed": True, "rationale": "ok"}]
+    )
+    assert api.get(f"/api/workspaces/{manual}/points/{no_fail_pid}").json()["can_revise"] is False
+
+    verified_pid = _agent_point_with_outcome(ow, "verified")
+    assert api.get(f"/api/workspaces/{manual}/points/{verified_pid}").json()["can_revise"] is False
+
+    # Paused / needs_input hide revise, just like verify
+    paused_pid = _agent_point_with_outcome(ow, "rejected")
+    ow.points.pause(paused_pid, "later")
+    assert api.get(f"/api/workspaces/{manual}/points/{paused_pid}").json()["can_revise"] is False
+    ow.points.resume(paused_pid)
+    assert api.get(f"/api/workspaces/{manual}/points/{paused_pid}").json()["can_revise"] is True
+
+    # Active verify job targeting the point hides can_revise; an active explore job or finished verify job does not
+    target_pid = _agent_point_with_outcome(ow, "rejected")
+    assert api.get(f"/api/workspaces/{manual}/points/{target_pid}").json()["can_revise"] is True
+    ow.jobs.jobs.append(
+        JobInfo(
+            id="J0001",
+            kind=JobKind.EXPLORE,
+            workspace_id=manual,
+            state=JobState.RUNNING,
+            params={},
+        )
+    )
+    assert api.get(f"/api/workspaces/{manual}/points/{target_pid}").json()["can_revise"] is True
+    active_verify = JobInfo(
+        id="J0002",
+        kind=JobKind.VERIFY,
+        workspace_id=manual,
+        state=JobState.RUNNING,
+        params={"point_ids": [target_pid], "revise": True},
+    )
+    ow.jobs.jobs.append(active_verify)
+    assert api.get(f"/api/workspaces/{manual}/points/{target_pid}").json()["can_revise"] is False
+    active_verify.state = JobState.COMPLETED
+    assert api.get(f"/api/workspaces/{manual}/points/{target_pid}").json()["can_revise"] is True
+
+    # Queued / verifying statuses are never revisable on demand
+    queued = _act(api, manual, api.get(f"/api/workspaces/{manual}/points/{target_pid}").json(), "verify", revise=True)
+    assert queued.status_code == 200 and queued.json()["can_revise"] is False
+    ow.points.transition(target_pid, "start_verify")
+    assert api.get(f"/api/workspaces/{manual}/points/{target_pid}").json()["can_revise"] is False
+

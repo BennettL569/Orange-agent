@@ -1,8 +1,8 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Link } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import type { ExploreDepth, PointAction, PointActionRequest, PointRow, PointStage, WorkspaceId } from '@orange/sdk';
-import { useDirection, usePointAction, useVenues } from '../api/hooks';
+import { useDirection, usePointAction, useRevisePoint, useVenues } from '../api/hooks';
 import { qk } from '../api/keys';
 import { useReadOnly } from '../api/useReadOnly';
 import { useT } from '../i18n/useT';
@@ -14,6 +14,7 @@ import { useVenueName } from './venueNames';
 type ActionPoint = Pick<PointRow, 'id' | 'title' | 'revision' | 'status' | 'pinned' | 'flags'> & {
   primary_target?: string | null;
   stage?: PointStage | null;
+  can_revise?: boolean;
 };
 
 /** Actions that open a dialog first instead of running at once. */
@@ -44,11 +45,29 @@ export function PointActions({
   const toast = useToast();
   const errorText = useErrorText();
   const mutation = usePointAction(ws);
+  const revise = useRevisePoint(ws);
   const { readOnly, hint } = useReadOnly(ws);
   const [conflict, setConflict] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [pending, setPending] = useState<PointAction | null>(null);
   const [dialog, setDialog] = useState<PointAction | null>(null);
+  const [reviseOpen, setReviseOpen] = useState(false);
+  const actionsRef = useRef<HTMLDivElement>(null);
+  const wasReviseOpen = useRef(false);
+  const focusActionsOnClose = useRef(false);
+
+  useEffect(() => {
+    const closed = wasReviseOpen.current && !reviseOpen;
+    wasReviseOpen.current = reviseOpen;
+    if (!closed) return;
+    const started = focusActionsOnClose.current;
+    focusActionsOnClose.current = false;
+    // After starting revision (or when `can_revise` turned false while the dialog was open),
+    // the trigger button is gone so Dialog's cleanup lets focus fall to `document.body`.
+    if (started || !document.activeElement || document.activeElement === document.body) {
+      actionsRef.current?.focus({ preventScroll: true });
+    }
+  }, [reviseOpen]);
 
   const refresh = () => {
     setConflict(false);
@@ -84,19 +103,67 @@ export function PointActions({
     );
   };
 
+  const runRevise = (depth: ReviseDepth) => {
+    if (readOnly || !canRevise) return;
+    setConflict(false);
+    setFailure(null);
+    revise.mutate(
+      { point, depth },
+      {
+        onSuccess: (job) => {
+          focusActionsOnClose.current = true;
+          setReviseOpen(false);
+          toast.push({ kind: 'success', message: t('web.points.revise.started', { id: point.id, job: job.id }) });
+        },
+        onError: (err) => {
+          setReviseOpen(false);
+          if (isStaleConflict(err)) setConflict(true);
+          else setFailure(errorText(err));
+        },
+      },
+    );
+  };
+
   const actions = allowedActions(point);
   const blocked = blockedReason(point);
+  const canRevise = Boolean(point.can_revise);
+  const hasVerify = actions.includes('verify');
+  const busy = mutation.isPending || revise.isPending;
   const btn = size === 'sm' ? 'btn btn-sm' : 'btn';
+  const reviseButton = canRevise ? (
+    <button
+      key="revise"
+      type="button"
+      className={btn}
+      disabled={busy || readOnly}
+      title={readOnly ? hint : undefined}
+      aria-busy={revise.isPending}
+      aria-label={t('web.points.action_aria.revise', { id: point.id, title: point.title })}
+      onClick={() => {
+        if (readOnly) return;
+        setReviseOpen(true);
+      }}
+    >
+      {t('web.points.action.revise')}
+    </button>
+  ) : null;
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('web.points.actions_for', { id: point.id })}>
+      <div
+        ref={actionsRef}
+        tabIndex={-1}
+        className="flex flex-wrap gap-1.5 rounded-md focus:not-focus-visible:outline-none"
+        role="group"
+        aria-label={t('web.points.actions_for', { id: point.id })}
+      >
+        {!hasVerify && reviseButton}
         {actions.map((action) => {
           const button = (
             <button
               key={action}
               type="button"
               className={`${btn} ${action === 'verify' || action === 'select' || action === 'start_work' ? 'btn-primary' : ''} ${action === 'archive' || action === 'purge' ? 'btn-danger' : ''}`}
-              disabled={mutation.isPending || readOnly}
+              disabled={busy || readOnly}
               title={readOnly ? hint : undefined}
               aria-busy={pending === action}
               aria-label={t(`web.points.action_aria.${action}`, { id: point.id, title: point.title })}
@@ -108,10 +175,13 @@ export function PointActions({
           if (action !== 'verify') return button;
           // one click verifies at the project's default depth; ▾ picks another depth (plan §5.2)
           return (
-            <span key={action} className="inline-flex items-stretch gap-0.5">
-              {button}
-              <VerifyDepthMenu pointId={point.id} size={size} disabled={mutation.isPending || readOnly} title={readOnly ? hint : undefined} onPick={(depth) => run('verify', undefined, depth)} />
-            </span>
+            <Fragment key={action}>
+              <span className="inline-flex items-stretch gap-0.5">
+                {button}
+                <VerifyDepthMenu pointId={point.id} size={size} disabled={busy || readOnly} title={readOnly ? hint : undefined} onPick={(depth) => run('verify', undefined, depth)} />
+              </span>
+              {reviseButton}
+            </Fragment>
           );
         })}
       </div>
@@ -159,7 +229,112 @@ export function PointActions({
       {dialog === 'purge' && (
         <PurgeDialog point={point} busy={mutation.isPending} onClose={() => setDialog(null)} onConfirm={() => run('purge', { confirm: true })} />
       )}
+      {reviseOpen && (
+        <RevisePointDialog
+          point={point}
+          busy={revise.isPending}
+          readOnly={readOnly}
+          readOnlyHint={hint}
+          onClose={() => setReviseOpen(false)}
+          onConfirm={runRevise}
+        />
+      )}
     </div>
+  );
+}
+
+const REVISE_DEPTHS = ['standard', 'deep'] as const satisfies readonly ExploreDepth[];
+export type ReviseDepth = (typeof REVISE_DEPTHS)[number];
+
+/**
+ * On-demand revision of an eligible agent point from its stored failed reasoning reviews
+ * (`orange point verify <pid> --revise`): explains what happens, notes the model-call cost,
+ * and lets the user choose `standard` (default) or `deep` depth (not `quick`).
+ */
+export function RevisePointDialog({
+  point,
+  busy,
+  readOnly,
+  readOnlyHint,
+  onClose,
+  onConfirm,
+}: {
+  point: ActionPoint;
+  busy: boolean;
+  readOnly: boolean;
+  readOnlyHint?: string;
+  onClose: () => void;
+  onConfirm: (depth: ReviseDepth) => void;
+}) {
+  const { t } = useT();
+  const [depth, setDepth] = useState<ReviseDepth>('standard');
+  const canRevise = Boolean(point.can_revise);
+  const unavailable = !canRevise && !busy;
+  const formId = `revise-${point.id}`;
+  const unavailableId = `${formId}-unavailable`;
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (readOnly || busy || !canRevise) return;
+    onConfirm(depth);
+  };
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={t('web.points.revise.title', { id: point.id })}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            {t('common.cancel')}
+          </button>
+          <button
+            type="submit"
+            form={formId}
+            className="btn btn-primary"
+            disabled={busy || readOnly || !canRevise}
+            title={readOnly ? readOnlyHint : unavailable ? t('web.points.revise.unavailable') : undefined}
+            aria-describedby={unavailable ? unavailableId : undefined}
+            aria-busy={busy}
+            data-testid="revise-start"
+          >
+            {t('web.points.revise.submit')}
+          </button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={submit} className="grid gap-3 text-sm">
+        <p>{t('web.points.revise.intro')}</p>
+        {unavailable && (
+          <p
+            id={unavailableId}
+            role="status"
+            data-testid="revise-unavailable"
+            className={`rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`}
+          >
+            {t('web.points.revise.unavailable')}
+          </p>
+        )}
+        <fieldset className="grid gap-2">
+          <legend className="label">{t('web.points.revise.depth')}</legend>
+          {REVISE_DEPTHS.map((d) => (
+            <label key={d} className="flex items-start gap-2">
+              <input
+                type="radio"
+                name={`revise-depth-${point.id}`}
+                className="mt-1"
+                checked={depth === d}
+                onChange={() => setDepth(d)}
+              />
+              <span>
+                <span className="font-medium">{t(`web.explore.depth.${d}`)}</span>
+                <span className="muted block text-xs">{t(`web.points.revise.depth_hint.${d}`)}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+        <p className="muted text-xs">{t('web.points.revise.cost_note')}</p>
+      </form>
+    </Dialog>
   );
 }
 

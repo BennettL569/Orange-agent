@@ -1629,5 +1629,16 @@
   "web.point.revisions.field.claimed_delta": "Claimed contribution",
   "web.point.revisions.field.datasets": "Datasets",
   "web.point.revisions.field.validation_idea": "Validation idea",
-  "web.point.revisions.field.search_queries": "Search queries"
+  "web.point.revisions.field.search_queries": "Search queries",
+  "web.points.action.revise": "Revise by the reviews",
+  "web.points.action_aria.revise": "Revise by the reviews — {id}: {title}",
+  "web.points.revise.title": "Revise {id} by the reviews",
+  "web.points.revise.intro": "Orange rewrites the card once from the reviewers' objections, then checks literature, novelty, scores and reviews again; the old text stays in the revision history.",
+  "web.points.revise.cost_note": "This costs model calls for the revision and the fresh verification pass, charged to this point's budget.",
+  "web.points.revise.depth": "Verification depth",
+  "web.points.revise.depth_hint.standard": "Two model families review the revised card; venue assessment stops once one target meets the save rule.",
+  "web.points.revise.depth_hint.deep": "A third model family also reviews the revised card, and every target gets a venue assessment with extra judge models.",
+  "web.points.revise.submit": "Start revision",
+  "web.points.revise.started": "Revising and verifying {id} (job {job}).",
+  "web.points.revise.unavailable": "This point can no longer be revised — it changed or a verification job is already running."
 }

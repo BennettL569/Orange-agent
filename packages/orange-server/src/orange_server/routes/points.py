@@ -2,7 +2,8 @@
 
 * ``GET …/points?status=&origin=&archived=&sort=`` → ``{items: [PointSummary + needs_human_review]}``
 * ``GET …/points/{pid}`` → the core ``ResearchPoint`` plus computed ``composite``, ``composites``,
-  ``primary_target``, ``legacy_scores``, ``passes_gates``, ``needs_human_review``, ``highest_target``
+  ``primary_target``, ``legacy_scores``, ``passes_gates``, ``needs_human_review``, ``highest_target``,
+  ``can_revise``
 * ``POST …/points`` ``{idea, title?, hypothesis?, method?, dataset?, datasets?, papers?, pdfs?, venue?, draft?}``
   → 201 point (+ ``draft_job``). ``papers``: DOIs, arXiv ids, OpenAlex / DBLP keys or titles; ``pdfs``: at most 5,
   each one of ``{name, content_base64}`` (≤ 10 MiB), ``{path}`` (an absolute local path, ≤ 50 MiB) or
@@ -85,7 +86,7 @@ from orange_core.points.drafting import confirm_draft
 from orange_core.points.experiment_evidence import EvidenceRequest
 from orange_core.points.model import ReferencePdf
 from orange_core.points.scoring import is_legacy, passes_ranking_gates
-from orange_core.points.service import VERIFY_ACTIONS
+from orange_core.points.service import VERIFY_ACTIONS, revise_refusal_reason
 from orange_core.points.states import Stage
 from orange_core.venues.errors import VenueNotFound
 from pydantic import BaseModel, ConfigDict, Field
@@ -207,6 +208,27 @@ def _needs_review(point: ResearchPoint) -> bool:
     return any(score.needs_human_review for score in point.scores.values())
 
 
+def _has_active_verify_job(ow: OpenWorkspace, pid: str) -> bool:
+    jobs = getattr(ow, "jobs", None)
+    if jobs is None:
+        return False
+    from orange_core.jobs import JobKind
+
+    return any(
+        job.kind == JobKind.VERIFY and pid in (job.params or {}).get("point_ids", [])
+        for job in jobs.running(JobKind.VERIFY)
+    )
+
+
+def _can_revise(ow: OpenWorkspace, point: ResearchPoint) -> bool:
+    """Whether the point may be revised from its stored failed reasoning reviews right now."""
+    if revise_refusal_reason(point) is not None:
+        return False
+    if point.flags.needs_input or point.flags.paused:
+        return False
+    return not _has_active_verify_job(ow, point.id)
+
+
 def point_detail(ow: OpenWorkspace, point: ResearchPoint) -> dict[str, Any]:
     svc = ow.points
     data = point.as_json()
@@ -218,6 +240,7 @@ def point_detail(ow: OpenWorkspace, point: ResearchPoint) -> dict[str, Any]:
     data["legacy_scores"] = is_legacy(point)
     data["passes_gates"] = passes_ranking_gates(point)
     data["needs_human_review"] = _needs_review(point)
+    data["can_revise"] = _can_revise(ow, point)
     data["highest_target"] = (
         {"target_id": summary.best_target, "level": summary.best_level.value if summary.best_level else None}
         if summary.best_target

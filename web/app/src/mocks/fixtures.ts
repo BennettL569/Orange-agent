@@ -19,6 +19,7 @@ import type {
   ProviderInfo,
   Question,
   RankList,
+  ReasoningReview,
   ResearchPoint,
   RollbackChangedFile,
   RunSummary,
@@ -97,7 +98,14 @@ const DEEPONET = {
   verified: true,
 };
 
-function point(p: Partial<ResearchPoint> & Pick<ResearchPoint, 'id' | 'title' | 'status' | 'origin'>): ResearchPoint {
+export type MockPoint = ResearchPoint & {
+  /** Stored reasoning reviews (server-side; drives `can_revise` and `--revise` checks in the mock). */
+  reasoning_reviews?: ReasoningReview[];
+  refuted_by?: { key: string; title: string; verified: boolean } | null;
+  ethics_block?: string | null;
+};
+
+function point(p: Partial<MockPoint> & Pick<ResearchPoint, 'id' | 'title' | 'status' | 'origin'>): MockPoint {
   return {
     slug: p.title
       .toLowerCase()
@@ -132,7 +140,7 @@ function point(p: Partial<ResearchPoint> & Pick<ResearchPoint, 'id' | 'title' | 
   };
 }
 
-export const points: ResearchPoint[] = [
+export const points: MockPoint[] = [
   point({
     id: 'P0001',
     origin: 'agent',
@@ -410,6 +418,20 @@ export const points: ResearchPoint[] = [
     composite: 41,
     cost_usd: 2.1,
     scores: { E: { value: 2, disagreement: 0.5, evidence: ['Gain within seed noise (+1.2 ± 1.5 F1).'], judges: judges([2, 2, 2]) } },
+    reasoning_reviews: [
+      {
+        model: 'anthropic:claude-sonnet-4-5-20250929',
+        family: 'claude',
+        passed: false,
+        rationale: 'Pre-training objective does not isolate weld-seam geometry from mesh density artifacts.',
+      },
+      {
+        model: 'deepseek:deepseek-v3.2',
+        family: 'deepseek',
+        passed: false,
+        rationale: 'Missing ablation separating self-supervised representation gain from data augmentation.',
+      },
+    ],
     // Scored under the previous rubric: marked and ranked after current scores.
     rubric_version: '2026.08',
     legacy_scores: true,

@@ -257,6 +257,21 @@ describe('client', () => {
     expect(row(['a', 'b'])).toBeNull();
     expect((await client.getPoint('w1', 'P0002')).outdated_verdicts).toEqual([]); // older answers
   });
+
+  it('normalises can_revise on point detail and sends depth and revise in batchVerify', async () => {
+    const { calls, fetch } = recorder((call) =>
+      call.url.endsWith('/points:verify')
+        ? json({ id: 'J0009', kind: 'verify', state: 'pending', params: { point_ids: ['P0007'], depth: 'deep', revise: true }, progress: null, created_at: '2026-12-27T00:00:00Z' }, 202)
+        : call.url.endsWith('/P0007')
+          ? json({ id: 'P0007', title: 'T', origin: 'agent', status: 'rejected', can_revise: true })
+          : json({ id: 'P0001', title: 'T', origin: 'agent', status: 'verified' }),
+    );
+    const client = createClient({ fetch });
+    expect((await client.getPoint('w1', 'P0007')).can_revise).toBe(true);
+    expect((await client.getPoint('w1', 'P0001')).can_revise).toBe(false);
+    await client.batchVerify('w1', ['P0007'], 'deep', true);
+    expect(JSON.parse(calls[2]!.init.body as string)).toEqual({ ids: ['P0007'], depth: 'deep', revise: true });
+  });
 });
 
 describe('stripOptionNumber', () => {
