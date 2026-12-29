@@ -172,6 +172,14 @@ import type {
   UpdatesInfo,
   VenuesResponse,
   VenueFactsResponse,
+  DraftProfileBody,
+  ImportProfileBody,
+  OwnProfileDetail,
+  OwnProfileLayer,
+  ProfileDraft,
+  ProfileFile,
+  ProfileLayer,
+  SaveProfileBody,
   VersionInfo,
   WorkspaceId,
   WorkspaceRef,
@@ -337,6 +345,9 @@ function unwrapList<T>(body: ListResponse<T> | T[]): T[] {
   if (Array.isArray(body)) return body;
   return body?.items ?? [];
 }
+
+/** `venue/slug` → the two path segments of the profile routes. */
+const profilePath = (id: string) => id.split('/').map(encodeURIComponent).join('/');
 
 export function createClient(options: ClientOptions = {}) {
   const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
@@ -527,6 +538,25 @@ export function createClient(options: ClientOptions = {}) {
     /** Profiles (names in `locale`, default: the workspace UI locale) + configured targets. */
     getVenues: (id: WorkspaceId, locale?: string) =>
       request<VenuesResponse>('GET', `${ws(id)}/venues`, { query: { locale } }),
+    // -- own venue profiles (`id` is `venue/<slug>` or `tier/<slug>`) ------------------------
+    getVenueProfile: (id: string, query: { workspace?: WorkspaceId; layer?: ProfileLayer; locale?: string } = {}) =>
+      request<OwnProfileDetail>('GET', `/venues/profiles/${profilePath(id)}`, { query }),
+    saveVenueProfile: (id: string, body: SaveProfileBody, locale?: string) =>
+      request<OwnProfileDetail>('PUT', `/venues/profiles/${profilePath(id)}`, { body, query: { locale } }),
+    deleteVenueProfile: (id: string, query: { layer: OwnProfileLayer; workspace?: WorkspaceId; force?: boolean }) =>
+      request<unknown>('DELETE', `/venues/profiles/${profilePath(id)}`, { query }),
+    exportVenueProfile: (id: string, query: { workspace?: WorkspaceId; layer?: ProfileLayer } = {}) =>
+      request<{ filename: string; yaml: string }>('GET', `/venues/profiles/${profilePath(id)}/export`, { query }),
+    draftVenueProfile: (body: DraftProfileBody) => request<ProfileDraft>('POST', '/venues/profiles/draft', { body }),
+    importVenueProfile: (body: ImportProfileBody, locale?: string) =>
+      request<OwnProfileDetail>('POST', '/venues/profiles/import', { body, query: { locale } }),
+    getProfileFile: (layer: OwnProfileLayer, name: string, query: { workspace?: WorkspaceId; locale?: string } = {}) =>
+      request<ProfileFile>('GET', `/venues/profile-files/${layer}/${seg(name)}`, { query }),
+    saveProfileFile: (layer: OwnProfileLayer, name: string, body: { yaml: string; expected_revision?: string }, query: { workspace?: WorkspaceId; locale?: string } = {}) =>
+      request<ProfileFile>('PUT', `/venues/profile-files/${layer}/${seg(name)}`, { body, query }),
+    deleteProfileFile: (layer: OwnProfileLayer, name: string, query: { workspace?: WorkspaceId; force?: boolean } = {}) =>
+      request<unknown>('DELETE', `/venues/profile-files/${layer}/${seg(name)}`, { query }),
+
     /** Ranking lists the user imported or downloaded (`~/.orange/venues/imports`; app-level), with the hosts each download contacts. */
     listRankLists: async (locale?: string): Promise<RankListsResponse> => {
       const body = await request<RankListsResponse | RankList[]>('GET', '/venues/imports', { query: { locale } });

@@ -1,0 +1,171 @@
+import { screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
+import { createMockBackend } from '../mocks/backend';
+import { renderApp, requestsTo, wsPath } from '../test/renderApp';
+
+const PROFILE = /^\/venues\/profiles\/(venue|tier)\//;
+
+const own = (extra: Record<string, unknown> = {}) => {
+  const backend = createMockBackend();
+  backend.state.ownProfiles.docs.set('venue/mine', {
+    layer: 'workspace',
+    revision: 1,
+    doc: {
+      id: 'venue/mine',
+      kind: 'venue',
+      name: { en: 'Mine' },
+      venue_type: 'journal',
+      discipline: 'cs',
+      scope: { summary: { en: 'Things.' } },
+      exemplars: ['10.1000/x'],
+      notes: 'keep me',
+      ...extra,
+    },
+  });
+  backend.state.venues.profiles.push({ id: 'venue/mine', name: 'Mine', kind: 'venue', layer: 'workspace', editable: true });
+  return backend;
+};
+
+const lastPut = (backend: ReturnType<typeof createMockBackend>) => requestsTo(backend, 'PUT', PROFILE).at(-1)!.body as { layer: string; replace: boolean; expected_revision?: string; profile: Record<string, unknown> & { name: unknown; evidence_bar: unknown; field_provenance: Record<string, unknown> } };
+
+describe('own venue profiles', () => {
+  it('creates a profile from an empty form with a Chinese name and sources, showing field errors', async () => {
+    const { user, backend } = renderApp(wsPath('/venues/new'));
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await user.type(await screen.findByLabelText('Name (Chinese)'), '我的期刊');
+    await user.type(screen.getByLabelText('Summary (Chinese)'), '范围');
+    await user.type(screen.getByLabelText('Minimum novelty (0–5)'), '9');
+    backend.state.ownProfiles.nextErrors = [{ field: 'evidence_bar.N_min', code: 'less_than_equal', message: 'must be at most 5' }];
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const summary = await screen.findByTestId('profile-errors');
+    expect(screen.getByTestId('error-evidence_bar.N_min').textContent).toBe('must be at most 5');
+    const input = screen.getByLabelText('Minimum novelty (0–5)');
+    expect(input.getAttribute('aria-describedby')).toContain('pf-evidence_bar.N_min-error');
+    await user.click(within(summary).getByRole('button', { name: 'Evidence bar' }));
+    expect(document.activeElement).toBe(input);
+
+    await user.clear(input);
+    await user.type(input, '3');
+    await user.click(screen.getByRole('button', { name: /Mark everything without a source/ }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: '我的期刊' })).toBeTruthy());
+    const body = lastPut(backend);
+    expect(body.layer).toBe('workspace');
+    expect(body.profile.name).toEqual({ zh: '我的期刊' });
+    expect(body.profile.evidence_bar).toEqual({ N_min: 3 });
+    expect(Object.keys(body.profile.field_provenance).sort()).toEqual(['evidence_bar', 'scope']);
+    expect(body.profile.field_provenance.scope).toMatchObject({ own_statement: true });
+  });
+
+  it('asks before replacing a built-in profile', async () => {
+    const { user, backend } = renderApp(wsPath('/venues/new'));
+    await user.type(await screen.findByLabelText('Name'), 'NeurIPS');
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await user.click(await screen.findByRole('button', { name: 'Save' }));
+    const dialog = await screen.findByRole('dialog', { name: 'This id is already used' });
+    expect(dialog.textContent).toContain('venue/neurips already exists (Built-in)');
+    expect(lastPut(backend).replace).toBe(false);
+    await user.click(within(dialog).getByRole('button', { name: 'Replace the existing profile' }));
+    await waitFor(() => expect(lastPut(backend).replace).toBe(true));
+  });
+
+  it('keeps the input on a conflict and keeps fields the form does not show', async () => {
+    const backend = own();
+    const { user } = renderApp(wsPath('/venues/venue/mine/edit?layer=workspace'), { backend });
+    const template = await screen.findByLabelText('Template');
+    await user.type(template, 'LNCS');
+    backend.state.ownProfiles.docs.get('venue/mine')!.revision = 7;
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect((await screen.findByTestId('profile-failure')).textContent).toContain('nothing was saved');
+    expect((template as HTMLInputElement).value).toBe('LNCS');
+    expect(lastPut(backend).expected_revision).toBe('r1');
+    expect(lastPut(backend).profile).toMatchObject({ exemplars: ['10.1000/x'], notes: 'keep me', template: 'LNCS' });
+    await user.click(screen.getByRole('button', { name: /load the saved profile/ }));
+    await waitFor(() => expect((screen.getByLabelText('Template') as HTMLInputElement).value).toBe(''));
+  });
+
+  it('lists the uses before deleting', async () => {
+    const backend = own();
+    backend.state.ownProfiles.usage = {
+      targets: [{ workspace: 'w', workspace_name: 'Demo', target: 'venue/mine' }],
+      points: [{ workspace: 'w', id: 'P0001', title: 'A point' }],
+      verdicts: 2,
+    };
+    const { user } = renderApp(wsPath('/venues/venue/mine'), { backend });
+    await user.click(await screen.findByTestId('profile-delete'));
+    const dialog = await screen.findByRole('dialog', { name: 'Delete Mine?' });
+    expect(dialog.textContent).toContain('Demo · venue/mine');
+    expect(dialog.textContent).toContain('P0001 · A point');
+    expect(dialog.textContent).toContain('2 past verdicts');
+    await user.click(within(dialog).getByTestId('delete-confirm'));
+    await waitFor(() => expect(requestsTo(backend, 'DELETE', PROFILE).at(-1)!.query.get('force')).toBe('true'));
+    expect(await screen.findByTestId('venue-list')).toBeTruthy();
+  });
+
+  it('repairs a broken file', async () => {
+    const backend = createMockBackend();
+    backend.state.venues.broken = [{ layer: 'workspace', file: 'bad.yaml', errors: [{ field: '', code: 'yaml_syntax', message: 'The YAML cannot be read.' }] }];
+    const { user } = renderApp(wsPath('/venues'), { backend });
+    const row = await screen.findByTestId('broken-bad.yaml');
+    expect(row.textContent).toContain('The YAML cannot be read.');
+    await user.click(within(row).getByRole('button', { name: 'Edit text' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Repair bad.yaml' });
+    const area = within(dialog).getByLabelText('File content (YAML)');
+    await user.clear(area);
+    await user.type(area, 'id: venue/fixed');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByTestId('broken-files')).toBeNull());
+    expect(requestsTo(backend, 'PUT', /profile-files\/workspace\/bad\.yaml$/)[0]!.body).toEqual({ yaml: 'id: venue/fixed', expected_revision: 'f1' });
+  });
+
+  it('offers OpenAlex candidates in Chinese and says what is sent', async () => {
+    const backend = createMockBackend();
+    backend.state.config.locale.ui_locale = 'zh-CN';
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    const { user } = renderApp(wsPath('/venues/new'), { backend, locale: 'zh-CN' });
+    await user.click(await screen.findByLabelText('OpenAlex 查询'));
+    expect(screen.getByText(/api\.openalex\.org/)).toBeTruthy();
+    await user.type(screen.getByLabelText('期刊或会议名称，或 ISSN'), 'Things');
+    await user.click(screen.getByRole('button', { name: '查询' }));
+    const found = await screen.findByTestId('openalex-candidates');
+    await user.click(within(found).getByRole('button', { name: /Journal of Things/ }));
+    expect((await screen.findByLabelText('名称（英文）') as HTMLInputElement).value).toBe('Journal of Things');
+    expect(requestsTo(backend, 'POST', /profiles\/draft$/).at(-1)!.body).toMatchObject({ from: 'openalex', openalex_id: 'S1' });
+  });
+
+  it('shows which fields an import left without a source, and marks own profiles in lists', async () => {
+    const backend = own();
+    const { user } = renderApp(wsPath('/venues'), { backend });
+    await user.click(await screen.findByRole('button', { name: 'Import a file' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Import a profile' });
+    await user.type(within(dialog).getByLabelText('File content (YAML)'), 'id: venue/theirs');
+    await user.click(within(dialog).getByTestId('import-submit'));
+    expect((await within(dialog).findByTestId('import-dropped')).textContent).toContain('scope');
+  });
+
+  it('names the profile and why a verdict is outdated on the point page', async () => {
+    const backend = createMockBackend();
+    const point = backend.state.points.find((p) => p.id === 'P0001')!;
+    point.venue_fit = [
+      {
+        target_id: 'venue/gone',
+        level: 'meets',
+        gaps: [],
+        confidence: 'low',
+        profile_layer: 'user',
+        profile_name: 'My old journal',
+        profile_version: '2026.12.1',
+        unconfirmed_fields: ['scope'],
+      },
+    ];
+    point.outdated_verdicts = ['venue/gone'];
+    point.outdated_reasons = { 'venue/gone': 'profile_changed' };
+    renderApp(wsPath('/points/P0001'), { backend });
+    const row = await screen.findByTestId('venue-venue/gone');
+    expect(row.textContent).toContain('My old journal');
+    expect(within(row).getByTestId('venue-profile').textContent).toBe('Your own profile · All my projects · 2026.12.1');
+    expect(within(row).getByTestId('venue-unconfirmed').textContent).toBe('No source recorded: scope');
+    expect(within(row).getByTestId('venue-outdated').textContent).toContain('profile changed');
+  });
+});

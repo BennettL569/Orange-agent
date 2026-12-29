@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { useParams } from 'react-router';
+import { Link, useParams } from 'react-router';
 import {
   TARGET_PRIORITIES,
   isApiError,
@@ -60,6 +60,7 @@ import { ProviderSettings } from './settings/ProviderSettings';
 import { ResearchSettings } from './settings/ResearchSettings';
 import { RoutingSettings } from './settings/RoutingSettings';
 import { SkillsSettings } from './settings/SkillsSettings';
+import { useOwnMark } from '../components/venueNames';
 
 const SETTINGS_SECTIONS = [
   'language',
@@ -319,6 +320,7 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
   const thresholdId = useId();
   const [pick, setPick] = useState('');
   const [priority, setPriority] = useState<TargetPriority>('primary');
+  const ownMark = useOwnMark();
 
   const title = t('web.settings.venues.title');
   if (config.isPending || venues.isPending) return <Section id="settings-venues" title={title}><Loading /></Section>;
@@ -386,6 +388,14 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
   return (
     <Section id="settings-venues" title={title}>
       <p className="muted mb-3 text-sm">{t('web.settings.venues.intro')}</p>
+      <p className="mb-3 flex flex-wrap gap-4 text-sm">
+        <Link className="underline" to={`/w/${ws}/venues/new`}>
+          {t('web.venues.create_own')}
+        </Link>
+        <Link className="underline" to={`/w/${ws}/venues`}>
+          {t('web.venues.manage')}
+        </Link>
+      </p>
       {targets.length === 0 ? (
         <EmptyState>{t('web.settings.venues.empty')}</EmptyState>
       ) : (
@@ -411,7 +421,13 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
                 return (
                   <tr key={target.id} data-testid={`target-${target.id}`}>
                     <th scope="row" className="font-medium">
-                      {name}
+                      {profile ? (
+                        <Link className="underline" to={`/w/${ws}/venues/${profile.id}`}>
+                          {name}
+                        </Link>
+                      ) : (
+                        name
+                      )}
                       <div className="muted flex flex-wrap items-center gap-2 font-mono text-xs font-normal">
                         <span>{target.id}</span>
                         {profile ? (
@@ -510,7 +526,7 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
               <optgroup key={kind} label={t(`web.settings.venues.group.${kind}`)}>
                 {list.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.name}
+                    {ownMark(p)}
                     {p.kind === 'venue' && rankText(p) ? ` · ${rankText(p)}` : ''}
                   </option>
                 ))}

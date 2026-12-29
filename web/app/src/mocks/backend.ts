@@ -63,6 +63,7 @@ import { createChatSkillsMock } from './chatSkillsMock';
 import { createResultsMock } from './resultsMock';
 import { createRunsMock } from './runsMock';
 import * as rfx from './runsFixtures';
+import { newOwnProfiles, venueProfilesRoute } from './venueProfilesMock';
 
 export class MockEventSource implements EventSourceLike {
   readyState = 0;
@@ -200,6 +201,7 @@ function createState() {
     budget: clone(fx.budget),
     config: clone(fx.config),
     venues: clone(fx.venues),
+    ownProfiles: newOwnProfiles(),
     rankLists: clone(fx.rankLists),
     /** `true` models www.ccf.org.cn refusing the automatic download (403): open data only, with the warning. */
     ccfRefused: false,
@@ -1821,6 +1823,9 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       }
       return json({ backend_id: id, kind: 'ssh', ok: true, reachable: true, latency_ms: 85, os: 'Linux', arch: 'x86_64', python: '3.11.9', cpus: 64, memory_gb: 503.5, gpus: [{ name: 'NVIDIA A100-SXM4-80GB', vendor: 'nvidia', memory_mb: 81920 }, { name: 'NVIDIA A100-SXM4-80GB', vendor: 'nvidia', memory_mb: 81920 }], warnings: [], details: {} });
     }
+
+    const profiles = venueProfilesRoute(state.ownProfiles, state.venues, path, method, query, body);
+    if (profiles) return profiles;
 
     // ranking lists (app-level, ~/.orange/venues/imports)
     if (path === '/venues/imports' && method === 'GET')

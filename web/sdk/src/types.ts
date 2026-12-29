@@ -342,6 +342,10 @@ export interface VenueFit {
   disagreement?: number | null;
   /** The judgement record. */
   rationale?: string | null;
+  /** The layer of the profile the verdict was made with; `null` for older verdicts. */
+  profile_layer?: ProfileLayer | null;
+  profile_name?: string | null;
+  unconfirmed_fields?: string[];
   /** 0–1. */
   scope_match?: number | null;
   judges?: string[];
@@ -660,6 +664,8 @@ export interface ResearchPoint {
   venue_fit: VenueFit[];
   /** Targets whose stored verdict was made before the current evidence (missing in old answers → `[]`). */
   outdated_verdicts?: string[];
+  /** Target → why its verdict is outdated (`profile_changed`); absent: the evidence changed. */
+  outdated_reasons?: Record<string, string>;
   /** Primary target confirmed when the point was selected. */
   primary_venue?: string | null;
   status: PointStatus;
@@ -1236,6 +1242,115 @@ export interface VenueProfile {
   layer?: string | null;
   /** Ranks from the lists the user imported (evaluation-basis systems first). */
   imported_ranks?: ImportedRank[];
+  /** An own profile (`user` / `workspace` layer). */
+  editable?: boolean;
+  /** Lower layers that define the same id. */
+  replaces?: string[];
+  /** Own profiles: set fields no source confirms. */
+  unconfirmed_fields?: string[];
+}
+
+export type OwnProfileLayer = 'user' | 'workspace';
+export type ProfileLayer = 'builtin' | OwnProfileLayer;
+
+/** A profile as in the YAML file (schemas/venues/profile.schema.json). */
+export type ProfileDocument = Record<string, unknown>;
+
+export interface ProfileFieldError {
+  field: string;
+  code: string;
+  params?: Record<string, string | number>;
+  message: string;
+}
+
+export interface ProfileUse {
+  workspace: string;
+  workspace_name?: string;
+  id?: string;
+  title?: string;
+  target?: string;
+  priority?: string;
+}
+
+export interface ProfileUsage {
+  targets: ProfileUse[];
+  points: ProfileUse[];
+  papers: ProfileUse[];
+  verdicts: number;
+  /** Projects that are not open and were not looked at. */
+  unchecked: ProfileUse[];
+  falls_back_to: ProfileLayer | null;
+}
+
+export interface OwnProfileDetail {
+  summary: VenueProfile;
+  profile: ProfileDocument;
+  layer: ProfileLayer;
+  layers: { layer: ProfileLayer; profile_version: string; file: string | null }[];
+  file: string | null;
+  revision: string | null;
+  shared_file: boolean;
+  has_comments: boolean;
+  expiry: Record<string, string>;
+  unconfirmed_fields: string[];
+  stale_fields: string[];
+  usage: ProfileUsage;
+  changed?: boolean;
+  dropped_statements?: string[];
+}
+
+export interface SaveProfileBody {
+  layer: OwnProfileLayer;
+  workspace?: string;
+  profile: ProfileDocument;
+  expected_revision?: string;
+  replace?: boolean;
+}
+
+export interface DraftProfileBody {
+  from: 'blank' | 'copy' | 'openalex';
+  kind?: 'venue' | 'tier';
+  name?: string;
+  venue_type?: string;
+  discipline?: string;
+  source_id?: string;
+  new_id?: string;
+  query?: string;
+  openalex_id?: string;
+  workspace?: string;
+}
+
+export interface ProfileDraft {
+  profile: ProfileDocument | null;
+  suggested_id: string | null;
+  candidates: {
+    openalex_id: string;
+    name: string;
+    issn?: string | null;
+    publisher?: string | null;
+    type?: string | null;
+    works?: number | null;
+  }[];
+}
+
+export interface ImportProfileBody {
+  yaml: string;
+  layer: OwnProfileLayer;
+  workspace?: string;
+  id?: string;
+  replace?: boolean;
+}
+
+export interface ProfileFile {
+  yaml: string;
+  revision: string;
+  errors: ProfileFieldError[];
+}
+
+export interface BrokenProfileFile {
+  layer: OwnProfileLayer;
+  file: string;
+  errors: ProfileFieldError[];
 }
 
 /** One entry of an imported / downloaded ranking list (`~/.orange/venues/imports`). */
@@ -1305,6 +1420,8 @@ export interface VenuesResponse {
   save_threshold?: 'borderline' | 'meets';
   /** Profiles that failed to load (shown, never fatal). */
   problems?: unknown[];
+  /** Own profile files that were skipped, with their field errors. */
+  broken?: BrokenProfileFile[];
 }
 
 /** One imported / downloaded ranking list (`GET /venues/imports`). */
