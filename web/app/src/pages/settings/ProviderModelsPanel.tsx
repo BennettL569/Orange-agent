@@ -61,11 +61,16 @@ export function ProviderModelsPanel({ provider }: { provider: ProviderInfo }) {
   const testingRef = useRef<Set<string>>(new Set());
   const refreshingRef = useRef(false);
 
+  const modelPrices = useMemo<Record<string, ModelPrice>>(
+    () => modelsQuery.data?.model_prices ?? provider.model_prices ?? {},
+    [modelsQuery.data?.model_prices, provider.model_prices],
+  );
+
   const combined = useMemo<ModelRow[]>(() => {
     const discovered = modelsQuery.data?.items ?? [];
     const seen = new Set(discovered.map((m) => m.model));
     const extras: ModelRow[] = [];
-    for (const [mid, mp] of Object.entries(provider.model_prices ?? {})) {
+    for (const [mid, mp] of Object.entries(modelPrices)) {
       if (seen.has(mid)) continue;
       extras.push({
         id: `${provider.id}:${mid}`,
@@ -84,7 +89,7 @@ export function ProviderModelsPanel({ provider }: { provider: ProviderInfo }) {
     }
     // Put manually added unlisted models first so newly added entries are immediately visible.
     return [...extras, ...discovered];
-  }, [modelsQuery.data?.items, provider.id, provider.model_prices]);
+  }, [modelsQuery.data?.items, provider.id, modelPrices]);
 
   const query = filter.trim().toLowerCase();
   const filtered = useMemo(
@@ -131,13 +136,14 @@ export function ProviderModelsPanel({ provider }: { provider: ProviderInfo }) {
   };
 
   const sourceLabel = (m: ModelRow): string => {
+    if (modelPrices[m.model]) return t('web.settings.providers.price_source_user');
     const src = m.price.source;
     if (src === 'unknown' || m.price.input === null || m.price.output === null) {
       return t('web.settings.providers.price_source_unknown');
     }
     if (src === 'local') return t('web.settings.providers.price_source_local');
     if (src === 'user') {
-      if (!provider.model_prices?.[m.model] && provider.price_multiplier === 0) {
+      if (provider.price_multiplier === 0) {
         return t('web.settings.providers.price_source_free');
       }
       return t('web.settings.providers.price_source_user');
@@ -240,13 +246,12 @@ export function ProviderModelsPanel({ provider }: { provider: ProviderInfo }) {
           ) : (
             <ul className="divide-y divide-stone-200/80 dark:divide-stone-800" data-testid={`provider-models-list-${provider.id}`}>
               {visible.map((m) => {
-                const unknown = m.price.source === 'unknown' || m.price.input === null || m.price.output === null;
-                const userEntry = provider.model_prices?.[m.model];
-                const isUserEntry = m.price.source === 'user' && Boolean(userEntry);
-                const displayCurrency: 'USD' | 'CNY' = isUserEntry ? (userEntry!.currency ?? 'USD') : 'USD';
-                const displayInput = isUserEntry ? userEntry!.input : m.price.input;
-                const displayOutput = isUserEntry ? userEntry!.output : m.price.output;
-                const displayCacheRead = isUserEntry ? (userEntry!.cache_read ?? null) : (m.price.cache_read ?? null);
+                const userEntry = modelPrices[m.model];
+                const unknown = !userEntry && (m.price.source === 'unknown' || m.price.input === null || m.price.output === null);
+                const displayCurrency: 'USD' | 'CNY' = userEntry ? (userEntry.currency ?? 'USD') : 'USD';
+                const displayInput = userEntry ? userEntry.input : m.price.input;
+                const displayOutput = userEntry ? userEntry.output : m.price.output;
+                const displayCacheRead = userEntry ? (userEntry.cache_read ?? null) : (m.price.cache_read ?? null);
                 const testRes = modelTests[m.model];
                 const isTesting = testingModels.has(m.model);
                 const chat = isChatModel(m);
@@ -374,6 +379,7 @@ export function ProviderModelsPanel({ provider }: { provider: ProviderInfo }) {
 
       <ModelPriceDialog
         provider={provider}
+        modelPrices={modelPrices}
         target={priceDialog}
         onClose={() => setPriceDialog(null)}
       />
@@ -387,10 +393,12 @@ export function ProviderModelsPanel({ provider }: { provider: ProviderInfo }) {
  */
 function ModelPriceDialog({
   provider,
+  modelPrices,
   target,
   onClose,
 }: {
   provider: ProviderInfo;
+  modelPrices: Record<string, ModelPrice>;
   target: PriceDialogState | null;
   onClose: () => void;
 }) {
@@ -414,7 +422,7 @@ function ModelPriceDialog({
   const busyRef = useRef(false);
 
   const open = target !== null;
-  const existingEntry = target && !target.adding ? provider.model_prices?.[target.model] : undefined;
+  const existingEntry = target && !target.adding ? modelPrices[target.model] : undefined;
   const hasExisting = Boolean(existingEntry);
 
   useEffect(() => {
@@ -428,7 +436,7 @@ function ModelPriceDialog({
       setCacheReadPrice('');
       setCurrency('USD');
     } else {
-      const cur = provider.model_prices?.[target.model];
+      const cur = modelPrices[target.model];
       setModelId(target.model);
       setInputPrice(cur ? String(cur.input) : '');
       setOutputPrice(cur ? String(cur.output) : '');
@@ -480,7 +488,7 @@ function ModelPriceDialog({
       }
       cacheVal = parsed;
     }
-    const prev = provider.model_prices?.[mid];
+    const prev = modelPrices[mid];
     const entry: ModelPrice = { input: inVal, output: outVal, currency };
     if (cacheVal !== null) {
       entry.cache_read = cacheVal;
@@ -492,7 +500,7 @@ function ModelPriceDialog({
       entry.cache_write = (prev.currency ?? 'USD') === currency ? prev.cache_write : null;
     }
     const nextMap: Record<string, ModelPrice> = {
-      ...(provider.model_prices ?? {}),
+      ...modelPrices,
       [mid]: entry,
     };
     busyRef.current = true;
@@ -513,7 +521,7 @@ function ModelPriceDialog({
   const clearPrice = () => {
     if (busyRef.current || edit.isPending || !target || target.adding) return;
     const mid = target.model;
-    const nextMap: Record<string, ModelPrice> = { ...(provider.model_prices ?? {}) };
+    const nextMap: Record<string, ModelPrice> = { ...modelPrices };
     delete nextMap[mid];
     busyRef.current = true;
     edit.mutate(

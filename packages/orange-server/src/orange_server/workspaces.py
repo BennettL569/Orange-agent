@@ -74,6 +74,8 @@ from orange_core.workspace import (
     list_registered_workspaces,
     open_workspace,
     register_workspace,
+    unregister_workspace,
+    workspace_home_cache,
 )
 
 from orange_server.errors import ConversationActive, ConversationDeleting, FeatureUnavailable
@@ -91,6 +93,7 @@ __all__ = [
     "WorkspaceKbBusy",
     "WorkspaceManager",
     "WorkspacePathNotAbsolute",
+    "WorkspaceRemoveJobsActive",
     "optional_import",
     "weight_profile_for",
 ]
@@ -134,6 +137,13 @@ class WorkspaceKbBusy(ConflictError):
     :data:`KB_STOP_TIMEOUT_S` (it was writing its index); nothing was changed."""
 
     code = "workspace.kb_busy"
+
+
+class WorkspaceRemoveJobsActive(ConflictError):
+    """Removing a workspace from the list was refused: jobs are still running or waiting for an
+    answer (``details.jobs``: active job ids; ``details.ids``: the same as text)."""
+
+    code = "workspace.remove_jobs_active"
 
 
 #: How long maintenance waits for the knowledge-base refreshes of the closed workspace to stop.
@@ -625,14 +635,25 @@ class WorkspaceManager:
                 f"workspace {ws_id!r} is registered but its folder is missing",
                 details={"workspace_id": ws_id, "path": entry.path, "missing": True},
             )
-        with self._key_lock(entry.path):
+        with self._key_lock(_path_lock_key(entry.path)):
             with self._lock:
                 if ws_id in self._maintenance:
                     raise self._busy(ws_id)
                 ow = self._open.get(ws_id)
             if ow is not None:
                 return ow
-            root = Path(entry.path).expanduser().resolve()
+            # Re-check under the key lock: a concurrent unregister may have removed it meanwhile.
+            fresh = next((w for w in list_registered_workspaces() if w.id == ws_id), None)
+            if fresh is None:
+                raise WorkspaceNotFound(
+                    f"no registered workspace {ws_id!r}", details={"workspace_id": ws_id}
+                )
+            if not fresh.exists:
+                raise WorkspaceNotFound(
+                    f"workspace {ws_id!r} is registered but its folder is missing",
+                    details={"workspace_id": ws_id, "path": fresh.path, "missing": True},
+                )
+            root = Path(fresh.path).expanduser().resolve()
             ow = self._find_open_by_root(root)
             if ow is not None:
                 return ow
@@ -852,6 +873,104 @@ class WorkspaceManager:
         except Exception:
             log.exception("cannot register workspace %s after maintenance", ws_id)
 
+    def unregister(self, ws_id: str) -> dict[str, Any]:
+        """Remove ``ws_id`` from the workspace registry without touching any project file.
+
+        Works when the project folder is missing. Closes an open workspace (under its write
+        transaction when writable and present on disk, without recreating missing folders) and
+        refuses while a chat answer is in progress (``workspace.chat_active``) or a job is
+        running / waiting for an answer (``workspace.remove_jobs_active``). If closing fails
+        half-way (e.g. ``workspace.kb_busy``), the workspace is reopened and stays registered.
+        """
+        entry = next((w for w in list_registered_workspaces() if w.id == ws_id), None)
+        if entry is None:
+            raise WorkspaceNotFound(f"no registered workspace {ws_id!r}", details={"workspace_id": ws_id})
+        with self._key_lock(_path_lock_key(entry.path)):
+            entry = next((w for w in list_registered_workspaces() if w.id == ws_id), None)
+            if entry is None:
+                raise WorkspaceNotFound(
+                    f"no registered workspace {ws_id!r}", details={"workspace_id": ws_id}
+                )
+            with self._lock:
+                if ws_id in self._maintenance:
+                    raise self._busy(ws_id)
+                ow = self._open.get(ws_id)
+                if ow is not None and ow.active_chats:
+                    raise WorkspaceChatActive(
+                        "a chat answer is still being written in this workspace; try again when it has finished",
+                        details={"workspace_id": ws_id, "chats": ow.active_chats},
+                    )
+                busy_root = ow.root if ow is not None else Path(_path_lock_key(entry.path))
+                self._maintenance[ws_id] = busy_root
+            try:
+                if ow is not None:
+                    folder_exists = (ow.root / "orange.toml").is_file()
+                    use_txn = (
+                        folder_exists
+                        and not ow.workspace.read_only
+                        and ow.workspace.paths.events_dir.is_dir()
+                    )
+                    if use_txn:
+                        with ow.workspace.transaction():
+                            jobs = sorted(
+                                set(_remove_blocking_jobs(ow)) | set(self.host_active_jobs(ws_id))
+                            )
+                            if jobs:
+                                raise WorkspaceRemoveJobsActive(
+                                    f"stop or finish the running jobs first ({', '.join(jobs)})",
+                                    details={"jobs": jobs, "ids": ", ".join(jobs)},
+                                )
+                            ow.workspace.close()
+                    else:
+                        ledger_jobs = _remove_blocking_jobs(ow) if folder_exists else []
+                        jobs = sorted(set(ledger_jobs) | set(self.host_active_jobs(ws_id)))
+                        if jobs:
+                            raise WorkspaceRemoveJobsActive(
+                                f"stop or finish the running jobs first ({', '.join(jobs)})",
+                                details={"jobs": jobs, "ids": ", ".join(jobs)},
+                            )
+                        ow.workspace.close()
+                    with self._lock:
+                        if self._open.get(ws_id) is ow:
+                            del self._open[ws_id]
+                    try:
+                        for callback in list(self.on_close):
+                            try:
+                                callback(ow)
+                            except Exception:
+                                log.exception("workspace on_close callback %r failed", callback)
+                        ow.close()
+                        self._stop_indexing(ow)
+                    except BaseException:
+                        if (ow.root / "orange.toml").is_file():
+                            self._reopen(ws_id, ow.root)
+                        raise
+                    name = ow.workspace.name
+                    path_str = str(ow.root)
+                    missing = not folder_exists
+                else:
+                    jobs = sorted(set(self.host_active_jobs(ws_id)))
+                    if jobs:
+                        raise WorkspaceRemoveJobsActive(
+                            f"stop or finish the running jobs first ({', '.join(jobs)})",
+                            details={"jobs": jobs, "ids": ", ".join(jobs)},
+                        )
+                    name = entry.name or Path(entry.path).name
+                    path_str = entry.path
+                    missing = not entry.exists
+                unregister_workspace(ws_id)
+                cache = workspace_home_cache(ws_id)
+                return {
+                    "id": ws_id,
+                    "name": name,
+                    "path": path_str,
+                    "missing": missing,
+                    "home_cache": str(cache) if cache is not None else None,
+                }
+            finally:
+                with self._lock:
+                    self._maintenance.pop(ws_id, None)
+
     def close_all(self) -> None:
         with self._lock:
             items = list(self._open.values())
@@ -863,12 +982,38 @@ class WorkspaceManager:
                 log.exception("closing workspace %s failed", ow.id)
 
 
+_REMOVE_BLOCKING_JOB_STATES = frozenset({"pending", "running", "waiting_input"})
+
+
+def _path_lock_key(path: str | Path) -> str:
+    try:
+        return str(Path(path).expanduser().resolve())
+    except (OSError, RuntimeError, ValueError):
+        return str(path)
+
+
 def _active_jobs(ow: OpenWorkspace) -> list[str]:
     service = ow.jobs
     if service is None:
         return []
     try:
         return sorted(str(job.id) for job in service.running())
+    except Exception:  # a broken job ledger must not hide active jobs: refuse to be safe
+        log.exception("cannot list the active jobs of %s", ow.id)
+        return ["?"]
+
+
+def _remove_blocking_jobs(ow: OpenWorkspace) -> list[str]:
+    """Ledger jobs in ``pending``, ``running``, or ``waiting_input`` (paused/finished do not block)."""
+    service = ow.jobs
+    if service is None:
+        return []
+    try:
+        return sorted(
+            str(job.id)
+            for job in service.running()
+            if str(getattr(job, "state", "")) in _REMOVE_BLOCKING_JOB_STATES
+        )
     except Exception:  # a broken job ledger must not hide active jobs: refuse to be safe
         log.exception("cannot list the active jobs of %s", ow.id)
         return ["?"]

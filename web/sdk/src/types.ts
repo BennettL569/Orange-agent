@@ -78,6 +78,15 @@ export interface OpenWorkspaceRequest {
   locale?: UiLocale;
 }
 
+/** DELETE /workspaces/{ws} */
+export interface RemoveWorkspaceResult {
+  id: WorkspaceId;
+  name: string;
+  path: string;
+  missing: boolean;
+  home_cache: string | null;
+}
+
 /** GET /workspaces/{ws} */
 export interface WorkspaceSummary extends WorkspaceRef {
   agent_language?: string | null;
@@ -1997,6 +2006,8 @@ export interface ProviderModels {
   items: ProviderModel[];
   fetched_at: string | null;
   stale: boolean;
+  /** The provider's stored per-model prices (same shape as `ProviderInfo.model_prices`). */
+  model_prices?: Record<string, ModelPrice>;
 }
 
 export interface ProviderUsage {
@@ -3320,11 +3331,11 @@ export interface ReviewItemResponse {
   reason?: string;
 }
 
-/** What the revision did to one section (`response.json`): `rejected` / `too_long` / `failed` / `personal_data` / `edited` leave it unchanged. */
+/** What the revision did to one section (`response.json`): `rejected` / `too_long` / `failed` / `personal_data` / `edited` / `venue_policy` leave it unchanged. */
 export interface ReviewSectionResponse {
   section: string;
   heading?: string;
-  status: 'revised' | 'unchanged' | 'failed' | 'rejected' | 'too_long' | 'personal_data' | 'edited';
+  status: 'revised' | 'unchanged' | 'failed' | 'rejected' | 'too_long' | 'personal_data' | 'edited' | 'venue_policy';
   responses: ReviewItemResponse[];
   /** What the reviser asks the authors to do themselves. */
   notes?: string[];

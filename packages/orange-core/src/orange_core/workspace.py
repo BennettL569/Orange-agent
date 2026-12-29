@@ -95,6 +95,7 @@ __all__ = [
     "STORAGE_WARNING_CODES",
     "RegisteredWorkspace",
     "Workspace",
+    "WorkspaceAmbiguous",
     "WorkspaceClosed",
     "WorkspaceExists",
     "WorkspaceJobsActive",
@@ -104,10 +105,12 @@ __all__ = [
     "ensure_gitignore_line",
     "init_workspace",
     "list_registered_workspaces",
+    "match_registered_workspace",
     "open_workspace",
     "register_workspace",
     "resolve_workspace",
     "unregister_workspace",
+    "workspace_home_cache",
 ]
 
 log = logging.getLogger(__name__)
@@ -123,6 +126,12 @@ class WorkspaceExists(ConflictError):
 
 class WorkspaceNotFound(NotFoundError):
     code = "workspace.not_found"
+
+
+class WorkspaceAmbiguous(ConflictError):
+    """More than one registered workspace matches a path, name or id prefix."""
+
+    code = "workspace.ambiguous"
 
 
 class WorkspaceNeedsMigration(ConflictError):
@@ -550,6 +559,58 @@ def list_registered_workspaces() -> list[RegisteredWorkspace]:
     return sorted(items, key=lambda w: w.last_opened or epoch, reverse=True)
 
 
+def workspace_home_cache(workspace_id: str) -> Path | None:
+    """Relocated cache folder ``~/.orange/workspaces/<id>/`` when it exists on disk, else ``None``."""
+    cache = home_paths(create=False).workspace_cache(workspace_id)
+    return cache if cache.is_dir() else None
+
+
+def _safe_resolve_path(path: str | os.PathLike[str]) -> Path | None:
+    try:
+        return Path(path).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _ambiguous_workspace(query: str, matches: Sequence[RegisteredWorkspace]) -> WorkspaceAmbiguous:
+    structured = [{"id": w.id, "name": w.name or Path(w.path).name, "path": w.path} for w in matches]
+    readable = "; ".join(f"{c['name']} — {c['path']} ({c['id']})" for c in structured)
+    return WorkspaceAmbiguous(
+        f"more than one workspace matches {query!r}: {readable}",
+        details={"query": query, "candidates": readable, "matches": structured},
+    )
+
+
+def match_registered_workspace(id_or_path: str | os.PathLike[str]) -> RegisteredWorkspace:
+    """Registered workspace matching ``id_or_path``: exact id, resolved path (even when the folder no
+    longer exists), unique name, or unique id prefix (>= 4 chars). Raises :class:`WorkspaceAmbiguous`
+    when path, name or prefix matches several entries, and :class:`WorkspaceNotFound` otherwise."""
+    text = os.fspath(id_or_path)
+    registered = list_registered_workspaces()
+    for w in registered:
+        if w.id == text:
+            return w
+    target_path = _safe_resolve_path(text)
+    if target_path is not None:
+        by_path = [w for w in registered if _safe_resolve_path(w.path) == target_path]
+        if len(by_path) == 1:
+            return by_path[0]
+        if len(by_path) > 1:
+            raise _ambiguous_workspace(text, by_path)
+    by_name = [w for w in registered if (w.name or Path(w.path).name) == text]
+    if len(by_name) == 1:
+        return by_name[0]
+    if len(by_name) > 1:
+        raise _ambiguous_workspace(text, by_name)
+    if len(text) >= 4:
+        by_prefix = [w for w in registered if w.id.startswith(text)]
+        if len(by_prefix) == 1:
+            return by_prefix[0]
+        if len(by_prefix) > 1:
+            raise _ambiguous_workspace(text, by_prefix)
+    raise WorkspaceNotFound(f"no workspace matches {text!r}", details={"query": text})
+
+
 def resolve_workspace(id_or_path: str | os.PathLike[str]) -> Path:
     """Workspace root for a registry id, a path, a unique registered name, or a unique id prefix (≥ 4 chars)."""
     text = os.fspath(id_or_path)
@@ -657,8 +718,9 @@ class Workspace:
             self._closed = True
             self._projector.detach_mirror()
 
+        use_read_lock = self.read_only or not self.paths.events_dir.is_dir()
         try:
-            with self._read_lock if self.read_only else self.events.locked():
+            with self._read_lock if use_read_lock else self.events.locked():
                 shut()
         except Exception:  # never let closing fail (e.g. the event-log lock timed out)
             log.warning("workspace %s: closing without the write lock", self.root, exc_info=True)

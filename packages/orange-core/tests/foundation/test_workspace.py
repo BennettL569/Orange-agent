@@ -480,6 +480,81 @@ def test_register_false_leaves_registry_alone(tmp_path, orange_home):
     assert not (orange_home / "workspaces.json").exists()
 
 
+def test_match_registered_workspace_and_home_cache(tmp_path, orange_home, monkeypatch):
+    from orange_core.paths import home_paths
+    from orange_core.workspace import (
+        WorkspaceAmbiguous,
+        match_registered_workspace,
+        register_workspace,
+        workspace_home_cache,
+    )
+
+    a = init_workspace(tmp_path / "alpha", name="Alpha", git=False)
+    b = init_workspace(tmp_path / "beta", name="Shared", git=False)
+    c = init_workspace(tmp_path / "gamma", name="Shared", git=False)
+    for w in (a, b, c):
+        w.close()
+
+    # exact id, path, unique name, unique id prefix (>= 4 chars)
+    assert match_registered_workspace(a.id).id == a.id
+    assert match_registered_workspace(str(a.root)).id == a.id
+    assert match_registered_workspace("Alpha").id == a.id
+    assert match_registered_workspace(a.id[:4]).id == a.id
+
+    # prefix shorter than 4 chars does not match
+    with pytest.raises(WorkspaceNotFound):
+        match_registered_workspace(a.id[:3])
+
+    # path of a deleted folder still matches (including ~ expansion)
+    shutil.rmtree(a.root)
+    assert not a.root.exists()
+    assert match_registered_workspace(str(a.root)).id == a.id
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert match_registered_workspace("~/alpha").id == a.id
+    assert not a.root.exists()
+    # resolve_workspace still does not match a deleted folder by path
+    with pytest.raises(WorkspaceNotFound):
+        resolve_workspace(str(a.root))
+
+    # ambiguous name raises WorkspaceAmbiguous with readable candidates and structured list
+    with pytest.raises(WorkspaceAmbiguous) as exc_name:
+        match_registered_workspace("Shared")
+    assert exc_name.value.code == "workspace.ambiguous"
+    assert f"Shared — {b.root} ({b.id})" in exc_name.value.details["candidates"]
+    assert f"Shared — {c.root} ({c.id})" in exc_name.value.details["candidates"]
+    assert {m["id"] for m in exc_name.value.details["matches"]} == {b.id, c.id}
+
+    # ambiguous prefix
+    register_workspace("deadbeef-1111-4000-8000-000000000001", tmp_path / "dup1", "Dup1")
+    register_workspace("deadbeef-2222-4000-8000-000000000002", tmp_path / "dup2", "Dup2")
+    with pytest.raises(WorkspaceAmbiguous) as exc_prefix:
+        match_registered_workspace("deadbeef")
+    assert exc_prefix.value.code == "workspace.ambiguous"
+    assert {m["id"] for m in exc_prefix.value.details["matches"]} == {
+        "deadbeef-1111-4000-8000-000000000001",
+        "deadbeef-2222-4000-8000-000000000002",
+    }
+
+    # ambiguous path (two entries pointing to the same resolved path)
+    register_workspace("cafe0000-1111-4000-8000-000000000001", tmp_path / "same", "Same1")
+    register_workspace("cafe0000-2222-4000-8000-000000000002", tmp_path / "same", "Same2")
+    with pytest.raises(WorkspaceAmbiguous) as exc_path:
+        match_registered_workspace(str(tmp_path / "same"))
+    assert exc_path.value.code == "workspace.ambiguous"
+    assert len(exc_path.value.details["matches"]) == 2
+
+    # no match
+    with pytest.raises(WorkspaceNotFound):
+        match_registered_workspace("no-such-workspace")
+
+    # home cache helper: None when absent, Path when present, does not create
+    assert workspace_home_cache(a.id) is None
+    cache = home_paths(create=False).workspace_cache(a.id)
+    assert not cache.exists()
+    cache.mkdir(parents=True)
+    assert workspace_home_cache(a.id) == cache
+
+
 # --- storage warnings -------------------------------------------------------------------------
 
 

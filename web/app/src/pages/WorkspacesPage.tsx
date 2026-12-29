@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router';
+import { isApiError, type RemoveWorkspaceResult, type WorkspaceRef } from '@orange/sdk';
 import { useWorkspaces } from '../api/hooks';
 import { qk } from '../api/keys';
 import { useToast } from '../components/Toasts';
-import { Badge, EmptyState, ErrorState, Field, Loading, PageHeader, Section, useErrorText } from '../components/ui';
+import { Badge, Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, Section, useErrorText } from '../components/ui';
 import { useLocale } from '../i18n/I18nProvider';
 import { normalizeLocale } from '../i18n/catalogs';
 import { useT } from '../i18n/useT';
@@ -14,12 +15,65 @@ import { useClient } from '../services';
 /** Workspace picker: registered workspaces + open-or-init a folder. */
 export function WorkspacesPage() {
   const { t } = useT();
+  const client = useClient();
+  const qc = useQueryClient();
+  const errorText = useErrorText();
   usePageTitle(t('web.workspaces.title'));
   const workspaces = useWorkspaces();
+  const [removing, setRemoving] = useState<WorkspaceRef | null>(null);
+  const [removedNotice, setRemovedNotice] = useState<RemoveWorkspaceResult | null>(null);
+
+  const remove = useMutation({
+    mutationFn: (id: string) => client.removeWorkspace(id),
+    onSuccess: (res) => {
+      setRemoving(null);
+      setRemovedNotice(res);
+      qc.removeQueries({ queryKey: qk.ws(res.id) });
+      void qc.invalidateQueries({ queryKey: qk.workspaces() });
+      void qc.invalidateQueries({ queryKey: ['jobs-orphaned'] });
+    },
+    onError: (err, id) => {
+      if (isApiError(err) && err.status === 404) {
+        setRemoving(null);
+        qc.removeQueries({ queryKey: qk.ws(id) });
+        void qc.invalidateQueries({ queryKey: qk.workspaces() });
+        void qc.invalidateQueries({ queryKey: ['jobs-orphaned'] });
+      }
+    },
+  });
+
+  const openRemoveDialog = (w: WorkspaceRef) => {
+    remove.reset();
+    setRemoving(w);
+  };
+  const closeRemoveDialog = () => {
+    if (remove.isPending) return;
+    remove.reset();
+    setRemoving(null);
+  };
+
   return (
     <main id="main" tabIndex={-1} className="mx-auto w-full max-w-4xl flex-1 px-4 py-8 focus:outline-none">
       <PageHeader title={t('web.workspaces.title')} subtitle={t('web.workspaces.subtitle')} />
       <div className="grid grid-cols-1 gap-6">
+        {removedNotice && (
+          <div
+            role="status"
+            className="rounded-md border border-stone-200 bg-stone-50 px-4 py-3 text-sm dark:border-stone-800 dark:bg-stone-900"
+          >
+            <p>
+              {t(
+                removedNotice.missing ? 'web.workspaces.remove_notice.text_missing' : 'web.workspaces.remove_notice.text',
+                { name: removedNotice.name, path: removedNotice.path },
+              )}
+            </p>
+            {removedNotice.home_cache && (
+              <p className="muted mt-1 font-mono text-xs">
+                {t('web.workspaces.remove_notice.home_cache', { path: removedNotice.home_cache })}
+              </p>
+            )}
+          </div>
+        )}
         <Section title={t('web.workspaces.registered')}>
           {workspaces.isPending ? (
             <Loading />
@@ -40,9 +94,18 @@ export function WorkspacesPage() {
                       </Link>
                     )}
                     <p className="muted truncate font-mono text-xs" data-truncate-ok>{w.path}</p>
+                    {w.missing && <p className="muted mt-1 text-xs">{t('web.workspaces.missing_hint')}</p>}
                   </div>
                   {w.missing && <Badge tone="danger">{t('web.workspaces.missing')}</Badge>}
                   {w.read_only && <Badge tone="warning">{t('web.workspace.read_only')}</Badge>}
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    aria-label={t('web.workspaces.remove_aria', { name: w.name })}
+                    onClick={() => openRemoveDialog(w)}
+                  >
+                    {t('web.workspaces.remove')}
+                  </button>
                 </li>
               ))}
             </ul>
@@ -51,6 +114,40 @@ export function WorkspacesPage() {
         <OrphanedJobs />
         <OpenWorkspaceForm />
       </div>
+      <Dialog
+        open={removing !== null}
+        title={removing ? t('web.workspaces.remove_dialog.title', { name: removing.name }) : ''}
+        onClose={closeRemoveDialog}
+        footer={
+          <>
+            <button type="button" className="btn btn-sm" disabled={remove.isPending} onClick={closeRemoveDialog}>
+              {t('common.cancel')}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              disabled={remove.isPending || !removing}
+              onClick={() => {
+                if (removing) remove.mutate(removing.id);
+              }}
+            >
+              {t('web.workspaces.remove_dialog.confirm')}
+            </button>
+          </>
+        }
+      >
+        {removing && (
+          <div className="space-y-3 text-sm">
+            <p>{t(removing.missing ? 'web.workspaces.remove_dialog.body_missing' : 'web.workspaces.remove_dialog.body')}</p>
+            <p className="muted break-all rounded bg-stone-100 px-2.5 py-1.5 font-mono text-xs dark:bg-stone-800">{removing.path}</p>
+            {remove.isError && !(isApiError(remove.error) && remove.error.status === 404) && (
+              <p role="alert" className="text-sm text-red-700 dark:text-red-300">
+                {errorText(remove.error)}
+              </p>
+            )}
+          </div>
+        )}
+      </Dialog>
     </main>
   );
 }

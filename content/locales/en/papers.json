@@ -432,6 +432,7 @@
   "papers.review.md.section_status.too_long": "not revised: the section is too long to be revised in one call (the section is unchanged)",
   "papers.review.md.section_status.personal_data": "not revised: the section contains the authors' personal data (a name, e-mail address, ORCID or affiliation from paper.toml), which Orange never sends to a model; revise it yourself",
   "papers.review.md.section_status.edited": "not revised: the section was edited while the revision ran, and the edited text is kept",
+  "papers.review.md.section_status.venue_policy": "not revised: the venue's AI-use policy no longer allows Orange to write text (or its profile cannot be read); the section is unchanged",
   "papers.review.md.action.changed": "changed",
   "papers.review.md.action.declined": "declined",
   "papers.review.md.action.not_addressed": "not addressed",

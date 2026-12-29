@@ -432,6 +432,7 @@
   "papers.review.md.section_status.too_long": "没有修改：这一节太长，无法在一次调用中修改（这一节保持原样）",
   "papers.review.md.section_status.personal_data": "没有修改：这一节含有作者的个人信息（paper.toml 中的姓名、电子邮箱、ORCID 或单位），Orange 从不把它们发给模型；请自己修改这一节",
   "papers.review.md.section_status.edited": "没有修改：修改进行期间这一节被编辑过（保留编辑后的文字）",
+  "papers.review.md.section_status.venue_policy": "没有修改：投稿目标的 AI 使用政策不再允许 Orange 撰写正文（或其画像无法读取）；这一节保持原样",
   "papers.review.md.action.changed": "已修改",
   "papers.review.md.action.declined": "不采纳",
   "papers.review.md.action.not_addressed": "未处理",

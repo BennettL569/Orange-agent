@@ -365,9 +365,10 @@ def provider_models(state: StateDep, provider_id: str, refresh: bool = False) ->
     else:
         base = resolver.status(provider_id).base_url
         entry = ModelList.read(state.settings.home, provider_id, base)
+    prices = {mid: mp.model_dump(mode="json") for mid, mp in app.providers[provider_id].model_prices.items()}
     if entry is None:
-        return {"items": [], "fetched_at": None, "stale": True}
-    return entry.render(provider_id, ModelCatalog.load(app_config=app))
+        return {"items": [], "fetched_at": None, "stale": True, "model_prices": prices}
+    return entry.render(provider_id, ModelCatalog.load(app_config=app), model_prices=prices)
 
 
 class TestProviderRequest(BaseModel):

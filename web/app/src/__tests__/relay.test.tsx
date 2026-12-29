@@ -676,4 +676,144 @@ describe('third-party relays in Settings → Model providers', () => {
       },
     });
   });
+
+  it('shows the updated model price immediately even when GET /providers is held back', async () => {
+    const backend = createMockBackend();
+    backend.state.providers.push({
+      id: 'alpha',
+      label: 'Alpha Relay',
+      kind: 'openai-compatible',
+      base_url: 'https://alpha.example.com/v1',
+      configured: true,
+      key_present: true,
+      enabled: true,
+      region: null,
+      preset: null,
+      custom: true,
+      price_multiplier: null,
+      model_prices: { 'custom-foo-1': { input: 1, output: 2, currency: 'USD' } },
+      locality: 'remote',
+      local: false,
+    });
+    backend.state.providerModels.alpha = {
+      base_url: 'https://alpha.example.com/v1',
+      fetched_at: '2026-12-27T18:00:00Z',
+      ids: ['custom-foo-1'],
+    };
+
+    let holdProviders = false;
+    const origFetch = backend.fetch;
+    backend.fetch = (input, init) => {
+      const method = (init.method ?? 'GET').toUpperCase();
+      if (holdProviders && method === 'GET' && /\/api\/providers(?:\?|$)/.test(input)) {
+        return new Promise<Response>(() => {});
+      }
+      return origFetch(input, init);
+    };
+
+    const { user } = renderApp(wsPath('/settings'), { backend });
+    const card = await screen.findByTestId('provider-alpha');
+    await user.click(within(card).getByRole('button', { name: 'Models and prices for Alpha Relay' }));
+    const panel = await within(card).findByTestId('provider-models-alpha');
+    expect(within(panel).getByTestId('provider-model-custom-foo-1').textContent).toContain('$1.00');
+
+    // Hold back GET /providers from now on (simulating slow keychain reads).
+    holdProviders = true;
+
+    await user.click(within(within(panel).getByTestId('provider-model-custom-foo-1')).getByRole('button', { name: 'Edit price' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Price for custom-foo-1' });
+    await user.selectOptions(within(dialog).getByLabelText('Currency'), 'CNY');
+    const inputBox = within(dialog).getByLabelText('Input price (per 1M tokens)');
+    const outputBox = within(dialog).getByLabelText('Output price (per 1M tokens)');
+    await user.clear(inputBox);
+    await user.type(inputBox, '9.5');
+    await user.clear(outputBox);
+    await user.type(outputBox, '19');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    await waitFor(() => {
+      const row = within(panel).getByTestId('provider-model-custom-foo-1');
+      expect(row.textContent).toContain('¥9.50');
+      expect(row.textContent).toContain('¥19.00');
+      expect(row.textContent).toContain('Your price');
+    });
+  });
+
+  it('prefers fresh GET /providers/{id}/models model_prices over a stale providers cache and preserves CLI prices on save', async () => {
+    const backend = createMockBackend();
+    backend.state.providers.push({
+      id: 'alpha',
+      label: 'Alpha Relay',
+      kind: 'openai-compatible',
+      base_url: 'https://alpha.example.com/v1',
+      configured: true,
+      key_present: true,
+      enabled: true,
+      region: null,
+      preset: null,
+      custom: true,
+      price_multiplier: null,
+      model_prices: { 'custom-foo-1': { input: 1, output: 2, currency: 'USD' } },
+      locality: 'remote',
+      local: false,
+    });
+    backend.state.providerModels.alpha = {
+      base_url: 'https://alpha.example.com/v1',
+      fetched_at: '2026-12-27T18:00:00Z',
+      ids: ['custom-foo-1', 'custom-bar-2'],
+    };
+
+    // Intercept GET /providers to return stale prices while GET /providers/alpha/models returns fresh ones
+    // (as after `orange provider price` with a slow/cached GET /providers).
+    const origFetch = backend.fetch;
+    let firstProvidersReturned = false;
+    backend.fetch = async (input, init) => {
+      const method = (init.method ?? 'GET').toUpperCase();
+      if (method === 'GET' && /\/api\/providers(?:\?|$)/.test(input)) {
+        if (firstProvidersReturned) return new Promise<Response>(() => {});
+        const res = await origFetch(input, init);
+        firstProvidersReturned = true;
+        // Simulate CLI updating prices right after the stale GET /providers snapshot was produced.
+        const alpha = backend.state.providers.find((x) => x.id === 'alpha')!;
+        alpha.model_prices = {
+          'custom-foo-1': { input: 5, output: 10, currency: 'CNY' },
+          'cli-only-model': { input: 3, output: 6, currency: 'USD' },
+        };
+        return res;
+      }
+      return origFetch(input, init);
+    };
+
+    const { user } = renderApp(wsPath('/settings'), { backend });
+    const card = await screen.findByTestId('provider-alpha');
+    await user.click(within(card).getByRole('button', { name: 'Models and prices for Alpha Relay' }));
+    const panel = await within(card).findByTestId('provider-models-alpha');
+
+    // Fresh prices from GET /providers/alpha/models win over the stale provider cache.
+    await waitFor(() => {
+      const fooRow = within(panel).getByTestId('provider-model-custom-foo-1');
+      expect(fooRow.textContent).toContain('¥5.00');
+      expect(fooRow.textContent).toContain('¥10.00');
+      expect(fooRow.textContent).toContain('Your price');
+      const cliRow = within(panel).getByTestId('provider-model-cli-only-model');
+      expect(cliRow.textContent).toContain('$3.00');
+    });
+
+    // Saving a price for custom-bar-2 merges onto the fresh map and keeps cli-only-model + updated custom-foo-1.
+    await user.click(within(within(panel).getByTestId('provider-model-custom-bar-2')).getByRole('button', { name: 'Set price' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Price for custom-bar-2' });
+    await user.type(within(dialog).getByLabelText('Input price (per 1M tokens)'), '4');
+    await user.type(within(dialog).getByLabelText('Output price (per 1M tokens)'), '8');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    expect(requestsTo(backend, 'PATCH', /^\/providers\/alpha$/)[0]?.body).toEqual({
+      model_prices: {
+        'custom-foo-1': { input: 5, output: 10, currency: 'CNY' },
+        'cli-only-model': { input: 3, output: 6, currency: 'USD' },
+        'custom-bar-2': { input: 4, output: 8, currency: 'USD' },
+      },
+    });
+  });
 });

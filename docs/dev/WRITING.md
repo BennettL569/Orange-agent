@@ -156,7 +156,7 @@ the same paper.
 | `[review] max_rounds` | review rounds of one review job: the revise → re-review loop stops after this many (default 2; `orange paper review --rounds` overrides it per job; part 3) |
 | `[review] panel` | `true`: self-check rounds use the review panel and area chair (default `false`; `--panel` / `--no-panel` override it per job; part 3 §5a) |
 | `[disclosure] statement` | the authors' own AI-use statement (plain text, typeset as written; §7) |
-| `[disclosure] ai_text_rewritten_on` | optional date (`YYYY-MM-DD`) on which the authors confirm they had rewritten all model-written text (clears `ai_text_prohibited` when not in the future and no section entry is dated after it; a date later than today in both local time and UTC fails `ai_text_rewrite_future` without making `paper.toml` invalid; never set by Orange; stripped from `paper.toml` when computing `sources_sha256` so recording it does not make a finished review outdated; §8) |
+| `[disclosure] ai_text_rewritten_on` | optional date (`YYYY-MM-DD`) on which the authors confirm they had rewritten all model-written text (clears `ai_text_prohibited` when not in the future and no section entry is dated after it; a date later than today in both local time and UTC fails `ai_text_rewrite_future` without making `paper.toml` invalid; never set by Orange; stripped from `paper.toml` when computing `sources_sha256` so recording it does not make a finished review outdated — an empty `[disclosure]` table that holds no other key once the date is left out, with or without a trailing comment, does not count either; §8) |
 
 `read_toml` validates on every operation (`papers.config_invalid` with `details.errors`); when the
 file's SHA-256 differs from the last recorded one, a `paper.updated` event records the changed keys
@@ -166,7 +166,12 @@ names; older events without the extra fields still replay, and a setting that su
 never recorded is not named at the next change, except the rewrite date). Marking a paper `submittable` records
 any unsynced `paper.toml` change as `paper.updated` immediately before `paper.status_changed`
 (checking `expected_revision` against the revision the caller saw first). GET routes read without
-recording.
+recording: `PaperService.detail` and `PaperService.list` (so `GET …/papers`, `GET …/papers/{id}` and
+`orange paper list`) overlay the settings that come from `paper.toml` (`title`, `type`,
+`paper_language`, `venue`, `template`, `points`, `experiments`, `runs`, `keywords`, `sections`,
+`appendix`, `authors` count via `pevents.metadata_data(toml)`) from the file on disk when it can be
+read and is valid, falling back to the recorded values if the file is broken (never failing the list
+because of one broken paper); `status`, `history`, `revision` and `toml_sha256` stay as recorded.
 
 **Authors.** Orange and language models can never be authors (D11c). `ai_author_reason` refuses
 model references (`anthropic:claude-…`), names of AI systems as a whole name (`Orange`, `ChatGPT`,
@@ -1180,8 +1185,11 @@ pipelines (ARCHITECTURE.md §6):
    accepts an empty text while the question is open) or put back to the scaffold — is refused **before
    the answer is stored**, by the outline route and the inbox route alike (409 `papers.invalid_transition`,
    `details.reason = no_outline`; a linked `outline.md` → 422 `papers.file_link`): `QuestionService.answer`
-   runs `writing.check_outline_answer` (`PaperService.check_outline_confirmable`, the check of
-   `confirm_outline`) inside its transaction, so the question stays open and the job keeps waiting. The
+   runs `writing.check_outline_answer` inside its transaction, so the question stays open and the job
+   keeps waiting. `check_outline_answer` also runs `PaperService.check_writing_policy` for **every**
+   outline answer (`confirm` and `revise` alike), so switching `paper.toml` to a venue that forbids AI
+   text (`papers.ai_text_prohibited`) or whose profile cannot be read (`papers.venue_profile_missing`)
+   refuses change requests immediately on every path instead of accepting them and failing the job. The
    answer used to be stored first: the route then refused the confirmation, the question was used up
    and the job failed on it. When the file is emptied after the answer was stored (a race), the job's
    apply step reads the refused confirmation as a change request without a note (`no_outline`): the
@@ -1544,8 +1552,11 @@ One round:
 1. **build** — when the last successful build is not of the current sources (`build`, `build_outdated`
    gates) or the paper is still `drafting`: the safe build of part 1 with the compile-fix loop of part 2
    (step names and idempotency keys prefixed per round); without revisions (`revise: false`, or a venue
-   whose `ai_policy.ai_text_allowed` is false) a single build and no fixer, because the fixer writes
-   text. A failed build ends the job (`build_failed`, `no_tex`).
+   whose `ai_policy.ai_text_allowed` is false or whose profile cannot be read) a single build and no
+   fixer, because the fixer writes text. The policy is also re-checked against `paper.toml` inside the
+   existing fixer steps (`_w_fix_files` and `_w_apply_fix` with `check_policy=False`): if a ban arrives
+   mid-run, no fixer model call is made and any fix that arrived during a call is rejected without
+   writing, while the review itself still runs. A failed build ends the job (`build_failed`, `no_tex`).
 2. **visible text** (§2) of `build/main.pdf` (served only when its SHA-256 is the last successful
    build's); the reviewers see nothing else of the PDF. **The authors' personal data never goes to a
    model**: every line that carries a `paper.toml` author's name, e-mail address, ORCID or affiliation
@@ -1786,7 +1797,14 @@ compile fix; and a section whose body is longer than `REVISE_LIMIT` (20 000 char
 (`too_long`): the reviser returns the whole body, so a cut would lose the rest; a section whose body
 carries the authors' personal data is not shown to the reviser (`personal_data`: listed for the authors);
 a section the authors edit while the reviser works on it keeps their text (`edited`: the save passes the
-input step's `file_sha256` as `expected_sha256`, like the writing job). Whether a revision changed the
+input step's `file_sha256` as `expected_sha256`, like the writing job); and if `paper.toml`'s venue
+starts forbidding AI text (or its profile cannot be read) while the review job is running, the job keeps
+reviewing (review files are not paper text) but stops writing paper text inside the existing workflow
+steps (no step added or removed for jobs in flight): `_r_revise_input` skips reading the section and
+`_revise_phase` makes no `section_writer.revise` call, `_r_save_revision` writes nothing even when the
+ban arrived during a model call and records section status `venue_policy` (not reused by
+`_r_revised_before`), and when no section was revised and a result carries `blocked`, the stop reason is
+`ai_text_prohibited` or `venue_profile_missing` rather than `revision_unchanged`. Whether a revision changed the
 section is decided against the body the input step read (`body_sha256`), never against the file — a save
 step executed again after a crash (ARCHITECTURE.md §6) finds the file it already wrote, and still answers
 `revised` / `changed` (its second `write_section` writes no event or AI-use entry). The reviser's `notes`

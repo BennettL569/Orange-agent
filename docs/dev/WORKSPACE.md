@@ -11,8 +11,9 @@ developers: where each piece lives, the rules it keeps, and how to extend it.
 | Migrations | `orange_core/migrations/` | `orange migrate [--dry-run] [--all]`, `migrate_workspace`, `MIGRATIONS` |
 | Cache location | `orange_core/cache_location.py` | `orange cache show / move [--back]`, `GET/POST …/cache[/move]`, web storage banner |
 | Storage warnings | `orange_core/workspace.py` (`detect_storage_warnings`) | `WorkspaceRef.storage_warnings`, `orange doctor`, web banner |
+| Registry listing & removal | `orange_core/workspace.py` (`match_registered_workspace`, `workspace_home_cache`), `orange_server/workspaces.py` (`WorkspaceManager.unregister`) | `orange workspace list / remove`, `DELETE /workspaces/{ws}`, web Workspaces page |
 | Version history and rollback | `orange_core/history.py`, `orange_core/events/rollback.py` | `orange history`, `orange rollback`, `GET …/history`, web "Version history" page |
-| Closing a workspace in the server | `orange_server/workspaces.py` (`WorkspaceManager.maintenance`) | cache move, rollback |
+| Closing a workspace in the server | `orange_server/workspaces.py` (`WorkspaceManager.maintenance`, `unregister`) | cache move, rollback, removal |
 
 ## 1. Export and import (`archive.py`)
 
@@ -199,10 +200,30 @@ Moving the cache and rolling back must not run while this process has the worksp
   the steps above) failed. The `on_open` callbacks run again (point views, snapshots, the job host's
   watcher).
 
+**Removing a project from the list (`WorkspaceManager.unregister`).** `DELETE /workspaces/{ws}` removes
+only the entry in `~/.orange/workspaces.json`: no project file is deleted or changed, a missing folder is
+never recreated, and a relocated cache folder (`~/.orange/workspaces/<id>/`, reported as `home_cache`) is
+left in place. It runs outside the open-workspace dependency (so it works when the folder is gone), takes
+the resolved path's key lock and sets the `_maintenance` marker (`workspace.busy`, always cleared in
+`finally`), refuses active chats (`workspace.chat_active`) and jobs that are running or waiting for an
+answer (`workspace.remove_jobs_active`: union of `host_active_jobs` — including orphaned jobs waiting for
+resume/abandon — and, for an open workspace whose folder exists, ledger jobs in `pending`, `running`, or
+`waiting_input`; paused and finished jobs do not block; an unreadable ledger refuses). An open workspace
+is closed under its write transaction when writable and present on disk (read-only workspaces and deleted
+folders skip the transaction and `Workspace.close` uses `_read_lock` when `.orange/events/` is gone so
+`EventStore.locked()` never recreates the deleted folder), `on_close` callbacks and `stop_indexing` run
+(reopening on a half-way failure such as `workspace.kb_busy` without unregistering), and
+`unregister_workspace` runs last. `WorkspaceManager.get` re-checks the registry under the key lock so a
+concurrent open cannot put a removed project back on the list. On the web, `WorkspaceLive`'s
+`onFatalClose` refetches the summary so another tab open on the removed project receives 404
+`workspace.not_found` and `WorkspaceLayout` replaces the page content with a removed / missing-folder
+panel instead of showing stale data.
+
 ## 7. API
 
 | Method & path | Purpose |
 |---|---|
+| DELETE `/workspaces/{ws}` | `{id, name, path, missing, home_cache}`; removes only the registry entry (no files touched); 404 `workspace.not_found`, 409 `workspace.chat_active` / `workspace.remove_jobs_active` / `workspace.kb_busy`, 503 `workspace.busy` |
 | GET `/workspaces/{ws}/cache` | `{location: workspace|home, path, size_bytes, storage_warnings}` |
 | POST `/workspaces/{ws}/cache/move` | `{to: home|workspace}` → `{workspace_id, from, to, location, files, bytes, cache}`; 409 `workspace.jobs_active` / `workspace.chat_active` / `workspace.kb_busy` / `cache.already_there` / `cache.in_use`, 503 `workspace.busy` |
 | GET `/workspaces/{ws}/history?limit=&skip=` | `{status: ok|no_repo|unavailable, items, has_more, hide_git, auto_commit, last_rollback}` |
@@ -214,11 +235,11 @@ query of the workspace on each of them.
 
 ## 8. Tests
 
-* core: `tests/foundation/test_archive.py`, `test_migrations.py`, `test_sample_workspaces.py`,
+* core: `tests/foundation/test_workspace.py`, `test_archive.py`, `test_migrations.py`, `test_sample_workspaces.py`,
   `test_cache_location.py`, `test_storage_external.py`, `test_history.py`, `test_rollback_projection.py`,
   `test_rollback_idempotency.py`;
-* server: `orange-server/tests/core/test_maintenance_api.py`, `orange-server/tests/jobs/test_chat.py`
-  (chat runs block maintenance);
-* CLI: `orange-cli/tests/cli/test_cli_maintenance.py`;
-* web: `web/app/src/__tests__/history.test.tsx`, `storage.test.tsx`, `live.test.ts`, `errors.test.tsx`
-  (reason labels), `web/sdk/test/sse.test.ts` (reconnect after the server ends a stream).
+* server: `orange-server/tests/core/test_workspaces_api.py`, `test_maintenance_api.py`,
+  `orange-server/tests/jobs/test_explore_demo.py`, `test_chat.py` (chat runs block maintenance);
+* CLI: `orange-cli/tests/cli/test_cli_workspace.py`, `test_cli_maintenance.py`;
+* web: `web/app/src/__tests__/workspaces.test.tsx`, `history.test.tsx`, `storage.test.tsx`, `live.test.ts`,
+  `errors.test.tsx` (reason labels), `web/sdk/test/sse.test.ts` (reconnect after the server ends a stream).

@@ -106,7 +106,11 @@ export interface paths {
         get: operations["get_workspace_summary_api_workspaces__ws__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Remove Workspace
+         * @description Remove a workspace from the local registry without touching any file in its folder.
+         */
+        delete: operations["remove_workspace_api_workspaces__ws__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -5042,6 +5046,39 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_workspace_api_workspaces__ws__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
                 ws: string;
             };
             cookie?: never;

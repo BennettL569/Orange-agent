@@ -10,6 +10,7 @@ import type {
   AddProviderRequest,
   EditProviderRequest,
   ProviderInfo,
+  ProviderModels,
   TestProviderRequest,
   AddReferenceRequest,
   AnswerRequest,
@@ -1134,6 +1135,14 @@ export const useEditProvider = () => {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (v: { id: string; body: EditProviderRequest }) => client.editProvider(v.id, v.body),
+    onSuccess: (updated, v) => {
+      qc.setQueryData<ProviderInfo[]>(qk.providers(), (list) =>
+        list?.map((p) => (p.id === updated.id ? updated : p)),
+      );
+      qc.setQueryData<ProviderModels>(qk.providerModels(v.id), (prev) =>
+        prev ? { ...prev, model_prices: updated.model_prices ?? {} } : prev,
+      );
+    },
     onSettled: (_data, _err, v) => {
       void qc.invalidateQueries({ queryKey: qk.providers() });
       void qc.invalidateQueries({ queryKey: ['routing'] });

@@ -491,9 +491,19 @@ async def test_waiting_outline_confirm_refuses_ban_and_missing_profile(
     toml_path.write_text(toml_strict, encoding="utf-8")
     for req in (
         demo_server.client.post(f"{base}/outline", json={"action": "confirm"}),
+        demo_server.client.post(f"{base}/outline", json={"action": "revise", "note": "shorter intro"}),
+        demo_server.client.post(f"{base}/outline", json={"action": "confirm", "note": "drop C1"}),
         demo_server.client.post(
             f"/api/workspaces/{ws}/questions/{q['id']}/answer",
             json={"answer": q["options"][0], "option_index": 0},
+        ),
+        demo_server.client.post(
+            f"/api/workspaces/{ws}/questions/{q['id']}/answer",
+            json={"answer": f"{q['options'][1]} — shorter intro", "option_index": 1},
+        ),
+        demo_server.client.post(
+            f"/api/workspaces/{ws}/questions/{q['id']}/answer",
+            json={"answer": "please shorten the introduction"},
         ),
         demo_server.client.post(f"{base}/mark", json={"action": "confirm_outline"}),
     ):
@@ -508,9 +518,14 @@ async def test_waiting_outline_confirm_refuses_ban_and_missing_profile(
     open_file.unlink()
     for req in (
         demo_server.client.post(f"{base}/outline", json={"action": "confirm"}),
+        demo_server.client.post(f"{base}/outline", json={"action": "revise", "note": "shorter intro"}),
         demo_server.client.post(
             f"/api/workspaces/{ws}/questions/{q['id']}/answer",
             json={"answer": q["options"][0], "option_index": 0},
+        ),
+        demo_server.client.post(
+            f"/api/workspaces/{ws}/questions/{q['id']}/answer",
+            json={"answer": f"{q['options'][1]} — shorter intro", "option_index": 1},
         ),
         demo_server.client.post(f"{base}/mark", json={"action": "confirm_outline"}),
     ):
@@ -518,6 +533,7 @@ async def test_waiting_outline_confirm_refuses_ban_and_missing_profile(
         assert r.status_code == 422 and r.json()["error"]["code"] == "papers.venue_profile_missing", r.text
         assert (await demo_server.client.get(base)).json()["status"] == "outline_pending"
         assert [x["id"] for x in await demo_server.open_questions(ws)] == [q["id"]]
+        assert (await demo_server.client.get(f"/api/workspaces/{ws}/jobs/{jid}")).json()["state"] == "waiting_input"
 
     # restoring the profile lets confirmation work and the job finish
     open_file.write_text(open_yaml, encoding="utf-8")

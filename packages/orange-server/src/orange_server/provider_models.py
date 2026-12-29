@@ -69,7 +69,9 @@ class ModelList(BaseModel):
         atomic_write_text(cache_path(home, provider), entry.model_dump_json())
         return entry
 
-    def render(self, provider: str, catalog: ModelCatalog) -> dict[str, Any]:
+    def render(
+        self, provider: str, catalog: ModelCatalog, *, model_prices: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         items = []
         for model in self.ids:
             ref = ModelRef(provider=provider, model=model)
@@ -85,4 +87,5 @@ class ModelList(BaseModel):
             "items": items,
             "fetched_at": self.fetched_at,
             "stale": utcnow() - parse_ts(self.fetched_at) >= CACHE_TTL,
+            "model_prices": model_prices if model_prices is not None else {},
         }

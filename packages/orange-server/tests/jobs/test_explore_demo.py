@@ -159,3 +159,46 @@ async def test_budget_pause_then_raise_and_resume_in_demo_mode(demo_server: Any)
     events = event_log(Path(demo_server.ows(ws).workspace.root))
     idems = Counter(e["idem"] for e in events if e.get("idem"))
     assert not [k for k, n in idems.items() if n > 1]
+
+
+async def test_delete_workspace_refused_with_waiting_job_and_allowed_when_paused(demo_server: Any) -> None:
+    ws = await demo_server.new_workspace()
+    await set_direction(demo_server, ws, COARSE_DIRECTION)
+    r = await demo_server.client.post(
+        f"/api/workspaces/{ws}/jobs",
+        json={
+            "kind": "explore",
+            "params": {"max_rounds": 2, "hours": 2, "budget": 20, "depth": "quick", "prevent_sleep": False},
+        },
+    )
+    assert r.status_code == 202, r.text
+    jid = r.json()["id"]
+
+    await demo_server.wait_question(ws, limit_s=30)
+    await demo_server.wait_state(ws, jid, "waiting_input", limit_s=30)
+
+    # waiting_input job blocks removal with workspace.remove_jobs_active
+    refused = await demo_server.client.delete(f"/api/workspaces/{ws}")
+    assert refused.status_code == 409, refused.text
+    err = refused.json()["error"]
+    assert err["code"] == "workspace.remove_jobs_active"
+    assert jid in err["details"]["jobs"]
+    assert jid in err["details"]["ids"]
+
+    # pause the job and wait for its live execution to stop
+    paused = await demo_server.client.post(f"/api/workspaces/{ws}/jobs/{jid}/pause")
+    assert paused.status_code == 200, paused.text
+    await demo_server.wait_state(ws, jid, "paused", limit_s=30)
+    deadline = time.monotonic() + 10.0
+    while True:
+        if not demo_server.state.workspaces.host_active_jobs(ws) or time.monotonic() > deadline:
+            break
+        await asyncio.sleep(0.05)
+
+    # a paused job does NOT block removal
+    removed = await demo_server.client.delete(f"/api/workspaces/{ws}")
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["id"] == ws
+    after = await demo_server.client.get(f"/api/workspaces/{ws}")
+    assert after.status_code == 404
+    assert after.json()["error"]["code"] == "workspace.not_found"

@@ -360,14 +360,18 @@ def render_main(
 
 
 def _source_manifest(raw: bytes, toml: PaperToml) -> bytes:
-    """Keep the original byte fingerprint except for the authors' rewrite confirmation."""
-    if toml.disclosure.ai_text_rewritten_on is None:
-        return raw
-    # Keep every other line, including comments. A new [disclosure] table may be
-    # necessary solely for this key, with the usual blank separator before it.
-    without = re.sub(rb"(?m)^[ \t]*(?:disclosure\.)?ai_text_rewritten_on[ \t]*=[^\n]*(?:\n|$)", b"", raw)
+    """Keep the original byte fingerprint except for the authors' rewrite confirmation
+    and an empty ``[disclosure]`` table (with no key once the date is left out)."""
+    without = raw
+    if toml.disclosure.ai_text_rewritten_on is not None:
+        # Keep every other line, including comments.
+        without = re.sub(rb"(?m)^[ \t]*(?:disclosure\.)?ai_text_rewritten_on[ \t]*=[^\n]*(?:\n|$)", b"", without)
     if toml.disclosure.statement is None:
-        without = re.sub(rb"(?m)(?:^\r?\n)?^[ \t]*\[disclosure\][ \t]*(?:\r?\n|$)", b"", without)
+        # A [disclosure] table that holds no key once the date is left out does not count,
+        # whether or not the date is set (with the blank separator before it and any trailing comment).
+        without = re.sub(
+            rb"(?m)(?:^\r?\n)?^[ \t]*\[[ \t]*disclosure[ \t]*\][ \t]*(?:#[^\r\n]*)?(?:\r?\n|$)", b"", without
+        )
     return without
 
 

@@ -242,14 +242,8 @@ def _r_settings(s: ExploreServices, params: ReviewParams, job_id: str) -> dict[s
     paper = papers.get(params.paper_id)
     papers.read_toml(paper.id, actor=Actor.system("review"))  # records a hand edit of paper.toml
     toml = papers.check_reviewable(paper.id)
-    policy, missing = papers.venue_policy(toml)
-    revise_blocked = None
-    if not params.revise:
-        revise_blocked = "off"
-    elif missing:
-        revise_blocked = "venue_profile_missing"
-    elif policy is not None and policy.ai_text_allowed is False:
-        revise_blocked = "ai_text_prohibited"  # Orange writes no text for such a venue (D11c)
+    policy, _ = papers.venue_policy(toml)
+    revise_blocked = "off" if not params.revise else papers.writing_policy_block(paper.id, toml=toml)
     members = check_review_panel(s, paper.id, params.panel)  # may have changed since the job was created
     reviewers = _PANEL_ROUND_ROLES if members else REVIEW_ROLES
     roles = list(reviewers) + (list(_REVISE_ROLES) if revise_blocked is None else [])
@@ -894,6 +888,8 @@ def _r_abort(s: ExploreServices, paper_id: str, job_id: str, idem: str) -> bool:
 
 def _r_revise_input(s: ExploreServices, st: dict[str, Any], name: str) -> dict[str, Any]:
     papers = _papers(s)
+    if blocked := papers.writing_policy_block(st["paper_id"]):
+        return {"blocked": blocked}
     paper = papers.get(st["paper_id"])
     folder = papers.paper_dir(paper)
     try:  # a linked section file is refused (papers.file_link): its content never reaches the reviser
@@ -943,6 +939,15 @@ def _r_save_revision(
         _r_partial_put(folder, job_id, round_no, result)
         return result
 
+    blocked = current.get("blocked") or (
+        None if papers._replayed(idem) else papers.writing_policy_block(st["paper_id"])
+    )
+    if blocked:
+        return done({
+            "status": "venue_policy",
+            "blocked": blocked,
+            "responses": rv.settle_responses(models, [], changed=False),
+        })
     if current.get("too_long"):
         return done({"status": "too_long", "responses": rv.settle_responses(models, [], changed=False)})
     if (res.get("error") or {}).get("code") == "personal_data":
@@ -1050,7 +1055,7 @@ def _r_revised_before(s: ExploreServices, st: dict[str, Any], job_id: str, round
     folder = papers.paper_dir(papers.get(st["paper_id"]))
     out = {}
     for name, result in _r_partial_read(folder, round_no, job_id).items():
-        if result.get("status") == "failed":
+        if result.get("status") in ("failed", "venue_policy"):
             continue
         sha = _r_section_sha(folder, name)
         if sha is not None and sha == result.get("file_sha256"):
@@ -1583,7 +1588,9 @@ async def _revise_phase(run: _ReviewRun, last: dict[str, Any], evidence: dict[st
         await run.progress(tag, "revising", agents=[run.agent("section_writer", "revising_section", section=heading)])
         current = await run.step(f"{tag}:input", _r_revise_input, s, st, name)
         res: dict[str, Any]
-        if current.get("too_long"):  # shown cut, the revision would lose the rest of the section
+        if current.get("blocked"):
+            res = {"error": {"code": current["blocked"], "message": "venue policy prohibits revising"}}
+        elif current.get("too_long"):  # shown cut, the revision would lose the rest of the section
             res = {"error": {"code": "too_long", "message": "the section is too long to revise"}}
         else:
             prompt = await run.step(
@@ -1717,7 +1724,8 @@ async def _body(run: _ReviewRun) -> ReviewResult:
                 revised = await _revise_phase(run, last, evidence)
                 last["revised"] = True
                 if not any(r.get("status") == "revised" for r in revised):
-                    reason = "revision_unchanged"  # the next round would review the same text
+                    blocked = next((r.get("blocked") for r in revised if r.get("blocked")), None)
+                    reason = str(blocked) if blocked else "revision_unchanged"
                     break
             evidence = await run.step(f"review:evidence:{done}", _w_evidence, s, st["paper_id"])
         build = await _ensure_build(run, evidence, f"b{done}")

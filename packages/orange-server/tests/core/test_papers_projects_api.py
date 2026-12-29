@@ -255,3 +255,30 @@ def test_read_only_paper_operations_are_refused(
     cc = api.post(f"/api/workspaces/{ws_id}/papers/{pid}/cite-check")
     assert cc.status_code == 200, cc.text
     assert cc.json()["bib_written"] is False
+
+
+def test_get_and_list_papers_reflect_hand_edited_paper_toml(api: Any, ws_id: str, ow: Any) -> None:
+    """GET /papers/{id} and GET /papers return current paper.toml settings without recording an
+    event; one broken paper.toml does not fail the list."""
+    p1 = _create(api, ws_id, title="Original", venue="venue/neurips", authors=[{"name": "Ada Lovelace"}])
+    p2 = _create(api, ws_id, title="Broken later", venue="venue/iclr", authors=[{"name": "Grace Hopper"}])
+    events_before = len(ow.workspace.events.read_all())
+
+    toml1 = Path(ow.workspace.root) / p1["dir"] / "paper.toml"
+    toml1.write_text(
+        toml1.read_text(encoding="utf-8")
+        .replace('venue = "venue/neurips"', 'venue = "venue/iclr"')
+        .replace('title = "Original"', 'title = "Edited"'),
+        encoding="utf-8",
+    )
+    (Path(ow.workspace.root) / p2["dir"] / "paper.toml").write_text("bad = [toml", encoding="utf-8")
+
+    detail = api.get(f"/api/workspaces/{ws_id}/papers/{p1['id']}").json()
+    assert detail["venue"] == "venue/iclr" and detail["toml"]["venue"] == "venue/iclr"
+    assert detail["title"] == "Edited"
+    assert detail["revision"] == p1["revision"]
+
+    listed = {p["id"]: p for p in api.get(f"/api/workspaces/{ws_id}/papers").json()["items"]}
+    assert listed[p1["id"]]["venue"] == "venue/iclr" and listed[p1["id"]]["title"] == "Edited"
+    assert listed[p2["id"]]["venue"] == "venue/iclr" and listed[p2["id"]]["title"] == "Broken later"
+    assert len(ow.workspace.events.read_all()) == events_before

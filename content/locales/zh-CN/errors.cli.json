@@ -9,6 +9,7 @@
   "errors.cli.workspace_invalid": "这个工作空间的 orange.toml 中缺少工作空间 id。",
   "errors.cli.invalid_locale": "不支持的语言“{value}”。请使用 en 或 zh-CN。",
   "errors.cli.confirmation_required": "这个命令需要确认。",
+  "errors.cli.workspace.not_listed": "列表中没有与“{ref}”匹配的项目。可运行“orange workspace list”查看列表。",
   "errors.cli.model_option_invalid": "--model 的格式应为 角色=服务商:模型（例如 explorer=deepseek:deepseek-v3.2），实际为“{value}”。",
   "errors.cli.key_empty": "没有提供 API 密钥。",
   "errors.cli.editor_failed": "无法启动编辑器（{editor}）。",

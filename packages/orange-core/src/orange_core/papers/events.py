@@ -95,6 +95,7 @@ __all__ = [
     "PapersState",
     "build_record",
     "metadata_data",
+    "overlay_metadata",
 ]
 
 SLICE_NAME = "papers"
@@ -240,6 +241,13 @@ def _metadata(data: dict[str, Any]) -> dict[str, Any]:
     if _str(data.get("toml_sha256")):
         out["toml_sha256"] = data["toml_sha256"]
     return out
+
+
+def overlay_metadata(paper: Paper, toml: Any) -> Paper:
+    """Copy ``paper`` with the settings that come from ``paper.toml`` replaced by ``toml`` (through
+    :func:`metadata_data`, so shapes match ``paper.updated``). Status, history, revision and
+    ``toml_sha256`` stay as recorded."""
+    return paper.model_copy(update=_metadata(metadata_data(toml)))
 
 
 #: ``paper.*`` event → the data keys its :attr:`Paper.history` entry keeps (scalars and lists of

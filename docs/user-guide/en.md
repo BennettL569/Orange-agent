@@ -1399,6 +1399,11 @@ orange web --no-open  # only prints the link
 
 The web UI and the CLI share the same data, and SSE keeps the page up to date. Pages:
 
+- **Workspaces**: your registered projects, open or create a folder, decide interrupted jobs, and
+  **Remove from list** for any project (including ones whose folder was moved or deleted — removing
+  only removes the list entry, never any file; open the folder again to bring it back, 16.6). If a
+  project is removed while another browser tab is open on one of its pages, that tab replaces its view
+  with a notice and a link back to the list;
 - overview and point board;
 - point detail, with the **Export writing package** and **Start a paper** buttons (15);
 - **Papers**: the paper projects and, for each paper, its outline, sections, build, checks, proposed
@@ -2335,7 +2340,9 @@ How it works and what you can rely on:
    ledger records it. Then the paper is built and reviewed again — at most `[review] max_rounds` rounds
    per run (`paper.toml`, default 2; `--rounds` for one run). It stops early when no blocker or major item
    of the reviewers is left. No revision follows the last round, so nothing goes unreviewed. A venue whose
-   AI policy prohibits AI-generated text gets the review but no revision. A revision that breaks the safety
+   AI policy prohibits AI-generated text gets the review but no revision; if you change `paper.toml` to
+   such a venue (or one whose profile cannot be read) while a self-check is already running, the review
+   itself continues, while section revisions and compile fixes stop without changing your section files. A revision that breaks the safety
    rules is discarded and the section stays as it was; a section longer than 20 000 characters is not
    revised (Orange would have to show it cut); a section you edit while the revision runs keeps your
    text. What the reviser says you must do yourself (run another seed, check a passage) is listed as
@@ -2684,6 +2691,8 @@ orange ref remove hopper1987handbook
 
 ```sh
 orange doctor                # health check
+orange workspace list        # registered projects on this computer (16.6)
+orange workspace remove REF  # take a project off the list without touching its files (16.6)
 orange server stop
 orange doctor --rebuild      # rebuild the state cache from the event log (server stopped)
 orange migrate --dry-run     # check the workspace format version
@@ -2910,6 +2919,32 @@ workspace's `backups/` folder) yourself when you no longer need it.
 **While no release is published** (before the first public release, or while the repository is private),
 `orange self check` says that no release list was found and how to install from a checkout or from release
 files instead.
+
+### 16.6 Listing and removing projects from the list
+
+Orange keeps a list of the projects you have opened on this computer in `~/.orange/workspaces.json`. If
+a project folder was moved or deleted — or you simply want to tidy the list — you can inspect and clean
+up the list without touching any files:
+
+```sh
+orange workspace list                  # name, folder, ID, state (ok / folder missing), last opened
+orange workspace list --json           # machine-readable list (local; no server needed)
+orange workspace remove REF            # REF: ID, unique ID prefix (4+ chars), unique name, or folder path
+orange workspace remove REF --yes      # skip confirmation (required with --json)
+```
+
+- **No project files are touched.** Removing only takes the entry off the list; nothing in the project
+  folder is deleted or changed, and a deleted folder is never recreated. If you moved the project's cache
+  to this computer (`orange cache move`, 16.2), that folder under `~/.orange/workspaces/<id>/` is left in
+  place and its path is printed.
+- **Safety checks.** Removal goes through the local server so an open project is closed cleanly. It is
+  refused while a chat answer is being written or while a job of the project is running or waiting for an
+  answer (including an interrupted job waiting for resume/abandon). Paused or finished jobs do not block
+  removal.
+- **Bringing a project back.** Open its folder again with `orange web --workspace <folder>` or the form
+  on the **Workspaces** page (when a missing folder is back, or from its new path). A project command run
+  inside the folder (for example `orange inbox`) puts it back on the list too, because the CLI works on
+  the folder you are in.
 
 ## 17. FAQ
 

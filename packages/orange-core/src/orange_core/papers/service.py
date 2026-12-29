@@ -243,9 +243,20 @@ class PaperService:
         return filelock.FileLock(str(path), timeout=timeout)
 
     # --- reads ---------------------------------------------------------------------------------
+    def _with_toml(self, paper: Paper) -> Paper:
+        """Overlay the settings from ``paper.toml`` onto ``paper`` without recording anything;
+        returns ``paper`` as recorded when ``paper.toml`` cannot be read or is invalid."""
+        try:
+            toml, _ = self._load_toml(paper)
+        except OrangeError:
+            return paper
+        return pevents.overlay_metadata(paper, toml)
+
     def list(self, *, include_archived: bool = False) -> list[Paper]:
         papers = sorted(tuple(self._state().values()), key=lambda p: p.id)
-        return papers if include_archived else [p for p in papers if p.status != PaperStatus.ARCHIVED]
+        if not include_archived:
+            papers = [p for p in papers if p.status != PaperStatus.ARCHIVED]
+        return [self._with_toml(p) for p in papers]
 
     def get(self, paper_id: str) -> Paper:
         key = normalize_paper_id(paper_id)
@@ -1749,12 +1760,18 @@ class PaperService:
     def detail(self, paper_id: str) -> dict[str, Any]:
         """Paper + paper.toml + files for ``show`` (paper.toml problems are reported, not raised)."""
         paper = self.get(paper_id)
-        out: dict[str, Any] = {**paper.as_json()}
+        toml: PaperToml | None = None
+        toml_error: dict[str, Any] | None = None
         try:
             toml = self.read_toml(paper.id, sync=False)
-            out["toml"] = toml.model_dump(mode="json", exclude_none=True)
         except (PaperConfigInvalid, AiAuthorForbidden) as exc:
-            out["toml_error"] = exc.to_dict()
+            toml_error = exc.to_dict()
+        shown = pevents.overlay_metadata(paper, toml) if toml is not None else paper
+        out: dict[str, Any] = {**shown.as_json()}
+        if toml is not None:
+            out["toml"] = toml.model_dump(mode="json", exclude_none=True)
+        elif toml_error is not None:
+            out["toml_error"] = toml_error
         folder = self.paper_dir(paper)
         out["files"] = {
             name: (folder / name).is_file()
@@ -1792,6 +1809,21 @@ class PaperService:
         return out
 
     # --- outline and proposed references (the writing job, docs/dev/WRITING.md part 2) ------------
+    def writing_policy_block(self, paper_id: str, *, toml: PaperToml | None = None) -> str | None:
+        """``None`` when Orange may write paper text for ``paper_id``, else
+        ``"venue_profile_missing"`` or ``"ai_text_prohibited"``. Re-reads ``paper.toml`` unless
+        passed and refreshes the venue registry so edits or removed profile files are noticed right
+        away."""
+        paper = self.get(paper_id)
+        if toml is None:
+            toml = self.read_toml(paper.id, sync=False)
+        policy, missing = self.venue_policy(toml)
+        if missing:
+            return "venue_profile_missing"
+        if policy is not None and policy.ai_text_allowed is False:
+            return "ai_text_prohibited"
+        return None
+
     def check_writing_policy(self, paper_id: str, *, toml: PaperToml | None = None) -> PaperToml:
         """Refuse writing text for ``paper_id`` when its venue profile cannot be read
         (``papers.venue_profile_missing``) or prohibits AI-generated text
@@ -1802,12 +1834,12 @@ class PaperService:
         paper = self.get(paper_id)
         if toml is None:
             toml = self.read_toml(paper.id, sync=False)
-        policy, missing = self.venue_policy(toml)
-        if missing:
+        reason = self.writing_policy_block(paper.id, toml=toml)
+        if reason == "venue_profile_missing":
             raise VenueProfileMissing(
                 f"cannot read the profile of {toml.venue}", details={"venue": toml.venue, "paper": paper.id}
             )
-        if policy is not None and policy.ai_text_allowed is False:
+        if reason == "ai_text_prohibited":
             raise AiTextProhibited(
                 f"the AI-use policy of {toml.venue} prohibits AI-generated text",
                 details={"venue": toml.venue, "paper": paper.id},

@@ -150,6 +150,7 @@ import type {
   ReferenceProposal,
   RegisterDatasetRequest,
   RegisterFigureRequest,
+  RemoveWorkspaceResult,
   ReproRequest,
   ReproResult,
   RescorePlan,
@@ -421,6 +422,7 @@ export function createClient(options: ClientOptions = {}) {
     // -- workspaces ----------------------------------------------------------------------------
     listWorkspaces: async () => unwrapList(await request<ListResponse<WorkspaceRef>>('GET', '/workspaces')),
     openWorkspace: (body: OpenWorkspaceRequest) => request<WorkspaceRef>('POST', '/workspaces', { body }),
+    removeWorkspace: (id: WorkspaceId) => request<RemoveWorkspaceResult>('DELETE', ws(id)),
     /** Jobs whose workspace folder could not be reached when the server recovered them. */
     listOrphanedJobs: async () => unwrapList(await request<ListResponse<OrphanedJob>>('GET', '/jobs/orphaned')),
     /** `resume` (the folder must be reachable again) or `abandon` an orphaned job. */

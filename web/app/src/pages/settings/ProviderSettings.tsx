@@ -332,9 +332,12 @@ function CustomProviderCard({
   const modelsQuery = useProviderModels(p.id, p.configured);
   const discovered = modelsQuery.data?.items ?? [];
   const discoveredIds = new Set(discovered.map((m) => m.model));
-  const extraCount = Object.keys(p.model_prices ?? {}).filter((mid) => !discoveredIds.has(mid)).length;
+  const modelPrices = modelsQuery.data?.model_prices ?? p.model_prices ?? {};
+  const extraCount = Object.keys(modelPrices).filter((mid) => !discoveredIds.has(mid)).length;
   const knownCount = discovered.length + extraCount;
-  const unknownCount = discovered.filter((m) => m.price.source === 'unknown' || m.price.input === null || m.price.output === null).length;
+  const unknownCount = discovered.filter(
+    (m) => !modelPrices[m.model] && (m.price.source === 'unknown' || m.price.input === null || m.price.output === null),
+  ).length;
 
   const multiplierText =
     p.local || p.price_multiplier === 0

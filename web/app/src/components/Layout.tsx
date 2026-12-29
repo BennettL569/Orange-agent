@@ -1,5 +1,6 @@
 import { useEffect, type ReactNode } from 'react';
 import { Link, NavLink, Outlet, useParams } from 'react-router';
+import { isApiError } from '@orange/sdk';
 import { useSummary } from '../api/hooks';
 import { SignOutButton } from '../auth/AuthGate';
 import { SUPPORTED_LOCALES, type Locale } from '../i18n/catalogs';
@@ -9,7 +10,7 @@ import { ConnectionIndicator, WorkspaceLive } from '../live/WorkspaceLive';
 import { useTheme, type ThemePreference } from '../theme';
 import { ReadOnlyBanner } from './ReadOnlyBanner';
 import { StorageBanner } from './StorageBanner';
-import { Badge } from './ui';
+import { Badge, Section } from './ui';
 import { UpdateBanner } from './UpdateBanner';
 
 export function LocaleSwitcher() {
@@ -103,10 +104,36 @@ export function WorkspaceLayout() {
   const { adoptWorkspaceLocale } = useLocale();
   const base = `/w/${encodeURIComponent(ws)}`;
   const open = summary.data?.open_questions ?? 0;
+  const notFound =
+    summary.isError && isApiError(summary.error) && summary.error.code === 'workspace.not_found'
+      ? summary.error
+      : null;
 
   useEffect(() => {
     adoptWorkspaceLocale(summary.data?.ui_locale);
   }, [summary.data?.ui_locale, adoptWorkspaceLocale]);
+
+  if (notFound) {
+    const missing = Boolean(notFound.details?.missing);
+    const missingPath = typeof notFound.details?.path === 'string' ? notFound.details.path : null;
+    return (
+      <WorkspaceLive ws={ws}>
+        <main id="main" tabIndex={-1} className="mx-auto w-full max-w-3xl flex-1 px-4 py-10 focus:outline-none">
+          <Section title={t(missing ? 'web.workspace.missing_panel.title' : 'web.workspace.removed_panel.title')}>
+            <p className="text-sm">{t(missing ? 'web.workspace.missing_panel.body' : 'web.workspace.removed_panel.body')}</p>
+            {missingPath && (
+              <p className="muted mt-2 break-all font-mono text-xs">{missingPath}</p>
+            )}
+            <div className="mt-4">
+              <Link to="/" className="btn btn-primary btn-sm">
+                {t('web.workspace.not_found.back')}
+              </Link>
+            </div>
+          </Section>
+        </main>
+      </WorkspaceLive>
+    );
+  }
 
   return (
     <WorkspaceLive ws={ws}>

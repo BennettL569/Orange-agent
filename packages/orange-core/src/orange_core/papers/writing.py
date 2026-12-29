@@ -193,25 +193,26 @@ def outline_answer_action(answer: str | None, option_index: int | None) -> tuple
 
 
 def check_outline_answer(papers: PaperService, question: Any, answer: str, option_index: int | None) -> None:
-    """Refuse a "confirm" answer to a writing job's outline question, before it is stored
-    (``QuestionService.answer(check=…)``), when the outline cannot be confirmed
+    """Refuse an answer to a writing job's outline question, before it is stored
+    (``QuestionService.answer(check=…)``), when the venue's AI-use policy prohibits AI-generated text
+    or its profile cannot be read (:meth:`PaperService.check_writing_policy`: both confirmations and
+    change requests would resume the writing job), or when a "confirm" answer cannot be confirmed
     (:meth:`PaperService.check_outline_confirmable`: an empty ``outline.md`` or the untouched scaffold →
     ``papers.invalid_transition`` with ``details.reason = no_outline``; a linked one →
     ``papers.file_link``). The question stays open and the waiting job keeps waiting, so the answer is
-    not used up. Any other question, a change request, or a paper whose outline is already confirmed
-    passes."""
+    not used up. Any other question passes."""
     stage = str(getattr(question, "stage", None) or "")
-    if (
-        not stage.startswith(OUTLINE_STAGE_PREFIX)
-        or outline_answer_action(answer, option_index)[0] != "confirm"
-    ):
+    if not stage.startswith(OUTLINE_STAGE_PREFIX):
         return
     try:
         paper = papers.get(stage.removeprefix(OUTLINE_STAGE_PREFIX))
     except OrangeError:
         return
     papers.check_writing_policy(paper.id)
-    if paper.status in (PaperStatus.DRAFT, PaperStatus.OUTLINE_PENDING):
+    if (
+        outline_answer_action(answer, option_index)[0] == "confirm"
+        and paper.status in (PaperStatus.DRAFT, PaperStatus.OUTLINE_PENDING)
+    ):
         papers.check_outline_confirmable(paper.id)
 
 
@@ -962,11 +963,14 @@ def _w_fix_files(
     s: ExploreServices, settings: dict[str, Any], files: list[str], *, check_policy: bool = True
 ) -> dict[str, str]:
     """The section files the compile fixer is given (a linked or unreadable one is left out). In a
-    writing job (``check_policy``), re-checks the venue policy before the fixer rewrites sections."""
+    writing job (``check_policy=True``), re-checks the venue policy and raises on a block; in a
+    review job (``check_policy=False``), returns ``{"blocked": reason}`` so no fixer call runs."""
     papers = _papers(s)
     paper = papers.get(settings["paper_id"])
     if check_policy:
         papers.check_writing_policy(paper.id)
+    elif blocked := papers.writing_policy_block(paper.id):
+        return {"blocked": blocked}
     folder = papers.paper_dir(paper)
     out: dict[str, str] = {}
     for rel in files:
@@ -985,13 +989,27 @@ def _w_apply_fix(
     current: dict[str, str],
     job_id: str,
     idem: str,
+    *,
+    check_policy: bool = True,
 ) -> dict[str, Any]:
     """Save the fixer's files: only the section files it was given, each through the same checks as a
     written section (an unsafe file is rejected and the old one kept), and only over the text the fixer
-    was given (a file the author changed meanwhile is kept: ``changed_by_author``)."""
+    was given (a file the author changed meanwhile is kept: ``changed_by_author``). When the venue
+    policy blocks writing (a ban that arrived during the fixer call): raises in a writing job
+    (``check_policy=True``), or rejects every file with ``reason = <block>`` without writing in a
+    review job (``check_policy=False``)."""
     from orange_core.errors import ConflictError
 
     papers = _papers(s)
+    if check_policy:
+        papers.check_writing_policy(settings["paper_id"])
+    elif blocked := papers.writing_policy_block(settings["paper_id"]):
+        items = (payload.get("output") or {}).get("files") or []
+        rejected = [
+            {"file": str(item.get("file") or "").strip()[:80], "reason": blocked}
+            for item in items
+        ] or [{"file": rel, "reason": blocked} for rel in allowed]
+        return {"changed": [], "rejected": rejected, "neutralized": 0}
     lang = settings["language"]
     changed, rejected = [], []
     neutralized = 0
@@ -1620,6 +1638,9 @@ async def _build_phase(
         if not files:
             return
         current = await run.step(f"{tag}b{rnd}:files", _w_fix_files, s, st, files, check_policy=check_policy)
+        if not check_policy and (blocked := current.get("blocked")):
+            acc.fixes.append({"round": rnd + 1, "changed": [], "rejected": [], "error": blocked})
+            return
         await run.control(f"{tag}b{rnd}:fix:control")
         await run.progress(
             f"{tag}b{rnd}:fix", "fixing", agents=[run.agent("latex_fixer", "fixing", round=rnd + 1)]
@@ -1667,6 +1688,7 @@ async def _build_phase(
             current,
             run.job_id,
             run.idem(f"{tag}b{rnd}", "fix"),
+            check_policy=check_policy,
         )
         acc.fixes.append({"round": rnd + 1, **applied})
         if not applied["changed"]:

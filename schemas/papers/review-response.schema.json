@@ -23,7 +23,8 @@
             "rejected",
             "too_long",
             "personal_data",
-            "edited"
+            "edited",
+            "venue_policy"
           ],
           "title": "Status",
           "type": "string"

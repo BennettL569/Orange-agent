@@ -271,7 +271,7 @@ def test_paths_with_nul_bytes_are_422(api: Any, ws_id: str, tmp_path: Path, err:
 
 # --- wrong method on an existing API path is 405 ------------------------------------------------
 def test_wrong_method_on_api_route_is_405(api: Any, ws_id: str, err: Any) -> None:
-    error = err(api.delete(f"/api/workspaces/{ws_id}"), 405, "method_not_allowed")
+    error = err(api.put(f"/api/workspaces/{ws_id}", {}), 405, "method_not_allowed")
     assert "GET" in error["details"]["allowed"]
     response = api.put(f"/api/workspaces/{ws_id}/points", {})
     err(response, 405, "method_not_allowed")

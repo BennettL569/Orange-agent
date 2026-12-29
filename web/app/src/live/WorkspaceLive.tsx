@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { subscribeEvents, type ConnectionState, type WorkspaceId, type WorkspaceSummary } from '@orange/sdk';
+import { isApiError, subscribeEvents, type ConnectionState, type WorkspaceId, type WorkspaceSummary } from '@orange/sdk';
 import { useSummary } from '../api/hooks';
 import { qk } from '../api/keys';
 import { useT } from '../i18n/useT';
@@ -15,15 +15,16 @@ const LiveContext = createContext<ConnectionState>('closed');
  * - The stream starts at the summary's `last_seq` (`?since=`), so events committed between the REST
  *   snapshot and the stream opening are replayed; without a `last_seq` the first open refetches.
  * - A seq gap (missed or unknown event type) or a re-open without a known seq refetches the workspace.
- * - When the browser closes the stream (EventSource hides the status) an authenticated GET probes
- *   for an expired session; its 401 shows the "run orange web again" page.
+ * - When the browser closes the stream (EventSource hides the status) refetching the summary probes
+ *   both an expired session (401 → auth gate) and a removed / missing workspace (404 → layout panel).
  */
 export function WorkspaceLive({ ws, children }: { ws: WorkspaceId; children: ReactNode }) {
   const { client, eventSource } = useServices();
   const qc = useQueryClient();
   const [state, setState] = useState<ConnectionState>('connecting');
   const summary = useSummary(ws);
-  const ready = summary.isSuccess || summary.isError;
+  const notFound = summary.isError && isApiError(summary.error) && summary.error.code === 'workspace.not_found';
+  const ready = (summary.isSuccess || summary.isError) && !notFound;
 
   useEffect(() => {
     if (!ready) return;
@@ -46,10 +47,7 @@ export function WorkspaceLive({ ws, children }: { ws: WorkspaceId; children: Rea
         },
         onGap: resync,
         onFatalClose: () => {
-          client.getWorkspace(ws).then(
-            (s) => qc.setQueryData(qk.summary(ws), s),
-            () => undefined, // a 401 already went to authStore via the client
-          );
+          void qc.refetchQueries({ queryKey: qk.summary(ws) });
         },
       });
     } catch {

@@ -45,6 +45,7 @@ const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   checkUpdates: (c) => c.checkUpdates(),
   listWorkspaces: (c) => c.listWorkspaces(),
   openWorkspace: (c) => c.openWorkspace({ path: '/x', init: false }),
+  removeWorkspace: (c) => c.removeWorkspace('w1'),
   listOrphanedJobs: (c) => c.listOrphanedJobs(),
   decideOrphanedJob: (c) => c.decideOrphanedJob('w1', 'J0001', 'abandon'),
   getWorkspace: (c) => c.getWorkspace('w1'),

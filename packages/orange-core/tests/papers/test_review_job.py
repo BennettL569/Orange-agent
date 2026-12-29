@@ -893,3 +893,299 @@ def test_check_reviewable_on_submittable_advises_reopen(workspace: Workspace, tm
     for lang in ("en", "zh-CN"):
         text = t("errors.papers.invalid_transition", lang, **exc.value.details)
         assert f"orange paper mark {pid} reopen" in text
+
+
+def _simple_pdf(lines: list[str]) -> bytes:
+    """A 1-page Helvetica PDF whose visible text shows ``lines`` (one per line, no TeX needed)."""
+    import io
+
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    w = PdfWriter()
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+            NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+        }
+    )
+    font_ref = w._add_object(font)
+    page = w.add_blank_page(width=612, height=792)
+    page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): font_ref})})
+    ops = [b"BT /F1 12 Tf"]
+    y = 720
+    for line in lines:
+        esc = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        ops.append(f"1 0 0 1 72 {y} Tm ({esc}) Tj".encode("latin-1"))
+        y -= 18
+    ops.append(b"ET")
+    stream = DecodedStreamObject()
+    stream.set_data(b"\n".join(ops))
+    page[NameObject("/Contents")] = w._add_object(stream)
+    buf = io.BytesIO()
+    w.write(buf)
+    return buf.getvalue()
+
+
+def _built_paper_for_review(workspace: Workspace, tmp_path: Path, *, venue: str = "venue/open") -> tuple[Any, str, Path]:
+    """A paper with a built fake PDF matching the current sources so ``review_pipeline`` runs without TeX."""
+    import hashlib
+
+    from orange_core.events import NewEvent
+    from orange_core.papers import events as pevents
+
+    from .test_writing_job import _set_paper_venue, _write_profile
+
+    services, pid = _setup(workspace, tmp_path)
+    open_path = _write_profile(services, "venue/open", ai_text_allowed=True)
+    _write_profile(services, "venue/strict", ai_text_allowed=False)
+    folder = _paper_dir(workspace, pid)
+    _set_paper_venue(folder, venue)
+    svc = PaperService(workspace, venues=services.venues)
+    values = svc.values(pid)
+    key = values.values[0].key
+    printed = values.values[0].text
+    exp = folder / "sections" / "experiments.tex"
+    exp.write_text(f"\\section{{Experiments}}\nOur method achieves \\ov{{{key}}} on test.\n", encoding="utf-8")
+    pdf_bytes = _simple_pdf(["Experiments", f"Our method achieves {printed} on test."])
+    build_dir = folder / "build"
+    build_dir.mkdir(exist_ok=True)
+    (build_dir / "main.pdf").write_bytes(pdf_bytes)
+    toml = svc.read_toml(pid)
+    prepared = svc._prepare(svc.get(pid), toml)
+    with workspace.transaction():
+        workspace.commit(
+            [
+                NewEvent(
+                    type=pevents.PAPER_BUILT,
+                    actor=Actor.system("test"),
+                    subject=pid,
+                    data={
+                        "ok": True,
+                        "stage": "done",
+                        "pdf": f"{svc.get(pid).dir}/build/main.pdf",
+                        "pdf_sha256": hashlib.sha256(pdf_bytes).hexdigest(),
+                        "sources_sha256": prepared.sources_sha256,
+                        "pages": 1,
+                    },
+                ),
+                NewEvent(
+                    type=pevents.PAPER_STATUS_CHANGED,
+                    actor=Actor.system("test"),
+                    subject=pid,
+                    data={"from": "draft", "to": "built", "action": "build"},
+                ),
+            ]
+        )
+    return services, pid, open_path
+
+
+class _HookAfterStep(AutoAnswerJobContext):
+    def __init__(self, services: Any, job_id: str, *, after: str, hook: Any) -> None:
+        super().__init__(services, job_id)
+        self._after = after
+        self._hook = hook
+        self._fired = False
+
+    async def step(self, name: str, fn: Any, *args: Any, **kwargs: Any) -> Any:
+        out = await super().step(name, fn, *args, **kwargs)
+        if not self._fired and name == self._after:
+            self._fired = True
+            self._hook()
+        return out
+
+
+@pytest.mark.parametrize("kind", ["banned", "missing"])
+async def test_review_ban_or_missing_profile_after_record_skips_revision(
+    workspace: Workspace, tmp_path: Path, kind: str
+) -> None:
+    """Banning the venue or deleting its profile right after ``r0:record`` stops revision with no
+    reviser model call, no revise AI-use entry, unchanged sections, ``status == 'venue_policy'``
+    in response.json and the matching stop reason (not ``revision_unchanged``)."""
+    from orange_core.papers.reviewing import _r_partial_put, _r_revised_before, _r_settings
+
+    from .test_writing_job import _set_paper_venue
+
+    services0, pid, open_path = _built_paper_for_review(workspace, tmp_path)
+    folder = _paper_dir(workspace, pid)
+    exp = folder / "sections" / "experiments.tex"
+    before_text = exp.read_text(encoding="utf-8")
+
+    capture = _Capture(services0.runtime)
+    services = _services(workspace, capture)
+    params = _review_job(services, pid, rounds=2)
+
+    def trigger() -> None:
+        if kind == "banned":
+            _set_paper_venue(folder, "venue/strict")
+        else:
+            open_path.unlink()
+
+    result = await review_pipeline(
+        _HookAfterStep(services, params.job_id, after="r0:record", hook=trigger), services, params
+    )
+    expected_stop = "ai_text_prohibited" if kind == "banned" else "venue_profile_missing"
+    assert result.outcome == "done" and result.reason == expected_stop, result
+    assert result.rounds == [1]
+    assert not [c for c in capture.calls if c.role == "section_writer"]
+    assert exp.read_text(encoding="utf-8") == before_text
+    assert not [e for e in PaperService(workspace).ai_use(pid) if e.prompt_id == "section_writer.revise"]
+    resp = json.loads((folder / REVIEWS_DIR / "round-1" / "response.json").read_text(encoding="utf-8"))
+    assert [s["status"] for s in resp["sections"]] == ["venue_policy"]
+    resp_md = (folder / REVIEWS_DIR / "round-1" / "response.md").read_text(encoding="utf-8")
+    assert "no longer allows Orange to write text" in resp_md
+    # _r_revised_before must not reuse a venue_policy partial result (like failed)
+    st = _r_settings(services, params, params.job_id)
+    _r_partial_put(folder, params.job_id, 1, {"section": "experiments", "heading": "Experiments",
+                                              "status": "venue_policy", "responses": []})
+    assert _r_revised_before(services, st, params.job_id, 1) == {}
+
+
+async def test_review_ban_during_reviser_call_writes_nothing(
+    workspace: Workspace, tmp_path: Path
+) -> None:
+    """When the venue ban arrives while ``section_writer.revise`` is running, ``_r_save_revision``
+    writes nothing, records no AI-use entry for the revision, sets status ``venue_policy`` and stops
+    with ``ai_text_prohibited``."""
+    from .test_writing_job import _set_paper_venue
+
+    services0, pid, _ = _built_paper_for_review(workspace, tmp_path)
+    folder = _paper_dir(workspace, pid)
+    exp = folder / "sections" / "experiments.tex"
+    before_text = exp.read_text(encoding="utf-8")
+
+    class _BanDuringRevise:
+        def __init__(self, inner: Any) -> None:
+            self.inner = inner
+            self.revise_calls = 0
+
+        async def run(self, call: Any) -> Any:
+            if call.prompt_ref.startswith("section_writer.revise@"):
+                self.revise_calls += 1
+                _set_paper_venue(folder, "venue/strict")
+            return await self.inner.run(call)
+
+        def describe(self) -> dict[str, Any]:
+            return self.inner.describe()
+
+    rt = _BanDuringRevise(services0.runtime)
+    services = _services(workspace, rt)
+    params = _review_job(services, pid, rounds=2)
+    result = await review_pipeline(AutoAnswerJobContext(services, params.job_id), services, params)
+    assert rt.revise_calls == 1
+    assert result.outcome == "done" and result.reason == "ai_text_prohibited", result
+    assert exp.read_text(encoding="utf-8") == before_text
+    assert not [e for e in PaperService(workspace).ai_use(pid) if e.prompt_id == "section_writer.revise"]
+    resp = json.loads((folder / REVIEWS_DIR / "round-1" / "response.json").read_text(encoding="utf-8"))
+    assert [s["status"] for s in resp["sections"]] == ["venue_policy"]
+
+
+@pytest.mark.parametrize("kind", ["banned", "missing"])
+async def test_review_compile_fixer_blocks_before_and_during_call(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """In a review job (``check_policy=False``), the compile fixer makes no model call when blocked
+    before ``_w_fix_files``, writes nothing when blocked during the fixer call (rejected with the
+    block reason), and the writing job (``check_policy=True``) keeps raising."""
+    from orange_core.papers import writing as wmod
+    from orange_core.papers.errors import AiTextProhibited, VenueProfileMissing
+    from orange_core.papers.reviewing import _r_settings, _ReviewRun
+    from orange_core.testing import FakeRuntime
+
+    from .test_writing_job import _set_paper_venue
+
+    _services0, pid, open_path = _built_paper_for_review(workspace, tmp_path)
+    folder = _paper_dir(workspace, pid)
+    intro = folder / "sections" / "introduction.tex"
+    before_text = intro.read_text(encoding="utf-8")
+    expected_code = "ai_text_prohibited" if kind == "banned" else "venue_profile_missing"
+    expected_exc = AiTextProhibited if kind == "banned" else VenueProfileMissing
+
+    def fake_build(s: Any, st: Any, idem: str) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "stage": "compile",
+            "errors": [
+                {
+                    "stage": "compile",
+                    "code": "undefined_control_sequence",
+                    "file": f"{st['dir']}/sections/introduction.tex",
+                    "line": 2,
+                    "message": "Undefined control sequence.",
+                }
+            ],
+            "warnings": 0,
+            "todos": 0,
+        }
+
+    monkeypatch.setattr(wmod, "_w_build", fake_build)
+
+    # (a) blocked BEFORE _w_fix_files -> no fixer call, fix round records error = reason
+    open_yaml = open_path.read_text(encoding="utf-8")
+    if kind == "banned":
+        _set_paper_venue(folder, "venue/strict")
+    else:
+        open_path.unlink()
+
+    calls_a: list[Any] = []
+
+    def handler_a(req: Any) -> Any:
+        calls_a.append(req)
+        return {"files": [{"file": "sections/introduction.tex", "text": "\\section{Introduction}\nFixed.\n"}], "explanation": "ok"}
+
+    services_a = _services(workspace, FakeRuntime(default=handler_a, usd_per_1k_tokens=0.002))
+    params_a = _review_job(services_a, pid, rounds=2)
+    run_a = _ReviewRun(AutoAnswerJobContext(services_a, params_a.job_id), services_a, params_a)
+    run_a.acc.settings = {**_r_settings(services_a, params_a, params_a.job_id), "revise_blocked": None}
+    await wmod._build_phase(run_a, {"values": [], "citable": []}, "b0:", check_policy=False)
+    assert calls_a == []
+    assert run_a.acc.fixes == [{"round": 1, "changed": [], "rejected": [], "error": expected_code}]
+    assert intro.read_text(encoding="utf-8") == before_text
+    # writing job (check_policy=True) still raises
+    with pytest.raises(expected_exc):
+        wmod._w_fix_files(services_a, run_a.acc.settings, ["sections/introduction.tex"], check_policy=True)
+
+    # restore allowed venue for (b)
+    if kind == "banned":
+        _set_paper_venue(folder, "venue/open")
+    else:
+        open_path.write_text(open_yaml, encoding="utf-8")
+    services_a.venues.reload()
+
+    # (b) blocked DURING the fixer call -> _w_apply_fix writes nothing, rejects with reason = block
+    calls_b: list[Any] = []
+
+    def handler_b(req: Any) -> Any:
+        calls_b.append(req)
+        if kind == "banned":
+            _set_paper_venue(folder, "venue/strict")
+        else:
+            open_path.unlink()
+        return {
+            "files": [{"file": "sections/introduction.tex", "text": "\\section{Introduction}\nFixed during ban.\n"}],
+            "explanation": "fixed",
+        }
+
+    services_b = _services(workspace, FakeRuntime(default=handler_b, usd_per_1k_tokens=0.002))
+    run_b = _ReviewRun(AutoAnswerJobContext(services_b, params_a.job_id), services_b, params_a)
+    run_b.acc.settings = _r_settings(services_b, params_a, params_a.job_id)
+    await wmod._build_phase(run_b, {"values": [], "citable": []}, "b1:", check_policy=False)
+    assert len(calls_b) == 1
+    assert intro.read_text(encoding="utf-8") == before_text
+    assert not [e for e in PaperService(workspace).ai_use(pid) if e.prompt_id == "latex_fixer.fix"]
+    assert run_b.acc.fixes and run_b.acc.fixes[-1]["changed"] == []
+    assert run_b.acc.fixes[-1]["rejected"] == [{"file": "sections/introduction.tex", "reason": expected_code}]
+    # writing job _w_apply_fix still raises
+    with pytest.raises(expected_exc):
+        wmod._w_apply_fix(
+            services_b,
+            run_b.acc.settings,
+            {"output": {"files": [{"file": "sections/introduction.tex", "text": "x"}]}},
+            ["sections/introduction.tex"],
+            {"sections/introduction.tex": before_text},
+            params_a.job_id,
+            "idem",
+            check_policy=True,
+        )

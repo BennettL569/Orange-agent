@@ -197,3 +197,182 @@ def test_read_only_reason_events(api: Any, ws_id: str, ow: Any) -> None:
     assert summary["read_only_reason"] == "events"
     listed = {w["id"]: w for w in api.get("/api/workspaces").json()["items"]}
     assert listed[ws_id]["read_only_reason"] == "events"
+
+
+def test_delete_workspace_removes_open_missing_readonly_and_keeps_files(
+    api: Any, state: Any, tmp_path: Path, err: Any
+) -> None:
+    import shutil
+
+    from orange_core.paths import home_paths
+    from orange_core.workspace import init_workspace
+
+    # unknown id -> 404
+    err(api.delete("/api/workspaces/00000000-0000-4000-8000-000000000000"), 404, "workspace.not_found")
+
+    # missing folder (never opened in server)
+    ws_gone = init_workspace(tmp_path / "gone-unopened", name="Gone", git=False)
+    gone_root = ws_gone.root
+    ws_gone.close()
+    shutil.rmtree(gone_root)
+    resp = api.delete(f"/api/workspaces/{ws_gone.id}")
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {
+        "id": ws_gone.id,
+        "name": "Gone",
+        "path": str(gone_root),
+        "missing": True,
+        "home_cache": None,
+    }
+    assert not gone_root.exists()
+    assert ws_gone.id not in {w["id"] for w in api.get("/api/workspaces").json()["items"]}
+
+    # open workspace -> closed, later GET is 404, files unchanged, home_cache kept & reported, reopening lists it
+    created = api.post("/api/workspaces", {"path": str(tmp_path / "open-proj"), "init": True, "name": "OpenProj"})
+    assert created.status_code == 201
+    wid = created.json()["id"]
+    ow = state.workspaces.get(wid)
+    note = ow.root / "notes.txt"
+    note.write_text("keep my research", encoding="utf-8")
+    before_files = sorted(
+        str(p.relative_to(ow.root))
+        for p in ow.root.rglob("*")
+        if p.name not in ("state.db-shm", "state.db-wal")
+    )
+    cache_dir = home_paths().workspace_cache(wid)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / "marker.txt").write_text("cache", encoding="utf-8")
+
+    removed = api.delete(f"/api/workspaces/{wid}")
+    assert removed.status_code == 200, removed.text
+    assert removed.json() == {
+        "id": wid,
+        "name": "OpenProj",
+        "path": str(ow.root),
+        "missing": False,
+        "home_cache": str(cache_dir),
+    }
+    assert ow.workspace.closed
+    assert wid not in {w.id for w in state.workspaces.opened()}
+    err(api.get(f"/api/workspaces/{wid}"), 404, "workspace.not_found")
+    assert note.read_text(encoding="utf-8") == "keep my research"
+    after_files = sorted(
+        str(p.relative_to(ow.root))
+        for p in ow.root.rglob("*")
+        if p.name not in ("state.db-shm", "state.db-wal")
+    )
+    assert after_files == before_files
+    assert (cache_dir / "marker.txt").read_text(encoding="utf-8") == "cache"
+
+    # opening the folder again puts it back on the list
+    reopened = api.post("/api/workspaces", {"path": str(ow.root), "init": False})
+    assert reopened.status_code == 200 and reopened.json()["id"] == wid
+    assert wid in {w["id"] for w in api.get("/api/workspaces").json()["items"]}
+
+    # open workspace whose folder was deleted on disk -> removed cleanly and deleted folder NOT re-created
+    created2 = api.post("/api/workspaces", {"path": str(tmp_path / "open-deleted"), "init": True, "name": "DelOpen"})
+    wid2 = created2.json()["id"]
+    ow2 = state.workspaces.get(wid2)
+    deleted_root = ow2.root
+    shutil.rmtree(deleted_root)
+    assert not deleted_root.exists()
+    rem2 = api.delete(f"/api/workspaces/{wid2}")
+    assert rem2.status_code == 200, rem2.text
+    assert rem2.json()["missing"] is True
+    assert ow2.workspace.closed
+    assert not deleted_root.exists(), "removing a deleted open workspace must not re-create its folder"
+    err(api.get(f"/api/workspaces/{wid2}"), 404, "workspace.not_found")
+
+    # read-only open workspace -> removed cleanly (no write transaction error)
+    ws_ro = init_workspace(tmp_path / "ro-proj", name="ReadOnlyProj", git=False)
+    ws_ro.close()
+    toml = ws_ro.root / "orange.toml"
+    toml.write_text(toml.read_text(encoding="utf-8").replace("schema_version = 1", "schema_version = 99"), encoding="utf-8")
+    ro_open = api.post("/api/workspaces", {"path": str(ws_ro.root), "init": False})
+    assert ro_open.status_code == 200 and ro_open.json()["read_only"] is True
+    rem_ro = api.delete(f"/api/workspaces/{ws_ro.id}")
+    assert rem_ro.status_code == 200, rem_ro.text
+    err(api.get(f"/api/workspaces/{ws_ro.id}"), 404, "workspace.not_found")
+
+
+def test_delete_workspace_refuses_active_chat_jobs_and_kb_busy(
+    api: Any, state: Any, ws_id: str, ow: Any, err: Any, monkeypatch: Any
+) -> None:
+    from orange_core.workspace import init_workspace
+    from orange_server import knowledge
+
+    # active chat -> 409 workspace.chat_active
+    end_chat = state.workspaces.begin_chat(ow)
+    err(api.delete(f"/api/workspaces/{ws_id}"), 409, "workspace.chat_active")
+    assert state.workspaces.get(ws_id) is ow and not ow.workspace.closed
+    end_chat()
+
+    # running / pending / waiting_input jobs -> 409 workspace.remove_jobs_active
+    for blocking_state in (JobState.PENDING, JobState.RUNNING, JobState.WAITING_INPUT):
+        ow.jobs.jobs.clear()
+        job = ow.jobs.add(blocking_state)
+        e = err(api.delete(f"/api/workspaces/{ws_id}"), 409, "workspace.remove_jobs_active")
+        assert e["details"]["jobs"] == [job.id]
+        assert job.id in e["details"]["ids"]
+        assert not ow.workspace.closed
+    ow.jobs.jobs.clear()
+
+    # host_active_jobs blocks even when workspace is not open (e.g. orphaned job)
+    ws_unopened = init_workspace(ow.root.parent / "unopened-orphan", name="OrphanWs", git=False)
+    ws_unopened.close()
+    state.workspaces.host_active_jobs = lambda wid: ["J0099"] if wid == ws_unopened.id else []
+    e = err(api.delete(f"/api/workspaces/{ws_unopened.id}"), 409, "workspace.remove_jobs_active")
+    assert e["details"]["jobs"] == ["J0099"]
+    state.workspaces.host_active_jobs = lambda _wid: []
+    assert api.delete(f"/api/workspaces/{ws_unopened.id}").status_code == 200
+
+    # broken job ledger -> refused
+    with monkeypatch.context() as mp:
+        mp.setattr(ow.jobs, "running", lambda: (_ for _ in ()).throw(RuntimeError("ledger corrupt")))
+        err(api.delete(f"/api/workspaces/{ws_id}"), 409, "workspace.remove_jobs_active")
+
+    # kb_busy during close -> 409, workspace reopened and NOT removed
+    ow.kb.current()
+    with monkeypatch.context() as mp:
+        mp.setattr(knowledge, "stop_indexing", lambda _ow, _timeout: False)
+        err(api.delete(f"/api/workspaces/{ws_id}"), 409, "workspace.kb_busy")
+    reopened = state.workspaces.get(ws_id)
+    assert reopened is not ow and not reopened.workspace.closed
+    assert ws_id in {w["id"] for w in api.get("/api/workspaces").json()["items"]}
+
+    # paused and completed / failed / cancelled jobs do NOT block removal
+    reopened.jobs.add(JobState.PAUSED)
+    reopened.jobs.add(JobState.COMPLETED)
+    reopened.jobs.add(JobState.FAILED)
+    reopened.jobs.add(JobState.CANCELLED)
+    ok = api.delete(f"/api/workspaces/{ws_id}")
+    assert ok.status_code == 200, ok.text
+    err(api.get(f"/api/workspaces/{ws_id}"), 404, "workspace.not_found")
+
+
+def test_workspace_get_rechecks_registry_under_key_lock(
+    state: Any, tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A concurrent unregister between get()'s initial registry read and taking the key lock
+    must not let get() re-open and re-register the removed workspace."""
+    import pytest
+    from orange_core.workspace import WorkspaceNotFound, init_workspace, unregister_workspace
+
+    ws = init_workspace(tmp_path / "racy", name="Racy", git=False)
+    wid = ws.id
+    ws.close()
+
+    orig_key_lock = state.workspaces._key_lock
+    unregistered = False
+
+    def racing_key_lock(key: str) -> Any:
+        nonlocal unregistered
+        if not unregistered:
+            unregistered = True
+            unregister_workspace(wid)
+        return orig_key_lock(key)
+
+    monkeypatch.setattr(state.workspaces, "_key_lock", racing_key_lock)
+    with pytest.raises(WorkspaceNotFound):
+        state.workspaces.get(wid)
+    assert wid not in {w["id"] for w in state.workspaces.list()}

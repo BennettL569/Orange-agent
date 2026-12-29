@@ -515,3 +515,114 @@ def test_disclosure_placement_counts_only_code(svc: PaperService, workspace: Wor
     )
     gates = {g["gate"] for g in svc.gates(paper.id)}
     assert not gates & {"disclosure_not_placed", "disclosure_missing"}
+
+
+def test_empty_disclosure_table_does_not_change_sources_fingerprint(
+    svc: PaperService, workspace: Workspace
+) -> None:
+    """All four variants (no table / empty [disclosure] table, before / after adding
+    ``ai_text_rewritten_on`` — also with a trailing comment or in the middle of paper.toml)
+    give one ``sources_sha256``; adding ``statement`` changes it."""
+    paper = svc.create(title="T", authors=["Ada Lovelace"])
+    path = workspace.root / paper.dir / "paper.toml"
+    base = path.read_text(encoding="utf-8")
+    assert "[disclosure]" not in base
+    assert "\n[review]\n" in base
+
+    def fp(text: str) -> str:
+        path.write_text(text, encoding="utf-8")
+        toml = svc.read_toml(paper.id, sync=False)
+        return svc._prepare(svc.get(paper.id), toml).sources_sha256
+
+    base_fp = fp(base)
+    # 1. no table -> add table + date at end
+    assert fp(base + "\n[disclosure]\nai_text_rewritten_on = 2026-12-29\n") == base_fp
+    # 2. empty table at end (before and after date, and with trailing comment)
+    assert fp(base + "\n[disclosure]\n") == base_fp
+    assert fp(base + "\n[disclosure] # author disclosure\n") == base_fp
+    assert fp(base + "\n[disclosure] # author disclosure\nai_text_rewritten_on = 2026-12-29\n") == base_fp
+    # 3. dotted key at top level without [disclosure] table
+    assert (
+        fp(base.replace('title = "T"\n', 'title = "T"\ndisclosure.ai_text_rewritten_on = 2026-12-29\n', 1))
+        == base_fp
+    )
+    # 4. empty table in the middle of the file (before and after date)
+    mid_empty = base.replace("\n[review]\n", "\n[disclosure]\n\n[review]\n", 1)
+    mid_dated = base.replace("\n[review]\n", "\n[disclosure]\nai_text_rewritten_on = 2026-12-29\n\n[review]\n", 1)
+    assert fp(mid_empty) == base_fp
+    assert fp(mid_dated) == base_fp
+    # 5. adding a statement changes the fingerprint
+    with_stmt = fp(base + '\n[disclosure]\nstatement = "We wrote the paper ourselves."\n')
+    assert with_stmt != base_fp
+    # adding the rewrite date alongside the statement keeps that fingerprint
+    assert (
+        fp(base + '\n[disclosure]\nai_text_rewritten_on = 2026-12-29\nstatement = "We wrote the paper ourselves."\n')
+        == with_stmt
+    )
+
+
+def test_detail_and_list_reflect_hand_edited_paper_toml_without_recording(
+    svc: PaperService, workspace: Workspace
+) -> None:
+    """``detail()`` and ``list()`` return settings from ``paper.toml`` as it is now without
+    recording ``paper.updated``; status, history, revision and ``toml_sha256`` stay as recorded,
+    and one broken ``paper.toml`` does not fail ``list()``."""
+    p1 = svc.create(title="Paper A", venue="venue/neurips", authors=["Ada Lovelace"])
+    p2 = svc.create(title="Paper B", venue="venue/iclr", authors=["Grace Hopper"])
+    events_before = len(workspace.events.read_all())
+    rev_before = p1.revision
+    sha_before = p1.toml_sha256
+
+    path1 = workspace.root / p1.dir / "paper.toml"
+    text = path1.read_text(encoding="utf-8")
+    edited = (
+        text.replace('title = "Paper A"', 'title = "Paper A Revised"')
+        .replace('venue = "venue/neurips"', 'venue = "venue/iclr"')
+        .replace('type = "empirical"', 'type = "survey"')
+        .replace('paper_language = "en"', 'paper_language = "zh-CN"')
+        .replace('template = "article-en"', 'template = "article-zh-cn"')
+        .replace("keywords = []", 'keywords = ["ml", "eval"]')
+        .replace("appendix = []", 'appendix = ["extra"]')
+        .replace(
+            '{ name = "Ada Lovelace", corresponding = false },',
+            '{ name = "Ada Lovelace", corresponding = false },\n    { name = "Alan Turing", corresponding = false },',
+        )
+    )
+    path1.write_text(edited, encoding="utf-8")
+    # Break p2's paper.toml
+    (workspace.root / p2.dir / "paper.toml").write_text("not = [valid toml", encoding="utf-8")
+
+    detail = svc.detail(p1.id)
+    assert detail["title"] == "Paper A Revised"
+    assert detail["venue"] == "venue/iclr"
+    assert detail["toml"]["venue"] == "venue/iclr"
+    assert detail["type"] == "survey"
+    assert detail["paper_language"] == "zh-CN"
+    assert detail["authors"] == 2
+    assert detail["status"] == "draft"
+    assert detail["revision"] == rev_before
+    assert detail["toml_sha256"] == sha_before
+    assert len(detail["history"]) == 1  # only paper.created
+
+    listed = {p.id: p for p in svc.list()}
+    assert listed[p1.id].title == "Paper A Revised"
+    assert listed[p1.id].venue == "venue/iclr"
+    assert listed[p1.id].type.value == "survey"
+    assert listed[p1.id].paper_language == "zh-CN"
+    assert listed[p1.id].authors == 2
+    assert listed[p1.id].keywords == ("ml", "eval")
+    assert listed[p1.id].appendix == ("extra",)
+    assert listed[p1.id].revision == rev_before
+    assert listed[p1.id].toml_sha256 == sha_before
+    # Broken p2 still listed with its recorded metadata
+    assert listed[p2.id].title == "Paper B" and listed[p2.id].venue == "venue/iclr"
+    detail2 = svc.detail(p2.id)
+    assert detail2["venue"] == "venue/iclr" and "toml_error" in detail2
+
+    # Nothing was recorded
+    assert len(workspace.events.read_all()) == events_before
+
+    # mark with expected_revision from detail still works
+    _own_outline(workspace, p1)
+    marked = svc.mark(p1.id, "confirm_outline", expected_revision=detail["revision"])
+    assert marked.status == "outline_confirmed"

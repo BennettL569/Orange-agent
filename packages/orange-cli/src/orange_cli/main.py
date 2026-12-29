@@ -44,6 +44,7 @@ from orange_cli.commands import (
     selfcmd,
     settings,
     venues,
+    workspace,
 )
 from orange_cli.state import (
     AppState,
@@ -219,6 +220,7 @@ def root(
 # --- project -----------------------------------------------------------------------------------
 app.command("init", cls=LocalizedCommand)(project.init_cmd)
 app.command("web", cls=LocalizedCommand)(project.web_cmd)
+app.add_typer(workspace.workspace_app, name="workspace")
 app.add_typer(project.server_app, name="server")
 app.add_typer(project.config_app, name="config")
 app.command("doctor", cls=LocalizedCommand)(project.doctor_cmd)

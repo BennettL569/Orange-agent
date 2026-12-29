@@ -145,7 +145,7 @@ def test_relay_discovery_edit_usage_and_removal(
     })
     assert api.get(path + "/usage?workspace=" + ws_id).json() == {"app": ["writer"], "project": ["explorer"]}
     api.patch(path, {"base_url": relay.base + "/alpha/v4", "price_multiplier": None})
-    assert api.get(path + "/models").json() == {"items": [], "fetched_at": None, "stale": True}
+    assert api.get(path + "/models").json() == {"items": [], "fetched_at": None, "stale": True, "model_prices": {}}
     assert not api.get("/api/models?provider=alpha").json()["items"]
     assert api.post(path + "/test").json()["code"] == "connection.not_an_api"
     assert len(relay.calls) == 5
@@ -155,6 +155,44 @@ def test_relay_discovery_edit_usage_and_removal(
     assert api.delete(path).status_code == 204
     assert not file.exists() and not state.secrets.has("alpha")
     assert api.patch(path, {"label": "gone"}).status_code == 404
+
+
+def test_provider_models_returns_model_prices_with_and_without_cache(relay: Relay, api: Any) -> None:
+    """GET /providers/{id}/models carries the provider's model_prices map (matching GET /providers)
+    both before and after model discovery, and reflects updates right away."""
+    relay.add(api, "alpha")
+    path = "/api/providers/alpha"
+    api.patch(
+        path,
+        {
+            "model_prices": {
+                "foo-1": {"input": 7.2, "output": 14.4, "cache_read": 1.8, "currency": "CNY"},
+            }
+        },
+    )
+    listed = {p["id"]: p for p in api.get("/api/providers").json()["items"]}
+    expected_prices = listed["alpha"]["model_prices"]
+    assert expected_prices["foo-1"]["input"] == 7.2 and expected_prices["foo-1"]["currency"] == "CNY"
+
+    # Without a cached model list
+    uncached = api.get(path + "/models").json()
+    assert uncached["items"] == [] and uncached["fetched_at"] is None and uncached["stale"] is True
+    assert uncached["model_prices"] == expected_prices
+
+    # With a cached model list
+    assert api.post(path + "/test", {}).json()["ok"]
+    cached = api.get(path + "/models").json()
+    assert cached["items"] and cached["model_prices"] == expected_prices
+
+    # After updating a price
+    r = api.patch(
+        path,
+        {"model_prices": {"foo-1": {"input": 9.0, "output": 18.0, "cache_read": None, "currency": "USD"}}},
+    )
+    assert r.status_code == 200, r.text
+    updated = api.get(path + "/models").json()
+    assert updated["model_prices"]["foo-1"]["input"] == 9.0
+    assert updated["model_prices"]["foo-1"]["currency"] == "USD"
 
 
 def test_structured_model_probe_without_workspace(relay: Relay, api: Any) -> None:

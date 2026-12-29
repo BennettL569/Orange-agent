@@ -1,4 +1,4 @@
-"""``GET/POST /workspaces`` and ``GET /workspaces/{ws}`` (summary)."""
+"""``GET/POST /workspaces`` and ``GET/DELETE /workspaces/{ws}``."""
 
 from __future__ import annotations
 
@@ -113,3 +113,9 @@ def open_workspace(
 def get_workspace_summary(ow: WorkspaceDep) -> dict[str, Any]:
     """Counts by status, open / blocking questions, running jobs, budget and ``last_seq``."""
     return workspace_summary(ow)
+
+
+@router.delete("/workspaces/{ws}")
+def remove_workspace(ws: str, state: StateDep) -> dict[str, Any]:
+    """Remove a workspace from the local registry without touching any file in its folder."""
+    return state.workspaces.unregister(ws)

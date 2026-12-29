@@ -489,11 +489,12 @@ export function createMockBackend(options: MockBackendOptions = {}) {
   };
 
   const summary = () => {
+    const primary = state.workspaces.find((w) => w.id === fx.WS_ID)!;
     const counts: Partial<Record<PointStatus, number>> = {};
     for (const p of state.points) counts[p.status] = (counts[p.status] ?? 0) + 1;
     const open = state.questions.filter((q) => q.status === 'open');
     return {
-      ...state.workspaces[0]!,
+      ...primary,
       agent_language: state.config.locale.agent_language,
       ui_locale: state.config.locale.ui_locale,
       counts_by_status: counts,
@@ -1602,7 +1603,34 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       return json(entry);
     }
     if (path === '/workspaces' && method === 'GET') return json({ items: state.workspaces });
-    if (path === '/workspaces' && method === 'POST') return json(state.workspaces[0]);
+    if (path === '/workspaces' && method === 'POST') return json(state.workspaces[0] ?? clone(fx.workspaces[0]!));
+    if ((m = path.match(/^\/workspaces\/([^/]+)$/)) && method === 'DELETE') {
+      const id = decodeURIComponent(m[1]!);
+      const idx = state.workspaces.findIndex((w) => w.id === id);
+      if (idx === -1) return error(404, 'workspace.not_found', 'No Orange workspace was found there.', { workspace_id: id });
+      const target = state.workspaces[idx]!;
+      if (id === fx.WS_ID && state.history.activeJobs.length > 0) {
+        return error(409, 'workspace.remove_jobs_active', 'Stop or finish the running jobs first.', {
+          jobs: [...state.history.activeJobs],
+          ids: state.history.activeJobs.join(', '),
+        });
+      }
+      state.workspaces.splice(idx, 1);
+      for (const s of Array.from(sources)) {
+        if (s.url.includes(`/workspaces/${encodeURIComponent(id)}/events`)) {
+          s.readyState = 2;
+          s.onerror?.(new Event('error'));
+        }
+      }
+      const homeCache = target.cache_location === 'home' ? `~/.orange/workspaces/${target.id}` : null;
+      return json({
+        id: target.id,
+        name: target.name,
+        path: target.path,
+        missing: Boolean(target.missing),
+        home_cache: homeCache,
+      });
+    }
     if (path === '/config' && method === 'GET') return json(state.appConfig);
     if (path === '/config' && method === 'PATCH') {
       const rules = (body as { permissions?: { rules?: PermissionRule[] } })?.permissions?.rules ?? [];
@@ -1905,8 +1933,11 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         state.providerModels[pid] = { base_url: p.base_url ?? null, fetched_at: now(), ids };
       }
       const cache = state.providerModels[pid];
+      const modelPrices = Object.fromEntries(
+        Object.entries(p.model_prices ?? {}).map(([k, v]) => [k, { ...v }]),
+      );
       if (!cache || cache.base_url !== (p.base_url ?? null)) {
-        return json({ items: [], fetched_at: null, stale: true });
+        return json({ items: [], fetched_at: null, stale: true, model_prices: modelPrices });
       }
       return json({
         items: cache.ids.map((mid) => {
@@ -1921,6 +1952,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         }),
         fetched_at: cache.fetched_at,
         stale: false,
+        model_prices: modelPrices,
       });
     }
     if ((m = path.match(/^\/providers\/([^/]+)\/key$/)) && method === 'PUT') {
@@ -2207,8 +2239,30 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       if (res) return res;
     }
     if (!path.startsWith(ws)) {
-      if (path.startsWith('/workspaces/')) return error(404, 'workspace.not_found', 'No Orange workspace was found there.');
+      if (path.startsWith('/workspaces/')) {
+        const idMatch = path.match(/^\/workspaces\/([^/]+)/);
+        const target = idMatch ? state.workspaces.find((w) => w.id === decodeURIComponent(idMatch[1]!)) : undefined;
+        if (target?.missing) {
+          return error(404, 'workspace.not_found', 'Workspace folder is missing.', {
+            workspace_id: target.id,
+            path: target.path,
+            missing: true,
+          });
+        }
+        return error(404, 'workspace.not_found', 'No Orange workspace was found there.');
+      }
       return error(404, 'not_found', `No mock route for ${method} ${path}`);
+    }
+    const primaryWs = state.workspaces.find((w) => w.id === fx.WS_ID);
+    if (!primaryWs) {
+      return error(404, 'workspace.not_found', 'No Orange workspace was found there.', { workspace_id: fx.WS_ID });
+    }
+    if (primaryWs.missing) {
+      return error(404, 'workspace.not_found', 'Workspace folder is missing.', {
+        workspace_id: primaryWs.id,
+        path: primaryWs.path,
+        missing: true,
+      });
     }
     const sub = path.slice(ws.length);
 

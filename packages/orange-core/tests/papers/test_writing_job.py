@@ -648,10 +648,60 @@ async def test_policy_change_before_outline_revise_and_compile_fix_stops_job(
     assert len([c for c in runtime.calls if c.role == "outliner"]) == 1  # never revised after the ban
     assert services.jobs.get(params.job_id).state is JobState.FAILED
 
-    # _w_fix_files refuses in a writing job (default check_policy=True) and allows review (check_policy=False)
+    # _w_fix_files raises in a writing job (default check_policy=True) and returns a block marker in review
     settings = {"paper_id": pid}
     with pytest.raises(AiTextProhibited):
         _w_fix_files(services, settings, ["sections/introduction.tex"])
-    assert "sections/introduction.tex" in _w_fix_files(
+    assert _w_fix_files(
         services, settings, ["sections/introduction.tex"], check_policy=False
-    )
+    ) == {"blocked": "ai_text_prohibited"}
+
+
+def test_check_outline_answer_refuses_revise_on_ban_and_missing_profile(
+    workspace: Workspace, tmp_path: Path
+) -> None:
+    """``check_outline_answer`` refuses outline change requests as well as confirmations when the
+    venue prohibits AI text or its profile is missing (without checking outline confirmability)."""
+    from types import SimpleNamespace
+
+    from orange_core.papers.errors import AiTextProhibited, VenueProfileMissing
+    from orange_core.papers.service import OUTLINE_STAGE_PREFIX
+    from orange_core.papers.writing import check_outline_answer
+
+    _, pid = _setup(workspace, tmp_path)
+    folder = _paper_dir(workspace, pid)
+    services = make_demo_services(workspace)
+    open_path = _write_profile(services, "venue/open", ai_text_allowed=True)
+    _write_profile(services, "venue/strict", ai_text_allowed=False)
+    papers = PaperService(workspace, venues=services.venues)
+    q = SimpleNamespace(stage=f"{OUTLINE_STAGE_PREFIX}{pid}")
+
+    # Allowed venue: revise passes even if outline.md is empty (confirmability is only for confirm)
+    _set_paper_venue(folder, "venue/open")
+    (folder / "outline.md").write_text("", encoding="utf-8")
+    check_outline_answer(papers, q, "Revise — shorter intro", 1)
+    check_outline_answer(papers, q, "Confirm — drop claim C1", 0)
+    check_outline_answer(papers, q, "please shorten the method section", None)
+
+    # Banned venue: every revise form is refused with papers.ai_text_prohibited
+    _set_paper_venue(folder, "venue/strict")
+    for answer, idx in (
+        ("Revise — shorter intro", 1),
+        ("Confirm — drop claim C1", 0),
+        ("please shorten the method section", None),
+    ):
+        with pytest.raises(AiTextProhibited) as info:
+            check_outline_answer(papers, q, answer, idx)
+        assert info.value.code == "papers.ai_text_prohibited"
+
+    # Missing venue profile: every revise form is refused with papers.venue_profile_missing
+    _set_paper_venue(folder, "venue/open")
+    open_path.unlink()
+    for answer, idx in (
+        ("Revise — shorter intro", 1),
+        ("Confirm — drop claim C1", 0),
+        ("please shorten the method section", None),
+    ):
+        with pytest.raises(VenueProfileMissing) as info:
+            check_outline_answer(papers, q, answer, idx)
+        assert info.value.code == "papers.venue_profile_missing"

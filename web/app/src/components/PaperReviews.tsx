@@ -20,7 +20,7 @@ import { useToast } from './Toasts';
 import { Badge, EmptyState, ErrorState, Loading, Section, TONE_CLASSES, useErrorText, type Tone } from './ui';
 
 const SEVERITY_TONE: Record<ReviewSeverity, Tone> = { blocker: 'danger', major: 'warning', minor: 'neutral' };
-/** Outcome of a section's revision: `rejected` / `too_long` / `failed` / `personal_data` / `edited` left the section unchanged. */
+/** Outcome of a section's revision: `rejected` / `too_long` / `failed` / `personal_data` / `edited` / `venue_policy` left the section unchanged. */
 const SECTION_TONE: Record<ReviewSectionResponse['status'], Tone> = {
   revised: 'success',
   unchanged: 'neutral',
@@ -29,6 +29,7 @@ const SECTION_TONE: Record<ReviewSectionResponse['status'], Tone> = {
   too_long: 'warning',
   personal_data: 'warning',
   edited: 'neutral',
+  venue_policy: 'warning',
 };
 const SEVERITIES: ReviewSeverity[] = ['blocker', 'major', 'minor'];
 
