@@ -526,6 +526,13 @@
       "event_type": "reference.fulltext_fetched"
     },
     {
+      "path": "events/reference.imported.schema.json",
+      "title": "Orange event reference.imported",
+      "model": "orange_core.references.event_payloads.ReferenceImportedData",
+      "version": "envelope v1",
+      "event_type": "reference.imported"
+    },
+    {
       "path": "events/reference.removed.schema.json",
       "title": "Orange event reference.removed",
       "model": "orange_core.references.event_payloads.ReferenceRemovedData",
@@ -538,6 +545,13 @@
       "model": "orange_core.references.event_payloads.ReferenceRetractionsCheckedData",
       "version": "envelope v1",
       "event_type": "reference.retractions_checked"
+    },
+    {
+      "path": "events/reference.verified.schema.json",
+      "title": "Orange event reference.verified",
+      "model": "orange_core.references.event_payloads.ReferenceVerifiedData",
+      "version": "envelope v1",
+      "event_type": "reference.verified"
     },
     {
       "path": "events/report.generated.schema.json",

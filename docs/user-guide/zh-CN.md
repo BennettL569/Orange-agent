@@ -1964,6 +1964,9 @@ orange ref from-point P0007                     # 研究点提到的文献（最
 orange ref list --status unverified             # all | citable | unverified | retracted
 orange ref show vaswani2017attention
 orange ref confirm hopper1987handbook --note "核对了纸质版"
+orange ref import refs.ris --dry-run            # 预览导出的文献列表（RIS、EndNote、NoteExpress、RefWorks、BibTeX）
+orange ref import refs.ris --entries 1-5,8      # 导入指定条目（默认为未核验状态）
+orange ref verify --unverified                  # 使用已启用的文献服务批量核验未核验条目
 orange ref check-retractions --paper W1         # 重新查询被引文献是否已撤稿
 orange ref fetch vaswani2017attention           # 开放获取的全文（可以写多个键，或用 --all）
 orange ref text vaswani2017attention            # 查看 Orange 提取的文本
@@ -1978,6 +1981,20 @@ orange ref remove hopper1987handbook
   （`openreview:…`）要和标题（`--title`）一起核验，规则同 15.1 节。
 - **研究点提到的文献**——新颖性筛查时找到的最接近的工作、推翻某个研究点的工作、你提供的论文（包括卡片草稿根据你给的标题或 PDF 找到的论文，见 8.2 节）——可以用
   `orange ref from-point` 加入（最多 20 个研究点），也可以在论文页面点“添加本论文研究点提到的文献”。每篇都会重新核验。
+- **导入导出的参考文献列表**（`orange ref import 文件`，或在网页**文献库**页面的“文献列表”操作栏点击“导入文件…”）。
+  从**知网（CNKI）**、**万方**、**EndNote**、**NoteExpress** 或 **Zotero** 导出题录时，请选择结构化格式——
+  **RIS**、**EndNote**（`%` 标签或 XML）、**NoteExpress**、**RefWorks** 或 **BibTeX**——不要选已排版的
+  引文格式（如 GB/T 7714 的 `[1] …[J]` 文本；Orange 会拒绝并提示改选结构化格式）。预览和导入全程都在本机完成，
+  不会连接任何外部服务（演示模式下也可用），文件中的个人笔记和本地附件链接不会入库。导入后的条目默认为**未核验**状态
+  （暂时不能引用）；之后可以用 `orange ref verify --unverified`（或在导入结果对话框、“未核验”筛选栏中点击“核验”）
+  向已启用的文献服务批量核验（发送标识符，在默认隐私模式下仅发送标题关键词），对于国际数据库查不到的中文学位论文、
+  标准或仅收录在知网的文献，可以用 `orange ref confirm <citekey> --note "…"` 手动确认后即可引用。
+  如需**撤销**导入，在导入后立即前往**版本历史**回滚到导入前的版本即可（注意：回滚会把整个项目退回到该时间点，因此
+  请趁还没有做其他修改时立即操作；如果之后已有其他改动，或项目初始化时关闭了 git 而没有版本历史，请用
+  `orange ref remove` 逐条删除）。
+  **仅使用手写构造样例文件测试过，尚未用知网（CNKI）、万方或 NoteExpress 的真实导出文件实测。**（Tested with
+  hand-written sample files only; no real export from CNKI, Wanfang or NoteExpress has been tested yet.）
+  NoteExpress 的字段标签按常见形式解析（未找到公开格式说明）；卷、期、页码来自导入文件本身，不会被核验过程确认。
 - **撤稿。** 论文可能在你引用之后被撤稿。`orange ref check-retractions` 会重新询问 Crossref 和 OpenAlex；项目的文献来源包含
   `europepmc` 时，还会向 Europe PMC 查询 PubMed 的撤稿标记（只发送 DOI 和 PubMed id；任何一个服务报告已撤稿即算已撤稿，
   被 PubMed 标记过的文献在无法询问 Europe PMC 时保持已撤稿；最近一天内查过的会跳过。加 `--force` 则不跳过，而且会重新向这些服务查询，不使用 Orange 保存的一天以内的答复；
@@ -1996,6 +2013,7 @@ orange ref remove hopper1987handbook
   写作包。智能体可以检索这些全文（13）。演示模式下，以及项目关闭了文献访问时
   （`orange config set literature.external_search off`），不能下载。
 - **退出码**（供脚本使用）：`ref add` 在文献未通过核验时返回 1，`from-point` 在有文献未通过核验时返回 1，
+  `import` 在没有任何可读条目导致未能导入时返回 1，`verify` 在有文献未通过核验或未能核查时返回 1，
   `check-retractions` 在查到已撤稿的文献时返回 1，`fetch` 在有下载失败时返回 1（其余的仍会下载）。`--json` 输出
   服务器的原始结果。
 

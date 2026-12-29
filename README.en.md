@@ -98,7 +98,7 @@ The step-by-step tutorial is the [user guide](docs/user-guide/en.md).
 **Not yet** (some planned for M2):
 
 - Running experiments (a decision, see above); Docker / SSH experiment executors, Snakemake pipelines, MLflow.
-- Elo tournament ranking of ideas; the Word (.docx) channel; Zotero sync and CNKI import.
+- Elo tournament ranking of ideas; the Word (.docx) channel; Zotero sync.
 - The Electron desktop shell, interactive terminal chat (TUI), native Windows (use WSL2); the plugin API, ACP.
 - A public release: none exists yet (install from a source checkout or release files, see "Install").
 

@@ -202,6 +202,8 @@ _REASON_PATTERNS: list[tuple[re.Pattern[str], str, tuple[str, ...]]] = [
     (re.compile(r"^paper (?P<subject>\S+) created$"), "paper_created", ("subject",)),
     (re.compile(r"^paper (?P<subject>\S+) built$"), "paper_built", ("subject",)),
     (re.compile(r"^paper (?P<subject>\S+) (?P<value>\S+)$"), "paper_status", ("subject", "value")),
+    (re.compile(r"^(?P<value>\d+) references imported$"), "references_imported", ("value",)),
+    (re.compile(r"^(?P<value>\d+) references verified$"), "references_verified", ("value",)),
     (re.compile(r"^(?P<subject>\S+) changed$"), "point", ("subject",)),
     (re.compile(r"^\(\+(?P<value>\d+) more\)$"), "more", ("value",)),
 ]

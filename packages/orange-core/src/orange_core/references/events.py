@@ -13,10 +13,14 @@ record *who changed it and why* (the timeline, git snapshots, SSE updates of the
                                                           unretracted: [citekeys], unknown, errors}
     reference.fulltext_fetched    subject=<citekey>  data={citekey, key, origin, chars, pages,
                                                           hidden_removed: {kind: count}}
+    reference.imported            subject=None       data={format, sha256, total, citekeys,
+                                                          duplicates, invalid}
+    reference.verified            subject=None       data={verified: [citekeys],
+                                                          not_verified: [citekeys], not_checked: int}
 
 State (``ws.state.references``): :class:`ReferencesState` — counters, the citekeys confirmed by hand
-(note, actor, time), the last retraction re-check and the origin of each fetched full text. Reducers are
-tolerant of missing fields.
+(note, actor, time), the last retraction re-check, import and batch verification, and the origin of each
+fetched full text. Reducers are tolerant of missing fields.
 """
 
 from __future__ import annotations
@@ -31,8 +35,10 @@ __all__ = [
     "REFERENCE_ADDED",
     "REFERENCE_CONFIRMED",
     "REFERENCE_FULLTEXT_FETCHED",
+    "REFERENCE_IMPORTED",
     "REFERENCE_REMOVED",
     "REFERENCE_RETRACTIONS_CHECKED",
+    "REFERENCE_VERIFIED",
     "SLICE_NAME",
     "ReferencesState",
 ]
@@ -43,12 +49,16 @@ REFERENCE_CONFIRMED = "reference.confirmed"
 REFERENCE_REMOVED = "reference.removed"
 REFERENCE_RETRACTIONS_CHECKED = "reference.retractions_checked"
 REFERENCE_FULLTEXT_FETCHED = "reference.fulltext_fetched"
+REFERENCE_IMPORTED = "reference.imported"
+REFERENCE_VERIFIED = "reference.verified"
 EVENT_TYPES = (
     REFERENCE_ADDED,
     REFERENCE_CONFIRMED,
     REFERENCE_REMOVED,
     REFERENCE_RETRACTIONS_CHECKED,
     REFERENCE_FULLTEXT_FETCHED,
+    REFERENCE_IMPORTED,
+    REFERENCE_VERIFIED,
 )
 
 
@@ -60,6 +70,10 @@ class ReferencesState:
     """Citekey → ``{note, actor, ts, seq}`` of its manual confirmation."""
     last_retraction_check: dict[str, Any] | None = None
     """Data of the last ``reference.retractions_checked`` plus ``seq`` and ``ts``."""
+    last_import: dict[str, Any] | None = None
+    """Data of the last ``reference.imported`` plus ``seq`` and ``ts``."""
+    last_verification: dict[str, Any] | None = None
+    """Data of the last ``reference.verified`` plus ``seq`` and ``ts``."""
     fulltext: dict[str, str] = field(default_factory=dict)
     """Citekey → origin of its fetched full text (``arxiv_source``, ``arxiv_pdf``, ``oa_pdf``)."""
 
@@ -103,6 +117,17 @@ def _on_fulltext(state: ReferencesState, event: Event) -> None:
         state.fulltext[key] = origin
 
 
+def _on_imported(state: ReferencesState, event: Event) -> None:
+    citekeys = event.data.get("citekeys")
+    if isinstance(citekeys, list):
+        state.added += len(citekeys)
+    state.last_import = {**event.data, "seq": event.seq, "ts": event.ts.isoformat()}
+
+
+def _on_verified(state: ReferencesState, event: Event) -> None:
+    state.last_verification = {**event.data, "seq": event.seq, "ts": event.ts.isoformat()}
+
+
 register_slice(
     SLICE_NAME,
     initial=ReferencesState,
@@ -112,6 +137,8 @@ register_slice(
         REFERENCE_REMOVED: _on_removed,
         REFERENCE_RETRACTIONS_CHECKED: _on_retractions_checked,
         REFERENCE_FULLTEXT_FETCHED: _on_fulltext,
+        REFERENCE_IMPORTED: _on_imported,
+        REFERENCE_VERIFIED: _on_verified,
     },
 )
 

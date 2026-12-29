@@ -36,5 +36,16 @@
   "errors.references.fulltext_unreadable.reason.too_large": "PDF 太大，无法读取",
   "errors.references.fulltext_unreadable.reason.too_many_pages": "PDF 页数太多",
   "errors.references.file_link": "{file} 是符号链接。Orange 从不跟随 references/ 中的链接；请删除它后重试。",
-  "errors.references.download_failed": "下载失败。请检查网络连接，稍后重试。"
+  "errors.references.download_failed": "下载失败。请检查网络连接，稍后重试。",
+  "errors.references.import_unreadable": "无法将该文件作为参考文献列表读取：{reason}。",
+  "errors.references.import_unreadable.reason.empty": "文件为空",
+  "errors.references.import_unreadable.reason.binary": "它看起来像二进制文件，而非文本导出文件",
+  "errors.references.import_unreadable.reason.unrecognised": "未能识别文件格式（支持 RIS、EndNote、NoteExpress、RefWorks 和 BibTeX）",
+  "errors.references.import_unreadable.reason.formatted_list": "这像是已排版的引文列表（如 GB/T 7714）；请在导出时改选 EndNote、RefWorks、NoteExpress 或 RIS 格式",
+  "errors.references.import_unreadable.reason.unsafe_xml": "XML 包含 DOCTYPE 或 ENTITY 声明，出于安全原因已拒绝",
+  "errors.references.import_unreadable.reason.no_entries": "文件中没有找到任何文献条目",
+  "errors.references.import_unreadable.reason.invalid_base64": "上传的文件内容不是有效的 base64 编码",
+  "errors.references.import_too_large": "文件超过了 {limit_mb} MB 上限。请拆分成更小的文件分批导入。",
+  "errors.references.import_too_many": "文件包含 {count} 条文献（单次最多导入 {limit} 条）。请分批导出后导入。",
+  "errors.references.import_changed": "文件内容在预览后发生了变化，请重新预览后再导入。"
 }

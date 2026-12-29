@@ -36,5 +36,16 @@
   "errors.references.fulltext_unreadable.reason.too_large": "the PDF is too large to read",
   "errors.references.fulltext_unreadable.reason.too_many_pages": "the PDF has too many pages",
   "errors.references.file_link": "{file} is a symbolic link. Orange never follows links in references/; remove it and try again.",
-  "errors.references.download_failed": "The download failed. Check the connection and try again later."
+  "errors.references.download_failed": "The download failed. Check the connection and try again later.",
+  "errors.references.import_unreadable": "The file could not be read as a reference list: {reason}.",
+  "errors.references.import_unreadable.reason.empty": "the file is empty",
+  "errors.references.import_unreadable.reason.binary": "it looks like a binary file, not a text export",
+  "errors.references.import_unreadable.reason.unrecognised": "the format was not recognised (expected RIS, EndNote, NoteExpress, RefWorks or BibTeX)",
+  "errors.references.import_unreadable.reason.formatted_list": "this looks like a formatted bibliography (such as GB/T 7714); export again choosing EndNote, RefWorks, NoteExpress or RIS format",
+  "errors.references.import_unreadable.reason.unsafe_xml": "the XML contains a DOCTYPE or ENTITY declaration, which Orange refuses for safety",
+  "errors.references.import_unreadable.reason.no_entries": "no reference entries were found in the file",
+  "errors.references.import_unreadable.reason.invalid_base64": "the uploaded file data was not valid base64",
+  "errors.references.import_too_large": "The file is larger than {limit_mb} MB. Split the export into smaller files and import them one by one.",
+  "errors.references.import_too_many": "The file has {count} entries (at most {limit} per import). Split the export into smaller batches.",
+  "errors.references.import_changed": "The file changed after preview. Preview it again before importing."
 }

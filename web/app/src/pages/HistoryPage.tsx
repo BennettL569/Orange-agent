@@ -34,6 +34,14 @@ function formatReason(tr: Translator, reason: SnapshotReason, hideGit: boolean):
       const value = raw ? (tr.tryT(`web.paper.status.${raw}`) ?? tr.tryT(`papers.status.${raw}`) ?? raw) : '';
       return tr.t('web.history.reason.paper_status', { subject, value });
     }
+    case 'references_imported': {
+      const count = Number(raw);
+      return tr.t('web.history.reason.references_imported', { count: Number.isFinite(count) ? count : 0 });
+    }
+    case 'references_verified': {
+      const count = Number(raw);
+      return tr.t('web.history.reason.references_verified', { count: Number.isFinite(count) ? count : 0 });
+    }
     case 'imported':
       return tr.t('web.history.reason.imported', { subject });
     case 'before_rollback':

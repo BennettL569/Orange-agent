@@ -33,7 +33,7 @@ import re
 import tempfile
 import threading
 import unicodedata
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -43,6 +43,7 @@ import filelock
 from pydantic import BaseModel, Field, ValidationError
 
 from orange_core.clock import format_ts, parse_ts, utcnow
+from orange_core.literature._text import CJK_RE
 from orange_core.literature.bibtex import bibtex_entry, escape_latex, format_bibtex_name, protect_title
 from orange_core.literature.errors import (
     LibraryConflict,
@@ -71,9 +72,14 @@ __all__ = [
     "Library",
     "LibraryEntry",
     "citekey_base",
+    "citekey_base_parts",
+    "csl_author",
     "csl_to_work",
+    "csl_year",
+    "item_aliases",
     "make_citekey",
     "render_bibtex",
+    "unique_citekey",
     "work_to_csl",
 ]
 
@@ -165,10 +171,10 @@ def citekey_base(work: Work) -> str:
     A first author without an ASCII spelling (``张三``) gets ``ref`` + 6 hex digits of the work key —
     stable, and unlike ``anon`` it does not suggest anonymous authorship; ``anon`` is for works
     without authors."""
-    return _citekey_base(work.authors, work.year, work.title, work.key)
+    return citekey_base_parts(work.authors, work.year, work.title, work.key)
 
 
-def _citekey_base(authors: list[Author], year: int | None, title: str | None, seed: str) -> str:
+def citekey_base_parts(authors: list[Author], year: int | None, title: str | None, seed: str) -> str:
     """:func:`citekey_base` from its parts; ``seed`` (the work key, or the title of a work without an
     identifier) gives the stable hash of a first author without an ASCII spelling."""
     family = ""
@@ -202,10 +208,10 @@ def _suffixes() -> Iterator[str]:
 
 def make_citekey(work: Work, existing: Iterable[str]) -> str:
     """:func:`citekey_base`, de-duplicated (case-insensitively) with ``a``, ``b``, … ``z``, ``aa`` …"""
-    return _unique_citekey(citekey_base(work), existing)
+    return unique_citekey(citekey_base(work), existing)
 
 
-def _unique_citekey(base: str, existing: Iterable[str]) -> str:
+def unique_citekey(base: str, existing: Iterable[str]) -> str:
     taken = {k.casefold() for k in existing}
     if base.casefold() not in taken:
         return base
@@ -221,7 +227,7 @@ def _unique_citekey(base: str, existing: Iterable[str]) -> str:
 # ============================================================================================
 
 
-def _csl_author(author: Author) -> dict[str, str]:
+def csl_author(author: Author) -> dict[str, str]:
     if author.is_organization or (author.family and not author.given):
         return {"literal": author.family or ""}
     out = {"family": author.family or ""}
@@ -238,7 +244,7 @@ def work_to_csl(work: Work, citekey: str) -> dict[str, Any]:
         "title": work.title,
     }
     if work.authors:
-        item["author"] = [_csl_author(a) for a in work.authors if a.family or a.given]
+        item["author"] = [csl_author(a) for a in work.authors if a.family or a.given]
     if work.year:
         item["issued"] = {"date-parts": [[work.year]]}
     if work.venue and not (work.type is WorkType.PREPRINT and work.venue.lower() == "arxiv"):
@@ -257,7 +263,7 @@ def work_to_csl(work: Work, citekey: str) -> dict[str, Any]:
     return item
 
 
-def _csl_year(item: dict[str, Any]) -> int | None:
+def csl_year(item: dict[str, Any]) -> int | None:
     parts = (item.get("issued") or {}).get("date-parts") if isinstance(item.get("issued"), dict) else None
     if parts and isinstance(parts[0], list) and parts[0]:
         try:
@@ -307,7 +313,7 @@ def csl_to_work(item: dict[str, Any]) -> Work | None:
         ids=ids,
         title=str(item.get("title") or ""),
         authors=authors,
-        year=_csl_year(item),
+        year=csl_year(item),
         venue=venue,
         type=_FROM_CSL.get(str(item.get("type")), WorkType.OTHER),
         abstract=item.get("abstract"),
@@ -385,7 +391,7 @@ class LibraryEntry(BaseModel):
             citekey=str(item["id"]),
             key=key,
             title=str(item.get("title") or ""),
-            year=_csl_year(item),
+            year=csl_year(item),
             verified=meta.get("verified") is True,
             verification=verification,
             retracted=meta.get("retracted") if isinstance(meta.get("retracted"), bool) else None,
@@ -415,8 +421,12 @@ def _retracted_from(work: Work | None, record: VerificationRecord | None) -> boo
 
 
 def _bib_fields(item: dict[str, Any]) -> tuple[str, list[tuple[str, str | None]]]:
-    wtype = _FROM_CSL.get(str(item.get("type")), WorkType.OTHER)
+    csl_type = str(item.get("type") or "")
+    wtype = _FROM_CSL.get(csl_type, WorkType.OTHER)
     entry_type, venue_field = _BIB_TYPES[wtype]
+    genre = str(item.get("genre") or "")
+    if wtype is WorkType.DISSERTATION and ("硕士" in genre or "master" in genre.casefold()):
+        entry_type = "mastersthesis"
     names = []
     for a in item.get("author") or []:
         if not isinstance(a, dict):
@@ -424,18 +434,63 @@ def _bib_fields(item: dict[str, Any]) -> tuple[str, list[tuple[str, str | None]]
         if a.get("literal"):
             names.append(format_bibtex_name(a["literal"], None))
         else:
-            names.append(format_bibtex_name(a.get("family"), a.get("given")))
+            fam, giv = a.get("family"), a.get("given")
+            if isinstance(fam, str) and CJK_RE.search(fam):
+                combined = f"{fam}{giv}" if isinstance(giv, str) and giv else fam
+                names.append(format_bibtex_name(combined, None))
+            else:
+                names.append(format_bibtex_name(fam, giv))
+    meta = _orange(item)
+    author_str = " and ".join(n for n in names if n) or None
+    if author_str and meta.get("et_al") is True:
+        author_str += " and others"
     fields: list[tuple[str, str | None]] = [
-        ("author", " and ".join(n for n in names if n) or None),
+        ("author", author_str),
         ("title", protect_title(str(item.get("title") or "")) or None),
     ]
     venue = item.get("container-title")
+    pub = item.get("publisher")
+    if (
+        not venue
+        and pub
+        and wtype is not WorkType.PREPRINT
+        and str(pub) != "arXiv"
+        and (
+            wtype in (WorkType.DISSERTATION, WorkType.REPORT, WorkType.BOOK)
+            or csl_type in ("standard", "patent")
+        )
+    ):
+        venue = pub
     if venue:
         fields.append((venue_field, escape_latex(str(venue))))
-    year = _csl_year(item)
+    year = csl_year(item)
     fields.append(("year", str(year) if year else None))
+    if item.get("volume"):
+        fields.append(("volume", escape_latex(str(item["volume"]))))
     number = str(item.get("number") or "")
-    if number.lower().startswith("arxiv:"):
+    is_arxiv_num = number.lower().startswith("arxiv:")
+    bib_number: str | None = None
+    if csl_type in ("report", "standard", "patent"):
+        if number and not is_arxiv_num:
+            bib_number = number
+    elif item.get("issue"):
+        bib_number = str(item["issue"])
+    if bib_number:
+        fields.append(("number", escape_latex(bib_number)))
+    if item.get("page"):
+        pages_esc = re.sub(r"(?<!-)-(?!-)", "--", escape_latex(str(item["page"])))
+        fields.append(("pages", pages_esc))
+    if wtype in (WorkType.CONFERENCE_PAPER, WorkType.BOOK_CHAPTER) and pub and str(pub) != "arXiv":
+        fields.append(("publisher", escape_latex(str(pub))))
+    place = item.get("publisher-place")
+    if place and wtype in (
+        WorkType.CONFERENCE_PAPER,
+        WorkType.BOOK_CHAPTER,
+        WorkType.BOOK,
+        WorkType.DISSERTATION,
+    ):
+        fields.append(("address", escape_latex(str(place))))
+    if is_arxiv_num:
         fields += [("eprint", _verbatim(number.split(":", 1)[1])), ("archiveprefix", "arXiv")]
         if not venue and venue_field == "howpublished":
             fields.append(("howpublished", "arXiv preprint"))
@@ -554,7 +609,7 @@ class Library:
             return None
         wanted = WorkIds(**{parsed[0].value: parsed[1]}).aliases()
         for item in self._read():
-            if _item_aliases(item) & set(wanted):
+            if item_aliases(item) & set(wanted):
                 return LibraryEntry.from_item(item)
         return None
 
@@ -589,7 +644,7 @@ class Library:
         with self._locked():
             items = self._read()
             for idx, item in enumerate(items):
-                if _item_aliases(item) & aliases:
+                if item_aliases(item) & aliases:
                     if record is not None and not keep_existing:
                         items[idx] = _with_verification(item, record, work)
                         self._write(items)
@@ -620,6 +675,27 @@ class Library:
             self._write(items)
             return LibraryEntry.from_item(item)
 
+    def append_items(
+        self, build: Callable[[list[dict[str, Any]]], list[dict[str, Any]]]
+    ) -> list[LibraryEntry]:
+        """Under the lock, call ``build(items)``, validate that every returned ``id`` is valid and free,
+        append them all and write once. An empty list writes nothing."""
+        with self._locked():
+            items = self._read()
+            to_add = build(list(items))
+            if not to_add:
+                return []
+            existing = [i["id"] for i in items]
+            for new_item in to_add:
+                cid = new_item.get("id")
+                if not isinstance(cid, str) or not cid:
+                    raise LibraryInvalid("item has no string 'id'", details={"field": "id"})
+                self._check_free_citekey(cid, existing)
+                existing.append(cid)
+            items.extend(to_add)
+            self._write(items)
+            return [LibraryEntry.from_item(i) for i in to_add]
+
     def update(
         self,
         citekey: str,
@@ -628,6 +704,7 @@ class Library:
         work: Work | None = None,
         verification: VerificationResult | VerificationRecord | None = None,
         csl: dict[str, Any] | None = None,
+        keep_extra: bool = False,
     ) -> LibraryEntry:
         """Replace metadata from ``work`` and/or patch CSL fields and/or set the verification.
 
@@ -638,6 +715,11 @@ class Library:
         (:data:`BIBLIOGRAPHIC_FIELDS`). A patched ``DOI`` also updates the stored identifiers. A
         verified record whose ``work_key`` is not one of the entry's identifiers raises
         :class:`VerificationMismatch`.
+
+        ``keep_extra``: with ``work``, start from the old item (without ``custom``) and lay
+        :func:`work_to_csl` over it — keeping fields like ``volume``, ``issue``, ``page``, ``language``
+        and ``publisher`` — except ``type`` when ``work.type`` is ``None`` or ``OTHER``; removes
+        ``custom.orange.et_al`` when ``work.authors`` is non-empty.
         """
         record = _record(verification) if verification is not None else None
         with self._locked():
@@ -656,7 +738,16 @@ class Library:
             stale = False  # the stored metadata is no longer the verified one
             if work is not None:
                 custom = new_item.get("custom")
-                new_item = work_to_csl(work, citekey)
+                fresh = work_to_csl(work, citekey)
+                if keep_extra:
+                    base = {k: v for k, v in item.items() if k != "custom"}
+                    if (work.type is None or work.type is WorkType.OTHER) and "type" in base:
+                        fresh.pop("type", None)
+                    new_item = {**base, **fresh}
+                    if work.authors:
+                        new_meta.pop("et_al", None)
+                else:
+                    new_item = fresh
                 if custom is not None:
                     new_item["custom"] = custom
                 if meta.get("key") and meta.get("key") not in work.aliases():
@@ -687,7 +778,7 @@ class Library:
                 if "DOI" in csl:
                     _sync_doi(new_meta, new_item)
             if record is not None:
-                _check_record(record, _item_aliases({**new_item, "custom": {"orange": new_meta}}))
+                _check_record(record, item_aliases({**new_item, "custom": {"orange": new_meta}}))
             elif stale:
                 new_meta["verified"] = False
                 new_meta["verification"] = None
@@ -750,19 +841,19 @@ class Library:
         with self._locked():
             items = self._read()
             for item in items:
-                if _item_aliases(item):
+                if item_aliases(item):
                     continue
                 same_title = " ".join(str(item.get("title") or "").split()).casefold() == clean_title.casefold()
-                if same_title and _csl_year(item) == year:
+                if same_title and csl_year(item) == year:
                     return LibraryEntry.from_item(item), False
             existing = [i["id"] for i in items]
             if citekey is not None:
                 self._check_free_citekey(citekey, existing)
-            key = citekey or _unique_citekey(_citekey_base(people, year, clean_title, clean_title), existing)
+            key = citekey or unique_citekey(citekey_base_parts(people, year, clean_title, clean_title), existing)
             now = format_ts(utcnow())
             new_item: dict[str, Any] = {"id": key, "type": _CSL_TYPES[work_type], "title": clean_title}
             if people:
-                new_item["author"] = [_csl_author(a) for a in people]
+                new_item["author"] = [csl_author(a) for a in people]
             if year:
                 new_item["issued"] = {"date-parts": [[year]]}
             if venue:
@@ -915,7 +1006,7 @@ def _index(items: list[dict[str, Any]], citekey: str) -> int:
     raise LibraryEntryNotFound(f"no library entry {citekey!r}", details={"citekey": citekey})
 
 
-def _item_aliases(item: dict[str, Any]) -> set[str]:
+def item_aliases(item: dict[str, Any]) -> set[str]:
     meta = _orange(item)
     raw_ids = meta.get("ids") if isinstance(meta.get("ids"), dict) else None
     if raw_ids:
@@ -972,7 +1063,7 @@ def _sync_doi(meta: dict[str, Any], item: dict[str, Any]) -> None:
 
 
 def _with_verification(item: dict[str, Any], record: VerificationRecord, work: Work | None) -> dict[str, Any]:
-    _check_record(record, _item_aliases(item) | (set(work.aliases()) if work is not None else set()))
+    _check_record(record, item_aliases(item) | (set(work.aliases()) if work is not None else set()))
     meta = dict(_orange(item))
     meta["verified"] = record.verified
     meta["verification"] = record.model_dump(mode="json")

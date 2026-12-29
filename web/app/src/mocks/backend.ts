@@ -41,7 +41,10 @@ import {
   type ProviderKind,
   type RankList,
   type ReferenceEntry,
+  type ReferenceImportItem,
+  type ReferenceImportPreview,
   type RetractionReport,
+  type VerifyReferenceItem,
   type RoleRouting,
   type ImportCcfFileRequest,
   type ImportRankListRequest,
@@ -906,6 +909,141 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         }
       }
       return json({ items: [...rows.values()] });
+    }
+    if (sub === '/references:import-preview' && method === 'POST') {
+      const b = (body ?? {}) as { content_base64?: string };
+      const parsed = mockParseReferenceImport(b.content_base64 ?? '', state.references);
+      if ('error' in parsed) return parsed.error;
+      return json(parsed.preview);
+    }
+    if (sub === '/references:import' && method === 'POST') {
+      const b = (body ?? {}) as { content_base64?: string; sha256?: string; entries?: number[] };
+      const parsed = mockParseReferenceImport(b.content_base64 ?? '', state.references);
+      if ('error' in parsed) return parsed.error;
+      if (parsed.preview.sha256 !== b.sha256) {
+        return error(409, 'references.import_changed', 'The file changed since preview.');
+      }
+      const wanted = b.entries ? new Set(b.entries) : null;
+      const itemsOut: { index: number; outcome: 'added' | 'already' | 'invalid'; citekey?: string }[] = [];
+      const addedKeys: string[] = [];
+      for (const item of parsed.preview.items) {
+        if (wanted && !wanted.has(item.index)) continue;
+        if (item.status === 'invalid') {
+          itemsOut.push({ index: item.index, outcome: 'invalid' });
+          continue;
+        }
+        if (item.status === 'duplicate') {
+          itemsOut.push({
+            index: item.index,
+            outcome: 'already',
+            ...(item.duplicate?.citekey ? { citekey: item.duplicate.citekey } : {}),
+          });
+          continue;
+        }
+        const base = `imp${item.year ?? '0000'}${item.index}`;
+        let ck = base;
+        let suffix = 1;
+        while (state.references.some((r) => r.citekey.toLowerCase() === ck.toLowerCase())) {
+          ck = `${base}_${suffix++}`;
+        }
+        const created = referenceEntry({
+          citekey: ck,
+          key: item.doi ? `doi:${item.doi}` : item.arxiv ? `arxiv:${item.arxiv}` : null,
+          title: item.title,
+          authors: item.authors,
+          authors_incomplete: item.authors_incomplete,
+          year: item.year,
+          venue: item.venue,
+          volume: item.volume,
+          issue: item.issue,
+          pages: item.pages,
+          language: item.language,
+          type: item.type ?? 'document',
+          doi: item.doi,
+          arxiv: item.arxiv,
+          pmid: item.pmid,
+          imported: { format: parsed.preview.format },
+          status: 'unverified',
+          verified: false,
+          citable: false,
+          retracted: null,
+          method: null,
+          checked_at: null,
+          retraction_checkable: Boolean(item.doi),
+          added_at: now(),
+          updated_at: now(),
+        });
+        state.references.push(created);
+        addedKeys.push(ck);
+        itemsOut.push({ index: item.index, outcome: 'added', citekey: ck });
+      }
+      if (addedKeys.length > 0) {
+        emit(
+          'reference.imported',
+          null,
+          {
+            format: parsed.preview.format,
+            sha256: parsed.preview.sha256,
+            total: itemsOut.length,
+            citekeys: addedKeys,
+            duplicates: itemsOut.filter((i) => i.outcome === 'already').length,
+            invalid: itemsOut.filter((i) => i.outcome === 'invalid').length,
+          },
+          WEB_USER,
+        );
+      }
+      return json({ format: parsed.preview.format, sha256: parsed.preview.sha256, added: addedKeys.length, items: itemsOut });
+    }
+    if (sub === '/references:verify' && method === 'POST') {
+      const b = (body ?? {}) as { citekeys?: string[] };
+      const keys = [...new Set(b.citekeys ?? [])];
+      const out: VerifyReferenceItem[] = [];
+      const verifiedKeys: string[] = [];
+      const notVerifiedKeys: string[] = [];
+      for (const ck of keys) {
+        const ref = findReference(ck);
+        if (!ref) {
+          out.push({ citekey: ck, outcome: 'missing' });
+          continue;
+        }
+        if (ref.retracted === true) {
+          out.push({ citekey: ck, outcome: 'retracted' });
+          continue;
+        }
+        if (ref.verified) {
+          out.push({ citekey: ck, outcome: 'already' });
+          continue;
+        }
+        if (ref.doi && !ref.doi.startsWith('10.9999/')) {
+          Object.assign(ref, {
+            verified: true,
+            citable: true,
+            status: 'verified',
+            method: 'doi',
+            checked_at: now(),
+            issues: [],
+            authors_incomplete: false,
+          });
+          touchReference(ref);
+          verifiedKeys.push(ck);
+          out.push({ citekey: ck, outcome: 'verified' });
+        } else {
+          Object.assign(ref, {
+            verified: false,
+            citable: false,
+            status: 'unverified',
+            method: 'none',
+            issues: [{ code: 'not_found', blocking: true, details: { identifier: ref.doi || ref.title } }],
+          });
+          touchReference(ref);
+          notVerifiedKeys.push(ck);
+          out.push({ citekey: ck, outcome: 'not_verified', issues: ['not_found'] });
+        }
+      }
+      if (verifiedKeys.length > 0 || notVerifiedKeys.length > 0) {
+        emit('reference.verified', null, { verified: verifiedKeys, not_verified: notVerifiedKeys, not_checked: 0 }, WEB_USER);
+      }
+      return json({ items: out, offline: false });
     }
     if (sub === '/references:check-retractions' && method === 'POST') {
       const b = (body ?? {}) as { citekeys?: string[]; paper?: string; force?: boolean };
@@ -2867,3 +3005,216 @@ export function createMockBackend(options: MockBackendOptions = {}) {
 }
 
 export type MockBackend = ReturnType<typeof createMockBackend>;
+
+function mockDecodeBase64Utf8(b64: string): string | null {
+  try {
+    const clean = b64.replace(/\s+/g, '');
+    const bin = atob(clean);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder('utf-8').decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function mockParseReferenceImport(
+  contentBase64: string,
+  library: readonly ReferenceEntry[],
+): { preview: ReferenceImportPreview } | { error: Response } {
+  const text = mockDecodeBase64Utf8(contentBase64);
+  if (text === null) {
+    return {
+      error: error(422, 'references.import_unreadable', 'invalid base64', { reason: 'invalid_base64' }),
+    };
+  }
+  const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (!normalized.trim()) {
+    return { error: error(422, 'references.import_unreadable', 'empty', { reason: 'empty' }) };
+  }
+  if (/^[ \t]*\[?\d+[\].][^\n]*\[(?:J|D|C|M|N|S|P|R|J\/OL|EB\/OL)\]/m.test(normalized)) {
+    return {
+      error: error(422, 'references.import_unreadable', 'formatted list', { reason: 'formatted_list' }),
+    };
+  }
+  if (!/^[ \t]*TY {1,2}- /m.test(normalized)) {
+    return {
+      error: error(422, 'references.import_unreadable', 'unrecognised', { reason: 'unrecognised' }),
+    };
+  }
+
+  const lines = normalized.split('\n');
+  const rawRecords: {
+    line: number;
+    fields: Record<string, string[]>;
+    notes: number;
+    attachments: number;
+  }[] = [];
+  let cur: { line: number; fields: Record<string, string[]>; notes: number; attachments: number } | null = null;
+  lines.forEach((line, idx) => {
+    const m = /^[ \t]*([A-Z][A-Z0-9]) {1,2}- ?(.*)$/.exec(line);
+    if (!m) return;
+    const [, tag, val] = m;
+    if (tag === 'TY') {
+      if (cur) rawRecords.push(cur);
+      cur = { line: idx + 1, fields: { TY: [val.trim()] }, notes: 0, attachments: 0 };
+    } else if (tag === 'ER') {
+      if (cur) {
+        rawRecords.push(cur);
+        cur = null;
+      }
+    } else if (cur) {
+      if (tag === 'N1') cur.notes += 1;
+      else if (tag && /^L[1-4]$/.test(tag)) cur.attachments += 1;
+      else if (tag) (cur.fields[tag] ??= []).push(val.trim());
+    }
+  });
+  if (cur) rawRecords.push(cur);
+  if (rawRecords.length === 0) {
+    return { error: error(422, 'references.import_unreadable', 'no entries', { reason: 'no_entries' }) };
+  }
+
+  const seenDois = new Map<string, number>();
+  const items: ReferenceImportItem[] = rawRecords.map((rec, i) => {
+    const index = i + 1;
+    const title = (rec.fields.TI?.[0] ?? rec.fields.T1?.[0] ?? '').trim();
+    const rawAuthors = [...(rec.fields.AU ?? []), ...(rec.fields.A1 ?? [])].filter(Boolean);
+    const authorsIncomplete = rawAuthors.some((a) => /(?:等|et al\.?|others)$/i.test(a));
+    const authors = rawAuthors
+      .map((a) => a.replace(/(?:,\s*|\s+)(?:et al\.?|others)$/i, '').replace(/等$/, '').trim())
+      .filter(Boolean);
+    const yearMatch = (rec.fields.PY?.[0] ?? '').match(/(1\d{3}|20\d{2}|21\d{2})/);
+    const year = yearMatch ? Number(yearMatch[1]) : null;
+    const doi = (rec.fields.DO?.[0] ?? '').trim().toLowerCase() || null;
+    const sp = rec.fields.SP?.[0] ?? '';
+    const ep = rec.fields.EP?.[0] ?? '';
+    const pages = sp && ep ? `${sp}-${ep}` : sp || ep || null;
+    const problems: ReferenceImportItem['problems'] = [];
+    if (authorsIncomplete) problems.push({ code: 'authors_incomplete', line: rec.line, params: {} });
+    if (rec.fields.PY?.[0] && year === null) {
+      problems.push({ code: 'bad_year', line: rec.line, params: { value: rec.fields.PY[0] } });
+    }
+    if (!title) {
+      problems.push({ code: 'missing_title', line: rec.line, params: {} });
+      return {
+        index,
+        line: rec.line,
+        status: 'invalid',
+        type: 'article-journal',
+        title: '',
+        authors,
+        author_count: authors.length,
+        authors_incomplete: authorsIncomplete,
+        year,
+        venue: rec.fields.T2?.[0] ?? null,
+        volume: rec.fields.VL?.[0] ?? null,
+        issue: rec.fields.IS?.[0] ?? null,
+        pages,
+        language: null,
+        doi,
+        arxiv: null,
+        pmid: null,
+        duplicate: null,
+        problems,
+      };
+    }
+
+    const libMatch = doi
+      ? library.find((r) => r.doi?.toLowerCase() === doi)
+      : library.find((r) => r.title.toLowerCase() === title.toLowerCase() && r.year === year);
+    if (libMatch) {
+      return {
+        index,
+        line: rec.line,
+        status: 'duplicate',
+        type: 'article-journal',
+        title,
+        authors,
+        author_count: authors.length,
+        authors_incomplete: authorsIncomplete,
+        year,
+        venue: rec.fields.T2?.[0] ?? rec.fields.PB?.[0] ?? null,
+        volume: rec.fields.VL?.[0] ?? null,
+        issue: rec.fields.IS?.[0] ?? null,
+        pages,
+        language: null,
+        doi,
+        arxiv: null,
+        pmid: null,
+        duplicate: {
+          in: 'library',
+          citekey: libMatch.citekey,
+          index: null,
+          by: doi ? 'doi' : 'title',
+          title: libMatch.title,
+        },
+        problems,
+      };
+    }
+    if (doi && seenDois.has(doi)) {
+      return {
+        index,
+        line: rec.line,
+        status: 'duplicate',
+        type: 'article-journal',
+        title,
+        authors,
+        author_count: authors.length,
+        authors_incomplete: authorsIncomplete,
+        year,
+        venue: rec.fields.T2?.[0] ?? null,
+        volume: rec.fields.VL?.[0] ?? null,
+        issue: rec.fields.IS?.[0] ?? null,
+        pages,
+        language: null,
+        doi,
+        arxiv: null,
+        pmid: null,
+        duplicate: { in: 'file', citekey: null, index: seenDois.get(doi)!, by: 'doi', title },
+        problems,
+      };
+    }
+    if (doi) seenDois.set(doi, index);
+
+    return {
+      index,
+      line: rec.line,
+      status: 'new',
+      type: rec.fields.TY?.[0] === 'THES' ? 'thesis' : 'article-journal',
+      title,
+      authors,
+      author_count: authors.length,
+      authors_incomplete: authorsIncomplete,
+      year,
+      venue: rec.fields.T2?.[0] ?? rec.fields.PB?.[0] ?? null,
+      volume: rec.fields.VL?.[0] ?? null,
+      issue: rec.fields.IS?.[0] ?? null,
+      pages,
+      language: /[\u4e00-\u9fff]/.test(title) ? 'zh' : 'en',
+      doi,
+      arxiv: null,
+      pmid: null,
+      duplicate: null,
+      problems,
+    };
+  });
+
+  const preview: ReferenceImportPreview = {
+    sha256: fakeSha(normalized),
+    format: 'ris',
+    encoding: 'utf-8',
+    counts: {
+      total: items.length,
+      new: items.filter((i) => i.status === 'new').length,
+      duplicate: items.filter((i) => i.status === 'duplicate').length,
+      invalid: items.filter((i) => i.status === 'invalid').length,
+    },
+    ignored: {
+      notes: rawRecords.reduce((s, r) => s + r.notes, 0),
+      attachments: rawRecords.reduce((s, r) => s + r.attachments, 0),
+    },
+    problems: [],
+    items,
+  };
+  return { preview };
+}

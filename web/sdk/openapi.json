@@ -5974,6 +5974,174 @@
         }
       }
     },
+    "/api/workspaces/{ws}/references:import-preview": {
+      "post": {
+        "tags": [
+          "references"
+        ],
+        "summary": "Preview Reference Import",
+        "operationId": "preview_reference_import_api_workspaces__ws__references_import_preview_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportPreviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Preview Reference Import Api Workspaces  Ws  References Import Preview Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/references:import": {
+      "post": {
+        "tags": [
+          "references"
+        ],
+        "summary": "Import References",
+        "operationId": "import_references_api_workspaces__ws__references_import_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportReferencesRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Import References Api Workspaces  Ws  References Import Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/references:verify": {
+      "post": {
+        "tags": [
+          "references"
+        ],
+        "summary": "Verify References",
+        "operationId": "verify_references_api_workspaces__ws__references_verify_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyReferencesRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Verify References Api Workspaces  Ws  References Verify Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{ws}/references:check-retractions": {
       "post": {
         "tags": [
@@ -12228,6 +12396,56 @@
         "type": "object",
         "title": "ImportPointsRequest"
       },
+      "ImportPreviewRequest": {
+        "properties": {
+          "content_base64": {
+            "type": "string",
+            "maxLength": 16777216,
+            "title": "Content Base64"
+          }
+        },
+        "type": "object",
+        "required": [
+          "content_base64"
+        ],
+        "title": "ImportPreviewRequest"
+      },
+      "ImportReferencesRequest": {
+        "properties": {
+          "content_base64": {
+            "type": "string",
+            "maxLength": 16777216,
+            "title": "Content Base64"
+          },
+          "sha256": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Sha256"
+          },
+          "entries": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array",
+                "maxItems": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entries"
+          }
+        },
+        "type": "object",
+        "required": [
+          "content_base64",
+          "sha256"
+        ],
+        "title": "ImportReferencesRequest"
+      },
       "ImportRunRequest": {
         "properties": {
           "path": {
@@ -14219,6 +14437,26 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "VerifyReferencesRequest": {
+        "properties": {
+          "citekeys": {
+            "items": {
+              "type": "string",
+              "maxLength": 200,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Citekeys"
+          }
+        },
+        "type": "object",
+        "required": [
+          "citekeys"
+        ],
+        "title": "VerifyReferencesRequest"
       },
       "VersionInfo": {
         "properties": {

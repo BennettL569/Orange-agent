@@ -10,13 +10,17 @@ M1b.
 
 `references/library.json` is the authoritative store (CSL-JSON items; Orange's own metadata under
 `custom.orange`: work key, verification record, retraction check, full-text record, open-access link,
-revision). It is committed with the workspace; `papers/<id>/library.bib` is generated from it by the
-citation gate (`docs/dev/WRITING.md` §5). Only **citable** entries (verified, not retracted) may be cited.
+import origin and fingerprint, `et_al` flag, revision). It is committed with the workspace;
+`papers/<id>/library.bib` is generated from it by the citation gate (`docs/dev/WRITING.md` §5). Only
+**citable** entries (verified, not retracted) may be cited.
 
 Before this package, entries came only from the writing job (a verified candidate the user accepted,
 `docs/dev/WRITING.md` part 2 §4). `ReferenceService` (`orange_core.references.service`) adds the user's
-own operations. Every change records one `reference.*` event (§5) and goes through `Library` (the
-`revision` of an entry guards concurrent edits: a stale `revision` → 409 `conflict`).
+own operations: adding works with verification (§2.1–§2.2), importing exported reference lists as
+unverified entries and verifying them in batches (§2.5), confirming by hand (§2.3), removing (§2.4),
+retraction re-checks (§3) and open-access full text (§4). Every change records one `reference.*` event
+(§5) and goes through `Library` (the `revision` of an entry guards concurrent edits: a stale `revision`
+→ 409 `conflict`).
 
 ## 2. Adding works
 
@@ -66,16 +70,82 @@ paper's points name").
 
 ### 2.3 Confirming by hand (`orange ref confirm`, `POST …/references/{citekey}/confirm`)
 
-For works no database can verify (books, reports, theses, a CNKI paper): `{note (1–500 chars), revision?}`
-records `Library.mark_verified_manually` — method `manual`, the note, who and when (`reference.confirmed`;
-`ws.state.references.confirmed`). Refused for a verified entry (409 `references.already_verified`) and a
-retracted one (409 `references.retracted`). A later retraction re-check can still block a confirmed entry.
+For works no database can verify (books, reports, theses, a CNKI paper without a verifiable DOI, or
+entries imported from an exported list that could not be verified online): `{note (1–500 chars),
+revision?}` records `Library.mark_verified_manually` — method `manual`, the note, who and when
+(`reference.confirmed`; `ws.state.references.confirmed`). Refused for a verified entry (409
+`references.already_verified`) and a retracted one (409 `references.retracted`). A later retraction
+re-check can still block a confirmed entry.
 
 ### 2.4 Removing (`orange ref remove`, `DELETE …/references/{citekey}?revision=`)
 
 Removes the entry and the full-text files its record names (only inside `references/pdf` and
 `references/parsed`; files Orange did not record are left alone). Papers that still cite the key report
 `unknown_citekey` at the next citation check.
+
+### 2.5 Importing exported lists (`orange ref import`, `orange ref verify`)
+
+Code: `orange_core.references.import_parse` (pure stdlib decoding, format detection, record splitting),
+`orange_core.literature.bibtex` (`parse_bibtex`, `unescape_latex`, `split_bibtex_authors`),
+`orange_core.references.import_refs` (CSL conversion, duplicate index, preview JSON).
+
+Users import lists exported from CNKI, Wanfang, EndNote, NoteExpress and Zotero in two steps: first a
+local preview (`POST …/references:import-preview`), then importing the chosen entries
+(`POST …/references:import`). Neither step contacts any literature service or network host; both work in
+demo mode (preview also works on a read-only workspace). Imported entries always enter **unverified**
+(`verified: false`, not citable) until verified (`POST …/references:verify`) or confirmed by hand (§2.3).
+
+* **Formats and fields.** Detected from file content only (the API accepts no file name or path;
+  smallest marker offset wins): `ris`, `endnote_tagged` (`%`), `endnote_xml`, `noteexpress`,
+  `refworks` and `bibtex`. Standard fields map to CSL-JSON (`title`, `author`, `editor`, `type`,
+  `issued`, `container-title`, `publisher` — thesis school falls back from `container` —,
+  `publisher-place`, `volume`, `issue` or `number` for standards / patents / reports, `page`, `genre`,
+  `edition`, `language`, `ISSN`, `ISBN`, `DOI`, `PMID`, `URL`, `abstract`, `keyword`). Chinese names
+  (`张三`, `张, 三`, `欧阳修`, `张三，李四`, organisations, transliterations with `·`) and truncation
+  markers (`等`, `et al.`, `others` → `custom.orange.et_al`, rendered as ` and others` in BibTeX) are
+  normalised. Volume, issue and pages come from the file and are not confirmed by verification.
+* **Encodings.** UTF-8 (with or without BOM), UTF-16 LE/BE (with BOM, or detected from NUL alignment
+  without BOM) and GB18030. A UTF-8 file with isolated damaged bytes stays UTF-8 (recording
+  `encoding_damaged`) rather than silently decoding as GB18030 garbage. Lines split strictly on `\n`.
+* **Duplicates.** Checked against the library first, then against earlier valid records in the file, in
+  order: (1) any identifier alias (`doi`, `arxiv`, `pmid`, `openalex`, `dblp`, `openreview`); (2)
+  `custom.orange.imported.fingerprint` (first 16 hex digits of SHA-256 over
+  `[doi, arxiv, pmid, title_key, year, first_author_key]`, keeping re-imports idempotent even after
+  verification updates title or year); (3) `(title_key, year, first_author_key)` unless both sides have
+  differing DOIs. Same `title_key` with another year or DOI stays `new` with a `same_title` notice. The
+  duplicate check runs again under the library lock inside `Library.append_items` (one write, one
+  `reference.imported` event; nothing added writes nothing and records no event).
+* **What is not stored.** Notes (`N1`, `%Z`, `{Notes}`, `NO`, `<notes>`, `note`/`annote`) and
+  attachments (`L1`–`L4`, `%>`, `{Attachment}`/`{File}`, XML pdf/text/image URLs, BibTeX
+  `file`/`pdf`/`localfile`) are counted for the preview and dropped; they never enter `library.json` or
+  the event log. Non-http(s) URLs (such as `file:` or `internal-pdf:`) and URLs with credentials are
+  ignored (`url_ignored`) and never opened. Invisible / control characters are stripped with
+  `sanitize_text` and counted (`hidden_characters`). Abstracts and keywords are stored strictly as plain
+  untrusted text.
+* **Limits and safety.** Max file size 10 MiB (`ImportTooLarge`, 422), max 2,000 entries per import
+  (`ImportTooMany`, 422), max XML depth 32 (`broken="too_deep"`), BibTeX macro/field expansion cap
+  100,000 characters (`broken="too_long"` with linear total pass-1 budget and bounded LaTeX unescape
+  depth), field length caps (title / URL 2,000, abstract 10,000, keywords 1,000, names 200, others 500,
+  500 authors). `<!DOCTYPE` or `<!ENTITY` before
+  the first `<record` refuses the file (`ImportUnreadable`, `reason="unsafe_xml"`); inside a record
+  marks only that record broken. Each format scans linearly and isolates damaged records so neighbours
+  are unaffected. Formatted bibliographies (e.g. GB/T 7714 `[1] …[J]`) are refused with
+  `reason="formatted_list"`. Changing the file between preview and import returns 409
+  `references.import_changed`.
+* **Batch verification (`orange ref verify`, `POST …/references:verify`).** Up to 100 citekeys per
+  request (`TooManyReferences`); CLI and web send batches of 20. Checks entries in order without
+  duplicates: `missing`, `retracted` and `already` contact nothing; OpenAlex-only entries resolve via
+  `_verify_key`; others call `LiteratureService.verify_reference` (`openreview` only when no other id is
+  present). Outcomes: `verified` (`Library.update(..., keep_extra=True)` keeps `volume`, `issue`,
+  `page`, `language`, school and `imported` fingerprint, and clears `et_al` when `work.authors` is
+  non-empty), `duplicate` (found work belongs to another library entry — reported with `duplicate_of`,
+  not merged), `not_checked` (`offline` or `source_error` with no work found — nothing stored),
+  `not_verified` (stored via `set_verification`), or `error` (`LiteratureError` / `LibraryConflict` —
+  recorded and the loop continues). With `external_search = "off"`, nothing is sent (`offline: true`).
+* **Honest limits.** **Tested with hand-written sample files only; no real export from CNKI, Wanfang or
+  NoteExpress has been tested yet.** The NoteExpress labels follow the commonly seen form (no published
+  description was found); volume, issue and pages come from the file and are not confirmed by the
+  verification.
 
 ## 3. Retraction re-check (gap B)
 
@@ -270,21 +340,27 @@ reference.confirmed           subject=<citekey>  {citekey, key, note}
 reference.removed             subject=<citekey>  {citekey, key}
 reference.retractions_checked subject=None       {checked, newly_retracted, unretracted, unknown, errors}
 reference.fulltext_fetched    subject=<citekey>  {citekey, key, origin, chars, pages, hidden_removed}
+reference.imported            subject=None       {format, sha256, total, citekeys, duplicates, invalid}
+reference.verified            subject=None       {verified: [citekeys], not_verified: [citekeys], not_checked}
 ```
 
-Slice `references` (`ws.state.references`): counters, the entries confirmed by hand (note, actor, time),
-the last retraction re-check and the origin of each fetched full text. `library.json` stays
-authoritative; the events record who changed it and why (timeline, git snapshots, SSE: the web
-invalidates its library and paper queries on `reference.*`).
+Slice `references` (`ws.state.references`): counters (`added` includes imported citekeys), the entries
+confirmed by hand (note, actor, time), the last retraction re-check, the last import (`last_import`),
+the last batch verification (`last_verification`) and the origin of each fetched full text. `library.json`
+stays authoritative; the events record who changed it and why (timeline, git snapshots — `"{n} references
+imported"` and `"{n} references verified"` when `verified` is non-empty —, SSE: the web invalidates its
+library and paper queries on `reference.*`).
 
 ## 6. JSON shape of an entry (`orange_core.references.view.reference_json`)
 
-Shared by REST, the CLI and the web: `citekey, key, title, authors (≤ 10), year, venue, type, doi, arxiv,
-dblp, openalex, pmid, openreview, url, status (verified|unverified|retracted), verified, citable, retracted, method, note,
-checked_at, issues [{code, blocking, details}], retraction {checked_at, status, via, notice, concern,
-error, error_at}, retraction_checkable, retraction_checked_at, retraction_fresh, concern, fulltext
-{origin, parsed, pdf, source_dir, url, sha256, bytes, pages, chars, hidden_removed, reader, fetched_at},
-fulltext_available, oa_pdf_url, revision, added_at, updated_at` (+ `csl` on `GET …/references/{citekey}`).
+Shared by REST, the CLI and the web: `citekey, key, title, authors (≤ 10, Han names via
+Author.display_name), authors_incomplete, year, venue (falls back to publisher except "arXiv"), volume,
+issue, pages, language, type, doi, arxiv, dblp, openalex, pmid, openreview, url, imported ({format}|null),
+status (verified|unverified|retracted), verified, citable, retracted, method, note, checked_at, issues
+[{code, blocking, details}], retraction {checked_at, status, via, notice, concern, error, error_at},
+retraction_checkable, retraction_checked_at, retraction_fresh, concern, fulltext {origin, parsed, pdf,
+source_dir, url, sha256, bytes, pages, chars, hidden_removed, reader, fetched_at}, fulltext_available,
+oa_pdf_url, revision, added_at, updated_at` (+ `csl` on `GET …/references/{citekey}`).
 `GET …/references?status=all|citable|unverified|retracted` → `{items, counts {total, citable, unverified,
 retracted, fulltext}}`.
 
@@ -295,6 +371,9 @@ retracted, fulltext}}`.
 | GET `/workspaces/{ws}/references?status=` | the library (§6) |
 | POST `…/references` | add a known work (§2.1): 201 created / 200 already there |
 | POST `…/references:from-points` | the works points name (§2.2) |
+| POST `…/references:import-preview` | preview an exported reference list `{content_base64}` (§2.5; read-only & demo allowed) |
+| POST `…/references:import` | import chosen entries `{content_base64, sha256, entries?}` as unverified (§2.5; demo allowed) |
+| POST `…/references:verify` | verify unverified entries `{citekeys (1..100)}` in order (§2.5) |
 | POST `…/references:check-retractions` | re-check retraction status (§3) |
 | GET / DELETE `…/references/{citekey}` | one entry (with `csl`) / remove (§2.4), 204 |
 | POST `…/references/{citekey}/confirm` | confirm by hand (§2.3) |

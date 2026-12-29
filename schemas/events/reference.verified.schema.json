@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/reference.verified.schema.json",
+  "$comment": "Generated from orange_core.references.event_payloads.ReferenceVerifiedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event reference.verified",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "reference.verified"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``reference.verified``.",
+      "properties": {
+        "verified": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Verified",
+          "type": "array"
+        },
+        "not_verified": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Not Verified",
+          "type": "array"
+        },
+        "not_checked": {
+          "default": 0,
+          "title": "Not Checked",
+          "type": "integer"
+        }
+      },
+      "title": "ReferenceVerifiedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

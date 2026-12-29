@@ -1453,6 +1453,27 @@ class OrangeClient:
     def read_fulltext(self, ws: str, citekey: str) -> dict[str, Any]:
         return self._get(f"/workspaces/{_seg(ws)}/references/{_seg(citekey)}/fulltext")
 
+    def preview_reference_import(self, ws: str, content_base64: str) -> dict[str, Any]:
+        """``POST …/references:import-preview``: parse and preview an exported reference file."""
+        return self._post(
+            f"/workspaces/{_seg(ws)}/references:import-preview",
+            {"content_base64": content_base64},
+            timeout=120.0,
+        )
+
+    def import_references(
+        self, ws: str, content_base64: str, *, sha256: str, entries: list[int] | None = None
+    ) -> dict[str, Any]:
+        """``POST …/references:import``: import chosen entries as unverified."""
+        body = _drop_none({"content_base64": content_base64, "sha256": sha256, "entries": entries})
+        return self._post(f"/workspaces/{_seg(ws)}/references:import", body, timeout=120.0)
+
+    def verify_references(self, ws: str, citekeys: list[str]) -> dict[str, Any]:
+        """``POST …/references:verify``: verify existing unverified entries against literature services."""
+        return self._post(
+            f"/workspaces/{_seg(ws)}/references:verify", {"citekeys": citekeys}, timeout=600.0
+        )
+
     # --- the review stage (docs/dev/WRITING.md part 3) -------------------------------------------------
     def start_review(
         self,

@@ -531,3 +531,70 @@ def test_csl_pmid_software_and_openreview_round_trip() -> None:
     plain = {k: v for k, v in item2.items() if k != "custom"}
     found = csl_to_work(plain)
     assert found is not None and found.key == "openreview:gbxhesw4UH"
+
+
+def test_append_items_keep_extra_and_extended_bibtex(lib: Library) -> None:
+    # Empty append writes nothing
+    assert lib.append_items(lambda _items: []) == []
+    assert not lib.path.exists()
+
+    added = lib.append_items(
+        lambda _items: [
+            {
+                "id": "zhang2024sample",
+                "type": "article-journal",
+                "title": "构造样例：扩展BibTeX字段",
+                "author": [{"family": "张", "given": "三"}],
+                "issued": {"date-parts": [[2024]]},
+                "container-title": "构造样例学报",
+                "volume": "12",
+                "issue": "3",
+                "page": "10-20",
+                "language": "zh",
+                "custom": {"orange": {"ids": {}, "verified": False, "et_al": True, "revision": 1}},
+            },
+            {
+                "id": "zhang2023master",
+                "type": "thesis",
+                "title": "构造样例：硕士论文",
+                "author": [{"family": "张", "given": "三"}],
+                "issued": {"date-parts": [[2023]]},
+                "publisher": "样例大学",
+                "publisher-place": "北京",
+                "genre": "硕士学位论文",
+                "custom": {"orange": {"ids": {}, "verified": False, "revision": 1}},
+            },
+            {
+                "id": "std2024sample",
+                "type": "standard",
+                "title": "构造样例：标准",
+                "issued": {"date-parts": [[2024]]},
+                "publisher": "样例出版社",
+                "number": "GB/T 00000-2024",
+                "custom": {"orange": {"ids": {}, "verified": False, "revision": 1}},
+            },
+        ]
+    )
+    assert len(added) == 3
+    bib = lib.bib_path.read_text(encoding="utf-8")
+    assert "author = {张三 and others}" in bib
+    assert "volume = {12}" in bib and "number = {3}" in bib and "pages = {10--20}" in bib
+    assert "@mastersthesis{zhang2023master," in bib
+    assert "school = {样例大学}" in bib and "address = {北京}" in bib
+    assert "@misc{std2024sample," in bib
+    assert "howpublished = {样例出版社}" in bib and "number = {GB/T 00000-2024}" in bib
+
+    # update with keep_extra=True keeps volume/issue/page/language and removes et_al
+    w = W(
+        ids={"doi": "10.5555/keep-extra"},
+        title="构造样例：扩展BibTeX字段",
+        authors=[{"family": "张", "given": "三"}],
+        year=2024,
+        type="journal-article",
+    )
+    updated = lib.update("zhang2024sample", work=w, verification=verified(w), keep_extra=True)
+    assert updated.csl["volume"] == "12"
+    assert updated.csl["issue"] == "3"
+    assert updated.csl["page"] == "10-20"
+    assert updated.csl["language"] == "zh"
+    assert "et_al" not in updated.csl["custom"]["orange"]

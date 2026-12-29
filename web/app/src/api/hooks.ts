@@ -26,6 +26,7 @@ import type {
   ExploreDepth,
   FetchFulltextRequest,
   ImportPointsRequest,
+  ImportReferencesRequest,
   Job,
   JobControl,
   JobKind,
@@ -1297,6 +1298,29 @@ export const useCheckRetractions = (ws: WorkspaceId) => {
   const client = useClient();
   const settled = useReferencesSettled(ws);
   return useMutation({ mutationFn: (body: CheckRetractionsRequest) => client.checkRetractions(ws, body), onSettled: settled });
+};
+
+export const usePreviewReferenceImport = (ws: WorkspaceId) => {
+  const client = useClient();
+  return useMutation({ mutationFn: (content_base64: string) => client.previewReferenceImport(ws, content_base64) });
+};
+
+export const useImportReferences = (ws: WorkspaceId) => {
+  const client = useClient();
+  const settled = useReferencesSettled(ws);
+  return useMutation({
+    mutationFn: (body: ImportReferencesRequest) => client.importReferences(ws, body),
+    onSettled: settled,
+  });
+};
+
+export const useVerifyReferences = (ws: WorkspaceId) => {
+  const client = useClient();
+  const settled = useReferencesSettled(ws);
+  return useMutation({
+    mutationFn: (citekeys: string[]) => client.verifyReferences(ws, citekeys),
+    onSettled: settled,
+  });
 };
 
 export const useConfirmReference = (ws: WorkspaceId) => {

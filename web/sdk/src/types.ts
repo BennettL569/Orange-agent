@@ -2762,8 +2762,13 @@ export interface ReferenceEntry {
   key?: string | null;
   title: string;
   authors: string[];
+  authors_incomplete?: boolean;
   year?: number | null;
   venue?: string | null;
+  volume?: string | null;
+  issue?: string | null;
+  pages?: string | null;
+  language?: string | null;
   type?: string | null;
   doi?: string | null;
   arxiv?: string | null;
@@ -2774,6 +2779,7 @@ export interface ReferenceEntry {
   /** OpenReview forum id. */
   openreview?: string | null;
   url?: string | null;
+  imported?: { format: string } | null;
   status: 'verified' | 'unverified' | 'retracted';
   verified: boolean;
   citable: boolean;
@@ -2859,6 +2865,102 @@ export interface RetractionReport {
   unknown: string[];
   concerns: string[];
   errors: { citekey: string; code: string }[];
+  offline: boolean;
+}
+
+export type ReferenceImportFormat =
+  | 'ris'
+  | 'endnote_tagged'
+  | 'endnote_xml'
+  | 'noteexpress'
+  | 'refworks'
+  | 'bibtex';
+
+export interface ReferenceImportProblem {
+  code: string;
+  line: number | null;
+  params: Record<string, string | number>;
+}
+
+export interface ReferenceImportDuplicate {
+  in: 'library' | 'file';
+  citekey: string | null;
+  index: number | null;
+  by: string;
+  title: string;
+}
+
+export interface ReferenceImportItem {
+  index: number;
+  line: number;
+  status: 'new' | 'duplicate' | 'invalid';
+  type: string | null;
+  title: string;
+  authors: string[];
+  author_count: number;
+  authors_incomplete: boolean;
+  year: number | null;
+  venue: string | null;
+  volume: string | null;
+  issue: string | null;
+  pages: string | null;
+  language: string | null;
+  doi: string | null;
+  arxiv: string | null;
+  pmid: string | null;
+  duplicate: ReferenceImportDuplicate | null;
+  problems: ReferenceImportProblem[];
+}
+
+export interface ReferenceImportPreview {
+  sha256: string;
+  format: ReferenceImportFormat;
+  encoding: string;
+  counts: { total: number; new: number; duplicate: number; invalid: number };
+  ignored: { attachments: number; notes: number };
+  problems: ReferenceImportProblem[];
+  items: ReferenceImportItem[];
+}
+
+export interface ReferenceImportResultItem {
+  index: number;
+  outcome: 'added' | 'already' | 'invalid';
+  citekey?: string;
+}
+
+export interface ReferenceImportResult {
+  format: ReferenceImportFormat;
+  sha256: string;
+  added: number;
+  items: ReferenceImportResultItem[];
+}
+
+export interface ImportReferencesRequest {
+  content_base64: string;
+  sha256: string;
+  entries?: number[];
+}
+
+export type VerifyReferenceOutcome =
+  | 'verified'
+  | 'not_verified'
+  | 'not_checked'
+  | 'already'
+  | 'missing'
+  | 'retracted'
+  | 'duplicate'
+  | 'error';
+
+export interface VerifyReferenceItem {
+  citekey: string;
+  outcome: VerifyReferenceOutcome;
+  issues?: string[];
+  duplicate_of?: string;
+  error?: string;
+}
+
+export interface VerifyReferencesResult {
+  items: VerifyReferenceItem[];
   offline: boolean;
 }
 
