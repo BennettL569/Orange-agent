@@ -204,6 +204,19 @@ def test_record_contents_and_notes(tmp_path: Path) -> None:
     assert "secret idea text" in record.read_text(encoding="utf-8")
 
 
+def test_record_names_a_model_as_the_rater(tmp_path: Path) -> None:
+    out = tmp_path / "packet"
+    pack(_eligible(2), [], top=2, controls=0, seed=2, lang="en", out=out, month="2026-12")
+    _fill_ratings(out, {"P9000": {"worth_a_week": True, "N": 4, "S": 3}})
+    record = tmp_path / "rec.jsonl"
+    score(out, record=record, rater="codex:gpt-6.3-astra")
+    lines = [json.loads(x) for x in record.read_text(encoding="utf-8").splitlines()]
+    assert [x["rater"] for x in lines] == ["codex:gpt-6.3-astra"] * 2  # the point and the summary
+    with pytest.raises(ValueError, match="--rater"):
+        score(out, record=tmp_path / "other.jsonl", rater=" ")
+    assert not (tmp_path / "other.jsonl").exists()
+
+
 def test_unrated_excluded_and_validation(tmp_path: Path) -> None:
     out = tmp_path / "packet"
     pack(_eligible(2), [], top=2, controls=0, seed=2, lang="en", out=out, month="2026-12")
@@ -293,7 +306,9 @@ def test_precision_zero_rated_exit2_no_file(tmp_path: Path) -> None:
     out = tmp_path / "packet"
     pack(_eligible(3), [], top=3, controls=0, seed=8, lang="en", out=out, month="2026-12")
     record = tmp_path / "human" / "2026-12.jsonl"
-    ns = argparse.Namespace(dir=str(out), record=str(record), replace=False, include_notes=False)
+    ns = argparse.Namespace(
+        dir=str(out), record=str(record), replace=False, include_notes=False, rater="owner"
+    )
     assert cmd_score(ns) == 2
     assert not record.exists()
 

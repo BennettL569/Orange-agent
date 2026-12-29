@@ -706,7 +706,8 @@ The researcher's own blind judgement is the only trusted measure of novelty and 
    `{"blind_id": "B07", "point_id": "P0012", "workspace": "ws_…", "worth_a_week": true, "N": 3,
    "S": 4, "already_done": null, "rater": "owner", "date": "2026-12-01", "plant": false}`. The free-text
    `note` is included **only** with `--include-notes` (notes can reveal the idea); no idea text ever goes
-   into the record. See `evals/human/README.md`.
+   into the record. `score --rater NAME` records who rated when it was not the owner (a model's ratings are a
+   stand-in, not a human review). See `evals/human/README.md`.
 5. **Compute**: worth-a-week precision of the top-5 (P0-1 ②: ≥ 2 of 5), Spearman correlation of
    Orange's composite with the human ratings, |N_orange − N_human|, plants caught.
 6. **Act**: if fewer than 2 of the top 5 are worth a week two months in a row, revisit the explore
