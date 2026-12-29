@@ -5048,6 +5048,145 @@
         }
       }
     },
+    "/api/workspaces/{ws}/papers/{pid}/cite-support": {
+      "get": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Get Cite Support",
+        "description": "Current citation-support report, Markdown, fresh item ids and call estimate (read-only).",
+        "operationId": "get_cite_support_api_workspaces__ws__papers__pid__cite_support_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          },
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Estimate as if ignoring cached verdicts of earlier runs",
+              "default": false,
+              "title": "Refresh"
+            },
+            "description": "Estimate as if ignoring cached verdicts of earlier runs"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Cite Support Api Workspaces  Ws  Papers  Pid  Cite Support Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Start Cite Support",
+        "description": "Start the citation-support check job of the paper (see the module docstring).",
+        "operationId": "start_cite_support_api_workspaces__ws__papers__pid__cite_support_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CiteSupportRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Start Cite Support Api Workspaces  Ws  Papers  Pid  Cite Support Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{ws}/papers/{pid}/review": {
       "post": {
         "tags": [
@@ -11442,6 +11581,57 @@
         "type": "object",
         "title": "CiteCheckRequest"
       },
+      "CiteSupportRequest": {
+        "properties": {
+          "budget": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget",
+            "description": "Job budget (display currency)"
+          },
+          "models": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ]
+                },
+                "type": "object",
+                "maxProperties": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models",
+            "description": "Task-level model routing (plan §5.7): role -> \"provider:model\", the judge panel -> a list of models; this job only, on top of the project / app routing"
+          },
+          "refresh": {
+            "type": "boolean",
+            "title": "Refresh",
+            "description": "Ignore cached verdicts of earlier runs and re-check every checkable pair",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "CiteSupportRequest"
+      },
       "CodeResponse": {
         "properties": {
           "code": {
@@ -13939,7 +14129,7 @@
           "kind": {
             "type": "string",
             "title": "Kind",
-            "description": "explore | verify | scan | analyze | write | review | rescore | draft | assess"
+            "description": "explore | verify | scan | analyze | write | review | cite_support | rescore | draft | assess"
           },
           "params": {
             "additionalProperties": true,

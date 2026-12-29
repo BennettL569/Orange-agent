@@ -38,6 +38,7 @@ __all__ = [
     "atomic_write_text",
     "file_stem",
     "mark_retracted",
+    "parsed_body",
     "parsed_document",
     "remove_path",
 ]
@@ -134,6 +135,21 @@ marker of the file, like :data:`PARSED_NOTE`; not a UI string)."""
 _FRONT_RE = re.compile(r"\A---\n(?P<meta>.*?)\n---\n", re.DOTALL)
 _NOTICE_START = "> RETRACTED: this work has been retracted"
 _RETRACTION_KEYS = ("retracted", "retraction_notice", "retraction_checked_at")
+
+
+def parsed_body(text: str) -> str:
+    """``text`` of a parsed reference file without its leading YAML front matter."""
+    normalized = text.replace("\r\n", "\n")
+    m = _FRONT_RE.match(normalized)
+    if m is None:
+        return normalized
+    try:
+        loaded = yaml.safe_load(m.group("meta"))
+    except yaml.YAMLError:
+        return normalized
+    if not isinstance(loaded, dict):
+        return normalized
+    return normalized[m.end() :].lstrip("\n")
 
 
 def _notice_line(checked_at: str, notice: str | None) -> str:

@@ -592,6 +592,8 @@ class Paper(BaseModel):
     (``paper.review_accepted`` with round 0, before any review)."""
     last_lint: dict[str, Any] | None = None
     last_cite_check: dict[str, Any] | None = None
+    last_cite_support: dict[str, Any] | None = None
+    """Summary of the latest completed citation support check (``paper.cite_support_checked``)."""
     history: tuple[dict[str, Any], ...] = ()
     """The paper's timeline, oldest first (one entry per ``paper.*`` event except
     ``paper.ai_use_recorded``, at most :data:`HISTORY_KEPT`): ``{seq, ts, type, actor: {kind, id},

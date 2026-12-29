@@ -26,8 +26,8 @@ disagree, this file wins for code; raise the conflict in the PR / report.
   and questions settings. `[notifications] os` sends a desktop notification when a question is created
   (macOS / Linux; no third-party service).
 * Out of scope for v0.1 (stubs that say "planned for M1b/M2" are fine): the experiment executor
-  (MVE runner, sandbox, Docker/SSH execution), the M2 parts of writing and review (the reviewer panel
-  with a meta-review, D11b option C; full-text citation-support checking; the layout check of the PDF),
+  (MVE runner, sandbox, Docker/SSH execution), the remaining M2 parts of writing and review (the reviewer
+  panel with a meta-review, D11b option C; the layout check of the PDF),
   Elo tournament, Zotero, Word channel. What exists instead (`docs/dev/COMPUTE.md`): the fixed `RunSpec`, `run.json` with
   provenance, the `ComputeBackend` interface with `local` / `ssh` connection checks and plugins,
   `orange run import` of results computed elsewhere into the evidence ledger, and self-hosted model
@@ -43,7 +43,10 @@ disagree, this file wins for code; raise the conflict in the PR / report.
   and the **review stage** (`JobKind.REVIEW`, `docs/dev/WRITING.md` part 3): the PDF's visible text
   with hidden text stripped → a methods / statistics reviewer (numbers against the ledger) and a
   citation reviewer → items whose evidence and quotes Orange checks → revision through the writing gates
-  → review again (round cap), every round a pre-submission self-check that gates "submittable"; and
+  → review again (round cap), every round a pre-submission self-check that gates "submittable";
+  the **citation support check** (`JobKind.CITE_SUPPORT`, `docs/dev/WRITING.md` part 5): checks each
+  `(citing sentence, cited key)` pair against that cited work's stored local full text (or abstract)
+  with deterministic quote verification (automated judgement; real-model quality unmeasured); and
   `orange paper review-external` for someone else's manuscript (local models, local folder only).
   The web UI has a **Papers** page and a paper page over these routes (start a paper from points,
   outline confirm / edit, sections, build and log, checks, proposed references, AI use, self-check
@@ -328,6 +331,7 @@ the same rules):
 | `analyze` | `analyze_direction_pipeline` | `PUT …/direction` when the text changed |
 | `write` | `orange_core.papers.writing.write_pipeline` | `POST …/papers/{pid}/write` (one active per paper) |
 | `review` | `orange_core.papers.reviewing.review_pipeline` | `POST …/papers/{pid}/review` (one active per paper) |
+| `cite_support` | `orange_core.papers.cite_support_job.cite_support_pipeline` | `POST …/papers/{pid}/cite-support` (one active per paper; runs independently of `write` / `review`) |
 
 Rules (DBOS determinism, plan §D5):
 * Everything non-deterministic or side-effecting goes through `await ctx.step(name, fn, ...)`:
@@ -383,7 +387,7 @@ Rules (DBOS determinism, plan §D5):
   `needs_input_asked`, `within_budget`; rescore — `points_settled`, `current_rubric`, `within_budget`;
   scan — `scan_written`, `scope_question_asked`; analyze — `direction_analyzed`; write —
   `outline_confirmed`, `sections_written`, `build_attempted`, `within_budget`; review —
-  `review_round_recorded`, `within_budget`; draft — `drafts_completed` (every requested or imported
+  `review_round_recorded`, `within_budget`; cite_support — `cite_support_recorded`, `within_budget`; draft — `drafts_completed` (every requested or imported
   point drafted, waiting for an answer, stopped at its own budget or already confirmed),
   `within_budget`; assess — `venues_assessed` (every target of every assessable point has a verdict
   recorded since the job started, unless the point's own budget ran out), `within_budget`.

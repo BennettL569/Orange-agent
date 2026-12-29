@@ -2283,6 +2283,40 @@ How it works and what you can rely on:
 - The reviewers see the paper's text and the data listed above, nothing else; they never change your
   files. The items are judgments: read them, decide, and stay responsible for the paper.
 
+#### Checking whether cited texts support your sentences (`cite-support`)
+
+```sh
+orange paper cite-support W1 --estimate          # show planned model calls, start nothing
+orange paper cite-support W1                     # print estimate, ask to confirm, start
+orange paper cite-support W1 --yes --follow      # skip prompt and follow live progress
+orange paper cite-support W1 --show              # show the latest report
+orange paper cite-support W1 --refresh           # ignore cached verdicts and re-check
+```
+
+This durable background job checks each `(citing sentence, cited work)` pair in your paper's sections
+against **only the locally stored text** of that cited work (nothing is fetched over the network): its
+stored full text first (fetch open-access copies beforehand with `orange ref fetch`), else its stored
+abstract; if neither is stored, the pair is reported as **cannot check** without calling a model.
+
+- **Important limits:** verdicts are automated judgements by the `citation_reviewer` model, and **real-model
+  quality has not been measured on real papers yet** — verify every flagged citation yourself.
+  **Not found** means no supporting passage appeared among the best-matching retrieved passages of the
+  stored text (not that the cited work is wrong). When only an abstract was available, or when the
+  sentence and stored full text use different scripts without vector search, **not found** is marked as
+  **weak evidence**.
+- **Quote verification and caching:** for `supported`, `partly_supported` and `contradicted`, Orange
+  checks that the model's quote appears verbatim in the retrieved passage and current source text; if
+  not, the verdict is lowered to `cannot_check` (`quote_not_found`). Finished verdicts are cached by
+  sentence, context, source text and prompt version, so re-running after editing one sentence only
+  re-checks the affected pairs.
+- **Self-check integration and web UI:** a citation support check runs independently of writing and
+  self-check jobs. When fresh results exist for the current text, `orange paper review` turns
+  contradictions into `major` findings and full-text (non-weak) `not found` results into `minor`
+  findings (weak and `cannot_check` items never become findings). On the paper's web page, the
+  **Citation support** panel next to **Self-check** shows the estimate, starts checks, marks items whose
+  text changed since the check, keeps supported items collapsed and displays weak evidence without error
+  colour.
+
 ### 15.4 Reviewing someone else's manuscript
 
 ```sh

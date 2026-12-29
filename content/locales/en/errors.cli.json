@@ -69,5 +69,7 @@
   "errors.cli.self.not_installable": "Release {version} has no installer files (SHA256SUMS and install.sh), so Orange cannot install it by itself. Install it by hand: {command}",
   "errors.cli.provider.price_invalid": "Give finite, non-negative --input and --output prices, or use --clear alone.",
   "errors.cli.provider.multiplier_invalid": "The price multiplier must be between 0 and 1000.",
-  "errors.cli.provider.edit_empty": "Specify a setting to change. See orange provider edit --help."
+  "errors.cli.provider.edit_empty": "Specify a setting to change. See orange provider edit --help.",
+  "errors.cli.paper.cite_support.one_mode": "Give either --estimate or --show (not both).",
+  "errors.cli.paper.cite_support.confirm_required": "Starting this citation support check needs confirmation (pass --yes to run without prompting)."
 }

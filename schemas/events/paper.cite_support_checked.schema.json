@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/paper.cite_support_checked.schema.json",
+  "$comment": "Generated from orange_core.papers.event_payloads.PaperCiteSupportCheckedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event paper.cite_support_checked",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "paper.cite_support_checked"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``paper.cite_support_checked``.",
+      "properties": {
+        "job_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job Id"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        },
+        "pairs": {
+          "default": 0,
+          "title": "Pairs",
+          "type": "integer"
+        },
+        "supported": {
+          "default": 0,
+          "title": "Supported",
+          "type": "integer"
+        },
+        "partly_supported": {
+          "default": 0,
+          "title": "Partly Supported",
+          "type": "integer"
+        },
+        "contradicted": {
+          "default": 0,
+          "title": "Contradicted",
+          "type": "integer"
+        },
+        "not_found": {
+          "default": 0,
+          "title": "Not Found",
+          "type": "integer"
+        },
+        "cannot_check": {
+          "default": 0,
+          "title": "Cannot Check",
+          "type": "integer"
+        },
+        "weak": {
+          "default": 0,
+          "title": "Weak",
+          "type": "integer"
+        },
+        "lowered": {
+          "default": 0,
+          "title": "Lowered",
+          "type": "integer"
+        },
+        "calls": {
+          "default": 0,
+          "title": "Calls",
+          "type": "integer"
+        },
+        "cached": {
+          "default": 0,
+          "title": "Cached",
+          "type": "integer"
+        },
+        "skipped": {
+          "default": 0,
+          "title": "Skipped",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "title": "PaperCiteSupportCheckedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

@@ -199,5 +199,9 @@
   "explore.finding.draft_needs_input": "{pid} 需要你回答问题（{question}）后才能起草卡片。",
   "explore.finding.point_revised": "{pid}「{title}」已根据推理复核意见修订并重新验证。",
   "explore.finding.revision_given_up": "{pid}「{title}」没有修订，因为核心想法无法挽救：{reason}",
-  "explore.finding.revision_failed": "{pid}「{title}」没有得到可用的修订，原结论不变（{reason, select, error {调用失败} unchanged {内容没有变化} card_changed {卡片在复核或修订期间被编辑过} other {修订后的卡片不完整}}）。"
+  "explore.finding.revision_failed": "{pid}「{title}」没有得到可用的修订，原结论不变（{reason, select, error {调用失败} unchanged {内容没有变化} card_changed {卡片在复核或修订期间被编辑过} other {修订后的卡片不完整}}）。",
+  "explore.phase.checking_support": "核对引用支持度",
+  "explore.activity.cite_support_starting": "准备引用支持度核对",
+  "explore.activity.checking_cite_support": "正在核对引用支持度（{done}/{total} 处）",
+  "explore.activity.cite_support_reporting": "撰写引用支持度报告"
 }

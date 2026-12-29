@@ -12,6 +12,7 @@ __all__ = [
     "AiUseInvalid",
     "BuildDirInvalid",
     "BuildRunning",
+    "CiteSupportAlreadyRunning",
     "ExternalReviewInWorkspace",
     "ExternalReviewRemote",
     "FigureInputsInvalid",
@@ -240,6 +241,12 @@ class ReviewAlreadyRunning(ConflictError):
     """A review job of this paper is still active (``details.job_id``, ``details.paper``)."""
 
     code = "papers.review_running"
+
+
+class CiteSupportAlreadyRunning(ConflictError):
+    """A citation support check job of this paper is still active (``details.job_id``, ``details.paper``)."""
+
+    code = "papers.cite_support_running"
 
 
 class ReviewNotFound(NotFoundError):

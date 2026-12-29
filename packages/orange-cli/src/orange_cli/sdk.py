@@ -1499,6 +1499,26 @@ class OrangeClient:
         )
         return self._post(f"/workspaces/{_seg(ws)}/papers:review-external", body, timeout=IMPORT_TIMEOUT)
 
+    # --- citation support check (docs/dev/WRITING.md part 5) ----------------------------------------
+    def get_cite_support(self, ws: str, pid: str, *, refresh: bool = False) -> dict[str, Any]:
+        """``GET …/papers/{pid}/cite-support`` → ``{report, markdown, fresh, estimate}``."""
+        return self._get(
+            f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/cite-support", refresh=refresh or None
+        )
+
+    def start_cite_support(
+        self,
+        ws: str,
+        pid: str,
+        *,
+        budget: float | None = None,
+        models: dict[str, Any] | None = None,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        """``POST …/papers/{pid}/cite-support`` → the ``cite_support`` job (202)."""
+        body = _drop_none({"budget": budget, "models": models or None, "refresh": refresh})
+        return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/cite-support", body)
+
     def mark_run(
         self, ws: str, rid: str, mark: str, *, reason: str | None = None, revision: int | None = None
     ) -> dict[str, Any]:

@@ -15,6 +15,7 @@ import type {
   AppConfigPatch,
   CacheLocationKind,
   CheckRetractionsRequest,
+  CiteSupportPaperRequest,
   ConfigPatch,
   ConfirmScriptsRequest,
   KeepSkillRequest,
@@ -435,6 +436,14 @@ export const usePaperReview = (ws: WorkspaceId, pid: string, round: number, enab
   return useQuery({ queryKey: qk.paperPart(ws, pid, 'review', round), queryFn: () => client.getPaperReview(ws, pid, round), enabled });
 };
 
+export const usePaperCiteSupport = (ws: WorkspaceId, pid: string, refresh = false) => {
+  const client = useClient();
+  return useQuery({
+    queryKey: qk.paperPart(ws, pid, 'cite-support', refresh ? 'refresh' : 'cached'),
+    queryFn: () => client.getPaperCiteSupport(ws, pid, refresh ? { refresh: true } : undefined),
+  });
+};
+
 /** After any paper mutation: the paper pages and the summary (jobs when one was started). */
 function usePaperSettled(ws: WorkspaceId) {
   const qc = useQueryClient();
@@ -505,6 +514,17 @@ export const useStartPaperReview = (ws: WorkspaceId, pid: string) => {
   const settled = usePaperSettled(ws);
   return useMutation({
     mutationFn: (body: ReviewPaperRequest) => client.startPaperReview(ws, pid, body),
+    onSuccess: (job) => qc.setQueryData(qk.job(ws, job.id), job),
+    onSettled: () => settled(true),
+  });
+};
+
+export const useStartPaperCiteSupport = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  const settled = usePaperSettled(ws);
+  return useMutation({
+    mutationFn: (body: CiteSupportPaperRequest) => client.startPaperCiteSupport(ws, pid, body),
     onSuccess: (job) => qc.setQueryData(qk.job(ws, job.id), job),
     onSettled: () => settled(true),
   });

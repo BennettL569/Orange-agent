@@ -260,6 +260,13 @@
       "event_type": "paper.cite_checked"
     },
     {
+      "path": "events/paper.cite_support_checked.schema.json",
+      "title": "Orange event paper.cite_support_checked",
+      "model": "orange_core.papers.event_payloads.PaperCiteSupportCheckedData",
+      "version": "envelope v1",
+      "event_type": "paper.cite_support_checked"
+    },
+    {
       "path": "events/paper.created.schema.json",
       "title": "Orange event paper.created",
       "model": "orange_core.papers.event_payloads.PaperCreatedData",
@@ -624,6 +631,18 @@
       "path": "papers/citation-review.schema.json",
       "title": "Orange citation reviewer output (strict JSON, prompt citation_reviewer.review)",
       "model": "orange_core.papers.review_schemas.CitationReviewDraft",
+      "version": "prompt version 1"
+    },
+    {
+      "path": "papers/cite-support-report.schema.json",
+      "title": "Orange citation support report (papers/<ID>/cite-support/report.json)",
+      "model": "orange_core.papers.cite_support_schemas.CiteSupportReport",
+      "version": "schema_version 1"
+    },
+    {
+      "path": "papers/cite-support-verdict.schema.json",
+      "title": "Orange citation support verdict (strict JSON, prompt citation_reviewer.support)",
+      "model": "orange_core.papers.cite_support_schemas.SupportDraft",
       "version": "prompt version 1"
     },
     {

@@ -30,6 +30,7 @@
   "errors.papers.outline_not_pending": "没有等待确认的大纲。",
   "errors.papers.writing_step_failed": "写作任务中的一次模型调用重试后仍然失败。请检查模型设置，然后继续这个任务。",
   "errors.papers.review_running": "论文 {paper} 的自查任务还没有结束（{job_id}）。请继续跟进，或者先让它继续或取消它，再启动新的任务。",
+  "errors.papers.cite_support_running": "论文 {paper} 的引用支持度核对任务还没有结束（{job_id}）。请继续跟进，或者先让它继续或取消它，再启动新的任务。",
   "errors.papers.review_not_found": "没有第 {round} 轮自查（orange paper reviews 会列出所有轮次）。",
   "errors.papers.review_item_not_found": "{item} 不是第 {round} 轮自查中未解决的阻断意见。",
   "errors.papers.review_nothing_to_accept": "第 {round} 轮自查没有需要接受的阻断意见。",

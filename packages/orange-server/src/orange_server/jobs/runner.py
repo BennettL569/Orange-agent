@@ -362,6 +362,10 @@ async def start_job(
         # an unknown paper, or one that cannot be reviewed now (no sections yet, submittable, cancelled,
         # archived), is refused before a job exists (404 / 409)
         await run_in_threadpool(lambda: ows.papers.check_reviewable(clean["paper_id"]))
+    if job_kind is JobKind.CITE_SUPPORT:
+        # an unknown, cancelled or archived paper, or a linked cite-support/ folder, is refused before
+        # a job exists (404 / 409 / 422)
+        await run_in_threadpool(lambda: ows.papers.check_cite_support(clean["paper_id"]))
     actor = actor or Actor.user("api")
     host.watch_workspace(ows.workspace)
     async with host.start_lock(ows.id):

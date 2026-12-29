@@ -24,7 +24,7 @@ from typing import Any
 
 from orange_core.runtime_api import AgentCall
 
-__all__ = ["DEMO_REVISION_MARK", "demo_review_handlers"]
+__all__ = ["DEMO_REVISION_MARK", "demo_review_handlers", "demo_support"]
 
 DEMO_TAG = "[DEMO]"
 #: The sentence the DEMO reviser adds; the DEMO methods reviewer is satisfied once it is in the text.
@@ -156,10 +156,128 @@ def _revise(call: AgentCall[Any]) -> dict[str, Any]:
     return {"body": body, "responses": responses, "notes": []}
 
 
+_SUPPORT_STOP = frozenset(
+    "a an and are as at be been being by can could did do does for from had has have in into is it "
+    "its may might of on or our paper show showed shows study that the their them these they this "
+    "to was we were which while with work".split()
+)
+_NEG_EN_RE = re.compile(
+    r"\b(?:no|not|never|none|neither|nor|cannot|can't|won't|didn't|doesn't|don't|failed|fails|"
+    r"without|unable|worse|inferior|contradicts?|refutes?|lacks?)\b",
+    re.IGNORECASE,
+)
+_NEG_ZH_RE = re.compile(r"(?:没有|未能|不能|无法|并未|并不|不是|不会|不再|不|无|反而|更差|低于)")
+_PASSAGE_HEAD_RE = re.compile(r"^\[(P\d+)\]\s*$", re.MULTILINE)
+_LATIN_TOKEN_RE = re.compile(r"[a-z0-9]+(?:\.[0-9]+)?")
+_CJK_RUN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]+")
+
+
+def _content_words(text: str) -> set[str]:
+    clean = re.sub(r"\[@[^\]\n]*\]", " ", text).casefold()
+    words: set[str] = set()
+    for token in _LATIN_TOKEN_RE.findall(clean):
+        if token.isdigit() or "." in token:
+            words.add(token)
+        elif len(token) >= 3 and token not in _SUPPORT_STOP:
+            words.add(token)
+    for run in _CJK_RUN_RE.findall(clean):
+        if len(run) == 1:
+            words.add(run)
+        else:
+            words.update(run[i : i + 2] for i in range(len(run) - 1))
+    return words
+
+
+def _is_negated(text: str) -> bool:
+    clean = re.sub(r"\[@[^\]\n]*\]", " ", text)
+    return bool(_NEG_EN_RE.search(clean) or _NEG_ZH_RE.search(clean))
+
+
+def _parse_passages(block: str) -> list[tuple[str, str]]:
+    matches = list(_PASSAGE_HEAD_RE.finditer(block))
+    if not matches:
+        return [("P1", block.strip())] if block.strip() else []
+    out: list[tuple[str, str]] = []
+    for idx, m in enumerate(matches):
+        start = m.end()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(block)
+        body = block[start:end].strip()
+        if body:
+            out.append((m.group(1), body))
+    return out
+
+
+def _passage_sentences(text: str) -> list[str]:
+    parts = [p.strip() for p in re.split(r"(?<=[.!?。！？])\s+|\n+", text) if p.strip()]
+    return parts or ([text.strip()] if text.strip() else [])
+
+
+def _usable_quote(sentence: str, full_passage: str) -> str:
+    stripped = "".join(sentence.split()).strip("\"'“”‘’.…")
+    cjk = sum(1 for ch in stripped if "\u3400" <= ch <= "\u9fff")
+    need = 6 if cjk * 2 > len(stripped) else 12
+    if len(stripped) >= need:
+        return sentence[:500]
+    return full_passage[:500]
+
+
+def demo_support(call: AgentCall[Any]) -> dict[str, Any]:
+    """Deterministic DEMO stand-in for ``citation_reviewer.support`` (prompt text only)."""
+    zh = _zh(call)
+    sentence = _block(call.instructions, "sentence")
+    passages = _parse_passages(_block(call.instructions, "passages"))
+    sent_words = _content_words(sentence)
+    best: tuple[int, str, str, str] | None = None  # (overlap, pid, sent, passage_text)
+    for pid, body in passages:
+        for cand in _passage_sentences(body):
+            overlap = len(sent_words & _content_words(cand))
+            if best is None or overlap > best[0]:
+                best = (overlap, pid, cand, body)
+    threshold = 1 if len(sent_words) <= 2 else 2
+    if best is None or best[0] < threshold:
+        return {
+            "verdict": "not_found",
+            "passage": None,
+            "quote": "",
+            "explanation": f"{DEMO_TAG} "
+            + (
+                "离线演示：检索到的段落与该句重合很少，未能判定。"
+                if zh
+                else "Offline demo: retrieved passages share too few content words with the sentence."
+            ),
+        }
+    _overlap, pid, cand, body = best
+    quote = _usable_quote(cand, body)
+    if _is_negated(sentence) != _is_negated(cand):
+        return {
+            "verdict": "contradicted",
+            "passage": pid,
+            "quote": quote,
+            "explanation": f"{DEMO_TAG} "
+            + (
+                "离线演示：段落与引文句的肯定/否定极性相反。"
+                if zh
+                else "Offline demo: the passage and citing sentence have opposite polarity."
+            ),
+        }
+    return {
+        "verdict": "supported",
+        "passage": pid,
+        "quote": quote,
+        "explanation": f"{DEMO_TAG} "
+        + (
+            "离线演示：段落与引文句共享关键内容词。"
+            if zh
+            else "Offline demo: the passage shares content words with the citing sentence."
+        ),
+    }
+
+
 def demo_review_handlers() -> dict[str, Callable[[AgentCall[Any]], Any]]:
     """Prompt id → DEMO handler of the review roles."""
     return {
         "methods_reviewer.review": _methods,
         "citation_reviewer.review": _citations,
+        "citation_reviewer.support": demo_support,
         "section_writer.revise": _revise,
     }

@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/papers/cite-support-verdict.schema.json",
+  "$comment": "Generated from orange_core.papers.cite_support_schemas.SupportDraft by scripts/export_schemas.py (prompt version 1). Do not edit by hand.",
+  "description": "Structured verdict of ``citation_reviewer.support`` for one ``(sentence, cited work)`` pair.",
+  "properties": {
+    "verdict": {
+      "description": "supported: passages support the claim about this work; partly_supported: weaker, narrower, hedged, or only part of the claim is supported; contradicted: passages state something incompatible (never use for silence); not_found: passages do not settle the claim",
+      "enum": [
+        "supported",
+        "partly_supported",
+        "contradicted",
+        "not_found"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    },
+    "passage": {
+      "anyOf": [
+        {
+          "maxLength": 16,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Id of the passage containing the quote (e.g. P2), or null/empty for not_found",
+      "title": "Passage"
+    },
+    "quote": {
+      "default": "",
+      "description": "Exact words of one sent passage, character for character in its own language; empty for not_found",
+      "maxLength": 600,
+      "title": "Quote",
+      "type": "string"
+    },
+    "explanation": {
+      "description": "Brief explanation of why the passages support, partly support, contradict or do not settle the claim about this work",
+      "maxLength": 800,
+      "minLength": 1,
+      "title": "Explanation",
+      "type": "string"
+    }
+  },
+  "required": [
+    "verdict",
+    "explanation"
+  ],
+  "title": "Orange citation support verdict (strict JSON, prompt citation_reviewer.support)",
+  "type": "object"
+}

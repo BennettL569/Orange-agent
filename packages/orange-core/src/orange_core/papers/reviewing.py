@@ -43,6 +43,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -137,7 +138,9 @@ REVIEW_ACTIVITY_KEYS: tuple[str, ...] = (
 # ============================================================================================
 
 
-def _family_rule(s: ExploreServices, paper_id: str) -> dict[str, list[str]]:
+def _family_rule(
+    s: ExploreServices, paper_id: str, roles: Sequence[str] = REVIEW_ROLES
+) -> dict[str, list[str]]:
     """The families each reviewer role must not be served by: those of the configured ``writer`` and
     ``section_writer`` and those of every model the AI-use ledger records for the paper's sections (the
     models that wrote the text under review). Refused before anything is reviewed:
@@ -167,7 +170,7 @@ def _family_rule(s: ExploreServices, paper_id: str) -> dict[str, list[str]]:
         if plan.primary is not None and s.family_of(plan.primary):
             avoid.add(str(s.family_of(plan.primary)))
     out: dict[str, list[str]] = {}
-    for role in REVIEW_ROLES:
+    for role in roles:
         plan = s.route(role)
         # raises FamilyConflict for a writer of the same family, or the same model
         issues = check_constraints(
@@ -460,7 +463,7 @@ def _r_inputs(s: ExploreServices, st: dict[str, Any], visible: dict[str, Any]) -
     quotes = rv.QuoteIndex([line for _p, line in visible["lines"]])
     first = re.split(r"(?<=[.。!?！？])\s*", disclosure.text.strip(), maxsplit=1)[0] if expected else ""
     last = paper.last_build
-    return {
+    out: dict[str, Any] = {
         "values": value_rows,
         "runs": runs,
         "lint": {"findings": findings, "raw": raw},
@@ -479,6 +482,22 @@ def _r_inputs(s: ExploreServices, st: dict[str, Any], visible: dict[str, Any]) -
             "visible": (quotes.find(first[:120]) is not None) if expected else True,
         },
     }
+    from orange_core.papers import cite_support as cs
+    from orange_core.papers.cite_support_schemas import CiteSupportReport
+
+    cs_report_path = folder / cs.CITE_SUPPORT_DIR / cs.REPORT_JSON
+    if cs_report_path.exists() or cs_report_path.is_symlink():
+        try:
+            paper_files.check_folder(folder, folder / cs.CITE_SUPPORT_DIR, paper=paper.id)
+            raw_cs = paper_files.read_text(folder, cs_report_path, paper=paper.id)
+            CiteSupportReport.model_validate(json.loads(raw_cs))
+            fresh = cs.fresh_items(papers, paper.id, s.prompts.get(cs.PROMPT_ID).ref)
+        except Exception as exc:
+            log.warning("ignoring unreadable cite-support report for %s: %s", paper.id, exc)
+            fresh = []
+        if fresh:
+            out["cite_support"] = [item.model_dump(mode="json") for item in fresh]
+    return out
 
 
 def _context(st: dict[str, Any], inputs: dict[str, Any], visible: dict[str, Any]) -> rv.EvidenceContext:
@@ -984,7 +1003,18 @@ def _citations_block(inputs: dict[str, Any]) -> str:  # i18n: allow — prompt i
     items = inputs.get("citations") or []
     if not items:
         return "The paper cites no work."
+    support_items = [x for x in inputs.get("cite_support") or [] if isinstance(x, dict)]
+    by_citekey: dict[str, list[dict[str, Any]]] = {}
+    for sv in support_items:
+        key = str(sv.get("citekey") or "")
+        if key:
+            by_citekey.setdefault(key, []).append(sv)
     out = []
+    if support_items:
+        out.append(
+            "Note: citation-support verdicts below come from an automated check and may be wrong; "
+            '"not found" on an abstract is weak evidence.'
+        )
     for c in items[:200]:
         if not c.get("known"):
             out.append(f"[@{c['citekey']}] not in the library (unknown citekey)")
@@ -1000,6 +1030,18 @@ def _citations_block(inputs: dict[str, Any]) -> str:  # i18n: allow — prompt i
             out.append(f"  Abstract: {fence(c['abstract'], limit=1500)}")
         for ctx in c.get("contexts") or []:
             out.append(f"  Cited in {ctx.get('section') or '-'}: {fence(ctx.get('sentence'), limit=400)}")
+        for sv in by_citekey.get(c["citekey"], []):
+            basis = sv.get("basis") or "none"
+            verdict = sv.get("verdict") or "cannot_check"
+            if sv.get("weak_reason"):
+                extra = f", weak:{sv['weak_reason']}"
+            elif sv.get("reason"):
+                extra = f", reason:{sv['reason']}"
+            else:
+                extra = ""
+            detail = sv.get("quote") or sv.get("explanation") or ""
+            line = f"{verdict} ({basis}{extra}): {detail}" if detail else f"{verdict} ({basis}{extra})"
+            out.append(f"  Support check: {fence(line, limit=500)}")
     return "\n".join(out)
 
 

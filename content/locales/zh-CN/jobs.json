@@ -17,6 +17,7 @@
   "jobs.criterion.sections_written": "每个请求的章节都已存在",
   "jobs.criterion.build_attempted": "已尝试编译论文",
   "jobs.criterion.review_round_recorded": "已记录本任务的一轮审稿",
+  "jobs.criterion.cite_support_recorded": "已记录本任务的引用支持度核对报告",
   "jobs.criterion.drafts_completed": "每个卡片草稿都已补全（或在等你回答、因预算用完而停止、或已被确认）",
   "jobs.criterion.venues_assessed": "每个可评估研究点的每个目标都得到了结论（该研究点预算用完的除外）",
   "jobs.receipt.title": "验收检查",

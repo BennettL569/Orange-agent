@@ -193,6 +193,8 @@ const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   listPaperReviews: (c) => c.listPaperReviews('w1', 'W0001'),
   getPaperReview: (c) => c.getPaperReview('w1', 'W0001', 'latest'),
   acceptPaperReview: (c) => c.acceptPaperReview('w1', 'W0001', { reason: 'checked' }),
+  getPaperCiteSupport: (c) => c.getPaperCiteSupport('w1', 'W0001'),
+  startPaperCiteSupport: (c) => c.startPaperCiteSupport('w1', 'W0001', { refresh: false }),
   getPaperValues: (c) => c.getPaperValues('w1', 'W0001'),
   writePaperValues: (c) => c.writePaperValues('w1', 'W0001'),
   getExternalReviewPlan: (c) => c.getExternalReviewPlan('w1'),

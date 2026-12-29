@@ -69,5 +69,7 @@
   "errors.cli.self.not_installable": "版本 {version} 没有安装文件（SHA256SUMS 和 install.sh），Orange 无法自行安装它。请手动安装：{command}",
   "errors.cli.provider.price_invalid": "请同时填写 --input 和 --output，价格须为非负有限数。如要清除价格，请单独用 --clear。",
   "errors.cli.provider.multiplier_invalid": "价格倍率必须在 0 到 1000 之间。",
-  "errors.cli.provider.edit_empty": "请指定要修改的设置。可运行 orange provider edit --help 查看选项。"
+  "errors.cli.provider.edit_empty": "请指定要修改的设置。可运行 orange provider edit --help 查看选项。",
+  "errors.cli.paper.cite_support.one_mode": "--estimate 和 --show 不能同时使用。",
+  "errors.cli.paper.cite_support.confirm_required": "启动这项引用支持度检查需要确认（传入 --yes 可在不询问的情况下直接启动）。"
 }

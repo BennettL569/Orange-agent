@@ -217,6 +217,8 @@ export interface JobProgressSnapshot {
   paper_id?: string | null;
   sections_total?: number;
   sections_done?: number;
+  pairs_total?: number;
+  pairs_done?: number;
   review_round?: number | null;
   open_blockers?: number;
   /** Explore job: ``[points] verify_mode`` captured for the running attempt. */
@@ -988,6 +990,25 @@ export interface PaperCiteCheckedData {
   [key: string]: unknown;
 }
 
+/** ``data`` of ``paper.cite_support_checked``. */
+export interface PaperCiteSupportCheckedData {
+  job_id?: string | null;
+  path: string;
+  sha256: string;
+  pairs?: number;
+  supported?: number;
+  partly_supported?: number;
+  contradicted?: number;
+  not_found?: number;
+  cannot_check?: number;
+  weak?: number;
+  lowered?: number;
+  calls?: number;
+  cached?: number;
+  skipped?: number;
+  [key: string]: unknown;
+}
+
 /** ``data`` of ``paper.created``. */
 export interface PaperCreatedData {
   title?: string;
@@ -1440,9 +1461,9 @@ export interface ReportGeneratedData {
   sha256: string;
   job_id: string;
   points?: number;
-  /** ``explore`` / ``write`` / ``review``. */
+  /** ``explore`` / ``write`` / ``review`` / ``cite_support``. */
   kind?: string;
-  /** Only writing / review reports carry it. */
+  /** Only writing / review / cite_support reports carry it. */
   paper_id?: string | null;
   [key: string]: unknown;
 }
@@ -1612,6 +1633,7 @@ export interface EventDataByType {
   'paper.ai_use_recorded': PaperAiUseRecordedData;
   'paper.built': PaperBuiltData;
   'paper.cite_checked': PaperCiteCheckedData;
+  'paper.cite_support_checked': PaperCiteSupportCheckedData;
   'paper.created': PaperCreatedData;
   'paper.linted': PaperLintedData;
   'paper.outline_confirmed': PaperOutlineConfirmedData;
@@ -1697,6 +1719,7 @@ export const EVENT_TYPES = [
   'paper.ai_use_recorded',
   'paper.built',
   'paper.cite_checked',
+  'paper.cite_support_checked',
   'paper.created',
   'paper.linted',
   'paper.outline_confirmed',

@@ -21,7 +21,7 @@ import os
 import shutil
 import sys
 import tempfile
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -39,6 +39,7 @@ def _runners() -> dict[str, Callable[[Any, RunContext], Awaitable[SetResult]]]:
     from orange_evals.runners import (
         ask_or_not,
         citation_fake,
+        cite_support,
         novelty,
         provenance,
         provenance_review,
@@ -55,18 +56,41 @@ def _runners() -> dict[str, Callable[[Any, RunContext], Awaitable[SetResult]]]:
         "provenance": provenance.run,
         "provenance-review": provenance_review.run,
         "venue-tier": venue_tier.run,
+        "cite-support": cite_support.run,
     }
 
 
 RUNNERS = SET_NAMES
+#: Sets skipped when ``all`` is run with ``--runtime real`` (must be named explicitly to avoid extra
+#: paid calls on scheduled workflows). ``demo`` and ``replay`` run them normally.
+SKIP_IN_ALL_REAL = frozenset({"cite-support"})
 
 
-async def run_sets(names: Sequence[str], ctx: RunContext, *, version: str = "v0") -> list[SetResult]:
+async def run_sets(
+    names: Sequence[str],
+    ctx: RunContext,
+    *,
+    version: str = "v0",
+    explicit: Collection[str] | None = None,
+) -> list[SetResult]:
     runners = _runners()
     results = []
     for name in names:
         lit = f", literature {ctx.literature_mode}" if name in LITERATURE_SETS else ""
         ctx.log(f"== {name} (runtime {ctx.runtime}{lit})")
+        if (
+            ctx.runtime == "real"
+            and name in SKIP_IN_ALL_REAL
+            and explicit is not None
+            and name not in explicit
+        ):
+            reason = (
+                "skipped by 'all' under --runtime real (constructed baseline-only set; avoids extra "
+                f"paid calls on scheduled runs — name '{name}' explicitly to run it)"
+            )
+            results.append(SetResult(set=name, status="skipped", reason=reason, runtime=ctx.runtime))
+            ctx.log(f"   skipped: {reason}")
+            continue
         try:
             ds = load_set(name, version)
         except DatasetError as exc:
@@ -171,10 +195,12 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     names: list[str] = []
+    explicit: set[str] = set()
     for s in args.sets:
         if s == "all":
             names.extend(n for n in SET_NAMES if n not in names)
         elif s in SET_NAMES:
+            explicit.add(s)
             if s not in names:
                 names.append(s)
         else:
@@ -215,7 +241,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     started = datetime.now(UTC).replace(microsecond=0).isoformat()
     try:
-        results = asyncio.run(run_sets(names, ctx, version=args.version))
+        results = asyncio.run(run_sets(names, ctx, version=args.version, explicit=explicit))
     finally:
         if not args.keep_scratch:
             shutil.rmtree(scratch, ignore_errors=True)

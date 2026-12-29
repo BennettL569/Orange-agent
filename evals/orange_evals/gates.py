@@ -32,7 +32,7 @@ LITERATURE_SETS = frozenset({"citation-fake", "novelty-prior", "novelty-fresh"})
 
 #: Sets the plan says to record as a baseline only ("先只记录基线"): no Gate, never blocking. Their
 #: summary entry carries ``baseline_only: true`` and the report says so.
-BASELINE_ONLY_SETS = frozenset({"venue-tier"})
+BASELINE_ONLY_SETS = frozenset({"venue-tier", "cite-support"})
 
 
 @dataclass(frozen=True)

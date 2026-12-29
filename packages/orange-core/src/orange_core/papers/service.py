@@ -1259,6 +1259,22 @@ class PaperService:
         self._check_job_files(paper, REVIEWS_DIR)  # its rounds, its report, the AI use of its revisions
         return toml
 
+    def check_cite_support(self, paper_id: str) -> PaperToml:
+        """Refuse a citation support check that could not run (before a job exists): unknown paper
+        (404), cancelled or archived paper (``papers.invalid_transition``), or a linked
+        ``cite-support/``, ``reports/`` or ``ai-use.jsonl`` (``papers.file_link``)."""
+        paper = self.get(paper_id)
+        toml = self.read_toml(paper.id, sync=False)
+        if paper.status in (PaperStatus.CANCELLED, PaperStatus.ARCHIVED):
+            raise InvalidPaperTransition(
+                f"paper {paper.id} cannot run citation support check while it is {paper.status}",
+                details={"status": paper.status, "action": "cite_support", "reason": "not_allowed"},
+            )
+        from orange_core.papers.cite_support import CITE_SUPPORT_DIR
+
+        self._check_job_files(paper, CITE_SUPPORT_DIR)
+        return toml
+
     def _check_job_files(self, paper: Paper, *folders: str) -> None:
         """Refuse a job whose generated files would go through a link (``papers.file_link``): the folders
         it writes into (``reports/``, and ``reviews/`` for a review job) must be no link, wherever one

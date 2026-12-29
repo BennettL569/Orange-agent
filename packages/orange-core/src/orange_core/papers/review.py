@@ -487,6 +487,40 @@ def check_items(
     disclosure = inputs.get("disclosure") or {}
     if disclosure.get("expected_in_pdf") and not disclosure.get("visible"):
         found.append(_check("disclosure_not_visible", "blocker"))
+    cite_support = [x for x in inputs.get("cite_support") or [] if isinstance(x, Mapping)]
+    not_found_by_key: dict[str, list[Mapping[str, Any]]] = {}
+    for sv in cite_support:
+        verdict = sv.get("verdict")
+        key = str(sv.get("citekey") or "")
+        if verdict == "contradicted":
+            code = (
+                "cite_support_contradicted_abstract"
+                if sv.get("basis") == "abstract"
+                else "cite_support_contradicted"
+            )
+            src = f"src:{sv.get('file')}:{sv.get('line')}"
+            evidence = [src] + ([f"cite:{key}"] if key else [])
+            passage = str(sv.get("quote") or "")
+            found.append(
+                _check(
+                    code,
+                    "major",
+                    evidence=evidence,
+                    section=sv.get("section"),
+                    citekey=key,
+                    passage=passage,
+                )
+            )
+        elif verdict == "not_found" and sv.get("basis") == "fulltext" and not sv.get("weak_reason"):
+            if key:
+                not_found_by_key.setdefault(key, []).append(sv)
+    for key, group in not_found_by_key.items():
+        refs = [f"src:{it.get('file')}:{it.get('line')}" for it in group[:10]]
+        sections = {it.get("section") for it in group}
+        sec = next(iter(sections)) if len(sections) == 1 else None
+        found.append(
+            _check("cite_support_not_found", "minor", evidence=refs, section=sec, citekey=key, count=len(group))
+        )
     out: list[ReviewItem] = []
     for k, item in enumerate(found, start=1):
         args = dict(item["args"])

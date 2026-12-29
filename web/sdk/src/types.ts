@@ -994,6 +994,7 @@ export type JobKind =
   | 'analyze'
   | 'write'
   | 'review'
+  | 'cite_support'
   | 'rescore'
   | 'draft'
   | 'assess';
@@ -1058,6 +1059,9 @@ export interface JobProgress {
   /** Review job: the paper's latest finished round and its open blockers. */
   review_round?: number | null;
   open_blockers?: number;
+  /** Citation support job: citation pairs checked so far and total pairs. */
+  pairs_total?: number;
+  pairs_done?: number;
   /** Writing job: no TeX engine was found; no PDF was built. */
   no_tex?: boolean;
 }
@@ -2494,6 +2498,88 @@ export interface PaperLastReview {
   at?: string | null;
 }
 
+/** `Paper.last_cite_support`: summary of the latest finished citation support check. */
+export interface PaperLastCiteSupport {
+  job_id?: string | null;
+  path?: string | null;
+  sha256?: string | null;
+  pairs: number;
+  supported: number;
+  partly_supported: number;
+  contradicted: number;
+  not_found: number;
+  cannot_check: number;
+  weak: number;
+  lowered: number;
+  calls: number;
+  cached: number;
+  skipped: number;
+  at?: string | null;
+}
+
+export type CiteSupportVerdict = 'supported' | 'partly_supported' | 'contradicted' | 'not_found' | 'cannot_check';
+export type CiteSupportBasis = 'fulltext' | 'abstract';
+export type CiteSupportWeakReason = 'abstract_only' | 'cross_language';
+
+export interface CiteSupportItem {
+  id: string;
+  citekey: string;
+  title?: string | null;
+  file: string;
+  line: number;
+  section?: string | null;
+  sentence: string;
+  verdict: CiteSupportVerdict;
+  basis?: CiteSupportBasis | null;
+  quote: string;
+  explanation: string;
+  reason?: string | null;
+  weak_reason?: CiteSupportWeakReason | null;
+  proposed_verdict?: string | null;
+  model?: string | null;
+  cached: boolean;
+  key?: string | null;
+}
+
+export interface CiteSupportReport {
+  schema_version: number;
+  kind: 'citation_support_check';
+  paper_id: string;
+  job_id: string;
+  created_at: Timestamp;
+  prompt_ref: string;
+  counts: Record<CiteSupportVerdict, number>;
+  weak: number;
+  lowered: number;
+  pairs: number;
+  skipped: number;
+  calls: number;
+  cached: number;
+  items: CiteSupportItem[];
+}
+
+export interface CiteSupportEstimate {
+  pairs: number;
+  calls: number;
+  cached: number;
+  skipped: number;
+  cannot_check: Record<string, number>;
+  by_basis: { fulltext: number; abstract: number };
+}
+
+export interface CiteSupportView {
+  report: CiteSupportReport | null;
+  markdown: string | null;
+  fresh: string[];
+  estimate: CiteSupportEstimate;
+}
+
+export interface CiteSupportPaperRequest {
+  budget?: number | null;
+  models?: TaskModels | null;
+  refresh?: boolean;
+}
+
 /** A missing citation the writing job asked for, with verified candidates (nothing cited before accept). */
 export interface ReferenceCandidate {
   key: string;
@@ -2539,6 +2625,7 @@ export interface Paper {
   reference_proposals: ReferenceProposal[];
   last_build?: PaperBuildRecord | null;
   last_review?: PaperLastReview | null;
+  last_cite_support?: PaperLastCiteSupport | null;
   review_waived?: { reason?: string | null; at?: string | null } | null;
   last_lint?: { ok?: boolean; findings?: number; raw_numbers?: number; files?: number; at?: string } | null;
   last_cite_check?: { ok?: boolean; errors?: number; warnings?: number; todos?: number; cited?: number; at?: string } | null;

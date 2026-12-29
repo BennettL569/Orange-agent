@@ -19,6 +19,7 @@ import { ModelOverridesField, parseModelOverrides } from '../components/ModelOve
 import { AiUsePanel, BuildPanel, ChecksPanel, OutlinePanel, ReferencesPanel, SectionsPanel } from '../components/PaperPanels';
 import { ValuesPanel } from '../components/PaperValues';
 import { ReviewsPanel } from '../components/PaperReviews';
+import { PaperCiteSupport } from '../components/PaperCiteSupport';
 import { PaperReproPanel } from '../components/ReproPanel';
 import { useToast } from '../components/Toasts';
 import { Badge, Dialog, EmptyState, ErrorState, Loading, Section, TONE_CLASSES, useErrorText } from '../components/ui';
@@ -39,6 +40,14 @@ function usePaperJob(ws: WorkspaceId, pid: string): Job | undefined {
     .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
 }
 
+/** The newest citation-support check job of the paper (`params.paper_id`). */
+function useCiteSupportJob(ws: WorkspaceId, pid: string): Job | undefined {
+  const jobs = useJobs(ws);
+  return [...(jobs.data ?? [])]
+    .filter((j) => j.kind === 'cite_support' && j.params?.paper_id === pid)
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+}
+
 /**
  * One paper project (docs/dev/WRITING.md): status and timeline, the outline, the sections, the safe
  * build, the checks, proposed references, the AI-use ledger, the self-check rounds and the
@@ -49,6 +58,7 @@ export function PaperDetailPage() {
   const { t } = useT();
   const paper = usePaper(ws, pid);
   const job = usePaperJob(ws, paper.data?.id ?? pid);
+  const citeSupportJob = useCiteSupportJob(ws, paper.data?.id ?? pid);
   const gates = usePaperGates(ws, paper.data?.id ?? pid, paper.isSuccess && !paper.data.toml_error);
   usePageTitle(paper.data ? `${paper.data.id} ${paper.data.title}` : pid, ws);
 
@@ -76,6 +86,7 @@ export function PaperDetailPage() {
           <ChecksPanel ws={ws} paper={p} />
           <ValuesPanel ws={ws} paper={p} />
           <ReviewsPanel ws={ws} paper={p} jobActive={jobActive} gates={gates.data} />
+          <PaperCiteSupport ws={ws} paper={p} job={citeSupportJob} />
         </div>
         <div className="grid min-w-0 grid-cols-1 content-start gap-5 lg:col-span-2">
           <Checklist ws={ws} paper={p} gates={gates.data} gatesError={gates.error} loading={gates.isPending && gates.fetchStatus !== 'idle'} />

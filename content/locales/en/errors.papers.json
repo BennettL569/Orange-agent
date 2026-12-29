@@ -30,6 +30,7 @@
   "errors.papers.outline_not_pending": "No outline is waiting for confirmation.",
   "errors.papers.writing_step_failed": "A model call of the writing job failed after its retries. Check the model settings and resume the job.",
   "errors.papers.review_running": "A review job of paper {paper} is still active ({job_id}). Follow it, or resume or cancel it, before starting another.",
+  "errors.papers.cite_support_running": "A citation support check of paper {paper} is still active ({job_id}). Follow it, or resume or cancel it, before starting another.",
   "errors.papers.review_not_found": "Review round {round} does not exist (orange paper reviews lists the rounds).",
   "errors.papers.review_item_not_found": "{item} is not an open blocker of review round {round}.",
   "errors.papers.review_nothing_to_accept": "Review round {round} has no open blocker to accept.",

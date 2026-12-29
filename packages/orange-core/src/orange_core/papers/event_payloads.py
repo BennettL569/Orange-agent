@@ -16,6 +16,7 @@ __all__ = [
     "PaperAiUseRecordedData",
     "PaperBuiltData",
     "PaperCiteCheckedData",
+    "PaperCiteSupportCheckedData",
     "PaperCreatedData",
     "PaperLintedData",
     "PaperOutlineConfirmedData",
@@ -174,6 +175,27 @@ class PaperCiteCheckedData(BaseModel):
     cited: int = 0
 
 
+class PaperCiteSupportCheckedData(BaseModel):
+    """``data`` of ``paper.cite_support_checked``."""
+
+    model_config = _CONFIG
+
+    job_id: str | None = None
+    path: str
+    sha256: str
+    pairs: int = 0
+    supported: int = 0
+    partly_supported: int = 0
+    contradicted: int = 0
+    not_found: int = 0
+    cannot_check: int = 0
+    weak: int = 0
+    lowered: int = 0
+    calls: int = 0
+    cached: int = 0
+    skipped: int = 0
+
+
 class PaperReviewStartedData(BaseModel):
     """``data`` of ``paper.review_started``."""
 
@@ -311,6 +333,7 @@ def register_payloads() -> None:
     register_payload(ev.PAPER_BUILT, PaperBuiltData)
     register_payload(ev.PAPER_LINTED, PaperLintedData)
     register_payload(ev.PAPER_CITE_CHECKED, PaperCiteCheckedData)
+    register_payload(ev.PAPER_CITE_SUPPORT_CHECKED, PaperCiteSupportCheckedData)
     register_payload(ev.PAPER_REVIEW_STARTED, PaperReviewStartedData)
     register_payload(ev.PAPER_REVIEWED, PaperReviewedData)
     register_payload(ev.PAPER_REVIEW_ACCEPTED, PaperReviewAcceptedData)
