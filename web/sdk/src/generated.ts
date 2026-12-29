@@ -1266,6 +1266,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{ws}/papers/{pid}/word": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Paper Word Report */
+        get: operations["paper_word_report_api_workspaces__ws__papers__pid__word_get"];
+        put?: never;
+        /**
+         * Paper Export Word
+         * @description Export one way to Word; a gate or pandoc failure is a result, not an HTTP error.
+         */
+        post: operations["paper_export_word_api_workspaces__ws__papers__pid__word_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/papers/{pid}/word/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Paper Word File */
+        get: operations["paper_word_file_api_workspaces__ws__papers__pid__word_file_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{ws}/papers/{pid}/gates": {
         parameters: {
             query?: never;
@@ -4452,6 +4490,18 @@ export interface components {
             /** Core Version */
             core_version: string;
         };
+        /** WordRequest */
+        WordRequest: {
+            /** Csl */
+            csl?: string | null;
+            /** Reference Doc */
+            reference_doc?: string | null;
+            /**
+             * Timeout S
+             * @default 120
+             */
+            timeout_s?: number;
+        };
         /** WriteRequest */
         WriteRequest: {
             /**
@@ -7257,6 +7307,113 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    paper_word_report_api_workspaces__ws__papers__pid__word_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    paper_export_word_api_workspaces__ws__papers__pid__word_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WordRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    paper_word_file_api_workspaces__ws__papers__pid__word_file_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

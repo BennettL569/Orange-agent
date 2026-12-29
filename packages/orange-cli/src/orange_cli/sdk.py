@@ -1361,6 +1361,21 @@ class OrangeClient:
         body = {"engine": engine, "timeout_s": timeout_s}
         return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/build", body, timeout=float(timeout_s) + 120.0)
 
+    def export_paper_word(
+        self,
+        ws: str,
+        pid: str,
+        *,
+        csl: str | None = None,
+        reference_doc: str | None = None,
+        timeout_s: int = 120,
+    ) -> dict[str, Any]:
+        """Synchronous one-way Word export; waits ``timeout_s`` plus a preparation margin."""
+        body = _drop_none({"csl": csl, "reference_doc": reference_doc, "timeout_s": timeout_s})
+        return self._post(
+            f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/word", body, timeout=float(timeout_s) + 120.0
+        )
+
     def paper_gates(self, ws: str, pid: str) -> list[dict[str, Any]]:
         return unwrap_items(self._get(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/gates"))
 

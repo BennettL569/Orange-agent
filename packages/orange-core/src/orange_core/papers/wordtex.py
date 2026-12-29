@@ -1,0 +1,997 @@
+r"""Pure LaTeX preparation for the one-way Word export.
+
+The PDF template and its TeX macros are deliberately not given to pandoc. Orange renders the same
+document order with a small article template, expands the checked inputs, and rewrites constructs
+whose meaning pandoc would otherwise lose. A replacement that changes the number of line breaks also
+splices ``WordSource.line_map``, so a flat line still maps to the checked workspace source. Rewrites
+edit the start and the end of a construct and leave its contents in place, so that they nest.
+"""
+
+from __future__ import annotations
+
+import itertools
+import re
+from dataclasses import dataclass
+
+from orange_core.i18n import t
+from orange_core.papers.build import BuildIssue, Prepared, render_main
+from orange_core.papers.cite import convert_citations
+from orange_core.papers.texscan import code_view, control_words, read_group, skip_space, strip_comments
+
+__all__ = ["WORD_TEMPLATE", "WordFigure", "WordSource", "flatten"]
+
+WORD_TEMPLATE = r"""\documentclass{article}
+@@ORANGE_HEADER@@
+\title{@@ORANGE_TITLE@@}
+\author{@@ORANGE_AUTHORS@@}
+\begin{document}
+\maketitle
+@@ORANGE_ABSTRACT@@
+@@ORANGE_KEYWORDS@@
+@@ORANGE_BODY@@
+@@ORANGE_BACKMATTER@@
+\end{document}
+"""
+
+_FLOATS = frozenset({"figure", "figure*", "table", "table*", "wrapfigure", "wraptable"})
+_SUBFLOATS = frozenset({"subfigure", "subfigure*", "subtable", "subtable*"})
+_ALGORITHMS = frozenset({"algorithm", "algorithm*"})
+_MATH_ENVS = frozenset({"equation", "align", "gather", "multline", "flalign", "alignat", "eqnarray"})
+_UNSUPPORTED = frozenset(
+    {
+        "algorithm",
+        "algorithm*",
+        "algorithmic",
+        "algorithmic*",
+        "tikzpicture",
+        "tikzpicture*",
+        "lstlisting",
+        "lstlisting*",
+        "minted",
+        "minted*",
+        "picture",
+        "picture*",
+        "pspicture",
+        "pspicture*",
+        "pgfpicture",
+        "axis",
+        "semilogxaxis",
+        "semilogyaxis",
+        "loglogaxis",
+        "circuitikz",
+        "forest",
+    }
+)
+_REF_COMMANDS = frozenset({"ref", "eqref", "autoref", "cref", "Cref", "nameref", "pageref"})
+_LABEL_RE = re.compile(r"^[^{}\\%#\s]+$")
+_SIZED_ENVS = frozenset({"subfigure", "subfigure*", "subtable", "subtable*", "minipage"})
+_COLUMN_LEFT = "l"
+_COLUMN_RIGHT = "r"
+_COLUMN_PARAGRAPH = "p"
+
+
+@dataclass
+class WordFigure:
+    n: int
+    path: str
+    file: str
+    source_file: str | None
+    source_line: int | None
+
+
+@dataclass
+class WordSource:
+    tex: str
+    line_map: list[tuple[str | None, int | None]]
+    figures: list[WordFigure]
+    issues: list[BuildIssue]
+    counts: dict[str, int]
+
+
+@dataclass
+class _Line:
+    text: str
+    file: str | None
+    line: int | None
+
+
+@dataclass
+class _Env:
+    name: str
+    start: int
+    body_start: int
+    body_end: int
+    end: int
+    name_start: int
+    name_end: int
+
+
+@dataclass
+class _Target:
+    kind: str
+    number: str
+    title: str
+
+
+@dataclass
+class _Theorem:
+    title: str
+    numbered: bool
+    counter: str
+
+
+def _apply(
+    text: str, ops: list[tuple[int, int, str]], line_map: list[tuple[str | None, int | None]] | None = None
+) -> str:
+    """Apply non-overlapping replacements (at a nested start, the outermost span wins) and keep
+    ``line_map`` in step with the line breaks they add or remove."""
+    chosen: list[tuple[int, int, str]] = []
+    cursor = -1
+    for start, end, replacement in sorted(ops, key=lambda op: (op[0], -op[1])):
+        if start < cursor:
+            continue
+        chosen.append((start, end, replacement))
+        cursor = end
+    for start, end, replacement in reversed(chosen):
+        if line_map is not None:
+            before, after = text.count("\n", start, end), replacement.count("\n")
+            if before != after:
+                index = text.count("\n", 0, start)
+                old = line_map[index + 1 : index + 1 + before]
+                last = old[-1] if old else line_map[min(index, len(line_map) - 1)]
+                line_map[index + 1 : index + 1 + before] = old[:after] + [last] * (after - len(old))
+        text = text[:start] + replacement + text[end:]
+    return text
+
+
+def _display_math(text: str) -> list[tuple[int, int, int, int]]:
+    r"""``(start, body_start, body_end, end)`` of every ``\[ \]``, ``$$ $$`` and ``displaymath``."""
+    code = code_view(text)
+    out: list[tuple[int, int, int, int]] = []
+    opened: tuple[str, int] | None = None
+    i = 0
+    while i < len(code):
+        if code.startswith("\\\\", i) or code.startswith("\\$", i):
+            i += 2
+            continue
+        token = next(
+            (x for x in ("\\[", "\\]", "$$", "\\begin{displaymath}", "\\end{displaymath}") if code.startswith(x, i)),
+            None,
+        )
+        if token is None:
+            i += 1
+            continue
+        if opened is None and token in ("\\[", "$$", "\\begin{displaymath}"):
+            closer = {"\\[": "\\]", "$$": "$$"}.get(token, "\\end{displaymath}")
+            opened = (closer, i)
+        elif opened is not None and token == opened[0]:
+            width = 2 if token in ("\\]", "$$") else len("\\begin{displaymath}")
+            out.append((opened[1], opened[1] + width, i, i + len(token)))
+            opened = None
+        i += len(token)
+    return out
+
+
+def _environments(text: str) -> list[_Env]:
+    code = code_view(text)
+    stack: list[tuple[str, int, int, int, int]] = []
+    out: list[_Env] = []
+    for offset, name in control_words(code):
+        if code[offset] != "\\" or name not in ("begin", "end"):
+            continue
+        i = skip_space(code, offset + 1 + len(name))
+        group = read_group(code, i)
+        if group is None:
+            continue
+        env = group[0].strip()
+        if name == "begin":
+            stack.append((env, offset, group[1], i + 1, group[1] - 1))
+            continue
+        found = next((n for n in range(len(stack) - 1, -1, -1) if stack[n][0] == env), None)
+        if found is None:
+            continue
+        env_name, start, body_start, name_start, name_end = stack.pop(found)
+        del stack[found:]
+        out.append(_Env(env_name, start, body_start, offset, group[1], name_start, name_end))
+    return sorted(out, key=lambda e: (e.start, -e.body_end))
+
+
+def _optional(text: str, i: int, opener: str = "[") -> tuple[str, int] | None:
+    i = skip_space(text, i)
+    return read_group(text, i, opener)
+
+
+def _labels(text: str, start: int = 0, end: int | None = None) -> list[tuple[str, int, int]]:
+    end = len(text) if end is None else end
+    part = text[start:end]
+    code = code_view(part)
+    out: list[tuple[str, int, int]] = []
+    for offset, name in control_words(code):
+        if name != "label" or code[offset] != "\\":
+            continue
+        i = skip_space(code, offset + 6)
+        group = read_group(code, i)
+        if group is not None:
+            out.append((group[0].strip(), start + offset, start + group[1]))
+    return out
+
+
+def _commands(text: str, names: frozenset[str]) -> list[tuple[int, str]]:
+    code = code_view(text)
+    return [
+        (offset, name)
+        for offset, name in control_words(code)
+        if name in names and code[offset] == "\\"
+    ]
+
+
+def _following_label(text: str, i: int) -> list[tuple[str, int, int]]:
+    i = skip_space(text, i)
+    if not text.startswith("\\label", i):
+        return []
+    group = read_group(text, skip_space(text, i + 6))
+    return [] if group is None else [(group[0].strip(), i, group[1])]
+
+
+def _input_lines(prepared: Prepared, main: str) -> list[_Line]:
+    sources = prepared.sources
+
+    def expand(text: str, rel: str | None, depth: int, stack: tuple[str, ...]) -> list[_Line]:
+        origin_file = f"{prepared.rel_dir}/{rel}" if rel else None
+        result: list[_Line] = []
+        for line_number, line in enumerate(text.splitlines(keepends=True), start=1):
+            spans: list[tuple[int, int, str]] = []
+            code = code_view(line)
+            for offset, name in control_words(code):
+                if name not in ("input", "include") or code[offset] != "\\":
+                    continue
+                i = skip_space(code, offset + 1 + len(name))
+                group = read_group(code, i)
+                if group is None:
+                    continue
+                target = group[0].strip()
+                candidate = target if target.endswith(".tex") else target + ".tex"
+                if candidate in sources and depth < 8 and candidate not in stack:
+                    spans.append((offset, group[1], candidate))
+            if not spans:
+                result.append(_Line(line, origin_file, line_number if rel else None))
+                continue
+            current = _Line("", origin_file, line_number if rel else None)
+            merged = [current]
+            last = 0
+            for start, end, candidate in spans:
+                current.text += line[last:start]
+                children = expand(strip_comments(sources[candidate]), candidate, depth + 1, (*stack, candidate))
+                for child in children:
+                    if not current.text:
+                        current.file, current.line = child.file, child.line
+                    current.text += child.text
+                    if child.text.endswith("\n"):
+                        current = _Line("", origin_file, line_number if rel else None)
+                        merged.append(current)
+                last = end
+            current.text += line[last:]
+            result.extend(merged)
+        return result
+
+    return expand(main, None, 0, ())
+
+
+def _disclosure_body(prepared: Prepared) -> str:
+    text = prepared.disclosure.tex
+    for offset, name in control_words(text):
+        if name != "newcommand":
+            continue
+        i = skip_space(text, offset + len(name) + 1)
+        if i < len(text) and text[i] == "*":
+            i = skip_space(text, i + 1)
+        if not text.startswith("\\orangedisclosuretext", i):
+            continue
+        i = skip_space(text, i + len("\\orangedisclosuretext"))
+        group = read_group(text, i)
+        if group is not None:
+            return group[0]
+    return ""
+
+
+def _clean_columns(spec: str) -> str:
+    out: list[str] = []
+    i = 0
+    while i < len(spec):
+        ch = spec[i]
+        if ch in "lcr":
+            out.append(ch)
+            i += 1
+            continue
+        if ch in "pmb":
+            group = read_group(spec, i + 1)
+            if group is not None:
+                out.append(_COLUMN_PARAGRAPH + "{" + group[0] + "}")
+                i = group[1]
+                continue
+        if ch == "X":
+            out.append(_COLUMN_LEFT)
+            i += 1
+            continue
+        if ch == "S":
+            out.append(_COLUMN_RIGHT)
+            i += 1
+            continue
+        if ch in "@!<>":
+            group = read_group(spec, i + 1)
+            i = group[1] if group is not None else i + 1
+            continue
+        if ch == "*":
+            count = read_group(spec, i + 1)
+            if count is not None:
+                repeated = read_group(spec, count[1])
+                if repeated is not None and count[0].strip().isdigit():
+                    out.append(_clean_columns(repeated[0]) * min(100, int(count[0].strip())))
+                    i = repeated[1]
+                    continue
+        if ch.isalpha():
+            out.append(_COLUMN_LEFT)
+            i += 1
+            continue
+        if ch not in "| \t":
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+class _Rewrite:
+    def __init__(self, prepared: Prepared, text: str, line_map: list[tuple[str | None, int | None]]) -> None:
+        self.prepared = prepared
+        self.text = text
+        self.line_map = line_map
+        self.issues: list[BuildIssue] = []
+        self.figures: list[WordFigure] = []
+        self.targets: dict[str, _Target] = {}
+        self.counts = {"equations": 0, "figures": 0, "tables": 0}
+        self.language = prepared.toml.paper_language
+
+    def apply(self, ops: list[tuple[int, int, str]]) -> None:
+        self.text = _apply(self.text, ops, self.line_map)
+
+    def commands(self, names: frozenset[str]) -> list[tuple[int, str]]:
+        """Commands outside the environments that are shown as source (those stay as written)."""
+        spans = [(e.start, e.end) for e in _environments(self.text) if e.name in _UNSUPPORTED]
+        return [c for c in _commands(self.text, names) if not any(a < c[0] < b for a, b in spans)]
+
+    def place(self, offset: int) -> tuple[str | None, int | None]:
+        index = self.text.count("\n", 0, offset)
+        return self.line_map[index] if index < len(self.line_map) else (None, None)
+
+    def issue(self, offset: int, code: str, *, key: str | None = None, token: str | None = None, detail: str | None = None) -> None:
+        file, line = self.place(offset)
+        self.issues.append(
+            BuildIssue(severity="warning", stage="word", code=code, file=file, line=line, key=key, token=token, detail=detail)
+        )
+
+    def register(self, labels: list[tuple[str, int, int]], target: _Target) -> None:
+        for label, _, _ in labels:
+            if _LABEL_RE.match(label):
+                self.targets[label] = target
+
+    def values_and_citations(self) -> None:
+        values = self.prepared.values.by_key()
+        disclosure = _disclosure_body(self.prepared)
+
+        def handler(offset: int, name: str) -> tuple[int, int, str] | None:
+            if name in ("orangedisclosure", "orangedisclosuretext"):
+                end = offset + 1 + len(name)
+                return offset, end, disclosure
+            i = skip_space(self.text, offset + 1 + len(name))
+            group = read_group(self.text, i)
+            if group is None:
+                return None
+            if name == "orangeraw":
+                replacement = group[0]
+            else:
+                value = values.get(group[0].strip())
+                if value is None:
+                    return None
+                replacement = value.number + (value.unit if name == "ov" else "")
+            return offset, group[1], replacement
+
+        ops = [op for offset, name in _commands(self.text, frozenset({"ov", "ovn", "orangeraw", "orangedisclosure", "orangedisclosuretext"})) if (op := handler(offset, name))]
+        self.apply(ops)
+        self.text = convert_citations(self.text, "\\citep")
+        label = t("papers.tex.todo_label", self.prepared.toml.paper_language)
+        ops = []
+        for offset, _name in _commands(self.text, frozenset({"todo"})):
+            i = skip_space(self.text, offset + 5)
+            optional = read_group(self.text, i, "[") if i < len(self.text) and self.text[i] == "[" else None
+            if optional is not None:
+                i = skip_space(self.text, optional[1])
+            group = read_group(self.text, i)
+            if group is not None:
+                ops.append((offset, group[1], "\\textbf{[" + label + ": " + group[0] + "]}"))
+        self.apply(ops)
+
+    def boxes_and_rules(self) -> None:
+        names = frozenset({"resizebox", "scalebox", "fbox", "framebox", "makebox", "mbox", "raisebox", "rotatebox"})
+        ops: list[tuple[int, int, str]] = []
+        for offset, name in self.commands(names):
+            i = skip_space(self.text, offset + 1 + len(name))
+            if name == "resizebox":
+                first = read_group(self.text, i)
+                second = read_group(self.text, skip_space(self.text, first[1])) if first else None
+                content = read_group(self.text, skip_space(self.text, second[1])) if second else None
+            elif name == "scalebox":
+                first = read_group(self.text, i)
+                i = skip_space(self.text, first[1]) if first else i
+                optional = read_group(self.text, i, "[") if i < len(self.text) and self.text[i] == "[" else None
+                i = skip_space(self.text, optional[1]) if optional else i
+                content = read_group(self.text, i)
+            elif name in ("raisebox", "rotatebox"):
+                if name == "rotatebox":
+                    optional = read_group(self.text, i, "[") if i < len(self.text) and self.text[i] == "[" else None
+                    i = skip_space(self.text, optional[1]) if optional else i
+                first = read_group(self.text, i)
+                i = skip_space(self.text, first[1]) if first else i
+                if name == "raisebox":
+                    for _ in range(2):
+                        optional = read_group(self.text, i, "[") if i < len(self.text) and self.text[i] == "[" else None
+                        if optional is None:
+                            break
+                        i = skip_space(self.text, optional[1])
+                content = read_group(self.text, i)
+            else:
+                if name in ("framebox", "makebox"):
+                    for _ in range(2):
+                        optional = read_group(self.text, i, "[") if i < len(self.text) and self.text[i] == "[" else None
+                        if optional is None:
+                            break
+                        i = skip_space(self.text, optional[1])
+                content = read_group(self.text, i)
+            if content is not None:
+                ops.append((offset, content[1] - 1 - len(content[0]), ""))
+                ops.append((content[1] - 1, content[1], ""))
+        for offset, name in self.commands(frozenset({"paragraph", "subparagraph"})):
+            i = offset + 1 + len(name)
+            if i < len(self.text) and self.text[i] != "*":
+                ops.append((i, i, "*"))
+        for offset, name in self.commands(frozenset({"cmidrule", "cline"})):
+            i = skip_space(self.text, offset + 1 + len(name))
+            if name == "cmidrule":
+                trim = read_group(self.text, i, "(") if i < len(self.text) and self.text[i] == "(" else None
+                i = skip_space(self.text, trim[1]) if trim else i
+            group = read_group(self.text, i)
+            if group is not None:
+                ops.append((offset, group[1], ""))
+        self.apply(ops)
+
+    def columns(self) -> None:
+        envs = _environments(self.text)
+        ops: list[tuple[int, int, str]] = []
+        for env in envs:
+            if env.name not in ("tabular", "tabular*", "tabularx", "longtable", "array"):
+                continue
+            i = skip_space(self.text, env.body_start)
+            if env.name in ("tabular*", "tabularx"):
+                width = read_group(self.text, i)
+                if width is None:
+                    continue
+                i = skip_space(self.text, width[1])
+            optional = read_group(self.text, i, "[") if i < len(self.text) and self.text[i] == "[" else None
+            if optional is not None:
+                i = skip_space(self.text, optional[1])
+            group = read_group(self.text, i)
+            if group is not None:
+                ops.append((i, group[1], "{" + _clean_columns(group[0]) + "}"))
+        self.apply(ops)
+
+    def simplify_environments(self) -> None:
+        ops: list[tuple[int, int, str]] = []
+        for env in _environments(self.text):
+            normalized = {"figure*": "figure", "table*": "table", "wrapfigure": "figure", "wraptable": "table"}.get(env.name)
+            if normalized is not None:
+                ops.append((env.name_start, env.name_end, normalized))
+                end_name = self.text.rfind("{" + env.name + "}", env.body_end, env.end)
+                if end_name >= 0:
+                    ops.append((end_name + 1, end_name + 1 + len(env.name), normalized))
+            if env.name in ("wrapfigure", "wraptable"):
+                i = skip_space(self.text, env.body_start)
+                optional = read_group(self.text, i, "[") if i < len(self.text) and self.text[i] == "[" else None
+                i = skip_space(self.text, optional[1]) if optional else i
+                end = i
+                for _ in range(2):
+                    group = read_group(self.text, end)
+                    if group is None:
+                        break
+                    end = skip_space(self.text, group[1])
+                if end > env.body_start:
+                    ops.append((env.body_start, end, ""))
+            if env.name in _SIZED_ENVS:
+                end = skip_space(self.text, env.body_start)
+                while end < len(self.text) and self.text[end] == "[":
+                    optional = read_group(self.text, end, "[")
+                    if optional is None:
+                        break
+                    end = skip_space(self.text, optional[1])
+                width = read_group(self.text, end)
+                if width is not None:
+                    ops.append((env.body_start, width[1], ""))
+            if env.name in ("multicols", "multicols*", "adjustbox"):
+                i = skip_space(self.text, env.body_start)
+                end = i
+                optional = read_group(self.text, i, "[") if i < len(self.text) and self.text[i] == "[" else None
+                if optional is not None:
+                    end = skip_space(self.text, optional[1])
+                if env.name.startswith("multicols"):
+                    group = read_group(self.text, end)
+                    if group is not None:
+                        end = group[1]
+                else:
+                    group = read_group(self.text, end)
+                    if group is not None:
+                        end = group[1]
+                ops.append((env.start, end, ""))
+                ops.append((env.body_end, env.end, ""))
+        self.apply(ops)
+
+    def includegraphics(self) -> None:
+        ops: list[tuple[int, int, str]] = []
+        allowed = {"width", "height", "scale", "keepaspectratio"}
+        for offset, name in self.commands(frozenset({"includegraphics"})):
+            i = skip_space(self.text, offset + 1 + len(name))
+            if i < len(self.text) and self.text[i] == "*":
+                i = skip_space(self.text, i + 1)
+            options: list[str] = []
+            while i < len(self.text) and self.text[i] == "[":
+                group = read_group(self.text, i, "[")
+                if group is None:
+                    break
+                options.append(group[0])
+                i = skip_space(self.text, group[1])
+            group = read_group(self.text, i)
+            if group is None:
+                continue
+            original = group[0].strip()
+            n = len(self.figures) + 1
+            file = f"fig-{n}"
+            source_file, source_line = self.place(offset)
+            self.figures.append(
+                WordFigure(n=n, path=original, file=file, source_file=source_file, source_line=source_line)
+            )
+            kept: list[str] = []
+            ignored: list[str] = []
+            for option in ",".join(options).split(","):
+                option = option.strip()
+                if not option:
+                    continue
+                key = option.split("=", 1)[0].strip()
+                (kept if key in allowed else ignored).append(option)
+            if ignored:
+                self.issue(offset, "figure_option_ignored", token=original, detail=", ".join(ignored))
+            opt = "[" + ",".join(kept) + "]" if kept else ""
+            ops.append((offset, group[1], "\\includegraphics" + opt + "{" + file + ".png}"))
+        self.apply(ops)
+
+    def _caption_owner(self, envs: list[_Env], offset: int) -> _Env | None:
+        owners = [e for e in envs if e.start < offset < e.body_end]
+        owners.sort(key=lambda e: e.body_end - e.start)
+        return next((e for e in owners if e.name in _FLOATS | _SUBFLOATS | _ALGORITHMS), None)
+
+    def captions(self) -> None:
+        envs = _environments(self.text)
+        captions: list[tuple[int, int, int, _Env]] = []
+        for offset, name in _commands(self.text, frozenset({"caption", "subcaption"})):
+            owner = self._caption_owner(envs, offset)
+            if owner is None or owner.name in _ALGORITHMS:  # unsupported() numbers algorithms
+                continue
+            i = skip_space(self.text, offset + 1 + len(name))
+            optional = read_group(self.text, i, "[") if i < len(self.text) and self.text[i] == "[" else None
+            if optional is not None:
+                i = skip_space(self.text, optional[1])
+            group = read_group(self.text, i)
+            if group is not None:
+                captions.append((offset, i, group[1], owner))
+        by_float: dict[int, list[tuple[str, _Target]]] = {}
+        ops: list[tuple[int, int, str]] = []
+        for _, group_start, group_end, owner in captions:
+            if owner.name not in _FLOATS:
+                continue
+            kind = "figure" if "figure" in owner.name else "table"
+            count_key = "figures" if kind == "figure" else "tables"
+            self.counts[count_key] += 1
+            prefix = t(f"papers.word.caption.{kind}", self.language, n=self.counts[count_key])
+            target = _Target(kind, str(self.counts[count_key]), self.text[group_start + 1 : group_end - 1])
+            by_float.setdefault(owner.start, []).append((prefix, target))
+            ops.append((group_start + 1, group_start + 1, prefix))
+            labels = _labels(self.text, group_start, group_end) + _following_label(self.text, group_end)
+            self.register(labels, target)
+        subcounts: dict[int, int] = {}
+        for _, group_start, group_end, owner in captions:
+            if owner.name not in _SUBFLOATS:
+                continue
+            parent = next(
+                (e for e in envs if e.start in by_float and e.start < owner.start and owner.body_end < e.body_end),
+                None,
+            )
+            if parent is None:
+                continue
+            main = by_float[parent.start][0][1]
+            subcounts[parent.start] = subcounts.get(parent.start, 0) + 1
+            letter = chr(ord("a") + subcounts[parent.start] - 1)
+            target = _Target(main.kind, f"{main.number}({letter})", self.text[group_start + 1 : group_end - 1])
+            ops.append((group_start + 1, group_start + 1, f"({letter}) "))
+            labels = _labels(self.text, owner.body_start, owner.body_end) + _following_label(self.text, group_end)
+            self.register(labels, target)
+        # A label elsewhere in the float belongs to its (first) caption.
+        for env in envs:
+            if env.start in by_float:
+                rest = [x for x in _labels(self.text, env.body_start, env.body_end) if x[0] not in self.targets]
+                self.register(rest, by_float[env.start][0][1])
+        ops += self._split_floats(envs, captions)
+        self.apply(ops)
+
+    def _split_floats(self, envs: list[_Env], captions: list[tuple[int, int, int, _Env]]) -> list[tuple[int, int, str]]:
+        """pandoc keeps one caption per float: give every further caption a float of its own."""
+        ops: list[tuple[int, int, str]] = []
+        code = code_view(self.text)
+        for env in envs:
+            own = [c for c in captions if c[3].start == env.start and env.name in _FLOATS]
+            if len(own) < 2:
+                continue
+            content = _commands(self.text[env.body_start : env.body_end], frozenset({"includegraphics", "begin"}))
+            above = not content or own[0][0] < env.body_start + content[0][0]
+            name = "figure" if "figure" in env.name else "table"
+            for first, second in itertools.pairwise(own):
+                if above:
+                    at = second[0]
+                else:
+                    label = _following_label(self.text, first[2])
+                    at = label[0][2] if label else first[2]
+                before = code[env.body_start : at]
+                if before.count("{") != before.count("}") or before.count("\\begin") != before.count("\\end"):
+                    continue  # inside a group or environment: the coverage check reports a lost caption
+                ops.append((at, at, f"\\end{{{name}}}\n\\begin{{{name}}}"))
+        return ops
+
+    def empty_floats(self) -> None:
+        ops: list[tuple[int, int, str]] = []
+        envs = _environments(self.text)
+        for env in envs:
+            if env.name not in ("figure", "table"):
+                continue
+            body = self.text[env.body_start : env.body_end]
+            needed = "includegraphics" if env.name == "figure" else "tabular"
+            if any(name == needed for _, name in _commands(body, frozenset({needed}))):
+                continue
+            if env.name == "table" and re.search(r"\\begin\s*\{tabular", code_view(body)):
+                continue
+            caption_ops: list[tuple[int, int, str]] = []
+            captions: list[str] = []
+            for offset, name in _commands(body, frozenset({"caption"})):
+                owner = self._caption_owner(envs, env.body_start + offset)
+                if owner is None or owner.start != env.start:
+                    continue
+                i = skip_space(body, offset + 1 + len(name))
+                optional = read_group(body, i, "[") if i < len(body) and body[i] == "[" else None
+                if optional is not None:
+                    i = skip_space(body, optional[1])
+                group = read_group(body, i)
+                if group is not None:
+                    caption_ops.append((env.body_start + offset, env.body_start + group[1], ""))
+                    captions.append(group[0])
+            if not captions:
+                continue
+            begin_end = env.body_start
+            optional = read_group(self.text, begin_end, "[") if self.text.startswith("[", begin_end) else None
+            if optional is not None:
+                begin_end = optional[1]
+            ops.append((env.start, begin_end, ""))
+            ops += caption_ops
+            ops.append((env.body_end, env.end, "\n\\par " + "\n\\par ".join(captions) + "\n"))
+        self.apply(ops)
+
+    def unsupported(self) -> None:
+        ops: list[tuple[int, int, str]] = []
+        done = 0
+        algorithms = 0
+        for env in _environments(self.text):
+            if env.name not in _UNSUPPORTED or env.start < done:
+                continue
+            done = env.end
+            raw = self.text[env.start : env.end]
+            body = self.text[env.body_start : env.body_end]
+            captions: list[str] = []
+            for offset, name in _commands(body, frozenset({"caption"})):
+                i = skip_space(body, offset + 1 + len(name))
+                optional = read_group(body, i, "[") if i < len(body) and body[i] == "[" else None
+                if optional is not None:
+                    i = skip_space(body, optional[1])
+                group = read_group(body, i)
+                if group is not None:
+                    captions.append(group[0])
+            if captions and env.name in _ALGORITHMS:
+                algorithms += 1
+                self.register(_labels(raw), _Target("algorithm", str(algorithms), captions[0]))
+                captions[0] = t("papers.word.caption.algorithm", self.language, n=algorithms) + captions[0]
+            anchors = "".join(
+                f"\\hypertarget{{{label}}}{{}}" for label, _, _ in _labels(raw) if label in self.targets
+            )
+            prefix = "\\par " + "\n\\par ".join(captions) + "\n" if captions else ""
+            self.issue(env.start, "environment_as_source", detail=env.name)
+            ops.append((env.start, env.start, anchors + prefix + "\n\\begin{verbatim}\n"))
+            ops.append((env.end, env.end, "\n\\end{verbatim}\n"))
+        self.apply(ops)
+
+    @staticmethod
+    def _rows(body: str) -> list[tuple[str, str]]:
+        rows: list[tuple[str, str]] = []
+        start = 0
+        depth = 0
+        i = 0
+        while i < len(body):
+            ch = body[i]
+            if ch == "\\" and depth == 0 and i + 1 < len(body) and body[i + 1] == "\\":
+                end = i + 2
+                optional = read_group(body, end, "[") if end < len(body) and body[end] == "[" else None
+                if optional is not None:
+                    end = optional[1]
+                rows.append((body[start:i], body[i:end]))
+                start = end
+                i = end
+                continue
+            if ch == "\\":
+                if body.startswith("\\begin", i):
+                    depth += 1
+                elif body.startswith("\\end", i):
+                    depth = max(0, depth - 1)
+                i += 2
+                continue
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth = max(0, depth - 1)
+            i += 1
+        rows.append((body[start:], ""))
+        return rows
+
+    def _row(self, row: str, *, starred: bool, extra_labels: list[tuple[str, int, int]]) -> tuple[str, str]:
+        """One numbered unit of a display: ``(anchors, row)`` with tag and labels resolved."""
+        tag_text: str | None = None
+        silent: list[tuple[int, int, str]] = []
+        for offset, _ in _commands(row, frozenset({"tag"})):
+            i = skip_space(row, offset + 4)
+            if i < len(row) and row[i] == "*":
+                i = skip_space(row, i + 1)
+            group = read_group(row, i)
+            if group is not None:
+                tag_text = group[0]
+                silent.append((offset, group[1], ""))
+        labels = _labels(row)
+        silent += [(start, end, "") for _, start, end in labels]
+        skip = _commands(row, frozenset({"nonumber", "notag"}))
+        silent += [(offset, offset + 1 + len(name), "") for offset, name in skip]
+        row = _apply(row, silent)
+        number = tag_text
+        if not starred and (tag_text is not None or (not skip and row.strip())):
+            self.counts["equations"] += 1
+            number = number if number is not None else str(self.counts["equations"])
+        if number is None:
+            return "".join(f"\\hypertarget{{{label}}}{{}}" for label, _, _ in labels), row
+        stripped = row.rstrip()
+        row = stripped + "\\qquad\\text{(" + number + ")}" + row[len(stripped) :]
+        target = _Target("equation", number, "")
+        self.register(labels + extra_labels, target)
+        return "".join(f"\\hypertarget{{{label}}}{{}}" for label, _, _ in labels), row
+
+    def equations(self) -> None:
+        ops: list[tuple[int, int, str]] = []
+        spans = [(start, body_start, body_end, end, True) for start, body_start, body_end, end in _display_math(self.text)]
+        spans += [
+            (env.start, env.body_start, env.body_end, env.end, env.name.endswith("*"))
+            for env in _environments(self.text)
+            if env.name.removesuffix("*") in _MATH_ENVS
+        ]
+        for start, body_start, body_end, end, starred in sorted(spans):
+            body = self.text[body_start:body_end]
+            if starred and not _commands(body, frozenset({"tag", "label", "nonumber", "notag"})):
+                continue
+            opening = self.text[start:body_start]
+            single = opening.startswith(("\\begin{equation", "\\begin{multline", "\\begin{displaymath", "\\[", "$$"))
+            after_labels = _following_label(self.text, end)
+            output: list[str] = []
+            anchors = ""
+            for row, delimiter in [(body, "")] if single else self._rows(body):
+                found, row = self._row(row, starred=starred, extra_labels=after_labels)
+                anchors += found
+                output.append(row + delimiter)
+            ops.append((start, end, anchors + opening + "".join(output) + self.text[body_end:end]))
+        self.apply(ops)
+
+    def theorem_definitions(self) -> dict[str, _Theorem]:
+        definitions: dict[str, _Theorem] = {}
+        ops: list[tuple[int, int, str]] = []
+        for offset, name in _commands(self.text, frozenset({"newtheorem"})):
+            i = skip_space(self.text, offset + 1 + len(name))
+            numbered = True
+            if i < len(self.text) and self.text[i] == "*":
+                numbered = False
+                i = skip_space(self.text, i + 1)
+            env = read_group(self.text, i)
+            if env is None:
+                continue
+            i = skip_space(self.text, env[1])
+            shared = read_group(self.text, i, "[") if i < len(self.text) and self.text[i] == "[" else None
+            if shared is not None:
+                i = skip_space(self.text, shared[1])
+            title = read_group(self.text, i)
+            if title is None:
+                continue
+            i = title[1]
+            within = read_group(self.text, skip_space(self.text, i), "[")
+            if within is not None:
+                i = within[1]
+            env_name = env[0].strip()
+            definitions[env_name] = _Theorem(title[0], numbered, shared[0].strip() if shared else env_name)
+            ops.append((offset, i, ""))
+        self.apply(ops)
+        return definitions
+
+    def theorems(self) -> None:
+        definitions = self.theorem_definitions()
+        counters: dict[str, int] = {}
+        ops: list[tuple[int, int, str]] = []
+        for env in _environments(self.text):
+            definition = definitions.get(env.name)
+            is_proof = env.name == "proof"
+            if definition is None and not is_proof:
+                continue
+            body_start = env.body_start
+            i = skip_space(self.text, body_start)
+            note = read_group(self.text, i, "[") if i < len(self.text) and self.text[i] == "[" else None
+            if note is not None:
+                body_start = note[1]
+            if is_proof:
+                heading = t("papers.word.proof", self.language)
+                if note is not None:
+                    heading += " (" + note[0] + ")"
+                stop = "。" if self.language.startswith("zh") else "."
+                opening, closing = "\\par \\textbf{" + heading + stop + "} ", "\\par □\\par "
+            else:
+                assert definition is not None
+                number = ""
+                if definition.numbered:
+                    counters[definition.counter] = counters.get(definition.counter, 0) + 1
+                    number = str(counters[definition.counter])
+                heading = definition.title + (" " + number if number else "")
+                if note is not None:
+                    heading += " (" + note[0] + ")"
+                opening, closing = "\\par \\textbf{" + heading + "} ", "\\par "
+                if number:
+                    own = [x for x in _labels(self.text, body_start, env.body_end) if x[0] not in self.targets]
+                    self.register(own, _Target("theorem", number, note[0] if note else definition.title))
+            ops.append((env.start, body_start, opening))
+            ops.append((env.body_end, env.end, closing))
+        self.apply(ops)
+
+    def sections(self) -> None:
+        ops: list[tuple[int, int, str]] = []
+        counters = [0, 0, 0]
+        appendix = False
+        names = ("section", "subsection", "subsubsection")
+        for offset, name in _commands(self.text, frozenset({*names, "appendix"})):
+            if name == "appendix":
+                appendix = True
+                counters = [0, 0, 0]
+                ops.append((offset, offset + 9, ""))
+                continue
+            level = names.index(name)
+            i = skip_space(self.text, offset + 1 + len(name))
+            starred = i < len(self.text) and self.text[i] == "*"
+            if starred:
+                i = skip_space(self.text, i + 1)
+            optional = read_group(self.text, i, "[") if i < len(self.text) and self.text[i] == "[" else None
+            if optional is not None:
+                i = skip_space(self.text, optional[1])
+            group = read_group(self.text, i)
+            if group is None:
+                continue
+            number = ""
+            if not starred:
+                counters[level] += 1
+                counters[level + 1 :] = [0] * (2 - level)
+                parts = [str(n) for n in counters[: level + 1]]
+                if appendix:
+                    parts[0] = chr(ord("A") + max(counters[0], 1) - 1)
+                number = ".".join(parts)
+            title = group[0]
+            if appendix and not starred:
+                ops.append((offset + 1 + len(name), offset + 1 + len(name), "*"))
+                ops.append((i + 1, i + 1, number + " "))
+            if number:
+                target = _Target("appendix" if appendix else "section", number, title)
+                self.register(_labels(self.text, i, group[1]), target)
+                self.register(_following_label(self.text, group[1]), target)
+        self.apply(ops)
+
+    def named_reference(self, target: _Target) -> str:
+        if target.kind == "theorem":
+            return target.title + " " + target.number
+        key = target.kind if target.kind in ("figure", "table", "equation", "section", "appendix", "algorithm") else "section"
+        return t(f"papers.word.reference.{key}", self.prepared.toml.paper_language, n=target.number)
+
+    def references(self) -> None:
+        ops: list[tuple[int, int, str]] = []
+        for offset, name in _commands(self.text, _REF_COMMANDS):
+            i = skip_space(self.text, offset + 1 + len(name))
+            group = read_group(self.text, i)
+            if group is None:
+                continue
+            if name == "pageref":
+                self.issue(offset, "page_reference", key=group[0].strip())
+                ops.append((offset, group[1], "??"))
+                continue
+            listed = group[0].split(",") if name in ("autoref", "cref", "Cref") else [group[0]]
+            shown_parts: list[str] = []
+            for label in (part.strip() for part in listed):
+                target = self.targets.get(label)
+                if target is None:
+                    self.issue(offset, "reference_unresolved", key=label)
+                    shown_parts.append("??")
+                    continue
+                if name == "eqref":
+                    shown = "(" + target.number + ")"
+                elif name == "nameref":
+                    shown = target.title or "??"
+                elif name in ("autoref", "cref", "Cref"):
+                    shown = self.named_reference(target)
+                else:
+                    shown = target.number
+                shown_parts.append("\\hyperref[" + label + "]{" + shown + "}")
+            separator = "、" if self.language.startswith("zh") else ", "
+            ops.append((offset, group[1], separator.join(shown_parts)))
+        self.apply(ops)
+        self.apply([(start, end, "\\hypertarget{" + label + "}{}") for label, start, end in _labels(self.text)])
+
+    def run(self) -> WordSource:
+        self.values_and_citations()
+        self.boxes_and_rules()
+        self.columns()
+        self.simplify_environments()
+        self.includegraphics()
+        self.captions()
+        self.empty_floats()
+        self.unsupported()
+        self.equations()
+        self.theorems()
+        self.sections()
+        self.references()
+        return WordSource(self.text, self.line_map, self.figures, self.issues, self.counts)
+
+
+def flatten(prepared: Prepared) -> WordSource:
+    """Flatten and rewrite the checked sources of ``prepared`` into pandoc's one LaTeX input."""
+    cited = bool(prepared.cite.bib_keys)
+    main = render_main(
+        WORD_TEMPLATE,
+        paper_id=prepared.paper_id,
+        toml=prepared.toml,
+        template_id=prepared.template.id,
+        bib=prepared.bib,
+        has_citations=cited,
+        disclosure=prepared.disclosure,
+        present=[rel for rel in prepared.sources if rel.startswith("sections/")],
+        pdf_id_seed=prepared.sources_sha256,
+    )
+    if cited:
+        bibliography = (
+            "\\printbibliography\n"
+            if prepared.bib.package == "biblatex"
+            else f"\\bibliographystyle{{{prepared.bib.style}}}\n\\bibliography{{library}}\n"
+        )
+        refs = "\\section*{" + t("papers.word.references", prepared.toml.paper_language) + "}\n\\hypertarget{orange-refs}{}\n"
+        main = main.replace(bibliography, refs)
+    lines = _input_lines(prepared, main)
+    text = "".join(line.text for line in lines)
+    line_map = [(line.file, line.line) for line in lines]
+    if len(line_map) != text.count("\n") + (0 if text.endswith("\n") else 1):
+        # splitlines(keepends=True) has one item per source line; this is a guard for inline inputs.
+        line_map = (line_map + [(None, None)] * (text.count("\n") + 1))[: text.count("\n") + 1]
+    rewrite = _Rewrite(prepared, text, line_map)
+    return rewrite.run()

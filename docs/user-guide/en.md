@@ -2000,6 +2000,7 @@ orange paper values W1                          # orange-values.tex from the led
 orange paper lint-numbers W1                    # numbers not taken from the ledger (also: orange lint-numbers W1)
 orange paper cite-check W1                      # the citation gate; writes library.bib (re-checks retractions first)
 orange paper build W1                           # checks, then LaTeX → papers/W0001-neurips/build/main.pdf
+orange paper export-word W1                     # the same checks, then Word → papers/W0001-neurips/export/W0001.docx (one-way)
 orange paper mark W1 confirm-outline            # after you filled in outline.md
 orange paper mark W1 submittable                # only when every check passes
 ```
@@ -2107,6 +2108,49 @@ orange paper mark W1 submittable                # only when every check passes
   or `??` in the PDF, and a pre-submission self-check of the current text without open blockers (15.3). If you change the
   sources afterwards, `paper show` lists what fails now, and the next build moves the paper back to
   "revising".
+
+#### Export to Word (one-way)
+
+You can export a paper to Word (`.docx`), for example for a journal or a co-author who asks for it.
+**The export goes one way. Your LaTeX files stay the only source: edits made in Word do not come back
+into Orange.**
+
+1. Install **pandoc** 3.1 or newer (Orange does not ship or install it): macOS `brew install pandoc`;
+   Debian or Ubuntu `sudo apt install pandoc` (check the version: `pandoc --version`, older releases
+   ship an older pandoc); Windows `winget install --id JohnMacFarlane.Pandoc`; or
+   <https://pandoc.org/installing.html>. `orange doctor` shows whether it is found and usable. TeX is
+   not needed for this export.
+2. Export:
+
+```bash
+orange paper export-word W1                                      # → papers/W0001-neurips/export/W0001.docx
+orange paper export-word W1 --csl gb7714-2015-author-date
+orange paper export-word W1 --reference-doc ~/templates/my.docx
+```
+
+   Or use **Export to Word** in the Word export panel of the paper page, then **Download DOCX**.
+
+- **The same checks as the PDF.** An unverified citation, an unknown value key, a forbidden command or a
+  figure without the required provenance stops the export, and no Word file is written.
+- **Citation styles.** `gb7714-2015-numeric` (default for Chinese papers), `gb7714-2015-author-date`,
+  `chicago-author-date` (default for English papers), or the path of your own `.csl` file (a full,
+  "independent" style).
+- **Your own template.** Export once, open the file in Word or LibreOffice, change its *styles* (fonts,
+  headings, captions, page setup), save it and pass it with `--reference-doc` or under **More options**.
+  The default names Times New Roman, 宋体 and 黑体; the fonts are not embedded, so a computer without them
+  uses substitutes.
+- **Figures.** PNG and JPEG are used as they are. A PDF figure needs `pdftocairo` or `pdftoppm`
+  (Poppler) or Ghostscript; on macOS `sips` is the last resort and gives low resolution. Without any of
+  them the Word file shows a visible placeholder.
+- **Read the report.** Whatever Word shows differently or not at all is listed with file and line: a
+  figure that could not be converted, a formula or an algorithm shown as LaTeX source, a command pandoc
+  skipped, a reference shown as `??`, or a passage not found in the Word file. The report is also in
+  `export/word-report.json`.
+- **Limits.** Numbers (figures, tables, equations, theorems) are plain text that Orange assigns, not Word
+  fields: they can differ from your venue's LaTeX class and do not update when you edit. No page
+  references, table of contents or venue Word templates. Algorithms and TikZ pictures are shown as
+  source. The output was checked with LibreOffice, not with Microsoft Word or WPS; aligned equations can
+  show `&` marks in LibreOffice. Check the file before you send it.
 
 ### 15.2 The writing job: Orange drafts the paper, you decide
 

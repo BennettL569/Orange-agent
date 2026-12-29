@@ -305,6 +305,8 @@ def _from_license_text(text: str) -> str | None:
         return "MIT"
     if "apache license" in t and "version 2.0" in t:
         return "Apache-2.0"
+    if "attribution-sharealike 3.0 unported" in t and "creative commons legal code" in t:
+        return "CC-BY-SA-3.0"
     if "mozilla public license" in t and "2.0" in t:
         return "MPL-2.0"
     if "redistribution and use in source and binary forms" in t:
@@ -1359,6 +1361,7 @@ EVALUATE_CASES: list[tuple[str, str]] = [
     ("CC-BY-NC-SA-4.0", DENY),
     ("CC-BY-4.0", REVIEW),
     ("CC-BY-SA-4.0", REVIEW),
+    ("Creative Commons Legal Code\n\nAttribution-ShareAlike 3.0 Unported\n\nLicense", REVIEW),
     ("CC0-1.0", ALLOW),
     ("OpenRAIL-M", DENY),
     ("UNLICENSED", REVIEW),

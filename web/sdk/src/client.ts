@@ -120,6 +120,8 @@ import type {
   PaperSection,
   PaperSectionSource,
   PaperValuesView,
+  PaperWordResult,
+  ExportPaperWordRequest,
   ExploreDepth,
   PointAction,
   PointActionRequest,
@@ -596,6 +598,13 @@ export function createClient(options: ClientOptions = {}) {
     /** Synchronous safe build (up to its time limit); a failing build is `ok: false`, not an error. */
     buildPaper: (id: WorkspaceId, pid: string, engine: 'auto' | 'texlive' | 'docker' | 'tectonic' = 'auto') =>
       request<BuildResultResponse>('POST', `${ws(id)}/papers/${seg(pid)}/build`, { body: { engine } }),
+    /** One-way Word export; a gate or pandoc failure is `ok: false`, not an HTTP error. */
+    exportPaperWord: (id: WorkspaceId, pid: string, body: ExportPaperWordRequest = {}) =>
+      request<PaperWordResult>('POST', `${ws(id)}/papers/${seg(pid)}/word`, { body }),
+    /** The last Word report (404 when this paper has none). */
+    getPaperWordReport: (id: WorkspaceId, pid: string) => request<PaperWordResult>('GET', `${ws(id)}/papers/${seg(pid)}/word`),
+    /** Same-origin download URL of the DOCX whose hash the last successful export recorded. */
+    paperWordUrl: (id: WorkspaceId, pid: string) => buildUrl(baseUrl, `${ws(id)}/papers/${seg(pid)}/word/file`),
     /** The end of the TeX log of the last build (`log: null` when TeX did not run). */
     getPaperBuildLog: (id: WorkspaceId, pid: string) => request<BuildLog>('GET', `${ws(id)}/papers/${seg(pid)}/build/log`),
     /** Numbers of the body that do not come from the ledger, with file, line and column. */

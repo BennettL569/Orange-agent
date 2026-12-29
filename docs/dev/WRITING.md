@@ -27,10 +27,10 @@ orange_core.papers
   .model      PaperToml (paper.toml), PaperAuthor, ValueFormat, Paper (projected), ai_author_reason
   .states     PaperStatus, PaperAction, plan_transition (pure)
   .events     slice "papers"
-  .service    PaperService: create, read_toml (+ sync), values, lint_numbers, cite_check, build, gates,
-              mark, propose_outline, write_section, record_ai_use, start_review, finish_review,
-              detail, pdf_path; read-only views for clients: sections, section_source, ai_use_view,
-              build_log; save_outline (the user's edit before confirming)
+  .service    PaperService: create, read_toml (+ sync), values, lint_numbers, cite_check, build, export_word,
+              gates, mark, propose_outline, write_section, record_ai_use, start_review, finish_review,
+              detail, pdf_path, word_report, word_bytes; read-only views for clients: sections,
+              section_source, ai_use_view, build_log; save_outline (the user's edit before confirming)
   .scaffold   new paper files (paper.toml, outline.md, sections) in the paper's language
   .values     orange-values.tex / values.json
   .lint       lint-numbers
@@ -41,6 +41,10 @@ orange_core.papers
   .figures    figure provenance (.provenance.json)
   .aiuse      ai-use.jsonl, disclosure statement
   .build      prepare → materialize → compile; main.tex rendering
+  .wordtex    pure LaTeX flattening and Word rewrites with a source line map
+  .worddoc    stdlib DOCX style patching, validation, text and coverage checks
+  .word       pandoc discovery, figure conversion, CSL options, sandboxed export and report
+  .word_filter.lua  Orange's own Lua filter (media bag, references, citation script, CJK joins)
   .cjk        CJK characters in an English paper: when to load CJKutf8, the preamble, the files it needs
   .engine     TeX engine discovery (D10 order), argv, environment, limits, run
   .recorder   the recorder check: what TeX, BibTeX / biber and xdvipdfmx read and wrote, every pass
@@ -49,7 +53,7 @@ orange_core.papers
 content/templates/article-en, article-zh-cn       built-in templates (Apache-2.0, written for Orange)
 orange_server.routes.papers                       REST
 orange_cli.commands.papers                        orange paper new|list|show|values|lint-numbers|
-                                                  cite-check|build|mark, orange lint-numbers
+                                                  cite-check|build|export-word|mark, orange lint-numbers
 ```
 
 ## 1. Files and file authority
@@ -71,11 +75,13 @@ papers/W0001-neurips/          <ID>-<venue slug> (venue/neurips → neurips); pa
                                review.md, visible-text.txt, hidden-text.json, response.json / .md)
   reports/<job>.md             reports of the writing and review jobs     written by Orange
   build/                       build folder, rebuilt from scratch          git-ignored (papers/*/build/)
+  export/<ID>.docx             one-way Word export                         written by Orange, git-ignored
+  export/word-report.json      its complete result and diagnostics         written by Orange, git-ignored
 ```
 
 Generated files are rewritten whenever Orange regenerates them and only when their content changed
-(the plan's rule: hand edits of generated files are overwritten). `papers/*/build/` is in the
-default `.gitignore` of new workspaces and is added to older ones when a paper is created.
+(the plan's rule: hand edits of generated files are overwritten). `papers/*/build/` and `papers/*/export/` are in the
+default `.gitignore` of new workspaces and are added to older ones when a paper is created or exported.
 
 **Links in the paper folder** (`papers/files.py`). A paper folder may come from someone else — a
 cloned or shared repository keeps symbolic links — so `outline.md` could be a link to
@@ -179,6 +185,7 @@ read of `paper.toml`. Author data stays on this computer: it is typeset into the
 | `paper.outline_proposed` / `paper.outline_confirmed` | `sha256` of `outline.md` |
 | `paper.section_written` | `section, sha256`; from the writing job also `job_id`, `needed_references` (`[{description, reason}]`) |
 | `paper.built` | `ok, stage, engine, program, template, bibliography, errors, warnings, pages, pdf, pdf_sha256, sources_sha256, duration_ms, undefined_citations, undefined_references, issues` (the first 20 errors, then the first 20 warnings: `{severity, stage, code, file?, line?, column?, key?, token?, detail?, message?}`, text fields shortened; `errors` / `warnings` stay the full counts; projected as `last_build.issues`) |
+| `paper.word_exported` | `ok, stage, file, sha256, bytes, pandoc_version, csl, reference_doc, figure_converter, sources_sha256, equations, figures, tables, cited, layout_ignored, timed_out, duration_ms, errors, warnings, issues` (errors / warnings are counts; the first 20 of each in `issues`; custom CSL / reference paths are recorded only as `custom`) |
 | `paper.linted` / `paper.cite_checked` | summary counts (recorded only when they differ from the last one) |
 | `paper.review_started` | `round, job_id?` (part 3) |
 | `paper.reviewed` | `round, job_id?`, and either `aborted: true` (the job stopped while reviewing) or `blockers, majors, minors, open_blockers, dropped, downgraded, hidden_pieces, sources_sha256, pdf_sha256, path` |
@@ -189,7 +196,8 @@ read of `paper.toml`. Author data stays on this computer: it is typeset into the
 Every event except `paper.ai_use_recorded` also appends an entry to `Paper.history`, the paper's
 timeline (`{seq, ts, type, actor: {kind, id}, data}`, `type` without `paper.`, `data` a small summary
 per type: status changes `from, to, action, reason?`; builds `ok, stage, errors, warnings, pages`;
-sections `section, job_id?`; review rounds `round, blockers, majors, minors, aborted?` …), capped at the
+sections `section, job_id?`; Word exports `ok, stage, errors, warnings, csl`; review rounds
+`round, blockers, majors, minors, aborted?` …), capped at the
 newest 300 entries (`HISTORY_KEPT`; the event log keeps everything). It is a pure function of the log,
 like the rest of the slice.
 
@@ -943,6 +951,9 @@ moves it back to `revising`, `show` lists the gates it fails now).
 | POST `…/papers/{pid}/cite-check` `{recheck_retractions?: true}` | `orange paper cite-check W1 [--no-retraction-check]` | `{ok, submittable, cited, bib_keys, findings, errors, warnings, todos, bib, retractions, retractions_error?}` (the retraction re-check made first; `null` when nothing needed it; a re-check that could not run never fails the call); CLI exit 1 on errors |
 | `/workspaces/{ws}/references…` | `orange ref list\|show\|add\|from-point\|confirm\|remove\|check-retractions\|fetch\|text` | the reference library outside the writing job (`docs/dev/REFERENCES.md` §7) |
 | POST `…/papers/{pid}/build` | `orange paper build W1 [--engine auto\|texlive\|docker\|tectonic] [--timeout 180]` | build result (200 also when it fails: `ok`, `stage`, `errors`, `warnings`, `pdf`, `log`, `engine`, `bibliography`, `disclosure`); CLI exit 1 on failure; the SDK waits `timeout_s + 120` |
+| POST `…/papers/{pid}/word` `{csl?, reference_doc?, timeout_s?}` | `orange paper export-word W1 [--csl ID\|PATH] [--reference-doc PATH] [--timeout 120]` | one-way Word result (200 also when it fails: `ok`, `stage`, `file`, `sha256`, `bytes`, counts, style, `layout_ignored`, errors and warnings); no pandoc → 424, bad options → 422, parallel export → 409; CLI exit 1 on failure; the SDK waits `timeout_s + 120` |
+| GET `…/papers/{pid}/word` | — | the last `export/word-report.json` (404 when there is none) |
+| GET `…/papers/{pid}/word/file` | — | the last successful DOCX, served only when its bytes have the recorded SHA-256 (attachment, `nosniff`; 404 `papers.not_found` with `reason: no_word` otherwise) |
 | GET `…/papers/{pid}/gates` | (shown by `mark submittable` when refused) | failing gates |
 | POST `…/papers/{pid}/mark` | `orange paper mark W1 confirm-outline\|submittable\|reopen\|cancel\|resume\|archive\|restore [--reason]` | `{action, reason?, revision?}` → detail |
 | GET `…/papers/{pid}/pdf` | — | the last successful PDF: the bytes whose SHA-256 that build recorded (404 `papers.not_found` otherwise, also without a recorded hash) |
@@ -951,7 +962,7 @@ moves it back to `revising`, `show` lists the gates it fails now).
 | GET `…/papers/{pid}/sections/{name}` | — | `{name, kind, file, exists, text, bytes, truncated, sha256}` (at most 512 KiB, read-only); not a section of the paper → 422 `papers.section_invalid` (`details.reason = unknown`); a link or a file outside the paper folder → 422 `papers.file_link` (`details.file`, `details.reason = link`; §1) |
 | GET `…/papers/{pid}/ai-use` | — | `{items: [ledger entry], disclosure: {include, required, placements, in_paper, outside, recorded, needs_statement, text}, file, submission_file}`: the statement the next build typesets, computed by `prepare` (nothing written); an invalid `paper.toml` → `disclosure: null` + `disclosure_error` |
 
-In a read-only workspace, `values` (write), `build` and `pack` are refused, and `cite-check` still
+In a read-only workspace, `values` (write), `build`, `export-word` and `pack` are refused, and `cite-check` still
 runs but does not write `library.bib`.
 
 Every message is localized (`papers.*`, `errors.papers.*`, `cli.paper.*`, en + zh-CN); findings
@@ -1025,6 +1036,165 @@ biber cannot start there. A new test that compiles needs one of the markers, or 
 it. Builds in the TeX Live Docker image are marked `needs_docker_tex` (run only where `docker` answers and
 the image is present; with `ORANGE_REQUIRE_DOCKER_TEX=1` a skip is a failure) and run in
 `.github/workflows/tex-docker.yml` (`packages/orange-core/tests/papers/test_tex_docker.py`).
+
+## 11. Word export
+
+`orange paper export-word W0001` and **Export to Word** on the paper page write
+`papers/<ID>/export/<ID>.docx` and `export/word-report.json`. **This is one-way: LaTeX stays the only
+source. Edits made in Word do not come back into Orange.** The export changes neither the paper's
+status nor the submittable gates, and does not touch `build/`.
+
+Pandoc is an external program the user installs (GPL; no binary, Python package or GPL-derived
+reference DOCX is bundled). Orange requires **pandoc 3.1 or newer with Lua support** and has tried
+3.1.3 and 3.9.0.2. `papers.pandoc_not_found` (424, `details.reason`: `missing`, `too_old`, `no_lua`)
+carries install commands for macOS, Debian/Ubuntu and Windows. `orange doctor` reports the same
+states (`pandoc`; missing is informational because the feature is optional). Orange otherwise works
+without pandoc.
+
+### Pipeline
+
+1. `PaperService.export_word` validates the options and finds pandoc, takes the per-paper `word`
+   lock, then calls the same `_prepare` as a PDF build: sanitizer, citation gate, lint-numbers,
+   figure provenance and AI-use disclosure. Gate errors return `ok: false` with the build's stage
+   and codes, without a DOCX; build warnings stay in the Word report. No TeX engine is needed.
+2. `wordtex.flatten` renders an Orange-owned minimal article template with `render_main` (the title,
+   authors, abstract, keywords, body, disclosure, references and appendix in the PDF's order). It
+   recursively expands checked `\input` files to depth 8, strips comments, and keeps
+   `line_map: flat line → workspace file:line`. The venue preamble and its TeX macros are not given
+   to pandoc. The bibliography print command becomes a section title and the `orange-refs` marker.
+3. `worddoc` patches pandoc's default `reference.docx` in memory, validates custom DOCX files and
+   later checks the printed text of the result. `word` writes only the required inputs into a fresh
+   0700 temporary folder: `main.tex`, `references.json`, optional `style.csl`, `reference.docx`,
+   `word_filter.lua` and `fig-N.png|jpg`.
+4. One pandoc process runs with an argument list (never a shell command), `--sandbox`, an empty
+   `--data-dir`, a clean environment from `engine._base_env()` plus the paper's
+   `SOURCE_DATE_EPOCH`, stdin closed and output to files. The process has a wall-clock limit and is
+   killed with its process group on timeout. The temporary folder is removed on success, failure
+   and timeout.
+5. `check_reference_docx` requires a ZIP with `word/document.xml` and `word/styles.xml`, at most
+   20 MiB packed / 100 MiB unpacked and no macro part. `missing_passages` then compares the source's
+   printed token n-grams with `document.xml` and `footnotes.xml`: dropped sentences, cells and
+   captions become `text_missing` warnings (at most 50, then `text_missing_more`). A clean document
+   has none. Two exports of unchanged sources with the same pandoc produce the same DOCX bytes.
+6. The service writes the DOCX and report atomically without following links, then appends
+   `paper.word_exported` under the same lock. A failed export leaves an older DOCX in place, but the
+   new report and event describe the failure. `word_bytes` serves only bytes whose SHA-256 equals
+   `last_word.sha256`, read once with `O_NOFOLLOW`.
+
+`papers.word_running` (409) refuses a parallel export. `papers.word_option_invalid` (422) names
+`details.field` (`csl` or `reference_doc`) and `details.reason`. A custom CSL is an absolute / `~`
+path to a regular, non-link file of at most 1 MiB: UTF-8 XML without DOCTYPE/ENTITY, with a CSL
+`style` root, and no `independent-parent` (the parent is named when one is refused). Custom DOCX
+paths follow the same no-link and size rules and the package checks above. User paths never appear
+in the event, report or DOCX: those record `csl: custom` and `reference_doc: custom`.
+
+### Rewrites before pandoc
+
+Orange performs these itself rather than relying on a venue class or hoping pandoc preserves them:
+
+* `\ov`, `\ovn` and `\orangeraw` use the checked ledger renderings; the disclosure macros use the
+  checked disclosure body; `\todo` stays visible in bold. Orange's `[@key]` citations become
+  `\citep`. Only cited, citable entries reach `references.json`, with `id = citekey`, no `abstract`,
+  `note` or `custom`, and a language inferred from the title when absent (Han → `zh-CN`, kana → `ja`,
+  otherwise `en-US`).
+* Starred/wrapped floats become plain `figure` / `table`; `multicols` and `adjustbox` are unwrapped.
+  Table column specifications keep only `l c r p{…}` (`m` / `b` → `p`, `X` → `l`, `S` → `r`;
+  decoration removed, repeats expanded). Rules and boxes that pandoc drops are removed or
+  unwrapped (`\cmidrule`, `\cline`, `\resizebox`, `\scalebox`, `\fbox`, `\framebox`, `\makebox`,
+  `\mbox`, `\raisebox`, `\rotatebox`). Their full text is retained. Empty float captions become
+  ordinary paragraphs.
+* Orange numbers sections, figures, tables, equations and theorems itself in document order.
+  `--number-sections` writes ordinary section numbers; after `\appendix`, Orange writes starred
+  headings with `A`, `A.1` prefixes. Captions get `Figure~1: ` / `图~1~~` (and table equivalents),
+  numbered per caption; a float with several captions is split, because pandoc keeps one per float;
+  sub-floats get `(a)`; appendices are lettered A, B, …. Numbered rows (only top-level rows: `split`, `cases` and the like stay one; `equation` and
+  `multline` get one number) end in `\qquad\text{(n)}`; `\tag` and `\label` are also resolved in
+  `\[ \]`, `$$ $$` and `displaymath`; `\tag` supplies the shown tag and
+  `\nonumber` / `\notag` skips numbering. No `\tag` or equation `\label` remains: targets become
+  `\hypertarget` anchors. `\newtheorem` (all argument forms) becomes a bold numbered heading and the
+  body; `proof` gets a proof heading and end mark.
+* `\ref`, `\eqref`, `\autoref`, `\cref`, `\Cref` and `\nameref` become `\hyperref` links whose text
+  is the number or title printed at the target. Unknown labels and kinds Orange does not number
+  (for example list items) show `??` with `reference_unresolved`; `\pageref` shows `??` with
+  `page_reference`. The numbers are plain text, not Word fields, and can differ from a venue class
+  (for example theorems numbered within sections).
+* `\includegraphics` keeps only width, height, scale and `keepaspectratio` (other options are
+  reported with `figure_option_ignored`) and points to `fig-N`. PNG / JPEG bytes come directly from
+  `Prepared.figure_data`; a PDF's first page is converted at 300 dpi by the first of `pdftocairo`,
+  `pdftoppm`, Ghostscript and macOS `sips` (the last gets `figure_low_resolution`). Failure or no
+  converter inserts a visible localized placeholder and `figure_not_converted`, naming the figure
+  and useful programs. The Lua filter admits only strict `fig-N.<ext>` names into pandoc's media
+  bag (the sandbox otherwise blocks image reads).
+* Algorithms, TikZ, listings and other unsupported environments keep their caption (algorithms are
+  numbered) and show their LaTeX source in `verbatim`, with `environment_as_source`. A formula
+  pandoc cannot convert stays as TeX source with `math_as_tex`.
+
+The Lua filter also moves the reference list to `orange-refs` (therefore before the appendix),
+makes “et al.” / “等” follow the author's script for the two bundled GB/T styles, joins Chinese
+source lines without inserting a space, and removes citeproc metadata so no local style/library
+path ends in the DOCX properties. What pandoc itself drops or cannot read is
+reported from its JSON log and from the coverage check (which compares words outside formulas, so it
+cannot see a change inside a formula); purely presentational skips are
+counted in `layout_ignored` instead of flooding the warning list.
+
+### Citation styles and the reference DOCX
+
+Bundled ids are `gb7714-2015-numeric` (default for `zh-*`), `gb7714-2015-author-date`, and
+`chicago-author-date` (pandoc's built-in, default for English). A custom `.csl` path is also
+accepted. The GB/T files are unmodified Citation Style Language project files; provenance,
+attribution and CC BY-SA 3.0 are in `content/csl/NOTICE.md` and `third_party/csl-styles/`. Numeric
+and author-date output includes the GB/T document marks and script-appropriate “et al.” / “等”,
+including for an English paper using a GB/T style. An English paper with no `--csl` gets
+author-date references.
+
+The default reference document is generated at export time from `pandoc
+--print-default-data-file reference.docx`; only `word/styles.xml` is changed, and ZIP timestamps
+are preserved. Text uses Times New Roman / 宋体, headings Times New Roman / 黑体 in black, Title
+18 pt, Heading 1 14 pt, Heading 2/3 12 pt. Captions are upright and centred, figures centred, and
+the table style has top, bottom and header rules plus non-splitting rows where the format allows
+it. Missing styles in another pandoc version are skipped without failing. No binary template is in
+the repository or wheel. To use a custom template, edit the styles of an exported DOCX and pass it
+with `--reference-doc` or **More options** in the web panel. Fonts are named, not embedded.
+
+### Report codes and limits
+
+The result carries `ok, stage, paper, file, sha256, bytes, pandoc_version, csl, reference_doc,
+figure_converter, sources_sha256, equations, figures, tables, cited, layout_ignored, timed_out,
+duration_ms, errors, warnings`. The event projects it as `Paper.last_word` (`WordRecord`) and a
+history entry; replay gives the same state. The idempotency rule is the build's: an unchanged rerun
+under one key records once, a changed result gets `<key>:rev<revision>`. `papers/*/export/` is
+git-ignored in new workspaces and added on paper creation/export in existing ones.
+
+| Code (`papers.word.<code>`) | Meaning / what the user can do |
+|---|---|
+| `pandoc_failed` | pandoc exited nonzero; inspect the included message and named LaTeX construct, then retry |
+| `timeout` | the process group was killed at the time limit; simplify the document or raise `--timeout` |
+| `output_invalid` | no readable DOCX resulted; retry or use a supported pandoc version |
+| `figure_not_converted` | the named figure could not be embedded; install a listed converter or use PNG/JPEG |
+| `figure_low_resolution` | `sips` supplied the PDF raster; install Poppler / Ghostscript for 300 dpi |
+| `figure_option_ignored` | a crop, rotation or other image option was ignored; change the LaTeX options if needed |
+| `math_as_tex` | the formula is shown as LaTeX source; simplify the unsupported math |
+| `environment_as_source` | the named environment is shown as source; replace it if a typeset result is required |
+| `command_skipped` | pandoc skipped a non-layout command; check and simplify that construct |
+| `reference_unresolved` | a label has no number Orange can print; reference a numbered target instead |
+| `page_reference` | Word has no fixed PDF page number; use a normal cross-reference |
+| `text_missing` / `text_missing_more` | a printed source passage is absent; inspect it and simplify its LaTeX |
+| `pandoc_message` | another pandoc warning; follow its message |
+
+Known limits: no Word-to-LaTeX path, tracked changes, comments, automatic Word fields, table of
+contents or page references; algorithms and TikZ are source listings; SVG is not used; first-line
+indent is not reproduced;
+`subequations` are numbered one by one; in LibreOffice aligned equations can show their `&` marks. The output is checked by unpacking the DOCX and, where available,
+converting it with LibreOffice, not with Microsoft Word or WPS. No venue Word templates are
+shipped, and Word numbers can differ from the venue class.
+
+Tests: `test_wordtex.py` (every rewrite and line map), `test_worddoc.py` (synthetic DOCX styles,
+package checks and coverage), `test_word.py` (fake programs, options, logs, figures and process
+failures), `test_word_service.py` (gates, event, idempotency, links and ignore rules),
+`test_word_pandoc.py` (`needs_pandoc`: real unpacked DOCX content, styles, links, media, both GB/T
+styles and reproducibility; an optional LibreOffice-to-PDF step). `orange_core.testing_pandoc`
+skips `needs_pandoc` when no usable pandoc exists; `ORANGE_REQUIRE_PANDOC=1` makes that absence a
+failure. Server / CLI / web tests use fakes and never start a model or network request.
 
 ---
 

@@ -37,6 +37,7 @@ export function issueText(tr: Pick<Translator, 'tryT' | 't'>, item: BuildIssue):
     if (text && code.startsWith('template_')) text = tr.t('web.paper.build.template_issue', { text });
   } else if (item.stage === 'citations') text = tr.tryT(`papers.cite.${code}`, args);
   else if (item.stage === 'figures') text = tr.tryT(`papers.figure.${code}`, args);
+  else if (item.stage === 'word') text = tr.tryT(`papers.word.${code}`, args);
   else text = tr.tryT(`papers.build.${code}`, args);
   return text ?? (item.message || humanizeKey(code));
 }
@@ -107,6 +108,13 @@ export function historyText(tr: Translator, h: PaperHistoryEntry, sectionLabel: 
       values.stage = tr.label([`web.paper.build.stage.${s(d.stage)}`]);
       values.errors = Number(d.errors ?? 0);
       values.warnings = Number(d.warnings ?? 0);
+      break;
+    case 'word_exported':
+      values.ok = d.ok === true ? 'yes' : 'no';
+      values.stage = tr.label([`web.paper.build.stage.${s(d.stage)}`]);
+      values.errors = Number(d.errors ?? 0);
+      values.warnings = Number(d.warnings ?? 0);
+      values.csl = s(d.csl);
       break;
     case 'reviewed':
       values.aborted = d.aborted === true ? 'yes' : 'no';

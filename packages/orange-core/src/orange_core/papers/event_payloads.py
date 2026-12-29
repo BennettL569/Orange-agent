@@ -29,6 +29,7 @@ __all__ = [
     "PaperSectionWrittenData",
     "PaperStatusChangedData",
     "PaperUpdatedData",
+    "PaperWordExportedData",
     "ReferenceCandidateData",
     "ReferenceNeedData",
     "ReferenceProposalData",
@@ -148,6 +149,33 @@ class PaperBuiltData(BaseModel):
     duration_ms: int | None = None
     undefined_citations: int = 0
     undefined_references: int = 0
+    issues: list[BuildIssueData] = Field(default_factory=list)
+
+
+class PaperWordExportedData(BaseModel):
+    """``data`` of ``paper.word_exported`` (issue counts are complete; the list is shortened)."""
+
+    model_config = _CONFIG
+
+    ok: bool
+    stage: str = "word"
+    file: str | None = None
+    sha256: str | None = None
+    bytes: int = 0
+    pandoc_version: str | None = None
+    csl: str | None = None
+    reference_doc: str = "default"
+    figure_converter: str | None = None
+    sources_sha256: str | None = None
+    equations: int = 0
+    figures: int = 0
+    tables: int = 0
+    cited: list[str] = Field(default_factory=list)
+    layout_ignored: int = 0
+    timed_out: bool = False
+    duration_ms: int | None = None
+    errors: int = 0
+    warnings: int = 0
     issues: list[BuildIssueData] = Field(default_factory=list)
 
 
@@ -309,6 +337,7 @@ def register_payloads() -> None:
     register_payload(ev.PAPER_OUTLINE_CONFIRMED, PaperOutlineConfirmedData)
     register_payload(ev.PAPER_SECTION_WRITTEN, PaperSectionWrittenData)
     register_payload(ev.PAPER_BUILT, PaperBuiltData)
+    register_payload(ev.PAPER_WORD_EXPORTED, PaperWordExportedData)
     register_payload(ev.PAPER_LINTED, PaperLintedData)
     register_payload(ev.PAPER_CITE_CHECKED, PaperCiteCheckedData)
     register_payload(ev.PAPER_REVIEW_STARTED, PaperReviewStartedData)

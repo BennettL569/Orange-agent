@@ -2470,6 +2470,44 @@ export interface PaperBuildRecord {
   at?: string | null;
 }
 
+/** `Paper.last_word` (`paper.word_exported`): the last one-way Word export. */
+export interface PaperWordRecord {
+  ok: boolean;
+  stage: string;
+  file?: string | null;
+  sha256?: string | null;
+  bytes: number;
+  pandoc_version?: string | null;
+  csl?: string | null;
+  reference_doc: 'default' | 'custom';
+  figure_converter?: string | null;
+  sources_sha256?: string | null;
+  equations: number;
+  figures: number;
+  tables: number;
+  cited: string[];
+  layout_ignored: number;
+  timed_out: boolean;
+  duration_ms?: number | null;
+  errors: number;
+  warnings: number;
+  issues?: BuildIssue[];
+  at?: string | null;
+}
+
+/** `POST …/word` / `GET …/word`: the full result, including its issue lists. */
+export type PaperWordResult = Omit<PaperWordRecord, 'errors' | 'warnings' | 'issues' | 'at'> & {
+  paper: string;
+  errors: BuildIssue[];
+  warnings: BuildIssue[];
+};
+
+export interface ExportPaperWordRequest {
+  csl?: string;
+  reference_doc?: string;
+  timeout_s?: number;
+}
+
 /** One entry of `Paper.history` (the paper's timeline; `type` is the event type without `paper.`). */
 export interface PaperHistoryEntry {
   seq: number;
@@ -2538,6 +2576,7 @@ export interface Paper {
   ai_use_entries: number;
   reference_proposals: ReferenceProposal[];
   last_build?: PaperBuildRecord | null;
+  last_word?: PaperWordRecord | null;
   last_review?: PaperLastReview | null;
   review_waived?: { reason?: string | null; at?: string | null } | null;
   last_lint?: { ok?: boolean; findings?: number; raw_numbers?: number; files?: number; at?: string } | null;

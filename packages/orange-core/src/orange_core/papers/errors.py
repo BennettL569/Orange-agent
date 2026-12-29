@@ -23,6 +23,7 @@ __all__ = [
     "PackNotFound",
     "PackTooManyPoints",
     "PackWriteFailed",
+    "PandocNotFound",
     "PaperConfigInvalid",
     "PaperFileLink",
     "PaperFilesFailed",
@@ -41,6 +42,8 @@ __all__ = [
     "TemplateLanguageMismatch",
     "TemplateNotFound",
     "TexEngineNotFound",
+    "WordOptionInvalid",
+    "WordRunning",
     "WritingAlreadyRunning",
 ]
 
@@ -150,6 +153,25 @@ class BuildRunning(ConflictError):
     """Another build of the same paper is running."""
 
     code = "papers.build_running"
+
+
+class PandocNotFound(OrangeError):
+    """Pandoc is missing, older than 3.1, or built without Lua (``details.reason``)."""
+
+    code = "papers.pandoc_not_found"
+    http_status = 424
+
+
+class WordOptionInvalid(ValidationFailed):
+    """A CSL style or reference DOCX option is unusable (``details.field`` / ``details.reason``)."""
+
+    code = "papers.word_option_invalid"
+
+
+class WordRunning(ConflictError):
+    """Another Word export of the same paper is running."""
+
+    code = "papers.word_running"
 
 
 class BuildDirInvalid(ValidationFailed):

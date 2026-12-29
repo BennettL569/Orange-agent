@@ -8,10 +8,11 @@ Checks (exit 1 on the first list of failures, printed together):
 * exactly one wheel per package (orange-core, -capabilities, -runtime, -server, -cli), all with the
   same version, which also matches every ``packages/*/pyproject.toml``;
 * ``orange_core/_content/`` holds every bundled content file of the checkout (prompts, locales,
-  kb-venues, catalog, skills, templates), with both ``en`` and ``zh-CN`` locales;
+  kb-venues, catalog, CSL styles, skills, templates), with both ``en`` and ``zh-CN`` locales;
 * ``orange_server/static/index.html`` and at least one ``static/assets/*.js`` are present (the web
   UI, plan §5.16: users need no Node) and the in-browser mock backend is not;
 * the ``orange`` console script points at ``orange_cli.main:app``;
+* ``orange_core/papers/word_filter.lua`` is present (the one-way Word export's own filter);
 * no wheel ships ``__pycache__``, ``*.pyc``, tests or ``.DS_Store`` files.
 
 Only the standard library is used (Python >= 3.11 for ``tomllib``).
@@ -27,8 +28,8 @@ import zipfile
 from pathlib import Path
 
 PACKAGES = ("orange_core", "orange_capabilities", "orange_runtime", "orange_server", "orange_cli")
-CONTENT_DIRS = ("prompts", "locales", "kb-venues", "catalog", "skills", "templates")
-REQUIRED_CONTENT_DIRS = ("prompts", "locales", "kb-venues", "catalog", "skills")
+CONTENT_DIRS = ("prompts", "locales", "kb-venues", "catalog", "csl", "skills", "templates")
+REQUIRED_CONTENT_DIRS = ("prompts", "locales", "kb-venues", "catalog", "csl", "skills")
 MOCK_MARKERS = (b"createMockBackend", b"orange.mock")
 WHEEL_RE = re.compile(r"^(?P<name>[a-z_]+)-(?P<version>[^-]+)-py3-none-any\.whl$")
 IGNORED_NAMES = {".DS_Store", ".gitkeep"}
@@ -106,6 +107,8 @@ def check(dist: Path, *, allow_missing_web: bool) -> list[str]:
                     problems.append(f"{path.name}: test file shipped: {entry}")
             if name == "orange_core":
                 problems += _check_content(path.name, names, root / "content")
+                if "orange_core/papers/word_filter.lua" not in names:
+                    problems.append(f"{path.name}: orange_core/papers/word_filter.lua missing")
             elif name == "orange_server":
                 problems += _check_web(path.name, zf, names, allow_missing_web=allow_missing_web)
             elif name == "orange_cli":

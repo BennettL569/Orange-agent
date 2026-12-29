@@ -37,6 +37,7 @@ import {
   type PointActionRequest,
   type PointStatus,
   type PointSummary,
+  type PaperWordRecord,
   type ProviderInfo,
   type ProviderKind,
   type RankList,
@@ -744,6 +745,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     | 'status_changed'
     | 'outline_confirmed'
     | 'built'
+    | 'word_exported'
     | 'reference_dismissed'
     | 'reference_accepted'
     | 'review_accepted';
@@ -1008,6 +1010,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
           ai_use_entries: 0,
           reference_proposals: [],
           last_build: null,
+          last_word: null,
           last_review: null,
           review_waived: null,
           last_lint: null,
@@ -1080,6 +1083,52 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       p.gates = p.gates.filter((g) => !['build', 'build_outdated'].includes(g.gate));
       paperHistory(p, 'built', { ok, stage: ok ? 'done' : 'compile', errors: 0, warnings: issues.length }, { kind: 'user', id: 'web' });
       return json({ ok, stage: ok ? 'done' : 'compile', paper: p.detail.id, pdf: ok ? `${p.detail.dir}/build/main.pdf` : null, pages: p.detail.last_build?.pages ?? null, errors: [], warnings: issues, log: `${p.detail.dir}/build/main.log` });
+    }
+    if (rest === '/word' && method === 'POST') {
+      if (closed) return invalid('build');
+      const b = (body ?? {}) as { csl?: string; reference_doc?: string; timeout_s?: number };
+      const csl = b.csl || (p.detail.paper_language.startsWith('zh') ? 'gb7714-2015-numeric' : 'chicago-author-date');
+      const referenceDoc = b.reference_doc ? 'custom' as const : 'default' as const;
+      const at = now();
+      const sha = fakeSha(`${p.detail.id}:${csl}:${referenceDoc}`);
+      const last: PaperWordRecord = {
+        ok: true,
+        stage: 'done',
+        file: `${p.detail.dir}/export/${p.detail.id}.docx`,
+        sha256: sha,
+        bytes: 12345,
+        pandoc_version: '3.9.0.2',
+        csl: b.csl?.includes('/') ? 'custom' : csl,
+        reference_doc: referenceDoc,
+        figure_converter: 'pdftocairo',
+        sources_sha256: p.detail.last_build?.sources_sha256 ?? fakeSha(p.outline),
+        equations: 2,
+        figures: 1,
+        tables: 1,
+        cited: [],
+        layout_ignored: 2,
+        timed_out: false,
+        duration_ms: 1200,
+        errors: 0,
+        warnings: 0,
+        issues: [],
+        at,
+      };
+      p.detail.last_word = last;
+      p.detail.files = { ...p.detail.files, [`export/${p.detail.id}.docx`]: true };
+      paperHistory(p, 'word_exported', { ok: true, stage: 'done', errors: 0, warnings: 0, csl: last.csl });
+      return json({ ...last, paper: p.detail.id, errors: [], warnings: [] });
+    }
+    if (rest === '/word' && method === 'GET') {
+      const last = p.detail.last_word;
+      if (!last) return error(404, 'papers.not_found', `paper ${p.detail.id} has no Word report`, { paper: p.detail.id, reason: 'no_word' });
+      const issues = last.issues ?? [];
+      return json({ ...last, paper: p.detail.id, errors: issues.filter((issue) => issue.severity === 'error'), warnings: issues.filter((issue) => issue.severity === 'warning') });
+    }
+    if (rest === '/word/file' && method === 'GET') {
+      return p.detail.last_word?.ok
+        ? new Response('PK mock DOCX', { status: 200, headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'Content-Disposition': `attachment; filename="${p.detail.id}.docx"`, 'X-Content-Type-Options': 'nosniff' } })
+        : error(404, 'papers.not_found', `paper ${p.detail.id} has no Word export`, { paper: p.detail.id, reason: 'no_word' });
     }
     if (rest === '/build/log' && method === 'GET') {
       const log = p.buildRunning ? null : p.buildLog;

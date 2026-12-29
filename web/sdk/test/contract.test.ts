@@ -167,6 +167,8 @@ const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   markPaper: (c) => c.markPaper('w1', 'W0001', { action: 'confirm_outline' }),
   getPaperGates: (c) => c.getPaperGates('w1', 'W0001'),
   buildPaper: (c) => c.buildPaper('w1', 'W0001'),
+  exportPaperWord: (c) => c.exportPaperWord('w1', 'W0001'),
+  getPaperWordReport: (c) => c.getPaperWordReport('w1', 'W0001'),
   getPaperBuildLog: (c) => c.getPaperBuildLog('w1', 'W0001'),
   lintPaperNumbers: (c) => c.lintPaperNumbers('w1', 'W0001'),
   citeCheckPaper: (c) => c.citeCheckPaper('w1', 'W0001'),
@@ -212,7 +214,7 @@ describe('client endpoints vs openapi.json', () => {
       .filter(
         ([name, v]) =>
           typeof v === 'function' &&
-          !['request', 'chatUrl', 'packDownloadUrl', 'paperPdfUrl', 'figurePreviewUrl', 'reproDownloadUrl'].includes(name),
+          !['request', 'chatUrl', 'packDownloadUrl', 'paperPdfUrl', 'paperWordUrl', 'figurePreviewUrl', 'reproDownloadUrl'].includes(name),
       )
       .map(([name]) => name)
       .sort();
@@ -231,6 +233,7 @@ describe('client endpoints vs openapi.json', () => {
     // writing-package and PDF downloads are plain links
     expect(findOperation('GET', client.packDownloadUrl('w1', 'writing-pack-P0001-20261128-120000.zip'))).not.toBeNull();
     expect(findOperation('GET', client.paperPdfUrl('w1', 'W0001'))).not.toBeNull();
+    expect(findOperation('GET', client.paperWordUrl('w1', 'W0001'))).not.toBeNull();
     // figure previews and reproduction-package downloads are plain links / images
     expect(findOperation('GET', client.figurePreviewUrl('w1', 'acc.pdf'))).not.toBeNull();
     expect(findOperation('GET', client.reproDownloadUrl('w1', 'repro-W0001-20261204-120000.zip'))).not.toBeNull();

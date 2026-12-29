@@ -1127,6 +1127,31 @@ export interface PaperUpdatedData {
   [key: string]: unknown;
 }
 
+/** ``data`` of ``paper.word_exported`` (issue counts are complete; the list is shortened). */
+export interface PaperWordExportedData {
+  ok: boolean;
+  stage?: string;
+  file?: string | null;
+  sha256?: string | null;
+  bytes?: number;
+  pandoc_version?: string | null;
+  csl?: string | null;
+  reference_doc?: string;
+  figure_converter?: string | null;
+  sources_sha256?: string | null;
+  equations?: number;
+  figures?: number;
+  tables?: number;
+  cited?: string[];
+  layout_ignored?: number;
+  timed_out?: boolean;
+  duration_ms?: number | null;
+  errors?: number;
+  warnings?: number;
+  issues?: BuildIssueData[];
+  [key: string]: unknown;
+}
+
 /** ``data`` of ``point.aged``. */
 export interface PointAgedData {
   /** Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``. */
@@ -1625,6 +1650,7 @@ export interface EventDataByType {
   'paper.section_written': PaperSectionWrittenData;
   'paper.status_changed': PaperStatusChangedData;
   'paper.updated': PaperUpdatedData;
+  'paper.word_exported': PaperWordExportedData;
   'point.aged': PointAgedData;
   'point.archived': PointArchivedData;
   'point.concluded': PointConcludedData;
@@ -1710,6 +1736,7 @@ export const EVENT_TYPES = [
   'paper.section_written',
   'paper.status_changed',
   'paper.updated',
+  'paper.word_exported',
   'point.aged',
   'point.archived',
   'point.concluded',

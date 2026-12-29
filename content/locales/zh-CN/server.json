@@ -14,6 +14,7 @@
   "server.doctor.web_assets": "网页界面文件",
   "server.doctor.telemetry": "遥测已关闭",
   "server.doctor.llm_cache": "LLM 请求缓存",
+  "server.doctor.pandoc": "pandoc（Word 导出）",
   "server.doctor.tex": "TeX 引擎",
   "server.doctor.tex_biber": "biber",
   "server.doctor.tex_tectonic": "Tectonic",

@@ -51,6 +51,7 @@ __all__ = [
     "read_bytes",
     "read_text",
     "remove_file",
+    "write_bytes",
     "write_text",
 ]
 
@@ -135,6 +136,24 @@ def read_text(folder: Path, path: Path, *, paper: str | None = None) -> str:
     """The UTF-8 text of the paper file ``path``, universal newlines (as :meth:`Path.read_text`)."""
     data = read_bytes(folder, path, paper=paper)
     return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read()
+
+
+def write_bytes(folder: Path, path: Path, data: bytes, *, paper: str | None = None) -> None:
+    """Write bytes atomically, fsynced and never through a link (the Word DOCX writer)."""
+    check_file(folder, path, paper=paper)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    check_file(folder, path, paper=paper)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def write_text(folder: Path, path: Path, text: str, *, paper: str | None = None) -> bool:

@@ -92,6 +92,7 @@ __all__ = [
     "ARTIFACTS_GITIGNORE_LINE",
     "PACKS_GITIGNORE_LINE",
     "PAPER_BUILD_GITIGNORE_LINE",
+    "PAPER_EXPORT_GITIGNORE_LINE",
     "STORAGE_WARNING_CODES",
     "RegisteredWorkspace",
     "Workspace",
@@ -188,6 +189,8 @@ ARTIFACTS_GITIGNORE_LINE = "experiments/*/runs/*/artifacts/"
 PACKS_GITIGNORE_LINE = "papers/packs/"
 #: Paper build folders (``papers/<ID>/build/``) are rebuilt from the sources at every build.
 PAPER_BUILD_GITIGNORE_LINE = "papers/*/build/"
+#: Word exports are derived from the LaTeX sources and are regenerated on request.
+PAPER_EXPORT_GITIGNORE_LINE = "papers/*/export/"
 #: Registered data can be many GB (``orange data import``); ``data/MANIFEST.sha256`` and
 #: ``data/DATASHEET.md`` stay tracked as the integrity record of what was there. An import copies into
 #: a hidden staging folder in ``data/`` first, which a snapshot taken meanwhile must not commit either.
@@ -205,6 +208,7 @@ GITIGNORE_LINES = [
     ARTIFACTS_GITIGNORE_LINE,
     PACKS_GITIGNORE_LINE,
     PAPER_BUILD_GITIGNORE_LINE,
+    PAPER_EXPORT_GITIGNORE_LINE,
     *DATA_GITIGNORE_LINES,
     REPRO_GITIGNORE_LINE,
     ".DS_Store",

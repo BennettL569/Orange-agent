@@ -14,6 +14,7 @@
   "server.doctor.web_assets": "Web interface files",
   "server.doctor.telemetry": "Telemetry switched off",
   "server.doctor.llm_cache": "LLM request cache",
+  "server.doctor.pandoc": "pandoc (Word export)",
   "server.doctor.tex": "TeX engine",
   "server.doctor.tex_biber": "biber",
   "server.doctor.tex_tectonic": "Tectonic",

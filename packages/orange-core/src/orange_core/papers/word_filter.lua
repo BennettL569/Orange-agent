@@ -1,0 +1,70 @@
+-- Orange's Word filter, run after citeproc by pandoc -L word_filter.lua.
+local MIME = {png="image/png", jpg="image/jpeg", jpeg="image/jpeg"}
+local stringify = pandoc.utils.stringify
+local fix_etal = false
+
+local function latin(s) return s:match("[A-Za-z][%.,]?$") ~= nil end
+local function first_cp(s) return s ~= "" and utf8.codepoint(s, 1) or 0 end
+local function last_cp(s) local o = s ~= "" and utf8.offset(s, -1); return o and utf8.codepoint(s, o) or 0 end
+local function wide(cp)
+  return (cp >= 0x2E80 and cp <= 0x9FFF) or (cp >= 0xF900 and cp <= 0xFAFF) or (cp >= 0xFF00 and cp <= 0xFF60)
+    or (cp >= 0x20000 and cp <= 0x3FFFF) or cp == 0x201C or cp == 0x201D
+end
+
+-- A source line break between wide characters is not a word-separating space.
+local function join_lines(inlines)
+  local out = pandoc.List()
+  for i, x in ipairs(inlines) do
+    if x.t == "SoftBreak" and inlines[i-1] and inlines[i+1]
+       and wide(last_cp(stringify(inlines[i-1]))) and wide(first_cp(stringify(inlines[i+1]))) then
+    else out:insert(x) end
+  end
+  return out
+end
+
+-- Citeproc uses one locale for every item; the bundled GB/T styles need each name's own script.
+local function etal(inlines, bib)
+  local out, prev, i = pandoc.List(), nil, 1
+  while i <= #inlines do
+    local x, step = inlines[i], 1
+    if x.t == "Str" then
+      local zh = x.text:match("^等(.*)$")
+      if zh and prev and latin(prev) then
+        x = pandoc.Str((zh:sub(1,1) == "." and "et al" or "et al.") .. zh)
+      elseif x.text == "et" and prev and wide(last_cp((prev:gsub("[,.]+$", "")))) then
+        local sp, al = inlines[i+1], inlines[i+2]
+        local tail = sp and al and sp.t == "Space" and al.t == "Str" and al.text:match("^al%.?(.*)$")
+        if tail then x = pandoc.Str("等" .. ((bib and tail == "") and "." or tail)); step = 3 end
+      end
+      prev = x.text
+    end
+    out:insert(x); i = i + step
+  end
+  return out
+end
+
+-- --sandbox blocks ordinary image reads, but this filter may add only Orange's numbered figures.
+local function image(img)
+  local ext = img.src:match("^fig%-%d+%.(%a+)$")
+  local f = ext and MIME[ext] and io.open(img.src, "rb")
+  if f then pandoc.mediabag.insert(img.src, MIME[ext], f:read("a")); f:close() end
+end
+
+function Pandoc(doc)
+  fix_etal = doc.meta["orange-etal"] ~= nil
+  local refs, rest, blocks = nil, pandoc.List(), pandoc.List()
+  for _, b in ipairs(doc.blocks) do
+    if b.t == "Div" and b.identifier == "refs" then refs = fix_etal and pandoc.walk_block(b, {Inlines=function(x) return etal(x, true) end}) or b
+    else rest:insert(b) end
+  end
+  for _, b in ipairs(rest) do
+    if b.t == "Div" and b.identifier == "orange-refs" then
+      if refs then blocks:insert(refs); refs = nil end
+    else blocks:insert(b) end
+  end
+  if refs then blocks:insert(refs) end
+  -- These metadata values can contain local style and bibliography paths; do not put them in docProps.
+  for _, k in ipairs{"orange-etal","csl","bibliography","link-citations","reference-section-title","nocite"} do doc.meta[k] = nil end
+  local d = pandoc.Pandoc(blocks, doc.meta):walk{Inlines=join_lines}
+  return d:walk{Image=image, Cite=function(c) if fix_etal then return pandoc.walk_inline(c, {Inlines=function(x) return etal(x, false) end}) end end}
+end

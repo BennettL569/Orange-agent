@@ -1647,6 +1647,7 @@ orange paper values W1                          # 根据账本生成 orange-valu
 orange paper lint-numbers W1                    # 找出不是来自账本的数字（也可以写 orange lint-numbers W1）
 orange paper cite-check W1                      # 引用闸门，同时生成 library.bib（先复查撤稿状态）
 orange paper build W1                           # 先检查，再编译 → papers/W0001-neurips/build/main.pdf
+orange paper export-word W1                     # 同样的检查，然后导出 Word → papers/W0001-neurips/export/W0001.docx（单向）
 orange paper mark W1 confirm-outline            # 写好 outline.md 之后确认大纲
 orange paper mark W1 submittable                # 所有检查都通过时才能标为可投稿
 ```
@@ -1723,6 +1724,39 @@ orange paper mark W1 submittable                # 所有检查都通过时才能
   `\todo`、源文件和图都安全、声明放在期刊要求的位置（期刊要求声明时还要已经写好）、当前源文件已经成功编译过且
   PDF 里没有 `[?]` 或 `??`，并且针对当前内容的投稿前自查没有未解决的阻断意见（15.3）。标为可投稿之后如果又改了源文件，`paper show`
   会列出现在没通过的检查，下次编译时论文会回到“修改中”。
+
+#### 导出为 Word（单向）
+
+论文可以导出为 Word（`.docx`），用于需要 Word 稿的期刊或合作者。**导出是单向的。LaTeX 文件仍是唯一来源：
+在 Word 里做的修改不会传回 Orange。**
+
+1. 安装 **pandoc** 3.1 或更新版本（Orange 不附带、也不会替你安装）：macOS `brew install pandoc`；
+   Debian 或 Ubuntu `sudo apt install pandoc`（请用 `pandoc --version` 核对版本，较旧的系统里 pandoc 版本偏低）；
+   Windows `winget install --id JohnMacFarlane.Pandoc`；或见 <https://pandoc.org/installing.html>。
+   `orange doctor` 会显示是否找到、能否使用。这项导出不需要 TeX。
+2. 导出：
+
+```bash
+orange paper export-word W1                                      # → papers/W0001-neurips/export/W0001.docx
+orange paper export-word W1 --csl gb7714-2015-author-date
+orange paper export-word W1 --reference-doc ~/templates/my.docx
+```
+
+   也可以在论文页面的“Word 导出”面板里点“导出 Word”，再点“下载 DOCX”。
+
+- **检查和 PDF 一样。** 有未核实的引用、未知的数值键、被禁止的命令或缺少必需来源记录的图时，导出停止，不生成 Word 文件。
+- **引用样式。** `gb7714-2015-numeric`（中文论文默认）、`gb7714-2015-author-date`、`chicago-author-date`
+  （英文论文默认），或你自己的 `.csl` 文件路径（须为完整的“独立”样式）。
+- **自己的模板。** 先导出一次，用 Word 或 LibreOffice 打开，修改其中的**样式**（字体、标题、题注、页面设置），
+  保存后用 `--reference-doc` 或面板里的“更多选项”指定。默认样式使用 Times New Roman、宋体和黑体；字体不嵌入，
+  没有这些字体的电脑会用别的字体代替。
+- **图。** PNG 和 JPEG 直接使用。PDF 图需要 `pdftocairo` 或 `pdftoppm`（Poppler）或 Ghostscript；macOS 上的
+  `sips` 是最后的办法，分辨率较低。这些都没有时，Word 文件里会显示一行醒目的占位文字。
+- **请看报告。** Word 里显示得不一样或没有显示的内容都会列出文件和行号：无法转换的图、以 LaTeX 源码显示的公式或
+  算法、pandoc 跳过的命令、显示为 `??` 的引用、在 Word 文件里找不到的文字。报告同时保存在 `export/word-report.json`。
+- **限制。** 图、表、公式、定理的编号是 Orange 写入的普通文本，不是 Word 域：可能与期刊 LaTeX 文档类的编号不同，
+  编辑后也不会自动更新。不支持页码引用和目录，不提供期刊 Word 模板；算法和 TikZ 图以源码显示。导出结果用
+  LibreOffice 检查过，没有用 Microsoft Word 或 WPS 测试；对齐公式在 LibreOffice 里可能显示出 `&`。投稿前请自己检查一遍。
 
 ### 15.2 写作任务：Orange 起草，你来决定
 

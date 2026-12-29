@@ -107,7 +107,7 @@ DEFAULT_SOURCE_DATE_EPOCH = 315_532_800
 _PRINTED_URL_COMMANDS = frozenset({"url", "nolinkurl", "path"})
 _MAX_PLANE_CANDIDATES = 5
 
-Stage = Literal["prepare", "sanitize", "citations", "figures", "compile", "done"]
+Stage = Literal["prepare", "sanitize", "citations", "figures", "compile", "word", "done"]
 
 
 class BuildIssue(BaseModel):
@@ -166,6 +166,8 @@ class Prepared:
     cite: CiteReport
     sanitize: SanitizeReport
     disclosure: aiuse.Disclosure
+    library: list[LibraryEntry] = field(default_factory=list)
+    """The cited, citable library entries (the same records the citation gate accepted)."""
     generated: dict[str, str] = field(default_factory=dict)
     """Paper-relative path → content of every generated file."""
     sources: dict[str, str] = field(default_factory=dict)
@@ -177,7 +179,7 @@ class Prepared:
     sources_sha256: str = ""
     missing_sections: list[str] = field(default_factory=list)
     source_date_epoch: int = DEFAULT_SOURCE_DATE_EPOCH
-    """The fixed time TeX uses (``SOURCE_DATE_EPOCH``): the PDF's dates and ``\\today``."""
+    """The fixed time TeX and pandoc use (``SOURCE_DATE_EPOCH``): reproducible PDF and DOCX output."""
 
     @property
     def ok(self) -> bool:
@@ -490,6 +492,7 @@ def prepare(
         bib_fallback=fallback,
         values=values,
         cite=cite,
+        library=[entry for entry in library if entry.citekey in cite.bib_keys and entry.citable],
         sanitize=sanitize,
         disclosure=disclosure,
         sources=sources,

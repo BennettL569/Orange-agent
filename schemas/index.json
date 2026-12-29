@@ -351,6 +351,13 @@
       "event_type": "paper.updated"
     },
     {
+      "path": "events/paper.word_exported.schema.json",
+      "title": "Orange event paper.word_exported",
+      "model": "orange_core.papers.event_payloads.PaperWordExportedData",
+      "version": "envelope v1",
+      "event_type": "paper.word_exported"
+    },
+    {
       "path": "events/point.aged.schema.json",
       "title": "Orange event point.aged",
       "model": "orange_core.points.event_payloads.PointAgedData",
