@@ -15,6 +15,7 @@ import respx
 import yaml
 from fastapi.testclient import TestClient
 from orange_cli import sdk
+from orange_cli.render import _venue_notes
 from orange_cli.testing import BASE_URL, PORT, run_cli, write_server_json
 from orange_core.testing import FakeRuntime
 from orange_server.app import create_app
@@ -195,3 +196,26 @@ def test_new_from_openalex_lists_several_candidates(outside: Path, server: TestC
     server.app.state.orange.extras["venues.http_transport"] = httpx.MockTransport(handler)  # type: ignore[attr-defined]
     text = out(["venue", "profile", "new", "--openalex", "Things", "--no-edit"], 2)
     assert "S1" in text and "S2" in text
+
+
+def test_point_matrix_names_the_own_profile_and_its_missing_sources() -> None:
+    fit = {
+        "target_id": "venue/mine",
+        "level": "meets",
+        "gaps": [],
+        "confidence": "low",
+        "profile_layer": "workspace",
+        "profile_version": "2026.12.1",
+        "unconfirmed_fields": ["scope"],
+    }
+    point = {
+        "venue_fit": [fit],
+        "outdated_verdicts": ["venue/mine"],
+        "outdated_reasons": {"venue/mine": "profile_changed"},
+    }
+    notes = "\n".join(line.plain for line in _venue_notes(point))
+    assert "Profile: venue/mine 2026.12.1 (your profile: project)" in notes
+    assert "? venue/mine: No source recorded (unconfirmed): scope" in notes
+    assert "The venue profile changed after this verdict was made." in notes
+    old = {"venue_fit": [{k: v for k, v in fit.items() if not k.startswith(("profile", "unconfirmed"))}]}
+    assert _venue_notes(old) == []
