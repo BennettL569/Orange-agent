@@ -195,7 +195,7 @@ function AddReferenceForm({ ws }: { ws: string }) {
         <div role="alert" className={`mt-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.danger}`} data-testid="add-reference-error">
           <p>{errorText(add.error)}</p>
           {issues.length > 0 && (
-            <ul className="mt-2 list-disc pl-5 text-xs">
+            <ul className="mt-2 list-disc break-words pl-5 text-xs">
               {issues.map((issue, i) => (
                 <li key={`${issue.code}-${i}`}>{issueText(issue)}</li>
               ))}
@@ -411,7 +411,7 @@ function ReferenceRow({ ws, entry }: { ws: string; entry: ReferenceEntry }) {
         )}
       </p>
       <p className="muted break-words text-xs">{[authorText, entry.venue, entry.year, locator].filter(Boolean).join(' · ')}</p>
-      <p className="muted mt-1 text-xs">
+      <p className="muted mt-1 break-words text-xs">
         {[
           entry.method ? t('web.references.method_line', { method: tryT(`web.references.method.${entry.method}`) ?? entry.method }) : null,
           entry.note ? t('web.references.note', { note: entry.note }) : null,
@@ -425,7 +425,7 @@ function ReferenceRow({ ws, entry }: { ws: string; entry: ReferenceEntry }) {
           .join(' · ')}
       </p>
       {entry.issues.filter((i) => i.blocking || i.code === 'expression_of_concern').length > 0 && (
-        <ul className="mt-1 list-disc pl-5 text-xs">
+        <ul className="mt-1 list-disc break-words pl-5 text-xs">
           {entry.issues
             .filter((i) => i.blocking || i.code === 'expression_of_concern')
             .map((issue, i) => (
@@ -535,7 +535,7 @@ function ConfirmDialog({ ws, entry, onClose }: { ws: string; entry: ReferenceEnt
       }
     >
       <form id={`${id}-form`} onSubmit={submit}>
-        <p className="mb-3 text-sm">{t('web.references.confirm.intro', { title: entry.title })}</p>
+        <p className="mb-3 break-words text-sm">{t('web.references.confirm.intro', { title: entry.title })}</p>
         <Field label={t('web.references.confirm.note')} hint={t('web.references.confirm.note_hint')} htmlFor={`${id}-note`}>
           <textarea id={`${id}-note`} className="input w-full" rows={3} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />
         </Field>
@@ -588,7 +588,7 @@ function RemoveDialog({ ws, entry, onClose }: { ws: string; entry: ReferenceEntr
         </>
       }
     >
-      <p className="text-sm">{t('web.references.remove.intro', { title: entry.title })}</p>
+      <p className="break-words text-sm">{t('web.references.remove.intro', { title: entry.title })}</p>
       {remove.isError && (
         <p role="alert" className={`mt-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.danger}`}>
           {errorText(remove.error)}

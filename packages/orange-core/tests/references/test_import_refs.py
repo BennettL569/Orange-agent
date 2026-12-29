@@ -597,6 +597,19 @@ class TestCnkiRefWorks:
         bib = render_bibtex([{**thesis.csl, "id": "thesis2015"}])
         assert "@mastersthesis{thesis2015,\n  author = {甲一二}," in bib
 
+    @pytest.mark.parametrize(
+        ("degree", "entry_type"),
+        [("碩士", "mastersthesis"), ("博士", "phdthesis"), ("博士學位論文", "phdthesis")],
+    )
+    def test_degree_in_traditional_characters(self, degree: str, entry_type: str) -> None:
+        for text in (
+            f"%0 Thesis\n%T 構造論文\n%9 {degree}\n",
+            f"RT Dissertation/Thesis\nT1 構造論文\nCL {degree}\n",
+        ):
+            (record,) = convert_records(parse_file(text.encode("utf-8")))
+            bib = render_bibtex([{**record.csl, "id": "thesis2015"}])
+            assert f"@{entry_type}{{thesis2015," in bib
+
 
 def _one_enw(text: str):
     (record,) = convert_records(parse_file(text.encode("utf-8")))

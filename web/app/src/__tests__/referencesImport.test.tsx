@@ -421,4 +421,70 @@ describe('importing reference lists and verifying entries', () => {
     const citekey = row.getAttribute('data-testid')!.replace('reference-', '');
     expect(within(row).getByText(citekey).className).toContain('break-all');
   });
+
+  it('wraps a 2000-char title and a 200-char citekey in the issue list and the row dialogs', async () => {
+    const title = 'L'.repeat(2000);
+    const citekey = 'k'.repeat(200);
+    const note = 'n'.repeat(500);
+    const backend = createMockBackend();
+    backend.state.references = [
+      entry({
+        citekey,
+        title,
+        status: 'unverified',
+        verified: false,
+        citable: false,
+        method: 'user_confirmed',
+        note,
+        checked_at: null,
+        issues: [{ code: 'not_found', blocking: true, details: { identifier: title } }],
+      }),
+    ];
+    const { user } = renderApp(wsPath('/references'), { backend });
+    const row = await screen.findByTestId(`reference-${citekey}`);
+    expect(within(row).getByRole('listitem').textContent).toContain(title);
+    expect(within(row).getByRole('listitem').closest('.break-words')).not.toBeNull();
+    expect(within(row).getByText((text) => text.includes(note)).closest('.break-words')).not.toBeNull();
+
+    await user.click(within(row).getByRole('button', { name: 'Confirm by hand' }));
+    let dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText((text) => text.includes(title)).closest('.break-words')).not.toBeNull();
+    expect(within(dialog).getByRole('heading').className).toContain('break-words');
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    await user.click(within(row).getByRole('button', { name: `Remove ${citekey}` }));
+    dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText((text) => text.includes(title)).closest('.break-words')).not.toBeNull();
+    expect(within(dialog).getByRole('heading').className).toContain('break-words');
+  });
+
+  it('wraps the typed title that a refused "Add a work" echoes', async () => {
+    const title = 'L'.repeat(1000);
+    const backend = createMockBackend();
+    const origFetch = backend.fetch;
+    backend.fetch = (input, init) => {
+      if (String(input).endsWith('/references') && init?.method === 'POST') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              error: {
+                code: 'references.not_verified',
+                message: 'not verified',
+                details: { issue_details: [{ code: 'not_found', blocking: true, details: { identifier: title } }] },
+              },
+            }),
+            { status: 422, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return origFetch(input, init);
+    };
+    const { user } = renderApp(wsPath('/references'), { backend });
+    const form = await screen.findByRole('form', { name: 'Add a work' });
+    await user.type(within(form).getByLabelText(/^DOI, arXiv id/), 'x');
+    await user.click(within(form).getByRole('button', { name: 'Verify and add' }));
+    const alert = await screen.findByTestId('add-reference-error');
+    expect(within(alert).getByRole('listitem').textContent).toContain(title);
+    expect(within(alert).getByRole('listitem').closest('.break-words')).not.toBeNull();
+  });
 });
