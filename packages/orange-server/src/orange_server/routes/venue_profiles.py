@@ -437,7 +437,9 @@ class DraftProfileRequest(BaseModel):
 
 
 @router.post("/venues/profiles/draft")
-async def draft_profile(state: StateDep, body: Annotated[DraftProfileRequest, Body()]) -> dict[str, Any]:
+async def draft_profile(
+    state: StateDep, body: Annotated[DraftProfileRequest, Body()], locale: LocaleQuery = None
+) -> dict[str, Any]:
     """``{profile, suggested_id, candidates}``; nothing is stored. ``openalex`` sends the typed name or
     ISSN, then the public source id, to api.openalex.org."""
     ow = _open(state, body.workspace)
@@ -454,7 +456,8 @@ async def draft_profile(state: StateDep, body: Annotated[DraftProfileRequest, Bo
         entry = registry.entry(body.source_id, body.source_layer)
         kind = entry.profile.kind.value
         new_id = body.new_id or own.suggest_id(registry, kind, body.name or f"{entry.profile.slug} own")
-        profile = own.draft_copy(entry, new_id)
+        with _localized_errors(_locale(state, ow, locale)):
+            profile = own.draft_copy(entry, new_id)
         if body.name:
             profile["name"] = {"en": body.name}
     else:
@@ -551,16 +554,16 @@ def put_profile_file(
             today=utcnow().date(),
         )
     if result.changed:
-        for ref in result.ids:
+        for ref, (action, previous_version) in result.changes.items():
             _record(
                 ow,
                 actor,
                 ref,
                 layer=layer,
-                action=result.action,
+                action=action,
                 file=name,
-                entry=registry.entry(ref, layer),
-                previous_version=result.previous_version,
+                entry=None if action == "deleted" else registry.entry(ref, layer),
+                previous_version=previous_version,
             )
         _changed(state, ow)
     text, revision, errors = own.read_file(registry, layer, name)

@@ -305,3 +305,38 @@ async def test_estimate_counts_no_call_for_a_pair_without_passages(demo_server: 
     await demo_server.wait_state(ws, job["id"], "completed", limit_s=60)
     after = (await demo_server.client.get(url)).json()
     assert after["report"]["calls"] == 0 and after["estimate"]["calls"] == 0
+
+
+async def test_local_only_refuses_cite_support_when_calls_needed_but_allows_cached(demo_server: Any) -> None:
+    ws = await demo_server.new_workspace()
+    pid = _seed_paper(demo_server, ws)
+    client = demo_server.client
+    url = f"/api/workspaces/{ws}/papers/{pid}/cite-support"
+
+    # local_models_only refuses cite-support before creating any job when model calls are planned
+    res = await client.patch(f"/api/workspaces/{ws}/config", json={"privacy": {"local_models_only": True}})
+    assert res.status_code == 200, res.text
+    refused = await client.post(url, json={})
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["error"]["code"] == "models.local_only"
+    jobs = (await client.get(f"/api/workspaces/{ws}/jobs", params={"kind": "cite_support"})).json()["items"]
+    assert jobs == []
+
+    # Populate the cache with local_models_only off, then turn it back on
+    assert (await client.patch(f"/api/workspaces/{ws}/config", json={"privacy": {"local_models_only": False}})).status_code == 200
+    first = await client.post(url, json={})
+    assert first.status_code == 202, first.text
+    await demo_server.wait_state(ws, first.json()["id"], "completed", limit_s=60)
+
+    assert (await client.patch(f"/api/workspaces/{ws}/config", json={"privacy": {"local_models_only": True}})).status_code == 200
+    # Cached run needs 0 model calls -> still runs and completes
+    cached_run = await client.post(url, json={})
+    assert cached_run.status_code == 202, cached_run.text
+    await demo_server.wait_state(ws, cached_run.json()["id"], "completed", limit_s=60)
+
+    # Refresh needs model calls -> refused before a job exists
+    before_count = len((await client.get(f"/api/workspaces/{ws}/jobs", params={"kind": "cite_support"})).json()["items"])
+    refreshed = await client.post(url, json={"refresh": True})
+    assert refreshed.status_code == 422 and refreshed.json()["error"]["code"] == "models.local_only"
+    after_count = len((await client.get(f"/api/workspaces/{ws}/jobs", params={"kind": "cite_support"})).json()["items"])
+    assert after_count == before_count

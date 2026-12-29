@@ -152,7 +152,7 @@ def render_write_report(settings: dict[str, Any], job_id: str, payload: dict[str
         if gates:
             out.append(t("papers.writing.report.gates_failing", lang))
             out += [
-                f"- {t('papers.gate.' + str(g.get('gate')), lang, count=int(g.get('count') or 0))}"
+                f"- {t('papers.gate.' + str(g.get('gate')), lang, count=int(g.get('count') or 0), items=', '.join(g.get('items') or []))}"
                 for g in gates
             ]
         else:

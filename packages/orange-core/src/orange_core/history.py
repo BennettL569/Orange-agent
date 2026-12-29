@@ -207,6 +207,12 @@ _REASON_PATTERNS: list[tuple[re.Pattern[str], str, tuple[str, ...]]] = [
     (re.compile(r"^reference (?P<subject>\S+) (?P<value>added|confirmed|removed)$"), "reference", ("subject", "value")),
     (re.compile(r"^reference retraction status changed$"), "reference_retractions", ()),
     (re.compile(r"^dataset (?P<subject>\S+) (?P<value>\S+)$"), "dataset", ("subject", "value")),
+    (
+        re.compile(r"^venue profile (?P<subject>\S+) (?P<value>created|updated|imported|deleted)$"),
+        "venue_profile",
+        ("subject", "value"),
+    ),
+    (re.compile(r"^venue targets changed$"), "venue_targets", ()),
     (re.compile(r"^(?P<subject>\S+) changed$"), "point", ("subject",)),
     (re.compile(r"^\(\+(?P<value>\d+) more\)$"), "more", ("value",)),
 ]

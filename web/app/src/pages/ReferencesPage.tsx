@@ -89,7 +89,9 @@ export function ReferencesPage() {
           }
         >
           {counts && <p className="muted mb-3 text-xs" data-testid="references-counts">{t('web.references.counts', { ...counts })}</p>}
-          {status === 'unverified' && <VerifyReferences ws={ws} citekeys={unverifiedKeys} className="mb-3" />}
+          {status === 'unverified' && (
+            <VerifyReferences ws={ws} citekeys={unverifiedKeys} offlineReason={refs.data?.offline_reason} className="mb-3" />
+          )}
           {refs.isPending ? (
             <Loading />
           ) : refs.isError ? (
@@ -105,7 +107,9 @@ export function ReferencesPage() {
           )}
         </Section>
       </div>
-      {importOpen && <ImportReferencesDialog ws={ws} onClose={() => setImportOpen(false)} />}
+      {importOpen && (
+        <ImportReferencesDialog ws={ws} offlineReason={refs.data?.offline_reason} onClose={() => setImportOpen(false)} />
+      )}
     </>
   );
 }
@@ -206,7 +210,7 @@ function AddReferenceForm({ ws }: { ws: string }) {
               <p className="mt-2 text-xs font-medium">{t('web.references.add.candidates')}</p>
               <ul className="mt-1 grid gap-1 text-xs">
                 {candidates.map((c) => (
-                  <li key={c.key}>
+                  <li key={c.key} className="min-w-0 break-words [overflow-wrap:anywhere]">
                     <span className="font-medium">{c.title}</span> {[c.authors.slice(0, 3).join(', '), c.year].filter(Boolean).join(' · ')}{' '}
                     <span className="font-mono">{c.key}</span>
                   </li>
@@ -624,7 +628,7 @@ function ReaderDialog({ ws, entry, onClose }: { ws: string; entry: ReferenceEntr
             {text.data.text}
           </pre>
           {text.data.truncated && <p className="muted mt-2 text-xs">{t('web.references.reader.truncated', { path: text.data.path })}</p>}
-          <p className="muted mt-2 font-mono text-xs">{text.data.path}</p>
+          <p className="muted mt-2 break-all font-mono text-xs">{text.data.path}</p>
         </>
       )}
     </Dialog>

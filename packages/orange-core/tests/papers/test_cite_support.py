@@ -744,3 +744,68 @@ def test_citation_after_period_before_lower_case_latin_opens_next_sentence() -> 
     assert pairs[0].context == "Memory falls."
     assert pairs[1].context == "The next sentence."
 
+
+def test_plan_reuses_report_items_when_cache_is_missing(workspace: Workspace) -> None:
+    import shutil
+
+    svc = PaperService(workspace)
+    paper = svc.create(title="Transfer Paper", authors=[{"name": "Ada Lovelace"}])
+    _add_entry(workspace, "k1", abstract="Alpha method reduces error by 20 percent on benchmark data.")
+    _add_entry(workspace, "k2", abstract="Beta method improves convergence speed.")
+    sec = svc.paper_dir(paper) / "sections" / "introduction.tex"
+    sec.write_text(
+        "\\section{Introduction}\nAlpha method reduces error [@k1]. Beta method converges faster [@k2].\n",
+        encoding="utf-8",
+    )
+    prompt_ref = PromptRegistry().get(cs.PROMPT_ID).ref
+    first = cs.plan_support(svc, paper.id, prompt_ref)
+    assert first.estimate["calls"] == 2
+    by_ck = {item.citekey: item for item in first.items}
+    # Write a report where k1 has a real verdict and k2 failed with model_error (not checked)
+    k1_item = by_ck["k1"].model_copy(
+        update={
+            "verdict": "supported",
+            "basis": "abstract",
+            "quote": "Alpha method reduces error by 20 percent on benchmark data.",
+            "explanation": "Matches the abstract.",
+            "model": "demo:qwen-demo-1",
+        }
+    )
+    k2_item = by_ck["k2"].model_copy(
+        update={
+            "verdict": "cannot_check",
+            "basis": "abstract",
+            "reason": "model_error",
+            "model": "demo:qwen-demo-1",
+        }
+    )
+    report = cs.build_report(paper.id, [k1_item, k2_item], job_id="J0001", prompt_ref=prompt_ref, calls=2)
+    cs.write_report_files(svc, paper, report, "en")
+
+    # Delete the local cache completely (as happens when moving a project to another computer)
+    shutil.rmtree(workspace.paths.cache_dir / cs.CITE_SUPPORT_DIR, ignore_errors=True)
+    reused = cs.plan_support(svc, paper.id, prompt_ref)
+    assert reused.estimate["calls"] == 1 and reused.estimate["cached"] == 1
+    reused_by_ck = {item.citekey: item for item in reused.items}
+    assert reused_by_ck["k1"].verdict == "supported" and reused_by_ck["k1"].cached is True
+    assert reused_by_ck["k2"].key in reused.open_keys
+
+    # When every pair has a real verdict in report.json and cache is gone: 0 calls
+    k2_ok = by_ck["k2"].model_copy(
+        update={
+            "verdict": "not_found",
+            "basis": "abstract",
+            "explanation": "Not stated in the abstract.",
+            "weak_reason": "abstract_only",
+            "model": "demo:qwen-demo-1",
+        }
+    )
+    report_all = cs.build_report(paper.id, [k1_item, k2_ok], job_id="J0002", prompt_ref=prompt_ref, calls=2)
+    cs.write_report_files(svc, paper, report_all, "en")
+    zero = cs.plan_support(svc, paper.id, prompt_ref)
+    assert zero.estimate["calls"] == 0 and zero.estimate["cached"] == 2
+
+    # --refresh ignores the report and plans all calls again
+    refreshed = cs.plan_support(svc, paper.id, prompt_ref, refresh=True)
+    assert refreshed.estimate["calls"] == 2 and refreshed.estimate["cached"] == 0
+

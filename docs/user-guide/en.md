@@ -855,6 +855,10 @@ profiles from loading. Until the file is repaired, another profile with the same
 built-in one) is used if there is one. Repairing a broken replacement asks again whether to replace
 (`orange venue profile edit <file> --replace`). Saving through the web form removes YAML comments.
 
+Saving or deleting a profile of this project, and changing the target venues, makes a version in Version history
+(16.3). A change to an "All my projects" profile does not: those files are outside the project. On the profile's web
+page, **Set as target** adds it to this project's targets.
+
 **Replacing a built-in profile** needs an explicit confirmation (`--replace`). Yours is then used; the
 original can still be viewed and returns when you delete yours. Replacing one of your own profiles in the same place
 (same project, or the profiles for all your projects) is different: it overwrites the file and the old content is
@@ -2168,7 +2172,12 @@ orange paper mark W1 submittable                # only when every check passes
 - **Ready to submit** (`mark … submittable`) needs: an author, no unsourced number, no failing
   citation, a retraction check of every cited work with a DOI in the last 7 days (marking the paper
   makes one first; it fails only when Orange cannot reach Crossref or OpenAlex), no open `\todo`, safe
-  sources and figures, the statement where the venue wants it (and
+  sources and figures, a readable venue profile when `paper.toml` names a `venue` (an unreadable profile
+  also blocks writing and self-check revision), compliance with the venue's ban on AI-written text (if
+  `ai_text_allowed` is false and Orange wrote or revised sections that remain in the paper, rewrite all
+  model-written text and record the date yourself in `paper.toml` under `[disclosure]` as
+  `ai_text_rewritten_on = YYYY-MM-DD`; Orange never sets this field, and recording it does not invalidate
+  a finished review), the statement where the venue wants it (and
   written, if the venue requires one), a successful build of the current sources without `[?]`
   or `??` in the PDF, and a pre-submission self-check of the current text without open blockers (15.3). If you change the
   sources afterwards, `paper show` lists what fails now, and the next build moves the paper back to
@@ -2711,8 +2720,16 @@ place at the end, so a failed import leaves nothing behind.
   are removed). Without git, or with `--no-git`, the workspace starts without history. The history folder
   must be named exactly `.git`: an archive with another spelling of it (`.GIT`, `.git.`, …, the same folder
   on a case-insensitive disk) is refused, because its settings would not be reset.
-- **Cache.** An export never contains `.orange-cache/`; if an archive does, that folder is skipped and the
-  cache is rebuilt.
+- **Cache and citation support.** An export never contains `.orange-cache/`; if an archive does, that
+  folder is skipped and the cache is rebuilt. Saved citation-support reports
+  (`papers/<ID>/cite-support/report.json`) travel with the archive, so unchanged abstract-based verdicts
+  are reused on the new computer without paying for model calls again. Downloaded full texts
+  (`references/parsed/`) are not exported, so results that were based on a full text are checked again
+  until the full text is fetched again.
+- **Own venue profiles.** Profiles stored in this project (`.orange/venues/`) are in the archive; user-layer
+  ("All my projects") profiles are not. `orange export` lists any user-layer profiles used by the project
+  and tells you to run `orange venue profile export <id>`; `orange import` lists any used profiles that
+  cannot be read on the new computer so you can restore them with `orange venue profile import`.
 - **Data.** `orange export` includes your registered datasets (`data/raw/`, `data/processed/`), so an archive
   of a project with large datasets is large too: raise `--max-size` when you import it. Only a data import
   that was interrupted (`data/.orange-staging-*`) is left out. The backups Orange makes itself (16.4, 16.5)

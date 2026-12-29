@@ -383,8 +383,11 @@ def test_history_lists_versions(server: FakeServer, lang: str) -> None:
     assert result.exit_code == 0, result.output
     out = result.output
     first = "; ".join(
-        [t("cli.history.reason.job", lang, subject="J0003", value="completed"), t("cli.history.reason.point", lang, subject="P0007")]
-    )  # fmt: skip
+        [
+            t("cli.history.reason.job", lang, subject="J0003", value=t("cli.job.state.completed", lang)),
+            t("cli.history.reason.point", lang, subject="P0007"),
+        ]
+    )
     assert t("cli.history.item", lang, version="fffffff", at="2026-12-03 10:15", text=first) in out
     assert t("cli.history.item", lang, version="0123456", at="2026-12-02 09:00", text="Fix a typo") in out
     assert t("cli.history.more", lang, limit=2) in out
@@ -399,6 +402,39 @@ def test_history_without_repository(server: FakeServer) -> None:
     result = run_cli(["history", "--lang", "zh-CN"])
     assert result.exit_code == 0
     assert t("cli.history.status.no_repo", "zh-CN") in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_history_translates_paper_job_and_run_states(server: FakeServer, lang: str) -> None:
+    payload = {
+        **HISTORY,
+        "has_more": False,
+        "items": [
+            {
+                "commit": "f" * 40,
+                "short": "fffffff",
+                "at": "2026-12-03T10:15:00+08:00",
+                "subject": "x",
+                "author_name": "Orange",
+                "by_orange": True,
+                "reasons": [
+                    {"kind": "paper_status", "subject": "W0001", "value": "reviewing"},
+                    {"kind": "job", "subject": "J0001", "value": "completed"},
+                    {"kind": "run_marked", "subject": "R0001", "value": "for_paper"},
+                ],
+            }
+        ],
+    }
+    server.json("GET", server.wpath("/history"), payload)
+    result = run_cli(["history", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    out = result.output
+    assert t("papers.status.reviewing", lang) in out
+    assert t("cli.job.state.completed", lang) in out
+    assert t("compute.mark.for_paper", lang) in out
+    if lang == "zh-CN":
+        for raw in ("reviewing", "completed", "for_paper"):
+            assert raw not in out
 
 
 PREVIEW = {

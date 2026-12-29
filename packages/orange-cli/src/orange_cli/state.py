@@ -486,8 +486,8 @@ def fail(
         )
         transition = code == "point.invalid_transition"
         reason = details.get("reason")
-        if transition and reason == "not_allowed":
-            reason = None  # the generic reason only repeats the message
+        if (transition and reason == "not_allowed") or code == "papers.invalid_transition":
+            reason = None  # already worded inside the localized transition message
         prefix = _REASON_TEXTS.get(code)
         if prefix and isinstance(reason, str) and reason:
             worded = label(f"{prefix}.{reason}", "")

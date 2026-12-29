@@ -128,7 +128,9 @@ def _demo_trace(module: Any) -> Any:
         return None
 
 
-def build_demo_services(workspace: Any, *, app_config: Any, secrets: Any, kb: Any = None) -> Any:
+def build_demo_services(
+    workspace: Any, *, app_config: Any, secrets: Any, kb: Any = None, venues: Any = None
+) -> Any:
     """``ExploreServices`` for ``workspace`` in demo mode: the scripted runtime, every role routed to
     the demo models (``demo_app_config``), the offline demo literature and the workspace's knowledge
     base keyword-only (``kb``; default: a :class:`~orange_core.kb.service.KnowledgeBase` without an
@@ -140,7 +142,7 @@ def build_demo_services(workspace: Any, *, app_config: Any, secrets: Any, kb: An
     module = _demo_module()
     builder = getattr(module, "build_demo_services", None)
     if callable(builder):  # the engine may provide the whole bundle itself
-        services = _call_flexible(builder, workspace=workspace, app_config=app_config, secrets=secrets, kb=kb)
+        services = _call_flexible(builder, workspace=workspace, app_config=app_config, secrets=secrets, kb=kb, venues=venues)
         services.demo = True
         return services
     from orange_core.explore.services import build_services
@@ -159,7 +161,7 @@ def build_demo_services(workspace: Any, *, app_config: Any, secrets: Any, kb: An
         kwargs["literature"] = _call_flexible(
             module.demo_literature, latency_s=_env_seconds(ENV_DEMO_LITERATURE_LATENCY), trace=trace
         )
-    services = build_services(workspace, **kwargs)
+    services = build_services(workspace, venues=venues, **kwargs)
     services.demo = True
     return services
 
@@ -170,7 +172,7 @@ def job_services(state: Any, ows: Any) -> Any:
         return ows.services
     return ows.cached_service(
         DEMO_SERVICES_SLOT,
-        lambda: build_demo_services(ows.workspace, app_config=state.app_config, secrets=state.secrets),
+        lambda: build_demo_services(ows.workspace, app_config=state.app_config, secrets=state.secrets, venues=ows.venues),
     )
 
 

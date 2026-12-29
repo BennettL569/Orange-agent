@@ -101,7 +101,7 @@ export function venueProfilesRoute(
   if (path === '/venues/profiles/draft' && method === 'POST') {
     const b = body as { from: string; kind?: string; name?: string; source_id?: string; openalex_id?: string };
     if (b.from === 'openalex' && !b.openalex_id) return json({ profile: null, suggested_id: null, candidates: own.candidates });
-    const kind = b.kind ?? 'venue';
+    const kind = b.kind ?? (b.source_id?.includes('/') ? b.source_id.split('/')[0]! : 'venue');
     const slug = (b.name ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'own-1';
     const base = b.source_id ? (own.docs.get(b.source_id)?.doc ?? {}) : {};
     const profile: Doc = {

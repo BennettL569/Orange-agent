@@ -12,7 +12,8 @@ waits for ``orange explore resume`` / ``orange explore cancel`` (:attr:`JobView.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,6 +27,8 @@ from orange_cli.sdk import TERMINAL_JOB_STATES
 from orange_cli.state import label, msg
 
 __all__ = [
+    "RECEIPT_POLL_S",
+    "WAIT_FOR_RECEIPT_S",
     "JobView",
     "activity_label",
     "event_job_id",
@@ -33,7 +36,11 @@ __all__ = [
     "reason_text",
     "render_job_line",
     "render_job_panel",
+    "wait_for_receipt",
 ]
+
+WAIT_FOR_RECEIPT_S = 3.0
+RECEIPT_POLL_S = 0.15
 
 #: Job lifecycle events → state (``job.state_changed`` carries ``data.state`` instead).
 STATE_BY_EVENT = {
@@ -414,6 +421,38 @@ def render_job_line(view: JobView) -> str:
     if p.get("open_questions") and not view.terminal:
         pieces.append(msg("cli.explore.questions_short", count=int(num(p.get("open_questions")) or 0)))
     return " · ".join(pieces)
+
+
+def wait_for_receipt(
+    client: Any,
+    ws_id: str,
+    view: JobView,
+    *,
+    timeout_s: float = WAIT_FOR_RECEIPT_S,
+    interval_s: float = RECEIPT_POLL_S,
+    sleep: Callable[[float], None] = time.sleep,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> bool:
+    """After following a job to a terminal state, wait briefly for the server to finish writing its
+    receipt before rendering the final panel. Returns True if a receipt was loaded onto ``view``."""
+    if not view.terminal or view.receipt is not None:
+        return view.receipt is not None
+    get_job = getattr(client, "get_job", None)
+    if not callable(get_job):
+        return False
+    deadline = monotonic() + max(0.0, timeout_s)
+    while True:
+        try:
+            job = get_job(ws_id, view.id)
+        except Exception:
+            return False
+        if isinstance(job, Mapping) and isinstance(job.get("receipt"), Mapping):
+            view.receipt = dict(job["receipt"])
+            return True
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return False
+        sleep(min(interval_s, remaining))
 
 
 def s_int(value: Any) -> str:

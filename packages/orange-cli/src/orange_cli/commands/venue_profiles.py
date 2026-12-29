@@ -281,6 +281,8 @@ def profile_new(
     from_layer: FromLayerOption = None,
 ) -> None:
     state = get_state(ctx)
+    if no_edit and source_id is None and openalex is None and openalex_id is None:
+        raise CliError("cli.venue.profile.no_edit_needs_source", "--no-edit needs --from or --openalex")
     if profile_id:
         _require_id(state, profile_id)
     if sum(x is not None for x in (source_id, openalex, openalex_id)) > 1:
@@ -302,7 +304,11 @@ def profile_new(
     elif openalex is not None or openalex_id is not None:
         state.note(msg("cli.venue.profile.openalex_sends", host="api.openalex.org"))
         request.update({"from": "openalex", "query": openalex, "openalex_id": openalex_id, "like": like})
-    draft = _call(state, "POST", "/venues/profiles/draft", body=request)
+    try:
+        draft = _call(state, "POST", "/venues/profiles/draft", body=request)
+    except OrangeApiError as exc:
+        _print_errors(state, _api_errors(exc))
+        raise
     profile = draft.get("profile")
     if profile is None:
         candidates = draft.get("candidates") or []
@@ -412,7 +418,7 @@ def profile_check(ctx: typer.Context, ref: Annotated[str | None, typer.Argument(
                 {"name": Path(ref).name, "errors": errors_of(exc.errors), "unconfirmed_fields": [], "stale_fields": []}
             ]
     else:
-        registry = _registry(state).load()
+        registry = _registry(state).load(quiet=True)
         if ref is not None:
             entry = registry.entry(ref)
             rows = [checked(entry.profile.id, entry.profile)]
@@ -463,7 +469,11 @@ def profile_copy(
     request = {"from": "copy", "source_id": ref, "new_id": new_id, "workspace": workspace}
     if from_layer is not None:
         request["source_layer"] = _wire(from_layer)
-    draft = _call(state, "POST", "/venues/profiles/draft", body=request)
+    try:
+        draft = _call(state, "POST", "/venues/profiles/draft", body=request)
+    except OrangeApiError as exc:
+        _print_errors(state, _api_errors(exc))
+        raise
     body = {
         "layer": _default_layer(state, layer),
         "workspace": workspace,

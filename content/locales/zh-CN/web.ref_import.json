@@ -28,6 +28,8 @@
   "web.ref_import.verify.stop": "本批完成后停止",
   "web.ref_import.verify.stopping": "将在本批完成后停止…",
   "web.ref_import.verify.privacy": "会向已启用的文献服务发送标识符（DOI、arXiv、PubMed、dblp、OpenAlex），在默认隐私模式下仅发送标题关键词。",
+  "web.ref_import.verify.privacy_off": "本项目的文献检索已关闭：不会发送任何数据，仅使用本地缓存的答复。",
+  "web.ref_import.verify.privacy_demo": "演示模式：不会发送任何数据，仅使用本地演示答复。",
   "web.ref_import.verify.progress": "正在核验第 {done}–{end} 条（共 {total} 条）…",
   "web.ref_import.verify.summary": "已核验 {verified} 条，未通过 {not_verified} 条，未能核查 {not_checked} 条（共 {total} 条）。",
   "web.ref_import.verify.stopped": "已在第 {done} / {total} 条处停止。",

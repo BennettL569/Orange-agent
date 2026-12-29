@@ -612,7 +612,9 @@ class VenueProfile(_Model):
         prefix = self.id.split("/", 1)[0]
         if prefix != self.kind.value:
             raise PydanticCustomError(
-                "id_kind_mismatch", f"id prefix {prefix!r} does not match kind {self.kind.value!r}"
+                "id_kind_mismatch",
+                f"id prefix {prefix!r} does not match kind {self.kind.value!r}",
+                {"kind": self.kind.value, "prefix": f"{self.kind.value}/"},
             )
         normalized: dict[str, SystemRank] = {}
         for raw_id, rank in self.systems.items():
@@ -631,6 +633,12 @@ class VenueProfile(_Model):
                 raise PydanticCustomError("invalid_system_id", "invalid system id")
             normalized[system_id] = rank
         self.systems = normalized
+        for key in list(self.field_provenance):
+            if key.startswith("systems."):
+                system = canonical_system_id(key.removeprefix("systems."))
+                canonical = f"systems.{system}"
+                if system in normalized and key != canonical:
+                    self.field_provenance.setdefault(canonical, self.field_provenance.pop(key))
         if self.kind == ProfileKind.TIER and self.disclaimer is None:
             raise PydanticCustomError(
                 "disclaimer_missing",

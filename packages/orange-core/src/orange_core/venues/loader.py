@@ -224,7 +224,7 @@ class VenueRegistry:
             roots.append(("workspace", self._workspace_root / ".orange" / "venues"))
         return roots
 
-    def _load(self) -> dict[str, ProfileEntry]:
+    def _load(self, *, quiet: bool = False) -> dict[str, ProfileEntry]:
         if self._entries is not None:
             return self._entries
         entries: dict[str, ProfileEntry] = {}
@@ -237,7 +237,8 @@ class VenueRegistry:
         def skip(layer: Layer, path: Path, errors: list[FieldError]) -> None:
             broken.append(BrokenFile(layer=layer, file=path.name, path=str(path), errors=errors))
             line = f"{path}: {'; '.join(describe(e) for e in errors)}"
-            log.warning("ignoring invalid venue profile: %s", line)
+            if not quiet:
+                log.warning("ignoring invalid venue profile: %s", line)
             problems.append(line)
 
         for layer, root in self.layer_roots():
@@ -285,7 +286,8 @@ class VenueRegistry:
                         raise ProfileInvalid(message, details={"path": str(path), "id": twice})
                     error = field_error("id", "duplicate_id")
                     broken.append(BrokenFile(layer=layer, file=path.name, path=str(path), errors=[error]))
-                    log.warning("ignoring invalid venue profile: %s", message)
+                    if not quiet:
+                        log.warning("ignoring invalid venue profile: %s", message)
                     problems.append(message)
                     continue
                 local.update({p.id: str(path) for p in profiles})
@@ -339,9 +341,9 @@ class VenueRegistry:
         self.reload()
         return True
 
-    def load(self) -> VenueRegistry:
+    def load(self, *, quiet: bool = False) -> VenueRegistry:
         """Read the files now (when not already read): :attr:`broken` and :attr:`problems` are current."""
-        self._load()
+        self._load(quiet=quiet)
         return self
 
     def layer_root(self, layer: str) -> Path | None:

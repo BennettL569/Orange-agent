@@ -38,7 +38,7 @@ MAX_DEPTH = 20
 MAX_INTEGER = 10**9
 
 #: pydantic context values that are limits of the schema, never input
-_SAFE_PARAMS = ("ge", "gt", "le", "lt", "min_length", "max_length", "expected")
+_SAFE_PARAMS = ("ge", "gt", "le", "lt", "min_length", "max_length", "expected", "kind", "prefix")
 _SAFE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,40}$")
 #: field name → code of a plain ``value_error``
 _VALUE_CODES = {
@@ -80,7 +80,15 @@ def describe(error: FieldError) -> str:
 
 def field_error_text(error: FieldError, locale: str | None = None) -> str:
     """The localized sentence of an error (``venues.profile.error.<code>``; unknown codes: ``other``)."""
-    params: dict[str, Any] = {"limit": "", "line": "", "expected": "", "code": error.code, **error.params}
+    params: dict[str, Any] = {
+        "limit": "",
+        "line": "",
+        "expected": "",
+        "kind": "",
+        "prefix": "",
+        "code": error.code,
+        **error.params,
+    }
     key = f"venues.profile.error.{error.code}"
     text = t(key, locale, **params)
     return t("venues.profile.error.other", locale, **params) if text == key else text

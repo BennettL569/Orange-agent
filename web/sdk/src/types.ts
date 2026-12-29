@@ -3030,6 +3030,7 @@ export interface ReferenceCounts {
 export interface ReferenceList {
   items: ReferenceEntry[];
   counts: ReferenceCounts;
+  offline_reason?: 'demo' | 'external_search_off' | null;
 }
 
 export type ReferenceStatusFilter = 'all' | 'citable' | 'unverified' | 'retracted';
@@ -3148,6 +3149,7 @@ export interface ReferenceImportResult {
   format: ReferenceImportFormat;
   sha256: string;
   added: number;
+  offline_reason?: 'demo' | 'external_search_off' | null;
   items: ReferenceImportResultItem[];
 }
 

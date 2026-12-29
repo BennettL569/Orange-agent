@@ -82,6 +82,7 @@
   "errors.cli.venue.profile.yes_required": "With --json, add --yes.",
   "errors.cli.venue.profile.exists": "{path} already exists; it is not overwritten.",
   "errors.cli.venue.profile.unreadable": "Cannot use the file {path} (missing, not UTF-8 or too large).",
+  "errors.cli.venue.profile.no_edit_needs_source": "--no-edit needs --from or --openalex (a blank draft has empty required fields to fill in an editor).",
   "errors.cli.paper.cite_support.one_mode": "Give either --estimate or --show (not both).",
   "errors.cli.paper.cite_support.confirm_required": "Starting this citation support check needs confirmation (pass --yes to run without prompting)."
 }

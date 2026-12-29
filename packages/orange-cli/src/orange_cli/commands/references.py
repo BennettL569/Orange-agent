@@ -835,6 +835,30 @@ def _issue_short(code: str) -> str:
     return label(f"web.references.issue_short.{code}", code)
 
 
+def _verify_privacy_key(state: CliState, client: Any, listing: dict[str, Any] | None) -> str:
+    reason = listing.get("offline_reason") if isinstance(listing, dict) else None
+    if reason is None:
+        if getattr(getattr(client, "info", None), "runtime_mode", None) == "demo":
+            reason = "demo"
+        else:
+            try:
+                handle = state.workspace(required=False)
+                if handle is not None:
+                    from orange_core.config import load_app_config, load_project_config
+                    from orange_core.literature.service import LiteratureSettings
+
+                    proj = load_project_config(handle.root / "orange.toml")
+                    if LiteratureSettings.resolve(proj.literature, load_app_config()).external_search == "off":
+                        reason = "external_search_off"
+            except Exception:
+                pass
+    if reason == "demo":
+        return "cli.ref_import.verify_privacy_demo"
+    if reason == "external_search_off":
+        return "cli.ref_import.verify_privacy_off"
+    return "cli.ref_import.verify_privacy"
+
+
 @ref_app.command("verify", cls=LocalizedCommand)
 @cli_command
 def ref_verify(
@@ -848,6 +872,7 @@ def ref_verify(
         raise CliError("cli.ref.verify.selection", "give citekeys or --unverified (not both)")
 
     client = state.client()
+    listing: dict[str, Any] | None = None
     if unverified:
         listing = state.ws_call(client.list_references, status="unverified")
         keys = [
@@ -863,7 +888,7 @@ def ref_verify(
             return
 
     if not state.json_output:
-        state.note(msg("cli.ref_import.verify_privacy"))
+        state.note(msg(_verify_privacy_key(state, client, listing)))
 
     all_items: list[dict[str, Any]] = []
     offline = False

@@ -815,6 +815,9 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     return report;
   };
 
+  const verifyOfflineReason = (): 'demo' | 'external_search_off' | null =>
+    !state.updates.canCheck ? 'demo' : state.config.literature?.external_search === 'off' ? 'external_search_off' : null;
+
   const handleReferences = (method: string, sub: string, query: URLSearchParams, body: unknown): Response | null => {
     let m: RegExpMatchArray | null;
     if (sub === '/references' && method === 'GET') {
@@ -822,7 +825,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       const items = state.references.filter(
         (e) => !status || (status === 'citable' ? e.citable : status === 'unverified' ? e.status === 'unverified' : e.status === 'retracted'),
       );
-      return json({ items, counts: referenceCounts(state.references) });
+      return json({ items, counts: referenceCounts(state.references), offline_reason: verifyOfflineReason() });
     }
     if (sub === '/references' && method === 'POST') {
       const b = body as { text?: string; authors?: string[]; year?: number; citekey?: string; allow_unverified?: boolean };
@@ -996,7 +999,13 @@ export function createMockBackend(options: MockBackendOptions = {}) {
           WEB_USER,
         );
       }
-      return json({ format: parsed.preview.format, sha256: parsed.preview.sha256, added: addedKeys.length, items: itemsOut });
+      return json({
+        format: parsed.preview.format,
+        sha256: parsed.preview.sha256,
+        added: addedKeys.length,
+        items: itemsOut,
+        offline_reason: verifyOfflineReason(),
+      });
     }
     if (sub === '/references:verify' && method === 'POST') {
       const b = (body ?? {}) as { citekeys?: string[] };

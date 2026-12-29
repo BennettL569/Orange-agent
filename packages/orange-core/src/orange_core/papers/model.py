@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Any
 
@@ -353,6 +353,9 @@ class DisclosureSettings(BaseModel):
     """``[disclosure]`` of ``paper.toml``: the authors' own AI-use statement (``docs/dev/WRITING.md`` §7)."""
 
     model_config = ConfigDict(extra="forbid")
+
+    ai_text_rewritten_on: date | None = None
+    """Date the authors confirm they had rewritten all model-generated text."""
 
     statement: str | None = Field(default=None, max_length=4000)
     """Plain text, typeset as written (LaTeX special characters are escaped). Orange uses it when it

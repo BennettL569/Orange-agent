@@ -418,6 +418,7 @@ describe('importing reference lists and verifying entries', () => {
     const row = (await screen.findByText(title)).closest('li') as HTMLElement;
     expect(row.getAttribute('data-testid')).toMatch(/^reference-/);
     expect(row.className).toContain('min-w-0');
+    expect(within(row).getByText(title).closest('p')?.className).toContain('break-words');
     const citekey = row.getAttribute('data-testid')!.replace('reference-', '');
     expect(within(row).getByText(citekey).className).toContain('break-all');
   });
@@ -458,6 +459,35 @@ describe('importing reference lists and verifying entries', () => {
     expect(within(dialog).getByRole('heading').className).toContain('break-words');
   });
 
+  it('wraps verification duplicates, issues and retracted keys', async () => {
+    const backend = createMockBackend();
+    const fetch = backend.fetch;
+    backend.fetch = async (input, init) => {
+      const res = await fetch(input, init);
+      if (String(input).endsWith('/references:verify')) {
+        const data = await res.json();
+        Object.assign(data.items[0], { duplicate_of: 'otherkey', issues: ['longissue'] });
+        return Response.json(data);
+      }
+      if (String(input).endsWith('/references:check-retractions')) {
+        return Response.json({ ...(await res.json()), newly_retracted: ['newkey'] });
+      }
+      return res;
+    };
+    const { user } = renderApp(wsPath('/references'), { backend });
+    const lib = await library();
+    await user.click(screen.getByRole('button', { name: 'Re-check retractions' }));
+    expect((await screen.findByText(/newkey/)).className).toContain('break-all');
+    await user.selectOptions(within(lib).getByRole('combobox'), 'unverified');
+    const box = await within(lib).findByTestId('verify-references');
+    await user.click(within(box).getByRole('button', { name: /Verify 1 work/ }));
+    for (const text of [/otherkey/, /longissue/]) {
+      const item = await within(box).findByText(text);
+      expect(item.className).toContain('min-w-0');
+      expect(item.className).toContain('break-all');
+    }
+  });
+
   it('wraps the typed title that a refused "Add a work" echoes', async () => {
     const title = 'L'.repeat(1000);
     const backend = createMockBackend();
@@ -470,7 +500,8 @@ describe('importing reference lists and verifying entries', () => {
               error: {
                 code: 'references.not_verified',
                 message: 'not verified',
-                details: { issue_details: [{ code: 'not_found', blocking: true, details: { identifier: title } }] },
+                details: { issue_details: [{ code: 'not_found', blocking: true, details: { identifier: title } }],
+                  candidates: [{ key: 'otherkey', title: 'candidate', authors: [] }] },
               },
             }),
             { status: 422, headers: { 'Content-Type': 'application/json' } },
@@ -484,8 +515,10 @@ describe('importing reference lists and verifying entries', () => {
     await user.type(within(form).getByLabelText(/^DOI, arXiv id/), 'x');
     await user.click(within(form).getByRole('button', { name: 'Verify and add' }));
     const alert = await screen.findByTestId('add-reference-error');
-    expect(within(alert).getByRole('listitem').textContent).toContain(title);
-    expect(within(alert).getByRole('listitem').closest('.break-words')).not.toBeNull();
+    const issue = within(alert).getByText((text) => text.includes(title));
+    expect(issue.closest('li')?.textContent).toContain(title);
+    expect(issue.closest('.break-words')).not.toBeNull();
+    expect(within(alert).getByText('candidate').closest('li')?.className).toContain('break-words');
   });
 
   it('breaks a 200-char unbroken citekey in toasts and Version history and translates reference/dataset reasons in Chinese', async () => {
@@ -534,5 +567,39 @@ describe('importing reference lists and verifying entries', () => {
     expect(desc.textContent).toContain('参考文献撤稿状态已更新');
     expect(desc.textContent).toContain('登记了数据集 D0001');
     expect(desc.textContent).not.toMatch(/confirmed|added|removed|created/i);
+  });
+
+  it('matches the verify privacy note to external_search=off and demo mode in unverified list and import dialog', async () => {
+    for (const [mode, locale, expected] of [
+      ['off', 'en', /Literature access is off.*nothing is sent/],
+      ['demo', 'en', /Demo mode: nothing is sent/],
+      ['off', 'zh-CN', /本项目的文献检索已关闭：不会发送任何数据/],
+      ['demo', 'zh-CN', /演示模式：不会发送任何数据/],
+    ] as const) {
+      const backend = createMockBackend();
+      backend.state.config.locale.ui_locale = locale;
+      if (mode === 'off') backend.state.config.literature!.external_search = 'off';
+      if (mode === 'demo') backend.state.updates.canCheck = false;
+      localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+      const { user, unmount } = renderApp(wsPath('/references'), { backend, locale });
+      const lib = await screen.findByRole('region', { name: locale === 'en' ? 'Library' : '文献列表' });
+      await user.selectOptions(within(lib).getByRole('combobox'), 'unverified');
+      const box = await within(lib).findByTestId('verify-references');
+      expect(box.textContent).toMatch(expected);
+      expect(box.textContent).not.toMatch(/Sends identifiers|发送标识符/);
+
+      await user.click(screen.getByRole('button', { name: locale === 'en' ? 'Import a file…' : '导入文件…' }));
+      const dialog = await screen.findByRole('dialog');
+      const input = dialog.querySelector('input[type="file"]') as HTMLInputElement;
+      const ris = 'TY  - JOUR\nTI  - Offline privacy check work\nAU  - Ada Example\nPY  - 2024\nER  -\n';
+      await user.upload(input, new File([ris], 'refs.ris', { type: 'text/plain' }));
+      await within(dialog).findByTestId('import-preview');
+      await user.click(within(dialog).getByRole('button', { name: locale === 'en' ? /Import 1 work/ : /导入 1 篇文献/ }));
+      const result = await within(dialog).findByTestId('import-result');
+      const dialogVerify = within(result).getByTestId('verify-references');
+      expect(dialogVerify.textContent).toMatch(expected);
+      expect(dialogVerify.textContent).not.toMatch(/Sends identifiers|发送标识符/);
+      unmount();
+    }
   });
 });

@@ -1235,6 +1235,69 @@ def test_follow_uses_live_panel_on_a_terminal(server: FakeServer, ws: Path) -> N
     assert t("cli.explore.report_hint", "en", id="J0001") in out
 
 
+def test_wait_for_receipt_polls_briefly_and_follow_prints_late_receipt(ws: Path) -> None:
+    import io
+
+    from orange_cli.commands.research import _follow
+    from orange_cli.progress import JobView, wait_for_receipt
+    from orange_cli.state import AppState
+    from rich.console import Console
+
+    receipt = {"status": "ok", "passed": True, "criteria": []}
+    now = [0.0]
+
+    def fake_monotonic() -> float:
+        return now[0]
+
+    def fake_sleep(dt: float) -> None:
+        now[0] += dt
+
+    class FakeClient:
+        def __init__(self, responses: list[dict[str, Any]]) -> None:
+            self._responses = list(responses)
+            self.calls = 0
+
+        def get_job(self, ws_id: str, jid: str) -> dict[str, Any]:
+            idx = min(self.calls, len(self._responses) - 1)
+            self.calls += 1
+            return self._responses[idx]
+
+        def stream_events(self, ws_id: str, *, since: int | None = None) -> Any:
+            events = [
+                {"seq": 41, "type": "job.state_changed", "subject": "J0001", "data": {"to": "completed"}}
+            ]
+
+            def gen() -> Any:
+                yield from events
+
+            return gen()
+
+    # Receipt arrives on the 3rd poll
+    late = FakeClient([{**JOB, "state": "completed"}, {**JOB, "state": "completed"}, {**JOB, "state": "completed", "receipt": receipt}])
+    view = JobView.from_job({**JOB, "state": "completed"})
+    assert wait_for_receipt(late, "ws1", view, timeout_s=1.0, interval_s=0.1, sleep=fake_sleep, monotonic=fake_monotonic)
+    assert view.receipt == receipt and late.calls == 3
+
+    # Job never gets a receipt -> stops at timeout and keeps receipt None
+    now[0] = 0.0
+    never = FakeClient([{**JOB, "state": "completed"}])
+    view2 = JobView.from_job({**JOB, "state": "completed"})
+    assert not wait_for_receipt(never, "ws1", view2, timeout_s=0.5, interval_s=0.2, sleep=fake_sleep, monotonic=fake_monotonic)
+    assert view2.receipt is None and now[0] >= 0.5 and never.calls <= 5
+
+    # End-to-end _follow prints the passed receipt instead of "No receipt recorded"
+    late_follow = FakeClient([{**JOB, "state": "completed"}, {**JOB, "state": "completed", "receipt": receipt}])
+    buf = io.StringIO()
+    state = AppState(workspace_option=str(ws))
+    state._console = Console(file=buf, force_terminal=False, width=100, color_system=None)
+    state._remote_id = "ws1"
+    view3 = JobView.from_job({**JOB, "state": "running"})
+    _follow(state, late_follow, view3, 40)  # type: ignore[arg-type]
+    out = buf.getvalue()
+    assert t("jobs.receipt.passed", "en") in out
+    assert t("jobs.receipt.missing", "en") not in out
+
+
 # ============================================================================================
 # untrusted text is never parsed as Rich markup
 # ============================================================================================

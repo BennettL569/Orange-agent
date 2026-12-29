@@ -101,7 +101,8 @@ def render_review_report(settings: dict[str, Any], job_id: str, payload: dict[st
         if gates:
             for gate in gates:
                 lines.append(
-                    "- " + t(f"papers.gate.{gate.get('gate')}", locale, count=int(gate.get("count") or 0))
+                    "- " + t(f"papers.gate.{gate.get('gate')}", locale, count=int(gate.get("count") or 0),
+                            items=", ".join(gate.get("items") or []))
                 )
         else:
             lines.append(r("gates_clear"))

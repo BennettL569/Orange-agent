@@ -369,6 +369,10 @@ async def start_job(
         # an unknown, cancelled or archived paper, or a linked cite-support/ folder, is refused before
         # a job exists (404 / 409 / 422)
         await run_in_threadpool(lambda: ows.papers.check_cite_support(clean["paper_id"]))
+        await run_in_threadpool(_check_cite_support_models, state, ows, clean)
+    if job_kind is JobKind.ASSESS and (delegation or {}).get("via") != "auto_assess":
+        # an automatic assessment has nobody to answer: its job is created and shows why it failed
+        await run_in_threadpool(_check_assess_models, state, ows, clean)
     actor = actor or Actor.user("api")
     host.watch_workspace(ows.workspace)
     async with host.start_lock(ows.id):
@@ -421,6 +425,39 @@ def _check_review_panel(state: Any, ows: Any, params: Mapping[str, Any]) -> None
 
     services = job_services(state, ows).for_task(params.get("models"))
     check_review_panel(services, params["paper_id"], True)
+
+
+def _check_cite_support_models(state: Any, ows: Any, params: Mapping[str, Any]) -> None:
+    """Refuse a cite-support job whose planned calls cannot route (e.g. ``local_models_only``)
+    before a job exists; a run that needs no model call (everything cached) still runs."""
+    from orange_core.papers import cite_support as cs
+    from orange_core.papers.errors import PaperSourceUnreadable
+
+    from orange_server.jobs.runtime_select import job_services
+
+    services = job_services(state, ows).for_task(params.get("models"))
+    prompt_ref = services.prompts.get(cs.PROMPT_ID).ref
+    try:
+        plan = cs.plan_support(
+            ows.papers,
+            params["paper_id"],
+            prompt_ref,
+            refresh=bool(params.get("refresh")),
+            vector_search=cs.can_search_by_vector(services.kb),
+        )
+    except PaperSourceUnreadable:
+        return
+    if int(plan.estimate.get("calls") or 0) > 0:
+        services.require_priced_role("citation_reviewer")
+
+
+def _check_assess_models(state: Any, ows: Any, params: Mapping[str, Any]) -> None:
+    """Refuse an assess job whose ``venue_assessor`` role cannot route (e.g. ``local_models_only``)
+    before a job exists."""
+    from orange_server.jobs.runtime_select import job_services
+
+    services = job_services(state, ows).for_task(params.get("models"))
+    services.require_priced_role("venue_assessor")
 
 
 def _check_revisable(ows: Any, point_ids: Sequence[str]) -> None:

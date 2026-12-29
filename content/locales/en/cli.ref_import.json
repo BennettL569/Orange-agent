@@ -17,6 +17,8 @@
   "cli.ref_import.unverified_hint": "Imported works are not verified and cannot be cited yet. Run orange ref verify --unverified, or confirm entries by hand with orange ref confirm <citekey> --note \"…\".",
   "cli.ref_import.verify_nothing": "There are no unverified entries in the library.",
   "cli.ref_import.verify_privacy": "Sending identifiers (DOI, arXiv, PubMed, dblp, OpenAlex) and, in the default privacy mode, title keywords to the enabled literature services.",
+  "cli.ref_import.verify_privacy_off": "Literature access is off for this project: nothing is sent, and only cached answers are used.",
+  "cli.ref_import.verify_privacy_demo": "Demo mode: nothing is sent, and only local demo answers are used.",
   "cli.ref_import.verify_progress": "Checking entries {start}–{end} of {total}…",
   "cli.ref_import.verify_offline": "Literature access is off: only cached answers were used.",
   "cli.ref_import.verify_row": "{citekey}: {outcome}",

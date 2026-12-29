@@ -112,6 +112,7 @@ from orange_core.workspace import PAPER_BUILD_GITIGNORE_LINE
 
 if TYPE_CHECKING:
     from orange_core.venues.loader import VenueRegistry
+    from orange_core.venues.schema import AiPolicy
     from orange_core.workspace import Workspace
 
 __all__ = ["BUILD_GITIGNORE_LINE", "OUTLINE_STAGE_PREFIX", "REPORTS_DIR", "PaperService", "outline_question"]
@@ -666,10 +667,33 @@ class PaperService:
         svc = ExperimentService(self.ws)
         return FigureInputs.of(svc.list_runs(), svc.ledger())
 
+    def venue_policy(self, toml: PaperToml) -> tuple[AiPolicy | None, bool]:
+        """Policy and whether a named profile is missing, including after a file edit."""
+        if not toml.venue:
+            return None, False
+        self.venues.refresh()
+        if not self.venues.has(toml.venue):
+            return None, True
+        return self.venues.get(toml.venue).ai_policy, False
+
+    def _policy_gates(self, toml: PaperToml) -> list[dict[str, Any]]:
+        policy, missing = self.venue_policy(toml)
+        if missing:
+            return [{"gate": "venue_profile_missing", "items": [toml.venue]}]
+        if policy is not None and policy.ai_text_allowed is False:
+            rewritten = toml.disclosure.ai_text_rewritten_on
+            refs = {
+                entry.ref for entry in self.ai_use(toml.id)
+                if entry.target == "section" and entry.action in ("generated", "revised")
+                and (rewritten is None or entry.date > rewritten)
+            }
+            affected = [n for n in (*toml.sections, *toml.appendix) if f"sections/{n}.tex" in refs]
+            if affected:
+                return [{"gate": "ai_text_prohibited", "items": affected}]
+        return []
+
     def _prepare(self, paper: Paper, toml: PaperToml, *, engine: Any = None) -> Prepared:
-        policy = None
-        if toml.venue and self.venues.has(toml.venue):
-            policy = self.venues.get(toml.venue).ai_policy
+        policy, _ = self.venue_policy(toml)
         folder = self.paper_dir(paper)
         return prepare(
             paper_id=paper.id,
@@ -862,7 +886,7 @@ class PaperService:
         """``(failing gates, sources_sha256 of the sources they were checked on)``."""
         toml = self.read_toml(paper_id, sync=False)
         paper = self.get(paper_id)
-        failing: list[dict[str, Any]] = []
+        failing = self._policy_gates(toml)
         if not toml.authors:
             failing.append({"gate": "authors"})
         lint = self.lint_numbers(paper.id, record=False)
@@ -1276,7 +1300,12 @@ class PaperService:
         if paper.status not in allowed:
             raise InvalidPaperTransition(
                 f"paper {paper.id} cannot be reviewed while it is {paper.status}",
-                details={"status": paper.status, "action": "start_review", "reason": "not_allowed"},
+                details={
+                    "paper": paper.id,
+                    "status": paper.status,
+                    "action": "start_review",
+                    "reason": "submittable" if paper.status == PaperStatus.SUBMITTABLE else "not_allowed",
+                },
             )
         from orange_core.papers.review import REVIEWS_DIR
 
@@ -1713,6 +1742,12 @@ class PaperService:
                 out["failing_gates"] = self.gates(paper.id)
             except (PaperConfigInvalid, AiAuthorForbidden, PaperFileLink) as exc:
                 out["failing_gates"] = [{"gate": "sources", "error": exc.to_dict()}]
+        elif "toml" in out:
+            try:
+                if policy_gates := self._policy_gates(toml):
+                    out["failing_gates"] = policy_gates
+            except PaperFileLink:
+                pass
         from orange_core.papers.states import allowed_actions
 
         out["actions"] = [a.value for a in allowed_actions(paper.status, actions=sorted(USER_ACTIONS))]
@@ -1724,7 +1759,7 @@ class PaperService:
         (``papers.invalid_transition``), a venue whose AI-use policy prohibits AI-generated text
         (``papers.ai_text_prohibited``), an unknown section (``papers.section_invalid``), a linked
         ``outline.md``, section file, ``reports/`` or ``ai-use.jsonl`` (``papers.file_link``)."""
-        from orange_core.papers.errors import AiTextProhibited
+        from orange_core.papers.errors import AiTextProhibited, VenueProfileMissing
 
         paper = self.get(paper_id)
         toml = self.read_toml(paper.id, sync=False)
@@ -1733,13 +1768,16 @@ class PaperService:
                 f"paper {paper.id} cannot be written while it is {paper.status}",
                 details={"status": paper.status, "action": "write_section", "reason": "not_allowed"},
             )
-        if toml.venue and self.venues.has(toml.venue):
-            policy = self.venues.get(toml.venue).ai_policy
-            if policy is not None and policy.ai_text_allowed is False:
-                raise AiTextProhibited(
-                    f"the AI-use policy of {toml.venue} prohibits AI-generated text",
-                    details={"venue": toml.venue, "paper": paper.id},
-                )
+        policy, missing = self.venue_policy(toml)
+        if missing:
+            raise VenueProfileMissing(
+                f"cannot read the profile of {toml.venue}", details={"venue": toml.venue, "paper": paper.id}
+            )
+        if policy is not None and policy.ai_text_allowed is False:
+            raise AiTextProhibited(
+                f"the AI-use policy of {toml.venue} prohibits AI-generated text",
+                details={"venue": toml.venue, "paper": paper.id},
+            )
         names = [*toml.sections, *toml.appendix]
         for name in sections or ():
             if name not in names:

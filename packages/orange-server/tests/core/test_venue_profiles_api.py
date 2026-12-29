@@ -425,3 +425,39 @@ def test_a_copy_of_the_replaced_original(api: Any, ws_id: str) -> None:
     assert api.post(f"{BASE}/draft", ask).json()["profile"]["name"]["en"] == "Mine"
     original = api.post(f"{BASE}/draft", ask | {"source_layer": "builtin"}).json()["profile"]
     assert original["name"]["en"] != "Mine"
+
+
+def test_shared_file_events(api: Any, ws_id: str, ow: Any) -> None:
+    url = "/api/venues/profile-files/workspace/shared.yaml"
+    rows = [profile(f"venue/{k}", profile_version=v, field_provenance={})
+            for k, v in zip("abc", ["2026.12.5", "2026.11.7", "1.0"], strict=True)]
+
+    def put(text: str, revision: str | None = None) -> Any:
+        res = api.put(url, {"yaml": text, "expected_revision": revision}, params={"workspace": ws_id})
+        assert res.status_code == 200, res.text
+        return res.json()
+
+    first = put(yaml.safe_dump(rows))
+    rows[1]["template"] = "LNCS"
+    second = put(yaml.safe_dump(rows), first["revision"])
+    third = put(second["yaml"].replace("venue/c", "venue/d"), second["revision"])
+    fourth = put("# comment\n" + third["yaml"], third["revision"])
+    assert fourth["yaml"].startswith("# comment")
+    changes = [e for e in events(ow, "venue.profile_changed")][3:]
+    assert sorted((e.subject, e.data["action"], e.data["previous_version"]) for e in changes) == [
+        ("venue/b", "updated", "2026.11.7"), ("venue/c", "deleted", "1.0"), ("venue/d", "created", None)
+    ]
+
+
+def test_doctor_checks_workspace_profiles(api: Any, ws_id: str, ow: Any) -> None:
+    assert create(api, ws_id).status_code == 201
+    target = {"targets": [{"id": "venue/mine", "priority": "primary"}]}
+    assert api.patch(f"/api/workspaces/{ws_id}/config", {"venues": target}).status_code == 200
+    assert create(api, ws_id, "venue/paper").status_code == 201
+    ow.papers.create(title="Paper", venue="venue/paper")
+    for path in (ow.root / ".orange/venues").glob("*.yaml"):
+        path.write_text("[:")
+    checks = api.get("/api/doctor", params={"workspace": ws_id}).json()["checks"]
+    warnings = [c for c in checks if c["status"] == "warn" and c["details"].get("workspace_id") == ws_id]
+    assert any("venue-mine.yaml" in c["message"] for c in warnings)
+    assert any(c["details"].get("missing_venue_profiles") == ["venue/mine", "venue/paper"] for c in warnings)

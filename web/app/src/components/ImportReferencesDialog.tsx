@@ -45,7 +45,15 @@ function formatDuplicate(tr: Translator, item: ReferenceImportItem): string | nu
  * Preview and import run locally without contacting external literature services; imported works enter as
  * unverified until verified or confirmed by hand.
  */
-export function ImportReferencesDialog({ ws, onClose }: { ws: WorkspaceId; onClose: () => void }) {
+export function ImportReferencesDialog({
+  ws,
+  offlineReason,
+  onClose,
+}: {
+  ws: WorkspaceId;
+  offlineReason?: 'demo' | 'external_search_off' | null;
+  onClose: () => void;
+}) {
   const tr = useT();
   const { t, tryT } = tr;
   const previewMut = usePreviewReferenceImport(ws);
@@ -277,7 +285,7 @@ export function ImportReferencesDialog({ ws, onClose }: { ws: WorkspaceId; onClo
                 <div role="note" className={`rounded-md border px-3 py-2 text-xs leading-relaxed ${TONE_CLASSES.warning}`}>
                   {t('web.ref_import.result.unverified_notice')}
                 </div>
-                <VerifyReferences ws={ws} citekeys={addedCitekeys} />
+                <VerifyReferences ws={ws} citekeys={addedCitekeys} offlineReason={result.offline_reason ?? offlineReason} />
                 <p className="muted text-xs leading-relaxed">
                   {t('web.ref_import.result.undo')}{' '}
                   <Link className="underline" to={`/w/${encodeURIComponent(ws)}/history`} onClick={onClose}>

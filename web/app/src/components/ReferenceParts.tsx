@@ -34,14 +34,14 @@ export function FromPointsResult({ items }: { items: FromPointsItem[] }) {
   return (
     <ul className="mt-3 grid gap-1 text-sm" data-testid="from-points-result">
       {items.map((item) => (
-        <li key={item.key} className="flex flex-wrap items-baseline gap-2">
+        <li key={item.key} className="flex min-w-0 flex-wrap items-baseline gap-2">
           <Badge tone={OUTCOME_TONE[item.outcome] ?? 'neutral'}>{t(`web.references.outcome.${item.outcome}`)}</Badge>
-          <span className="min-w-0">{item.title || item.key}</span>
-          {item.citekey && <span className="font-mono text-xs">{item.citekey}</span>}
+          <span className="min-w-0 break-words [overflow-wrap:anywhere]">{item.title || item.key}</span>
+          {item.citekey && <span className="min-w-0 break-all font-mono text-xs">{item.citekey}</span>}
           {item.issues && item.issues.length > 0 && (
-            <span className="muted text-xs">{item.issues.map((c) => tryT(`web.references.issue_short.${c}`) ?? c).join(', ')}</span>
+            <span className="muted min-w-0 break-all text-xs">{item.issues.map((c) => tryT(`web.references.issue_short.${c}`) ?? c).join(', ')}</span>
           )}
-          {item.error && <span className="muted text-xs">{tryT(`errors.${item.error}`) ?? item.error}</span>}
+          {item.error && <span className="muted min-w-0 break-all text-xs">{tryT(`errors.${item.error}`) ?? item.error}</span>}
         </li>
       ))}
     </ul>
@@ -52,10 +52,12 @@ export function FromPointsResult({ items }: { items: FromPointsItem[] }) {
 export function VerifyReferences({
   ws,
   citekeys,
+  offlineReason,
   className,
 }: {
   ws: WorkspaceId;
   citekeys: readonly string[];
+  offlineReason?: 'demo' | 'external_search_off' | null;
   className?: string;
 }) {
   const { t, tryT } = useT();
@@ -149,6 +151,12 @@ export function VerifyReferences({
   const notCheckedCount = (results ?? []).filter((r) => r.outcome === 'not_checked').length;
 
   const showControls = citekeys.length > 0 || running;
+  const privacyKey =
+    offlineReason === 'demo'
+      ? 'web.ref_import.verify.privacy_demo'
+      : offlineReason === 'external_search_off'
+        ? 'web.ref_import.verify.privacy_off'
+        : 'web.ref_import.verify.privacy';
 
   return (
     <div
@@ -157,7 +165,7 @@ export function VerifyReferences({
     >
       {showControls && (
         <>
-          <p className="muted mb-2 text-xs leading-relaxed">{t('web.ref_import.verify.privacy')}</p>
+          <p className="muted mb-2 text-xs leading-relaxed">{t(privacyKey)}</p>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -209,7 +217,7 @@ export function VerifyReferences({
               <p className="font-medium">{t('web.ref_import.verify.unverified_heading')}</p>
               <ul className="mt-1 grid gap-1">
                 {unverifiedRows.map((item) => (
-                  <li key={item.citekey} className="flex flex-wrap items-baseline gap-2">
+                  <li key={item.citekey} className="flex min-w-0 flex-wrap items-baseline gap-2">
                     <span className="min-w-0 break-all font-mono">{item.citekey}</span>
                     <Badge tone={VERIFY_TONE[item.outcome] ?? 'neutral'}>
                       {item.outcome === 'not_verified'
@@ -217,11 +225,11 @@ export function VerifyReferences({
                         : (tryT(`references.verify.outcome.${item.outcome}`) ?? item.outcome)}
                     </Badge>
                     {item.duplicate_of && (
-                      <span className="muted">{t('web.ref_import.verify.duplicate_of', { citekey: item.duplicate_of })}</span>
+                      <span className="muted min-w-0 break-all">{t('web.ref_import.verify.duplicate_of', { citekey: item.duplicate_of })}</span>
                     )}
-                    {item.error && <span className="muted">{tryT(`errors.${item.error}`) ?? item.error}</span>}
+                    {item.error && <span className="muted min-w-0 break-all">{tryT(`errors.${item.error}`) ?? item.error}</span>}
                     {item.issues && item.issues.length > 0 && (
-                      <span className="muted">
+                      <span className="muted min-w-0 break-all">
                         {item.issues.map((c) => tryT(`web.references.issue_short.${c}`) ?? c).join(', ')}
                       </span>
                     )}
@@ -259,7 +267,7 @@ export function RetractionSummary({ report, error }: { report?: RetractionReport
         })}
       </p>
       {report.newly_retracted.length > 0 && (
-        <p className="font-semibold">{t('web.references.retractions.newly', { keys: report.newly_retracted.join(', ') })}</p>
+        <p className="break-all font-semibold">{t('web.references.retractions.newly', { keys: report.newly_retracted.join(', ') })}</p>
       )}
       {report.offline && <p>{t('web.references.retractions.offline')}</p>}
     </div>

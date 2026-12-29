@@ -396,3 +396,62 @@ def test_a_wrong_tier_names_its_system() -> None:
 def test_the_projects_lock_file_is_ignored_by_git(reg: VenueRegistry, tmp_path: Path) -> None:
     save(reg, data())
     assert ".orange/venues/.profiles.lock" in (tmp_path / "ws" / ".gitignore").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("value", ['"it\'s 9999"', "|- # keep\n  2026.12.0", ">-\n  2026.12.0", "merged"])
+def test_raise_versions_without_losing_comments(reg: VenueRegistry, value: str) -> None:
+    version = "<<: {profile_version: 2026.12.0}" if value == "merged" else f"profile_version: {value}"
+    text = version + "\n# note\n" + yaml.safe_dump(data())
+    first = own.save_file_text(reg, "workspace", "x.yaml", text, expected_revision=None, today=TODAY)
+    edited = text.replace("Things.", "Other.")
+    own.save_file_text(reg, "workspace", "x.yaml", edited, expected_revision=first.revision, today=TODAY)
+    saved = (folder(reg) / "x.yaml").read_text()
+    assert "# note" in saved and ("# keep" not in text or "# keep" in saved)
+    assert reg.get("venue/mine").profile_version == ("it's 10000" if "9999" in value else "2026.12.1")
+
+
+def test_quoted_version_in_shared_file(reg: VenueRegistry) -> None:
+    text = yaml.safe_dump([data("venue/a", profile_version="3000's.2"), data("venue/b", profile_version="1")])
+    result = own.save_file_text(reg, "workspace", "x.yaml", text, expected_revision=None, today=TODAY)
+    own.save_file_text(reg, "workspace", "x.yaml", text.replace("Things.", "Other.", 1),
+                       expected_revision=result.revision, today=TODAY)
+    assert [reg.get(pid).profile_version for pid in result.ids] == ["3000's.3", "1"]
+
+
+@pytest.mark.parametrize("code", ["file_too_large", "too_long"])
+def test_bump_respects_limits(reg: VenueRegistry, code: str) -> None:
+    version = "2026.12.0" if code == "file_too_large" else "2027-" + "x" * 1995
+    text = yaml.safe_dump(data(profile_version=version))
+    if code == "file_too_large":
+        text += "#" + "x" * (262144 - len(text) - 1)
+    first = own.save_file_text(reg, "workspace", "x.yaml", text, expected_revision=None, today=TODAY)
+    with pytest.raises(ProfileInvalid) as exc:
+        own.save_file_text(reg, "workspace", "x.yaml", text.replace("Things.", "Others."),
+                           expected_revision=first.revision, today=TODAY)
+    assert code in [e["code"] for e in exc.value.details["errors"]]
+    assert (folder(reg) / "x.yaml").read_text() == text
+
+
+def test_rank_confirmation_follows_canonical_spelling() -> None:
+    for entries in [{"systems.CCF": OWN}, {"systems.ccf": OWN, "systems.CCF": URL}]:
+        p = VenueProfile.model_validate(data(profile_version="1", systems={"CCF": {"tier": "A"}},
+                                             field_provenance=entries))
+        assert "systems.ccf" not in own.unconfirmed_fields(p)
+        assert list(p.field_provenance) == ["systems.ccf"] and p.field_provenance["systems.ccf"].own_statement
+
+
+def test_zh_cn_catalogs_use_huaxiang_not_dangan_for_venue_profiles() -> None:
+    import json
+    from pathlib import Path
+
+    from orange_core.i18n import t
+
+    assert t("web.settings.venues.unknown", "zh-CN") == "未知画像"
+    assert "画像" in t("capabilities.tool.list_venue_profiles", "zh-CN")
+    assert "画像" in t("capabilities.tool.get_venue_profile", "zh-CN")
+    locales_dir = Path(__file__).resolve().parents[4] / "content" / "locales" / "zh-CN"
+    for path in sorted(locales_dir.glob("*.json")):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for key, value in data.items():
+            if isinstance(value, str) and "档案" in value and any(w in key for w in ("venue", "profile")):
+                raise AssertionError(f"{path.name} {key!r} still uses 档案: {value!r}")

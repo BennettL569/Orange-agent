@@ -181,6 +181,8 @@
   "web.history.reason.reference": "Reference {subject} {value, select, added {added} confirmed {confirmed} removed {removed} other {{value}}}",
   "web.history.reason.reference_retractions": "Reference retraction status changed",
   "web.history.reason.dataset": "Dataset {subject} {value, select, created {created} updated {updated} rehashed {rehashed} removed {removed} other {{value}}}",
+  "web.history.reason.venue_profile": "Venue profile {subject} {value, select, created {created} updated {updated} imported {imported} deleted {deleted} other {{value}}}",
+  "web.history.reason.venue_targets": "Target venues changed",
   "web.history.reason.point": "Research point {subject} changed",
   "web.history.reason.rolled_back": "Rolled back to an earlier version",
   "web.history.reason.rolled_back_date": "Rolled back to the version of {date}",
@@ -1006,6 +1008,7 @@
   "web.paper.review.panel_hint": "Off by default. With the panel, every round makes one call per panel model plus one for the area chair (models: Settings → Model routing). Tried only with demo and test models; whether it helps on real papers has not been measured.",
   "web.paper.review.start": "Start self-check",
   "web.paper.review.start_hint": "A self-check needs written sections; a paper that is ready to submit, cancelled or archived cannot be checked.",
+  "web.paper.review.start_hint_submittable": "This paper is marked ready to submit. Use “Reopen for changes” above before starting another self-check.",
   "web.paper.review.job_active": "A writing or self-check job of this paper is running.",
   "web.paper.review.started": "Self-check {job} started.",
   "web.paper.review.waived": "Self-check waived: {reason}",
@@ -1688,6 +1691,8 @@
   "web.venues.edit": "Edit",
   "web.venues.edit_title": "Edit {id}",
   "web.venues.copy": "Copy",
+  "web.venues.set_target": "Set as target",
+  "web.venues.is_target": "Target of this project",
   "web.venues.export": "Export",
   "web.venues.yours": "{name} (yours)",
   "web.venues.no_source": "No source",
@@ -1877,5 +1882,7 @@
   "web.venues.field.profile_version": "Version",
   "web.venues.layer.builtin": "Built-in",
   "web.venues.layer.user": "All my projects",
-  "web.venues.layer.workspace": "This project"
+  "web.venues.layer.workspace": "This project",
+  "web.paper.gates.policy": "Venue policy on AI-written text",
+  "web.paper.gates.policy_hint": "Check the current venue’s rules before submitting."
 }

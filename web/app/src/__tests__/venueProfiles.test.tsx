@@ -125,6 +125,8 @@ describe('own venue profiles', () => {
     renderApp(wsPath('/venues'), { backend });
     const list = await screen.findByTestId('venue-list');
     expect(list.textContent).not.toMatch(/PKU_CORE|OPENALEX listed/);
+    expect(list.textContent).toContain('PKU core journals Core');
+    expect(list.textContent).toContain('OpenAlex Listed');
     expect(list.textContent).toContain('school A');
   });
 
@@ -269,7 +271,11 @@ describe('own venue profiles', () => {
     point.outdated_verdicts = ['venue/gone'];
     point.outdated_reasons = { 'venue/gone': 'profile_changed' };
     renderApp(wsPath('/points/P0001'), { backend });
-    const row = await screen.findByTestId('venue-venue/gone');
+    const table = await screen.findByTestId('venue-fit-table');
+    expect(table.className).toContain('min-w-[600px]');
+    expect(table.parentElement?.className).toContain('overflow-x-auto');
+    const row = within(table).getByTestId('venue-venue/gone');
+    expect(row.querySelector('th')?.className).toContain('min-w-48');
     expect(row.textContent).toContain('My old journal');
     expect(within(row).getByTestId('venue-profile').textContent).toBe('Your own profile · All my projects · 2026.12.1');
     expect(within(row).getByTestId('venue-unconfirmed').textContent).toBe('No source recorded: Scope');
@@ -429,5 +435,46 @@ describe('own venue profiles', () => {
     expect(failure.textContent).toContain('venue-mine.yaml');
     expect(failure.textContent).toMatch(/already exists/i);
     expect(failure.textContent).not.toMatch(/changed since you opened it/i);
+  });
+
+  it('explains that a tier copy needs a tier/ id on the web form', async () => {
+    const backend = createMockBackend();
+    const { user } = renderApp(wsPath('/venues/new?from=tier/ccf-a-ai-ml-conf'), { backend });
+    const idInput = (await screen.findByLabelText('ID')) as HTMLInputElement;
+    await user.clear(idInput);
+    await user.type(idInput, 'venue/wrong-kind');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const err = await screen.findByTestId('error-id');
+    expect(err.textContent).toContain('a tier profile can only be copied to a tier/ id');
+    expect(requestsTo(backend, 'PUT', /venues\/profiles\//)).toHaveLength(0);
+  });
+
+  it('sets a profile as a project target while keeping existing targets, shows when already a target, and disables read-only', async () => {
+    const backend = own();
+    backend.state.config.venues!.targets = [{ id: 'venue/neurips', priority: 'primary' }];
+    const { user, unmount } = renderApp(wsPath('/venues/venue/mine'), { backend });
+    const btn = (await screen.findByTestId('profile-set-target')) as HTMLButtonElement;
+    expect(btn.textContent).toBe('Set as target');
+    await waitFor(() => expect(btn.disabled).toBe(false));
+    await user.click(btn);
+    await screen.findByTestId('profile-is-target');
+    const patches = requestsTo(backend, 'PATCH', /\/config$/);
+    expect(patches).toHaveLength(1);
+    expect(patches[0]!.body).toEqual({
+      venues: {
+        targets: [
+          { id: 'venue/neurips', priority: 'primary' },
+          { id: 'venue/mine', priority: 'primary' },
+        ],
+      },
+    });
+    expect(screen.queryByTestId('profile-set-target')).toBeNull();
+    unmount();
+
+    const roBackend = own();
+    roBackend.state.workspaces[0]!.read_only = true;
+    renderApp(wsPath('/venues/venue/mine'), { backend: roBackend });
+    const roBtn = (await screen.findByTestId('profile-set-target')) as HTMLButtonElement;
+    expect(roBtn.disabled).toBe(true);
   });
 });

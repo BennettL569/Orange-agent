@@ -2651,15 +2651,33 @@
         "summary": "Draft Profile",
         "description": "``{profile, suggested_id, candidates}``; nothing is stored. ``openalex`` sends the typed name or\nISSN, then the public source id, to api.openalex.org.",
         "operationId": "draft_profile_api_venues_profiles_draft_post",
+        "parameters": [
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Locale"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/DraftProfileRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -2667,8 +2685,8 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
                   "type": "object",
+                  "additionalProperties": true,
                   "title": "Response Draft Profile Api Venues Profiles Draft Post"
                 }
               }

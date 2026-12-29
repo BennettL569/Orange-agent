@@ -599,7 +599,9 @@ class TestCnkiRefWorks:
 
     @pytest.mark.parametrize(
         ("degree", "entry_type"),
-        [("碩士", "mastersthesis"), ("博士", "phdthesis"), ("博士學位論文", "phdthesis")],
+        [("碩士", "mastersthesis"), ("博士", "phdthesis"), ("博士學位論文", "phdthesis"),
+         ("博士學位論文（碩士逕讀博士）", "phdthesis"), ("PhD thesis (after a master's)", "phdthesis"),
+         ("Ph.D / master", "phdthesis"), ("Doctoral thesis after master", "phdthesis")],
     )
     def test_degree_in_traditional_characters(self, degree: str, entry_type: str) -> None:
         for text in (

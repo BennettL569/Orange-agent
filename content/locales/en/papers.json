@@ -582,5 +582,9 @@
   "papers.cite_support.stop.no_citations": "no citations were found in the paper's sections",
   "papers.cite_support.stop.user": "stopped by you",
   "papers.cite_support.stop.budget": "the budget was used up",
-  "papers.cite_support.stop.already_finished": "the job had already finished"
+  "papers.cite_support.stop.already_finished": "the job had already finished",
+  "papers.review.stop.venue_profile_missing": "Orange could not read the venue profile, so it skipped revision",
+  "papers.gate.venue_profile_missing": "Cannot read the profile for {items}. Use orange venue profile import or change venue in paper.toml.",
+  "papers.gate.ai_text_prohibited": "This venue prohibits AI-written text. A model wrote or revised these sections — {items}. Rewrite all model-written text, then record the actual date in paper.toml under [disclosure] as ai_text_rewritten_on = YYYY-MM-DD. Later model edits require another rewrite.",
+  "papers.review.stop.round_unreadable": "The last round’s review.json is missing or unreadable. Restore it or start a new self-check."
 }

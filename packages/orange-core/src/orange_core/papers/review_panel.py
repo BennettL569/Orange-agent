@@ -227,12 +227,12 @@ def carry(
 ) -> list[ReviewItem]:
     """The disputed blockers of the previous round that the user has not settled (``previous``, each
     with ``carried_from``) as items of this round, ids from ``M<first>``. One that this round has again
-    is left to this round's own decision: a merged blocker, or one of its ``raised`` parts, has a found
+    is left to this round's own decision: a blocker, or one of its ``raised`` blockers, has a found
     quote that is the same passage as the carried item's quote (:func:`_same_quote`), also when that
     quote is gone from the new text. Shared evidence never drops a carried item: a duplicate is visible to
     the user, a lost blocker is not. The quote is looked up in the new text; the old ``line:`` references
     belong to the old PDF and are dropped."""
-    blockers = [part for item in items if item.severity == "blocker" for part in (item, *item.raised)]
+    blockers = [part for item in items for part in (item, *item.raised) if part.severity == "blocker"]
     out: list[ReviewItem] = []
     for raw in previous:
         old = ReviewItem.model_validate(raw)

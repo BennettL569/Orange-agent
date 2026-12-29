@@ -59,7 +59,10 @@ All writing goes through this module (API `routes/venue_profiles.py`, CLI `orang
   that exists under a name differing only in case is never overwritten (`reason: file_exists`). A missing file
   passed to `check` reports `file_not_found`.
 * A text save that changes a profile without changing its `profile_version` raises it, for each changed profile
-  of the file; only those values are replaced, so comments stay.
+  of the file (including block-scalar and `<<` merge-key values); only those values are replaced, so comments stay.
+  The final text is re-validated (including file-size and field limits) before anything is written; shared-file saves
+  emit per-id `created` / `updated` / `deleted` events only for changed ids (comments-only edits emit none).
+  `systems.<id>` keys in `field_provenance` are canonicalised alongside `systems` (the canonical spelling wins if both appear).
 * Reading follows what the loader accepts (user layer: links allowed; project layer: links that stay in the
   profile folder); writing and deleting through a link are refused. The project's lock file is added to
   `.gitignore`.

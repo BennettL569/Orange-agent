@@ -205,3 +205,20 @@ def test_a_very_long_title_word_does_not_block_verify_or_remove(api: Any, ws_id:
 
     assert api.delete(f"{base}/{keys[0]}").status_code == 204
     assert api.get(f"{base}/{keys[0]}").status_code == 404
+
+
+def test_offline_reason_matches_external_search_and_demo(
+    api: Any, ws_id: str, state: Any, monkeypatch: Any
+) -> None:
+    base = _base(ws_id)
+    ris = "TY  - JOUR\nTI  - Constructed offline check\nPY  - 2024\nER  -\n"
+    prev = api.post(f"{base}:import-preview", {"content_base64": _b64(ris)}).json()
+    assert api.get(base).json()["offline_reason"] is None
+
+    assert api.patch(f"/api/workspaces/{ws_id}/config", {"literature": {"external_search": "off"}}).status_code == 200
+    assert api.get(base).json()["offline_reason"] == "external_search_off"
+    imp = api.post(f"{base}:import", {"content_base64": _b64(ris), "sha256": prev["sha256"]}).json()
+    assert imp["offline_reason"] == "external_search_off"
+
+    monkeypatch.setattr(state.settings, "runtime_mode", "demo")
+    assert api.get(base).json()["offline_reason"] == "demo"

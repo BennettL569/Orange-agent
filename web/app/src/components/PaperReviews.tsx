@@ -117,7 +117,11 @@ export function ReviewsPanel({
       <div className="mb-4">
         <ModelOverridesField id={ids.models} value={modelText} onChange={setModelText} />
       </div>
-      {blocked && <p className="muted mb-3 text-xs">{t('web.paper.review.start_hint')}</p>}
+      {blocked && (
+        <p className="muted mb-3 text-xs">
+          {t(paper.status === 'submittable' ? 'web.paper.review.start_hint_submittable' : 'web.paper.review.start_hint')}
+        </p>
+      )}
       {jobActive && !blocked && <p className="muted mb-3 text-xs">{t('web.paper.review.job_active')}</p>}
       {reviews.isPending ? (
         <Loading />
@@ -356,17 +360,19 @@ function reviewerName(t: ReturnType<typeof useT>['t'], role: string): string {
 function PanelNotes({ item }: { item: ReviewItem }) {
   const { t, label } = useT();
   const raised = item.raised ?? [];
-  if (raised.length === 0) return null;
+  if (raised.length === 0 && !item.carried_from && item.ac !== 'disputed') return null;
   const severity = (value: ReviewSeverity) => label(`papers.review.md.severity.${value}`);
   const who = (number: number) => reviewerName(t, `methods_${number}`);
   const others = raised.slice(1);
   return (
     <div className="mt-1 grid gap-1 text-xs" data-testid={`panel-notes-${item.id}`}>
-      <p className="muted">
-        {t('web.paper.review.raised_by', {
-          list: raised.map((r) => t('web.paper.review.raised_one', { reviewer: who(r.reviewer), severity: severity(r.severity) })).join(t('web.paper.review.list_sep')),
-        })}
-      </p>
+      {raised.length > 0 && (
+        <p className="muted">
+          {t('web.paper.review.raised_by', {
+            list: raised.map((r) => t('web.paper.review.raised_one', { reviewer: who(r.reviewer), severity: severity(r.severity) })).join(t('web.paper.review.list_sep')),
+          })}
+        </p>
+      )}
       {new Set(raised.map((r) => r.severity)).size > 1 && (
         <p className="muted">{t('web.paper.review.severity_explained', { severity: severity(item.severity) })}</p>
       )}

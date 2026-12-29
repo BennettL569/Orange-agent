@@ -196,6 +196,11 @@ def snapshot_reason(events: Iterable[Event]) -> str | None:
                 reasons.append(f"{len(verified)} references verified")
         elif event.type.startswith("dataset.") and event.subject:
             reasons.append(f"dataset {event.subject} {event.type.removeprefix('dataset.')}")
+        elif event.type == "venue.profile_changed" and event.subject and data.get("layer") != "user":
+            action = str(data.get("action") or "updated")
+            reasons.append(f"venue profile {event.subject} {action}")
+        elif event.type == "venue.targets_changed":
+            reasons.append("venue targets changed")
     if not reasons:
         return None
     unique = list(dict.fromkeys(reasons))

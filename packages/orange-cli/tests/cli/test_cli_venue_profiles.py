@@ -418,3 +418,43 @@ def test_kept_files_go_into_test_tmp_dir(outside: Path, tmp_path: Path, monkeypa
     kept = Path(result.stderr.rsplit("is kept in ", 1)[1].split()[0])
     assert kept.is_relative_to(tmp_path) and kept.is_file()
 
+
+@pytest.mark.parametrize("lang", ["en", "zh-CN"])
+def test_new_no_edit_needs_source_and_help_says_so(project: Path, lang: str) -> None:
+    help_res = run_cli(["venue", "profile", "new", "--help", "--lang", lang])
+    assert help_res.exit_code == 0 and "--from" in help_res.output and "--openalex" in help_res.output
+    res = run_cli(["venue", "profile", "new", "--name", "Blank", "--no-edit", "--lang", lang])
+    assert res.exit_code == 1
+    assert "--from" in res.output and "--openalex" in res.output
+    assert "scope.summary" not in res.output
+
+
+@pytest.mark.parametrize("lang", ["en", "zh-CN"])
+@pytest.mark.parametrize(
+    ("source", "target", "expected_prefix"),
+    [
+        ("tier/ccf-a-ai-ml-conf", "venue/x", "tier/"),
+        ("venue/neurips", "tier/x", "venue/"),
+    ],
+)
+def test_copy_wrong_kind_explains_prefix_rule(
+    project: Path, lang: str, source: str, target: str, expected_prefix: str
+) -> None:
+    res = run_cli(["venue", "profile", "copy", source, target, "--lang", lang])
+    assert res.exit_code == 1
+    assert expected_prefix in res.output
+    assert "must start with the kind" not in res.output and "以类型开头" not in res.output
+
+
+def test_check_does_not_print_raw_loader_warnings(project: Path, caplog: pytest.LogCaptureFixture) -> None:
+    folder = project / ".orange" / "venues"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "broken.yaml").write_text("[:\n", encoding="utf-8")
+    with caplog.at_level("WARNING", logger="orange_core.venues.loader"):
+        res = run_cli(["venue", "profile", "check"])
+    assert res.exit_code == 1
+    assert "broken.yaml" in res.output
+    assert "ignoring invalid venue profile" not in res.output
+    assert "ignoring invalid venue profile" not in (res.stderr or "")
+    assert not any("ignoring invalid venue profile" in rec.getMessage() for rec in caplog.records)
+

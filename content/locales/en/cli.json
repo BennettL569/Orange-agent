@@ -489,6 +489,8 @@
   "cli.history.reason.reference": "reference {subject} {value, select, added {added} confirmed {confirmed} removed {removed} other {{value}}}",
   "cli.history.reason.reference_retractions": "reference retraction status changed",
   "cli.history.reason.dataset": "dataset {subject} {value, select, created {created} updated {updated} rehashed {rehashed} removed {removed} other {{value}}}",
+  "cli.history.reason.venue_profile": "venue profile {subject} {value, select, created {created} updated {updated} imported {imported} deleted {deleted} other {{value}}}",
+  "cli.history.reason.venue_targets": "target venues changed",
   "cli.history.reason.changes": "{value} changes",
   "cli.history.reason.more": "and {value} more",
   "cli.history.reason.imported": "imported from {subject}",
@@ -1747,7 +1749,7 @@
   "cli.opt.venue.profile.new.like": "With --openalex: take estimates from this tier profile.",
   "cli.opt.venue.profile.new.layer": "project (travels with the project) or user (all your projects).",
   "cli.opt.venue.profile.new.replace": "Replace a profile with the same id (the built-in one stays available).",
-  "cli.opt.venue.profile.new.no_edit": "Save the draft without opening an editor.",
+  "cli.opt.venue.profile.new.no_edit": "Save the draft without opening an editor (requires --from or --openalex).",
   "cli.opt.venue.profile.edit.ref": "Profile id, or the file name of a profile file.",
   "cli.opt.venue.profile.edit.layer": "project or user.",
   "cli.opt.venue.profile.copy.from_layer": "Copy the definition of this layer (builtin, user or project), for example a replaced original.",
@@ -1821,5 +1823,8 @@
   "cli.paper.cite_support.show.title": "Citation support report of {paper}",
   "cli.paper.cite_support.item_head": "{id} · @{citekey} · {verdict} ({where} · {basis})",
   "cli.paper.cite_support.item_head_stale": "{id} · @{citekey} · {verdict} ({where} · {basis}) [changed since]",
-  "cli.paper.cite_support.source_unreadable_note": "The current paper text could not be read, so it is not known which results are outdated."
+  "cli.paper.cite_support.source_unreadable_note": "The current paper text could not be read, so it is not known which results are outdated.",
+  "cli.export.venue_profiles": "The archive excludes these “All my projects” profiles used here — {ids}. Run orange venue profile export <id> for each one, then orange venue profile import on the other computer.",
+  "cli.export.venue_profiles_unchecked": "Could not check which venue profiles the project uses; see “orange doctor”.",
+  "cli.import.venue_profiles": "This project uses profiles that cannot be read here — {ids}. Restore them with orange venue profile import."
 }

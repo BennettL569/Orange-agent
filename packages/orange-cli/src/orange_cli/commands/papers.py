@@ -180,7 +180,8 @@ def _issue_text(item: dict[str, Any]) -> str:
 
 def _gate_text(gate: dict[str, Any]) -> str:
     name = render.s(gate.get("gate"))
-    return label(f"papers.gate.{name}", name, count=int(gate.get("count") or 0))
+    return label(f"papers.gate.{name}", name, count=int(gate.get("count") or 0),
+                 items=", ".join(gate.get("items") or []))
 
 
 @paper_app.command("new", cls=LocalizedCommand)
@@ -320,8 +321,9 @@ def paper_show(ctx: typer.Context, paper: Annotated[str, typer.Argument()]) -> N
             )
         if data.get("status") == "outline_pending":
             state.text(msg("cli.paper.outline.confirm_now", paper=render.s(data.get("id"))), style="yellow")
-        if failing:  # marked submittable, but the sources changed since
-            state.text(msg("cli.paper.show.failing_gates", id=render.s(data.get("id"))), style="yellow")
+        if failing:
+            key = "cli.paper.show.failing_gates" if data.get("status") == "submittable" else "cli.paper.gates.title"
+            state.text(msg(key, id=render.s(data.get("id"))), style="yellow")
             for gate in failing:
                 state.text("· " + _gate_text(gate), style="yellow")
         if isinstance(data.get("toml_error"), dict):

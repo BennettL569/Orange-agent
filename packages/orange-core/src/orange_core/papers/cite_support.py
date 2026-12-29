@@ -896,6 +896,33 @@ def _has_local_passages(source: SupportSource, title: str, pair: CitingPair, tok
     return bool(_pack_passages(found, tokens=tokens, limit=MAX_PASSAGE_CHARS)[0])
 
 
+def _report_cache_entries(papers: PaperService, paper: Paper) -> dict[tuple[str, str], dict[str, Any]]:
+    """Checked verdicts from ``papers/<ID>/cite-support/report.json``, indexed by ``(citekey, key)``.
+
+    Reused when the local cache under ``<cache_dir>/cite-support`` has no entry (e.g. after moving a
+    project to another computer). Only items with a real checked verdict (never ``no_text``,
+    ``no_passage``, ``model_error``, ``source_changed``, etc.) qualify."""
+    report = read_report(papers, paper)
+    if report is None or report.schema_version != CITE_SUPPORT_VERSION:
+        return {}
+    entries: dict[tuple[str, str], dict[str, Any]] = {}
+    for item in report.items:
+        key = item.key
+        if not key or not _KEY_HEX_RE.match(key):
+            continue
+        if item.verdict == "cannot_check" and item.reason != "quote_not_found":
+            continue
+        candidate: dict[str, Any] = {
+            "version": CITE_SUPPORT_VERSION,
+            "key": key,
+            "job_id": report.job_id,
+            **{name: getattr(item, name) for name in _CACHE_FIELDS},
+        }
+        if _valid_cache_entry(candidate, key):
+            entries.setdefault((item.citekey, key), candidate)
+    return entries
+
+
 def plan_support(
     papers: PaperService,
     paper_id: str,
@@ -923,6 +950,7 @@ def plan_support(
     skipped = max(0, len(all_pairs) - len(kept_pairs))
     tokens = author_tokens(toml)
     library = {e.citekey: e for e in Library.for_workspace(papers.ws).list()}
+    report_entries = {} if refresh else _report_cache_entries(papers, paper)
     sources: dict[str, SupportSource] = {}
     source_shas: dict[str, str] = {}
     work_lines: dict[str, str] = {}
@@ -1009,10 +1037,19 @@ def plan_support(
         src_sha = source_shas[pair.citekey]
         key = pair_key(redacted_pair, src_sha, prompt_ref)
         cached_entry = cache_get(papers.ws, key)
+        from_report = False
+        if not usable(cached_entry, refresh, job_id) and not refresh:
+            cached_entry = report_entries.get((pair.citekey, key))
+            from_report = cached_entry is not None
         if usable(cached_entry, refresh, job_id):
             assert cached_entry is not None
             by_basis[basis] += 1
-            own_call = bool(job_id) and cached_entry.get("job_id") == job_id and bool(cached_entry.get("model"))
+            own_call = (
+                not from_report
+                and bool(job_id)
+                and cached_entry.get("job_id") == job_id
+                and bool(cached_entry.get("model"))
+            )
             if own_call:
                 if key not in prior_call_set:
                     prior_call_set.add(key)

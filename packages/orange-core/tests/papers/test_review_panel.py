@@ -553,3 +553,17 @@ def test_the_excerpts_are_bounded() -> None:
     assert len(text) <= reviewing.EXCERPT_LIMIT
     one = rp.settle_reviews([_answer(items[0])], _ctx(quotes=rv.QuoteIndex(["y"] * 2000)))
     assert reviewing._excerpts([[1, "y"]] * 2000, one).count("\n") == reviewing.EXCERPT_LINES - 1
+
+
+def test_grouped_minor_is_not_a_replacement_blocker() -> None:
+    reviews = _reviews(_answer(_it(Q3, "blocker", "Another.")), _answer(_it(Q1, "minor", "Minor.")))
+    group = rp.merge(reviews, _chair(_group("R1-1", "R2-1"))).items
+    assert len(rp.carry([_disputed_item()], group, rv.QuoteIndex(LINES), 2)) == 1
+
+
+def test_dispute_survives_without_panel() -> None:
+    rnd = settle_round(_st(), INPUTS, VISIBLE, _answer(), _answer(), round_no=2, job_id="J1",
+                       created_at="2026-12-29T00:00:00+00:00", carried=[_disputed_item()])
+    assert not rnd.panel and rv.open_blockers(rnd.items) == ["M1"]
+    assert rnd.stats["disputed"] == ["M1"] and rnd.stats["carried"] == 1
+    assert "Carried over from round 1" in rv.render_review_md(rnd, "en")

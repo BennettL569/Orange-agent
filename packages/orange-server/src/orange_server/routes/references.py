@@ -197,14 +197,32 @@ class VerifyReferencesRequest(BaseModel):
 # --- routes ----------------------------------------------------------------------------------
 
 
+def _offline_reason(state: AppState, ow: Any) -> Literal["demo", "external_search_off"] | None:
+    """Why reference verification will not contact external services (``None``: external lookup on)."""
+    from orange_core.literature.service import LiteratureSettings
+
+    from orange_server.jobs.runtime_select import is_demo
+
+    if is_demo(state.settings):
+        return "demo"
+    if LiteratureSettings.resolve(ow.workspace.config.literature, state.app_config).external_search == "off":
+        return "external_search_off"
+    return None
+
+
 @router.get("/workspaces/{ws}/references")
 async def list_references(
+    state: StateDep,
     ow: WorkspaceDep,
     status: Annotated[Literal["all", "citable", "unverified", "retracted"], Query()] = "all",
 ) -> dict[str, Any]:
     def run() -> dict[str, Any]:
         refs = ReferenceService(ow.workspace)
-        return items([refs.json(e) for e in refs.list(status)], counts=refs.counts())
+        return items(
+            [refs.json(e) for e in refs.list(status)],
+            counts=refs.counts(),
+            offline_reason=_offline_reason(state, ow),
+        )
 
     return await run_in_threadpool(run)
 
@@ -253,13 +271,14 @@ async def preview_reference_import(
 
 @router.post("/workspaces/{ws}/references:import")
 async def import_references(
-    ow: WorkspaceDep, actor: ActorDep, body: Annotated[ImportReferencesRequest, Body()]
+    state: StateDep, ow: WorkspaceDep, actor: ActorDep, body: Annotated[ImportReferencesRequest, Body()]
 ) -> dict[str, Any]:
     def run() -> dict[str, Any]:
         raw = decode_base64(body.content_base64, ImportUnreadable, "content_base64")
-        return ReferenceService(ow.workspace).import_entries(
+        result = ReferenceService(ow.workspace).import_entries(
             raw, sha256=body.sha256, entries=body.entries, actor=actor
         )
+        return {**result, "offline_reason": _offline_reason(state, ow)}
 
     return await run_in_threadpool(run)
 

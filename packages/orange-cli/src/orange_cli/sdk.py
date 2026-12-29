@@ -238,6 +238,8 @@ class ServerInfo(BaseModel):
     """Unix socket path; ``None`` → ``<home>/server.sock``."""
     url: str | None = None
     """Browser-facing base URL announced by the server (``http://127.0.0.1:<port>``)."""
+    runtime_mode: str | None = None
+    """``real`` or ``demo``."""
 
     def tcp_base_url(self) -> str | None:
         """``http://127.0.0.1:<port>`` (wildcard bind addresses are reached via loopback)."""

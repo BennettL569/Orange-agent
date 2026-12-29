@@ -113,6 +113,7 @@ describe('reference library page', () => {
     await user.click(within(fno).getByRole('button', { name: 'Read the full text of li2021fourier' }));
     const dialog = await screen.findByRole('dialog', { name: 'Full text of li2021fourier' });
     const text = await within(dialog).findByTestId('fulltext-text');
+    expect(within(dialog).getByText(/li2021fourier\.md/).className).toContain('break-all');
     expect(text.tagName).toBe('PRE'); // third-party text is never rendered as Markdown or HTML
     expect(text.textContent).toContain('# Fourier Neural Operator for Parametric Partial Differential Equations');
   });
@@ -174,6 +175,8 @@ describe('reference library page', () => {
     const result = await within(section).findByTestId('from-points-result');
     expect(result.textContent).toContain('Added');
     expect(result.textContent).toContain('DeepONet');
+    expect(within(result).getByText(/DeepONet/).className).toContain('break-words');
+    expect(result.querySelector('.font-mono')?.className).toContain('break-all');
     expect(requestsTo(backend, 'POST', /\/references:from-points$/)[0]?.body).toEqual({ points: ['P0004'] });
   });
 

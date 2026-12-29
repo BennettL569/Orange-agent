@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import type { OwnProfileDetail, ProfileLayer, ProfileUse, WorkspaceId } from '@orange/sdk';
-import { useProfilesChanged, useVenueProfile } from '../api/hooks';
+import { useConfig, usePatchConfig, useProfilesChanged, useVenueProfile, useVenues } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { ProfileValue, says } from '../components/ProfileValue';
 import { SafeLink } from '../components/SafeLink';
+import { useToast } from '../components/Toasts';
 import { Badge, Dialog, ErrorState, Loading, PageHeader, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useT } from '../i18n/useT';
 import { sourceOf, obj, type Obj } from '../lib/profileForm';
@@ -153,6 +154,10 @@ export function VenueProfilePage() {
   const client = useClient();
   const errorText = useErrorText();
   const profile = useVenueProfile(ws, id, layer);
+  const config = useConfig(ws);
+  const venues = useVenues(ws);
+  const patchConfig = usePatchConfig(ws);
+  const toast = useToast();
   const { readOnly, hint } = useReadOnly(ws);
   const [deleting, setDeleting] = useState(false);
   const [failure, setFailure] = useState<unknown>(null);
@@ -162,6 +167,20 @@ export function VenueProfilePage() {
   const own = detail.layer !== 'builtin';
   const blocked = readOnly && detail.layer === 'workspace';
   const original = own ? detail.layers.find((l) => l.layer !== detail.layer && l.layer === 'builtin') : undefined;
+  const targets = config.data?.venues?.targets ?? [];
+  const resolved = new Map((venues.data?.targets ?? []).map((x) => [x.id, x.profile_id]));
+  const isTarget = targets.some((x) => x.id === id || resolved.get(x.id) === id);
+  const setAsTarget = () => {
+    if (readOnly || !config.data || isTarget) return;
+    setFailure(null);
+    patchConfig.mutate(
+      { venues: { targets: [...targets, { id, priority: 'primary' }] } },
+      {
+        onSuccess: () => toast.push({ kind: 'success', message: t('web.settings.venues.added', { name: detail.summary.name }) }),
+        onError: (error: unknown) => setFailure(error),
+      },
+    );
+  };
   const exportFile = () => {
     setFailure(null);
     client.exportVenueProfile(id, { workspace: ws, layer: detail.layer }).then(
@@ -180,6 +199,23 @@ export function VenueProfilePage() {
         }
         actions={
           <>
+            {isTarget ? (
+              <span data-testid="profile-is-target">
+                <Badge tone="success">{t('web.venues.is_target')}</Badge>
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={readOnly || !config.data || patchConfig.isPending}
+                title={readOnly ? hint : undefined}
+                aria-busy={patchConfig.isPending}
+                onClick={setAsTarget}
+                data-testid="profile-set-target"
+              >
+                {t('web.venues.set_target')}
+              </button>
+            )}
             {own &&
               (blocked || detail.shared_file ? (
                 <span className="muted text-xs">{blocked ? hint : t('web.venues.shared_file')}</span>

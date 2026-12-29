@@ -22,7 +22,7 @@
   "errors.papers.source_unreadable": "论文 {paper} 的 {file} 无法读取（{reason, select, not_utf8 {不是有效的 UTF-8} file_too_large {超过 2 MiB} file_link {是符号链接} other {{reason}}}）。请修复或替换该文件后再试。",
   "errors.papers.ai_use_invalid": "AI 使用记录不完整（{reason}）。",
   "errors.papers.generated_figure_forbidden": "研究图像不允许用生成式模型制作，只能由代码根据证据账本生成。",
-  "errors.papers.invalid_transition": "现在不能这样操作：论文{status, select, draft {还是草稿} outline_pending {的大纲还在等待确认} outline_confirmed {处于大纲阶段} drafting {正在撰写} built {已编译} reviewing {正在审查} revising {正在修改} submittable {已可投稿} cancelled {已取消} archived {已归档} other {状态为 {status}}}{reason, select, gates_failed {，而且还有检查没通过} user_only {；大纲只能由你本人确认} no_outline {；outline.md 是空的或者还是模板，请先写好大纲，或者让写作任务先提出一份} rounds_exhausted {；审查轮数已用完} not_a_user_action {；这不是你能直接执行的操作} other {}}。",
+  "errors.papers.invalid_transition": "现在不能这样操作：论文{status, select, draft {还是草稿} outline_pending {的大纲还在等待确认} outline_confirmed {处于大纲阶段} drafting {正在撰写} built {已编译} reviewing {正在审查} revising {正在修改} submittable {已可投稿} cancelled {已取消} archived {已归档} other {状态为 {status}}}{reason, select, gates_failed {，而且还有检查没通过} user_only {；大纲只能由你本人确认} no_outline {；outline.md 是空的或者还是模板，请先写好大纲，或者让写作任务先提出一份} rounds_exhausted {；审查轮数已用完} not_a_user_action {；这不是你能直接执行的操作} submittable {；请先运行 orange paper mark {paper} reopen 重新打开（或在论文页面点击“重新打开修改”）} other {}}。",
   "errors.papers.figure_inputs_invalid": "由代码绘制的图必须写明它所展示的账本条目或运行，而且这些条目和运行必须存在、未作废（{reason, select, no_ledger_link {没有写明任何条目或运行} unknown_run {有运行不存在} void_run {有运行已作废} unknown_entry {有账本条目不存在} other {{reason}}}）。",
   "errors.papers.writing_running": "论文 {paper} 的写作任务还没有结束（{job_id}）。请继续跟进，或者先让它继续或取消它，再启动新的任务。",
   "errors.papers.ai_text_prohibited": "{venue} 的 AI 使用政策禁止 AI 生成的文本，所以 Orange 不撰写这篇论文的正文。检查和编译功能仍然可以使用。",
@@ -37,5 +37,6 @@
   "errors.papers.review_nothing_to_accept": "第 {round} 轮自查没有需要接受的阻断意见。",
   "errors.papers.pdf_unreadable": "{reason, select, encrypted {这个 PDF 已加密。} too_large {PDF 太大了（最多 64 MB）。} too_many_pages {PDF 页数太多。} not_found {文件不存在。} not_a_file {这个路径不是文件。} not_absolute {请给出 PDF 的绝对路径。} source {请给出本机上的路径，或上传一个 PDF：二者只选其一，也不能都不给。} invalid_base64 {上传的内容不是有效的 base64。} empty {上传的文件是空的。} upload_too_large {上传的 PDF 太大了（最多 10 MB）。} not_pdf {上传的文件不是 PDF。} other {这个文件不是能读取的 PDF。}}",
   "errors.papers.external_review_remote": "审阅别人的稿件需要使用本机或你自己服务器上的审稿模型；这些模型不在那里运行：{models}。请在这一次明确确认使用远程模型（--confirm-remote），或者把审稿角色改用本地模型。",
-  "errors.papers.external_review_in_workspace": "审阅别人稿件的结果不能放进任何工作区：{path} 位于工作区 {workspace} 中，工作区的快照会把稿件的文字提交进它的 git 历史。请选择工作区之外的文件夹（--out），或者不加 --out，使用默认的 ~/.orange/reviews/external/。"
+  "errors.papers.external_review_in_workspace": "审阅别人稿件的结果不能放进任何工作区：{path} 位于工作区 {workspace} 中，工作区的快照会把稿件的文字提交进它的 git 历史。请选择工作区之外的文件夹（--out），或者不加 --out，使用默认的 ~/.orange/reviews/external/。",
+  "errors.papers.venue_profile_missing": "Orange 无法读取 {venue} 的画像，已停止写作。请用 orange venue profile import 导入画像，或修改 paper.toml 中的 venue。"
 }

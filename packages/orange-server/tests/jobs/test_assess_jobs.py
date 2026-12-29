@@ -205,3 +205,44 @@ async def test_own_venue_and_tier_work_like_builtin_ones(demo_server: Any) -> No
     assert packed.status_code == 201, packed.text
     text = next(ow.root.glob("papers/packs/*/venue/requirements.md")).read_text(encoding="utf-8")
     assert "your own profile" in text and "scope" in text
+
+
+async def test_demo_registry_tracks_new_and_edited_targets(demo_server: Any) -> None:
+    from orange_core.venues.own import profile_digest
+    from orange_server.jobs.runtime_select import job_services
+
+    ws = await demo_server.new_workspace()
+    client, ow = demo_server.client, demo_server.ows(ws)
+    pid = _verified(ow)
+    job_services(demo_server.state, ow).venues.load()
+    ref = "venue/added"
+    base = f"/api/workspaces/{ws}"
+    revision = None
+    for name in ("First", "Edited"):
+        profile = {"id": ref, "kind": "venue", "name": name, "venue_type": "journal", "scope": {"summary": name}}
+        body = {"layer": "workspace", "workspace": ws, "profile": profile, "expected_revision": revision}
+        res = await client.put(f"/api/venues/profiles/{ref}", json=body)
+        assert res.status_code in (200, 201), res.text
+        revision = res.json()["revision"]
+        if name == "First":
+            targets = [{"id": ref, "priority": "primary"}]
+            assert (await client.patch(base + "/config", json={"venues": {"targets": targets}})).status_code == 200
+        started = await client.post(base + "/points:assess", json={"ids": [pid]})
+        assert started.status_code == 202, started.text
+        await demo_server.wait_state(ws, started.json()["id"], "completed", limit_s=30)
+        point = ow.points.get(pid)
+        assert [(v.target_id, v.profile_digest) for v in point.venue_fit] == [(ref, profile_digest(ow.venues.get(ref)))]
+        assert point.outdated_verdicts == []
+
+
+async def test_local_only_refuses_assess_before_job_exists(demo_server: Any) -> None:
+    ws = await demo_server.new_workspace()
+    client, ow = demo_server.client, demo_server.ows(ws)
+    pid = _verified(ow)
+    res = await client.patch(f"/api/workspaces/{ws}/config", json={"privacy": {"local_models_only": True}})
+    assert res.status_code == 200, res.text
+    refused = await client.post(f"/api/workspaces/{ws}/points:assess", json={"ids": [pid]})
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["error"]["code"] == "models.local_only"
+    jobs = (await client.get(f"/api/workspaces/{ws}/jobs", params={"kind": "assess"})).json()["items"]
+    assert jobs == []

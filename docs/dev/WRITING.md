@@ -156,6 +156,7 @@ the same paper.
 | `[review] max_rounds` | review rounds of one review job: the revise → re-review loop stops after this many (default 2; `orange paper review --rounds` overrides it per job; part 3) |
 | `[review] panel` | `true`: self-check rounds use the review panel and area chair (default `false`; `--panel` / `--no-panel` override it per job; part 3 §5a) |
 | `[disclosure] statement` | the authors' own AI-use statement (plain text, typeset as written; §7) |
+| `[disclosure] ai_text_rewritten_on` | optional date (`YYYY-MM-DD`) on which the authors confirm they had rewritten all model-written text (clears `ai_text_prohibited` when no section entry is dated after it; never set by Orange; stripped from `paper.toml` when computing `sources_sha256` so recording it does not make a finished review outdated; §8) |
 
 `read_toml` validates on every operation (`papers.config_invalid` with `details.errors`); when the
 file's SHA-256 differs from the last recorded one, a `paper.updated` event records the changed keys
@@ -922,6 +923,8 @@ profiles (same source and review status as `ai_policy`).
 | `retractions_unchecked` | a cited, citable entry with a (non-arXiv) DOI had no successful retraction check in the last 7 days (`items`: the citekeys; `docs/dev/REFERENCES.md` §3). Marking the paper submittable re-checks the cited entries first, so it fails only when the check cannot run (offline, sources down) |
 | `todos` | a `\todo{}` is open |
 | `sources` | a body file is unsafe, a figure lacks valid provenance or a listed section is missing |
+| `venue_profile_missing` | `paper.toml` names a `venue` whose profile cannot be read here (`items`: the venue id; also blocks writing with `papers.venue_profile_missing` and skips self-check revision with stop reason `venue_profile_missing`) |
+| `ai_text_prohibited` | the venue's `ai_policy.ai_text_allowed` is `false` and `ai-use.jsonl` has a `generated` / `revised` `section` entry for a section the paper still has, dated after `[disclosure] ai_text_rewritten_on` (or with no date set; `items`: the section names) |
 | `disclosure_not_placed` | the venue wants the statement in the method section and it is not there |
 | `disclosure_missing` | the venue requires a statement, nothing was recorded and `paper.toml` has none |
 | `build` | there is no successful build |
@@ -1823,8 +1826,8 @@ per group, and a short assessment. It cannot invent or drop an item:
 **Carrying a disputed blocker** (`review_panel.carry`, code). Inside one job a disputed blocker of the
 previous finished round is carried into the next round until the user settles it, also when no reviewer
 raises it again and the quote is gone: unless the user accepted it for that round, or the new round has a
-merged blocker about the same passage (then the new round's decision holds). Here only the quotes count,
-never shared evidence: the merged blocker or one of its `raised` parts must have a found quote equal to the
+blocker about the same passage (then the new round's decision holds). This also applies if the panel
+is switched off on resume. Only quotes count here. The blocker or one of its `raised` blockers must have a found quote equal to the
 carried item's own quote, or one containing the other (the shorter long enough to name a passage). In doubt
 the item is carried: a duplicate is visible to the user, a lost blocker is not. It gets the next free `M` id,
 keeps its text and `raised` (the `R…` ids of its own round), records `carried_from` (the round that first
@@ -2244,7 +2247,12 @@ web panel `web/app/src/components/PaperCiteSupport.tsx`, eval set `evals/dataset
 * **Plan (`plan_support`):** read-only (no writes, no `paper.updated`, no model/embedding call), shared by
   the job, `GET …/cite-support` and `fresh_items`. Unknown citekeys settle as `unknown_citekey`, works
   without stored text as `no_text`. When `job_id` is given, cache entries written by that same job with
-  a `model` count as calls of the job rather than `cached`.
+  a `model` count as calls of the job rather than `cached`. When the local cache has no entry (for
+  example after moving a project to another computer) and `refresh=False`, `plan_support` reuses a
+  checked verdict from `papers/<ID>/cite-support/report.json` with the same content key (excluding
+  unchecked `cannot_check` items such as `model_error` or `no_passage`). Because fetched full texts
+  (`references/parsed/`) are not exported, pairs that were checked against a full text have a different
+  `source_sha` on the new computer and are checked again.
 * **Retrieval (`check_one`):** builds a `QUERY_CHARS` query around the citekey's marker
   (`query_text(sentence, citekey=...)`) and searches `s.kb.search(query, k=6,
   filters=SearchFilters(layers=[REFERENCES], doc_ids=[f"references:{relpath}"]))` inside

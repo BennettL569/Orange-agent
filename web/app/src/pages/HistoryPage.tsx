@@ -48,6 +48,10 @@ function formatReason(tr: Translator, reason: SnapshotReason, hideGit: boolean):
       return tr.t('web.history.reason.reference_retractions');
     case 'dataset':
       return tr.t('web.history.reason.dataset', { subject, value: raw });
+    case 'venue_profile':
+      return tr.t('web.history.reason.venue_profile', { subject, value: raw });
+    case 'venue_targets':
+      return tr.t('web.history.reason.venue_targets');
     case 'imported':
       return tr.t('web.history.reason.imported', { subject });
     case 'before_rollback':

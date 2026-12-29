@@ -582,5 +582,9 @@
   "papers.cite_support.stop.no_citations": "论文各章节中未找到引用",
   "papers.cite_support.stop.user": "被你停止",
   "papers.cite_support.stop.budget": "预算已用完",
-  "papers.cite_support.stop.already_finished": "任务之前已经结束"
+  "papers.cite_support.stop.already_finished": "任务之前已经结束",
+  "papers.review.stop.venue_profile_missing": "无法读取投稿目标画像，已跳过修订",
+  "papers.gate.venue_profile_missing": "无法读取 {items} 的画像。请用 orange venue profile import 导入画像，或修改 paper.toml 中的 venue。",
+  "papers.gate.ai_text_prohibited": "该投稿目标禁止 AI 写作。模型写过或修订过以下章节 — {items}。请由作者重写全部模型撰写的文字，再在 paper.toml 的 [disclosure] 下填写实际日期 ai_text_rewritten_on = YYYY-MM-DD。此后模型再次修订的文字也须重写。",
+  "papers.review.stop.round_unreadable": "上一轮的 review.json 缺失或无法读取。请恢复文件或重新开始自查。"
 }

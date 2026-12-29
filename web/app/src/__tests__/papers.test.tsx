@@ -305,6 +305,27 @@ describe('paper page: references, AI use, self-check, checklist, timeline', () =
     expect(within(reviews).getByText(/A self-check needs written sections/)).toBeTruthy();
   });
 
+  it('tells the user to reopen a submittable paper before starting another self-check', async () => {
+    const backend = createMockBackend();
+    backend.state.papers[0]!.detail.status = 'submittable';
+    renderApp(wsPath('/papers/W0001'), { backend });
+    const reviews = await screen.findByRole('region', { name: /Self-check/ });
+    expect((within(reviews).getByRole('button', { name: 'Start self-check' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(reviews).getByText(/Use “Reopen for changes” above before starting another self-check/)).toBeTruthy();
+  });
+
+  it('explains failing venue policies in the checklist', async () => {
+    const backend = createMockBackend();
+    backend.state.papers[0]!.gates.push({ gate: 'venue_profile_missing', items: ['tier/school-a'] },
+      { gate: 'ai_text_prohibited', items: ['discussion'] });
+    renderApp(wsPath('/papers/W0001'), { backend });
+    const row = await screen.findByTestId('gate-policy');
+    expect(row.textContent).toContain('tier/school-a');
+    expect(row.textContent).toContain('orange venue profile import');
+    expect(row.textContent).toContain('discussion');
+    expect(row.textContent).toContain('ai_text_rewritten_on');
+  });
+
   it('lists the submittable checklist with what fails and refuses to mark it ready', async () => {
     renderApp(wsPath('/papers/W0001'));
     const gates = await screen.findByRole('region', { name: 'Ready to submit?' });

@@ -428,7 +428,8 @@ def _bib_fields(item: dict[str, Any]) -> tuple[str, list[tuple[str, str | None]]
     wtype = _FROM_CSL.get(csl_type, WorkType.OTHER)
     entry_type, venue_field = _BIB_TYPES[wtype]
     genre = str(item.get("genre") or "")
-    if wtype is WorkType.DISSERTATION and ("硕士" in genre or "碩士" in genre or "master" in genre.casefold()):
+    if (wtype is WorkType.DISSERTATION and re.search(r"硕士|碩士|master", genre, re.I)
+            and not re.search(r"博士|doctor|ph\.?\s*d(?![a-z])", genre, re.I)):
         entry_type = "mastersthesis"
     names = []
     for a in item.get("author") or []:

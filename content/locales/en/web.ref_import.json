@@ -28,6 +28,8 @@
   "web.ref_import.verify.stop": "Stop after this batch",
   "web.ref_import.verify.stopping": "Stopping after this batch…",
   "web.ref_import.verify.privacy": "Sends identifiers (DOI, arXiv, PubMed, dblp, OpenAlex) and, in the default privacy mode, title keywords to the enabled literature services.",
+  "web.ref_import.verify.privacy_off": "Literature access is off for this project: nothing is sent, and only cached answers are used.",
+  "web.ref_import.verify.privacy_demo": "Demo mode: nothing is sent, and only local demo answers are used.",
   "web.ref_import.verify.progress": "Checking {done}–{end} of {total}…",
   "web.ref_import.verify.summary": "Verified {verified}, not verified {not_verified}, not checked {not_checked} (out of {total}).",
   "web.ref_import.verify.stopped": "Stopped after {done} of {total}.",

@@ -511,10 +511,10 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
       {point.venue_fit.length === 0 && <EmptyState>{t('web.point.no_venue_fit')}</EmptyState>}
       {showTable && (
         <div className="orange-scrollbar overflow-x-auto">
-          <table className="data-table data-table-compact">
+          <table className="data-table data-table-compact min-w-[600px]" data-testid="venue-fit-table">
             <thead>
               <tr>
-                <th scope="col">{t('web.point.venue.target')}</th>
+                <th scope="col" className="min-w-48">{t('web.point.venue.target')}</th>
                 <th scope="col" className="whitespace-nowrap">{t('web.point.venue.priority')}</th>
                 <th scope="col" className="text-right whitespace-nowrap">
                   {t('web.point.venue.composite')}
@@ -539,7 +539,7 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
                 const isOutdated = !!f && outdated.has(id);
                 return (
                   <tr key={id} data-testid={`venue-${id}`}>
-                    <th scope="row" className="font-medium break-words">
+                    <th scope="row" className="min-w-48 font-medium break-words">
                       <VenueTitle ws={ws} id={id} name={profileOf(id) ? venueName(id) : (f?.profile_name ?? id)} known={!!profileOf(id)} />
                       {f?.profile_layer && f.profile_layer !== 'builtin' && (
                         <span className="muted block text-xs font-normal" data-testid="venue-profile">

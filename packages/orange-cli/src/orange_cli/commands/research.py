@@ -24,7 +24,13 @@ from orange_cli.commands.common import (
     parse_selection,
 )
 from orange_cli.commands.point_drafts import follow_draft, split_papers
-from orange_cli.progress import JobView, event_job_id, render_job_line, render_job_panel
+from orange_cli.progress import (
+    JobView,
+    event_job_id,
+    render_job_line,
+    render_job_panel,
+    wait_for_receipt,
+)
 from orange_cli.sdk import OrangeApiError, OrangeClient
 from orange_cli.state import (
     AppState,
@@ -383,6 +389,9 @@ def _follow(state: AppState, client: OrangeClient, view: JobView, since: int | N
                         last_line = line
             if view.settled:
                 break
+        if not state.json_output and view.terminal and view.receipt is None:
+            if wait_for_receipt(client, state.ws_id(), view) and live is not None:
+                live.update(render_job_panel(view), refresh=True)
     except KeyboardInterrupt:
         state.note(msg("cli.explore.follow_stopped", id=view.id))
         return

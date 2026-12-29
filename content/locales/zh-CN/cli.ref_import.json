@@ -17,6 +17,8 @@
   "cli.ref_import.unverified_hint": "导入的文献尚未验证，暂时无法引用。请运行 orange ref verify --unverified 批量验证，或用 orange ref confirm <citekey> --note \"…\" 手动确认。",
   "cli.ref_import.verify_nothing": "文献库中没有待验证的条目。",
   "cli.ref_import.verify_privacy": "将向已启用的文献服务发送标识符（DOI、arXiv、PubMed、dblp、OpenAlex），并在默认隐私模式下仅发送标题关键词。",
+  "cli.ref_import.verify_privacy_off": "本项目的文献检索已关闭：不会发送任何数据，仅使用本地缓存的答复。",
+  "cli.ref_import.verify_privacy_demo": "演示模式：不会发送任何数据，仅使用本地演示答复。",
   "cli.ref_import.verify_progress": "正在验证第 {start}–{end} 条（共 {total} 条）……",
   "cli.ref_import.verify_offline": "本项目的文献检索已关闭：本次仅使用了本地缓存。",
   "cli.ref_import.verify_row": "{citekey}：{outcome}",

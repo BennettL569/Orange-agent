@@ -181,6 +181,8 @@
   "web.history.reason.reference": "{value, select, added {添加了参考文献 {subject}} confirmed {确认了参考文献 {subject}} removed {移除了参考文献 {subject}} other {参考文献 {subject}（{value}）}}",
   "web.history.reason.reference_retractions": "参考文献撤稿状态已更新",
   "web.history.reason.dataset": "{value, select, created {登记了数据集 {subject}} updated {更新了数据集 {subject}} rehashed {重新计算了数据集 {subject} 的校验和} removed {移除了数据集 {subject}} other {数据集 {subject}（{value}）}}",
+  "web.history.reason.venue_profile": "{value, select, created {创建了投稿目标画像 {subject}} updated {更新了投稿目标画像 {subject}} imported {导入了投稿目标画像 {subject}} deleted {删除了投稿目标画像 {subject}} other {投稿目标画像 {subject}（{value}）}}",
+  "web.history.reason.venue_targets": "投稿目标已更改",
   "web.history.reason.point": "研究点 {subject} 已改动",
   "web.history.reason.rolled_back": "已回滚到更早的版本",
   "web.history.reason.rolled_back_date": "已回滚到 {date} 的版本",
@@ -611,7 +613,7 @@
   "web.settings.venues.removed": "已从目标中移除 {name}。",
   "web.settings.venues.threshold": "何时保留研究点",
   "web.settings.venues.title": "目标期刊/会议",
-  "web.settings.venues.unknown": "未知档案",
+  "web.settings.venues.unknown": "未知画像",
   "web.settings.venues.up_aria": "上移 {name}",
   "web.storage.banner_label": "存储警告",
   "web.storage.cache_on_computer": "Orange 的缓存保存在本机。",
@@ -1007,6 +1009,7 @@
   "web.paper.review.panel_hint": "默认关闭。开启后，每一轮按审稿团模型数各调用一次，再为领域主席调用一次（模型在“设置 → 模型路由”中配置）。目前只用演示和测试模型试过；对真实论文是否有帮助尚未测量。",
   "web.paper.review.start": "开始自查",
   "web.paper.review.start_hint": "自查需要已经写好的章节；可投稿、已取消或已归档的论文不能自查。",
+  "web.paper.review.start_hint_submittable": "这篇论文已标记为可投稿。请先点击上方的“重新打开修改”，再开始新的自查。",
   "web.paper.review.job_active": "这篇论文正在运行写作或自查任务。",
   "web.paper.review.started": "自查任务 {job} 已开始。",
   "web.paper.review.waived": "已免除自查：{reason}",
@@ -1690,6 +1693,8 @@
   "web.venues.edit": "编辑",
   "web.venues.edit_title": "编辑 {id}",
   "web.venues.copy": "复制",
+  "web.venues.set_target": "设为目标",
+  "web.venues.is_target": "已是本项目目标",
   "web.venues.export": "导出",
   "web.venues.yours": "{name}（自建）",
   "web.venues.no_source": "无来源",
@@ -1879,5 +1884,7 @@
   "web.venues.field.profile_version": "版本",
   "web.venues.layer.builtin": "内置",
   "web.venues.layer.user": "所有项目",
-  "web.venues.layer.workspace": "本项目"
+  "web.venues.layer.workspace": "本项目",
+  "web.paper.gates.policy": "投稿目标对 AI 写作的规定",
+  "web.paper.gates.policy_hint": "投稿前请核对目标的最新规定。"
 }

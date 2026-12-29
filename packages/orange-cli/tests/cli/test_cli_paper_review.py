@@ -217,3 +217,26 @@ def test_every_panel_role_is_read_as_a_list() -> None:
     from orange_core.models.roles import ROLES
 
     assert PANEL_ROLES == {r.id for r in ROLES.values() if r.needs_panel}
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_review_submittable_advises_reopen_without_raw_reason(server: FakeServer, lang: str) -> None:
+    import httpx
+
+    details = {"paper": "W0001", "status": "submittable", "action": "start_review", "reason": "submittable"}
+    server.route("POST", server.wpath("/papers/W0001/review")).mock(
+        return_value=httpx.Response(
+            409,
+            json={
+                "error": {
+                    "code": "papers.invalid_transition",
+                    "message": "paper W0001 cannot be reviewed while it is submittable",
+                    "details": details,
+                }
+            },
+        )
+    )
+    res = run_cli(["paper", "review", "W1", "--lang", lang])
+    assert res.exit_code == 1
+    assert "orange paper mark W0001 reopen" in res.output
+    assert "reason:" not in res.output and "not_allowed" not in res.output and "原因：" not in res.output

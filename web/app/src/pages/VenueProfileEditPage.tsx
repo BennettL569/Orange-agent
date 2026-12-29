@@ -515,11 +515,13 @@ function Editor({
   ws,
   initial,
   detail,
+  copied = false,
   onReload,
 }: {
   ws: WorkspaceId;
   initial: Obj;
   detail: OwnProfileDetail | null;
+  copied?: boolean;
   onReload?: () => void;
 }) {
   const { t, label } = useT();
@@ -557,6 +559,12 @@ function Editor({
     try {
       if (!/^(venue|tier)\/[a-z0-9-]+$/.test(id)) {
         setErrors([{ field: 'id', code: 'invalid_id', message: t('web.venues.bad_id') }]);
+        return;
+      }
+      const kind = text(profile.kind);
+      if ((kind === 'tier' || kind === 'venue') && !id.startsWith(`${kind}/`)) {
+        const code = copied ? 'copy_kind_mismatch' : 'id_kind_mismatch';
+        setErrors([{ field: 'id', code, message: t(`venues.profile.error.${code}`, { kind }) }]);
         return;
       }
       const repeated = repeatedRanks(list(doc.systems) as SystemRow[]);
@@ -705,7 +713,7 @@ function Editor({
 
 // ------------------------------------------------------------------------------------- starting points
 
-function Start({ ws, onDraft }: { ws: WorkspaceId; onDraft: (doc: Obj) => void }) {
+function Start({ ws, onDraft }: { ws: WorkspaceId; onDraft: (doc: Obj, copied: boolean) => void }) {
   const { t, label } = useT();
   const client = useClient();
   const errorText = useErrorText();
@@ -731,7 +739,7 @@ function Start({ ws, onDraft }: { ws: WorkspaceId; onDraft: (doc: Obj) => void }
             ? { from, source_id: source, name, workspace: ws }
             : { from, query, openalex_id: openalexId, workspace: ws },
       );
-      if (answer.profile) onDraft(answer.profile);
+      if (answer.profile) onDraft(answer.profile, from === 'copy');
       else setCandidates(answer.candidates);
     } catch (error) {
       setFailure(error);
@@ -838,12 +846,18 @@ export function VenueProfileNewPage() {
   const copyOf = params.get('from');
   const copyLayer = (params.get('layer') as ProfileLayer | null) ?? undefined;
   const [draft, setDraft] = useState<Obj | null>(null);
+  const [copied, setCopied] = useState(Boolean(copyOf));
   const [failure, setFailure] = useState<unknown>(null);
   useEffect(() => {
     if (!copyOf) return;
     let live = true;
     client.draftVenueProfile({ from: 'copy', source_id: copyOf, source_layer: copyLayer, workspace: ws }).then(
-      (answer) => live && answer.profile && setDraft(toForm(answer.profile)),
+      (answer) => {
+        if (live && answer.profile) {
+          setCopied(true);
+          setDraft(toForm(answer.profile));
+        }
+      },
       (error: unknown) => live && setFailure(error),
     );
     return () => {
@@ -854,13 +868,19 @@ export function VenueProfileNewPage() {
     <>
       <PageHeader title={t('web.venues.new')} />
       {draft ? (
-        <Editor ws={ws} initial={draft} detail={null} />
+        <Editor ws={ws} initial={draft} detail={null} copied={copied} />
       ) : failure !== null ? (
         <ErrorState error={failure} />
       ) : copyOf ? (
         <Loading />
       ) : (
-        <Start ws={ws} onDraft={(profile) => setDraft(toForm({ default_confidence: 'low', ...obj(profile) }))} />
+        <Start
+          ws={ws}
+          onDraft={(profile, isCopy) => {
+            setCopied(isCopy);
+            setDraft(toForm({ default_confidence: 'low', ...obj(profile) }));
+          }}
+        />
       )}
     </>
   );

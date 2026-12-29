@@ -43,6 +43,7 @@ __all__ = [
     "TemplateLanguageMismatch",
     "TemplateNotFound",
     "TexEngineNotFound",
+    "VenueProfileMissing",
     "WritingAlreadyRunning",
 ]
 
@@ -214,6 +215,10 @@ class WritingAlreadyRunning(ConflictError):
     """A writing job of this paper is still active (``details.job_id``, ``details.paper``)."""
 
     code = "papers.writing_running"
+
+
+class VenueProfileMissing(ValidationFailed):
+    code = "papers.venue_profile_missing"
 
 
 class AiTextProhibited(ValidationFailed):

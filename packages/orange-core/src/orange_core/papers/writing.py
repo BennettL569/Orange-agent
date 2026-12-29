@@ -291,8 +291,7 @@ def _w_settings(s: ExploreServices, params: WriteParams, job_id: str) -> dict[st
     paper = papers.get(params.paper_id)
     papers.read_toml(paper.id, actor=Actor.system("writing"))  # records a hand edit of paper.toml
     toml = papers.check_writable(paper.id, params.sections)
-    profile = s.venues.get(toml.venue) if toml.venue and s.venues.has(toml.venue) else None
-    policy = getattr(profile, "ai_policy", None)
+    policy, _ = papers.venue_policy(toml)
     for role in WRITING_ROLES:  # a routing problem fails the job before anything is asked
         s.require_priced_role(role)
     lang = toml.paper_language

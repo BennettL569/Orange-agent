@@ -218,4 +218,32 @@ describe('HistoryPage', () => {
     const second = screen.getByTestId('history-item-1');
     expect(within(second).getByText('研究点 P0006 已改动，实验运行 R0002 标记为 论文用')).toBeTruthy();
   });
+
+  it('renders venue profile and target snapshot reasons in English and Chinese', async () => {
+    const reasons = [
+      { kind: 'venue_profile', subject: 'venue/mine', value: 'created' },
+      { kind: 'venue_profile', subject: 'venue/mine', value: 'deleted' },
+      { kind: 'venue_targets' },
+    ];
+    for (const [locale, expected] of [
+      ['en', ['Venue profile venue/mine created', 'Venue profile venue/mine deleted', 'Target venues changed']],
+      ['zh-CN', ['创建了投稿目标画像 venue/mine', '删除了投稿目标画像 venue/mine', '投稿目标已更改']],
+    ] as const) {
+      const backend = createMockBackend();
+      backend.state.config.locale.ui_locale = locale;
+      backend.state.history.items.unshift({
+        commit: 'cafe1234567890abcdef1234567890abcdef1234',
+        short: 'cafe123',
+        at: '2026-12-29T08:00:00Z',
+        subject: 'Orange snapshot: venue profile venue/mine created',
+        author_name: 'Orange',
+        by_orange: true,
+        reasons,
+      });
+      const { unmount } = renderApp(wsPath('/history'), { backend, locale });
+      const top = await screen.findByTestId('history-item-0');
+      for (const phrase of expected) expect(top.textContent).toContain(phrase);
+      unmount();
+    }
+  });
 });

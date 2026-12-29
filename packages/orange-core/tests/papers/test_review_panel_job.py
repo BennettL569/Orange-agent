@@ -287,8 +287,9 @@ async def test_a_disputed_blocker_raised_again_is_not_carried(workspace: Workspa
 
 
 @needs_tex
+@pytest.mark.parametrize("resume", [False, True])
 async def test_a_new_blocker_with_the_same_evidence_does_not_drop_a_disputed_one(
-    workspace: Workspace, tmp_path: Path
+    workspace: Workspace, tmp_path: Path, resume: bool
 ) -> None:
     """Round 2: another blocker on the conclusion, grouped with a paraphrased item that cites the disputed
     blocker's evidence. Round 3: nothing."""
@@ -326,8 +327,15 @@ async def test_a_new_blocker_with_the_same_evidence_does_not_drop_a_disputed_one
         return data
 
     services = _services(workspace, _Panel(services0.runtime, answer))
-    result = await _run(services, _review_job(services, pid, panel=True, rounds=3))
+    params = _review_job(services, pid, panel=True, rounds=3)
+    if resume:
+        first = await _run(services, params, _PauseAfter(services, params.job_id, after="r1:record"))
+        assert first.rounds == [1, 2] and first.outcome == "paused"
+        services.jobs.request_control(params.job_id, Control.RUN, actor=Actor.user())
+    result = await _run(services, params)
     assert result.rounds == [1, 2, 3] and result.reason == "disputed", result
+    report = (workspace.root / result.report_path).read_text()
+    assert all(f"| {n} |" in report for n in result.rounds)
     second = [i for i in _round(workspace, pid, 2).items if i.severity == "blocker"]
     assert sorted((i.ac, i.carried_from) for i in second) == [("disputed", 1), ("kept", None)]
     (item,) = [i for i in _round(workspace, pid, 3).items if i.severity == "blocker"]
@@ -664,3 +672,40 @@ def test_a_task_level_review_panel_is_held_to_the_panel_rules() -> None:
     with pytest.raises(PanelTooSmall) as info:
         check_task_models({"review_panel": ["demo:gpt-demo-1"]}, app=app)
     assert (info.value.details["size"], info.value.details["min_size"]) == (1, 2)
+
+
+@needs_tex
+async def test_resume_with_panel_switched_off(workspace: Workspace, tmp_path: Path) -> None:
+    services0, pid = await _written(workspace, tmp_path)
+    services = _services(workspace, _Panel(services0.runtime, _later_rounds(again=False)))
+    _set_panel(workspace, pid, True)
+    params = _review_job(services, pid, rounds=2)
+    first = await _run(services, params, _PauseAfter(services, params.job_id, after="introduction:save"))
+    assert first.outcome == "paused" and first.rounds == [1]
+    _set_panel(workspace, pid, False)
+    services.jobs.request_control(params.job_id, Control.RUN, actor=Actor.user())
+    result = await _run(services, params)
+    assert result.rounds == [1, 2] and result.reason == "disputed"
+    rnd = _round(workspace, pid, 2)
+    assert not rnd.panel and result.open_blockers == ["M1"] and rnd.items[0].ac == "disputed"
+    papers = PaperService(workspace)
+    assert papers.get(pid).last_review["disputed"] == _gates(papers, pid)["review_blockers"]["items"] == ["M1"]
+
+
+@needs_tex
+@pytest.mark.parametrize("accept", [True, False])
+async def test_resume_after_recording_the_last_round(workspace: Workspace, tmp_path: Path, accept: bool) -> None:
+    services0, pid = await _written(workspace, tmp_path)
+    services = _services(workspace, _Panel(services0.runtime, _disputing))
+    params = _review_job(services, pid, panel=True)
+    first = await _run(services, params, _PauseAfter(services, params.job_id, after="r0:record"))
+    assert first.outcome == "paused" and first.open_blockers == ["M1"]
+    if accept:
+        PaperService(workspace).accept_review(pid, reason="checked", items=["M1"], actor=Actor.user())
+    else:
+        (_paper_dir(workspace, pid) / "reviews/round-1/review.json").unlink()
+    services.jobs.request_control(params.job_id, Control.RUN, actor=Actor.user())
+    again = await _run(services, params)
+    assert again.reason == ("clean" if accept else "round_unreadable")
+    assert again.open_blockers == ([] if accept else ["M1"])
+    assert ("M1" in (workspace.root / again.report_path).read_text()) is not accept

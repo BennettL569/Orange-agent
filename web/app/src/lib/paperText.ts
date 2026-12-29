@@ -64,7 +64,7 @@ export function citeText(tr: Pick<Translator, 'tryT'>, f: CiteFinding): string {
 
 /** A failing gate of the submittable state (`papers.gate.<gate>`, with its count). */
 export function gateText(tr: Pick<Translator, 'tryT'>, gate: PaperGate): string {
-  return tr.tryT(`papers.gate.${gate.gate}`, { count: gate.count ?? 0 }) ?? humanizeKey(gate.gate);
+  return tr.tryT(`papers.gate.${gate.gate}`, { count: gate.count ?? 0, items: gate.items?.join(', ') ?? '' }) ?? humanizeKey(gate.gate);
 }
 
 /** Section heading: `papers.section.<name>` (built-in names), else the name itself. */

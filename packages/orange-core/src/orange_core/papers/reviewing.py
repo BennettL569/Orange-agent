@@ -242,11 +242,12 @@ def _r_settings(s: ExploreServices, params: ReviewParams, job_id: str) -> dict[s
     paper = papers.get(params.paper_id)
     papers.read_toml(paper.id, actor=Actor.system("review"))  # records a hand edit of paper.toml
     toml = papers.check_reviewable(paper.id)
-    profile = s.venues.get(toml.venue) if toml.venue and s.venues.has(toml.venue) else None
-    policy = getattr(profile, "ai_policy", None)
+    policy, missing = papers.venue_policy(toml)
     revise_blocked = None
     if not params.revise:
         revise_blocked = "off"
+    elif missing:
+        revise_blocked = "venue_profile_missing"
     elif policy is not None and policy.ai_text_allowed is False:
         revise_blocked = "ai_text_prohibited"  # Orange writes no text for such a venue (D11c)
     members = check_review_panel(s, paper.id, params.panel)  # may have changed since the job was created
@@ -303,7 +304,10 @@ def _r_job_rounds(s: ExploreServices, st: dict[str, Any], job_id: str) -> dict[s
     from orange_core.papers import events as pevents
 
     rounds: list[dict[str, Any]] = []
+    accepted: dict[int, set[str]] = {}
     for event in s.workspace.events.effective_events():
+        if event.subject == st["paper_id"] and event.type == pevents.PAPER_REVIEW_ACCEPTED:
+            accepted.setdefault(event.data["round"], set()).update(event.data.get("items") or [])
         if (
             event.subject == st["paper_id"]
             and event.type == pevents.PAPER_REVIEWED
@@ -311,18 +315,29 @@ def _r_job_rounds(s: ExploreServices, st: dict[str, Any], job_id: str) -> dict[s
             and not event.data.get("aborted")
         ):
             rounds.append(
-                {k: event.data.get(k) for k in ("round", "blockers", "majors", "minors", "open_blockers", "failed_reviewers")}
+                {k: event.data.get(k) for k in ("round", "blockers", "majors", "minors", "open_blockers",
+                                               "failed_reviewers", "dropped", "downgraded", "hidden_pieces")}
             )
-            if event.data.get("panel"):
+            if event.data.get("panel") or event.data.get("disputed"):
                 rounds[-1] |= {k: event.data.get(k) for k in ("panel", "disputed", "set_aside")}
+    for summary in rounds:
+        settled = accepted.get(summary["round"], set())
+        for key in ("open_blockers", "disputed"):
+            if key in summary:
+                summary[key] = [i for i in summary[key] or [] if i not in settled]
     last = rounds[-1] if rounds else None
     if last is not None:
         papers = _papers(s)
         folder = papers.paper_dir(papers.get(st["paper_id"]))
-        last = {**last, "revised": rv.round_has(folder, int(last["round"]), rv.RESPONSE_FILE)}
         rnd = rv.read_round(folder, int(last["round"]))
-        last["items"] = [i.model_dump(mode="json") for i in rnd.items] if rnd is not None else []
-    return {"done": len(rounds), "rounds": [int(r["round"]) for r in rounds], "last": last}
+        last = {
+            **last,
+            "revised": rv.round_has(folder, int(last["round"]), rv.RESPONSE_FILE),
+            "unreadable": rnd is None,
+            "items": [i.model_dump(mode="json") for i in rnd.items] if rnd is not None else [],
+        }
+    return {"done": len(rounds), "rounds": [int(r["round"]) for r in rounds], "last": last,
+            "summaries": rounds}
 
 
 def _r_build_current(s: ExploreServices, st: dict[str, Any]) -> dict[str, Any]:
@@ -611,14 +626,10 @@ def settle_round(
         merged = rp.merge(reviews, draft)
         items += merged.items
         set_aside = merged.set_aside
-        again = rp.carry(carried or [], merged.items, ctx.quotes, len(items) + len(set_aside) + 1)
-        items += again
         checklist = rp.merge_checklist(reviews)
         extra = {
             "raised": sum(len(x.items) for x in reviews),
             "set_aside": len(set_aside),
-            "disputed": [i.id for i in items if i.ac == "disputed"],
-            "carried": len(again),
             **merged.stats,
         }
     for role, res in single:
@@ -637,6 +648,11 @@ def settle_round(
             "status": "ok", "model": res.get("model"), "prompt_ref": res.get("prompt_ref"),
             "summary": " ".join(str(out.get("summary") or "").split())[:1500], "proposed": len(out.get("items") or []),
         }  # fmt: skip
+    if panel or carried:
+        methods_items = [i for i in items if i.origin == "methods"]
+        again = rp.carry(carried or [], methods_items, ctx.quotes, len(methods_items) + len(set_aside) + 1)
+        items += again
+        extra.update(carried=len(again), disputed=[i.id for i in items if i.ac == "disputed"])
     failed = [{"role": role, "error": info.get("error")} for role, info in reviewers.items() if info.get("status") == "failed"]
     checks = rv.check_items(inputs, language=st.get("locale") or "en", external=external, failed=failed)
     items = sorted(items + checks, key=lambda i: ("blocker", "major", "minor").index(i.severity))
@@ -750,7 +766,7 @@ def _r_record(
         "path": f"{paper.dir}/{rv.REVIEWS_DIR}/round-{round_no}",
     }
     panel_keys: tuple[str, ...] = ()
-    if rnd.panel:
+    if rnd.panel or rnd.stats.get("disputed"):
         summary |= {
             "panel": rnd.panel,
             "disputed": list(rnd.stats.get("disputed") or []),
@@ -1519,7 +1535,7 @@ async def _review_round(
     citations = await run.llm(f"{tag}:citations", "citation_reviewer", "citation_reviewer.review",
                               variables["citations"], CitationReviewDraft,
                               record=(round_no, "citations"))  # fmt: skip
-    merged: list[Any] = []  # what the record step needs of the panel; nothing without it
+    merged: list[Any] = []
     if panel:
         chair = None
         chair_vars = await run.step(f"{tag}:chair:vars", _r_chair_vars, s, st, inputs, visible, results)
@@ -1529,8 +1545,8 @@ async def _review_round(
             chair = await run.llm(f"{tag}:chair", "area_chair", "area_chair.merge", chair_vars, AreaChairDraft,
                                   record=(round_no, "area_chair"))  # fmt: skip
         merged = [results, chair]
-        if carried:  # only the panel disputes
-            merged.append(carried)
+    if carried:
+        merged = [*merged, carried] if panel else [None, None, carried]
     created = (await run.ctx.now()).isoformat()
     recorded = await run.step(
         f"{tag}:record", _r_record, s, st, run.job_id, round_no, visible, inputs, methods, citations, created,
@@ -1606,10 +1622,13 @@ def _next(last: dict[str, Any], done: int, st: dict[str, Any]) -> str:
     complete self-check, never ``clean``), ``clean`` (no blocker or major item of the reviewers left),
     ``disputed`` (only disputed blockers of the review panel left: the user settles them),
     ``rounds_exhausted``, ``revise_off`` / ``ai_text_prohibited`` (no revision allowed) or ``revise``."""
+    if last.get("unreadable"):
+        return "round_unreadable"
     if last.get("failed_reviewers"):
         return "reviewer_failed"
     if not _actionable(last):
-        return "disputed" if any(i.get("ac") == "disputed" for i in last.get("items") or []) else "clean"
+        disputed = last.get("disputed", [i for i in last.get("items") or [] if i.get("ac") == "disputed"])
+        return "disputed" if disputed else "clean"
     if done >= int(st["rounds"]):
         return "rounds_exhausted"
     if st.get("revise_blocked"):
@@ -1685,7 +1704,8 @@ async def _body(run: _ReviewRun) -> ReviewResult:
     last = earlier["last"]
     racc.round_index = done
     if last is not None:
-        racc.rounds.append(last)
+        # the earlier rounds as recorded; the last one is the object the loop goes on with
+        racc.rounds.extend([*earlier.get("summaries", [])[:-1], last])
     reason = None
     while True:
         if last is not None:
@@ -1746,17 +1766,7 @@ def report_stopped_review_job(s: ExploreServices, job_id: str, *, outcome: str =
         "rounds": int(params.get("rounds") or toml.review.max_rounds),
     }
     earlier = _r_job_rounds(s, st, job_id)
-    rounds = []
-    for n in earlier["rounds"]:
-        rnd = rv.read_round(papers.paper_dir(paper), n)
-        if rnd is not None:
-            counts = rv.severity_counts(rnd.items)
-            rounds.append({"round": n, "blockers": counts["blocker"], "majors": counts["major"],
-                           "minors": counts["minor"], "open_blockers": rv.open_blockers(rnd.items),
-                           "failed_reviewers": list(rnd.stats.get("failed_reviewers") or [])})  # fmt: skip
-            if rnd.panel:
-                rounds[-1] |= {"panel": rnd.panel, "disputed": list(rnd.stats.get("disputed") or []),
-                               "set_aside": len(rnd.set_aside)}  # fmt: skip
+    rounds = earlier["summaries"]
     payload = {"outcome": outcome, "reason": "user", "finished_at": utcnow().isoformat(), "rounds": rounds}
     rel = _r_report(s, st, job_id, payload, f"{job_id}:stopped:report:{outcome}")
     progress = {**(job.progress or {}), "phase": "done", "agents": [], "verdict": "done"}

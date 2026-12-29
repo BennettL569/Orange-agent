@@ -309,3 +309,56 @@ def test_truncated_author_list_has_a_single_marker(server: FakeServer, tmp_path:
     assert t("cli.ref_import.author_et_al", lang, author="欧阳修") in res.output
     assert "+1" not in res.output
     assert t("cli.ref_import.author_more", lang, first="欧阳修", extra=1) not in res.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+@pytest.mark.parametrize(
+    ("reason", "key"),
+    [
+        ("external_search_off", "cli.ref_import.verify_privacy_off"),
+        ("demo", "cli.ref_import.verify_privacy_demo"),
+    ],
+)
+def test_verify_privacy_matches_offline_and_demo_modes(
+    server: FakeServer, lang: str, reason: str, key: str
+) -> None:
+    server.json(
+        "GET",
+        server.wpath("/references"),
+        {"items": [{"citekey": "k01"}], "counts": {"total": 1}, "offline_reason": reason},
+    )
+    server.json(
+        "POST",
+        server.wpath("/references:verify"),
+        {"items": [{"citekey": "k01", "outcome": "verified"}], "offline": True},
+    )
+    res = run_cli(["ref", "verify", "--unverified", "--lang", lang])
+    assert res.exit_code == 0, res.output
+    flat = res.output.replace("\n", " ")
+    assert t(key, lang) in flat
+    assert t("cli.ref_import.verify_privacy", lang) not in flat
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_verify_explicit_citekey_reads_external_search_off_from_config(
+    server: FakeServer, lang: str
+) -> None:
+    toml_path = Path.cwd() / "orange.toml"
+    text = toml_path.read_text(encoding="utf-8")
+    if 'external_search = "' in text:
+        text = text.replace('external_search = "keywords_only"', 'external_search = "off"', 1)
+    elif "[literature]" in text:
+        text = text.replace("[literature]", '[literature]\nexternal_search = "off"', 1)
+    else:
+        text += '\n[literature]\nexternal_search = "off"\n'
+    toml_path.write_text(text, encoding="utf-8")
+    server.json(
+        "POST",
+        server.wpath("/references:verify"),
+        {"items": [{"citekey": "k01", "outcome": "verified"}], "offline": True},
+    )
+    res = run_cli(["ref", "verify", "k01", "--lang", lang])
+    assert res.exit_code == 0, res.output
+    flat = res.output.replace("\n", " ")
+    assert t("cli.ref_import.verify_privacy_off", lang) in flat
+    assert t("cli.ref_import.verify_privacy", lang) not in flat

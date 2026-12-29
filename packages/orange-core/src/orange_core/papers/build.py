@@ -359,6 +359,18 @@ def render_main(
     return fill()
 
 
+def _source_manifest(raw: bytes, toml: PaperToml) -> bytes:
+    """Keep the original byte fingerprint except for the authors' rewrite confirmation."""
+    if toml.disclosure.ai_text_rewritten_on is None:
+        return raw
+    # Keep every other line, including comments. A new [disclosure] table may be
+    # necessary solely for this key, with the usual blank separator before it.
+    without = re.sub(rb"(?m)^[ \t]*(?:disclosure\.)?ai_text_rewritten_on[ \t]*=[^\n]*(?:\n|$)", b"", raw)
+    if toml.disclosure.statement is None:
+        without = re.sub(rb"(?m)(?:^\r?\n)?^[ \t]*\[disclosure\][ \t]*(?:\r?\n|$)", b"", without)
+    return without
+
+
 def _fingerprint(parts: Iterable[tuple[str, bytes]]) -> str:
     h = hashlib.sha256()
     for name, data in sorted(parts):
@@ -644,7 +656,7 @@ def prepare(
     # trailer /ID in main.tex (main.tex itself is derived from these inputs)
     parts: list[tuple[str, bytes]] = []
     try:
-        parts.append(("paper.toml", (paper_dir / "paper.toml").read_bytes()))
+        parts.append(("paper.toml", _source_manifest((paper_dir / "paper.toml").read_bytes(), toml)))
     except OSError:
         pass
     parts += [(f"src:{rel}", text.encode("utf-8")) for rel, text in sources.items()]

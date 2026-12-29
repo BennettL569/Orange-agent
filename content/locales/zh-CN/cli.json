@@ -489,6 +489,8 @@
   "cli.history.reason.reference": "{value, select, added {添加了参考文献 {subject}} confirmed {确认了参考文献 {subject}} removed {移除了参考文献 {subject}} other {参考文献 {subject}（{value}）}}",
   "cli.history.reason.reference_retractions": "参考文献撤稿状态已更新",
   "cli.history.reason.dataset": "{value, select, created {登记了数据集 {subject}} updated {更新了数据集 {subject}} rehashed {重新计算了数据集 {subject} 的校验和} removed {移除了数据集 {subject}} other {数据集 {subject}（{value}）}}",
+  "cli.history.reason.venue_profile": "{value, select, created {创建了投稿目标画像 {subject}} updated {更新了投稿目标画像 {subject}} imported {导入了投稿目标画像 {subject}} deleted {删除了投稿目标画像 {subject}} other {投稿目标画像 {subject}（{value}）}}",
+  "cli.history.reason.venue_targets": "投稿目标已更改",
   "cli.history.reason.changes": "{value} 处改动",
   "cli.history.reason.more": "另有 {value} 处",
   "cli.history.reason.imported": "从 {subject} 导入",
@@ -1747,7 +1749,7 @@
   "cli.opt.venue.profile.new.like": "配合 --openalex：从该级别画像取估计值。",
   "cli.opt.venue.profile.new.layer": "project（随项目走）或 user（你的所有项目）。",
   "cli.opt.venue.profile.new.replace": "替换同 id 的画像（内置画像仍然保留）。",
-  "cli.opt.venue.profile.new.no_edit": "不打开编辑器，直接保存草稿。",
+  "cli.opt.venue.profile.new.no_edit": "不打开编辑器，直接保存草稿（需配合 --from 或 --openalex）。",
   "cli.opt.venue.profile.edit.ref": "画像 id，或画像文件名。",
   "cli.opt.venue.profile.edit.layer": "project 或 user。",
   "cli.opt.venue.profile.copy.from_layer": "复制这一层的定义（builtin、user 或 project），例如被替换的原画像。",
@@ -1821,5 +1823,8 @@
   "cli.paper.cite_support.show.title": "论文 {paper} 的引用支持度报告",
   "cli.paper.cite_support.item_head": "{id} · @{citekey} · {verdict}（{where} · {basis}）",
   "cli.paper.cite_support.item_head_stale": "{id} · @{citekey} · {verdict}（{where} · {basis}）[此后已改动]",
-  "cli.paper.cite_support.source_unreadable_note": "当前论文正文无法读取，因此无法判断哪些结果已经过时。"
+  "cli.paper.cite_support.source_unreadable_note": "当前论文正文无法读取，因此无法判断哪些结果已经过时。",
+  "cli.export.venue_profiles": "归档不包含项目用到的这些“我的所有项目”画像 — {ids}。请逐个运行 orange venue profile export <id>，再在另一台电脑上运行 orange venue profile import。",
+  "cli.export.venue_profiles_unchecked": "无法检查项目用到了哪些投稿目标画像；请运行 orange doctor 查看。",
+  "cli.import.venue_profiles": "本机无法读取项目用到的画像 — {ids}。请用 orange venue profile import 导入。"
 }

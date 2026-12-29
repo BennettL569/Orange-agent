@@ -6402,7 +6402,9 @@ export interface operations {
     };
     draft_profile_api_venues_profiles_draft_post: {
         parameters: {
-            query?: never;
+            query?: {
+                locale?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;

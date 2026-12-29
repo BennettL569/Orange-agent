@@ -93,6 +93,7 @@ __all__ = [
     "suggest_id",
     "unconfirmed_fields",
     "usage",
+    "workspace_uses",
 ]
 
 log = logging.getLogger(__name__)
@@ -466,6 +467,8 @@ class SaveResult:
     """``created`` | ``updated`` | ``unchanged``."""
     entry: ProfileEntry | None = None
     previous_version: str | None = None
+    changes: dict[str, tuple[str, str | None]] = field(default_factory=dict)
+    """Per changed id: action and previous version."""
 
 
 def _plain_dict(value: Any) -> dict[str, Any]:
@@ -649,7 +652,28 @@ def save_profile(
             action="updated" if previous else "created",
             entry=registry.entry(profile.id, layer),
             previous_version=base.profile_version if base else None,
+            changes={profile.id: ("updated", previous.profile_version) if previous else ("created", None)},
         )
+
+
+def _validated_file(text: str) -> list[VenueProfile]:
+    try:
+        profiles = parse_profiles(text)
+    except ProfileReadError as exc:
+        raise invalid(exc.errors) from None
+    errors: list[FieldError] = []
+    for index, profile in enumerate(profiles):
+        prefix = f"{index}." if len(profiles) > 1 else ""
+        errors += [
+            e.model_copy(update={"field": prefix + e.field})
+            for e in _limit_errors(profile.model_dump(mode="json", exclude_none=True))
+        ]
+    ids = [p.id for p in profiles]
+    if len(set(ids)) != len(ids):
+        errors.append(field_error("id", "duplicate_id"))
+    if errors:
+        raise invalid(errors)
+    return profiles
 
 
 def _set_versions(text: str, versions: Mapping[int, str]) -> str:
@@ -659,9 +683,22 @@ def _set_versions(text: str, versions: Mapping[int, str]) -> str:
     items = node.value if isinstance(node, yaml.SequenceNode) else [node]
     spans: dict[tuple[int, int], str] = {}
     for index, version in versions.items():
-        for key, value in items[index].value:
-            if key.value == "profile_version" and value.style not in ("|", ">"):
-                spans[value.start_mark.index, value.end_mark.index] = f"'{version}'"
+        mapping = items[index]
+        quoted = "'" + version.replace("'", "''") + "'"
+        for key, value in mapping.value:
+            if key.value != "profile_version":
+                continue
+            start, end = value.start_mark.index, value.end_mark.index
+            if value.style in ("|", ">"):
+                header = text[start:end].splitlines()[0]
+                comment = header[header.index("#"):] if "#" in header else ""
+                quoted += (" " + comment if comment else "") + ("\n" if text[end - 1] == "\n" else "")
+            spans[start, end] = quoted
+            break
+        else:  # inherited through <<, override it in this mapping only
+            mark = mapping.value[0][0].start_mark
+            separator = ", " if mapping.flow_style else "\n" + " " * mark.column
+            spans[mark.index, mark.index] = "profile_version: " + quoted + separator
     for (start, end), new in sorted(spans.items(), reverse=True):
         text = text[:start] + new + text[end:]
     return text
@@ -683,22 +720,8 @@ def save_file_text(
     root = _folder(registry, layer)
     if not _FILE_NAME.match(name) or Path(name).name != name or name.startswith("."):
         raise invalid([field_error("", "invalid_value")])
-    try:
-        profiles = parse_profiles(text)
-    except ProfileReadError as exc:
-        raise invalid(exc.errors) from None
-    errors: list[FieldError] = []
-    for index, profile in enumerate(profiles):
-        prefix = f"{index}." if len(profiles) > 1 else ""
-        errors += [
-            e.model_copy(update={"field": prefix + e.field})
-            for e in _limit_errors(profile.model_dump(mode="json", exclude_none=True))
-        ]
+    profiles = _validated_file(text)
     ids = [p.id for p in profiles]
-    if len(set(ids)) != len(ids):
-        errors.append(field_error("id", "duplicate_id"))
-    if errors:
-        raise invalid(errors)
     with _locked(root):
         registry.reload()
         path = _listed(root, name)
@@ -735,6 +758,12 @@ def save_file_text(
                 versions[index] = _next_version(previous.profile_version, today)
         if versions:
             text = _set_versions(text, versions)
+            final = _validated_file(text)
+            expected = [p.model_copy(update={"profile_version": versions.get(i, p.profile_version)})
+                        for i, p in enumerate(profiles)]
+            if final != expected:
+                raise invalid([field_error("profile_version", "invalid_value")])
+            profiles = final
         raw = text.encode("utf-8")
         if raw == old_bytes:
             return SaveResult(
@@ -742,6 +771,15 @@ def save_file_text(
             )
         _write(path, raw)
         registry.reload()
+        changes: dict[str, tuple[str, str | None]] = {}
+        for profile in profiles:
+            previous = old.get(profile.id)
+            if previous is None:
+                changes[profile.id] = ("created", None)
+            elif previous != profile:
+                changes[profile.id] = ("updated", previous.profile_version)
+        for ref in old.keys() - set(ids):
+            changes[ref] = ("deleted", old[ref].profile_version)
         entry = registry.entry(ids[0], layer) if len(ids) == 1 else None
         return SaveResult(
             ids=ids,
@@ -751,7 +789,8 @@ def save_file_text(
             changed=True,
             action="updated" if old else "created",
             entry=entry,
-            previous_version=old[ids[0]].profile_version if ids[0] in old else None,
+            previous_version=old[ids[0]].profile_version if entry and ids[0] in old else None,
+            changes=changes,
         )
 
 
@@ -909,6 +948,9 @@ def draft_blank(
 def draft_copy(entry: ProfileEntry, new_id: str) -> dict[str, Any]:
     """Every value and source of ``entry`` under ``new_id``."""
     source = entry.profile
+    kind = source.kind.value
+    if not new_id.startswith(f"{kind}/"):
+        raise invalid([field_error("id", "copy_kind_mismatch", kind=kind, prefix=f"{kind}/")])
     data = source.model_dump(mode="json", by_alias=True, exclude_none=True)
     data["id"] = new_id
     data.pop("profile_version", None)
@@ -996,36 +1038,61 @@ async def draft_openalex(
 # --------------------------------------------------------------------------------------------
 
 
+def workspace_uses(ws: Any, registry: VenueRegistry) -> dict[str, dict[str, Any]]:
+    """Profile id to its uses, including unresolved ids and unsynced edits to paper.toml."""
+    import tomllib
+
+    found: dict[str, dict[str, Any]] = {}
+    where = {"workspace": ws.id, "workspace_name": ws.config.project.name}
+
+    def resolve(text: str) -> str:
+        return registry.resolve_id(text) if registry.has(text) else text.strip().casefold()
+
+    def uses(ref: str) -> dict[str, Any]:
+        return found.setdefault(ref, {"targets": [], "points": [], "papers": [], "verdicts": 0})
+
+    for target in ws.config.venues.targets:
+        uses(resolve(target.id))["targets"].append({**where, "target": target.id, "priority": str(target.priority)})
+    for pid, point in sorted(ws.state.points.points.items()):
+        for verdict in point.venue_fit:
+            uses(verdict.target_id)["verdicts"] += 1
+        if str(point.status) != "archived":
+            wanted = (point.primary_venue, point.user_inputs.venue if point.user_inputs else None)
+            for ref in {resolve(v) for v in wanted if v}:
+                uses(ref)["points"].append({**where, "id": pid, "title": point.title})
+    ws_root = ws.root.resolve()
+    for pid, paper in sorted(ws.state.papers.items()):
+        venue = paper.venue
+        toml_path = ws.root / paper.dir / "paper.toml"
+        try:
+            if (
+                not toml_path.is_symlink()
+                and not toml_path.parent.is_symlink()
+                and toml_path.resolve().is_relative_to(ws_root)
+                and toml_path.is_file()
+            ):
+                parsed = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+                raw_venue = parsed.get("venue")
+                venue = raw_venue.strip() if isinstance(raw_venue, str) and raw_venue.strip() else None
+        except (OSError, UnicodeDecodeError, ValueError):
+            pass  # keep the last known venue of an unreadable paper
+        if venue:
+            uses(resolve(venue))["papers"].append({**where, "id": pid, "title": paper.title})
+    return found
+
+
 def usage(registry: VenueRegistry, ref: str, layer: str | None, workspaces: Sequence[Any]) -> dict[str, Any]:
     """Where ``ref`` is used in ``workspaces`` (each with ``id``, ``workspace``, ``venues``; its points
     and papers are read from the state), and which layer would apply after deleting ``layer``'s
     definition (``falls_back_to``, ``None``: none)."""
     out: dict[str, Any] = {"targets": [], "points": [], "papers": [], "verdicts": 0, "unchecked": []}
 
-    def matches(other: VenueRegistry, text: str | None) -> bool:
-        if not text:
-            return False
-        try:
-            return other.resolve_id(text) == ref
-        except VenueNotFound:
-            return False
-
     for ow in workspaces:
-        ws = ow.workspace
-        where = {"workspace": ws.id, "workspace_name": ws.config.project.name}
-        for target in ws.config.venues.targets:
-            if matches(ow.venues, target.id):
-                out["targets"].append({**where, "target": target.id, "priority": str(target.priority)})
-        for pid, point in sorted(ws.state.points.points.items()):
-            out["verdicts"] += sum(1 for v in point.venue_fit if v.target_id == ref)
-            if str(point.status) == "archived":
-                continue
-            wanted = (point.primary_venue, point.user_inputs.venue if point.user_inputs else None)
-            if any(matches(ow.venues, v) for v in wanted):
-                out["points"].append({**where, "id": pid, "title": point.title})
-        for paper_id, paper in sorted(ws.state.papers.items()):
-            if matches(ow.venues, paper.venue):
-                out["papers"].append({**where, "id": paper_id, "title": paper.title})
+        found = workspace_uses(ow.workspace, ow.venues).get(ref)
+        if found:
+            for kind in ("targets", "points", "papers"):
+                out[kind].extend(found[kind])
+            out["verdicts"] += found["verdicts"]
     remaining = (
         [e.layer for e in registry.layers_of(ref) if e.layer != layer] if registry.has(ref) else []
     )

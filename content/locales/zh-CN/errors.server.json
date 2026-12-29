@@ -72,5 +72,6 @@
   "errors.connection.model_refused": "服务对这个模型返回了 HTTP {status}。请确认它提供这个模型，并且账户还有余额。",
   "errors.connection.no_credit": "服务提示你的账户余额或额度已用完。",
   "errors.connection.not_an_api": "该地址未返回 JSON 模型列表。请检查 API 基础地址。",
-  "errors.connection.base_url_needs_version": "API 地址缺少版本号。请使用 {suggested_base_url}。"
+  "errors.connection.base_url_needs_version": "API 地址缺少版本号。请使用 {suggested_base_url}。",
+  "errors.doctor.venue_profiles_missing": "项目缺少投稿目标画像 — {ids}。请用 orange venue profile import 导入。"
 }
