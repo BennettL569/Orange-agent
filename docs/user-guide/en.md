@@ -2143,16 +2143,23 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
 - **Figures.** PNG and JPEG are used as they are. A PDF figure needs `pdftocairo` or `pdftoppm`
   (Poppler) or Ghostscript; on macOS `sips` is the last resort and gives low resolution. Without any of
   them the Word file shows a visible placeholder.
-- **Your own macros and layout.** Macros that hide an environment, label or reference (for example
-  `\newcommand{\be}{\begin{equation}}`) are expanded before numbering. `subequations` are numbered
-  (1a), (1b) as in the PDF. References inside formulas are plain numbers without links. Side-by-side
-  `minipage`s come one below the other, and sub-table captions become "(a) …" paragraphs. A macro
-  Orange cannot expand, including a `\newenvironment` around an equation, is listed in the report.
+- **Your own macros and layout.** Macros that hide an environment, label, reference, `\item`, stacked
+  cell or horizontal space (for example `\newcommand{\be}{\begin{equation}}`) are expanded before
+  numbering and other rewrites. `subequations` are numbered (1a), (1b) as in the PDF. References inside
+  formulas are plain numbers without links. Side-by-side `minipage`s come one below the other, and
+  sub-table captions become "(a) …" paragraphs. A macro Orange cannot expand, including a
+  `\newenvironment` around an equation, is listed in the report.
 - **Lists, long tables, sizes.** Your own `\item[…]` labels, such as (a) or RQ1, are written at the
   start of the item; in a list where only some items have one, Word's numbers can differ from the PDF. A
   `longtable` gets its head once and a table number like any table. Picture widths relative to the line
   or column are kept; a size Word cannot take (a computed length, a height relative to the page) is
   reported.
+- **Table cells and row layout.** Line breaks in `\makecell`, `\thead` and `\shortstack` are kept,
+  including inside `\multirow` and `\multicolumn`. A one-column nested table becomes lines in its cell;
+  a nested table with more columns is flattened into text and listed once in the report. Row spacing
+  and rule widths are layout and are not printed. Row, cell and column colours are not preserved; one
+  warning per table tells you. `\checkmark`, `\dag`, `\ddag`, `\ding{51}` and `\ding{55}` become ✓, †,
+  ‡, ✓ and ✗ outside formulas, while explicit horizontal spaces keep neighbouring words apart.
 - **Read the report.** Whatever Word shows differently or not at all is listed with file and line: a
   figure that could not be converted or did not arrive in the file, a formula or an algorithm shown as LaTeX source, a command pandoc
   skipped, a reference shown as `??`, or a passage not found in the Word file. The report is also in

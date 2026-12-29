@@ -10,7 +10,7 @@ from orange_core.papers.cite import CiteReport
 from orange_core.papers.model import PaperToml
 from orange_core.papers.templates import BibConfig
 from orange_core.papers.values import ValuesResult
-from orange_core.papers.wordtex import flatten
+from orange_core.papers.wordtex import _definitions, flatten
 
 
 def make_prepared(
@@ -487,3 +487,120 @@ def test_longtable_parts_are_printed_once_and_lines_keep_their_numbers(tmp_path:
     assert "\n\n" not in result.tex.split("\\begin{longtable}")[1].split("\\end{longtable}")[0]
     line = result.tex[: result.tex.index("See ")].count("\n")
     assert result.line_map[line] == ("papers/W0001/sections/main.tex", body[: body.index("See ")].count("\n") + 1)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["makecell", "makecell*", "makecell[c]", "thead", "thead*[c]", "shortstack", "shortstack[l]"],
+)
+def test_stacked_cell_commands_become_newlines(tmp_path: Path, command: str) -> None:
+    body = "\\begin{tabular}{c}\\" + command + "{A\\\\B\\\\*[2pt]{C\\\\D}}\\end{tabular}\n"
+    result = flatten(make_prepared(tmp_path, body))
+    assert "\\begin{tabular}{c}{A\\newline B\\newline {C\\\\D}}\\end{tabular}" in result.tex
+    assert "\\" + command.split("*")[0].split("[")[0] not in result.tex
+
+
+def test_stacked_cell_command_in_a_user_macro_is_expanded(tmp_path: Path) -> None:
+    body = "\\newcommand{\\head}[1]{\\makecell[c]{#1}}\n\\begin{tabular}{c}\\head{A\\\\B}\\end{tabular}\n"
+    result = flatten(make_prepared(tmp_path, body))
+    assert "\\begin{tabular}{c}{A\\newline B}\\end{tabular}" in result.tex
+    assert "newcommand" not in result.tex and "makecell" not in result.tex
+
+
+def test_nested_tables_become_cell_text_without_moving_later_lines(tmp_path: Path) -> None:
+    body = (
+        "\\begin{table}\n"
+        "\\caption{Main}\n"
+        "\\begin{tabular}{l}\n"
+        "\\begin{tabular}[c]{@{}c@{}}\n"
+        "First\\\\\n"
+        "Second\n"
+        "\\end{tabular}\n"
+        "\\end{tabular}\n"
+        "\\end{table}\n"
+        "\\pageref{missing}\n"
+    )
+    result = flatten(make_prepared(tmp_path, body))
+    assert result.tex.count("\\begin{tabular}") == 1
+    assert "{First\\newline Second" in result.tex
+    assert result.tex.count("\\caption{Table~1: Main}") == 1
+    assert result.counts["tables"] == 1
+    assert next(issue for issue in result.issues if issue.code == "page_reference").line == 10
+
+    body = (
+        "\\begin{table}\\caption{Main}\\begin{tabular}{l}"
+        "\\begin{tabular}{cc}A&B\\\\C&D\\end{tabular}"
+        "\\end{tabular}\\end{table}\n"
+    )
+    result = flatten(make_prepared(tmp_path, body))
+    assert "{A B\\newline C D}" in result.tex
+    assert result.tex.count("\\caption{Table~1: Main}") == 1
+    warning = next(issue for issue in result.issues if issue.code == "environment_as_source")
+    assert warning.token == "nested tabular"
+
+
+def test_table_layout_commands_are_removed_before_span_cells(tmp_path: Path) -> None:
+    commands = [
+        "\\addlinespace",
+        "\\addlinespace[2pt]",
+        "\\specialrule{1pt}{2pt}{3pt}",
+        "\\noalign{\\smallskip}",
+        "\\cdashline{1-3}",
+        "\\hdashline",
+        "\\morecmidrules",
+        "\\rowcolor{gray}",
+        "\\rowcolor[HTML]{EFEFEF}[2pt][3pt]",
+    ]
+    layout = 0
+    for command in commands:
+        body = (
+            "\\begin{tabular}{lcc}d&e&f\\\\*" + command
+            + "\\multicolumn{3}{c}{\\textbf{Group words}}\\\\g&h&i\\\\\\end{tabular}\n"
+        )
+        result = flatten(make_prepared(tmp_path, body))
+        assert "\\\\*" not in result.tex, command
+        assert "\\multicolumn{3}{c}{\\textbf{Group words}}" in result.tex, command
+        for name in ("addlinespace", "specialrule", "noalign", "cdashline", "hdashline", "morecmidrules", "rowcolor"):
+            assert "\\" + name not in result.tex, (command, name)
+        expected_warnings = 1 if command.startswith("\\rowcolor") else 0
+        assert codes(result).count("command_skipped") == expected_warnings, command
+        layout += result.counts["layout_ignored"]
+    assert layout == len(commands) - 2
+
+
+def test_item_commands_in_user_macros_are_expanded_before_label_rewrites(tmp_path: Path) -> None:
+    body = (
+        "\\newcommand{\\rqitem}[1]{\\item[\\textbf{RQ#1}]}\n"
+        "\\begin{itemize}\\rqitem{1} Does it work?\\rqitem{2} Why so?\\end{itemize}\n"
+    )
+    result = flatten(make_prepared(tmp_path, body))
+    assert "\\begin{itemize}\\item {\\textbf{RQ1}} Does it work?\\item {\\textbf{RQ2}} Why so?\\end{itemize}" in result.tex
+    assert not result.issues
+
+
+def test_sized_table_width_does_not_reach_pandoc(tmp_path: Path) -> None:
+    for environment in ("tabular*", "tabularx"):
+        body = "\\begin{" + environment + "}{\\linewidth}{lc}A&B\\\\\\end{" + environment + "}\n"
+        result = flatten(make_prepared(tmp_path, body))
+        assert "\\begin{" + environment + "}{0pt}{lc}" in result.tex
+        assert "\\linewidth" not in result.tex
+
+
+def test_raw_definition_parsing_is_strict_and_preserves_names() -> None:
+    source = (
+        "\\def\\foo@bar#1#2{A}\n"
+        "\\def\\bad arbitrary {\\dag{x}}\n"
+        "\\def\\delimited#1,#2{B}\n"
+        "\\gdef\\g{C}\n"
+        "\\edef\\e{D}\n"
+        "\\xdef\\x{E}\n"
+        "\\let\\checkmark\\relax\n"
+    )
+    found = {definition.name: definition for definition in _definitions(source)}
+    assert set(found) == {"foo@bar", "delimited", "g", "e", "x", "checkmark"}
+    assert found["foo@bar"].macro.args == 2
+    assert not getattr(found["foo@bar"], "delimited", False)
+    assert found["delimited"].macro.args == 2
+    assert getattr(found["delimited"], "delimited", False)
+    assert found["g"].command == "gdef" and found["e"].command == "edef" and found["x"].command == "xdef"
+    assert source[found["checkmark"].start : found["checkmark"].end] == "\\let\\checkmark\\relax"

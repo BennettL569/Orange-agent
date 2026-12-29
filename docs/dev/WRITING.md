@@ -1092,12 +1092,16 @@ in the event, report or DOCX: those record `csl: custom` and `reference_doc: cus
 
 Orange performs these itself rather than relying on a venue class or hoping pandoc preserves them:
 
-* User macros (`\newcommand`, `\renewcommand`, `\providecommand`, `\DeclareRobustCommand`) whose body
-  holds structure (an environment, a display, `\label`, a reference, a caption, a figure or a
-  heading, directly or through another macro) are expanded before anything is numbered, and their
-  definitions removed; other macros are left to pandoc. Depth (10) and total size are limited. A use
-  that cannot be expanded (recursion, a missing argument, a structural `\newenvironment` or
-  `\NewDocumentCommand`) is reported as `macro_not_expanded`.
+* User macros (`\newcommand`, `\renewcommand`, `\providecommand`, `\DeclareRobustCommand`, and `\def` /
+  `\gdef` with undelimited parameters) whose body holds structure (an environment, a display, `\label`, a reference, a caption, a figure, a heading,
+  `\item`, a stacked-cell command or horizontal spacing, directly or through another macro) are
+  expanded before anything is numbered, and their definitions removed; other macros are left to
+  pandoc. Depth (10) and total size are limited. A use that cannot be expanded (recursion, a missing
+  argument, a structural `\newenvironment`, `\NewDocumentCommand` or `\def` with delimited
+  parameters) is reported as `macro_not_expanded`. Table rules, spacing and colours hidden in such
+  macros are expanded too. A name the document defines itself (also with `\edef`, `\xdef` or `\let`)
+  keeps its own meaning: the stacked-cell, symbol, spacing and table rewrites leave it to pandoc, and
+  never touch a definition.
 * `\ov`, `\ovn` and `\orangeraw` use the checked ledger renderings; the disclosure macros use the
   checked disclosure body; `\todo` stays visible in bold. Orange's `[@key]` citations become
   `\citep`. Only cited, citable entries reach `references.json`, with `id = citekey`, no `abstract`,
@@ -1108,18 +1112,37 @@ Orange performs these itself rather than relying on a venue class or hoping pand
   innermost list decides) the label becomes the first text of the item; a label that is only a bullet
   symbol, or empty, is dropped. An `enumerate` whose items all carry a label becomes `itemize`, so no
   second number shows. In a list where only some items do, LaTeX does not count the labelled ones but
-  Word does, so the numbers of such a mixed list can differ from the PDF.
+  Word does, so the numbers of such a mixed list can differ from the PDF. Labels hidden in a user macro
+  are expanded first and follow the same rule.
+* In table cells, `\makecell`, `\thead` and `\shortstack` (including starred and alignment forms) lose
+  their wrapper and each top-level `\\`, `\\*` or `\\[…]` becomes `\newline`; breaks inside nested
+  groups stay untouched. This also works inside `\multirow` and `\multicolumn`. A nested one-column
+  `tabular`, `tabular*` or `tabularx` becomes lines in its containing cell. With more columns, cells
+  are joined by spaces and rows by `\newline`, with one `environment_as_source` warning whose token is
+  `nested tabular` (or the corresponding environment). Inner tables are flattened before column
+  cleanup, caption numbering and float splitting, so they neither repeat the float caption nor count
+  as another table of the float. Line breaks removed with the wrapper are replaced by comment lines.
+* Inside tables, `\addlinespace`, `\specialrule`, spacing-only `\noalign`, `\cdashline`, `\hdashline`
+  and `\morecmidrules` are removed and counted in `layout_ignored`; the width argument of `\toprule`,
+  `\midrule` and `\bottomrule` is dropped while the rule remains. `\rowcolor`, `\cellcolor` and
+  `\columncolor`, including colour models and overhang arguments, are removed with one
+  `command_skipped` warning per table. A starred row delimiter `\\*` becomes `\\`. Removing these
+  commands before pandoc keeps a following `\multicolumn` or `\multirow` in its cell.
 * `longtable`: the repeated head (`\endhead` after `\endfirsthead`) and the foot of each page
   (`\endfoot`) are dropped, the last foot (`\endlastfoot`, or a lone `\endfoot`) ends the table. A
   `\caption` in it takes a table number like a `table`'s; `longtable*` takes none.
-* Outside formulas `\quad` and `\qquad` become U+2003, `\enspace` and a positive `\hspace` a control
-  space (pandoc drops them all, which joins words); a zero or negative `\hspace` adds nothing.
+* Outside formulas `\quad` and `\qquad` become U+2003; `\enspace`, `\thinspace`, positive `\hspace`,
+  positive `\hskip` and non-empty `\hphantom` become a control space (pandoc otherwise drops them and
+  joins words). Zero or negative horizontal space and an empty `\hphantom` add nothing. `\checkmark`,
+  `\dag`, `\ddag`, `\ding{51}` and `\ding{55}` become their Unicode symbols outside formulas.
 * `\noindent`, `\centering`, `\raggedright` and `\raggedleft` before a `{…}` group are followed by
   `\/`, or pandoc takes the group for an argument and drops its words.
 * Starred/wrapped floats become plain `figure` / `table`; `multicols` and `adjustbox` are unwrapped.
   Table column specifications keep only `l c r p{…}` (`m` / `b` → `p`, `X` → `l`, `S` / `s` / `D` →
   `r`, `w` / `W` → their alignment, any other column type → `l` with its arguments removed;
-  decoration removed, repeats expanded). Rules that pandoc drops are removed (`\cmidrule`,
+  decoration removed, repeats expanded). The width argument of `tabular*` and `tabularx` becomes
+  `{0pt}`, which pandoc accepts without trying to print or interpret a length such as `\linewidth`.
+  Rules that pandoc drops are removed (`\cmidrule`,
   `\cline`) and boxes unwrapped (`\resizebox`, `\scalebox`, `\fbox`, `\framebox`, `\makebox`, `\mbox`,
   `\raisebox`, `\rotatebox`): the braces stay, so a font switch stays inside, and outside formulas
   they follow `\/` (prints nothing), so that pandoc does not read them as an argument of

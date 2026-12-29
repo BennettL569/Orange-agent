@@ -640,7 +640,7 @@ def export(
         except OSError:
             pass
         log_issues, layout = read_log(log_text, source)
-        result.layout_ignored = layout
+        result.layout_ignored = source.counts["layout_ignored"] + layout
         result.warnings += log_issues
         if outcome.timed_out:
             result.timed_out = True

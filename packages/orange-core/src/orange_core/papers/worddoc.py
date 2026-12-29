@@ -518,7 +518,7 @@ def _segments(tex: str) -> list[list[tuple[str, int]]]:
     raw = re.sub(r"\\([A-Za-z]+)\*?", lambda m: "|" * len(m.group(0)), raw)
     raw = re.sub(r"\\\\(?:\[[^\]]*\])?", lambda m: "|" * len(m.group(0)), raw)
     # ``{\bfseries bold}ly``: braces between two letters do not end the word
-    raw = re.sub(r"(?<=[A-Za-z\0])[{}\0]+(?=[A-Za-z])", lambda m: "\0" * len(m[0]), raw)
+    raw = re.sub(r"(?<=[A-Za-z\0])(?:(?!\}\{)[{}\0])+(?=[A-Za-z])", lambda m: "\0" * len(m[0]), raw)
     out: list[list[tuple[str, int]]] = []
     current: list[tuple[str, int]] = []
     pattern = _TOKEN.pattern.replace("[A-Za-z]+", "[A-Za-z][A-Za-z\0]*") + r"|[|&{}\]]|\n"

@@ -686,3 +686,360 @@ def test_what_the_pdf_does_not_print_and_grouped_words(tmp_path: Path) -> None:
     warnings, text, _, _ = exported(tmp_path, body)
     assert "Kept words here." in text and "Also kept words" in text and "secret" not in text
     assert not warned(warnings, "text_missing", "command_skipped")
+
+
+def word_grid(table: ElementTree.Element) -> list[list[str]]:
+    return [
+        [
+            "".join(node.text or "" for node in cell.iter(f"{{{W}}}t"))
+            for cell in row.findall(f"{{{W}}}tc")
+        ]
+        for row in table.findall(f"{{{W}}}tr")
+    ]
+
+
+def word_cells(table: ElementTree.Element) -> list[list[ElementTree.Element]]:
+    return [row.findall(f"{{{W}}}tc") for row in table.findall(f"{{{W}}}tr")]
+
+
+def only_table(root: ElementTree.Element) -> ElementTree.Element:
+    tables = list(root.iter(f"{{{W}}}tbl"))
+    assert len(tables) == 1
+    return tables[0]
+
+
+def test_stacked_headers_and_a_nested_table_keep_the_full_grid(tmp_path: Path) -> None:
+    body = (
+        "\\begin{table}\\caption{Main results.}\\begin{tabular}{lccc}"
+        "Method & \\shortstack{F1\\\\(up)} & "
+        "\\begin{tabular}[c]{@{}c@{}}Cost\\\\ (down)\\end{tabular} & Rank\\\\ \\hline "
+        "Ours & high & low & first\\\\ Baseline & medium & high & second"
+        "\\end{tabular}\\end{table}\n"
+    )
+    warnings, text, root = converted(tmp_path, body)
+    table = only_table(root)
+    assert word_grid(table) == [
+        ["Method", "F1(up)", "Cost(down)", "Rank"],
+        ["Ours", "high", "low", "first"],
+        ["Baseline", "medium", "high", "second"],
+    ]
+    header = word_cells(table)[0]
+    assert len(header[1].findall(f".//{{{W}}}br")) == 1
+    assert len(header[2].findall(f".//{{{W}}}br")) == 1
+    assert text.count("Table 1: Main results.") == 1
+    assert not warned(warnings, "text_missing", "command_skipped")
+
+
+def test_stacked_cell_variants_empty_cells_and_span_wrappers(tmp_path: Path) -> None:
+    variants = ["\\makecell", "\\makecell[c]", "\\thead", "\\shortstack", "\\shortstack[l]"]
+    for n, command in enumerate(variants):
+        body = (
+            "\\begin{table}\\caption{C}\\begin{tabular}{lcc}Method & " + command
+            + "{F1\\\\(up)} & Rank\\\\ Ours & high & first\\end{tabular}\\end{table}\n"
+        )
+        warnings, _, root = converted(tmp_path / str(n), body)
+        table = only_table(root)
+        assert word_grid(table) == [["Method", "F1(up)", "Rank"], ["Ours", "high", "first"]], command
+        assert len(word_cells(table)[0][1].findall(f".//{{{W}}}br")) == 1, command
+        assert not warned(warnings, "text_missing", "command_skipped"), command
+
+    body = (
+        "\\begin{tabular}{lcc}A & \\makecell{} & C\\\\ a & \\makecell[l]{one} & c\\\\"
+        "\\end{tabular}\n"
+    )
+    warnings, _, root = converted(tmp_path / "empty", body)
+    assert word_grid(only_table(root)) == [["A", "", "C"], ["a", "one", "c"]]
+    assert not warned(warnings, "text_missing", "command_skipped")
+
+    body = (
+        "\\begin{tabular}{lcc}\\multirow{2}{*}{\\makecell{Group\\\\name}} & A & x\\\\"
+        " & B & y\\\\\\end{tabular}\n"
+    )
+    warnings, _, root = converted(tmp_path / "multirow", body)
+    table = only_table(root)
+    assert word_grid(table) == [["Groupname", "A", "x"], ["", "B", "y"]]
+    assert len(word_cells(table)[0][0].findall(f".//{{{W}}}br")) == 1
+    assert not warned(warnings, "text_missing", "command_skipped")
+
+    body = (
+        "\\begin{tabular}{lcc}Method & \\multicolumn{1}{c}{\\makecell{F1\\\\(up)}} & Rank\\\\"
+        "Ours & high & first\\\\\\end{tabular}\n"
+    )
+    warnings, _, root = converted(tmp_path / "multicolumn", body)
+    table = only_table(root)
+    assert word_grid(table) == [["Method", "F1(up)", "Rank"], ["Ours", "high", "first"]]
+    assert len(word_cells(table)[0][1].findall(f".//{{{W}}}br")) == 1
+    assert not warned(warnings, "text_missing", "command_skipped")
+
+
+def test_a_two_column_nested_table_is_flattened_and_reported_once(tmp_path: Path) -> None:
+    body = (
+        "\\begin{table}\\caption{Main results.}\\begin{tabular}{l}"
+        "\\begin{tabular}{cc}A&B\\\\C&D\\end{tabular}"
+        "\\end{tabular}\\end{table}\n"
+    )
+    warnings, text, root = converted(tmp_path, body)
+    table = only_table(root)
+    assert word_grid(table) == [["A BC D"]]
+    assert len(word_cells(table)[0][0].findall(f".//{{{W}}}br")) == 1
+    assert text.count("Table 1: Main results.") == 1
+    assert [item for item in warned(warnings, "environment_as_source") if item[2] == "nested tabular"] == [
+        ("environment_as_source", None, "nested tabular")
+    ]
+    assert not warned(warnings, "text_missing", "command_skipped")
+
+
+def test_item_labels_hidden_in_user_macros_reach_their_items(tmp_path: Path) -> None:
+    itemize = "\\begin{itemize}%s\\end{itemize}"
+    cases = [
+        (
+            "\\newcommand{\\myitem}[1]{\\item[\\textbf{#1}]}"
+            + itemize % "\\myitem{Robustness} matters here.\\myitem{Speed of training} counts too.",
+            ["Robustness matters here.", "Speed of training counts too."],
+        ),
+        (
+            "\\newcommand{\\rqitem}[1]{\\item[\\textbf{RQ#1}]}"
+            "\\begin{enumerate}\\rqitem{1} Does it work?\\rqitem{2} Why so?\\end{enumerate}",
+            ["RQ1 Does it work?", "RQ2 Why so?"],
+        ),
+        (
+            "\\newcommand{\\pro}{\\item[$+$]}\\newcommand{\\con}{\\item[(con)]}"
+            + itemize % "\\pro Good thing.\\con Bad thing.",
+            ["+ Good thing.", "(con) Bad thing."],
+        ),
+        (
+            "\\newcommand{\\myitem}[1]{\\item[#1]}"
+            "\\begin{description}\\myitem{Robustness} matters here.\\end{description}",
+            ["Robustness matters here."],
+        ),
+        (
+            "\\newcommand{\\rqr}[1]{RQ#1}" + itemize % "\\item[\\rqr{1}] Does it work?",
+            ["RQ1 Does it work?"],
+        ),
+        (
+            "\\newcommand{\\myitem}[1]{\\item \\textbf{#1}}" + itemize % "\\myitem{Robustness} matters.",
+            ["Robustness matters."],
+        ),
+    ]
+    for n, (body, expected) in enumerate(cases):
+        warnings, text, _ = converted(tmp_path / str(n), body)
+        spaced = re.sub(r"\s+", " ", text)
+        for words in expected:
+            assert words in spaced, (n, words, spaced)
+        assert not warnings, (n, warned(warnings, "text_missing", "command_skipped", "macro_not_expanded"))
+
+
+def test_commands_between_rows_keep_span_cells_and_count_layout(tmp_path: Path) -> None:
+    commands = [
+        "\\addlinespace",
+        "\\addlinespace[2pt]",
+        "\\specialrule{1pt}{2pt}{3pt}",
+        "\\noalign{\\smallskip}",
+        "\\cdashline{1-3}",
+        "\\hdashline",
+        "\\morecmidrules",
+        "\\rowcolor{gray}",
+        "\\rowcolor[HTML]{EFEFEF}[2pt][3pt]",
+    ]
+    for n, command in enumerate(commands):
+        body = (
+            "\\begin{tabular}{lcc}A&B&C\\\\ d&e&f\\\\*" + command
+            + "\\multicolumn{3}{c}{\\textbf{Group words}}\\\\ g&h&i\\\\\\end{tabular}\n"
+        )
+        result, data = export(sample(tmp_path / str(n), language="en", style_body=body), timeout_s=60)
+        assert result.ok and data is not None
+        root = ElementTree.fromstring(unpacked(data)[0].encode())
+        table = only_table(root)
+        assert word_grid(table) == [["A", "B", "C"], ["d", "e", "f"], ["Group words"], ["g", "h", "i"]], command
+        span = word_cells(table)[2][0].find(f"{{{W}}}tcPr/{{{W}}}gridSpan")
+        assert span is not None and span.get(f"{{{W}}}val") == "3", command
+        assert not warned(result.warnings, "text_missing"), command
+        expected_colours = 1 if command.startswith("\\rowcolor") else 0
+        assert len(warned(result.warnings, "command_skipped")) == expected_colours, command
+        if not expected_colours:
+            assert result.layout_ignored >= 1, command
+
+
+def test_colour_before_multirow_and_starred_row_delimiters_keep_cells(tmp_path: Path) -> None:
+    body = (
+        "\\begin{tabular}{lcc}\\cellcolor{gray}\\multirow{2}{*}{Grp} & A & x\\\\*"
+        " & B & y\\\\\\end{tabular}\n"
+    )
+    warnings, text, root = converted(tmp_path, body)
+    table = only_table(root)
+    assert word_grid(table) == [["Grp", "A", "x"], ["", "B", "y"]]
+    assert "*" not in text
+    assert len(warned(warnings, "command_skipped")) == 1
+    assert not warned(warnings, "text_missing")
+
+
+def test_rule_widths_do_not_become_missing_text(tmp_path: Path) -> None:
+    body = (
+        "\\begin{tabular}{lcc}\\toprule[1.5pt] A&B&C\\\\ \\midrule[1pt] d&e&f\\\\"
+        "\\addlinespace \\multicolumn{3}{c}{Group words}\\\\ \\bottomrule[1.5pt]\\end{tabular}\n"
+    )
+    warnings, text, root = converted(tmp_path, body)
+    assert word_grid(only_table(root)) == [["A", "B", "C"], ["d", "e", "f"], ["Group words"]]
+    assert "1.5" not in text and "1pt" not in text
+    assert not warned(warnings, "text_missing", "command_skipped")
+
+
+def test_sized_tables_symbols_and_horizontal_spaces_are_clean(tmp_path: Path) -> None:
+    for n, environment in enumerate(("tabular*", "tabularx")):
+        body = "\\begin{" + environment + "}{\\linewidth}{lc}A&B\\\\C&D\\\\\\end{" + environment + "}\n"
+        warnings, _, root = converted(tmp_path / str(n), body)
+        assert word_grid(only_table(root)) == [["A", "B"], ["C", "D"]]
+        assert not warned(warnings, "text_missing", "command_skipped")
+
+    body = "Check \\checkmark, dagger \\dag, double \\ddag, yes \\ding{51}, no \\ding{55}.\n"
+    warnings, text, _ = converted(tmp_path / "symbols", body)
+    assert "Check ✓, dagger †, double ‡, yes ✓, no ✗." in re.sub(r"\s+", " ", text)
+    assert not warned(warnings, "text_missing", "command_skipped")
+
+    body = (
+        "\\newcommand{\\gap}[1]{\\hspace{#1}}\n"
+        "one\\gap{1em}two \\hskip 1em three \\hphantom{hidden}four \\thinspace five\n"
+    )
+    warnings, text, _ = converted(tmp_path / "spaces", body)
+    spaced = re.sub(r"\s+", " ", text)
+    assert "one two three four five" in spaced
+    assert "hidden" not in spaced
+    assert not warned(warnings, "text_missing", "command_skipped")
+
+
+def test_document_defined_stacked_commands_keep_their_own_meaning(tmp_path: Path) -> None:
+    cases = [
+        ("\\newcommand\\thead[1]{\\textbf{#1}}", "\\thead{Aaa}", "Aaa"),
+        ("\\newcommand{\\thead}[1]{\\textbf{#1}}", "\\thead{Aaa}", "Aaa"),
+        ("\\newcommand{\\thead}[2]{#1 and #2}", "\\thead{Aaa}{Bbb}", "Aaa and Bbb"),
+    ]
+    for n, (definition, use, expected) in enumerate(cases):
+        body = definition + "\n\\begin{tabular}{l}" + use + "\\end{tabular}\n"
+        warnings, _, root = converted(tmp_path / str(n), body)
+        assert word_grid(only_table(root)) == [[expected]]
+        assert not warned(warnings, "text_missing", "command_skipped", "macro_not_expanded")
+
+    body = (
+        "\\newcommand{\\thead}[1]{\\textbf{\\makecell{#1}}}\n"
+        "\\begin{tabular}{l}\\thead{Aaa\\\\Bbb}\\end{tabular}\n"
+    )
+    warnings, _, root = converted(tmp_path / "structural", body)
+    cell = word_cells(only_table(root))[0][0]
+    assert word_grid(only_table(root)) == [["AaaBbb"]]
+    assert len(cell.findall(f".//{{{W}}}br")) == 1
+    assert cell.find(f".//{{{W}}}b") is not None
+    assert not warned(warnings, "text_missing", "command_skipped", "macro_not_expanded")
+
+
+def test_document_defined_symbol_commands_keep_their_own_meaning(tmp_path: Path) -> None:
+    cases = [
+        ("\\newcommand{\\checkmark}{yesyes}", "\\checkmark", "yesyes"),
+        ("\\providecommand\\checkmark{\\ding{51}}", "\\checkmark", "✓"),
+        ("\\def\\dag{daggg}", "\\dag", "daggg"),
+    ]
+    for n, (definition, use, expected) in enumerate(cases):
+        warnings, text, _ = converted(tmp_path / str(n), definition + "\n" + use + "\n")
+        assert expected in re.sub(r"\s+", " ", text)
+        assert not warned(warnings, "text_missing", "command_skipped", "macro_not_expanded")
+
+
+def test_table_layout_macros_expand_and_keep_the_full_grid(tmp_path: Path) -> None:
+    cases = [
+        ("\\newcommand{\\gr}{\\rowcolor{gray}}", "\\gr", 1),
+        ("\\newcommand{\\gp}{\\addlinespace[2pt]}", "\\gp", 0),
+    ]
+    for n, (definition, use, colour_warnings) in enumerate(cases):
+        body = (
+            definition + "\n\\begin{tabular}{lcc}A&B&C\\\\ d&e&f\\\\ " + use
+            + " \\multicolumn{3}{c}{Group words}\\\\ g&h&i\\\\\\end{tabular}\n"
+        )
+        warnings, _, root = converted(tmp_path / str(n), body)
+        table = only_table(root)
+        assert word_grid(table) == [["A", "B", "C"], ["d", "e", "f"], ["Group words"], ["g", "h", "i"]]
+        span = word_cells(table)[2][0].find(f"{{{W}}}tcPr/{{{W}}}gridSpan")
+        assert span is not None and span.get(f"{{{W}}}val") == "3"
+        assert len(warned(warnings, "command_skipped")) == colour_warnings
+        assert not warned(warnings, "text_missing", "macro_not_expanded")
+
+    body = (
+        "\\newcommand{\\hl}{\\cellcolor{yellow}}\n"
+        "\\begin{tabular}{lc}\\hl A&B\\\\ C&D\\\\\\end{tabular}\n"
+    )
+    warnings, _, root = converted(tmp_path / "cell", body)
+    assert word_grid(only_table(root)) == [["A", "B"], ["C", "D"]]
+    assert len(warned(warnings, "command_skipped")) == 1
+    assert not warned(warnings, "text_missing", "macro_not_expanded")
+
+
+def test_nested_stacked_commands_are_rewritten_recursively(tmp_path: Path) -> None:
+    body = (
+        "\\begin{tabular}{l}\\makecell{Aaa\\\\\\shortstack{Bbb\\\\Ccc}}\\end{tabular}\n"
+    )
+    warnings, _, root = converted(tmp_path, body)
+    cell = word_cells(only_table(root))[0][0]
+    assert word_grid(only_table(root)) == [["AaaBbbCcc"]]
+    assert len(cell.findall(f".//{{{W}}}br")) == 2
+    assert not warned(warnings, "text_missing", "command_skipped")
+
+
+def test_stacked_line_brackets_and_a_leading_star_keep_text(tmp_path: Path) -> None:
+    cases = [
+        ("\\makecell{Aaa\\\\ {[}ms{]}}", "Aaa[ms]"),
+        ("\\makecell{Aaa\\\\ *Bbb}", "Aaa*Bbb"),
+    ]
+    for n, (cell, expected) in enumerate(cases):
+        warnings, _, root = converted(tmp_path / str(n), "\\begin{tabular}{l}" + cell + "\\end{tabular}\n")
+        table = only_table(root)
+        assert word_grid(table) == [[expected]]
+        assert len(word_cells(table)[0][0].findall(f".//{{{W}}}br")) == 1
+        assert not warned(warnings, "text_missing", "command_skipped")
+
+
+def test_structural_raw_definitions_expand_in_redefinition_order(tmp_path: Path) -> None:
+    warnings, text, _ = converted(tmp_path / "space", "\\def\\sep{\\quad}\none\\sep two\n")
+    assert "one two" in re.sub(r"\s+", " ", text)
+    assert not warned(warnings, "text_missing", "macro_not_expanded")
+
+    raw = "\\def\\be{\\begin{equation}}\\def\\ee{\\end{equation}}\\be a=b \\ee\n"
+    ordinary = "\\newcommand{\\be}{\\begin{equation}}\\newcommand{\\ee}{\\end{equation}}\\be a=b \\ee\n"
+    raw_warnings, raw_text, _ = converted(tmp_path / "raw-equation", raw)
+    new_warnings, new_text, _ = converted(tmp_path / "new-equation", ordinary)
+    assert "(1)" in raw_text and "(1)" in new_text
+    assert not warned(raw_warnings + new_warnings, "text_missing", "math_as_tex", "macro_not_expanded")
+
+    body = (
+        "\\def\\gr{\\rowcolor{gray}}\n"
+        "\\begin{tabular}{lcc}A&B&C\\\\ d&e&f\\\\ \\gr \\multicolumn{3}{c}{Group words}\\\\"
+        " g&h&i\\\\\\end{tabular}\n"
+    )
+    warnings, _, root = converted(tmp_path / "grid", body)
+    table = only_table(root)
+    assert word_grid(table) == [["A", "B", "C"], ["d", "e", "f"], ["Group words"], ["g", "h", "i"]]
+    span = word_cells(table)[2][0].find(f"{{{W}}}tcPr/{{{W}}}gridSpan")
+    assert span is not None and span.get(f"{{{W}}}val") == "3"
+    assert len(warned(warnings, "command_skipped")) == 1
+    assert not warned(warnings, "text_missing", "macro_not_expanded")
+
+    body = "\\gdef\\mark{\\ding{51}}\\mark \\def\\mark{\\ding{55}}\\mark\n"
+    warnings, text, _ = converted(tmp_path / "redefined", body)
+    assert "✓" in text and "✗" in text
+    assert not warned(warnings, "text_missing", "command_skipped", "macro_not_expanded")
+
+
+def test_a_delimited_raw_definition_is_reported(tmp_path: Path) -> None:
+    body = "\\def\\join#1,#2{\\makecell{#1\\\\#2}}\\join{Aaa,Bbb}\n"
+    warnings, _, _ = converted(tmp_path, body)
+    assert [token for _, _, token in warned(warnings, "macro_not_expanded")] == ["\\join"]
+
+
+def test_gdef_edef_and_let_definitions_are_not_broken(tmp_path: Path) -> None:
+    cases = [
+        ("\\gdef\\dag{x}\\dag\n", "x"),
+        ("\\edef\\ddag{y}\\ddag\n", "y"),
+        ("\\let\\checkmark\\relax\\checkmark\n", None),
+    ]
+    for n, (body, expected) in enumerate(cases):
+        warnings, text, _ = converted(tmp_path / str(n), body)
+        if expected is not None:
+            assert expected in re.sub(r"\s+", " ", text)
+        assert not warned(warnings, "pandoc_message")
