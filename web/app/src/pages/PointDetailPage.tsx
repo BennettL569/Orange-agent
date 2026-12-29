@@ -12,7 +12,7 @@ import {
   type VenueFit,
   type WorkspaceId,
 } from '@orange/sdk';
-import { useExportPack, usePapers, usePoint, useReviewScore, useRuns, useVenues } from '../api/hooks';
+import { useExportPack, usePapers, usePoint, useReviewScore, useRuns, useVenues, useVenueProfile } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
 import {
   ConclusionLine,
@@ -38,6 +38,7 @@ import { PACK_VERIFIED_STATUSES, PackResultView } from '../components/WritingPac
 import { Badge, Dialog, EmptyState, ErrorState, isStaleConflict, Loading, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useVenueName } from '../components/venueNames';
 import { useT, type Translator } from '../i18n/useT';
+import { fieldLabel } from '../lib/profileLabels';
 import { needsRescore, rigorSummary } from '../lib/points';
 import { safeHttpUrl, workKeyUrl } from '../lib/safeUrl';
 import { useMoney } from '../lib/useMoney';
@@ -475,11 +476,15 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
     point.outdated_reasons?.[id] === 'profile_changed' ? t('web.venues.outdated_profile') : t('web.point.venue.outdated_hint');
   const outdatedHints = [...new Set(point.venue_fit.filter((f) => outdated.has(f.target_id)).map((f) => outdatedHint(f.target_id)))];
   const composites = point.composites ?? {};
+  const profileOf = (id: string) => venues.data?.profiles.find((p) => p.id === id);
+  const profileChanged = (id: string) => outdated.has(id) && point.outdated_reasons?.[id] === 'profile_changed';
   const ids = [...new Set([...Object.keys(composites), ...fits.keys()])].sort((a, b) => {
     const pa = priorityOf(a);
     const pb = priorityOf(b);
     return (pa ? PRIORITY_ORDER[pa] : 3) - (pb ? PRIORITY_ORDER[pb] : 3);
   });
+  // the built-in sentence about tier profiles would be wrong for the user's own ones
+  const anyOwn = ids.some((id) => profileOf(id)?.editable || (fits.get(id)?.profile_layer ?? 'builtin') !== 'builtin');
   const anySpread = point.venue_fit.some((f) => typeof f.disagreement === 'number' && f.disagreement > 0);
   const showTable = ids.length > 0 && (point.venue_fit.length > 0 || Object.values(composites).some((v) => v !== null));
   // a verdict made before the flag existed (no judgment record) takes its target's flag (§5.4 item 5)
@@ -535,15 +540,19 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
                 return (
                   <tr key={id} data-testid={`venue-${id}`}>
                     <th scope="row" className="font-medium break-words">
-                      <VenueTitle ws={ws} id={id} name={venues.data?.profiles.some((p) => p.id === id) ? venueName(id) : (f?.profile_name ?? id)} known={!!venues.data?.profiles.some((p) => p.id === id)} />
+                      <VenueTitle ws={ws} id={id} name={profileOf(id) ? venueName(id) : (f?.profile_name ?? id)} known={!!profileOf(id)} />
                       {f?.profile_layer && f.profile_layer !== 'builtin' && (
                         <span className="muted block text-xs font-normal" data-testid="venue-profile">
                           {t('web.venues.verdict_profile', { layer: label(`web.venues.layer.${f.profile_layer}`), version: f.profile_version ?? '' })}
+                          {/* only after a change: the stored name is in the language of the assessment */}
+                          {f.profile_name && profileChanged(id) && profileOf(id) && f.profile_name !== venueName(id) && (
+                            <JudgedAs ws={ws} id={id} name={f.profile_name} />
+                          )}
                         </span>
                       )}
                       {(f?.unconfirmed_fields?.length ?? 0) > 0 && (
                         <span className="block text-xs font-normal text-amber-800 dark:text-amber-300" data-testid="venue-unconfirmed">
-                          {t('web.venues.verdict_unconfirmed', { fields: f!.unconfirmed_fields!.join(', ') })}
+                          {t('web.venues.verdict_unconfirmed', { fields: f!.unconfirmed_fields!.map((k) => fieldLabel(tryT, k)).join(', ') })}
                         </span>
                       )}
                       {spread && <span className="muted block text-xs font-normal">{t('web.point.venue.spread', { spread })}</span>}
@@ -572,7 +581,7 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
                             {isOutdated && (
                               <span data-testid="venue-outdated">
                                 <Badge tone="warning" title={outdatedHint(id)} className="w-max max-w-28 rounded-md px-1.5 py-0.5 text-left leading-4 whitespace-normal">
-                                  {t('web.point.venue.outdated')}
+                                  {profileChanged(id) ? t('web.venues.outdated_profile_badge') : t('web.point.venue.outdated')}
                                 </Badge>
                                 <span className="sr-only"> — {outdatedHint(id)}</span>
                               </span>
@@ -650,10 +659,20 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
         </p>
       )}
       <p className="muted mt-2 text-xs">
-        {label('venues.disclaimer.tier')} {label('venues.no_probability')}
+        {anyOwn ? t('web.venues.disclaimer_own') : label('venues.disclaimer.tier')} {label('venues.no_probability')}
       </p>
     </Section>
   );
+}
+
+/** The name a verdict was made under, when the profile no longer has it in either language. */
+function JudgedAs({ ws, id, name }: { ws: WorkspaceId; id: string; name: string }) {
+  const { t } = useT();
+  const profile = useVenueProfile(ws, id);
+  if (!profile.data) return null;
+  const current = (profile.data.profile as { name?: unknown }).name;
+  const names = typeof current === 'string' ? [current] : Object.values(current ?? {});
+  return names.includes(name) ? null : <span className="block">{t('web.venues.judged_as', { name })}</span>;
 }
 
 /** A target's name, linked to its profile while one exists. */

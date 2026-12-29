@@ -1747,6 +1747,8 @@
   "cli.venue.profile.uses_unchecked_file": "无法读取该文件，因此没有检查它被哪些地方使用。",
   "cli.venue.profile.use.of": "{id} 的使用情况：",
   "cli.venue.profile.replace_existing": "{id} 已存在（{layers}）。要替换现有画像吗？原画像会保留。",
+  "cli.venue.profile.replace_keeps": "--replace 会改用你的画像，原画像保留。",
+  "cli.venue.profile.replace_overwrites": "--replace 会覆盖你的画像 {id}，现有内容将丢失。如需保留，请先导出。",
   "cli.venue.profile.file_saved": "已保存 {file}。",
   "cli.venue.profile.one_source": "--from、--openalex、--openalex-id 只能用一个。",
   "cli.venue.profile.openalex_sends": "只向 {host} 发送名称或 id。",

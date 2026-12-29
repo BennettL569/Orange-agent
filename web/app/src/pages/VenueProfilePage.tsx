@@ -3,37 +3,16 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import type { OwnProfileDetail, ProfileLayer, ProfileUse, WorkspaceId } from '@orange/sdk';
 import { useProfilesChanged, useVenueProfile } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
+import { ProfileValue, says } from '../components/ProfileValue';
+import { SafeLink } from '../components/SafeLink';
 import { Badge, Dialog, ErrorState, Loading, PageHeader, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useT } from '../i18n/useT';
-import { isObj, sourceOf, obj, type Obj } from '../lib/profileForm';
+import { sourceOf, obj, type Obj } from '../lib/profileForm';
+import { fieldLabel } from '../lib/profileLabels';
 import { downloadText } from '../lib/files';
 import { useClient } from '../services';
 
 const SKIP = new Set(['id', 'schema_version', 'kind', 'profile_version', 'name', 'field_provenance']);
-const WEB = /^https?:\/\//i;
-
-export function SafeLink({ href }: { href: string }) {
-  return WEB.test(href) ? (
-    <a className="underline break-all" href={href} target="_blank" rel="noreferrer noopener">
-      {href}
-    </a>
-  ) : (
-    <span className="break-all">{href}</span>
-  );
-}
-
-/** Any profile value as plain text (profile files are data: nothing is rendered as markup). */
-function show(value: unknown): string {
-  if (Array.isArray(value)) return value.map(show).join(isObj(value[0]) ? '\n' : ', ');
-  if (isObj(value))
-    return Object.entries(value)
-      .filter(([, v]) => v !== null && v !== '' && !(Array.isArray(v) && v.length === 0))
-      .map(([k, v]) => `${k}: ${show(v)}`)
-      .join('; ');
-  return String(value);
-}
-
-const empty = (v: unknown) => v === null || v === undefined || v === '' || (typeof v === 'object' && Object.keys(v).length === 0);
 
 function Source({ entry, expiry }: { entry: Obj | undefined; expiry?: string }) {
   const { t } = useT();
@@ -48,10 +27,10 @@ function Source({ entry, expiry }: { entry: Obj | undefined; expiry?: string }) 
 }
 
 function Values({ detail }: { detail: OwnProfileDetail }) {
-  const { t, label } = useT();
+  const { t, label, tryT } = useT();
   const profile = detail.profile as Obj;
   const rows = Object.entries(profile).flatMap(([key, value]) => {
-    if (SKIP.has(key) || empty(value)) return [];
+    if (SKIP.has(key) || !says(key, value)) return [];
     if (key === 'systems') return Object.entries(obj(value)).map(([id, rank]) => ({ key: `systems.${id}`, value: rank }));
     return [{ key, value }];
   });
@@ -66,11 +45,13 @@ function Values({ detail }: { detail: OwnProfileDetail }) {
         return (
           <div key={key} data-testid={`field-${key}`}>
             <dt className="flex flex-wrap items-center gap-2 font-medium">
-              {system ? key : label(`web.venues.field.${key}`)}
+              {fieldLabel(tryT, key)}
               {unconfirmed && <Badge tone="warning">{t('web.venues.no_source')}</Badge>}
               {detail.stale_fields.includes(key) && <Badge tone="warning">{label('venues.stale')}</Badge>}
             </dt>
-            <dd className="break-words whitespace-pre-wrap">{show(value)}</dd>
+            <dd className="break-words whitespace-pre-wrap">
+              <ProfileValue field={key} value={value} source={entry} />
+            </dd>
             <dd>
               <Source entry={entry} expiry={detail.expiry[key]} />
             </dd>
@@ -78,7 +59,7 @@ function Values({ detail }: { detail: OwnProfileDetail }) {
               .filter(([k]) => k.startsWith(`${key}.`))
               .map(([k, sub]) => (
                 <dd key={k} className="pl-3">
-                  <span className="muted font-mono text-xs">{k}</span>
+                  <span className="muted text-xs">{fieldLabel(tryT, k)}</span>
                   <Source entry={obj(sub)} expiry={detail.expiry[k]} />
                 </dd>
               ))}

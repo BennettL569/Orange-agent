@@ -117,9 +117,9 @@ function Broken({ ws, file }: { ws: WorkspaceId; file: BrokenProfileFile }) {
               {t('web.venues.broken.text')}
             </label>
             <textarea id={textId} className="input font-mono text-xs" rows={16} value={open.text} onChange={(e) => setOpen({ ...open, text: e.target.value })} />
-            <Failure error={failure} />
+            {!taken && <Failure error={failure} />}
             {taken && (
-              <p>{t('web.venues.collision.body', { id: String(isApiError(failure) ? failure.details.id : ''), layers: taken.map((l) => label(`web.venues.layer.${l}`)).join(', ') })}</p>
+              <p role="alert">{t('web.venues.collision.body', { id: String(isApiError(failure) ? failure.details.id : ''), layers: taken.map((l) => label(`web.venues.layer.${l}`)).join(', ') })}</p>
             )}
           </div>
         </Dialog>
@@ -157,7 +157,7 @@ const readFile = (file: File) =>
   });
 
 function ImportDialog({ ws, onClose }: { ws: WorkspaceId; onClose: () => void }) {
-  const { t } = useT();
+  const { t, label } = useT();
   const { locale } = useIntl();
   const client = useClient();
   const changed = useProfilesChanged(ws);
@@ -244,6 +244,9 @@ function ImportDialog({ ws, onClose }: { ws: WorkspaceId; onClose: () => void })
             {t('web.venues.collision.replace')}
           </label>
           <Failure error={failure} />
+          {isApiError(failure) && failure.code === 'venues.profile_collision' && list(failure.details.layers).includes(layer) && (
+            <p>{t('web.venues.collision.body_overwrite', { id: String(failure.details.id), layer: label(`web.venues.layer.${layer}`) })}</p>
+          )}
         </div>
       )}
     </Dialog>

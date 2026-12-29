@@ -677,7 +677,9 @@ function Editor({
           }
         >
           <p className="text-sm">
-            {t('web.venues.collision.body', { id: text(doc.id), layers: collision.map((l) => label(`web.venues.layer.${l}`)).join(', ') })}
+            {collision.includes(layer)
+              ? t('web.venues.collision.body_overwrite', { id: text(doc.id), layer: label(`web.venues.layer.${layer}`) })
+              : t('web.venues.collision.body', { id: text(doc.id), layers: collision.map((l) => label(`web.venues.layer.${l}`)).join(', ') })}
           </p>
         </Dialog>
       )}

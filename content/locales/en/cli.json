@@ -1747,6 +1747,8 @@
   "cli.venue.profile.uses_unchecked_file": "The file cannot be read, so its uses could not be checked.",
   "cli.venue.profile.use.of": "Uses of {id}:",
   "cli.venue.profile.replace_existing": "{id} already exists ({layers}). Replace the existing profile? The original is kept.",
+  "cli.venue.profile.replace_keeps": "--replace uses yours and keeps the original.",
+  "cli.venue.profile.replace_overwrites": "--replace overwrites your profile {id}; its present content is lost. Export it first if you want to keep it.",
   "cli.venue.profile.file_saved": "Saved {file}.",
   "cli.venue.profile.one_source": "Use only one of --from, --openalex and --openalex-id.",
   "cli.venue.profile.openalex_sends": "Sending only the name or id to {host}.",

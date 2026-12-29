@@ -14,6 +14,10 @@ export interface MockOwnProfiles {
   fileText: string;
   /** Layers holding the id of the broken file: saving it needs `replace`. */
   fileCollision: string[] | null;
+  /** Layers holding the id of an imported file: importing it needs `replace`. */
+  importCollision: string[] | null;
+  /** Fields a profile has no source for. */
+  unconfirmed: string[];
 }
 
 export const newOwnProfiles = (): MockOwnProfiles => ({
@@ -26,6 +30,8 @@ export const newOwnProfiles = (): MockOwnProfiles => ({
   ],
   fileText: 'id: [\n',
   fileCollision: null,
+  importCollision: null,
+  unconfirmed: [],
 });
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -60,7 +66,7 @@ export function venueProfilesRoute(
         shared_file: false,
         has_comments: false,
         expiry: {},
-        unconfirmed_fields: [],
+        unconfirmed_fields: own.unconfirmed,
         stale_fields: [],
         usage: usage(),
         ...extra,
@@ -110,8 +116,9 @@ export function venueProfilesRoute(
     return json({ profile, suggested_id: profile.id, candidates: [] });
   }
   if (path === '/venues/profiles/import' && method === 'POST') {
-    const b = body as { yaml: string; layer: 'user' | 'workspace'; id?: string };
+    const b = body as { yaml: string; layer: 'user' | 'workspace'; id?: string; replace?: boolean };
     const id = b.id ?? /id:\s*(\S+)/.exec(b.yaml)?.[1] ?? 'venue/imported';
+    if (own.importCollision && !b.replace) return error(409, 'venues.profile_collision', { id, layers: own.importCollision });
     own.docs.set(id, { layer: b.layer, revision: 1, doc: { id, name: { en: 'Imported' } } });
     list();
     return detail(id, { dropped_statements: ['scope'] }, 201);

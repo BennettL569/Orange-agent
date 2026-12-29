@@ -16,7 +16,8 @@ Layers (`orange_core.venues.loader.VenueRegistry`): built-in < user (`~/.orange/
 (`<workspace>/.orange/venues/`). A later layer replaces a profile with the same id; the entry records
 which layer won, and `layers_of` keeps every definition. Own files are read by `venues/reader.py`
 (at most 256 KiB, depth 20, no anchors or duplicate keys, 300 files per layer, no links out of the folder);
-a file that fails is listed in `broken` with field errors (never file content).
+a file that fails is listed in `broken` with field errors (never file content). An own file written by hand
+before these limits existed that uses YAML anchors or repeats a key now shows up there.
 
 **Integrity (§5.8 L0).** `content/kb-venues/SHA256SUMS.json` lists the SHA-256 of every built-in file
 (algorithm `sha256-lf-v1`: CRLF read as LF, so a Windows checkout verifies the same). A built-in file

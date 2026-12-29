@@ -352,3 +352,23 @@ def test_import_errors_are_in_the_users_language(
     monkeypatch.setenv("ORANGE_LOCALE", "zh-CN")
     result = run_cli(["venue", "profile", "import", str(bad)])
     assert result.exit_code == 1 and "不是 ISSN" in result.output, result.output
+
+
+def test_a_taken_id_says_what_replace_would_do(project: Path, tmp_path: Path) -> None:
+    def told(args: list[str]) -> str:
+        result = run_cli(["venue", "profile", *args])
+        assert result.exit_code == 1, result.output
+        return " ".join(result.stderr.split())
+
+    copy = ["copy", "venue/neurips", "venue/neurips"]
+    assert "--replace uses yours and keeps the original" in told(copy)
+    out(["venue", "profile", *copy, "--replace"])
+    exported = tmp_path / "mine.yaml"
+    out(["venue", "profile", "export", "venue/neurips", "-o", str(exported)])
+    for args in (copy, ["new", "--from", "venue/neurips", "venue/neurips", "--no-edit"], ["import", str(exported)]):
+        text = told(args)
+        assert "--replace overwrites your profile venue/neurips" in text, text
+        assert "keeps the original" not in text
+    # another layer of the user's own: theirs stays
+    out(["venue", "profile", "copy", "venue/neurips", "venue/two", "--layer", "user"])
+    assert "keeps the original" in told(["copy", "venue/neurips", "venue/two", "--layer", "project"])

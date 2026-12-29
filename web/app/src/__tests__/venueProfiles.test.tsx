@@ -241,7 +241,122 @@ describe('own venue profiles', () => {
     const row = await screen.findByTestId('venue-venue/gone');
     expect(row.textContent).toContain('My old journal');
     expect(within(row).getByTestId('venue-profile').textContent).toBe('Your own profile · All my projects · 2026.12.1');
-    expect(within(row).getByTestId('venue-unconfirmed').textContent).toBe('No source recorded: scope');
+    expect(within(row).getByTestId('venue-unconfirmed').textContent).toBe('No source recorded: Scope');
     expect(within(row).getByTestId('venue-outdated').textContent).toContain('profile changed');
+  });
+
+  it('says it overwrites when the own profile of the same place has the id', async () => {
+    const backend = own();
+    const { user } = renderApp(wsPath('/venues/new'), { backend });
+    await user.type(await screen.findByLabelText('Name'), 'Mine');
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await user.click(await screen.findByRole('button', { name: 'Save' }));
+    const dialog = await screen.findByRole('dialog', { name: 'This id is already used' });
+    expect(dialog.textContent).toContain('You already have a profile venue/mine here (This project). Replacing overwrites it');
+    expect(dialog.textContent).not.toContain('keeps the original');
+  });
+
+  it.each([
+    ['workspace', 'You already have a profile venue/theirs here (This project). Replacing overwrites it'],
+    ['builtin', null],
+  ])('says what replacing does on import (%s)', async (held, sentence) => {
+    const backend = createMockBackend();
+    backend.state.ownProfiles.importCollision = [held];
+    const { user } = renderApp(wsPath('/venues'), { backend });
+    await user.click(await screen.findByRole('button', { name: 'Import a file' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Import a profile' });
+    await user.type(within(dialog).getByLabelText('File content (YAML)'), 'id: venue/theirs');
+    await user.click(within(dialog).getByTestId('import-submit'));
+    await within(dialog).findByRole('alert');
+    if (sentence) expect(dialog.textContent).toContain(sentence);
+    else expect(dialog.textContent).not.toContain('Replacing overwrites it');
+  });
+
+  const verdict = { target_id: 'venue/mine', level: 'meets' as const, gaps: [], confidence: 'low' as const, profile_layer: 'workspace' as const, profile_name: 'Old name', profile_version: '1' };
+
+  it.each([
+    ['en', 'profile_changed', 'Profile changed since'],
+    ['en', undefined, 'Made before the current evidence'],
+    ['zh-CN', 'profile_changed', '画像已修改'],
+    ['zh-CN', undefined, '早于当前证据'],
+  ] as const)('gives the reason of an outdated verdict on the badge (%s, %s)', async (locale, reason, badge) => {
+    const backend = own();
+    backend.state.config.locale.ui_locale = locale;
+    localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+    const point = backend.state.points.find((p) => p.id === 'P0001')!;
+    point.venue_fit = [verdict];
+    point.outdated_verdicts = ['venue/mine'];
+    point.outdated_reasons = reason ? { 'venue/mine': reason } : {};
+    renderApp(wsPath('/points/P0001'), { backend, locale });
+    const mark = await screen.findByTestId('venue-outdated');
+    expect(mark.firstElementChild!.textContent).toBe(badge);
+  });
+
+  it('names the judged profile, labels missing sources and words the disclaimer for own profiles', async () => {
+    const backend = own();
+    const point = backend.state.points.find((p) => p.id === 'P0001')!;
+    point.venue_fit = [{ ...verdict, unconfirmed_fields: ['evidence_bar', 'weights', 'systems.ccf'] }];
+    point.outdated_verdicts = ['venue/mine'];
+    point.outdated_reasons = { 'venue/mine': 'profile_changed' };
+    renderApp(wsPath('/points/P0001'), { backend });
+    const row = await screen.findByTestId('venue-venue/mine');
+    await waitFor(() => expect(within(row).getByTestId('venue-profile').textContent).toContain('Judged as: Old name'));
+    expect(within(row).getByTestId('venue-unconfirmed').textContent).toBe('No source recorded: Evidence bar, Score weights, CCF recommended list');
+    expect(screen.getByText(/your own profiles are your own estimates/)).toBeTruthy();
+  });
+
+  it('does not call a name in the other language a former name', async () => {
+    const backend = own({ name: { en: 'Mine', zh: '我的期刊' } });
+    const point = backend.state.points.find((p) => p.id === 'P0001')!;
+    point.venue_fit = [{ ...verdict, profile_name: '我的期刊' }];
+    point.outdated_verdicts = ['venue/mine'];
+    point.outdated_reasons = { 'venue/mine': 'profile_changed' };
+    renderApp(wsPath('/points/P0001'), { backend });
+    const row = await screen.findByTestId('venue-venue/mine');
+    await waitFor(() => expect(requestsTo(backend, 'GET', PROFILE)).toHaveLength(1));
+    await waitFor(() => expect(within(row).getByTestId('venue-profile').textContent).not.toContain('Judged as'));
+  });
+
+  it('shows a profile with translated labels and no YAML keys', async () => {
+    const backend = own({
+      venue_type: 'journal',
+      discipline: 'general',
+      systems: { ccf: { tier: 'A', edition: '7th', source: 'https://example.org/ccf', retrieved_at: '2026-12-29' } },
+      scope: { summary: { en: 'Things.', zh: '事物。' } },
+      disclaimer: { en: 'Only English.' },
+      article_types: ['full_paper'],
+      review_criteria: [{ id: 'quality', name: { en: 'Quality', zh: '质量' }, weight: 0.5 }],
+      evidence_bar: { N_min: 4, S_min: 0, requires_experiment: false },
+      weights: { N: 0.5 },
+      acceptance_rate: { value: 0.25, year: 2025 },
+      ai_policy: { summary: 'Say so.', disclosure_required: true, disclosure_placement: ['methods'] },
+      default_confidence: 'low',
+      later_field: { some_key: 'kept' },
+      field_provenance: { 'evidence_bar.N_min': { own_statement: true, retrieved_at: '2026-12-29' } },
+    });
+    backend.state.config.locale.ui_locale = 'zh-CN';
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    renderApp(wsPath('/venues/venue/mine'), { backend, locale: 'zh-CN' });
+    const shown = (await screen.findByTestId('field-venue_type')).closest('dl')!.textContent!;
+    for (const raw of ['N_min', 'S_min', 'requires_experiment', 'full_paper', 'journal', 'general', 'summary:', 'en:', 'tier:', 'methods', 'ccf:', 'disclosure_required', 'low'])
+      expect(shown).not.toContain(raw);
+    for (const label of ['期刊', '事物。', 'Only English.', '7th', '质量', '最低新颖性', '25%', '方法', '是']) expect(shown).toContain(label);
+    expect(shown).not.toContain('最低重要性');
+    expect(shown).not.toContain('要求实验');
+    expect(shown).toContain('some_key: kept');
+  });
+
+  it('labels the badge of a field without a source', async () => {
+    const backend = own({ evidence_bar: { N_min: 4 } });
+    backend.state.ownProfiles.unconfirmed = ['evidence_bar'];
+    renderApp(wsPath('/venues/venue/mine'), { backend });
+    expect((await screen.findByTestId('field-evidence_bar')).textContent).toMatch(/^Evidence barNo source.*Minimum novelty \(0–5\): 4/);
+  });
+
+  it('leaves out an evidence bar that says nothing', async () => {
+    const backend = own({ evidence_bar: { N_min: 0, S_min: 0, requires_experiment: false } });
+    renderApp(wsPath('/venues/venue/mine'), { backend });
+    await screen.findByTestId('field-venue_type');
+    expect(screen.queryByTestId('field-evidence_bar')).toBeNull();
   });
 });

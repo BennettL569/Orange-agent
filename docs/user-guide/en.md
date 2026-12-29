@@ -833,13 +833,16 @@ given the highest confidence is medium, never high: the bar is your own estimate
 
 **Where the files are.** "This project" stores the profile in `<project>/.orange/venues/` (it travels with
 `orange export` and git). "All my projects" stores it in `~/.orange/venues/` (it does not). You may edit the
-YAML by hand; a file that cannot be read is listed with the field that is wrong and never stops the other
+YAML by hand (without anchors such as `&name` / `*name` and without repeating a key: a file that uses them, even
+one that loaded in an earlier version, is now listed as broken); a file that cannot be read is listed with the field that is wrong and never stops the other
 profiles from loading. Until the file is repaired, another profile with the same id (for example the
 built-in one) is used if there is one. Repairing a broken replacement asks again whether to replace
 (`orange venue profile edit <file> --replace`). Saving through the web form removes YAML comments.
 
 **Replacing a built-in profile** needs an explicit confirmation (`--replace`). Yours is then used; the
-original can still be viewed and returns when you delete yours.
+original can still be viewed and returns when you delete yours. Replacing one of your own profiles in the same place
+(same project, or the profiles for all your projects) is different: it overwrites the file and the old content is
+lost, so export it first if you want to keep it.
 
 **Sharing.** Export gives one YAML file. On import, the sender's "own statements" are removed: check those
 fields and state a source yourself. The same happens to a rank "source" that is not a web address.

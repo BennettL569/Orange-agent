@@ -147,6 +147,24 @@ def _api_errors(exc: OrangeApiError) -> list[dict[str, Any]]:
     return [e for e in errors if isinstance(e, dict)] if isinstance(errors, list) else []
 
 
+def _replace_hint(state: AppState, exc: OrangeApiError, target: str) -> None:
+    """What ``--replace`` would do about a taken id: overwrite the user's own file of the layer that is
+    written, or use theirs next to a definition of a lower layer."""
+    if exc.code != "venues.profile_collision" or exc.details.get("reason") == "same_folder":
+        return
+    overwrites = target in (exc.details.get("layers") or [])
+    key = "cli.venue.profile.replace_overwrites" if overwrites else "cli.venue.profile.replace_keeps"
+    state.note(msg(key, id=exc.details.get("id")), style="yellow")
+
+
+def _put_profile(state: AppState, ref: str, body: dict[str, Any]) -> Any:
+    try:
+        return _call(state, "PUT", _profile_path(ref), body=body)
+    except OrangeApiError as exc:
+        _replace_hint(state, exc, body["layer"])
+        raise
+
+
 def _keep(state: AppState, text: str) -> None:
     """The user's text is never lost: it is written to a file whose path is printed."""
     with tempfile.NamedTemporaryFile(
@@ -315,12 +333,8 @@ def profile_new(
         if isinstance(data, dict):
             ref = str(data.get("id"))
             _require_id(state, ref)
-        return _call(
-            state,
-            "PUT",
-            _profile_path(ref),
-            body={"layer": target, "workspace": workspace, "profile": _wire_values(data), "replace": replace},
-        )
+        body = {"layer": target, "workspace": workspace, "profile": _wire_values(data), "replace": replace}
+        return _put_profile(state, ref, body)
 
     detail = _edit_until_saved(state, _dump(profile), save, edit=not no_edit, unchanged_ok=False)
     _saved(state, detail)
@@ -454,17 +468,13 @@ def profile_copy(
     if from_layer is not None:
         request["source_layer"] = _wire(from_layer)
     draft = _call(state, "POST", "/venues/profiles/draft", body=request)
-    detail = _call(
-        state,
-        "PUT",
-        _profile_path(new_id),
-        body={
-            "layer": _default_layer(state, layer),
-            "workspace": workspace,
-            "profile": draft["profile"],
-            "replace": replace,
-        },
-    )
+    body = {
+        "layer": _default_layer(state, layer),
+        "workspace": workspace,
+        "profile": draft["profile"],
+        "replace": replace,
+    }
+    detail = _put_profile(state, new_id, body)
     _saved(state, detail)
 
 
@@ -609,6 +619,7 @@ def profile_import(
         )
     except OrangeApiError as exc:
         _print_errors(state, _api_errors(exc))
+        _replace_hint(state, exc, target)
         raise
     _saved(state, detail)
     if detail.get("dropped_statements"):
