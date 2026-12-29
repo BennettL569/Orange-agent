@@ -224,3 +224,10 @@ def test_bibtex_key_validation_and_concurrent_import(workspace: Workspace) -> No
     assert len(keys) == 2
     assert "valid_key_2024" in keys
     assert "bad.trailing." not in keys
+
+
+def test_changed_and_unreadable_content_is_reported_as_changed(workspace: Workspace) -> None:
+    svc = ReferenceService(workspace)
+    sha = svc.import_preview(b"TY  - JOUR\nTI  - Constructed sample\nER  -\n")["sha256"]
+    with pytest.raises(ImportChanged):
+        svc.import_entries(b"not a reference file", sha256=sha, entries=None, actor=USER)

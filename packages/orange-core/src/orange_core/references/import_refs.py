@@ -802,8 +802,6 @@ class DuplicateIndex:
         )
         for alias in rec.ids.aliases():
             self._file.by_alias.setdefault(alias, entry)
-        if rec.fingerprint:
-            self._file.by_fingerprint.setdefault(rec.fingerprint, entry)
         tkey = _title_key(title)
         if tkey:
             year = csl_year(rec.csl)

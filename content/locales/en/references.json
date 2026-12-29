@@ -20,7 +20,7 @@
   "references.import.problem.unknown_type": "Unrecognised work type “{value}” (imported as document).",
   "references.import.problem.bad_doi": "Ignored invalid DOI “{value}”.",
   "references.import.problem.url_ignored": "Ignored a link that is not a plain http/https address.",
-  "references.import.problem.same_title": "Same title as {citekey} in the library (different year or DOI).",
+  "references.import.problem.same_title": "Same title as {citekey} in the library (different year, first author or DOI).",
   "references.import.reason.syntax": "syntax error",
   "references.import.reason.unsafe_xml": "disallowed XML declaration",
   "references.import.reason.too_deep": "XML nested too deeply",

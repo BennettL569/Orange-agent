@@ -516,3 +516,86 @@ def test_all_import_and_verify_codes_have_en_and_zh_texts() -> None:
         cat = translator.catalog(locale)
         missing = [k for k in required_keys if not cat.get(k, "").strip()]
         assert missing == [], f"{locale} missing keys: {missing}"
+
+
+# Hand-written in the shape that Zotero is understood to write (no real export was at hand).
+ZOTERO_LIKE_RIS = """TY  - JOUR
+TI  - Constructed journal article
+AU  - Example, Ada
+T2  - Constructed Journal
+AB  - A constructed abstract about
+US - China trade
+DA  - 2024/05/01/
+PY  - 2024
+DO  - 10.5555/zot-1
+DP  - Constructed Catalog
+VL  - 3
+IS  - 2
+SP  - 1
+EP  - 9
+J2  - Constr. J.
+LA  - en
+SN  - 1234-5678
+UR  - https://example.org/z
+Y2  - 2024/06/01/
+L1  - files/1/constructed.pdf
+ER  -
+
+TY  - BOOK
+TI  - Constructed book
+AU  - Example, Ada
+T3  - Constructed Series
+PY  - 2023
+UR  - https://example.org/book
+Y2  - 2024/06/02/
+ER  -
+"""
+
+
+def test_unknown_and_further_standard_ris_tags_do_not_run_into_the_field_before_them() -> None:
+    records = convert_records(parse_file(ZOTERO_LIKE_RIS.encode("utf-8")))
+    article, book = records
+    assert article.csl["URL"] == "https://example.org/z"
+    assert book.csl["URL"] == "https://example.org/book"
+    for rec in records:
+        assert rec.csl["author"] == [{"family": "Example", "given": "Ada"}]
+        assert "url_ignored" not in {p.code for p in rec.problems}
+    assert article.csl["abstract"] == "A constructed abstract about US - China trade"
+
+
+def test_a_made_up_ris_tag_and_its_continuation_are_dropped() -> None:
+    text = "TY  - JOUR\nTI  - Constructed\nAU  - Example, Ada\nZZ  - x\nmore of x\nPY  - 2024\nER  -\n"
+    (rec,) = convert_records(parse_file(text.encode("utf-8")))
+    assert rec.csl["author"] == [{"family": "Example", "given": "Ada"}]
+
+
+def test_endnote_xml_problem_line_is_the_physical_line_of_the_element() -> None:
+    entity = (
+        "<xml><records>\n"
+        "<record><titles><title>C sample</title></titles><abstract>&#10;text</abstract>\n"
+        "<dates><year>n.d.</year></dates>\n"
+        "</record>\n"
+        "</records></xml>\n"
+    )
+    (rec,) = convert_records(parse_file(entity.encode("utf-8")))
+    assert [p.line for p in rec.problems if p.code == "bad_year"] == [3]
+
+    markup = (
+        "<xml><records>\n"
+        "<record>\n"
+        "<!-- a comment\n"
+        "over two lines -->\n"
+        "<titles><title>C sample</title></titles>\n"
+        "<dates><year\n"
+        '  note="x">n.d.</year></dates>\n'
+        "</record>\n"
+        "</records></xml>\n"
+    )
+    (rec,) = convert_records(parse_file(markup.encode("utf-8")))
+    assert [p.line for p in rec.problems if p.code == "bad_year"] == [6]
+
+
+@pytest.mark.parametrize("locale", ["en", "zh-CN"])
+def test_same_title_text_names_the_first_author(locale: str) -> None:
+    text = Translator().catalog(locale)["references.import.problem.same_title"]
+    assert ("author" if locale == "en" else "作者") in text

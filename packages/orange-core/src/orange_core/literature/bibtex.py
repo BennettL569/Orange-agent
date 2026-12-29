@@ -230,6 +230,24 @@ _TYPOGRAPHY_WORDS: dict[str, str] = {
     if cmd.startswith("\\")
 }
 
+#: formatting commands and switches: removed, their text is kept
+_FORMAT_WORDS: frozenset[str] = frozenset(
+    "textit textbf emph textsc textrm texttt textsf textsl textup textmd textnormal textsuperscript "
+    "textsubscript underline mathrm mathit mathbf mathsf url "
+    "em it bf sc rm tt sl sf itshape bfseries scshape upshape rmfamily ttfamily sffamily".split()
+)
+#: further commands that stand for one character
+_TEXT_WORDS: dict[str, str] = {
+    "textless": "<",
+    "textgreater": ">",
+    "textendash": "\u2013",
+    "textemdash": "\u2014",
+    "textquoteleft": "\u2018",
+    "textquoteright": "\u2019",
+    "textquotedblleft": "\u201c",
+    "textquotedblright": "\u201d",
+}
+
 _UNESCAPE_SCAN_RE = re.compile(r"[\\{}~-]|``|''")
 _CMD_WORD_RE = re.compile(r"[A-Za-z]+")
 _SPACES_RE = re.compile(r"[ \t]+")
@@ -409,9 +427,7 @@ def _unescape_span(text: str, start: int, end: int, *, for_accent: bool = False,
                 else:
                     out.append(text[i : i + 2])
                     pos = i + 2
-            elif nxt.isalpha():
-                mw = _CMD_WORD_RE.match(text, i + 1, end)
-                assert mw is not None
+            elif mw := _CMD_WORD_RE.match(text, i + 1, end):
                 word = mw.group(0)
                 w_end = mw.end()
                 if word in _LETTER_ACCENTS and w_end < end and text[w_end] in "{ \t\\":
@@ -422,6 +438,12 @@ def _unescape_span(text: str, start: int, end: int, *, for_accent: bool = False,
                     else:
                         out.append(text[i:w_end])
                         pos = w_end
+                elif word in _FORMAT_WORDS:  # the braces around the text go with the grouping ones
+                    m_sp = _SPACES_RE.match(text, w_end, end)
+                    pos = m_sp.end() if m_sp else w_end
+                elif word in _TEXT_WORDS:
+                    out.append(_TEXT_WORDS[word])
+                    pos = w_end + 2 if text.startswith("{}", w_end) else w_end
                 elif word in _SPECIAL_WORDS:
                     out.append(_SPECIAL_WORDS[word])
                     pos = w_end + 2 if text.startswith("{}", w_end) else w_end
@@ -440,6 +462,8 @@ def _unescape_span(text: str, start: int, end: int, *, for_accent: bool = False,
                         pos = m_sp.end() if m_sp else w_end
                 else:
                     out.append(text[i:w_end])
+                    if text.startswith("{", w_end, end):  # dropping the brace must not glue the words
+                        out.append(" ")
                     pos = w_end
             else:
                 out.append(text[i : i + 2])
@@ -448,8 +472,8 @@ def _unescape_span(text: str, start: int, end: int, *, for_accent: bool = False,
 
 
 def unescape_latex(text: str) -> str:
-    """Invert :func:`escape_latex` (specials, letters, typography, accents) and drop grouping braces.
-    Unknown LaTeX commands stay as text."""
+    """Invert :func:`escape_latex` (specials, letters, typography, accents), drop grouping braces and
+    formatting commands. Unknown LaTeX commands stay as text."""
     if not text:
         return ""
     return _unescape_span(text, 0, len(text))
@@ -562,14 +586,10 @@ def _parse_value(
                 raise _ValueTooLong
             atom = text[pos + 1 : close]
             pos = close + 1
-        elif ch.isdigit():
-            md = _DIGITS_RE.match(text, pos, end)
-            assert md is not None
+        elif md := _DIGITS_RE.match(text, pos, end):
             atom = md.group(0)
             pos = md.end()
-        elif ch.isalpha():
-            mi = _IDENT_RE.match(text, pos, end)
-            assert mi is not None
+        elif mi := _IDENT_RE.match(text, pos, end):
             ident = mi.group(0)
             resolved = macros.get(ident.lower(), ident)
             if resolved is _MACRO_TOO_LONG:
@@ -765,17 +785,39 @@ def _parse_one_entry(
 _META_ENTRY_TYPES: frozenset[str] = frozenset({"string", "comment", "preamble"})
 
 
+def _outside_comments(text: str, starts: list[re.Match[str]]) -> list[re.Match[str]]:
+    """``starts`` without those inside a ``@comment`` or ``@preamble`` that is closed somewhere later.
+
+    One that is never closed hides nothing. The look-aheads that fail share a budget, so that
+    thousands of unclosed blocks do not each scan to the end of the file."""
+    kept: list[re.Match[str]] = []
+    hidden_until = 0
+    budget = 4 * len(text)
+    for m in starts:
+        if m.start() < hidden_until:
+            continue
+        kept.append(m)
+        if budget > 0 and m.group(1).lower() in ("comment", "preamble"):
+            close = _skip_balanced(text, m.end() - 1, len(text), "}" if m.group(2) == "{" else ")")
+            if close is None:
+                budget -= len(text) - m.start()
+            else:
+                hidden_until = close
+    return kept
+
+
 def parse_bibtex(text: str, *, max_entries: int | None = None) -> list[BibRecord]:
     """Parse BibTeX entries from ``text``.
 
     Chunks start at ``^[ \\t]*@[A-Za-z]+[ \\t]*[{(]`` at line starts so one damaged entry never
-    affects another. Pass 1 collects ``@string`` macros across the whole file; pass 2 parses every
+    affects another; a closed ``@comment`` or ``@preamble`` block is ignored as a whole. Pass 1 collects
+    ``@string`` macros across the whole file; pass 2 parses every
     bibliographic entry (ignoring ``@string``, ``@comment`` and ``@preamble``). When ``max_entries``
     is set and more bibliographic entries are present, parsing stops early and returns more than
     ``max_entries`` placeholder/parsed records so callers can reject oversized files in linear time.
     """
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    starts = list(_CHUNK_START_RE.finditer(text))
+    starts = _outside_comments(text, list(_CHUNK_START_RE.finditer(text)))
     if not starts:
         return []
 

@@ -5,11 +5,11 @@ from __future__ import annotations
 
 import hashlib
 import re
-import xml.etree.ElementTree as ET
 from bisect import bisect_left
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from xml.parsers import expat
 
 from orange_core.literature.bibtex import parse_bibtex, split_bibtex_authors
 from orange_core.pdftext.chars import sanitize_text
@@ -326,6 +326,16 @@ _RIS_MAP = _build_map(
         "OP",
         "CT",
         "NV",
+        "Y2",
+        "T3",
+        "AV",
+        "J1",
+        "LK",
+        "RI",
+        "CP",
+        "PP",
+        "A5",
+        "A6",
     ),
 )
 
@@ -691,6 +701,9 @@ class _RecordBuilder:
 # ============================================================================================
 
 _RIS_TAG_RE = re.compile(r"^[ \t]*([A-Z][A-Z0-9])  ?- ?(.*)$")
+# Exactly two spaces before the hyphen: a tag line even when the tag is unknown. The looser form that
+# _RIS_TAG_RE accepts counts for known tags only, so prose such as "US - China" continues a value.
+_RIS_STRICT_TAG_RE = re.compile(r"^[ \t]*[A-Z][A-Z0-9]  -(?: |$)")
 _ENW_TAG_RE = re.compile(r"^%(\S)(?: (.*))?$")
 _NE_TAG_RE = re.compile(r"^\{([^{}\n]{1,60})\}: ?(.*)$")
 _RW_TAG_RE = re.compile(r"^([A-Z][A-Z0-9]|PMID|PMCID|U1[0-5]) (.*)$")
@@ -710,7 +723,7 @@ def _parse_ris(lines: list[str], file_problems: list[Problem]) -> list[RawRecord
 
     for lineno, line in enumerate(lines, 1):
         m = _RIS_TAG_RE.match(line)
-        if m and m.group(1) in _RIS_MAP:
+        if m and (m.group(1) in _RIS_MAP or _RIS_STRICT_TAG_RE.match(line)):
             tag, val = m.group(1), m.group(2)
             if tag == "TY":
                 if current is not None:
@@ -864,12 +877,11 @@ class _XmlTooDeep(Exception):
 
 
 class _EndNoteXmlTarget:
-    """Streaming XMLParser target that collects EndNote XML paths without building an Element tree."""
+    """Streaming expat handlers that collect EndNote XML paths without building an element tree."""
 
     def __init__(self, start_line: int) -> None:
         self.builder = _RecordBuilder(start_line, _XML_MAP)
         self.depth = 0
-        self.cur_line = start_line
         self._path: list[str] = []
         self._buf_stack: list[list[str]] = []
         self._line_stack: list[int] = []
@@ -877,7 +889,8 @@ class _EndNoteXmlTarget:
         self._ref_type_line: int | None = None
         self._ref_type_name: str | None = None
 
-    def start(self, tag: str, attrib: dict[str, str]) -> None:
+    def start(self, tag: str, attrib: dict[str, str], line: int) -> None:
+        """``line``: the line of the file on which the start tag begins."""
         local = tag.rsplit("}", 1)[-1]
         self.depth += 1
         if self.depth > MAX_XML_DEPTH:
@@ -889,18 +902,16 @@ class _EndNoteXmlTarget:
         if self.depth > 1:
             self._path.append(local)
         self._buf_stack.append([])
-        self._line_stack.append(self.cur_line)
+        self._line_stack.append(line)
         if self.depth == 2 and local == "ref-type":
             name = (attrib.get("name") or "").strip()
             if name:
                 self._ref_type_name = name
-                self._ref_type_line = self.cur_line
+                self._ref_type_line = line
 
     def data(self, text: str) -> None:
         if self._buf_stack:
             self._buf_stack[-1].append(text)
-        if "\n" in text:
-            self.cur_line += text.count("\n")
 
     def end(self, tag: str) -> None:
         self.depth -= 1
@@ -921,6 +932,20 @@ class _EndNoteXmlTarget:
                 0, RawField(name="type", value=self._ref_type_name, line=self._ref_type_line or rec.line)
             )
         return rec
+
+
+def _parse_xml_record(chunk: str, rec_line: int) -> RawRecord:
+    target = _EndNoteXmlTarget(rec_line)
+    parser = expat.ParserCreate(namespace_separator="}")
+
+    def start(tag: str, attrib: dict[str, str]) -> None:
+        target.start(tag, attrib, rec_line + parser.CurrentLineNumber - 1)
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = target.end
+    parser.CharacterDataHandler = target.data
+    parser.Parse(chunk, True)
+    return target.close()
 
 
 def _parse_endnote_xml(text: str) -> list[RawRecord]:
@@ -950,16 +975,12 @@ def _parse_endnote_xml(text: str) -> list[RawRecord]:
         if _UNSAFE_XML_RE.search(chunk):
             records.append(RawRecord(line=rec_line, broken="unsafe_xml", broken_line=rec_line))
             continue
-        target = _EndNoteXmlTarget(rec_line)
-        parser = ET.XMLParser(target=target)
         try:
-            parser.feed(chunk)
-            records.append(parser.close())
+            records.append(_parse_xml_record(chunk, rec_line))
         except _XmlTooDeep:
             records.append(RawRecord(line=rec_line, broken="too_deep", broken_line=rec_line))
-        except ET.ParseError as exc:
-            err_offset = exc.position[0] if exc.position else 1
-            err_line = rec_line + max(0, err_offset - 1)
+        except expat.ExpatError as exc:
+            err_line = rec_line + max(0, exc.lineno - 1)
             records.append(RawRecord(line=rec_line, broken="syntax", broken_line=err_line))
     return records
 

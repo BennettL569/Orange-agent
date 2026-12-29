@@ -490,3 +490,11 @@ class TestSixFormatsAndIsolation:
         codes = {p.code for p in rec.problems}
         assert "field_shortened" in codes
         assert "authors_incomplete" in codes
+
+
+def test_identical_records_in_a_first_import_are_not_called_previously_imported() -> None:
+    record = "TY  - JOUR\nTI  - Constructed twice\nAU  - Example, Ada\nPY  - 2024\nER  -\n"
+    parsed = parse_file((record + "\n" + record).encode("utf-8"))
+    out = preview_json(parsed, convert_records(parsed), DuplicateIndex.from_items([]))
+    duplicate = out["items"][1]["duplicate"]
+    assert (duplicate["in"], duplicate["index"], duplicate["by"]) == ("file", 1, "title")

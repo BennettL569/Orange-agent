@@ -210,7 +210,7 @@ export function VerifyReferences({
               <ul className="mt-1 grid gap-1">
                 {unverifiedRows.map((item) => (
                   <li key={item.citekey} className="flex flex-wrap items-baseline gap-2">
-                    <span className="font-mono">{item.citekey}</span>
+                    <span className="min-w-0 break-all font-mono">{item.citekey}</span>
                     <Badge tone={VERIFY_TONE[item.outcome] ?? 'neutral'}>
                       {tryT(`references.verify.outcome.${item.outcome}`) ?? item.outcome}
                     </Badge>

@@ -20,7 +20,7 @@
   "references.import.problem.unknown_type": "无法识别文献类型“{value}”（将按普通文档导入）。",
   "references.import.problem.bad_doi": "已忽略格式无效的 DOI“{value}”。",
   "references.import.problem.url_ignored": "已忽略非普通 http/https 链接。",
-  "references.import.problem.same_title": "与文献库中 {citekey} 同名（年份或 DOI 不同）。",
+  "references.import.problem.same_title": "与文献库中 {citekey} 同名（年份、第一作者或 DOI 不同）。",
   "references.import.reason.syntax": "语法错误",
   "references.import.reason.unsafe_xml": "包含不允许的 XML 声明",
   "references.import.reason.too_deep": "XML 嵌套层级过深",

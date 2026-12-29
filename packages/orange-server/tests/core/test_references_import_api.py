@@ -177,3 +177,10 @@ def test_verify_route_and_client_header(api: Any, client: Any, ws_id: str, state
     assert api.post(f"{base}:verify", {"citekeys": []}).status_code == 422
     # > 100 citekeys refused (422)
     assert api.post(f"{base}:verify", {"citekeys": [f"k{i}" for i in range(101)]}).status_code == 422
+
+
+def test_non_ascii_bibtex_value_breaks_only_its_own_record(api: Any, ws_id: str) -> None:
+    bib = "@article{bad, title=é}\n@article{good, title={Constructed good}}\n"
+    resp = api.post(f"{_base(ws_id)}:import-preview", {"content_base64": _b64(bib)})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["counts"] == {"total": 2, "new": 1, "duplicate": 0, "invalid": 1}

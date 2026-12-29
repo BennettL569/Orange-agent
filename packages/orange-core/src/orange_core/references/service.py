@@ -580,12 +580,14 @@ class ReferenceService:
         """Import chosen entries from an exported reference list as unverified entries. No network is
         touched; the duplicate check runs again under the library lock."""
         self._writable()
-        parsed = parse_file(data)
-        if parsed.sha256 != str(sha256).strip().lower():
+        # before parsing: another content is "changed" even when it can no longer be read at all
+        actual = hashlib.sha256(data).hexdigest()
+        if actual != str(sha256).strip().lower():
             raise ImportChanged(
                 "the file content changed since preview",
-                details={"expected": sha256, "actual": parsed.sha256},
+                details={"expected": sha256, "actual": actual},
             )
+        parsed = parse_file(data)
         records = convert_records(parsed)
         selected: list[ImportRecord]
         if entries is None:

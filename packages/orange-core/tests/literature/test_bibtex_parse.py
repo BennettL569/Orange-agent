@@ -9,6 +9,8 @@ from orange_core.literature.bibtex import (
     split_bibtex_authors,
     unescape_latex,
 )
+from orange_core.references.import_parse import parse_file
+from orange_core.references.import_refs import convert_records
 
 
 class TestUnescapeLatex:
@@ -179,3 +181,70 @@ def test_repeated_references_to_a_long_macro_are_bounded() -> None:
     text = "@string{a={" + "x" * 99_000 + "}}\n@article{k, title={t}, " + fields + "}\n@article{ok, title={t}}\n"
     records = parse_bibtex(text)
     assert [r.broken for r in records] == ["too_long", None]
+
+
+@pytest.mark.parametrize(
+    ("bad", "broken"),
+    [
+        ("@article{bad, title=é}", "syntax"),
+        ("@article{bad, title={\\é}}", None),
+        ("@article{bad, title={x}, year=２０２４}", "syntax"),
+        ("@article{bad, title={x}, year=²}", "syntax"),
+    ],
+)
+def test_non_ascii_input_never_trips_an_assertion(bad: str, broken: str | None) -> None:
+    data = (bad + "\n@article{good, title={Constructed good}}\n").encode("utf-8")
+    records = convert_records(parse_file(data))
+    assert [r.key for r in parse_bibtex(data.decode("utf-8"))] == ["bad", "good"]
+    assert parse_bibtex(data.decode("utf-8"))[0].broken == broken
+    assert not records[1].invalid
+    if broken is None:
+        assert records[0].csl["title"] == "\\é"
+
+
+def test_entries_inside_a_closed_multi_line_comment_or_preamble_are_ignored() -> None:
+    text = (
+        "@comment{\n"
+        "@article{fake, title={Constructed comment-only entry}, year={2024}}\n"
+        "}\n"
+        "@article{real, title={Constructed real entry}, year={2025}}\n"
+    )
+    (rec,) = parse_bibtex(text)
+    assert (rec.key, rec.line) == ("real", 4)
+    assert len(parse_bibtex(text, max_entries=1)) == 1
+    preamble = "@preamble(\n@article{fake, title={x}}\n) @article{after, title={y}}\n@article{real, title={z}}\n"
+    assert [r.key for r in parse_bibtex(preamble)] == ["after", "real"]
+
+
+def test_an_unclosed_comment_does_not_hide_the_entries_after_it() -> None:
+    text = "@comment{\n@article{a, title={A}}\n@article{b, title={B}}\n"
+    assert [r.key for r in parse_bibtex(text)] == ["a", "b"]
+
+
+def test_a_string_inside_a_multi_line_comment_defines_nothing() -> None:
+    text = "@comment{\n@string{jx = {Hidden Journal}}\n}\n@article{a, title={A}, journal=jx}\n"
+    (rec,) = parse_bibtex(text)
+    assert rec.fields["journal"] == "jx"
+
+
+def test_many_never_closed_comments_stay_linear() -> None:
+    text = "@comment{\n" * 500_000 + "@article{a, title={A}}\n"
+    start = time.monotonic()
+    assert [r.key for r in parse_bibtex(text)] == ["a"]
+    assert time.monotonic() - start < 15.0
+
+
+@pytest.mark.parametrize(
+    ("latex", "plain"),
+    [
+        (r"\textit{In vivo} study", "In vivo study"),
+        (r"{\em old} style", "old style"),
+        (r"H\textsubscript{2}O", "H2O"),
+        (r"\textless{}i\textgreater{}", "<i>"),
+        (r"\textquotedblleft{}a\textquotedblright{} \textendash{} b", "“a” – b"),
+        (r"$\mathrm{H}_2$", "$H_2$"),
+        (r"\foo{a b}", r"\foo a b"),
+    ],
+)
+def test_formatting_commands_are_removed_and_their_text_kept(latex: str, plain: str) -> None:
+    assert unescape_latex(latex) == plain

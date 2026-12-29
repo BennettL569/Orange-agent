@@ -243,3 +243,44 @@ def test_verify_batches_privacy_issues_and_exit_codes(server: FakeServer, lang: 
 def test_history_reason_localization_for_import_and_verify(lang: str) -> None:
     assert "3" in t("cli.history.reason.references_imported", lang, value="3")
     assert "1" in t("cli.history.reason.references_verified", lang, value="1")
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_import_asks_before_adding_a_repeat_inside_the_file(
+    server: FakeServer, tmp_path: Path, lang: str
+) -> None:
+    sample = tmp_path / "twice.ris"
+    sample.write_text("TY  - JOUR\nTI  - Constructed sample\nER  -\n", encoding="utf-8")
+    repeat = {"in": "file", "citekey": None, "index": 1, "by": "title", "title": "Constructed sample #1"}
+    items = [_item(1), _item(2, "duplicate", duplicate=repeat)]
+    server.json("POST", server.wpath("/references:import-preview"), _preview(items))
+    imp = server.json(
+        "POST",
+        server.wpath("/references:import"),
+        {"format": "ris", "sha256": "a" * 64, "added": 1, "items": [{"index": 2, "outcome": "added"}]},
+    )
+    args = ["ref", "import", str(sample), "--lang", lang]
+
+    declined = run_cli([*args, "--entries", "2"], input="n\n")
+    assert declined.exit_code == 1, declined.output
+    assert imp.call_count == 0
+
+    both = run_cli([*args, "--entries", "1,2"], input="n\n")
+    assert t("cli.ref_import.confirm", lang, count=1) in both.output.replace("\n", " ")
+    assert imp.call_count == 0
+
+    done = run_cli([*args, "--entries", "2", "--yes"])
+    assert done.exit_code == 0, done.output
+    assert imp.call_count == 1 and _body(imp)["entries"] == [2]
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_superscript_digits_are_a_localized_bad_entries_error(
+    server: FakeServer, tmp_path: Path, lang: str
+) -> None:
+    sample = tmp_path / "s.ris"
+    sample.write_text("TY  - JOUR\nTI  - Constructed sample\nER  -\n", encoding="utf-8")
+    for spec in ("²", "1-²", "²-3"):
+        res = run_cli(["ref", "import", str(sample), "--entries", spec, "--lang", lang])
+        assert res.exit_code == 1, res.output
+        assert t("errors.cli.ref.import.bad_entries", lang, value=spec) in res.output.replace("\n", " ")

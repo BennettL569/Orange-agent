@@ -549,7 +549,7 @@ def _parse_entry_ranges(spec: str) -> list[int]:
             )
         if "-" in token:
             pieces = token.split("-")
-            if len(pieces) != 2 or not pieces[0].strip().isdigit() or not pieces[1].strip().isdigit():
+            if len(pieces) != 2 or not pieces[0].strip().isdecimal() or not pieces[1].strip().isdecimal():
                 raise CliError(
                     "cli.ref.import.bad_entries", f"invalid entry selection: {spec!r}", details={"value": spec}
                 )
@@ -563,7 +563,7 @@ def _parse_entry_ranges(spec: str) -> list[int]:
                     seen.add(num)
                     out.append(num)
         else:
-            if not token.isdigit():
+            if not token.isdecimal():
                 raise CliError(
                     "cli.ref.import.bad_entries", f"invalid entry selection: {spec!r}", details={"value": spec}
                 )
@@ -787,10 +787,20 @@ def ref_import(
         state.result(unreadable_result, show_none)
         raise typer.Exit(1)
 
-    if new_count > 0:
+    # Works that may be added: the new ones, and each group of repeats within the file (choosing only
+    # a later copy of a work still adds it).
+    addable = {r.get("index") for r in rows if r.get("status") == "new"}
+    addable |= {
+        dup.get("index")
+        for r in rows
+        if r.get("status") == "duplicate"
+        and isinstance(dup := r.get("duplicate"), dict)
+        and dup.get("in") == "file"
+    }
+    if addable:
         confirm(
             state,
-            msg("cli.ref_import.confirm", count=new_count),
+            msg("cli.ref_import.confirm", count=len(addable)),
             yes=yes,
             aborted_key="cli.ref_import.aborted",
         )

@@ -104,6 +104,11 @@ demo mode (preview also works on a read-only workspace). Imported entries always
   (`张三`, `张, 三`, `欧阳修`, `张三，李四`, organisations, transliterations with `·`) and truncation
   markers (`等`, `et al.`, `others` → `custom.orange.et_al`, rendered as ` and others` in BibTeX) are
   normalised. Volume, issue and pages come from the file and are not confirmed by verification.
+  In RIS, a line of the strict form `XX  - ` (two spaces) is always a tag: an unknown tag is ignored
+  together with its continuation lines. In BibTeX, a `@comment` or `@preamble` block that is closed
+  anywhere later is ignored as a whole (an unclosed one hides nothing), LaTeX formatting commands
+  (`\textit`, `\em`, `\textsubscript` …) are removed and their text kept, `\textless`, `\textgreater`,
+  the dash and quote commands become characters, and other unknown commands stay as text.
 * **Encodings.** UTF-8 (with or without BOM), UTF-16 LE/BE (with BOM, or detected from NUL alignment
   without BOM) and GB18030. A UTF-8 file with isolated damaged bytes stays UTF-8 (recording
   `encoding_damaged`) rather than silently decoding as GB18030 garbage. Lines split strictly on `\n`.
@@ -111,8 +116,9 @@ demo mode (preview also works on a read-only workspace). Imported entries always
   order: (1) any identifier alias (`doi`, `arxiv`, `pmid`, `openalex`, `dblp`, `openreview`); (2)
   `custom.orange.imported.fingerprint` (first 16 hex digits of SHA-256 over
   `[doi, arxiv, pmid, title_key, year, first_author_key]`, keeping re-imports idempotent even after
-  verification updates title or year); (3) `(title_key, year, first_author_key)` unless both sides have
-  differing DOIs. Same `title_key` with another year or DOI stays `new` with a `same_title` notice. The
+  verification updates title or year; compared with the library only, never
+  within the file); (3) `(title_key, year, first_author_key)` unless both sides have
+  differing DOIs. Same `title_key` with another year, first author or DOI stays `new` with a `same_title` notice. The
   duplicate check runs again under the library lock inside `Library.append_items` (one write, one
   `reference.imported` event; nothing added writes nothing and records no event).
 * **What is not stored.** Notes (`N1`, `%Z`, `{Notes}`, `NO`, `<notes>`, `note`/`annote`) and

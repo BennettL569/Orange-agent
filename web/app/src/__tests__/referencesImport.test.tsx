@@ -386,4 +386,23 @@ describe('importing reference lists and verifying entries', () => {
     expect(await screen.findByText(/3 references imported/)).toBeTruthy();
     expect(screen.getByText(/1 reference verified/)).toBeTruthy();
   });
+
+  it('lets a long unbroken title and citekey wrap in the library row', async () => {
+    const title = 'L'.repeat(2000);
+    const { user } = renderApp(wsPath('/references'));
+    const lib = await library();
+    await user.click(within(lib).getByRole('button', { name: 'Import a file…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Import a reference list' });
+    const input = within(dialog).getByLabelText('Exported reference file') as HTMLInputElement;
+    await user.upload(input, makeFile(`TY  - JOUR\nTI  - ${title}\nPY  - 2024\nER  -`));
+    await user.click(await within(dialog).findByRole('button', { name: 'Import 1 work' }));
+    await within(dialog).findByTestId('import-result');
+    await user.click(within(dialog).getAllByRole('button', { name: 'Close' }).at(-1) as HTMLElement);
+
+    const row = (await screen.findByText(title)).closest('li') as HTMLElement;
+    expect(row.getAttribute('data-testid')).toMatch(/^reference-/);
+    expect(row.className).toContain('min-w-0');
+    const citekey = row.getAttribute('data-testid')!.replace('reference-', '');
+    expect(within(row).getByText(citekey).className).toContain('break-all');
+  });
 });

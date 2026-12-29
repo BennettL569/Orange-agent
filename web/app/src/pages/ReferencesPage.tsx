@@ -393,9 +393,9 @@ function ReferenceRow({ ws, entry }: { ws: string; entry: ReferenceEntry }) {
   };
 
   return (
-    <li className="rounded-md border border-stone-200 px-3 py-2 text-sm dark:border-stone-700" data-testid={`reference-${entry.citekey}`}>
+    <li className="min-w-0 rounded-md border border-stone-200 px-3 py-2 text-sm dark:border-stone-700" data-testid={`reference-${entry.citekey}`}>
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-mono text-xs">{entry.citekey}</span>
+        <span className="min-w-0 break-all font-mono text-xs">{entry.citekey}</span>
         <StatusBadges entry={entry} />
       </div>
       <p className="mt-1 break-words font-medium">
