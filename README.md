@@ -36,8 +36,8 @@ Orange 是一个在你自己电脑上运行的学术研究助手，面向 CS/AI�
 
 ## 当前状态（v0.1.0）
 
-M0、M1a 节点 1 和 2，以及 M1b 的写作、引用与审稿，代码都已完成，演示模式能走完整个流程。**还没有用真实模型运行过**：
-研究点的质量、每个点的费用、写作与审稿的效果都还没有实测（规划 M0 的 P0-1、P1-4），请把结果当作草稿对待。
+M0、M1a 节点 1 和 2，以及 M1b 的写作、引用与审稿，代码都已完成，演示模式能走完整个流程。**真实模型只小规模试过研究点部分**：
+2026-12-27 用 3 个方向生成 23 个研究点，其中 11 个送了推理审查，没有一个通过；写作、审稿和引用检查的效果都还没有用真实模型实测，请把结果当作草稿对待。
 
 **Orange 不运行实验**——这是设计决定，不是缺口：
 你在自己的电脑或服务器上跑实验，用 `orange run import` 把结果导入证据账本，论文里的数字、图表都从账本引用。
@@ -54,11 +54,13 @@ M0、M1a 节点 1 和 2，以及 M1b 的写作、引用与审稿，代码都已�
 
 **期刊评估**
 - 15 个等级画像 + 3 个具体期刊 / 会议画像；选定后评审团模拟审稿做精细评估，每条结论附可审计的判断记录。
+- 自建期刊、会议或分级画像（例如「本校 A 类」）：网页表单填写，或从现有画像复制、从 OpenAlex 查询起步；每个数字可注明来源与核对日期。
 - 导入你手里的分级名单（JCR、中科院、SJR、Scopus、CSSCI 等 CSV），按需下载 CCF / DOAJ 公开名单（CCF 官网常拒绝自动下载，可以导入你在浏览器里保存的 PDF）；画像数据带有效期与来源。
 
 **文献与参考文献库**
 - 检索 OpenAlex、Crossref、arXiv、dblp、OpenReview、Europe PMC；DOI 交叉核验、撤稿检查、各 API 限流状态可见。
 - 参考文献库：按标识符添加并核验、无法核验的条目手动确认、从研究点带入文献；获取开放获取全文（去除隐藏文字）供智能体检索。
+- 导入知网、万方、EndNote、NoteExpress、Zotero 导出的文献列表：先预览再入库，核验或手动确认之前不能引用。
 
 **知识库与 Skill**
 - 知识库分层（项目 / 用户 / 内置，另有文献全文层），自动索引改动文件；关键词检索之外，配嵌入 / 重排模型后可按语义检索。
@@ -66,7 +68,8 @@ M0、M1a 节点 1 和 2，以及 M1b 的写作、引用与审稿，代码都已�
 
 **写作、引用与审稿**
 - 论文项目：大纲（你确认）→ 逐节写作 → 安全 LaTeX 编译（中英文模板）；账本数值 `\ov{}`、`lint-numbers`、引用闸门、AI 使用披露。
-- 投稿前自查：方法 + 引用两位审稿人读 PDF 可见文字，修改后再审；也可在本机审阅别人的稿件（默认只用本地模型，先去除隐藏文字）。
+- 引用支撑检查：逐句核对被引文献的原文（没有全文时用摘要）是否支持论文里的说法，并给出原文引文。
+- 投稿前自查：方法 + 引用两位审稿人读 PDF 可见文字，修改后再审；可选多模型审稿团 + 领域主席汇总（默认关闭）；也可在本机审阅别人的稿件（默认只用本地模型，先去除隐藏文字）。
 
 **实验数据（导入）、图表与复现包**
 - `orange run import` 导入在别处算好的结果（溯源、指标、日志），标记 for_paper / void；数据集登记 + SHA-256 清单。
@@ -94,12 +97,13 @@ M0、M1a 节点 1 和 2，以及 M1b 的写作、引用与审稿，代码都已�
 
 **已知未尽事项**：
 
-- 还没有真实模型的运行记录：研究点质量、费用基线、账本与服务商账单的核对、写作与审稿效果都待实测。
+- 真实模型只试过研究点的生成与审查（3 个方向，生成 23 个、审查 11 个）；写作、审稿团和引用支撑检查的效果待实测。
+- 文献导入只用手写样例测过，还没有真实的知网、万方、NoteExpress 导出文件。
 - 期刊等级评测集只有 CCF 部分（18 条）；OpenReview 部分（24 条）需要登录 OpenReview 才能收集。
 - 3 个具体期刊 / 会议画像的字段还没有经过人工核对；等级画像里的证据门槛是 Orange 的估计值。
 - NeurIPS 与 ICLR 的 OpenAlex 源 id 待确认。
 
-质量门槛：约 7,700 个自动化 Python 测试 + Web 测试；CI 覆盖 ubuntu 与 macOS；触及提示词 / 评分的 PR 都跑离线评测门槛；硬编码界面字符串检查与伪语言布局截图；真实模型评测由维护者在本机手动运行，不进 CI。
+质量门槛：约 9,200 个自动化 Python 测试 + Web 测试；CI 覆盖 ubuntu 与 macOS；触及提示词 / 评分的 PR 都跑离线评测门槛；硬编码界面字符串检查与伪语言布局截图；真实模型评测由维护者在本机手动运行，不进 CI。
 
 ## 安装
 
@@ -239,14 +243,16 @@ orange venue target add neurips --priority secondary
 | `orange point sync P0007` | 导入你对 `points/P0007-*/point.md` 的修改 |
 | `orange inbox [--all]` / `orange answer Q0003 [文本] [--option N]` | 查看并回答问题 |
 | `orange venue list [--kind tier\|venue] [--search]` / `show ID` | 期刊 / 等级画像 |
+| `orange venue profile new` / `edit` / `check` / `copy` / `delete` / `export` / `import` | 自建画像 |
 | `orange venue import 名单.csv --system … --edition …` / `rank 查询` / `download ccf\|doaj` / `facts 查询` / `data` | 导入分级名单（留在本机）、离线查等级、按需下载公开名单、OpenAlex 信息 |
 | `orange venue target add ID [--priority primary\|secondary\|fallback]` / `remove ID` / `list` | 管理项目的目标期刊 |
-| `orange ref list` / `show` / `add` / `from-point` / `confirm` / `remove` / `check-retractions` / `fetch` / `text` | 参考文献库：添加并核验、手动确认、撤稿复查、开放获取全文 |
+| `orange ref list` / `show` / `add` / `import 文件` / `verify` / `from-point` / `confirm` / `remove` / `check-retractions` / `fetch` / `text` | 参考文献库：添加并核验、导入文献列表、手动确认、撤稿复查、开放获取全文 |
 | `orange kb add 路径 [--scope project\|user]` / `list` / `status` / `refresh` | 知识库包与文件、索引状态、立即为改动文件建索引 |
 | `orange skill add 路径 [--scope project\|user]` / `list` / `override` / `diff` / `keep` / `check` / `confirm` | Skill：安装、覆盖内置 Skill、对比差异、确认脚本 |
 | `orange paper new` / `list` / `show` / `values` / `lint-numbers` / `cite-check` / `build` / `mark` | 论文项目：账本数值、数字检查、引用闸门、安全编译、状态管理 |
 | `orange paper write` / `outline` / `refs` / `accept-ref` / `dismiss-ref` / `progress` / `report` | 写作任务：大纲确认、逐节写作、推荐文献、进度与报告 |
-| `orange paper review` / `reviews` / `accept-review` / `review-external` / `pack` | 投稿前自查、审阅别人的稿件、导出写作包 |
+| `orange paper cite-support W1 [--estimate \| --show]` | 引用支撑检查：先看预计调用次数，再开始 |
+| `orange paper review [--panel]` / `reviews` / `accept-review` / `review-external` / `pack` | 投稿前自查、审阅别人的稿件、导出写作包 |
 | `orange lint-numbers W1` | 同 `orange paper lint-numbers`：找出不是来自证据账本的数字 |
 | `orange run import 结果文件夹` / `list` / `show` / `mark` | 导入在别处算好的实验结果，查看并标记 for_paper / void |
 | `orange data import` / `register` / `list` / `show` / `edit` / `rehash` / `remove` / `manifest` | 数据集登记（来源、许可、版本）与 SHA-256 清单 |
