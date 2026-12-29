@@ -1442,6 +1442,17 @@ export interface ReferenceFulltextFetchedData {
   [key: string]: unknown;
 }
 
+/** ``data`` of ``reference.imported``. */
+export interface ReferenceImportedData {
+  format?: string;
+  sha256?: string;
+  total?: number;
+  citekeys?: string[];
+  duplicates?: number;
+  invalid?: number;
+  [key: string]: unknown;
+}
+
 /** ``data`` of ``reference.removed``. */
 export interface ReferenceRemovedData {
   citekey: string;
@@ -1456,6 +1467,14 @@ export interface ReferenceRetractionsCheckedData {
   unretracted?: string[];
   unknown?: number;
   errors?: number;
+  [key: string]: unknown;
+}
+
+/** ``data`` of ``reference.verified``. */
+export interface ReferenceVerifiedData {
+  verified?: string[];
+  not_verified?: string[];
+  not_checked?: number;
   [key: string]: unknown;
 }
 
@@ -1676,8 +1695,10 @@ export interface EventDataByType {
   'reference.added': ReferenceAddedData;
   'reference.confirmed': ReferenceConfirmedData;
   'reference.fulltext_fetched': ReferenceFulltextFetchedData;
+  'reference.imported': ReferenceImportedData;
   'reference.removed': ReferenceRemovedData;
   'reference.retractions_checked': ReferenceRetractionsCheckedData;
+  'reference.verified': ReferenceVerifiedData;
   'report.generated': ReportGeneratedData;
   'run.imported': RunImportedData;
   'run.marked': RunMarkedData;
@@ -1762,8 +1783,10 @@ export const EVENT_TYPES = [
   'reference.added',
   'reference.confirmed',
   'reference.fulltext_fetched',
+  'reference.imported',
   'reference.removed',
   'reference.retractions_checked',
+  'reference.verified',
   'report.generated',
   'run.imported',
   'run.marked',

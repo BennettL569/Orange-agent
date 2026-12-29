@@ -54,6 +54,10 @@ def test_parse_reasons():
     assert parse_reasons("Orange snapshot: imported from my, project.orange.zip") == [
         {"kind": "imported", "subject": "my, project.orange.zip"}
     ]
+    assert parse_reasons("Orange snapshot: 3 references imported, 1 references verified") == [
+        {"kind": "references_imported", "value": "3"},
+        {"kind": "references_verified", "value": "1"},
+    ]
     assert parse_reasons("Fix a typo") == []
 
 
@@ -190,3 +194,30 @@ def test_a_queued_snapshot_waits_until_the_rollback_is_complete(git_ws, monkeypa
             ["git", "grep", "-q", "workspace.rolled_back", commit, "--", ".orange/events"], cwd=root
         )
         assert found.returncode == 0, commit
+
+
+def test_import_snapshot_and_rollback_restores_library(git_ws):
+    from orange_core.literature import Library
+    from orange_core.references.service import ReferenceService
+    from orange_core.snapshots import snapshot_reason
+
+    ws = git_ws
+    _add(ws, "Initial point before import")
+    assert snapshot(ws.root, "Orange snapshot: P0001 changed") == "committed"
+    before = list_snapshots(ws.root)[1][0]
+
+    ris = b"TY  - JOUR\nTI  - Constructed sample rollback\nAU  - Ada Example\nPY  - 2024\nER  -\n"
+    svc = ReferenceService(ws)
+    imp = svc.import_entries(ris, sha256=svc.import_preview(ris)["sha256"], entries=None, actor=USER)
+    assert imp["added"] == 1
+    ev = ws.events.read_all()[-1]
+    msg = snapshot_reason([ev])
+    assert msg == "Orange snapshot: 1 references imported"
+    assert snapshot(ws.root, msg) == "committed"
+
+    _, items, _ = list_snapshots(ws.root)
+    assert items[0].reasons == [{"kind": "references_imported", "value": "1"}]
+    assert len(Library.for_workspace(ws).list()) == 1
+
+    rollback(ws, before.short, actor=USER)
+    assert Library.for_workspace(ws).list() == []

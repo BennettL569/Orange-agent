@@ -186,6 +186,14 @@ def snapshot_reason(events: Iterable[Event]) -> str | None:
             data.get("newly_retracted") or data.get("unretracted")
         ):
             reasons.append("reference retraction status changed")
+        elif event.type == "reference.imported":
+            citekeys = data.get("citekeys")
+            if isinstance(citekeys, list) and citekeys:
+                reasons.append(f"{len(citekeys)} references imported")
+        elif event.type == "reference.verified":
+            verified = data.get("verified")
+            if isinstance(verified, list) and verified:
+                reasons.append(f"{len(verified)} references verified")
         elif event.type.startswith("dataset.") and event.subject:
             reasons.append(f"dataset {event.subject} {event.type.removeprefix('dataset.')}")
     if not reasons:

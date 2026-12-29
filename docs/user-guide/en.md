@@ -2529,6 +2529,9 @@ orange ref from-point P0007                     # the works a research point nam
 orange ref list --status unverified             # all | citable | unverified | retracted
 orange ref show vaswani2017attention
 orange ref confirm hopper1987handbook --note "Checked the printed edition"
+orange ref import refs.ris --dry-run            # preview an exported list (RIS, EndNote, NoteExpress, RefWorks, BibTeX)
+orange ref import refs.ris --entries 1-5,8      # import selected entries as unverified
+orange ref verify --unverified                  # verify unverified entries against the literature services
 orange ref check-retractions --paper W1         # ask again whether the cited works were retracted
 orange ref fetch vaswani2017attention           # open-access full text (several keys, or --all)
 orange ref text vaswani2017attention            # read the text Orange extracted
@@ -2548,6 +2551,25 @@ orange ref remove hopper1987handbook
   that refuted a point, the papers you gave (with the works a card draft found for a title or a PDF
   you gave, 8.2) — are added with `orange ref from-point` (up to 20 points) or, on the paper page, with
   "Add the works this paper's points name". Each is verified again.
+- **Importing exported reference lists** (`orange ref import FILE`, or "Import a file…" in the Library
+  section of the web **References** page). You can export your bibliography from **CNKI**, **Wanfang**,
+  **EndNote**, **NoteExpress** or **Zotero** in a structured export format — **RIS**, **EndNote**
+  (`%`-tagged or XML), **NoteExpress**, **RefWorks** or **BibTeX** — rather than a formatted citation
+  list such as GB/T 7714 (`[1] …[J]`), which Orange refuses and asks you to re-export in one of the
+  structured formats. Orange previews the file locally (nothing leaves your computer, even in demo mode;
+  personal notes and attachment paths are dropped and never stored) and imports the entries you choose
+  as **unverified** (not citable yet). Afterwards, run `orange ref verify --unverified` (or "Verify" in
+  the dialog / under the "Not verified" filter) to check them against the enabled literature services
+  (sending identifiers and, in the default privacy mode, title keywords), or confirm entries that no
+  international database covers (such as Chinese theses, standards or CNKI-only papers) by hand with
+  `orange ref confirm <citekey> --note "…"`.
+  To **undo** an import right after doing it, roll back to the previous snapshot in **Version history**
+  (note that rolling back reverts the whole project to that point, so do it right away; if you have done
+  other work since — or created the workspace without git, so there is no version history — remove
+  unwanted entries with `orange ref remove`).
+  **Tested with hand-written sample files only; no real export from CNKI, Wanfang or NoteExpress has
+  been tested yet.** NoteExpress labels follow the commonly seen form (no published description was
+  found); volume, issue and pages come from the imported file and are not confirmed by verification.
 - **Retractions.** Papers are retracted after you cite them. `orange ref check-retractions` asks
   Crossref and OpenAlex again, and Europe PMC for PubMed's retraction flag when `europepmc` is one of the
   project's sources (only the DOIs and PubMed ids are sent; a work any of them reports as retracted counts
@@ -2577,8 +2599,10 @@ orange ref remove hopper1987handbook
   into a writing package. The agents can search them (13). Downloads are refused in demo mode and when
   the project's literature access is off (`orange config set literature.external_search off`).
 - **Exit codes** for scripts: `ref add` exits 1 when the work could not be verified, `from-point` when a
-  work could not be verified, `check-retractions` when a checked work is retracted, and `fetch` when one
-  of the downloads failed (the others are still fetched). `--json` prints the server's answer.
+  work could not be verified, `import` when nothing could be imported because no record was readable,
+  `verify` when any work was not verified or could not be checked, `check-retractions` when a checked
+  work is retracted, and `fetch` when one of the downloads failed (the others are still fetched).
+  `--json` prints the server's answer.
 
 ## 16. Maintenance
 

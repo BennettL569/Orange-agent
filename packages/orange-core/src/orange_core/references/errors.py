@@ -15,6 +15,10 @@ __all__ = [
     "FulltextTooLarge",
     "FulltextUnreadable",
     "HostRefused",
+    "ImportChanged",
+    "ImportTooLarge",
+    "ImportTooMany",
+    "ImportUnreadable",
     "NoOpenAccess",
     "ReferenceAlreadyVerified",
     "ReferenceInputInvalid",
@@ -138,3 +142,28 @@ class FulltextDownloadFailed(ReferencesError):
 
     code = "references.download_failed"
     http_status = 502
+
+
+class ImportUnreadable(ValidationFailed):
+    """The imported file could not be read (``details.reason``: ``empty``, ``binary``,
+    ``unrecognised``, ``formatted_list``, ``unsafe_xml``, ``no_entries``, ``invalid_base64``)."""
+
+    code = "references.import_unreadable"
+
+
+class ImportTooLarge(ValidationFailed):
+    """The imported file exceeds the size limit (``details.limit_mb``)."""
+
+    code = "references.import_too_large"
+
+
+class ImportTooMany(ValidationFailed):
+    """The imported file has more entries than allowed (``details.limit``, ``details.count``)."""
+
+    code = "references.import_too_many"
+
+
+class ImportChanged(ConflictError):
+    """The file content changed between preview and import."""
+
+    code = "references.import_changed"

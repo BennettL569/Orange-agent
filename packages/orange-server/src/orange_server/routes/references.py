@@ -11,6 +11,14 @@
   unverified without a title → 422 ``references.title_required``;
 * ``POST …/references:from-points`` ``{points: [P…], keys?: [key]}`` → ``{items: [{key, title, points,
   outcome: added|already|not_verified|error, citekey?, issues?, error?}]}`` — verified works only;
+* ``POST …/references:import-preview`` ``{content_base64}`` → preview of an exported reference list
+  (RIS, EndNote tagged / XML, NoteExpress, RefWorks, BibTeX); no write, no network, works read-only and
+  in demo mode. Malformed base64 → 422 ``references.import_unreadable`` (``reason = invalid_base64``);
+* ``POST …/references:import`` ``{content_base64, sha256, entries?: [int] (≤ 2000)}`` → imports the
+  chosen entries as unverified (no network, allowed in demo mode); changed file → 409
+  ``references.import_changed``; unknown entry index → 422 ``references.invalid_input``;
+* ``POST …/references:verify`` ``{citekeys: [str] (1..100)}`` → verifies existing unverified entries
+  against the literature services in order (``{items, offline}``);
 * ``POST …/references:check-retractions`` ``{citekeys?, paper?, force?}`` → the re-check report
   (``checked``, ``skipped_fresh``, ``newly_retracted``, ``errors`` …; ``paper``: its cited entries);
 * ``GET …/references/{citekey}`` → the entry with its ``csl``; unknown → 404 ``literature.entry_not_found``;
@@ -47,14 +55,19 @@ from fastapi.concurrency import run_in_threadpool
 from orange_core.errors import OrangeError
 from orange_core.events import Actor
 from orange_core.literature.library import CITEKEY_RE
+from orange_core.references.errors import ImportUnreadable
+from orange_core.references.import_parse import MAX_IMPORT_ENTRIES
 from orange_core.references.retractions import RECHECK_AFTER
-from orange_core.references.service import MAX_POINT_KEYS, MAX_POINTS, ReferenceService
+from orange_core.references.service import MAX_POINT_KEYS, MAX_POINTS, MAX_VERIFY, ReferenceService
 from pydantic import BaseModel, Field
 
 from orange_server.routes import ActorDep, StateDep, WorkspaceDep, items
+from orange_server.routes.points import decode_base64
 from orange_server.state import AppState
 
 router = APIRouter(tags=["references"])
+
+MAX_IMPORT_BASE64_CHARS = 16 * 1024 * 1024
 
 LITERATURE_EXTRA = "references.literature"
 TRANSPORT_EXTRA = "references.http_transport"
@@ -165,6 +178,22 @@ class FetchFulltextRequest(BaseModel):
     refresh: bool = False
 
 
+class ImportPreviewRequest(BaseModel):
+    content_base64: str = Field(max_length=MAX_IMPORT_BASE64_CHARS)
+
+
+class ImportReferencesRequest(BaseModel):
+    content_base64: str = Field(max_length=MAX_IMPORT_BASE64_CHARS)
+    sha256: str = Field(min_length=1, max_length=128)
+    entries: list[int] | None = Field(default=None, max_length=MAX_IMPORT_ENTRIES)
+
+
+class VerifyReferencesRequest(BaseModel):
+    citekeys: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(
+        min_length=1, max_length=MAX_VERIFY
+    )
+
+
 # --- routes ----------------------------------------------------------------------------------
 
 
@@ -209,6 +238,38 @@ async def references_from_points(
 ) -> dict[str, Any]:
     async with reference_service(state, ow) as refs:
         return await refs.add_from_points(body.points, keys=body.keys, actor=actor)
+
+
+@router.post("/workspaces/{ws}/references:import-preview")
+async def preview_reference_import(
+    ow: WorkspaceDep, body: Annotated[ImportPreviewRequest, Body()]
+) -> dict[str, Any]:
+    def run() -> dict[str, Any]:
+        raw = decode_base64(body.content_base64, ImportUnreadable, "content_base64")
+        return ReferenceService(ow.workspace).import_preview(raw)
+
+    return await run_in_threadpool(run)
+
+
+@router.post("/workspaces/{ws}/references:import")
+async def import_references(
+    ow: WorkspaceDep, actor: ActorDep, body: Annotated[ImportReferencesRequest, Body()]
+) -> dict[str, Any]:
+    def run() -> dict[str, Any]:
+        raw = decode_base64(body.content_base64, ImportUnreadable, "content_base64")
+        return ReferenceService(ow.workspace).import_entries(
+            raw, sha256=body.sha256, entries=body.entries, actor=actor
+        )
+
+    return await run_in_threadpool(run)
+
+
+@router.post("/workspaces/{ws}/references:verify")
+async def verify_references(
+    state: StateDep, ow: WorkspaceDep, actor: ActorDep, body: Annotated[VerifyReferencesRequest, Body()]
+) -> dict[str, Any]:
+    async with reference_service(state, ow) as refs:
+        return await refs.verify_entries(body.citekeys, actor=actor)
 
 
 @router.post("/workspaces/{ws}/references:check-retractions")

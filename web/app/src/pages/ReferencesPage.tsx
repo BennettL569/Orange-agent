@@ -11,9 +11,11 @@ import {
   useReferences,
   useReferencesFromPoints,
   useRemoveReference,
+  useVerifyReferences,
 } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
-import { FromPointsResult, RetractionSummary } from '../components/ReferenceParts';
+import { ImportReferencesDialog } from '../components/ImportReferencesDialog';
+import { FromPointsResult, RetractionSummary, VerifyReferences, formatBibLocator } from '../components/ReferenceParts';
 import { useToast } from '../components/Toasts';
 import { Badge, Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, Section, TONE_CLASSES, detailValues, useErrorText } from '../components/ui';
 import { useT } from '../i18n/useT';
@@ -37,9 +39,15 @@ export function ReferencesPage() {
   const { ws = '' } = useParams();
   const { t } = useT();
   const [status, setStatus] = useState<ReferenceStatusFilter>('all');
+  const [importOpen, setImportOpen] = useState(false);
   const refs = useReferences(ws, status);
+  const { readOnly, hint } = useReadOnly(ws);
   usePageTitle(t('web.references.title'), ws);
   const counts = refs.data?.counts;
+  const unverifiedKeys =
+    status === 'unverified'
+      ? (refs.data?.items ?? []).filter((e) => !e.verified && e.retracted !== true).map((e) => e.citekey)
+      : [];
 
   return (
     <>
@@ -57,19 +65,31 @@ export function ReferencesPage() {
           title={t('web.references.library')}
           id="references-library"
           actions={
-            <label className="inline-flex items-center gap-2 text-sm">
-              <span className="whitespace-nowrap">{t('web.references.filter')}</span>
-              <select className="input w-auto py-1" value={status} onChange={(e) => setStatus(e.target.value as ReferenceStatusFilter)}>
-                {(['all', 'citable', 'unverified', 'retracted'] as const).map((s) => (
-                  <option key={s} value={s}>
-                    {t(`web.references.filter.${s}`)}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={readOnly}
+                title={readOnly ? hint : undefined}
+                onClick={() => setImportOpen(true)}
+              >
+                {t('web.ref_import.open')}
+              </button>
+              <label className="inline-flex items-center gap-2 text-sm">
+                <span className="whitespace-nowrap">{t('web.references.filter')}</span>
+                <select className="input w-auto py-1" value={status} onChange={(e) => setStatus(e.target.value as ReferenceStatusFilter)}>
+                  {(['all', 'citable', 'unverified', 'retracted'] as const).map((s) => (
+                    <option key={s} value={s}>
+                      {t(`web.references.filter.${s}`)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
           }
         >
           {counts && <p className="muted mb-3 text-xs" data-testid="references-counts">{t('web.references.counts', { ...counts })}</p>}
+          {status === 'unverified' && <VerifyReferences ws={ws} citekeys={unverifiedKeys} className="mb-3" />}
           {refs.isPending ? (
             <Loading />
           ) : refs.isError ? (
@@ -85,6 +105,7 @@ export function ReferencesPage() {
           )}
         </Section>
       </div>
+      {importOpen && <ImportReferencesDialog ws={ws} onClose={() => setImportOpen(false)} />}
     </>
   );
 }
@@ -174,7 +195,7 @@ function AddReferenceForm({ ws }: { ws: string }) {
         <div role="alert" className={`mt-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.danger}`} data-testid="add-reference-error">
           <p>{errorText(add.error)}</p>
           {issues.length > 0 && (
-            <ul className="mt-2 list-disc pl-5 text-xs">
+            <ul className="mt-2 list-disc break-words pl-5 text-xs">
               {issues.map((issue, i) => (
                 <li key={`${issue.code}-${i}`}>{issueText(issue)}</li>
               ))}
@@ -312,6 +333,7 @@ function ReferenceRow({ ws, entry }: { ws: string; entry: ReferenceEntry }) {
   const errorText = useErrorText();
   const issueText = useIssueText();
   const fetch = useFetchFulltext(ws);
+  const verify = useVerifyReferences(ws);
   const { readOnly, hint } = useReadOnly(ws);
   const [dialog, setDialog] = useState<'confirm' | 'remove' | 'read' | null>(null);
   const href = entry.doi
@@ -327,6 +349,33 @@ function ReferenceRow({ ws, entry }: { ws: string; entry: ReferenceEntry }) {
   // Orange does not fetch the full text of a retracted work (a text fetched earlier stays readable)
   const canFetch = entry.retracted !== true;
   const checked = entry.retraction_checked_at;
+  const authorText =
+    entry.authors.length > 0
+      ? entry.authors_incomplete
+        ? t('web.ref_import.authors_et_al', { authors: entry.authors.slice(0, 6).join(', ') })
+        : entry.authors.slice(0, 6).join(', ')
+      : '';
+  const locator = formatBibLocator(entry.volume, entry.issue, entry.pages);
+
+  const runVerify = () => {
+    if (readOnly) return;
+    verify.mutate([entry.citekey], {
+      onSuccess: (res) => {
+        const item = res.items[0];
+        if (!item) return;
+        if (item.outcome === 'verified') {
+          toast.push({ kind: 'success', message: t('web.ref_import.verify.row_verified', { citekey: entry.citekey }) });
+        } else {
+          const outcome =
+            item.outcome === 'not_verified'
+              ? t('web.ref_import.verify.outcome_not_verified')
+              : (tryT(`references.verify.outcome.${item.outcome}`) ?? item.outcome);
+          toast.push({ kind: 'error', message: t('web.ref_import.verify.row_failed', { citekey: entry.citekey, outcome }) });
+        }
+      },
+      onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
+    });
+  };
 
   const runFetch = (refresh: boolean) => {
     if (readOnly) return;
@@ -347,12 +396,12 @@ function ReferenceRow({ ws, entry }: { ws: string; entry: ReferenceEntry }) {
   };
 
   return (
-    <li className="rounded-md border border-stone-200 px-3 py-2 text-sm dark:border-stone-700" data-testid={`reference-${entry.citekey}`}>
+    <li className="min-w-0 rounded-md border border-stone-200 px-3 py-2 text-sm dark:border-stone-700" data-testid={`reference-${entry.citekey}`}>
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-mono text-xs">{entry.citekey}</span>
+        <span className="min-w-0 break-all font-mono text-xs">{entry.citekey}</span>
         <StatusBadges entry={entry} />
       </div>
-      <p className="mt-1 font-medium">
+      <p className="mt-1 break-words font-medium">
         {href ? (
           <a href={href} target="_blank" rel="noopener noreferrer">
             {entry.title}
@@ -361,8 +410,8 @@ function ReferenceRow({ ws, entry }: { ws: string; entry: ReferenceEntry }) {
           entry.title
         )}
       </p>
-      <p className="muted text-xs">{[entry.authors.slice(0, 6).join(', '), entry.venue, entry.year].filter(Boolean).join(' · ')}</p>
-      <p className="muted mt-1 text-xs">
+      <p className="muted break-words text-xs">{[authorText, entry.venue, entry.year, locator].filter(Boolean).join(' · ')}</p>
+      <p className="muted mt-1 break-words text-xs">
         {[
           entry.method ? t('web.references.method_line', { method: tryT(`web.references.method.${entry.method}`) ?? entry.method }) : null,
           entry.note ? t('web.references.note', { note: entry.note }) : null,
@@ -376,7 +425,7 @@ function ReferenceRow({ ws, entry }: { ws: string; entry: ReferenceEntry }) {
           .join(' · ')}
       </p>
       {entry.issues.filter((i) => i.blocking || i.code === 'expression_of_concern').length > 0 && (
-        <ul className="mt-1 list-disc pl-5 text-xs">
+        <ul className="mt-1 list-disc break-words pl-5 text-xs">
           {entry.issues
             .filter((i) => i.blocking || i.code === 'expression_of_concern')
             .map((issue, i) => (
@@ -386,9 +435,22 @@ function ReferenceRow({ ws, entry }: { ws: string; entry: ReferenceEntry }) {
       )}
       <div className="mt-2 flex flex-wrap gap-2">
         {canConfirm && (
-          <button type="button" className="btn btn-sm" onClick={() => setDialog('confirm')} disabled={readOnly} title={readOnly ? hint : undefined}>
-            {t('web.references.confirm.button')}
-          </button>
+          <>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={verify.isPending || readOnly}
+              title={readOnly ? hint : undefined}
+              aria-busy={verify.isPending}
+              aria-label={t('web.ref_import.verify.row_aria', { citekey: entry.citekey })}
+              onClick={runVerify}
+            >
+              {verify.isPending ? t('web.ref_import.verify.running') : t('web.ref_import.verify.row_button')}
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => setDialog('confirm')} disabled={readOnly} title={readOnly ? hint : undefined}>
+              {t('web.references.confirm.button')}
+            </button>
+          </>
         )}
         {canFetch && (
           <button
@@ -473,7 +535,7 @@ function ConfirmDialog({ ws, entry, onClose }: { ws: string; entry: ReferenceEnt
       }
     >
       <form id={`${id}-form`} onSubmit={submit}>
-        <p className="mb-3 text-sm">{t('web.references.confirm.intro', { title: entry.title })}</p>
+        <p className="mb-3 break-words text-sm">{t('web.references.confirm.intro', { title: entry.title })}</p>
         <Field label={t('web.references.confirm.note')} hint={t('web.references.confirm.note_hint')} htmlFor={`${id}-note`}>
           <textarea id={`${id}-note`} className="input w-full" rows={3} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />
         </Field>
@@ -526,7 +588,7 @@ function RemoveDialog({ ws, entry, onClose }: { ws: string; entry: ReferenceEntr
         </>
       }
     >
-      <p className="text-sm">{t('web.references.remove.intro', { title: entry.title })}</p>
+      <p className="break-words text-sm">{t('web.references.remove.intro', { title: entry.title })}</p>
       {remove.isError && (
         <p role="alert" className={`mt-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.danger}`}>
           {errorText(remove.error)}

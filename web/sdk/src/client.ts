@@ -19,11 +19,15 @@ import type {
   FetchFulltextRequest,
   FromPointsItem,
   FulltextText,
+  ImportReferencesRequest,
   ReferenceEntry,
   ReferenceFulltext,
+  ReferenceImportPreview,
+  ReferenceImportResult,
   ReferenceList,
   ReferenceStatusFilter,
   RetractionReport,
+  VerifyReferencesResult,
   ConfirmPointRequest,
   ImportPointsRequest,
   PointPatch,
@@ -655,6 +659,17 @@ export function createClient(options: ClientOptions = {}) {
       ),
     checkRetractions: (id: WorkspaceId, body: CheckRetractionsRequest = {}) =>
       request<RetractionReport>('POST', `${ws(id)}/references:check-retractions`, { body }),
+    /** Parse and preview an exported reference list (no write, no network; works read-only). */
+    previewReferenceImport: (id: WorkspaceId, content_base64: string) =>
+      request<ReferenceImportPreview>('POST', `${ws(id)}/references:import-preview`, {
+        body: { content_base64 },
+      }),
+    /** Import chosen entries from an exported reference list as unverified entries. */
+    importReferences: (id: WorkspaceId, body: ImportReferencesRequest) =>
+      request<ReferenceImportResult>('POST', `${ws(id)}/references:import`, { body }),
+    /** Verify existing unverified entries against the enabled literature services (at most 100). */
+    verifyReferences: (id: WorkspaceId, citekeys: string[]) =>
+      request<VerifyReferencesResult>('POST', `${ws(id)}/references:verify`, { body: { citekeys } }),
     confirmReference: (id: WorkspaceId, citekey: string, note: string, revision?: number) =>
       request<ReferenceEntry>('POST', `${ws(id)}/references/${seg(citekey)}/confirm`, {
         body: revision === undefined ? { note } : { note, revision },

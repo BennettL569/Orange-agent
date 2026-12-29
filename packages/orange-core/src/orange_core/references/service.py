@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import logging
 import re
 import shutil
@@ -28,12 +29,22 @@ from orange_core.errors import ReadOnlyWorkspace
 from orange_core.events import Actor, NewEvent
 from orange_core.literature.errors import (
     InvalidIdentifier,
+    LibraryConflict,
     LibraryEntryNotFound,
     LiteratureError,
     LookupUnsupported,
+    OfflineCacheMiss,
 )
 from orange_core.literature.identifiers import KeyScheme, make_key, normalize_arxiv_id, parse_identifier
-from orange_core.literature.library import CITEKEY_RE, Library, LibraryEntry, retraction_check_failed
+from orange_core.literature.library import (
+    CITEKEY_RE,
+    Library,
+    LibraryEntry,
+    citekey_base_parts,
+    csl_year,
+    retraction_check_failed,
+    unique_citekey,
+)
 from orange_core.literature.model import Author, Work, WorkIds
 from orange_core.literature.service import (
     IssueCode,
@@ -52,6 +63,7 @@ from orange_core.references.errors import (
     FulltextNotPdf,
     FulltextRetracted,
     FulltextUnreadable,
+    ImportChanged,
     NoOpenAccess,
     ReferenceAlreadyVerified,
     ReferenceInputInvalid,
@@ -73,6 +85,8 @@ from orange_core.references.fulltext import (
     parsed_document,
     remove_path,
 )
+from orange_core.references.import_parse import parse_file
+from orange_core.references.import_refs import DuplicateIndex, ImportRecord, convert_records, preview_json
 from orange_core.references.latex import latex_to_markdown
 from orange_core.references.points import canonical_key, entry_keys, point_work_keys, point_work_years
 from orange_core.references.retractions import (
@@ -93,6 +107,7 @@ __all__ = [
     "MAX_FULLTEXT_READ",
     "MAX_POINTS",
     "MAX_POINT_KEYS",
+    "MAX_VERIFY",
     "MIN_SOURCE_CHARS",
     "ReferenceService",
 ]
@@ -101,6 +116,7 @@ log = logging.getLogger(__name__)
 
 MAX_POINTS = 20
 MAX_POINT_KEYS = 100
+MAX_VERIFY = 100
 MAX_PDF_BYTES = 64 * 1024 * 1024
 MAX_EPRINT_BYTES = 50 * 1024 * 1024
 MIN_SOURCE_CHARS = 1000
@@ -543,6 +559,233 @@ class ReferenceService:
             openreview=value if scheme is KeyScheme.OPENREVIEW else None,
             year=year,
         )
+
+    # --- import & batch verification ----------------------------------------------------------
+    def import_preview(self, data: bytes) -> dict[str, Any]:
+        """Parse an exported reference list and preview what would be added (no write, no network; works
+        on a read-only workspace)."""
+        parsed = parse_file(data)
+        records = convert_records(parsed)
+        index = DuplicateIndex.from_items(e.csl for e in self.library.list())
+        return preview_json(parsed, records, index)
+
+    def import_entries(
+        self,
+        data: bytes,
+        *,
+        sha256: str,
+        entries: Sequence[int] | None,
+        actor: Actor,
+    ) -> dict[str, Any]:
+        """Import chosen entries from an exported reference list as unverified entries. No network is
+        touched; the duplicate check runs again under the library lock."""
+        self._writable()
+        # before parsing: another content is "changed" even when it can no longer be read at all
+        actual = hashlib.sha256(data).hexdigest()
+        if actual != str(sha256).strip().lower():
+            raise ImportChanged(
+                "the file content changed since preview",
+                details={"expected": sha256, "actual": actual},
+            )
+        parsed = parse_file(data)
+        records = convert_records(parsed)
+        selected: list[ImportRecord]
+        if entries is None:
+            selected = list(records)
+        else:
+            seen_idx: set[int] = set()
+            selected = []
+            for num in entries:
+                if isinstance(num, bool) or not isinstance(num, int) or num < 1 or num > len(records):
+                    raise ReferenceInputInvalid(
+                        f"unknown entry number {num!r}", details={"field": "entries", "value": num}
+                    )
+                if num not in seen_idx:
+                    seen_idx.add(num)
+                    selected.append(records[num - 1])
+
+        outcomes: list[dict[str, Any]] = []
+
+        def build(existing_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            dup_index = DuplicateIndex.from_items(existing_items)
+            taken = [str(item["id"]) for item in existing_items]
+            taken_lower = {k.casefold() for k in taken}
+            now = format_ts(utcnow())
+            to_add: list[dict[str, Any]] = []
+            for rec in selected:
+                if rec.invalid:
+                    outcomes.append({"index": rec.index, "outcome": "invalid"})
+                    continue
+                dup = dup_index.find_duplicate(rec)
+                if dup is not None:
+                    row: dict[str, Any] = {"index": rec.index, "outcome": "already"}
+                    if dup.citekey:
+                        row["citekey"] = dup.citekey
+                    outcomes.append(row)
+                    continue
+                citekey = _choose_import_citekey(rec, taken, taken_lower)
+                taken.append(citekey)
+                taken_lower.add(citekey.casefold())
+                orange_meta: dict[str, Any] = {
+                    "key": rec.ids.key(),
+                    "ids": rec.ids.model_dump(exclude_none=True),
+                    "verified": False,
+                    "verification": None,
+                    "retracted": None,
+                    "imported": {"format": parsed.format.value, "fingerprint": rec.fingerprint},
+                    "revision": 1,
+                    "added_at": now,
+                    "updated_at": now,
+                }
+                if rec.et_al:
+                    orange_meta["et_al"] = True
+                item = {"id": citekey, **rec.csl, "custom": {"orange": orange_meta}}
+                to_add.append(item)
+                dup_index.add_file_record(rec, citekey=citekey)
+                outcomes.append({"index": rec.index, "outcome": "added", "citekey": citekey})
+            return to_add
+
+        added_entries = self.library.append_items(build)
+        if added_entries:
+            self._record(
+                rev.REFERENCE_IMPORTED,
+                actor,
+                None,
+                {
+                    "format": parsed.format.value,
+                    "sha256": parsed.sha256,
+                    "total": len(outcomes),
+                    "citekeys": [e.citekey for e in added_entries],
+                    "duplicates": sum(1 for o in outcomes if o["outcome"] == "already"),
+                    "invalid": sum(1 for o in outcomes if o["outcome"] == "invalid"),
+                },
+            )
+        return {
+            "format": parsed.format.value,
+            "sha256": parsed.sha256,
+            "added": len(added_entries),
+            "items": outcomes,
+        }
+
+    async def verify_entries(self, citekeys: Sequence[str], *, actor: Actor) -> dict[str, Any]:
+        """Verify existing unverified library entries against the literature services, one after the
+        other in order (at most :data:`MAX_VERIFY`)."""
+        self._writable()
+        keys = list(dict.fromkeys(k.strip() for k in citekeys if isinstance(k, str) and k.strip()))
+        if not keys:
+            raise ReferenceInputInvalid("name at least one citekey", details={"field": "citekeys"})
+        if len(keys) > MAX_VERIFY:
+            raise TooManyReferences(
+                f"at most {MAX_VERIFY} references per request",
+                details={"limit": MAX_VERIFY, "field": "citekeys"},
+            )
+        offline = self.literature.settings.external_search == "off"
+        out: list[dict[str, Any]] = []
+        verified_keys: list[str] = []
+        not_verified_keys: list[str] = []
+        not_checked_count = 0
+
+        for ck in keys:
+            entry = self.library.get(ck)
+            if entry is None:
+                out.append({"citekey": ck, "outcome": "missing"})
+                continue
+            if entry.retracted is True:
+                out.append({"citekey": ck, "outcome": "retracted"})
+                continue
+            if entry.verified:
+                out.append({"citekey": ck, "outcome": "already"})
+                continue
+
+            work = entry.to_work()
+            ids = work.ids if work is not None else WorkIds()
+            has_other_id = bool(ids.doi or ids.arxiv or ids.dblp or ids.pmid)
+            authors = _author_display_names(entry.csl)
+            title = entry.title or None
+            year = entry.year
+
+            try:
+                if ids.openalex and not has_other_id and not ids.openreview:
+                    try:
+                        result = await self._verify_key(f"openalex:{ids.openalex}", title, year)
+                    except OfflineCacheMiss:
+                        result = VerificationResult(
+                            exists=False,
+                            verified=False,
+                            issues=[VerificationIssue(code=IssueCode.OFFLINE)],
+                        )
+                    if result is None:
+                        result = VerificationResult(
+                            exists=False,
+                            verified=False,
+                            issues=[
+                                VerificationIssue(
+                                    code=IssueCode.NOT_FOUND,
+                                    details={"identifier": f"openalex:{ids.openalex}"},
+                                )
+                            ],
+                        )
+                else:
+                    result = await self.literature.verify_reference(
+                        title=title,
+                        doi=ids.doi,
+                        arxiv=ids.arxiv,
+                        authors=authors or None,
+                        year=year,
+                        dblp=ids.dblp,
+                        pmid=ids.pmid,
+                        openreview=ids.openreview if not has_other_id else None,
+                    )
+
+                other = None
+                if result.work is not None:
+                    for alias in result.work.aliases():
+                        found = self.library.find(alias)
+                        if found is not None and found.citekey != entry.citekey:
+                            other = found
+                            break
+                if other is not None:
+                    out.append({"citekey": ck, "outcome": "duplicate", "duplicate_of": other.citekey})
+                    continue
+
+                issue_codes = [i.code.value for i in result.issues]
+                if result.verified and result.work is not None:
+                    self.library.update(
+                        entry.citekey,
+                        work=result.work,
+                        verification=result,
+                        keep_extra=True,
+                        expected_revision=entry.revision,
+                    )
+                    verified_keys.append(entry.citekey)
+                    row: dict[str, Any] = {"citekey": ck, "outcome": "verified"}
+                    if issue_codes:
+                        row["issues"] = issue_codes
+                    out.append(row)
+                elif result.work is None and any(
+                    i.code in (IssueCode.OFFLINE, IssueCode.SOURCE_ERROR) for i in result.issues
+                ):
+                    not_checked_count += 1
+                    out.append({"citekey": ck, "outcome": "not_checked", "issues": issue_codes})
+                else:
+                    self.library.set_verification(entry.citekey, result, expected_revision=entry.revision)
+                    not_verified_keys.append(entry.citekey)
+                    out.append({"citekey": ck, "outcome": "not_verified", "issues": issue_codes})
+            except (LiteratureError, LibraryConflict) as exc:
+                out.append({"citekey": ck, "outcome": "error", "error": exc.code})
+
+        if verified_keys or not_verified_keys:
+            self._record(
+                rev.REFERENCE_VERIFIED,
+                actor,
+                None,
+                {
+                    "verified": verified_keys,
+                    "not_verified": not_verified_keys,
+                    "not_checked": not_checked_count,
+                },
+            )
+        return {"items": out, "offline": offline}
 
     # --- manual confirmation and removal ------------------------------------------------------
     def confirm(
@@ -1011,3 +1254,42 @@ def _entry_ids(entry: LibraryEntry) -> dict[str, Any]:
     meta = custom.get("orange") if isinstance(custom, dict) else None
     ids = meta.get("ids") if isinstance(meta, dict) else None
     return dict(ids) if isinstance(ids, dict) else {}
+
+
+def _csl_authors(csl: dict[str, Any]) -> list[Author]:
+    out: list[Author] = []
+    for person in csl.get("author") or []:
+        if not isinstance(person, dict):
+            continue
+        if person.get("literal"):
+            out.append(Author(family=str(person["literal"])))
+        elif person.get("family") or person.get("given"):
+            out.append(Author(family=person.get("family"), given=person.get("given")))
+    return out
+
+
+def _author_display_names(csl: dict[str, Any]) -> list[str]:
+    return [a.display_name for a in _csl_authors(csl) if a.display_name]
+
+
+def _choose_import_citekey(rec: ImportRecord, taken: list[str], taken_lower: set[str]) -> str:
+    if (
+        rec.bib_key
+        and len(rec.bib_key) <= 200
+        and not rec.bib_key.endswith((".", ":"))
+        and CITEKEY_RE.match(rec.bib_key)
+        and rec.bib_key.casefold() not in taken_lower
+    ):
+        return rec.bib_key
+    authors = _csl_authors(rec.csl)
+    year = csl_year(rec.csl)
+    title = str(rec.csl.get("title") or "")
+    seed = rec.ids.key() or title
+    base = citekey_base_parts(authors, year, title, seed)
+    if not authors:
+        stem = "ref" + hashlib.sha1(title.encode("utf-8")).hexdigest()[:6]
+        base = stem + base.removeprefix("anon")
+    try:
+        return unique_citekey(base, taken)
+    except LibraryConflict:
+        return unique_citekey(f"{base}{rec.fingerprint[:8]}", taken)

@@ -88,7 +88,7 @@ M0、M1a 节点 1 和 2，以及 M1b 的写作、引用与审稿，代码都已�
 **尚未实现**（部分属 M2）：
 
 - 运行实验（设计决定，见上）；Docker / SSH 实验执行器、Snakemake 流水线、MLflow。
-- Elo 锦标赛式想法排序；Word（.docx）通道；Zotero 同步与 CNKI 导入。
+- Elo 锦标赛式想法排序；Word（.docx）通道；Zotero 同步。
 - Electron 桌面壳、交互式对话终端（TUI）、原生 Windows（请用 WSL2）；插件 API、ACP。
 - 公开发布的版本：还没有（从源码目录或版本文件安装，见「安装」）。
 

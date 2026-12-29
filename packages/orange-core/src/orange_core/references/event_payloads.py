@@ -13,8 +13,10 @@ __all__ = [
     "ReferenceAddedData",
     "ReferenceConfirmedData",
     "ReferenceFulltextFetchedData",
+    "ReferenceImportedData",
     "ReferenceRemovedData",
     "ReferenceRetractionsCheckedData",
+    "ReferenceVerifiedData",
 ]
 
 _CONFIG = ConfigDict(extra="allow", use_attribute_docstrings=True)
@@ -82,6 +84,29 @@ class ReferenceFulltextFetchedData(BaseModel):
     hidden_removed: dict[str, int] = Field(default_factory=dict)
 
 
+class ReferenceImportedData(BaseModel):
+    """``data`` of ``reference.imported``."""
+
+    model_config = _CONFIG
+
+    format: str = ""
+    sha256: str = ""
+    total: int = 0
+    citekeys: list[str] = Field(default_factory=list)
+    duplicates: int = 0
+    invalid: int = 0
+
+
+class ReferenceVerifiedData(BaseModel):
+    """``data`` of ``reference.verified``."""
+
+    model_config = _CONFIG
+
+    verified: list[str] = Field(default_factory=list)
+    not_verified: list[str] = Field(default_factory=list)
+    not_checked: int = 0
+
+
 def register_payloads() -> None:
     from orange_core.references import events as ev
 
@@ -90,3 +115,5 @@ def register_payloads() -> None:
     register_payload(ev.REFERENCE_REMOVED, ReferenceRemovedData)
     register_payload(ev.REFERENCE_RETRACTIONS_CHECKED, ReferenceRetractionsCheckedData)
     register_payload(ev.REFERENCE_FULLTEXT_FETCHED, ReferenceFulltextFetchedData)
+    register_payload(ev.REFERENCE_IMPORTED, ReferenceImportedData)
+    register_payload(ev.REFERENCE_VERIFIED, ReferenceVerifiedData)
