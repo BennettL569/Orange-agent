@@ -297,3 +297,70 @@ def test_drafts_and_suggested_ids(reg: VenueRegistry) -> None:
     assert copy["id"] == "venue/my-neurips" and "Based on venue/neurips" in copy["disclaimer"]["en"]
     saved = save(reg, copy).entry.profile
     assert saved.scope == built.scope and saved.field_provenance == built.field_provenance
+
+
+def test_a_rank_source_confirms_only_as_a_web_address(reg: VenueRegistry, tmp_path: Path) -> None:
+    ranked = {"tier": "A", "source": "https://example.org/list", "retrieved_at": "2026-12-01"}
+    profile = VenueProfile.model_validate(data(profile_version="1", systems={"school": ranked}))
+    assert "systems.school" not in own.unconfirmed_fields(profile)
+    worded = {**ranked, "source": "my own statement"}
+    profile = VenueProfile.model_validate(data(profile_version="1", systems={"school": worded}))
+    assert "systems.school" in own.unconfirmed_fields(profile)
+    result, dropped = own.import_text(
+        reg, "user", yaml.safe_dump(data(profile_version="1", systems={"school": worded})), today=TODAY
+    )
+    assert dropped == ["systems.school"]
+    assert result.entry.profile.systems["school"].source is None
+    assert "systems.school" in own.unconfirmed_fields(result.entry.profile)
+
+
+def test_a_file_name_that_differs_in_case_is_not_overwritten(reg: VenueRegistry) -> None:
+    root = folder(reg)
+    root.mkdir(parents=True)
+    (root / "Venue-Mine.yaml").write_text(yaml.safe_dump(data("venue/other", profile_version="1")), encoding="utf-8")
+    insensitive = (root / "venue-mine.yaml").exists()
+    for attempt in (
+        lambda: save(reg, data()),
+        lambda: own.save_file_text(
+            reg,
+            "workspace",
+            "venue-mine.yaml",
+            yaml.safe_dump(data(profile_version="1")),
+            expected_revision=None,
+            today=TODAY,
+        ),
+    ):
+        if insensitive:
+            with pytest.raises(ProfileConflict) as info:
+                attempt()
+            assert info.value.details["reason"] == "file_exists"
+    reg.reload()
+    assert reg.get("venue/other").name.en == "Mine"
+
+
+@pytest.mark.parametrize(
+    ("over", "field", "code"),
+    [
+        ("apc: {amount: .inf, currency: USD}", "apc.amount", "finite_number"),
+        ("weights: {N: .inf}", "weights.N", "finite_number"),
+        ("length: {pages: 0x" + "f" * 5000 + "}", "length.pages", "less_than_equal"),
+    ],
+)
+def test_impossible_numbers_are_field_errors(reg: VenueRegistry, over: str, field: str, code: str) -> None:
+    text = yaml.safe_dump(data(profile_version="1")) + over + "\n"
+    with pytest.raises(ProfileInvalid) as info:
+        own.import_text(reg, "user", text, today=TODAY)
+    assert (field, code) in {(e["field"], e["code"]) for e in info.value.details["errors"]}
+    with pytest.raises(ProfileInvalid):
+        own.save_file_text(reg, "user", "x.yaml", text, expected_revision=None, today=TODAY)
+    assert not list(folder(reg, "user").glob("*.yaml"))
+
+
+def test_a_wrong_tier_names_its_system() -> None:
+    result = own.check_profile(data(profile_version="1", systems={"ccf": {"tier": "Z"}}), today=TODAY)
+    assert [(e.field, e.code) for e in result.errors] == [("systems.ccf.tier", "invalid_tier")]
+
+
+def test_the_projects_lock_file_is_ignored_by_git(reg: VenueRegistry, tmp_path: Path) -> None:
+    save(reg, data())
+    assert ".orange/venues/.profiles.lock" in (tmp_path / "ws" / ".gitignore").read_text(encoding="utf-8")

@@ -15,11 +15,13 @@ import respx
 import yaml
 from fastapi.testclient import TestClient
 from orange_cli import sdk
+from orange_cli.main import app
 from orange_cli.render import _venue_notes
 from orange_cli.testing import BASE_URL, PORT, run_cli, write_server_json
 from orange_core.testing import FakeRuntime
 from orange_server.app import create_app
 from orange_server.settings import ServerSettings
+from typer.testing import CliRunner
 
 
 @pytest.fixture(autouse=True)
@@ -219,3 +221,134 @@ def test_point_matrix_names_the_own_profile_and_its_missing_sources() -> None:
     assert "The venue profile changed after this verdict was made." in notes
     old = {"venue_fit": [{k: v for k, v in fit.items() if not k.startswith(("profile", "unconfirmed"))}]}
     assert _venue_notes(old) == []
+    named = {"venue_fit": [fit | {"profile_name": "Grand Journal of Mine"}]}
+    notes = "\n".join(line.plain for line in _venue_notes(named))
+    assert "Profile: Grand Journal of Mine (venue/mine 2026.12.1; your profile: project)" in notes
+
+
+UNQUOTED = "t += '\\nfield_provenance:\\n  scope: {own_statement: true, retrieved_at: 2026-12-01}\\n'"
+
+
+def test_an_unquoted_date_is_saved(outside: Path, orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    editor(tmp_path, monkeypatch, FILL + "\n" + UNQUOTED)
+    result = as_json(["venue", "profile", "new", "venue/mine", "--name", "Mine"])
+    assert "scope" not in result["unconfirmed_fields"]
+    assert (orange_home / "venues" / "venue-mine.yaml").is_file()
+
+
+@pytest.mark.parametrize("how", ["crash", "abort"])
+def test_the_text_is_kept_on_every_way_out(
+    outside: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    from orange_cli.commands import common, venue_profiles
+
+    if how == "crash":
+        real = venue_profiles._call
+
+        def call(state: Any, method: str, path: str, **kw: Any) -> Any:
+            if method == "PUT":
+                raise RuntimeError("boom")
+            return real(state, method, path, **kw)
+
+        monkeypatch.setattr(venue_profiles, "_call", call)
+        editor(tmp_path, monkeypatch, FILL)
+    else:
+        monkeypatch.setattr(common, "is_interactive", lambda: True)
+        editor(tmp_path, monkeypatch, "t = t.replace('venue_type: journal', 'venue_type: nonsense')")
+    # the runner catches here: a crash must still have printed where the text is
+    args = ["venue", "profile", "new", "venue/mine", "--name", "Mine"]
+    result = CliRunner().invoke(app, args, input="")
+    assert result.exit_code != 0
+    kept = Path(result.stderr.rsplit("is kept in ", 1)[1].split()[0])
+    assert "venue/mine" in kept.read_text(encoding="utf-8")
+    kept.unlink()
+
+
+def test_repairing_a_broken_replacement(project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out(["venue", "profile", "new", "--from", "venue/neurips", "venue/neurips", "--no-edit", "--replace"])
+    path = project / ".orange" / "venues" / "venue-neurips.yaml"
+    good = path.read_text(encoding="utf-8")
+    path.write_text("id: [\n", encoding="utf-8")
+    editor(tmp_path, monkeypatch, f"t = {good!r}")
+    result = run_cli(["venue", "profile", "edit", "venue-neurips.yaml"])
+    assert result.exit_code == 1
+    Path(result.stderr.rsplit("is kept in ", 1)[1].split()[0]).unlink()
+    out(["venue", "profile", "edit", "venue-neurips.yaml", "--replace"])
+    assert path.read_text(encoding="utf-8") == good
+    from orange_cli.commands import common
+
+    path.write_text("id: [\n", encoding="utf-8")
+    monkeypatch.setattr(common, "is_interactive", lambda: True)
+    out(["venue", "profile", "edit", "venue-neurips.yaml"], input="y\n")
+    assert path.read_text(encoding="utf-8") == good
+
+
+def test_deleting_by_file_name_names_the_uses(project: Path, server: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    editor(tmp_path, monkeypatch, FILL)
+    out(["venue", "profile", "new", "venue/mine", "--name", "Mine"])
+    headers = {"Authorization": f"Bearer {server.app.state.orange.auth.token}", "X-Orange-Client": "cli"}
+    ws = server.get("/api/workspaces", headers=headers).json()
+    ws_id = (ws.get("items") if isinstance(ws, dict) else ws)[0]["id"]
+    target = {"venues": {"targets": [{"id": "venue/mine", "priority": "primary"}]}}
+    assert server.patch(f"/api/workspaces/{ws_id}/config", json=target, headers=headers).status_code == 200
+    text = out(["venue", "profile", "delete", "venue-mine.yaml", "--yes"])
+    assert "venue/mine" in text and "target" in text.lower()
+
+
+def test_list_keeps_builtin_problems_next_to_a_broken_own_file(
+    orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from orange_core.venues.loader import VenueRegistry
+
+    folder = orange_home / "venues"
+    folder.mkdir(parents=True)
+    (folder / "bad.yaml").write_text("id: [\n", encoding="utf-8")
+    real = VenueRegistry._check_builtin
+
+    def modified(self: Any, root: Path) -> Any:
+        report, verified, refused, notes = real(self, root)
+        return report, verified, refused, [*notes, f"{root / 'venues' / 'bad.yaml'}: built-in profile modified"]
+
+    monkeypatch.setattr(VenueRegistry, "_check_builtin", modified)
+    monkeypatch.chdir(tmp_path)
+    result = run_cli(["venue", "list"])
+    assert result.exit_code == 0, result.output
+    assert result.stderr.count("built-in profile modified") == 1
+    assert result.stderr.count("bad.yaml") == 2
+
+
+def test_a_date_at_the_end_of_time_lists(outside: Path, orange_home: Path) -> None:
+    folder = orange_home / "venues"
+    folder.mkdir(parents=True)
+    (folder / "x.yaml").write_text(
+        "id: venue/x\nkind: venue\nprofile_version: '1'\nname: X\nvenue_type: journal\ndiscipline: cs\n"
+        "default_confidence: low\nscope: {summary: S}\n"
+        "field_provenance: {scope: {own_statement: true, retrieved_at: 9999-01-01}}\n",
+        encoding="utf-8",
+    )
+    assert "venue/x" in out(["venue", "list"])
+
+
+def test_copy_of_the_original_and_a_bad_id(project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    editor(tmp_path, monkeypatch, FILL)
+    out(["venue", "profile", "new", "venue/neurips", "--name", "Mine", "--replace"])
+    copied = as_json(["venue", "profile", "copy", "venue/neurips", "venue/two", "--from-layer", "builtin"])
+    assert copied["profile"]["name"]["en"] != "Mine"
+    for args in (["copy", "venue/neurips", "my-neurips"], ["new", "my-neurips"]):
+        result = run_cli(["venue", "profile", *args])
+        assert result.exit_code == 1 and "venue/name" in result.output, result.output
+        assert "no API route" not in result.output
+
+
+def test_import_errors_are_in_the_users_language(
+    outside: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bad = tmp_path / "bad.yaml"
+    bad.write_text(
+        "id: venue/x\nkind: venue\nprofile_version: '1'\nname: X\nvenue_type: journal\ndiscipline: cs\n"
+        "default_confidence: low\nscope: {summary: S}\nissn: nope\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ORANGE_LOCALE", "zh-CN")
+    result = run_cli(["venue", "profile", "import", str(bad)])
+    assert result.exit_code == 1 and "不是 ISSN" in result.output, result.output

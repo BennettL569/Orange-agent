@@ -759,7 +759,8 @@ export interface paths {
         };
         /**
          * Get Profile File
-         * @description ``{yaml, revision, errors}`` of one file of an own layer.
+         * @description ``{yaml, revision, errors, usage}`` of one file of an own layer; ``usage`` is ``{id: usage}`` for
+         *     the ids it defines (empty for a file that cannot be read).
          */
         get: operations["get_profile_file_api_venues_profile_files__layer___name__get"];
         /**
@@ -3629,6 +3630,11 @@ export interface components {
              * @description Profile to copy
              */
             source_id?: string | null;
+            /**
+             * Source Layer
+             * @description Copy this layer's definition
+             */
+            source_layer?: ("builtin" | "user" | "workspace") | null;
             /** New Id */
             new_id?: string | null;
             /**

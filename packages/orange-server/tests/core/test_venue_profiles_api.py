@@ -31,10 +31,16 @@ def profile(pid: str = "venue/mine", **over: Any) -> dict[str, Any]:
     return out
 
 
-def create(api: Any, ws_id: str | None, pid: str = "venue/mine", layer: str = "workspace", **over: Any) -> Any:
-    return api.put(
-        f"{BASE}/{pid}", {"layer": layer, "workspace": ws_id, "profile": profile(pid, **over)}
-    )
+def create(
+    api: Any,
+    ws_id: str | None,
+    pid: str = "venue/mine",
+    layer: str = "workspace",
+    replace: bool = False,
+    **over: Any,
+) -> Any:
+    body = {"layer": layer, "workspace": ws_id, "profile": profile(pid, **over), "replace": replace}
+    return api.put(f"{BASE}/{pid}", body)
 
 
 def events(ow: Any, kind: str) -> list[Any]:
@@ -155,7 +161,7 @@ def test_delete_in_use_lists_every_use(api: Any, ws_id: str, ow: Any, err: Any) 
     assert kept.venue_fit[0].profile_name == "Mine" and kept.outdated_verdicts == []
     folder = next(d for d in (ow.root / "points").iterdir() if d.name.startswith(pid))
     view = (folder / "venue-fit.md").read_text(encoding="utf-8")
-    assert "venue/mine" in view and "Profile: venue/mine" in view
+    assert "Profile: Mine (venue/mine " in view
     assert api.patch(f"/api/workspaces/{ws_id}/config", {"venues": {"targets": []}}).status_code == 200
 
 
@@ -286,3 +292,136 @@ def test_copy_draft_saved_over_http(api: Any, ws_id: str) -> None:
     original = api.get(f"{BASE}/venue/neurips").json()["profile"]
     assert made.json()["profile"]["scope"] == original["scope"]
     assert made.json()["profile"]["field_provenance"] == original["field_provenance"]
+
+
+def test_a_date_at_the_end_of_time_breaks_nothing(api: Any, ws_id: str, ow: Any) -> None:
+    folder = ow.root / ".orange" / "venues"
+    folder.mkdir(parents=True, exist_ok=True)
+    far = {"own_statement": True, "retrieved_at": "9999-01-01"}
+    text = yaml.safe_dump(profile(profile_version="1", field_provenance={"scope": far}))
+    (folder / "venue-mine.yaml").write_text(text, encoding="utf-8")
+    listed = api.get(f"/api/workspaces/{ws_id}/venues")
+    assert listed.status_code == 200, listed.text
+    assert "venue/neurips" in listed.text
+    assert api.get(f"{BASE}/venue/mine", params={"workspace": ws_id}).status_code == 200
+    assert api.post(f"{BASE}/check", {"yaml": text}).status_code == 200
+
+
+def test_repairing_a_broken_replacement_needs_replace(api: Any, ws_id: str, ow: Any, err: Any) -> None:
+    assert create(api, ws_id, "venue/neurips", replace=True).status_code == 201
+    (ow.root / ".orange" / "venues" / "venue-neurips.yaml").write_text("id: [\n", encoding="utf-8")
+    url, query = "/api/venues/profile-files/workspace/venue-neurips.yaml", {"workspace": ws_id}
+    body = {
+        "yaml": yaml.safe_dump(profile("venue/neurips", profile_version="1")),
+        "expected_revision": api.get(url, params=query).json()["revision"],
+    }
+    refused = err(api.put(url, body, params=query), 409, "venues.profile_collision")
+    assert refused["details"]["layers"] == ["builtin"] and "reason" not in refused["details"]
+    assert api.put(url, body | {"replace": True}, params=query).status_code == 200
+    (ow.root / ".orange" / "venues" / "second.yaml").write_text("id: [\n", encoding="utf-8")
+    other = "/api/venues/profile-files/workspace/second.yaml"
+    body["expected_revision"] = api.get(other, params=query).json()["revision"]
+    refused = err(api.put(other, body, params=query), 409, "venues.profile_collision")
+    assert refused["details"]["reason"] == "same_folder"
+
+
+def test_deleting_a_file_sees_a_replaced_definition(
+    api: Any, ws_id: str, state: Any, tmp_path: Path, err: Any
+) -> None:
+    second = api.post("/api/workspaces", {"path": str(tmp_path / "second"), "init": True, "name": "Second"})
+    other = second.json()["id"]
+    assert create(api, None, layer="user").status_code == 201
+    target = {"targets": [{"id": "venue/mine", "priority": "primary"}]}
+    assert api.patch(f"/api/workspaces/{other}/config", {"venues": target}).status_code == 200
+    assert create(api, ws_id, replace=True).status_code == 201
+    url = "/api/venues/profile-files/user/venue-mine.yaml"
+    got = api.get(url, params={"workspace": ws_id}).json()
+    assert [t["target"] for t in got["usage"]["venue/mine"]["targets"]] == ["venue/mine"]
+    refused = err(api.delete(url, params={"workspace": ws_id}), 409, "venues.profile_in_use")
+    assert refused["details"]["id"] == "venue/mine" and list(refused["details"]["usages"]) == ["venue/mine"]
+    assert api.delete(url, params={"workspace": ws_id, "force": True}).status_code == 200
+
+
+def test_field_errors_of_writes_follow_the_locale(api: Any, ws_id: str) -> None:
+    bad = profile(issn="nope")
+    text = yaml.safe_dump(bad | {"profile_version": "1"})
+    calls = {
+        "save": lambda loc: api.put(
+            f"{BASE}/venue/mine", {"layer": "workspace", "workspace": ws_id, "profile": bad}, params={"locale": loc}
+        ),
+        "import": lambda loc: api.post(
+            f"{BASE}/import", {"yaml": text, "layer": "workspace", "workspace": ws_id}, params={"locale": loc}
+        ),
+        "file": lambda loc: api.put(
+            "/api/venues/profile-files/workspace/x.yaml", {"yaml": text}, params={"workspace": ws_id, "locale": loc}
+        ),
+    }
+    for name, call in calls.items():
+        zh = call("zh-CN").json()["error"]["details"]["errors"][0]
+        en = call("en").json()["error"]["details"]["errors"][0]
+        assert (zh["field"], zh["code"]) == ("issn", "invalid_issn"), name
+        assert "不是 ISSN" in zh["message"] and "not an ISSN" in en["message"], name
+
+
+def test_an_oversized_text_is_a_field_error(api: Any, ws_id: str, err: Any) -> None:
+    text = "#" * 300_000
+    for response in (
+        api.post(f"{BASE}/import", {"yaml": text, "layer": "workspace", "workspace": ws_id}),
+        api.put("/api/venues/profile-files/workspace/x.yaml", {"yaml": text}, params={"workspace": ws_id}),
+    ):
+        assert err(response, 422, "venues.profile_invalid")["details"]["errors"][0]["code"] == "file_too_large"
+
+
+def test_a_linked_file_of_the_user_layer_can_be_read_not_written(api: Any, ws_id: str, err: Any, tmp_path: Path) -> None:
+    target = tmp_path / "dotfiles.yaml"
+    target.write_text(yaml.safe_dump(profile(profile_version="1")), encoding="utf-8")
+    folder = orange_home() / "venues"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "x.yaml").symlink_to(target)
+    before = target.read_bytes()
+    shown = api.get(f"{BASE}/venue/mine")
+    assert shown.status_code == 200, shown.text
+    assert api.get("/api/venues/profile-files/user/x.yaml").status_code == 200
+    update = {"layer": "user", "profile": shown.json()["profile"], "expected_revision": shown.json()["revision"]}
+    update["profile"]["template"] = "x"
+    err(api.put(f"{BASE}/venue/mine", update), 422, "venues.profile_file_link")
+    assert target.read_bytes() == before
+
+
+def test_an_edit_before_the_first_look_is_noticed(api: Any, ws_id: str, ow: Any, state: Any) -> None:
+    assert create(api, ws_id).status_code == 201
+    pid = judged(ow, "venue/mine")
+    path = ow.root / ".orange" / "venues" / "venue-mine.yaml"
+    from orange_server.workspaces import _UNSET
+
+    ow._venue_signature = _UNSET  # as after a start: the files were read, but never checked
+    ow.venues.entry("venue/mine")
+    path.write_text(path.read_text(encoding="utf-8").replace("Things.", "Other."), encoding="utf-8")
+    assert ow.check_venue_files() is True
+    assert ow.points.get(pid).outdated_verdicts == ["venue/mine"]
+
+
+def test_a_failed_marking_is_tried_again(api: Any, ws_id: str, ow: Any, monkeypatch: Any) -> None:
+    assert create(api, ws_id).status_code == 201
+    pid = judged(ow, "venue/mine")
+    path = ow.root / ".orange" / "venues" / "venue-mine.yaml"
+    path.write_text(path.read_text(encoding="utf-8").replace("Things.", "Other."), encoding="utf-8")
+    real = ow.points.outdate_profile_verdicts
+
+    def fail_once(*args: Any, **kw: Any) -> Any:
+        monkeypatch.setattr(ow.points, "outdate_profile_verdicts", real)
+        raise OSError("disk")
+
+    monkeypatch.setattr(ow.points, "outdate_profile_verdicts", fail_once)
+    ow.check_venue_files()
+    assert ow.points.get(pid).outdated_verdicts == []
+    ow.check_venue_files()
+    assert ow.points.get(pid).outdated_verdicts == ["venue/mine"]
+
+
+def test_a_copy_of_the_replaced_original(api: Any, ws_id: str) -> None:
+    assert create(api, ws_id, "venue/neurips", replace=True).status_code == 201
+    ask = {"from": "copy", "source_id": "venue/neurips", "new_id": "venue/two", "workspace": ws_id}
+    assert api.post(f"{BASE}/draft", ask).json()["profile"]["name"]["en"] == "Mine"
+    original = api.post(f"{BASE}/draft", ask | {"source_layer": "builtin"}).json()["profile"]
+    assert original["name"]["en"] != "Mine"

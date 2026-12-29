@@ -287,6 +287,7 @@
   "venues.profile.own_disclaimer": "由用户编写：并非官方标准，未经 Orange 校准。",
   "venues.profile.based_on": "基于 {id} {version}。",
   "venues.profile.line": "画像：{id} {version}（你的画像：{layer}）",
+  "venues.profile.line_named": "画像：{name}（{id} {version}；你的画像：{layer}）",
   "venues.profile.layer.user": "用户",
   "venues.profile.layer.workspace": "项目",
   "venues.unconfirmed.fields": "未登记来源（未经确认）：{fields}",

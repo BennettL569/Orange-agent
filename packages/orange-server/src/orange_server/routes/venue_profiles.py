@@ -12,16 +12,25 @@ absolute path.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path as FsPath
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Path, Query, Response
 from orange_core.clock import utcnow
 from orange_core.errors import ValidationFailed
 from orange_core.venues import own
-from orange_core.venues.errors import ProfileConflict, ProfileInUse, VenuesOffline
+from orange_core.venues.errors import ProfileConflict, ProfileInUse, ProfileInvalid, VenuesOffline
 from orange_core.venues.events import record_profile_change
 from orange_core.venues.loader import ProfileEntry, VenueRegistry
-from orange_core.venues.reader import MAX_PROFILE_BYTES, ProfileReadError, field_error, strict_load
+from orange_core.venues.reader import (
+    MAX_PROFILE_BYTES,
+    FieldError,
+    ProfileReadError,
+    field_error,
+    strict_load,
+)
 from orange_core.venues.schema import expired_fields, field_expiry_dates
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -39,6 +48,8 @@ from orange_server.workspaces import OpenWorkspace
 
 router = APIRouter(tags=["venues"])
 log = logging.getLogger(__name__)
+#: hard cap on a YAML body; above the profile limit so that the core answers with a field error
+MAX_BODY_TEXT = 4 * MAX_PROFILE_BYTES
 
 OwnLayer = Literal["user", "workspace"]
 AnyLayer = Literal["builtin", "user", "workspace"]
@@ -74,6 +85,16 @@ def _locale(state: AppState, ow: OpenWorkspace | None, locale: str | None) -> st
     if locale:
         return locale
     return ow.workspace.config.locale.ui_locale if ow is not None else state.app_config.locale.ui_locale
+
+
+@contextmanager
+def _localized_errors(locale: str) -> Iterator[None]:
+    """The field errors of a refused write, with their messages in ``locale``."""
+    try:
+        yield
+    except ProfileInvalid as exc:
+        errors = errors_json([FieldError(**e) for e in exc.details.get("errors", [])], locale)
+        raise ProfileInvalid(exc.message, details={**exc.details, "errors": errors}) from None
 
 
 def _scope(state: AppState, ow: OpenWorkspace | None, layer: str) -> tuple[list[Any], list[dict[str, Any]]]:
@@ -151,8 +172,6 @@ def _detail(
     layer: str | None,
     locale: str | None,
 ) -> dict[str, Any]:
-    from pathlib import Path as FsPath
-
     entry = registry.entry(ref, layer)
     profile = entry.profile
     loc = _locale(state, ow, locale)
@@ -228,19 +247,20 @@ def put_profile(
 ) -> dict[str, Any]:
     """Create (no ``expected_revision``; 201) or update an own profile: the GET body plus ``changed``."""
     ref = f"{kind}/{slug}"
-    if body.profile.get("id") != ref:
-        raise own.invalid([field_error("id", "invalid_id")])
     ow = _open(state, body.workspace)
     _writable(ow, body.layer)
     registry = _registry(ow)
-    result = own.save_profile(
-        registry,
-        body.layer,
-        body.profile,
-        expected_revision=body.expected_revision,
-        replace=body.replace,
-        today=utcnow().date(),
-    )
+    with _localized_errors(_locale(state, ow, locale)):
+        if body.profile.get("id") != ref:
+            raise own.invalid([field_error("id", "invalid_id")])
+        result = own.save_profile(
+            registry,
+            body.layer,
+            body.profile,
+            expected_revision=body.expected_revision,
+            replace=body.replace,
+            today=utcnow().date(),
+        )
     if result.changed:
         _record(
             ow,
@@ -287,6 +307,18 @@ def delete_profile(
     return {"deleted": {"id": ref, "layer": layer, "file": result.file}, "usage": used}
 
 
+def _file_usage(
+    state: AppState, ow: OpenWorkspace | None, registry: VenueRegistry, layer: str, name: str
+) -> dict[str, dict[str, Any]]:
+    """``{id: usage}`` of every definition the file holds, also one another layer replaces here."""
+    ids = [
+        ref
+        for ref in registry.ids()
+        if any(e.layer == layer and FsPath(e.path).name == name for e in registry.layers_of(ref))
+    ]
+    return {ref: _usage(state, ow, registry, ref, layer) for ref in ids}
+
+
 def _in_use(used: dict[str, Any]) -> bool:
     return bool(used["targets"] or used["points"] or used["papers"])
 
@@ -310,7 +342,7 @@ def export_profile(
 
 class CheckProfileRequest(BaseModel):
     profile: dict[str, Any] | None = None
-    yaml: str | None = Field(default=None, max_length=MAX_PROFILE_BYTES)
+    yaml: str | None = Field(default=None, max_length=MAX_BODY_TEXT)
 
 
 @router.post("/venues/profiles/check")
@@ -350,7 +382,7 @@ def check_profile(
 
 
 class ImportProfileRequest(BaseModel):
-    yaml: str = Field(min_length=1, max_length=MAX_PROFILE_BYTES)
+    yaml: str = Field(min_length=1, max_length=MAX_BODY_TEXT)
     layer: OwnLayer
     workspace: str | None = None
     id: str | None = Field(default=None, max_length=80, description="Import under this id")
@@ -368,9 +400,10 @@ def import_profile(
     ow = _open(state, body.workspace)
     _writable(ow, body.layer)
     registry = _registry(ow)
-    result, dropped = own.import_text(
-        registry, body.layer, body.yaml, new_id=body.id, replace=body.replace, today=utcnow().date()
-    )
+    with _localized_errors(_locale(state, ow, locale)):
+        result, dropped = own.import_text(
+            registry, body.layer, body.yaml, new_id=body.id, replace=body.replace, today=utcnow().date()
+        )
     ref = result.ids[0]
     _record(
         ow,
@@ -395,6 +428,7 @@ class DraftProfileRequest(BaseModel):
     venue_type: Literal["conference", "journal"] = "journal"
     discipline: Literal["cs", "engineering", "science", "general"] = "general"
     source_id: str | None = Field(default=None, max_length=200, description="Profile to copy")
+    source_layer: AnyLayer | None = Field(default=None, description="Copy this layer's definition")
     new_id: str | None = Field(default=None, max_length=80)
     query: str | None = Field(default=None, max_length=300, description="ISSN or venue name")
     openalex_id: str | None = Field(default=None, max_length=100)
@@ -417,7 +451,7 @@ async def draft_profile(state: StateDep, body: Annotated[DraftProfileRequest, Bo
     elif body.source == "copy":
         if not body.source_id:
             raise ValidationFailed("a copy needs source_id", details={"fields": ["source_id"]})
-        entry = registry.entry(body.source_id)
+        entry = registry.entry(body.source_id, body.source_layer)
         kind = entry.profile.kind.value
         new_id = body.new_id or own.suggest_id(registry, kind, body.name or f"{entry.profile.slug} own")
         profile = own.draft_copy(entry, new_id)
@@ -464,7 +498,7 @@ async def _openalex_draft(
 
 
 class SaveFileRequest(BaseModel):
-    yaml: str = Field(max_length=MAX_PROFILE_BYTES)
+    yaml: str = Field(max_length=MAX_BODY_TEXT)
     expected_revision: str | None = None
     replace: bool = False
 
@@ -477,12 +511,19 @@ def get_profile_file(
     workspace: WorkspaceQuery = None,
     locale: LocaleQuery = None,
 ) -> dict[str, Any]:
-    """``{yaml, revision, errors}`` of one file of an own layer."""
+    """``{yaml, revision, errors, usage}`` of one file of an own layer; ``usage`` is ``{id: usage}`` for
+    the ids it defines (empty for a file that cannot be read)."""
     ow = _open(state, workspace)
     if layer == "workspace" and ow is None:
         raise ValidationFailed("the project layer needs a workspace", details={"fields": ["workspace"]})
-    text, revision, errors = own.read_file(_registry(ow), layer, name)
-    return {"yaml": text, "revision": revision, "errors": errors_json(errors, _locale(state, ow, locale))}
+    registry = _registry(ow)
+    text, revision, errors = own.read_file(registry, layer, name)
+    return {
+        "yaml": text,
+        "revision": revision,
+        "errors": errors_json(errors, _locale(state, ow, locale)),
+        "usage": _file_usage(state, ow, registry, layer, name),
+    }
 
 
 @router.put("/venues/profile-files/{layer}/{name}")
@@ -499,15 +540,16 @@ def put_profile_file(
     ow = _open(state, workspace)
     _writable(ow, layer)
     registry = _registry(ow)
-    result = own.save_file_text(
-        registry,
-        layer,
-        name,
-        body.yaml,
-        expected_revision=body.expected_revision,
-        replace=body.replace,
-        today=utcnow().date(),
-    )
+    with _localized_errors(_locale(state, ow, locale)):
+        result = own.save_file_text(
+            registry,
+            layer,
+            name,
+            body.yaml,
+            expected_revision=body.expected_revision,
+            replace=body.replace,
+            today=utcnow().date(),
+        )
     if result.changed:
         for ref in result.ids:
             _record(
@@ -547,15 +589,15 @@ def delete_profile_file(
     registry = _registry(ow)
     if expected_revision is not None and own.read_file(registry, layer, name)[1] != expected_revision:
         raise ProfileConflict("the file changed", details={"file": name})
-    used = {
-        e.profile.id: _usage(state, ow, registry, e.profile.id, layer)
-        for e in registry.entries()
-        if e.layer == layer and e.path.endswith(f"/{name}")
-    }
+    used = _file_usage(state, ow, registry, layer, name)
     if not force:
-        for ref, found in used.items():
-            if _in_use(found):
-                raise ProfileInUse(f"{ref} is in use", details={"id": ref, "usage": found})
+        busy = {ref: found for ref, found in used.items() if _in_use(found)}
+        if busy:
+            first = next(iter(busy))
+            raise ProfileInUse(
+                f"{', '.join(busy)}: in use",
+                details={"id": first, "usage": busy[first], "usages": busy},
+            )
     result = own.delete_file(registry, layer, name)
     for ref in result.ids:
         _record(

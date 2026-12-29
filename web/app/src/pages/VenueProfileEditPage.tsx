@@ -7,6 +7,7 @@ import {
   type OwnProfileLayer,
   type ProfileDraft,
   type ProfileFieldError,
+  type ProfileLayer,
   type WorkspaceId,
 } from '@orange/sdk';
 import { useProfilesChanged, useVenueProfile, useVenues } from '../api/hooks';
@@ -15,7 +16,9 @@ import { Dialog, ErrorState, Loading, PageHeader, Section, TONE_CLASSES, useErro
 import { useT } from '../i18n/useT';
 import { useClient } from '../services';
 import {
+  defaultExpiry,
   getPath,
+  repeatedRanks,
   list,
   obj,
   setPath,
@@ -44,6 +47,21 @@ interface Form {
   errors: ProfileFieldError[];
 }
 const FormContext = createContext<Form>(null as unknown as Form);
+
+/** The errors of a whole group (a list of rows, a set of boxes): the message and what describes the group. */
+function useGroupErrors(path: string) {
+  const { errors } = useContext(FormContext);
+  const mine = errorsAt(errors, path);
+  const id = `pf-${path}-error`;
+  return {
+    describedBy: mine.length ? id : undefined,
+    message: mine.length > 0 && (
+      <p id={id} className="mt-1 text-xs text-red-700 dark:text-red-300" data-testid={`error-${path}`}>
+        {mine.map((e) => e.message).join(' ')}
+      </p>
+    ),
+  };
+}
 
 /** Errors shown at the input of `path` (`name` belongs to the input of `name.en`). */
 const errorsAt = (errors: ProfileFieldError[], path: string) =>
@@ -169,8 +187,9 @@ function Tri({ path, label }: { path: string; label: ReactNode }) {
 function Checks({ path, label, options }: { path: string; label: string; options: [string, string][] }) {
   const { doc, set } = useContext(FormContext);
   const chosen = list(getPath(doc, path)) as string[];
+  const group = useGroupErrors(path);
   return (
-    <fieldset id={`pf-${path}`} tabIndex={-1}>
+    <fieldset id={`pf-${path}`} tabIndex={-1} aria-describedby={group.describedBy}>
       <legend className="label">{label}</legend>
       <div className="flex flex-wrap gap-x-4 gap-y-1">
         {options.map(([value, name]) => (
@@ -184,6 +203,7 @@ function Checks({ path, label, options }: { path: string; label: string; options
           </label>
         ))}
       </div>
+      {group.message}
     </fieldset>
   );
 }
@@ -201,8 +221,9 @@ function SourceFields({
   onChange: (entry: Obj | undefined) => void;
 }) {
   const { t } = useT();
-  const { errors } = useContext(FormContext);
+  const { doc, errors } = useContext(FormContext);
   const id = useId();
+  const fallback = entry && !entry.expires_at ? defaultExpiry(field, doc.venue_type, text(entry.retrieved_at)) : null;
   const path = `field_provenance.${field}`;
   const mine = errors.filter((e) => e.field === path || e.field.startsWith(`${path}.`));
   const kind = !entry ? 'none' : entry.own_statement ? 'own' : 'url';
@@ -242,6 +263,7 @@ function SourceFields({
             {t('web.venues.source.expires')}
             <input className="input" type="date" value={text(entry.expires_at)} onChange={(e) => onChange({ ...entry, expires_at: e.target.value })} />
           </label>
+          {fallback && <p className="muted text-xs sm:col-span-3">{t('web.venues.source.default_expiry', { date: fallback })}</p>}
         </div>
       )}
       {mine.length > 0 && (
@@ -275,8 +297,10 @@ function Rows({
   const { doc, set } = useContext(FormContext);
   const { t } = useT();
   const rows = list(getPath(doc, path));
+  const group = useGroupErrors(path);
   return (
-    <div className="grid gap-3" id={`pf-${path}`} tabIndex={-1}>
+    <div className="grid gap-3" id={`pf-${path}`} tabIndex={-1} role="group" aria-describedby={group.describedBy}>
+      {group.message}
       {rows.map((_, i) => (
         <div key={i} className="rounded-md border border-stone-200 p-3 dark:border-stone-700">
           {children(`${path}.${i}`, i)}
@@ -462,7 +486,7 @@ function Ranks() {
           <>
             <div className="grid gap-3 sm:grid-cols-3">
               {(['id', 'tier', 'edition'] as const).map((k) => (
-                <RankInput key={k} row={row} name={k} onChange={(v) => change(i, { [k]: v })} />
+                <RankInput key={k} row={row} index={i} name={k} onChange={(v) => change(i, { [k]: v })} />
               ))}
             </div>
             <SourceFields field={`systems.${row.id}`} title={row.id || t('web.venues.section.ranks')} entry={row.source} onChange={(source) => change(i, { source, inline: undefined })} />
@@ -473,10 +497,13 @@ function Ranks() {
   );
 }
 
-function RankInput({ row, name, onChange }: { row: SystemRow; name: 'id' | 'tier' | 'edition'; onChange: (v: string) => void }) {
+function RankInput({ row, index, name, onChange }: { row: SystemRow; index: number; name: 'id' | 'tier' | 'edition'; onChange: (v: string) => void }) {
   const { t } = useT();
+  const { errors } = useContext(FormContext);
+  // a repeated system has an error of its own row: rows with one id share every other path
+  const repeated = name === 'id' && errors.some((e) => e.field === `systems.#${index}`);
   return (
-    <Control path={`systems.${row.id}${name === 'id' ? '' : `.${name}`}`} label={t(`web.venues.field.system_${name}`)}>
+    <Control path={repeated ? `systems.#${index}` : `systems.${row.id}${name === 'id' ? '' : `.${name}`}`} label={t(`web.venues.field.system_${name}`)}>
       {(props) => <input {...props} className="input" value={row[name]} onChange={(e) => onChange(e.target.value)} />}
     </Control>
   );
@@ -528,6 +555,11 @@ function Editor({
     try {
       if (!/^(venue|tier)\/[a-z0-9-]+$/.test(id)) {
         setErrors([{ field: 'id', code: 'invalid_id', message: t('web.venues.bad_id') }]);
+        return;
+      }
+      const repeated = repeatedRanks(list(doc.systems) as SystemRow[]);
+      if (repeated.length) {
+        setErrors(repeated.map((i) => ({ field: `systems.#${i}`, code: 'system_twice', message: t('web.venues.duplicate_rank') })));
         return;
       }
       await client.saveVenueProfile(
@@ -786,19 +818,20 @@ export function VenueProfileNewPage() {
   const client = useClient();
   const [params] = useSearchParams();
   const copyOf = params.get('from');
+  const copyLayer = (params.get('layer') as ProfileLayer | null) ?? undefined;
   const [draft, setDraft] = useState<Obj | null>(null);
   const [failure, setFailure] = useState<unknown>(null);
   useEffect(() => {
     if (!copyOf) return;
     let live = true;
-    client.draftVenueProfile({ from: 'copy', source_id: copyOf, workspace: ws }).then(
+    client.draftVenueProfile({ from: 'copy', source_id: copyOf, source_layer: copyLayer, workspace: ws }).then(
       (answer) => live && answer.profile && setDraft(toForm(answer.profile)),
       (error: unknown) => live && setFailure(error),
     );
     return () => {
       live = false;
     };
-  }, [client, copyOf, ws]);
+  }, [client, copyOf, copyLayer, ws]);
   return (
     <>
       <PageHeader title={t('web.venues.new')} />
@@ -845,7 +878,7 @@ export function VenueProfileEditPage() {
       ) : loaded.layer === 'builtin' ? (
         <p className="text-sm">
           {t('web.venues.builtin_no_edit')}{' '}
-          <Link className="underline" to={`/w/${ws}/venues/new?from=${id}`}>
+          <Link className="underline" to={`/w/${ws}/venues/new?from=${id}&layer=builtin`}>
             {t('web.venues.copy')}
           </Link>
         </p>

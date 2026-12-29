@@ -552,7 +552,7 @@ export function createClient(options: ClientOptions = {}) {
       request<OwnProfileDetail>('POST', '/venues/profiles/import', { body, query: { locale } }),
     getProfileFile: (layer: OwnProfileLayer, name: string, query: { workspace?: WorkspaceId; locale?: string } = {}) =>
       request<ProfileFile>('GET', `/venues/profile-files/${layer}/${seg(name)}`, { query }),
-    saveProfileFile: (layer: OwnProfileLayer, name: string, body: { yaml: string; expected_revision?: string }, query: { workspace?: WorkspaceId; locale?: string } = {}) =>
+    saveProfileFile: (layer: OwnProfileLayer, name: string, body: { yaml: string; expected_revision?: string; replace?: boolean }, query: { workspace?: WorkspaceId; locale?: string } = {}) =>
       request<ProfileFile>('PUT', `/venues/profile-files/${layer}/${seg(name)}`, { body, query }),
     deleteProfileFile: (layer: OwnProfileLayer, name: string, query: { workspace?: WorkspaceId; force?: boolean } = {}) =>
       request<unknown>('DELETE', `/venues/profile-files/${layer}/${seg(name)}`, { query }),

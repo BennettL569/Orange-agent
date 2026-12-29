@@ -9,6 +9,7 @@ input value).
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Sequence
 from typing import Any
@@ -26,12 +27,15 @@ __all__ = [
     "field_error",
     "field_error_text",
     "field_errors",
+    "number_errors",
     "read_bytes",
     "strict_load",
 ]
 
 MAX_PROFILE_BYTES = 256 * 1024
 MAX_DEPTH = 20
+#: the largest integer of an own profile (a longer one cannot even be written out again)
+MAX_INTEGER = 10**9
 
 #: pydantic context values that are limits of the schema, never input
 _SAFE_PARAMS = ("ge", "gt", "le", "lt", "min_length", "max_length", "expected")
@@ -125,8 +129,29 @@ def field_errors(exc: ValidationError) -> list[FieldError]:
         limit = next((params[k] for k in ("ge", "gt", "le", "lt", "max_length", "min_length") if k in params), None)
         if limit is not None:
             params["limit"] = limit
-        out.append(field_error(".".join(_loc(loc)) or _RULE_FIELDS.get(code, ""), code, **params))
+        where = ".".join(_loc(loc)) or _RULE_FIELDS.get(code, "")
+        system = str((item.get("ctx") or {}).get("system", ""))
+        if code == "invalid_tier" and _SAFE_NAME.match(system):
+            where = f"systems.{system}.tier"
+        out.append(field_error(where, code, **params))
     return out
+
+
+def number_errors(value: Any, path: tuple[Any, ...] = ()) -> list[FieldError]:
+    """Infinite and huge numbers anywhere in a profile dumped in Python mode (JSON mode would turn an
+    infinite number into nothing)."""
+    if isinstance(value, dict):
+        items: Any = ((getattr(k, "value", k), v) for k, v in value.items())
+    elif isinstance(value, list):
+        items = enumerate(value)
+    else:
+        where = ".".join(_loc(path))
+        if isinstance(value, float) and not math.isfinite(value):
+            return [field_error(where, "finite_number")]
+        if isinstance(value, int) and abs(value) > MAX_INTEGER:
+            return [field_error(where, "less_than_equal", limit=MAX_INTEGER)]
+        return []
+    return [error for key, item in items for error in number_errors(item, (*path, key))]
 
 
 class _Refused(Exception):

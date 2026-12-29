@@ -195,10 +195,14 @@ DATA_GITIGNORE_LINES = ("data/raw/", "data/processed/", "data/.orange-staging-*/
 #: Reproduction packages (``orange repro export``) are derived from the workspace and can be exported again.
 REPRO_GITIGNORE_LINE = "results/repro/"
 
+#: The lock of the project's own venue profiles (``orange_core.venues.own``).
+PROFILES_LOCK_GITIGNORE_LINE = ".orange/venues/.profiles.lock"
+
 GITIGNORE_LINES = [
     "# Orange workspace (written by `orange init`)",
     ".orange-cache/",
     ".orange/events/.lock",
+    PROFILES_LOCK_GITIGNORE_LINE,
     "references/pdf/",
     "references/parsed/",
     "experiments/*/code/",

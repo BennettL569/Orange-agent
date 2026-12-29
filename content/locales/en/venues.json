@@ -287,6 +287,7 @@
   "venues.profile.own_disclaimer": "Written by the user: not an official standard and not calibrated by Orange.",
   "venues.profile.based_on": "Based on {id} {version}.",
   "venues.profile.line": "Profile: {id} {version} (your profile: {layer})",
+  "venues.profile.line_named": "Profile: {name} ({id} {version}; your profile: {layer})",
   "venues.profile.layer.user": "user",
   "venues.profile.layer.workspace": "project",
   "venues.unconfirmed.fields": "No source recorded (unconfirmed): {fields}",

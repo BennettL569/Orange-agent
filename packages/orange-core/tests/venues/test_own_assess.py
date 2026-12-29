@@ -123,7 +123,10 @@ async def test_verdict_names_the_own_profile() -> None:
     assert verdict.profile_digest == profile_digest(target)
     assert verdict.unconfirmed_fields == ["template"]
     assert any("template" in line for line in flag_lines(verdict, "en"))
-    assert profile_line(verdict, "en") == "Profile: venue/mine 2026.12.0 (your profile: project)"
+    assert profile_line(verdict, "en") == "Profile: Mine (venue/mine 2026.12.0; your profile: project)"
+    assert "Mine" in profile_line(verdict, "zh-CN")
+    nameless = verdict.model_copy(update={"profile_name": None})
+    assert profile_line(nameless, "en") == "Profile: venue/mine 2026.12.0 (your profile: project)"
     old = VenueVerdict.model_validate({"target_id": "venue/mine", "level": "meets", "profile_version": "1"})
     assert old.profile_layer is None and profile_line(old, "en") == "" and flag_lines(old, "en") == []
 

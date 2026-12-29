@@ -61,10 +61,19 @@ def list_venue_profiles(
     else:
         profiles = registry.list(kind)
     return {
-        "items": [profile_row(p) for p in profiles[:limit]],
+        "items": [profile_row(_shown(registry, p)) for p in profiles[:limit]],
         "total": len(profiles),
         "truncated": len(profiles) > limit,
     }
+
+
+def _shown(registry: Any, profile: Any) -> Any:
+    """An own profile is the user's or somebody else's text: the cleaned copy reaches the model."""
+    if registry.entry(profile.id).layer == "builtin":
+        return profile
+    from orange_core.venues.own import prompt_view
+
+    return prompt_view(profile)
 
 
 def get_venue_profile(

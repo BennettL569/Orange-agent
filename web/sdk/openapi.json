@@ -2693,7 +2693,7 @@
           "venues"
         ],
         "summary": "Get Profile File",
-        "description": "``{yaml, revision, errors}`` of one file of an own layer.",
+        "description": "``{yaml, revision, errors, usage}`` of one file of an own layer; ``usage`` is ``{id: usage}`` for\nthe ids it defines (empty for a file that cannot be read).",
         "operationId": "get_profile_file_api_venues_profile_files__layer___name__get",
         "parameters": [
           {
@@ -12284,7 +12284,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "maxLength": 262144
+                "maxLength": 1048576
               },
               {
                 "type": "null"
@@ -12684,6 +12684,23 @@
             ],
             "title": "Source Id",
             "description": "Profile to copy"
+          },
+          "source_layer": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "builtin",
+                  "user",
+                  "workspace"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Layer",
+            "description": "Copy this layer's definition"
           },
           "new_id": {
             "anyOf": [
@@ -13267,7 +13284,7 @@
         "properties": {
           "yaml": {
             "type": "string",
-            "maxLength": 262144,
+            "maxLength": 1048576,
             "minLength": 1,
             "title": "Yaml"
           },
@@ -14872,7 +14889,7 @@
         "properties": {
           "yaml": {
             "type": "string",
-            "maxLength": 262144,
+            "maxLength": 1048576,
             "title": "Yaml"
           },
           "expected_revision": {

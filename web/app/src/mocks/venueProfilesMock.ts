@@ -12,6 +12,8 @@ export interface MockOwnProfiles {
   /** Candidates of the next OpenAlex draft by name. */
   candidates: { openalex_id: string; name: string }[];
   fileText: string;
+  /** Layers holding the id of the broken file: saving it needs `replace`. */
+  fileCollision: string[] | null;
 }
 
 export const newOwnProfiles = (): MockOwnProfiles => ({
@@ -23,6 +25,7 @@ export const newOwnProfiles = (): MockOwnProfiles => ({
     { openalex_id: 'S2', name: 'Journal of Other Things' },
   ],
   fileText: 'id: [\n',
+  fileCollision: null,
 });
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -79,10 +82,11 @@ export function venueProfilesRoute(
   if (m) {
     const file = decodeURIComponent(m[2]!);
     const broken = (venues.broken ?? []).find((b) => b.file === file);
-    if (method === 'GET') return json({ yaml: own.fileText, revision: 'f1', errors: broken?.errors ?? [] });
+    if (method === 'GET') return json({ yaml: own.fileText, revision: 'f1', errors: broken?.errors ?? [], usage: {} });
     if (method === 'PUT') {
       const text = (body as { yaml: string }).yaml;
       if (text.includes('[')) return error(422, 'venues.profile_invalid', { errors: [{ field: '', code: 'yaml_syntax', message: 'The YAML cannot be read.' }] });
+      if (own.fileCollision && !(body as { replace?: boolean }).replace) return error(409, 'venues.profile_collision', { id: 'venue/neurips', layers: own.fileCollision });
       own.fileText = text;
     }
     venues.broken = (venues.broken ?? []).filter((b) => b.file !== file);

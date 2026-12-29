@@ -56,10 +56,16 @@ function Broken({ ws, file }: { ws: WorkspaceId; file: BrokenProfileFile }) {
       const got = await client.getProfileFile(file.layer, file.file, { workspace: ws, locale });
       setOpen({ text: got.yaml, revision: got.revision, errors: got.errors });
     });
-  const save = () =>
+  // the id is taken by another layer: the text stays, and the user may say "replace it"
+  const taken =
+    isApiError(failure) && failure.code === 'venues.profile_collision' && failure.details.reason !== 'same_folder'
+      ? (list(failure.details.layers) as string[])
+      : null;
+  const save = (replace = false) =>
     run(async () => {
       if (!open) return;
-      await client.saveProfileFile(file.layer, file.file, { yaml: open.text, expected_revision: open.revision }, { workspace: ws, locale });
+      const body = { yaml: open.text, expected_revision: open.revision, ...(replace ? { replace } : {}) };
+      await client.saveProfileFile(file.layer, file.file, body, { workspace: ws, locale });
       setOpen(null);
       await changed();
     });
@@ -94,7 +100,12 @@ function Broken({ ws, file }: { ws: WorkspaceId; file: BrokenProfileFile }) {
               <button type="button" className="btn" onClick={() => setOpen(null)}>
                 {t('common.cancel')}
               </button>
-              <button type="button" className="btn btn-primary" onClick={save}>
+              {taken && (
+                <button type="button" className="btn" onClick={() => save(true)}>
+                  {t('web.venues.collision.replace')}
+                </button>
+              )}
+              <button type="button" className="btn btn-primary" onClick={() => save()}>
                 {t('common.save')}
               </button>
             </>
@@ -107,6 +118,9 @@ function Broken({ ws, file }: { ws: WorkspaceId; file: BrokenProfileFile }) {
             </label>
             <textarea id={textId} className="input font-mono text-xs" rows={16} value={open.text} onChange={(e) => setOpen({ ...open, text: e.target.value })} />
             <Failure error={failure} />
+            {taken && (
+              <p>{t('web.venues.collision.body', { id: String(isApiError(failure) ? failure.details.id : ''), layers: taken.map((l) => label(`web.venues.layer.${l}`)).join(', ') })}</p>
+            )}
           </div>
         </Dialog>
       )}
@@ -268,6 +282,7 @@ export function VenuesPage() {
       {broken.length > 0 && (
         <div className={`mb-4 rounded-md border px-4 py-3 text-sm ${TONE_CLASSES.warning}`} data-testid="broken-files">
           <p className="font-medium">{t('web.venues.broken.heading', { count: broken.length })}</p>
+          <p className="mt-1">{t('web.venues.broken.fallback')}</p>
           <ul className="mt-2 grid gap-3">
             {broken.map((file) => (
               <Broken key={`${file.layer}/${file.file}`} ws={ws} file={file} />

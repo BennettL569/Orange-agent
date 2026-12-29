@@ -705,7 +705,7 @@ PDF 只在本机读取，不会访问 www.ccf.org.cn；用文件方式读取名�
 orange venue profile new --name "Journal of Things"   # 打开编辑器；可用 --from、--openalex 作为起点
 orange venue profile edit venue/journal-of-things
 orange venue profile check                            # 检查全部自建画像和损坏文件
-orange venue profile copy venue/neurips venue/my-neurips
+orange venue profile copy venue/neurips venue/my-neurips   # --from-layer builtin 可复制被替换的原画像
 orange venue profile export venue/journal-of-things -o mine.yaml
 orange venue profile import mine.yaml
 orange venue profile delete venue/journal-of-things
@@ -716,19 +716,22 @@ orange venue profile delete venue/journal-of-things
 不可用。全程不调用模型。
 
 **来源。** 每条规则或数字都可以注明一个网页，或标记为“本人陈述”，并记录核对日期和（可选的）过期日期。允许不写
-来源，但会显示为**无来源**，并把针对该画像的所有结论置信度降为低。即使来源齐全，置信度最高也只是中，不会是高：
+来源，但会显示为**无来源**，并把针对该画像的所有结论置信度降为低。手写 YAML 里某个等级的来源，只有是带日期的
+网址时才算数。不填过期日期时，来源在核对日期之后 6 个月（AI 政策）、12 个月（会议）或 24 个月（期刊）过期。即使来源齐全，置信度最高也只是中，不会是高：
 门槛是你自己的估计，未经校准。
 
 **文件位置。** “仅本项目”保存在 `<项目>/.orange/venues/`（随 `orange export` 和 git 一起走）；“所有项目”保存在
 `~/.orange/venues/`（不会随项目走）。可以手动编辑 YAML；读不出的文件会连同出错字段列出，不影响其他画像载入。
-用网页表单保存会删除 YAML 注释。
+在文件修好之前，如果有另一个同一 ID 的画像（例如内置画像），使用的是它。修复损坏的替换画像时会再次询问是否替换
+（`orange venue profile edit <文件名> --replace`）。用网页表单保存会删除 YAML 注释。
 
 **替换内置画像**需要明确确认（`--replace`）。之后使用你的版本；原画像仍可查看，删除你的版本后恢复使用。
 
-**分享。** 导出得到一个 YAML 文件。导入时会去掉对方的“本人陈述”：请核对这些字段并自行注明来源。
+**分享。** 导出得到一个 YAML 文件。导入时会去掉对方的“本人陈述”：请核对这些字段并自行注明来源。不是网址的等级“来源”同样会被去掉。
 
 **修改与删除。** 画像修改后，用旧版本作出的结论会标记为过时，直到重新评估该目标。删除正在使用的画像时，会先列出
-相关目标、研究点和论文；以往结论仍可查看。未打开的项目不会被检查。
+相关目标、研究点和论文；以往结论仍可查看，并保留画像名称。按文件名删除时，会列出文件中每个画像的使用情况；
+读不出的文件则无法检查。未打开的项目不会被检查。
 
 ## 6. 研究方向
 

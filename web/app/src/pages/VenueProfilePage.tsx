@@ -212,7 +212,7 @@ export function VenueProfilePage() {
                   </button>
                 </>
               ))}
-            <Link className="btn btn-sm" to={`/w/${ws}/venues/new?from=${id}`}>
+            <Link className="btn btn-sm" to={`/w/${ws}/venues/new?from=${id}&layer=${detail.layer}`}>
               {t('web.venues.copy')}
             </Link>
             <button type="button" className="btn btn-sm" onClick={exportFile}>

@@ -112,6 +112,19 @@ def _catalog(state: AppState) -> dict[str, Any]:
     return {"profiles": profiles, "targets": [], "problems": list(registry.problems), "broken": broken}
 
 
+def _other_problems(state: AppState, problems: list[str], broken: list[dict[str, Any]]) -> list[str]:
+    """The problems that are not about a file already listed as broken."""
+    if not broken:
+        return problems
+    registry = _local_registry(state)
+    listed = {
+        (root / str(b.get("file"))).resolve()
+        for b in broken
+        if (root := registry.layer_root(str(b.get("layer")))) is not None
+    }
+    return [p for p in problems if Path(p.split(": ", 1)[0]).resolve() not in listed]
+
+
 def _profiles(catalog: dict[str, Any]) -> list[dict[str, Any]]:
     raw = catalog.get("profiles")
     return [p for p in raw if isinstance(p, dict) and p.get("id")] if isinstance(raw, list) else []
@@ -390,7 +403,7 @@ def venue_list(
             state.text(msg("cli.venue.count", count=len(profiles)), style="dim")
             if state.workspace(required=False) is not None:
                 state.text(msg("cli.venue.list_hint"), style="dim")
-        for problem in [] if broken else problems:
+        for problem in _other_problems(state, problems, broken):
             state.note(msg("cli.venue.problem", problem=problem), style="yellow")
 
     state.result({"items": profiles, "targets": targets, "problems": problems, "broken": broken}, show)

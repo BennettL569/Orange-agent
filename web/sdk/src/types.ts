@@ -1314,6 +1314,8 @@ export interface DraftProfileBody {
   venue_type?: string;
   discipline?: string;
   source_id?: string;
+  /** Copy this layer's definition (else the one that applies). */
+  source_layer?: 'builtin' | 'user' | 'workspace';
   new_id?: string;
   query?: string;
   openalex_id?: string;
@@ -1345,6 +1347,8 @@ export interface ProfileFile {
   yaml: string;
   revision: string;
   errors: ProfileFieldError[];
+  /** Uses of every id the file defines (GET only; empty for a file that cannot be read). */
+  usage?: Record<string, ProfileUsage>;
 }
 
 export interface BrokenProfileFile {

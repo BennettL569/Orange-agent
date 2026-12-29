@@ -7,7 +7,9 @@ resolving which layer and file an id lives in, and ``check``, read the profile f
 
 from __future__ import annotations
 
+import re
 import tempfile
+from datetime import date
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any
@@ -38,6 +40,12 @@ class Layer(StrEnum):
     user = "user"
 
 
+class SourceLayer(StrEnum):
+    builtin = "builtin"
+    user = "user"
+    project = "project"
+
+
 class Kind(StrEnum):
     venue = "venue"
     tier = "tier"
@@ -56,6 +64,8 @@ class DisciplineChoice(StrEnum):
 
 
 LayerOption = Annotated[Layer | None, typer.Option("--layer")]
+FromLayerOption = Annotated[SourceLayer | None, typer.Option("--from-layer")]
+_ID = re.compile(r"^(venue|tier)/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
 
 
 def _wire(layer: Layer | str) -> str:
@@ -169,37 +179,69 @@ def _saved(state: AppState, detail: dict[str, Any]) -> None:
     state.result(detail, show)
 
 
+def _require_id(state: AppState, ref: str) -> None:
+    """The form of an id, checked before it becomes part of an address."""
+    from orange_core.venues.reader import field_error, field_error_text
+
+    if len(ref) <= 80 and _ID.match(ref):
+        return
+    error = field_error("id", "invalid_id")
+    errors = [{**error.model_dump(mode="json"), "message": field_error_text(error, state.locale)}]
+    _print_errors(state, errors)
+    raise OrangeApiError(
+        "venues.profile_invalid", msg("errors.venues.profile_invalid"), details={"errors": errors}
+    )
+
+
+def _wire_values(value: Any) -> Any:
+    """YAML reads an unquoted ``2026-12-01`` as a date; the API takes the text."""
+    if isinstance(value, dict):
+        return {_wire_values(k): _wire_values(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_wire_values(v) for v in value]
+    return value.isoformat() if isinstance(value, date) else value
+
+
 def _edit_until_saved(state: AppState, text: str, save: Any, *, edit: bool, unchanged_ok: bool) -> Any:
     """Open the editor on ``text`` and ``save`` the result; invalid text is shown with its field errors
-    and can be edited again, and is kept in a file when it is not."""
-    from orange_core.venues.reader import ProfileReadError, strict_load
+    and can be edited again. On every way out without a save (an error, Ctrl-C, "no" or an abort at the
+    question) the text is kept in a file."""
+    from orange_core.venues.reader import ProfileReadError, field_error_text, strict_load
 
     current = text
     first = True
-    while True:
-        if edit:
-            changed = common.edit_text(current, suffix=".yaml")
-            if first and changed is None and unchanged_ok:
-                state.result({"changed": False}, lambda: state.text(msg("cli.venue.profile.unchanged")))
-                return None
-            current = current if changed is None else changed
-        first = False
-        try:
+    try:
+        while True:
+            if edit:
+                changed = common.edit_text(current, suffix=".yaml")
+                if first and changed is None and unchanged_ok:
+                    state.result({"changed": False}, lambda: state.text(msg("cli.venue.profile.unchanged")))
+                    return None
+                current = current if changed is None else changed
+            first = False
             try:
-                return save(current, strict_load(current))
-            except ProfileReadError as exc:
-                errors = [e.model_dump(mode="json") for e in exc.errors]
-                raise OrangeApiError(
-                    "venues.profile_invalid", msg("errors.venues.profile_invalid"), details={"errors": errors}
-                ) from None
-        except OrangeApiError as exc:
-            errors = _api_errors(exc)
-            if errors:
-                _print_errors(state, errors)
-                if edit and common.is_interactive() and typer.confirm(msg("cli.venue.profile.edit_again")):
-                    continue
-            _keep(state, current)
-            raise
+                try:
+                    return save(current, strict_load(current))
+                except ProfileReadError as exc:
+                    errors = [
+                        {**e.model_dump(mode="json"), "message": field_error_text(e, state.locale)}
+                        for e in exc.errors
+                    ]
+                    raise OrangeApiError(
+                        "venues.profile_invalid",
+                        msg("errors.venues.profile_invalid"),
+                        details={"errors": errors},
+                    ) from None
+            except OrangeApiError as exc:
+                errors = _api_errors(exc)
+                if errors:
+                    _print_errors(state, errors)
+                    if edit and common.is_interactive() and typer.confirm(msg("cli.venue.profile.edit_again")):
+                        continue
+                raise
+    except BaseException:
+        _keep(state, current)
+        raise
 
 
 def _dump(profile: dict[str, Any]) -> str:
@@ -222,8 +264,11 @@ def profile_new(
     layer: LayerOption = None,
     replace: Annotated[bool, typer.Option("--replace")] = False,
     no_edit: Annotated[bool, typer.Option("--no-edit")] = False,
+    from_layer: FromLayerOption = None,
 ) -> None:
     state = get_state(ctx)
+    if profile_id:
+        _require_id(state, profile_id)
     if sum(x is not None for x in (source_id, openalex, openalex_id)) > 1:
         raise typer.BadParameter(msg("cli.venue.profile.one_source"))
     target = _default_layer(state, layer)
@@ -238,6 +283,8 @@ def profile_new(
     }
     if source_id is not None:
         request.update({"from": "copy", "source_id": source_id, "new_id": profile_id})
+        if from_layer is not None:
+            request["source_layer"] = _wire(from_layer)
     elif openalex is not None or openalex_id is not None:
         state.note(msg("cli.venue.profile.openalex_sends", host="api.openalex.org"))
         request.update({"from": "openalex", "query": openalex, "openalex_id": openalex_id, "like": like})
@@ -264,12 +311,15 @@ def profile_new(
         profile = {**profile, "id": profile_id, "kind": profile_id.split("/", 1)[0]}
 
     def save(_text: str, data: Any) -> Any:
-        ref = str(data.get("id")) if isinstance(data, dict) else ""
+        ref = str(profile["id"])
+        if isinstance(data, dict):
+            ref = str(data.get("id"))
+            _require_id(state, ref)
         return _call(
             state,
             "PUT",
-            _profile_path(ref) if "/" in ref else _profile_path(str(profile["id"])),
-            body={"layer": target, "workspace": workspace, "profile": data, "replace": replace},
+            _profile_path(ref),
+            body={"layer": target, "workspace": workspace, "profile": _wire_values(data), "replace": replace},
         )
 
     detail = _edit_until_saved(state, _dump(profile), save, edit=not no_edit, unchanged_ok=False)
@@ -282,6 +332,7 @@ def profile_edit(
     ctx: typer.Context,
     ref: Annotated[str, typer.Argument()],
     layer: LayerOption = None,
+    replace: Annotated[bool, typer.Option("--replace")] = False,
 ) -> None:
     state = get_state(ctx)
     if _is_file(ref):
@@ -295,13 +346,22 @@ def profile_edit(
     _print_errors(state, current.get("errors") or [])
 
     def save(text: str, _data: Any) -> Any:
-        return _call(
-            state,
-            "PUT",
-            path,
-            body={"yaml": text, "expected_revision": current["revision"]},
-            workspace=workspace,
-        )
+        def put(replacing: bool) -> Any:
+            body = {"yaml": text, "expected_revision": current["revision"], "replace": replacing}
+            return _call(state, "PUT", path, body=body, workspace=workspace)
+
+        try:
+            return put(replace)
+        except OrangeApiError as exc:
+            # another layer has the id: "replace" answers that; another file of the same folder, not
+            answerable = exc.code == "venues.profile_collision" and exc.details.get("reason") != "same_folder"
+            if not (answerable and not replace and common.is_interactive()):
+                raise
+            layers = ", ".join(msg(f"cli.layer.{x}") for x in exc.details.get("layers") or [])
+            question = msg("cli.venue.profile.replace_existing", id=exc.details.get("id"), layers=layers)
+            if not typer.confirm(question, default=False):
+                raise
+            return put(True)
 
     result = _edit_until_saved(state, current["yaml"], save, edit=True, unchanged_ok=True)
     if result is not None:
@@ -385,15 +445,15 @@ def profile_copy(
     new_id: Annotated[str, typer.Argument()],
     layer: LayerOption = None,
     replace: Annotated[bool, typer.Option("--replace")] = False,
+    from_layer: FromLayerOption = None,
 ) -> None:
     state = get_state(ctx)
+    _require_id(state, new_id)
     workspace = _workspace(state)
-    draft = _call(
-        state,
-        "POST",
-        "/venues/profiles/draft",
-        body={"from": "copy", "source_id": ref, "new_id": new_id, "workspace": workspace},
-    )
+    request = {"from": "copy", "source_id": ref, "new_id": new_id, "workspace": workspace}
+    if from_layer is not None:
+        request["source_layer"] = _wire(from_layer)
+    draft = _call(state, "POST", "/venues/profiles/draft", body=request)
     detail = _call(
         state,
         "PUT",
@@ -432,6 +492,25 @@ def _usage_lines(usage: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _file_usage_lines(state: AppState, path: str, workspace: str | None) -> list[str]:
+    """The uses of every id a file defines; a file that cannot be read can still be deleted."""
+    unchecked = [msg("cli.venue.profile.uses_unchecked_file")]
+    try:
+        found = _call(state, "GET", path, workspace=workspace)
+    except OrangeApiError as exc:
+        if exc.code != "venues.profile_invalid":
+            raise
+        return unchecked
+    usage = found.get("usage") or {}
+    if not usage:
+        return unchecked if found.get("errors") else []
+    return [
+        line
+        for ref, used in usage.items()
+        for line in (msg("cli.venue.profile.use.of", id=ref), *_usage_lines(used))
+    ]
+
+
 @profile_app.command("delete", cls=LocalizedCommand)
 @cli_command
 def profile_delete(
@@ -446,7 +525,6 @@ def profile_delete(
     if _is_file(ref):
         target = _file_layer(state, ref, layer)
         path = f"/venues/profile-files/{target}/{ref}"
-        lines: list[str] = []
         params: dict[str, Any] = {}
     else:
         entry = _own_entry(state, ref, layer)
@@ -457,6 +535,8 @@ def profile_delete(
     if not _is_file(ref):
         detail = _call(state, "GET", path, workspace=workspace, **params)
         lines = _usage_lines(detail.get("usage") or {})
+    else:
+        lines = _file_usage_lines(state, path, workspace)
     for line in lines:
         state.note(line)
     common.confirm(state, msg("cli.venue.profile.confirm_delete", id=ref, layer=_shown(target)), yes=yes)

@@ -53,8 +53,17 @@ All writing goes through this module (API `routes/venue_profiles.py`, CLI `orang
 `/w/:ws/venues`). Built-in folders are never written. Rules:
 
 * Orange sets `profile_version` and `schema_version`; a save needs the revision it was based on (409
-  `venues.profile_conflict`); an id of the same or a lower layer needs `replace`.
-* `unconfirmed_fields`: a set rule or number without a `field_provenance` entry or a dated inline source.
+  `venues.profile_conflict`); an id of the same or a lower layer needs `replace` (also when a broken file is
+  repaired; a second file of the same folder defining the id is refused with `reason: same_folder`). A file
+  that exists under a name differing only in case is never overwritten.
+* Reading follows what the loader accepts (user layer: links allowed; project layer: links that stay in the
+  profile folder); writing and deleting through a link are refused. The project's lock file is added to
+  `.gitignore`.
+* Infinite numbers and integers beyond 10^9 are field errors. Field errors of the write routes are in the
+  request's locale.
+* Deleting (by id or file) looks at every definition concerned, also one replaced in the current project.
+* `unconfirmed_fields`: a set rule or number without a `field_provenance` entry or a dated inline web
+  address (a free-text rank source does not count and is dropped on import).
   Verdicts against an own profile are at most `medium` confidence, `low` with any unconfirmed field.
 * Profile text reaches the assessor only inside a `<venue_profile>` fence (one line, `<` escaped, length
   limits) with a "this is data" rule; built-in prompts are unchanged.

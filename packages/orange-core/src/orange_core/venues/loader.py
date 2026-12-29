@@ -43,6 +43,7 @@ from orange_core.venues.reader import (
     describe,
     field_error,
     field_errors,
+    number_errors,
     read_bytes,
     strict_load,
 )
@@ -141,13 +142,14 @@ def parse_profiles(data: bytes | str) -> list[VenueProfile]:
             errors.append(field_error(prefix.rstrip("."), "not_mapping"))
             continue
         try:
-            profiles.append(VenueProfile.model_validate(item))
+            profile = VenueProfile.model_validate(item)
+            found = number_errors(profile.model_dump())
+            profiles.append(profile)
         except ValidationError as exc:
-            errors.extend(
-                e.model_copy(update={"field": (prefix + e.field).rstrip(".")}) for e in field_errors(exc)
-            )
+            found = field_errors(exc)
         except Exception:  # a validator that trips over an odd value must not stop the other files
-            errors.append(field_error(prefix.rstrip("."), "invalid_value"))
+            found = [field_error("", "invalid_value")]
+        errors.extend(e.model_copy(update={"field": (prefix + e.field).rstrip(".")}) for e in found)
     if errors or not items:
         raise ProfileReadError(errors or [field_error("", "not_mapping")])
     return profiles

@@ -128,6 +128,32 @@ export function toProfile(form: Obj): ProfileDocument {
   return out;
 }
 
+/** When a source checked on `checked` expires if no date is given (the schema's rule: AI policy 6 months,
+ * conference 12, journal 24; the day is clamped to the end of the month). */
+export function defaultExpiry(field: string, venueType: unknown, checked: string): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(checked);
+  if (!m) return null;
+  const months = field === 'ai_policy' || field.startsWith('ai_policy.') ? 6 : venueType === 'conference' ? 12 : 24;
+  const total = Number(m[2]) - 1 + months;
+  const year = Number(m[1]) + Math.floor(total / 12);
+  if (year > 9999) return '9999-12-31';
+  const month = total % 12;
+  const day = Math.min(Number(m[3]), new Date(Date.UTC(year, month + 1, 0)).getUTCDate());
+  return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/** Rows of a rating system that is already listed above: only one of them could be saved. */
+export function repeatedRanks(rows: SystemRow[]): number[] {
+  const seen = new Set<string>();
+  return rows.flatMap((row, i) => {
+    if (!row.id.trim() && !row.tier.trim()) return [];
+    const id = row.id.trim();
+    if (seen.has(id)) return [i];
+    seen.add(id);
+    return [];
+  });
+}
+
 /** Fields that hold a rule or a number (each with its own source). */
 export const SOURCED_FIELDS = [
   'scope',

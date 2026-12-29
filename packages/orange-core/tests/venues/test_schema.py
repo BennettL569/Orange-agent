@@ -408,3 +408,8 @@ def test_system_alias_keys_are_canonicalised():
     assert {k: v.tier for k, v in p.systems.items()} == {"cas2025": "1", "pku_core": "core"}
     with pytest.raises(ValidationError, match="listed twice"):
         VenueProfile.model_validate(base(systems={"cas": {"tier": "1"}, "cas2025": {"tier": "2"}}))
+
+
+def test_add_months_stops_at_the_last_date() -> None:
+    assert add_months(date(9999, 1, 1), 24) == date.max
+    assert add_months(date(9999, 12, 31), 6) == date.max

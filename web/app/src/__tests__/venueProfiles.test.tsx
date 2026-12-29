@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
-import { toForm, toProfile } from '../lib/profileForm';
+import { defaultExpiry, toForm, toProfile } from '../lib/profileForm';
 import { createMockBackend } from '../mocks/backend';
 import { renderApp, requestsTo, wsPath } from '../test/renderApp';
 
@@ -129,6 +129,70 @@ describe('own venue profiles', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.queryByTestId('broken-files')).toBeNull());
     expect(requestsTo(backend, 'PUT', /profile-files\/workspace\/bad\.yaml$/)[0]!.body).toEqual({ yaml: 'id: venue/fixed', expected_revision: 'f1' });
+  });
+
+  it('keeps the text of a repaired file and offers to replace the profile of the same id', async () => {
+    const backend = createMockBackend();
+    backend.state.venues.broken = [{ layer: 'workspace', file: 'bad.yaml', errors: [] }];
+    backend.state.ownProfiles.fileCollision = ['builtin'];
+    const { user } = renderApp(wsPath('/venues'), { backend });
+    expect((await screen.findByTestId('broken-files')).textContent).toContain('Until the file is repaired');
+    await user.click(within(screen.getByTestId('broken-bad.yaml')).getByRole('button', { name: 'Edit text' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Repair bad.yaml' });
+    const area = within(dialog).getByLabelText('File content (YAML)') as HTMLTextAreaElement;
+    await user.clear(area);
+    await user.type(area, 'id: venue/neurips');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    const replace = await within(dialog).findByRole('button', { name: 'Replace the existing profile' });
+    expect(dialog.textContent).toContain('venue/neurips already exists (Built-in)');
+    expect(area.value).toBe('id: venue/neurips');
+    await user.click(replace);
+    await waitFor(() => expect(screen.queryByTestId('broken-files')).toBeNull());
+    expect(requestsTo(backend, 'PUT', /profile-files\//).at(-1)!.body).toMatchObject({ yaml: 'id: venue/neurips', replace: true });
+  });
+
+  it('stops a second rank of one system instead of losing the first', async () => {
+    const backend = own({ systems: { ccf: { tier: 'A' } } });
+    const { user } = renderApp(wsPath('/venues/venue/mine/edit?layer=workspace'), { backend });
+    await user.click(await screen.findByRole('button', { name: 'Add a rank' }));
+    await user.type(screen.getAllByLabelText(/^Rating system/)[1]!, 'ccf');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByTestId('profile-errors');
+    expect(screen.getByTestId('error-systems.#1').textContent).toContain('already listed');
+    expect(requestsTo(backend, 'PUT', PROFILE)).toHaveLength(0);
+    expect(screen.getAllByLabelText(/^Rating system/)).toHaveLength(2);
+  });
+
+  it('shows errors at the tier they are about and at a whole group', async () => {
+    const backend = own({ systems: { ccf: { tier: 'Z' } } });
+    const { user } = renderApp(wsPath('/venues/venue/mine/edit?layer=workspace'), { backend });
+    await screen.findByLabelText('Template');
+    backend.state.ownProfiles.nextErrors = [
+      { field: 'systems.ccf.tier', code: 'invalid_tier', message: 'not a tier' },
+      { field: 'review_criteria', code: 'criteria_ids_twice', message: 'ids twice' },
+    ];
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByTestId('profile-errors');
+    expect(screen.getByTestId('error-systems.ccf.tier').textContent).toBe('not a tier');
+    expect(screen.getByTestId('error-review_criteria').textContent).toBe('ids twice');
+    expect(document.getElementById('pf-review_criteria')!.getAttribute('aria-describedby')).toBe('pf-review_criteria-error');
+  });
+
+  it('shows the date a source expires when none is given', async () => {
+    expect(defaultExpiry('ai_policy', 'journal', '2026-08-31')).toBe('2027-02-28');
+    expect(defaultExpiry('scope', 'conference', '2026-12-01')).toBe('2027-12-01');
+    expect(defaultExpiry('scope', 'journal', '9999-01-01')).toBe('9999-12-31');
+    const backend = own({ field_provenance: { scope: { own_statement: true, retrieved_at: '2026-12-01' } } });
+    renderApp(wsPath('/venues/venue/mine/edit?layer=workspace'), { backend });
+    expect(await screen.findByText('Default: 2028-12-01')).toBeTruthy();
+  });
+
+  it('copies the definition that is shown, not the one that applies', async () => {
+    const backend = own();
+    const { user } = renderApp(wsPath('/venues/venue/mine'), { backend });
+    await user.click(await screen.findByRole('link', { name: 'Copy' }));
+    await waitFor(() => expect(requestsTo(backend, 'POST', /profiles\/draft$/)).toHaveLength(1));
+    expect(requestsTo(backend, 'POST', /profiles\/draft$/)[0]!.body).toMatchObject({ source_id: 'venue/mine', source_layer: 'workspace' });
   });
 
   it('offers OpenAlex candidates in Chinese and says what is sent', async () => {

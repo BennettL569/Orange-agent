@@ -11,7 +11,7 @@ from typing import Any
 from orange_core.i18n import t
 from orange_core.shared_types import JudgmentRecord, VenueVerdict, VerdictLevel, VerdictScope
 
-__all__ = ["flag_lines", "profile_line", "rank_text", "record_lines", "similarity_line"]
+__all__ = ["flag_lines", "own_profile_line", "profile_line", "rank_text", "record_lines", "similarity_line"]
 
 #: Threshold gaps that make a ``borderline`` verdict stop there for want of experiment evidence
 #: (design §9): the hint is rendered from the code at display time, so older verdicts get it too.
@@ -64,15 +64,30 @@ def rank_text(ranks: Sequence[Any], locale: str) -> str:
 
 
 def profile_line(verdict: VenueVerdict, locale: str) -> str:
-    """"Profile: id version (your profile: …)" for a verdict made against an own profile, else ""."""
-    if verdict.profile_layer not in ("user", "workspace"):
-        return ""
-    return t(
-        "venues.profile.line",
+    """"Profile: name (id version; your profile: …)" for a verdict made against an own profile, else ""."""
+    return own_profile_line(
         locale,
         id=verdict.target_id,
-        version=verdict.profile_version or "",
-        layer=t(f"venues.profile.layer.{verdict.profile_layer}", locale),
+        version=verdict.profile_version,
+        layer=verdict.profile_layer,
+        name=verdict.profile_name,
+    )
+
+
+def own_profile_line(
+    locale: str | None, *, id: str, version: str | None, layer: str | None, name: str | None
+) -> str:
+    """:func:`profile_line` from the parts (the CLI holds verdicts as data); the name is what the profile
+    was called when the verdict was made, so it outlives the profile."""
+    if layer not in ("user", "workspace"):
+        return ""
+    return t(
+        "venues.profile.line_named" if name else "venues.profile.line",
+        locale,
+        id=id,
+        version=version or "",
+        name=name or "",
+        layer=t(f"venues.profile.layer.{layer}", locale),
     )
 
 

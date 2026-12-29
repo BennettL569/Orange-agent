@@ -17,6 +17,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 import os
 import re
 import tempfile
@@ -57,6 +58,7 @@ from orange_core.venues.reader import (
     field_error,
     field_error_text,
     field_errors,
+    number_errors,
     read_bytes,
     strict_load,
 )
@@ -93,10 +95,13 @@ __all__ = [
     "usage",
 ]
 
+log = logging.getLogger(__name__)
+
 LOCK_TIMEOUT_S = 10.0
 MAX_ID = 80
 _FILE_NAME = re.compile(r"^[^/\\\x00]{1,200}\.(yaml|yml)$")
 _LOCK_NAME = ".profiles.lock"
+_URL = re.compile(r"^https?://\S+$")
 
 
 # --------------------------------------------------------------------------------------------
@@ -129,9 +134,13 @@ def _set_sub_fields(value: Any) -> list[str]:
     return [n for n in type(value).model_fields if getattr(value, n) != getattr(defaults, n)]
 
 
+def _is_url(text: str | None) -> bool:
+    return bool(text) and _URL.match(str(text)) is not None
+
+
 def unconfirmed_fields(profile: VenueProfile) -> list[str]:
     """Fields holding a rule or a number that no source confirms (sorted): a field that is set is
-    confirmed by a ``field_provenance`` entry, by an inline source with a date (``systems.<id>``,
+    confirmed by a ``field_provenance`` entry, by an inline web address with a date (``systems.<id>``,
     ``ai_policy``), or — ``length``, ``evidence_bar``, ``weights``, ``apc`` — by an entry for every set
     sub-field."""
     entries = profile.field_provenance
@@ -153,7 +162,7 @@ def unconfirmed_fields(profile: VenueProfile) -> list[str]:
         out.append(name)
     for system_id, rank in profile.systems.items():
         key = f"systems.{system_id}"
-        if key not in entries and not (rank.source and rank.retrieved_at):
+        if key not in entries and not (_is_url(rank.source) and rank.retrieved_at):
             out.append(key)
     return sorted(out)
 
@@ -281,17 +290,19 @@ def check_profile(data: Any, *, today: date) -> CheckResult:
         return CheckResult(errors=[field_error("", "not_mapping")])
     try:
         profile = VenueProfile.model_validate(data)
+        numbers = number_errors(profile.model_dump())
+        if numbers:
+            return CheckResult(errors=numbers)
+        return CheckResult(
+            profile=profile,
+            errors=list(_limit_errors(profile.model_dump(mode="json", exclude_none=True))),
+            unconfirmed_fields=unconfirmed_fields(profile),
+            stale_fields=expired_fields(profile, today),
+        )
     except ValidationError as exc:
         return CheckResult(errors=field_errors(exc))
     except Exception:
         return CheckResult(errors=[field_error("", "invalid_value")])
-    errors = list(_limit_errors(profile.model_dump(mode="json", exclude_none=True)))
-    return CheckResult(
-        profile=profile,
-        errors=errors,
-        unconfirmed_fields=unconfirmed_fields(profile),
-        stale_fields=expired_fields(profile, today),
-    )
 
 
 def invalid(errors: Sequence[FieldError]) -> ProfileInvalid:
@@ -331,6 +342,19 @@ def _folder(registry: VenueRegistry, layer: str) -> Path:
     return root
 
 
+def _ignore_lock(project: Path) -> None:
+    """The lock file of a project's profile folder stays out of git."""
+    from orange_core.workspace import PROFILES_LOCK_GITIGNORE_LINE, ensure_gitignore_line
+
+    path = project / ".gitignore"
+    if path.is_symlink():
+        return
+    try:
+        ensure_gitignore_line(path, PROFILES_LOCK_GITIGNORE_LINE)
+    except (OSError, ValueError):
+        log.warning("cannot add the profile lock file to .gitignore of %s", project, exc_info=True)
+
+
 @contextmanager
 def _locked(root: Path) -> Iterator[None]:
     import filelock
@@ -341,6 +365,8 @@ def _locked(root: Path) -> Iterator[None]:
     path = root / _LOCK_NAME
     if path.is_symlink():  # taking the lock would open (and truncate) the link's target
         raise ProfileFileLink("the lock file is a link", details={"file": _LOCK_NAME})
+    if not path.exists() and root.parent.name == ".orange":
+        _ignore_lock(root.parent.parent)
     lock = filelock.FileLock(str(path), timeout=LOCK_TIMEOUT_S)
     try:
         lock.acquire()
@@ -367,8 +393,28 @@ def _listed(root: Path, name: str) -> Path | None:
         return None
 
 
+def _refuse_other_case(path: Path) -> None:
+    """``path`` is not listed under this name, yet exists: on a case-insensitive disk it is another
+    file (``Venue-Mine.yaml``), which writing would replace."""
+    if os.path.lexists(path):
+        raise ProfileConflict(
+            "a file of this name already exists", details={"file": path.name, "reason": "file_exists"}
+        )
+
+
 def _existing_bytes(path: Path) -> bytes:
     _refuse_link(path)
+    try:
+        return read_bytes(path)
+    except ProfileReadError as exc:
+        raise invalid(exc.errors) from None
+
+
+def _readable_bytes(registry: VenueRegistry, layer: str, path: Path) -> bytes:
+    """What the loader accepts: links in the user layer, in a project only links that stay inside its
+    profile folder. Writing and deleting through a link stay refused."""
+    if layer == "workspace" and not registry.inside_workspace(path):
+        _refuse_link(path)
     try:
         return read_bytes(path)
     except ProfileReadError as exc:
@@ -393,7 +439,7 @@ def read_file(registry: VenueRegistry, layer: str, name: str) -> tuple[str, str,
     path = _listed(root, name)
     if path is None:
         raise VenueNotFound(f"no profile file {name!r} in the {layer} layer", details={"file": name})
-    data = _existing_bytes(path)
+    data = _readable_bytes(registry, layer, path)
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
@@ -515,9 +561,9 @@ def _layers_at_or_below(registry: VenueRegistry, ref: str, layer: str) -> list[P
     return [e for e in registry.layers_of(ref) if LAYERS.index(e.layer) <= limit]
 
 
-def _collision(ref: str, layers: Sequence[str]) -> ProfileCollision:
+def _collision(ref: str, layers: Sequence[str], **extra: str) -> ProfileCollision:
     return ProfileCollision(
-        f"a venue profile {ref} already exists", details={"id": ref, "layers": list(layers)}
+        f"a venue profile {ref} already exists", details={"id": ref, "layers": list(layers), **extra}
     )
 
 
@@ -554,6 +600,8 @@ def save_profile(
         old_bytes: bytes | None = None
         if here is not None or _listed(root, path.name) is not None:
             old_bytes = _existing_bytes(path)
+        else:
+            _refuse_other_case(path)
         if expected_revision is None:
             if defined and not replace:
                 raise _collision(profile.id, [e.layer for e in defined])
@@ -646,6 +694,8 @@ def save_file_text(
                 )
         elif old_bytes is None or file_revision(old_bytes) != expected_revision:
             raise ProfileConflict("the file changed or was removed", details={"file": name})
+        if path is None:
+            _refuse_other_case(root / name)
         path = root / name
         try:
             old = {p.id: p for p in parse_profiles(old_bytes)} if old_bytes is not None else {}
@@ -655,7 +705,7 @@ def save_file_text(
             defined = _layers_at_or_below(registry, ref, layer)
             other = next((e for e in defined if e.layer == layer and Path(e.path).name != name), None)
             if other is not None:  # two files of one folder cannot define the same id
-                raise _collision(ref, [layer])
+                raise _collision(ref, [layer], reason="same_folder")  # "replace" cannot help
             if ref not in old and defined and not replace:
                 raise _collision(ref, [e.layer for e in defined])
         if len(profiles) == 1 and ids[0] in old:
@@ -791,8 +841,14 @@ def import_text(
         else:
             kept[name] = {**entry, "verified_by": "imported"}
     data["field_provenance"] = kept
+    # a rank "source" that is not a web address is their statement too
+    for system_id, rank in data["systems"].items():
+        key = f"systems.{system_id}"
+        if rank.get("source") and not _is_url(rank["source"]) and key not in kept:
+            rank["source"] = None
+            dropped.append(key)
     result = save_profile(registry, layer, data, expected_revision=None, replace=replace, today=today)
-    return result, sorted(dropped)
+    return result, sorted(set(dropped))
 
 
 # --------------------------------------------------------------------------------------------

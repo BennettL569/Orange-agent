@@ -623,7 +623,9 @@ class VenueProfile(_Model):
                 try:
                     tier = normalize_tier(system_id, rank.tier)
                 except InvalidTier as exc:
-                    raise PydanticCustomError("invalid_tier", exc.message.replace("{", "{{")) from None
+                    raise PydanticCustomError(
+                        "invalid_tier", exc.message.replace("{", "{{"), {"system": raw_id}
+                    ) from None
                 rank = rank.model_copy(update={"tier": tier})
             elif not re.match(r"^[a-z][a-z0-9_]*$", system_id):
                 raise PydanticCustomError("invalid_system_id", "invalid system id")
@@ -690,12 +692,15 @@ class VenueProfile(_Model):
 
 
 def add_months(day: date, months: int) -> date:
-    """Calendar month arithmetic; the day is clamped to the end of the target month."""
+    """Calendar month arithmetic; the day is clamped to the end of the target month, a month past the
+    last representable one is ``date.max``."""
     import calendar
 
     month_index = day.month - 1 + months
     year = day.year + month_index // 12
     month = month_index % 12 + 1
+    if year > date.max.year:
+        return date.max
     last = calendar.monthrange(year, month)[1]
     return date(year, month, min(day.day, last))
 

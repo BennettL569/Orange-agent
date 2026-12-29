@@ -12,6 +12,7 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from orange_core.venues.record_text import own_profile_line
 from rich.console import Group, RenderableType
 from rich.panel import Panel
 from rich.table import Table
@@ -431,14 +432,14 @@ def _venue_notes(point: Mapping[str, Any], targets: Mapping[str, Any] | None = N
         suffix = "_profile" if changed else ""
         lines.append(Text("† " + msg(f"points.view.verdict_outdated{suffix}"), style="yellow"))
     for fit in fits:
-        own = fit.get("profile_layer") in ("user", "workspace")
-        if own:
-            line = msg(
-                "venues.profile.line",
-                id=s(fit.get("target_id")),
-                version=s(fit.get("profile_version")),
-                layer=msg(f"venues.profile.layer.{fit['profile_layer']}"),
-            )
+        line = own_profile_line(
+            None,
+            id=s(fit.get("target_id")),
+            version=s(fit.get("profile_version")),
+            layer=fit.get("profile_layer"),
+            name=s(fit.get("profile_name")) if fit.get("profile_name") else None,
+        )
+        if line:
             lines.append(Text(line, style="dim"))
         fields = [s(f) for f in _items(fit.get("unconfirmed_fields"))]
         if fields:
