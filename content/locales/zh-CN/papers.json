@@ -234,6 +234,7 @@
   "papers.word.pandoc_failed": "pandoc 无法生成 Word 文件。请检查提示信息及其中指出的 LaTeX 构造，然后重新导出",
   "papers.word.timeout": "Word 导出超过 {detail} 秒，已停止；请简化文档或增加允许的时间",
   "papers.word.output_invalid": "pandoc 没有留下可读取的 Word 文件；请重新导出，或改用受支持的 pandoc 版本",
+  "papers.word.figure_missing": "图片 {token} 没有进入 Word 文件：pandoc 丢弃了它，请检查包着它的命令",
   "papers.word.figure_not_converted": "图片 {token} 无法转换为 Word 可用的格式（{detail}）；请安装转换程序，或改用 PNG/JPEG 图片",
   "papers.word.figure_low_resolution": "图片 {token} 通过 sips 转换，分辨率可能较低；安装 pdftocairo、pdftoppm 或 Ghostscript 可生成 300 dpi 图片",
   "papers.word.figure_option_ignored": "Word 导出只保留图片 {token} 的 width、height、scale 和 keepaspectratio 选项；已忽略：{detail}。如果图片需要这些选项，请修改 LaTeX",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import posixpath
 import re
 import unicodedata
 import zipfile
@@ -12,7 +13,14 @@ from xml.etree import ElementTree
 from orange_core.papers.texscan import control_words, printed_text, read_group, skip_space
 from orange_core.papers.wordtex import WordSource
 
-__all__ = ["build_reference_docx", "check_reference_docx", "docx_text", "missing_passages"]
+__all__ = [
+    "build_reference_docx",
+    "check_reference_docx",
+    "docx_pictures",
+    "docx_text",
+    "missing_passages",
+    "strip_reference_media",
+]
 
 MAX_REFERENCE_PACKED = 20 * 1024 * 1024
 MAX_REFERENCE_UNPACKED = 100 * 1024 * 1024
@@ -20,6 +28,9 @@ _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 _TOKEN = re.compile(r"[A-Za-z]+|\d+(?:\.\d+)*|[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")
 _DOCTYPE = re.compile(br"<!\s*DOCTYPE", re.IGNORECASE)
+_PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+_RELATIONSHIP = re.compile(r"<(?:\w+:)?Relationship\b[^>]*?(?:/>|>\s*</(?:\w+:)?Relationship>)")
+_ATTRIBUTE = re.compile(r"""\b(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 _BODY_FONT = '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman" w:eastAsia="宋体"/>'
 # child order of the property elements (ECMA-376): Word repairs or refuses a file that breaks it
 _ORDER = {
@@ -205,6 +216,61 @@ def check_reference_docx(data: bytes) -> str | None:
     return None
 
 
+def _target(rels: str, element: str) -> str | None:
+    """The package part an internal relationship of the ``rels`` part points to."""
+    attributes = {m[1]: m[2] if m[2] is not None else m[3] for m in _ATTRIBUTE.finditer(element)}
+    target = attributes.get("Target")
+    if target is None or attributes.get("TargetMode") == "External":
+        return None
+    base = posixpath.dirname(posixpath.dirname(rels))
+    path = target.lstrip("/") if target.startswith("/") else posixpath.join(base, target)
+    return posixpath.normpath(path).casefold()
+
+
+def strip_reference_media(data: bytes) -> bytes:
+    """A reference document without the pictures that no header or footer shows.
+
+    pandoc copies every ``word/media`` part of the reference document into its result, shown or not:
+    a file Orange exported earlier would carry its paper's figures on into another paper's file.
+    """
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        entries = [(info, archive.read(info)) for info in archive.infolist()]
+    relations = {info.filename: body for info, body in entries if info.filename.endswith(".rels")}
+    used = {
+        _target(name, element)
+        for name, body in relations.items()
+        if re.fullmatch(r"word/_rels/(?:header|footer)\d*\.xml\.rels", name)
+        for element in _RELATIONSHIP.findall(body.decode("utf-8"))
+    }
+    dropped = {
+        info.filename.casefold()
+        for info, _ in entries
+        if info.filename.casefold().startswith("word/media/") and info.filename.casefold() not in used
+    }
+    if not dropped:
+        return data
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as target:
+        for info, body in entries:
+            name = info.filename
+            if name.casefold() in dropped:
+                continue
+            if name in relations:
+                text = body.decode("utf-8")
+                kept = _RELATIONSHIP.sub(lambda m, name=name: "" if _target(name, m[0]) in dropped else m[0], text)
+                body = kept.encode("utf-8") if kept != text else body
+            elif name == "[Content_Types].xml":
+                text = body.decode("utf-8")
+                kept = re.sub(
+                    r'<Override\b[^>]*?\bPartName="/([^"]*)"[^>]*?/>',
+                    lambda m: "" if m[1].casefold() in dropped else m[0],
+                    text,
+                )
+                body = kept.encode("utf-8") if kept != text else body
+            target.writestr(info, body)
+    return output.getvalue()
+
+
 def _xml_part(data: bytes) -> ElementTree.Element:
     if _DOCTYPE.search(data):
         raise ValueError("DOCTYPE is not allowed in a DOCX XML part")
@@ -230,6 +296,20 @@ def docx_text(data: bytes) -> list[str]:
                         pieces.append(" ")
                 paragraphs.append("".join(pieces))
     return paragraphs
+
+
+def docx_pictures(data: bytes) -> set[str]:
+    """The file names of the pictures shown in the text and the footnotes, as pandoc records them."""
+    names: set[str] = set()
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for part in ("word/document.xml", "word/footnotes.xml"):
+            try:
+                raw = archive.read(part)
+            except KeyError:
+                continue
+            for node in _xml_part(raw).iter(f"{{{_PIC}}}cNvPr"):
+                names.add(posixpath.basename(node.get("descr") or ""))
+    return names
 
 
 def _mask(text: str, start: int, end: int) -> None:
@@ -295,6 +375,9 @@ def _mask_math(text: list[str]) -> None:
 _ACCENTS = re.compile(
     r"(?<!\\)(?:\\[\"'`^~=.]\s*\{?\s*|\\[cvuHrkdtb](?:\s*\{|\s+))(?:\\(?=[ij]))?([A-Za-z])\}?"
 )
+# letters written as commands, and the plain letter both sides are compared as (one for one)
+_LETTER_COMMANDS = re.compile(r"(?<!\\)\\(AA|aa|AE|ae|OE|oe|ss|O|o|L|l|i|j)(?![A-Za-z])(?:\{\}|[ \t]*)")
+_LETTERS = str.maketrans("øØłŁıȷßæÆœŒ", "oOlLijsaAoO")
 _FORMATS = re.compile(r"\\(?:textbf|textit|emph|texttt|textsc|textrm|textsf|textsl|textup|textmd|textnormal|underline)(?=\{)")
 # layout commands and how many brace arguments of theirs print nothing
 _LAYOUT_ARGUMENTS = {
@@ -306,11 +389,53 @@ _LAYOUT_ARGUMENTS = {
     "arrayrulecolor": 1,
     "color": 1,
 }
+# commands whose arguments are lengths, definitions or numbers that Word shows differently
+_UNPRINTED = {
+    "setlength": 2,
+    "addtolength": 2,
+    "newlength": 1,
+    "vspace": 1,
+    "hspace": 1,
+    "DeclareMathOperator": 2,
+    "newcommand": 2,
+    "renewcommand": 2,
+    "providecommand": 2,
+    "DeclareRobustCommand": 2,
+    "parbox": 1,
+    "num": 1,
+    "ang": 1,
+    "numlist": 1,
+    "numrange": 2,
+    "si": 1,
+    "unit": 1,
+    "SI": 2,
+    "qty": 2,
+    "SIlist": 2,
+    "qtylist": 2,
+    "SIrange": 3,
+    "qtyrange": 3,
+}
+
+
+def _arguments_end(raw: str, i: int, count: int) -> int:
+    """The end of ``count`` arguments (braces or a command name) and the optional ones among them."""
+    end = i + 1 if raw.startswith("*", i) else i
+    for _ in range(count):
+        at = skip_space(raw, end)
+        while (optional := read_group(raw, at, "[") if raw.startswith("[", at) else None) is not None:
+            at = skip_space(raw, optional[1])
+        group = read_group(raw, at)
+        command = re.compile(r"\\[A-Za-z]+").match(raw, at)
+        if group is None and command is None:
+            break
+        end = group[1] if group is not None else command.end()
+    return end
 
 
 def _join_words(raw: str) -> str:
     raw = _ACCENTS.sub(lambda m: "\0" * (m.start(1) - m.start()) + m[1] + "\0" * (m.end() - m.end(1)), raw)
     raw = re.sub(r"(?<!\\)\\-", "\0\0", raw)
+    raw = _LETTER_COMMANDS.sub(lambda m: m[1][0].translate(_LETTERS) + "\0" * (len(m[0]) - 1), raw)
     return _FORMATS.sub(lambda m: "\0" * len(m[0]), raw)
 
 
@@ -324,7 +449,7 @@ def _fold(text: str) -> str:
         plain = parts[0].isascii() and parts[0].isalpha() and all(map(unicodedata.combining, parts[1:]))
         return parts[0] if plain else ch
 
-    return "".join(map(base, unicodedata.normalize("NFC", text)))
+    return "".join(map(base, unicodedata.normalize("NFC", text.translate(_LETTERS))))
 
 
 def _segments(tex: str) -> list[list[tuple[str, int]]]:
@@ -353,6 +478,8 @@ def _segments(tex: str) -> list[list[tuple[str, int]]]:
                 optional = read_group(raw, end, "[") if end < len(raw) and raw[end] == "[" else None
                 if optional is not None:
                     end = optional[1]
+                if name == "begin" and env in ("minipage", "subfigure", "subfigure*", "subtable", "subtable*"):
+                    end = _arguments_end(raw, end, 1)  # the width
                 ops.append((offset, end))
         elif name in ("multicolumn", "multirow"):
             end = i
@@ -370,6 +497,8 @@ def _segments(tex: str) -> list[list[tuple[str, int]]]:
             optional = read_group(raw, i, "[")
             if optional is not None:
                 ops.append((offset, optional[1]))
+        elif name in _UNPRINTED:
+            ops.append((offset, _arguments_end(raw, i, _UNPRINTED[name])))
         elif name in _LAYOUT_ARGUMENTS:
             optional = read_group(raw, i, "[")
             end = skip_space(raw, optional[1]) if optional else i

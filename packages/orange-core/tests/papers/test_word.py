@@ -332,3 +332,32 @@ def test_equal_formulas_are_placed_in_order() -> None:
     item = {"type": "CouldNotConvertTeXMath", "verbosity": "WARNING", "contents": "x = y"}
     issues, _ = word.read_log(json.dumps([item, item]), source)
     assert [(issue.file, issue.line) for issue in issues] == [("s.tex", 1), ("s.tex", 3)]
+
+
+def test_a_picture_missing_from_the_document_is_reported_with_its_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    info = fake_pandoc(tmp_path / "pandoc", tmp_path / "record.json", "ok")  # its document has no picture
+    monkeypatch.setattr(word, "_default_reference", lambda *_: make_docx([]))
+    prepared = make_prepared(tmp_path, "A short sentence.\n\\includegraphics{figures/a.png}\n")
+    prepared.figure_data["figures/a.png"] = b"\x89PNG\r\n\x1a\nimage"
+    result, _ = word.export(prepared, pandoc=info, timeout_s=5)
+    found = [w for w in result.warnings if w.code == "figure_missing"]
+    assert [(w.token, w.file, w.line) for w in found] == [("figures/a.png", "papers/W0001/sections/main.tex", 2)]
+
+
+@pytest.mark.parametrize(
+    ("contents", "content"),
+    [
+        ("\\noindent{Kept words}", True),
+        ("\\centering{\\includegraphics{fig-1.png}}", True),
+        ("\\medskip\\begin{tabular}{l}a\\end{tabular}", True),
+        ("\\vspace{2pt}", False),
+        ("\\setlength{\\tabcolsep}{3pt}", False),
+        ("\\noindent", False),
+    ],
+)
+def test_a_skipped_layout_command_with_content_is_reported(contents: str, content: bool) -> None:
+    message = {"type": "SkippedContent", "verbosity": "INFO", "contents": contents, "line": 1, "column": 1}
+    issues, layout = word.read_log(json.dumps([message]))
+    assert ([i.code for i in issues], layout) == ((["command_skipped"], 0) if content else ([], 1))

@@ -743,9 +743,11 @@ class _Rewrite:
         math = _math_spans(self.text)
         words = [(opening, end) for _, opening, end in boxes] + self.text_arguments()
         for offset, opening, end in boxes:
-            # the braces stay: they keep a \bfseries inside the box
-            if not _in_math(offset, math, words)[1]:
-                ops.append((offset, opening, ""))
+            # the braces stay: they keep a \bfseries inside the box. The \/ prints nothing and keeps
+            # pandoc from reading the group as an argument of \centering, \noindent and the like
+            formula, mathematics = _in_math(offset, math, words)
+            if not mathematics:  # in a formula's text the \/ would turn the formula into TeX source
+                ops.append((offset, opening, "" if formula else "\\/"))
                 continue
             content = self.text[opening + 1 : end - 1]
             shifts = _shifts(content)
@@ -842,6 +844,10 @@ class _Rewrite:
                     # pandoc loses the captions of side-by-side minipages: keep only the contents
                     ops.append((env.start, after, ""))
                     ops.append((env.body_end, env.end, "\\par "))
+                elif width is not None and env.name.startswith("subfigure"):
+                    # pandoc reads one {width}: without it, it takes the picture for the width. It does
+                    # not use the value, and would report a \textwidth in it as skipped
+                    ops.append((env.body_start, after, "{0pt}"))
                 elif width is not None:
                     ops.append((env.body_start, after, ""))
             if env.name in ("multicols", "multicols*", "adjustbox"):
@@ -1403,7 +1409,45 @@ class _Rewrite:
                 shown = "\\text{" + shown + "}"
             ops.append((offset, end, shown))
         self.apply(ops)
-        self.apply([(start, end, "\\hypertarget{" + label + "}{}") for label, start, end in _labels(self.text)])
+        self.anchors()
+
+    def anchors(self) -> None:
+        """A ``\\hypertarget`` for every label. In a float it goes into the caption: beside it, pandoc
+        takes the anchor for a second picture and halves the real one."""
+        envs = _environments(self.text)
+        floats = [e for e in envs if e.name in _FLOATS | _SUBFLOATS]
+        captions: dict[int, list[tuple[int, int, int]]] = {}  # float: (command, opening brace, end)
+        for offset, _ in _commands(self.text, frozenset({"caption"})):
+            owner = self._caption_owner(envs, offset)
+            i = skip_space(self.text, offset + len("\\caption"))
+            if self.text.startswith("*", i):
+                i = skip_space(self.text, i + 1)
+            optional = read_group(self.text, i, "[") if self.text.startswith("[", i) else None
+            i = i if optional is None else skip_space(self.text, optional[1])
+            group = read_group(self.text, i)
+            if owner is not None and group is not None:
+                captions.setdefault(owner.start, []).append((offset, i, group[1]))
+        inside = [(a, b) for found in captions.values() for _, a, b in found]
+        ops: list[tuple[int, int, str]] = []
+        for label, start, end in _labels(self.text):
+            anchor = "\\hypertarget{" + label + "}{}"
+            around = [e for e in floats if e.start < start < e.body_end]
+            if not around or any(a < start < b for a, b in inside):
+                ops.append((start, end, anchor))
+                continue
+            # a label alone on its line must not leave an empty line, which ends a paragraph
+            line_start = self.text.rfind("\n", 0, start) + 1
+            line_end = self.text.find("\n", end)
+            alone = not (self.text[line_start:start] + self.text[end : line_end if line_end >= 0 else None]).strip()
+            ops.append((start, end, "%" if alone else ""))
+            around.sort(key=lambda e: e.body_end - e.start)
+            found = next((captions[e.start] for e in around if e.start in captions), None)
+            if found is None:
+                at = around[-1].start
+            else:
+                at = next((c for c in reversed(found) if c[0] < start), found[0])[1] + 1
+            ops.append((at, at, anchor))
+        self.apply(ops)
 
     def run(self) -> WordSource:
         self.macros()

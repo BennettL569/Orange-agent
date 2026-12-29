@@ -234,6 +234,7 @@
   "papers.word.pandoc_failed": "pandoc could not make the Word file. Check the message and the LaTeX construct it names, then export again",
   "papers.word.timeout": "the Word export took longer than {detail} s and was stopped; simplify the document or allow more time",
   "papers.word.output_invalid": "pandoc did not leave a readable Word file; export again or try a supported pandoc version",
+  "papers.word.figure_missing": "the picture {token} is not in the Word file: pandoc dropped it; check the command around it",
   "papers.word.figure_not_converted": "figure {token} could not be converted for Word ({detail}); install a converter or use a PNG/JPEG figure",
   "papers.word.figure_low_resolution": "figure {token} was converted with sips and may have low resolution; install pdftocairo, pdftoppm or Ghostscript for a 300 dpi image",
   "papers.word.figure_option_ignored": "Word keeps only width, height, scale and keepaspectratio for figure {token}; ignored: {detail}. Change the LaTeX options if the image needs them",

@@ -2138,7 +2138,8 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
 - **Your own template.** Export once, open the file in Word or LibreOffice, change its *styles* (fonts,
   headings, captions, page setup), save it and pass it with `--reference-doc` or under **More options**.
   The default names Times New Roman, 宋体 and 黑体; the fonts are not embedded, so a computer without them
-  uses substitutes.
+  uses substitutes. Pictures in the body of your template are not carried into the export; pictures in
+  its headers and footers (a logo) are.
 - **Figures.** PNG and JPEG are used as they are. A PDF figure needs `pdftocairo` or `pdftoppm`
   (Poppler) or Ghostscript; on macOS `sips` is the last resort and gives low resolution. Without any of
   them the Word file shows a visible placeholder.
@@ -2148,7 +2149,7 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   `minipage`s come one below the other, and sub-table captions become "(a) …" paragraphs. A macro
   Orange cannot expand, including a `\newenvironment` around an equation, is listed in the report.
 - **Read the report.** Whatever Word shows differently or not at all is listed with file and line: a
-  figure that could not be converted, a formula or an algorithm shown as LaTeX source, a command pandoc
+  figure that could not be converted or did not arrive in the file, a formula or an algorithm shown as LaTeX source, a command pandoc
   skipped, a reference shown as `??`, or a passage not found in the Word file. The report is also in
   `export/word-report.json`.
 - **Limits.** Numbers (figures, tables, equations, theorems) are plain text that Orange assigns, not Word

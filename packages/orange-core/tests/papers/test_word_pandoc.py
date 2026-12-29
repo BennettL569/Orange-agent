@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import base64
 import io
+import re
 import shutil
+import struct
 import subprocess
 import zipfile
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from xml.etree import ElementTree
@@ -18,7 +21,7 @@ from orange_core.papers.cite import CiteReport
 from orange_core.papers.model import PaperToml
 from orange_core.papers.templates import BibConfig
 from orange_core.papers.values import ValuesResult
-from orange_core.papers.word import export
+from orange_core.papers.word import export, read_reference_doc
 from orange_core.papers.worddoc import docx_text
 
 pytestmark = pytest.mark.needs_pandoc
@@ -432,3 +435,171 @@ def test_reference_styles_are_in_schema_order_with_black_headings(tmp_path: Path
     assert heading.find(f"{{{W}}}color").attrib == {f"{{{W}}}val": "000000"}
     assert heading.find(f"{{{W}}}rFonts").get(f"{{{W}}}eastAsia") == "黑体"
     assert heading.find(f"{{{W}}}i").get(f"{{{W}}}val") == "0"
+
+
+IMG = "\\includegraphics[width=\\linewidth]{figures/result.png}"
+
+
+def large_png() -> bytes:
+    """Wider than the page, so that a half-width float shows in the size of the picture."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    rows = (b"\0" + b"\x80" * 2000) * 500
+    header = chunk(b"IHDR", struct.pack(">IIBBBBB", 2000, 500, 8, 0, 0, 0, 0))
+    return b"\x89PNG\r\n\x1a\n" + header + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def exported(tmp_path: Path, body: str, **options: object) -> tuple[list, str, str, bytes]:
+    prepared = sample(tmp_path, language="en", style_body=body)
+    prepared.figure_data["figures/result.png"] = large_png()
+    result, data = export(prepared, timeout_s=60, **options)
+    assert result.ok and data is not None, [issue.model_dump() for issue in result.errors]
+    return result.warnings, "\n".join(docx_text(data)).replace("\xa0", " "), unpacked(data)[0], data
+
+
+def shape(document: str) -> tuple[list[str], int]:
+    """The widths of the pictures and the number of table columns."""
+    return re.findall(r'<wp:extent cx="(\d+)"', document), document.count("<w:gridCol")
+
+
+def bookmarked(document: str, label: str) -> bool:
+    return f'w:anchor="{label}"' in document and re.search(rf'<w:bookmarkStart[^>]*w:name="{label}"', document) is not None
+
+
+@pytest.mark.parametrize(
+    ("placement", "before", "label"),
+    [("", "", ""), ("[b]", "", ""), ("[b][3cm][c]", "\\centering\n", ""), ("", "\\centering\n", "\\label{fig:sub}")],
+)
+def test_pictures_in_subfigures_stay(tmp_path: Path, placement: str, before: str, label: str) -> None:
+    def part(title: str, mark: str) -> str:
+        return (
+            f"\\begin{{subfigure}}{placement}{{0.4\\textwidth}}\n{before}{IMG}\n"
+            f"\\caption{{{title}}}{mark}\n\\end{{subfigure}}\n"
+        )
+
+    body = "\\begin{figure}\n" + part("Sub one", label) + part("Sub two", "") + "\\caption{Both}\\end{figure}\n"
+    warnings, text, document, _ = exported(tmp_path, body + ("See \\ref{fig:sub}.\n" if label else ""))
+    assert document.count("<w:drawing") == 2
+    assert not warned(warnings, "command_skipped", "text_missing", "figure_missing")
+    if label:
+        assert "See 1(a)." in text and bookmarked(document, "fig:sub")
+
+
+@pytest.mark.parametrize(
+    "figure",
+    [
+        "\\begin{figure}\\centering " + IMG + "\\caption{One}\\label{fig:a}\\end{figure}",
+        "\\begin{figure}\\label{fig:a}\n\\centering " + IMG + "\n\\caption{One}\n\\end{figure}",
+        "\\begin{figure}\n" + IMG + "\n\\caption{One}\n\\label{fig:a}\n\\end{figure}",
+    ],
+)
+def test_a_label_does_not_narrow_its_figure(tmp_path: Path, figure: str) -> None:
+    plain = exported(tmp_path / "plain", "\\begin{figure}\\centering " + IMG + "\\caption{One}\\end{figure}\n")[2]
+    document = exported(tmp_path / "labelled", figure + "\nSee \\ref{fig:a}.\n")[2]
+    assert shape(document) == shape(plain)
+    assert bookmarked(document, "fig:a")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "\\begin{figure}" + IMG + "\\caption{One}\\label{fig:a}\n" + IMG + "\\caption{Two}\\label{fig:b}\\end{figure}",
+        "\\begin{figure}\\begin{minipage}{.5\\linewidth}" + IMG + "\\caption{One}\\label{fig:a}\\end{minipage}"
+        "\\begin{minipage}{.5\\linewidth}" + IMG + "\\caption{Two}\\label{fig:b}\\end{minipage}\\end{figure}",
+    ],
+)
+def test_each_label_of_a_split_figure_keeps_full_width(tmp_path: Path, body: str) -> None:
+    document = exported(tmp_path, body + "\nSee \\ref{fig:a} and \\ref{fig:b}.\n")[2]
+    widths, columns = shape(document)
+    assert len(widths) == 2 and len(set(widths)) == 1 and columns == 0
+    assert bookmarked(document, "fig:a") and bookmarked(document, "fig:b")
+
+
+@pytest.mark.parametrize(
+    "command",
+    "centering noindent quad hspace{1em} vspace{2pt} medskip smallskip bigskip newpage indent".split(),
+)
+@pytest.mark.parametrize(
+    "box",
+    [
+        "\\fbox{Kept boxed words here}",
+        "\\fbox{\\parbox{3cm}{Kept boxed words here}}",
+        "\\fbox{\\begin{minipage}{3cm}Kept boxed words here\\end{minipage}}",
+        " \\makebox[3cm][c]{Kept boxed words here}",
+    ],
+)
+def test_a_box_after_a_layout_command_keeps_its_words(tmp_path: Path, command: str, box: str) -> None:
+    text = exported(tmp_path, f"A.\n\n\\{command}{box}\n")[1]
+    assert "Kept boxed words here" in text
+
+
+@pytest.mark.parametrize("above", [True, False])
+def test_a_resized_table_after_centering_stays(tmp_path: Path, above: bool) -> None:
+    table = "\\resizebox{\\textwidth}{!}{\\begin{tabular}{ll}alpha & beta\\\\ gamma & delta\\end{tabular}}"
+    caption = "\\caption{Cap words}\\label{t}"
+    inner = caption + "\\centering" + table if above else "\\centering" + table + caption
+    warnings, text, document, _ = exported(tmp_path, "\\begin{table}" + inner + "\\end{table}\n")
+    assert document.count("<w:tbl>") == 1
+    for words in ("alpha", "beta", "gamma", "delta", "Table 1: Cap words"):
+        assert words in text
+    assert not warned(warnings, "text_missing", "command_skipped")
+
+
+def test_a_boxed_picture_after_centering_stays_and_a_dropped_one_is_reported(tmp_path: Path) -> None:
+    warnings, _, document, _ = exported(tmp_path / "boxed", "\\centering\\fbox{" + IMG + "}\n")
+    assert document.count("<w:drawing") == 1 and not warned(warnings, "figure_missing")
+    body = "\\begin{figure}\\subfloat[Left]{" + IMG + "}\\caption{C}\\end{figure}\n"
+    warnings = exported(tmp_path / "dropped", body)[0]
+    assert [token for _, _, token in warned(warnings, "figure_missing")] == ["figures/result.png"]
+
+
+def test_layout_accents_and_numbers_raise_no_missing_text(tmp_path: Path) -> None:
+    body = (
+        "\\setlength{\\tabcolsep}{3pt}\\renewcommand{\\arraystretch}{1.2}\n\n"
+        "\\vspace{2mm}\\vspace{-0.5em}\\hspace{2mm}\n\n"
+        "na\\\"{\\i}ve, \\AA ngstr\\\"om M\\\"{u}ller Erd\\H{o}s, \\aa rhus and S\\o ren Gro\\ss mann words.\n\n"
+        "\\DeclareMathOperator{\\argmax}{arg\\,max}\n\n\\SIrange{1}{2}{\\kg} and \\num{1e3} here.\n\n"
+        "\\parbox[t]{3cm}{boxed paragraph words}\n\n"
+        "\\begin{minipage}[t]{0.4\\textwidth}mini words here\\end{minipage}\n"
+    )
+    warnings = exported(tmp_path / "clean", body)[0]
+    assert not warned(warnings, "text_missing")
+    warnings = exported(tmp_path / "lost", body + "\n\\unknownbox{very distinctive vanished words}\n")[0]
+    assert [detail for _, detail, _ in warned(warnings, "text_missing")] == ["very distinctive vanished words"]
+
+
+def test_an_exported_file_as_template_brings_no_pictures_along(tmp_path: Path) -> None:
+    first = exported(tmp_path / "first", IMG + "\n")[3]
+    logo = (
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" '
+        'Target="media/logo.png"/></Relationships>'
+    )
+    template = tmp_path / "template.docx"
+    with zipfile.ZipFile(io.BytesIO(first)) as source, zipfile.ZipFile(template, "w") as target:
+        for info in source.infolist():
+            if info.filename != "word/_rels/header1.xml.rels":
+                target.writestr(info, source.read(info))
+        target.writestr("word/_rels/header1.xml.rels", logo)
+        target.writestr("word/media/logo.png", PNG)
+    reference = read_reference_doc(str(template))
+    with zipfile.ZipFile(io.BytesIO(reference)) as archive:
+        assert [n for n in archive.namelist() if n.startswith("word/media/")] == ["word/media/logo.png"]
+        assert "media/rId" not in archive.read("word/_rels/document.xml.rels").decode()
+        with zipfile.ZipFile(template) as before:
+            assert archive.read("word/styles.xml") == before.read("word/styles.xml")
+    second = exported(tmp_path / "second", "Only text.\n", reference_doc=reference)[3]
+    with zipfile.ZipFile(io.BytesIO(second)) as archive:
+        media = [n for n in archive.namelist() if n.startswith("word/media/")]
+        assert media in ([], ["word/media/logo.png"])
+        assert "media/rId" not in archive.read("word/_rels/document.xml.rels").decode()
+
+
+def test_a_box_in_the_text_of_a_formula_keeps_the_formula(tmp_path: Path) -> None:
+    body = (
+        "\\[ a = \\text{if \\mbox{abc} and \\fbox{more}} \\]\n$\\raisebox{1pt}{\\mbox{deep $y$}}$\n"
+        "\\begin{equation} x \\quad \\text{\\mbox{abc}} \\end{equation}\n"
+    )
+    assert not warned(exported(tmp_path, body)[0], "math_as_tex", "command_skipped")

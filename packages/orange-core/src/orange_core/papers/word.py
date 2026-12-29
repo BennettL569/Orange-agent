@@ -28,7 +28,14 @@ from orange_core.papers import engine
 from orange_core.papers.build import BuildIssue, Prepared, Stage
 from orange_core.papers.errors import PandocNotFound, WordOptionInvalid
 from orange_core.papers.texscan import code_view, control_words, read_group, skip_space
-from orange_core.papers.worddoc import build_reference_docx, check_reference_docx, docx_text, missing_passages
+from orange_core.papers.worddoc import (
+    build_reference_docx,
+    check_reference_docx,
+    docx_pictures,
+    docx_text,
+    missing_passages,
+    strip_reference_media,
+)
 from orange_core.papers.wordtex import WordFigure, WordSource, flatten
 from orange_core.resources import content_root
 
@@ -274,7 +281,7 @@ def prepare_figures(
     return used
 
 
-def _figure_issue(figure: WordFigure, code: str, detail: str) -> BuildIssue:
+def _figure_issue(figure: WordFigure, code: str, detail: str | None) -> BuildIssue:
     return BuildIssue(
         severity="warning", stage="word", code=code, file=figure.source_file, line=figure.source_line,
         token=figure.path, detail=detail,
@@ -374,7 +381,10 @@ def read_reference_doc(value: str | None) -> bytes | None:
     reason = check_reference_docx(data)
     if reason is not None:
         raise _option_error("reference_doc", reason)
-    return data
+    try:
+        return strip_reference_media(data)
+    except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError, RuntimeError) as exc:
+        raise _option_error("reference_doc", "not_docx") from exc
 
 
 _LAYOUT_COMMANDS = frozenset(
@@ -387,6 +397,14 @@ _LAYOUT_COMMANDS = frozenset(
     }
 )
 _LAYOUT_EXACT = frozenset({"\\,", "\\!", "\\;", "\\:", "\\\\", "\\[", "\\]"})
+# layout commands whose braces hold lengths or colour names; the others print what is in theirs
+_LENGTH_COMMANDS = frozenset(
+    {
+        "vspace", "vspace*", "hspace", "hspace*", "kern", "hskip", "vskip", "hrule", "vrule", "rule", "specialrule",
+        "pagebreak", "nopagebreak", "linebreak", "nolinebreak", "setlength", "arraystretch", "arrayrulecolor",
+    }
+)
+_CONTENT = re.compile(r"\\includegraphics|\\begin\s*\{|\{[^{}]*[^{}\s]")
 _LAYOUT_ENVS = frozenset({"figure", "figure*", "table", "table*", "center", "flushleft", "flushright", "minipage"})
 
 
@@ -398,7 +416,9 @@ def _layout(contents: str) -> bool:
     if env and env.group(1) in _LAYOUT_ENVS:
         return True
     command = re.match(r"\\([A-Za-z]+\*?)", text)
-    return bool(command and command.group(1) in _LAYOUT_COMMANDS)
+    if command is None or command.group(1) not in _LAYOUT_COMMANDS:
+        return False
+    return command.group(1) in _LENGTH_COMMANDS or not _CONTENT.search(text, command.end())
 
 
 def _find_contents(tex: str, contents: str, after: int) -> int:
@@ -639,6 +659,12 @@ def export(
         except (OSError, ValueError, zipfile.BadZipFile, ElementTree.ParseError) as exc:
             result.errors.append(BuildIssue(severity="error", stage="word", code="output_invalid", detail=str(exc)[:200]))
             return result, None
+        pictures = docx_pictures(data)
+        for figure in source.figures:
+            # a figure that could not be converted has its own warning and no picture to look for
+            name = next((n for n in (f"{figure.file}.png", f"{figure.file}.jpg") if "{" + n + "}" in source.tex), None)
+            if name is not None and name not in pictures:
+                result.warnings.append(_figure_issue(figure, "figure_missing", None))
         missing = missing_passages(source, paragraphs)
         for flat_line, passage in missing[:50]:
             file, line = source.line_map[flat_line] if flat_line < len(source.line_map) else (None, None)

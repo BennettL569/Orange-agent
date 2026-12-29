@@ -1108,8 +1108,10 @@ Orange performs these itself rather than relying on a venue class or hoping pand
   `r`, `w` / `W` → their alignment, any other column type → `l` with its arguments removed;
   decoration removed, repeats expanded). Rules that pandoc drops are removed (`\cmidrule`,
   `\cline`) and boxes unwrapped (`\resizebox`, `\scalebox`, `\fbox`, `\framebox`, `\makebox`, `\mbox`,
-  `\raisebox`, `\rotatebox`): the braces stay, so a font switch stays inside; in a formula the words
-  become `\text{…}`. Empty float captions become ordinary paragraphs. Inside floats `minipage` is
+  `\raisebox`, `\rotatebox`): the braces stay, so a font switch stays inside, and outside formulas
+  they follow `\/` (prints nothing), so that pandoc does not read them as an argument of
+  `\centering`, `\noindent` and the like; in a formula the words become `\text{…}`. `subfigure`
+  keeps one `{width}` argument, without which pandoc takes the picture for it. Empty float captions become ordinary paragraphs. Inside floats `minipage` is
   unwrapped; `subtable` captions (and `\subcaption` outside `subfigure`) become a paragraph
   “(a) …” where they stand.
 * Orange numbers sections, figures, tables, equations and theorems itself in document order.
@@ -1124,6 +1126,8 @@ Orange performs these itself rather than relying on a venue class or hoping pand
   na, nb, …, and its own label refers to n. No `\tag` or equation `\label` remains: targets become
   `\hypertarget` anchors. `\newtheorem` (all argument forms) becomes a bold numbered heading and the
   body; `proof` gets a proof heading and end mark.
+* A label inside a figure or table float gets its anchor inside the caption (before the float when it
+  has none): an anchor beside the caption is a second block to pandoc, which then halves the picture.
 * `\ref`, `\vref`, `\eqref`, `\autoref`, `\cref`, `\Cref`, `\labelcref`, `\crefrange`, `\namecref` and
   `\nameref` (also starred) become `\hyperref` links whose text is the number, name or title printed
   at the target; inside a formula only the text is written, without a link. The page forms (`\pageref`,
@@ -1148,7 +1152,11 @@ source lines without inserting a space, and removes citeproc metadata so no loca
 path ends in the DOCX properties. What pandoc itself drops or cannot read is
 reported from its JSON log and from the coverage check (which compares words outside formulas, so it
 cannot see a change inside a formula); purely presentational skips are
-counted in `layout_ignored` instead of flooding the warning list.
+counted in `layout_ignored` instead of flooding the warning list (a layout command skipped together
+with words, a picture or an environment is `command_skipped`). Every picture Orange handed to pandoc
+must appear in the text or a footnote of the result, or it is `figure_missing`. The coverage check
+leaves out lengths, definitions and siunitx numbers, and compares letters such as `\o` or `\AA` as
+plain letters.
 
 ### Citation styles and the reference DOCX
 
@@ -1167,7 +1175,10 @@ are preserved. Text uses Times New Roman / 宋体, headings Times New Roman / �
 the table style has top, bottom and header rules plus non-splitting rows where the format allows
 it. Missing styles in another pandoc version are skipped without failing. No binary template is in
 the repository or wheel. To use a custom template, edit the styles of an exported DOCX and pass it
-with `--reference-doc` or **More options** in the web panel. Fonts are named, not embedded.
+with `--reference-doc` or **More options** in the web panel. pandoc copies every picture of a
+reference document into its result, shown or not, so Orange first removes all `word/media` parts of a
+custom one that no header or footer uses (and their relationships): the figures of the paper the
+template was made from do not travel into another file. Fonts are named, not embedded.
 
 ### Report codes and limits
 
@@ -1184,6 +1195,7 @@ git-ignored in new workspaces and added on paper creation/export in existing one
 | `timeout` | the process group was killed at the time limit; simplify the document or raise `--timeout` |
 | `output_invalid` | no readable DOCX resulted; retry or use a supported pandoc version |
 | `figure_not_converted` | the named figure could not be embedded; install a listed converter or use PNG/JPEG |
+| `figure_missing` | pandoc dropped a picture (for example inside `\subfloat`); simplify the command around it |
 | `figure_low_resolution` | `sips` supplied the PDF raster; install Poppler / Ghostscript for 300 dpi |
 | `figure_option_ignored` | a crop, rotation or other image option was ignored; change the LaTeX options if needed |
 | `math_as_tex` | the formula is shown as LaTeX source; simplify the unsupported math |

@@ -139,8 +139,8 @@ def test_float_rewrites_captions_and_multicols(tmp_path: Path) -> None:
     )
     result = flatten(make_prepared(tmp_path, body))
     assert "\\begin{table}" in result.tex
-    assert "\\caption{Table~1: Results table}" in result.tex
-    assert "\\caption{Figure~1: Wrapped figure}" in result.tex
+    assert "\\caption{\\hypertarget{tab:r}{}Table~1: Results table}" in result.tex
+    assert "\\caption{\\hypertarget{fig:w}{}Figure~1: Wrapped figure}" in result.tex
     assert "\\begin{multicols}" not in result.tex
     assert "\\begin{wrapfigure}" not in result.tex
     assert "0.4\\linewidth" not in result.tex
@@ -265,7 +265,7 @@ def test_nested_boxes_and_rules_are_all_removed(tmp_path: Path) -> None:
     )
     result = flatten(make_prepared(tmp_path, body))
     assert "\\begin{tabular}{cc} A & B\\end{tabular}" in result.tex
-    assert "\n{{{inner words}}}\n" in result.tex
+    assert "\n\\/{\\/{\\/{inner words}}}\n" in result.tex
     for gone in ("resizebox", "fbox", "mbox", "cmidrule"):
         assert gone not in result.tex
 
@@ -315,7 +315,7 @@ def test_appendix_letters_subfigures_two_captions_and_reference_lists(tmp_path: 
     assert "R \\hyperref[app:b]{B} \\hyperref[app:deep]{B.1}" in result.tex
     assert "\\section*{A A}" in result.tex and "\\section*{B B}" in result.tex and "\\subsection*{B.1 D}" in result.tex
     assert "\\linewidth" not in result.tex
-    assert "\\caption{Figure~2: First}\\hypertarget{fig:one}{}\\end{figure}\n\\begin{figure}" in result.tex
+    assert "\\caption{\\hypertarget{fig:one}{}Figure~2: First}\\end{figure}\n\\begin{figure}" in result.tex
     assert [issue.key for issue in result.issues] == ["no"]
 
 
