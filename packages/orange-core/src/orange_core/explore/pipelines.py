@@ -830,7 +830,7 @@ async def _llm_step(s: ExploreServices, spec: LlmSpec) -> dict[str, Any]:
                 return {
                     "error": {"code": "models.same_family",
                               "message": f"{result.model.ref} ({served or 'unknown family'}) may not answer for {spec.role}"},
-                    "model": result.model.ref, "family": served or "",
+                    "model": result.model.ref, "family": served or "", "prompt_ref": result.prompt_ref,
                 }  # fmt: skip
         return _result_payload(s, result)
     assert last is not None

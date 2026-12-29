@@ -383,6 +383,7 @@ function PanelNotes({ item }: { item: ReviewItem }) {
         </details>
       )}
       {item.agreement && <p>{t('web.paper.review.agreement', { text: item.agreement })}</p>}
+      {item.carried_from && <p>{t('web.paper.review.carried', { round: item.carried_from })}</p>}
       {item.ac === 'disputed' && <p className={`rounded border px-2 py-1 ${TONE_CLASSES.warning}`}>{t('web.paper.review.disputed_reason', { reason: item.ac_reason ?? '' })}</p>}
       {item.ac === 'overruled' && item.ac_rule && <p className="muted">{t(`web.paper.review.overruled_${item.ac_rule}`, { reason: item.ac_reason ?? '' })}</p>}
       {item.ac === 'not_covered' && <p className="muted">{t('web.paper.review.not_covered')}</p>}

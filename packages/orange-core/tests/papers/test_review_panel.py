@@ -138,9 +138,8 @@ def _three() -> list[rp.PanelReview]:
         ),
         pytest.param(
             _chair(*(_group(i, decision="set_aside", reason="No.") for i in ("R1-1", "R1-2", "R2-1", "R2-2"))),
-            [],
-            [("M1", ["R1-1"], "major", "set_aside"), ("M2", ["R2-1"], "major", "set_aside"),
-             ("M3", ["R1-2"], "minor", "set_aside"), ("M4", ["R2-2"], "minor", "set_aside")],
+            [("M1", ["R1-1"], "major", "overruled"), ("M2", ["R2-1"], "major", "overruled")],  # both raised it
+            [("M3", ["R1-2"], "minor", "set_aside"), ("M4", ["R2-2"], "minor", "set_aside")],
             (0, 0, 0),
             id="everything set aside",
         ),
@@ -207,7 +206,7 @@ def test_a_merged_item_is_the_lead_item_with_the_union_of_the_evidence() -> None
         pytest.param(
             [_answer(_it(Q1, "blocker")), _answer(_it("an accuracy of 0.81", "minor", "Small."))],
             [_group("R1-1", decision="set_aside", reason="No."), _group("R2-1")],
-            "disputed", None, id="a minor item about the passage does not count",
+            "overruled", "same_passage", id="a minor item about the passage holds a blocker",
         ),
         pytest.param(
             [_answer(_it(Q1, "blocker"), _it("an accuracy of 0.81", "major", "Same reviewer.")), _answer()],
@@ -217,7 +216,29 @@ def test_a_merged_item_is_the_lead_item_with_the_union_of_the_evidence() -> None
         pytest.param(
             [_answer(_it("accuracy", "blocker")), _answer(_it("accuracy", "major", "Short."))],
             [_group("R1-1", decision="set_aside", reason="No."), _group("R2-1")],
-            "disputed", None, id="a quote too short to name a passage",
+            "overruled", "same_passage", id="the same short quote",
+        ),
+        pytest.param(
+            [_answer(_it("an accuracy of", "blocker")), _answer(_it("accuracy", "major", "Short."))],
+            [_group("R1-1", decision="set_aside", reason="No."), _group("R2-1")],
+            "disputed", None, id="a short quote inside a longer one",
+        ),
+        pytest.param(
+            [_answer(_it(Q1, "blocker")), _answer(_it(Q3, "major", "Elsewhere."))],
+            [_group("R1-1", decision="set_aside", reason="No."), _group("R2-1")],
+            "disputed", None, id="two found quotes that share only a claim",
+        ),
+        pytest.param(
+            [_answer(_it(Q1, "blocker", evidence=("ledger:R0001.acc.test.s3",))),
+             _answer(_it("words the paper lacks", "major", "No quote.", evidence=("ledger:R0001.acc.test.s3",)))],
+            [_group("R1-1", decision="set_aside", reason="No."), _group("R2-1")],
+            "overruled", "same_passage", id="shared evidence without a second quote",
+        ),
+        pytest.param(
+            [_answer(_it(Q1, "blocker")),
+             _answer(_it("words the paper lacks", "major", "No quote.", evidence=("line:1-3",)))],
+            [_group("R1-1", decision="set_aside", reason="No."), _group("R2-1")],
+            "overruled", "same_passage", id="overlapping line ranges",
         ),
     ],
 )  # fmt: skip
@@ -231,6 +252,88 @@ def test_blockers_are_never_set_aside(
     assert rv.open_blockers(merged.items) == [blocker.id] and not merged.set_aside
     assert bool(blocker.ac_reason) is (rule != "no_reason")
     _invariant(reviews, merged)
+
+
+@pytest.mark.parametrize(
+    ("text", "quote", "severity"),
+    [
+        pytest.param("只运行了一次实验", "只运行了一次实验", "blocker", id="the same short Chinese sentence"),
+        pytest.param("We ran once only.", "we ran once", "blocker", id="the same short phrase"),
+        pytest.param("We ran once only.", "", "major", id="no quote, the same ledger entry"),
+    ],
+)
+def test_two_blockers_left_apart_are_both_kept(text: str, quote: str, severity: str) -> None:
+    ctx = _ctx(quotes=rv.QuoteIndex([text]))
+    item = _it(quote, "blocker", evidence=("ledger:R0001.acc.test.s3",))
+    reviews = rp.settle_reviews([_answer(item), _answer({**item, "issue": "Also."})], ctx)
+    groups = [_group(i, decision="set_aside", reason="No.") for i in ("R1-1", "R2-1")]
+    merged = rp.merge(reviews, _chair(*groups))
+    assert [(i.severity, i.ac, i.ac_rule) for i in merged.items] == [(severity, "overruled", "same_passage")] * 2
+    assert not merged.set_aside
+    _invariant(reviews, merged)
+
+
+@pytest.mark.parametrize(
+    ("answers", "groups", "rule"),
+    [
+        pytest.param([_answer(_it(Q1, issue="A")), _answer(_it(Q1, issue="B")), _answer(_it(Q1, issue="C"))],
+                     [("R1-1", "R2-1", "R3-1")], "raised_by_others", id="one group of three"),
+        pytest.param([_answer(_it(Q1, issue="A")), _answer(_it(Q1, issue="B"))],
+                     [("R1-1",), ("R2-1",)], "same_passage", id="split into two groups"),
+    ],
+)  # fmt: skip
+def test_a_major_that_several_reviewers_raised_is_not_set_aside(
+    answers: list[dict[str, Any]], groups: list[tuple[str, ...]], rule: str
+) -> None:
+    reviews = _reviews(*answers)
+    merged = rp.merge(reviews, _chair(*(_group(*g, decision="set_aside", reason="fine") for g in groups)))
+    assert [(i.severity, i.ac, i.ac_rule, i.ac_reason) for i in merged.items] == [
+        ("major", "overruled", rule, "fine")
+    ] * len(groups)
+    assert merged.set_aside == []
+    _invariant(reviews, merged)
+
+
+def test_a_minor_elsewhere_does_not_hold_a_major() -> None:
+    reviews = _reviews(_answer(_it(Q1, issue="A")), _answer(_it(Q1, "minor", "B")))
+    merged = rp.merge(reviews, _chair(_group("R1-1", decision="set_aside", reason="No."), _group("R2-1")))
+    assert _placed(merged) == {"items": [("M1", ["R2-1"], "minor", "kept")],
+                               "set_aside": [("M2", ["R1-1"], "major", "set_aside")]}  # fmt: skip
+
+
+def _disputed_item(**kw: Any) -> dict[str, Any]:
+    reviews = _reviews(_answer(_it(Q1, "blocker", "Only one run.", section="experiments")), _answer())
+    merged = rp.merge(reviews, _chair(_group("R1-1", decision="set_aside", reason="No.")))
+    return {**merged.items[0].model_dump(mode="json"), "carried_from": 1, **kw}
+
+
+def test_a_disputed_blocker_is_carried_until_the_round_has_it_again() -> None:
+    old = _disputed_item()
+    assert old["evidence"] == ["claim:C1", "line:2"]
+    moved = rv.QuoteIndex(["A new first line.", "Another.", "It reaches an accuracy of 0.81."])
+    new_major = rp.merge(_reviews(_answer(_it(Q1))), None).items
+    (item,) = rp.carry([old], new_major, moved, 5)  # a major does not stand for it
+    assert (item.id, item.severity, item.ac, item.ac_reason, item.carried_from, item.issue) == (
+        "M5", "blocker", "disputed", "No.", 1, "Only one run."
+    )  # fmt: skip
+    assert (item.quote_found, item.evidence, [r.id for r in item.raised]) == (True, ["claim:C1", "line:3"], ["R1-1"])
+    (gone,) = rp.carry([old], [], rv.QuoteIndex(["All rewritten."]), 1)
+    assert (gone.quote_found, gone.evidence, gone.quote) == (False, ["claim:C1"], Q1)
+    again = rp.merge(_reviews(_answer(_it(Q1, "blocker", "Still one run."))), None).items
+    assert rp.carry([old], again, moved, 2) == []
+
+
+@pytest.mark.parametrize(("locale", "line"), [("en", "Carried over from round 1"), ("zh-CN", "从第 1 轮沿用")])
+def test_a_carried_item_is_counted_and_explained(locale: str, line: str) -> None:
+    empty = [_answer(), _answer()]
+    rnd = settle_round(_st(locale=locale), INPUTS, VISIBLE, None,
+                       {"output": {"items": []}, "model": "c:m", "prompt_ref": "citation_reviewer.review@v1"},
+                       round_no=2, job_id="J1", created_at="2026-12-29T00:00:00+00:00", panel=empty,
+                       carried=[_disputed_item()])  # fmt: skip
+    assert [(i.id, i.ac, i.carried_from) for i in rnd.items] == [("M1", "disputed", 1)]
+    assert (rnd.stats["raised"], rnd.stats["carried"], rnd.stats["disputed"]) == (0, 1, ["M1"])
+    assert rv.open_blockers(rnd.items) == ["M1"]
+    assert line in rv.render_review_md(rnd, locale)
 
 
 def test_the_checklist_shows_the_worst_verdict_and_everyones() -> None:
@@ -285,7 +388,7 @@ def _panel_round(locale: str = "en") -> ReviewRound:
     results = [
         _answer(_it(Q1, "blocker", "Only one run."), _it(Q2, "blocker", "Test set used to tune."), summary="R1 says."),
         _answer(_it(Q1, "minor", "Spread missing."), _it(Q3, "minor", "Figure unclear."),
-                _it("never written here", "major", "Lowered.", evidence=("claim:C1", "nope:1"))),
+                _it("never written here", "major", "Lowered.", evidence=("line:1", "nope:1"))),
     ]  # fmt: skip
     chair = {
         "output": _chair(

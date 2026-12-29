@@ -455,8 +455,8 @@ orange model fallbacks explorer --clear                                     # re
 
 In the web Settings → Model routing, each role's **Fallbacks** column has an **Edit fallbacks** button:
 add, reorder and remove models, then **Save** (or **Clear**). A fallback equal to the main model is
-skipped. At project scope, clearing the fallbacks makes the app's apply. The judge panel has no
-fallbacks of its own (its members are the panel).
+skipped. At project scope, clearing the fallbacks makes the app's apply. The judge panel and the review
+panel have no fallbacks (the members are the panel; a member that does not answer has failed).
 
 The task level is for one job only. Every command that starts a job takes `--model ROLE=PROVIDER:MODEL`
 (short `-m`, repeatable): `orange explore start`, `orange point verify`, `orange direction scan`,
@@ -2314,10 +2314,17 @@ round, or use `--panel`: changing `paper.toml` after a round makes that round ou
 - Each item still has to pass the evidence checks above before the area chair sees it. The area chair
   cannot add or remove items: what it sets aside stays in the report with its reason. Each item shows who
   raised it; after merging, the highest severity any of them gave counts.
-- A blocker stays open when the area chair gives no reason, or another reviewer raised it too (or raised a
-  serious item about the same passage). A blocker only one reviewer raised, which the area chair would set
-  aside, is shown as **disputed**: it stays open, is not sent to the reviser, and you decide (fix it, or
-  `orange paper accept-review` with your reason).
+- The area chair can set aside only what a single reviewer raised, and only with a reason. An item that
+  several reviewers raised stays, whatever its severity. A single reviewer's blocker or major also stays
+  when another reviewer raised an item about the same passage or evidence (for a major, only a major or
+  blocker item counts).
+- A blocker only one reviewer raised, which the area chair would set aside, is shown as **disputed**: it
+  stays open, is not sent to the reviser, and you decide (fix it, or `orange paper accept-review` with your
+  reason). Until you do, the later rounds of the same job carry it along, marked with the round it comes
+  from, also when no reviewer raises it again. A new job (a new `orange paper review`) starts afresh.
+- "The same passage" is decided from the quotes and evidence references alone: two reviewers who describe
+  one problem with different quotes and evidence are not recognised as agreeing unless the area chair
+  groups them.
 - If a reviewer or the area chair fails, the round is not a complete self-check.
 - The models must be of other families than the writers, as for the single reviewer.
 - Limits: the panel has only been tried with demo and test models; **whether it finds more real problems

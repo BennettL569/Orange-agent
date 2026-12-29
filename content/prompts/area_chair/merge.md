@@ -20,9 +20,10 @@ no item of your own.
    Leave it empty when there is nothing to say.
 3. **Decision.** `keep`, unless the item is wrong or is not about this paper **and** the excerpts or
    another item show it: then `set_aside`, give the reason and name the line or item that shows it.
-   When you cannot tell from what you see, keep the item: you see only excerpts of the paper. Orange
-   keeps a blocker open whatever you decide when more than one reviewer raised it; a blocker of a
-   single reviewer that you set aside is left to the authors to decide.
+   When you cannot tell from what you see, keep the item: you see only excerpts of the paper. You can
+   set aside only what a single reviewer raised: Orange keeps an item of any severity that more than
+   one reviewer raised, and a blocker of a single reviewer that you set aside is left to the authors to
+   decide.
 4. **Severities are not yours to change.** When you find one too high, say so in `agreement`.
 5. **Assessment.** Three to five sentences: what matters most for the authors, and where the reviewers
    agree and disagree.

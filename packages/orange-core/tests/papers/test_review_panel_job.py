@@ -20,7 +20,7 @@ from orange_core.papers import PaperService
 from orange_core.papers import review as rv
 from orange_core.papers.review_schemas import ReviewParams
 from orange_core.papers.reviewing import _family_rule, check_review_panel, review_pipeline
-from orange_core.runtime_api import RuntimeFailure
+from orange_core.runtime_api import ModelUnavailable, RuntimeFailure
 from orange_core.workspace import Workspace
 
 from .test_review_job import (
@@ -133,11 +133,11 @@ async def test_a_panel_review_calls_ledgers_and_merge(workspace: Workspace, tmp_
     charged = services.budget.charges(job_id=params.job_id)
     assert Counter(c.role for c in charged) == {"review_panel": 2, "citation_reviewer": 1, "area_chair": 1}
     used = [e for e in papers.ai_use(pid) if e.target == "review"]
-    assert [(e.model, e.prompt_id, e.note.rsplit(": ", 1)[1]) for e in used] == [
-        (MEMBERS[0], "methods_reviewer.review", "methods_1"),
-        (MEMBERS[1], "methods_reviewer.review", "methods_2"),
-        (chair.model.ref, "area_chair.merge", "area_chair"),
-        (next(c.model.ref for c in calls if c.role == "citation_reviewer"), "citation_reviewer.review", "citations"),
+    assert sorted((e.note.rsplit(": ", 1)[1], e.model, e.prompt_id) for e in used) == [
+        ("area_chair", chair.model.ref, "area_chair.merge"),
+        ("citations", next(c.model.ref for c in calls if c.role == "citation_reviewer"), "citation_reviewer.review"),
+        ("methods_1", MEMBERS[0], "methods_reviewer.review"),
+        ("methods_2", MEMBERS[1], "methods_reviewer.review"),
     ]
     # reviewing wrote no text: the statement and the sources are what they were
     assert papers.ai_use_view(pid)["disclosure"] == disclosure and papers._gates(pid)[1] == sources
@@ -227,6 +227,170 @@ async def test_a_disputed_item_is_not_sent_to_the_reviser(workspace: Workspace, 
     assert result.reason != "clean", result
 
 
+def _later_rounds(again: bool) -> Callable[[Any], dict[str, Any] | None]:
+    """Round 1: reviewer 1 raises a blocker (which the area chair would set aside), reviewer 2 a major
+    about another line. Later rounds: nobody raises anything, or (``again``) reviewer 1 the same blocker,
+    which the area chair keeps."""
+    seen: list[Any] = []
+
+    def answer(call: Any) -> dict[str, Any] | None:
+        data = _disputing(call)
+        if call.role == "review_panel":
+            seen.append(call)
+            later = len(seen) > 2
+            if later and not again:
+                return {"summary": "", "items": [], "checklist": []}
+            if data is not None and "claude" in call.model.model and not later:
+                lines = [x[4:120] for x in call.instructions.split("\n") if re.match(r"L\d+\| ", x)]
+                other = next(x for x in lines[1:] if len(x) > 30 and x not in lines[0] and lines[0] not in x)
+                data["items"] = [{"id": "M1", "severity": "major", "section": "introduction", "quote": other,
+                                  "issue": "MAJOR-TEXT", "evidence": ["claim:C1"], "required_change": "Do."}]  # fmt: skip
+        if call.role == "area_chair" and data is not None:
+            if len(seen) > 2:
+                data["groups"] = [{"items": ["R1-1"], "decision": "keep"}]
+            else:
+                data["groups"].append({"items": ["R2-1"], "decision": "keep"})
+        return data
+
+    return answer
+
+
+@needs_tex
+async def test_a_disputed_blocker_survives_a_later_round(workspace: Workspace, tmp_path: Path) -> None:
+    services0, pid = await _written(workspace, tmp_path)
+    capture = _Panel(services0.runtime, _later_rounds(again=False))
+    services = _services(workspace, capture)
+    result = await _run(services, _review_job(services, pid, panel=True, rounds=2))
+    assert result.outcome == "done" and result.reason == "disputed" and result.rounds == [1, 2], result
+    first = next(i for i in _round(workspace, pid).items if i.ac == "disputed")
+    rnd = _round(workspace, pid, 2)
+    (item,) = [i for i in rnd.items if i.severity == "blocker"]
+    assert (item.ac, item.carried_from, item.issue) == ("disputed", 1, first.issue)
+    assert result.open_blockers == [item.id] and rnd.stats["raised"] == 0 and rnd.stats["carried"] == 1
+    # carried by code: no reviewer of round 2 saw it
+    assert not [c for c in capture.review_calls()[-3:] if "BLOCKER-TEXT" in c.instructions]
+    papers = PaperService(workspace)
+    assert papers.get(pid).last_review["disputed"] == [item.id]
+    assert item.id in _gates(papers, pid)["review_blockers"]["items"]
+    papers.accept_review(pid, reason="checked", items=[item.id], actor=Actor.user())
+    assert "review_blockers" not in _gates(papers, pid)
+
+
+@needs_tex
+async def test_a_disputed_blocker_raised_again_is_not_carried(workspace: Workspace, tmp_path: Path) -> None:
+    services0, pid = await _written(workspace, tmp_path)
+    services = _services(workspace, _Panel(services0.runtime, _later_rounds(again=True)))
+    result = await _run(services, _review_job(services, pid, panel=True, rounds=2))
+    assert result.rounds == [1, 2], result
+    (item,) = [i for i in _round(workspace, pid, 2).items if i.severity == "blocker"]
+    assert (item.ac, item.carried_from, result.open_blockers) == ("kept", None, [item.id])
+
+
+@needs_tex
+@pytest.mark.parametrize("accept", [False, True])
+async def test_a_resumed_job_still_carries_a_disputed_blocker(
+    workspace: Workspace, tmp_path: Path, accept: bool
+) -> None:
+    services0, pid = await _written(workspace, tmp_path)
+    services = _services(workspace, _Panel(services0.runtime, _later_rounds(again=False)))
+    params = _review_job(services, pid, panel=True, rounds=2)
+    first = await _run(services, params, _PauseAfter(services, params.job_id, after="introduction:save"))
+    assert first.outcome == "paused" and first.rounds == [1], first
+    papers = PaperService(workspace)
+    if accept:  # the user settled it in between
+        papers.accept_review(pid, reason="checked", items=papers.get(pid).last_review["disputed"], actor=Actor.user())
+    services.jobs.request_control(params.job_id, Control.RUN, actor=Actor.user())
+    again = await _run(services, params, DoubleExecJobContext(services, params.job_id))
+    assert again.rounds == [1, 2] and again.reason == ("clean" if accept else "disputed"), again
+    carried = [i.carried_from for i in _round(workspace, pid, 2).items if i.severity == "blocker"]
+    assert carried == ([] if accept else [1])
+
+
+@needs_tex
+async def test_a_major_both_reviewers_raised_is_revised_whatever_the_chair_says(
+    workspace: Workspace, tmp_path: Path
+) -> None:
+    services0, pid = await _written(workspace, tmp_path)
+
+    def answer(call: Any) -> dict[str, Any] | None:
+        data = _disputing(call)
+        if call.role == "review_panel":
+            line = next(x for x in call.instructions.split("\n") if x.startswith("L1| "))
+            data = {"summary": "", "checklist": [], "items": [
+                {"id": "M1", "severity": "major", "section": "introduction", "quote": line[4:120],
+                 "issue": "MAJOR-TEXT", "evidence": ["line:1"], "required_change": "Change it."}]}  # fmt: skip
+        if call.role == "area_chair":
+            data = {"assessment": "Fine.", "groups": [
+                {"items": ["R1-1", "R2-1"], "decision": "set_aside", "reason": "fine"}]}  # fmt: skip
+        return data
+
+    capture = _Panel(services0.runtime, answer)
+    services = _services(workspace, capture)
+    result = await _run(services, _review_job(services, pid, panel=True, rounds=2))
+    assert result.rounds == [1, 2] and result.reason != "clean", result
+    reviser = [c for c in capture.calls if c.role == "section_writer"]
+    assert reviser and "MAJOR-TEXT" in reviser[0].instructions
+    assert not _round(workspace, pid).set_aside
+
+
+def _review_uses(workspace: Workspace, pid: str) -> list[tuple[str, str]]:
+    used = [e for e in PaperService(workspace).ai_use(pid) if e.target == "review"]
+    return [(e.note.rsplit(": ", 1)[1], e.note) for e in used]
+
+
+@needs_tex
+async def test_an_answer_of_a_round_the_budget_stops_is_in_the_ledger(workspace: Workspace, tmp_path: Path) -> None:
+    services0, pid = await _written(workspace, tmp_path)
+
+    def answer(call: Any) -> dict[str, Any] | None:
+        if call.role == "review_panel" and "claude" in call.model.model:
+            raise BudgetExceeded("budget used up")
+        return None
+
+    services = _services(workspace, _Panel(services0.runtime, answer))
+    result = await _run(services, _review_job(services, pid, panel=True))
+    assert result.outcome == "paused" and result.rounds == [], result
+    assert [key for key, _note in _review_uses(workspace, pid)] == ["methods_1"]
+
+
+@needs_tex
+async def test_a_refused_answer_is_in_the_ledger_and_says_so(workspace: Workspace, tmp_path: Path) -> None:
+    services0, pid = await _written(workspace, tmp_path)
+    writer = services0.route("section_writer").primary
+
+    class _Served(_Panel):
+        async def run(self, call: Any) -> Any:
+            result = await super().run(call)
+            if call.role == "review_panel" and "claude" in call.model.model:
+                return result.model_copy(update={"model": writer})  # a fallback of the writer's family
+            return result
+
+    services = _services(workspace, _Served(services0.runtime))
+    result = await _run(services, _review_job(services, pid, panel=True, rounds=1))
+    assert result.reason == "reviewer_failed", result
+    notes = dict(_review_uses(workspace, pid))
+    assert sorted(notes) == ["citations", "methods_1", "methods_2"]
+    assert [key for key, note in notes.items() if "answer refused" in note] == ["methods_2"]
+
+
+@needs_tex
+async def test_a_hand_written_fallback_never_reaches_a_panel_member(workspace: Workspace, tmp_path: Path) -> None:
+    _services0, pid = await _written(workspace, tmp_path)
+
+    def answer(call: Any) -> dict[str, Any] | None:
+        if call.role == "review_panel" and "gpt" in call.model.model:
+            raise ModelUnavailable("down")
+        return None
+
+    capture = _Panel(build_demo_runtime(), answer)
+    services = _routed(workspace, {}, fallbacks={"review_panel": ["demo:claude-demo-1"]}, runtime=capture)
+    result = await _run(services, _review_job(services, pid, panel=True, rounds=1))
+    members = [c for c in capture.calls if c.role == "review_panel"]
+    assert sorted((c.model.ref, c.fallback_models) for c in members) == sorted((ref, []) for ref in MEMBERS)
+    assert result.reason == "reviewer_failed"
+    assert _round(workspace, pid).stats["failed_reviewers"] == ["methods_1"]
+
+
 @needs_tex
 @pytest.mark.parametrize("failing", ["review_panel", "area_chair"])
 async def test_a_failed_panel_member_or_area_chair(workspace: Workspace, tmp_path: Path, failing: str) -> None:
@@ -257,7 +421,7 @@ async def test_a_failed_panel_member_or_area_chair(workspace: Workspace, tmp_pat
         assert codes == ["area_chair_failed"] and rnd.stats["failed_reviewers"] == ["area_chair"]
         assert sorted(x.id for i in methods for x in i.raised) == ["R1-1", "R1-2", "R2-1", "R2-2"]
         assert all(len(i.raised) == 1 and i.ac is None for i in methods) and not rnd.set_aside
-        assert used == ["methods_1", "methods_2", "citations"]
+        assert sorted(used) == ["citations", "methods_1", "methods_2"]
     assert "review_blockers" in _gates(PaperService(workspace), pid)
 
 
@@ -294,7 +458,11 @@ async def test_a_panel_job_stopped_in_a_round_and_resumed_with_every_step_run_tw
         raised = [x.id for i in [*rnd.items, *rnd.set_aside] for x in i.raised]
         assert raised and len(raised) == len(set(raised)) == rnd.stats["raised"]
     used = [(e.ref, e.note.rsplit(": ", 1)[1]) for e in papers.ai_use(pid) if e.target == "review"]
-    assert len(used) == len(set(used)) == 8  # two rounds of four answered calls
+    keys = ("methods_1", "methods_2", "area_chair", "citations")
+    expected = [(f"reviews/round-{n}/review.json", key) for n in rounds for key in keys]
+    if stop == "budget":  # the calls that answered in the aborted round were paid for
+        expected += [("reviews/round-1/review.json", key) for key in keys if key != "area_chair"]
+    assert sorted(used) == sorted(expected)
 
 
 @needs_tex

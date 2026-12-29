@@ -279,6 +279,18 @@
           "default": "",
           "title": "Agreement",
           "type": "string"
+        },
+        "carried_from": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Carried From"
         }
       },
       "required": [

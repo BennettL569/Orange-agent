@@ -196,14 +196,17 @@ class ExploreServices:
 
     def route(self, role: str, *, model_override: str | ModelRef | None = None) -> RoutePlan:
         """Concrete models for ``role`` (plan §5.7): ``model_override`` (one call, e.g. one judge
-        of a panel), else the task level (:attr:`task_models`), else project → app."""
-        return resolve_role(
+        of a panel), else the task level (:attr:`task_models`), else project → app. A panel role has
+        no fallbacks (a hand-written ``[models.fallbacks]`` entry would turn two independent members into
+        one model): a member that does not answer is a failed member."""
+        plan = resolve_role(
             role,
             app=self.app_config,
             project=self.workspace.config,
             task_override=model_override if model_override is not None else self.task_model(role),
             catalog=self.catalog,
         )
+        return plan.model_copy(update={"fallbacks": []}) if is_panel_role(role) else plan
 
     def require_priced_role(self, role: str) -> RoutePlan:
         """Preflight a role and its whole fallback chain before a job starts spending."""

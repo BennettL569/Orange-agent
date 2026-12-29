@@ -156,11 +156,16 @@ class ReviewItem(BaseModel):
     """Review panel only: who raised the item, the one whose text it shows first (the lead)."""
     ac: Literal["kept", "set_aside", "disputed", "overruled", "not_covered"] | None = None
     """What became of the area chair's decision: ``disputed`` (a single reviewer's blocker it would set
-    aside: it stays open until the user settles it), ``overruled`` (Orange kept it, ``ac_rule``),
+    aside: it stays open until the user settles it), ``overruled`` (it would set aside what Orange keeps,
+    ``ac_rule``: several reviewers raised it, or there is no reason),
     ``not_covered`` (it did not mention the item, which is kept). ``None``: not merged."""
     ac_reason: str = ""
     ac_rule: Literal["no_reason", "raised_by_others", "same_passage"] | None = None
     agreement: str = ""
+    carried_from: int | None = None
+    """Review panel only: a disputed blocker of an earlier round of the same job that the user has not
+    settled and this round did not raise again; the round that first raised it (the ``R…`` ids in
+    ``raised`` are that round's)."""
 
 
 class RigorVerdict(BaseModel):

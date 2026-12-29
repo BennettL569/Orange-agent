@@ -11,9 +11,13 @@ the reviewers' own items:
 3. a merged item is its *lead* item (highest severity, then a quote found, then more evidence, then
    reviewer order) with the union of the evidence; the severity is the highest any reviewer of the group
    ended with;
-4. a group is set aside only with a reason, and a blocker is never moved out of ``items``: it is
-   ``disputed`` when a single reviewer raised it (the user settles it) and stays open (``overruled``)
-   otherwise.
+4. a group is set aside only with a reason, and only what a single reviewer raised: a group of
+   several reviewers stays at any severity (``overruled``), and so does a single reviewer's major or
+   blocker that another reviewer raised too outside the group (:func:`same_passage`; for a blocker an
+   item of any severity counts, for a major a major or blocker one);
+5. a blocker is never moved out of ``items``: a single reviewer's blocker that would be set aside is
+   ``disputed`` (the user settles it). Within one job it is carried into the next round until then
+   (:func:`carry`).
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from orange_core.papers import review as rv
+from orange_core.papers.cite_support import quote_long_enough
 from orange_core.papers.review_schemas import (
     SEVERITIES,
     AreaChairDraft,
@@ -31,10 +36,8 @@ from orange_core.papers.review_schemas import (
     RigorVerdict,
 )
 
-__all__ = ["Merged", "PanelReview", "merge", "merge_checklist", "needs_chair", "settle_reviews"]
+__all__ = ["Merged", "PanelReview", "carry", "merge", "merge_checklist", "needs_chair", "same_passage", "settle_reviews"]
 
-#: Characters (without white space) two quotes need before one containing the other means one passage.
-SAME_PASSAGE_CHARS = 12
 _VERDICTS = ("fail", "unclear", "pass", "not_applicable")  # worst first
 
 
@@ -110,11 +113,26 @@ def _raised(reviewer: int, item: ReviewItem) -> RaisedItem:
     )  # fmt: skip
 
 
-def _same_passage(a: ReviewItem, b: ReviewItem) -> bool:
-    if not (a.quote_found and b.quote_found):
-        return False
-    x, y = rv.squash_quote(a.quote), rv.squash_quote(b.quote)
-    return min(len(x), len(y)) >= SAME_PASSAGE_CHARS and (x in y or y in x)
+def _line_spans(evidence: Sequence[str]) -> list[tuple[int, int]]:
+    spans = []
+    for ref in evidence:
+        if ref.startswith("line:"):
+            lo, _, hi = ref.removeprefix("line:").partition("-")
+            spans.append((int(lo), int(hi or lo)))
+    return spans
+
+
+def same_passage(a: ReviewItem | RaisedItem, b: ReviewItem | RaisedItem) -> bool:
+    """Whether two items are about the same passage. With both quotes found only the quotes count:
+    equal ones, or one containing the other when the shorter is long enough to name a passage. Without
+    that, a shared resolved evidence reference (or overlapping ``line:`` ranges)."""
+    if a.quote_found and b.quote_found:
+        x, y = sorted((rv.squash_quote(a.quote), rv.squash_quote(b.quote)), key=len)
+        return x == y or (x in y and quote_long_enough(x))
+    if set(a.evidence) & set(b.evidence):
+        return True
+    others = _line_spans(b.evidence)
+    return any(lo <= end and start <= hi for lo, hi in _line_spans(a.evidence) for start, end in others)
 
 
 def merge(reviews: Sequence[PanelReview], draft: AreaChairDraft | Mapping[str, Any] | None) -> Merged:
@@ -169,22 +187,23 @@ def merge(reviews: Sequence[PanelReview], draft: AreaChairDraft | Mapping[str, A
         out = kept
         if decision == "set_aside":
             reviewers = {settled[k][0] for k in members}
+            # another reviewer's item outside the group about the same passage holds a blocker at any
+            # severity, a major only when it is serious itself
+            holding = {"blocker": SEVERITIES, "major": ("blocker", "major")}.get(lead.severity, ())
             if not reason:
                 update |= {"ac": "overruled", "ac_rule": "no_reason"}
-            elif lead.severity != "blocker":
-                update |= {"ac": "set_aside", "ac_reason": reason}
-                out = aside
             elif len(reviewers) > 1:
                 update |= {"ac": "overruled", "ac_rule": "raised_by_others", "ac_reason": reason}
             elif any(
-                n not in reviewers and other.severity in ("blocker", "major")
-                and any(_same_passage(p, other) for p in parts)
-                for k, (n, other) in enumerate(settled)
-                if k not in members
-            ):  # fmt: skip
+                n not in reviewers and other.severity in holding and any(same_passage(p, other) for p in parts)
+                for n, other in settled
+            ):
                 update |= {"ac": "overruled", "ac_rule": "same_passage", "ac_reason": reason}
-            else:
+            elif lead.severity == "blocker":
                 update |= {"ac": "disputed", "ac_reason": reason}
+            else:
+                update |= {"ac": "set_aside", "ac_reason": reason}
+                out = aside
         out.append((_rank(lead.severity), min(members), lead.model_copy(update=update)))
 
     numbered = 0
@@ -196,6 +215,29 @@ def merge(reviews: Sequence[PanelReview], draft: AreaChairDraft | Mapping[str, A
             items.append(item.model_copy(update={"id": f"M{numbered}"}))
         result.append(items)
     return Merged(result[0], result[1], stats)
+
+
+def carry(
+    previous: Sequence[Mapping[str, Any]], items: Sequence[ReviewItem], quotes: rv.QuoteIndex, first: int
+) -> list[ReviewItem]:
+    """The disputed blockers of the previous round that the user has not settled (``previous``, each
+    with ``carried_from``) as items of this round, ids from ``M<first>``. One that this round has again
+    (a merged blocker about the same passage) is left to this round's own decision. The quote is looked
+    up in the new text; the old ``line:`` references belong to the old PDF and are dropped."""
+    blockers = [part for item in items if item.severity == "blocker" for part in (item, *item.raised)]
+    out: list[ReviewItem] = []
+    for raw in previous:
+        old = ReviewItem.model_validate(raw)
+        line = quotes.find(old.quote) if old.quote else None
+        evidence = [e for e in old.evidence if not e.startswith("line:")]
+        if line is not None:
+            evidence.append(f"line:{line}")
+        item = old.model_copy(
+            update={"id": f"M{first + len(out)}", "quote_found": line is not None, "evidence": evidence}
+        )
+        if not any(same_passage(item, other) for other in blockers):
+            out.append(item)
+    return out
 
 
 def merge_checklist(reviews: Sequence[PanelReview]) -> list[RigorVerdict]:

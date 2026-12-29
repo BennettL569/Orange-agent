@@ -1091,7 +1091,8 @@ def is_cross_language(sentence: str, source_text: str) -> bool:
     return (cjk_share(plain) >= 0.3) != (cjk_share(sample) >= 0.3)
 
 
-def _quote_long_enough(quote: str) -> bool:
+def quote_long_enough(quote: str) -> bool:
+    """Whether a quote is long enough to name a passage: 6 characters when mostly CJK, else 12."""
     stripped = "".join(quote.split()).strip("\"'“”‘’.…")
     if not stripped:
         return False
@@ -1225,7 +1226,7 @@ def settle(
         ordered.extend(passage_list)
 
     found_in_passage = False
-    if quote and _quote_long_enough(quote):
+    if quote and quote_long_enough(quote):
         for _pid, text in ordered:
             if _quote_in_text(text, quote):
                 found_in_passage = True

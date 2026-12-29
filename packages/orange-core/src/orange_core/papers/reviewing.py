@@ -565,10 +565,12 @@ def settle_round(
     external: bool = False,
     panel: list[dict[str, Any]] | None = None,
     chair: dict[str, Any] | None = None,
+    carried: list[dict[str, Any]] | None = None,
 ) -> ReviewRound:
     """The round's file from the reviewer results (pure): settled items, Orange's checks, the checklist.
     With the review panel ``panel`` holds its reviewers' results (``methods`` is ignored) and ``chair``
-    the area chair's (``None``: there was nothing to merge)."""
+    the area chair's (``None``: there was nothing to merge), ``carried`` the unsettled disputed blockers
+    of the job's previous round."""
     ctx = _context(st, inputs, visible)
     items: list[ReviewItem] = []
     dropped: list[dict[str, Any]] = []
@@ -609,11 +611,14 @@ def settle_round(
         merged = rp.merge(reviews, draft)
         items += merged.items
         set_aside = merged.set_aside
+        again = rp.carry(carried or [], merged.items, ctx.quotes, len(items) + len(set_aside) + 1)
+        items += again
         checklist = rp.merge_checklist(reviews)
         extra = {
             "raised": sum(len(x.items) for x in reviews),
             "set_aside": len(set_aside),
-            "disputed": [i.id for i in merged.items if i.ac == "disputed"],
+            "disputed": [i.id for i in items if i.ac == "disputed"],
+            "carried": len(again),
             **merged.stats,
         }
     for role, res in single:
@@ -718,12 +723,13 @@ def _r_record(
     idem: str,
     panel: list[dict[str, Any]] | None = None,
     chair: dict[str, Any] | None = None,
+    carried: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     papers = _papers(s)
     paper = papers.get(st["paper_id"])
     rnd = settle_round(
         st, inputs, visible, methods, citations, round_no=round_no, job_id=job_id, created_at=created_at,
-        panel=panel, chair=chair,
+        panel=panel, chair=chair, carried=_unaccepted(s, paper.id, carried),
     )  # fmt: skip
     paper_dir = papers.paper_dir(paper)
     folder = rv.round_dir(paper_dir, round_no)
@@ -762,7 +768,6 @@ def _r_record(
                          "round": round_no, "open_round": current.review_round},
             )  # fmt: skip
         papers.finish_review(paper.id, actor=Actor.agent("reviewer"), idem=idem, job_id=job_id, summary=summary)
-    _record_review_use(papers, rnd, job_id, idem)  # also when the step runs again: each entry only once
     return {
         "round": round_no,
         **{k: summary[k] for k in ("blockers", "majors", "minors", "open_blockers", "dropped", "downgraded", "hidden_pieces",
@@ -772,27 +777,59 @@ def _r_record(
     }  # fmt: skip
 
 
-def _record_review_use(papers: Any, rnd: ReviewRound, job_id: str, idem: str) -> None:
-    """One AI-use entry per answered call of the round (``target: review``: kept out of the disclosure
-    statement, :mod:`orange_core.papers.aiuse`). The entry id comes from the step's idempotency key."""
-    for key, info in rnd.reviewers.items():
-        if info.get("status") != "ok":
-            continue
-        prompt_id, version = _prompt_version(info.get("prompt_ref"))
-        role = "review_panel" if rnd.panel and key.startswith("methods_") else key
-        role = {"methods": "methods_reviewer", "citations": "citation_reviewer"}.get(role, role)
-        papers.record_ai_use(
-            rnd.paper_id,
-            target="review",
-            ref=f"{rv.REVIEWS_DIR}/round-{rnd.round}/{rv.ROUND_FILE}",
-            model=info.get("model") or "unknown",
-            action="reviewed",
-            prompt_id=prompt_id,
-            prompt_version=version,
-            note=f"review job {job_id}, round {rnd.round}: {key}",
-            actor=Actor.agent(role),
-            entry_id=f"aiu_{hashlib.sha256(f'{idem}:{key}'.encode()).hexdigest()[:24]}",
-        )
+def _unaccepted(s: ExploreServices, paper_id: str, carried: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """``carried`` (``{round, items}``: the disputed blockers of the job's previous round) without the
+    items the user accepted for that round, each with the round that first raised it. Read from the
+    events, so a step that runs again after its round was recorded answers the same."""
+    from orange_core.papers import events as pevents
+
+    if not carried:
+        return []
+    number = int(carried["round"])
+    accepted: set[str] = set()
+    for event in s.workspace.events.effective_events():
+        if (
+            event.subject == paper_id
+            and event.type == pevents.PAPER_REVIEW_ACCEPTED
+            and event.data.get("round") == number
+        ):
+            accepted.update(event.data.get("items") or [])
+    return [
+        {**item, "carried_from": item.get("carried_from") or number}
+        for item in carried["items"]
+        if item["id"] not in accepted
+    ]
+
+
+async def _r_llm(s: ExploreServices, spec: LlmSpec, paper_id: str, round_no: int, key: str) -> dict[str, Any]:
+    """A reviewer's (or the area chair's) call, recorded in the AI-use ledger inside the same durable
+    step, so an answered call of a round that is later aborted is still there."""
+    res = await _llm_step(s, spec)
+    _record_review_use(_papers(s), spec, paper_id, round_no, key, res)
+    return res
+
+
+def _record_review_use(
+    papers: Any, spec: LlmSpec, paper_id: str, round_no: int, key: str, res: dict[str, Any]
+) -> None:
+    """One AI-use entry per answered call (``target: review``: kept out of the disclosure statement,
+    :mod:`orange_core.papers.aiuse`). The entry id comes from the step's idempotency key."""
+    if not res.get("model"):  # nobody answered
+        return
+    prompt_id, version = _prompt_version(res.get("prompt_ref"))
+    refused = ", answer refused" if res.get("error") else ""
+    papers.record_ai_use(
+        paper_id,
+        target="review",
+        ref=f"{rv.REVIEWS_DIR}/round-{round_no}/{rv.ROUND_FILE}",
+        model=res["model"],
+        action="reviewed",
+        prompt_id=prompt_id or spec.prompt_id,
+        prompt_version=version,
+        note=f"review job {spec.job_id}, round {round_no}{refused}: {key}",
+        actor=Actor.agent(spec.role),
+        entry_id=f"aiu_{hashlib.sha256(f'{spec.idem}:ai-use'.encode()).hexdigest()[:24]}",
+    )
 
 
 def _r_begin(
@@ -1408,7 +1445,7 @@ class _ReviewRun(_WriteRun):
 
     async def llm(
         self, name: str, role: str, prompt_id: str, vars: dict[str, Any], output: type[BaseModel],
-        model: str | None = None,
+        model: str | None = None, record: tuple[int, str] | None = None,
     ) -> dict[str, Any]:  # fmt: skip
         rule = (self.acc.settings.get("family_rule") or {}).get(role)
         spec = LlmSpec(
@@ -1419,7 +1456,11 @@ class _ReviewRun(_WriteRun):
             avoid_families=tuple(rule) if rule else None,
             model_override=model,  # one member of the review panel
         )  # fmt: skip
-        return await self.step(name, _llm_step, self.s, spec)
+        if record is None:
+            return await self.step(name, _llm_step, self.s, spec)
+        # a call of review round ``record[0]`` by reviewer ``record[1]``: it goes into the AI-use ledger
+        paper_id = self.acc.settings["paper_id"]
+        return await self.step(name, _r_llm, self.s, spec, paper_id, *record)
 
     def _language_for(self, role: str) -> str:
         # the paper's language for every role: revised text goes into the paper, and the reviewers'
@@ -1443,7 +1484,9 @@ async def _ensure_build(run: _ReviewRun, evidence: dict[str, Any], tag: str) -> 
     return build
 
 
-async def _review_round(run: _ReviewRun, k: int, rounds_done: int) -> dict[str, Any]:
+async def _review_round(
+    run: _ReviewRun, k: int, rounds_done: int, carried: dict[str, Any] | None = None
+) -> dict[str, Any]:
     s, st, acc = run.s, run.acc.settings, run.acc
     tag = f"r{k}"
     await run.control(f"{tag}:visible:control")
@@ -1462,7 +1505,7 @@ async def _review_round(run: _ReviewRun, k: int, rounds_done: int) -> dict[str, 
         results = await _gather(
             [
                 run.llm(f"{tag}:panel:{n}", "review_panel", "methods_reviewer.review", variables["methods"],
-                        MethodsReviewDraft, model=ref)
+                        MethodsReviewDraft, model=ref, record=(round_no, f"methods_{n}"))
                 for n, ref in enumerate(panel, start=1)
             ]
         )  # fmt: skip
@@ -1470,11 +1513,12 @@ async def _review_round(run: _ReviewRun, k: int, rounds_done: int) -> dict[str, 
         await run.progress(f"{tag}:methods", "reviewing",
                            agents=[run.agent("methods_reviewer", "reviewing_methods", round=round_no)])  # fmt: skip
         methods = await run.llm(f"{tag}:methods", "methods_reviewer", "methods_reviewer.review",
-                                variables["methods"], MethodsReviewDraft)  # fmt: skip
+                                variables["methods"], MethodsReviewDraft, record=(round_no, "methods"))  # fmt: skip
     await run.progress(f"{tag}:citations", "reviewing",
                        agents=[run.agent("citation_reviewer", "reviewing_citations", round=round_no)])  # fmt: skip
     citations = await run.llm(f"{tag}:citations", "citation_reviewer", "citation_reviewer.review",
-                              variables["citations"], CitationReviewDraft)  # fmt: skip
+                              variables["citations"], CitationReviewDraft,
+                              record=(round_no, "citations"))  # fmt: skip
     merged: list[Any] = []  # what the record step needs of the panel; nothing without it
     if panel:
         chair = None
@@ -1482,8 +1526,11 @@ async def _review_round(run: _ReviewRun, k: int, rounds_done: int) -> dict[str, 
         if chair_vars is not None:
             await run.progress(f"{tag}:chair", "reviewing",
                                agents=[run.agent("area_chair", "merging_reviews", round=round_no)])  # fmt: skip
-            chair = await run.llm(f"{tag}:chair", "area_chair", "area_chair.merge", chair_vars, AreaChairDraft)
+            chair = await run.llm(f"{tag}:chair", "area_chair", "area_chair.merge", chair_vars, AreaChairDraft,
+                                  record=(round_no, "area_chair"))  # fmt: skip
         merged = [results, chair]
+        if carried:  # only the panel disputes
+            merged.append(carried)
     created = (await run.ctx.now()).isoformat()
     recorded = await run.step(
         f"{tag}:record", _r_record, s, st, run.job_id, round_no, visible, inputs, methods, citations, created,
@@ -1657,7 +1704,10 @@ async def _body(run: _ReviewRun) -> ReviewResult:
         if not build.get("ok"):
             reason = "no_tex" if build.get("no_tex") else "build_failed"
             break
-        last = await _review_round(run, done, done)
+        # a disputed blocker stays until the user settles it, also when this round does not raise it
+        disputed = [i for i in last.get("items") or [] if i.get("ac") == "disputed"] if last else []
+        carried = {"round": last["round"], "items": disputed} if disputed else None
+        last = await _review_round(run, done, done, carried)
         done += 1
         racc.round_index = done
         racc.rounds.append(last)

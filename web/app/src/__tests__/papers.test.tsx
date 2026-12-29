@@ -900,6 +900,23 @@ describe('paper page: the review panel', () => {
     expect(within(round).getByTestId('round-assessment').textContent).toContain('The <b>seeds</b> matter most.');
     expect(round.textContent).toContain('Methods reviewer 2: failed');
     expect(within(within(reviews).getByTestId('review-accept')).getByText('Disputed')).toBeTruthy();
+    expect(m1.textContent).not.toContain('not raised again');
+  });
+
+  it.each([
+    ['en', /Self-check/, 'Round 1', 'From round 1: not revised and not raised again. You decide.'],
+    ['zh-CN', /自查/, '第 1 轮', '来自第 1 轮：没有据此修改，也没有被再次提出。由你决定。'],
+  ] as const)('says in %s that a blocker was carried over', async (locale, name, title, line) => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+    const backend = createMockBackend();
+    panelRound(backend);
+    backend.state.papers[0]!.reviews[0]!.items[0]!.carried_from = 1;
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend, locale });
+    const reviews = await screen.findByRole('region', { name });
+    const round = await within(reviews).findByTestId('round-1');
+    await user.click(within(round).getByText(title));
+    expect((await within(round).findByTestId('item-M1')).textContent).toContain(line);
+    expect(within(round).getByTestId('item-M2').textContent).not.toContain(line);
   });
 
   it('shows the Chinese texts', async () => {

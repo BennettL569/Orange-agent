@@ -835,7 +835,7 @@ For `missing_character`, `missing_characters_truncated` and `cjk_support_missing
 `papers/<ID>/ai-use.jsonl` (append-only, under the paper's lock, fsynced; malformed lines skipped):
 `{schema_version, id, target: section|outline|code|figure|review, ref, model, prompt_id, prompt_version,
 date, action: generated|revised|reviewed, script?, note?}`. A `review` / `reviewed` entry is one answered
-reviewer or area-chair call of a self-check round (`ref: round-<N>`; part 3 §5a). Those entries are
+reviewer or area-chair call of a self-check round (`ref: reviews/round-<N>/review.json`; part 3 §5a). Those entries are
 **left out of the generated statement** and of its fingerprint: a reviewer writes no text of the paper.
 A venue that asks for any use of AI needs the authors' own sentence (`[disclosure] statement`). `PaperService.record_ai_use` and
 `write_section(…, ai_use=…)` write it; a `paper.ai_use_recorded` event mirrors each entry. It is
@@ -1553,7 +1553,8 @@ One round:
    the open one (`papers.invalid_transition`, reason `round_not_open`) instead of skipping silently.
 5. **next** — `reviewer_failed` when a reviewer's call failed (after `_llm_step`'s retry): the round is
    no complete self-check, never `clean`; Orange adds a `reviewer_failed` blocker per failed reviewer
-   (§3), `paper.reviewed` records `failed_reviewers`, and the job stops. Else `clean` when no blocker or
+   (§3), `paper.reviewed` records `failed_reviewers`, and the job stops. Else `disputed` when only disputed
+   blockers of the review panel are left (§5a: the user settles them), `clean` when no blocker or
    major item **of the reviewers** is left (Orange's own findings
    need the authors: a revision cannot add a ledger value or a verified reference), `rounds_exhausted`
    after `rounds` rounds of this job (default `paper.toml` `[review] max_rounds` = 2; no revision follows
@@ -1805,13 +1806,28 @@ per group, and a short assessment. It cannot invent or drop an item:
 * a group's severity is the **highest** of its items; `raised` keeps each reviewer's own severity, and
   `review.md` and the web say so where they differ; the text shown is that of the most severe item;
 * a group set aside without a reason stays (`overruled`, `no_reason`);
-* a group set aside that holds a **blocker** stays open when more than one reviewer raised it
-  (`raised_by_others`, at any severity) or another reviewer raised a major or blocker item about the same
-  passage (`same_passage`: one normalised quote contains the other, at least 12 characters);
-* a blocker of one reviewer set aside with a reason is **`disputed`**: it stays an open blocker (the
-  `review_blockers` gate fails until the user accepts it), is not sent to the reviser and is listed as
-  unassigned; when only disputed blockers are left the job stops with reason `disputed`;
+* the area chair can set aside only what **a single reviewer** raised. A group with items of several
+  reviewers stays at any severity (`overruled`, `raised_by_others`);
+* a single reviewer's blocker or major also stays when another reviewer raised an item about the same
+  passage outside the group (`overruled`, `same_passage`): for a blocker an item of any severity counts,
+  for a major only a major or blocker one;
+* **same passage** (`review_panel.same_passage`): with both quotes found, the normalised quotes are equal,
+  or one contains the other and the shorter has at least 12 characters (6 when mostly CJK); when at least
+  one item has no found quote, they share a resolved evidence reference or their `line:` ranges overlap;
+* a blocker of one reviewer set aside with a reason is otherwise **`disputed`**: it stays an open blocker
+  (the `review_blockers` gate fails until the user accepts it), is not sent to the reviser and is listed
+  as unassigned; when only disputed blockers are left the job stops with reason `disputed`. Only blockers
+  can be disputed;
 * any other group set aside with a reason goes to `set_aside` with that reason.
+
+**Carrying a disputed blocker** (`review_panel.carry`, code). Inside one job a disputed blocker of the
+previous finished round is carried into the next round until the user settles it, also when no reviewer
+raises it again and the quote is gone: unless the user accepted it for that round, or the new round has a
+merged blocker about the same passage (then the new round's decision holds). It gets the next free `M` id,
+keeps its text and `raised` (the `R…` ids of its own round), records `carried_from` (the round that first
+raised it), looks its quote up in the new text and is shown neither to the reviewers nor to the area chair.
+`stats.carried` counts them; `stats.raised` only this round's items. A **new** job starts afresh: the user
+asked for a new self-check.
 
 Merged items are `M1…`; the reviser gets each once, with the other reviewers' wording.
 
@@ -1821,16 +1837,20 @@ Merged items are `M1…`; the reviser gets each once, with the other reviewers' 
 chair is not called (`skipped`).
 
 **Records.** `review.json` adds `panel`, `set_aside`, and per item `raised`, `ac`, `ac_reason`,
-`ac_rule`, `agreement`; rigor verdicts add `by` (reviewer number to verdict; the worst one counts).
-One AI-use entry per answered call (§7 of part 1), once even when a step runs twice; the budget ledger
+`ac_rule`, `agreement`, `carried_from`; rigor verdicts add `by` (reviewer number to verdict; the worst one counts).
+One AI-use entry per answered call (§7 of part 1), written inside the call's own durable step, so the
+answers of a round that is later aborted (budget, cancel, failure) are recorded too, once even when a step
+runs twice; an answer refused by the family rule is recorded and its note says so. The budget ledger
 has one entry per call (roles `review_panel`, `area_chair`, `citation_reviewer`).
 
 **Limits.** Tried only with demo and test models; whether a panel finds more real problems than one
 reviewer has not been measured. Grouping is the area chair's judgment: a wrong group keeps every
-reviewer's wording but hides it behind one item. `same_passage` compares quotes only. The paper's own
-visible text is in the prompts, including an AI-use statement that names models. Hand-written
-`[models.fallbacks] review_panel` entries would apply to every member. Not available for
-`review-external`.
+reviewer's wording but hides it behind one item. "Same passage" compares quotes and evidence references
+only: two reviewers who describe one problem with different quotes and evidence, left apart by the area
+chair, are not recognised as agreeing. It can also hold an item that shares only a reference (the same
+ledger value or claim) with an unrelated one without a found quote. The paper's own visible text is in the
+prompts, including an AI-use statement that names models. A panel role has no fallbacks (hand-written
+ones are ignored). Not available for `review-external`.
 
 ## 6. Someone else's manuscript (`review_external.py`)
 

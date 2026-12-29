@@ -3048,6 +3048,8 @@ export interface ReviewItem {
   ac_reason?: string;
   ac_rule?: 'no_reason' | 'raised_by_others' | 'same_passage' | null;
   agreement?: string;
+  /** Review panel: the round a carried-over disputed blocker was first raised in. */
+  carried_from?: number | null;
 }
 
 /** One panel reviewer's own item behind a merged item. */

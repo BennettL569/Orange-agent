@@ -668,6 +668,8 @@ def _panel_item_lines(item: ReviewItem, locale: str) -> list[str]:
         )
     if item.agreement:
         lines.append(f"- {r('panel.agreement')}: {_md(item.agreement)}")
+    if item.carried_from:
+        lines.append(f"- {r('panel.carried', round=item.carried_from)}")
     reason = _md(item.ac_reason) or "-"
     if item.ac == "disputed":
         lines.append(f"- **{r('panel.disputed')}**: {reason}")
