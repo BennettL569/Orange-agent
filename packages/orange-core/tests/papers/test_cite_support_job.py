@@ -893,3 +893,39 @@ async def test_passages_come_from_the_knowledge_base_and_a_vector_hit_is_not_wea
         weak.append(report.items[0].weak_reason)
     assert seen and {h.doc_id for h in seen} == {"references:kbref.md"}
     assert weak == ["cross_language", None]
+
+
+async def test_passage_text_beyond_the_quote_is_stored_nowhere(workspace: Workspace) -> None:
+    """Report files, cache, step results, events and job records hold the quote only, never the passage."""
+    quoted = "Synthetic alpha solver converges quadratically on sparse grids."
+    unquoted = "UNQUOTED_PASSAGE_MARKER describes an unrelated calibration bench."
+    _add_ref(workspace, "p1", body=f"# P1\n\n{quoted} {unquoted}\n")
+    pid = _make_paper(
+        workspace,
+        {"introduction": "\\section{Introduction}\nThe alpha solver converges quadratically on sparse grids [@p1].\n"},
+    )
+    steps: list[str] = []
+
+    class _Recording(AutoAnswerJobContext):
+        async def step(self, name: str, fn: Any, *args: Any, **kwargs: Any) -> Any:
+            result = await super().step(name, fn, *args, **kwargs)
+            steps.append(repr(result))
+            return result
+
+    capture = _Capture(build_demo_runtime())
+    services = make_demo_services(workspace, runtime=capture)
+    params = _cs_job(services, pid)
+    res = await cite_support_pipeline(_Recording(services, params.job_id), services, params)
+    assert res.outcome == "done"
+    assert "UNQUOTED_PASSAGE_MARKER" in capture.calls[0].instructions  # it was sent
+    paper = PaperService(workspace).get(pid)
+    report = cs.read_report(PaperService(workspace), paper)
+    assert report is not None and report.items[0].quote == quoted
+
+    folder = PaperService(workspace).paper_dir(paper)
+    cached = list((workspace.paths.cache_dir / cs.CITE_SUPPORT_DIR).glob("*.json"))
+    stored = [*cached, folder / cs.CITE_SUPPORT_DIR / cs.REPORT_JSON, folder / cs.CITE_SUPPORT_DIR / cs.REPORT_MD]
+    assert cached and steps
+    texts = [p.read_text(encoding="utf-8") for p in stored] + steps
+    texts += [repr(e.data) for e in workspace.events.iter_events()]
+    assert not [t for t in texts if "UNQUOTED_PASSAGE_MARKER" in t]
