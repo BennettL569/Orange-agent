@@ -45,7 +45,7 @@ reported as `identifier_uncheckable` naming the source to add, never as `not_fou
    replaced by an add (an unverified lookup, e.g. while Crossref is down, never downgrades a citable
    entry), and nothing is recorded. `Library.add(…, keep_existing=True)` makes the same check under the
    library lock.
-3. Verified → added with an automatic citekey (`<family><year><first title word>`, a suffix on clashes)
+3. Verified → added with an automatic citekey (`<family><year><first title word>`, family and word cut to 40 characters, a suffix on clashes)
    or the one given (`[A-Za-z0-9][A-Za-z0-9_:.+-]*`; taken → 409 `literature.library_conflict`), 201.
 4. Not verified → 422 `references.not_verified` with `details.issues` (codes), `issue_details` (code,
    blocking, details — the same `literature.issue.<code>` texts as everywhere) and `candidates` (works that
@@ -109,6 +109,18 @@ demo mode (preview also works on a read-only workspace). Imported entries always
   anywhere later is ignored as a whole (an unclosed one hides nothing), LaTeX formatting commands
   (`\textit`, `\em`, `\textsubscript` …) are removed and their text kept, `\textless`, `\textgreater`,
   the dash and quote commands become characters, and other unknown commands stay as text.
+* **CNKI variants.** RefWorks: the tags `vo yr op sp sn is` in lower case (only at the start of a line,
+  followed by one space and at most 40 characters with a digit; `is` takes one token of at most 12, so
+  abstract lines such as `is important for 3 reasons` stay text), `A1` directly followed by the name
+  (only before the record's abstract), `URL`, `CL` (the degree, used as `genre` of a thesis) and `ID`
+  (used as `number` of a standard or patent that has no other). EndNote `%`: a `%~` containing `标准` or
+  `標準` makes the record a `standard` whose `%V` is the `number`; a patent's `%@` that is no ISSN or
+  ISBN is its `number`; of two `%P` lines the first that holds a page range wins; `%A %K %T %J %Y %I`
+  may be followed by Chinese text without a space. A thesis of any format gets no `issue` (CNKI puts
+  the month there). A name without a comma that has brackets and more than four Han characters is an
+  organisation.
+* **Citekeys** cut the family name and the title word to 40 characters each, so a very long imported
+  title cannot produce a key that the API refuses.
 * **Encodings.** UTF-8 (with or without BOM), UTF-16 LE/BE (with BOM, or detected from NUL alignment
   without BOM) and GB18030. A UTF-8 file with isolated damaged bytes stays UTF-8 (recording
   `encoding_damaged`) rather than silently decoding as GB18030 garbage. Lines split strictly on `\n`.
@@ -149,7 +161,9 @@ demo mode (preview also works on a read-only workspace). Imported entries always
   `not_verified` (stored via `set_verification`), or `error` (`LiteratureError` / `LibraryConflict` —
   recorded and the loop continues). With `external_search = "off"`, nothing is sent (`offline: true`).
 * **Honest limits.** **Tested with hand-written sample files only; no real export from CNKI, Wanfang or
-  NoteExpress has been tested yet.** The NoteExpress labels follow the commonly seen form (no published
+  NoteExpress has been tested yet.** The CNKI RefWorks / EndNote layout was compared with the samples
+  in the public Zotero translators for Chinese sites; no such samples were at hand for NoteExpress and
+  Wanfang. The NoteExpress labels follow the commonly seen form (no published
   description was found); volume, issue and pages come from the file and are not confirmed by the
   verification.
 

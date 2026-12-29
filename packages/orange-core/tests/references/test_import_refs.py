@@ -498,3 +498,157 @@ def test_identical_records_in_a_first_import_are_not_called_previously_imported(
     out = preview_json(parsed, convert_records(parsed), DuplicateIndex.from_items([]))
     duplicate = out["items"][1]["duplicate"]
     assert (duplicate["in"], duplicate["index"], duplicate["by"]) == ("file", 1, "title")
+
+
+# --- CNKI variants of RefWorks and EndNote (constructed records, hand-written) -----------------
+
+CNKI_REFWORKS = """RT Journal Article
+SR 1
+A1 甲一;乙二
+T1 构造样例：期刊论文
+JF 虚构学报
+YR 2020
+IS 12
+vo 49
+OP 1-9
+AB 第一段构造摘要，它
+is important for 3 reasons
+A1型构造样例在摘要续行里
+in 2020
+K1 构造;样例
+
+RT Dissertation/Thesis
+SR 2
+A1甲一二
+A3 丙三
+T1 构造样例：学位论文
+PB 虚构大学
+CL 硕士
+YR 2015
+IS 06
+
+RT Conference Proceedings
+SR 3
+A1丁四
+T1 构造样例：会议论文
+T2 虚构会议论文集
+YR 2018
+OP 20-25
+
+RT Standard
+SR 4
+T1 构造样例：标准
+ID GB/T 00000-2015
+K1 著录
+URL https://example.org/standard
+
+RT Patent
+SR 5
+A1 戊五
+T1 构造样例：专利
+ID CN000000000A
+YR 2021
+"""
+
+
+class TestCnkiRefWorks:
+    def test_every_field_of_each_record(self) -> None:
+        records = convert_records(parse_file(CNKI_REFWORKS.encode("utf-8")))
+        assert [r.problems for r in records] == [[], [], [], [], []]
+        article, thesis, paper, standard, patent = (r.csl for r in records)
+
+        assert article["issue"] == "12"
+        assert article["volume"] == "49"
+        assert article["page"] == "1-9"
+        assert article["abstract"] == "第一段构造摘要，它 is important for 3 reasons A1型构造样例在摘要续行里 in 2020"
+        assert article["keyword"] == "构造;样例"
+        assert article["author"] == [{"family": "甲", "given": "一"}, {"family": "乙", "given": "二"}]
+
+        assert thesis["type"] == "thesis"
+        assert thesis["author"] == [{"family": "甲", "given": "一二"}]
+        assert thesis["genre"] == "硕士"
+        assert thesis["publisher"] == "虚构大学"
+        assert "issue" not in thesis
+
+        assert paper["author"] == [{"family": "丁", "given": "四"}]
+        assert paper["page"] == "20-25"
+
+        assert standard["type"] == "standard"
+        assert standard["number"] == "GB/T 00000-2015"
+        assert standard["keyword"] == "著录"
+        assert standard["URL"] == "https://example.org/standard"
+
+        assert patent["type"] == "patent"
+        assert patent["number"] == "CN000000000A"
+
+    def test_record_id_and_degree_are_ignored_for_other_types(self) -> None:
+        text = "RT Journal Article\nT1 构造\nID 12345\nCL 硕士\n"
+        (record,) = convert_records(parse_file(text.encode("utf-8")))
+        assert "number" not in record.csl
+        assert "genre" not in record.csl
+
+    def test_thesis_has_no_issue_in_ris(self) -> None:
+        text = "TY  - THES\nTI  - 构造论文\nIS  - 06\nER  -\n"
+        (record,) = convert_records(parse_file(text.encode("utf-8")))
+        assert "issue" not in record.csl
+
+    def test_cnki_thesis_is_a_mastersthesis_with_its_author(self) -> None:
+        thesis = convert_records(parse_file(CNKI_REFWORKS.encode("utf-8")))[1]
+        bib = render_bibtex([{**thesis.csl, "id": "thesis2015"}])
+        assert "@mastersthesis{thesis2015,\n  author = {甲一二}," in bib
+
+
+def _one_enw(text: str):
+    (record,) = convert_records(parse_file(text.encode("utf-8")))
+    return record
+
+
+class TestCnkiEndNote:
+    def test_standard(self) -> None:
+        record = _one_enw(
+            "%0 Legal Rule or Regulation\n%T 构造标准\n%V GB/T 00000-2023\n%~ 国家标准\n%D 2023\n"
+        )
+        assert record.csl["type"] == "standard"
+        assert record.csl["number"] == "GB/T 00000-2023"
+        assert "volume" not in record.csl
+        assert record.problems == []
+
+    def test_yearbook_is_unchanged(self) -> None:
+        record = _one_enw("%0 Legal Rule or Regulation\n%T 构造年鉴\n%V 3\n%~ 年鉴\n")
+        assert record.csl["type"] == "document"
+        assert record.csl["volume"] == "3"
+        assert [p.code for p in record.problems] == ["unknown_type"]
+
+    def test_patent_number(self) -> None:
+        record = _one_enw("%0 Patent\n%T 构造专利\n%A 甲一\n%@ CN000000000A\n%D 2023\n")
+        assert record.csl["number"] == "CN000000000A"
+        assert "ISBN" not in record.csl and "ISSN" not in record.csl
+
+    @pytest.mark.parametrize(
+        ("lines", "page"),
+        [
+            ("%P 5\n%P 269-273\n", "269-273"),
+            ("%P 5\n%P 269~273\n", "269~273"),
+            ("%P 269-273\n%P 300-301\n", "269-273"),
+            ("%P 5\n%P 7\n", "5"),
+        ],
+    )
+    def test_first_page_value_with_a_range(self, lines: str, page: str) -> None:
+        record = _one_enw(f"%0 Conference Proceedings\n%T 构造会议\n{lines}")
+        assert record.csl["page"] == page
+
+    def test_tag_directly_followed_by_han(self) -> None:
+        record = _one_enw(
+            "%0 Journal Article\n%A甲一\n%T构造题名\n%K构造;样例\n%J虚构学报\n%Y乙二\n%I虚构出版社\n"
+        )
+        assert record.csl["title"] == "构造题名"
+        assert record.csl["author"] == [{"family": "甲", "given": "一"}]
+        assert record.csl["keyword"] == "构造;样例"
+        assert record.csl["container-title"] == "虚构学报"
+        assert record.csl["publisher"] == "虚构出版社"
+
+
+@pytest.mark.parametrize("name", ["虚构石油(天津)工程技术有限公司", "虚构石油（天津）工程技术有限公司"])
+def test_organisation_with_brackets_is_literal(name: str) -> None:
+    record = _one_enw(f"%0 Journal Article\n%T 构造\n%A {name}\n")
+    assert record.csl["author"] == [{"literal": name}]

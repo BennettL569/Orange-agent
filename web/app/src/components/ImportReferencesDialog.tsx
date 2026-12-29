@@ -283,7 +283,7 @@ export function ImportReferencesDialog({ ws, onClose }: { ws: WorkspaceId; onClo
                   <Link className="underline" to={`/w/${encodeURIComponent(ws)}/history`} onClick={onClose}>
                     {t('web.ref_import.result.history_link')}
                   </Link>
-                  .
+                  {t('web.ref_import.result.history_end')}
                 </p>
               </>
             )}

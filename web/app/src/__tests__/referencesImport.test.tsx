@@ -100,6 +100,22 @@ describe('importing reference lists and verifying entries', () => {
     expect(requestsTo(backend, 'POST', /\/references:verify$/)).toHaveLength(1);
   });
 
+  it('uses one word for verification in zh-CN and ends the history sentence with a Chinese full stop', async () => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    const { user } = renderApp(wsPath('/references'), { locale: 'zh-CN' });
+    await user.click(await screen.findByRole('button', { name: '导入文件…' }));
+    const dialog = await screen.findByRole('dialog', { name: '导入参考文献列表' });
+    await user.upload(within(dialog).getByLabelText('导出的参考文献文件') as HTMLInputElement, makeFile(SAMPLE_RIS));
+    await user.click(await within(dialog).findByRole('button', { name: '导入 2 篇文献' }));
+    const result = await within(dialog).findByTestId('import-result');
+    expect(result.textContent).toContain('版本历史。');
+
+    await user.click(within(result).getByRole('button', { name: '核验这 2 篇文献' }));
+    const verifyResults = await within(result).findByTestId('verify-results');
+    expect(within(verifyResults).getByText('未通过核验')).toBeTruthy();
+    expect(verifyResults.textContent).not.toContain('未通过验证');
+  });
+
   it('checks size in the browser, ignores stale preview responses and handles errors', async () => {
     const backend = createMockBackend();
     let resolveFirst!: (resp: Response) => void;

@@ -280,7 +280,20 @@ def test_superscript_digits_are_a_localized_bad_entries_error(
 ) -> None:
     sample = tmp_path / "s.ris"
     sample.write_text("TY  - JOUR\nTI  - Constructed sample\nER  -\n", encoding="utf-8")
-    for spec in ("²", "1-²", "²-3"):
+    for spec in ("²", "1-²", "²-3", "9" * 5000, "1-" + "9" * 5000):
         res = run_cli(["ref", "import", str(sample), "--entries", spec, "--lang", lang])
         assert res.exit_code == 1, res.output
         assert t("errors.cli.ref.import.bad_entries", lang, value=spec) in res.output.replace("\n", " ")
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_truncated_author_list_has_a_single_marker(server: FakeServer, tmp_path: Path, lang: str) -> None:
+    sample = tmp_path / "a.ris"
+    sample.write_text("TY  - JOUR\nTI  - Constructed sample\nER  -\n", encoding="utf-8")
+    item = _item(1, authors=["欧阳修"], author_count=2, authors_incomplete=True)
+    server.json("POST", server.wpath("/references:import-preview"), _preview([item]))
+    res = run_cli(["ref", "import", str(sample), "--dry-run", "--lang", lang])
+    assert res.exit_code == 0, res.output
+    assert t("cli.ref_import.author_et_al", lang, author="欧阳修") in res.output
+    assert "+1" not in res.output
+    assert t("cli.ref_import.author_more", lang, first="欧阳修", extra=1) not in res.output

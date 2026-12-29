@@ -176,7 +176,10 @@ def citekey_base(work: Work) -> str:
 
 def citekey_base_parts(authors: list[Author], year: int | None, title: str | None, seed: str) -> str:
     """:func:`citekey_base` from its parts; ``seed`` (the work key, or the title of a work without an
-    identifier) gives the stable hash of a first author without an ASCII spelling."""
+    identifier) gives the stable hash of a first author without an ASCII spelling.
+
+    The family part and the title word are cut to 40 characters each, so that a key stays well within
+    what the API accepts however long an imported title is."""
     family = ""
     has_author = False
     if authors:
@@ -186,14 +189,14 @@ def citekey_base_parts(authors: list[Author], year: int | None, title: str | Non
         if first.is_organization:
             words = [w for w in re.split(r"\W+", name) if w and w.lower() not in _TITLE_STOP]
             name = words[0] if words else name
-        family = _ascii_word(name)
+        family = _ascii_word(name)[:40]
     if not family:
         family = "ref" + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:6] if has_author else "anon"
     word = ""
     for token in re.split(r"[\s\-:/]+", title or ""):
         candidate = _ascii_word(token)
         if candidate and candidate not in _TITLE_STOP:
-            word = candidate
+            word = candidate[:40]
             break
     return f"{family}{year or ''}{word}"
 

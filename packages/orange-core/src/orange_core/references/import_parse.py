@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from xml.parsers import expat
 
+from orange_core.literature._text import HAN_CLASS
 from orange_core.literature.bibtex import parse_bibtex, split_bibtex_authors
 from orange_core.pdftext.chars import sanitize_text
 from orange_core.references.errors import ImportTooLarge, ImportTooMany, ImportUnreadable
@@ -360,6 +361,7 @@ _ENW_MAP = _build_map(
         ("serial", ("@",)),
         ("keywords", ("K",)),
         ("abstract", ("X",)),
+        ("source_kind", ("~",)),
     ],
     notes=("Z",),
     attachments=(">",),
@@ -385,7 +387,6 @@ _ENW_MAP = _build_map(
         ")",
         "*",
         "^",
-        "~",
         "=",
         "[",
         "]",
@@ -441,8 +442,10 @@ _RW_MAP = _build_map(
         ("edition", ("ED",)),
         ("language", ("LA",)),
         ("doi", ("DO",)),
-        ("url", ("UL", "LK")),
+        ("url", ("UL", "LK", "URL")),
         ("serial", ("SN",)),
+        ("degree", ("CL",)),
+        ("record_id", ("ID",)),
         ("pmid", ("PMID",)),
         ("keywords", ("K1",)),
         ("abstract", ("AB",)),
@@ -451,7 +454,6 @@ _RW_MAP = _build_map(
     attachments=(),
     ignored=(
         "SR",
-        "ID",
         "A3",
         "A4",
         "A5",
@@ -459,7 +461,6 @@ _RW_MAP = _build_map(
         "T3",
         "AD",
         "AN",
-        "CL",
         "SF",
         "CN",
         "DB",
@@ -639,7 +640,15 @@ class _RecordBuilder:
         key = (neutral, rank)
         existing = self._single_by_rank.get(key)
         if existing is not None and existing[2]:
-            return
+            # CNKI writes two %P lines: the number of pages, then the page range.
+            is_range = (
+                self.tag_map is _ENW_MAP
+                and neutral == "pages"
+                and _PAGE_RANGE_RE.search(piece)
+                and not _PAGE_RANGE_RE.search(existing[2][0])  # one line: stays linear
+            )
+            if not is_range:
+                return
         parts = [piece] if piece else []
         self._single_by_rank[key] = (seq, line, parts)
         self._active_parts = parts
@@ -705,8 +714,17 @@ _RIS_TAG_RE = re.compile(r"^[ \t]*([A-Z][A-Z0-9])  ?- ?(.*)$")
 # _RIS_TAG_RE accepts counts for known tags only, so prose such as "US - China" continues a value.
 _RIS_STRICT_TAG_RE = re.compile(r"^[ \t]*[A-Z][A-Z0-9]  -(?: |$)")
 _ENW_TAG_RE = re.compile(r"^%(\S)(?: (.*))?$")
+# CNKI leaves the space out before Chinese text.
+_ENW_HAN_TAG_RE = re.compile(f"^%([AKTJYI])(?=[{HAN_CLASS}])(.*)$")
+_PAGE_RANGE_RE = re.compile(r"\d\s*[-~\u2010-\u2015\uff0d\uff5e\u301c]\s*\d")
 _NE_TAG_RE = re.compile(r"^\{([^{}\n]{1,60})\}: ?(.*)$")
-_RW_TAG_RE = re.compile(r"^([A-Z][A-Z0-9]|PMID|PMCID|U1[0-5]) (.*)$")
+_RW_TAG_RE = re.compile(r"^([A-Z][A-Z0-9]|PMID|PMCID|U1[0-5]|URL) (.*)$")
+# CNKI also writes a few tags in lower case. Abstract lines such as "in 2020" or "is important for 3
+# reasons" must stay text, so only these tags count, and only with a short value that holds a digit.
+_RW_LOWER_TAG_RE = re.compile(r"^(vo|yr|op|sp|sn|is) (?=[^\n]{0,39}$)([^\n\d]*\d[^\n]*)$")
+_RW_LOWER_ISSUE_RE = re.compile(r"^\S{1,12}$")
+# CNKI theses and conference papers: the first author directly after "A1".
+_RW_A1_RE = re.compile(r"^A1(?=[^\s\d])(.*)$")
 
 
 def _record_outside(
@@ -769,7 +787,7 @@ def _parse_endnote_tagged(text: str, lines: list[str], file_problems: list[Probl
                 records.append(current.finish())
                 current = None
             continue
-        m = _ENW_TAG_RE.match(line)
+        m = _ENW_TAG_RE.match(line) or _ENW_HAN_TAG_RE.match(line)
         if m and m.group(1) in _ENW_MAP:
             tag, val = m.group(1), m.group(2) or ""
             if has_pct0 and tag == "0":
@@ -833,16 +851,32 @@ def _parse_noteexpress(lines: list[str], file_problems: list[Problem]) -> list[R
     return records
 
 
+def _match_refworks_line(line: str, *, before_abstract: bool) -> tuple[str, str] | None:
+    if m := _RW_TAG_RE.match(line):
+        return (m.group(1), m.group(2)) if m.group(1) in _RW_MAP else None
+    if m := _RW_LOWER_TAG_RE.match(line.rstrip()):
+        tag, val = m.group(1), m.group(2)
+        if tag != "is" or _RW_LOWER_ISSUE_RE.match(val):
+            return tag.upper(), val
+        return None
+    if before_abstract and (m := _RW_A1_RE.match(line)):
+        return "A1", m.group(1)
+    return None
+
+
 def _parse_refworks(lines: list[str], file_problems: list[Problem]) -> list[RawRecord]:
     records: list[RawRecord] = []
     current: _RecordBuilder | None = None
     outside_count = 0
     outside_first: int | None = None
 
+    before_abstract = True
     for lineno, line in enumerate(lines, 1):
-        m = _RW_TAG_RE.match(line)
-        if m and m.group(1) in _RW_MAP:
-            tag, val = m.group(1), m.group(2)
+        matched = _match_refworks_line(line, before_abstract=before_abstract)
+        if matched is not None:
+            tag, val = matched
+            if tag in ("RT", "AB"):
+                before_abstract = tag == "RT"
             if tag == "RT":
                 if current is not None:
                     records.append(current.finish())

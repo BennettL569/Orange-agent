@@ -366,7 +366,10 @@ function ReferenceRow({ ws, entry }: { ws: string; entry: ReferenceEntry }) {
         if (item.outcome === 'verified') {
           toast.push({ kind: 'success', message: t('web.ref_import.verify.row_verified', { citekey: entry.citekey }) });
         } else {
-          const outcome = tryT(`references.verify.outcome.${item.outcome}`) ?? item.outcome;
+          const outcome =
+            item.outcome === 'not_verified'
+              ? t('web.ref_import.verify.outcome_not_verified')
+              : (tryT(`references.verify.outcome.${item.outcome}`) ?? item.outcome);
           toast.push({ kind: 'error', message: t('web.ref_import.verify.row_failed', { citekey: entry.citekey, outcome }) });
         }
       },

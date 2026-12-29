@@ -184,3 +184,24 @@ def test_non_ascii_bibtex_value_breaks_only_its_own_record(api: Any, ws_id: str)
     resp = api.post(f"{_base(ws_id)}:import-preview", {"content_base64": _b64(bib)})
     assert resp.status_code == 200, resp.text
     assert resp.json()["counts"] == {"total": 2, "new": 1, "duplicate": 0, "invalid": 1}
+
+
+def test_a_very_long_title_word_does_not_block_verify_or_remove(api: Any, ws_id: str, state: Any) -> None:
+    base = _base(ws_id)
+    ris = (
+        f"TY  - JOUR\nTI  - {'L' * 2000}\nAU  - {'B' * 150}, A\nPY  - 2024\nER  -\n"
+        "TY  - JOUR\nTI  - Constructed normal record\nPY  - 2024\nER  -\n"
+    )
+    prev = api.post(f"{base}:import-preview", {"content_base64": _b64(ris)}).json()
+    imp = api.post(f"{base}:import", {"content_base64": _b64(ris), "sha256": prev["sha256"]}).json()
+    keys = [i["citekey"] for i in imp["items"]]
+    assert len(keys) == 2 and all(len(k) <= 100 for k in keys)
+
+    lit = FakeLiteratureService([])
+    state.extras["references.literature"] = lambda st, ow: lit
+    resp = api.post(f"{base}:verify", {"citekeys": keys})
+    assert resp.status_code == 200, resp.text
+    assert len(resp.json()["items"]) == 2
+
+    assert api.delete(f"{base}/{keys[0]}").status_code == 204
+    assert api.get(f"{base}/{keys[0]}").status_code == 404

@@ -257,8 +257,13 @@ def _fingerprint(ids: WorkIds, title_key: str, year: int | None, author_key: str
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
+def _is_bracketed_organisation(name: str) -> bool:
+    # "虚构石油(天津)工程技术有限公司": no person's name has brackets and this many characters.
+    return "," not in name and any(c in "()（）" for c in name) and len(_HAN_RE.findall(name)) > 4
+
+
 def _parse_single_person(name: str) -> Author:
-    if "·" in name or (_ALL_HAN_RE.match(name) and len(name) > 4):
+    if "·" in name or (_ALL_HAN_RE.match(name) and len(name) > 4) or _is_bracketed_organisation(name):
         return Author(family=name)
     if "," not in name and not _HAN_RE.search(name) and not _ORG_WORDS.search(name):
         tokens = name.split()
@@ -529,6 +534,9 @@ def convert_record(raw: RawRecord, index: int, fmt: ImportFormat) -> ImportRecor
     pmid_raw, _ = get_single("pmid")
     eprint_raw, _ = get_single("eprint")
     abstract, _ = get_single("abstract", _MAX_ABSTRACT)
+    degree, _ = get_single("degree")
+    record_id, _ = get_single("record_id")
+    source_kind, _ = get_single("source_kind")
 
     # Identifiers
     id_kwargs: dict[str, str] = {}
@@ -566,7 +574,11 @@ def convert_record(raw: RawRecord, index: int, fmt: ImportFormat) -> ImportRecor
 
     # Type
     csl_type = "document"
-    if raw_type:
+    # CNKI's EndNote export calls a standard a "Legal Rule or Regulation" and names the kind in %~.
+    if source_kind and ("标准" in source_kind or "標準" in source_kind):
+        csl_type = "standard"
+        number, volume = number or volume, None
+    elif raw_type:
         low_type = raw_type.casefold()
         mapped = _TYPE_MAP.get(low_type)
         if mapped is not None:
@@ -604,6 +616,18 @@ def convert_record(raw: RawRecord, index: int, fmt: ImportFormat) -> ImportRecor
         _cap(sf.value, _MAX_OTHER, "serial", sf.line, problems, shortened) for sf in multi.get("serial", ())
     ]
     issn, isbn = _extract_serials(serial_vals)
+
+    if csl_type == "thesis":
+        genre = genre or degree
+        issue = None  # CNKI puts the month of a thesis there.
+    elif csl_type in ("standard", "patent"):
+        number = number or record_id
+        if csl_type == "patent" and fmt is ImportFormat.ENDNOTE_TAGGED:
+            # A patent number in %@ is neither an ISSN nor an ISBN.
+            other = (
+                v for v in serial_vals if any(c.isdigit() for c in v) and _extract_serials([v]) == (None, None)
+            )
+            number = number or next(other, None)
 
     # Keywords
     kw_fields = multi.get("keywords", ())

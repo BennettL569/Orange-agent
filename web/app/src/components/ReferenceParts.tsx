@@ -212,7 +212,9 @@ export function VerifyReferences({
                   <li key={item.citekey} className="flex flex-wrap items-baseline gap-2">
                     <span className="min-w-0 break-all font-mono">{item.citekey}</span>
                     <Badge tone={VERIFY_TONE[item.outcome] ?? 'neutral'}>
-                      {tryT(`references.verify.outcome.${item.outcome}`) ?? item.outcome}
+                      {item.outcome === 'not_verified'
+                        ? t('web.ref_import.verify.outcome_not_verified')
+                        : (tryT(`references.verify.outcome.${item.outcome}`) ?? item.outcome)}
                     </Badge>
                     {item.duplicate_of && (
                       <span className="muted">{t('web.ref_import.verify.duplicate_of', { citekey: item.duplicate_of })}</span>

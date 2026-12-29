@@ -18,14 +18,16 @@ from orange_core.literature.errors import (
 )
 from orange_core.literature.library import (
     BIB_HEADER,
+    CITEKEY_RE,
     Library,
     citekey_base,
+    citekey_base_parts,
     csl_to_work,
     make_citekey,
     render_bibtex,
     work_to_csl,
 )
-from orange_core.literature.model import Work
+from orange_core.literature.model import Author, Work
 from orange_core.literature.service import (
     IssueCode,
     VerificationIssue,
@@ -598,3 +600,10 @@ def test_append_items_keep_extra_and_extended_bibtex(lib: Library) -> None:
     assert updated.csl["page"] == "10-20"
     assert updated.csl["language"] == "zh"
     assert "et_al" not in updated.csl["custom"]["orange"]
+
+
+def test_citekey_parts_are_bounded() -> None:
+    authors = [Author(family="B" * 150, given="A")]
+    key = citekey_base_parts(authors, 2024, "L" * 2000, "seed")
+    assert key == "b" * 40 + "2024" + "l" * 40
+    assert len(key) <= 100 and CITEKEY_RE.fullmatch(key)

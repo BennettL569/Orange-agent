@@ -13,6 +13,7 @@ could not be verified, ``check-retractions`` 1 when a checked work is retracted.
 from __future__ import annotations
 
 import base64
+import re
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any
@@ -539,6 +540,9 @@ def _parse_entry_ranges(spec: str) -> list[int]:
     raw = spec.strip()
     if not raw:
         raise CliError("cli.ref.import.bad_entries", f"invalid entry selection: {spec!r}", details={"value": spec})
+    # int() refuses a few thousand digits with an unlocalized ValueError; no entry number is that long.
+    if re.search(r"\d{10}", raw):
+        raise CliError("cli.ref.import.bad_entries", f"invalid entry selection: {spec!r}", details={"value": spec})
     out: list[int] = []
     seen: set[int] = set()
     for part in raw.replace("，", ",").split(","):
@@ -602,13 +606,11 @@ def _format_import_author(item: dict[str, Any]) -> str:
     if not authors:
         return "—"
     first = authors[0]
+    if incomplete:  # one marker: "et al." already says that there are more
+        return msg("cli.ref_import.author_et_al", author=first)
     if count > 1:
-        text = msg("cli.ref_import.author_more", first=first, extra=count - 1)
-    else:
-        text = first
-    if incomplete:
-        text = msg("cli.ref_import.author_et_al", author=text)
-    return text
+        return msg("cli.ref_import.author_more", first=first, extra=count - 1)
+    return first
 
 
 def _format_import_status(item: dict[str, Any]) -> str:
