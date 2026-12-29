@@ -282,6 +282,26 @@ describe('own venue profiles', () => {
     expect(within(row).getByTestId('venue-outdated').textContent).toContain('profile changed');
   });
 
+  it('stacks the venue-fit table on small screens so target, score and verdict fit at phone width', async () => {
+    const backend = createMockBackend();
+    renderApp(wsPath('/points/P0001'), { backend });
+    const table = await screen.findByTestId('venue-fit-table');
+    const tableTokens = table.className.split(/\s+/);
+    expect(tableTokens).not.toContain('min-w-[600px]');
+    expect(tableTokens).toContain('sm:min-w-[600px]');
+    expect(tableTokens).toContain('max-sm:block');
+    expect(table.querySelector('thead')?.className.split(/\s+/)).toContain('max-sm:sr-only');
+    expect(table.querySelector('tbody')?.className.split(/\s+/)).toContain('max-sm:block');
+    const row = within(table).getByTestId('venue-ccf-b');
+    expect(row.className.split(/\s+/)).toContain('max-sm:grid');
+    const targetTokens = row.querySelector('th')?.className.split(/\s+/) ?? [];
+    expect(targetTokens).not.toContain('min-w-48');
+    expect(targetTokens).toContain('sm:min-w-48');
+    expect(targetTokens).toContain('max-sm:col-span-2');
+    // no duplicated priority text that would confuse tests or assistive tech
+    expect(within(row).getAllByText('Primary')).toHaveLength(1);
+  });
+
   it('says it overwrites when the own profile of the same place has the id', async () => {
     const backend = own();
     const { user } = renderApp(wsPath('/venues/new'), { backend });

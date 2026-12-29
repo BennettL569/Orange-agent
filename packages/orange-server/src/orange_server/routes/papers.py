@@ -381,14 +381,26 @@ def paper_gates(ow: WorkspaceDep, pid: str) -> dict[str, Any]:
 async def mark_paper(
     state: StateDep, ow: WorkspaceDep, actor: ActorDep, pid: str, body: Annotated[MarkPaperRequest, Body()]
 ) -> dict[str, Any]:
-    from orange_core.papers.service import parse_action
-    from orange_core.papers.states import PaperAction
+    from orange_core.papers.service import outline_question, parse_action
+    from orange_core.papers.states import PaperAction, PaperStatus
 
     action = parse_action(body.action)  # the same spellings PaperService.mark accepts (aliases, spaces)
     if action is PaperAction.MARK_SUBMITTABLE:
         # the gate retractions_unchecked wants a recent check of every cited work: make it now
         cited = await run_in_threadpool(ow.papers.cited_keys, pid)
         await recheck_cited(state, ow, cited, actor)
+    if action is PaperAction.CONFIRM_OUTLINE:
+        # a waiting writing job must not be resumed when the venue policy forbids writing (refuse
+        # before confirming the paper, so the question stays open and the job keeps waiting)
+        def _check_waiting() -> None:
+            current = ow.papers.get(pid)
+            if (
+                current.status in (PaperStatus.DRAFT, PaperStatus.OUTLINE_PENDING)
+                and outline_question(ow.questions, current.id) is not None
+            ):
+                ow.papers.check_writing_policy(current.id)
+
+        await run_in_threadpool(_check_waiting)
     paper = await run_in_threadpool(
         lambda: ow.papers.mark(pid, body.action, reason=body.reason, expected_revision=body.revision, actor=actor)
     )

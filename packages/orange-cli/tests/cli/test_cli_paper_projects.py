@@ -162,6 +162,21 @@ def test_show_lists_gates_a_submittable_paper_fails_now(server: FakeServer, lang
 
 
 @pytest.mark.parametrize("lang", LOCALES)
+def test_gates_renders_future_rewrite_date(server: FakeServer, lang: str) -> None:
+    paper = {
+        **PAPER,
+        "status": "built",
+        "failing_gates": [{"gate": "ai_text_rewrite_future", "items": ["2099-01-01"]}],
+    }
+    server.json("GET", server.wpath("/papers/W0001"), paper)
+    result = run_cli(["paper", "show", "1", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    out = " ".join(result.output.split())
+    assert "2099-01-01" in out
+    assert " ".join(t("papers.gate.ai_text_rewrite_future", lang, items="2099-01-01").split()) in out
+
+
+@pytest.mark.parametrize("lang", LOCALES)
 def test_values(server: FakeServer, lang: str) -> None:
     server.json(
         "POST",

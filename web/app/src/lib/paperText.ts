@@ -141,5 +141,9 @@ export function historyText(tr: Translator, h: PaperHistoryEntry, sectionLabel: 
     default:
       break;
   }
+  if (h.type === 'updated') {
+    const changed = typeof values.changed === 'string' ? values.changed.trim() : '';
+    if (!changed) return tr.tryT('web.paper.history.updated_empty') ?? humanizeKey(h.type);
+  }
   return tr.tryT(`web.paper.history.${h.type}`, values) ?? humanizeKey(h.type);
 }

@@ -316,14 +316,18 @@ describe('paper page: references, AI use, self-check, checklist, timeline', () =
 
   it('explains failing venue policies in the checklist', async () => {
     const backend = createMockBackend();
-    backend.state.papers[0]!.gates.push({ gate: 'venue_profile_missing', items: ['tier/school-a'] },
-      { gate: 'ai_text_prohibited', items: ['discussion'] });
+    backend.state.papers[0]!.gates.push(
+      { gate: 'venue_profile_missing', items: ['tier/school-a'] },
+      { gate: 'ai_text_prohibited', items: ['discussion'] },
+      { gate: 'ai_text_rewrite_future', items: ['2099-01-01'] },
+    );
     renderApp(wsPath('/papers/W0001'), { backend });
     const row = await screen.findByTestId('gate-policy');
     expect(row.textContent).toContain('tier/school-a');
     expect(row.textContent).toContain('orange venue profile import');
     expect(row.textContent).toContain('discussion');
     expect(row.textContent).toContain('ai_text_rewritten_on');
+    expect(row.textContent).toContain('2099-01-01');
   });
 
   it('lists the submittable checklist with what fails and refuses to mark it ready', async () => {
@@ -361,6 +365,36 @@ describe('paper page: references, AI use, self-check, checklist, timeline', () =
     p.detail.actions = ['archive', 'resume'];
     backend.emit('paper.status_changed', 'W0001', { from: 'revising', to: 'cancelled', action: 'cancel' });
     expect(await screen.findByRole('button', { name: 'Resume' })).toBeTruthy();
+  });
+
+  it.each([
+    ['en', 'paper.toml changed', '()'],
+    ['zh-CN', 'paper.toml 有改动', '（）'],
+  ] as const)('formats paper.updated timeline entries without empty parentheses (%s)', async (locale, bare, emptyParens) => {
+    const backend = createMockBackend();
+    backend.state.config.locale.ui_locale = locale;
+    backend.state.papers[0]!.detail.history = [
+      ...(backend.state.papers[0]!.detail.history ?? []),
+      {
+        seq: 901,
+        ts: '2026-12-29T00:00:00Z',
+        type: 'updated',
+        actor: { kind: 'user', id: 'u' },
+        data: { changed: ['disclosure.ai_text_rewritten_on'] },
+      },
+      {
+        seq: 902,
+        ts: '2026-12-29T00:01:00Z',
+        type: 'updated',
+        actor: { kind: 'user', id: 'u' },
+        data: { changed: [] },
+      },
+    ];
+    renderApp(wsPath('/papers/W0001'), { backend, locale });
+    const timeline = await screen.findByTestId('paper-timeline');
+    expect(timeline.textContent).toContain('disclosure.ai_text_rewritten_on');
+    expect(timeline.textContent).toContain(bare);
+    expect(timeline.textContent).not.toContain(emptyParens);
   });
 
   it('shows the Chinese texts', async () => {
@@ -467,6 +501,43 @@ describe('paper page: the writing job and the paper status', () => {
     await screen.findByRole('heading', { level: 1, name: 'No AI text here' });
     expect(router.state.location.pathname).toMatch(/\/papers\/W0003$/);
     expect(await screen.findByText(/W0003 was created, but the writing job did not start: The AI-use policy of ccf-b prohibits AI-generated text/)).toBeTruthy();
+  });
+
+  it.each([
+    ['en', 'papers.ai_text_prohibited', 'prohibits AI-generated text'],
+    ['zh-CN', 'papers.ai_text_prohibited', '禁止 AI 生成的文本'],
+    ['en', 'papers.venue_profile_missing', 'could not read the paper'],
+    ['zh-CN', 'papers.venue_profile_missing', '无法读取这篇论文的投稿目标画像'],
+  ] as const)('shows a readable failed writing job reason without raw placeholders (%s, %s)', async (locale, reason, expected) => {
+    const backend = createMockBackend();
+    backend.state.config.locale.ui_locale = locale;
+    backend.state.jobs.unshift({
+      id: 'J0099',
+      kind: 'write',
+      state: 'failed',
+      params: { paper_id: 'W0001' },
+      progress: {
+        round: 0,
+        max_rounds: 0,
+        phase: 'drafting',
+        agents: [],
+        points_added: 0,
+        points_dropped: 0,
+        spent: 0,
+        budget: null,
+        open_questions: 0,
+        paper_id: 'W0001',
+      },
+      reason,
+      error: 'raw error text',
+      created_at: '2026-12-29T00:00:00Z',
+      updated_at: '2026-12-29T00:00:00Z',
+      has_report: false,
+    });
+    renderApp(wsPath('/papers/W0001'), { backend, locale });
+    const card = await screen.findByTestId('paper-job');
+    expect(card.textContent).toContain(expected);
+    expect(card.textContent).not.toContain('{venue}');
   });
 
   it('a later run rewrites only the ticked sections', async () => {

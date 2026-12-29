@@ -243,6 +243,7 @@ def test_import_snapshot_and_rollback_restores_library(git_ws):
 def test_venue_profile_and_targets_snapshots(git_ws):
     from datetime import date
 
+    from orange_core.events import NewEvent
     from orange_core.i18n import t
     from orange_core.snapshots import snapshot_reason
     from orange_core.venues.events import record_profile_change, set_targets
@@ -271,11 +272,29 @@ def test_venue_profile_and_targets_snapshots(git_ws):
     )
     assert snapshot_reason([user_ev]) is None
 
-    # Changing target venues makes a version
+    # Changing target venues makes a version (both venue.targets_changed and config.changed)
     tev = set_targets(ws, ["venue/mine"], registry=reg, actor=USER)
     treason = snapshot_reason([tev])
     assert treason == "Orange snapshot: venue targets changed"
     assert snapshot(ws.root, treason) == "committed"
+    cev = ws.commit(
+        NewEvent(
+            type="config.changed",
+            actor=USER,
+            subject=ws.id,
+            data={"changed": ["venues.targets"], "source": "api"},
+        )
+    )[0]
+    assert snapshot_reason([cev]) == "Orange snapshot: venue targets changed"
+    other_cev = ws.commit(
+        NewEvent(
+            type="config.changed",
+            actor=USER,
+            subject=ws.id,
+            data={"changed": ["explore.top_k"], "source": "api"},
+        )
+    )[0]
+    assert snapshot_reason([other_cev]) is None
 
     # Deleting the workspace profile makes a version
     deleted = delete_profile(reg, "workspace", "venue/mine")

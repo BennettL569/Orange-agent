@@ -633,7 +633,11 @@ def workspace_checks(
     registry = VenueRegistry.for_workspace(ws).load()
     broken = [b for b in registry.broken if b.layer == "workspace"]
     if broken:
-        lines = [f"{b.file}: " + ", ".join(field_error_text(e, locale) for e in b.errors) for b in broken]
+        lines = [
+            f"{b.file}: "
+            + "; ".join(f"{e.field or '-'}: {field_error_text(e, locale)}" for e in b.errors)
+            for b in broken
+        ]
         out.append(_check("venue_profiles", "warn", locale, code="doctor.venue_profiles_invalid",
                           count=len(lines), files="; ".join(lines), problems=lines, **base))
     missing = sorted(

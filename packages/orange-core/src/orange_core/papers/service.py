@@ -257,9 +257,8 @@ class PaperService:
     def paper_dir(self, paper: Paper) -> Path:
         return self.ws.paths.resolve_inside(paper.dir)
 
-    def read_toml(self, paper_id: str, *, actor: Actor | None = None, sync: bool = True) -> PaperToml:
-        """``paper.toml`` of the paper, validated; records ``paper.updated`` when it changed."""
-        paper = self.get(paper_id)
+    def _load_toml(self, paper: Paper) -> tuple[PaperToml, str]:
+        """Read and validate ``paper.toml`` of ``paper``, returning ``(toml, sha256)`` without syncing."""
         path = self.paper_dir(paper) / TOML_FILE
         rel = f"{paper.dir}/{TOML_FILE}"
         try:
@@ -278,14 +277,22 @@ class PaperService:
                 f"{rel}: id {toml.id} does not match the paper {paper.id}",
                 details={"path": rel, "errors": [{"loc": "id", "msg": f"must be {paper.id}"}]},
             )
-        digest = _sha(raw)
+        return toml, _sha(raw)
+
+    def read_toml(self, paper_id: str, *, actor: Actor | None = None, sync: bool = True) -> PaperToml:
+        """``paper.toml`` of the paper, validated; records ``paper.updated`` when it changed."""
+        paper = self.get(paper_id)
+        toml, digest = self._load_toml(paper)
         if sync and digest != paper.toml_sha256:
             self._sync(paper, toml, digest, actor)
         return toml
 
-    def _sync(self, paper: Paper, toml: PaperToml, digest: str, actor: Actor | None) -> None:
-        meta = pevents.metadata_data(toml)
-        current = {
+    @staticmethod
+    def _changed_toml_keys(paper: Paper, meta: Mapping[str, Any]) -> list[str]:
+        """Keys of ``paper.toml`` whose value differs from the projected ``paper``. A setting that the
+        paper's earlier events did not record cannot be compared and is not named; the exception is the
+        rewrite declaration, which no earlier event of such a paper can have held."""
+        current: dict[str, Any] = {
             "title": paper.title,
             "type": paper.type.value,
             "paper_language": paper.paper_language,
@@ -296,20 +303,40 @@ class PaperService:
             "runs": list(paper.runs),
             "authors": paper.authors,
         }
-        changed = sorted(k for k, v in meta.items() if current.get(k) != v)
+        for key in ("keywords", "sections", "appendix"):
+            value = getattr(paper, key)
+            if value is not None:
+                current[key] = list(value)
+        if paper.values is not None:
+            current["values"] = paper.values
+        changed = {key for key, prev in current.items() if meta.get(key) != prev}
+        if paper.authors_sha256 is not None and paper.authors_sha256 != meta.get("authors_sha256"):
+            changed.add("authors")
+        if paper.review is not None:
+            changed |= {f"review.{k}" for k, v in meta["review"].items() if paper.review.get(k) != v}
+        disclosure = paper.disclosure
+        if disclosure is None:
+            disclosure = {"statement": meta["disclosure"]["statement"]}
+        changed |= {f"disclosure.{k}" for k, v in meta["disclosure"].items() if disclosure.get(k) != v}
+        return sorted(changed)
+
+    def _updated_event(self, paper: Paper, toml: PaperToml, digest: str, actor: Actor | None) -> NewEvent:
+        meta = pevents.metadata_data(toml)
+        changed = self._changed_toml_keys(paper, meta)
+        return NewEvent(
+            type=pevents.PAPER_UPDATED,
+            actor=actor or Actor.user(),
+            subject=paper.id,
+            data={**meta, "changed": changed, "toml_sha256": digest},
+        )
+
+    def _sync(self, paper: Paper, toml: PaperToml, digest: str, actor: Actor | None) -> None:
         try:
             with self.ws.transaction():
                 fresh = self.get(paper.id)
                 if fresh.toml_sha256 == digest:
                     return
-                self.ws.commit(
-                    NewEvent(
-                        type=pevents.PAPER_UPDATED,
-                        actor=actor or Actor.user(),
-                        subject=paper.id,
-                        data={**meta, "changed": changed, "toml_sha256": digest},
-                    )
-                )
+                self.ws.commit(self._updated_event(fresh, toml, digest, actor))
         except Exception as exc:  # a read-only workspace still reads
             log.debug("paper %s: paper.toml change not recorded: %s", paper.id, exc)
 
@@ -682,6 +709,11 @@ class PaperService:
             return [{"gate": "venue_profile_missing", "items": [toml.venue]}]
         if policy is not None and policy.ai_text_allowed is False:
             rewritten = toml.disclosure.ai_text_rewritten_on
+            if rewritten is not None:
+                now_utc = utcnow()
+                latest_today = max(now_utc.date(), now_utc.astimezone().date())
+                if rewritten > latest_today:
+                    return [{"gate": "ai_text_rewrite_future", "items": [rewritten.isoformat()]}]
             refs = {
                 entry.ref for entry in self.ai_use(toml.id)
                 if entry.target == "section" and entry.action in ("generated", "revised")
@@ -1033,8 +1065,14 @@ class PaperService:
                 and paper.status_before_cancel
             ):
                 before = PaperStatus(paper.status_before_cancel)
+            events = list(extra)
+            if act is PaperAction.MARK_SUBMITTABLE:
+                # record any unsynced paper.toml edit (e.g. a rewrite declaration) before the status change
+                toml, digest = self._load_toml(paper)
+                if digest != paper.toml_sha256:
+                    events.insert(0, self._updated_event(paper, toml, digest, actor))
             self.ws.commit(
-                [*extra, self._status_event(paper, act, step.to_status, before, reason, actor, data)]
+                [*events, self._status_event(paper, act, step.to_status, before, reason, actor, data)]
             )
         return self.get(paper.id)
 
@@ -1742,7 +1780,7 @@ class PaperService:
                 out["failing_gates"] = self.gates(paper.id)
             except (PaperConfigInvalid, AiAuthorForbidden, PaperFileLink) as exc:
                 out["failing_gates"] = [{"gate": "sources", "error": exc.to_dict()}]
-        elif "toml" in out:
+        elif paper.status not in (PaperStatus.CANCELLED, PaperStatus.ARCHIVED) and "toml" in out:
             try:
                 if policy_gates := self._policy_gates(toml):
                     out["failing_gates"] = policy_gates
@@ -1754,20 +1792,16 @@ class PaperService:
         return out
 
     # --- outline and proposed references (the writing job, docs/dev/WRITING.md part 2) ------------
-    def check_writable(self, paper_id: str, sections: Sequence[str] | None = None) -> PaperToml:
-        """Refuse a writing job that could not run: a cancelled, archived or reviewed paper
-        (``papers.invalid_transition``), a venue whose AI-use policy prohibits AI-generated text
-        (``papers.ai_text_prohibited``), an unknown section (``papers.section_invalid``), a linked
-        ``outline.md``, section file, ``reports/`` or ``ai-use.jsonl`` (``papers.file_link``)."""
+    def check_writing_policy(self, paper_id: str, *, toml: PaperToml | None = None) -> PaperToml:
+        """Refuse writing text for ``paper_id`` when its venue profile cannot be read
+        (``papers.venue_profile_missing``) or prohibits AI-generated text
+        (``papers.ai_text_prohibited``). Re-reads ``paper.toml`` unless passed and refreshes the
+        venue registry so edits or removed profile files are noticed right away."""
         from orange_core.papers.errors import AiTextProhibited, VenueProfileMissing
 
         paper = self.get(paper_id)
-        toml = self.read_toml(paper.id, sync=False)
-        if paper.status in (PaperStatus.CANCELLED, PaperStatus.ARCHIVED, PaperStatus.REVIEWING):
-            raise InvalidPaperTransition(
-                f"paper {paper.id} cannot be written while it is {paper.status}",
-                details={"status": paper.status, "action": "write_section", "reason": "not_allowed"},
-            )
+        if toml is None:
+            toml = self.read_toml(paper.id, sync=False)
         policy, missing = self.venue_policy(toml)
         if missing:
             raise VenueProfileMissing(
@@ -1778,6 +1812,22 @@ class PaperService:
                 f"the AI-use policy of {toml.venue} prohibits AI-generated text",
                 details={"venue": toml.venue, "paper": paper.id},
             )
+        return toml
+
+    def check_writable(self, paper_id: str, sections: Sequence[str] | None = None) -> PaperToml:
+        """Refuse a writing job that could not run: a cancelled, archived or reviewed paper
+        (``papers.invalid_transition``), a missing venue profile (``papers.venue_profile_missing``),
+        a venue whose AI-use policy prohibits AI-generated text (``papers.ai_text_prohibited``), an
+        unknown section (``papers.section_invalid``), a linked ``outline.md``, section file,
+        ``reports/`` or ``ai-use.jsonl`` (``papers.file_link``)."""
+        paper = self.get(paper_id)
+        toml = self.read_toml(paper.id, sync=False)
+        if paper.status in (PaperStatus.CANCELLED, PaperStatus.ARCHIVED, PaperStatus.REVIEWING):
+            raise InvalidPaperTransition(
+                f"paper {paper.id} cannot be written while it is {paper.status}",
+                details={"status": paper.status, "action": "write_section", "reason": "not_allowed"},
+            )
+        self.check_writing_policy(paper.id, toml=toml)
         names = [*toml.sections, *toml.appendix]
         for name in sections or ():
             if name not in names:

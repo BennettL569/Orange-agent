@@ -542,3 +542,116 @@ async def test_an_outline_emptied_after_confirming_is_proposed_again(
     assert answers == [0, 1] and result.summary["outline_rounds"] == 2
     assert (folder / "outline.md").read_text(encoding="utf-8").strip()  # the second proposal, confirmed
     assert PaperService(workspace).get(pid).status in ("drafting", "built")
+
+
+def _write_profile(services: Any, venue_id: str, *, ai_text_allowed: bool) -> Path:
+    from datetime import date
+
+    from orange_core.venues.own import save_profile
+
+    profile = {
+        "id": venue_id,
+        "kind": "venue",
+        "name": f"Profile {venue_id}",
+        "venue_type": "journal",
+        "scope": {"summary": "Scope."},
+        "ai_policy": {"summary": "Policy.", "ai_text_allowed": ai_text_allowed},
+    }
+    saved = save_profile(services.venues, "workspace", profile, expected_revision=None, today=date(2026, 12, 29))
+    services.venues.reload()
+    return services.venues.layer_root("workspace") / saved.file
+
+
+def _set_paper_venue(folder: Path, venue: str) -> None:
+    path = folder / "paper.toml"
+    text = path.read_text(encoding="utf-8")
+    if "\nvenue = " in text:
+        import re
+
+        text = re.sub(r'(?m)^venue = .*$', f'venue = "{venue}"', text)
+    else:
+        text = text.replace('\ntitle = ', f'\nvenue = "{venue}"\ntitle = ', 1)
+    path.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("kind", ["banned", "missing"])
+async def test_policy_change_between_sections_stops_job_without_calling_model(
+    workspace: Workspace, tmp_path: Path, kind: str
+) -> None:
+    """A ban or deleted profile appearing between two sections fails the job before the next
+    section's model call; sections already written stay."""
+    from orange_core.explore.demo import demo_handler
+    from orange_core.testing import FakeRuntime
+
+    _, pid = _setup(workspace, tmp_path)
+    folder = _paper_dir(workspace, pid)
+    services = make_demo_services(workspace)
+    own_path = _write_profile(services, "venue/open", ai_text_allowed=True)
+    _write_profile(services, "venue/strict", ai_text_allowed=False)
+    _set_paper_venue(folder, "venue/open")
+
+    section_calls: list[str] = []
+
+    def handler(req: Any) -> Any:
+        res = demo_handler(req)
+        if req.role == "section_writer":
+            section_calls.append(req.prompt_ref)
+            if len(section_calls) == 1:
+                if kind == "banned":
+                    _set_paper_venue(folder, "venue/strict")
+                else:
+                    own_path.unlink()
+        return res
+
+    runtime = FakeRuntime(default=handler, usd_per_1k_tokens=0.002)
+    services = make_demo_services(workspace, runtime=runtime)
+    params = _job(services, pid, sections=["introduction", "method"])
+    result = await write_pipeline(
+        AutoAnswerJobContext(services, params.job_id, answer=lambda q: (q.options[0], 0)),
+        services,
+        params,
+    )
+    expected = "papers.ai_text_prohibited" if kind == "banned" else "papers.venue_profile_missing"
+    assert result.outcome == "failed" and result.reason == expected, result
+    assert result.sections_written == ["introduction"]
+    assert len(section_calls) == 1  # no model call for the second section
+    assert services.jobs.get(params.job_id).state is JobState.FAILED
+    assert services.jobs.get(params.job_id).reason == expected
+    assert "section_writer" not in (folder / "sections" / "method.tex").read_text(encoding="utf-8")
+    assert PaperService(workspace).get(pid).sections_written == ("introduction",)
+
+
+async def test_policy_change_before_outline_revise_and_compile_fix_stops_job(
+    workspace: Workspace, tmp_path: Path
+) -> None:
+    """Re-checking inside ``_w_apply_outline_answer`` stops an outline revision after a ban;
+    ``_w_fix_files`` stops compile fixes in writing jobs without changing review jobs."""
+    from orange_core.papers.errors import AiTextProhibited
+    from orange_core.papers.writing import _w_fix_files
+
+    _, pid = _setup(workspace, tmp_path)
+    folder = _paper_dir(workspace, pid)
+    services, runtime = _spy_services(workspace)
+    _write_profile(services, "venue/open", ai_text_allowed=True)
+    _write_profile(services, "venue/strict", ai_text_allowed=False)
+    _set_paper_venue(folder, "venue/open")
+
+    def answer_revise(q: Any) -> tuple[str, int]:
+        _set_paper_venue(folder, "venue/strict")
+        return f"{q.options[1]} — shorter intro", 1
+
+    params = _job(services, pid)
+    result = await write_pipeline(
+        AutoAnswerJobContext(services, params.job_id, answer=answer_revise), services, params
+    )
+    assert result.outcome == "failed" and result.reason == "papers.ai_text_prohibited"
+    assert len([c for c in runtime.calls if c.role == "outliner"]) == 1  # never revised after the ban
+    assert services.jobs.get(params.job_id).state is JobState.FAILED
+
+    # _w_fix_files refuses in a writing job (default check_policy=True) and allows review (check_policy=False)
+    settings = {"paper_id": pid}
+    with pytest.raises(AiTextProhibited):
+        _w_fix_files(services, settings, ["sections/introduction.tex"])
+    assert "sections/introduction.tex" in _w_fix_files(
+        services, settings, ["sections/introduction.tex"], check_policy=False
+    )

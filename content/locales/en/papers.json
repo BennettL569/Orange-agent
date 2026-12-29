@@ -586,5 +586,6 @@
   "papers.review.stop.venue_profile_missing": "Orange could not read the venue profile, so it skipped revision",
   "papers.gate.venue_profile_missing": "Cannot read the profile for {items}. Use orange venue profile import or change venue in paper.toml.",
   "papers.gate.ai_text_prohibited": "This venue prohibits AI-written text. A model wrote or revised these sections — {items}. Rewrite all model-written text, then record the actual date in paper.toml under [disclosure] as ai_text_rewritten_on = YYYY-MM-DD. Later model edits require another rewrite.",
+  "papers.gate.ai_text_rewrite_future": "ai_text_rewritten_on ({items}) in paper.toml is in the future. Record the actual date on which the authors finished rewriting the model-written text.",
   "papers.review.stop.round_unreadable": "The last round’s review.json is missing or unreadable. Restore it or start a new self-check."
 }

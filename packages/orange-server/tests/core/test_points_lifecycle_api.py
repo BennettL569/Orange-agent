@@ -259,6 +259,95 @@ def test_target_change_rewrites_the_venue_views(api: Any, manual: str, ow: Any) 
     assert "tier/ccf-a-ai-ml-conf" in venue_md.read_text(encoding="utf-8")
 
 
+def _wait_snapshot(ws_id: str, root: Any, prev_commit: str | None) -> list[Any]:
+    import threading
+    import time
+
+    from orange_core.history import list_snapshots
+
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        for thread in list(threading.enumerate()):
+            if thread.name == f"orange-snapshot-{ws_id}":
+                thread.join(timeout=2.0)
+        _, items, _ = list_snapshots(root)
+        if items and items[0].commit != prev_commit:
+            # wait once more in case a second snapshot thread spawned right after
+            for thread in list(threading.enumerate()):
+                if thread.name == f"orange-snapshot-{ws_id}":
+                    thread.join(timeout=2.0)
+            return list_snapshots(root)[1]
+        time.sleep(0.05)
+    return list_snapshots(root)[1]
+
+
+def test_target_change_makes_clean_snapshot_deterministically(
+    api: Any, manual: str, ow: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Changing ``venues.targets`` via PATCH, config/reload, or automatic hand-edit pickup makes a
+    snapshot whose commit contains both ``orange.toml`` and the rewritten ``venue-fit.md`` files
+    (leaving ``git status`` clean) even when the views are rewritten long after the event."""
+    import subprocess
+    import time
+
+    from orange_core.history import list_snapshots
+    from orange_core.snapshots import snapshot
+
+    pid = _verified(ow)
+    root = ow.workspace.root
+    venue_rel = str((views_dir(ow.workspace, ow.points.get(pid)) / "venue-fit.md").relative_to(root))
+    assert snapshot(root, "Orange snapshot: baseline") in ("committed", "nothing")
+
+    # everything that rewrites the views runs late: the config.changed event is out long before
+    real_refresh = ow.points.refresh_conclusions
+
+    def slow_refresh(*args: Any, **kwargs: Any) -> Any:
+        time.sleep(0.5)
+        return real_refresh(*args, **kwargs)
+
+    monkeypatch.setattr(ow.points, "refresh_conclusions", slow_refresh)
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+
+    # 1. PATCH /workspaces/{ws}/config
+    before = list_snapshots(root)[1][0].commit
+    targets = {"venues": {"targets": [{"id": "tier/ccf-a-ai-ml-conf", "priority": "primary"}]}}
+    assert api.patch(f"/api/workspaces/{manual}/config", targets).status_code == 200
+    items = _wait_snapshot(manual, root, before)
+    assert items[0].commit != before
+    assert items[0].reasons[0] == {"kind": "venue_targets"}
+    files = set(git("show", "--pretty=", "--name-only", items[0].commit).splitlines())
+    assert {"orange.toml", venue_rel} <= files, files
+    assert git("status", "--porcelain") == ""
+
+    # 2. Hand edit + POST /workspaces/{ws}/config/reload
+    before = items[0].commit
+    toml_path = root / "orange.toml"
+    text = toml_path.read_text(encoding="utf-8")
+    assert "tier/ccf-a-ai-ml-conf" in text
+    toml_path.write_text(text.replace("tier/ccf-a-ai-ml-conf", "tier/ccf-b-ai-ml-conf"), encoding="utf-8")
+    assert api.post(f"/api/workspaces/{manual}/config/reload").status_code == 200
+    items = _wait_snapshot(manual, root, before)
+    assert items[0].commit != before
+    assert items[0].reasons[0] == {"kind": "venue_targets"}
+    files = set(git("show", "--pretty=", "--name-only", items[0].commit).splitlines())
+    assert {"orange.toml", venue_rel} <= files, files
+    assert git("status", "--porcelain") == ""
+
+    # 3. Hand edit picked up automatically by an ordinary GET request
+    before = items[0].commit
+    text = toml_path.read_text(encoding="utf-8")
+    toml_path.write_text(text.replace("tier/ccf-b-ai-ml-conf", "tier/ccf-c-ai-ml-conf"), encoding="utf-8")
+    assert api.get(f"/api/workspaces/{manual}/config").status_code == 200
+    items = _wait_snapshot(manual, root, before)
+    assert items[0].commit != before
+    assert items[0].reasons[0] == {"kind": "venue_targets"}
+    files = set(git("show", "--pretty=", "--name-only", items[0].commit).splitlines())
+    assert {"orange.toml", venue_rel} <= files, files
+    assert git("status", "--porcelain") == ""
+
+
 def test_reload_reports_the_points_it_flagged(api: Any, manual: str, ow: Any) -> None:
     ids = _arrange(api, manual, ow)
     toml = ow.workspace.root / "orange.toml"

@@ -105,6 +105,102 @@
           "description": "Number of authors (a count).",
           "title": "Authors"
         },
+        "authors_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SHA-256 of the author list (detects edits without storing author names in the event log).",
+          "title": "Authors Sha256"
+        },
+        "keywords": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Keywords"
+        },
+        "sections": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sections"
+        },
+        "appendix": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Appendix"
+        },
+        "values": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Values"
+        },
+        "review": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PaperReviewSettingsData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "disclosure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PaperDisclosureData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "changed": {
           "description": "Metadata keys whose value changed.",
           "items": {
@@ -133,5 +229,73 @@
   "required": [
     "type",
     "data"
-  ]
+  ],
+  "$defs": {
+    "PaperDisclosureData": {
+      "additionalProperties": true,
+      "description": "``[disclosure]`` settings recorded in ``paper.created`` / ``paper.updated``.",
+      "properties": {
+        "ai_text_rewritten_on": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ISO date (``YYYY-MM-DD``) on which the authors confirmed they rewrote all model-written text.",
+          "title": "Ai Text Rewritten On"
+        },
+        "statement": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The authors' own AI-use disclosure statement (if any).",
+          "title": "Statement"
+        }
+      },
+      "title": "PaperDisclosureData",
+      "type": "object"
+    },
+    "PaperReviewSettingsData": {
+      "additionalProperties": true,
+      "description": "``[review]`` settings recorded in ``paper.created`` / ``paper.updated``.",
+      "properties": {
+        "max_rounds": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Rounds"
+        },
+        "panel": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Panel"
+        }
+      },
+      "title": "PaperReviewSettingsData",
+      "type": "object"
+    }
+  }
 }

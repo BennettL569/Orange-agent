@@ -1093,6 +1093,7 @@
   "web.paper.timeline.reason": "原因：{reason}",
   "web.paper.history.created": "创建论文",
   "web.paper.history.updated": "paper.toml 有改动（{changed}）",
+  "web.paper.history.updated_empty": "paper.toml 有改动",
   "web.paper.history.outline_proposed": "提出大纲",
   "web.paper.history.outline_confirmed": "确认大纲",
   "web.paper.history.section_written": "写好章节：{section}",

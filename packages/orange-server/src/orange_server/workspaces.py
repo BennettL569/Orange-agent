@@ -64,7 +64,7 @@ from orange_core.points import PointService
 from orange_core.points.views import subscribe_views, write_all_views
 from orange_core.questions import QuestionService
 from orange_core.secrets import redact
-from orange_core.snapshots import subscribe_snapshots
+from orange_core.snapshots import hold_snapshots, subscribe_snapshots
 from orange_core.venues.loader import VenueRegistry
 from orange_core.workspace import (
     Workspace,
@@ -351,10 +351,12 @@ class OpenWorkspace:
         ws = self.workspace
         if ws.read_only:  # nothing can be written: the file is only followed
             return {"changed": ws.reload_config(actor=actor), "stale_points": []}
-        with ws.transaction():
-            old = ws.config
-            changed = ws.reload_config(actor=actor)
-        return {"changed": changed, "stale_points": self.after_config_change(old, changed, actor=actor)}
+        with hold_snapshots(ws.root):  # the version holds the rewritten point views too
+            with ws.transaction():
+                old = ws.config
+                changed = ws.reload_config(actor=actor)
+            stale = self.after_config_change(old, changed, actor=actor)
+        return {"changed": changed, "stale_points": stale}
 
     def check_config_file(self) -> dict[str, list[str]] | None:
         """Pick up a hand edit of ``orange.toml`` (plan §5.1: the file is user-editable; affected points

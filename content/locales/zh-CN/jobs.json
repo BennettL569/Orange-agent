@@ -38,5 +38,7 @@
   "jobs.queued": "排队中：等待空闲名额（本机最多同时运行 {limit} 个任务）",
   "jobs.queued_short": "排队中",
   "jobs.receipt.missing": "未记录验收回执",
-  "jobs.receipt.reason.no_tex": "未找到 TeX 安装，因此没有生成 PDF（TeX 是可选组件；安装 TeX Live 后运行 `orange paper build`）"
+  "jobs.receipt.reason.no_tex": "未找到 TeX 安装，因此没有生成 PDF（TeX 是可选组件；安装 TeX Live 后运行 `orange paper build`）",
+  "jobs.reason.papers.ai_text_prohibited": "这篇论文的投稿目标禁止 AI 生成的文本，Orange 已停止写作。检查和编译功能仍然可以使用。",
+  "jobs.reason.papers.venue_profile_missing": "Orange 无法读取这篇论文的投稿目标画像，已停止写作。请用 orange venue profile import 导入画像，或修改 paper.toml 中的 venue。"
 }

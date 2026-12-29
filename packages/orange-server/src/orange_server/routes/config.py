@@ -17,6 +17,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Body, Request
 from orange_core.config import patch_config
 from orange_core.errors import ValidationFailed
+from orange_core.snapshots import hold_snapshots
 
 from orange_server.approvals import check_permission_patch
 from orange_server.routes import ActorDep, WorkspaceDep
@@ -122,14 +123,15 @@ def patch_project_config(
         )
     _check_new_targets(ow, patch)
     _check_systems(ow, patch)
-    with ow.workspace.transaction():
-        old = ow.workspace.config
-        new_config = patch_config(old, patch)
-        check_permission_patch(patch, new_config)  # 422 permissions.unknown_tool
-        events = ow.workspace.save_config(new_config, actor=actor)
-    changed: list[str] = []
-    for event in events:
-        changed.extend(event.data.get("changed", []))
-    # conclusions refreshed, dependent points flagged stale (never fails: the config is saved)
-    ow.after_config_change(old, changed, actor=actor)
+    with hold_snapshots(ow.workspace.root):  # the version holds the rewritten point views too
+        with ow.workspace.transaction():
+            old = ow.workspace.config
+            new_config = patch_config(old, patch)
+            check_permission_patch(patch, new_config)  # 422 permissions.unknown_tool
+            events = ow.workspace.save_config(new_config, actor=actor)
+        changed: list[str] = []
+        for event in events:
+            changed.extend(event.data.get("changed", []))
+        # conclusions refreshed, dependent points flagged stale (never fails: the config is saved)
+        ow.after_config_change(old, changed, actor=actor)
     return config_json(ow)

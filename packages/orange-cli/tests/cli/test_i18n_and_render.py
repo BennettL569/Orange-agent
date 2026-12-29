@@ -367,3 +367,26 @@ def test_failed_job_panel_shows_reason_and_server_text() -> None:
     view.reason = "models.role_unset"
     with use_locale("en"):
         assert "{" not in _render(render_job_panel(view))
+
+
+@pytest.mark.parametrize("lang", ["en", "zh-CN"])
+@pytest.mark.parametrize("code", ["papers.ai_text_prohibited", "papers.venue_profile_missing"])
+def test_failed_writing_job_policy_reasons_are_localized(lang: str, code: str) -> None:
+    from orange_cli.progress import reason_text
+
+    view = JobView.from_job(
+        {
+            "id": "J0004",
+            "kind": "write",
+            "state": "failed",
+            "reason": code,
+            "error": "raw fallback",
+            "progress": {"phase": "drafting"},
+        }
+    )
+    with use_locale(lang):
+        sentence = reason_text(view)
+        rendered = _render(render_job_panel(view), width=200)
+    assert sentence == t(f"jobs.reason.{code}", lang)
+    assert "{venue}" not in sentence and "{" not in sentence
+    assert "{venue}" not in rendered and sentence.splitlines()[0] in " ".join(rendered.split())

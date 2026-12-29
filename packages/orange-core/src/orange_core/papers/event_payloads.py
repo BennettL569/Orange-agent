@@ -18,6 +18,7 @@ __all__ = [
     "PaperCiteCheckedData",
     "PaperCiteSupportCheckedData",
     "PaperCreatedData",
+    "PaperDisclosureData",
     "PaperLintedData",
     "PaperOutlineConfirmedData",
     "PaperOutlineProposedData",
@@ -25,6 +26,7 @@ __all__ = [
     "PaperReferenceDismissedData",
     "PaperReferencesProposedData",
     "PaperReviewAcceptedData",
+    "PaperReviewSettingsData",
     "PaperReviewStartedData",
     "PaperReviewedData",
     "PaperSectionWrittenData",
@@ -36,6 +38,26 @@ __all__ = [
 ]
 
 _CONFIG = ConfigDict(extra="allow", use_attribute_docstrings=True)
+
+
+class PaperReviewSettingsData(BaseModel):
+    """``[review]`` settings recorded in ``paper.created`` / ``paper.updated``."""
+
+    model_config = _CONFIG
+
+    max_rounds: int | None = None
+    panel: bool | None = None
+
+
+class PaperDisclosureData(BaseModel):
+    """``[disclosure]`` settings recorded in ``paper.created`` / ``paper.updated``."""
+
+    model_config = _CONFIG
+
+    ai_text_rewritten_on: str | None = None
+    """ISO date (``YYYY-MM-DD``) on which the authors confirmed they rewrote all model-written text."""
+    statement: str | None = None
+    """The authors' own AI-use disclosure statement (if any)."""
 
 
 class _PaperMetadata(BaseModel):
@@ -54,6 +76,14 @@ class _PaperMetadata(BaseModel):
     runs: list[str] = Field(default_factory=list)
     authors: int | None = None
     """Number of authors (a count)."""
+    authors_sha256: str | None = None
+    """SHA-256 of the author list (detects edits without storing author names in the event log)."""
+    keywords: list[str] | None = None
+    sections: list[str] | None = None
+    appendix: list[str] | None = None
+    values: dict[str, dict[str, Any]] | None = None
+    review: PaperReviewSettingsData | None = None
+    disclosure: PaperDisclosureData | None = None
 
 
 class PaperCreatedData(_PaperMetadata):

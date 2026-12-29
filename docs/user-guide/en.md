@@ -2176,7 +2176,8 @@ orange paper mark W1 submittable                # only when every check passes
   also blocks writing and self-check revision), compliance with the venue's ban on AI-written text (if
   `ai_text_allowed` is false and Orange wrote or revised sections that remain in the paper, rewrite all
   model-written text and record the date yourself in `paper.toml` under `[disclosure]` as
-  `ai_text_rewritten_on = YYYY-MM-DD`; Orange never sets this field, and recording it does not invalidate
+  `ai_text_rewritten_on = YYYY-MM-DD`; Orange never sets this field, a date in the future is not
+  accepted as a declaration, and recording it does not invalidate
   a finished review), the statement where the venue wants it (and
   written, if the venue requires one), a successful build of the current sources without `[?]`
   or `??` in the PDF, and a pre-submission self-check of the current text without open blockers (15.3). If you change the
@@ -2248,8 +2249,14 @@ orange paper write W1 -s related-work      # a later revision of one section can
 
 - **Paper types without experiments** (survey, theory, position) need no ledger values; their claims
   rest on verified citations and on the paper's own argument. The citation gate is the same.
-- A venue whose AI-use policy prohibits AI-generated text is refused: Orange then writes no text for
-  that paper (the checks and the build still work).
+- A venue whose profile cannot be read or whose AI-use policy prohibits AI-generated text is refused:
+  Orange writes no text for that paper (the checks and the build still work). The same policy is
+  checked again during a writing job: if a ban or a missing profile appears while the job waits for
+  outline confirmation, confirming is refused and the question stays open so you can fix `paper.toml`
+  or import the profile and confirm again (without a waiting job, confirming your own outline stays
+  allowed); if it appears while the job is running, the job re-checks before revising the outline,
+  before each section, and before a LaTeX compile fix, and stops as failed while keeping sections
+  already written.
 - One writing job per paper at a time. Pause, resume or cancel it like an exploration
   (`orange explore pause --job J0003` …). Its budget is the project's, or `--budget`.
 - The models: roles `outliner`, `section_writer` and `latex_fixer` (`orange model set --app outliner …`). In

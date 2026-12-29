@@ -63,6 +63,8 @@ Reducers are tolerant and replace the frozen :class:`~orange_core.papers.model.P
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
@@ -164,8 +166,14 @@ def _ids(value: Any) -> tuple[str, ...]:
     return tuple(x for x in value if isinstance(x, str)) if isinstance(value, list) else ()
 
 
+def _authors_sha256(authors: list[Any]) -> str:
+    raw = json.dumps([a.model_dump(mode="json") for a in authors], sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 def metadata_data(toml: Any) -> dict[str, Any]:
     """The metadata part of ``paper.created`` / ``paper.updated`` from a :class:`PaperToml`."""
+    rewritten = toml.disclosure.ai_text_rewritten_on
     return {
         "title": toml.title,
         "type": toml.type.value,
@@ -176,6 +184,16 @@ def metadata_data(toml: Any) -> dict[str, Any]:
         "experiments": list(toml.experiments),
         "runs": list(toml.runs),
         "authors": len(toml.authors),
+        "authors_sha256": _authors_sha256(toml.authors),
+        "keywords": list(toml.keywords),
+        "sections": list(toml.sections),
+        "appendix": list(toml.appendix),
+        "values": {k: v.model_dump(mode="json", exclude_none=True) for k, v in sorted(toml.values.items())},
+        "review": {"max_rounds": toml.review.max_rounds, "panel": toml.review.panel},
+        "disclosure": {
+            "ai_text_rewritten_on": rewritten.isoformat() if rewritten is not None else None,
+            "statement": toml.disclosure.statement,
+        },
     }
 
 
@@ -198,6 +216,27 @@ def _metadata(data: dict[str, Any]) -> dict[str, Any]:
             out[key] = _ids(data.get(key))
     if _int(data.get("authors")) is not None:
         out["authors"] = data["authors"]
+    if _str(data.get("authors_sha256")):
+        out["authors_sha256"] = data["authors_sha256"]
+    for key in ("keywords", "sections", "appendix"):
+        if isinstance(data.get(key), list):
+            out[key] = _ids(data.get(key))
+    if isinstance(data.get("values"), dict):
+        out["values"] = {
+            str(k): dict(v) for k, v in data["values"].items() if isinstance(k, str) and isinstance(v, dict)
+        }
+    if isinstance(data.get("review"), dict):
+        rev = data["review"]
+        out["review"] = {
+            "max_rounds": _int(rev.get("max_rounds")),
+            "panel": rev.get("panel") if isinstance(rev.get("panel"), bool) else None,
+        }
+    if isinstance(data.get("disclosure"), dict):
+        disc = data["disclosure"]
+        out["disclosure"] = {
+            "ai_text_rewritten_on": _str(disc.get("ai_text_rewritten_on")),
+            "statement": _str(disc.get("statement")),
+        }
     if _str(data.get("toml_sha256")):
         out["toml_sha256"] = data["toml_sha256"]
     return out

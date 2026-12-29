@@ -254,6 +254,22 @@ export interface JudgmentRecord {
 
 export type Origin = 'agent' | 'user';
 
+/** ``[disclosure]`` settings recorded in ``paper.created`` / ``paper.updated``. */
+export interface PaperDisclosureData {
+  /** ISO date (``YYYY-MM-DD``) on which the authors confirmed they rewrote all model-written text. */
+  ai_text_rewritten_on?: string | null;
+  /** The authors' own AI-use disclosure statement (if any). */
+  statement?: string | null;
+  [key: string]: unknown;
+}
+
+/** ``[review]`` settings recorded in ``paper.created`` / ``paper.updated``. */
+export interface PaperReviewSettingsData {
+  max_rounds?: number | null;
+  panel?: boolean | null;
+  [key: string]: unknown;
+}
+
 /** The research-point card of ``point.created`` (``ResearchPoint`` minus id / history / timestamps / revision / conclusion / flags / cost_usd, which the reducer assigns). */
 export interface PointCardData {
   slug?: string;
@@ -1026,6 +1042,14 @@ export interface PaperCreatedData {
   runs?: string[];
   /** Number of authors (a count). */
   authors?: number | null;
+  /** SHA-256 of the author list (detects edits without storing author names in the event log). */
+  authors_sha256?: string | null;
+  keywords?: string[] | null;
+  sections?: string[] | null;
+  appendix?: string[] | null;
+  values?: Record<string, Record<string, unknown>> | null;
+  review?: PaperReviewSettingsData | null;
+  disclosure?: PaperDisclosureData | null;
   /** Paper id (``W0001``). */
   display_id: string;
   dir?: string | null;
@@ -1150,6 +1174,14 @@ export interface PaperUpdatedData {
   runs?: string[];
   /** Number of authors (a count). */
   authors?: number | null;
+  /** SHA-256 of the author list (detects edits without storing author names in the event log). */
+  authors_sha256?: string | null;
+  keywords?: string[] | null;
+  sections?: string[] | null;
+  appendix?: string[] | null;
+  values?: Record<string, Record<string, unknown>> | null;
+  review?: PaperReviewSettingsData | null;
+  disclosure?: PaperDisclosureData | null;
   /** Metadata keys whose value changed. */
   changed?: string[];
   toml_sha256?: string | null;

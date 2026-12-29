@@ -156,11 +156,17 @@ the same paper.
 | `[review] max_rounds` | review rounds of one review job: the revise → re-review loop stops after this many (default 2; `orange paper review --rounds` overrides it per job; part 3) |
 | `[review] panel` | `true`: self-check rounds use the review panel and area chair (default `false`; `--panel` / `--no-panel` override it per job; part 3 §5a) |
 | `[disclosure] statement` | the authors' own AI-use statement (plain text, typeset as written; §7) |
-| `[disclosure] ai_text_rewritten_on` | optional date (`YYYY-MM-DD`) on which the authors confirm they had rewritten all model-written text (clears `ai_text_prohibited` when no section entry is dated after it; never set by Orange; stripped from `paper.toml` when computing `sources_sha256` so recording it does not make a finished review outdated; §8) |
+| `[disclosure] ai_text_rewritten_on` | optional date (`YYYY-MM-DD`) on which the authors confirm they had rewritten all model-written text (clears `ai_text_prohibited` when not in the future and no section entry is dated after it; a date later than today in both local time and UTC fails `ai_text_rewrite_future` without making `paper.toml` invalid; never set by Orange; stripped from `paper.toml` when computing `sources_sha256` so recording it does not make a finished review outdated; §8) |
 
 `read_toml` validates on every operation (`papers.config_invalid` with `details.errors`); when the
 file's SHA-256 differs from the last recorded one, a `paper.updated` event records the changed keys
-(the `config.changed` pattern). GET routes read without recording.
+(including `disclosure.ai_text_rewritten_on` with its date value, `disclosure.statement`,
+`review.*`, `keywords`, `sections`, `appendix`, `values`, and `authors` without storing author
+names; older events without the extra fields still replay, and a setting that such a paper's events
+never recorded is not named at the next change, except the rewrite date). Marking a paper `submittable` records
+any unsynced `paper.toml` change as `paper.updated` immediately before `paper.status_changed`
+(checking `expected_revision` against the revision the caller saw first). GET routes read without
+recording.
 
 **Authors.** Orange and language models can never be authors (D11c). `ai_author_reason` refuses
 model references (`anthropic:claude-…`), names of AI systems as a whole name (`Orange`, `ChatGPT`,
@@ -925,6 +931,7 @@ profiles (same source and review status as `ai_policy`).
 | `sources` | a body file is unsafe, a figure lacks valid provenance or a listed section is missing |
 | `venue_profile_missing` | `paper.toml` names a `venue` whose profile cannot be read here (`items`: the venue id; also blocks writing with `papers.venue_profile_missing` and skips self-check revision with stop reason `venue_profile_missing`) |
 | `ai_text_prohibited` | the venue's `ai_policy.ai_text_allowed` is `false` and `ai-use.jsonl` has a `generated` / `revised` `section` entry for a section the paper still has, dated after `[disclosure] ai_text_rewritten_on` (or with no date set; `items`: the section names) |
+| `ai_text_rewrite_future` | the venue's `ai_policy.ai_text_allowed` is `false` and `[disclosure] ai_text_rewritten_on` is later than today in both local time and UTC (`items`: the ISO date; `paper.toml` itself stays valid) |
 | `disclosure_not_placed` | the venue wants the statement in the method section and it is not there |
 | `disclosure_missing` | the venue requires a statement, nothing was recorded and `paper.toml` has none |
 | `build` | there is no successful build |
@@ -944,7 +951,7 @@ moves it back to `revising`, `show` lists the gates it fails now).
 | GET `/workspaces/{ws}/papers?all=` | `orange paper list [--all]` | papers (archived only with `all`) |
 | POST `/workspaces/{ws}/papers` | `orange paper new "<title>" [--type] [--paper-lang] [--venue] [--template] [-p P7] [-e E1] [-r R3] [-a "<name>"] [-k kw] [--prefix W]` | create → 201 detail |
 | GET `/workspaces/{ws}/papers:templates` | — | templates of all layers |
-| GET `/workspaces/{ws}/papers/{pid}` | `orange paper show W1` | paper, `toml` (or `toml_error`), `files`, `actions`; `failing_gates` for a submittable paper; `ai_use_error` (`papers.file_link`, `ai_use_entries: 0`) when `ai-use.jsonl` is a link |
+| GET `/workspaces/{ws}/papers/{pid}` | `orange paper show W1` | paper, `toml` (or `toml_error`), `files`, `actions`; `failing_gates` for a submittable paper (and failing venue-policy gates for active non-submittable papers; omitted for `cancelled` and `archived`); `ai_use_error` (`papers.file_link`, `ai_use_entries: 0`) when `ai-use.jsonl` is a link |
 | POST `…/papers/{pid}/values` | `orange paper values W1` | regenerate; `{values, runs, excluded, unused_formats, file}` |
 | POST `…/papers/{pid}/lint-numbers` | `orange paper lint-numbers W1`, `orange lint-numbers W1` | `{ok, files, findings, raw, keys_used}`; CLI exit 1 on findings |
 | POST `…/papers/{pid}/cite-check` `{recheck_retractions?: true}` | `orange paper cite-check W1 [--no-retraction-check]` | `{ok, submittable, cited, bib_keys, findings, errors, warnings, todos, bib, retractions, retractions_error?}` (the retraction re-check made first; `null` when nothing needed it; a re-check that could not run never fails the call); CLI exit 1 on errors |
@@ -1063,9 +1070,19 @@ evals/orange_evals/runners/provenance.py   the §5.14 provenance set on papers t
 `JobKind.WRITE = "write"`, params `WriteParams {paper_id, sections?, engine, timeout_s, budget?}`.
 Started by `POST …/papers/{pid}/write` (`orange paper write W1`), which refuses before a job exists:
 an unknown paper (404), a cancelled / archived / reviewed paper (`papers.invalid_transition`, 409), a
+missing or unreadable venue profile (`papers.venue_profile_missing`, 422), a
 venue whose `ai_policy.ai_text_allowed` is `false` (`papers.ai_text_prohibited`, 422; Orange writes
 no text for it, D11c), an unknown section (`papers.section_invalid`), a second active writing job of
-the same paper (`papers.writing_running`, 409; checked in `JobService.create`). Like the explore
+the same paper (`papers.writing_running`, 409; checked in `JobService.create`). The venue policy is
+also re-checked while a job waits or runs (`PaperService.check_writing_policy`, re-reading
+`paper.toml` and refreshing the venue registry): confirming a waiting job's outline (through
+`…/outline`, the inbox, or `mark confirm-outline` before marking the paper) is refused with the same
+error code while leaving the question open and the job waiting (without a waiting job, confirming
+the user's own outline stays allowed), and the job itself re-checks inside existing steps before the
+outliner revises after a change request (`_w_apply_outline_answer`), before each section is drafted
+(`_w_section_input`), and before the compile fixer rewrites sections (`_w_fix_files` for writing
+jobs only, leaving `reviewing.py` unchanged), stopping as `failed` with the same error code while
+keeping sections already written. Like the explore
 pipelines (ARCHITECTURE.md §6):
 
 * one `AgentCall` = one `ctx.step` (`explore.pipelines._llm_step`, one bounded retry inside the step;

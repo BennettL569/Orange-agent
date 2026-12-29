@@ -365,13 +365,18 @@ def receipt_text(receipt: Mapping[str, Any]) -> Text:
 
 def reason_text(view: JobView) -> str:
     """Localized reason of a failure / pause: ``errors.<reason>`` (codes such as
-    ``models.role_unset``), else a stop reason (``explore.stop_reason.<reason>``: ``budget``,
+    ``models.role_unset``), else ``jobs.reason.<reason>`` (when the error message needs details the
+    job record does not carry), else a stop reason (``explore.stop_reason.<reason>``: ``budget``,
     ``user`` …) for a paused job; ``""`` when unknown."""
     if not view.reason:
         return ""
     problem = label(f"errors.{view.reason}", "")
     if "{" in problem:  # the message needs details the job record does not carry
         problem = ""
+    if not problem:
+        fallback = label(f"jobs.reason.{view.reason}", "")
+        if fallback and "{" not in fallback:
+            problem = fallback
     if not problem and view.state in ("paused", "completed", "cancelled"):
         stop = label(f"explore.stop_reason.{view.reason}", "")
         if stop and "{" not in stop:

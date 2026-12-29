@@ -572,6 +572,13 @@ class Paper(BaseModel):
     experiments: tuple[str, ...] = ()
     runs: tuple[str, ...] = ()
     authors: int = 0
+    authors_sha256: str | None = Field(default=None, exclude=True)
+    keywords: tuple[str, ...] | None = Field(default=None, exclude=True)
+    sections: tuple[str, ...] | None = Field(default=None, exclude=True)
+    appendix: tuple[str, ...] | None = Field(default=None, exclude=True)
+    values: dict[str, dict[str, Any]] | None = Field(default=None, exclude=True)
+    review: dict[str, Any] | None = Field(default=None, exclude=True)
+    disclosure: dict[str, Any] | None = Field(default=None, exclude=True)
     status: str = "draft"
     status_before: str | None = None
     """Status before ``cancelled`` / ``archived`` (what ``resume`` / ``restore`` return to)."""

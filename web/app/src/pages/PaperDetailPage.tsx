@@ -415,7 +415,7 @@ const CHECKLIST: { id: string; gates: string[] }[] = [
   { id: 'numbers', gates: ['lint_numbers'] },
   { id: 'citations', gates: ['citations', 'todos'] },
   { id: 'sources', gates: ['sources'] },
-  { id: 'policy', gates: ['venue_profile_missing', 'ai_text_prohibited'] },
+  { id: 'policy', gates: ['venue_profile_missing', 'ai_text_prohibited', 'ai_text_rewrite_future'] },
   { id: 'disclosure', gates: ['disclosure_not_placed', 'disclosure_missing'] },
   { id: 'build', gates: ['build', 'build_outdated', 'undefined_citations', 'undefined_references'] },
   { id: 'review', gates: ['review_missing', 'review_blockers', 'review_outdated'] },

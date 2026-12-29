@@ -796,6 +796,81 @@ def test_ai_text_rewrite_date(workspace: Workspace, tmp_path: Path, monkeypatch:
     assert gate in svc.gates(pid)
 
 
+def test_future_rewrite_date_fails_gate_and_mark_records_toml_before_status(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from orange_core.errors import ConflictError
+    from orange_core.events import NewEvent
+    from orange_core.i18n import t
+    from orange_core.papers import events as pevents
+    from orange_core.venues.own import save_profile
+
+    services, pid, _, _ = _reviewable(workspace, tmp_path)
+    svc = PaperService(workspace, venues=services.venues)
+    day = datetime(2026, 12, 29, 12, 0, tzinfo=UTC)
+    monkeypatch.setattr("orange_core.papers.service.utcnow", lambda: day)
+    profile = {
+        "id": "venue/strict",
+        "kind": "venue",
+        "name": "Strict",
+        "venue_type": "journal",
+        "scope": {"summary": "Strict"},
+        "ai_policy": {"summary": "Strict", "ai_text_allowed": False},
+    }
+    save_profile(services.venues, "workspace", profile, expected_revision=None, today=day.date())
+    folder = _paper_dir(workspace, pid)
+    toml_path = folder / "paper.toml"
+    base = toml_path.read_text(encoding="utf-8").replace(
+        f'id = "{pid}"', f'id = "{pid}"\nvenue = "venue/strict"', 1
+    )
+    toml_path.write_text(base, encoding="utf-8")
+    # clean sections, passing build and waived review so only the policy gate is left
+    toml = svc.read_toml(pid)
+    for name in toml.sections:
+        head = "" if name == "abstract" else f"\\section{{{name.title()}}}\n"
+        (folder / "sections" / f"{name}.tex").write_text(head + "Author text.\n", encoding="utf-8")
+    svc.record_ai_use(pid, target="section", ref="sections/introduction.tex", model="demo")
+    _, sources_sha = svc._gates(pid)
+    workspace.commit(
+        NewEvent(
+            type=pevents.PAPER_BUILT,
+            actor=Actor.system("test"),
+            subject=pid,
+            data={"ok": True, "stage": "done", "sources_sha256": sources_sha},
+        )
+    )
+    svc.accept_review(pid, reason="checked by authors")
+
+    # a future date keeps paper.toml valid but fails the policy gate with its own gate id
+    toml_path.write_text(base + "\n[disclosure]\nai_text_rewritten_on = 2099-01-01\n", encoding="utf-8")
+    assert svc.read_toml(pid, sync=False).disclosure.ai_text_rewritten_on.isoformat() == "2099-01-01"
+    future_gate = {"gate": "ai_text_rewrite_future", "items": ["2099-01-01"]}
+    assert svc.gates(pid) == [future_gate]
+    assert future_gate in svc.detail(pid)["failing_gates"]
+    for lang in ("en", "zh-CN"):
+        assert "2099-01-01" in t("papers.gate.ai_text_rewrite_future", lang, items="2099-01-01")
+
+    # recording today's date in paper.toml without calling read_toml first: mark submittable records
+    # paper.updated BEFORE paper.status_changed without making expected_revision look stale
+    toml_path.write_text(base + "\n[disclosure]\nai_text_rewritten_on = 2026-12-29\n", encoding="utf-8")
+    seen_rev = svc.get(pid).revision
+    with pytest.raises(ConflictError):
+        svc.mark(pid, "submittable", expected_revision=seen_rev - 1)
+    assert not [
+        e for e in workspace.events.read_all() if e.subject == pid and e.type == pevents.PAPER_UPDATED
+        and "disclosure.ai_text_rewritten_on" in (e.data.get("changed") or [])
+    ]
+    marked = svc.mark(pid, "submittable", expected_revision=seen_rev)
+    assert marked.status == "submittable"
+    tail = [e for e in workspace.events.read_all() if e.subject == pid][-2:]
+    assert [e.type for e in tail] == [pevents.PAPER_UPDATED, pevents.PAPER_STATUS_CHANGED]
+    assert tail[0].data["changed"] == ["disclosure.ai_text_rewritten_on"]
+    assert tail[0].data["disclosure"]["ai_text_rewritten_on"] == "2026-12-29"
+    assert tail[1].data["to"] == "submittable"
+
+
 def test_check_reviewable_on_submittable_advises_reopen(workspace: Workspace, tmp_path: Path) -> None:
     from orange_core.events import Actor, NewEvent
     from orange_core.i18n import t

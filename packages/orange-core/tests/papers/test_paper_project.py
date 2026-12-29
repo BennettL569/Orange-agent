@@ -180,6 +180,137 @@ def test_hand_edits_of_paper_toml_are_synced_and_validated(svc: PaperService, wo
     assert "toml_error" in svc.detail(paper.id)
 
 
+def test_paper_updated_names_all_toml_keys_and_replays_older_events(
+    svc: PaperService, workspace: Workspace
+) -> None:
+    from orange_core.events import Actor, NewEvent
+
+    paper = svc.create(title="Paper", authors=["Ada Lovelace"])
+    path = workspace.root / paper.dir / "paper.toml"
+    base = path.read_text(encoding="utf-8")
+
+    # 1. adding [disclosure] ai_text_rewritten_on and statement records both names and the date value
+    path.write_text(
+        base + '\n[disclosure]\nai_text_rewritten_on = 2026-12-29\nstatement = "Rewritten by authors."\n',
+        encoding="utf-8",
+    )
+    svc.read_toml(paper.id)
+    ev = [e for e in workspace.events.read_all() if e.type == "paper.updated"][-1]
+    assert ev.data["changed"] == ["disclosure.ai_text_rewritten_on", "disclosure.statement"]
+    assert ev.data["disclosure"]["ai_text_rewritten_on"] == "2026-12-29"
+    assert ev.data["disclosure"]["statement"] == "Rewritten by authors."
+
+    # 2. [review], keywords, appendix, values, and author details (without storing author names)
+    edited = path.read_text(encoding="utf-8")
+    edited = edited.replace('name = "Ada Lovelace"', 'name = "Grace Hopper"')
+    edited = edited.replace("keywords = []", 'keywords = ["graphs"]')
+    edited = edited.replace("appendix = []", 'appendix = ["extra"]')
+    edited = edited.replace("max_rounds = 2", "max_rounds = 4")
+    edited = edited.replace("panel = false", "panel = true")
+    edited += '\n[values."R0001.acc"]\nprecision = 2\n'
+    path.write_text(edited, encoding="utf-8")
+    svc.read_toml(paper.id)
+    ev = [e for e in workspace.events.read_all() if e.type == "paper.updated"][-1]
+    assert set(ev.data["changed"]) == {
+        "appendix",
+        "authors",
+        "keywords",
+        "review.max_rounds",
+        "review.panel",
+        "values",
+    }
+    assert "Grace Hopper" not in str(ev.data)
+    assert workspace.rebuild_state().papers[paper.id] == svc.get(paper.id)
+
+    # 3. older paper.created event without the new fields still replays and detects new disclosure edits
+    legacy_dir = workspace.root / "papers" / "W0099"
+    legacy_dir.mkdir(parents=True)
+    legacy_toml = base.replace(f'id = "{paper.id}"', 'id = "W0099"')
+    (legacy_dir / "paper.toml").write_text(legacy_toml, encoding="utf-8")
+    workspace.commit(
+        NewEvent(
+            type="paper.created",
+            actor=Actor.user(),
+            subject="W0099",
+            data={
+                "display_id": "W0099",
+                "dir": "papers/W0099",
+                "title": "Paper",
+                "type": "empirical",
+                "paper_language": "en",
+                "venue": None,
+                "template": paper.template,
+                "points": [],
+                "experiments": [],
+                "runs": [],
+                "authors": 1,
+                "toml_sha256": "old-digest",
+            },
+        )
+    )
+    rebuilt = workspace.rebuild_state().papers["W0099"]
+    assert rebuilt.id == "W0099"
+    # settings the old event did not record cannot be compared: unchanged ones are not named
+    (legacy_dir / "paper.toml").write_text(
+        legacy_toml.replace("keywords = []", 'keywords = ["old"]').replace("max_rounds = 2", "max_rounds = 3")
+        + "\n[disclosure]\nai_text_rewritten_on = 2026-12-29\nstatement = \"Kept.\"\n",
+        encoding="utf-8",
+    )
+    svc.read_toml("W0099")
+    ev = [e for e in workspace.events.read_all() if e.type == "paper.updated" and e.subject == "W0099"][-1]
+    assert ev.data["changed"] == ["disclosure.ai_text_rewritten_on"]
+    assert ev.data["disclosure"]["ai_text_rewritten_on"] == "2026-12-29"
+
+
+def test_cancelled_and_archived_papers_omit_policy_failing_gates(
+    svc: PaperService, workspace: Workspace
+) -> None:
+    """Cancelled and archived papers cannot be marked submittable, so detail() omits policy gates."""
+    from datetime import date
+
+    from orange_core.venues.own import save_profile
+
+    save_profile(
+        svc.venues,
+        "workspace",
+        {
+            "id": "venue/strict",
+            "kind": "venue",
+            "name": "Strict",
+            "venue_type": "journal",
+            "scope": {"summary": "Strict."},
+            "ai_policy": {"summary": "No AI text.", "ai_text_allowed": False},
+        },
+        expected_revision=None,
+        today=date(2026, 12, 29),
+    )
+    svc.venues.reload()
+
+    # (a) missing venue profile
+    p_missing = svc.create(title="Missing profile", authors=["Ada Lovelace"])
+    path = workspace.root / p_missing.dir / "paper.toml"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            f'id = "{p_missing.id}"', f'id = "{p_missing.id}"\nvenue = "tier/nope"', 1
+        ),
+        encoding="utf-8",
+    )
+    assert svc.detail(p_missing.id)["failing_gates"] == [{"gate": "venue_profile_missing", "items": ["tier/nope"]}]
+    svc.mark(p_missing.id, "cancel")
+    assert "failing_gates" not in svc.detail(p_missing.id)
+    svc.mark(p_missing.id, "archive")
+    assert "failing_gates" not in svc.detail(p_missing.id)
+
+    # (b) banning venue with AI-written section
+    p_banned = svc.create(title="Banned venue", venue="venue/strict", authors=["Ada Lovelace"])
+    svc.record_ai_use(p_banned.id, target="section", ref="sections/introduction.tex", model="demo")
+    assert svc.detail(p_banned.id)["failing_gates"] == [{"gate": "ai_text_prohibited", "items": ["introduction"]}]
+    svc.mark(p_banned.id, "cancel")
+    assert "failing_gates" not in svc.detail(p_banned.id)
+    svc.mark(p_banned.id, "archive")
+    assert "failing_gates" not in svc.detail(p_banned.id)
+
+
 def _own_outline(workspace: Workspace, paper: Any) -> None:
     """The author's own outline.md (the untouched scaffold cannot be confirmed)."""
     (workspace.root / paper.dir / "outline.md").write_text("# Outline\n- one point\n", encoding="utf-8")

@@ -1091,6 +1091,7 @@
   "web.paper.timeline.reason": "Reason: {reason}",
   "web.paper.history.created": "Paper created",
   "web.paper.history.updated": "paper.toml changed ({changed})",
+  "web.paper.history.updated_empty": "paper.toml changed",
   "web.paper.history.outline_proposed": "Outline proposed",
   "web.paper.history.outline_confirmed": "Outline confirmed",
   "web.paper.history.section_written": "Section written: {section}",

@@ -38,5 +38,7 @@
   "jobs.queued": "queued: waits for a free slot (at most {limit} jobs run at the same time on this computer)",
   "jobs.queued_short": "queued",
   "jobs.receipt.missing": "No receipt recorded",
-  "jobs.receipt.reason.no_tex": "No TeX installation was found, so no PDF was built (TeX is optional; install TeX Live and run `orange paper build`)"
+  "jobs.receipt.reason.no_tex": "No TeX installation was found, so no PDF was built (TeX is optional; install TeX Live and run `orange paper build`)",
+  "jobs.reason.papers.ai_text_prohibited": "The paper's target venue prohibits AI-generated text, so Orange stopped writing. You can still use the checks and the build.",
+  "jobs.reason.papers.venue_profile_missing": "Orange could not read the paper's venue profile, so it stopped writing. Import the profile with orange venue profile import or change venue in paper.toml."
 }

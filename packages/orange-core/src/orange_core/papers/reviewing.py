@@ -1491,7 +1491,7 @@ async def _ensure_build(run: _ReviewRun, evidence: dict[str, Any], tag: str) -> 
         return {"ok": True, "reused": True}
     if st.get("revise_blocked") is None:
         before = len(acc.builds)
-        await _build_phase(run, evidence, f"{tag}:")
+        await _build_phase(run, evidence, f"{tag}:", check_policy=False)
         return acc.builds[-1] if len(acc.builds) > before else {"ok": False}
     await run.control(f"{tag}:build:control")
     await run.progress(f"{tag}:build", "building", agents=[run.agent("latex_fixer", "building", round=1)])

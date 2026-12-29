@@ -511,10 +511,10 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
       {point.venue_fit.length === 0 && <EmptyState>{t('web.point.no_venue_fit')}</EmptyState>}
       {showTable && (
         <div className="orange-scrollbar overflow-x-auto">
-          <table className="data-table data-table-compact min-w-[600px]" data-testid="venue-fit-table">
-            <thead>
+          <table className="data-table data-table-compact sm:min-w-[600px] max-sm:block" data-testid="venue-fit-table">
+            <thead className="max-sm:sr-only">
               <tr>
-                <th scope="col" className="min-w-48">{t('web.point.venue.target')}</th>
+                <th scope="col" className="sm:min-w-48">{t('web.point.venue.target')}</th>
                 <th scope="col" className="whitespace-nowrap">{t('web.point.venue.priority')}</th>
                 <th scope="col" className="text-right whitespace-nowrap">
                   {t('web.point.venue.composite')}
@@ -524,7 +524,7 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
                 <th scope="col" className="whitespace-nowrap">{t('web.point.venue.confidence')}</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody className="max-sm:block">
               {ids.map((id) => {
                 const f = fits.get(id);
                 const priority = priorityOf(id);
@@ -538,8 +538,12 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
                 const hasDetails = !!f && (f.gaps.length > 0 || !!f.rationale || notes.length > 0 || !!f.record);
                 const isOutdated = !!f && outdated.has(id);
                 return (
-                  <tr key={id} data-testid={`venue-${id}`}>
-                    <th scope="row" className="min-w-48 font-medium break-words">
+                  <tr
+                    key={id}
+                    data-testid={`venue-${id}`}
+                    className="max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:gap-x-3 max-sm:gap-y-1.5 max-sm:border-b max-sm:border-stone-200 max-sm:py-3 max-sm:last:border-b-0 max-sm:dark:border-stone-800"
+                  >
+                    <th scope="row" className="font-medium break-words sm:min-w-48 max-sm:col-span-2 max-sm:border-0 max-sm:p-0">
                       <VenueTitle ws={ws} id={id} name={profileOf(id) ? venueName(id) : (f?.profile_name ?? id)} known={!!profileOf(id)} />
                       {f?.profile_layer && f.profile_layer !== 'builtin' && (
                         <span className="muted block text-xs font-normal" data-testid="venue-profile">
@@ -563,19 +567,25 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
                         </span>
                       )}
                     </th>
-                    <td>
+                    <td className="max-sm:order-2 max-sm:self-center max-sm:border-0 max-sm:p-0">
                       {priority ? (
                         <Badge tone={priority === 'primary' ? 'accent' : 'neutral'}>{label(`venues.priority.${priority}`)}</Badge>
                       ) : (
                         <span className="muted">—</span>
                       )}
                     </td>
-                    <td className="text-right font-serif tabular-nums" data-testid={`composite-${id}`}>
+                    <td
+                      className="text-right font-serif tabular-nums max-sm:order-3 max-sm:self-center max-sm:border-0 max-sm:p-0"
+                      data-testid={`composite-${id}`}
+                    >
+                      <span className="muted mr-1 font-sans text-xs sm:hidden" aria-hidden="true">
+                        {t('web.point.venue.composite')}
+                      </span>
                       {formatScore(composites[id] ?? null)}
                     </td>
                     {f ? (
                       <>
-                        <td>
+                        <td className="max-sm:order-4 max-sm:border-0 max-sm:p-0">
                           <div className="flex flex-wrap items-center gap-1">
                             <LevelBadge level={f.level} />
                             {isOutdated && (
@@ -593,7 +603,7 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
                             </p>
                           )}
                         </td>
-                        <td>
+                        <td className="max-sm:col-span-2 max-sm:order-6 max-sm:border-0 max-sm:p-0">
                           {!hasDetails ? (
                             <span className="muted">0</span>
                           ) : (
@@ -625,7 +635,10 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
                             </details>
                           )}
                         </td>
-                        <td className="whitespace-nowrap">
+                        <td className="whitespace-nowrap max-sm:order-5 max-sm:self-start max-sm:border-0 max-sm:p-0 max-sm:text-right">
+                          <span className="muted mr-1 text-xs sm:hidden" aria-hidden="true">
+                            {t('web.point.venue.confidence')}
+                          </span>
                           <ConfidenceText confidence={f.confidence} />
                           {lowOnlyOf(f) && (
                             <span data-testid="venue-low-estimate">
@@ -636,7 +649,7 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
                         </td>
                       </>
                     ) : (
-                      <td colSpan={3} className="muted text-xs">
+                      <td colSpan={3} className="muted text-xs max-sm:col-span-2 max-sm:order-4 max-sm:border-0 max-sm:p-0">
                         {t('web.point.venue.not_assessed')}
                       </td>
                     )}
