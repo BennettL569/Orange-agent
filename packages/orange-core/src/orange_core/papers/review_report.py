@@ -12,6 +12,7 @@ from typing import Any
 
 from orange_core.i18n import t
 from orange_core.papers.review import md_text as _md
+from orange_core.papers.review import reviewer_label
 
 __all__ = ["render_review_report"]
 
@@ -52,8 +53,13 @@ def render_review_report(settings: dict[str, Any], job_id: str, payload: dict[st
         lines.append("")
         for rnd in rounds:
             if rnd.get("failed_reviewers"):
-                failed = ", ".join(t(f"papers.review.md.reviewer.{x}", locale) for x in rnd["failed_reviewers"])
+                failed = ", ".join(reviewer_label(x, locale) for x in rnd["failed_reviewers"])
                 lines.append(r("reviewer_failed", round=rnd.get("round"), reviewers=failed))
+            if rnd.get("panel"):
+                lines.append(
+                    r("panel", round=rnd.get("round"), reviewers=int(rnd["panel"]),
+                      set_aside=int(rnd.get("set_aside") or 0), disputed=", ".join(rnd.get("disputed") or []) or "-")
+                )  # fmt: skip
         last = rounds[-1]
         open_blockers = last.get("open_blockers") or []
         lines.append(
@@ -95,7 +101,8 @@ def render_review_report(settings: dict[str, Any], job_id: str, payload: dict[st
         if gates:
             for gate in gates:
                 lines.append(
-                    "- " + t(f"papers.gate.{gate.get('gate')}", locale, count=int(gate.get("count") or 0))
+                    "- " + t(f"papers.gate.{gate.get('gate')}", locale, count=int(gate.get("count") or 0),
+                            items=", ".join(gate.get("items") or []))
                 )
         else:
             lines.append(r("gates_clear"))

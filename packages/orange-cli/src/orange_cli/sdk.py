@@ -238,6 +238,8 @@ class ServerInfo(BaseModel):
     """Unix socket path; ``None`` → ``<home>/server.sock``."""
     url: str | None = None
     """Browser-facing base URL announced by the server (``http://127.0.0.1:<port>``)."""
+    runtime_mode: str | None = None
+    """``real`` or ``demo``."""
 
     def tcp_base_url(self) -> str | None:
         """``http://127.0.0.1:<port>`` (wildcard bind addresses are reached via loopback)."""
@@ -1468,6 +1470,27 @@ class OrangeClient:
     def read_fulltext(self, ws: str, citekey: str) -> dict[str, Any]:
         return self._get(f"/workspaces/{_seg(ws)}/references/{_seg(citekey)}/fulltext")
 
+    def preview_reference_import(self, ws: str, content_base64: str) -> dict[str, Any]:
+        """``POST …/references:import-preview``: parse and preview an exported reference file."""
+        return self._post(
+            f"/workspaces/{_seg(ws)}/references:import-preview",
+            {"content_base64": content_base64},
+            timeout=120.0,
+        )
+
+    def import_references(
+        self, ws: str, content_base64: str, *, sha256: str, entries: list[int] | None = None
+    ) -> dict[str, Any]:
+        """``POST …/references:import``: import chosen entries as unverified."""
+        body = _drop_none({"content_base64": content_base64, "sha256": sha256, "entries": entries})
+        return self._post(f"/workspaces/{_seg(ws)}/references:import", body, timeout=120.0)
+
+    def verify_references(self, ws: str, citekeys: list[str]) -> dict[str, Any]:
+        """``POST …/references:verify``: verify existing unverified entries against literature services."""
+        return self._post(
+            f"/workspaces/{_seg(ws)}/references:verify", {"citekeys": citekeys}, timeout=600.0
+        )
+
     # --- the review stage (docs/dev/WRITING.md part 3) -------------------------------------------------
     def start_review(
         self,
@@ -1480,8 +1503,10 @@ class OrangeClient:
         timeout_s: int = 180,
         budget: float | None = None,
         models: dict[str, Any] | None = None,
+        panel: bool | None = None,
     ) -> dict[str, Any]:
-        """``POST …/papers/{pid}/review`` → the ``review`` job (202)."""
+        """``POST …/papers/{pid}/review`` → the ``review`` job (202). ``panel``: the review panel for this
+        job (``None``: paper.toml ``[review] panel``)."""
         body = _drop_none(
             {
                 "rounds": rounds,
@@ -1490,6 +1515,7 @@ class OrangeClient:
                 "timeout_s": timeout_s,
                 "budget": budget,
                 "models": models or None,
+                "panel": panel,
             }
         )
         return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/review", body)
@@ -1513,6 +1539,26 @@ class OrangeClient:
             {"path": str(path), "out": str(out) if out is not None else None, "confirm_remote": confirm_remote}
         )
         return self._post(f"/workspaces/{_seg(ws)}/papers:review-external", body, timeout=IMPORT_TIMEOUT)
+
+    # --- citation support check (docs/dev/WRITING.md part 5) ----------------------------------------
+    def get_cite_support(self, ws: str, pid: str, *, refresh: bool = False) -> dict[str, Any]:
+        """``GET …/papers/{pid}/cite-support`` → ``{report, markdown, fresh, estimate}``."""
+        return self._get(
+            f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/cite-support", refresh=refresh or None
+        )
+
+    def start_cite_support(
+        self,
+        ws: str,
+        pid: str,
+        *,
+        budget: float | None = None,
+        models: dict[str, Any] | None = None,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        """``POST …/papers/{pid}/cite-support`` → the ``cite_support`` job (202)."""
+        body = _drop_none({"budget": budget, "models": models or None, "refresh": refresh})
+        return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/cite-support", body)
 
     def mark_run(
         self, ws: str, rid: str, mark: str, *, reason: str | None = None, revision: int | None = None

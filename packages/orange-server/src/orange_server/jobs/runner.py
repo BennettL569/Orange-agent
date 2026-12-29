@@ -362,6 +362,17 @@ async def start_job(
         # an unknown paper, or one that cannot be reviewed now (no sections yet, submittable, cancelled,
         # archived), is refused before a job exists (404 / 409)
         await run_in_threadpool(lambda: ows.papers.check_reviewable(clean["paper_id"]))
+        # an incomplete review panel (no panel, one family, no area chair, a writer's family, no price)
+        # is refused before a job exists (422)
+        await run_in_threadpool(_check_review_panel, state, ows, clean)
+    if job_kind is JobKind.CITE_SUPPORT:
+        # an unknown, cancelled or archived paper, or a linked cite-support/ folder, is refused before
+        # a job exists (404 / 409 / 422)
+        await run_in_threadpool(lambda: ows.papers.check_cite_support(clean["paper_id"]))
+        await run_in_threadpool(_check_cite_support_models, state, ows, clean)
+    if job_kind is JobKind.ASSESS and (delegation or {}).get("via") != "auto_assess":
+        # an automatic assessment has nobody to answer: its job is created and shows why it failed
+        await run_in_threadpool(_check_assess_models, state, ows, clean)
     actor = actor or Actor.user("api")
     host.watch_workspace(ows.workspace)
     async with host.start_lock(ows.id):
@@ -398,6 +409,55 @@ def check_job_models(state: Any, ows: Any, models: dict[str, Any]) -> None:
     from orange_core.models.routing import check_task_models
 
     check_task_models(models, app=state.app_config, project=ows.workspace.config)
+
+
+def _check_review_panel(state: Any, ows: Any, params: Mapping[str, Any]) -> None:
+    """:func:`orange_core.papers.reviewing.check_review_panel` with the services the job will run with,
+    built only when the panel is on."""
+    on = params.get("panel")
+    if on is None:
+        on = ows.papers.read_toml(params["paper_id"], sync=False).review.panel
+    if not on:
+        return
+    from orange_core.papers.reviewing import check_review_panel
+
+    from orange_server.jobs.runtime_select import job_services
+
+    services = job_services(state, ows).for_task(params.get("models"))
+    check_review_panel(services, params["paper_id"], True)
+
+
+def _check_cite_support_models(state: Any, ows: Any, params: Mapping[str, Any]) -> None:
+    """Refuse a cite-support job whose planned calls cannot route (e.g. ``local_models_only``)
+    before a job exists; a run that needs no model call (everything cached) still runs."""
+    from orange_core.papers import cite_support as cs
+    from orange_core.papers.errors import PaperSourceUnreadable
+
+    from orange_server.jobs.runtime_select import job_services
+
+    services = job_services(state, ows).for_task(params.get("models"))
+    prompt_ref = services.prompts.get(cs.PROMPT_ID).ref
+    try:
+        plan = cs.plan_support(
+            ows.papers,
+            params["paper_id"],
+            prompt_ref,
+            refresh=bool(params.get("refresh")),
+            vector_search=cs.can_search_by_vector(services.kb),
+        )
+    except PaperSourceUnreadable:
+        return
+    if int(plan.estimate.get("calls") or 0) > 0:
+        services.require_priced_role("citation_reviewer")
+
+
+def _check_assess_models(state: Any, ows: Any, params: Mapping[str, Any]) -> None:
+    """Refuse an assess job whose ``venue_assessor`` role cannot route (e.g. ``local_models_only``)
+    before a job exists."""
+    from orange_server.jobs.runtime_select import job_services
+
+    services = job_services(state, ows).for_task(params.get("models"))
+    services.require_priced_role("venue_assessor")
 
 
 def _check_revisable(ows: Any, point_ids: Sequence[str]) -> None:

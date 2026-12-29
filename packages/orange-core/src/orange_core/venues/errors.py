@@ -10,7 +10,14 @@ __all__ = [
     "ImportsBusy",
     "IncomparableTiers",
     "InvalidTier",
+    "ProfileBuiltin",
+    "ProfileCollision",
+    "ProfileConflict",
+    "ProfileFileLink",
+    "ProfileInUse",
     "ProfileInvalid",
+    "ProfileSharedFile",
+    "ProfilesBusy",
     "RankListNotFound",
     "UnknownBasisSystem",
     "UnknownSystem",
@@ -122,4 +129,54 @@ class CcfFileRejected(VenueImportError):
     """The PDF given by the user is not usable as the CCF list; nothing was imported."""
 
     code = "venues.ccf_file_rejected"
+    http_status = 422
+
+
+class ProfileCollision(OrangeError):
+    """The id is already defined in this or a lower layer: saving needs ``replace``."""
+
+    code = "venues.profile_collision"
+    http_status = 409
+
+
+class ProfileConflict(OrangeError):
+    """The profile file is not the one the change was based on (saved elsewhere, edited by hand, gone,
+    or a file of that name already exists); nothing was changed."""
+
+    code = "venues.profile_conflict"
+    http_status = 409
+
+
+class ProfileInUse(OrangeError):
+    """A target, research point or paper uses the profile (``details.usage``); deleting needs ``force``."""
+
+    code = "venues.profile_in_use"
+    http_status = 409
+
+
+class ProfileSharedFile(OrangeError):
+    """The file holds several profiles: it can only be edited as text."""
+
+    code = "venues.profile_shared_file"
+    http_status = 409
+
+
+class ProfilesBusy(OrangeError):
+    """Another Orange process holds the lock of the profile folder; nothing was changed."""
+
+    code = "venues.profiles_busy"
+    http_status = 409
+
+
+class ProfileBuiltin(OrangeError):
+    """Built-in profiles are never changed."""
+
+    code = "venues.profile_builtin"
+    http_status = 409
+
+
+class ProfileFileLink(OrangeError):
+    """The path is (or passes through) a symbolic link: Orange does not read or write through it."""
+
+    code = "venues.profile_file_link"
     http_status = 422

@@ -764,7 +764,9 @@ Run the check with the other checks when a component changes.
   trial lock and runs the AgentRuntime contract tests, the rest of `packages/orange-runtime/tests` and
   `lint-imports`. The job is `continue-on-error`, has a read-only token, doesn't persist credentials and
   never commits or pushes. Read its job summary (locked vs candidate pins, newest release on PyPI, test
-  results); the trial diff (`uv.lock` + the relaxed pyproject pins) is attached as an artifact. If the
+  results); the trial diff (`uv.lock` + the relaxed pyproject pins) is attached as an artifact. A second
+  job, "the canary ran", fails the run when the first one never got to its report (no runner, billing), so
+  a green run always means that the candidate was tried or that there was nothing new. If the
   pins can't be relaxed (pyproject format changed) the summary says "blocked by the exact pin", never
   "nothing new".
 * **Monthly paired upgrade** (at most once a month, one PR, by a human):

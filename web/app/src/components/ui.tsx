@@ -259,7 +259,7 @@ export function Dialog({
         tabIndex={-1}
         className="card relative w-full max-w-lg p-5 shadow-xl"
       >
-        <h2 id={titleId} className="mb-4 text-xl">
+        <h2 id={titleId} className="mb-4 break-words text-xl">
           {title}
         </h2>
         {children}

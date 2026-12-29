@@ -98,7 +98,7 @@ per-skill provenance (several carry K-Dense names) and tied to that project's pi
 | 4-layer citation verification | AutoResearchClaw | MIT (verified 2026-12-04, see [autoresearchclaw.md](autoresearchclaw.md)) | reference rebuild | M1b |
 | Claim–citation match (the DOI 2-of-3 rule: decided, see Done) | OpenDraft | MIT | reference rebuild | M1b |
 | Number provenance | data-to-paper | MIT | reference rebuild | M1b |
-| Citation support check | PaperQA2 | Apache-2.0 | used as a library (S2 off for commercial use) | M2 |
+| Citation support check | PaperQA2 | Apache-2.0 | **not used** — own implementation over Orange's reference library and knowledge-base index (`docs/dev/WRITING.md` part 5; no PaperQA2 dependency, nothing fetched) | M2 |
 | Fixed-budget keep-if-better loop | karpathy/autoresearch | no LICENSE file | ideas only | M1a |
 | Review form and review panel | Sakana AI-Scientist v1/v2 | RAIL-style | ideas only | M1b / M2 |
 | Journal-fit reviewer | academic-research-skills | CC BY-NC 4.0 | ideas only | M1a |

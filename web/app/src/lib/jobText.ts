@@ -41,8 +41,8 @@ export function useJobText() {
       const reason = typeof job.reason === 'string' && job.reason ? job.reason : null;
       const error = typeof job.error === 'string' && job.error ? job.error : null;
       const coded =
-        (reason && reason.includes('.') ? tryT(`errors.${reason}`) : null) ??
-        (error && ERROR_CODE.test(error) ? tryT(`errors.${error}`) : null);
+        (reason && reason.includes('.') ? (tryT(`errors.${reason}`) ?? tryT(`jobs.reason.${reason}`)) : null) ??
+        (error && ERROR_CODE.test(error) ? (tryT(`errors.${error}`) ?? tryT(`jobs.reason.${error}`)) : null);
       if (job.state === 'failed') return coded ?? error ?? null;
       return error ? (coded ?? error) : null;
     },

@@ -334,6 +334,18 @@ class JobService:
                         f"{job.kind.value} job {job.id} of paper {paper} is still {job.state.value}",
                         details={"job_id": job.id, "paper": paper, "state": job.state.value},
                     )
+            if job_kind is JobKind.CITE_SUPPORT:
+                # one active citation support check per paper (does not exclude write or review jobs)
+                from orange_core.papers.errors import CiteSupportAlreadyRunning
+
+                paper = str((params or {}).get("paper_id") or "")
+                for job in self.running(JobKind.CITE_SUPPORT):
+                    if str(job.params.get("paper_id") or "") != paper:
+                        continue
+                    raise CiteSupportAlreadyRunning(
+                        f"cite_support job {job.id} of paper {paper} is still {job.state.value}",
+                        details={"job_id": job.id, "paper": paper, "state": job.state.value},
+                    )
             job_id = self.ws.allocate_display_id(JOB_PREFIX)
             self.ws.commit(
                 NewEvent(

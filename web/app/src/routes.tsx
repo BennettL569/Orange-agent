@@ -19,6 +19,9 @@ import { RunDetailPage } from './pages/RunDetailPage';
 import { RunsPage } from './pages/RunsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { WorkspacesPage } from './pages/WorkspacesPage';
+import { VenuesPage } from './pages/VenuesPage';
+import { VenueProfilePage } from './pages/VenueProfilePage';
+import { VenueProfileEditPage, VenueProfileNewPage } from './pages/VenueProfileEditPage';
 
 /** Chat pulls in @ag-ui/client (rxjs, protobuf, zod): its own chunk, loaded on first visit. */
 const ChatPage = lazy(() => import('./pages/ChatPage'));
@@ -73,6 +76,10 @@ export const routes: RouteObject[] = [
           { path: 'direction', element: <DirectionPage /> },
           { path: 'history', element: <HistoryPage /> },
           { path: 'settings', element: <SettingsPage /> },
+          { path: 'venues', element: <VenuesPage /> },
+          { path: 'venues/new', element: <VenueProfileNewPage /> },
+          { path: 'venues/:kind/:slug', element: <VenueProfilePage /> },
+          { path: 'venues/:kind/:slug/edit', element: <VenueProfileEditPage /> },
           {
             // one route object: /chat → /chat/<id> keeps the page mounted (a draft becomes a saved thread)
             path: 'chat/:thread?',

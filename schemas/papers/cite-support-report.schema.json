@@ -1,0 +1,275 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/papers/cite-support-report.schema.json",
+  "$comment": "Generated from orange_core.papers.cite_support_schemas.CiteSupportReport by scripts/export_schemas.py (schema_version 1). Do not edit by hand.",
+  "$defs": {
+    "SupportItem": {
+      "description": "One ``(citing sentence, cited key)`` verdict in ``papers/<ID>/cite-support/report.json``.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "citekey": {
+          "title": "Citekey",
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "file": {
+          "title": "File",
+          "type": "string"
+        },
+        "line": {
+          "title": "Line",
+          "type": "integer"
+        },
+        "section": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Section"
+        },
+        "sentence": {
+          "title": "Sentence",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "supported",
+            "partly_supported",
+            "contradicted",
+            "not_found",
+            "cannot_check"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        },
+        "basis": {
+          "anyOf": [
+            {
+              "enum": [
+                "fulltext",
+                "abstract"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Basis"
+        },
+        "quote": {
+          "default": "",
+          "title": "Quote",
+          "type": "string"
+        },
+        "explanation": {
+          "default": "",
+          "title": "Explanation",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "weak_reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "abstract_only",
+                "cross_language"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Weak Reason"
+        },
+        "proposed_verdict": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Proposed Verdict"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "cached": {
+          "default": false,
+          "title": "Cached",
+          "type": "boolean"
+        },
+        "key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Key"
+        }
+      },
+      "required": [
+        "id",
+        "citekey",
+        "file",
+        "line",
+        "sentence",
+        "verdict"
+      ],
+      "title": "SupportItem",
+      "type": "object"
+    }
+  },
+  "description": "``papers/<ID>/cite-support/report.json`` (schema ``schemas/papers/cite-support-report.schema.json``).",
+  "properties": {
+    "schema_version": {
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "kind": {
+      "const": "citation_support_check",
+      "default": "citation_support_check",
+      "title": "Kind",
+      "type": "string"
+    },
+    "paper_id": {
+      "title": "Paper Id",
+      "type": "string"
+    },
+    "job_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Job Id"
+    },
+    "created_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Created At"
+    },
+    "prompt_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Prompt Ref"
+    },
+    "counts": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Counts",
+      "type": "object"
+    },
+    "weak": {
+      "default": 0,
+      "title": "Weak",
+      "type": "integer"
+    },
+    "lowered": {
+      "default": 0,
+      "title": "Lowered",
+      "type": "integer"
+    },
+    "pairs": {
+      "default": 0,
+      "title": "Pairs",
+      "type": "integer"
+    },
+    "skipped": {
+      "default": 0,
+      "title": "Skipped",
+      "type": "integer"
+    },
+    "calls": {
+      "default": 0,
+      "title": "Calls",
+      "type": "integer"
+    },
+    "cached": {
+      "default": 0,
+      "title": "Cached",
+      "type": "integer"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/$defs/SupportItem"
+      },
+      "title": "Items",
+      "type": "array"
+    }
+  },
+  "required": [
+    "paper_id"
+  ],
+  "title": "Orange citation support report (papers/<ID>/cite-support/report.json)",
+  "type": "object"
+}

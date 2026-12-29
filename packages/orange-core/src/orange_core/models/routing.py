@@ -14,11 +14,12 @@ Three levels, most specific first: **task** override → **project** (``orange.t
   ``RoutePlan.warnings``.
 * ``[privacy] local_models_only`` (project): a non-local primary raises
   :class:`~orange_core.models.errors.LocalOnlyViolation`; non-local fallbacks are dropped (warning).
-* :func:`resolve_panel` validates multi-model panels (judge: ≥ 3 members from ≥ 2 known families).
+* :func:`resolve_panel` validates multi-model panels (judge: ≥ 3 members from ≥ 2 known families;
+  review_panel: ≥ 2 from ≥ 2).
 * :func:`check_constraints` enforces family-diversity rules between roles (reviewer ≠ writer,
   novelty critic preferably ≠ explorer), against the other role **and every configured sub-role
   of it** (``explorer.gap`` / ``explorer.transfer`` …, ``writer.intro``).
-* Panel roles (judge) are configured with ``[models.panels]`` only: :func:`resolve_all` always
+* Panel roles (judge, review_panel) are configured with ``[models.panels]`` only: :func:`resolve_all` always
   reports the panel as the role's plan (a single ``roles.judge`` value is ignored with a
   ``models.warning.panel_role_model_ignored`` note), and ``models.role_unset`` for them points to
   the panel command. :func:`check_panel` validates a proposed member list (size, families) without
@@ -450,7 +451,7 @@ def resolve_all(
 ) -> dict[str, RoutePlan]:
     """Plans of every LLM role (``source="unset"`` where nothing is configured) for settings pages.
 
-    Panel roles (judge) always report their validated ``[models.panels]`` entry: ``primary`` = first
+    Panel roles (judge, review_panel) always report their validated ``[models.panels]`` entry: ``primary`` = first
     member, ``fallbacks`` = the other members, ``from_panel=True``. A single ``roles.<role>`` value
     set for a panel role (app or project level) is ignored — no code path uses it — and reported as
     a ``models.warning.panel_role_model_ignored`` warning. Roles whose configuration is invalid (bad
@@ -617,7 +618,9 @@ def plan_panel(
         )
     for ref, fam in families.items():
         if fam is None:
-            warnings.append(RouteWarning(code="models.warning.family_unknown", ref=ref, details={"ref": ref}))
+            warnings.append(
+                RouteWarning(code="models.warning.family_unknown", ref=ref, details={"ref": ref, "panel": name})
+            )
     warnings.extend(_price_warnings(cat, members))
     return PanelPlan(name=name, members=members, families=families, source=source, warnings=warnings)
 
@@ -870,7 +873,7 @@ def _validate_task_models(value: TaskModels | None) -> TaskModels | None:
 
 #: Description of the ``models`` parameter every job takes (OpenAPI / JSON schemas).
 TASK_MODELS_DESCRIPTION = (
-    'Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of '
+    'Task-level model routing (plan §5.7): role -> "provider:model", a panel role (judge, review_panel) -> a list of '
     "models; applies on top of the project / app routing to this job only"
 )
 

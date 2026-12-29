@@ -398,9 +398,15 @@ so the bill can be higher.
 
 Check prices against your bill. If the relay charges 1 CNY per listed USD, the multiplier is
 about 0.14 at 7.2 CNY/USD. An exact price overrides the multiplier. For example, to charge
-2 CNY for input and 8 CNY for output per million tokens, use
-`orange provider price relay-a foo-1 --input 2 --output 8 --currency CNY`.
-Use 0 for both rates for a free model. `orange provider price relay-a foo-1 --clear` removes the price.
+2 CNY for input, 8 CNY for output and 0.5 CNY for cached input per million tokens, use
+`orange provider price relay-a foo-1 --input 2 --output 8 --cache-read 0.5 --currency CNY`.
+The `--cache-read` rate (and the optional **Cached input** field in the web form) uses the same unit
+and currency and cannot exceed the input price; without a cached input price, cached input tokens are
+counted at the full input price. Run `orange provider price relay-a foo-1` without price flags to view
+the stored price and its currency. Updating only `--input` and `--output` keeps any stored cache
+prices; when you change the currency,
+give `--cache-read` in the new one as well. Use 0 for free rates, and `orange provider price relay-a foo-1 --clear` to remove the whole
+custom price entry (including cache prices).
 
 Use the exact IDs each relay lists. For example, if both lists offer the models below, you can
 mix them on one judge panel. `orange provider remove relay-b` shows affected roles before you confirm.
@@ -436,6 +442,8 @@ DashScope and `deepseek-flash` at DeepSeek's own API. Use the ids that `orange m
 | `novelty_critic` | judges novelty against the retrieved works | preferably another family than the explorer |
 | `judge` | panel scoring and reasoning verification | **at least 3 models from at least 2 families** (below) |
 | `venue_assessor` | assesses points against target venue profiles | strong reasoning model |
+| `review_panel` | the panel of the self-check, off by default (15.3) | **at least 2 models from at least 2 families** |
+| `area_chair` | merges the panel's items (15.3) | strong reasoning model |
 | `outliner` | the paper's outline and claim list (15.2) | strong reasoning model |
 | `section_writer` | writes one section at a time (15.2) | strong writing model |
 | `latex_fixer` | fixes compile errors in section files (15.2) | coding model |
@@ -453,12 +461,12 @@ orange model fallbacks explorer --clear                                     # re
 
 In the web Settings → Model routing, each role's **Fallbacks** column has an **Edit fallbacks** button:
 add, reorder and remove models, then **Save** (or **Clear**). A fallback equal to the main model is
-skipped. At project scope, clearing the fallbacks makes the app's apply. The judge panel has no
-fallbacks of its own (its members are the panel).
+skipped. At project scope, clearing the fallbacks makes the app's apply. The judge panel and the review
+panel have no fallbacks (the members are the panel; a member that does not answer has failed).
 
 The task level is for one job only. Every command that starts a job takes `--model ROLE=PROVIDER:MODEL`
 (short `-m`, repeatable): `orange explore start`, `orange point verify`, `orange direction scan`,
-`orange paper write` and `orange paper review`. The judge panel takes its models separated by commas:
+`orange paper write` and `orange paper review`. A panel (`judge`, `review_panel`) takes its models separated by commas:
 
 ```sh
 orange explore start --hours 4 -m explorer=moonshot:kimi-k3 \
@@ -509,6 +517,14 @@ orange config set --app models.panels.judge '["dashscope:deepseek-v4.1-flash", "
 The judge row shows the first member, with the others in the "Fallbacks" column. An invalid setup
 (too few members or families, a wrong model id) is reported here, and both the CLI and the web show
 the routing notes (for example an alias that has no exact snapshot) under each role.
+
+The self-check's **review panel** is configured the same way; it needs at least 2 models from at least
+2 families, plus one area chair model (15.3). Nothing uses it until you turn the panel on.
+
+```sh
+orange model panel review_panel moonshot:kimi-k3 dashscope:qwen-max
+orange model set area_chair dashscope:deepseek-v4.1-flash
+```
 
 ### 4.4 Your own model server (lab or cloud machine)
 
@@ -716,7 +732,7 @@ nothing is compared and nothing is sent.
 **Profiles of specific venues.** `orange venue show venue/jcp` lists, when the profile has them, the venue's
 topics of the last three years with their shares and five typical papers (from OpenAlex). Maintainers draft
 and refresh profiles with `orange-venue-builder` (see `docs/dev/VENUES.md` §7); every value it finds carries
-its source and must be checked by a person before it is merged. Your own profiles go into `~/.orange/venues/`.
+its source and must be checked by a person before it is merged. Your own profiles are described in 5.2.
 
 ### 5.1 Evaluation basis and ranking lists
 
@@ -797,12 +813,65 @@ AI-use policy …). `orange venue list`/`show`, `orange point show` and the web 
 
 Built-in profiles are checked against their SHA-256 (`content/kb-venues/SHA256SUMS.json`) when they
 load: a modified file is not used, and `orange doctor` names it (reinstall Orange; your own profiles
-belong in `~/.orange/venues/`).
+belong in `~/.orange/venues/` or the project, see 5.2).
 
 Every venue verdict keeps a **judgment record**: the scope check, each simulated reviewer's verdict
 with strengths, weaknesses and what is missing, why a level was capped, the weighted composite (a
 score, never a probability), the ranks the reviewers saw and the evaluation basis. It is in
 `venue-fit.md`, `orange point show --json` and the venue-fit matrix of the web board.
+
+### 5.2 Your own venue profiles
+
+You can describe a journal, a conference (`venue/…`) or a class of venues such as your school's list A
+(`tier/…`) yourself and use it everywhere a built-in profile is used: as a target, for a point, a paper or a
+writing package. In the web app open **Manage profiles** (from the target settings or a venue picker), or:
+
+```sh
+orange venue profile new --name "Journal of Things"   # opens your editor; --from, --openalex to start from something
+orange venue profile edit venue/journal-of-things
+orange venue profile check                            # every own profile and broken file
+orange venue profile copy venue/neurips venue/my-neurips   # --from-layer builtin copies a replaced original
+orange venue profile export venue/journal-of-things -o mine.yaml
+orange venue profile import mine.yaml
+orange venue profile delete venue/journal-of-things
+```
+
+**Starting point.** An empty form, a copy of any profile, or an OpenAlex lookup by name or ISSN. The lookup
+runs only when you ask: the name or ISSN, then the chosen venue's public id, go to api.openalex.org. It is
+not available in demo mode, with `external_search = off` or with OpenAlex switched off. No model is called.
+
+**Sources.** Every rule or number can name a web page or be marked as your own statement, with the date you
+checked it and, if you like, an expiry date. A value without a source is allowed; it is shown as **no
+source** and lowers the confidence of every verdict against the profile to low. A rank's source written by
+hand in the YAML counts only when it is a web address with a date. Without an expiry date a source expires
+6 months (AI policy), 12 months (conference) or 24 months (journal) after the date checked. With all sources
+given the highest confidence is medium, never high: the bar is your own estimate and is not calibrated.
+
+**Where the files are.** "This project" stores the profile in `<project>/.orange/venues/` (it travels with
+`orange export` and git). "All my projects" stores it in `~/.orange/venues/` (it does not). You may edit the
+YAML by hand (without anchors such as `&name` / `*name` and without repeating a key: a file that uses them, even
+one that loaded in an earlier version, is now listed as broken); a file that cannot be read is listed with the field that is wrong and never stops the other
+profiles from loading. Until the file is repaired, another profile with the same id (for example the
+built-in one) is used if there is one. Repairing a broken replacement asks again whether to replace
+(`orange venue profile edit <file> --replace`). Saving through the web form removes YAML comments.
+
+Saving or deleting a profile of this project, and changing the target venues, makes a version in Version history
+(16.3). A change to an "All my projects" profile does not: those files are outside the project. On the profile's web
+page, **Set as target** adds it to this project's targets.
+
+**Replacing a built-in profile** needs an explicit confirmation (`--replace`). Yours is then used; the
+original can still be viewed and returns when you delete yours. Replacing one of your own profiles in the same place
+(same project, or the profiles for all your projects) is different: it overwrites the file and the old content is
+lost, so export it first if you want to keep it.
+
+**Sharing.** Export gives one YAML file. On import, the sender's "own statements" are removed: check those
+fields and state a source yourself. The same happens to a rank "source" that is not a web address.
+
+**Changes and deletion.** When a profile changes, the verdicts made with the older version are marked as
+outdated until the target is assessed again. Deleting a profile that is in use lists the targets, points and
+papers first; past verdicts stay readable and keep the profile's name. Deleting by file name lists the uses
+of every profile in the file; for a file that cannot be read they cannot be checked. Projects that are not
+open are not checked.
 
 ## 6. The research direction
 
@@ -1415,6 +1484,7 @@ A value can be a number, `true`/`false`, `null` (back to the default), a JSON li
 | `notifications.os` (app) | `true` shows a desktop notification when a question is waiting and at the 12-hour reminders; only the id and first line, on this computer only (9) |
 | `executors.default` | compute server for this project's experiments (`local` or a server id, see 14) |
 | `models.panels.judge` | the judge panel (JSON list) |
+| `models.panels.review_panel` | the review panel of the self-check (JSON list) |
 | `kb.watch` | `true` (default) / `false`: index changed knowledge files automatically (13) |
 | `kb.embedding_dimensions`, `kb.request_dimensions` | vector size of the embedding model, and whether to ask the model for it (4.5) |
 
@@ -2103,7 +2173,13 @@ orange paper mark W1 submittable                # only when every check passes
 - **Ready to submit** (`mark … submittable`) needs: an author, no unsourced number, no failing
   citation, a retraction check of every cited work with a DOI in the last 7 days (marking the paper
   makes one first; it fails only when Orange cannot reach Crossref or OpenAlex), no open `\todo`, safe
-  sources and figures, the statement where the venue wants it (and
+  sources and figures, a readable venue profile when `paper.toml` names a `venue` (an unreadable profile
+  also blocks writing and self-check revision), compliance with the venue's ban on AI-written text (if
+  `ai_text_allowed` is false and Orange wrote or revised sections that remain in the paper, rewrite all
+  model-written text and record the date yourself in `paper.toml` under `[disclosure]` as
+  `ai_text_rewritten_on = YYYY-MM-DD`; Orange never sets this field, a date in the future is not
+  accepted as a declaration, and recording it does not invalidate
+  a finished review), the statement where the venue wants it (and
   written, if the venue requires one), a successful build of the current sources without `[?]`
   or `??` in the PDF, and a pre-submission self-check of the current text without open blockers (15.3). If you change the
   sources afterwards, `paper show` lists what fails now, and the next build moves the paper back to
@@ -2267,8 +2343,14 @@ orange paper write W1 -s related-work      # a later revision of one section can
 
 - **Paper types without experiments** (survey, theory, position) need no ledger values; their claims
   rest on verified citations and on the paper's own argument. The citation gate is the same.
-- A venue whose AI-use policy prohibits AI-generated text is refused: Orange then writes no text for
-  that paper (the checks and the build still work).
+- A venue whose profile cannot be read or whose AI-use policy prohibits AI-generated text is refused:
+  Orange writes no text for that paper (the checks and the build still work). The same policy is
+  checked again during a writing job: if a ban or a missing profile appears while the job waits for
+  outline confirmation, confirming is refused and the question stays open so you can fix `paper.toml`
+  or import the profile and confirm again (without a waiting job, confirming your own outline stays
+  allowed); if it appears while the job is running, the job re-checks before revising the outline,
+  before each section, and before a LaTeX compile fix, and stops as failed while keeping sections
+  already written.
 - One writing job per paper at a time. Pause, resume or cancel it like an exploration
   (`orange explore pause --job J0003` …). Its budget is the project's, or `--budget`.
 - The models: roles `outliner`, `section_writer` and `latex_fixer` (`orange model set --app outliner …`). In
@@ -2376,6 +2458,90 @@ How it works and what you can rely on:
   counts as a failed reviewer. In demo mode the whole loop runs offline (`[DEMO]` items).
 - The reviewers see the paper's text and the data listed above, nothing else; they never change your
   files. The items are judgments: read them, decide, and stay responsible for the paper.
+
+#### Review panel and area chair (optional)
+
+By default one methods reviewer reads the paper. With the **review panel**, several reviewers from
+different model families do that work independently, and an **area chair** model groups their items.
+
+```sh
+orange model panel review_panel <model-a> <model-b>   # at least 2 models from 2 families (4.3)
+orange model set area_chair <model-c>
+orange paper review W1 --panel                        # this run only
+orange paper review W1 --no-panel                     # this run without it
+```
+
+To have it on for a paper, set `panel = true` under `[review]` in `paper.toml`. Set it **before** a
+round, or use `--panel`: changing `paper.toml` after a round makes that round outdated.
+
+- A round makes one call per panel model, one for the area chair and one for the citation reviewer, so it
+  costs correspondingly more.
+- Each item still has to pass the evidence checks above before the area chair sees it. The area chair
+  cannot add or remove items: what it sets aside stays in the report with its reason. Each item shows who
+  raised it; after merging, the highest severity any of them gave counts.
+- The area chair can set aside only what a single reviewer raised, and only with a reason. An item that
+  several reviewers raised stays, whatever its severity. A single reviewer's blocker or major also stays
+  when another reviewer raised an item about the same passage or evidence (for a major, only a major or
+  blocker item counts).
+- A blocker only one reviewer raised, which the area chair would set aside, is shown as **disputed**: it
+  stays open, is not sent to the reviser, and you decide (fix it, or `orange paper accept-review` with your
+  reason). Until you do, the later rounds of the same job carry it along, marked with the round it comes
+  from, also when no reviewer raises it again — unless a later round has a blocker quoting the same
+  passage (even when that blocker is about something else), in which case the new round's blocker replaces
+  it. A new job (a new `orange paper review`) starts afresh.
+- "The same passage" is decided from the quotes and evidence references alone: two reviewers who describe
+  one problem with different quotes and evidence are not recognised as agreeing unless the area chair
+  groups them.
+- If a reviewer or the area chair fails, the round is not a complete self-check.
+- The models must be of other families than the writers, as for the single reviewer.
+- Limits: the panel has only been tried with demo and test models; **whether it finds more real problems
+  than one reviewer has not been measured**. It is not available for `orange paper review-external`.
+- Reviewer and area chair calls are recorded in the AI-use ledger but are **not** part of the generated
+  statement, because they write no text of the paper. If your venue asks for any use of AI, add your own
+  sentence with `[disclosure] statement`.
+
+#### Checking whether cited texts support your sentences (`cite-support`)
+
+```sh
+orange paper cite-support W1 --estimate          # show planned model calls, start nothing
+orange paper cite-support W1                     # print estimate, ask to confirm, start
+orange paper cite-support W1 --yes --follow      # skip prompt and follow live progress
+orange paper cite-support W1 --show              # show the latest report
+orange paper cite-support W1 --refresh           # ignore cached verdicts and re-check
+```
+
+This durable background job checks each `(citing sentence, cited work)` pair in your paper's sections
+against **only the locally stored text** of that cited work (nothing is fetched over the network): its
+stored full text first (fetch open-access copies beforehand with `orange ref fetch`), else its stored
+abstract; if neither is stored, the pair is reported as **cannot check** without calling a model.
+
+- **Important limits:** verdicts are automated judgements by the `citation_reviewer` model, and **real-model
+  quality has not been measured on real papers yet** — verify every flagged citation yourself.
+  Only the first 8 MiB of a stored parsed text are read and searched, and sentences over 2,000 characters
+  are trimmed to a window around the citation marker. **Not found** means no supporting passage appeared
+  among the best-matching retrieved passages of the stored text (Orange did not read the whole text, and
+  this does not mean the cited work or your sentence is wrong). When only an abstract was available, or
+  when the sentence and stored full text use different scripts without a sent vector match, **not found**
+  is marked as **weak evidence**. If a reranker is configured for the knowledge base, it receives the
+  citing sentence and the candidate passages of the stored work as they are in the index (not redacted for
+  the paper's authors). Unreadable section files (non-UTF-8, over 2 MiB, or symbolic links) refuse
+  starting a new check, while `--show` and the web panel still display the last intact report with a
+  note that outdated items cannot be determined until the file is readable again.
+- **Quote verification and caching:** for `supported`, `partly_supported` and `contradicted`, Orange
+  checks that the model's quote appears verbatim in the retrieved passage and current source text (at
+  word boundaries for non-CJK scripts, and keeping signs and whole numbers intact without slicing a
+  range such as `10-25`); if not, the verdict is lowered to `cannot_check` (`quote_not_found`).
+  Finished model verdicts are cached by sentence, context, redacted source text and prompt version, so
+  re-running after editing one sentence only re-checks the affected pairs (`cannot_check / no_passage`
+  is not cached, so a later run searches again — for example after configuring an embedding model).
+- **Self-check integration and web UI:** a citation support check runs independently of writing and
+  self-check jobs (`orange paper progress` and `orange paper report` prefer an active job when one is
+  running). When fresh results exist for the current text, `orange paper review` turns contradictions
+  into `major` findings and full-text (non-weak) `not found` results into `minor` findings (weak and
+  `cannot_check` items never become findings). On the paper's web page, the **Citation support** panel
+  next to **Self-check** shows the estimate before letting you start a check, explains what a full-text
+  **Not found** means, marks items whose text changed since the check, keeps supported items collapsed and
+  displays weak evidence without error colour.
 
 ### 15.4 Reviewing someone else's manuscript
 
@@ -2490,7 +2656,7 @@ page show the same paper, and the page updates itself while a job runs.
    prompt version and date. If the venue requires a statement and Orange recorded nothing, write your own
    in `paper.toml` (`[disclosure] statement`): Orange never claims that no tool was used.
 10. **Self-check.** **Start self-check** runs the pre-submission self-check of 15.3 (rounds: as in
-    `paper.toml`, or 1–3; revise between rounds or not); it is offered once sections are written (not
+    `paper.toml`, or 1–3; revise between rounds or not; **Review panel** on or off for this run, 15.3); it is offered once sections are written (not
     right after the outline is confirmed). Every round is labelled **Pre-submission self-check**: it is
     not the venue's review. Open a round to read its items by severity: the issue, the quote (marked when
     it is not in the paper), the evidence, what to change, whether Orange lowered it, and what the
@@ -2533,6 +2699,9 @@ orange ref from-point P0007                     # the works a research point nam
 orange ref list --status unverified             # all | citable | unverified | retracted
 orange ref show vaswani2017attention
 orange ref confirm hopper1987handbook --note "Checked the printed edition"
+orange ref import refs.ris --dry-run            # preview an exported list (RIS, EndNote, NoteExpress, RefWorks, BibTeX)
+orange ref import refs.ris --entries 1-5,8      # import selected entries as unverified
+orange ref verify --unverified                  # verify unverified entries against the literature services
 orange ref check-retractions --paper W1         # ask again whether the cited works were retracted
 orange ref fetch vaswani2017attention           # open-access full text (several keys, or --all)
 orange ref text vaswani2017attention            # read the text Orange extracted
@@ -2552,6 +2721,25 @@ orange ref remove hopper1987handbook
   that refuted a point, the papers you gave (with the works a card draft found for a title or a PDF
   you gave, 8.2) — are added with `orange ref from-point` (up to 20 points) or, on the paper page, with
   "Add the works this paper's points name". Each is verified again.
+- **Importing exported reference lists** (`orange ref import FILE`, or "Import a file…" in the Library
+  section of the web **References** page). You can export your bibliography from **CNKI**, **Wanfang**,
+  **EndNote**, **NoteExpress** or **Zotero** in a structured export format — **RIS**, **EndNote**
+  (`%`-tagged or XML), **NoteExpress**, **RefWorks** or **BibTeX** — rather than a formatted citation
+  list such as GB/T 7714 (`[1] …[J]`), which Orange refuses and asks you to re-export in one of the
+  structured formats. Orange previews the file locally (nothing leaves your computer, even in demo mode;
+  personal notes and attachment paths are dropped and never stored) and imports the entries you choose
+  as **unverified** (not citable yet). Afterwards, run `orange ref verify --unverified` (or "Verify" in
+  the dialog / under the "Not verified" filter) to check them against the enabled literature services
+  (sending identifiers and, in the default privacy mode, title keywords), or confirm entries that no
+  international database covers (such as Chinese theses, standards or CNKI-only papers) by hand with
+  `orange ref confirm <citekey> --note "…"`.
+  To **undo** an import right after doing it, roll back to the previous snapshot in **Version history**
+  (note that rolling back reverts the whole project to that point, so do it right away; if you have done
+  other work since — or created the workspace without git, so there is no version history — remove
+  unwanted entries with `orange ref remove`).
+  **Tested with hand-written sample files only; no real export from CNKI, Wanfang or NoteExpress has
+  been tested yet.** NoteExpress labels follow the commonly seen form (no published description was
+  found); volume, issue and pages come from the imported file and are not confirmed by verification.
 - **Retractions.** Papers are retracted after you cite them. `orange ref check-retractions` asks
   Crossref and OpenAlex again, and Europe PMC for PubMed's retraction flag when `europepmc` is one of the
   project's sources (only the DOIs and PubMed ids are sent; a work any of them reports as retracted counts
@@ -2581,8 +2769,10 @@ orange ref remove hopper1987handbook
   into a writing package. The agents can search them (13). Downloads are refused in demo mode and when
   the project's literature access is off (`orange config set literature.external_search off`).
 - **Exit codes** for scripts: `ref add` exits 1 when the work could not be verified, `from-point` when a
-  work could not be verified, `check-retractions` when a checked work is retracted, and `fetch` when one
-  of the downloads failed (the others are still fetched). `--json` prints the server's answer.
+  work could not be verified, `import` when nothing could be imported because no record was readable,
+  `verify` when any work was not verified or could not be checked, `check-retractions` when a checked
+  work is retracted, and `fetch` when one of the downloads failed (the others are still fetched).
+  `--json` prints the server's answer.
 
 ## 16. Maintenance
 
@@ -2631,8 +2821,16 @@ place at the end, so a failed import leaves nothing behind.
   are removed). Without git, or with `--no-git`, the workspace starts without history. The history folder
   must be named exactly `.git`: an archive with another spelling of it (`.GIT`, `.git.`, …, the same folder
   on a case-insensitive disk) is refused, because its settings would not be reset.
-- **Cache.** An export never contains `.orange-cache/`; if an archive does, that folder is skipped and the
-  cache is rebuilt.
+- **Cache and citation support.** An export never contains `.orange-cache/`; if an archive does, that
+  folder is skipped and the cache is rebuilt. Saved citation-support reports
+  (`papers/<ID>/cite-support/report.json`) travel with the archive, so unchanged abstract-based verdicts
+  are reused on the new computer without paying for model calls again. Downloaded full texts
+  (`references/parsed/`) are not exported, so results that were based on a full text are checked again
+  until the full text is fetched again.
+- **Own venue profiles.** Profiles stored in this project (`.orange/venues/`) are in the archive; user-layer
+  ("All my projects") profiles are not. `orange export` lists any user-layer profiles used by the project
+  and tells you to run `orange venue profile export <id>`; `orange import` lists any used profiles that
+  cannot be read on the new computer so you can restore them with `orange venue profile import`.
 - **Data.** `orange export` includes your registered datasets (`data/raw/`, `data/processed/`), so an archive
   of a project with large datasets is large too: raise `--max-size` when you import it. Only a data import
   that was interrupted (`data/.orange-staging-*`) is left out. The backups Orange makes itself (16.4, 16.5)

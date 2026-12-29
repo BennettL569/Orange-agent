@@ -2,6 +2,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 import { useIntl } from 'react-intl';
 import { ACTIVE_JOB_STATES } from '@orange/sdk';
 import type {
+  ProfileLayer,
   EvidenceRequest,
   AcceptReviewRequest,
   AddPointRequest,
@@ -15,6 +16,7 @@ import type {
   AppConfigPatch,
   CacheLocationKind,
   CheckRetractionsRequest,
+  CiteSupportPaperRequest,
   ConfigPatch,
   ConfirmScriptsRequest,
   KeepSkillRequest,
@@ -27,6 +29,7 @@ import type {
   ExploreDepth,
   FetchFulltextRequest,
   ImportPointsRequest,
+  ImportReferencesRequest,
   Job,
   JobControl,
   JobKind,
@@ -215,6 +218,29 @@ export const useVenues = (ws: WorkspaceId) => {
   const client = useClient();
   const { locale } = useIntl();
   return useQuery({ queryKey: qk.venues(ws, locale), queryFn: () => client.getVenues(ws, locale), staleTime: 5 * 60_000 });
+};
+
+/** One venue / tier profile with its sources, revision and uses. */
+export const useVenueProfile = (ws: WorkspaceId, id: string | null, layer?: ProfileLayer) => {
+  const client = useClient();
+  const { locale } = useIntl();
+  return useQuery({
+    queryKey: [...qk.venues(ws), 'profile', id, layer ?? '', locale] as const,
+    queryFn: () => client.getVenueProfile(id!, { workspace: ws, layer, locale }),
+    enabled: id !== null,
+    refetchOnWindowFocus: false,
+  });
+};
+
+/** After a profile file changed: the lists, and the verdicts that may now be outdated. */
+export const useProfilesChanged = (ws: WorkspaceId) => {
+  const qc = useQueryClient();
+  return () =>
+    Promise.all([
+      qc.invalidateQueries({ queryKey: qk.venues(ws) }),
+      qc.invalidateQueries({ queryKey: qk.points(ws) }),
+      qc.invalidateQueries({ queryKey: qk.summary(ws) }),
+    ]);
 };
 
 /** Ranking lists the user imported or downloaded (JCR, CAS, CCF, DOAJ …); labels in the UI language. */
@@ -436,6 +462,14 @@ export const usePaperReview = (ws: WorkspaceId, pid: string, round: number, enab
   return useQuery({ queryKey: qk.paperPart(ws, pid, 'review', round), queryFn: () => client.getPaperReview(ws, pid, round), enabled });
 };
 
+export const usePaperCiteSupport = (ws: WorkspaceId, pid: string, refresh = false) => {
+  const client = useClient();
+  return useQuery({
+    queryKey: qk.paperPart(ws, pid, 'cite-support', refresh ? 'refresh' : 'cached'),
+    queryFn: () => client.getPaperCiteSupport(ws, pid, refresh ? { refresh: true } : undefined),
+  });
+};
+
 /** After any paper mutation: the paper pages and the summary (jobs when one was started). */
 function usePaperSettled(ws: WorkspaceId) {
   const qc = useQueryClient();
@@ -515,6 +549,17 @@ export const useStartPaperReview = (ws: WorkspaceId, pid: string) => {
   const settled = usePaperSettled(ws);
   return useMutation({
     mutationFn: (body: ReviewPaperRequest) => client.startPaperReview(ws, pid, body),
+    onSuccess: (job) => qc.setQueryData(qk.job(ws, job.id), job),
+    onSettled: () => settled(true),
+  });
+};
+
+export const useStartPaperCiteSupport = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  const settled = usePaperSettled(ws);
+  return useMutation({
+    mutationFn: (body: CiteSupportPaperRequest) => client.startPaperCiteSupport(ws, pid, body),
     onSuccess: (job) => qc.setQueryData(qk.job(ws, job.id), job),
     onSettled: () => settled(true),
   });
@@ -1307,6 +1352,29 @@ export const useCheckRetractions = (ws: WorkspaceId) => {
   const client = useClient();
   const settled = useReferencesSettled(ws);
   return useMutation({ mutationFn: (body: CheckRetractionsRequest) => client.checkRetractions(ws, body), onSettled: settled });
+};
+
+export const usePreviewReferenceImport = (ws: WorkspaceId) => {
+  const client = useClient();
+  return useMutation({ mutationFn: (content_base64: string) => client.previewReferenceImport(ws, content_base64) });
+};
+
+export const useImportReferences = (ws: WorkspaceId) => {
+  const client = useClient();
+  const settled = useReferencesSettled(ws);
+  return useMutation({
+    mutationFn: (body: ImportReferencesRequest) => client.importReferences(ws, body),
+    onSettled: settled,
+  });
+};
+
+export const useVerifyReferences = (ws: WorkspaceId) => {
+  const client = useClient();
+  const settled = useReferencesSettled(ws);
+  return useMutation({
+    mutationFn: (citekeys: string[]) => client.verifyReferences(ws, citekeys),
+    onSettled: settled,
+  });
 };
 
 export const useConfirmReference = (ws: WorkspaceId) => {

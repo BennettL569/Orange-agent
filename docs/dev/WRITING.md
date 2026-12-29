@@ -160,11 +160,19 @@ the same paper.
 | `keywords`, `sections`, `appendix` | keywords; section names in reading order (`sections/<name>.tex`; `abstract` goes into the abstract, `acknowledgements` before the references); appendix sections |
 | `[values."<key>"]` | `precision`, `unit`, `scale` of one value key (§3) |
 | `[review] max_rounds` | review rounds of one review job: the revise → re-review loop stops after this many (default 2; `orange paper review --rounds` overrides it per job; part 3) |
+| `[review] panel` | `true`: self-check rounds use the review panel and area chair (default `false`; `--panel` / `--no-panel` override it per job; part 3 §5a) |
 | `[disclosure] statement` | the authors' own AI-use statement (plain text, typeset as written; §7) |
+| `[disclosure] ai_text_rewritten_on` | optional date (`YYYY-MM-DD`) on which the authors confirm they had rewritten all model-written text (clears `ai_text_prohibited` when not in the future and no section entry is dated after it; a date later than today in both local time and UTC fails `ai_text_rewrite_future` without making `paper.toml` invalid; never set by Orange; stripped from `paper.toml` when computing `sources_sha256` so recording it does not make a finished review outdated; §8) |
 
 `read_toml` validates on every operation (`papers.config_invalid` with `details.errors`); when the
 file's SHA-256 differs from the last recorded one, a `paper.updated` event records the changed keys
-(the `config.changed` pattern). GET routes read without recording.
+(including `disclosure.ai_text_rewritten_on` with its date value, `disclosure.statement`,
+`review.*`, `keywords`, `sections`, `appendix`, `values`, and `authors` without storing author
+names; older events without the extra fields still replay, and a setting that such a paper's events
+never recorded is not named at the next change, except the rewrite date). Marking a paper `submittable` records
+any unsynced `paper.toml` change as `paper.updated` immediately before `paper.status_changed`
+(checking `expected_revision` against the revision the caller saw first). GET routes read without
+recording.
 
 **Authors.** Orange and language models can never be authors (D11c). `ai_author_reason` refuses
 model references (`anthropic:claude-…`), names of AI systems as a whole name (`Orange`, `ChatGPT`,
@@ -188,7 +196,7 @@ read of `paper.toml`. Author data stays on this computer: it is typeset into the
 | `paper.word_exported` | `ok, stage, file, sha256, bytes, pandoc_version, csl, reference_doc, figure_converter, sources_sha256, equations, figures, tables, cited, layout_ignored, timed_out, duration_ms, errors, warnings, issues` (errors / warnings are counts; the first 20 of each in `issues`; custom CSL / reference paths are recorded only as `custom`) |
 | `paper.linted` / `paper.cite_checked` | summary counts (recorded only when they differ from the last one) |
 | `paper.review_started` | `round, job_id?` (part 3) |
-| `paper.reviewed` | `round, job_id?`, and either `aborted: true` (the job stopped while reviewing) or `blockers, majors, minors, open_blockers, dropped, downgraded, hidden_pieces, sources_sha256, pdf_sha256, path` |
+| `paper.reviewed` | `round, job_id?`, and either `aborted: true` (the job stopped while reviewing) or `blockers, majors, minors, open_blockers, dropped, downgraded, hidden_pieces, sources_sha256, pdf_sha256, path`; a panel round adds `panel` (number of reviewers), `disputed` (blocker ids), `set_aside` (count) |
 | `paper.review_accepted` | `round, items, reason` — the user accepts open blockers of the latest round; round `0` before any round: the self-check is waived |
 | `paper.ai_use_recorded` | `entry_id, target, ref, action, model` |
 | `paper.status_changed` | `from, to, action, status_before?, status_before_cancel?, sources_sha256?, reason?` |
@@ -840,8 +848,11 @@ For `missing_character`, `missing_characters_truncated` and `cjk_support_missing
 ## 7. AI-use ledger, disclosure, figures
 
 `papers/<ID>/ai-use.jsonl` (append-only, under the paper's lock, fsynced; malformed lines skipped):
-`{schema_version, id, target: section|outline|code|figure, ref, model, prompt_id, prompt_version,
-date, action: generated|revised, script?, note?}`. `PaperService.record_ai_use` and
+`{schema_version, id, target: section|outline|code|figure|review, ref, model, prompt_id, prompt_version,
+date, action: generated|revised|reviewed, script?, note?}`. A `review` / `reviewed` entry is one answered
+reviewer or area-chair call of a self-check round (`ref: reviews/round-<N>/review.json`; part 3 §5a). Those entries are
+**left out of the generated statement** and of its fingerprint: a reviewer writes no text of the paper.
+A venue that asks for any use of AI needs the authors' own sentence (`[disclosure] statement`). `PaperService.record_ai_use` and
 `write_section(…, ai_use=…)` write it; a `paper.ai_use_recorded` event mirrors each entry. It is
 appended to (`files.append_line`) and read through `papers/files.py`: an `ai-use.jsonl` that is a link
 is refused (`papers.file_link`) — never appended to, never read into the statement (part 1 §1).
@@ -926,6 +937,9 @@ profiles (same source and review status as `ai_policy`).
 | `retractions_unchecked` | a cited, citable entry with a (non-arXiv) DOI had no successful retraction check in the last 7 days (`items`: the citekeys; `docs/dev/REFERENCES.md` §3). Marking the paper submittable re-checks the cited entries first, so it fails only when the check cannot run (offline, sources down) |
 | `todos` | a `\todo{}` is open |
 | `sources` | a body file is unsafe, a figure lacks valid provenance or a listed section is missing |
+| `venue_profile_missing` | `paper.toml` names a `venue` whose profile cannot be read here (`items`: the venue id; also blocks writing with `papers.venue_profile_missing` and skips self-check revision with stop reason `venue_profile_missing`) |
+| `ai_text_prohibited` | the venue's `ai_policy.ai_text_allowed` is `false` and `ai-use.jsonl` has a `generated` / `revised` `section` entry for a section the paper still has, dated after `[disclosure] ai_text_rewritten_on` (or with no date set; `items`: the section names) |
+| `ai_text_rewrite_future` | the venue's `ai_policy.ai_text_allowed` is `false` and `[disclosure] ai_text_rewritten_on` is later than today in both local time and UTC (`items`: the ISO date; `paper.toml` itself stays valid) |
 | `disclosure_not_placed` | the venue wants the statement in the method section and it is not there |
 | `disclosure_missing` | the venue requires a statement, nothing was recorded and `paper.toml` has none |
 | `build` | there is no successful build |
@@ -945,7 +959,7 @@ moves it back to `revising`, `show` lists the gates it fails now).
 | GET `/workspaces/{ws}/papers?all=` | `orange paper list [--all]` | papers (archived only with `all`) |
 | POST `/workspaces/{ws}/papers` | `orange paper new "<title>" [--type] [--paper-lang] [--venue] [--template] [-p P7] [-e E1] [-r R3] [-a "<name>"] [-k kw] [--prefix W]` | create → 201 detail |
 | GET `/workspaces/{ws}/papers:templates` | — | templates of all layers |
-| GET `/workspaces/{ws}/papers/{pid}` | `orange paper show W1` | paper, `toml` (or `toml_error`), `files`, `actions`; `failing_gates` for a submittable paper; `ai_use_error` (`papers.file_link`, `ai_use_entries: 0`) when `ai-use.jsonl` is a link |
+| GET `/workspaces/{ws}/papers/{pid}` | `orange paper show W1` | paper, `toml` (or `toml_error`), `files`, `actions`; `failing_gates` for a submittable paper (and failing venue-policy gates for active non-submittable papers; omitted for `cancelled` and `archived`); `ai_use_error` (`papers.file_link`, `ai_use_entries: 0`) when `ai-use.jsonl` is a link |
 | POST `…/papers/{pid}/values` | `orange paper values W1` | regenerate; `{values, runs, excluded, unused_formats, file}` |
 | POST `…/papers/{pid}/lint-numbers` | `orange paper lint-numbers W1`, `orange lint-numbers W1` | `{ok, files, findings, raw, keys_used}`; CLI exit 1 on findings |
 | POST `…/papers/{pid}/cite-check` `{recheck_retractions?: true}` | `orange paper cite-check W1 [--no-retraction-check]` | `{ok, submittable, cited, bib_keys, findings, errors, warnings, todos, bib, retractions, retractions_error?}` (the retraction re-check made first; `null` when nothing needed it; a re-check that could not run never fails the call); CLI exit 1 on errors |
@@ -1403,9 +1417,19 @@ evals/orange_evals/runners/provenance.py   the §5.14 provenance set on papers t
 `JobKind.WRITE = "write"`, params `WriteParams {paper_id, sections?, engine, timeout_s, budget?}`.
 Started by `POST …/papers/{pid}/write` (`orange paper write W1`), which refuses before a job exists:
 an unknown paper (404), a cancelled / archived / reviewed paper (`papers.invalid_transition`, 409), a
+missing or unreadable venue profile (`papers.venue_profile_missing`, 422), a
 venue whose `ai_policy.ai_text_allowed` is `false` (`papers.ai_text_prohibited`, 422; Orange writes
 no text for it, D11c), an unknown section (`papers.section_invalid`), a second active writing job of
-the same paper (`papers.writing_running`, 409; checked in `JobService.create`). Like the explore
+the same paper (`papers.writing_running`, 409; checked in `JobService.create`). The venue policy is
+also re-checked while a job waits or runs (`PaperService.check_writing_policy`, re-reading
+`paper.toml` and refreshing the venue registry): confirming a waiting job's outline (through
+`…/outline`, the inbox, or `mark confirm-outline` before marking the paper) is refused with the same
+error code while leaving the question open and the job waiting (without a waiting job, confirming
+the user's own outline stays allowed), and the job itself re-checks inside existing steps before the
+outliner revises after a change request (`_w_apply_outline_answer`), before each section is drafted
+(`_w_section_input`), and before the compile fixer rewrites sections (`_w_fix_files` for writing
+jobs only, leaving `reviewing.py` unchanged), stopping as `failed` with the same error code while
+keeping sections already written. Like the explore
 pipelines (ARCHITECTURE.md §6):
 
 * one `AgentCall` = one `ctx.step` (`explore.pipelines._llm_step`, one bounded retry inside the step;
@@ -1815,10 +1839,11 @@ orange_core.papers
                     check_items (Orange's own findings), personal_lines (the authors' data, never sent),
                     md_text, review.md / response.md, round files
   .reviewing        review_pipeline (JobKind.REVIEW), settle_round, reviewer_vars, report_stopped_review_job
+  .review_panel     settle each panel reviewer's items on their own, the area chair's merge (no model calls)
   .review_report    the job report (agent language)
   .review_external  review_external: someone else's manuscript (local models, local folder)
   .review_demo      DEMO stand-ins of the reviewers and the reviser
-content/prompts/methods_reviewer/review.md, citation_reviewer/review.md, section_writer/revise.md
+content/prompts/methods_reviewer/review.md, citation_reviewer/review.md, area_chair/merge.md, section_writer/revise.md
 orange_server.routes.papers    POST …/review, GET …/reviews, GET …/reviews/{round}, POST …/review/accept,
                                POST …/papers:review-external
 orange_cli.commands.papers     orange paper review|reviews|accept-review|review-external
@@ -1895,7 +1920,8 @@ One round:
    the open one (`papers.invalid_transition`, reason `round_not_open`) instead of skipping silently.
 5. **next** — `reviewer_failed` when a reviewer's call failed (after `_llm_step`'s retry): the round is
    no complete self-check, never `clean`; Orange adds a `reviewer_failed` blocker per failed reviewer
-   (§3), `paper.reviewed` records `failed_reviewers`, and the job stops. Else `clean` when no blocker or
+   (§3), `paper.reviewed` records `failed_reviewers`, and the job stops. Else `disputed` when only disputed
+   blockers of the review panel are left (§5a: the user settles them), `clean` when no blocker or
    major item **of the reviewers** is left (Orange's own findings
    need the authors: a revision cannot add a ledger value or a verified reference), `rounds_exhausted`
    after `rounds` rounds of this job (default `paper.toml` `[review] max_rounds` = 2; no revision follows
@@ -2085,6 +2111,8 @@ rewrites the same files and records once), through `papers/files.py` (part 1 §1
 (`papers.file_link`, the job fails) and nothing is written through it; the job's report
 (`reports/<job>.md`) follows the same rule. Rounds are read the same way: a linked `reviews/` has no
 rounds, a linked `round-<N>/`, `review.json`, `response.json` or `response.partial.json` is not read.
+A panel round's `review.json` also has `panel` and `set_aside` (§5a; the area chair's output is
+`schemas/papers/area-chair-review.schema.json`).
 `GET …/reviews` lists rounds; `GET …/reviews/{round|latest}` returns `review.json` plus `markdown`,
 `response`, `response_markdown`, `accepted`, `latest`.
 
@@ -2115,6 +2143,84 @@ item of the section: an unknown id is ignored, an item without a response is `no
 claimed `changed` becomes `not_addressed` when the section's body did not change at all. Items without
 a section and Orange's own findings are listed as `unassigned`. Then lint-numbers and the citation gate
 are recorded (`_w_checks`), and the next round builds and reviews the revised paper.
+
+## 5a. Review panel and area chair (`[review] panel`)
+
+Off by default: a round then makes the two calls described above, with unchanged instructions. Turned
+on by `[review] panel = true` in `paper.toml`, or per job (`ReviewParams.panel`: `--panel` /
+`--no-panel`, the API field `panel`, the web check box; the job value wins).
+
+**Models.** `review_panel` is a panel role (`[models.panels] review_panel`, at least 2 models from at
+least 2 families; same editor as the judge panel) and `area_chair` a single-model role. Before a job is
+created `check_review_panel` requires both, the panel size and families, no member or area chair of a
+writer's family (configured writers and every model of the AI-use ledger), a known family and, for a
+remote model, a price; a refusal is a 4xx naming what is missing. The methods reviewer's route is not
+used in a panel round; the citation reviewer works as before.
+
+**A round** makes N + 2 calls: `r<k>:panel:<n>` (each member, the methods reviewer's prompt, byte-identical
+instructions, no other member's items), the citation reviewer, and `r<k>:chair` (`area_chair.merge`).
+
+**Settling** (`review_panel.settle_reviews`). Each member's items pass the evidence and quote checks of §3
+*before* the area chair sees them; a dropped item never reaches it, a lowered one shows its lowered
+level. Ids are `R<reviewer>-<k>`. The area chair sees reviewers as numbers only, the settled items and the
+lines of the redacted visible text around their `line:` references.
+
+**Merging** (`review_panel.merge`, code). The area chair returns groups of ids, a decision and a reason
+per group, and a short assessment. It cannot invent or drop an item:
+
+* unknown ids are ignored, a repeated id counts once, a settled id in no group becomes its own item
+  (`ac: not_covered`); every settled id ends up in exactly one of `items` or `set_aside`;
+* a group's severity is the **highest** of its items; `raised` keeps each reviewer's own severity, and
+  `review.md` and the web say so where they differ; the text shown is that of the most severe item;
+* a group set aside without a reason stays (`overruled`, `no_reason`);
+* the area chair can set aside only what **a single reviewer** raised. A group with items of several
+  reviewers stays at any severity (`overruled`, `raised_by_others`);
+* a single reviewer's blocker or major also stays when another reviewer raised an item about the same
+  passage outside the group (`overruled`, `same_passage`): for a blocker an item of any severity counts,
+  for a major only a major or blocker one;
+* **same passage** (`review_panel.same_passage`): with both quotes found, the normalised quotes are equal,
+  or one contains the other and the shorter has at least 12 characters (6 when mostly CJK); when at least
+  one item has no found quote, they share a resolved evidence reference or their `line:` ranges overlap;
+* a blocker of one reviewer set aside with a reason is otherwise **`disputed`**: it stays an open blocker
+  (the `review_blockers` gate fails until the user accepts it), is not sent to the reviser and is listed
+  as unassigned; when only disputed blockers are left the job stops with reason `disputed`. Only blockers
+  can be disputed;
+* any other group set aside with a reason goes to `set_aside` with that reason.
+
+**Carrying a disputed blocker** (`review_panel.carry`, code). Inside one job a disputed blocker of the
+previous finished round is carried into the next round until the user settles it, also when no reviewer
+raises it again and the quote is gone: unless the user accepted it for that round, or the new round has a
+blocker about the same passage (then the new round's decision holds). This also applies if the panel
+is switched off on resume. Only quotes count here. The blocker or one of its `raised` blockers must have a found quote equal to the
+carried item's own quote, or one containing the other (the shorter long enough to name a passage). In doubt
+the item is carried: a duplicate is visible to the user, a lost blocker is not. It gets the next free `M` id,
+keeps its text and `raised` (the `R…` ids of its own round), records `carried_from` (the round that first
+raised it), looks its quote up in the new text and is shown neither to the reviewers nor to the area chair.
+`stats.carried` counts them; `stats.raised` only this round's items. A **new** job starts afresh: the user
+asked for a new self-check.
+
+Merged items are `M1…`; the reviser gets each once, with the other reviewers' wording.
+
+**Failures.** A failed member: `reviewer_failed` naming it, the others' items kept, the job stops
+(`reviewer_failed`), never `clean`. A failed area chair: every item stays, unmerged, plus the blocker
+`area_chair_failed`, with the same stop. With fewer than two answering members or no item left, the area
+chair is not called (`skipped`).
+
+**Records.** `review.json` adds `panel`, `set_aside`, and per item `raised`, `ac`, `ac_reason`,
+`ac_rule`, `agreement`, `carried_from`; rigor verdicts add `by` (reviewer number to verdict; the worst one counts).
+One AI-use entry per answered call (§7 of part 1), written inside the call's own durable step, so the
+answers of a round that is later aborted (budget, cancel, failure) are recorded too, once even when a step
+runs twice; an answer refused by the family rule is recorded and its note says so. The budget ledger
+has one entry per call (roles `review_panel`, `area_chair`, `citation_reviewer`).
+
+**Limits.** Tried only with demo and test models; whether a panel finds more real problems than one
+reviewer has not been measured. Grouping is the area chair's judgment: a wrong group keeps every
+reviewer's wording but hides it behind one item. "Same passage" compares quotes and evidence references
+only: two reviewers who describe one problem with different quotes and evidence, left apart by the area
+chair, are not recognised as agreeing. It can also hold an item that shares only a reference (the same
+ledger value or claim) with an unrelated one without a found quote. The paper's own visible text is in the
+prompts, including an AI-use statement that names models. A panel role has no fallbacks (hand-written
+ones are ignored). Not available for `review-external`.
 
 ## 6. Someone else's manuscript (`review_external.py`)
 
@@ -2183,6 +2289,11 @@ wrong quote (lowered) and one without evidence (dropped); the citation reviewer 
 cited work (`minor`); the reviser appends one sentence and maps every item. So a demo paper written by the
 writing job goes round 1 → revision → round 2 → `clean`.
 
+With the review panel (§5a): roles `review_panel` (a panel role: at least 2 models of 2 families,
+`must_differ_from` the writers; no tools) and `area_chair` (the same family rule), prompt
+`area_chair.merge` (`content/prompts/area_chair/merge.md`); the members use `methods_reviewer.review`.
+DEMO has both configured and an area-chair stand-in.
+
 ## 9. API and CLI
 
 | Method & path | CLI | Purpose |
@@ -2194,6 +2305,10 @@ writing job goes round 1 → revision → round 2 → `clean`.
 | POST `…/papers/{pid}/review/accept` `{reason, items?}` | `orange paper accept-review W1 --reason "…" [-i K1]` | accept open blockers / waive the self-check → detail + `gates` |
 | POST `…/papers:review-external` `{path, out?, confirm_remote?}` | `orange paper review-external FILE.pdf [--out DIR] [--confirm-remote]` | review someone else's manuscript |
 | GET `…/jobs/{jid}/report` | `orange paper report W1 [--job J]` | the report |
+
+Review panel: `POST …/papers/{pid}/review` takes `panel` (`true` / `false`; omitted: `paper.toml`),
+`orange paper review` `--panel` / `--no-panel`; an incomplete configuration is a 422 before a job exists.
+Round summaries add `panel`, `disputed`, `set_aside`.
 
 ## 10. Tests
 
@@ -2240,10 +2355,16 @@ registered one, through a link, under an Orange home — refused before anything
 inside a git repository ignored by it); `packages/orange-server/tests/jobs/test_review_demo.py` (HTTP on DBOS in demo mode);
 `packages/orange-cli/tests/cli/test_cli_paper_review.py`.
 
-Not built (open): the M2 reviewer panel with an AC meta-review and calibration (D11b option C), full-text citation
-support (M2), a SIGKILL crash drill for the review job, a replay test of the review job like
+The review panel: `test_review_panel.py` (settling, the merge invariant and blocker rules, `review.md`,
+failures, the area chair's inputs) and `test_review_panel_job.py` (calls and identical instructions, AI-use
+and budget records, the revise loop, disputed blockers, failures, pause and budget stop with every step run
+twice, personal data, the refusals before a job).
+
+Not built (open): calibration of the review panel (whether it finds more than one reviewer), a panel for
+`review-external`, a SIGKILL crash drill for the review job, a replay test of the review job like
 `test_writing_replay.py` (its double-execution test runs every step twice, the build steps included:
-the rebuilt PDF is byte-identical and recorded once, §6). The provenance eval of the revised paper
+the rebuilt PDF is byte-identical and recorded once, §6). Full-text citation support (M2) is implemented
+in part 5 below (automated judgement; real-model quality has not been measured on real papers yet). The provenance eval of the revised paper
 is the set `provenance-review` (part 2 §9). The quote check proves that the words are in the paper, not that the item is right;
 the evidence check proves that a reference exists, not that it supports the item — the reviewers'
 judgment stays a judgment, and the authors decide.
@@ -2419,3 +2540,156 @@ snapshots of §2 are taken after a job ends and on status changes, so a hand edi
 snapshot is only in the file the job rewrites from), and clicking numbers **inside the PDF itself** —
 that needs a PDF.js text layer, a dependency Orange does not add (decided 2026-12-12: the preview stays the
 browser's own viewer); the click-through is from the LaTeX source and the values panel instead.
+
+---
+
+# Paper writing, part 5: citation support
+
+Code: `orange_core.papers.cite_support_schemas`, `cite_support.py`, `cite_support_job.py`, prompt
+`content/prompts/citation_reviewer/support.md`, demo handler `demo_support` (`review_demo.py`), REST
+routes in `orange_server/routes/papers.py`, CLI `orange paper cite-support` (`orange_cli/commands/papers.py`),
+web panel `web/app/src/components/PaperCiteSupport.tsx`, eval set `evals/datasets/cite-support.v0.jsonl`.
+
+> **Limits (stated in reports, CLI, web and docs):** citation support verdicts are automated judgements
+> by a language model over the works' **stored local texts only** (nothing is fetched over the network).
+> Real-model quality has **not been measured on real papers** yet; verify every flagged citation
+> yourself. "Not found" means no supporting passage appeared among the best-matching retrieved passages,
+> not that the cited work fails to contain the claim.
+
+## 1. Fixed design
+
+* Uses Orange's own reference library (`references/library.json`, `references/parsed/`) and knowledge-base
+  index (`KbLayer.REFERENCES`) — no PaperQA2, no new dependency, nothing fetched.
+* Full text first (`entry.fulltext["parsed"]`, without filtering on `origin`); abstract (`entry.csl["abstract"]`)
+  otherwise; neither → `cannot_check` (`no_text`) with zero model calls.
+* Flow, extraction, redaction, retrieval scoping, caching and quote verification are deterministic code;
+  the language model (`citation_reviewer`, prompt `citation_reviewer.support`) only judges one
+  `(citing sentence, cited work)` pair at a time.
+
+## 2. Pairs, privacy, retrieval, caching and settling (`cite_support.py`)
+
+* **Pair extraction (`citing_pairs`):** runs on `PaperService._body_checked(paper, toml)` (missing
+  sections stay allowed; a body file that is not UTF-8, over 2 MiB or a link raises 422
+  `papers.source_unreadable` before a plan or job proceeds) using `cite.find_citations` and
+  `texscan.code_view` (comments blanked, offsets preserved). Sentence boundaries handle abbreviations
+  (`e.g.`, `i.e.`, `et al.`, `Fig.`, `Eq.`, `Sec.`, `Tab.`, `Ref.`, `No.`, `approx.`, `resp.`,
+  initials, decimals), CJK terminators (`。！？`), hard borders (blank lines on raw text,
+  `\section`-like commands, `\item`, `\begin`, `\end`, `\caption{`), citations immediately after a
+  terminator (including glued `... works.[@a]` and `~`-separated `... works.~[@a]`; `et al.~[@a]`
+  keeps the sentence open; a citation after a full stop followed by a lower-case Latin word such as
+  `Memory falls. [@a] showed that speed rises.` belongs to the sentence it opens), multi-key citations (`[@a; @b]`), per-sentence deduplication, and
+  `\ov{key}` expansion from the paper's ledger values. Sentences longer than `MAX_SENTENCE_CHARS = 2000`
+  are cut per citekey to a whitespace-aligned window around that key's marker (never inside the
+  marker), so stored, hashed and prompted text match. Keeps up to `MAX_PAIRS = 500` in file/position
+  order; the rest are counted as `skipped`.
+* **Personal data:** `reviewing.author_tokens(toml)` + `review.redact_personal` (reading `paper.toml`
+  fails closed — an `OrangeError` propagates and aborts before any call). If redacting the citing
+  sentence changes it, the pair settles as `cannot_check` (`personal_data`) with zero calls and stores
+  the redacted sentence (never sent to the embedder, reranker or model). Context sentences, the work
+  header line (`[@key]` kept, title and bracketed metadata redacted separately) and every retrieved
+  passage are redacted before building the prompt — **not** before retrieval (a configured reranker
+  receives the citing sentence and the candidate passages of the stored work as they are in the index).
+  Passages are fenced with `prompts.fence`; any passage that reduces to only `[author block removed]`
+  and white space is dropped (falling back to the abstract, then `cannot_check / no_passage`).
+* **Source & key (`load_source`, `sent_sha`, `pair_key`):** reads only the first 8 MiB
+  (`MAX_SOURCE_BYTES`) of the parsed file via `ReferenceService.read_fulltext` (refusing links at any
+  component below `references/parsed/` or escaping its real path, while keeping a linked `references/`
+  folder working), strips YAML front matter (`references.fulltext.parsed_body`), and cleans both the
+  body and the CSL abstract with `pdftext.chars.sanitize_text` (removing zero-width, bidirectional and
+  tag characters). Only the first 8 MiB of a stored text are hashed and searched. `sent_sha(source,
+  tokens)` hashes the redacted `[body, abstract]` (falling back to `source.sha256` whenever redaction
+  changes neither), so redacted verdicts are never shared with papers by other authors while unrelated
+  authors share the cache key. `pair_key` hashes `[CITE_SUPPORT_VERSION, citekey, sentence, context,
+  sent_sha, prompt_ref]`.
+* **Cache (`cache_get` / `cache_put` / `usable`):** atomic link-safe JSON entries under
+  `<cache_dir>/cite-support/<key>.json` storing only verdict fields (never passage text). `cache_get`
+  treats any entry with invalid field types/values or missing verdict requirements (quoted verdicts
+  need a basis and non-empty quote; `not_found` needs a basis; `cannot_check` needs a reason) as a
+  miss. Reused unless `refresh=True` and written by another job (so a resumed refresh never repeats its
+  own finished calls). Cache write failures (`OSError`, `PaperFileLink`) during `check_one` are logged
+  so paid model answers are not lost.
+* **Plan (`plan_support`):** read-only (no writes, no `paper.updated`, no model/embedding call), shared by
+  the job, `GET …/cite-support` and `fresh_items`. Unknown citekeys settle as `unknown_citekey`, works
+  without stored text as `no_text`. When `job_id` is given, cache entries written by that same job with
+  a `model` count as calls of the job rather than `cached`. When the local cache has no entry (for
+  example after moving a project to another computer) and `refresh=False`, `plan_support` reuses a
+  checked verdict from `papers/<ID>/cite-support/report.json` with the same content key (excluding
+  unchecked `cannot_check` items such as `model_error` or `no_passage`). Because fetched full texts
+  (`references/parsed/`) are not exported, pairs that were checked against a full text have a different
+  `source_sha` on the new computer and are checked again.
+* **Retrieval (`check_one`):** builds a `QUERY_CHARS` query around the citekey's marker
+  (`query_text(sentence, citekey=...)`) and searches `s.kb.search(query, k=6,
+  filters=SearchFilters(layers=[REFERENCES], doc_ids=[f"references:{relpath}"]))` inside
+  `request_metering` (embedder attribution, stage `cite_support`). Index hits are kept **only** when
+  every scoped hit's whitespace-free text occurs in the whitespace-free hashed `source.body` (otherwise
+  the index is stale or beyond the 8 MiB cap and all hits are dropped). On no usable KB hits, falls
+  back in memory without re-opening the file: `kb.ingest.chunk_source(LoadedSource(MARKDOWN,
+  source.body, ...))` + `BM25Index` over heading path + text. If no full-text passage survives packing
+  and redaction, falls back to the abstract as a single passage; if still empty, settles as
+  `cannot_check / no_passage` (not cached, so later runs search again; `cache_get` also ignores any
+  legacy `no_passage` cache entry). Without an embedding model the planner runs the same in-memory
+  search and settles such a pair itself, so the estimate counts no call for it; with one, only the job
+  can search by vector, so the estimate counts a call that may turn out not to be needed. A quote
+  check treats a hyphenated compound (`non-significant`) and a contraction (`can't`) as one word. A passage of
+  another work can never enter the prompt.
+* **Settling (`settle`):** `supported`, `partly_supported` and `contradicted` require a verbatim quote of
+  at least 12 non-space characters (6 when mostly CJK) found in a sent passage and in the current
+  source text without `QuoteIndex.find`'s hyphen-free fallback. On single-spaced normalised text, a
+  quote starting or ending with a letter of a non-CJK script must sit on a word boundary (CJK text has
+  no word-boundary rule), a quote starting with `-` + digit must not slice a numeric range such as
+  `10-25` or `10 - 25`, a quote starting with a digit must not cut off a preceding sign (`-` not
+  preceded by a letter or digit) or preceding digits (including after `.` or `,`), and one ending in a
+  digit must not cut off the rest of a number. Quotes are truncated to 300 characters only *after*
+  checking. Missing quotes are lowered to `cannot_check` (`quote_not_found`, `proposed_verdict` kept,
+  quote cleared). `not_found` drops any quote and sets `weak_reason = "abstract_only"` on abstract basis
+  or `"cross_language"` on full-text basis when sentence and source differ in CJK share across 0.3
+  without a vector match among the passages actually sent within the 14,000-character limit.
+* **Reports & freshness:** `papers/<ID>/cite-support/report.json` (validated against
+  `schemas/papers/cite-support-report.schema.json`, no passages stored beyond quotes) and `report.md`
+  (localized labels, `review.md_text` neutralisation, ordered contradicted → full-text not_found →
+  partly_supported → weak not_found → cannot_check → supported). `write_report_files` checks both
+  target files before writing either, writing Markdown first and JSON last. `fresh_items` matches each
+  current pair at most once by `(citekey, key)`, updating `file`, `line` and `section`.
+
+## 3. Durable job, event and review integration (`cite_support_job.py`)
+
+* `JobKind.CITE_SUPPORT` (`cite_support_pipeline`), stage `cite_support` (not in `STAGE_ALIASES`).
+  Refused before a job exists for unknown papers (404), cancelled/archived papers (409
+  `papers.invalid_transition`), linked `cite-support/`, `report.json`, `report.md`, `reports/`,
+  `ai-use.jsonl` or `<cache_dir>/cite-support` (422 `papers.file_link`), unreadable body files (422
+  `papers.source_unreadable`), and a second active `cite_support` job of the same paper (409
+  `papers.cite_support_running`). Independent of `write` and `review` jobs (may run concurrently with
+  them).
+* When `calls > 0`, checks `require_priced_role("citation_reviewer")` and the family rule for
+  `("citation_reviewer",)` only; when `calls == 0` (no citations or all cached/`cannot_check`), completes
+  without a configured model.
+* Runs distinct open keys in batches of 4 via `_gather`, checking `run.control` before each batch and
+  again after the last batch before `cite:record` (so pause/cancel during the final batch leaves any
+  previous report untouched), and reporting `pairs_done` / `pairs_total` after each batch. Fails the
+  job if ≥ 4 calls fail and none succeed, or after the last batch if at least one call failed, none
+  succeeded and no pair came from cache. `report.calls` counts distinct keys checked by a model call
+  across all attempts of the job (own-job cache hits on resume or step re-execution count once as calls
+  and not as `cached`). On pause, cancel, budget exhaustion or failure, any previous `report.json` stays
+  untouched and no `paper.cite_support_checked` event is written; cancel writes a short job report
+  (`report_stopped_cite_support_job`).
+* On completion: writes `report.md` then `report.json`, commits `paper.cite_support_checked` (updating
+  `Paper.last_cite_support` and `Paper.history`), writes the job report (`REPORT_GENERATED`, kind
+  `cite_support`), and records acceptance receipt (`cite_support_recorded`, `within_budget`).
+* **Review integration (`reviewing.py`, `review.py`):** `_r_inputs` attaches `cite_support` only when a
+  readable report has fresh items (without fresh results, review inputs, prompts and findings are
+  byte-identical). `review.check_items` appends `cite_support_contradicted` /
+  `cite_support_contradicted_abstract` (`major`, one per pair) and `cite_support_not_found` (`minor`, one
+  per cited work, full-text non-weak only, neutral wording) after existing findings so existing `K` ids
+  stay unchanged. Weak, lowered, `cannot_check`, `supported` and `partly_supported` items never become
+  findings. `_citations_block` appends one fenced summary line per verdict under each work carrying
+  `file:line` and the citing sentence (cut to ~200 characters) with a top caveat.
+
+## 4. API, CLI, web and eval
+
+| Surface | Path / command | Behaviour |
+|---|---|---|
+| REST GET | `GET /workspaces/{ws}/papers/{pid}/cite-support?refresh=` | `{report \| null, markdown \| null, fresh \| null, estimate \| null, source_error?}` — read-only, no writes or model/embedding calls; uses the cached `job_services` prompt registry so GET, jobs and review agree; if a section file is unreadable (`papers.source_unreadable`), still returns any intact report with `fresh: null`, `estimate: null` and `source_error` |
+| REST POST | `POST /workspaces/{ws}/papers/{pid}/cite-support` `{budget?, models?, refresh?}` | 202 job (`cite_support`) |
+| CLI | `orange paper cite-support PAPER [--estimate] [--show] [--refresh] [--budget X] [--model role=ref] [--follow] [--yes]` | prints call estimate (noting retry-once and embedding model), confirms with planned call count unless `--yes` or `calls == 0` (refuses non-interactive / `--json` without `--yes`), starts or shows report (`--show` still shows the last report with a note when a section file is unreadable, and omits empty quote/explanation lines); `orange paper progress` / `report` pick the newest active writing, review or cite-support job first |
+| Web | `PaperCiteSupport.tsx` on `PaperDetailPage.tsx`, `ExplorePage.tsx` | estimate (start disabled until estimate for current re-check choice is loaded), start button, running job banner with link, report's own order preserved verbatim, full-text `not_found` note, weak `not_found` without error colour, stale ("changed since") mark (omitted with a plain note when a section file is unreadable), collapsed supported items, model text rendered as plain text only |
+| Eval | `evals/datasets/cite-support.v0.jsonl`, `runners/cite_support.py` | 24 constructed baseline-only items (`constructed: true`, no gate, skipped by `all --runtime real`) |

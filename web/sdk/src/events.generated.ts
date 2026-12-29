@@ -217,6 +217,8 @@ export interface JobProgressSnapshot {
   paper_id?: string | null;
   sections_total?: number;
   sections_done?: number;
+  pairs_total?: number;
+  pairs_done?: number;
   review_round?: number | null;
   open_blockers?: number;
   /** Explore job: ``[points] verify_mode`` captured for the running attempt. */
@@ -251,6 +253,22 @@ export interface JudgmentRecord {
 }
 
 export type Origin = 'agent' | 'user';
+
+/** ``[disclosure]`` settings recorded in ``paper.created`` / ``paper.updated``. */
+export interface PaperDisclosureData {
+  /** ISO date (``YYYY-MM-DD``) on which the authors confirmed they rewrote all model-written text. */
+  ai_text_rewritten_on?: string | null;
+  /** The authors' own AI-use disclosure statement (if any). */
+  statement?: string | null;
+  [key: string]: unknown;
+}
+
+/** ``[review]`` settings recorded in ``paper.created`` / ``paper.updated``. */
+export interface PaperReviewSettingsData {
+  max_rounds?: number | null;
+  panel?: boolean | null;
+  [key: string]: unknown;
+}
 
 /** The research-point card of ``point.created`` (``ResearchPoint`` minus id / history / timestamps / revision / conclusion / flags / cost_usd, which the reducer assigns). */
 export interface PointCardData {
@@ -498,6 +516,10 @@ export interface VenueVerdict {
   low_confidence_only?: boolean;
   notes?: VerdictNote[];
   record?: JudgmentRecord | null;
+  profile_layer?: 'builtin' | 'user' | 'workspace' | null;
+  profile_digest?: string | null;
+  profile_name?: string | null;
+  unconfirmed_fields?: string[];
   [key: string]: unknown;
 }
 
@@ -948,9 +970,9 @@ export interface MemoryFindingAddedData {
 /** ``data`` of ``paper.ai_use_recorded``. */
 export interface PaperAiUseRecordedData {
   entry_id: string;
-  target: 'section' | 'outline' | 'code' | 'figure';
+  target: 'section' | 'outline' | 'code' | 'figure' | 'review';
   ref: string;
-  action: 'generated' | 'revised';
+  action: 'generated' | 'revised' | 'reviewed';
   model: string;
   [key: string]: unknown;
 }
@@ -988,6 +1010,25 @@ export interface PaperCiteCheckedData {
   [key: string]: unknown;
 }
 
+/** ``data`` of ``paper.cite_support_checked``. */
+export interface PaperCiteSupportCheckedData {
+  job_id?: string | null;
+  path: string;
+  sha256: string;
+  pairs?: number;
+  supported?: number;
+  partly_supported?: number;
+  contradicted?: number;
+  not_found?: number;
+  cannot_check?: number;
+  weak?: number;
+  lowered?: number;
+  calls?: number;
+  cached?: number;
+  skipped?: number;
+  [key: string]: unknown;
+}
+
 /** ``data`` of ``paper.created``. */
 export interface PaperCreatedData {
   title?: string;
@@ -1001,6 +1042,14 @@ export interface PaperCreatedData {
   runs?: string[];
   /** Number of authors (a count). */
   authors?: number | null;
+  /** SHA-256 of the author list (detects edits without storing author names in the event log). */
+  authors_sha256?: string | null;
+  keywords?: string[] | null;
+  sections?: string[] | null;
+  appendix?: string[] | null;
+  values?: Record<string, Record<string, unknown>> | null;
+  review?: PaperReviewSettingsData | null;
+  disclosure?: PaperDisclosureData | null;
   /** Paper id (``W0001``). */
   display_id: string;
   dir?: string | null;
@@ -1084,6 +1133,10 @@ export interface PaperReviewedData {
   sources_sha256?: string | null;
   pdf_sha256?: string | null;
   path?: string | null;
+  /** Number of panel reviewers (written only with the review panel, like ``disputed`` / ``set_aside``). */
+  panel?: number | null;
+  disputed?: string[];
+  set_aside?: number | null;
   [key: string]: unknown;
 }
 
@@ -1121,6 +1174,14 @@ export interface PaperUpdatedData {
   runs?: string[];
   /** Number of authors (a count). */
   authors?: number | null;
+  /** SHA-256 of the author list (detects edits without storing author names in the event log). */
+  authors_sha256?: string | null;
+  keywords?: string[] | null;
+  sections?: string[] | null;
+  appendix?: string[] | null;
+  values?: Record<string, Record<string, unknown>> | null;
+  review?: PaperReviewSettingsData | null;
+  disclosure?: PaperDisclosureData | null;
   /** Metadata keys whose value changed. */
   changed?: string[];
   toml_sha256?: string | null;
@@ -1325,6 +1386,16 @@ export interface PointVenueAssessedData {
   [key: string]: unknown;
 }
 
+/** ``data`` of ``point.verdicts_outdated``. */
+export interface PointVerdictsOutdatedData {
+  /** Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``. */
+  conclusion?: CardConclusion | null;
+  /** Targets whose stored verdict no longer matches its target. */
+  targets: string[];
+  reason?: string;
+  [key: string]: unknown;
+}
+
 /** ``data`` of ``question.answered``. */
 export interface QuestionAnsweredData {
   answer: string;
@@ -1442,6 +1513,17 @@ export interface ReferenceFulltextFetchedData {
   [key: string]: unknown;
 }
 
+/** ``data`` of ``reference.imported``. */
+export interface ReferenceImportedData {
+  format?: string;
+  sha256?: string;
+  total?: number;
+  citekeys?: string[];
+  duplicates?: number;
+  invalid?: number;
+  [key: string]: unknown;
+}
+
 /** ``data`` of ``reference.removed``. */
 export interface ReferenceRemovedData {
   citekey: string;
@@ -1459,15 +1541,23 @@ export interface ReferenceRetractionsCheckedData {
   [key: string]: unknown;
 }
 
+/** ``data`` of ``reference.verified``. */
+export interface ReferenceVerifiedData {
+  verified?: string[];
+  not_verified?: string[];
+  not_checked?: number;
+  [key: string]: unknown;
+}
+
 /** ``data`` of ``report.generated``. */
 export interface ReportGeneratedData {
   path: string;
   sha256: string;
   job_id: string;
   points?: number;
-  /** ``explore`` / ``write`` / ``review``. */
+  /** ``explore`` / ``write`` / ``review`` / ``cite_support``. */
   kind?: string;
-  /** Only writing / review reports carry it. */
+  /** Only writing / review / cite_support reports carry it. */
   paper_id?: string | null;
   [key: string]: unknown;
 }
@@ -1524,6 +1614,19 @@ export interface VenueImportedData {
   path: string;
   /** Warning codes. */
   warnings?: string[];
+  [key: string]: unknown;
+}
+
+/** ``data`` of ``venue.profile_changed`` (one of the user's own profiles was written or deleted). */
+export interface VenueProfileChangedData {
+  layer: 'user' | 'workspace';
+  action: 'created' | 'updated' | 'imported' | 'deleted';
+  profile_version?: string | null;
+  previous_version?: string | null;
+  /** Content digest of the saved profile (16 hex). */
+  digest?: string | null;
+  /** File name inside the layer's folder. */
+  file?: string;
   [key: string]: unknown;
 }
 
@@ -1637,6 +1740,7 @@ export interface EventDataByType {
   'paper.ai_use_recorded': PaperAiUseRecordedData;
   'paper.built': PaperBuiltData;
   'paper.cite_checked': PaperCiteCheckedData;
+  'paper.cite_support_checked': PaperCiteSupportCheckedData;
   'paper.created': PaperCreatedData;
   'paper.linted': PaperLintedData;
   'paper.outline_confirmed': PaperOutlineConfirmedData;
@@ -1667,6 +1771,7 @@ export interface EventDataByType {
   'point.unpinned': PointUnpinnedData;
   'point.updated': PointUpdatedData;
   'point.venue_assessed': PointVenueAssessedData;
+  'point.verdicts_outdated': PointVerdictsOutdatedData;
   'question.answered': QuestionAnsweredData;
   'question.cancelled': QuestionCancelledData;
   'question.created': QuestionCreatedData;
@@ -1676,12 +1781,15 @@ export interface EventDataByType {
   'reference.added': ReferenceAddedData;
   'reference.confirmed': ReferenceConfirmedData;
   'reference.fulltext_fetched': ReferenceFulltextFetchedData;
+  'reference.imported': ReferenceImportedData;
   'reference.removed': ReferenceRemovedData;
   'reference.retractions_checked': ReferenceRetractionsCheckedData;
+  'reference.verified': ReferenceVerifiedData;
   'report.generated': ReportGeneratedData;
   'run.imported': RunImportedData;
   'run.marked': RunMarkedData;
   'venue.imported': VenueImportedData;
+  'venue.profile_changed': VenueProfileChangedData;
   'venue.targets_changed': VenueTargetsChangedData;
   'workspace.imported': WorkspaceImportedData;
   'workspace.initialized': WorkspaceInitializedData;
@@ -1723,6 +1831,7 @@ export const EVENT_TYPES = [
   'paper.ai_use_recorded',
   'paper.built',
   'paper.cite_checked',
+  'paper.cite_support_checked',
   'paper.created',
   'paper.linted',
   'paper.outline_confirmed',
@@ -1753,6 +1862,7 @@ export const EVENT_TYPES = [
   'point.unpinned',
   'point.updated',
   'point.venue_assessed',
+  'point.verdicts_outdated',
   'question.answered',
   'question.cancelled',
   'question.created',
@@ -1762,12 +1872,15 @@ export const EVENT_TYPES = [
   'reference.added',
   'reference.confirmed',
   'reference.fulltext_fetched',
+  'reference.imported',
   'reference.removed',
   'reference.retractions_checked',
+  'reference.verified',
   'report.generated',
   'run.imported',
   'run.marked',
   'venue.imported',
+  'venue.profile_changed',
   'venue.targets_changed',
   'workspace.imported',
   'workspace.initialized',

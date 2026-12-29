@@ -7,6 +7,7 @@ from typing import Any
 
 from orange_core.clock import format_ts
 from orange_core.literature.library import LibraryEntry
+from orange_core.literature.model import Author
 from orange_core.references.retractions import (
     needs_retraction_check,
     retraction_checked_at,
@@ -24,20 +25,27 @@ def _authors(csl: dict[str, Any]) -> list[str]:
     for person in csl.get("author") or []:
         if not isinstance(person, dict):
             continue
-        name = person.get("literal") or " ".join(
-            p for p in (person.get("given"), person.get("family")) if isinstance(p, str) and p
-        )
+        if person.get("literal"):
+            name = str(person["literal"])
+        else:
+            family = person.get("family") if isinstance(person.get("family"), str) else None
+            given = person.get("given") if isinstance(person.get("given"), str) else None
+            name = Author(family=family, given=given).display_name
         if name:
-            out.append(str(name))
+            out.append(name)
         if len(out) >= MAX_AUTHORS:
             break
     return out
 
 
-def _ids(entry: LibraryEntry) -> dict[str, Any]:
+def _meta(entry: LibraryEntry) -> dict[str, Any]:
     custom = entry.csl.get("custom")
     meta = custom.get("orange") if isinstance(custom, dict) else None
-    ids = meta.get("ids") if isinstance(meta, dict) else None
+    return meta if isinstance(meta, dict) else {}
+
+
+def _ids(entry: LibraryEntry) -> dict[str, Any]:
+    ids = _meta(entry).get("ids")
     return dict(ids) if isinstance(ids, dict) else {}
 
 
@@ -51,6 +59,7 @@ def entry_status(entry: LibraryEntry) -> str:
 def reference_json(entry: LibraryEntry, root: Path | None = None, *, csl: bool = False) -> dict[str, Any]:
     """``root``: the workspace (to tell whether the parsed full text is on disk)."""
     record = entry.verification
+    meta = _meta(entry)
     ids = _ids(entry)
     fulltext = dict(entry.fulltext) if entry.fulltext else None
     available = False
@@ -62,13 +71,24 @@ def reference_json(entry: LibraryEntry, root: Path | None = None, *, csl: bool =
         {"code": i.code.value, "blocking": i.blocking, "details": dict(i.details)}
         for i in (record.issues if record else [])
     ]
+    pub = entry.csl.get("publisher")
+    venue = entry.csl.get("container-title") or (
+        pub if isinstance(pub, str) and pub and pub != "arXiv" else None
+    )
+    imp = meta.get("imported")
+    imported = {"format": imp["format"]} if isinstance(imp, dict) and isinstance(imp.get("format"), str) else None
     out: dict[str, Any] = {
         "citekey": entry.citekey,
         "key": entry.key,
         "title": entry.title,
         "authors": _authors(entry.csl),
+        "authors_incomplete": bool(meta.get("et_al") is True),
         "year": entry.year,
-        "venue": entry.csl.get("container-title") or None,
+        "venue": venue,
+        "volume": entry.csl.get("volume") or None,
+        "issue": entry.csl.get("issue") or None,
+        "pages": entry.csl.get("page") or None,
+        "language": entry.csl.get("language") or None,
         "type": entry.csl.get("type"),
         "doi": ids.get("doi") or entry.csl.get("DOI"),
         "arxiv": ids.get("arxiv"),
@@ -77,6 +97,7 @@ def reference_json(entry: LibraryEntry, root: Path | None = None, *, csl: bool =
         "pmid": ids.get("pmid") or (str(entry.csl["PMID"]) if entry.csl.get("PMID") else None),
         "openreview": ids.get("openreview"),
         "url": entry.csl.get("URL"),
+        "imported": imported,
         "status": entry_status(entry),
         "verified": entry.verified,
         "citable": entry.citable,

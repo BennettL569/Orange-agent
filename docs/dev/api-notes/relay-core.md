@@ -30,7 +30,10 @@ Use `web.settings.providers.relay_note` in the add dialog.
 
 The 201 response is a `ProviderInfo`. `custom` is true for configured remote providers without a
 preset. `model_prices` holds the user's original units. Both required rates and both optional
-cache rates are finite and nonnegative per million tokens. Currency defaults to USD.
+cache rates are finite and nonnegative per million tokens. A new or changed entry whose
+`cache_read` exceeds `input` is refused (422), as is a change of `currency` that leaves a stored
+cache rate out (send it in the new currency, or `null`).
+Currency defaults to USD.
 
 ```json
 {
@@ -81,8 +84,11 @@ cache rates are finite and nonnegative per million tokens. Currency defaults to 
 
 `PATCH /providers/alpha` via `editProvider("alpha", body)` edits only submitted fields.
 `kind` cannot be cleared. Clear `base_url` only if the provider has a default endpoint.
-Use `null` for the default label, region or multiplier. `model_prices` replaces the whole
-map, and `null` or `{}` clears it. Keep unrelated entries when editing one price.
+Use `null` for the default label, region or multiplier. `model_prices` replaces the set of
+priced models, and `null` or `{}` clears it. Keep unrelated entries when editing one price. For a
+model already in `model_prices`, omitting `cache_read`, `cache_write` or `currency` preserves the
+stored value; pass `null` for `cache_read` / `cache_write` to clear it, or omit the model id to
+clear its whole entry.
 Changing the host invalidates the old self-hosting confirmation and clears `zero_data_retention`.
 The stored key and headers stay and go to the new address. A Gemini base URL is saved without its
 `/v1beta`, which the SDK adds.

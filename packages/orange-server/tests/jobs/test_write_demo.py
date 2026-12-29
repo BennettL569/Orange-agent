@@ -440,3 +440,102 @@ async def test_confirming_an_empty_outline_keeps_the_question_open(demo_server: 
     assert r.status_code == 200 and r.json()["confirmed"] is True and r.json()["answered_question"] == q["id"]
     final = await demo_server.wait_state(ws, jid, "completed", "failed", "paused", "cancelled", limit_s=90)
     assert final["state"] == "completed", final
+
+
+async def test_waiting_outline_confirm_refuses_ban_and_missing_profile(
+    demo_server: Any, tmp_path: Path
+) -> None:
+    """While a writing job waits for outline confirmation, a venue ban or a deleted profile file
+    refuses confirmation on all paths (outline route, inbox, mark confirm-outline) without confirming
+    the paper or closing the question; restoring the file lets confirmation succeed. Without a
+    waiting job, confirming a user's own outline on a banning venue stays allowed."""
+    from datetime import date
+
+    from orange_core.venues.own import save_profile
+
+    ws = await demo_server.new_workspace()
+    ows = demo_server.ows(ws)
+    for vid, allowed in (("venue/open", True), ("venue/strict", False)):
+        save_profile(
+            ows.venues,
+            "workspace",
+            {
+                "id": vid,
+                "kind": "venue",
+                "name": vid,
+                "venue_type": "journal",
+                "scope": {"summary": "Scope."},
+                "ai_policy": {"summary": "Policy.", "ai_text_allowed": allowed},
+            },
+            expected_revision=None,
+            today=date(2026, 12, 29),
+        )
+    ows.venues.reload()
+    open_file = ows.venues.layer_root("workspace") / "venue-open.yaml"
+    open_yaml = open_file.read_text(encoding="utf-8")
+
+    pid = await _paper(demo_server, ws, tmp_path)
+    folder = Path(ows.workspace.root) / ows.papers.get(pid).dir
+    toml_path = folder / "paper.toml"
+    toml_base = toml_path.read_text(encoding="utf-8")
+    toml_open = toml_base.replace(f'id = "{pid}"', f'id = "{pid}"\nvenue = "venue/open"', 1)
+    toml_strict = toml_base.replace(f'id = "{pid}"', f'id = "{pid}"\nvenue = "venue/strict"', 1)
+    toml_path.write_text(toml_open, encoding="utf-8")
+
+    base = f"/api/workspaces/{ws}/papers/{pid}"
+    jid = (await demo_server.client.post(f"{base}/write", json={})).json()["id"]
+    q = await demo_server.wait_question(ws, limit_s=30)
+    await demo_server.wait_state(ws, jid, "waiting_input", limit_s=30)
+
+    # (a) venue changed to one that forbids AI text while waiting
+    toml_path.write_text(toml_strict, encoding="utf-8")
+    for req in (
+        demo_server.client.post(f"{base}/outline", json={"action": "confirm"}),
+        demo_server.client.post(
+            f"/api/workspaces/{ws}/questions/{q['id']}/answer",
+            json={"answer": q["options"][0], "option_index": 0},
+        ),
+        demo_server.client.post(f"{base}/mark", json={"action": "confirm_outline"}),
+    ):
+        r = await req
+        assert r.status_code == 422 and r.json()["error"]["code"] == "papers.ai_text_prohibited", r.text
+        assert (await demo_server.client.get(base)).json()["status"] == "outline_pending"
+        assert [x["id"] for x in await demo_server.open_questions(ws)] == [q["id"]]
+        assert (await demo_server.client.get(f"/api/workspaces/{ws}/jobs/{jid}")).json()["state"] == "waiting_input"
+
+    # (b) profile file deleted while waiting
+    toml_path.write_text(toml_open, encoding="utf-8")
+    open_file.unlink()
+    for req in (
+        demo_server.client.post(f"{base}/outline", json={"action": "confirm"}),
+        demo_server.client.post(
+            f"/api/workspaces/{ws}/questions/{q['id']}/answer",
+            json={"answer": q["options"][0], "option_index": 0},
+        ),
+        demo_server.client.post(f"{base}/mark", json={"action": "confirm_outline"}),
+    ):
+        r = await req
+        assert r.status_code == 422 and r.json()["error"]["code"] == "papers.venue_profile_missing", r.text
+        assert (await demo_server.client.get(base)).json()["status"] == "outline_pending"
+        assert [x["id"] for x in await demo_server.open_questions(ws)] == [q["id"]]
+
+    # restoring the profile lets confirmation work and the job finish
+    open_file.write_text(open_yaml, encoding="utf-8")
+    r = await demo_server.client.post(f"{base}/outline", json={"action": "confirm"})
+    assert r.status_code == 200 and r.json()["confirmed"] is True and r.json()["answered_question"] == q["id"]
+    final = await demo_server.wait_state(ws, jid, "completed", "failed", "paused", "cancelled", limit_s=90)
+    assert final["state"] == "completed", final
+
+    # without a waiting job, confirming a user's own outline on a banning venue stays allowed
+    r = await demo_server.client.post(
+        f"/api/workspaces/{ws}/papers",
+        json={"title": "Own text paper", "venue": "venue/strict", "authors": [{"name": "Ada Lovelace"}]},
+    )
+    assert r.status_code == 201, r.text
+    own_pid = r.json()["id"]
+    own_folder = Path(ows.workspace.root) / ows.papers.get(own_pid).dir
+    (own_folder / "outline.md").write_text("# Outline\n\n## Introduction\nMy own plan.\n", encoding="utf-8")
+    r = await demo_server.client.post(
+        f"/api/workspaces/{ws}/papers/{own_pid}/mark", json={"action": "confirm_outline"}
+    )
+    assert r.status_code == 200 and r.json()["status"] == "outline_confirmed", r.text

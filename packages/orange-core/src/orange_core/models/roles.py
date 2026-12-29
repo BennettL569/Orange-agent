@@ -13,8 +13,8 @@ Family rules (enforced by :func:`orange_core.models.routing.check_constraints`):
 
 * ``must_differ_from`` — hard: the reviewer's model family must differ from the writer's.
 * ``prefer_differ_from`` — soft (warning): the novelty critic should not share the explorers' family.
-* ``needs_panel`` — the judge is a multi-model panel: at least ``panel_min_size`` members from at
-  least ``panel_min_families`` families.
+* ``needs_panel`` — the judge and the review panel are multi-model panels: at least
+  ``panel_min_size`` members from at least ``panel_min_families`` families.
 """
 
 from __future__ import annotations
@@ -159,6 +159,23 @@ _SPECS: tuple[RoleSpec, ...] = (
     ),
     RoleSpec(
         id="citation_reviewer",
+        tier=Tier.STRONG_REASONING,
+        permissions=(P.READ_ONLY,),
+        must_differ_from=("writer", "section_writer"),
+    ),
+    # the review panel (off by default; docs/dev/WRITING.md part 3): several methods reviewers from
+    # different families, and one area chair that only groups their items
+    RoleSpec(
+        id="review_panel",
+        tier=Tier.STRONG_REASONING,
+        permissions=(P.READ_ONLY,),
+        needs_panel=True,
+        panel_min_size=2,
+        panel_min_families=2,
+        must_differ_from=("writer", "section_writer"),
+    ),
+    RoleSpec(
+        id="area_chair",
         tier=Tier.STRONG_REASONING,
         permissions=(P.READ_ONLY,),
         must_differ_from=("writer", "section_writer"),

@@ -342,6 +342,10 @@ export interface VenueFit {
   disagreement?: number | null;
   /** The judgement record. */
   rationale?: string | null;
+  /** The layer of the profile the verdict was made with; `null` for older verdicts. */
+  profile_layer?: ProfileLayer | null;
+  profile_name?: string | null;
+  unconfirmed_fields?: string[];
   /** 0–1. */
   scope_match?: number | null;
   judges?: string[];
@@ -660,6 +664,8 @@ export interface ResearchPoint {
   venue_fit: VenueFit[];
   /** Targets whose stored verdict was made before the current evidence (missing in old answers → `[]`). */
   outdated_verdicts?: string[];
+  /** Target → why its verdict is outdated (`profile_changed`); absent: the evidence changed. */
+  outdated_reasons?: Record<string, string>;
   /** Primary target confirmed when the point was selected. */
   primary_venue?: string | null;
   status: PointStatus;
@@ -994,6 +1000,7 @@ export type JobKind =
   | 'analyze'
   | 'write'
   | 'review'
+  | 'cite_support'
   | 'rescore'
   | 'draft'
   | 'assess';
@@ -1058,6 +1065,9 @@ export interface JobProgress {
   /** Review job: the paper's latest finished round and its open blockers. */
   review_round?: number | null;
   open_blockers?: number;
+  /** Citation support job: citation pairs checked so far and total pairs. */
+  pairs_total?: number;
+  pairs_done?: number;
   /** Writing job: no TeX engine was found; no PDF was built. */
   no_tex?: boolean;
 }
@@ -1236,6 +1246,119 @@ export interface VenueProfile {
   layer?: string | null;
   /** Ranks from the lists the user imported (evaluation-basis systems first). */
   imported_ranks?: ImportedRank[];
+  /** An own profile (`user` / `workspace` layer). */
+  editable?: boolean;
+  /** Lower layers that define the same id. */
+  replaces?: string[];
+  /** Own profiles: set fields no source confirms. */
+  unconfirmed_fields?: string[];
+}
+
+export type OwnProfileLayer = 'user' | 'workspace';
+export type ProfileLayer = 'builtin' | OwnProfileLayer;
+
+/** A profile as in the YAML file (schemas/venues/profile.schema.json). */
+export type ProfileDocument = Record<string, unknown>;
+
+export interface ProfileFieldError {
+  field: string;
+  code: string;
+  params?: Record<string, string | number>;
+  message: string;
+}
+
+export interface ProfileUse {
+  workspace: string;
+  workspace_name?: string;
+  id?: string;
+  title?: string;
+  target?: string;
+  priority?: string;
+}
+
+export interface ProfileUsage {
+  targets: ProfileUse[];
+  points: ProfileUse[];
+  papers: ProfileUse[];
+  verdicts: number;
+  /** Projects that are not open and were not looked at. */
+  unchecked: ProfileUse[];
+  falls_back_to: ProfileLayer | null;
+}
+
+export interface OwnProfileDetail {
+  summary: VenueProfile;
+  profile: ProfileDocument;
+  layer: ProfileLayer;
+  layers: { layer: ProfileLayer; profile_version: string; file: string | null }[];
+  file: string | null;
+  revision: string | null;
+  shared_file: boolean;
+  has_comments: boolean;
+  expiry: Record<string, string>;
+  unconfirmed_fields: string[];
+  stale_fields: string[];
+  usage: ProfileUsage;
+  changed?: boolean;
+  dropped_statements?: string[];
+}
+
+export interface SaveProfileBody {
+  layer: OwnProfileLayer;
+  workspace?: string;
+  profile: ProfileDocument;
+  expected_revision?: string;
+  replace?: boolean;
+}
+
+export interface DraftProfileBody {
+  from: 'blank' | 'copy' | 'openalex';
+  kind?: 'venue' | 'tier';
+  name?: string;
+  venue_type?: string;
+  discipline?: string;
+  source_id?: string;
+  /** Copy this layer's definition (else the one that applies). */
+  source_layer?: 'builtin' | 'user' | 'workspace';
+  new_id?: string;
+  query?: string;
+  openalex_id?: string;
+  workspace?: string;
+}
+
+export interface ProfileDraft {
+  profile: ProfileDocument | null;
+  suggested_id: string | null;
+  candidates: {
+    openalex_id: string;
+    name: string;
+    issn?: string | null;
+    publisher?: string | null;
+    type?: string | null;
+    works?: number | null;
+  }[];
+}
+
+export interface ImportProfileBody {
+  yaml: string;
+  layer: OwnProfileLayer;
+  workspace?: string;
+  id?: string;
+  replace?: boolean;
+}
+
+export interface ProfileFile {
+  yaml: string;
+  revision: string;
+  errors: ProfileFieldError[];
+  /** Uses of every id the file defines (GET only; empty for a file that cannot be read). */
+  usage?: Record<string, ProfileUsage>;
+}
+
+export interface BrokenProfileFile {
+  layer: OwnProfileLayer;
+  file: string;
+  errors: ProfileFieldError[];
 }
 
 /** One entry of an imported / downloaded ranking list (`~/.orange/venues/imports`). */
@@ -1305,6 +1428,8 @@ export interface VenuesResponse {
   save_threshold?: 'borderline' | 'meets';
   /** Profiles that failed to load (shown, never fatal). */
   problems?: unknown[];
+  /** Own profile files that were skipped, with their field errors. */
+  broken?: BrokenProfileFile[];
 }
 
 /** One imported / downloaded ranking list (`GET /venues/imports`). */
@@ -1813,13 +1938,15 @@ export interface RoleRouting {
   /** Per-scope values, when the server reports them. */
   app?: string | null;
   project?: string | null;
-  /** Panel roles (judge): the scope's own `[models.panels]` members (`null` = none at that scope). */
+  /** What a panel role needs (`null` for every other role). */
+  panel_rule?: { min_size: number; min_families: number } | null;
+  /** Panel roles (judge, review_panel): the scope's own `[models.panels]` members (`null` = none at that scope). */
   panel?: { app?: string[] | null; project?: string[] | null } | null;
   /** The scope's own `[models.fallbacks]` entry (`null` = none at that scope / no workspace). */
   fallbacks_at?: { app?: string[] | null; project?: string[] | null };
   /** Where the effective fallbacks come from. */
   fallback_source?: RoutingSource;
-  /** True when the plan was built from `[models.panels]` (the judge). */
+  /** True when the plan was built from `[models.panels]` (a panel role). */
   from_panel?: boolean;
   /** Routing notes (pinning, dropped fallbacks, an ignored single model, invalid panels). */
   warnings?: RouteWarning[];
@@ -1973,7 +2100,7 @@ export interface EditProviderRequest {
   base_url?: string | null;
   region?: 'cn' | 'intl' | null;
   price_multiplier?: number | null;
-  /** Replaces the whole map. Null clears all per-model prices. */
+  /** Replaces the set of priced models (`null` clears all). For an existing model, omitted cache rates and currency are kept; `null` clears a cache rate. */
   model_prices?: Record<string, ModelPrice> | null;
 }
 
@@ -2526,10 +2653,95 @@ export interface PaperLastReview {
   minors: number;
   open_blockers: string[];
   failed_reviewers?: string[];
+  /** Review panel: the open blockers the area chair disagrees with. */
+  disputed?: string[];
   accepted: string[];
   accepted_reason?: string | null;
   sources_sha256?: string | null;
   at?: string | null;
+}
+
+/** `Paper.last_cite_support`: summary of the latest finished citation support check. */
+export interface PaperLastCiteSupport {
+  job_id?: string | null;
+  path?: string | null;
+  sha256?: string | null;
+  pairs: number;
+  supported: number;
+  partly_supported: number;
+  contradicted: number;
+  not_found: number;
+  cannot_check: number;
+  weak: number;
+  lowered: number;
+  calls: number;
+  cached: number;
+  skipped: number;
+  at?: string | null;
+}
+
+export type CiteSupportVerdict = 'supported' | 'partly_supported' | 'contradicted' | 'not_found' | 'cannot_check';
+export type CiteSupportBasis = 'fulltext' | 'abstract';
+export type CiteSupportWeakReason = 'abstract_only' | 'cross_language';
+
+export interface CiteSupportItem {
+  id: string;
+  citekey: string;
+  title?: string | null;
+  file: string;
+  line: number;
+  section?: string | null;
+  sentence: string;
+  verdict: CiteSupportVerdict;
+  basis?: CiteSupportBasis | null;
+  quote: string;
+  explanation: string;
+  reason?: string | null;
+  weak_reason?: CiteSupportWeakReason | null;
+  proposed_verdict?: string | null;
+  model?: string | null;
+  cached: boolean;
+  key?: string | null;
+}
+
+export interface CiteSupportReport {
+  schema_version: number;
+  kind: 'citation_support_check';
+  paper_id: string;
+  job_id: string;
+  created_at: Timestamp;
+  prompt_ref: string;
+  counts: Record<CiteSupportVerdict, number>;
+  weak: number;
+  lowered: number;
+  pairs: number;
+  skipped: number;
+  calls: number;
+  cached: number;
+  items: CiteSupportItem[];
+}
+
+export interface CiteSupportEstimate {
+  pairs: number;
+  calls: number;
+  cached: number;
+  skipped: number;
+  cannot_check: Record<string, number>;
+  by_basis: { fulltext: number; abstract: number };
+}
+
+export interface CiteSupportView {
+  report: CiteSupportReport | null;
+  markdown: string | null;
+  fresh: string[] | null;
+  estimate: CiteSupportEstimate | null;
+  source_error?: { code: string; message?: string; details?: Record<string, unknown> } | null;
+}
+
+export interface CiteSupportPaperRequest {
+  budget?: number | null;
+  models?: TaskModels | null;
+  refresh?: boolean;
 }
 
 /** A missing citation the writing job asked for, with verified candidates (nothing cited before accept). */
@@ -2578,6 +2790,7 @@ export interface Paper {
   last_build?: PaperBuildRecord | null;
   last_word?: PaperWordRecord | null;
   last_review?: PaperLastReview | null;
+  last_cite_support?: PaperLastCiteSupport | null;
   review_waived?: { reason?: string | null; at?: string | null } | null;
   last_lint?: { ok?: boolean; findings?: number; raw_numbers?: number; files?: number; at?: string } | null;
   last_cite_check?: { ok?: boolean; errors?: number; warnings?: number; todos?: number; cited?: number; at?: string } | null;
@@ -2598,6 +2811,7 @@ export interface PaperGate {
 /** `GET …/papers/{pid}`: the paper plus paper.toml, files and the user actions allowed now. */
 export interface PaperDetail extends Paper {
   toml?: {
+    review?: { max_rounds?: number; panel?: boolean };
     title?: string;
     authors?: { name: string; affiliation?: string; corresponding?: boolean }[];
     sections?: string[];
@@ -2648,6 +2862,8 @@ export interface WritePaperRequest {
 export interface ReviewPaperRequest {
   rounds?: number | null;
   revise?: boolean;
+  /** Review with the panel and area chair; omitted / `null`: paper.toml `[review] panel`. */
+  panel?: boolean | null;
   engine?: TexEngineChoice;
   budget?: number | null;
   /** Task-level model routing of this review job. */
@@ -2801,8 +3017,13 @@ export interface ReferenceEntry {
   key?: string | null;
   title: string;
   authors: string[];
+  authors_incomplete?: boolean;
   year?: number | null;
   venue?: string | null;
+  volume?: string | null;
+  issue?: string | null;
+  pages?: string | null;
+  language?: string | null;
   type?: string | null;
   doi?: string | null;
   arxiv?: string | null;
@@ -2813,6 +3034,7 @@ export interface ReferenceEntry {
   /** OpenReview forum id. */
   openreview?: string | null;
   url?: string | null;
+  imported?: { format: string } | null;
   status: 'verified' | 'unverified' | 'retracted';
   verified: boolean;
   citable: boolean;
@@ -2847,6 +3069,7 @@ export interface ReferenceCounts {
 export interface ReferenceList {
   items: ReferenceEntry[];
   counts: ReferenceCounts;
+  offline_reason?: 'demo' | 'external_search_off' | null;
 }
 
 export type ReferenceStatusFilter = 'all' | 'citable' | 'unverified' | 'retracted';
@@ -2901,6 +3124,103 @@ export interface RetractionReport {
   offline: boolean;
 }
 
+export type ReferenceImportFormat =
+  | 'ris'
+  | 'endnote_tagged'
+  | 'endnote_xml'
+  | 'noteexpress'
+  | 'refworks'
+  | 'bibtex';
+
+export interface ReferenceImportProblem {
+  code: string;
+  line: number | null;
+  params: Record<string, string | number>;
+}
+
+export interface ReferenceImportDuplicate {
+  in: 'library' | 'file';
+  citekey: string | null;
+  index: number | null;
+  by: string;
+  title: string;
+}
+
+export interface ReferenceImportItem {
+  index: number;
+  line: number;
+  status: 'new' | 'duplicate' | 'invalid';
+  type: string | null;
+  title: string;
+  authors: string[];
+  author_count: number;
+  authors_incomplete: boolean;
+  year: number | null;
+  venue: string | null;
+  volume: string | null;
+  issue: string | null;
+  pages: string | null;
+  language: string | null;
+  doi: string | null;
+  arxiv: string | null;
+  pmid: string | null;
+  duplicate: ReferenceImportDuplicate | null;
+  problems: ReferenceImportProblem[];
+}
+
+export interface ReferenceImportPreview {
+  sha256: string;
+  format: ReferenceImportFormat;
+  encoding: string;
+  counts: { total: number; new: number; duplicate: number; invalid: number };
+  ignored: { attachments: number; notes: number };
+  problems: ReferenceImportProblem[];
+  items: ReferenceImportItem[];
+}
+
+export interface ReferenceImportResultItem {
+  index: number;
+  outcome: 'added' | 'already' | 'invalid';
+  citekey?: string;
+}
+
+export interface ReferenceImportResult {
+  format: ReferenceImportFormat;
+  sha256: string;
+  added: number;
+  offline_reason?: 'demo' | 'external_search_off' | null;
+  items: ReferenceImportResultItem[];
+}
+
+export interface ImportReferencesRequest {
+  content_base64: string;
+  sha256: string;
+  entries?: number[];
+}
+
+export type VerifyReferenceOutcome =
+  | 'verified'
+  | 'not_verified'
+  | 'not_checked'
+  | 'already'
+  | 'missing'
+  | 'retracted'
+  | 'duplicate'
+  | 'error';
+
+export interface VerifyReferenceItem {
+  citekey: string;
+  outcome: VerifyReferenceOutcome;
+  issues?: string[];
+  duplicate_of?: string;
+  error?: string;
+}
+
+export interface VerifyReferencesResult {
+  items: VerifyReferenceItem[];
+  offline: boolean;
+}
+
 export interface CheckRetractionsRequest {
   citekeys?: string[];
   paper?: string;
@@ -2939,13 +3259,14 @@ export interface PaperSectionSource extends PaperSection {
 
 export interface AiUseEntry {
   id: string;
-  target: 'section' | 'outline' | 'code' | 'figure';
+  /** `review`: a reviewer call of a self-check round; never part of the disclosure statement. */
+  target: 'section' | 'outline' | 'code' | 'figure' | 'review';
   ref: string;
   model: string;
   prompt_id?: string | null;
   prompt_version?: string | null;
   date: string;
-  action: 'generated' | 'revised';
+  action: 'generated' | 'revised' | 'reviewed';
   script?: string | null;
   note?: string | null;
 }
@@ -2985,6 +3306,24 @@ export interface ReviewItem {
   required_change: string;
   code?: string | null;
   args?: Record<string, unknown>;
+  /** Review panel: who raised the item, the one whose text it shows first. */
+  raised?: ReviewRaisedItem[];
+  /** Review panel: what became of the area chair's decision (`disputed` blockers are the user's to settle). */
+  ac?: 'kept' | 'set_aside' | 'disputed' | 'overruled' | 'not_covered' | null;
+  ac_reason?: string;
+  ac_rule?: 'no_reason' | 'raised_by_others' | 'same_passage' | null;
+  agreement?: string;
+  /** Review panel: the round a carried-over disputed blocker was first raised in. */
+  carried_from?: number | null;
+}
+
+/** One panel reviewer's own item behind a merged item. */
+export interface ReviewRaisedItem {
+  reviewer: number;
+  id: string;
+  severity: ReviewSeverity;
+  issue: string;
+  required_change: string;
 }
 
 export interface ReviewRoundSummary {
@@ -3001,6 +3340,10 @@ export interface ReviewRoundSummary {
   hidden_pieces: number;
   dir: string;
   response: boolean;
+  /** Number of panel reviewers (`0`: no review panel). */
+  panel?: number;
+  disputed?: string[];
+  set_aside?: number;
 }
 
 export interface ReviewRoundsResponse {
@@ -3036,8 +3379,19 @@ export interface ReviewRoundDetail {
   reviewers: Record<string, { status?: string; model?: string; summary?: string; error?: string }>;
   hidden_text: { pieces?: Record<string, number>; pages?: number[]; [key: string]: unknown };
   items: ReviewItem[];
-  checklist: { item: string; verdict: 'pass' | 'fail' | 'unclear' | 'not_applicable'; note?: string; evidence?: string[] }[];
+  checklist: {
+    item: string;
+    verdict: 'pass' | 'fail' | 'unclear' | 'not_applicable';
+    note?: string;
+    evidence?: string[];
+    /** Review panel: reviewer number to its verdict. */
+    by?: Record<string, string>;
+  }[];
   dropped: unknown[];
+  /** Number of panel reviewers (`0`: no review panel). */
+  panel?: number;
+  /** Items the area chair set aside, each with `ac_reason`. */
+  set_aside?: ReviewItem[];
   dir: string;
   markdown: string;
   response?: {

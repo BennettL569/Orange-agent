@@ -69,10 +69,16 @@ def _targets() -> list[tuple[str, Any, str, str]]:
     from orange_core.kb.model import PACK_SCHEMA_VERSION, KnowledgePack
     from orange_core.papers import PACK_VERSION, PackManifest, PaperToml
     from orange_core.papers.aiuse import AiUseEntry
+    from orange_core.papers.cite_support_schemas import (
+        CITE_SUPPORT_VERSION,
+        CiteSupportReport,
+        SupportDraft,
+    )
     from orange_core.papers.figures import FigureProvenance
     from orange_core.papers.model import PAPER_TOML_VERSION
     from orange_core.papers.review_schemas import (
         REVIEW_FILE_VERSION,
+        AreaChairDraft,
         CitationReviewDraft,
         MethodsReviewDraft,
         ReviewResponse,
@@ -130,6 +136,12 @@ def _targets() -> list[tuple[str, Any, str, str]]:
             f"schema_version {REVIEW_FILE_VERSION}",
         ),
         (
+            "papers/area-chair-review.schema.json",
+            AreaChairDraft,
+            "Orange review panel: the area chair's output (strict JSON, prompt area_chair.merge)",
+            "prompt version 1",
+        ),
+        (
             "papers/methods-review.schema.json",
             MethodsReviewDraft,
             "Orange methods / statistics reviewer output (strict JSON, prompt methods_reviewer.review)",
@@ -145,6 +157,18 @@ def _targets() -> list[tuple[str, Any, str, str]]:
             "papers/section-revision.schema.json",
             SectionRevision,
             "Orange section revision after a review round (strict JSON, prompt section_writer.revise)",
+            "prompt version 1",
+        ),
+        (
+            "papers/cite-support-report.schema.json",
+            CiteSupportReport,
+            "Orange citation support report (papers/<ID>/cite-support/report.json)",
+            f"schema_version {CITE_SUPPORT_VERSION}",
+        ),
+        (
+            "papers/cite-support-verdict.schema.json",
+            SupportDraft,
+            "Orange citation support verdict (strict JSON, prompt citation_reviewer.support)",
             "prompt version 1",
         ),
         (

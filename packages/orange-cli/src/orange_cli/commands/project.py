@@ -20,7 +20,7 @@ from rich.table import Table
 from rich.text import Text
 
 from orange_cli.commands.common import human_bytes
-from orange_cli.export import EXCLUDED_PATTERNS, default_export_path, export_workspace
+from orange_cli.export import EXCLUDED_PATTERNS, default_export_path, export_workspace, project_profiles
 from orange_cli.render import cell
 from orange_cli.sdk import (
     OrangeApiError,
@@ -884,6 +884,8 @@ def export_cmd(
         manifest={"workspace_id": handle.id, "name": handle.name, "schema_version": handle.schema_version},
     )
     payload = result.as_json()
+    profiles = project_profiles(handle.root, missing=False)
+    payload["excluded_venue_profiles"] = profiles
 
     def show() -> None:
         state.text(
@@ -891,6 +893,10 @@ def export_cmd(
             style="green",
         )
         state.text(msg("cli.export.excluded", patterns=", ".join(EXCLUDED_PATTERNS)), style="dim")
+        if profiles is None:
+            state.text(msg("cli.export.venue_profiles_unchecked"), style="yellow")
+        elif profiles:
+            state.text(msg("cli.export.venue_profiles", ids=", ".join(profiles)), style="yellow")
         if result.skipped_symlinks:
             state.text(msg("cli.export.symlinks", count=len(result.skipped_symlinks)), style="yellow")
 

@@ -65,7 +65,7 @@ export function citeText(tr: Pick<Translator, 'tryT'>, f: CiteFinding): string {
 
 /** A failing gate of the submittable state (`papers.gate.<gate>`, with its count). */
 export function gateText(tr: Pick<Translator, 'tryT'>, gate: PaperGate): string {
-  return tr.tryT(`papers.gate.${gate.gate}`, { count: gate.count ?? 0 }) ?? humanizeKey(gate.gate);
+  return tr.tryT(`papers.gate.${gate.gate}`, { count: gate.count ?? 0, items: gate.items?.join(', ') ?? '' }) ?? humanizeKey(gate.gate);
 }
 
 /** Section heading: `papers.section.<name>` (built-in names), else the name itself. */
@@ -129,6 +129,16 @@ export function historyText(tr: Translator, h: PaperHistoryEntry, sectionLabel: 
       values.errors = Number(d.errors ?? 0);
       values.todos = Number(d.todos ?? 0);
       break;
+    case 'cite_support_checked':
+      values.pairs = Number(d.pairs ?? 0);
+      values.contradicted = Number(d.contradicted ?? 0);
+      values.not_found = Number(d.not_found ?? 0);
+      values.partly_supported = Number(d.partly_supported ?? 0);
+      values.cannot_check = Number(d.cannot_check ?? 0);
+      values.supported = Number(d.supported ?? 0);
+      values.weak = Number(d.weak ?? 0);
+      values.lowered = Number(d.lowered ?? 0);
+      break;
     case 'references_proposed':
       values.count = Number(d.count ?? 0);
       break;
@@ -138,6 +148,10 @@ export function historyText(tr: Translator, h: PaperHistoryEntry, sectionLabel: 
       break;
     default:
       break;
+  }
+  if (h.type === 'updated') {
+    const changed = typeof values.changed === 'string' ? values.changed.trim() : '';
+    if (!changed) return tr.tryT('web.paper.history.updated_empty') ?? humanizeKey(h.type);
   }
   return tr.tryT(`web.paper.history.${h.type}`, values) ?? humanizeKey(h.type);
 }

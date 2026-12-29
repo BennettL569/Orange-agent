@@ -486,3 +486,55 @@ def test_routing_omits_unknown_warning_for_cached_relay_and_priced_models(
         assert "models.pin.unknown" in by_role["reviewer"]
         assert "models.pin.unknown" not in by_role["outliner"]
         assert "models.pin.unknown" in by_role["typesetter"]
+
+
+def test_patch_model_prices_cache_read_validation_and_preservation(api: Any) -> None:
+    created = api.post(
+        "/api/providers",
+        {
+            "id": "alpha",
+            "kind": "openai-compatible",
+            "api_key": KEYS["alpha"],
+            "base_url": "https://relay.invalid/v1",
+            "model_prices": {
+                "foo-1": {
+                    "input": 10,
+                    "output": 20,
+                    "cache_read": 2,
+                    "cache_write": 12.5,
+                    "currency": "CNY",
+                },
+            },
+        },
+    )
+    assert created.status_code == 201, created.text
+    path = "/api/providers/alpha"
+
+    # cache_read above input is rejected.
+    bad = api.patch(path, {"model_prices": {"foo-1": {"input": 2, "output": 8, "cache_read": 3}}})
+    assert bad.status_code == 422
+
+    # Updating only input/output keeps stored cache_read, cache_write and currency.
+    kept = api.patch(path, {"model_prices": {"foo-1": {"input": 8, "output": 16}}})
+    assert kept.status_code == 200, kept.text
+    assert kept.json()["model_prices"]["foo-1"] == {
+        "input": 8.0,
+        "output": 16.0,
+        "cache_read": 2.0,
+        "cache_write": 12.5,
+        "currency": "CNY",
+    }
+
+    # Lowering input below the stored cache_read without updating cache_read is rejected.
+    too_low = api.patch(path, {"model_prices": {"foo-1": {"input": 1, "output": 4}}})
+    assert too_low.status_code == 422
+
+    # Explicit null clears cache_read while keeping cache_write.
+    cleared_cr = api.patch(path, {"model_prices": {"foo-1": {"input": 8, "output": 16, "cache_read": None}}})
+    assert cleared_cr.status_code == 200, cleared_cr.text
+    assert cleared_cr.json()["model_prices"]["foo-1"]["cache_read"] is None
+    assert cleared_cr.json()["model_prices"]["foo-1"]["cache_write"] == 12.5
+
+    # Clearing removes everything.
+    cleared = api.patch(path, {"model_prices": {}})
+    assert cleared.status_code == 200 and cleared.json()["model_prices"] == {}

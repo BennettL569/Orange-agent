@@ -64,7 +64,7 @@ from orange_core.points import PointService
 from orange_core.points.views import subscribe_views, write_all_views
 from orange_core.questions import QuestionService
 from orange_core.secrets import redact
-from orange_core.snapshots import subscribe_snapshots
+from orange_core.snapshots import hold_snapshots, subscribe_snapshots
 from orange_core.venues.loader import VenueRegistry
 from orange_core.workspace import (
     Workspace,
@@ -236,6 +236,9 @@ class OpenWorkspace:
         self.lock = threading.RLock()
         self._manager = manager
         self.venues = VenueRegistry.for_workspace(workspace)
+        self._venue_signature: Any = _UNSET
+        self._venue_failed: Any = _UNSET
+        self._venue_watch_lock = threading.Lock()
         self._profiles: dict[str, str] = {}
         self.points = PointService(workspace, profile_for=self.profile_for)
         self.questions = QuestionService(workspace)
@@ -281,6 +284,42 @@ class OpenWorkspace:
             self.venues.reload()
             self._profiles.clear()
 
+    def check_venue_files(self) -> bool:
+        """Notice a change of the own venue profiles (a form, the CLI, a hand edit, another project) and
+        mark the verdicts that no longer match (``point.verdicts_outdated``). Called for every request that
+        resolves this workspace: one folder listing each when nothing changed. Never raises. Returns
+        whether something changed since the last look."""
+        signature: Any = None
+        try:
+            signature = self.venues.signature()
+            if signature == self._venue_signature:
+                return False
+            with self._venue_watch_lock:
+                if signature == self._venue_signature:
+                    return False
+                if self._venue_signature is _UNSET:
+                    # something (a recovered job) may have read the files before an edit
+                    changed = self.venues.refresh()
+                    if changed:
+                        self._profiles.clear()
+                else:
+                    changed = True
+                    self.reload_venues()
+                if not self.workspace.read_only:
+                    with self.workspace.transaction():
+                        marked = self.points.outdate_profile_verdicts(self.venues)
+                        if changed:
+                            self.points.refresh_conclusions(actor=Actor.system("venues"))
+                    if (marked or changed) and self._unsubscribe_views is not None:
+                        write_all_views(self.workspace)
+                self._venue_signature = signature  # only now: a failure is tried again
+            return changed
+        except Exception:
+            if signature != self._venue_failed:  # logged once per state of the files
+                self._venue_failed = signature
+                log.warning("cannot take in a change of the venue profiles of %s", self.id, exc_info=True)
+            return False
+
     def after_config_change(self, old: Any, changed: list[str], *, actor: Any = None) -> list[str]:
         """Apply a saved / reloaded ``orange.toml`` change (``old``: the config before it, ``changed``:
         its dotted keys): venue profiles and card conclusions are refreshed when targets, budgets or
@@ -312,10 +351,12 @@ class OpenWorkspace:
         ws = self.workspace
         if ws.read_only:  # nothing can be written: the file is only followed
             return {"changed": ws.reload_config(actor=actor), "stale_points": []}
-        with ws.transaction():
-            old = ws.config
-            changed = ws.reload_config(actor=actor)
-        return {"changed": changed, "stale_points": self.after_config_change(old, changed, actor=actor)}
+        with hold_snapshots(ws.root):  # the version holds the rewritten point views too
+            with ws.transaction():
+                old = ws.config
+                changed = ws.reload_config(actor=actor)
+            stale = self.after_config_change(old, changed, actor=actor)
+        return {"changed": changed, "stale_points": stale}
 
     def check_config_file(self) -> dict[str, list[str]] | None:
         """Pick up a hand edit of ``orange.toml`` (plan §5.1: the file is user-editable; affected points

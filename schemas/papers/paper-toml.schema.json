@@ -7,6 +7,19 @@
       "additionalProperties": false,
       "description": "``[disclosure]`` of ``paper.toml``: the authors' own AI-use statement (``docs/dev/WRITING.md`` §7).",
       "properties": {
+        "ai_text_rewritten_on": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ai Text Rewritten On"
+        },
         "statement": {
           "anyOf": [
             {
@@ -104,6 +117,11 @@
           "minimum": 1,
           "title": "Max Rounds",
           "type": "integer"
+        },
+        "panel": {
+          "default": false,
+          "title": "Panel",
+          "type": "boolean"
         }
       },
       "title": "ReviewSettings",

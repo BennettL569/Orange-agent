@@ -73,6 +73,7 @@ from orange_core.papers.errors import (
     PaperLanguageUnsupported,
     PaperNotFound,
     PaperPrefixInvalid,
+    PaperSourceUnreadable,
     SectionInvalid,
     WordRunning,
 )
@@ -90,7 +91,7 @@ from orange_core.papers.model import (
     normalize_paper_id,
     normalize_paper_language,
 )
-from orange_core.papers.sanitize import sanitize_paper
+from orange_core.papers.sanitize import SanitizeReport, sanitize_paper
 from orange_core.papers.scaffold import outline_md, paper_toml_text, section_file
 from orange_core.papers.states import (
     USER_ACTIONS,
@@ -115,6 +116,7 @@ from orange_core.workspace import PAPER_BUILD_GITIGNORE_LINE, PAPER_EXPORT_GITIG
 
 if TYPE_CHECKING:
     from orange_core.venues.loader import VenueRegistry
+    from orange_core.venues.schema import AiPolicy
     from orange_core.workspace import Workspace
 
 __all__ = ["BUILD_GITIGNORE_LINE", "EXPORT_GITIGNORE_LINE", "OUTLINE_STAGE_PREFIX", "REPORTS_DIR", "PaperService", "outline_question"]
@@ -270,9 +272,8 @@ class PaperService:
     def paper_dir(self, paper: Paper) -> Path:
         return self.ws.paths.resolve_inside(paper.dir)
 
-    def read_toml(self, paper_id: str, *, actor: Actor | None = None, sync: bool = True) -> PaperToml:
-        """``paper.toml`` of the paper, validated; records ``paper.updated`` when it changed."""
-        paper = self.get(paper_id)
+    def _load_toml(self, paper: Paper) -> tuple[PaperToml, str]:
+        """Read and validate ``paper.toml`` of ``paper``, returning ``(toml, sha256)`` without syncing."""
         path = self.paper_dir(paper) / TOML_FILE
         rel = f"{paper.dir}/{TOML_FILE}"
         try:
@@ -291,14 +292,22 @@ class PaperService:
                 f"{rel}: id {toml.id} does not match the paper {paper.id}",
                 details={"path": rel, "errors": [{"loc": "id", "msg": f"must be {paper.id}"}]},
             )
-        digest = _sha(raw)
+        return toml, _sha(raw)
+
+    def read_toml(self, paper_id: str, *, actor: Actor | None = None, sync: bool = True) -> PaperToml:
+        """``paper.toml`` of the paper, validated; records ``paper.updated`` when it changed."""
+        paper = self.get(paper_id)
+        toml, digest = self._load_toml(paper)
         if sync and digest != paper.toml_sha256:
             self._sync(paper, toml, digest, actor)
         return toml
 
-    def _sync(self, paper: Paper, toml: PaperToml, digest: str, actor: Actor | None) -> None:
-        meta = pevents.metadata_data(toml)
-        current = {
+    @staticmethod
+    def _changed_toml_keys(paper: Paper, meta: Mapping[str, Any]) -> list[str]:
+        """Keys of ``paper.toml`` whose value differs from the projected ``paper``. A setting that the
+        paper's earlier events did not record cannot be compared and is not named; the exception is the
+        rewrite declaration, which no earlier event of such a paper can have held."""
+        current: dict[str, Any] = {
             "title": paper.title,
             "type": paper.type.value,
             "paper_language": paper.paper_language,
@@ -309,20 +318,40 @@ class PaperService:
             "runs": list(paper.runs),
             "authors": paper.authors,
         }
-        changed = sorted(k for k, v in meta.items() if current.get(k) != v)
+        for key in ("keywords", "sections", "appendix"):
+            value = getattr(paper, key)
+            if value is not None:
+                current[key] = list(value)
+        if paper.values is not None:
+            current["values"] = paper.values
+        changed = {key for key, prev in current.items() if meta.get(key) != prev}
+        if paper.authors_sha256 is not None and paper.authors_sha256 != meta.get("authors_sha256"):
+            changed.add("authors")
+        if paper.review is not None:
+            changed |= {f"review.{k}" for k, v in meta["review"].items() if paper.review.get(k) != v}
+        disclosure = paper.disclosure
+        if disclosure is None:
+            disclosure = {"statement": meta["disclosure"]["statement"]}
+        changed |= {f"disclosure.{k}" for k, v in meta["disclosure"].items() if disclosure.get(k) != v}
+        return sorted(changed)
+
+    def _updated_event(self, paper: Paper, toml: PaperToml, digest: str, actor: Actor | None) -> NewEvent:
+        meta = pevents.metadata_data(toml)
+        changed = self._changed_toml_keys(paper, meta)
+        return NewEvent(
+            type=pevents.PAPER_UPDATED,
+            actor=actor or Actor.user(),
+            subject=paper.id,
+            data={**meta, "changed": changed, "toml_sha256": digest},
+        )
+
+    def _sync(self, paper: Paper, toml: PaperToml, digest: str, actor: Actor | None) -> None:
         try:
             with self.ws.transaction():
                 fresh = self.get(paper.id)
                 if fresh.toml_sha256 == digest:
                     return
-                self.ws.commit(
-                    NewEvent(
-                        type=pevents.PAPER_UPDATED,
-                        actor=actor or Actor.user(),
-                        subject=paper.id,
-                        data={**meta, "changed": changed, "toml_sha256": digest},
-                    )
-                )
+                self.ws.commit(self._updated_event(fresh, toml, digest, actor))
         except Exception as exc:  # a read-only workspace still reads
             log.debug("paper %s: paper.toml change not recorded: %s", paper.id, exc)
 
@@ -556,8 +585,8 @@ class PaperService:
         return out
 
     # --- body files ----------------------------------------------------------------------------
-    def _body(self, paper: Paper, toml: PaperToml) -> list[tuple[str, str]]:
-        """``(workspace-relative file, text)`` of every body file (sections and what they input)."""
+    def _sanitize_body(self, paper: Paper, toml: PaperToml) -> SanitizeReport:
+        """Sanitize every present body file (sections and what they ``\\input``)."""
         from orange_core.papers.build import body_files
 
         folder = self.paper_dir(paper)
@@ -566,9 +595,32 @@ class PaperService:
             environments = self._template(toml).spec.environments
         except Exception:  # a broken template is reported by the build; the body is still checked
             environments = []
-        report = sanitize_paper(
+        return sanitize_paper(
             folder, present, figures_dir=self.ws.paths.results_figures, environments=environments
         )
+
+    def _body_checked(self, paper: Paper, toml: PaperToml) -> list[tuple[str, str]]:
+        """Like :meth:`_body`, but refuses the first unreadable body file with
+        :class:`~orange_core.papers.errors.PaperSourceUnreadable`."""
+        report = self._sanitize_body(paper, toml)
+        for finding in report.findings:
+            if finding.code in ("not_utf8", "file_too_large", "file_link"):
+                rel = finding.detail if finding.code == "file_link" and finding.detail else finding.file
+                raise PaperSourceUnreadable(
+                    f"{rel} of paper {paper.id} cannot be read ({finding.code})",
+                    details={"file": rel, "reason": finding.code, "paper": paper.id},
+                )
+            if finding.code == "path_outside_paper" and finding.token is None:
+                rel = finding.detail or finding.file
+                raise PaperSourceUnreadable(
+                    f"{rel} of paper {paper.id} cannot be read (file_link)",
+                    details={"file": rel, "reason": "file_link", "paper": paper.id},
+                )
+        return [(f"{paper.dir}/{rel}", report.texts[rel]) for rel in report.files]
+
+    def _body(self, paper: Paper, toml: PaperToml) -> list[tuple[str, str]]:
+        """``(workspace-relative file, text)`` of every body file (sections and what they input)."""
+        report = self._sanitize_body(paper, toml)
         return [(f"{paper.dir}/{rel}", report.texts[rel]) for rel in report.files]
 
     def lint_numbers(self, paper_id: str, *, actor: Actor | None = None, record: bool = True) -> LintReport:
@@ -658,10 +710,38 @@ class PaperService:
         svc = ExperimentService(self.ws)
         return FigureInputs.of(svc.list_runs(), svc.ledger())
 
+    def venue_policy(self, toml: PaperToml) -> tuple[AiPolicy | None, bool]:
+        """Policy and whether a named profile is missing, including after a file edit."""
+        if not toml.venue:
+            return None, False
+        self.venues.refresh()
+        if not self.venues.has(toml.venue):
+            return None, True
+        return self.venues.get(toml.venue).ai_policy, False
+
+    def _policy_gates(self, toml: PaperToml) -> list[dict[str, Any]]:
+        policy, missing = self.venue_policy(toml)
+        if missing:
+            return [{"gate": "venue_profile_missing", "items": [toml.venue]}]
+        if policy is not None and policy.ai_text_allowed is False:
+            rewritten = toml.disclosure.ai_text_rewritten_on
+            if rewritten is not None:
+                now_utc = utcnow()
+                latest_today = max(now_utc.date(), now_utc.astimezone().date())
+                if rewritten > latest_today:
+                    return [{"gate": "ai_text_rewrite_future", "items": [rewritten.isoformat()]}]
+            refs = {
+                entry.ref for entry in self.ai_use(toml.id)
+                if entry.target == "section" and entry.action in ("generated", "revised")
+                and (rewritten is None or entry.date > rewritten)
+            }
+            affected = [n for n in (*toml.sections, *toml.appendix) if f"sections/{n}.tex" in refs]
+            if affected:
+                return [{"gate": "ai_text_prohibited", "items": affected}]
+        return []
+
     def _prepare(self, paper: Paper, toml: PaperToml, *, engine: Any = None) -> Prepared:
-        policy = None
-        if toml.venue and self.venues.has(toml.venue):
-            policy = self.venues.get(toml.venue).ai_policy
+        policy, _ = self.venue_policy(toml)
         folder = self.paper_dir(paper)
         return prepare(
             paper_id=paper.id,
@@ -966,7 +1046,7 @@ class PaperService:
         """``(failing gates, sources_sha256 of the sources they were checked on)``."""
         toml = self.read_toml(paper_id, sync=False)
         paper = self.get(paper_id)
-        failing: list[dict[str, Any]] = []
+        failing = self._policy_gates(toml)
         if not toml.authors:
             failing.append({"gate": "authors"})
         lint = self.lint_numbers(paper.id, record=False)
@@ -1113,8 +1193,14 @@ class PaperService:
                 and paper.status_before_cancel
             ):
                 before = PaperStatus(paper.status_before_cancel)
+            events = list(extra)
+            if act is PaperAction.MARK_SUBMITTABLE:
+                # record any unsynced paper.toml edit (e.g. a rewrite declaration) before the status change
+                toml, digest = self._load_toml(paper)
+                if digest != paper.toml_sha256:
+                    events.insert(0, self._updated_event(paper, toml, digest, actor))
             self.ws.commit(
-                [*extra, self._status_event(paper, act, step.to_status, before, reason, actor, data)]
+                [*events, self._status_event(paper, act, step.to_status, before, reason, actor, data)]
             )
         return self.get(paper.id)
 
@@ -1380,11 +1466,41 @@ class PaperService:
         if paper.status not in allowed:
             raise InvalidPaperTransition(
                 f"paper {paper.id} cannot be reviewed while it is {paper.status}",
-                details={"status": paper.status, "action": "start_review", "reason": "not_allowed"},
+                details={
+                    "paper": paper.id,
+                    "status": paper.status,
+                    "action": "start_review",
+                    "reason": "submittable" if paper.status == PaperStatus.SUBMITTABLE else "not_allowed",
+                },
             )
         from orange_core.papers.review import REVIEWS_DIR
 
         self._check_job_files(paper, REVIEWS_DIR)  # its rounds, its report, the AI use of its revisions
+        return toml
+
+    def check_cite_support(self, paper_id: str) -> PaperToml:
+        """Refuse a citation support check that could not run (before a job exists): unknown paper
+        (404), cancelled or archived paper (``papers.invalid_transition``), a linked
+        ``cite-support/``, ``report.json``, ``report.md``, ``<cache_dir>/cite-support``,
+        ``reports/`` or ``ai-use.jsonl`` (``papers.file_link``), or an unreadable body file
+        (``papers.source_unreadable``)."""
+        paper = self.get(paper_id)
+        toml = self.read_toml(paper.id, sync=False)
+        if paper.status in (PaperStatus.CANCELLED, PaperStatus.ARCHIVED):
+            raise InvalidPaperTransition(
+                f"paper {paper.id} cannot run citation support check while it is {paper.status}",
+                details={"status": paper.status, "action": "cite_support", "reason": "not_allowed"},
+            )
+        from orange_core.papers.cite_support import CITE_SUPPORT_DIR, REPORT_JSON, REPORT_MD
+
+        self._check_job_files(paper, CITE_SUPPORT_DIR)
+        folder = self.paper_dir(paper)
+        cs_dir = folder / CITE_SUPPORT_DIR
+        paper_files.check_file(folder, cs_dir / REPORT_JSON, paper=paper.id)
+        paper_files.check_file(folder, cs_dir / REPORT_MD, paper=paper.id)
+        cache_cs = self.ws.paths.cache_dir / CITE_SUPPORT_DIR
+        paper_files.check_folder(self.ws.paths.cache_dir, cache_cs, paper=paper.id)
+        self._body_checked(paper, toml)
         return toml
 
     def _check_job_files(self, paper: Paper, *folders: str) -> None:
@@ -1482,6 +1598,9 @@ class PaperService:
                     "hidden_pieces": blocking_pieces(rnd.hidden_text.get("pieces")),
                     "dir": f"{paper.dir}/{rv.REVIEWS_DIR}/round-{rnd.round}",
                     "response": rv.round_has(folder, rnd.round, rv.RESPONSE_FILE),
+                    "panel": rnd.panel,
+                    "disputed": [i.id for i in rnd.items if i.ac == "disputed"],
+                    "set_aside": len(rnd.set_aside),
                 }
             )
         return out
@@ -1790,19 +1909,46 @@ class PaperService:
                 out["failing_gates"] = self.gates(paper.id)
             except (PaperConfigInvalid, AiAuthorForbidden, PaperFileLink) as exc:
                 out["failing_gates"] = [{"gate": "sources", "error": exc.to_dict()}]
+        elif paper.status not in (PaperStatus.CANCELLED, PaperStatus.ARCHIVED) and "toml" in out:
+            try:
+                if policy_gates := self._policy_gates(toml):
+                    out["failing_gates"] = policy_gates
+            except PaperFileLink:
+                pass
         from orange_core.papers.states import allowed_actions
 
         out["actions"] = [a.value for a in allowed_actions(paper.status, actions=sorted(USER_ACTIONS))]
         return out
 
     # --- outline and proposed references (the writing job, docs/dev/WRITING.md part 2) ------------
+    def check_writing_policy(self, paper_id: str, *, toml: PaperToml | None = None) -> PaperToml:
+        """Refuse writing text for ``paper_id`` when its venue profile cannot be read
+        (``papers.venue_profile_missing``) or prohibits AI-generated text
+        (``papers.ai_text_prohibited``). Re-reads ``paper.toml`` unless passed and refreshes the
+        venue registry so edits or removed profile files are noticed right away."""
+        from orange_core.papers.errors import AiTextProhibited, VenueProfileMissing
+
+        paper = self.get(paper_id)
+        if toml is None:
+            toml = self.read_toml(paper.id, sync=False)
+        policy, missing = self.venue_policy(toml)
+        if missing:
+            raise VenueProfileMissing(
+                f"cannot read the profile of {toml.venue}", details={"venue": toml.venue, "paper": paper.id}
+            )
+        if policy is not None and policy.ai_text_allowed is False:
+            raise AiTextProhibited(
+                f"the AI-use policy of {toml.venue} prohibits AI-generated text",
+                details={"venue": toml.venue, "paper": paper.id},
+            )
+        return toml
+
     def check_writable(self, paper_id: str, sections: Sequence[str] | None = None) -> PaperToml:
         """Refuse a writing job that could not run: a cancelled, archived or reviewed paper
-        (``papers.invalid_transition``), a venue whose AI-use policy prohibits AI-generated text
-        (``papers.ai_text_prohibited``), an unknown section (``papers.section_invalid``), a linked
-        ``outline.md``, section file, ``reports/`` or ``ai-use.jsonl`` (``papers.file_link``)."""
-        from orange_core.papers.errors import AiTextProhibited
-
+        (``papers.invalid_transition``), a missing venue profile (``papers.venue_profile_missing``),
+        a venue whose AI-use policy prohibits AI-generated text (``papers.ai_text_prohibited``), an
+        unknown section (``papers.section_invalid``), a linked ``outline.md``, section file,
+        ``reports/`` or ``ai-use.jsonl`` (``papers.file_link``)."""
         paper = self.get(paper_id)
         toml = self.read_toml(paper.id, sync=False)
         if paper.status in (PaperStatus.CANCELLED, PaperStatus.ARCHIVED, PaperStatus.REVIEWING):
@@ -1810,13 +1956,7 @@ class PaperService:
                 f"paper {paper.id} cannot be written while it is {paper.status}",
                 details={"status": paper.status, "action": "write_section", "reason": "not_allowed"},
             )
-        if toml.venue and self.venues.has(toml.venue):
-            policy = self.venues.get(toml.venue).ai_policy
-            if policy is not None and policy.ai_text_allowed is False:
-                raise AiTextProhibited(
-                    f"the AI-use policy of {toml.venue} prohibits AI-generated text",
-                    details={"venue": toml.venue, "paper": paper.id},
-                )
+        self.check_writing_policy(paper.id, toml=toml)
         names = [*toml.sections, *toml.appendix]
         for name in sections or ():
             if name not in names:

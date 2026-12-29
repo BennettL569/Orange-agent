@@ -288,9 +288,10 @@ def test_demo_services_are_dropped_with_the_exploration_services(state: Any, ws_
     built: list[Any] = []
     real_build = runtime_select.build_demo_services
 
-    def counting(workspace: Any, *, app_config: Any, secrets: Any) -> Any:
+    def counting(workspace: Any, *, app_config: Any, secrets: Any, venues: Any) -> Any:
         built.append(app_config)
-        return real_build(workspace, app_config=app_config, secrets=secrets)
+        assert venues is ow.venues
+        return real_build(workspace, app_config=app_config, secrets=secrets, venues=venues)
 
     runtime_select.build_demo_services = counting  # type: ignore[assignment]
     try:

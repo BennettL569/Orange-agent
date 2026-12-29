@@ -182,6 +182,27 @@ def test_doctor_venue_profiles_check(api: Any, monkeypatch: Any, tmp_path: Path)
     assert checks["venue_profiles"]["code"] == "doctor.venue_profiles_unverified"
 
 
+def test_doctor_workspace_broken_profile_names_fields(api: Any, ws_id: str, ow: Any) -> None:
+    venues_dir = ow.workspace.root / ".orange" / "venues"
+    venues_dir.mkdir(parents=True, exist_ok=True)
+    (venues_dir / "broken.yaml").write_text("kind: venue\n", encoding="utf-8")
+    for locale, expected_word in (("en", "is required"), ("zh-CN", "必填")):
+        checks = api.get(f"/api/doctor?workspace={ws_id}&locale={locale}").json()["checks"]
+        proj = [
+            c
+            for c in checks
+            if c["id"] == "venue_profiles"
+            and c.get("details", {}).get("workspace_id") == ws_id
+            and c.get("code") == "doctor.venue_profiles_invalid"
+        ]
+        assert len(proj) == 1, checks
+        msg = proj[0]["message"]
+        assert "broken.yaml:" in msg
+        assert expected_word in msg
+        for field in ("id", "name", "venue_type", "scope"):
+            assert f"{field}: {expected_word}" in msg, msg
+
+
 # --- static web UI ----------------------------------------------------------------------------
 def test_missing_web_build_page(client: TestClient) -> None:
     en = client.get("/", headers={"Accept-Language": "en-US,en;q=0.9"})

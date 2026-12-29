@@ -1,6 +1,6 @@
 """DEMO stand-ins of the review roles (``ORANGE_RUNTIME=demo``; ``docs/dev/WRITING.md`` part 3 §8).
 
-:func:`demo_review_handlers` maps ``methods_reviewer.review``, ``citation_reviewer.review`` and
+:func:`demo_review_handlers` maps ``methods_reviewer.review``, ``area_chair.merge``, ``citation_reviewer.review`` and
 ``section_writer.revise`` to deterministic functions that read the data blocks of the rendered prompt
 (``<text>`` with its ``L<n>|`` lines, ``<values>``, ``<citations>``, ``<rigor>``, ``<items>``,
 ``<current_text>``) and answer like a model would:
@@ -24,7 +24,7 @@ from typing import Any
 
 from orange_core.runtime_api import AgentCall
 
-__all__ = ["DEMO_REVISION_MARK", "demo_review_handlers"]
+__all__ = ["DEMO_REVISION_MARK", "demo_review_handlers", "demo_support"]
 
 DEMO_TAG = "[DEMO]"
 #: The sentence the DEMO reviser adds; the DEMO methods reviewer is satisfied once it is in the text.
@@ -121,6 +121,72 @@ def _methods(call: AgentCall[Any]) -> dict[str, Any]:
             "items": items, "checklist": checklist}  # fmt: skip
 
 
+def _panel_member(call: AgentCall[Any]) -> dict[str, Any]:
+    """A panel reviewer on the Claude demo model says the first item in other words and more mildly, and
+    adds one minor item of its own (which the DEMO area chair sets aside)."""
+    zh = _zh(call)
+    out = _methods(call)
+    lines = _lines(call)
+    if _external(call) or not call.model.model.startswith("claude") or not lines:
+        return out
+    n, line = lines[0]
+    shared = next((i for i in out["items"] if i["id"] == "M1"), None)
+    items = []
+    if shared is not None:
+        items.append({
+            **shared, "severity": "minor",
+            "issue": f"{DEMO_TAG} " + ("只有一次运行，结论的稳定性无法判断。" if zh else
+                                       "With one run it is unclear how stable the result is."),
+            "required_change": f"{DEMO_TAG} " + ("给出多次运行的波动。" if zh else "Give the variation over repeated runs."),
+        })  # fmt: skip
+    items.append({
+        "id": "M2", "severity": "minor", "section": None, "quote": line[:120],
+        "issue": f"{DEMO_TAG} " + ("标题行的措辞可以更具体。" if zh else "The wording of the first line could be more specific."),
+        "evidence": [f"line:{n}"],
+        "required_change": f"{DEMO_TAG} " + ("改得更具体。" if zh else "Make it more specific."),
+    })  # fmt: skip
+    return {**out, "items": items}
+
+
+def _area_chair(call: AgentCall[Any]) -> dict[str, Any]:
+    """Groups the items with the same quote and sets aside what only reviewer 2 raised about no
+    particular number (the item the DEMO panel reviewer adds)."""
+    zh = _zh(call)
+    groups: dict[str, list[str]] = {}
+    alone: list[str] = []
+    own: set[str] = set()
+    for line in _block(call.instructions, "reviews").splitlines():
+        found = re.match(r"- (R(\d+)-\d+) \[(\w+)\]", line)
+        if found is None:
+            continue
+        ident, reviewer, severity = found.groups()
+        quote = re.search(r'\| quote: "(.*?)" \| issue:', line)
+        if quote is None:
+            alone.append(ident)
+            continue
+        groups.setdefault(quote.group(1), []).append(ident)
+        if reviewer == "2" and severity == "minor" and "evidence: line:" in line:
+            own.add(ident)
+    out = []
+    for members in [*groups.values(), *([x] for x in alone)]:
+        if len(members) == 1 and members[0] in own:
+            out.append({"items": members, "decision": "set_aside", "agreement": "",
+                        "reason": f"{DEMO_TAG} " + ("这一行是排版内容，不需要修改。" if zh else
+                                                   "The line named is typesetting and needs no change.")})  # fmt: skip
+            continue
+        agreement = ""
+        if len({m.split("-")[0] for m in members}) > 1:
+            agreement = f"{DEMO_TAG} " + ("两位审稿人都提出了这一点，严重程度不同。" if zh else
+                                          "Both reviewers raise this; they differ in severity.")  # fmt: skip
+        out.append({"items": members, "decision": "keep", "reason": "", "agreement": agreement})
+    return {"assessment": f"{DEMO_TAG} " + ("离线演示的领域主席总评。" if zh else "Offline demo assessment of the area chair."),
+            "groups": out}  # fmt: skip
+
+
+def _review_methods(call: AgentCall[Any]) -> dict[str, Any]:
+    return _panel_member(call) if call.role == "review_panel" else _methods(call)
+
+
 def _citations(call: AgentCall[Any]) -> dict[str, Any]:
     zh = _zh(call)
     keys = re.findall(r"^cite:([^\s]+) ", _block(call.instructions, "citations"), re.MULTILINE)
@@ -156,10 +222,129 @@ def _revise(call: AgentCall[Any]) -> dict[str, Any]:
     return {"body": body, "responses": responses, "notes": []}
 
 
+_SUPPORT_STOP = frozenset(
+    "a an and are as at be been being by can could did do does for from had has have in into is it "
+    "its may might of on or our paper show showed shows study that the their them these they this "
+    "to was we were which while with work".split()
+)
+_NEG_EN_RE = re.compile(
+    r"\b(?:no|not|never|none|neither|nor|cannot|can't|won't|didn't|doesn't|don't|failed|fails|"
+    r"without|unable|worse|inferior|contradicts?|refutes?|lacks?)\b",
+    re.IGNORECASE,
+)
+_NEG_ZH_RE = re.compile(r"(?:没有|未能|不能|无法|并未|并不|不是|不会|不再|不|无|反而|更差|低于)")
+_PASSAGE_HEAD_RE = re.compile(r"^\[(P\d+)\]\s*$", re.MULTILINE)
+_LATIN_TOKEN_RE = re.compile(r"[a-z0-9]+(?:\.[0-9]+)?")
+_CJK_RUN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]+")
+
+
+def _content_words(text: str) -> set[str]:
+    clean = re.sub(r"\[@[^\]\n]*\]", " ", text).casefold()
+    words: set[str] = set()
+    for token in _LATIN_TOKEN_RE.findall(clean):
+        if token.isdigit() or "." in token:
+            words.add(token)
+        elif len(token) >= 3 and token not in _SUPPORT_STOP:
+            words.add(token)
+    for run in _CJK_RUN_RE.findall(clean):
+        if len(run) == 1:
+            words.add(run)
+        else:
+            words.update(run[i : i + 2] for i in range(len(run) - 1))
+    return words
+
+
+def _is_negated(text: str) -> bool:
+    clean = re.sub(r"\[@[^\]\n]*\]", " ", text)
+    return bool(_NEG_EN_RE.search(clean) or _NEG_ZH_RE.search(clean))
+
+
+def _parse_passages(block: str) -> list[tuple[str, str]]:
+    matches = list(_PASSAGE_HEAD_RE.finditer(block))
+    if not matches:
+        return [("P1", block.strip())] if block.strip() else []
+    out: list[tuple[str, str]] = []
+    for idx, m in enumerate(matches):
+        start = m.end()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(block)
+        body = block[start:end].strip()
+        if body:
+            out.append((m.group(1), body))
+    return out
+
+
+def _passage_sentences(text: str) -> list[str]:
+    parts = [p.strip() for p in re.split(r"(?<=[.!?。！？])\s+|\n+", text) if p.strip()]
+    return parts or ([text.strip()] if text.strip() else [])
+
+
+def _usable_quote(sentence: str, full_passage: str) -> str:
+    stripped = "".join(sentence.split()).strip("\"'“”‘’.…")
+    cjk = sum(1 for ch in stripped if "\u3400" <= ch <= "\u9fff")
+    need = 6 if cjk * 2 > len(stripped) else 12
+    if len(stripped) >= need:
+        return sentence[:500]
+    return full_passage[:500]
+
+
+def demo_support(call: AgentCall[Any]) -> dict[str, Any]:
+    """Deterministic DEMO stand-in for ``citation_reviewer.support`` (prompt text only)."""
+    zh = _zh(call)
+    sentence = _block(call.instructions, "sentence")
+    passages = _parse_passages(_block(call.instructions, "passages"))
+    sent_words = _content_words(sentence)
+    best: tuple[int, str, str, str] | None = None  # (overlap, pid, sent, passage_text)
+    for pid, body in passages:
+        for cand in _passage_sentences(body):
+            overlap = len(sent_words & _content_words(cand))
+            if best is None or overlap > best[0]:
+                best = (overlap, pid, cand, body)
+    threshold = 1 if len(sent_words) <= 2 else 2
+    if best is None or best[0] < threshold:
+        return {
+            "verdict": "not_found",
+            "passage": None,
+            "quote": "",
+            "explanation": f"{DEMO_TAG} "
+            + (
+                "离线演示：检索到的段落与该句重合很少，未能判定。"
+                if zh
+                else "Offline demo: retrieved passages share too few content words with the sentence."
+            ),
+        }
+    _overlap, pid, cand, body = best
+    quote = _usable_quote(cand, body)
+    if _is_negated(sentence) != _is_negated(cand):
+        return {
+            "verdict": "contradicted",
+            "passage": pid,
+            "quote": quote,
+            "explanation": f"{DEMO_TAG} "
+            + (
+                "离线演示：段落与引文句的肯定/否定极性相反。"
+                if zh
+                else "Offline demo: the passage and citing sentence have opposite polarity."
+            ),
+        }
+    return {
+        "verdict": "supported",
+        "passage": pid,
+        "quote": quote,
+        "explanation": f"{DEMO_TAG} "
+        + (
+            "离线演示：段落与引文句共享关键内容词。"
+            if zh
+            else "Offline demo: the passage shares content words with the citing sentence."
+        ),
+    }
+
+
 def demo_review_handlers() -> dict[str, Callable[[AgentCall[Any]], Any]]:
     """Prompt id → DEMO handler of the review roles."""
     return {
-        "methods_reviewer.review": _methods,
+        "methods_reviewer.review": _review_methods,
+        "area_chair.merge": _area_chair,
         "citation_reviewer.review": _citations,
+        "citation_reviewer.support": demo_support,
         "section_writer.revise": _revise,
     }

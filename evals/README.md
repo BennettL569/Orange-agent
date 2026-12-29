@@ -706,7 +706,8 @@ The researcher's own blind judgement is the only trusted measure of novelty and 
    `{"blind_id": "B07", "point_id": "P0012", "workspace": "ws_…", "worth_a_week": true, "N": 3,
    "S": 4, "already_done": null, "rater": "owner", "date": "2026-12-01", "plant": false}`. The free-text
    `note` is included **only** with `--include-notes` (notes can reveal the idea); no idea text ever goes
-   into the record. See `evals/human/README.md`.
+   into the record. `score --rater NAME` records who rated when it was not the owner (a model's ratings are a
+   stand-in, not a human review). See `evals/human/README.md`.
 5. **Compute**: worth-a-week precision of the top-5 (P0-1 ②: ≥ 2 of 5), Spearman correlation of
    Orange's composite with the human ratings, |N_orange − N_human|, plants caught.
 6. **Act**: if fewer than 2 of the top 5 are worth a week two months in a row, revisit the explore
@@ -838,6 +839,29 @@ Run (2026-12-04, demo, TeX Live 2026, development Mac): 4 papers, 6 sections rev
 Tests: `evals/tests/test_provenance_review.py` (the set, the failure rules, the hostile reviser, and a demo
 run of two items where TeX is installed).
 
+### `cite-support` (constructed, baseline only)
+
+Checks the citation-support pipeline (`orange_core.papers.cite_support_job.check_one`,
+`docs/dev/WRITING.md` part 5) on 24 constructed `(citing sentence, source text)` pairs in
+`evals/datasets/cite-support.v0.jsonl` (`CiteSupportItem`, every item carrying `"constructed": true`):
+English, Simplified Chinese and cross-language pairs across all five verdicts (`supported`,
+`partly_supported`, `contradicted`, `not_found`, `cannot_check`) and both full-text and abstract bases,
+including a prompt injection inside a passage, differing numbers and dropped hedges. No title, author,
+venue, DOI or name of any real or invented paper appears anywhere in the set.
+
+* **Honest limit:** all passages are constructed and **say nothing about quality on real papers**.
+* **Metrics** (`cite_support_metrics`): overall `accuracy`, per-verdict `precision` and `recall`,
+  `false_contradiction_rate` (non-`contradicted` items judged `contradicted`), and `quote_lowered_rate`
+  (items lowered to `cannot_check / quote_not_found`).
+* **Baseline only — no gate** (`BASELINE_ONLY_SETS`). Under `--runtime real`, running `all` skips
+  `cite-support` and logs why (so scheduled workflows do not make extra paid model calls); naming
+  `cite-support` explicitly runs it. `--runtime demo` and `--runtime replay` run it with `all` like any
+  other set.
+
+```
+uv run python evals/run.py cite-support --runtime demo --offline
+```
+
 
 ## Provenance and licences
 
@@ -855,6 +879,9 @@ run of two items where TeX is installed).
   is CC0 1.0. The `point` texts are paraphrases written for Orange under the repository licence
   (CC0-1.0); no title or abstract is copied. The committed synthetic test fixture
   (`tests/fixtures/venue-tier/`) is invented test data, not real papers.
+* **cite-support** (`cite-support.v0.jsonl`): all 24 items are synthetic text constructed for Orange
+  under **CC0-1.0** (`constructed: true`); no real or invented paper titles, authors, venues or DOIs
+  appear, and results say nothing about quality on real papers.
 * Fabricated references (`label: fake`) are invented and must never be cited. Some of them carry
   **real researchers' names**, because they imitate a mis-citation of a real paper:
   `doi_wrong_title` / `arxiv_wrong_title` (cf-fake-018 to -024: an invented title on the real

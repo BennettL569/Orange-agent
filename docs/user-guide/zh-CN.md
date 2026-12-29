@@ -346,9 +346,12 @@ orange provider test relay-a --model gpt-5.5
 如果中转站不返回 token 用量，测试结果会提示。Orange 会按文字长度估算费用，但算不到模型隐藏的思考过程，实际账单可能更高。
 
 请对照中转站账单核实价格。假如官方标价每 1 美元，中转站实收 1 元人民币，按 1 美元兑 7.2 元人民币算，倍率约为 0.14。
-也可以单独给某个模型定价。例如，输入和输出每百万 token 分别收 2 元和 8 元，运行
-`orange provider price relay-a foo-1 --input 2 --output 8 --currency CNY`。单独定价后不再乘倍率。
-免费模型两项都填 0。用 `orange provider price relay-a foo-1 --clear` 清除单独定价。
+也可以单独给某个模型定价。例如，输入、输出和缓存输入每百万 token 分别收 2 元、8 元和 0.5 元，运行
+`orange provider price relay-a foo-1 --input 2 --output 8 --cache-read 0.5 --currency CNY`。单独定价后不再乘倍率。
+`--cache-read`（以及网页表单里可选的**缓存输入价格**）与输入/输出使用相同单位和币种，且不能高于输入价格；
+如果不填缓存输入价格，缓存输入 token 会按完整输入价格计费。不带价格参数运行 `orange provider price relay-a foo-1`
+可查看已保存的价格及币种。只修改 `--input` 和 `--output` 时会保留已保存的缓存价格；更换币种时需同时用新币种填写 `--cache-read`。免费模型填 0；
+用 `orange provider price relay-a foo-1 --clear` 清除该模型的全部自定义价格（含缓存价格）。
 
 模型 ID 按各站列表原样填写。如果两家分别提供下列模型，可以把它们放进同一个评审团。
 移除中转站时，`orange provider remove relay-b` 会列出受影响的角色，等你确认。
@@ -382,6 +385,8 @@ orange model set --app venue_assessor      dashscope:qwen-max
 | `literature_scout` | 文献相关的辅助工作，例如为你添加的研究点拟定检索关键词（见第 8 节） | 长上下文、便宜的模型 |
 | `novelty_critic` | 对照检索结果判断新颖性 | 最好和 explorer 不是同一家族 |
 | `judge` | 评审团打分、推理验证 | **至少 3 个模型、至少 2 个家族**（见下） |
+| `review_panel` | 自查的审稿团，默认关闭（15.3） | **至少 2 个模型、至少 2 个家族** |
+| `area_chair` | 归并审稿团的意见（15.3） | 推理强的模型 |
 | `venue_assessor` | 对照目标期刊画像评估 | 强推理模型 |
 | `outliner` | 拟定论文大纲和论断清单（15.2） | 强推理模型 |
 | `section_writer` | 逐节撰写论文（15.2） | 写作能力强的模型 |
@@ -399,8 +404,8 @@ orange model fallbacks explorer --clear                                     # �
 ```
 
 网页端“设置 → 模型路由”里，每个角色的“备用模型”列有**编辑备用模型**按钮：添加、排序、移除模型，然后**保存**
-（或**清除**）。与主模型相同的备用模型会被跳过。在项目级清除后，改用全局默认的备用模型。评审团没有自己的
-备用模型（它的成员就是评审团本身）。
+（或**清除**）。与主模型相同的备用模型会被跳过。在项目级清除后，改用全局默认的备用模型。评审团和审稿团
+都没有备用模型（成员就是它们本身；成员没有应答就算这次调用失败）。
 
 任务级只对一个作业生效。所有启动作业的命令都可以加 `--model 角色=服务商:模型`（简写 `-m`，可重复）：
 `orange explore start`、`orange point verify`、`orange direction scan`、`orange paper write` 和
@@ -447,6 +452,14 @@ orange config set --app models.panels.judge '["dashscope:deepseek-v4.1-flash", "
 `orange model routing` 列出每个角色实际使用的模型和设置来源；评审团一行会显示第一个成员，其余成员显示在
 “备选”列。配置无效（成员太少、家族不够、模型 id 写错）时这里会报错；命令行和网页端还会在每个角色下方显示
 路由提示（例如某个别名没有对应的确切快照）。
+
+自查用的**审稿团**用同样的方式配置：至少 2 个模型、至少 2 个家族，另需一个领域主席（AC）模型（15.3）。
+在你开启审稿团之前，这些设置不会被使用。
+
+```sh
+orange model panel review_panel moonshot:kimi-k3 dashscope:qwen-max
+orange model set area_chair dashscope:deepseek-v4.1-flash
+```
 
 ### 4.4 你自己的模型服务器（实验室或云上的机器）
 
@@ -622,7 +635,7 @@ orange point assess P0007                            # 依次用：主目标、�
 
 **具体期刊/会议的画像。** `orange venue show venue/jcp` 会在画像有这些数据时列出该刊近三年的主题及占比，
 以及五篇代表性论文（来自 OpenAlex）。维护者用 `orange-venue-builder` 起草和刷新画像（见 `docs/dev/VENUES.md` 第 7 节）；
-它找到的每个值都带来源，合入前必须有人核对。你自己的画像放在 `~/.orange/venues/`。
+它找到的每个值都带来源，合入前必须有人核对。自建画像见 5.2。
 
 ### 5.1 评价依据与分级名单
 
@@ -695,6 +708,48 @@ PDF 只在本机读取，不会访问 www.ccf.org.cn；用文件方式读取名�
 每个期刊/会议结论都保留一份**判断记录**：范围检查、每位模拟审稿人的结论及其优点、不足和缺失项、
 等级被限制的原因、加权综合分（是分数，不是概率）、审稿人看到的等级和评价依据。判断记录见
 `venue-fit.md`、`orange point show --json` 和网页端的“期刊适配”表。
+
+### 5.2 自建期刊会议画像
+
+你可以自己描述一本期刊、一个会议（`venue/…`），或一个档次（如学校的 A 类目录，`tier/…`），并在内置画像可用的
+任何地方使用它：作为目标、用于研究点、论文或写作包。网页端点“管理画像”（在目标设置或期刊会议选择框旁），或用命令行：
+
+```sh
+orange venue profile new --name "Journal of Things"   # 打开编辑器；可用 --from、--openalex 作为起点
+orange venue profile edit venue/journal-of-things
+orange venue profile check                            # 检查全部自建画像和损坏文件
+orange venue profile copy venue/neurips venue/my-neurips   # --from-layer builtin 可复制被替换的原画像
+orange venue profile export venue/journal-of-things -o mine.yaml
+orange venue profile import mine.yaml
+orange venue profile delete venue/journal-of-things
+```
+
+**起点。** 空白表单、任一画像的副本，或按名称 / ISSN 查询 OpenAlex。只有你主动发起时才查询：名称或 ISSN、
+之后是所选期刊会议的公开 ID 会发送到 api.openalex.org。演示模式、`external_search = off` 或关闭 OpenAlex 时
+不可用。全程不调用模型。
+
+**来源。** 每条规则或数字都可以注明一个网页，或标记为“本人陈述”，并记录核对日期和（可选的）过期日期。允许不写
+来源，但会显示为**无来源**，并把针对该画像的所有结论置信度降为低。手写 YAML 里某个等级的来源，只有是带日期的
+网址时才算数。不填过期日期时，来源在核对日期之后 6 个月（AI 政策）、12 个月（会议）或 24 个月（期刊）过期。即使来源齐全，置信度最高也只是中，不会是高：
+门槛是你自己的估计，未经校准。
+
+**文件位置。** “仅本项目”保存在 `<项目>/.orange/venues/`（随 `orange export` 和 git 一起走）；“所有项目”保存在
+`~/.orange/venues/`（不会随项目走）。可以手动编辑 YAML（不能使用 `&name` / `*name` 这类锚点，也不能重复同一个键；旧版本能载入、但用了这些写法的
+文件现在会列为损坏）；读不出的文件会连同出错字段列出，不影响其他画像载入。
+在文件修好之前，如果有另一个同一 ID 的画像（例如内置画像），使用的是它。修复损坏的替换画像时会再次询问是否替换
+（`orange venue profile edit <文件名> --replace`）。用网页表单保存会删除 YAML 注释。
+
+保存或删除本项目的画像、修改投稿目标，都会在“版本历史”里生成一个版本（16.3）。修改“所有项目”层的画像不会：这些文件不在项目里。
+在画像的网页上点“设为目标”，即可把它加入本项目的投稿目标。
+
+**替换内置画像**需要明确确认（`--replace`）。之后使用你的版本；原画像仍可查看，删除你的版本后恢复使用。
+替换同一处（同一项目，或“所有项目”）里你自己的画像则不同：文件会被覆盖，原内容丢失；如需保留请先导出。
+
+**分享。** 导出得到一个 YAML 文件。导入时会去掉对方的“本人陈述”：请核对这些字段并自行注明来源。不是网址的等级“来源”同样会被去掉。
+
+**修改与删除。** 画像修改后，用旧版本作出的结论会标记为过时，直到重新评估该目标。删除正在使用的画像时，会先列出
+相关目标、研究点和论文；以往结论仍可查看，并保留画像名称。按文件名删除时，会列出文件中每个画像的使用情况；
+读不出的文件则无法检查。未打开的项目不会被检查。
 
 ## 6. 研究方向
 
@@ -1169,6 +1224,7 @@ orange config set --app locale.ui_locale zh-CN
 | `notifications.os`（全局） | `true` 时有问题等待回答时显示桌面通知，并在 12 小时提醒时再次显示；只显示编号和第一行，仅在本机（第 9 节） |
 | `executors.default` | 本项目实验使用的计算服务器（`local` 或服务器 id，见第 14 节） |
 | `models.panels.judge` | 评审团（JSON 列表） |
+| `models.panels.review_panel` | 自查的审稿团（JSON 列表） |
 | `kb.watch` | `true`（默认）/ `false`：知识文件改动后是否自动建索引（第 13 节） |
 | `kb.embedding_dimensions`, `kb.request_dimensions` | 嵌入模型的向量维度，以及是否要求模型按这个维度输出（4.5） |
 
@@ -1721,7 +1777,10 @@ orange paper mark W1 submittable                # 所有检查都通过时才能
   `paper.toml` 里自己写明声明，`[disclosure] statement = "…"`；在写好之前，论文里这个位置会显示一条待办提示。
 - **标为可投稿**（`mark … submittable`）需要：至少一位作者、没有来源不明的数字、引用全部通过、每篇有 DOI 的
   被引文献在最近 7 天内查过撤稿状态（标记时会先查一次；只有连不上 Crossref 和 OpenAlex 时才不通过）、没有未处理的
-  `\todo`、源文件和图都安全、声明放在期刊要求的位置（期刊要求声明时还要已经写好）、当前源文件已经成功编译过且
+  `\todo`、源文件和图都安全、如果 `paper.toml` 指定了 `venue` 则其画像必须可读（画像无法读取时也会阻止写作和自查修订）、
+  符合目标期刊禁止 AI 写作的规定（若 `ai_text_allowed` 为 false 且 Orange 写过或修订过论文中仍保留的章节，请由作者重写全部模型撰写的文字，
+  再在 `paper.toml` 的 `[disclosure]` 下自己填写日期 `ai_text_rewritten_on = YYYY-MM-DD`；Orange 从不自动填写该字段，将来的日期不会被接受为重写声明，填写它也不会使已完成的自查过时）、
+  声明放在期刊要求的位置（期刊要求声明时还要已经写好）、当前源文件已经成功编译过且
   PDF 里没有 `[?]` 或 `??`，并且针对当前内容的投稿前自查没有未解决的阻断意见（15.3）。标为可投稿之后如果又改了源文件，`paper show`
   会列出现在没通过的检查，下次编译时论文会回到“修改中”。
 
@@ -1840,7 +1899,7 @@ orange paper write W1 -s related-work      # 之后只修订某一节，就能�
 
 - **没有实验的论文类型**（综述、理论、立场论文）不需要账本里的值，论断依靠已核验的引用和论文自己的论证。引用
   闸门不变。
-- 如果目标期刊的 AI 使用政策禁止 AI 生成的文本，写作任务会被拒绝：Orange 不为这篇论文撰写正文（检查和编译照常可用）。
+- 如果目标期刊的画像无法读取，或其 AI 使用政策禁止 AI 生成的文本，写作任务会被拒绝：Orange 不为这篇论文撰写正文（检查和编译照常可用）。写作任务运行期间也会再次检查该政策：如果在等待大纲确认期间出现禁令或画像缺失，确认会被拒绝，问题保持未答、任务继续等待，便于你修改 `paper.toml` 或导入画像后再确认（没有等待中的写作任务时，仍可确认你自己写的大纲）；如果在任务继续后出现，任务会在修订大纲前、撰写每一节前以及编译修错前再次检查，并以失败停止，已经写好的章节会保留。
 - 同一篇论文同一时间只能有一个写作任务。暂停、继续、取消的方法和探索任务一样（`orange explore pause --job J0003` 等）。
   它使用项目预算，或者用 `--budget` 单独设置。
 - 用到的模型角色是 `outliner`、`section_writer` 和 `latex_fixer`（例如 `orange model set --app outliner …`）。演示模式
@@ -1919,6 +1978,70 @@ orange paper mark W1 submittable
   写作者同一家族（或家族未知），不会被用到；如果实际作答的模型属于写作者的家族，这位审稿人算作调用失败。演示模式下整个
   循环离线运行（意见带 `[DEMO]` 标记）。
 - 审稿人只看到论文正文和上面列出的数据，不会改动你的文件。这些意见是判断而不是结论：请自己阅读、自己决定，论文由你负责。
+
+#### 审稿团与领域主席（可选）
+
+默认由一位方法审稿人读论文。开启**审稿团**后，由多个来自不同模型家族的审稿人分别独立完成这项工作，再由
+**领域主席（AC）**模型把他们的意见归组。
+
+```sh
+orange model panel review_panel <模型 A> <模型 B>    # 至少 2 个模型、2 个家族（4.3）
+orange model set area_chair <模型 C>
+orange paper review W1 --panel                       # 只对这一次开启
+orange paper review W1 --no-panel                    # 这一次不用
+```
+
+如果想让某篇论文一直使用审稿团，在 `paper.toml` 的 `[review]` 下设 `panel = true`。请在开始一轮**之前**设置，
+或改用 `--panel`：某一轮结束后再改 `paper.toml`，那一轮就算过期了。
+
+- 每一轮按审稿团模型数各调用一次，领域主席一次，引用审稿人一次，费用相应增加。
+- 每条意见仍要先通过上面的依据核对，领域主席才能看到。领域主席不能增删意见：它搁置的意见连同理由留在报告里。
+  每条意见都标明由谁提出；归并后按其中最高的严重程度计。
+- 领域主席只能搁置仅由一位审稿人提出的意见，而且必须给出理由。多位审稿人都提出的意见无论严重程度一律保留。
+  单个审稿人的阻断项或主要意见，如果另一位审稿人就同一段文字或同一依据提出了意见，也会保留（对主要意见，只有
+  对方的意见为阻断项或主要意见时才算）。
+- 只有一位审稿人提出、而领域主席认为应搁置的阻断项显示为**有争议**：它保持未解决，不发给修订者，由你决定
+  （自己修改，或用 `orange paper accept-review` 写明理由接受）。在你决定之前，同一任务之后的轮次会一直带着它，
+  并注明来自哪一轮，即使没有审稿人再次提出；但如果之后的轮次里有一条阻断项引用了同一段文字（即使它说的是另
+  一件事），就会由新轮次的阻断项取代它。新的任务（重新运行 `orange paper review`）从头开始。
+- “同一段文字”只按引文和依据引用判断：两位审稿人用不同的引文和依据描述同一个问题时，除非领域主席把它们归为
+  一组，否则不会被认作意见一致。
+- 任何一位审稿人或领域主席调用失败时，这一轮不算完整的自查。
+- 与单个审稿人一样，这些模型必须与写作模型来自不同家族。
+- 局限：审稿团只用演示和测试模型试过；**它是否比单个审稿人发现更多真实问题，尚未测量**。
+  `orange paper review-external` 不支持审稿团。
+- 审稿人和领域主席的调用记入 AI 使用台账，但**不写进**自动生成的声明，因为它们没有写论文的任何文字。如果投稿处
+  要求说明任何 AI 使用，请用 `[disclosure] statement` 自己补一句。
+
+#### 检查被引文献是否支持引用句（`cite-support`）
+
+```sh
+orange paper cite-support W1 --estimate          # 只显示预计模型调用次数，不启动任务
+orange paper cite-support W1                     # 显示估算、询问确认后启动
+orange paper cite-support W1 --yes --follow      # 跳过确认并实时跟踪进度
+orange paper cite-support W1 --show              # 查看最近一次报告
+orange paper cite-support W1 --refresh           # 忽略缓存重新检查
+```
+
+这项后台持久化任务会逐条检查论文各节里的每个“引用句 + 被引文献”组合，**只使用本地已保存的文献文本**（不会联网
+拉取任何内容）：优先使用本地保存的全文（可事先用 `orange ref fetch` 获取开放获取全文），没有全文时改用已保存的
+摘要；两者都没有则直接记为**无法检查**，不调用模型。
+
+- **重要局限：** 结论来自 `citation_reviewer` 模型的自动判断，**尚未在真实论文上测过真实模型的质量**——请自行核对
+  每一条被标出的引用。本地全文只读取并检索前 8 MiB，超过 2,000 字符的长句会围绕该引用标记截取窗口。**未找到依据**只表示在
+  检索到的最匹配段落中没有找到支持依据（Orange 并未通读全文，也不代表引用或句子一定有误）。只有摘要可查，或者引用句与全文
+  文字体系不同且送审段落中没有向量命中时，**未找到依据**会明确标为**弱证据**。如果为知识库配置了重排模型（reranker），它会
+  收到引用句和索引中该被引文献的候选段落原文（不按本文作者脱敏）。如果有章节文件无法读取（非 UTF-8、超过 2 MiB 或为符号链接），
+  启动新检查会被拒绝，但 `--show` 和网页界面仍会显示最近一次完整报告，并提示目前无法判断哪些条目已经过时。
+- **引文核验与缓存：** 对“支持”“部分支持”“矛盾”三种结论，Orange 会核对模型给出的引文是否原文出现在送审段落和当前
+  源文本中（非中日韩文字须对齐词边界，并保留负号与完整数字、不从 `10-25` 这类区间截出 `-25`）；找不到时会降为“无法检查”
+  （`quote_not_found`）。已完成的模型结论按引用句、上下文、脱敏后的源文本与提示词版本缓存，改动一句话后再次运行只会重查
+  受影响的句引对（`cannot_check / no_passage` 不会写入缓存，下次运行会重新检索，例如在配置嵌入模型之后）。
+- **与自查的联动及网页界面：** 引用支持度检查可以与写作或投稿前自查任务同时运行（`orange paper progress` 与 `report`
+  优先显示仍在运行中的任务）。若存在与当前文本一致的新鲜结果，`orange paper review` 会将“矛盾”加入 `major` 意见、将基于
+  全文的非弱证据“未找到依据”加入 `minor` 意见（弱证据和“无法检查”不会生成意见）。论文详情页的**引用支持度检查**面板位于
+  **投稿前自查**旁，显示当前估算后才允许启动任务、在全文“未找到依据”项下说明其含义、标出“此后已改动”的过时项、默认折叠
+  “支持”项，并以中性样式显示弱证据提示。
 
 ### 15.4 审阅别人的稿件
 
@@ -2031,6 +2154,9 @@ orange ref from-point P0007                     # 研究点提到的文献（最
 orange ref list --status unverified             # all | citable | unverified | retracted
 orange ref show vaswani2017attention
 orange ref confirm hopper1987handbook --note "核对了纸质版"
+orange ref import refs.ris --dry-run            # 预览导出的文献列表（RIS、EndNote、NoteExpress、RefWorks、BibTeX）
+orange ref import refs.ris --entries 1-5,8      # 导入指定条目（默认为未核验状态）
+orange ref verify --unverified                  # 使用已启用的文献服务批量核验未核验条目
 orange ref check-retractions --paper W1         # 重新查询被引文献是否已撤稿
 orange ref fetch vaswani2017attention           # 开放获取的全文（可以写多个键，或用 --all）
 orange ref text vaswani2017attention            # 查看 Orange 提取的文本
@@ -2045,6 +2171,20 @@ orange ref remove hopper1987handbook
   （`openreview:…`）要和标题（`--title`）一起核验，规则同 15.1 节。
 - **研究点提到的文献**——新颖性筛查时找到的最接近的工作、推翻某个研究点的工作、你提供的论文（包括卡片草稿根据你给的标题或 PDF 找到的论文，见 8.2 节）——可以用
   `orange ref from-point` 加入（最多 20 个研究点），也可以在论文页面点“添加本论文研究点提到的文献”。每篇都会重新核验。
+- **导入导出的参考文献列表**（`orange ref import 文件`，或在网页**文献库**页面的“文献列表”操作栏点击“导入文件…”）。
+  从**知网（CNKI）**、**万方**、**EndNote**、**NoteExpress** 或 **Zotero** 导出题录时，请选择结构化格式——
+  **RIS**、**EndNote**（`%` 标签或 XML）、**NoteExpress**、**RefWorks** 或 **BibTeX**——不要选已排版的
+  引文格式（如 GB/T 7714 的 `[1] …[J]` 文本；Orange 会拒绝并提示改选结构化格式）。预览和导入全程都在本机完成，
+  不会连接任何外部服务（演示模式下也可用），文件中的个人笔记和本地附件链接不会入库。导入后的条目默认为**未核验**状态
+  （暂时不能引用）；之后可以用 `orange ref verify --unverified`（或在导入结果对话框、“未核验”筛选栏中点击“核验”）
+  向已启用的文献服务批量核验（发送标识符，在默认隐私模式下仅发送标题关键词），对于国际数据库查不到的中文学位论文、
+  标准或仅收录在知网的文献，可以用 `orange ref confirm <citekey> --note "…"` 手动确认后即可引用。
+  如需**撤销**导入，在导入后立即前往**版本历史**回滚到导入前的版本即可（注意：回滚会把整个项目退回到该时间点，因此
+  请趁还没有做其他修改时立即操作；如果之后已有其他改动，或项目初始化时关闭了 git 而没有版本历史，请用
+  `orange ref remove` 逐条删除）。
+  **仅使用手写构造样例文件测试过，尚未用知网（CNKI）、万方或 NoteExpress 的真实导出文件实测。**（Tested with
+  hand-written sample files only; no real export from CNKI, Wanfang or NoteExpress has been tested yet.）
+  NoteExpress 的字段标签按常见形式解析（未找到公开格式说明）；卷、期、页码来自导入文件本身，不会被核验过程确认。
 - **撤稿。** 论文可能在你引用之后被撤稿。`orange ref check-retractions` 会重新询问 Crossref 和 OpenAlex；项目的文献来源包含
   `europepmc` 时，还会向 Europe PMC 查询 PubMed 的撤稿标记（只发送 DOI 和 PubMed id；任何一个服务报告已撤稿即算已撤稿，
   被 PubMed 标记过的文献在无法询问 Europe PMC 时保持已撤稿；最近一天内查过的会跳过。加 `--force` 则不跳过，而且会重新向这些服务查询，不使用 Orange 保存的一天以内的答复；
@@ -2063,6 +2203,7 @@ orange ref remove hopper1987handbook
   写作包。智能体可以检索这些全文（13）。演示模式下，以及项目关闭了文献访问时
   （`orange config set literature.external_search off`），不能下载。
 - **退出码**（供脚本使用）：`ref add` 在文献未通过核验时返回 1，`from-point` 在有文献未通过核验时返回 1，
+  `import` 在没有任何可读条目导致未能导入时返回 1，`verify` 在有文献未通过核验或未能核查时返回 1，
   `check-retractions` 在查到已撤稿的文献时返回 1，`fetch` 在有下载失败时返回 1（其余的仍会下载）。`--json` 输出
   服务器的原始结果。
 
@@ -2105,7 +2246,12 @@ orange import 归档文件 --new-id                   # 作为一份拥有独立
   git 设置（只保留仓库格式，并移除 hooks）。没有安装 git 或使用 `--no-git` 时，工作空间从没有历史开始。版本历史文件夹
   必须正好叫 `.git`：如果归档里用的是别的写法（`.GIT`、`.git.` 等，在不区分大小写的磁盘上它们是同一个文件夹），
   导入会被拒绝，因为这样的文件夹不会被重置设置。
-- **缓存。** 导出的归档从不包含 `.orange-cache/`；如果某个归档里有，导入时会跳过这个文件夹，缓存会重新生成。
+- **缓存与引用支持度。** 导出的归档从不包含 `.orange-cache/`；如果某个归档里有，导入时会跳过这个文件夹，缓存会重新生成。
+  已保存的引用支持度报告（`papers/<ID>/cite-support/report.json`）会随归档迁移，因此基于摘要且未改动的检查结果会在新电脑上直接复用，
+  不会重复付费调用模型；但下载的文献全文（`references/parsed/`）不会导出，因此此前基于全文得到的结果会重新检查。
+- **自建投稿目标画像。** 存在本项目中的画像（`.orange/venues/`）会随归档导出，而“我的所有项目”用户层画像不会。`orange export`
+  会列出项目用到但未包含的用户层画像并提示运行 `orange venue profile export <id>`；`orange import` 会列出新电脑上无法读取的画像，
+  提示用 `orange venue profile import` 导入。
 - **数据。** `orange export` 包含你登记的数据集（`data/raw/`、`data/processed/`），所以数据集很大的项目，归档也会很大：
   导入时请调高 `--max-size`。只有中断的数据导入（`data/.orange-staging-*`）不会导出。Orange 自己做的备份（16.4、16.5）
   不包含数据集。

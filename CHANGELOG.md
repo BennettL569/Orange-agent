@@ -8,6 +8,67 @@ All notable changes to Orange are listed here. The format follows
 
 ### Added
 
+- **Check that cited works support what your paper says about them** (M2-05). `orange paper cite-support <paper>` and
+  the "Citation support" panel on the paper page check each citing sentence against the stored full text of the cited
+  work, or its abstract when there is no full text: supported, partly supported, contradicted, not found or cannot
+  check, with the quoted passage. Orange checks that the quote really occurs in that text, with its signs and whole
+  numbers, and lowers the verdict when it does not. The number of model calls is shown before anything starts; the job
+  has a budget, can be paused and cancelled, and a rerun pays only for sentences or sources that changed. The report is
+  written to the paper folder (`cite-support/report.json` and `.md`), and `orange paper review` uses results that still
+  match the text: contradictions become major findings, full-text "not found" minor ones.
+  Known limits: the quality of real models has not been measured (the evaluation set consists of constructed passages);
+  "not found" means only that the best-matching passages did not support the sentence, and on an abstract alone it is
+  weak evidence; only the first 8 MiB of a stored text are searched; works without stored text or an abstract cannot be
+  checked; a configured reranker receives the citing sentence and the stored passages without redaction.
+- **A review panel for the self-check, with an area chair.** Off by default. Turned on for a paper (`[review]
+  panel = true` in `paper.toml`) or for one job (`orange paper review W1 --panel`, or the switch on the web page),
+  several methods reviewers of different model families answer independently and an area-chair model groups their
+  items. Set it up with `orange model panel review_panel <a> <b>` (at least 2 models from 2 families) and
+  `orange model set area_chair <c>`; Orange says what is missing before a job starts. Each item passes the evidence
+  checks before the area chair sees it, and the report shows who raised it. The area chair can neither add nor
+  drop items: it can set aside, with a reason, only what a single reviewer raised, and what it sets aside stays in
+  the report. A blocker that only one reviewer raised and the area chair would set aside is shown as "disputed":
+  it is not revised, it stays open until you settle it (the later rounds of the same job carry it along), and a
+  job with nothing else left stops with `disputed`. Every reviewer and area-chair call, with or without the panel,
+  is now recorded in the AI-use ledger (not in the generated statement, as these calls write no text of the paper).
+  Known limits: tried only with demo and test models, and whether a panel finds more real problems than one
+  reviewer has not been measured; "the same passage" is judged from quotes and evidence references alone (a carried
+  disputed blocker is replaced only by a new blocker quoting the same passage, so one that is raised again in
+  other words is listed twice); a new
+  job does not carry over an earlier job's disputed blockers; not available for `orange paper review-external`.
+- **Import reference lists from CNKI, Wanfang, EndNote, NoteExpress and Zotero.** "Import a file…" on the References
+  page, `orange ref import <file>` and `POST …/references:import-preview` / `:import` read RIS, EndNote tagged (`.enw`),
+  EndNote XML, NoteExpress, RefWorks and BibTeX files, recognised by their content, in UTF-8, UTF-16 or GB18030. A
+  preview lists the entries, duplicates and problems with their line numbers; only the chosen entries are imported, and
+  importing the same file again adds nothing. Imported entries are unverified and cannot be cited until they are
+  verified (`orange ref verify`, only when asked) or confirmed by hand. Notes and attachments are not stored, and file
+  links are never opened. CNKI's own variants of RefWorks and EndNote are read. Known limits: tested with hand-written
+  sample files only, no real CNKI, Wanfang or NoteExpress export yet (the CNKI layouts were compared with the samples of
+  the public Zotero translators for Chinese sites); volume, issue and pages come from the file and are not confirmed by
+  verification; Big5 is not recognised.
+- **Your own venue profiles.** You can describe a journal, a conference or a class of venues (such as your school's
+  list A) yourself and use it wherever a built-in profile is used: as a target, for a point, a paper or a writing
+  package. **Manage profiles** in the web app (from the target settings or a venue picker) offers a form that needs no
+  YAML; the CLI has `orange venue profile new`, `edit`, `check`, `copy`, `delete`, `export` and `import`. Start from
+  an empty form, from a copy of any profile, or from an OpenAlex lookup by name or ISSN (only when you ask; no model
+  call). Profiles are YAML files in the project (`.orange/venues/`) or in `~/.orange/venues/`; built-in profiles are
+  never changed, and replacing one needs a confirmation; replacing a profile of your own in the same place
+  overwrites it, and the web app and the CLI say so before you do. Profile pages show the values with the form's
+  labels in your language, and a verdict that is outdated because its profile changed says that. Every rule or number can name a web page or be marked as
+  your own statement, with the date checked and an expiry; a value without a source is shown as unconfirmed and
+  lowers the confidence of a verdict. A broken file is listed with the field that is wrong and can be repaired in
+  place. Deleting a profile in use lists the targets, points and papers first; after a change, verdicts made with the
+  older version are marked outdated. Imported files are treated as untrusted data.
+  Known limits: the bar of your own profile is your estimate and is not calibrated, so confidence is never above
+  medium; saving through the form removes YAML comments; projects that are not open are not checked before a
+  deletion; the OpenAlex draft was tested with recorded answers only; "mark everything as my own statement" leaves a rank
+  alone whose source is free text or a web address without a date, so correct such a source by hand.
+- **A price for cached input, per model.** `orange provider price --cache-read` and the optional "Cached input" field
+  under "Models & prices" set it, in the same currency as the input price and not above it; without one, cached input is
+  still counted at the full input price. `orange provider price <provider> <model>` alone shows the stored price.
+  Changing only the input and output prices used to drop a stored cache price without a word; it is now kept, and the
+  CLI says so. A kept price is never read in another currency: changing the currency asks for the cached input price
+  again.
 - **Revise a point by the reviews from its page.** "Revise by the reviews" appears for a point of Orange's that failed
   its reasoning review; the dialog says what happens and that it costs model calls, and starts the same job as
   `orange point verify <id> --revise`, at standard or deep depth. `GET …/points/{pid}` reports `can_revise`; while a
@@ -1154,6 +1215,11 @@ All notable changes to Orange are listed here. The format follows
 
 ### Changed
 
+- **Long automatic citekeys are shorter.** The family name and the title word of a citekey are cut to 40 characters
+  each, so a very long title can no longer produce a key that verification and removal refuse. Existing keys are kept.
+- **`orange provider price` without `--currency` keeps the currency of the stored price** (before, it went back to USD).
+- **A paper whose `venue` has no readable profile is not written, revised or marked ready to submit** until the profile
+  is imported or `venue` is changed: its policy on AI-written text would be unknown.
 - **Data-use notes of the built-in model providers were read on the vendors' own pages** (2026-12-27) instead of
   "Not checked": Kimi, Model Studio, Zhipu, MiniMax, Volcengine Ark, SiliconFlow, OpenRouter, xAI and Mistral, each with
   the page and a quote. "Checked, but the policy does not say" and "used on the free tier, not when you pay" (Google)
@@ -1388,6 +1454,23 @@ All notable changes to Orange are listed here. The format follows
 
 ### Fixed
 
+- **A venue's ban on AI-written text is no longer lost or passed over.** It used to vanish when the venue's profile file
+  was missing. A paper is not ready to submit while the venue forbids AI-written text and Orange's ledger shows
+  model-written sections; after rewriting them yourself, record the date as `[disclosure] ai_text_rewritten_on` in
+  `paper.toml` (your own declaration, which Orange cannot check; a date in the future does not count).
+- **The venue's policy is checked again while a writing job runs.** A ban or a missing venue profile that appears while
+  the job waits for the outline refuses the confirmation (the question stays open); one that appears later stops the
+  job before the next section, and what was written stays.
+- **Changing the target venues now makes a version**, with the rewritten venue-fit files in it, and edits of
+  `paper.toml` are named in the timeline.
+- **Local-only mode refuses an assessment before a job exists**; reference verification no longer says that data is sent
+  when none is; a resumed self-check reports accepted items and earlier rounds truthfully; a submittable paper says that
+  it must be reopened before the next self-check.
+- **Smaller faults**: Version history translates the reference and dataset entries, very long titles and keys wrap, the
+  venue-fit table fits a phone screen, and `orange doctor` names the faulty fields of a project's venue profile.
+- **The weekly upstream canary no longer shows green when it never ran.** A job that GitHub did not start (no
+  runner, billing) was hidden by `continue-on-error`; a second job now fails the run unless the canary got to
+  its report.
 - **Embedding and reranking requests count towards the budget.** They were not recorded, so a project cost more than
   Orange showed. Every request to a remote service is now checked against price and budget first and charged to the
   job, point or chat that caused it; indexing appears as "Knowledge base" in `orange budget --by stage`. Models on this

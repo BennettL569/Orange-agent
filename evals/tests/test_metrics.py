@@ -9,6 +9,7 @@ from orange_evals.metrics import (
     CitationOutcome,
     ask_metrics,
     citation_gate_metrics,
+    cite_support_metrics,
     count_unsourced_numbers,
     false_refutation_rate,
     hit_at_k,
@@ -156,3 +157,24 @@ def test_count_unsourced_numbers_years_only_in_a_year_context() -> None:
 def test_metric_values_are_finite_floats() -> None:
     m = citation_gate_metrics([CitationOutcome("real", True), CitationOutcome("fake", False, ("not_found",))])
     assert all(math.isfinite(m[k]) for k in ("detection_rate", "false_reject_rate"))
+
+
+def test_cite_support_metrics() -> None:
+    rows = [
+        {"gold": "supported", "pred": "supported", "reason": None},
+        {"gold": "supported", "pred": "contradicted", "reason": None},  # false contradiction
+        {"gold": "contradicted", "pred": "contradicted", "reason": None},
+        {"gold": "partly_supported", "pred": "cannot_check", "reason": "quote_not_found"},  # lowered
+        {"gold": "cannot_check", "pred": "cannot_check", "reason": "no_passage"},
+    ]
+    m = cite_support_metrics(rows)
+    assert m["n_items"] == 5
+    assert m["accuracy"] == pytest.approx(3 / 5)
+    assert m["per_verdict"]["supported"]["precision"] == 1.0
+    assert m["per_verdict"]["supported"]["recall"] == 0.5
+    assert m["per_verdict"]["contradicted"]["precision"] == 0.5
+    assert m["per_verdict"]["contradicted"]["recall"] == 1.0
+    assert m["false_contradictions"] == 1
+    assert m["false_contradiction_rate"] == pytest.approx(1 / 4)
+    assert m["quote_lowered"] == 1
+    assert m["quote_lowered_rate"] == pytest.approx(1 / 5)

@@ -7,7 +7,10 @@ generated or revised which part of the paper and when::
      "model": "anthropic:claude-…", "prompt_id": "writer.section", "prompt_version": "1",
      "date": "2026-11-29", "action": "generated"}
 
-``target`` is ``section``, ``outline``, ``code`` or ``figure``. A ``figure`` entry always names the
+``target`` is ``section``, ``outline``, ``code``, ``figure`` or ``review`` (``action: reviewed``: one
+entry per answered reviewer call of a self-check round). ``review`` entries are **left out of the
+disclosure statement**: the statement is typeset into the paper, so an entry written by a review would
+change the paper's sources and make that same round ``review_outdated``. A ``figure`` entry always names the
 plotting ``script`` the model wrote or revised: the figure itself is drawn by that code from the
 ledger, never by a generative model (:class:`~orange_core.papers.errors.GeneratedFigureForbidden`).
 The file is append-only and written only by Orange (:func:`append_entry`, under the paper's lock), and
@@ -71,14 +74,14 @@ class AiUseEntry(BaseModel):
 
     schema_version: int = 1
     id: str
-    target: Literal["section", "outline", "code", "figure"]
+    target: Literal["section", "outline", "code", "figure", "review"]
     ref: str = Field(min_length=1, max_length=300)
     """``sections/<name>.tex``, ``outline.md``, a code path, or ``figures/<file>``."""
     model: str = Field(min_length=1, max_length=200)
     prompt_id: str | None = Field(default=None, max_length=200)
     prompt_version: str | None = Field(default=None, max_length=64)
     date: date
-    action: Literal["generated", "revised"]
+    action: Literal["generated", "revised", "reviewed"]
     script: str | None = Field(default=None, max_length=300)
     """For ``figure``: the plotting code the model wrote or revised."""
     note: str | None = Field(default=None, max_length=2000)
@@ -188,6 +191,8 @@ def build_disclosure(
 
     by_model: dict[str, list[str]] = {}
     for entry in entries:
+        if entry.target == "review":  # wrote no text, and must not change the sources (module docstring)
+            continue
         use = t(
             "papers.disclosure.use",
             language,

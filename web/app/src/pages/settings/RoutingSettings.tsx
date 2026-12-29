@@ -10,7 +10,7 @@ import { isCustomProvider } from './providerUtils';
 
 /**
  * Model routing (plan §5.7, §5.9): the model each role uses at the project or app scope. Panel roles
- * (the judge) are edited as a panel (≥ 3 models from ≥ 2 families); every other role has a single
+ * (judge, review_panel) are edited as a panel (the sizes come from `panel_rule`); every other role has a single
  * model and an editable ordered fallback list. Routing notes (pinning, dropped fallbacks, an ignored
  * single model, invalid panels, unknown prices) are shown per role; an alias warns after saving, never before.
  */
@@ -293,7 +293,8 @@ function PanelEditor({ r, scope, ws, models, providers, providerLabels, save, pe
   const addId = useId();
   const familyOf = (ref: string) => models.find((m) => m.id === ref)?.family ?? null;
   const families = new Set(members.map(familyOf).filter((f): f is string => Boolean(f)));
-  const valid = members.length >= 3 && families.size >= 2;
+  const rule = r.panel_rule ?? { min_size: 3, min_families: 2 };
+  const valid = members.length >= rule.min_size && families.size >= rule.min_families;
   const unchanged = JSON.stringify(members) === storedKey;
   const legacy = scope === 'app' ? r.app : r.project;
   const panelBody = (panels: Record<string, string[] | null>): PutRoutingRequest => ({
@@ -306,7 +307,7 @@ function PanelEditor({ r, scope, ws, models, providers, providerLabels, save, pe
   return (
     <div className="grid min-w-56 gap-2" data-testid={`panel-editor-${r.role}`}>
       {members.length === 0 ? (
-        <p className="muted text-xs">{t('web.settings.routing.panel_empty')}</p>
+        <p className="muted text-xs">{t('web.settings.routing.panel_empty', { ...rule, role: roleLabel(r.role) })}</p>
       ) : (
         <ul className="grid gap-1">
           {members.map((m) => (
@@ -344,7 +345,7 @@ function PanelEditor({ r, scope, ws, models, providers, providerLabels, save, pe
         className={`rounded-md border px-2 py-1 text-xs ${valid ? TONE_CLASSES.neutral : TONE_CLASSES.warning}`}
         data-testid={`panel-check-${r.role}`}
       >
-        {t('web.settings.routing.panel_check', { count: members.length, families: families.size })}
+        {t('web.settings.routing.panel_check', { count: members.length, families: families.size, ...rule })}
       </p>
       <div className="flex flex-wrap gap-2">
         <button
@@ -355,7 +356,7 @@ function PanelEditor({ r, scope, ws, models, providers, providerLabels, save, pe
           title={blocked ? hint : undefined}
           onClick={() => save(panelBody({ [r.role]: members }), r.role)}
         >
-          {t('web.settings.routing.panel_save')}
+          {t('web.settings.routing.panel_save', { role: roleLabel(r.role) })}
         </button>
         <button
           type="button"
@@ -368,10 +369,10 @@ function PanelEditor({ r, scope, ws, models, providers, providerLabels, save, pe
           {t('web.settings.routing.panel_clear')}
         </button>
       </div>
-      {scope === 'project' && <p className="muted text-xs">{t('web.settings.routing.panel_clear_hint')}</p>}
+      {scope === 'project' && <p className="muted text-xs">{t('web.settings.routing.panel_clear_hint', { role: roleLabel(r.role) })}</p>}
       {legacy && (
         <p className={`rounded-md border px-2 py-1 text-xs ${TONE_CLASSES.warning}`} data-testid={`panel-legacy-${r.role}`}>
-          {t('web.settings.routing.panel_legacy_note', { model: legacy })}{' '}
+          {t('web.settings.routing.panel_legacy_note', { model: legacy, role: roleLabel(r.role) })}{' '}
           <button
             type="button"
             className="btn btn-sm"

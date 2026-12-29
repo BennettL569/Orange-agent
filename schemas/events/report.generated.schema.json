@@ -36,7 +36,7 @@
         },
         "kind": {
           "default": "explore",
-          "description": "``explore`` / ``write`` / ``review``.",
+          "description": "``explore`` / ``write`` / ``review`` / ``cite_support``.",
           "title": "Kind",
           "type": "string"
         },
@@ -50,7 +50,7 @@
             }
           ],
           "default": null,
-          "description": "Only writing / review reports carry it.",
+          "description": "Only writing / review / cite_support reports carry it.",
           "title": "Paper Id"
         }
       },

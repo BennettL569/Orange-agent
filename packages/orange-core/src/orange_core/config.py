@@ -487,7 +487,7 @@ class ModelPrice(_Section):
     output: float = Field(ge=0, allow_inf_nan=False)
     """Output price."""
     cache_read: float | None = Field(None, ge=0, allow_inf_nan=False)
-    """Cache read price, defaults to the input price."""
+    """Cached input (cache read) price; defaults to the input price."""
     cache_write: float | None = Field(None, ge=0, allow_inf_nan=False)
     """Cache write price, defaults to the input price."""
     currency: Literal["USD", "CNY"] = "USD"

@@ -54,6 +54,27 @@ def test_parse_reasons():
     assert parse_reasons("Orange snapshot: imported from my, project.orange.zip") == [
         {"kind": "imported", "subject": "my, project.orange.zip"}
     ]
+    assert parse_reasons("Orange snapshot: 3 references imported, 1 references verified") == [
+        {"kind": "references_imported", "value": "3"},
+        {"kind": "references_verified", "value": "1"},
+    ]
+    assert parse_reasons(
+        "Orange snapshot: reference smith2024 added, reference jones2023 confirmed, "
+        "reference lee2022 removed, reference retraction status changed, dataset D0001 created"
+    ) == [
+        {"kind": "reference", "subject": "smith2024", "value": "added"},
+        {"kind": "reference", "subject": "jones2023", "value": "confirmed"},
+        {"kind": "reference", "subject": "lee2022", "value": "removed"},
+        {"kind": "reference_retractions"},
+        {"kind": "dataset", "subject": "D0001", "value": "created"},
+    ]
+    assert parse_reasons(
+        "Orange snapshot: venue profile venue/mine created, venue profile venue/mine deleted, venue targets changed"
+    ) == [
+        {"kind": "venue_profile", "subject": "venue/mine", "value": "created"},
+        {"kind": "venue_profile", "subject": "venue/mine", "value": "deleted"},
+        {"kind": "venue_targets"},
+    ]
     assert parse_reasons("Fix a typo") == []
 
 
@@ -190,3 +211,106 @@ def test_a_queued_snapshot_waits_until_the_rollback_is_complete(git_ws, monkeypa
             ["git", "grep", "-q", "workspace.rolled_back", commit, "--", ".orange/events"], cwd=root
         )
         assert found.returncode == 0, commit
+
+
+def test_import_snapshot_and_rollback_restores_library(git_ws):
+    from orange_core.literature import Library
+    from orange_core.references.service import ReferenceService
+    from orange_core.snapshots import snapshot_reason
+
+    ws = git_ws
+    _add(ws, "Initial point before import")
+    assert snapshot(ws.root, "Orange snapshot: P0001 changed") == "committed"
+    before = list_snapshots(ws.root)[1][0]
+
+    ris = b"TY  - JOUR\nTI  - Constructed sample rollback\nAU  - Ada Example\nPY  - 2024\nER  -\n"
+    svc = ReferenceService(ws)
+    imp = svc.import_entries(ris, sha256=svc.import_preview(ris)["sha256"], entries=None, actor=USER)
+    assert imp["added"] == 1
+    ev = ws.events.read_all()[-1]
+    msg = snapshot_reason([ev])
+    assert msg == "Orange snapshot: 1 references imported"
+    assert snapshot(ws.root, msg) == "committed"
+
+    _, items, _ = list_snapshots(ws.root)
+    assert items[0].reasons == [{"kind": "references_imported", "value": "1"}]
+    assert len(Library.for_workspace(ws).list()) == 1
+
+    rollback(ws, before.short, actor=USER)
+    assert Library.for_workspace(ws).list() == []
+
+
+def test_venue_profile_and_targets_snapshots(git_ws):
+    from datetime import date
+
+    from orange_core.events import NewEvent
+    from orange_core.i18n import t
+    from orange_core.snapshots import snapshot_reason
+    from orange_core.venues.events import record_profile_change, set_targets
+    from orange_core.venues.loader import VenueRegistry
+    from orange_core.venues.own import delete_profile, save_profile
+
+    ws = git_ws
+    reg = VenueRegistry.for_workspace(ws)
+    profile = {
+        "id": "venue/mine",
+        "kind": "venue",
+        "name": "My Journal",
+        "venue_type": "journal",
+        "scope": {"summary": "My scope."},
+    }
+    saved = save_profile(reg, "workspace", profile, expected_revision=None, today=date(2026, 12, 29))
+    ev = record_profile_change(ws, "venue/mine", layer="workspace", action=saved.action, file=saved.file, actor=USER)
+    reason = snapshot_reason([ev])
+    assert reason == "Orange snapshot: venue profile venue/mine created"
+    assert snapshot(ws.root, reason) == "committed"
+
+    # Editing a user-layer profile changes no project file: no snapshot reason and no empty commit
+    user_saved = save_profile(reg, "user", {**profile, "id": "venue/global"}, expected_revision=None, today=date(2026, 12, 29))
+    user_ev = record_profile_change(
+        ws, "venue/global", layer="user", action=user_saved.action, file=user_saved.file, actor=USER
+    )
+    assert snapshot_reason([user_ev]) is None
+
+    # Changing target venues makes a version (both venue.targets_changed and config.changed)
+    tev = set_targets(ws, ["venue/mine"], registry=reg, actor=USER)
+    treason = snapshot_reason([tev])
+    assert treason == "Orange snapshot: venue targets changed"
+    assert snapshot(ws.root, treason) == "committed"
+    cev = ws.commit(
+        NewEvent(
+            type="config.changed",
+            actor=USER,
+            subject=ws.id,
+            data={"changed": ["venues.targets"], "source": "api"},
+        )
+    )[0]
+    assert snapshot_reason([cev]) == "Orange snapshot: venue targets changed"
+    other_cev = ws.commit(
+        NewEvent(
+            type="config.changed",
+            actor=USER,
+            subject=ws.id,
+            data={"changed": ["explore.top_k"], "source": "api"},
+        )
+    )[0]
+    assert snapshot_reason([other_cev]) is None
+
+    # Deleting the workspace profile makes a version
+    deleted = delete_profile(reg, "workspace", "venue/mine")
+    dev = record_profile_change(ws, "venue/mine", layer="workspace", action="deleted", file=deleted.file, actor=USER)
+    dreason = snapshot_reason([dev])
+    assert dreason == "Orange snapshot: venue profile venue/mine deleted"
+    assert snapshot(ws.root, dreason) == "committed"
+
+    _, items, _ = list_snapshots(ws.root)
+    assert [i.reasons for i in items[:3]] == [
+        [{"kind": "venue_profile", "subject": "venue/mine", "value": "deleted"}],
+        [{"kind": "venue_targets"}],
+        [{"kind": "venue_profile", "subject": "venue/mine", "value": "created"}],
+    ]
+    for lang in ("en", "zh-CN"):
+        for action in ("created", "updated", "imported", "deleted"):
+            text = t("cli.history.reason.venue_profile", lang, subject="venue/mine", value=action)
+            assert "venue/mine" in text and text != "cli.history.reason.venue_profile"
+        assert t("cli.history.reason.venue_targets", lang) != "cli.history.reason.venue_targets"

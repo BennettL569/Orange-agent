@@ -145,7 +145,13 @@ def add_provider(state: StateDep, body: Annotated[AddProviderRequest, Body()]) -
 
 @router.patch("/providers/{provider_id}")
 def edit_provider(state: StateDep, provider_id: str, body: EditProviderRequest) -> dict[str, Any]:
-    """Edit configured providers. Null resets optional fields. The price map is replaced in full."""
+    """Edit configured providers. Null resets optional fields.
+
+    The ``model_prices`` map replaces the set of priced models (``null`` clears all). For a model
+    already present in ``model_prices``, omitting ``cache_read``, ``cache_write`` or ``currency``
+    keeps the stored value; pass ``null`` for ``cache_read`` / ``cache_write`` to clear it, or omit
+    the model id to clear its entire price entry.
+    """
     resolver = state.provider_resolver
     patch = body.model_dump(exclude_unset=True)
     state.edit_app_config(lambda _: resolver.edit_provider(provider_id, **patch))

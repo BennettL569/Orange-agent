@@ -12,10 +12,14 @@ could not be verified, ``check-retractions`` 1 when a checked work is retracted.
 
 from __future__ import annotations
 
+import base64
+import re
 from enum import StrEnum
+from pathlib import Path
 from typing import Annotated, Any
 
 import typer
+from orange_core.references.import_parse import MAX_IMPORT_BYTES, MAX_IMPORT_ENTRIES
 from rich.table import Table
 
 from orange_cli import render
@@ -512,3 +516,446 @@ def ref_text(ctx: typer.Context, citekey: Annotated[str, typer.Argument()]) -> N
             state.note(msg("cli.ref.text_truncated", path=render.s(data.get("path"))))
 
     state.result(data, show)
+
+
+# --- import & verify ------------------------------------------------------------------------
+
+PREVIEW_ROW_LIMIT = 50
+VERIFY_BATCH = 20
+IMPORT_STATUS_STYLE = {"new": "green", "duplicate": "dim", "invalid": "red"}
+VERIFY_OUTCOME_STYLE = {
+    "verified": "green",
+    "already": "dim",
+    "not_verified": "yellow",
+    "not_checked": "yellow",
+    "duplicate": "yellow",
+    "missing": "yellow",
+    "retracted": "red",
+    "error": "red",
+}
+
+
+def _parse_entry_ranges(spec: str) -> list[int]:
+    """Parse ``"1-5,8"`` into an ordered, deduplicated list of 1-based entry numbers."""
+    raw = spec.strip()
+    if not raw:
+        raise CliError("cli.ref.import.bad_entries", f"invalid entry selection: {spec!r}", details={"value": spec})
+    # int() refuses a few thousand digits with an unlocalized ValueError; no entry number is that long.
+    if re.search(r"\d{10}", raw):
+        raise CliError("cli.ref.import.bad_entries", f"invalid entry selection: {spec!r}", details={"value": spec})
+    out: list[int] = []
+    seen: set[int] = set()
+    for part in raw.replace("，", ",").split(","):
+        token = part.strip()
+        if not token:
+            raise CliError(
+                "cli.ref.import.bad_entries", f"invalid entry selection: {spec!r}", details={"value": spec}
+            )
+        if "-" in token:
+            pieces = token.split("-")
+            if len(pieces) != 2 or not pieces[0].strip().isdecimal() or not pieces[1].strip().isdecimal():
+                raise CliError(
+                    "cli.ref.import.bad_entries", f"invalid entry selection: {spec!r}", details={"value": spec}
+                )
+            lo, hi = int(pieces[0].strip()), int(pieces[1].strip())
+            if lo < 1 or hi < lo or hi - lo + 1 > MAX_IMPORT_ENTRIES:
+                raise CliError(
+                    "cli.ref.import.bad_entries", f"invalid entry selection: {spec!r}", details={"value": spec}
+                )
+            for num in range(lo, hi + 1):
+                if num not in seen:
+                    seen.add(num)
+                    out.append(num)
+        else:
+            if not token.isdecimal():
+                raise CliError(
+                    "cli.ref.import.bad_entries", f"invalid entry selection: {spec!r}", details={"value": spec}
+                )
+            num = int(token)
+            if num < 1:
+                raise CliError(
+                    "cli.ref.import.bad_entries", f"invalid entry selection: {spec!r}", details={"value": spec}
+                )
+            if num not in seen:
+                seen.add(num)
+                out.append(num)
+        if len(out) > MAX_IMPORT_ENTRIES:
+            raise CliError(
+                "cli.ref.import.bad_entries", f"invalid entry selection: {spec!r}", details={"value": spec}
+            )
+    return out
+
+
+def _format_import_problem(problem: dict[str, Any]) -> str:
+    code = render.s(problem.get("code"))
+    raw_params = problem.get("params") if isinstance(problem.get("params"), dict) else {}
+    args: dict[str, Any] = {
+        k: render.s(v) if isinstance(v, str) else v
+        for k, v in raw_params.items()
+        if isinstance(v, str | int | float)
+    }
+    if code == "broken_record" and isinstance(args.get("reason"), str):
+        args["reason"] = label(f"references.import.reason.{args['reason']}", args["reason"])
+    return label(f"references.import.problem.{code}", code, **args)
+
+
+def _format_import_author(item: dict[str, Any]) -> str:
+    authors = [render.s(a) for a in item.get("authors") or [] if a]
+    count = int(item.get("author_count") or len(authors))
+    incomplete = bool(item.get("authors_incomplete"))
+    if not authors:
+        return "—"
+    first = authors[0]
+    if incomplete:  # one marker: "et al." already says that there are more
+        return msg("cli.ref_import.author_et_al", author=first)
+    if count > 1:
+        return msg("cli.ref_import.author_more", first=first, extra=count - 1)
+    return first
+
+
+def _format_import_status(item: dict[str, Any]) -> str:
+    status = render.s(item.get("status"))
+    base = label(f"references.import.status.{status}", status)
+    dup = item.get("duplicate")
+    if status == "duplicate" and isinstance(dup, dict):
+        by_code = render.s(dup.get("by"))
+        by_label = label(f"references.import.duplicate.by.{by_code}", by_code)
+        if dup.get("in") == "library" and dup.get("citekey"):
+            return msg(
+                "references.import.duplicate.library",
+                citekey=render.s(dup["citekey"]),
+                by=by_label,
+            )
+        if dup.get("in") == "file" and dup.get("index"):
+            return msg(
+                "references.import.duplicate.file",
+                index=int(dup["index"]),
+                by=by_label,
+            )
+    return base
+
+
+def _show_import_preview(
+    state: CliState,
+    preview: dict[str, Any],
+    rows: list[dict[str, Any]],
+    *,
+    filtered: bool,
+) -> None:
+    fmt = render.s(preview.get("format"))
+    fmt_label = label(f"references.import.format.{fmt}", fmt)
+    encoding = render.s(preview.get("encoding"))
+    counts = preview.get("counts") if isinstance(preview.get("counts"), dict) else {}
+    state.text(
+        msg(
+            "cli.ref_import.header",
+            format=fmt_label,
+            encoding=encoding,
+            total=int(counts.get("total") or 0),
+            new=int(counts.get("new") or 0),
+            duplicate=int(counts.get("duplicate") or 0),
+            invalid=int(counts.get("invalid") or 0),
+        )
+    )
+    if filtered:
+        state.text(msg("cli.ref_import.selected_count", count=len(rows)), style="dim")
+
+    ignored = preview.get("ignored") if isinstance(preview.get("ignored"), dict) else {}
+    notes = int(ignored.get("notes") or 0)
+    attachments = int(ignored.get("attachments") or 0)
+    if notes or attachments:
+        state.text(msg("cli.ref_import.ignored", notes=notes, attachments=attachments), style="dim")
+
+    for problem in preview.get("problems") or []:
+        if isinstance(problem, dict):
+            text = _format_import_problem(problem)
+            line = problem.get("line")
+            if isinstance(line, int):
+                state.text(msg("cli.ref_import.file_problem_line", line=line, problem=text), style="yellow")
+            else:
+                state.text(msg("cli.ref_import.file_problem", problem=text), style="yellow")
+
+    table = _table(
+        (msg("cli.ref_import.col.no"), {"justify": "right"}),
+        (msg("cli.col.status"), {}),
+        (msg("cli.col.year"), {}),
+        (msg("cli.ref_import.col.author"), {}),
+        (msg("cli.col.title"), {"overflow": "fold"}),
+    )
+    for row in rows[:PREVIEW_ROW_LIMIT]:
+        status = render.s(row.get("status"))
+        table.add_row(
+            render.cell(row.get("index")),
+            render.cell(_format_import_status(row), IMPORT_STATUS_STYLE.get(status, "")),
+            render.cell(row.get("year") or "—"),
+            render.cell(_format_import_author(row)),
+            render.cell(row.get("title") or "—"),
+        )
+    state.print(table)
+    if len(rows) > PREVIEW_ROW_LIMIT:
+        state.text(msg("cli.ref_import.more_rows", count=len(rows) - PREVIEW_ROW_LIMIT), style="dim")
+
+    for row in rows:
+        idx = row.get("index")
+        for problem in row.get("problems") or []:
+            if not isinstance(problem, dict):
+                continue
+            text = _format_import_problem(problem)
+            line = problem.get("line")
+            style = "red" if row.get("status") == "invalid" else "yellow"
+            if isinstance(line, int):
+                state.text(
+                    msg("cli.ref_import.item_problem_line", index=idx, line=line, problem=text),
+                    style=style,
+                )
+            else:
+                state.text(msg("cli.ref_import.item_problem", index=idx, problem=text), style=style)
+
+
+@ref_app.command("import", cls=LocalizedCommand)
+@cli_command
+def ref_import(
+    ctx: typer.Context,
+    file: Annotated[Path, typer.Argument()],
+    entries: Annotated[str | None, typer.Option("--entries")] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+) -> None:
+    state = get_state(ctx)
+    selected = _parse_entry_ranges(entries) if entries is not None else None
+
+    path = file.expanduser()
+    if not path.is_file():
+        raise CliError("cli.ref.import.not_a_file", f"{file} is not a file", details={"path": str(file)})
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        raise CliError("cli.file_unreadable", str(exc), details={"path": str(file)}) from exc
+    if size > MAX_IMPORT_BYTES:
+        raise CliError(
+            "references.import_too_large",
+            "import file exceeds size limit",
+            details={"limit_mb": MAX_IMPORT_BYTES // (1024 * 1024)},
+        )
+    if state.json_output and not dry_run and not yes:
+        raise CliError("cli.confirmation_required", "pass --yes or --dry-run with --json")
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise CliError("cli.file_unreadable", str(exc), details={"path": str(file)}) from exc
+
+    content_base64 = base64.b64encode(raw).decode("ascii")
+    preview = state.ws_call(state.client().preview_reference_import, content_base64)
+    all_rows = [r for r in preview.get("items") or [] if isinstance(r, dict)]
+    total = len(all_rows)
+    if selected is not None:
+        by_index = {int(r["index"]): r for r in all_rows if isinstance(r.get("index"), int)}
+        for num in selected:
+            if num not in by_index:
+                raise CliError(
+                    "cli.ref.import.entries_out_of_range",
+                    f"entry {num} is out of range (1..{total})",
+                    details={"value": num, "total": total},
+                )
+        rows = [by_index[num] for num in selected]
+    else:
+        rows = all_rows
+
+    if dry_run:
+        state.result(preview, lambda: _show_import_preview(state, preview, rows, filtered=selected is not None))
+        return
+
+    if not state.json_output:
+        _show_import_preview(state, preview, rows, filtered=selected is not None)
+
+    new_count = sum(1 for r in rows if r.get("status") == "new")
+    dup_count = sum(1 for r in rows if r.get("status") == "duplicate")
+    invalid_count = sum(1 for r in rows if r.get("status") == "invalid")
+
+    if new_count == 0 and dup_count == 0 and invalid_count > 0:
+        unreadable_result = {
+            "format": preview.get("format"),
+            "sha256": preview.get("sha256"),
+            "added": 0,
+            "items": [{"index": r.get("index"), "outcome": "invalid"} for r in rows],
+        }
+
+        def show_none() -> None:
+            state.text(
+                msg("cli.ref_import.done_summary", added=0, already=0, invalid=invalid_count),
+                style="red",
+            )
+
+        state.result(unreadable_result, show_none)
+        raise typer.Exit(1)
+
+    # Works that may be added: the new ones, and each group of repeats within the file (choosing only
+    # a later copy of a work still adds it).
+    addable = {r.get("index") for r in rows if r.get("status") == "new"}
+    addable |= {
+        dup.get("index")
+        for r in rows
+        if r.get("status") == "duplicate"
+        and isinstance(dup := r.get("duplicate"), dict)
+        and dup.get("in") == "file"
+    }
+    if addable:
+        confirm(
+            state,
+            msg("cli.ref_import.confirm", count=len(addable)),
+            yes=yes,
+            aborted_key="cli.ref_import.aborted",
+        )
+
+    result = state.ws_call(
+        state.client().import_references,
+        content_base64,
+        sha256=render.s(preview.get("sha256")),
+        entries=selected,
+    )
+    res_items = [i for i in result.get("items") or [] if isinstance(i, dict)]
+    added = int(result.get("added") or 0)
+    already = sum(1 for i in res_items if i.get("outcome") == "already")
+    invalid = sum(1 for i in res_items if i.get("outcome") == "invalid")
+
+    def show_done() -> None:
+        state.text(
+            msg("cli.ref_import.done_summary", added=added, already=already, invalid=invalid),
+            style="green" if added else "dim",
+        )
+        if added > 0:
+            state.text(msg("cli.ref_import.unverified_hint"), style="yellow")
+
+    state.result(result, show_done)
+    if added == 0 and already == 0 and invalid > 0:
+        raise typer.Exit(1)
+
+
+def _issue_short(code: str) -> str:
+    return label(f"web.references.issue_short.{code}", code)
+
+
+def _verify_privacy_key(state: CliState, client: Any, listing: dict[str, Any] | None) -> str:
+    reason = listing.get("offline_reason") if isinstance(listing, dict) else None
+    if reason is None:
+        if getattr(getattr(client, "info", None), "runtime_mode", None) == "demo":
+            reason = "demo"
+        else:
+            try:
+                handle = state.workspace(required=False)
+                if handle is not None:
+                    from orange_core.config import load_app_config, load_project_config
+                    from orange_core.literature.service import LiteratureSettings
+
+                    proj = load_project_config(handle.root / "orange.toml")
+                    if LiteratureSettings.resolve(proj.literature, load_app_config()).external_search == "off":
+                        reason = "external_search_off"
+            except Exception:
+                pass
+    if reason == "demo":
+        return "cli.ref_import.verify_privacy_demo"
+    if reason == "external_search_off":
+        return "cli.ref_import.verify_privacy_off"
+    return "cli.ref_import.verify_privacy"
+
+
+@ref_app.command("verify", cls=LocalizedCommand)
+@cli_command
+def ref_verify(
+    ctx: typer.Context,
+    citekeys: Annotated[list[str] | None, typer.Argument()] = None,
+    unverified: Annotated[bool, typer.Option("--unverified")] = False,
+) -> None:
+    state = get_state(ctx)
+    keys = list(dict.fromkeys(k.strip() for k in citekeys or [] if k.strip()))
+    if bool(keys) == unverified:
+        raise CliError("cli.ref.verify.selection", "give citekeys or --unverified (not both)")
+
+    client = state.client()
+    listing: dict[str, Any] | None = None
+    if unverified:
+        listing = state.ws_call(client.list_references, status="unverified")
+        keys = [
+            render.s(r.get("citekey"))
+            for r in listing.get("items") or []
+            if isinstance(r, dict) and r.get("citekey")
+        ]
+        if not keys:
+            state.result(
+                {"items": [], "offline": False},
+                lambda: state.text(msg("cli.ref_import.verify_nothing"), style="yellow"),
+            )
+            return
+
+    if not state.json_output:
+        state.note(msg(_verify_privacy_key(state, client, listing)))
+
+    all_items: list[dict[str, Any]] = []
+    offline = False
+    total = len(keys)
+    for start in range(0, total, VERIFY_BATCH):
+        batch = keys[start : start + VERIFY_BATCH]
+        if not state.json_output:
+            state.note(
+                msg(
+                    "cli.ref_import.verify_progress",
+                    start=start + 1,
+                    end=min(start + len(batch), total),
+                    total=total,
+                )
+            )
+        res = state.ws_call(client.verify_references, batch)
+        offline = offline or bool(res.get("offline"))
+        for row in res.get("items") or []:
+            if isinstance(row, dict):
+                all_items.append(row)
+
+    verified = sum(1 for r in all_items if r.get("outcome") == "verified")
+    not_verified = sum(1 for r in all_items if r.get("outcome") == "not_verified")
+    not_checked = sum(1 for r in all_items if r.get("outcome") == "not_checked")
+    failed = any(
+        r.get("outcome") in ("not_verified", "not_checked", "retracted", "duplicate", "missing", "error")
+        for r in all_items
+    )
+
+    def show() -> None:
+        if offline:
+            state.text(msg("cli.ref_import.verify_offline"), style="yellow")
+        for row in all_items:
+            ck = render.s(row.get("citekey"))
+            outcome = render.s(row.get("outcome"))
+            outcome_label = label(f"references.verify.outcome.{outcome}", outcome)
+            details: list[str] = []
+            if row.get("duplicate_of"):
+                details.append(
+                    msg("cli.ref_import.verify_duplicate_of", citekey=render.s(row.get("duplicate_of")))
+                )
+            if row.get("error"):
+                details.append(label(f"errors.{row['error']}", render.s(row.get("error"))))
+            issues = [render.s(c) for c in row.get("issues") or [] if c]
+            if issues:
+                details.append(", ".join(_issue_short(c) for c in issues))
+            if details:
+                line = msg(
+                    "cli.ref_import.verify_row_detail",
+                    citekey=ck,
+                    outcome=outcome_label,
+                    detail="; ".join(details),
+                )
+            else:
+                line = msg("cli.ref_import.verify_row", citekey=ck, outcome=outcome_label)
+            state.text(line, style=VERIFY_OUTCOME_STYLE.get(outcome))
+        state.text(
+            msg(
+                "cli.ref_import.verify_summary",
+                verified=verified,
+                not_verified=not_verified,
+                not_checked=not_checked,
+                total=len(all_items),
+            ),
+            style="yellow" if failed else "dim",
+        )
+
+    state.result({"items": all_items, "offline": offline}, show)
+    if failed:
+        raise typer.Exit(1)

@@ -263,13 +263,20 @@ def _venue_profiles_check(locale: str) -> dict[str, Any]:
             **extra,
         )
     if registry.problems:
+        from orange_core.venues.reader import field_error_text
+
+        lines = [
+            f"{b.path}: "
+            + "; ".join(f"{e.field or '-'}: {field_error_text(e, locale)}" for e in b.errors)
+            for b in registry.broken
+        ] or list(registry.problems)
         return _check(
             "venue_profiles",
             "warn",
             locale,
             code="doctor.venue_profiles_invalid",
             count=len(registry.problems),
-            files="; ".join(registry.problems[:3]) + (" …" if len(registry.problems) > 3 else ""),
+            files="; ".join(lines[:3]) + (" …" if len(lines) > 3 else ""),
             problems=list(registry.problems),
             **extra,
         )
@@ -641,6 +648,28 @@ def workspace_checks(
         out.append(_check("schema", "error", locale, code="doctor.schema_newer", **versions, **base))
     else:
         out.append(_check("schema", "ok", locale, key="schema_ok", **versions, **base))
+    from orange_core.venues.loader import VenueRegistry
+    from orange_core.venues.own import workspace_uses
+    from orange_core.venues.reader import field_error_text
+
+    registry = VenueRegistry.for_workspace(ws).load()
+    broken = [b for b in registry.broken if b.layer == "workspace"]
+    if broken:
+        lines = [
+            f"{b.file}: "
+            + "; ".join(f"{e.field or '-'}: {field_error_text(e, locale)}" for e in b.errors)
+            for b in broken
+        ]
+        out.append(_check("venue_profiles", "warn", locale, code="doctor.venue_profiles_invalid",
+                          count=len(lines), files="; ".join(lines), problems=lines, **base))
+    missing = sorted(
+        ref
+        for ref, uses in workspace_uses(ws, registry).items()
+        if (uses["targets"] or uses["papers"]) and not registry.has(ref)
+    )
+    if missing:
+        out.append(_check("venue_profiles", "warn", locale, code="doctor.venue_profiles_missing",
+                          ids=", ".join(missing), missing_venue_profiles=missing, **base))
     out.append(_state_mirror_check(ow, locale, base))
     out.append(_index_check(_workspace_kb(ow), [KbLayer.PROJECT], locale, **base))
     out.append(_skill_overrides_check(ow.workspace, locale, project_only=True, **base))

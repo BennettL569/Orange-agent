@@ -380,8 +380,16 @@ def _is_rated(row: dict[str, Any]) -> bool:
 
 
 def score(
-    packet_dir: Path, *, record: Path | None = None, replace: bool = False, include_notes: bool = False
+    packet_dir: Path,
+    *,
+    record: Path | None = None,
+    replace: bool = False,
+    include_notes: bool = False,
+    rater: str = "owner",
 ) -> dict[str, Any]:
+    rater = rater.strip()
+    if not rater:
+        raise ValueError("--rater must not be empty")
     key = json.loads((packet_dir / "key.json").read_text(encoding="utf-8"))
     items = key["items"]
     known = set(items)
@@ -486,7 +494,7 @@ def score(
             "N": r.get("N"),
             "S": r.get("S"),
             "already_done": r.get("already_done"),
-            "rater": "owner",
+            "rater": rater,
             "date": today,
         }
         if include_notes:
@@ -494,7 +502,8 @@ def score(
         lines.append(json.dumps(entry, ensure_ascii=False))
     lines.append(
         json.dumps(
-            {"record": "summary", **metrics, "month": month, "n_rated": len(rated)}, ensure_ascii=False
+            {"record": "summary", **metrics, "month": month, "n_rated": len(rated), "rater": rater},
+            ensure_ascii=False,
         )
     )
     record.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -573,6 +582,7 @@ def cmd_score(ns: argparse.Namespace) -> int:
             record=Path(ns.record).expanduser() if ns.record else None,
             replace=ns.replace,
             include_notes=ns.include_notes,
+            rater=ns.rater,
         )
     except NoRatings as exc:
         print(str(exc), file=sys.stderr)
@@ -622,6 +632,11 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--record", help="record path (default evals/human/<month>.jsonl)")
     s.add_argument("--replace", action="store_true", help="overwrite an existing record")
     s.add_argument("--include-notes", action="store_true", help="include the free-text notes in the record")
+    s.add_argument(
+        "--rater",
+        default="owner",
+        help="who rated (default owner); name the model when a model rated, e.g. codex:gpt-6.3-astra",
+    )
     s.set_defaults(fn=cmd_score)
     ns = ap.parse_args(argv)
     return int(ns.fn(ns))

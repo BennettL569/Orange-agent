@@ -11,7 +11,8 @@ Each file holds:
   text (title, problem, hypothesis, method) ever goes into the record.
 * **one summary line** — `{"record": "summary", "precision_at_5", "precision_at_5_pass",
   "top5_worth_a_week", "n_top5", "n_top5_rated", "spearman_composite", "spearman_N", "mean_abs_N_diff",
-  "plants_caught", "plants_total", "month", "n_rated"}` (plus `"top_group_size"` when the top group has
+  "plants_caught", "plants_total", "month", "n_rated",
+  "rater"}` (plus `"top_group_size"` when the top group has
   fewer than 5 points).
 
 `precision_at_5` is the worth-a-week rate over Orange's top group fixed by `key.json` (all non-plant,
@@ -28,3 +29,7 @@ The rating packet itself (`packet.md`, `ratings.jsonl`, `key.json`) is written *
 repository (default `$ORANGE_HOME/evals/blind/<YYYY-MM>/`, directory `0700`, files `0600`): it holds
 unpublished research ideas. `key.json` reveals the blind ids and stays private. These records are
 committed; the packets are not.
+
+`rater` says who rated: `owner` (default), or what `score --rater` was given. Ratings made by a model carry its
+name (for example `codex:gpt-6.3-astra`): they are a stand-in the owner asked for, not a human review, and must
+not be reported as one.

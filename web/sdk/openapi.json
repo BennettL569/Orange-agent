@@ -2104,6 +2104,902 @@
         }
       }
     },
+    "/api/venues/profiles/{kind}/{slug}": {
+      "get": {
+        "tags": [
+          "venues"
+        ],
+        "summary": "Get Profile",
+        "description": "``{summary, profile, layer, layers, file, revision, shared_file, has_comments, expiry,\nunconfirmed_fields, stale_fields, usage}``; ``layer`` picks a replaced definition.",
+        "operationId": "get_profile_api_venues_profiles__kind___slug__get",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "venue",
+                "tier"
+              ],
+              "type": "string",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 80,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Workspace id (adds the project layer)",
+              "title": "Workspace"
+            },
+            "description": "Workspace id (adds the project layer)"
+          },
+          {
+            "name": "layer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "builtin",
+                    "user",
+                    "workspace"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Layer"
+            }
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Locale"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Profile Api Venues Profiles  Kind   Slug  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "venues"
+        ],
+        "summary": "Put Profile",
+        "description": "Create (no ``expected_revision``; 201) or update an own profile: the GET body plus ``changed``.",
+        "operationId": "put_profile_api_venues_profiles__kind___slug__put",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "venue",
+                "tier"
+              ],
+              "type": "string",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 80,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Locale"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveProfileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Put Profile Api Venues Profiles  Kind   Slug  Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "venues"
+        ],
+        "summary": "Delete Profile",
+        "description": "Delete an own profile: ``{deleted: {id, layer, file}, usage}``; in use and not ``force`` → 409\n``venues.profile_in_use`` with ``details.usage``.",
+        "operationId": "delete_profile_api_venues_profiles__kind___slug__delete",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "venue",
+                "tier"
+              ],
+              "type": "string",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 80,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "layer",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "user",
+                "workspace"
+              ],
+              "type": "string",
+              "title": "Layer"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Workspace id (adds the project layer)",
+              "title": "Workspace"
+            },
+            "description": "Workspace id (adds the project layer)"
+          },
+          {
+            "name": "force",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Force"
+            }
+          },
+          {
+            "name": "expected_revision",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Revision"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Delete Profile Api Venues Profiles  Kind   Slug  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/venues/profiles/{kind}/{slug}/export": {
+      "get": {
+        "tags": [
+          "venues"
+        ],
+        "summary": "Export Profile",
+        "description": "``{filename, yaml}`` of one profile.",
+        "operationId": "export_profile_api_venues_profiles__kind___slug__export_get",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "venue",
+                "tier"
+              ],
+              "type": "string",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 80,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Workspace id (adds the project layer)",
+              "title": "Workspace"
+            },
+            "description": "Workspace id (adds the project layer)"
+          },
+          {
+            "name": "layer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "builtin",
+                    "user",
+                    "workspace"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Layer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Export Profile Api Venues Profiles  Kind   Slug  Export Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/venues/profiles/check": {
+      "post": {
+        "tags": [
+          "venues"
+        ],
+        "summary": "Check Profile",
+        "description": "``{ok, errors, unconfirmed_fields, stale_fields}``; nothing is stored.",
+        "operationId": "check_profile_api_venues_profiles_check_post",
+        "parameters": [
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Locale"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckProfileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Check Profile Api Venues Profiles Check Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/venues/profiles/import": {
+      "post": {
+        "tags": [
+          "venues"
+        ],
+        "summary": "Import Profile",
+        "description": "Take in a profile somebody else wrote: the GET body plus ``dropped_statements``.",
+        "operationId": "import_profile_api_venues_profiles_import_post",
+        "parameters": [
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Locale"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportProfileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Import Profile Api Venues Profiles Import Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/venues/profiles/draft": {
+      "post": {
+        "tags": [
+          "venues"
+        ],
+        "summary": "Draft Profile",
+        "description": "``{profile, suggested_id, candidates}``; nothing is stored. ``openalex`` sends the typed name or\nISSN, then the public source id, to api.openalex.org.",
+        "operationId": "draft_profile_api_venues_profiles_draft_post",
+        "parameters": [
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Locale"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftProfileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Draft Profile Api Venues Profiles Draft Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/venues/profile-files/{layer}/{name}": {
+      "get": {
+        "tags": [
+          "venues"
+        ],
+        "summary": "Get Profile File",
+        "description": "``{yaml, revision, errors, usage}`` of one file of an own layer; ``usage`` is ``{id: usage}`` for\nthe ids it defines (empty for a file that cannot be read).",
+        "operationId": "get_profile_file_api_venues_profile_files__layer___name__get",
+        "parameters": [
+          {
+            "name": "layer",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "user",
+                "workspace"
+              ],
+              "type": "string",
+              "title": "Layer"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "title": "Name"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Workspace id (adds the project layer)",
+              "title": "Workspace"
+            },
+            "description": "Workspace id (adds the project layer)"
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Locale"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Profile File Api Venues Profile Files  Layer   Name  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "venues"
+        ],
+        "summary": "Put Profile File",
+        "description": "Save one file as text (comments kept): ``{yaml, revision, errors, changed, ids}``.",
+        "operationId": "put_profile_file_api_venues_profile_files__layer___name__put",
+        "parameters": [
+          {
+            "name": "layer",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "user",
+                "workspace"
+              ],
+              "type": "string",
+              "title": "Layer"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "title": "Name"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Workspace id (adds the project layer)",
+              "title": "Workspace"
+            },
+            "description": "Workspace id (adds the project layer)"
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Locale"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveFileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Put Profile File Api Venues Profile Files  Layer   Name  Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "venues"
+        ],
+        "summary": "Delete Profile File",
+        "description": "Delete one file of an own layer (broken files too): ``{deleted: {ids, layer, file}, usage}``.",
+        "operationId": "delete_profile_file_api_venues_profile_files__layer___name__delete",
+        "parameters": [
+          {
+            "name": "layer",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "user",
+                "workspace"
+              ],
+              "type": "string",
+              "title": "Layer"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "title": "Name"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Workspace id (adds the project layer)",
+              "title": "Workspace"
+            },
+            "description": "Workspace id (adds the project layer)"
+          },
+          {
+            "name": "force",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Force"
+            }
+          },
+          {
+            "name": "expected_revision",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Revision"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Delete Profile File Api Venues Profile Files  Layer   Name  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{ws}/budget": {
       "get": {
         "tags": [
@@ -5225,13 +6121,152 @@
         }
       }
     },
+    "/api/workspaces/{ws}/papers/{pid}/cite-support": {
+      "get": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Get Cite Support",
+        "description": "Current citation-support report, Markdown, fresh item ids and call estimate (read-only).",
+        "operationId": "get_cite_support_api_workspaces__ws__papers__pid__cite_support_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          },
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Estimate as if ignoring cached verdicts of earlier runs",
+              "default": false,
+              "title": "Refresh"
+            },
+            "description": "Estimate as if ignoring cached verdicts of earlier runs"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Cite Support Api Workspaces  Ws  Papers  Pid  Cite Support Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Start Cite Support",
+        "description": "Start the citation-support check job of the paper (see the module docstring).",
+        "operationId": "start_cite_support_api_workspaces__ws__papers__pid__cite_support_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CiteSupportRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Start Cite Support Api Workspaces  Ws  Papers  Pid  Cite Support Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{ws}/papers/{pid}/review": {
       "post": {
         "tags": [
           "papers"
         ],
         "summary": "Start Review",
-        "description": "Start the review job of the paper (see the module docstring).",
+        "description": "Start the review job of the paper (see the module docstring). With the review panel (``panel``, or\npaper.toml ``[review] panel``), an incomplete configuration is refused (422) before a job exists.",
         "operationId": "start_review_api_workspaces__ws__papers__pid__review_post",
         "parameters": [
           {
@@ -6151,6 +7186,174 @@
         }
       }
     },
+    "/api/workspaces/{ws}/references:import-preview": {
+      "post": {
+        "tags": [
+          "references"
+        ],
+        "summary": "Preview Reference Import",
+        "operationId": "preview_reference_import_api_workspaces__ws__references_import_preview_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportPreviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Preview Reference Import Api Workspaces  Ws  References Import Preview Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/references:import": {
+      "post": {
+        "tags": [
+          "references"
+        ],
+        "summary": "Import References",
+        "operationId": "import_references_api_workspaces__ws__references_import_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportReferencesRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Import References Api Workspaces  Ws  References Import Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/references:verify": {
+      "post": {
+        "tags": [
+          "references"
+        ],
+        "summary": "Verify References",
+        "operationId": "verify_references_api_workspaces__ws__references_verify_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyReferencesRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Verify References Api Workspaces  Ws  References Verify Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{ws}/references:check-retractions": {
       "post": {
         "tags": [
@@ -6876,7 +8079,7 @@
           "providers"
         ],
         "summary": "Edit Provider",
-        "description": "Edit configured providers. Null resets optional fields. The price map is replaced in full.",
+        "description": "Edit configured providers. Null resets optional fields.\n\nThe ``model_prices`` map replaces the set of priced models (``null`` clears all). For a model\nalready present in ``model_prices``, omitting ``cache_read``, ``cache_write`` or ``currency``\nkeeps the stored value; pass ``null`` for ``cache_read`` / ``cache_write`` to clear it, or omit\nthe model id to clear its entire price entry.",
         "operationId": "edit_provider_api_providers__provider_id__patch",
         "parameters": [
           {
@@ -11565,6 +12768,36 @@
         ],
         "title": "ChartRequest"
       },
+      "CheckProfileRequest": {
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile"
+          },
+          "yaml": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1048576
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yaml"
+          }
+        },
+        "type": "object",
+        "title": "CheckProfileRequest"
+      },
       "CheckRetractionsRequest": {
         "properties": {
           "citekeys": {
@@ -11618,6 +12851,57 @@
         },
         "type": "object",
         "title": "CiteCheckRequest"
+      },
+      "CiteSupportRequest": {
+        "properties": {
+          "budget": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget",
+            "description": "Job budget (display currency)"
+          },
+          "models": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ]
+                },
+                "type": "object",
+                "maxProperties": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models",
+            "description": "Task-level model routing (plan §5.7): role -> \"provider:model\", a panel role (judge, review_panel) -> a list of models; this job only, on top of the project / app routing"
+          },
+          "refresh": {
+            "type": "boolean",
+            "title": "Refresh",
+            "description": "Ignore cached verdicts of earlier runs and re-check every checkable pair",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "CiteSupportRequest"
       },
       "CodeResponse": {
         "properties": {
@@ -11894,6 +13178,150 @@
         },
         "type": "object",
         "title": "DownloadRequest"
+      },
+      "DraftProfileRequest": {
+        "properties": {
+          "from": {
+            "type": "string",
+            "enum": [
+              "blank",
+              "copy",
+              "openalex"
+            ],
+            "title": "From"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "venue",
+              "tier"
+            ],
+            "title": "Kind",
+            "default": "venue"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Name",
+            "default": ""
+          },
+          "venue_type": {
+            "type": "string",
+            "enum": [
+              "conference",
+              "journal"
+            ],
+            "title": "Venue Type",
+            "default": "journal"
+          },
+          "discipline": {
+            "type": "string",
+            "enum": [
+              "cs",
+              "engineering",
+              "science",
+              "general"
+            ],
+            "title": "Discipline",
+            "default": "general"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id",
+            "description": "Profile to copy"
+          },
+          "source_layer": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "builtin",
+                  "user",
+                  "workspace"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Layer",
+            "description": "Copy this layer's definition"
+          },
+          "new_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New Id"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Query",
+            "description": "ISSN or venue name"
+          },
+          "openalex_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Openalex Id"
+          },
+          "like": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Like",
+            "description": "Tier profile to take estimates from"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace"
+          }
+        },
+        "type": "object",
+        "required": [
+          "from"
+        ],
+        "title": "DraftProfileRequest"
       },
       "EditProviderRequest": {
         "properties": {
@@ -12405,6 +13833,109 @@
         "type": "object",
         "title": "ImportPointsRequest"
       },
+      "ImportPreviewRequest": {
+        "properties": {
+          "content_base64": {
+            "type": "string",
+            "maxLength": 16777216,
+            "title": "Content Base64"
+          }
+        },
+        "type": "object",
+        "required": [
+          "content_base64"
+        ],
+        "title": "ImportPreviewRequest"
+      },
+      "ImportProfileRequest": {
+        "properties": {
+          "yaml": {
+            "type": "string",
+            "maxLength": 1048576,
+            "minLength": 1,
+            "title": "Yaml"
+          },
+          "layer": {
+            "type": "string",
+            "enum": [
+              "user",
+              "workspace"
+            ],
+            "title": "Layer"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id",
+            "description": "Import under this id"
+          },
+          "replace": {
+            "type": "boolean",
+            "title": "Replace",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "yaml",
+          "layer"
+        ],
+        "title": "ImportProfileRequest"
+      },
+      "ImportReferencesRequest": {
+        "properties": {
+          "content_base64": {
+            "type": "string",
+            "maxLength": 16777216,
+            "title": "Content Base64"
+          },
+          "sha256": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Sha256"
+          },
+          "entries": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array",
+                "maxItems": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entries"
+          }
+        },
+        "type": "object",
+        "required": [
+          "content_base64",
+          "sha256"
+        ],
+        "title": "ImportReferencesRequest"
+      },
       "ImportRunRequest": {
         "properties": {
           "path": {
@@ -12664,7 +14195,7 @@
               }
             ],
             "title": "Cache Read",
-            "description": "Cache read price, defaults to the input price."
+            "description": "Cached input (cache read) price; defaults to the input price."
           },
           "cache_write": {
             "anyOf": [
@@ -13634,6 +15165,18 @@
       },
       "ReviewRequest": {
         "properties": {
+          "panel": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Panel",
+            "description": "Review with the panel and area chair (default paper.toml [review] panel)"
+          },
           "rounds": {
             "anyOf": [
               {
@@ -13709,7 +15252,7 @@
               }
             ],
             "title": "Models",
-            "description": "Task-level model routing (plan §5.7): role -> \"provider:model\", the judge panel -> a list of models; this job only, on top of the project / app routing"
+            "description": "Task-level model routing (plan §5.7): role -> \"provider:model\", a panel role (judge, review_panel) -> a list of models; this job only, on top of the project / app routing"
           }
         },
         "type": "object",
@@ -13957,6 +15500,87 @@
         "title": "SaveBackendRequest",
         "description": "No password / key field on purpose: unknown fields (``password`` …) are refused (422)."
       },
+      "SaveFileRequest": {
+        "properties": {
+          "yaml": {
+            "type": "string",
+            "maxLength": 1048576,
+            "title": "Yaml"
+          },
+          "expected_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Revision"
+          },
+          "replace": {
+            "type": "boolean",
+            "title": "Replace",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "yaml"
+        ],
+        "title": "SaveFileRequest"
+      },
+      "SaveProfileRequest": {
+        "properties": {
+          "layer": {
+            "type": "string",
+            "enum": [
+              "user",
+              "workspace"
+            ],
+            "title": "Layer"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace"
+          },
+          "profile": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Profile"
+          },
+          "expected_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Revision",
+            "description": "Revision the edit is based on; none: create"
+          },
+          "replace": {
+            "type": "boolean",
+            "title": "Replace",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "layer",
+          "profile"
+        ],
+        "title": "SaveProfileRequest"
+      },
       "ScanRequest": {
         "properties": {
           "models": {
@@ -14116,7 +15740,7 @@
           "kind": {
             "type": "string",
             "title": "Kind",
-            "description": "explore | verify | scan | analyze | write | review | rescore | draft | assess"
+            "description": "explore | verify | scan | analyze | write | review | cite_support | rescore | draft | assess"
           },
           "params": {
             "additionalProperties": true,
@@ -14397,6 +16021,26 @@
         ],
         "title": "ValidationError"
       },
+      "VerifyReferencesRequest": {
+        "properties": {
+          "citekeys": {
+            "items": {
+              "type": "string",
+              "maxLength": 200,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Citekeys"
+          }
+        },
+        "type": "object",
+        "required": [
+          "citekeys"
+        ],
+        "title": "VerifyReferencesRequest"
+      },
       "VersionInfo": {
         "properties": {
           "name": {
@@ -14542,7 +16186,7 @@
               }
             ],
             "title": "Models",
-            "description": "Task-level model routing (plan §5.7): role -> \"provider:model\", the judge panel -> a list of models; this job only, on top of the project / app routing"
+            "description": "Task-level model routing (plan §5.7): role -> \"provider:model\", a panel role (judge, review_panel) -> a list of models; this job only, on top of the project / app routing"
           }
         },
         "type": "object",

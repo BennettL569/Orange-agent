@@ -13,6 +13,11 @@ Events
     :func:`set_targets` (which also writes ``[venues]`` of ``orange.toml``; the config file stays the
     authority for the current targets, this event is the audit trail + revision counter).
 
+``venue.profile_changed``  subject=profile id
+    data = ``{"layer", "action": "created"|"updated"|"imported"|"deleted", "profile_version",
+    "previous_version", "digest", "file"}`` — one of the user's own profiles was written or deleted
+    from this workspace (audit only: the files are the authority).
+
 Slice state (``ws.state.venues``)::
 
     {"imports": {"<system>-<edition>": {...data, "imported_at": ts, "seq": n}},
@@ -25,23 +30,26 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from orange_core.clock import format_ts
+from orange_core.clock import format_ts, utcnow
 from orange_core.errors import ConflictError, ValidationFailed
 from orange_core.events import Actor, EntityRow, Event, NewEvent, register_slice
 from orange_core.venues.importers import ImportResult, edition_slug
 
 __all__ = [
     "IMPORTED",
+    "PROFILE_CHANGED",
     "SLICE",
     "TARGETS_CHANGED",
     "initial_state",
     "record_import",
+    "record_profile_change",
     "set_targets",
 ]
 
 SLICE = "venues"
 IMPORTED = "venue.imported"
 TARGETS_CHANGED = "venue.targets_changed"
+PROFILE_CHANGED = "venue.profile_changed"
 
 
 def initial_state() -> dict[str, Any]:
@@ -72,6 +80,10 @@ def _on_targets_changed(state: dict[str, Any], event: Event) -> None:
     state["targets_changed_at"] = format_ts(event.ts)
 
 
+def _on_profile_changed(state: dict[str, Any], event: Event) -> None:
+    """Audit only: the profile files are the authority."""
+
+
 def _entity_rows(state: dict[str, Any]) -> Iterable[EntityRow]:
     for key, data in state["imports"].items():
         yield EntityRow(
@@ -93,7 +105,11 @@ def _entity_rows(state: dict[str, Any]) -> Iterable[EntityRow]:
 register_slice(
     SLICE,
     initial=initial_state,
-    reducers={IMPORTED: _on_imported, TARGETS_CHANGED: _on_targets_changed},
+    reducers={
+        IMPORTED: _on_imported,
+        TARGETS_CHANGED: _on_targets_changed,
+        PROFILE_CHANGED: _on_profile_changed,
+    },
     entity_rows=_entity_rows,
 )
 
@@ -123,6 +139,39 @@ def record_import(ws: Any, result: ImportResult, *, actor: Actor | None = None) 
             subject=key,
             data=data,
             idem=f"venue.imported:{key}:{data['retrieved_at']}",
+        )
+    )
+    return events[0]
+
+
+def record_profile_change(
+    ws: Any,
+    ref: str,
+    *,
+    layer: str,
+    action: str,
+    profile_version: str | None = None,
+    previous_version: str | None = None,
+    digest: str | None = None,
+    file: str = "",
+    actor: Actor | None = None,
+) -> Event:
+    """Commit ``venue.profile_changed`` in workspace ``ws`` (where the change was made from)."""
+    stamp = format_ts(utcnow())
+    events = ws.commit(
+        NewEvent(
+            type=PROFILE_CHANGED,
+            actor=actor or Actor.user(),
+            subject=ref,
+            data={
+                "layer": layer,
+                "action": action,
+                "profile_version": profile_version,
+                "previous_version": previous_version,
+                "digest": digest,
+                "file": file,
+            },
+            idem=f"venue.profile_changed:{ref}:{layer}:{action}:{digest}:{stamp}",
         )
     )
     return events[0]

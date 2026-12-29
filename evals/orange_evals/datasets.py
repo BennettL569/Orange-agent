@@ -28,6 +28,7 @@ __all__ = [
     "SET_NAMES",
     "AskItem",
     "CitationItem",
+    "CiteSupportItem",
     "ClaimedReference",
     "Dataset",
     "DatasetError",
@@ -320,6 +321,26 @@ class VenueTierItem(_Item):
         return self
 
 
+class CiteSupportItem(_Item):
+    """``cite-support`` (baseline only): a constructed citing sentence paired with constructed
+    local source text (full text, abstract, or neither). Says nothing about quality on real papers."""
+
+    lang: Literal["en", "zh-CN"]
+    label: Literal["supported", "partly_supported", "contradicted", "not_found", "cannot_check"]
+    sentence: str = Field(min_length=2)
+    context: str = ""
+    fulltext: str | None = Field(default=None, min_length=1)
+    abstract: str | None = Field(default=None, min_length=1)
+    constructed: Literal[True]
+
+    @model_validator(mode="after")
+    def _cannot_check_matches_texts(self) -> CiteSupportItem:
+        both_missing = self.fulltext is None and self.abstract is None
+        if (self.label == "cannot_check") != both_missing:
+            raise ValueError("label 'cannot_check' is valid if and only if both fulltext and abstract are missing")
+        return self
+
+
 _ITEM_MODELS: dict[str, type[_Item]] = {
     "citation-fake": CitationItem,
     "novelty-prior": NoveltyPriorItem,
@@ -329,6 +350,7 @@ _ITEM_MODELS: dict[str, type[_Item]] = {
     "provenance": ProvenanceItem,
     "provenance-review": ProvenanceReviewItem,
     "venue-tier": VenueTierItem,
+    "cite-support": CiteSupportItem,
 }
 SET_NAMES: tuple[str, ...] = tuple(_ITEM_MODELS)
 

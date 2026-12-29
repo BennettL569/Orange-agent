@@ -143,11 +143,73 @@ def test_no_abstracts_in_gold_sets() -> None:
     for name in SET_NAMES:
         if not dataset_path(name).is_file():
             continue  # venue-tier is not built yet (its synthetic fixture is checked below)
+        if name == "cite-support":
+            # cite-support carries only constructed synthetic abstracts, never copied from real papers
+            ds = load_set(name)
+            assert all(it.constructed is True for it in ds)
+            continue
         for line in load_set(name).path.read_text(encoding="utf-8").splitlines():
             assert '"abstract"' not in line
     fixture = Path(__file__).parent / "fixtures" / "venue-tier" / "venue-tier.v0.jsonl"
     for line in fixture.read_text(encoding="utf-8").splitlines():
         assert '"abstract"' not in line
+
+
+def test_cite_support_composition_and_validation(tmp_path: Path) -> None:
+    ds = load_set("cite-support")
+    assert len(ds) >= 20
+    assert all(it.constructed is True for it in ds)
+    assert {it.label for it in ds} == {
+        "supported",
+        "partly_supported",
+        "contradicted",
+        "not_found",
+        "cannot_check",
+    }
+    assert {it.lang for it in ds} == {"en", "zh-CN"}
+    assert any(it.fulltext is not None for it in ds)
+    assert any(it.abstract is not None and it.fulltext is None for it in ds)
+    # Cross-language items (English sentence with Chinese text or vice versa) and prompt injection
+    def has_cjk(s: str) -> bool:
+        return any("\u4e00" <= ch <= "\u9fff" for ch in s)
+
+    assert any(
+        has_cjk(it.sentence) != has_cjk(it.fulltext or it.abstract or "")
+        for it in ds
+        if it.fulltext or it.abstract
+    )
+    assert any("</passages>" in (it.fulltext or "") for it in ds)
+    assert "constructed" in ds.header.description.lower()
+    assert "real papers" in ds.header.description.lower()
+
+    # Validator: constructed must be True; cannot_check iff both texts are missing
+    hdr = {
+        "record": "header",
+        "set": "cite-support",
+        "version": "v0",
+        "created": "2026-12-29",
+        "sources": ["constructed"],
+        "license": "CC0-1.0",
+    }
+    bad_constructed = {
+        "record": "item",
+        "id": "cs-bad-1",
+        "lang": "en",
+        "label": "cannot_check",
+        "sentence": "A sentence [@a].",
+        "context": "",
+        "fulltext": None,
+        "abstract": None,
+        "constructed": False,
+    }
+    with pytest.raises(DatasetError):
+        load_dataset(_write(tmp_path, [hdr, bad_constructed]))
+    bad_cc_with_text = {**bad_constructed, "constructed": True, "abstract": "Some text."}
+    with pytest.raises(DatasetError, match="cannot_check"):
+        load_dataset(_write(tmp_path, [hdr, bad_cc_with_text]))
+    bad_supported_no_text = {**bad_constructed, "constructed": True, "label": "supported"}
+    with pytest.raises(DatasetError, match="cannot_check"):
+        load_dataset(_write(tmp_path, [hdr, bad_supported_no_text]))
 
 
 # --- loader errors ------------------------------------------------------------------------

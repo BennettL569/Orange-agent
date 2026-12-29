@@ -141,3 +141,39 @@ def test_read_only_cite_check_lints_without_writing(workspace: Workspace, paper_
     assert report.bib_keys == [paper_ws["good"]]
     assert report.bib_written is False
     assert not (folder / "library.bib").exists()
+
+
+def test_imported_entry_is_unverified_until_confirmed(workspace: Workspace) -> None:
+    from orange_core.events import Actor
+    from orange_core.references.service import ReferenceService
+
+    ris = (
+        "TY  - JOUR\n"
+        "TI  - 构造样例：中文无DOI论文\n"
+        "AU  - 张三\n"
+        "T2  - 构造样例学报\n"
+        "PY  - 2024\n"
+        "ER  -\n"
+    ).encode()
+    refs = ReferenceService(workspace)
+    imp = refs.import_entries(ris, sha256=refs.import_preview(ris)["sha256"], entries=None, actor=Actor.user())
+    ck = imp["items"][0]["citekey"]
+
+    svc = PaperService(workspace)
+    paper = svc.create(title="Constructed paper")
+    folder = workspace.root / paper.dir
+    (folder / "sections/introduction.tex").write_text(
+        f"\\section{{Introduction}}\nSee [@{ck}].\n", encoding="utf-8"
+    )
+    report = svc.cite_check(paper.id)
+    assert [(f.code, f.citekey) for f in report.findings if f.severity == "error"] == [
+        ("unverified_citekey", ck)
+    ]
+    assert report.bib_keys == []
+    assert ck not in (folder / "library.bib").read_text(encoding="utf-8")
+
+    # Manual confirmation makes the Chinese work without a DOI citable
+    refs.confirm(ck, note="Verified original CNKI PDF copy", actor=Actor.user())
+    report2 = svc.cite_check(paper.id)
+    assert report2.ok and report2.bib_keys == [ck]
+    assert f"{{{ck}," in (folder / "library.bib").read_text(encoding="utf-8")

@@ -68,10 +68,14 @@ def import_cmd(
 ) -> None:
     from orange_core.archive import DEFAULT_MAX_BYTES, import_workspace
 
+    from orange_cli.export import project_profiles
+
     state = get_state(ctx)
     limit = parse_size(max_size) if max_size else DEFAULT_MAX_BYTES
     result = import_workspace(archive, dest, new_id=new_id, max_bytes=limit, git=not no_git)
     payload = result.as_json()
+    missing = project_profiles(result.path, missing=True)
+    payload["missing_venue_profiles"] = missing
 
     def show() -> None:
         state.text(
@@ -85,6 +89,10 @@ def import_cmd(
             style="green",
         )
         state.text(msg("cli.import.id", id=result.workspace_id))
+        if missing is None:
+            state.text(msg("cli.export.venue_profiles_unchecked"), style="yellow")
+        elif missing:
+            state.text(msg("cli.import.venue_profiles", ids=", ".join(missing)), style="yellow")
         if result.from_workspace_id:
             state.text(msg(f"cli.import.new_id.{result.id_reason or 'requested'}"), style="yellow")
         if result.migrated_from is not None:
@@ -363,12 +371,20 @@ def _reason_text(reasons: list[dict[str, Any]], subject: str) -> str:
     parts = []
     for reason in reasons:
         kind = str(reason.get("kind") or "other")
+        raw = str(reason.get("value") or "")
+        value = raw
+        if kind == "job" and raw:
+            value = label(f"cli.job.state.{raw}", label(f"jobs.state.{raw}", raw))
+        elif kind == "paper_status" and raw:
+            value = label(f"papers.status.{raw}", raw)
+        elif kind == "run_marked" and raw and raw != "none":
+            value = label(f"compute.mark.{raw}", raw)
         parts.append(
             label(
                 f"cli.history.reason.{kind}",
-                str(reason.get("value") or reason.get("subject") or kind),
+                value or str(reason.get("subject") or kind),
                 subject=str(reason.get("subject") or ""),
-                value=str(reason.get("value") or ""),
+                value=value,
             )
         )
     return "; ".join(parts)

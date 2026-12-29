@@ -30,8 +30,10 @@ from orange_core.config import changed_keys
 
 if TYPE_CHECKING:  # pragma: no cover
     from orange_core.config import ProjectConfig
+    from orange_core.shared_types import VenueVerdict
+    from orange_core.venues.loader import VenueRegistry
 
-__all__ = ["STALE_CONFIG_KEYS", "STALE_CONFIG_PREFIXES", "stale_reasons_for_config"]
+__all__ = ["STALE_CONFIG_KEYS", "STALE_CONFIG_PREFIXES", "profile_outdated", "stale_reasons_for_config"]
 
 #: Exact dotted keys of ``orange.toml`` whose change flags points ``config_changed``.
 STALE_CONFIG_KEYS: frozenset[str] = frozenset(
@@ -55,3 +57,40 @@ def stale_reasons_for_config(old: ProjectConfig, new: ProjectConfig) -> list[str
     if any(k in STALE_CONFIG_KEYS or k.startswith(STALE_CONFIG_PREFIXES) for k in keys):
         reasons.append("config_changed")
     return reasons
+
+
+def profile_outdated(verdict: VenueVerdict, registry: VenueRegistry) -> bool:
+    """Whether ``verdict`` was made against something else than the profile its target resolves to now.
+    Only own profiles count: a new Orange release does not outdate the verdicts of built-in ones.
+
+    * no profile any more: ``False`` (the verdict stays readable);
+    * a lower layer applies than the verdict's and a file of the verdict's layer is unreadable: ``False``
+      (the broken file may be the one; judged again when it is readable or gone);
+    * an own profile gone (built-in applies) or a built-in one replaced: ``True``;
+    * both own: the content differs, wherever the file is (verdicts without a layer, made before this
+      was kept, compare by version)."""
+    from orange_core.venues.errors import VenueNotFound
+    from orange_core.venues.loader import LAYERS, OWN_LAYERS
+    from orange_core.venues.own import profile_digest
+
+    registry.load()
+    try:
+        entry = registry.entry(verdict.target_id)
+    except VenueNotFound:
+        return False
+    made, now = verdict.profile_layer, entry.layer
+    if made not in OWN_LAYERS and now not in OWN_LAYERS:
+        return False
+    if (
+        made is not None
+        and LAYERS.index(now) < LAYERS.index(made)
+        and any(b.layer == made for b in registry.broken)
+    ):
+        return False
+    if now == "builtin":
+        return made in OWN_LAYERS
+    if made == "builtin":
+        return True
+    if made is None:
+        return verdict.profile_version != entry.profile.profile_version
+    return verdict.profile_digest != profile_digest(entry.profile)

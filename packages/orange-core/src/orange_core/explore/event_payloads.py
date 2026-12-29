@@ -256,6 +256,8 @@ class JobProgressSnapshot(BaseModel):
     paper_id: str | None = None
     sections_total: int = 0
     sections_done: int = 0
+    pairs_total: int = 0
+    pairs_done: int = 0
     review_round: int | None = None
     open_blockers: int = 0
     verify_mode: Literal["auto", "manual"] | None = None
@@ -338,9 +340,9 @@ class ReportGeneratedData(BaseModel):
     job_id: str
     points: int = 0
     kind: str = "explore"
-    """``explore`` / ``write`` / ``review``."""
+    """``explore`` / ``write`` / ``review`` / ``cite_support``."""
     paper_id: str | None = None
-    """Only writing / review reports carry it."""
+    """Only writing / review / cite_support reports carry it."""
 
 
 def register_payloads() -> None:

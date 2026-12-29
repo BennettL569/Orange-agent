@@ -1,8 +1,8 @@
 """``orange paper …``: writing packages (``pack``, plan M1a node 2) and paper projects (``new``,
 ``list``, ``show``, ``values``, ``lint-numbers``, ``cite-check``, ``build``, ``export-word``, ``mark``;
-``docs/dev/WRITING.md``), the writing job (``write``, ``progress``, ``outline``, ``refs`` …) and the review
-stage (``review``, ``reviews``, ``accept-review``, ``review-external``; part 3). Everything goes through
-the HTTP SDK; the server does the work.
+``docs/dev/WRITING.md``), the writing job (``write``, ``progress``, ``outline``, ``refs`` …), the review
+stage (``review``, ``reviews``, ``accept-review``, ``review-external``; part 3) and the citation support
+check (``cite-support``; part 5). Everything goes through the HTTP SDK; the server does the work.
 ``orange lint-numbers <paper>`` is the same as ``orange paper lint-numbers`` (plan §5.10).
 
 Exit codes: ``lint-numbers`` 1 when a number does not come from the ledger, ``cite-check`` 1 when a
@@ -182,7 +182,8 @@ def _issue_text(item: dict[str, Any]) -> str:
 
 def _gate_text(gate: dict[str, Any]) -> str:
     name = render.s(gate.get("gate"))
-    return label(f"papers.gate.{name}", name, count=int(gate.get("count") or 0))
+    return label(f"papers.gate.{name}", name, count=int(gate.get("count") or 0),
+                 items=", ".join(gate.get("items") or []))
 
 
 @paper_app.command("new", cls=LocalizedCommand)
@@ -322,8 +323,9 @@ def paper_show(ctx: typer.Context, paper: Annotated[str, typer.Argument()]) -> N
             )
         if data.get("status") == "outline_pending":
             state.text(msg("cli.paper.outline.confirm_now", paper=render.s(data.get("id"))), style="yellow")
-        if failing:  # marked submittable, but the sources changed since
-            state.text(msg("cli.paper.show.failing_gates", id=render.s(data.get("id"))), style="yellow")
+        if failing:
+            key = "cli.paper.show.failing_gates" if data.get("status") == "submittable" else "cli.paper.gates.title"
+            state.text(msg(key, id=render.s(data.get("id"))), style="yellow")
             for gate in failing:
                 state.text("· " + _gate_text(gate), style="yellow")
         if isinstance(data.get("toml_error"), dict):
@@ -664,10 +666,17 @@ def paper_mark(
 # ============================================================================================
 
 
+_ACTIVE_JOB_STATES = frozenset({"pending", "running", "waiting_input", "paused", "orphaned"})
+
+
 def _latest_write_job(
-    state: CliState, pid: str, job: str | None, kinds: tuple[str, ...] = ("write", "review")
+    state: CliState,
+    pid: str,
+    job: str | None,
+    kinds: tuple[str, ...] = ("write", "review", "cite_support"),
 ) -> dict[str, Any]:
-    """The job ``job``, else the newest writing or review job of the paper."""
+    """The job ``job``, else the newest active (or else newest) writing, review or citation-support
+    job of the paper."""
     from orange_cli.commands.common import normalize_id
     from orange_cli.state import CliError
 
@@ -682,7 +691,9 @@ def _latest_write_job(
     ]
     if not jobs:
         raise CliError("cli.paper.write.no_job", "no writing job for this paper", details={"id": pid})
-    return max(jobs, key=lambda j: (str(j.get("created_at") or ""), str(j.get("id") or "")))
+    active = [j for j in jobs if j.get("state") in _ACTIVE_JOB_STATES]
+    pool = active or jobs
+    return max(pool, key=lambda j: (str(j.get("created_at") or ""), str(j.get("id") or "")))
 
 
 @paper_app.command("write", cls=LocalizedCommand)
@@ -926,6 +937,7 @@ def paper_review(
     budget: Annotated[float | None, typer.Option("--budget", min=0)] = None,
     follow: Annotated[bool, typer.Option("--follow", "-f")] = False,
     model: Annotated[list[str] | None, typer.Option("--model", "-m")] = None,
+    panel: Annotated[bool | None, typer.Option("--panel/--no-panel")] = None,
 ) -> None:
     """Start the pre-submission self-check of a paper: reviewers → revision → review again."""
     from orange_cli.commands.research import _currency, _follow, _resume_point
@@ -938,7 +950,7 @@ def paper_review(
     models = parse_model_options(model)
     job = state.ws_call(
         client.start_review, pid, rounds=rounds, revise=not no_revise, engine=engine.value, timeout_s=timeout,
-        budget=budget, models=models,
+        budget=budget, models=models, panel=panel,
     )  # fmt: skip
     if follow:
         if state.json_output:
@@ -967,6 +979,9 @@ def _review_gate_line(state: CliState, data: dict[str, Any], pid: str) -> None:
     if still:
         state.text(msg("cli.paper.reviews.open_blockers", count=len(still), items=", ".join(still), paper=pid),
                    style="yellow")  # fmt: skip
+        disputed = [i for i in still if i in (last.get("disputed") or [])]
+        if disputed:  # the review panel: the reviewers and the area chair do not agree; the user settles it
+            state.text(msg("cli.paper.reviews.disputed", items=", ".join(disputed), paper=pid), style="yellow")
     elif accepted:
         state.text(msg("cli.paper.reviews.accepted", items=", ".join(sorted(accepted))), style="dim")
 
@@ -1127,3 +1142,232 @@ def paper_review_external(
             state.text(msg("cli.paper.review_external.remote_used"), style="yellow")
 
     state.result(data, show)
+
+
+# ============================================================================================
+# citation support check (docs/dev/WRITING.md part 5)
+# ============================================================================================
+
+
+def _print_cite_support_estimate(state: CliState, pid: str, est: dict[str, Any]) -> None:
+    pairs = int(est.get("pairs") or 0)
+    calls = int(est.get("calls") or 0)
+    cached = int(est.get("cached") or 0)
+    skipped = int(est.get("skipped") or 0)
+    cannot_map = est.get("cannot_check") if isinstance(est.get("cannot_check"), dict) else {}
+    cannot_total = sum(int(v or 0) for v in cannot_map.values())
+    by_basis = est.get("by_basis") if isinstance(est.get("by_basis"), dict) else {}
+    state.text(
+        msg(
+            "cli.paper.cite_support.estimate",
+            paper=pid,
+            pairs=pairs,
+            calls=calls,
+            cached=cached,
+            cannot_check=cannot_total,
+            skipped=skipped,
+        )
+    )
+    ft = int(by_basis.get("fulltext") or 0)
+    ab = int(by_basis.get("abstract") or 0)
+    if ft or ab:
+        state.text(msg("cli.paper.cite_support.estimate_basis", fulltext=ft, abstract=ab), style="dim")
+    for reason, count in sorted(cannot_map.items()):
+        if int(count or 0) > 0:
+            state.text(
+                "· "
+                + msg(
+                    "cli.paper.cite_support.estimate_cannot_check",
+                    reason=label(f"papers.cite_support.reason.{reason}", render.s(reason)),
+                    count=int(count),
+                ),
+                style="dim",
+            )
+
+
+def _cite_support_verdict_style(verdict: str, weak_reason: str | None) -> str | None:
+    if verdict == "contradicted":
+        return "red"
+    if verdict == "not_found":
+        return "dim" if weak_reason else "yellow"
+    if verdict == "partly_supported":
+        return "yellow"
+    if verdict == "supported":
+        return "green"
+    return "dim"
+
+
+def _print_cite_support_report(
+    state: CliState,
+    pid: str,
+    report: dict[str, Any] | None,
+    fresh: set[str] | None,
+    source_error: dict[str, Any] | None = None,
+) -> None:
+    if source_error is not None:
+        state.text(msg("cli.paper.cite_support.source_unreadable_note"), style="yellow")
+        code = str(source_error.get("code") or "")
+        details = source_error.get("details") if isinstance(source_error.get("details"), dict) else {}
+        err_text = label(f"errors.{code}", str(source_error.get("message") or code), **details) if code else ""
+        if err_text:
+            state.text(err_text, style="dim")
+    if report is None:
+        state.text(msg("cli.paper.cite_support.none", paper=pid), style="yellow")
+        state.text(msg("cli.paper.cite_support.none_hint", paper=pid), style="dim")
+        return
+    state.text(msg("cli.paper.cite_support.show.title", paper=pid), style="bold")
+    state.text(msg("papers.cite_support.md.notice"), style="dim")
+    counts = report.get("counts") if isinstance(report.get("counts"), dict) else {}
+    state.text(
+        msg(
+            "papers.cite_support.md.summary",
+            pairs=int(report.get("pairs") or 0),
+            contradicted=int(counts.get("contradicted") or 0),
+            not_found=int(counts.get("not_found") or 0),
+            partly_supported=int(counts.get("partly_supported") or 0),
+            cannot_check=int(counts.get("cannot_check") or 0),
+            supported=int(counts.get("supported") or 0),
+        )
+    )
+    weak = int(report.get("weak") or 0)
+    lowered = int(report.get("lowered") or 0)
+    skipped = int(report.get("skipped") or 0)
+    if weak or lowered or skipped:
+        state.text(msg("papers.cite_support.md.details", weak=weak, lowered=lowered, skipped=skipped), style="dim")
+    rows = [i for i in report.get("items") or [] if isinstance(i, dict)]
+    if not rows:
+        state.text(msg("papers.cite_support.md.empty"), style="dim")
+        return
+    for item in rows:
+        iid = render.s(item.get("id"))
+        verdict = render.s(item.get("verdict"))
+        weak_reason = item.get("weak_reason") if isinstance(item.get("weak_reason"), str) else None
+        basis = item.get("basis") if isinstance(item.get("basis"), str) else None
+        where = _where(item)
+        basis_text = (
+            label(f"papers.cite_support.basis.{basis}", basis) if basis else msg("papers.cite_support.basis.none")
+        )
+        verdict_text = label(f"papers.cite_support.verdict.{verdict}", verdict)
+        stale = bool(item.get("key")) and fresh is not None and iid not in fresh  # no key or unreadable source: cannot compare
+        head_key = "cli.paper.cite_support.item_head_stale" if stale else "cli.paper.cite_support.item_head"
+        state.text(
+            msg(
+                head_key,
+                id=iid,
+                citekey=render.s(item.get("citekey")),
+                verdict=verdict_text,
+                where=where,
+                basis=basis_text,
+            ),
+            style=_cite_support_verdict_style(verdict, weak_reason),
+        )
+        state.text(f"  {msg('papers.cite_support.md.sentence')}: {render.s(item.get('sentence'))}")
+        raw_quote = item.get("quote")
+        quote = raw_quote.strip() if isinstance(raw_quote, str) else ""
+        if quote:
+            state.text(f"  > {quote}", style="dim")
+        raw_explanation = item.get("explanation")
+        explanation = raw_explanation.strip() if isinstance(raw_explanation, str) else ""
+        if explanation:
+            state.text(f"  {msg('papers.cite_support.md.explanation')}: {explanation}")
+        if weak_reason:
+            state.text(
+                f"  {msg('papers.cite_support.md.weak_note')}: "
+                f"{label(f'papers.cite_support.weak.{weak_reason}', weak_reason)}",
+                style="dim",
+            )
+        reason = item.get("reason") if isinstance(item.get("reason"), str) else None
+        if reason:
+            reason_text = label(f"papers.cite_support.reason.{reason}", reason)
+            proposed = item.get("proposed_verdict") if isinstance(item.get("proposed_verdict"), str) else None
+            if proposed:
+                proposed_text = label(f"papers.cite_support.verdict.{proposed}", proposed)
+                state.text(
+                    f"  {msg('papers.cite_support.md.lowered', reason=reason_text, proposed=proposed_text)}",
+                    style="dim",
+                )
+            else:
+                state.text(f"  {msg('papers.cite_support.md.reason')}: {reason_text}", style="dim")
+
+
+@paper_app.command("cite-support", cls=LocalizedCommand)
+@cli_command
+def paper_cite_support(
+    ctx: typer.Context,
+    paper: Annotated[str, typer.Argument()],
+    estimate: Annotated[bool, typer.Option("--estimate")] = False,
+    show: Annotated[bool, typer.Option("--show")] = False,
+    refresh: Annotated[bool, typer.Option("--refresh")] = False,
+    budget: Annotated[float | None, typer.Option("--budget", min=0)] = None,
+    model: Annotated[list[str] | None, typer.Option("--model", "-m")] = None,
+    follow: Annotated[bool, typer.Option("--follow", "-f")] = False,
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+) -> None:
+    """Check whether cited works' stored local texts support the sentences that cite them."""
+    from orange_cli.commands.common import is_interactive
+    from orange_cli.commands.research import _currency, _follow, _resume_point
+    from orange_cli.progress import JobView
+    from orange_cli.sdk import OrangeApiError
+    from orange_cli.state import CliError
+
+    state = get_state(ctx)
+    client = state.client()
+    pid = paper_id(paper)
+    if estimate and show:
+        raise CliError("cli.paper.cite_support.one_mode", "give either --estimate or --show")
+    if show:
+        data = state.ws_call(client.get_cite_support, pid)
+        report = data.get("report") if isinstance(data.get("report"), dict) else None
+        raw_fresh = data.get("fresh")
+        fresh = {str(i) for i in raw_fresh} if isinstance(raw_fresh, list) else None
+        source_error = data.get("source_error") if isinstance(data.get("source_error"), dict) else None
+        state.result(data, lambda: _print_cite_support_report(state, pid, report, fresh, source_error))
+        return
+    data = state.ws_call(client.get_cite_support, pid, refresh=refresh)
+    source_error = data.get("source_error") if isinstance(data.get("source_error"), dict) else None
+    if source_error is not None:
+        raise OrangeApiError(
+            str(source_error.get("code") or "papers.source_unreadable"),
+            str(source_error.get("message") or ""),
+            details=source_error.get("details") if isinstance(source_error.get("details"), dict) else {},
+            status=422,
+        )
+    est = data.get("estimate") if isinstance(data.get("estimate"), dict) else {}
+    if estimate:
+        state.result(est, lambda: _print_cite_support_estimate(state, pid, est))
+        return
+    calls = int(est.get("calls") or 0)
+    if not state.json_output:
+        _print_cite_support_estimate(state, pid, est)
+    if calls > 0 and not yes:
+        if state.json_output or not is_interactive():
+            raise CliError(
+                "cli.paper.cite_support.confirm_required",
+                "pass --yes to start without prompting",
+                details={"calls": calls},
+            )
+        if not typer.confirm(msg("cli.paper.cite_support.confirm", calls=calls), default=False):
+            state.note(msg("cli.paper.cite_support.aborted"))
+            raise typer.Exit(1)
+    since = _resume_point(state, client) if follow else None
+    models = parse_model_options(model)
+    job = state.ws_call(
+        client.start_cite_support, pid, budget=budget, models=models, refresh=refresh
+    )
+    if follow:
+        if state.json_output:
+            state.emit_json_line(job)
+        else:
+            state.text(
+                msg("cli.paper.cite_support.started", id=render.s(job.get("id")), paper=pid), style="green"
+            )
+        _follow(state, client, JobView.from_job(job, _currency(state)), since)
+        return
+
+    def show_started() -> None:
+        state.text(
+            msg("cli.paper.cite_support.started", id=render.s(job.get("id")), paper=pid), style="green"
+        )
+        state.text(msg("cli.paper.cite_support.hint", paper=pid), style="dim")
+
+    state.result(job, show_started)

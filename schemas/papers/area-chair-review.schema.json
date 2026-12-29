@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/papers/area-chair-review.schema.json",
+  "$comment": "Generated from orange_core.papers.review_schemas.AreaChairDraft by scripts/export_schemas.py (prompt version 1). Do not edit by hand.",
+  "$defs": {
+    "AreaChairGroup": {
+      "properties": {
+        "items": {
+          "description": "Ids of the reviewers' items about one problem (R1-1, R2-3 …)",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Items",
+          "type": "array"
+        },
+        "decision": {
+          "enum": [
+            "keep",
+            "set_aside"
+          ],
+          "title": "Decision",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "description": "Why it is set aside (required then)",
+          "maxLength": 800,
+          "title": "Reason",
+          "type": "string"
+        },
+        "agreement": {
+          "default": "",
+          "description": "Where the reviewers agree or disagree about it",
+          "maxLength": 800,
+          "title": "Agreement",
+          "type": "string"
+        }
+      },
+      "required": [
+        "items",
+        "decision"
+      ],
+      "title": "AreaChairGroup",
+      "type": "object"
+    }
+  },
+  "description": "What the area chair of the review panel returns: groups of item ids and short texts. It has no\nfield for an issue, a quote, evidence or a severity, so it can neither invent nor rewrite an item.",
+  "properties": {
+    "assessment": {
+      "description": "Your overall assessment, three to five sentences",
+      "maxLength": 1500,
+      "title": "Assessment",
+      "type": "string"
+    },
+    "groups": {
+      "items": {
+        "$ref": "#/$defs/AreaChairGroup"
+      },
+      "maxItems": 400,
+      "title": "Groups",
+      "type": "array"
+    }
+  },
+  "required": [
+    "assessment"
+  ],
+  "title": "Orange review panel: the area chair's output (strict JSON, prompt area_chair.merge)",
+  "type": "object"
+}

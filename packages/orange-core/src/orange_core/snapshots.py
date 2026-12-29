@@ -12,6 +12,9 @@ experiment code … are, see ``workspace.GITIGNORE_LINES``) after the moments wo
   change with them);
 * a paper was created, built successfully, or changed status (``paper.created``, ``paper.built``
   with ``ok``, ``paper.status_changed``: its sources and generated files are worth a restore point);
+* the venue targets changed (``config.changed`` with ``venues.targets``: the CLI, the web and a
+  hand edit of ``orange.toml``; also ``venue.targets_changed``), or a venue profile of the project
+  itself was saved or deleted (``venue.profile_changed``);
 * the reference library changed (``reference.added`` / ``confirmed`` / ``removed``, and a retraction
   re-check that changed a status: ``references/library.json`` is committed — fetched full texts in
   ``references/pdf`` / ``references/parsed`` are git-ignored);
@@ -25,7 +28,8 @@ re-entrant lock (:func:`snapshot_lock`); a rollback (:mod:`orange_core.history`)
 "before" snapshot to its final one, so a snapshot that was already queued cannot commit restored files
 together with the event log of before the rollback. Commits are authored by ``Orange <orange@localhost>`` with hooks
 and signing disabled, so a user's git setup cannot make them hang. ``auto_commit = false`` (read at
-each trigger) turns them off.
+each trigger) turns them off. A writer whose files follow its event (the venue-fit views after a
+change of the targets) keeps the queued snapshot back with :func:`hold_snapshots`.
 """
 
 from __future__ import annotations
@@ -44,7 +48,14 @@ if TYPE_CHECKING:  # pragma: no cover
     from orange_core.events import Event
     from orange_core.workspace import Workspace
 
-__all__ = ["SnapshotResult", "snapshot", "snapshot_lock", "snapshot_reason", "subscribe_snapshots"]
+__all__ = [
+    "SnapshotResult",
+    "hold_snapshots",
+    "snapshot",
+    "snapshot_lock",
+    "snapshot_reason",
+    "subscribe_snapshots",
+]
 
 log = logging.getLogger(__name__)
 
@@ -57,13 +68,19 @@ _GIT_TIMEOUT_S = 120
 
 _locks: dict[str, threading.RLock] = {}
 _locks_guard = threading.Lock()
+_holds: dict[str, int] = {}
+_holds_released = threading.Condition()
+
+
+def _key(root: Path) -> str:
+    try:
+        return str(Path(root).resolve())
+    except OSError:  # pragma: no cover - an unreadable path keeps its absolute spelling
+        return str(Path(root).absolute())
 
 
 def _lock_for(root: Path) -> threading.RLock:
-    try:
-        key = str(Path(root).resolve())
-    except OSError:  # pragma: no cover - an unreadable path keeps its absolute spelling
-        key = str(Path(root).absolute())
+    key = _key(root)
     with _locks_guard:
         lock = _locks.get(key)
         if lock is None:
@@ -81,6 +98,30 @@ def snapshot_lock(root: Path | str) -> Iterator[None]:
     keep it that way."""
     with _lock_for(Path(root)):
         yield
+
+
+@contextmanager
+def hold_snapshots(root: Path | str) -> Iterator[None]:
+    """Queued snapshots of the workspace at ``root`` are not taken before the block ends, so that the
+    files written after an event are part of its version. Not a lock: only the snapshot thread waits for
+    it, so it takes no part in the lock order of :func:`snapshot_lock`."""
+    key = _key(Path(root))
+    with _holds_released:
+        _holds[key] = _holds.get(key, 0) + 1
+    try:
+        yield
+    finally:
+        with _holds_released:
+            _holds[key] -= 1
+            if not _holds[key]:
+                del _holds[key]
+                _holds_released.notify_all()
+
+
+def _wait_released(root: Path) -> None:
+    key = _key(root)
+    with _holds_released:
+        _holds_released.wait_for(lambda: key not in _holds, timeout=_GIT_TIMEOUT_S)
 
 
 def _env() -> dict[str, str]:
@@ -161,6 +202,17 @@ _REFERENCE_SNAPSHOTS = {
 
 def snapshot_reason(events: Iterable[Event]) -> str | None:
     """Commit message for a batch of events, or ``None`` when nothing in it calls for a snapshot."""
+    reasons = _reasons(events)
+    return _message(reasons) if reasons else None
+
+
+def _message(reasons: list[str]) -> str:
+    unique = list(dict.fromkeys(reasons))
+    shown = ", ".join(unique[:5]) + (f" (+{len(unique) - 5} more)" if len(unique) > 5 else "")
+    return f"Orange snapshot: {shown}"
+
+
+def _reasons(events: Iterable[Event]) -> list[str]:
     reasons: list[str] = []
     for event in events:
         data = event.data or {}
@@ -186,13 +238,26 @@ def snapshot_reason(events: Iterable[Event]) -> str | None:
             data.get("newly_retracted") or data.get("unretracted")
         ):
             reasons.append("reference retraction status changed")
+        elif event.type == "reference.imported":
+            citekeys = data.get("citekeys")
+            if isinstance(citekeys, list) and citekeys:
+                reasons.append(f"{len(citekeys)} references imported")
+        elif event.type == "reference.verified":
+            verified = data.get("verified")
+            if isinstance(verified, list) and verified:
+                reasons.append(f"{len(verified)} references verified")
         elif event.type.startswith("dataset.") and event.subject:
             reasons.append(f"dataset {event.subject} {event.type.removeprefix('dataset.')}")
-    if not reasons:
-        return None
-    unique = list(dict.fromkeys(reasons))
-    shown = ", ".join(unique[:5]) + (f" (+{len(unique) - 5} more)" if len(unique) > 5 else "")
-    return f"Orange snapshot: {shown}"
+        elif event.type == "venue.profile_changed" and event.subject and data.get("layer") != "user":
+            action = str(data.get("action") or "updated")
+            reasons.append(f"venue profile {event.subject} {action}")
+        elif event.type == "venue.targets_changed":
+            reasons.append("venue targets changed")
+        elif event.type == "config.changed":
+            changed = data.get("changed")
+            if isinstance(changed, list) and "venues.targets" in changed:
+                reasons.append("venue targets changed")
+    return reasons
 
 
 def _auto_commit(ws: Workspace) -> bool:
@@ -207,27 +272,30 @@ def subscribe_snapshots(
 ) -> Callable[[], None]:
     """Take a snapshot (on a background thread) after every batch of events that calls for one (see
     the module docstring). Returns the unsubscribe function."""
-    pending: list[str] = []
+    pending: list[list[str]] = []
     guard = threading.Lock()
     worker: list[threading.Thread] = []
     root = Path(ws.root)
 
     def drain() -> None:
         while True:
+            _wait_released(root)
             with guard:
                 if not pending:
                     worker.clear()
                     return
-                message = pending[0] if len(pending) == 1 else f"Orange snapshot: {len(pending)} changes"
+                # batches folded into one snapshot keep their reasons, the earliest first
+                message = _message([reason for batch in pending for reason in batch])
                 pending.clear()
+            _wait_released(root)  # a hold that began meanwhile covers what was just taken
             run(root, message)
 
     def on_events(events: Iterable[Event]) -> None:
-        message = snapshot_reason(events)
-        if message is None or not _auto_commit(ws):
+        reasons = _reasons(events)
+        if not reasons or not _auto_commit(ws):
             return
         with guard:
-            pending.append(message)
+            pending.append(reasons)
             if worker:
                 return
             thread = threading.Thread(target=drain, name=f"orange-snapshot-{ws.id}", daemon=True)

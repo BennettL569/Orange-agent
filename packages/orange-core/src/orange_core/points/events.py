@@ -93,6 +93,7 @@ __all__ = [
     "UNPINNED",
     "UPDATED",
     "VENUE_ASSESSED",
+    "VERDICTS_OUTDATED",
     "PointsState",
     "project_point",
     "simulate",
@@ -122,6 +123,7 @@ AGED = "point.aged"
 SCORE_REVIEWED = "point.score_reviewed"
 EVIDENCE_RECORDED = "point.evidence_recorded"
 LITERATURE_CHECKED = "point.literature_checked"
+VERDICTS_OUTDATED = "point.verdicts_outdated"
 
 #: All ``point.*`` event types handled by the slice.
 EVENT_TYPES: tuple[str, ...] = (
@@ -141,6 +143,7 @@ EVENT_TYPES: tuple[str, ...] = (
     SCORE_REVIEWED,
     EVIDENCE_RECORDED,
     LITERATURE_CHECKED,
+    VERDICTS_OUTDATED,
 )
 
 
@@ -312,6 +315,7 @@ def _apply_evidence(point: ResearchPoint) -> None:
 def _outdate_verdicts(point: ResearchPoint) -> None:
     """The evidence changed: every stored verdict was made before it (cleared per target by a new one)."""
     point.outdated_verdicts = [v.target_id for v in point.venue_fit]
+    point.outdated_reasons = {}
 
 
 def _invalidate_evidence(point: ResearchPoint, reason: str) -> None:
@@ -499,6 +503,23 @@ def _on_venue_assessed(state: PointsState, event: Event) -> None:
     point.venue_fit = list(current.values())
     fresh = {verdict.target_id for verdict in new}
     point.outdated_verdicts = [target for target in point.outdated_verdicts if target not in fresh]
+    point.outdated_reasons = {k: v for k, v in point.outdated_reasons.items() if k not in fresh}
+    _bump(state, point, event)
+
+
+def _on_verdicts_outdated(state: PointsState, event: Event) -> None:
+    point = _target(state, event)
+    if point is None:
+        return
+    reason = str(event.data.get("reason") or "evidence")
+    known = {v.target_id for v in point.venue_fit}
+    added = [
+        t
+        for t in dict.fromkeys(str(x) for x in event.data.get("targets") or [])
+        if t in known and t not in point.outdated_verdicts
+    ]
+    point.outdated_verdicts = [*point.outdated_verdicts, *added]
+    point.outdated_reasons = {**point.outdated_reasons, **dict.fromkeys(added, reason)}
     _bump(state, point, event)
 
 
@@ -794,6 +815,7 @@ _REDUCERS = {
     TRANSITIONED: _on_transitioned,
     SCORED: _on_scored,
     VENUE_ASSESSED: _on_venue_assessed,
+    VERDICTS_OUTDATED: _on_verdicts_outdated,
     FLAGGED: _on_flagged,
     PINNED: _on_pinned,
     UNPINNED: _on_pinned,

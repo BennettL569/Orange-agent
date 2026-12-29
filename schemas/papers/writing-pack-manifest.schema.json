@@ -293,6 +293,23 @@
           },
           "title": "Outdated",
           "type": "array"
+        },
+        "layer": {
+          "default": "builtin",
+          "enum": [
+            "builtin",
+            "user",
+            "workspace"
+          ],
+          "title": "Layer",
+          "type": "string"
+        },
+        "unconfirmed": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Unconfirmed",
+          "type": "array"
         }
       },
       "required": [

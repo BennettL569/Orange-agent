@@ -315,6 +315,54 @@
             }
           ],
           "default": null
+        },
+        "profile_layer": {
+          "anyOf": [
+            {
+              "enum": [
+                "builtin",
+                "user",
+                "workspace"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Profile Layer"
+        },
+        "profile_digest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Profile Digest"
+        },
+        "profile_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Profile Name"
+        },
+        "unconfirmed_fields": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Unconfirmed Fields",
+          "type": "array"
         }
       },
       "required": [

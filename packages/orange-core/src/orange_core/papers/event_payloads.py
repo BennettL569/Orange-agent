@@ -16,7 +16,9 @@ __all__ = [
     "PaperAiUseRecordedData",
     "PaperBuiltData",
     "PaperCiteCheckedData",
+    "PaperCiteSupportCheckedData",
     "PaperCreatedData",
+    "PaperDisclosureData",
     "PaperLintedData",
     "PaperOutlineConfirmedData",
     "PaperOutlineProposedData",
@@ -24,6 +26,7 @@ __all__ = [
     "PaperReferenceDismissedData",
     "PaperReferencesProposedData",
     "PaperReviewAcceptedData",
+    "PaperReviewSettingsData",
     "PaperReviewStartedData",
     "PaperReviewedData",
     "PaperSectionWrittenData",
@@ -36,6 +39,26 @@ __all__ = [
 ]
 
 _CONFIG = ConfigDict(extra="allow", use_attribute_docstrings=True)
+
+
+class PaperReviewSettingsData(BaseModel):
+    """``[review]`` settings recorded in ``paper.created`` / ``paper.updated``."""
+
+    model_config = _CONFIG
+
+    max_rounds: int | None = None
+    panel: bool | None = None
+
+
+class PaperDisclosureData(BaseModel):
+    """``[disclosure]`` settings recorded in ``paper.created`` / ``paper.updated``."""
+
+    model_config = _CONFIG
+
+    ai_text_rewritten_on: str | None = None
+    """ISO date (``YYYY-MM-DD``) on which the authors confirmed they rewrote all model-written text."""
+    statement: str | None = None
+    """The authors' own AI-use disclosure statement (if any)."""
 
 
 class _PaperMetadata(BaseModel):
@@ -54,6 +77,14 @@ class _PaperMetadata(BaseModel):
     runs: list[str] = Field(default_factory=list)
     authors: int | None = None
     """Number of authors (a count)."""
+    authors_sha256: str | None = None
+    """SHA-256 of the author list (detects edits without storing author names in the event log)."""
+    keywords: list[str] | None = None
+    sections: list[str] | None = None
+    appendix: list[str] | None = None
+    values: dict[str, dict[str, Any]] | None = None
+    review: PaperReviewSettingsData | None = None
+    disclosure: PaperDisclosureData | None = None
 
 
 class PaperCreatedData(_PaperMetadata):
@@ -202,6 +233,27 @@ class PaperCiteCheckedData(BaseModel):
     cited: int = 0
 
 
+class PaperCiteSupportCheckedData(BaseModel):
+    """``data`` of ``paper.cite_support_checked``."""
+
+    model_config = _CONFIG
+
+    job_id: str | None = None
+    path: str
+    sha256: str
+    pairs: int = 0
+    supported: int = 0
+    partly_supported: int = 0
+    contradicted: int = 0
+    not_found: int = 0
+    cannot_check: int = 0
+    weak: int = 0
+    lowered: int = 0
+    calls: int = 0
+    cached: int = 0
+    skipped: int = 0
+
+
 class PaperReviewStartedData(BaseModel):
     """``data`` of ``paper.review_started``."""
 
@@ -230,6 +282,10 @@ class PaperReviewedData(BaseModel):
     sources_sha256: str | None = None
     pdf_sha256: str | None = None
     path: str | None = None
+    panel: int | None = None
+    """Number of panel reviewers (written only with the review panel, like ``disputed`` / ``set_aside``)."""
+    disputed: list[str] = Field(default_factory=list)
+    set_aside: int | None = None
 
 
 class PaperReviewAcceptedData(BaseModel):
@@ -249,9 +305,9 @@ class PaperAiUseRecordedData(BaseModel):
     model_config = _CONFIG
 
     entry_id: str
-    target: Literal["section", "outline", "code", "figure"]
+    target: Literal["section", "outline", "code", "figure", "review"]
     ref: str
-    action: Literal["generated", "revised"]
+    action: Literal["generated", "revised", "reviewed"]
     model: str
 
 
@@ -340,6 +396,7 @@ def register_payloads() -> None:
     register_payload(ev.PAPER_WORD_EXPORTED, PaperWordExportedData)
     register_payload(ev.PAPER_LINTED, PaperLintedData)
     register_payload(ev.PAPER_CITE_CHECKED, PaperCiteCheckedData)
+    register_payload(ev.PAPER_CITE_SUPPORT_CHECKED, PaperCiteSupportCheckedData)
     register_payload(ev.PAPER_REVIEW_STARTED, PaperReviewStartedData)
     register_payload(ev.PAPER_REVIEWED, PaperReviewedData)
     register_payload(ev.PAPER_REVIEW_ACCEPTED, PaperReviewAcceptedData)

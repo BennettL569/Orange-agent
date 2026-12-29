@@ -190,3 +190,53 @@ def test_review_external_with_confirmation(server: FakeServer, tmp_path: Path) -
     assert result.exit_code == 0, result.output
     assert json.loads(route.calls[-1].request.content)["confirm_remote"] is True
     assert squash(t("cli.paper.review_external.remote_used", "en")) in squash(result.output)
+
+
+@pytest.mark.parametrize(
+    ("flags", "panel"), [([], None), (["--panel"], True), (["--no-panel"], False)]
+)
+def test_review_sends_the_panel_switch_only_when_given(server: FakeServer, flags: list[str], panel: bool | None) -> None:
+    route = server.json("POST", server.wpath("/papers/W0001/review"), JOB, status=202)
+    result = run_cli(["paper", "review", "1", *flags, "-m", "review_panel=a:x,b:y", "--lang", "en"])
+    assert result.exit_code == 0, result.output
+    sent = body(route)
+    assert sent.get("panel") is panel and ("panel" in sent) is (panel is not None)
+    assert sent["models"] == {"review_panel": ["a:x", "b:y"]}
+
+
+@pytest.mark.parametrize("lang", ["en", "zh-CN"])
+def test_reviews_names_the_disputed_blockers(server: FakeServer, lang: str) -> None:
+    last = {"round": 2, "open_blockers": ["M2", "K1"], "disputed": ["M2"], "accepted": [], "blockers": 2}
+    server.json("GET", server.wpath("/papers/W0001/reviews"), {**ROUNDS, "last_review": last})
+    result = run_cli(["paper", "reviews", "W1", "--lang", lang])
+    assert squash(t("cli.paper.reviews.disputed", lang, items="M2", paper="W0001")) in squash(result.output)
+
+
+def test_every_panel_role_is_read_as_a_list() -> None:
+    from orange_cli.commands.common import PANEL_ROLES
+    from orange_core.models.roles import ROLES
+
+    assert PANEL_ROLES == {r.id for r in ROLES.values() if r.needs_panel}
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_review_submittable_advises_reopen_without_raw_reason(server: FakeServer, lang: str) -> None:
+    import httpx
+
+    details = {"paper": "W0001", "status": "submittable", "action": "start_review", "reason": "submittable"}
+    server.route("POST", server.wpath("/papers/W0001/review")).mock(
+        return_value=httpx.Response(
+            409,
+            json={
+                "error": {
+                    "code": "papers.invalid_transition",
+                    "message": "paper W0001 cannot be reviewed while it is submittable",
+                    "details": details,
+                }
+            },
+        )
+    )
+    res = run_cli(["paper", "review", "W1", "--lang", lang])
+    assert res.exit_code == 1
+    assert "orange paper mark W0001 reopen" in res.output
+    assert "reason:" not in res.output and "not_allowed" not in res.output and "原因：" not in res.output

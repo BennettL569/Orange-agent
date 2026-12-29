@@ -1,11 +1,12 @@
 import { useId, useState } from 'react';
+import { Link } from 'react-router';
 import type { WorkspaceId } from '@orange/sdk';
 import { useAssess, useAssessPlan, useVenues } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { useT } from '../i18n/useT';
 import { useToast } from './Toasts';
 import { Dialog, ErrorState, Loading, TONE_CLASSES, useErrorText } from './ui';
-import { useVenueName } from './venueNames';
+import { useOwnMark, useVenueName } from './venueNames';
 
 /**
  * Fine venue assessment on demand (plan D11a option C, `POST …/points:assess`): the user keeps the
@@ -19,6 +20,7 @@ export function AssessVenuesDialog({ ws, ids, onClose }: { ws: WorkspaceId; ids:
   const errorText = useErrorText();
   const venues = useVenues(ws);
   const venueName = useVenueName(ws);
+  const ownMark = useOwnMark();
   const [target, setTarget] = useState('');
   const targets = target ? [target] : undefined;
   const plan = useAssessPlan(ws, ids, targets, true);
@@ -77,10 +79,13 @@ export function AssessVenuesDialog({ ws, ids, onClose }: { ws: WorkspaceId; ids:
           <option value="">{t('web.points.assess.default_targets')}</option>
           {profiles.map((p) => (
             <option key={p.id} value={p.id}>
-              {p.name}
+              {ownMark(p)}
             </option>
           ))}
         </select>
+        <Link className="underline" to={`/w/${ws}/venues`}>
+          {t('web.venues.manage')}
+        </Link>
         {plan.isPending ? (
           <Loading />
         ) : plan.isError ? (

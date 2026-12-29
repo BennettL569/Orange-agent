@@ -76,5 +76,6 @@
   "errors.connection.model_refused": "The service answered HTTP {status} for this model. Check that it offers this model and that your account has credit.",
   "errors.connection.no_credit": "The service says that your account has no credit or quota left.",
   "errors.connection.not_an_api": "The address did not return a JSON model list. Check the API base URL.",
-  "errors.connection.base_url_needs_version": "The API address needs a version. Use {suggested_base_url}."
+  "errors.connection.base_url_needs_version": "The API address needs a version. Use {suggested_base_url}.",
+  "errors.doctor.venue_profiles_missing": "The project uses missing venue profiles — {ids}. Import them with orange venue profile import."
 }

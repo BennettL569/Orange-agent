@@ -636,13 +636,15 @@ def provider_models(
             (msg("cli.provider.col.model"), {"overflow": "fold"}),
             (msg("cli.model.col.family"), {}),
             (msg("cli.provider.col.price"), {"justify": "right"}),
+            (msg("cli.provider.col.cache_read"), {"justify": "right"}),
             (msg("cli.provider.col.source"), {}),
         )
         for item in data["items"]:
             price = item["price"]
             amounts = " / ".join("—" if price[k] is None else f"{price[k]:g}" for k in ("input", "output"))
+            cache_read = "—" if price.get("cache_read") is None else f"{price['cache_read']:g}"
             table.add_row(
-                render.cell(item["model"]), render.cell(item.get("family")), amounts,
+                render.cell(item["model"]), render.cell(item.get("family")), amounts, cache_read,
                 render.cell(msg(f"cli.provider.source.{price['source']}")),
             )
         if data["items"]:
@@ -654,6 +656,21 @@ def provider_models(
     state.result(data, show)
 
 
+def _format_model_price(ref: str, entry: dict[str, Any]) -> str:
+    curr = str(entry.get("currency") or Currency.usd.value)
+    parts = [
+        msg("cli.provider.price_part_input", amount=f"{entry['input']:g}", currency=curr),
+        msg("cli.provider.price_part_output", amount=f"{entry['output']:g}", currency=curr),
+    ]
+    if entry.get("cache_read") is not None:
+        parts.append(msg("cli.provider.price_part_cache_read", amount=f"{entry['cache_read']:g}", currency=curr))
+    if entry.get("cache_write") is not None:
+        parts.append(msg("cli.provider.price_part_cache_write", amount=f"{entry['cache_write']:g}", currency=curr))
+    rates = " / ".join(parts)
+    key = "cli.provider.price_shown" if entry.get("cache_read") is not None else "cli.provider.price_shown_no_cache"
+    return msg(key, ref=ref, rates=rates)
+
+
 @provider_app.command("price", cls=LocalizedCommand)
 @cli_command
 def provider_price(
@@ -662,27 +679,106 @@ def provider_price(
     model: Annotated[str, typer.Argument()],
     input_price: Annotated[float | None, typer.Option("--input")] = None,
     output_price: Annotated[float | None, typer.Option("--output")] = None,
-    currency: Annotated[Currency, typer.Option("--currency", case_sensitive=False)] = Currency.usd,
+    cache_read: Annotated[float | None, typer.Option("--cache-read")] = None,
+    currency: Annotated[Currency | None, typer.Option("--currency", case_sensitive=False)] = None,
     clear: Annotated[bool, typer.Option("--clear")] = False,
 ) -> None:
     state = get_state(ctx)
-    rates = (input_price, output_price)
-    if (clear and rates != (None, None)) or (
-        not clear and any(v is None or not math.isfinite(v) or v < 0 for v in rates)
-    ):
+    given_rates = (input_price, output_price, cache_read)
+    show_only = not clear and given_rates == (None, None, None) and currency is None
+    if clear and (given_rates != (None, None, None) or currency is not None):
         raise CliError("cli.provider.price_invalid")
+    if not clear and not show_only:
+        if any(v is not None and (not math.isfinite(v) or v < 0) for v in given_rates):
+            raise CliError("cli.provider.price_invalid")
+        if (input_price is None) != (output_price is None):
+            raise CliError("cli.provider.price_invalid")
+        if input_price is None and cache_read is None:
+            raise CliError("cli.provider.price_invalid")
+
     client = state.client()
     provider = next((p for p in client.list_providers() if p["id"] == provider_id and p["configured"]), None)
     if provider is None:
         raise CliError("models.provider_not_found", details={"provider": provider_id})
     prices = dict(provider.get("model_prices") or {})
+    existing = prices.get(model) if isinstance(prices.get(model), dict) else None
+    ref = f"{provider_id}:{model}"
+
+    if show_only:
+        def show_stored() -> None:
+            if existing is None:
+                state.text(msg("cli.provider.price_none", ref=ref), style="dim")
+            else:
+                state.text(_format_model_price(ref, existing))
+
+        state.result({"provider": provider_id, "model": model, "price": existing}, show_stored)
+        return
+
     if clear:
         prices.pop(model, None)
+        info = client.edit_provider(provider_id, {"model_prices": prices})
+        state.result(info, lambda: state.text(msg("cli.provider.price_cleared", ref=ref), style="green"))
+        return
+
+    stored_currency = str(existing.get("currency") or Currency.usd.value) if existing is not None else None
+    new_currency = currency.value if currency is not None else stored_currency or Currency.usd.value
+    changes_currency = stored_currency is not None and new_currency != stored_currency
+    if input_price is None:
+        # Updating only --cache-read requires existing input and output prices, in their currency.
+        if existing is None or existing.get("input") is None or existing.get("output") is None or changes_currency:
+            raise CliError("cli.provider.price_invalid")
+        final_input = float(existing["input"])
+        final_output = float(existing["output"])
     else:
-        prices[model] = {"input": input_price, "output": output_price, "currency": currency.value}
+        assert output_price is not None
+        final_input = input_price
+        final_output = output_price
+
+    entry: dict[str, Any] = {"input": final_input, "output": final_output, "currency": new_currency}
+    kept_parts: list[str] = []
+    dropped = ""
+    if cache_read is not None:
+        if cache_read > final_input:
+            raise CliError(
+                "cli.provider.price_cache_above_input",
+                details={"cache_read": f"{cache_read:g}", "input": f"{final_input:g}"},
+            )
+        entry["cache_read"] = cache_read
+    elif existing is not None and existing.get("cache_read") is not None:
+        if changes_currency:
+            raise CliError("cli.provider.price_cache_currency", details={"currency": str(stored_currency)})
+        stored_cr = float(existing["cache_read"])
+        if stored_cr > final_input:
+            raise CliError(
+                "cli.provider.price_cache_above_input",
+                details={"cache_read": f"{stored_cr:g}", "input": f"{final_input:g}"},
+            )
+        entry["cache_read"] = existing["cache_read"]
+        kept_parts.append(msg("cli.provider.price_part_cache_read", amount=f"{stored_cr:g}", currency=new_currency))
+    if existing is not None and existing.get("cache_write") is not None:
+        stored_cw = float(existing["cache_write"])
+        if changes_currency:
+            # no option sets it: drop it, and say so, rather than read it in another currency
+            entry["cache_write"] = None
+            dropped = msg(
+                "cli.provider.price_part_cache_write", amount=f"{stored_cw:g}", currency=str(stored_currency)
+            )
+        else:
+            entry["cache_write"] = existing["cache_write"]
+            kept_parts.append(msg("cli.provider.price_part_cache_write", amount=f"{stored_cw:g}", currency=new_currency))
+
+    prices[model] = entry
     info = client.edit_provider(provider_id, {"model_prices": prices})
-    key = "cli.provider.price_cleared" if clear else "cli.provider.price_set"
-    state.result(info, lambda: state.text(msg(key, ref=f"{provider_id}:{model}"), style="green"))
+
+    def show_saved() -> None:
+        state.text(msg("cli.provider.price_set", ref=ref), style="green")
+        state.text(_format_model_price(ref, entry))
+        if kept_parts:
+            state.text(msg("cli.provider.price_kept_cache", prices=" / ".join(kept_parts)), style="dim")
+        if dropped:
+            state.text(msg("cli.provider.price_dropped_cache", prices=dropped), style="yellow")
+
+    state.result(info, show_saved)
 
 
 @provider_app.command("self-hosted", cls=LocalizedCommand)

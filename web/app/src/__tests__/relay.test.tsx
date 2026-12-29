@@ -543,4 +543,137 @@ describe('third-party relays in Settings → Model providers', () => {
       expect(requestsTo(backend, 'GET', /^\/privacy\/dataflow$/).length).toBeGreaterThan(initialDataflow),
     );
   });
+
+  it('sets, displays with currency, validates, preserves and clears cached input price', async () => {
+    const backend = createMockBackend();
+    backend.state.providers.push({
+      id: 'alpha',
+      label: 'Alpha Relay',
+      kind: 'openai-compatible',
+      base_url: 'https://alpha.example.com/v1',
+      configured: true,
+      key_present: true,
+      enabled: true,
+      region: null,
+      preset: null,
+      custom: true,
+      price_multiplier: 0.5,
+      model_prices: {
+        'pre-cached': { input: 7.2, output: 14.4, cache_read: 1.8, cache_write: 9, currency: 'CNY' },
+      },
+      locality: 'remote',
+      local: false,
+    });
+    backend.state.providerModels.alpha = {
+      base_url: 'https://alpha.example.com/v1',
+      fetched_at: '2026-12-27T18:00:00Z',
+      ids: ['custom-foo-1', 'pre-cached'],
+    };
+
+    const { user } = renderApp(wsPath('/settings'), { backend });
+    const card = await screen.findByTestId('provider-alpha');
+    await user.click(within(card).getByRole('button', { name: 'Models and prices for Alpha Relay' }));
+    const panel = await within(card).findByTestId('provider-models-alpha');
+    const row = within(panel).getByTestId('provider-model-custom-foo-1');
+
+    // Stored cached input on pre-cached is displayed with its CNY currency.
+    const preRow = within(panel).getByTestId('provider-model-pre-cached');
+    expect(preRow.textContent).toContain('¥7.20');
+    expect(preRow.textContent).toContain('¥14.40');
+    expect(preRow.textContent).toContain('¥1.80');
+
+    await user.click(within(row).getByRole('button', { name: 'Set price' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Price for custom-foo-1' });
+    // Help text explains leaving it empty counts cached input at full input price.
+    expect(within(dialog).getByText(/full input price/i)).toBeTruthy();
+
+    await user.selectOptions(within(dialog).getByLabelText('Currency'), 'CNY');
+    await user.type(within(dialog).getByLabelText('Input price (per 1M tokens)'), '7.2');
+    await user.type(within(dialog).getByLabelText('Output price (per 1M tokens)'), '14.4');
+    const cacheField = within(dialog).getByLabelText(/Cached input/i);
+
+    // Above input price -> rejected client-side.
+    await user.type(cacheField, '8');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(await within(dialog).findByRole('alert')).toBeTruthy();
+    expect(requestsTo(backend, 'PATCH', /^\/providers\/alpha$/)).toHaveLength(0);
+
+    // Negative -> rejected client-side.
+    await user.clear(cacheField);
+    await user.type(cacheField, '-1');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(await within(dialog).findByRole('alert')).toBeTruthy();
+    expect(requestsTo(backend, 'PATCH', /^\/providers\/alpha$/)).toHaveLength(0);
+
+    // Valid cached input price in CNY -> saved and displayed with ¥ currency.
+    await user.clear(cacheField);
+    await user.type(cacheField, '1.8');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    expect(requestsTo(backend, 'PATCH', /^\/providers\/alpha$/)[0]?.body).toEqual({
+      model_prices: {
+        'pre-cached': { input: 7.2, output: 14.4, cache_read: 1.8, cache_write: 9, currency: 'CNY' },
+        'custom-foo-1': { input: 7.2, output: 14.4, cache_read: 1.8, currency: 'CNY' },
+      },
+    });
+    await waitFor(() => {
+      const updated = within(panel).getByTestId('provider-model-custom-foo-1');
+      expect(updated.textContent).toContain('¥7.20');
+      expect(updated.textContent).toContain('¥14.40');
+      expect(updated.textContent).toContain('¥1.80');
+    });
+
+    // Editing only input on pre-cached preserves both stored cache_read (pre-filled) and cache_write.
+    await user.click(within(within(panel).getByTestId('provider-model-pre-cached')).getByRole('button', { name: 'Edit price' }));
+    const editDialog = await screen.findByRole('dialog', { name: 'Price for pre-cached' });
+    const editCache = within(editDialog).getByLabelText(/Cached input/i) as HTMLInputElement;
+    expect(editCache.value).toBe('1.8');
+    const editInput = within(editDialog).getByLabelText('Input price (per 1M tokens)');
+    await user.clear(editInput);
+    await user.type(editInput, '8');
+    await user.click(within(editDialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    expect(requestsTo(backend, 'PATCH', /^\/providers\/alpha$/)[1]?.body).toEqual({
+      model_prices: {
+        'pre-cached': { input: 8, output: 14.4, cache_read: 1.8, cache_write: 9, currency: 'CNY' },
+        'custom-foo-1': { input: 7.2, output: 14.4, cache_read: 1.8, currency: 'CNY' },
+      },
+    });
+
+    // Clearing the Cached input box sends cache_read: null while keeping cache_write.
+    await user.click(within(within(panel).getByTestId('provider-model-pre-cached')).getByRole('button', { name: 'Edit price' }));
+    const clearCacheDialog = await screen.findByRole('dialog', { name: 'Price for pre-cached' });
+    await user.clear(within(clearCacheDialog).getByLabelText(/Cached input/i));
+    await user.click(within(clearCacheDialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(requestsTo(backend, 'PATCH', /^\/providers\/alpha$/)[2]?.body).toEqual({
+      model_prices: {
+        'pre-cached': { input: 8, output: 14.4, cache_read: null, cache_write: 9, currency: 'CNY' },
+        'custom-foo-1': { input: 7.2, output: 14.4, cache_read: 1.8, currency: 'CNY' },
+      },
+    });
+
+    // A new currency does not carry the cache-write price (no field for it) over in the old one.
+    await user.click(within(within(panel).getByTestId('provider-model-pre-cached')).getByRole('button', { name: 'Edit price' }));
+    const currencyDialog = await screen.findByRole('dialog', { name: 'Price for pre-cached' });
+    await user.selectOptions(within(currencyDialog).getByLabelText('Currency'), 'USD');
+    await user.click(within(currencyDialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(requestsTo(backend, 'PATCH', /^\/providers\/alpha$/)[3]?.body).toMatchObject({
+      model_prices: { 'pre-cached': { cache_write: null, currency: 'USD' } },
+    });
+
+    // Clear custom price removes everything for pre-cached.
+    await user.click(within(within(panel).getByTestId('provider-model-pre-cached')).getByRole('button', { name: 'Edit price' }));
+    const clearAllDialog = await screen.findByRole('dialog', { name: 'Price for pre-cached' });
+    await user.click(within(clearAllDialog).getByRole('button', { name: 'Clear custom price' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(requestsTo(backend, 'PATCH', /^\/providers\/alpha$/)[4]?.body).toEqual({
+      model_prices: {
+        'custom-foo-1': { input: 7.2, output: 14.4, cache_read: 1.8, currency: 'CNY' },
+      },
+    });
+  });
 });

@@ -902,3 +902,33 @@ def test_init_download_ccf_kept_list_prints_no_saved_line(
             "cli.venue.download.done", lang, count=1, system=t("venues.system.core", lang), edition="ccfddl"
         )
         assert " ".join(saved_core.split()) in out
+
+
+def test_profile_transfer_hints(tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import date
+
+    from orange_core.papers import PaperService
+    from orange_core.points.service import PointService
+    from orange_core.venues.loader import VenueRegistry
+    from orange_core.venues.own import save_profile
+    from orange_core.workspace import init_workspace
+
+    with init_workspace(tmp_path / "source", name="Transfer", git=False) as ws:
+        reg = VenueRegistry.for_workspace(ws)
+        for ref in ("venue/point", "venue/paper", "venue/unused"):
+            save_profile(reg, "user", {"id": ref, "kind": "venue", "name": "Mine", "venue_type": "journal",
+                                       "scope": {"summary": "Mine."}}, expected_revision=None, today=date.today())
+        PointService(ws).add_user_point("Idea", venue="venue/point")
+        PaperService(ws).create(title="Paper", venue="venue/paper")
+    monkeypatch.chdir(ws.root)
+    archive = tmp_path / "out.zip"
+    ids = ["venue/paper", "venue/point"]
+    result = run_cli(["--json", "export", "-o", str(archive)])
+    assert json.loads(result.output)["excluded_venue_profiles"] == ids
+    shown = run_cli(["export", "-o", str(tmp_path / "other.zip")])
+    assert "orange venue profile export" in shown.output and all(i in shown.output for i in ids)
+    monkeypatch.setenv("ORANGE_HOME", str(tmp_path / "new-home"))
+    imported = run_cli(["--json", "import", str(archive), str(tmp_path / "dest"), "--no-git"])
+    assert json.loads(imported.output)["missing_venue_profiles"] == ids
+    shown = run_cli(["import", str(archive), str(tmp_path / "copy"), "--no-git", "--new-id"])
+    assert "orange venue profile import" in shown.output and all(i in shown.output for i in ids)

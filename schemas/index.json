@@ -260,6 +260,13 @@
       "event_type": "paper.cite_checked"
     },
     {
+      "path": "events/paper.cite_support_checked.schema.json",
+      "title": "Orange event paper.cite_support_checked",
+      "model": "orange_core.papers.event_payloads.PaperCiteSupportCheckedData",
+      "version": "envelope v1",
+      "event_type": "paper.cite_support_checked"
+    },
+    {
       "path": "events/paper.created.schema.json",
       "title": "Orange event paper.created",
       "model": "orange_core.papers.event_payloads.PaperCreatedData",
@@ -470,6 +477,13 @@
       "event_type": "point.venue_assessed"
     },
     {
+      "path": "events/point.verdicts_outdated.schema.json",
+      "title": "Orange event point.verdicts_outdated",
+      "model": "orange_core.points.event_payloads.PointVerdictsOutdatedData",
+      "version": "envelope v1",
+      "event_type": "point.verdicts_outdated"
+    },
+    {
       "path": "events/question.answered.schema.json",
       "title": "Orange event question.answered",
       "model": "orange_core.questions.event_payloads.QuestionAnsweredData",
@@ -533,6 +547,13 @@
       "event_type": "reference.fulltext_fetched"
     },
     {
+      "path": "events/reference.imported.schema.json",
+      "title": "Orange event reference.imported",
+      "model": "orange_core.references.event_payloads.ReferenceImportedData",
+      "version": "envelope v1",
+      "event_type": "reference.imported"
+    },
+    {
       "path": "events/reference.removed.schema.json",
       "title": "Orange event reference.removed",
       "model": "orange_core.references.event_payloads.ReferenceRemovedData",
@@ -545,6 +566,13 @@
       "model": "orange_core.references.event_payloads.ReferenceRetractionsCheckedData",
       "version": "envelope v1",
       "event_type": "reference.retractions_checked"
+    },
+    {
+      "path": "events/reference.verified.schema.json",
+      "title": "Orange event reference.verified",
+      "model": "orange_core.references.event_payloads.ReferenceVerifiedData",
+      "version": "envelope v1",
+      "event_type": "reference.verified"
     },
     {
       "path": "events/report.generated.schema.json",
@@ -573,6 +601,13 @@
       "model": "orange_core.venues.event_payloads.VenueImportedData",
       "version": "envelope v1",
       "event_type": "venue.imported"
+    },
+    {
+      "path": "events/venue.profile_changed.schema.json",
+      "title": "Orange event venue.profile_changed",
+      "model": "orange_core.venues.event_payloads.VenueProfileChangedData",
+      "version": "envelope v1",
+      "event_type": "venue.profile_changed"
     },
     {
       "path": "events/venue.targets_changed.schema.json",
@@ -628,9 +663,27 @@
       "version": "schema_version 1"
     },
     {
+      "path": "papers/area-chair-review.schema.json",
+      "title": "Orange review panel: the area chair's output (strict JSON, prompt area_chair.merge)",
+      "model": "orange_core.papers.review_schemas.AreaChairDraft",
+      "version": "prompt version 1"
+    },
+    {
       "path": "papers/citation-review.schema.json",
       "title": "Orange citation reviewer output (strict JSON, prompt citation_reviewer.review)",
       "model": "orange_core.papers.review_schemas.CitationReviewDraft",
+      "version": "prompt version 1"
+    },
+    {
+      "path": "papers/cite-support-report.schema.json",
+      "title": "Orange citation support report (papers/<ID>/cite-support/report.json)",
+      "model": "orange_core.papers.cite_support_schemas.CiteSupportReport",
+      "version": "schema_version 1"
+    },
+    {
+      "path": "papers/cite-support-verdict.schema.json",
+      "title": "Orange citation support verdict (strict JSON, prompt citation_reviewer.support)",
+      "model": "orange_core.papers.cite_support_schemas.SupportDraft",
       "version": "prompt version 1"
     },
     {
@@ -691,7 +744,7 @@
       "path": "venues/profile.schema.json",
       "title": "Orange venue / tier profile (content/kb-venues/**/*.yaml, ~/.orange/venues/*.yaml, <ws>/.orange/venues/*.yaml; YAML: one profile or a list of profiles)",
       "model": "orange_core.venues.schema.VenueProfile",
-      "version": "schema_version 1"
+      "version": "schema_version 2"
     }
   ]
 }

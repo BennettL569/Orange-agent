@@ -59,8 +59,12 @@ def registry_weight_profiles(registry: VenueRegistry) -> Callable[[str], str]:
     """Target id → weight profile, from the profiles of ``registry`` (``standard`` for an unknown target
     or an unreadable profile: a broken file must not break scoring)."""
     known: dict[str, str] = {}
+    generation = [registry.generation]
 
     def profile_for(target_id: str) -> str:
+        if generation[0] != registry.generation:  # the profiles were re-read
+            known.clear()
+            generation[0] = registry.generation
         if target_id not in known:
             try:
                 profile = registry.get(target_id)

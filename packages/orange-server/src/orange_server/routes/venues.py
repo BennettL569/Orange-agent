@@ -105,7 +105,23 @@ def get_venues(
         "available_systems": available_systems(loc, basis=basis),
         "save_threshold": ow.workspace.config.venues.save_threshold,
         "problems": list(registry.problems),
+        "broken": broken_json(registry, loc),
     }
+
+
+def errors_json(errors: Any, locale: str) -> list[dict[str, Any]]:
+    """Field errors with their sentence in ``locale``."""
+    from orange_core.venues.reader import field_error_text
+
+    return [{**e.model_dump(mode="json"), "message": field_error_text(e, locale)} for e in errors]
+
+
+def broken_json(registry: Any, locale: str) -> list[dict[str, Any]]:
+    """The skipped files of the own layers: ``[{layer, file, errors}]`` (file names only)."""
+    return [
+        {"layer": b.layer, "file": b.file, "errors": errors_json(b.errors, locale)}
+        for b in registry.load().broken
+    ]
 
 
 # ----------------------------------------------------------------------------- ranking lists

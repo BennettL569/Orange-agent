@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/reference.imported.schema.json",
+  "$comment": "Generated from orange_core.references.event_payloads.ReferenceImportedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event reference.imported",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "reference.imported"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``reference.imported``.",
+      "properties": {
+        "format": {
+          "default": "",
+          "title": "Format",
+          "type": "string"
+        },
+        "sha256": {
+          "default": "",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "total": {
+          "default": 0,
+          "title": "Total",
+          "type": "integer"
+        },
+        "citekeys": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Citekeys",
+          "type": "array"
+        },
+        "duplicates": {
+          "default": 0,
+          "title": "Duplicates",
+          "type": "integer"
+        },
+        "invalid": {
+          "default": 0,
+          "title": "Invalid",
+          "type": "integer"
+        }
+      },
+      "title": "ReferenceImportedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

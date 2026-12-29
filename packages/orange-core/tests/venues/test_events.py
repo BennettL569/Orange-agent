@@ -15,7 +15,7 @@ NOW = datetime(2026, 11, 27, 13, tzinfo=UTC)
 
 def test_slice_is_registered():
     spec = registered_slices()["venues"]
-    assert set(spec.reducers) == {"venue.imported", "venue.targets_changed"}
+    assert set(spec.reducers) == {"venue.imported", "venue.targets_changed", "venue.profile_changed"}
     assert (
         "orange_core.venues.events"
         in __import__("orange_core.events", fromlist=["SLICE_MODULES"]).SLICE_MODULES

@@ -1,7 +1,10 @@
 import { screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
 import { createMockBackend } from '../mocks/backend';
 import { renderApp, requestsTo, wsPath, WS_ID } from '../test/renderApp';
+
+afterEach(() => localStorage.removeItem(LOCALE_STORAGE_KEY));
 
 const CLAUDE = 'anthropic:claude-sonnet-4-5-20250929';
 const DEEPSEEK = 'deepseek:deepseek-v3.2';
@@ -190,5 +193,42 @@ describe('model routing: server refusals and notes', () => {
     await user.click(within(row).getByRole('button', { name: 'Edit fallbacks of Explorer' }));
     const editor = within(row).getByTestId('fallback-editor-explorer');
     expect(within(editor).getByText(/same as the main model — skipped/)).toBeTruthy();
+  });
+});
+
+describe('model routing: the review panel editor', () => {
+  it('asks for two models of two families, the judge for three', async () => {
+    const { user, backend } = renderApp(wsPath('/settings'));
+    const editor = await screen.findByTestId('panel-editor-review_panel');
+    expect(editor.textContent).toContain('Add at least 2 from at least 2 families.');
+    const add = within(editor).getByLabelText('Add a model to the Review panel');
+    const save = within(editor).getByRole('button', { name: 'Save panel: Review panel' }) as HTMLButtonElement;
+    await user.selectOptions(add, CLAUDE);
+    expect(within(editor).getByTestId('panel-check-review_panel').textContent).toContain('needs at least 2 models from at least 2 families');
+    expect(save.disabled).toBe(true);
+    await user.selectOptions(add, DEEPSEEK);
+    expect(save.disabled).toBe(false);
+    await user.click(save);
+    await waitFor(() => expect(requestsTo(backend, 'PUT', /^\/models\/routing$/)[0]?.body).toMatchObject({ panels: { review_panel: [CLAUDE, DEEPSEEK] } }));
+    expect(screen.getByTestId('panel-editor-judge').textContent).toContain('needs at least 3 models from at least 2 families');
+  });
+
+  it('uses 审稿团 for review_panel and 评审团 for judge in Chinese editor and errors', async () => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    const backend = createMockBackend();
+    const rp = backend.state.routing.roles.find((r) => r.role === 'review_panel')!;
+    rp.project = DEEPSEEK;
+    rp.warnings = [{ code: 'errors.models.panel_too_small', details: { panel: 'review_panel', size: 1, min_size: 2 } }];
+    renderApp(wsPath('/settings'), { backend, locale: 'zh-CN' });
+    const rpEditor = await screen.findByTestId('panel-editor-review_panel');
+    expect(rpEditor.textContent).toContain('保存审稿团');
+    expect(rpEditor.textContent).toContain('清除项目审稿团后');
+    expect(rpEditor.textContent).not.toContain('评审团');
+    const rpWarnings = await screen.findByTestId('route-warnings-review_panel');
+    expect(rpWarnings.textContent).toContain('审稿团');
+    expect(rpWarnings.textContent).not.toContain('评审团');
+    const judgeEditor = screen.getByTestId('panel-editor-judge');
+    expect(judgeEditor.textContent).toContain('保存评审团');
+    expect(judgeEditor.textContent).toContain('清除项目评审团后');
   });
 });

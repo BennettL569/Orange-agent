@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from orange_core.budget import RequestMeter, price_usage
 from orange_core.config import AppConfig, ModelPrice, ProviderConfig, load_app_config, save_app_config
-from orange_core.errors import PriceUnknown
+from orange_core.errors import PriceUnknown, ValidationFailed
 from orange_core.models import (
     InvalidBaseUrl,
     ModelCatalog,
@@ -221,3 +221,43 @@ def test_a_key_never_moves_to_google_by_changing_the_api_kind(secret_store: Any)
 def test_override_prices_are_finite(rate: str) -> None:
     with pytest.raises(ValidationError):
         ModelOverride.model_validate({"provider": "relay", "id": "x", "cost": {"input": float(rate)}})
+
+
+def test_cache_read_not_above_input_and_edit_preserves_cache_prices(secret_store: Any) -> None:
+    assert ModelPrice(input=2, output=4, cache_read=2).cache_read == 2
+    assert ModelPrice(input=2, output=4, cache_read=0).cache_read == 0
+    # An entry written by hand must not stop config.toml from loading; it is refused when entered.
+    odd = ModelPrice(input=2, output=4, cache_read=3)
+    handmade = ProviderResolverImpl(app(model_prices={"odd": odd}), secret_store)
+    handmade.edit_provider("relay", model_prices={"odd": odd, "new": {"input": 1, "output": 1}})
+    with pytest.raises(ValidationFailed):
+        handmade.edit_provider("relay", model_prices={"odd": {"input": 2, "output": 5, "cache_read": 3}})
+    with pytest.raises(ValidationFailed):
+        handmade.add_provider(
+            "other", kind="openai-compatible", base_url="https://relay.invalid/v1", api_key="k", model_prices={"m": odd}
+        )
+
+    initial = ModelPrice(input=10, output=20, cache_read=2, cache_write=12.5, currency="CNY")
+    resolver = ProviderResolverImpl(app(model_prices={"m": initial}), secret_store)
+
+    # Updating only input/output keeps stored cache_read, cache_write and currency.
+    resolver.edit_provider("relay", model_prices={"m": {"input": 8, "output": 16}})
+    kept = resolver.app_config.providers["relay"].model_prices["m"]
+    assert (kept.input, kept.output, kept.cache_read, kept.cache_write, kept.currency) == (8, 16, 2, 12.5, "CNY")
+
+    # Lowering input below the kept cache_read is refused.
+    with pytest.raises(ValidationFailed):
+        resolver.edit_provider("relay", model_prices={"m": {"input": 1, "output": 4}})
+
+    # Explicit null clears cache_read while keeping cache_write.
+    resolver.edit_provider("relay", model_prices={"m": {"input": 8, "output": 16, "cache_read": None}})
+    cleared_cr = resolver.app_config.providers["relay"].model_prices["m"]
+    assert cleared_cr.cache_read is None and cleared_cr.cache_write == 12.5
+
+    # A new currency does not carry the old numbers over.
+    with pytest.raises(ValidationFailed):
+        resolver.edit_provider("relay", model_prices={"m": {"input": 1, "output": 2, "currency": "USD"}})
+
+    # Removing the model entry or setting model_prices=None clears everything.
+    resolver.edit_provider("relay", model_prices={})
+    assert resolver.app_config.providers["relay"].model_prices == {}

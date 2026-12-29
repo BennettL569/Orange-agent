@@ -42,7 +42,10 @@ import {
   type ProviderKind,
   type RankList,
   type ReferenceEntry,
+  type ReferenceImportItem,
+  type ReferenceImportPreview,
   type RetractionReport,
+  type VerifyReferenceItem,
   type RoleRouting,
   type ImportCcfFileRequest,
   type ImportRankListRequest,
@@ -64,6 +67,7 @@ import { createChatSkillsMock } from './chatSkillsMock';
 import { createResultsMock } from './resultsMock';
 import { createRunsMock } from './runsMock';
 import * as rfx from './runsFixtures';
+import { newOwnProfiles, venueProfilesRoute } from './venueProfilesMock';
 
 export class MockEventSource implements EventSourceLike {
   readyState = 0;
@@ -201,6 +205,7 @@ function createState() {
     budget: clone(fx.budget),
     config: clone(fx.config),
     venues: clone(fx.venues),
+    ownProfiles: newOwnProfiles(),
     rankLists: clone(fx.rankLists),
     /** `true` models www.ccf.org.cn refusing the automatic download (403): open data only, with the warning. */
     ccfRefused: false,
@@ -303,15 +308,15 @@ export function cardPatchErrors(patch: Record<string, unknown>): { loc: string; 
 const DECISION_RANK: Record<PermissionAction, number> = { allow: 0, ask: 1, deny: 2 };
 const KNOWN_TOOL_TARGETS = new Set(['*', ...fx.permissionTools.map((t) => t.name), ...fx.permissionTools.map((t) => `group:${t.group}`)]);
 
-/** Agent roles (orange_core.models.roles ROLES); only the judge is configured as a panel. */
+/** Agent roles (orange_core.models.roles ROLES); the judge and the review panel are panels. */
 const KNOWN_ROLES = new Set([
   'orchestrator', 'direction_clarifier', 'approval_reviewer', 'explorer', 'literature_scout', 'novelty_critic',
   'judge', 'venue_assessor', 'experiment_designer', 'experiment_engineer', 'run_monitor', 'data_analyst',
   'writer', 'typesetter', 'citation_verifier', 'reviewer', 'outliner', 'section_writer', 'latex_fixer',
-  'methods_reviewer', 'citation_reviewer', 'embedder', 'reranker',
+  'methods_reviewer', 'citation_reviewer', 'review_panel', 'area_chair', 'embedder', 'reranker',
 ]);
-const PANEL_ROLES = new Set(['judge']);
-const PANEL_MIN_SIZE = 3;
+const PANEL_ROLES = new Set(['judge', 'review_panel']);
+const PANEL_MIN_SIZE: Record<string, number> = { judge: 3, review_panel: 2 };
 const PANEL_MIN_FAMILIES = 2;
 
 /** GET /permissions, simplified from orange_capabilities.permissions (deny > ask > allow; unknown targets deny side effects). */
@@ -771,6 +776,8 @@ export function createMockBackend(options: MockBackendOptions = {}) {
   const AI_NAME = /^(orange|chatgpt|claude|gemini|gpt[-\s]?\d.*|.*\b(ai|llm|bot)\b.*)$/i;
   const paperBusy = (p: MockPaper) =>
     state.jobs.find((j) => (j.kind === 'write' || j.kind === 'review') && j.params?.paper_id === p.detail.id && ACTIVE_JOB_STATES.includes(j.state));
+  const citeSupportBusy = (p: MockPaper) =>
+    state.jobs.find((j) => j.kind === 'cite_support' && j.params?.paper_id === p.detail.id && ACTIVE_JOB_STATES.includes(j.state));
 
   // -- the reference library (docs/dev/REFERENCES.md) ------------------------------------------
   const findReference = (ck: string) => state.references.find((e) => e.citekey === ck);
@@ -810,6 +817,9 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     return report;
   };
 
+  const verifyOfflineReason = (): 'demo' | 'external_search_off' | null =>
+    !state.updates.canCheck ? 'demo' : state.config.literature?.external_search === 'off' ? 'external_search_off' : null;
+
   const handleReferences = (method: string, sub: string, query: URLSearchParams, body: unknown): Response | null => {
     let m: RegExpMatchArray | null;
     if (sub === '/references' && method === 'GET') {
@@ -817,7 +827,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       const items = state.references.filter(
         (e) => !status || (status === 'citable' ? e.citable : status === 'unverified' ? e.status === 'unverified' : e.status === 'retracted'),
       );
-      return json({ items, counts: referenceCounts(state.references) });
+      return json({ items, counts: referenceCounts(state.references), offline_reason: verifyOfflineReason() });
     }
     if (sub === '/references' && method === 'POST') {
       const b = body as { text?: string; authors?: string[]; year?: number; citekey?: string; allow_unverified?: boolean };
@@ -908,6 +918,147 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         }
       }
       return json({ items: [...rows.values()] });
+    }
+    if (sub === '/references:import-preview' && method === 'POST') {
+      const b = (body ?? {}) as { content_base64?: string };
+      const parsed = mockParseReferenceImport(b.content_base64 ?? '', state.references);
+      if ('error' in parsed) return parsed.error;
+      return json(parsed.preview);
+    }
+    if (sub === '/references:import' && method === 'POST') {
+      const b = (body ?? {}) as { content_base64?: string; sha256?: string; entries?: number[] };
+      const parsed = mockParseReferenceImport(b.content_base64 ?? '', state.references);
+      if ('error' in parsed) return parsed.error;
+      if (parsed.preview.sha256 !== b.sha256) {
+        return error(409, 'references.import_changed', 'The file changed since preview.');
+      }
+      const wanted = b.entries ? new Set(b.entries) : null;
+      const itemsOut: { index: number; outcome: 'added' | 'already' | 'invalid'; citekey?: string }[] = [];
+      const addedKeys: string[] = [];
+      for (const item of parsed.preview.items) {
+        if (wanted && !wanted.has(item.index)) continue;
+        if (item.status === 'invalid') {
+          itemsOut.push({ index: item.index, outcome: 'invalid' });
+          continue;
+        }
+        if (item.status === 'duplicate') {
+          itemsOut.push({
+            index: item.index,
+            outcome: 'already',
+            ...(item.duplicate?.citekey ? { citekey: item.duplicate.citekey } : {}),
+          });
+          continue;
+        }
+        const base = `imp${item.year ?? '0000'}${item.index}`;
+        let ck = base;
+        let suffix = 1;
+        while (state.references.some((r) => r.citekey.toLowerCase() === ck.toLowerCase())) {
+          ck = `${base}_${suffix++}`;
+        }
+        const created = referenceEntry({
+          citekey: ck,
+          key: item.doi ? `doi:${item.doi}` : item.arxiv ? `arxiv:${item.arxiv}` : null,
+          title: item.title,
+          authors: item.authors,
+          authors_incomplete: item.authors_incomplete,
+          year: item.year,
+          venue: item.venue,
+          volume: item.volume,
+          issue: item.issue,
+          pages: item.pages,
+          language: item.language,
+          type: item.type ?? 'document',
+          doi: item.doi,
+          arxiv: item.arxiv,
+          pmid: item.pmid,
+          imported: { format: parsed.preview.format },
+          status: 'unverified',
+          verified: false,
+          citable: false,
+          retracted: null,
+          method: null,
+          checked_at: null,
+          retraction_checkable: Boolean(item.doi),
+          added_at: now(),
+          updated_at: now(),
+        });
+        state.references.push(created);
+        addedKeys.push(ck);
+        itemsOut.push({ index: item.index, outcome: 'added', citekey: ck });
+      }
+      if (addedKeys.length > 0) {
+        emit(
+          'reference.imported',
+          null,
+          {
+            format: parsed.preview.format,
+            sha256: parsed.preview.sha256,
+            total: itemsOut.length,
+            citekeys: addedKeys,
+            duplicates: itemsOut.filter((i) => i.outcome === 'already').length,
+            invalid: itemsOut.filter((i) => i.outcome === 'invalid').length,
+          },
+          WEB_USER,
+        );
+      }
+      return json({
+        format: parsed.preview.format,
+        sha256: parsed.preview.sha256,
+        added: addedKeys.length,
+        items: itemsOut,
+        offline_reason: verifyOfflineReason(),
+      });
+    }
+    if (sub === '/references:verify' && method === 'POST') {
+      const b = (body ?? {}) as { citekeys?: string[] };
+      const keys = [...new Set(b.citekeys ?? [])];
+      const out: VerifyReferenceItem[] = [];
+      const verifiedKeys: string[] = [];
+      const notVerifiedKeys: string[] = [];
+      for (const ck of keys) {
+        const ref = findReference(ck);
+        if (!ref) {
+          out.push({ citekey: ck, outcome: 'missing' });
+          continue;
+        }
+        if (ref.retracted === true) {
+          out.push({ citekey: ck, outcome: 'retracted' });
+          continue;
+        }
+        if (ref.verified) {
+          out.push({ citekey: ck, outcome: 'already' });
+          continue;
+        }
+        if (ref.doi && !ref.doi.startsWith('10.9999/')) {
+          Object.assign(ref, {
+            verified: true,
+            citable: true,
+            status: 'verified',
+            method: 'doi',
+            checked_at: now(),
+            issues: [],
+            authors_incomplete: false,
+          });
+          touchReference(ref);
+          verifiedKeys.push(ck);
+          out.push({ citekey: ck, outcome: 'verified' });
+        } else {
+          Object.assign(ref, {
+            verified: false,
+            citable: false,
+            status: 'unverified',
+            method: 'none',
+            issues: [{ code: 'not_found', blocking: true, details: { identifier: ref.doi || ref.title } }],
+          });
+          touchReference(ref);
+          notVerifiedKeys.push(ck);
+          out.push({ citekey: ck, outcome: 'not_verified', issues: ['not_found'] });
+        }
+      }
+      if (verifiedKeys.length > 0 || notVerifiedKeys.length > 0) {
+        emit('reference.verified', null, { verified: verifiedKeys, not_verified: notVerifiedKeys, not_checked: 0 }, WEB_USER);
+      }
+      return json({ items: out, offline: false });
     }
     if (sub === '/references:check-retractions' && method === 'POST') {
       const b = (body ?? {}) as { citekeys?: string[]; paper?: string; force?: boolean };
@@ -1034,6 +1185,12 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         aiUse: { paper: id, file: `${dir}/ai-use.jsonl`, items: [], disclosure: { include: false, required: null, placements: ['dedicated_section'], in_paper: ['dedicated_section'], outside: [], recorded: false, needs_statement: false, text: '' }, submission_file: null },
         buildLog: null,
         reviews: [],
+        citeSupport: {
+          report: null,
+          markdown: null,
+          fresh: [],
+          estimate: { pairs: 0, calls: 0, cached: 0, skipped: 0, cannot_check: {}, by_basis: { fulltext: 0, abstract: 0 } },
+        },
       };
       state.papers.push(paper);
       paperHistory(paper, 'created', { display_id: paper.detail.id, title: paper.detail.title, venue, type: paper.detail.type });
@@ -1222,6 +1379,37 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         ...(kind === 'write'
           ? { sections_total: wanted?.length || p.sections.length, sections_done: 0 }
           : { review_round: last?.round ?? null, open_blockers: last ? last.open_blockers.filter((x) => !last.accepted.includes(x)).length : 0 }),
+      };
+      return json(job, 202);
+    }
+    if (rest === '/cite-support' && method === 'GET') {
+      const refresh = query.get('refresh') === 'true';
+      const base = p.citeSupport;
+      const estimate = base.estimate
+        ? refresh
+          ? { ...base.estimate, calls: base.estimate.calls + base.estimate.cached, cached: 0 }
+          : base.estimate
+        : null;
+      return json({ ...base, estimate });
+    }
+    if (rest === '/cite-support' && method === 'POST') {
+      if (closed) return invalid('cite_support');
+      const busy = citeSupportBusy(p);
+      if (busy) {
+        return error(409, 'papers.cite_support_running', `a citation support check of ${p.detail.id} is already active`, {
+          paper: p.detail.id,
+          job_id: busy.id,
+        });
+      }
+      const req = (body as Record<string, unknown> | null) ?? {};
+      const job = newJob('cite_support', { paper_id: p.detail.id, ...req });
+      job.progress = {
+        ...job.progress!,
+        phase: 'checking_support',
+        agents: [],
+        paper_id: p.detail.id,
+        pairs_total: p.citeSupport.estimate?.pairs ?? 0,
+        pairs_done: 0,
       };
       return json(job, 202);
     }
@@ -1593,8 +1781,9 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         const members = [...new Set(refs.map((x) => x.trim()).filter((x) => x.length > 0))];
         const familyOf = (m: string) => state.models.find((x) => x.id === m)?.family ?? MOCK_REF_PRICES[m.split(':').slice(1).join(':')]?.family;
         const families = new Set(members.map(familyOf).filter((f): f is string => Boolean(f)));
-        if (members.length < PANEL_MIN_SIZE) {
-          return error(422, 'models.panel_too_small', `panel ${name} has ${members.length} distinct models`, { panel: name, size: members.length, min_size: PANEL_MIN_SIZE, members });
+        const minSize = PANEL_MIN_SIZE[name] ?? 3;
+        if (members.length < minSize) {
+          return error(422, 'models.panel_too_small', `panel ${name} has ${members.length} distinct models`, { panel: name, size: members.length, min_size: minSize, members });
         }
         if (families.size < PANEL_MIN_FAMILIES) {
           return error(422, 'models.panel_single_family', `panel ${name} uses ${families.size} known families`, { panel: name, families: [...families].sort(), family_count: families.size, min_families: PANEL_MIN_FAMILIES, unknown: members.filter((m) => !familyOf(m)) });
@@ -1686,7 +1875,32 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         }
       }
       if ('price_multiplier' in b) p.price_multiplier = b.price_multiplier ?? null;
-      if ('model_prices' in b) p.model_prices = b.model_prices ? { ...b.model_prices } : {};
+      if ('model_prices' in b) {
+        if (!b.model_prices) {
+          p.model_prices = {};
+        } else {
+          const prevMap = p.model_prices ?? {};
+          const nextMap: Record<string, ModelPrice> = {};
+          for (const [mid, raw] of Object.entries(b.model_prices)) {
+            const prev = prevMap[mid];
+            const merged: ModelPrice = {
+              ...raw,
+              currency: raw.currency ?? prev?.currency ?? 'USD',
+            };
+            if (!('cache_read' in raw) && prev?.cache_read != null) {
+              merged.cache_read = prev.cache_read;
+            }
+            if (!('cache_write' in raw) && prev?.cache_write != null) {
+              merged.cache_write = prev.cache_write;
+            }
+            if (merged.cache_read != null && merged.cache_read > merged.input) {
+              return error(422, 'validation_failed', 'cache_read price cannot exceed the input price');
+            }
+            nextMap[mid] = merged;
+          }
+          p.model_prices = nextMap;
+        }
+      }
       return json(p);
     }
     if ((m = path.match(/^\/providers\/([^/]+)$/)) && method === 'DELETE') {
@@ -1870,6 +2084,9 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       }
       return json({ backend_id: id, kind: 'ssh', ok: true, reachable: true, latency_ms: 85, os: 'Linux', arch: 'x86_64', python: '3.11.9', cpus: 64, memory_gb: 503.5, gpus: [{ name: 'NVIDIA A100-SXM4-80GB', vendor: 'nvidia', memory_mb: 81920 }, { name: 'NVIDIA A100-SXM4-80GB', vendor: 'nvidia', memory_mb: 81920 }], warnings: [], details: {} });
     }
+
+    const profiles = venueProfilesRoute(state.ownProfiles, state.venues, path, method, query, body);
+    if (profiles) return profiles;
 
     // ranking lists (app-level, ~/.orange/venues/imports)
     if (path === '/venues/imports' && method === 'GET')
@@ -2916,3 +3133,216 @@ export function createMockBackend(options: MockBackendOptions = {}) {
 }
 
 export type MockBackend = ReturnType<typeof createMockBackend>;
+
+function mockDecodeBase64Utf8(b64: string): string | null {
+  try {
+    const clean = b64.replace(/\s+/g, '');
+    const bin = atob(clean);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder('utf-8').decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function mockParseReferenceImport(
+  contentBase64: string,
+  library: readonly ReferenceEntry[],
+): { preview: ReferenceImportPreview } | { error: Response } {
+  const text = mockDecodeBase64Utf8(contentBase64);
+  if (text === null) {
+    return {
+      error: error(422, 'references.import_unreadable', 'invalid base64', { reason: 'invalid_base64' }),
+    };
+  }
+  const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (!normalized.trim()) {
+    return { error: error(422, 'references.import_unreadable', 'empty', { reason: 'empty' }) };
+  }
+  if (/^[ \t]*\[?\d+[\].][^\n]*\[(?:J|D|C|M|N|S|P|R|J\/OL|EB\/OL)\]/m.test(normalized)) {
+    return {
+      error: error(422, 'references.import_unreadable', 'formatted list', { reason: 'formatted_list' }),
+    };
+  }
+  if (!/^[ \t]*TY {1,2}- /m.test(normalized)) {
+    return {
+      error: error(422, 'references.import_unreadable', 'unrecognised', { reason: 'unrecognised' }),
+    };
+  }
+
+  const lines = normalized.split('\n');
+  const rawRecords: {
+    line: number;
+    fields: Record<string, string[]>;
+    notes: number;
+    attachments: number;
+  }[] = [];
+  let cur: { line: number; fields: Record<string, string[]>; notes: number; attachments: number } | null = null;
+  lines.forEach((line, idx) => {
+    const m = /^[ \t]*([A-Z][A-Z0-9]) {1,2}- ?(.*)$/.exec(line);
+    if (!m) return;
+    const [, tag, val] = m;
+    if (tag === 'TY') {
+      if (cur) rawRecords.push(cur);
+      cur = { line: idx + 1, fields: { TY: [val.trim()] }, notes: 0, attachments: 0 };
+    } else if (tag === 'ER') {
+      if (cur) {
+        rawRecords.push(cur);
+        cur = null;
+      }
+    } else if (cur) {
+      if (tag === 'N1') cur.notes += 1;
+      else if (tag && /^L[1-4]$/.test(tag)) cur.attachments += 1;
+      else if (tag) (cur.fields[tag] ??= []).push(val.trim());
+    }
+  });
+  if (cur) rawRecords.push(cur);
+  if (rawRecords.length === 0) {
+    return { error: error(422, 'references.import_unreadable', 'no entries', { reason: 'no_entries' }) };
+  }
+
+  const seenDois = new Map<string, number>();
+  const items: ReferenceImportItem[] = rawRecords.map((rec, i) => {
+    const index = i + 1;
+    const title = (rec.fields.TI?.[0] ?? rec.fields.T1?.[0] ?? '').trim();
+    const rawAuthors = [...(rec.fields.AU ?? []), ...(rec.fields.A1 ?? [])].filter(Boolean);
+    const authorsIncomplete = rawAuthors.some((a) => /(?:等|et al\.?|others)$/i.test(a));
+    const authors = rawAuthors
+      .map((a) => a.replace(/(?:,\s*|\s+)(?:et al\.?|others)$/i, '').replace(/等$/, '').trim())
+      .filter(Boolean);
+    const yearMatch = (rec.fields.PY?.[0] ?? '').match(/(1\d{3}|20\d{2}|21\d{2})/);
+    const year = yearMatch ? Number(yearMatch[1]) : null;
+    const doi = (rec.fields.DO?.[0] ?? '').trim().toLowerCase() || null;
+    const sp = rec.fields.SP?.[0] ?? '';
+    const ep = rec.fields.EP?.[0] ?? '';
+    const pages = sp && ep ? `${sp}-${ep}` : sp || ep || null;
+    const problems: ReferenceImportItem['problems'] = [];
+    if (authorsIncomplete) problems.push({ code: 'authors_incomplete', line: rec.line, params: {} });
+    if (rec.fields.PY?.[0] && year === null) {
+      problems.push({ code: 'bad_year', line: rec.line, params: { value: rec.fields.PY[0] } });
+    }
+    if (!title) {
+      problems.push({ code: 'missing_title', line: rec.line, params: {} });
+      return {
+        index,
+        line: rec.line,
+        status: 'invalid',
+        type: 'article-journal',
+        title: '',
+        authors,
+        author_count: authors.length,
+        authors_incomplete: authorsIncomplete,
+        year,
+        venue: rec.fields.T2?.[0] ?? null,
+        volume: rec.fields.VL?.[0] ?? null,
+        issue: rec.fields.IS?.[0] ?? null,
+        pages,
+        language: null,
+        doi,
+        arxiv: null,
+        pmid: null,
+        duplicate: null,
+        problems,
+      };
+    }
+
+    const libMatch = doi
+      ? library.find((r) => r.doi?.toLowerCase() === doi)
+      : library.find((r) => r.title.toLowerCase() === title.toLowerCase() && r.year === year);
+    if (libMatch) {
+      return {
+        index,
+        line: rec.line,
+        status: 'duplicate',
+        type: 'article-journal',
+        title,
+        authors,
+        author_count: authors.length,
+        authors_incomplete: authorsIncomplete,
+        year,
+        venue: rec.fields.T2?.[0] ?? rec.fields.PB?.[0] ?? null,
+        volume: rec.fields.VL?.[0] ?? null,
+        issue: rec.fields.IS?.[0] ?? null,
+        pages,
+        language: null,
+        doi,
+        arxiv: null,
+        pmid: null,
+        duplicate: {
+          in: 'library',
+          citekey: libMatch.citekey,
+          index: null,
+          by: doi ? 'doi' : 'title',
+          title: libMatch.title,
+        },
+        problems,
+      };
+    }
+    if (doi && seenDois.has(doi)) {
+      return {
+        index,
+        line: rec.line,
+        status: 'duplicate',
+        type: 'article-journal',
+        title,
+        authors,
+        author_count: authors.length,
+        authors_incomplete: authorsIncomplete,
+        year,
+        venue: rec.fields.T2?.[0] ?? null,
+        volume: rec.fields.VL?.[0] ?? null,
+        issue: rec.fields.IS?.[0] ?? null,
+        pages,
+        language: null,
+        doi,
+        arxiv: null,
+        pmid: null,
+        duplicate: { in: 'file', citekey: null, index: seenDois.get(doi)!, by: 'doi', title },
+        problems,
+      };
+    }
+    if (doi) seenDois.set(doi, index);
+
+    return {
+      index,
+      line: rec.line,
+      status: 'new',
+      type: rec.fields.TY?.[0] === 'THES' ? 'thesis' : 'article-journal',
+      title,
+      authors,
+      author_count: authors.length,
+      authors_incomplete: authorsIncomplete,
+      year,
+      venue: rec.fields.T2?.[0] ?? rec.fields.PB?.[0] ?? null,
+      volume: rec.fields.VL?.[0] ?? null,
+      issue: rec.fields.IS?.[0] ?? null,
+      pages,
+      language: /[\u4e00-\u9fff]/.test(title) ? 'zh' : 'en',
+      doi,
+      arxiv: null,
+      pmid: null,
+      duplicate: null,
+      problems,
+    };
+  });
+
+  const preview: ReferenceImportPreview = {
+    sha256: fakeSha(normalized),
+    format: 'ris',
+    encoding: 'utf-8',
+    counts: {
+      total: items.length,
+      new: items.filter((i) => i.status === 'new').length,
+      duplicate: items.filter((i) => i.status === 'duplicate').length,
+      invalid: items.filter((i) => i.status === 'invalid').length,
+    },
+    ignored: {
+      notes: rawRecords.reduce((s, r) => s + r.notes, 0),
+      attachments: rawRecords.reduce((s, r) => s + r.attachments, 0),
+    },
+    problems: [],
+    items,
+  };
+  return { preview };
+}

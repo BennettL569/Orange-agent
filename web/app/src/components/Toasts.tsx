@@ -43,11 +43,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               TONE_CLASSES[toast.kind === 'error' ? 'danger' : toast.kind === 'success' ? 'success' : toast.kind === 'warning' ? 'warning' : 'info']
             }`}
           >
-            <p className="flex-1">{toast.message}</p>
+            <p className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{toast.message}</p>
             {toast.action && (
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn btn-sm shrink-0"
                 onClick={() => {
                   toast.action?.onClick();
                   dismiss(toast.id);
@@ -56,7 +56,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 {toast.action.label}
               </button>
             )}
-            <button type="button" className="btn btn-sm btn-ghost" aria-label={t('web.common.dismiss')} onClick={() => dismiss(toast.id)}>
+            <button type="button" className="btn btn-sm btn-ghost shrink-0" aria-label={t('web.common.dismiss')} onClick={() => dismiss(toast.id)}>
               ×
             </button>
           </div>

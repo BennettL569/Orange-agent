@@ -830,7 +830,7 @@ async def _llm_step(s: ExploreServices, spec: LlmSpec) -> dict[str, Any]:
                 return {
                     "error": {"code": "models.same_family",
                               "message": f"{result.model.ref} ({served or 'unknown family'}) may not answer for {spec.role}"},
-                    "model": result.model.ref, "family": served or "",
+                    "model": result.model.ref, "family": served or "", "prompt_ref": result.prompt_ref,
                 }  # fmt: skip
         return _result_payload(s, result)
     assert last is not None
@@ -2045,9 +2045,10 @@ async def _assess_venue(s: ExploreServices, payload: dict[str, Any]) -> dict[str
     from orange_core.venues.similarity import venue_scope_similarity
 
     try:
-        profile = s.venues.get(payload["target"])
+        entry = s.venues.entry(payload["target"])
     except VenueNotFound:
         return {"error": "venue.not_found"}
+    profile = entry.profile
     systems = _basis_systems(payload.get("systems") or [])
     try:
         ranks = ranks_for_profile(profile)
@@ -2101,6 +2102,7 @@ async def _assess_venue(s: ExploreServices, payload: dict[str, Any]) -> dict[str
             ranks=ranks,
             systems=systems,
             scope_similarity=similarity,
+            layer=entry.layer,
         )
     except (BudgetExceeded, PriceUnknown):
         raise
@@ -2226,6 +2228,7 @@ def _finish_point_locked(s: ExploreServices, pid: str, payload: dict[str, Any]) 
             actor=Actor.agent("verifier"),
             idem=idem,
         )
+        _outdate_changed_profiles(s, pid)
     return {"outcome": outcome, "reason": reason}
 
 
@@ -2286,7 +2289,7 @@ def report_stopped_job(
     job = s.jobs.get(job_id)
     prefix = f"{job_id}:a{job.resumes}:stopped"
     if outcome == "paused" and job.kind.value != "explore":
-        if job.kind.value in ("write", "review"):
+        if job.kind.value in ("write", "review", "cite_support"):
             progress = {**(job.progress or {}), "phase": "paused", "agents": [], "verdict": "paused"}
             _write_progress(s, job_id, progress, f"{prefix}:progress:paused")
         return None
@@ -2298,6 +2301,10 @@ def report_stopped_job(
         from orange_core.papers.reviewing import report_stopped_review_job  # it imports this module
 
         return report_stopped_review_job(s, job_id, outcome=outcome)
+    if job.kind.value == "cite_support":
+        from orange_core.papers.cite_support_job import report_stopped_cite_support_job
+
+        return report_stopped_cite_support_job(s, job_id, outcome=outcome)
     if job.kind.value == "verify":
         if outcome == "cancelled":
             _release_verify_queue(s, job_id)
@@ -4983,6 +4990,11 @@ def _assess_load(
     }
 
 
+def _outdate_changed_profiles(s: ExploreServices, pid: str) -> None:
+    s.venues.refresh()
+    s.points.outdate_profile_verdicts(s.venues, [pid])
+
+
 def _record_assessed(
     s: ExploreServices, pid: str, verdict: dict[str, Any], idem: str, evidence_stamp: str | None = None
 ) -> dict[str, Any]:
@@ -4996,6 +5008,7 @@ def _record_assessed(
         if evidence_stamp is not None and _evidence_stamp(s.points.get(pid)) != evidence_stamp:
             return {"recorded": False, "reason": "evidence_changed"}
         s.points.record_venue_verdicts(pid, [verdict], actor=Actor.agent("venue_assessor"), idem=idem)
+        _outdate_changed_profiles(s, pid)  # the profile may have changed while the judges worked
     return {"recorded": True}
 
 

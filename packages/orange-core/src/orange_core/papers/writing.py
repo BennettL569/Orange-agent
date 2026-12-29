@@ -210,6 +210,7 @@ def check_outline_answer(papers: PaperService, question: Any, answer: str, optio
         paper = papers.get(stage.removeprefix(OUTLINE_STAGE_PREFIX))
     except OrangeError:
         return
+    papers.check_writing_policy(paper.id)
     if paper.status in (PaperStatus.DRAFT, PaperStatus.OUTLINE_PENDING):
         papers.check_outline_confirmable(paper.id)
 
@@ -291,8 +292,7 @@ def _w_settings(s: ExploreServices, params: WriteParams, job_id: str) -> dict[st
     paper = papers.get(params.paper_id)
     papers.read_toml(paper.id, actor=Actor.system("writing"))  # records a hand edit of paper.toml
     toml = papers.check_writable(paper.id, params.sections)
-    profile = s.venues.get(toml.venue) if toml.venue and s.venues.has(toml.venue) else None
-    policy = getattr(profile, "ai_policy", None)
+    policy, _ = papers.venue_policy(toml)
     for role in WRITING_ROLES:  # a routing problem fails the job before anything is asked
         s.require_priced_role(role)
     lang = toml.paper_language
@@ -604,6 +604,7 @@ def _w_apply_outline_answer(
     new question is asked, the job does not fail."""
     papers = _papers(s)
     paper = papers.get(settings["paper_id"])
+    papers.check_writing_policy(paper.id)
     folder = papers.paper_dir(paper)
     text = _read_outline(folder, paper.id)
     action, note = outline_answer_action(answer.get("answer"), answer.get("option_index"))
@@ -628,6 +629,7 @@ def _w_apply_outline_answer(
 def _w_section_input(s: ExploreServices, settings: dict[str, Any], name: str) -> dict[str, Any]:
     papers = _papers(s)
     paper = papers.get(settings["paper_id"])
+    papers.check_writing_policy(paper.id)
     folder = papers.paper_dir(paper)
     try:  # a linked section file is refused (papers.file_link): its content never reaches the model
         text = paper_files.read_text(folder, folder / f"sections/{name}.tex", paper=paper.id)
@@ -956,10 +958,16 @@ def _w_build(s: ExploreServices, settings: dict[str, Any], idem: str) -> dict[st
     }
 
 
-def _w_fix_files(s: ExploreServices, settings: dict[str, Any], files: list[str]) -> dict[str, str]:
-    """The section files the compile fixer is given (a linked or unreadable one is left out)."""
+def _w_fix_files(
+    s: ExploreServices, settings: dict[str, Any], files: list[str], *, check_policy: bool = True
+) -> dict[str, str]:
+    """The section files the compile fixer is given (a linked or unreadable one is left out). In a
+    writing job (``check_policy``), re-checks the venue policy before the fixer rewrites sections."""
     papers = _papers(s)
-    folder = papers.paper_dir(papers.get(settings["paper_id"]))
+    paper = papers.get(settings["paper_id"])
+    if check_policy:
+        papers.check_writing_policy(paper.id)
+    folder = papers.paper_dir(paper)
     out: dict[str, str] = {}
     for rel in files:
         try:
@@ -1582,7 +1590,9 @@ async def _references_phase(run: _WriteRun) -> None:
         )
 
 
-async def _build_phase(run: _WriteRun, evidence: dict[str, Any], tag: str = "") -> None:
+async def _build_phase(
+    run: _WriteRun, evidence: dict[str, Any], tag: str = "", *, check_policy: bool = True
+) -> None:
     """Build, then at most :data:`MAX_FIX_ROUNDS` compile-fix rounds. ``tag`` prefixes the step names
     and idempotency keys (the review job builds once per round)."""
     s, st, acc = run.s, run.acc.settings, run.acc
@@ -1609,7 +1619,7 @@ async def _build_phase(run: _WriteRun, evidence: dict[str, Any], tag: str = "") 
         files = sorted({e["file"] for e in fixable})[:4]
         if not files:
             return
-        current = await run.step(f"{tag}b{rnd}:files", _w_fix_files, s, st, files)
+        current = await run.step(f"{tag}b{rnd}:files", _w_fix_files, s, st, files, check_policy=check_policy)
         await run.control(f"{tag}b{rnd}:fix:control")
         await run.progress(
             f"{tag}b{rnd}:fix", "fixing", agents=[run.agent("latex_fixer", "fixing", round=rnd + 1)]
