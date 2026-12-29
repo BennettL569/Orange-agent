@@ -622,7 +622,7 @@ orange point assess P0007                            # 依次用：主目标、�
 
 **具体期刊/会议的画像。** `orange venue show venue/jcp` 会在画像有这些数据时列出该刊近三年的主题及占比，
 以及五篇代表性论文（来自 OpenAlex）。维护者用 `orange-venue-builder` 起草和刷新画像（见 `docs/dev/VENUES.md` 第 7 节）；
-它找到的每个值都带来源，合入前必须有人核对。你自己的画像放在 `~/.orange/venues/`。
+它找到的每个值都带来源，合入前必须有人核对。自建画像见 5.2。
 
 ### 5.1 评价依据与分级名单
 
@@ -695,6 +695,40 @@ PDF 只在本机读取，不会访问 www.ccf.org.cn；用文件方式读取名�
 每个期刊/会议结论都保留一份**判断记录**：范围检查、每位模拟审稿人的结论及其优点、不足和缺失项、
 等级被限制的原因、加权综合分（是分数，不是概率）、审稿人看到的等级和评价依据。判断记录见
 `venue-fit.md`、`orange point show --json` 和网页端的“期刊适配”表。
+
+### 5.2 自建期刊会议画像
+
+你可以自己描述一本期刊、一个会议（`venue/…`），或一个档次（如学校的 A 类目录，`tier/…`），并在内置画像可用的
+任何地方使用它：作为目标、用于研究点、论文或写作包。网页端点“管理画像”（在目标设置或期刊会议选择框旁），或用命令行：
+
+```sh
+orange venue profile new --name "Journal of Things"   # 打开编辑器；可用 --from、--openalex 作为起点
+orange venue profile edit venue/journal-of-things
+orange venue profile check                            # 检查全部自建画像和损坏文件
+orange venue profile copy venue/neurips venue/my-neurips
+orange venue profile export venue/journal-of-things -o mine.yaml
+orange venue profile import mine.yaml
+orange venue profile delete venue/journal-of-things
+```
+
+**起点。** 空白表单、任一画像的副本，或按名称 / ISSN 查询 OpenAlex。只有你主动发起时才查询：名称或 ISSN、
+之后是所选期刊会议的公开 ID 会发送到 api.openalex.org。演示模式、`external_search = off` 或关闭 OpenAlex 时
+不可用。全程不调用模型。
+
+**来源。** 每条规则或数字都可以注明一个网页，或标记为“本人陈述”，并记录核对日期和（可选的）过期日期。允许不写
+来源，但会显示为**无来源**，并把针对该画像的所有结论置信度降为低。即使来源齐全，置信度最高也只是中，不会是高：
+门槛是你自己的估计，未经校准。
+
+**文件位置。** “仅本项目”保存在 `<项目>/.orange/venues/`（随 `orange export` 和 git 一起走）；“所有项目”保存在
+`~/.orange/venues/`（不会随项目走）。可以手动编辑 YAML；读不出的文件会连同出错字段列出，不影响其他画像载入。
+用网页表单保存会删除 YAML 注释。
+
+**替换内置画像**需要明确确认（`--replace`）。之后使用你的版本；原画像仍可查看，删除你的版本后恢复使用。
+
+**分享。** 导出得到一个 YAML 文件。导入时会去掉对方的“本人陈述”：请核对这些字段并自行注明来源。
+
+**修改与删除。** 画像修改后，用旧版本作出的结论会标记为过时，直到重新评估该目标。删除正在使用的画像时，会先列出
+相关目标、研究点和论文；以往结论仍可查看。未打开的项目不会被检查。
 
 ## 6. 研究方向
 

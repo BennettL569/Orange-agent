@@ -16,7 +16,7 @@
   "privacy.feature.literature.citation_graph": "Citation neighbours of found works",
   "privacy.feature.literature.reference_checks": "Reference checks (citation gate)",
   "privacy.feature.literature.retractions": "Retraction checks",
-  "privacy.feature.venues.facts": "Venue facts (publisher, ISSN, open access)",
+  "privacy.feature.venues.facts": "Venue facts (publisher, ISSN, open access) and drafts of your venue profiles",
   "privacy.feature.venues.ccf_download": "Download of the CCF list",
   "privacy.feature.venues.doaj_download": "Download of the DOAJ journal list",
   "privacy.feature.components.install": "Install of the optional component {id}",

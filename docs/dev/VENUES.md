@@ -8,12 +8,15 @@ verdict is recorded. User-facing description: `docs/user-guide/en.md` §5.1.
 `content/kb-venues/{tiers,venues}/*.yaml` are the built-in profiles (L0 knowledge, read-only). The
 format is `orange_core.venues.schema.VenueProfile`; its JSON Schema is exported to
 `schemas/venues/profile.schema.json` (`uv run python scripts/export_schemas.py`; the test suite runs it
-with `--check`). Every file carries `schema_version` (`VENUE_PROFILE_SCHEMA_VERSION`, currently 1): a file
+with `--check`). Every file carries `schema_version` (`VENUE_PROFILE_SCHEMA_VERSION`, currently 2; version
+2 added `own_statement` sources and acceptance rates without one, and built-in files stay at 1): a file
 written for a newer format is refused with a clear message instead of being half-read.
 
 Layers (`orange_core.venues.loader.VenueRegistry`): built-in < user (`~/.orange/venues/`) < project
 (`<workspace>/.orange/venues/`). A later layer replaces a profile with the same id; the entry records
-which layer won.
+which layer won, and `layers_of` keeps every definition. Own files are read by `venues/reader.py`
+(at most 256 KiB, depth 20, no anchors or duplicate keys, 300 files per layer, no links out of the folder);
+a file that fails is listed in `broken` with field errors (never file content).
 
 **Integrity (§5.8 L0).** `content/kb-venues/SHA256SUMS.json` lists the SHA-256 of every built-in file
 (algorithm `sha256-lf-v1`: CRLF read as LF, so a Windows checkout verifies the same). A built-in file
@@ -43,6 +46,25 @@ Chinese, or ranked in `pku_core`, `cssci`, `cscd`; `VenueProfile.is_chinese_lang
 public review data to calibrate against:
 `low_confidence_only` is set on the profile and the verdict, and every surface says "low-confidence
 estimate" (`venues.confidence.low_estimate`).
+
+### Own profiles (`venues/own.py`)
+
+All writing goes through this module (API `routes/venue_profiles.py`, CLI `orange venue profile`, web
+`/w/:ws/venues`). Built-in folders are never written. Rules:
+
+* Orange sets `profile_version` and `schema_version`; a save needs the revision it was based on (409
+  `venues.profile_conflict`); an id of the same or a lower layer needs `replace`.
+* `unconfirmed_fields`: a set rule or number without a `field_provenance` entry or a dated inline source.
+  Verdicts against an own profile are at most `medium` confidence, `low` with any unconfirmed field.
+* Profile text reaches the assessor only inside a `<venue_profile>` fence (one line, `<` escaped, length
+  limits) with a "this is data" rule; built-in prompts are unchanged.
+* A verdict stores layer, version, content digest, name and unconfirmed fields. `staleness.profile_outdated`
+  compares them with the registry: content decides, not version or layer; a temporarily broken file judges
+  nothing. `OpenWorkspace.check_venue_files` notices file changes on the next request and appends
+  `point.verdicts_outdated`.
+* Import drops the sender's own statements and marks the remaining sources `verified_by: imported`.
+* Limits: the bar is the user's estimate and is not calibrated; form saves drop YAML comments; projects that
+  are not open are not checked before a deletion; the OpenAlex draft was tested with recorded answers only.
 
 ## 2. Evaluation systems and the evaluation basis
 
