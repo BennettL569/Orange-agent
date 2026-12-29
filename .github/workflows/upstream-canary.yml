@@ -8,6 +8,8 @@
 # plus the rest of the orange-runtime suite. Nothing leaves the job: the token is read-only, credentials
 # are not persisted, nothing is committed or pushed. A failure here is an early warning for the next
 # monthly upgrade, not a broken build (continue-on-error); read the job summary. Policy: docs/dev/CI.md.
+# continue-on-error also hides a job that never started (no runner, billing), so the second job fails the
+# run when the canary did not get as far as its report: green means "the canary ran", nothing else does.
 name: upstream-canary
 
 on:
@@ -37,6 +39,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true
+    outputs:
+      reported: ${{ steps.report.outputs.reported }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -123,6 +127,7 @@ jobs:
           uv run --frozen lint-imports
 
       - name: Report
+        id: report
         if: always()
         env:
           CUTOFF: ${{ steps.lock.outputs.cutoff }}
@@ -167,6 +172,7 @@ jobs:
             echo
             echo "Nothing was committed or pushed; the trial diff (uv.lock + relaxed pyproject pins) is attached as an artifact."
           } >> "$GITHUB_STEP_SUMMARY"
+          echo "reported=true" >> "$GITHUB_OUTPUT"
 
       - name: Upload trial diff
         if: always() && steps.lock.outcome == 'success'
@@ -176,3 +182,19 @@ jobs:
           path: canary.diff
           if-no-files-found: ignore
           retention-days: 14
+
+  ran:
+    name: the canary ran
+    needs: canary
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail when the canary never reported
+        env:
+          REPORTED: ${{ needs.canary.outputs.reported }}
+        run: |
+          if [[ "$REPORTED" != "true" ]]; then
+            echo "::error::The canary job did not start or stopped before its report; nothing was tested this week."
+            exit 1
+          fi

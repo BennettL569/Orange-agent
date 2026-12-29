@@ -1388,6 +1388,9 @@ All notable changes to Orange are listed here. The format follows
 
 ### Fixed
 
+- **The weekly upstream canary no longer shows green when it never ran.** A job that GitHub did not start (no
+  runner, billing) was hidden by `continue-on-error`; a second job now fails the run unless the canary got to
+  its report.
 - **Embedding and reranking requests count towards the budget.** They were not recorded, so a project cost more than
   Orange showed. Every request to a remote service is now checked against price and budget first and charged to the
   job, point or chat that caused it; indexing appears as "Knowledge base" in `orange budget --by stage`. Models on this
