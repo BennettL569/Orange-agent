@@ -122,13 +122,18 @@ def _line_spans(evidence: Sequence[str]) -> list[tuple[int, int]]:
     return spans
 
 
+def _same_quote(a: str, b: str) -> bool:
+    """Equal quotes, or one containing the other when the shorter is long enough to name a passage."""
+    x, y = sorted((rv.squash_quote(a), rv.squash_quote(b)), key=len)
+    return bool(x) and (x == y or (x in y and quote_long_enough(x)))
+
+
 def same_passage(a: ReviewItem | RaisedItem, b: ReviewItem | RaisedItem) -> bool:
-    """Whether two items are about the same passage. With both quotes found only the quotes count:
-    equal ones, or one containing the other when the shorter is long enough to name a passage. Without
-    that, a shared resolved evidence reference (or overlapping ``line:`` ranges)."""
+    """Whether two items are about the same passage. With both quotes found only the quotes count
+    (:func:`_same_quote`). Without that, a shared resolved evidence reference (or overlapping ``line:``
+    ranges)."""
     if a.quote_found and b.quote_found:
-        x, y = sorted((rv.squash_quote(a.quote), rv.squash_quote(b.quote)), key=len)
-        return x == y or (x in y and quote_long_enough(x))
+        return _same_quote(a.quote, b.quote)
     if set(a.evidence) & set(b.evidence):
         return True
     others = _line_spans(b.evidence)
@@ -222,8 +227,11 @@ def carry(
 ) -> list[ReviewItem]:
     """The disputed blockers of the previous round that the user has not settled (``previous``, each
     with ``carried_from``) as items of this round, ids from ``M<first>``. One that this round has again
-    (a merged blocker about the same passage) is left to this round's own decision. The quote is looked
-    up in the new text; the old ``line:`` references belong to the old PDF and are dropped."""
+    is left to this round's own decision: a merged blocker, or one of its ``raised`` parts, has a found
+    quote that is the same passage as the carried item's quote (:func:`_same_quote`), also when that
+    quote is gone from the new text. Shared evidence never drops a carried item: a duplicate is visible to
+    the user, a lost blocker is not. The quote is looked up in the new text; the old ``line:`` references
+    belong to the old PDF and are dropped."""
     blockers = [part for item in items if item.severity == "blocker" for part in (item, *item.raised)]
     out: list[ReviewItem] = []
     for raw in previous:
@@ -235,7 +243,7 @@ def carry(
         item = old.model_copy(
             update={"id": f"M{first + len(out)}", "quote_found": line is not None, "evidence": evidence}
         )
-        if not any(same_passage(item, other) for other in blockers):
+        if not any(other.quote_found and _same_quote(old.quote, other.quote) for other in blockers):
             out.append(item)
     return out
 

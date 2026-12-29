@@ -323,6 +323,27 @@ def test_a_disputed_blocker_is_carried_until_the_round_has_it_again() -> None:
     assert rp.carry([old], again, moved, 2) == []
 
 
+def test_shared_evidence_does_not_drop_a_carried_blocker() -> None:
+    old = _disputed_item()
+    other = rp.merge(_reviews(_answer(_it(Q3, "blocker", "Another thing."))), None).items
+    gone = rv.QuoteIndex(["All rewritten.", "The final model is shown in Figure 2."])
+    assert len(rp.carry([old], other, gone, 2)) == 1  # the quote is gone, the same claim:C1
+    # the quote is still there; the second reviewer's item of the new group has no found quote
+    reviews = _reviews(_answer(_it(Q3, "blocker", "Another.")), _answer(_it("In other words.", "blocker", "Too.")))
+    group = rp.merge(reviews, _chair(_group("R1-1", "R2-1"))).items
+    assert [r.quote_found for r in group[0].raised] == [True, False]
+    (item,) = rp.carry([old], group, rv.QuoteIndex(LINES), 2)
+    assert (item.quote_found, item.carried_from) == (True, 1)
+
+
+@pytest.mark.parametrize("quote", [Q1, f"Our method {Q1} on the test"])
+def test_a_new_blocker_quoting_a_removed_passage_stands_for_it(quote: str) -> None:
+    old = _disputed_item()
+    (new,) = rp.merge(_reviews(_answer(_it(Q3, "blocker", "Again.", evidence=("run:R0001",)))), None).items
+    new = new.model_copy(update={"quote": quote, "raised": []})
+    assert rp.carry([old], [new], rv.QuoteIndex(["All rewritten."]), 2) == []
+
+
 @pytest.mark.parametrize(("locale", "line"), [("en", "Carried over from round 1"), ("zh-CN", "从第 1 轮沿用")])
 def test_a_carried_item_is_counted_and_explained(locale: str, line: str) -> None:
     empty = [_answer(), _answer()]

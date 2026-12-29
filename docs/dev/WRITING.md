@@ -1823,7 +1823,10 @@ per group, and a short assessment. It cannot invent or drop an item:
 **Carrying a disputed blocker** (`review_panel.carry`, code). Inside one job a disputed blocker of the
 previous finished round is carried into the next round until the user settles it, also when no reviewer
 raises it again and the quote is gone: unless the user accepted it for that round, or the new round has a
-merged blocker about the same passage (then the new round's decision holds). It gets the next free `M` id,
+merged blocker about the same passage (then the new round's decision holds). Here only the quotes count,
+never shared evidence: the merged blocker or one of its `raised` parts must have a found quote equal to the
+carried item's own quote, or one containing the other (the shorter long enough to name a passage). In doubt
+the item is carried: a duplicate is visible to the user, a lost blocker is not. It gets the next free `M` id,
 keeps its text and `raised` (the `R…` ids of its own round), records `carried_from` (the round that first
 raised it), looks its quote up in the new text and is shown neither to the reviewers nor to the area chair.
 `stats.carried` counts them; `stats.raised` only this round's items. A **new** job starts afresh: the user

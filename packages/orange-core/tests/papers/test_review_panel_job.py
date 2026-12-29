@@ -287,6 +287,55 @@ async def test_a_disputed_blocker_raised_again_is_not_carried(workspace: Workspa
 
 
 @needs_tex
+async def test_a_new_blocker_with_the_same_evidence_does_not_drop_a_disputed_one(
+    workspace: Workspace, tmp_path: Path
+) -> None:
+    """Round 2: another blocker on the conclusion, grouped with a paraphrased item that cites the disputed
+    blocker's evidence. Round 3: nothing."""
+    services0, pid = await _written(workspace, tmp_path)
+    ref = "claim:C1"
+    seen: list[Any] = []
+
+    def blocker(quote: str, issue: str) -> dict[str, Any]:
+        return {"id": "M1", "severity": "blocker", "section": "conclusion", "quote": quote, "issue": issue,
+                "evidence": [ref], "required_change": "Change it."}  # fmt: skip
+
+    def answer(call: Any) -> dict[str, Any] | None:
+        data = _disputing(call)
+        if call.role == "review_panel":
+            seen.append(call)
+            lines = [x.split("| ", 1)[1] for x in call.instructions.split("\n") if re.match(r"L\d+\| ", x)]
+            if len(seen) <= 2:
+                if data["items"]:
+                    data["items"][0]["evidence"] = [ref]
+                else:  # a major elsewhere, so that there is something to revise
+                    other = next(x[:120] for x in lines[1:] if len(x) > 30 and x not in lines[0])
+                    data["items"] = [{**blocker(other, "MAJOR-TEXT"), "severity": "major", "section": "introduction"}]
+            elif len(seen) <= 4:
+                quote = next(x[:120] for x in reversed(lines) if len(x) > 30 and x not in lines[0])
+                if "gpt" not in call.model.model:
+                    quote = "In other words, the conclusion claims too much."
+                return {"summary": "", "items": [blocker(quote, "OTHER-TEXT")], "checklist": []}
+            else:
+                return {"summary": "", "items": [], "checklist": []}
+        if call.role == "area_chair":
+            if len(seen) > 2:
+                data["groups"] = [{"items": ["R1-1", "R2-1"], "decision": "keep"}]
+            else:
+                data["groups"].append({"items": ["R2-1"], "decision": "keep"})
+        return data
+
+    services = _services(workspace, _Panel(services0.runtime, answer))
+    result = await _run(services, _review_job(services, pid, panel=True, rounds=3))
+    assert result.rounds == [1, 2, 3] and result.reason == "disputed", result
+    second = [i for i in _round(workspace, pid, 2).items if i.severity == "blocker"]
+    assert sorted((i.ac, i.carried_from) for i in second) == [("disputed", 1), ("kept", None)]
+    (item,) = [i for i in _round(workspace, pid, 3).items if i.severity == "blocker"]
+    assert (item.ac, item.carried_from, item.issue) == ("disputed", 1, "BLOCKER-TEXT")
+    assert result.open_blockers == [item.id]
+
+
+@needs_tex
 @pytest.mark.parametrize("accept", [False, True])
 async def test_a_resumed_job_still_carries_a_disputed_blocker(
     workspace: Workspace, tmp_path: Path, accept: bool
