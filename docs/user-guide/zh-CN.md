@@ -1752,6 +1752,9 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   没有这些字体的电脑会用别的字体代替。
 - **图。** PNG 和 JPEG 直接使用。PDF 图需要 `pdftocairo` 或 `pdftoppm`（Poppler）或 Ghostscript；macOS 上的
   `sips` 是最后的办法，分辨率较低。这些都没有时，Word 文件里会显示一行醒目的占位文字。
+- **自定义宏和版式。** 把环境、标签或引用藏起来的宏（例如 `\newcommand{\be}{\begin{equation}}`）会在编号前展开。
+  `subequations` 与 PDF 一样编为 (1a)、(1b)。公式里的引用只是普通编号，没有链接。并排的 `minipage` 在 Word 里上下
+  排列，子表题注变成“(a) …”段落。Orange 无法展开的宏（包括用 `\newenvironment` 包住公式的环境）会列在报告里。
 - **请看报告。** Word 里显示得不一样或没有显示的内容都会列出文件和行号：无法转换的图、以 LaTeX 源码显示的公式或
   算法、pandoc 跳过的命令、显示为 `??` 的引用、在 Word 文件里找不到的文字。报告同时保存在 `export/word-report.json`。
 - **限制。** 图、表、公式、定理的编号是 Orange 写入的普通文本，不是 Word 域：可能与期刊 LaTeX 文档类的编号不同，

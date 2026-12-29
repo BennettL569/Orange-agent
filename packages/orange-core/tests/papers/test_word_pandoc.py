@@ -11,6 +11,7 @@ from xml.etree import ElementTree
 
 import pytest
 from orange_core.literature.library import LibraryEntry
+from orange_core.papers import worddoc
 from orange_core.papers.aiuse import Disclosure
 from orange_core.papers.build import Prepared
 from orange_core.papers.cite import CiteReport
@@ -319,3 +320,115 @@ def test_chinese_sample_prints_exact_reference_numbers(tmp_path: Path) -> None:
     text = "\n".join(docx_text(data)).replace("\xa0", " ")
     assert "图 1、表 1、式 (1) 与第 2 节相互对应" in text
     assert "详见附录 A。" in text
+
+
+M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+
+
+def converted(tmp_path: Path, body: str) -> tuple[list, str, ElementTree.Element]:
+    result, data = export(sample(tmp_path, language="en", style_body=body), timeout_s=60)
+    assert result.ok, [issue.model_dump() for issue in result.errors]
+    assert data is not None
+    root = ElementTree.fromstring(unpacked(data)[0].encode())
+    return result.warnings, "\n".join(docx_text(data)).replace("\xa0", " "), root
+
+
+def warned(warnings: list, *codes: str) -> list:
+    return [(w.code, w.detail, w.token) for w in warnings if w.code in codes]
+
+
+def test_boxes_and_references_keep_formulas(tmp_path: Path) -> None:
+    body = (
+        "\\begin{equation} f=\\begin{cases} 1 & \\mbox{if } x>0\\end{cases}\\end{equation}\n"
+        "\\[ \\fbox{$E=mc^2$} \\]\n"
+        "\\begin{equation}\\label{eq:k} k \\end{equation}\n\\[ a \\overset{\\eqref{eq:k}}{=} b \\]\n"
+    )
+    warnings, _, root = converted(tmp_path, body)
+    assert not warned(warnings, "math_as_tex", "command_skipped", "text_missing")
+    normal = [
+        "".join(t.text or "" for t in run.iter(f"{{{M}}}t"))
+        for run in root.iter(f"{{{M}}}r")
+        if (props := run.find(f"{{{M}}}rPr")) is not None
+        and (props.find(f"{{{M}}}nor") is not None or props.find(f"{{{M}}}sty") is not None)
+    ]
+    assert any(text.startswith("if") for text in normal), normal
+
+
+def test_a_font_switch_stays_inside_its_box(tmp_path: Path) -> None:
+    body = (
+        "\\fbox{\\bfseries Bold inside} normal outside \\makebox[2cm]{\\itshape it} plain.\n\n"
+        "\\resizebox{\\linewidth}{!}{\\begin{tabular}{lS[table-format=2.1]} left & 12.5\\\\ low & 3.0\\end{tabular}}\n"
+    )
+    warnings, text, root = converted(tmp_path, body)
+    assert not warned(warnings, "command_skipped", "text_missing")
+    assert "\nleft\n12.5\nlow\n3.0" in text
+    for run in root.iter(f"{{{W}}}r"):
+        words = "".join(t.text or "" for t in run.iter(f"{{{W}}}t"))
+        if "normal" in words or "plain" in words:
+            assert run.find(f"{{{W}}}rPr/{{{W}}}b") is None and run.find(f"{{{W}}}rPr/{{{W}}}i") is None
+
+
+def test_subequations_and_side_by_side_captions(tmp_path: Path) -> None:
+    png = "\\includegraphics{figures/result.png}"
+    body = (
+        "\\begin{subequations}\\label{eq:sys}\\begin{align} a&=b\\label{eq:a}\\\\ c&=d\\end{align}\\end{subequations}\n"
+        "\\begin{figure}\\begin{minipage}{.5\\linewidth}" + png + "\\caption[s]{Left mini}\\end{minipage}\\hfill"
+        "\\begin{minipage}{.5\\linewidth}" + png + "\\caption{Right mini}\\end{minipage}\\end{figure}\n"
+        "\\begin{table}\\caption{Two tables}\\label{tab:two}"
+        "\\begin{subtable}[t]{.5\\linewidth}\\begin{tabular}{l}one\\end{tabular}\\caption{sub one}\\label{t:a}\\end{subtable}"
+        "\\begin{subtable}[t]{.5\\linewidth}\\begin{tabular}{l}two\\end{tabular}\\caption{sub two}\\end{subtable}"
+        "\\end{table}\nSee \\ref{t:a}.\n"
+    )
+    warnings, text, _ = converted(tmp_path, body)
+    assert not warned(warnings, "math_as_tex", "text_missing", "reference_unresolved"), text
+    for expected in ("Figure 1: Left mini", "Figure 2: Right mini", "(a) sub one", "(b) sub two", "(1a)", "See 1(a)."):
+        assert expected in text
+    assert text.count("Table 1: Two tables") == 1, text
+
+
+def test_ordinary_latex_raises_no_missing_text(tmp_path: Path) -> None:
+    body = (
+        "G\\\"odel and M\\\"uller wrote a r\\'esum\\'e, \\textbf{bold}ly and \\emph{A}nother pre\\textbf{fix} "
+        "with hy\\-phen\\-ation and Gödel typed, Fran\\c{c}ois {\\color{red}painted red words}.\n"
+        "\\begin{description}\\item[Term] definition follows here\\end{description}\n"
+        "\\begin{figure}\\includegraphics{figures/result.png}\\caption[short form]{Long caption words}\\end{figure}\n"
+        "\\begin{table}\\begin{tabular}{ll}\\specialrule{1pt}{2pt}{3pt}\\rowcolor{gray} aa & "
+        "\\cellcolor[gray]{0.9} bb\\\\\\addlinespace[2pt] cc & dd\\end{tabular}\\end{table}\n"
+    )
+    warnings, text, _ = converted(tmp_path / "clean", body)
+    assert not warned(warnings, "text_missing"), text
+    warnings, _, _ = converted(tmp_path / "lost", body + "\n\\unknownbox{very distinctive vanished words}\n")
+    assert [detail for _, detail, _ in warned(warnings, "text_missing")] == ["very distinctive vanished words"]
+
+
+def test_display_formula_shown_as_tex_has_file_and_line(tmp_path: Path) -> None:
+    # pandoc re-breaks a one-line display in its log
+    formula = "\\begin{equation} a = \\unknownmath{x} \\end{equation}"
+    warnings, _, _ = converted(tmp_path, "Text.\n\n" + formula + "\nMore.\n\n\n" + formula + "\n")
+    places = [(w.file, w.line) for w in warnings if w.code == "math_as_tex"]
+    assert all(file and file.endswith("sections/introduction.tex") for file, _ in places), places
+    assert [line for _, line in places] == [3, 7]
+
+
+def test_reference_styles_are_in_schema_order_with_black_headings(tmp_path: Path) -> None:
+    result, data = export(sample(tmp_path, language="en", style_body="\\paragraph{Run in} text.\n"), timeout_s=60)
+    assert result.ok and data is not None
+    root = ElementTree.fromstring(unpacked(data)[1].encode())
+    orders = dict(worddoc._ORDER)
+    orders["style"] = (
+        "name aliases basedOn next link autoRedefine hidden uiPriority semiHidden unhideWhenUsed qFormat locked "
+        "personal personalCompose personalReply rsid pPr rPr tblPr trPr tcPr tblStylePr"
+    )
+    styles = {}
+    for style in root.iter(f"{{{W}}}style"):
+        styles[style.get(f"{{{W}}}styleId")] = style
+        for tag, names in orders.items():
+            rank = {name: n for n, name in enumerate(names.split())}
+            for element in style.iter(f"{{{W}}}{tag}"):
+                found = [rank[c.tag.split("}")[1]] for c in element if c.tag.split("}")[1] in rank]
+                assert found == sorted(found), (style.get(f"{{{W}}}styleId"), tag)
+    assert styles["Table"].find(f"{{{W}}}trPr/{{{W}}}cantSplit") is not None
+    heading = styles["Heading4"].find(f"{{{W}}}rPr")
+    assert heading.find(f"{{{W}}}color").attrib == {f"{{{W}}}val": "000000"}
+    assert heading.find(f"{{{W}}}rFonts").get(f"{{{W}}}eastAsia") == "黑体"
+    assert heading.find(f"{{{W}}}i").get(f"{{{W}}}val") == "0"

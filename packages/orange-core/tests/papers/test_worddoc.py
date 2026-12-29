@@ -112,3 +112,10 @@ def test_coverage_finds_a_dropped_sentence_table_cell_and_caption() -> None:
     assert "missing unique cell" in text
     assert "absent caption" in text
     assert all(line >= 1 for line, _ in missing)
+
+
+@pytest.mark.parametrize("before", ["\\begin{tabular}{ll} aa & bbb\\\\[2pt] ccc & ddd\\end{tabular}", "line\\\\$x$"])
+def test_coverage_stays_on_after_a_row_break(before: str) -> None:
+    source = source_of("\\begin{document}\n" + before + "\n\nA whole sentence that vanished entirely.\n\\end{document}")
+    missing = missing_passages(source, ["aa", "bbb", "ccc", "ddd", "line"])
+    assert "whole sentence that vanished entirely" in " ".join(text for _, text in missing)

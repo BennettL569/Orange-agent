@@ -21,6 +21,19 @@ _M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 _TOKEN = re.compile(r"[A-Za-z]+|\d+(?:\.\d+)*|[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")
 _DOCTYPE = re.compile(br"<!\s*DOCTYPE", re.IGNORECASE)
 _BODY_FONT = '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman" w:eastAsia="宋体"/>'
+# child order of the property elements (ECMA-376): Word repairs or refuses a file that breaks it
+_ORDER = {
+    "rPr": "rStyle rFonts b bCs i iCs caps smallCaps strike dstrike outline shadow emboss imprint noProof "
+    "snapToGrid vanish webHidden color spacing w kern position sz szCs highlight u effect bdr shd fitText "
+    "vertAlign rtl cs em lang eastAsianLayout specVanish oMath",
+    "pPr": "pStyle keepNext keepLines pageBreakBefore framePr widowControl numPr suppressLineNumbers pBdr shd "
+    "tabs suppressAutoHyphens kinsoku wordWrap overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi "
+    "adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc textDirection "
+    "textAlignment textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange",
+    "tblPr": "tblStyle tblpPr tblOverlap bidiVisual tblStyleRowBandSize tblStyleColBandSize tblW jc "
+    "tblCellSpacing tblInd tblBorders shd tblLayout tblCellMar tblLook tblCaption tblDescription",
+}
+_ELEMENT = re.compile(r"<w:(\w+)\b[^>]*?/>|<w:(\w+)\b[^>]*>.*?</w:\2>", re.DOTALL)
 _HEAD_FONT = '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman" w:eastAsia="黑体"/>'
 
 
@@ -59,10 +72,6 @@ def _size_patch(style: str, half_points: int) -> str:
     return style
 
 
-def _black(style: str) -> str:
-    return re.sub(r"<w:color\b[^>]*/>", '<w:color w:val="000000"/>', style)
-
-
 def _child(style: str, tag: str) -> str:
     """``style`` with an (empty) ``w:pPr`` / ``w:rPr`` child, placed in schema order."""
     style = re.sub(rf"<w:{tag}\s*/>", f"<w:{tag}></w:{tag}>", style)
@@ -92,6 +101,22 @@ def _centred(style: str, *, upright: bool = False) -> str:
     return style
 
 
+def _ordered(style: str) -> str:
+    """``style`` with the children of its property elements in schema order."""
+    for tag, names in _ORDER.items():
+        rank = {name: n for n, name in enumerate(names.split())}
+
+        def sort(match: re.Match[str], rank: dict[str, int] = rank) -> str:
+            children = sorted(
+                (child for child in _ELEMENT.finditer(match[2])),
+                key=lambda child: rank.get(child[1] or child[2], len(rank)),
+            )
+            return match[1] + "".join(child[0] for child in children) + match[3]
+
+        style = re.sub(rf"(<w:{tag}(?:\s[^>]*)?(?<!/)>)(.*?)(</w:{tag}>)", sort, style, flags=re.DOTALL)
+    return style
+
+
 def _table_patch(style: str) -> str:
     borders = (
         "<w:tblBorders>"
@@ -99,33 +124,46 @@ def _table_patch(style: str) -> str:
         '<w:bottom w:val="single" w:sz="12" w:space="0" w:color="auto"/>'
         "</w:tblBorders>"
     )
+    style = re.sub(r"<w:tblPr\s*/>", "<w:tblPr></w:tblPr>", style)
     style = re.sub(r"<w:tblBorders\b.*?</w:tblBorders>", "", style, flags=re.DOTALL)
-    if "<w:tblInd" in style:
-        style = style.replace("<w:tblInd", borders + "<w:tblInd", 1)
-    elif "<w:tblPr" in style:
-        style = re.sub(r"(<w:tblPr\b[^>]*>)", r"\1" + borders, style, count=1)
-    else:
-        style = style.replace("</w:style>", "<w:tblPr>" + borders + "</w:tblPr></w:style>")
+    if "</w:tblPr>" not in style:
+        at = min(p for p in (style.find(m) for m in ("<w:trPr", "<w:tcPr", "<w:tblStylePr", "</w:style>")) if p >= 0)
+        style = style[:at] + "<w:tblPr></w:tblPr>" + style[at:]
+    style = style.replace("</w:tblPr>", borders + "</w:tblPr>", 1)
+    # rows do not split over pages: a property of the style itself, after its w:tblPr
+    head, mark, tail = style.partition("</w:tblPr>")
+    if not tail.lstrip().startswith("<w:trPr"):
+        tail = "<w:trPr><w:cantSplit/></w:trPr>" + tail
+    style = head + mark + tail
     first_row = (
-        '<w:tblStylePr w:type="firstRow"><w:trPr><w:cantSplit/></w:trPr><w:tcPr><w:tcBorders>'
+        '<w:tblStylePr w:type="firstRow"><w:tcPr><w:tcBorders>'
         '<w:bottom w:val="single" w:sz="6" w:space="0" w:color="auto"/>'
         "</w:tcBorders></w:tcPr></w:tblStylePr>"
     )
     if 'w:type="firstRow"' not in style:
         style = style.replace("</w:style>", first_row + "</w:style>")
-    return style
+    return _ordered(style)
+
+
+def _heading(style: str, size: int) -> str:
+    style = _child(style, "rPr")
+    style = re.sub(r"<w:(?:i|iCs|color)\b[^>]*/>", "", _font_patch(style, _HEAD_FONT))
+    start, _ = _run_properties(style)
+    style = style[:start] + '<w:i w:val="0"/><w:iCs w:val="0"/><w:color w:val="000000"/>' + style[start:]
+    return _size_patch(style, size)
 
 
 def _styles_xml(data: bytes, language: str) -> bytes:
     text = data.decode("utf-8")
     text = re.sub(r"<w:rFonts\b[^>]*majorEastAsia[^>]*/>", _HEAD_FONT, text)
     text = re.sub(r"<w:rFonts\b[^>]*minorEastAsia[^>]*/>", _BODY_FONT, text)
-    for style_id, size in (("Title", 36), ("Heading1", 28), ("Heading2", 24), ("Heading3", 24)):
-        text = _style(text, style_id, lambda s, size=size: _size_patch(_black(_font_patch(s, _HEAD_FONT)), size))
+    sizes = (("Title", 36), ("Heading1", 28), ("Heading2", 24), ("Heading3", 24))
+    for style_id, size in (*sizes, ("Heading4", 24), ("Heading5", 24), ("Heading6", 24)):
+        text = _style(text, style_id, lambda s, size=size: _ordered(_heading(s, size)))
     text = _style(text, "Normal", lambda s: _font_patch(s, _BODY_FONT))
     for style_id in ("ImageCaption", "TableCaption"):
-        text = _style(text, style_id, lambda s: _centred(s, upright=True))
-    text = _style(text, "CaptionedFigure", _centred)
+        text = _style(text, style_id, lambda s: _ordered(_centred(s, upright=True)))
+    text = _style(text, "CaptionedFigure", lambda s: _ordered(_centred(s)))
     text = _style(text, "Table", _table_patch)
     return text.encode("utf-8")
 
@@ -200,6 +238,15 @@ def _mask(text: str, start: int, end: int) -> None:
             text[i] = "|"
 
 
+def _closer(raw: str, i: int, marker: str) -> int:
+    """End of the formula closed by ``marker`` at or after ``i`` (control symbols are pairs)."""
+    while i < len(raw):
+        if raw.startswith(marker, i):
+            return i + len(marker)
+        i += 2 if raw[i] == "\\" else 1
+    return len(raw)
+
+
 def _mask_math(text: list[str]) -> None:
     raw = "".join(text)
     stack: list[tuple[str, int]] = []
@@ -227,31 +274,65 @@ def _mask_math(text: list[str]) -> None:
     raw = "".join(text)
     i = 0
     while i < len(raw):
-        if raw.startswith("\\[", i) or raw.startswith("\\(", i):
-            closer = "\\]" if raw[i + 1] == "[" else "\\)"
-            end = raw.find(closer, i + 2)
-            end = len(raw) if end < 0 else end + 2
-            _mask(text, i, end)
-            raw = "".join(text)
-            i = end
+        if raw[i] == "\\":
+            marker = {"[": "\\]", "(": "\\)"}.get(raw[i + 1 : i + 2])
+            if marker is None:
+                i += 2  # \\, \$, \% ...: never the start of a formula
+                continue
+            start = i + 2
+        elif raw[i] == "$":
+            marker = "$$" if raw.startswith("$$", i) else "$"
+            start = i + len(marker)
+        else:
+            i += 1
             continue
-        if raw[i] == "$" and (i == 0 or raw[i - 1] != "\\"):
-            double = i + 1 < len(raw) and raw[i + 1] == "$"
-            start = i + (2 if double else 1)
-            marker = "$$" if double else "$"
-            end = raw.find(marker, start)
-            end = len(raw) if end < 0 else end + len(marker)
-            _mask(text, i, end)
-            raw = "".join(text)
-            i = end
-            continue
-        i += 1
+        end = _closer(raw, start, marker)
+        _mask(text, i, end)
+        i = end
+
+
+# what keeps a word together in LaTeX: filled with NUL, which a token may contain and then loses
+_ACCENTS = re.compile(
+    r"(?<!\\)(?:\\[\"'`^~=.]\s*\{?\s*|\\[cvuHrkdtb](?:\s*\{|\s+))(?:\\(?=[ij]))?([A-Za-z])\}?"
+)
+_FORMATS = re.compile(r"\\(?:textbf|textit|emph|texttt|textsc|textrm|textsf|textsl|textup|textmd|textnormal|underline)(?=\{)")
+# layout commands and how many brace arguments of theirs print nothing
+_LAYOUT_ARGUMENTS = {
+    "specialrule": 3,
+    "addlinespace": 0,
+    "rowcolor": 1,
+    "cellcolor": 1,
+    "columncolor": 1,
+    "arrayrulecolor": 1,
+    "color": 1,
+}
+
+
+def _join_words(raw: str) -> str:
+    raw = _ACCENTS.sub(lambda m: "\0" * (m.start(1) - m.start()) + m[1] + "\0" * (m.end() - m.end(1)), raw)
+    raw = re.sub(r"(?<!\\)\\-", "\0\0", raw)
+    return _FORMATS.sub(lambda m: "\0" * len(m[0]), raw)
+
+
+def _fold(text: str) -> str:
+    """Letters without their accents, one character for one, so that offsets stay."""
+
+    def base(ch: str) -> str:
+        if ch.isascii():
+            return ch
+        parts = unicodedata.normalize("NFKD", ch)
+        plain = parts[0].isascii() and parts[0].isalpha() and all(map(unicodedata.combining, parts[1:]))
+        return parts[0] if plain else ch
+
+    return "".join(map(base, unicodedata.normalize("NFC", text)))
 
 
 def _segments(tex: str) -> list[list[tuple[str, int]]]:
-    text = list(printed_text(tex))
+    folded = _fold(tex)
+    text = list(printed_text(folded if len(folded) == len(tex) else tex))
     _mask_math(text)
-    raw = "".join(text)
+    raw = _join_words("".join(text))
+    text = list(raw)
     ops: list[tuple[int, int]] = []
     for offset, name in control_words(raw):
         i = skip_space(raw, offset + 1 + len(name))
@@ -289,6 +370,15 @@ def _segments(tex: str) -> list[list[tuple[str, int]]]:
             optional = read_group(raw, i, "[")
             if optional is not None:
                 ops.append((offset, optional[1]))
+        elif name in _LAYOUT_ARGUMENTS:
+            optional = read_group(raw, i, "[")
+            end = skip_space(raw, optional[1]) if optional else i
+            for _ in range(_LAYOUT_ARGUMENTS[name]):
+                group = read_group(raw, skip_space(raw, end))
+                if group is None:
+                    break
+                end = group[1]
+            ops.append((offset, end))
         elif name == "documentclass":
             group = read_group(raw, i)
             if group is not None:
@@ -298,17 +388,19 @@ def _segments(tex: str) -> list[list[tuple[str, int]]]:
     raw = "".join(text)
     raw = re.sub(r"\\([A-Za-z]+)\*?", lambda m: "|" * len(m.group(0)), raw)
     raw = re.sub(r"\\\\(?:\[[^\]]*\])?", lambda m: "|" * len(m.group(0)), raw)
+    # ``{\bfseries bold}ly``: braces between two letters do not end the word
+    raw = re.sub(r"(?<=[A-Za-z\0])[{}\0]+(?=[A-Za-z])", lambda m: "\0" * len(m[0]), raw)
     out: list[list[tuple[str, int]]] = []
     current: list[tuple[str, int]] = []
-    pattern = _TOKEN.pattern + r"|[|&{}]|\n"
+    pattern = _TOKEN.pattern.replace("[A-Za-z]+", "[A-Za-z][A-Za-z\0]*") + r"|[|&{}\]]|\n"
     for match in re.finditer(pattern, raw):
         token = match.group(0)
-        if token[0] in "|&{}\n":
+        if token[0] in "|&{}]\n":
             if current:
                 out.append(current)
                 current = []
             continue
-        normalized = unicodedata.normalize("NFKC", token).casefold()
+        normalized = unicodedata.normalize("NFKC", token.replace("\0", "")).casefold()
         if normalized.isascii() and normalized.isalpha() and len(normalized) <= 2:
             if current:
                 out.append(current)
@@ -323,7 +415,7 @@ def _segments(tex: str) -> list[list[tuple[str, int]]]:
 def _doc_ngrams(paragraphs: Iterable[str]) -> set[tuple[str, ...]]:
     grams: set[tuple[str, ...]] = set()
     for paragraph in paragraphs:
-        tokens = [unicodedata.normalize("NFKC", m.group(0)).casefold() for m in _TOKEN.finditer(paragraph)]
+        tokens = [unicodedata.normalize("NFKC", m.group(0)).casefold() for m in _TOKEN.finditer(_fold(paragraph))]
         for n in (1, 2, 3):
             for i in range(len(tokens) - n + 1):
                 grams.add(tuple(tokens[i : i + n]))

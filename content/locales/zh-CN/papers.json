@@ -241,6 +241,7 @@
   "papers.word.environment_as_source": "Word 无法排版 {detail} 环境，因此显示其标题和 LaTeX 源码",
   "papers.word.command_skipped": "pandoc 跳过了 {token}；请检查 Word 文本，如果内容缺失，请替换这个 LaTeX 命令",
   "papers.word.reference_unresolved": "对 {key} 的引用没有 Orange 能输出的编号，因此显示为 ??；请改用带编号的章节、图、表、公式或定理",
+  "papers.word.macro_not_expanded": "{token} 是含有结构的自定义宏或环境，Orange 无法展开；请在 Word 文件中检查此处",
   "papers.word.page_reference": "对 {key} 的页码引用显示为 ??，因为 Word 页码并不固定；请改用不带页码的交叉引用",
   "papers.word.text_missing": "以下来源文字没有在 Word 文件中找到：{detail}。请检查这段文字并简化其中的 LaTeX",
   "papers.word.text_missing_more": "还有 {detail} 段来源文字没有在 Word 文件中找到；请先检查前面的 text_missing 条目",

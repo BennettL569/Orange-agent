@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -303,3 +305,30 @@ def test_export_failures_remove_temp_and_return_result(tmp_path: Path, monkeypat
     assert not Path(record["cwd"]).exists()
     if behavior == "fail":
         assert record["cwd"] not in (result.errors[0].message or "")
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFOs on this system")
+def test_a_fifo_as_style_file_is_refused_at_once(tmp_path: Path) -> None:
+    fifo = tmp_path / "style.csl"
+    os.mkfifo(fifo)
+    caught: list[WordOptionInvalid] = []
+
+    def run() -> None:
+        try:
+            word.resolve_csl(str(fifo), "en")
+        except WordOptionInvalid as exc:
+            caught.append(exc)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+    assert caught[0].details["reason"] == "not_a_file"
+
+
+def test_equal_formulas_are_placed_in_order() -> None:
+    tex = "$x = y$\ntext\n$x\n= y$\n"
+    source = WordSource(tex=tex, line_map=[("s.tex", n) for n in range(1, 5)], figures=[], issues=[], counts={})
+    item = {"type": "CouldNotConvertTeXMath", "verbosity": "WARNING", "contents": "x = y"}
+    issues, _ = word.read_log(json.dumps([item, item]), source)
+    assert [(issue.file, issue.line) for issue in issues] == [("s.tex", 1), ("s.tex", 3)]

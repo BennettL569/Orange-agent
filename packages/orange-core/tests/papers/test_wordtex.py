@@ -118,6 +118,8 @@ def test_boxes_rules_and_paragraphs_keep_their_text(tmp_path: Path) -> None:
         ("|m{2cm}|S X l", "p{2cm}rll"),
         ("*{2}{c}|p{1cm}", "ccp{1cm}"),
         (">{\\bfseries}r@{ }!{x}<{z}c", "rc"),
+        ("l S[table-format=2.1] D{.}{.}{2} w{c}{2cm} C{2cm}", "lrrcl"),
+        ("s[table-format=1] W{r}{1cm} L[x]{2cm} ?", "rrl"),
     ],
 )
 def test_column_specifications(tmp_path: Path, spec: str, expected: str) -> None:
@@ -184,15 +186,15 @@ def test_equation_numbers_tags_nonumber_and_references(tmp_path: Path) -> None:
     )
     result = flatten(make_prepared(tmp_path, body))
     assert "\\text{(special)}" in result.tex
+    assert "\\text{(1)}" in result.tex
     assert "\\text{(2)}" in result.tex
-    assert "\\text{(3)}" in result.tex
     assert "\\tag" not in result.tex
     assert "\\nonumber" not in result.tex
     assert "\\label" not in result.tex
     assert "\\hypertarget{eq:first}{}\\begin{equation}" in result.tex
     assert "\\hyperref[eq:first]{special}" in result.tex
-    assert "\\hyperref[eq:second]{(2)}" in result.tex
-    assert "\\hyperref[eq:third]{(3)}" in result.tex
+    assert "\\hyperref[eq:second]{(1)}" in result.tex
+    assert "\\hyperref[eq:third]{(2)}" in result.tex
     assert result.counts["equations"] == 3
 
 
@@ -208,13 +210,14 @@ def test_appendix_and_section_references(tmp_path: Path) -> None:
 
 
 def test_newtheorem_proof_and_reference(tmp_path: Path) -> None:
-    body = "\\newtheorem{theorem}{Theorem}\n\\newtheorem{lemma}[theorem]{Lemma}\n\\begin{theorem}[Useful]\\label{thm:x}\nA proposition.\n\\end{theorem}\n\\begin{lemma}\nAnother.\n\\end{lemma}\n\\begin{proof}\nBy inspection.\n\\end{proof}\nSee \\autoref{thm:x}.\n"
+    body = "\\newtheorem{theorem}{Theorem}\n\\newtheorem{lemma}[theorem]{Lemma}\n\\begin{theorem}[Useful]\\label{thm:x}\nA proposition.\n\\end{theorem}\n\\begin{lemma}\nAnother.\n\\end{lemma}\n\\begin{proof}\nBy inspection.\n\\end{proof}\nSee \\autoref{thm:x}, \\nameref{thm:x}.\n"
     result = flatten(make_prepared(tmp_path, body))
     assert "\\textbf{Theorem 1 (Useful)}" in result.tex
     assert "\\textbf{Lemma 2}" in result.tex
     assert "\\textbf{Proof.}" in result.tex
     assert "□" in result.tex
-    assert "\\hyperref[thm:x]{Useful 1}" in result.tex
+    assert "\\hyperref[thm:x]{Theorem 1}" in result.tex
+    assert "\\hyperref[thm:x]{Useful}" in result.tex
 
 
 def test_algorithm_becomes_numbered_caption_and_source_with_location(tmp_path: Path) -> None:
@@ -262,7 +265,7 @@ def test_nested_boxes_and_rules_are_all_removed(tmp_path: Path) -> None:
     )
     result = flatten(make_prepared(tmp_path, body))
     assert "\\begin{tabular}{cc} A & B\\end{tabular}" in result.tex
-    assert "\ninner words\n" in result.tex
+    assert "\n{{{inner words}}}\n" in result.tex
     for gone in ("resizebox", "fbox", "mbox", "cmidrule"):
         assert gone not in result.tex
 
@@ -314,3 +317,107 @@ def test_appendix_letters_subfigures_two_captions_and_reference_lists(tmp_path: 
     assert "\\linewidth" not in result.tex
     assert "\\caption{Figure~2: First}\\hypertarget{fig:one}{}\\end{figure}\n\\begin{figure}" in result.tex
     assert [issue.key for issue in result.issues] == ["no"]
+
+
+def body_of(result) -> str:
+    return result.tex.split("\\begin{abstract}")[-1].split("\\maketitle")[1]
+
+
+def codes(result) -> list[str]:
+    return [issue.code for issue in result.issues]
+
+
+def test_boxes_in_formulas_become_text_or_braces(tmp_path: Path) -> None:
+    body = (
+        "\\begin{equation} f=\\begin{cases} 1 & \\mbox{if } x>0\\end{cases}\\end{equation}\n"
+        "\\[ \\fbox{$E=mc^2$} \\]\n$a \\mbox{if $x>0$ then} b$ \\(\\raisebox{1pt}{\\mbox{deep $y$}}\\)\n"
+    )
+    result = flatten(make_prepared(tmp_path, body))
+    assert "1 & \\text{if } x>0" in result.tex
+    assert "\\[ {E=mc^2} \\]" in result.tex
+    assert "$a \\text{if }{x>0}\\text{ then} b$" in result.tex
+    assert "\\(\\text{{deep $y$}}\\)" in result.tex
+
+
+def test_macros_that_hide_structure_are_expanded(tmp_path: Path) -> None:
+    body = (
+        "\\newcommand{\\be}{\\begin{equation}}\n\\newcommand{\\ee}{\\end{equation}}\n"
+        "\\be\\label{eq:z} a=b \\ee and \\be c=d \\ee See \\eqref{eq:z}.\n"
+        "\\newcommand*\\figref[2][Fig.]{#1~\\ref{#2}}\n\\newcommand{\\both}[1]{\\figref{#1}}\n"
+        "\\begin{figure}\\includegraphics{a.png}\\caption{C}\\label{fig:x}\\end{figure}\n"
+        "Then \\both{fig:x} and \\figref[Figure]{fig:x}; \\verb|\\be| stays. \\newcommand{\\R}{\\mathbb{R}}$\\R$\n"
+    )
+    result = flatten(make_prepared(tmp_path, body))
+    assert result.tex.count("\\qquad\\text{(1)}") == 1 and "\\qquad\\text{(2)}" in result.tex
+    assert "\\hyperref[eq:z]{(1)}" in result.tex
+    assert result.tex.count("Fig.~\\hyperref[fig:x]{1}") == 1
+    assert "Figure~\\hyperref[fig:x]{1}" in result.tex
+    assert "\\verb|\\be|" in result.tex and "\\newcommand{\\R}" in result.tex
+    assert "figref" not in result.tex and "\\newcommand{\\be}" not in result.tex
+    assert not result.issues
+    line = next(n for n, text in enumerate(result.tex.splitlines()) if text.startswith("Then "))
+    assert result.line_map[line] == ("papers/W0001/sections/main.tex", 7)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "\\newcommand{\\x}{\\label{a}\\x}\n\\x\n",
+        "\\newcommand{\\x}{\\label{a}\\x\\x\\x\\x\\x\\x\\x\\x}\n\\x\n",
+        "\\newcommand{\\x}[1]{\\ref{#1}}\n\\x",
+        "\\newenvironment{x}{\\begin{equation}}{\\end{equation}}\n\\begin{x}a\\end{x}\n",
+    ],
+)
+def test_a_macro_that_cannot_be_expanded_is_reported(tmp_path: Path, body: str) -> None:
+    result = flatten(make_prepared(tmp_path, body))
+    assert "macro_not_expanded" in codes(result)
+    assert len(result.tex) < 100_000
+    assert result.counts["equations"] == 0
+
+
+def test_subequations_number_like_latex(tmp_path: Path) -> None:
+    body = (
+        "\\begin{subequations}\\label{eq:sys}\\begin{align} a&=b\\label{eq:a}\\\\ c&=d\\label{eq:b}\\end{align}"
+        "\\end{subequations}\n\\begin{equation} e \\label{eq:n}\\end{equation}\n"
+        "\\eqref{eq:sys} \\eqref{eq:b} \\eqref{eq:n}\n"
+    )
+    result = flatten(make_prepared(tmp_path, body))
+    assert "subequations" not in result.tex
+    assert "\\qquad\\text{(1a)}" in result.tex and "\\qquad\\text{(1b)}" in result.tex
+    assert "\\hyperref[eq:sys]{(1)} \\hyperref[eq:b]{(1b)} \\hyperref[eq:n]{(2)}" in result.tex
+    assert result.tex.index("\\hypertarget{eq:sys}{}") < result.tex.index("\\begin{align}")
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("\\ref*{f}", "\\hyperref[f]{1}"),
+        ("\\vref{f}", "\\hyperref[f]{1}"),
+        ("\\autoref*{f}", "\\hyperref[f]{Figure 1}"),
+        ("\\cref*{f}", "\\hyperref[f]{Figure 1}"),
+        ("\\labelcref{f,e}", "\\hyperref[f]{1}, \\hyperref[e]{(1)}"),
+        ("\\crefrange{f}{g}", "Figure \\hyperref[f]{1}–\\hyperref[g]{2}"),
+        ("\\namecref{f}", "\\hyperref[f]{figure}"),
+        ("\\nameCrefs{e}", "\\hyperref[e]{Equations}"),
+        ("\\cpageref{f}", "??"),
+        ("\\vpageref[above][below]{f}", "??"),
+        ("\\cpagerefrange{f}{g}", "??"),
+        ("$a \\overset{\\eqref{e}}{=} b$", "$a \\overset{\\text{(1)}}{=} b$"),
+        ("$\\text{by \\ref{f}}$", "$\\text{by 1}$"),
+    ],
+)
+def test_every_reference_command_is_rewritten(tmp_path: Path, command: str, expected: str) -> None:
+    body = (
+        "\\begin{figure}\\includegraphics{a.png}\\caption{A}\\label{f}\\end{figure}\n"
+        "\\begin{figure}\\includegraphics{b.png}\\caption{B}\\label{g}\\end{figure}\n"
+        "\\begin{equation}x\\label{e}\\end{equation}\nSee " + command + ".\n"
+    )
+    result = flatten(make_prepared(tmp_path, body))
+    assert "See " + expected + "." in result.tex
+    assert codes(result).count("page_reference") == (1 if "page" in command else 0)
+
+
+def test_wrapfigure_overhang_is_removed(tmp_path: Path) -> None:
+    body = "\\begin{wrapfigure}[8]{r}[1cm]{0.4\\textwidth}\n\\includegraphics{a.png}\n\\end{wrapfigure}\n"
+    result = flatten(make_prepared(tmp_path, body))
+    assert "1cm" not in result.tex and "0.4" not in result.tex

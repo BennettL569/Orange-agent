@@ -2142,6 +2142,11 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
 - **Figures.** PNG and JPEG are used as they are. A PDF figure needs `pdftocairo` or `pdftoppm`
   (Poppler) or Ghostscript; on macOS `sips` is the last resort and gives low resolution. Without any of
   them the Word file shows a visible placeholder.
+- **Your own macros and layout.** Macros that hide an environment, label or reference (for example
+  `\newcommand{\be}{\begin{equation}}`) are expanded before numbering. `subequations` are numbered
+  (1a), (1b) as in the PDF. References inside formulas are plain numbers without links. Side-by-side
+  `minipage`s come one below the other, and sub-table captions become "(a) …" paragraphs. A macro
+  Orange cannot expand, including a `\newenvironment` around an equation, is listed in the report.
 - **Read the report.** Whatever Word shows differently or not at all is listed with file and line: a
   figure that could not be converted, a formula or an algorithm shown as LaTeX source, a command pandoc
   skipped, a reference shown as `??`, or a passage not found in the Word file. The report is also in

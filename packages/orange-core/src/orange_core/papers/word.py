@@ -319,7 +319,9 @@ def _read_user_file(value: str, field: str, max_bytes: int, suffix: str) -> byte
     if path.is_symlink():
         raise _option_error(field, "link")
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+        # O_NONBLOCK: opening a FIFO would otherwise wait for a writer, before the check below
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        fd = os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
     except OSError as exc:
         if exc.errno in (getattr(os, "ELOOP", 40),):
             raise _option_error(field, "link") from exc
@@ -399,16 +401,32 @@ def _layout(contents: str) -> bool:
     return bool(command and command.group(1) in _LAYOUT_COMMANDS)
 
 
-def _log_place(item: dict[str, object], source: WordSource | None) -> tuple[str | None, int | None]:
+def _find_contents(tex: str, contents: str, after: int) -> int:
+    """Offset of ``contents`` in ``tex`` at or after ``after``, white space apart: pandoc re-breaks
+    the formulas it logs."""
+    kept = [(i, ch) for i, ch in enumerate(tex) if not ch.isspace()]
+    dense = "".join(ch for _, ch in kept)
+    wanted = "".join(contents.split())
+    first = next((n for n, (i, _) in enumerate(kept) if i >= after), len(kept))
+    n = dense.find(wanted, first) if wanted else -1
+    if n < 0 and len(wanted) > 40:
+        n = dense.find(wanted[:40], first)
+    return kept[n][0] if n >= 0 else -1
+
+
+def _log_place(
+    item: dict[str, object], source: WordSource | None, seen_at: dict[str, int] | None = None
+) -> tuple[str | None, int | None]:
     line = item.get("line")
     if isinstance(line, int) and source is not None and 1 <= line <= len(source.line_map):
         return source.line_map[line - 1]
     contents = item.get("contents")
     if source is not None and isinstance(contents, str) and contents:
-        offset = source.tex.find(contents)
-        if offset < 0:
-            offset = source.tex.find(contents[:40])
+        seen_at = {} if seen_at is None else seen_at
+        # equal formulas are logged once each, in the order they stand
+        offset = _find_contents(source.tex, contents, seen_at.get(contents, 0))
         if offset >= 0:
+            seen_at[contents] = offset + 1
             index = source.tex.count("\n", 0, offset)
             return source.line_map[index]
     source_name = item.get("source")
@@ -426,13 +444,14 @@ def read_log(text: str, source: WordSource | None = None) -> tuple[list[BuildIss
     issues: list[BuildIssue] = []
     layout = 0
     seen: set[tuple[object, object, object, object]] = set()
+    seen_at: dict[str, int] = {}
     for item in raw:
         if not isinstance(item, dict):
             continue
         kind = str(item.get("type") or "")
         contents = item.get("contents")
         key = (kind, item.get("line"), item.get("column"), contents if isinstance(contents, str) else item.get("message"))
-        if key in seen:
+        if key in seen and kind != "CouldNotConvertTeXMath":
             continue
         seen.add(key)
         verbosity = str(item.get("verbosity") or "WARNING")
@@ -445,7 +464,7 @@ def read_log(text: str, source: WordSource | None = None) -> tuple[list[BuildIss
             continue
         if kind not in ("SkippedContent", "CouldNotConvertTeXMath", "CouldNotFetchResource") and verbosity != "WARNING":
             continue
-        file, line = _log_place(item, source)
+        file, line = _log_place(item, source, seen_at)
         base = {"severity": "warning", "stage": "word", "file": file, "line": line}
         if kind == "CouldNotConvertTeXMath":
             issues.append(BuildIssue(**base, code="math_as_tex", detail=str(contents or "")[:120]))

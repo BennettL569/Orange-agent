@@ -1092,30 +1092,43 @@ in the event, report or DOCX: those record `csl: custom` and `reference_doc: cus
 
 Orange performs these itself rather than relying on a venue class or hoping pandoc preserves them:
 
+* User macros (`\newcommand`, `\renewcommand`, `\providecommand`, `\DeclareRobustCommand`) whose body
+  holds structure (an environment, a display, `\label`, a reference, a caption, a figure or a
+  heading, directly or through another macro) are expanded before anything is numbered, and their
+  definitions removed; other macros are left to pandoc. Depth (10) and total size are limited. A use
+  that cannot be expanded (recursion, a missing argument, a structural `\newenvironment` or
+  `\NewDocumentCommand`) is reported as `macro_not_expanded`.
 * `\ov`, `\ovn` and `\orangeraw` use the checked ledger renderings; the disclosure macros use the
   checked disclosure body; `\todo` stays visible in bold. Orange's `[@key]` citations become
   `\citep`. Only cited, citable entries reach `references.json`, with `id = citekey`, no `abstract`,
   `note` or `custom`, and a language inferred from the title when absent (Han → `zh-CN`, kana → `ja`,
   otherwise `en-US`).
 * Starred/wrapped floats become plain `figure` / `table`; `multicols` and `adjustbox` are unwrapped.
-  Table column specifications keep only `l c r p{…}` (`m` / `b` → `p`, `X` → `l`, `S` → `r`;
-  decoration removed, repeats expanded). Rules and boxes that pandoc drops are removed or
-  unwrapped (`\cmidrule`, `\cline`, `\resizebox`, `\scalebox`, `\fbox`, `\framebox`, `\makebox`,
-  `\mbox`, `\raisebox`, `\rotatebox`). Their full text is retained. Empty float captions become
-  ordinary paragraphs.
+  Table column specifications keep only `l c r p{…}` (`m` / `b` → `p`, `X` → `l`, `S` / `s` / `D` →
+  `r`, `w` / `W` → their alignment, any other column type → `l` with its arguments removed;
+  decoration removed, repeats expanded). Rules that pandoc drops are removed (`\cmidrule`,
+  `\cline`) and boxes unwrapped (`\resizebox`, `\scalebox`, `\fbox`, `\framebox`, `\makebox`, `\mbox`,
+  `\raisebox`, `\rotatebox`): the braces stay, so a font switch stays inside; in a formula the words
+  become `\text{…}`. Empty float captions become ordinary paragraphs. Inside floats `minipage` is
+  unwrapped; `subtable` captions (and `\subcaption` outside `subfigure`) become a paragraph
+  “(a) …” where they stand.
 * Orange numbers sections, figures, tables, equations and theorems itself in document order.
   `--number-sections` writes ordinary section numbers; after `\appendix`, Orange writes starred
   headings with `A`, `A.1` prefixes. Captions get `Figure~1: ` / `图~1~~` (and table equivalents),
-  numbered per caption; a float with several captions is split, because pandoc keeps one per float;
+  numbered per caption; a float with several captions, or a table float with several tables, is
+  split, because pandoc keeps one caption per float and repeats it for every table;
   sub-floats get `(a)`; appendices are lettered A, B, …. Numbered rows (only top-level rows: `split`, `cases` and the like stay one; `equation` and
   `multline` get one number) end in `\qquad\text{(n)}`; `\tag` and `\label` are also resolved in
-  `\[ \]`, `$$ $$` and `displaymath`; `\tag` supplies the shown tag and
-  `\nonumber` / `\notag` skips numbering. No `\tag` or equation `\label` remains: targets become
+  `\[ \]`, `$$ $$` and `displaymath`; `\tag` supplies the shown tag (and, as in LaTeX, uses up no
+  number) and `\nonumber` / `\notag` skips numbering. `subequations` takes one number n, its rows are
+  na, nb, …, and its own label refers to n. No `\tag` or equation `\label` remains: targets become
   `\hypertarget` anchors. `\newtheorem` (all argument forms) becomes a bold numbered heading and the
   body; `proof` gets a proof heading and end mark.
-* `\ref`, `\eqref`, `\autoref`, `\cref`, `\Cref` and `\nameref` become `\hyperref` links whose text
-  is the number or title printed at the target. Unknown labels and kinds Orange does not number
-  (for example list items) show `??` with `reference_unresolved`; `\pageref` shows `??` with
+* `\ref`, `\vref`, `\eqref`, `\autoref`, `\cref`, `\Cref`, `\labelcref`, `\crefrange`, `\namecref` and
+  `\nameref` (also starred) become `\hyperref` links whose text is the number, name or title printed
+  at the target; inside a formula only the text is written, without a link. The page forms (`\pageref`,
+  `\cpageref`, `\vpageref`, …) show `??`. Unknown labels and kinds Orange does not number
+  (for example list items) show `??` with `reference_unresolved`; page forms are reported as
   `page_reference`. The numbers are plain text, not Word fields, and can differ from a venue class
   (for example theorems numbered within sections).
 * `\includegraphics` keeps only width, height, scale and `keepaspectratio` (other options are
@@ -1176,6 +1189,7 @@ git-ignored in new workspaces and added on paper creation/export in existing one
 | `math_as_tex` | the formula is shown as LaTeX source; simplify the unsupported math |
 | `environment_as_source` | the named environment is shown as source; replace it if a typeset result is required |
 | `command_skipped` | pandoc skipped a non-layout command; check and simplify that construct |
+| `macro_not_expanded` | a user macro or environment with structure was not expanded; write it out at that place |
 | `reference_unresolved` | a label has no number Orange can print; reference a numbered target instead |
 | `page_reference` | Word has no fixed PDF page number; use a normal cross-reference |
 | `text_missing` / `text_missing_more` | a printed source passage is absent; inspect it and simplify its LaTeX |
@@ -1184,7 +1198,7 @@ git-ignored in new workspaces and added on paper creation/export in existing one
 Known limits: no Word-to-LaTeX path, tracked changes, comments, automatic Word fields, table of
 contents or page references; algorithms and TikZ are source listings; SVG is not used; first-line
 indent is not reproduced;
-`subequations` are numbered one by one; in LibreOffice aligned equations can show their `&` marks. The output is checked by unpacking the DOCX and, where available,
+in LibreOffice aligned equations can show their `&` marks. The output is checked by unpacking the DOCX and, where available,
 converting it with LibreOffice, not with Microsoft Word or WPS. No venue Word templates are
 shipped, and Word numbers can differ from the venue class.
 
