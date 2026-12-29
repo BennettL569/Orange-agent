@@ -30,6 +30,7 @@ __all__ = [
     "PaperLanguageUnsupported",
     "PaperNotFound",
     "PaperPrefixInvalid",
+    "PaperSourceUnreadable",
     "PdfUnreadable",
     "ReferenceProposalClosed",
     "ReferenceProposalNotFound",
@@ -179,6 +180,13 @@ class PaperFileLink(ValidationFailed):
     ``details.reason = "link"``)."""
 
     code = "papers.file_link"
+
+
+class PaperSourceUnreadable(ValidationFailed):
+    """A body file of the paper cannot be read (``details.file``: paper-relative path,
+    ``details.reason``: ``not_utf8``, ``file_too_large`` or ``file_link``, ``details.paper``)."""
+
+    code = "papers.source_unreadable"
 
 
 class AiUseInvalid(ValidationFailed):

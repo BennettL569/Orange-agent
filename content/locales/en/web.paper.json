@@ -121,5 +121,6 @@
   "web.paper.cite_support.explanation": "Explanation",
   "web.paper.cite_support.reason": "Reason",
   "web.paper.cite_support.lowered": "{reason} (model proposed: {proposed})",
+  "web.paper.cite_support.not_found_fulltext_note": "No supporting passage was among the best-matching passages of the stored full text; Orange did not read the whole text.",
   "web.paper.cite_support.cached": "cached"
 }

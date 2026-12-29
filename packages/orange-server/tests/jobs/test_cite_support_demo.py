@@ -14,8 +14,10 @@ from typing import Any
 from orange_core.literature.library import Library
 from orange_core.literature.model import Author, Work, WorkIds
 from orange_core.literature.service import VerificationMethod, VerificationResult
+from orange_core.papers import cite_support as cs
 from orange_core.papers.cite_support_schemas import CiteSupportResult
 from orange_core.papers.review_schemas import ReviewResult
+from orange_core.prompts import PromptRegistry
 from orange_core.references.fulltext import parsed_document
 from orange_server.jobs.workflows import clear_pipeline_overrides, set_pipeline_override
 
@@ -229,3 +231,27 @@ async def test_cite_support_refusals_and_concurrency_with_review(demo_server: An
     assert r.status_code == 200, r.text
     r = await client.post(f"/api/workspaces/{ws}/papers/{pid}/cite-support", json={})
     assert r.status_code == 409 and r.json()["error"]["code"] == "papers.invalid_transition"
+
+
+async def test_get_and_job_use_the_same_prompt(demo_server: Any) -> None:
+    ws = await demo_server.new_workspace()
+    pid = _seed_paper(demo_server, ws)
+    url = f"/api/workspaces/{ws}/papers/{pid}/cite-support"
+
+    async def run() -> dict[str, Any]:
+        job = (await demo_server.client.post(url, json={})).json()
+        await demo_server.wait_state(ws, job["id"], "completed", limit_s=60)
+        return (await demo_server.client.get(url)).json()
+
+    await run()
+    folder = demo_server.ows(ws).workspace.paths.prompts_dir / "citation_reviewer"
+    _write_override(folder / "support.md", Path(PromptRegistry().get(cs.PROMPT_ID).source))
+    planned = (await demo_server.client.get(url)).json()["estimate"]["calls"]
+    after = await run()
+    assert after["report"]["calls"] == planned
+    assert after["estimate"]["calls"] == 0 and len(after["fresh"]) == 2
+
+
+def _write_override(target: Path, source: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(source.read_text(encoding="utf-8") + "\nBe brief.\n", encoding="utf-8")

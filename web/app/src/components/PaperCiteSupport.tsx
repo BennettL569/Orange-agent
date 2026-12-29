@@ -82,7 +82,10 @@ export function PaperCiteSupport({
 
   const closed = CLOSED.has(paper.status);
   const active = Boolean(job && ACTIVE_JOB_STATES.includes(job.state));
-  const disabled = closed || active || start.isPending || Boolean(invalid) || readOnly;
+  const report = view.data?.report ?? null;
+  const freshSet = new Set(view.data?.fresh ?? []);
+  const estimate = view.isError ? null : (view.data?.estimate ?? null);
+  const disabled = closed || active || !estimate || start.isPending || Boolean(invalid) || readOnly;
 
   const run = () => {
     if (disabled) return;
@@ -96,9 +99,6 @@ export function PaperCiteSupport({
     );
   };
 
-  const report = view.data?.report ?? null;
-  const freshSet = new Set(view.data?.fresh ?? []);
-  const estimate = view.data?.estimate ?? null;
   const ordered = report ? [...report.items].sort(compareItems) : [];
   const mainItems = ordered.filter((i) => i.verdict !== 'supported');
   const supportedItems = ordered.filter((i) => i.verdict === 'supported');
@@ -223,6 +223,10 @@ function SupportItemCard({ item, stale }: { item: CiteSupportItem; stale: boolea
   const { t, label } = useT();
   const sectionLabel = useSectionLabel();
   const weakNote = item.weak_reason ? label(`papers.cite_support.weak.${item.weak_reason}`) : null;
+  const fulltextNotFoundNote =
+    item.verdict === 'not_found' && !item.weak_reason
+      ? t('web.paper.cite_support.not_found_fulltext_note')
+      : null;
   const reasonText = item.reason ? label(`papers.cite_support.reason.${item.reason}`) : null;
   const proposedText = item.proposed_verdict ? label(`papers.cite_support.verdict.${item.proposed_verdict}`) : null;
 
@@ -269,6 +273,11 @@ function SupportItemCard({ item, stale }: { item: CiteSupportItem; stale: boolea
       {weakNote && (
         <p className="muted mt-1 text-xs" data-testid={`cite-support-weak-${item.id}`}>
           {weakNote}
+        </p>
+      )}
+      {fulltextNotFoundNote && (
+        <p className="muted mt-1 text-xs" data-testid={`cite-support-not-found-note-${item.id}`}>
+          {fulltextNotFoundNote}
         </p>
       )}
       {reasonText && (

@@ -15,7 +15,8 @@ One round (at most ``rounds``: the job parameter, default ``paper.toml`` ``[revi
 3. **inputs** — for the methods reviewer the ledger entries and run provenance behind every ``\\ov`` key
    the paper prints, the hand-typed ``\\orangeraw`` numbers, the outline's claims and the rigor
    checklist (:class:`~orange_core.shared_types.RigorItem`); for the citation reviewer every cited
-   work's metadata, verification, abstract and citing sentences (full-text support checking is M2);
+   work's metadata, verification, abstract, citing sentences and any fresh citation-support verdicts
+   (part 5);
 4. **review** — ``paper.review_started`` (paper → ``reviewing``), one call per reviewer (strict JSON),
    then :func:`~orange_core.papers.review.settle_items` (evidence and quotes checked; unsupported items
    lowered or dropped) and :func:`~orange_core.papers.review.check_items` (Orange's own findings); the
@@ -1039,9 +1040,17 @@ def _citations_block(inputs: dict[str, Any]) -> str:  # i18n: allow — prompt i
                 extra = f", reason:{sv['reason']}"
             else:
                 extra = ""
+            where = f"{sv.get('file')}:{sv.get('line')}" if sv.get("file") else ""
+            sent = " ".join(str(sv.get("sentence") or "").split())[:200]
             detail = sv.get("quote") or sv.get("explanation") or ""
-            line = f"{verdict} ({basis}{extra}): {detail}" if detail else f"{verdict} ({basis}{extra})"
-            out.append(f"  Support check: {fence(line, limit=500)}")
+            parts = [f"{verdict} ({basis}{extra})"]
+            if where:
+                parts.append(f"[{where}]")
+            if sent:
+                parts.append(f'"{sent}"')
+            prefix = " ".join(parts)
+            line = f"{prefix}: {detail}" if detail else prefix
+            out.append(f"  Support check: {fence(line, limit=700)}")
     return "\n".join(out)
 
 

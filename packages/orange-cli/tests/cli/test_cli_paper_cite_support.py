@@ -442,3 +442,44 @@ def test_follow_and_progress_show_pairs_done_and_total(server: FakeServer, lang:
     assert prog.exit_code == 0, prog.output
     assert "J0007" in prog.output
     assert squash(t("cli.paper.cite_support.pairs_value", lang, done=5, total=5)) in squash(prog.output)
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_confirm_prompt_names_planned_calls_and_retry_without_upper_bound(lang: str) -> None:
+    text = t("cli.paper.cite_support.confirm", lang, calls=3)
+    assert "up to" not in text.lower()
+    assert "最多" not in text
+    assert "3" in text
+
+
+def test_progress_prefers_running_write_job_over_newer_completed_cite_support_job(server: FakeServer) -> None:
+    write_job = {
+        "id": "J0005",
+        "kind": "write",
+        "state": "running",
+        "created_at": "2026-12-01T09:00:00Z",
+        "params": {"paper_id": "W0001"},
+        "progress": {"phase": "drafting", "paper_id": "W0001", "sections_done": 1, "sections_total": 4},
+        "has_report": False,
+    }
+    newer_cs_done = {
+        **JOB,
+        "id": "J0008",
+        "state": "completed",
+        "created_at": "2026-12-01T11:00:00Z",
+        "progress": {"phase": "done", "paper_id": "W0001", "pairs_done": 4, "pairs_total": 4},
+        "has_report": True,
+    }
+
+    def jobs_handler(request: httpx.Request) -> httpx.Response:
+        kind = request.url.params.get("kind")
+        if kind == "write":
+            return httpx.Response(200, json={"items": [write_job]})
+        if kind == "cite_support":
+            return httpx.Response(200, json={"items": [newer_cs_done]})
+        return httpx.Response(200, json={"items": []})
+
+    server.route("GET", server.wpath("/jobs")).mock(side_effect=jobs_handler)
+    res = run_cli(["--json", "paper", "progress", "W1"])
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.output)["id"] == "J0005"

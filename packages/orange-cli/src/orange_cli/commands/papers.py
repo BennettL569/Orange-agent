@@ -611,13 +611,17 @@ def paper_mark(
 # ============================================================================================
 
 
+_ACTIVE_JOB_STATES = frozenset({"pending", "running", "waiting_input", "paused", "orphaned"})
+
+
 def _latest_write_job(
     state: CliState,
     pid: str,
     job: str | None,
     kinds: tuple[str, ...] = ("write", "review", "cite_support"),
 ) -> dict[str, Any]:
-    """The job ``job``, else the newest writing, review or citation-support job of the paper."""
+    """The job ``job``, else the newest active (or else newest) writing, review or citation-support
+    job of the paper."""
     from orange_cli.commands.common import normalize_id
     from orange_cli.state import CliError
 
@@ -632,7 +636,9 @@ def _latest_write_job(
     ]
     if not jobs:
         raise CliError("cli.paper.write.no_job", "no writing job for this paper", details={"id": pid})
-    return max(jobs, key=lambda j: (str(j.get("created_at") or ""), str(j.get("id") or "")))
+    active = [j for j in jobs if j.get("state") in _ACTIVE_JOB_STATES]
+    pool = active or jobs
+    return max(pool, key=lambda j: (str(j.get("created_at") or ""), str(j.get("id") or "")))
 
 
 @paper_app.command("write", cls=LocalizedCommand)

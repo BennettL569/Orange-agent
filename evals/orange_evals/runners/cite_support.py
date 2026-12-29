@@ -54,6 +54,7 @@ async def _eval_one(ctx: RunContext, item: CiteSupportItem, usage: LedgerUsage) 
 
         prompt_ref = s.prompts.get(cs.PROMPT_ID).ref
         source = cs.load_source(ws, entry)
+        src_sha = cs.sent_sha(source, ())
         pair = cs.CitingPair(
             citekey=_CITEKEY,
             file="sections/eval.tex",
@@ -62,14 +63,14 @@ async def _eval_one(ctx: RunContext, item: CiteSupportItem, usage: LedgerUsage) 
             sentence=item.sentence,
             context=item.context,
         )
-        key = cs.pair_key(pair, source.sha256, prompt_ref)
+        key = cs.pair_key(pair, src_sha, prompt_ref)
         spec = {
             "key": key,
             "citekey": _CITEKEY,
             "paper_id": None,
             "job_id": f"eval:{item.id}",
             "refresh": False,
-            "source_sha": source.sha256,
+            "source_sha": src_sha,
             "sentence": item.sentence,
             "context": item.context,
             "work": "Constructed source",

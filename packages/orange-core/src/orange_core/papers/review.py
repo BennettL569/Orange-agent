@@ -155,7 +155,7 @@ class QuoteIndex:
         self.text, self.owner = self._variants[0]
         self.lines = len(lines)
 
-    def find(self, quote: str) -> int | None:
+    def find(self, quote: str, *, allow_bare: bool = True) -> int | None:
         needle = "".join(_norm(quote).split()).strip("\"'.…")
         if len(needle) < MIN_QUOTE_CHARS:
             return None
@@ -163,6 +163,8 @@ class QuoteIndex:
             at = text.find(needle)
             if at >= 0:
                 return owner[at]
+        if not allow_bare:
+            return None
         bare = needle.replace("-", "")
         text, owner = self._bare
         at = text.find(bare) if len(bare) >= MIN_QUOTE_CHARS else -1

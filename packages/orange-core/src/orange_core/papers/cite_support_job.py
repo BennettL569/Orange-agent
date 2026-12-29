@@ -40,8 +40,8 @@ from orange_core.explore.services import ExploreServices
 from orange_core.i18n import t
 from orange_core.jobs import JobCancelled, JobContext, JobPaused, JobState
 from orange_core.kb.bm25 import BM25Index
-from orange_core.kb.ingest import ingest_file
-from orange_core.kb.model import KbLayer
+from orange_core.kb.ingest import LoadedSource, chunk_source
+from orange_core.kb.model import KbLayer, MediaType
 from orange_core.kb.retriever import SearchFilters
 from orange_core.literature.library import Library
 from orange_core.papers import cite_support as cs
@@ -54,6 +54,7 @@ from orange_core.papers.cite_support_schemas import (
     SupportDraft,
     SupportItem,
 )
+from orange_core.papers.errors import PaperFileLink
 from orange_core.papers.reviewing import _family_rule, author_tokens
 from orange_core.papers.writing import _Acc, _papers, _sha, _write_report, _WriteRun
 from orange_core.prompts import fence
@@ -140,6 +141,7 @@ def _cs_plan(s: ExploreServices, st: dict[str, Any], job_id: str) -> dict[str, A
         "items": [i.model_dump(mode="json") for i in plan.items],
         "open_keys": list(plan.open_keys),
         "open_specs": dict(plan.open_specs),
+        "prior_call_keys": list(plan.prior_call_keys),
         "skipped": plan.skipped,
         "estimate": dict(plan.estimate),
         "avoid_families": avoid_families,
@@ -178,14 +180,23 @@ def _step_result(
     }
 
 
+def _cache_put_safe(
+    s: ExploreServices, key: str, entry: dict[str, Any], *, job_id: str | None = None
+) -> None:
+    try:
+        cs.cache_put(s.workspace, key, entry, job_id=job_id)
+    except (OSError, PaperFileLink) as exc:
+        log.warning("cite-support cache write failed for %s: %s", key[:12], exc)
+
+
 async def check_one(s: ExploreServices, spec: dict[str, Any]) -> dict[str, Any]:
     """Check one distinct open ``(sentence, citekey)`` key (also called by the cite-support eval).
 
     Checks the local cache first (honouring ``refresh`` via :func:`~orange_core.papers.cite_support.usable`),
-    verifies the source SHA-256 has not changed, retrieves passages strictly from this work's stored
-    document (KB -> in-memory ``ingest_file`` + ``BM25Index`` -> abstract), runs one ``_llm_step``
-    for ``citation_reviewer.support``, settles the quote deterministically and caches the result.
-    Never returns passages.
+    verifies the redacted source SHA-256 has not changed, retrieves passages strictly from the hashed
+    text (KB if up to date -> in-memory ``chunk_source`` + ``BM25Index`` -> abstract), runs one
+    ``_llm_step`` for ``citation_reviewer.support``, settles the quote deterministically and caches
+    the result. Never returns passages.
     """
     key = str(spec["key"])
     job_id = spec.get("job_id")
@@ -193,6 +204,7 @@ async def check_one(s: ExploreServices, spec: dict[str, Any]) -> dict[str, Any]:
     cached = cs.cache_get(s.workspace, key)
     if cs.usable(cached, refresh, job_id):
         assert cached is not None
+        own_call = bool(job_id) and cached.get("job_id") == job_id and bool(cached.get("model"))
         return _step_result(
             key,
             verdict=str(cached["verdict"]),
@@ -203,34 +215,34 @@ async def check_one(s: ExploreServices, spec: dict[str, Any]) -> dict[str, Any]:
             weak_reason=cached.get("weak_reason"),
             proposed_verdict=cached.get("proposed_verdict"),
             model=cached.get("model"),
-            cached=True,
-            called=False,
+            cached=not own_call,
+            called=own_call,
         )
+
+    tokens: list[str] = []
+    if spec.get("paper_id"):
+        tokens = author_tokens(_papers(s).read_toml(str(spec["paper_id"]), sync=False))
 
     citekey = str(spec["citekey"])
     entry = Library.for_workspace(s.workspace).get(citekey)
     if entry is None:
         return _step_result(key, verdict="cannot_check", reason="source_changed")
     source = cs.load_source(s.workspace, entry)
-    if source.sha256 != spec.get("source_sha"):
+    if cs.sent_sha(source, tokens) != spec.get("source_sha"):
         return _step_result(key, verdict="cannot_check", reason="source_changed")
 
-    tokens: list[str] = []
-    if spec.get("paper_id"):
-        try:
-            tokens = author_tokens(_papers(s).read_toml(str(spec["paper_id"]), sync=False))
-        except OrangeError:
-            tokens = []
-
     sentence = str(spec["sentence"])
-    query = cs.query_text(sentence)
-    raw_passages: list[str] = []
+    query = cs.query_text(sentence, citekey=citekey)
+    sent_passages: list[tuple[str, str]] = []
+    passages_block = ""
     basis: Literal["fulltext", "abstract"] | None = None
     by_vector = False
 
-    if source.body:
-        # 1. Knowledge base restricted to this cited work's single document
-        if s.kb is not None and source.relpath and query:
+    if source.body and query:
+        raw_passages: list[str] = []
+        kb_scoped: list[Any] = []
+        # 1. Knowledge base restricted to this cited work's single document (kept only if up to date)
+        if s.kb is not None and source.relpath:
             doc_id = f"references:{source.relpath}"
             attribution = s.attribution("embedder", stage="cite_support", job_id=job_id)
             with request_metering(attribution, idem=spec.get("idem")):
@@ -247,42 +259,56 @@ async def check_one(s: ExploreServices, spec: dict[str, Any]) -> dict[str, Any]:
                     hits = []
             scoped = [h for h in hits if h.doc_id == doc_id and h.text.strip()]
             if scoped:
-                raw_passages = [h.text for h in scoped]
-                basis = "fulltext"
-                by_vector = any("vector" in (h.matched_by or ()) for h in scoped)
+                body_compact = "".join(source.body.split())
+                if all("".join(h.text.split()) in body_compact for h in scoped):
+                    raw_passages = [h.text for h in scoped]
+                    kb_scoped = scoped
 
-        # 2. Fallback: in-memory ingest_file + BM25Index on the parsed file
-        if not raw_passages and query:
-            parsed_rel = (entry.fulltext or {}).get("parsed")
-            if isinstance(parsed_rel, str) and parsed_rel:
-                parsed_path = s.workspace.root / parsed_rel
-                if not parsed_path.is_symlink() and parsed_path.is_file():
-                    try:
-                        _doc, chunks = ingest_file(
-                            parsed_path,
-                            layer=KbLayer.REFERENCES,
-                            relpath=source.relpath or parsed_path.name,
-                            content_sha256=source.sha256,
+        # 2. Fallback: in-memory chunk_source + BM25Index on the hashed source.body (never re-opens file)
+        if not raw_passages:
+            try:
+                drafts = chunk_source(
+                    LoadedSource(
+                        media_type=MediaType.MARKDOWN,
+                        text=source.body,
+                        title=entry.title or citekey,
+                    )
+                )
+                if drafts:
+                    docs = [
+                        (
+                            str(i),
+                            (" > ".join(d.heading_path) + "\n" + d.text) if d.heading_path else d.text,
                         )
-                        bm25 = BM25Index([(c.chunk_id, c.search_text) for c in chunks])
-                        by_id = {c.chunk_id: c for c in chunks}
-                        scored = bm25.search(query, cs.TOP_K)
-                        raw_passages = [by_id[cid].text for cid, _score in scored if by_id[cid].text.strip()]
-                        if raw_passages:
-                            basis = "fulltext"
-                            by_vector = False
-                    except Exception as exc:
-                        log.warning("cite-support in-memory BM25 failed for %s: %s", citekey, exc)
+                        for i, d in enumerate(drafts)
+                    ]
+                    bm25 = BM25Index(docs)
+                    scored = bm25.search(query, cs.TOP_K)
+                    raw_passages = [
+                        drafts[int(cid)].text for cid, _score in scored if drafts[int(cid)].text.strip()
+                    ]
+            except Exception as exc:
+                log.warning("cite-support in-memory BM25 failed for %s: %s", citekey, exc)
 
-    # 3. Fallback: abstract as single passage
-    if not raw_passages and source.abstract:
-        raw_passages = [source.abstract]
-        basis = "abstract"
-        by_vector = False
+        if raw_passages:
+            sent_passages, passages_block, kept_indices = cs._pack_passages(
+                raw_passages, tokens=tokens, limit=cs.MAX_PASSAGE_CHARS
+            )
+            if sent_passages:
+                basis = "fulltext"
+                by_vector = bool(kb_scoped) and any(
+                    "vector" in (kb_scoped[i].matched_by or ()) for i in kept_indices
+                )
 
-    sent_passages, passages_block = cs.format_passages(
-        raw_passages, tokens=tokens, limit=cs.MAX_PASSAGE_CHARS
-    )
+    # 3. Fallback: abstract as single passage (also when all full-text passages were redacted away)
+    if not sent_passages and source.abstract:
+        sent_passages, passages_block, _kept = cs._pack_passages(
+            [source.abstract], tokens=tokens, limit=cs.MAX_PASSAGE_CHARS
+        )
+        if sent_passages:
+            basis = "abstract"
+            by_vector = False
+
     if not sent_passages or basis is None:
         settled_empty = {
             "verdict": "cannot_check",
@@ -294,12 +320,14 @@ async def check_one(s: ExploreServices, spec: dict[str, Any]) -> dict[str, Any]:
             "proposed_verdict": None,
             "model": None,
         }
-        cs.cache_put(s.workspace, key, settled_empty, job_id=job_id)
+        _cache_put_safe(s, key, settled_empty, job_id=job_id)
         return _step_result(key, **settled_empty, cached=False, called=False)
 
-    work_line = str(spec.get("work") or cs.format_work_line(entry, tokens))
-    if tokens:
-        work_line = fence(rv.redact_personal(work_line, tokens), limit=600)
+    work_line = (
+        cs.format_work_line(entry, tokens)
+        if tokens
+        else str(spec.get("work") or cs.format_work_line(entry, tokens))
+    )
     avoid = tuple(spec.get("avoid_families") or ())
     llm_spec = LlmSpec(
         role="citation_reviewer",
@@ -307,7 +335,7 @@ async def check_one(s: ExploreServices, spec: dict[str, Any]) -> dict[str, Any]:
         vars={
             "work": work_line,
             "basis": basis,
-            "sentence": fence(sentence, limit=2000),
+            "sentence": fence(sentence, limit=cs.MAX_SENTENCE_CHARS),
             "context": fence(str(spec.get("context") or ""), limit=4000),
             "passages": passages_block,
         },
@@ -343,7 +371,7 @@ async def check_one(s: ExploreServices, spec: dict[str, Any]) -> dict[str, Any]:
         by_vector=by_vector,
     )
     settled["model"] = res.get("model")
-    cs.cache_put(s.workspace, key, settled, job_id=job_id)
+    _cache_put_safe(s, key, settled, job_id=job_id)
     return _step_result(key, **settled, cached=False, called=True)
 
 
@@ -634,7 +662,10 @@ async def _body(run: _SupportRun) -> CiteSupportResult:
                 acc.partial_counts[v] += 1
 
     results_by_key: dict[str, dict[str, Any]] = {}
-    calls_ok = 0
+    called_keys: set[str] = set(plan.get("prior_call_keys") or [])
+    acc.calls_made = len(called_keys)
+    calls_ok = len(called_keys)
+    answered_from_cache = sum(1 for item in plan_items if item.get("cached"))
     calls_failed = 0
     last_error_code: str | None = None
 
@@ -663,12 +694,15 @@ async def _body(run: _SupportRun) -> CiteSupportResult:
             if v in acc.partial_counts:
                 acc.partial_counts[v] += pair_n
             if res.get("called"):
-                acc.calls_made += 1
+                called_keys.add(key)
+                acc.calls_made = len(called_keys)
                 if res.get("reason") == "model_error":
                     calls_failed += 1
                     last_error_code = str(res.get("error_code") or "runtime.error")
                 else:
                     calls_ok += 1
+            elif res.get("cached"):
+                answered_from_cache += pair_n
         await run.progress(
             f"cite:b{batch_idx}",
             "checking_support",
@@ -687,6 +721,13 @@ async def _body(run: _SupportRun) -> CiteSupportResult:
                 f"{calls_failed} citation support calls failed and none succeeded",
             )
 
+    if calls_failed > 0 and calls_ok == 0 and answered_from_cache == 0:
+        raise _CallsFailed(
+            last_error_code or "runtime.error",
+            f"{calls_failed} citation support call(s) failed and none succeeded",
+        )
+
+    await run.control("cite:record:control")
     created = (await run.ctx.now()).isoformat()
     recorded = await run.step(
         "cite:record",

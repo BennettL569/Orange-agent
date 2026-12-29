@@ -119,12 +119,14 @@ The review stage (``docs/dev/WRITING.md`` part 3; every review is a pre-submissi
 Citation support check (``docs/dev/WRITING.md`` part 5):
 
 * ``GET …/papers/{pid}/cite-support?refresh=`` → ``{report | null, markdown | null, fresh: [item ids],
-  estimate}``: read-only, no writes, no model or embedding call. ``estimate`` counts pairs, distinct
-  open model calls, cached pairs, skipped pairs and ``cannot_check`` reasons (and by basis);
+  estimate}``: read-only, no writes, no model or embedding call (422 ``papers.source_unreadable`` when
+  a section file cannot be read). ``estimate`` counts pairs, distinct open model calls, cached pairs,
+  skipped pairs and ``cannot_check`` reasons (and by basis);
 * ``POST …/papers/{pid}/cite-support`` ``{budget?, models?, refresh?}`` → 202 the job (kind
   ``cite_support``). Refused before a job exists: unknown paper 404, cancelled / archived paper 409
-  ``papers.invalid_transition``, a linked ``cite-support/`` folder 422 ``papers.file_link``, a second
-  active check of the paper 409 ``papers.cite_support_running``. Runs independently of writing and review
+  ``papers.invalid_transition``, a linked ``cite-support/``, report file or cache folder 422
+  ``papers.file_link``, an unreadable section file 422 ``papers.source_unreadable``, a second active
+  check of the paper 409 ``papers.cite_support_running``. Runs independently of writing and review
   jobs.
 
 Writing packages:
@@ -577,8 +579,25 @@ class CiteSupportRequest(BaseModel):
     )
 
 
+def _cite_support_prompts(state: Any, ow: Any) -> Any:
+    """Prompt registry matching what a ``cite_support`` job runs with (falls back to a fresh one
+    only when services cannot be built)."""
+    try:
+        from orange_server.jobs.runtime_select import job_services
+
+        registry = getattr(job_services(state, ow), "prompts", None)
+    except Exception:
+        registry = None
+    if registry is None:
+        from orange_core.prompts import PromptRegistry
+
+        registry = PromptRegistry.for_workspace(ow.workspace.paths.prompts_dir)
+    return registry
+
+
 @router.get("/workspaces/{ws}/papers/{pid}/cite-support")
 def get_cite_support(
+    state: StateDep,
     ow: WorkspaceDep,
     pid: str,
     refresh: bool = Query(default=False, description="Estimate as if ignoring cached verdicts of earlier runs"),
@@ -591,10 +610,9 @@ def get_cite_support(
         read_report,
         read_report_markdown,
     )
-    from orange_core.prompts import PromptRegistry
 
     paper = ow.papers.get(pid)
-    prompt_ref = PromptRegistry.for_workspace(ow.workspace.paths.prompts_dir).get(PROMPT_ID).ref
+    prompt_ref = _cite_support_prompts(state, ow).get(PROMPT_ID).ref
     plan = plan_support(ow.papers, paper.id, prompt_ref, refresh=refresh)
     report = read_report(ow.papers, paper)
     markdown = read_report_markdown(ow.papers, paper) if report is not None else None

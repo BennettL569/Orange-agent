@@ -22,6 +22,7 @@ from orange_core.papers.cite_support_schemas import (
 )
 from orange_core.papers.errors import PaperFileLink
 from orange_core.papers.review_demo import demo_review_handlers, demo_support
+from orange_core.papers.reviewing import _citations_block
 from orange_core.papers.values import PaperValue
 from orange_core.prompts import PromptRegistry
 from orange_core.references.fulltext import parsed_body, parsed_document
@@ -528,3 +529,165 @@ def test_only_the_capitalised_abbreviation_no_keeps_a_sentence_open() -> None:
     tex = "The answer is no. We follow No. 9 of the list [@alpha].\n"
     pairs = cs.citing_pairs([("papers/W0001/sections/a.tex", tex)], "papers/W0001", {})
     assert [(p.sentence, p.context) for p in pairs] == [("We follow No. 9 of the list [@alpha].", "The answer is no.")]
+
+
+# --- H4: sign and whole number in quotes -----------------------------------------------------
+
+_SIGNED = "Trials showed a change of \u221225 percent in mortality with state-of-the-\nart care in 10-25 percent of wards."
+
+
+@pytest.mark.parametrize(
+    "quote,kept",
+    [
+        ("a change of 25 percent in mortality", False),
+        ("25 percent in mortality with", False),
+        ("5 percent in mortality with", False),
+        ("a change of -25 percent in mortality", True),
+        ("-25 percent in mortality with", True),
+        ("mortality with state-of-the-art care", True),
+        ("25 percent of wards", True),
+    ],
+)
+def test_a_quote_keeps_the_sign_and_the_whole_number(quote: str, kept: bool) -> None:
+    src = cs.SupportSource(body=_SIGNED, abstract=None, relpath="k.md", sha256="x")
+    out = cs.settle(
+        SupportDraft(verdict="contradicted", passage="P1", quote=quote, explanation="x"),
+        [("P1", _SIGNED)],
+        src,
+        basis="fulltext",
+        cross_language=False,
+        by_vector=False,
+    )
+    assert (out["verdict"] == "contradicted") is kept
+
+
+@pytest.mark.parametrize(
+    "quote,kept",
+    [
+        ("mortality fell by 1", False),
+        ("mortality fell by 15", False),
+        ("mortality fell by 15.5 percent", True),
+        ("in 2020 the cohort had 3", True),
+    ],
+)
+def test_a_quote_does_not_stop_inside_a_number(quote: str, kept: bool) -> None:
+    text = "Overall mortality fell by 15.5 percent; in 2020 the cohort had 3, 5 and 8 sites."
+    assert cs._quote_in_text(text, quote) is kept
+
+
+# --- M4: structurally invalid cache entries --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"verdict": "supported", "basis": "none", "quote": "q", "explanation": "e"},
+        {"verdict": "contradicted"},
+        {"verdict": "contradicted", "basis": "fulltext", "quote": ""},
+        {"verdict": "not_found", "basis": None},
+        {"verdict": "not_found", "basis": "fulltext", "weak_reason": "whatever"},
+    ],
+)
+def test_structurally_invalid_cache_entry_is_a_miss(workspace: Workspace, bad: dict[str, Any]) -> None:
+    key = "a" * 64
+    folder = workspace.paths.cache_dir / cs.CITE_SUPPORT_DIR
+    folder.mkdir(parents=True)
+    (folder / f"{key}.json").write_text(json.dumps({"version": 1, "key": key, "job_id": "J0001", **bad}))
+    assert cs.cache_get(workspace, key) is None
+
+
+# --- M2: reviewer sees which sentence a verdict is about -------------------------------------
+
+
+def test_reviewer_sees_which_sentence_a_verdict_is_about() -> None:
+    base = dict(id="S1", citekey="k", file="papers/W0001/sections/a.tex", basis="fulltext", explanation="e", section="a")
+    items = [
+        SupportItem(
+            **{**base, "line": 9, "sentence": "Quality of life improved [@k].", "verdict": "contradicted", "quote": "Quality fell."}
+        ),
+        SupportItem(
+            **{**base, "line": 3, "sentence": "Mortality fell [@k].", "verdict": "supported", "quote": "Mortality fell."}
+        ),
+    ]
+    block = _citations_block(
+        {
+            "citations": [{"citekey": "k", "known": True, "title": "T", "contexts": []}],
+            "cite_support": [i.model_dump() for i in items],
+        }
+    )
+    lines = [x for x in block.splitlines() if "Support check" in x]
+    assert "Quality of life improved" in lines[0] and "Mortality fell [@k]" in lines[1]
+    assert "papers/W0001/sections/a.tex:9" in lines[0] and "papers/W0001/sections/a.tex:3" in lines[1]
+
+
+# --- M11: glued citation ends sentence; abbreviations stay intact ----------------------------
+
+
+@pytest.mark.parametrize("glue", ["", "~", " ~"])
+def test_a_citation_glued_to_the_full_stop_ends_its_sentence(glue: str) -> None:
+    pairs = cs.citing_pairs(
+        [("papers/W0001/sections/a.tex", f"Mortality rises.{glue}[@a] Mortality falls [@b].")],
+        "papers/W0001",
+        {},
+    )
+    assert [(p.citekey, p.sentence) for p in pairs] == [
+        ("a", f"Mortality rises.{glue}[@a]"),
+        ("b", "Mortality falls [@b]."),
+    ]
+
+
+def test_abbreviation_with_tilde_citation_stays_one_sentence() -> None:
+    tex = "Smith et al.~[@a] showed that mortality falls [@b].\n"
+    pairs = cs.citing_pairs([("papers/W0001/sections/a.tex", tex)], "papers/W0001", {})
+    assert [(p.citekey, p.sentence) for p in pairs] == [
+        ("a", "Smith et al.~[@a] showed that mortality falls [@b]."),
+        ("b", "Smith et al.~[@a] showed that mortality falls [@b]."),
+    ]
+
+
+# --- M7 & M8: hidden characters in abstract; linked parent folder below references/parsed ----
+
+
+def test_abstract_has_no_hidden_characters(workspace: Workspace) -> None:
+    e = _add_entry(workspace, "k", abstract="Trials by A\u200bda \u202echanged\U000e0061 mortality.")
+    src = cs.load_source(workspace, e)
+    assert src.abstract == "Trials by Ada changed mortality."
+
+
+def test_linked_parent_folder_is_not_followed(workspace: Workspace, tmp_path: Path) -> None:
+    out = tmp_path / "outside"
+    out.mkdir()
+    (out / "k.md").write_text("PRIVATE OUTSIDE TEXT")
+    _add_entry(workspace, "k")
+    workspace.paths.references_parsed.mkdir(parents=True, exist_ok=True)
+    (workspace.paths.references_parsed / "sub").symlink_to(out, target_is_directory=True)
+    e = Library.for_workspace(workspace).set_fulltext("k", {"origin": "x", "parsed": "references/parsed/sub/k.md"})
+    assert cs.load_source(workspace, e).body is None
+
+
+def test_linked_references_folder_still_works(workspace: Workspace, tmp_path: Path) -> None:
+    import shutil
+
+    disk = tmp_path / "other_disk_refs"
+    shutil.move(str(workspace.root / "references"), str(disk))
+    (workspace.root / "references").symlink_to(disk, target_is_directory=True)
+    e = _add_entry(workspace, "moved", body="Stored full text on another disk.\n")
+    src = cs.load_source(workspace, e)
+    assert src.body == "Stored full text on another disk."
+
+
+# --- L6: prompt forbids blaming the author on not_found --------------------------------------
+
+
+def test_support_prompt_forbids_blaming_author_on_not_found() -> None:
+    rendered = PromptRegistry().render(
+        cs.PROMPT_ID,
+        work="[@k] Study",
+        basis="fulltext",
+        sentence="Claim [@k].",
+        context="",
+        passages="[P1]\nSome text.",
+    )
+    text = rendered.text.lower()
+    assert "only what the passages say or do not say" in text
+    assert "not_found" in text and "never say that the sentence, the citation, or the author is wrong" in text

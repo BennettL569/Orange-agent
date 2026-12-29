@@ -121,5 +121,6 @@
   "web.paper.cite_support.explanation": "说明",
   "web.paper.cite_support.reason": "原因",
   "web.paper.cite_support.lowered": "{reason}（模型原判：{proposed}）",
+  "web.paper.cite_support.not_found_fulltext_note": "在已保存全文最匹配的检索段落中没有找到支持依据；Orange 并未通读全文。",
   "web.paper.cite_support.cached": "已缓存"
 }

@@ -52,6 +52,7 @@ from orange_core.papers.cite_support_schemas import (
 )
 from orange_core.papers.errors import PaperFileLink
 from orange_core.papers.texscan import LineIndex, code_view, control_words, read_group, skip_space
+from orange_core.pdftext.chars import sanitize_text
 from orange_core.prompts import fence
 from orange_core.references.fulltext import parsed_body
 from orange_core.references.service import ReferenceService
@@ -65,6 +66,7 @@ __all__ = [
     "CITE_SUPPORT_DIR",
     "MAX_PAIRS",
     "MAX_PASSAGE_CHARS",
+    "MAX_SENTENCE_CHARS",
     "MAX_SOURCE_BYTES",
     "PROMPT_ID",
     "QUERY_CHARS",
@@ -94,6 +96,7 @@ __all__ = [
     "redact_context",
     "redact_sentence",
     "render_markdown",
+    "sent_sha",
     "settle",
     "usable",
     "write_report_files",
@@ -106,6 +109,7 @@ PROMPT_ID = "citation_reviewer.support"
 MAX_PAIRS = 500
 TOP_K = 6
 MAX_PASSAGE_CHARS = 14_000
+MAX_SENTENCE_CHARS = 2000
 QUERY_CHARS = 500
 STORED_QUOTE_CHARS = 300
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
@@ -189,6 +193,7 @@ class SupportPlan:
     items: list[SupportItem] = field(default_factory=list)
     open_keys: list[str] = field(default_factory=list)
     open_specs: dict[str, dict[str, Any]] = field(default_factory=dict)
+    prior_call_keys: list[str] = field(default_factory=list)
     skipped: int = 0
     estimate: dict[str, Any] = field(default_factory=dict)
 
@@ -315,7 +320,17 @@ def _inside_citation(offset: int, spans: Sequence[CitationSpan]) -> bool:
     return False
 
 
-def _is_sentence_end(para: str, i: int, para_start: int, spans: Sequence[CitationSpan]) -> int | None:
+def _is_sent_space(ch: str) -> bool:
+    return ch.isspace() or ch == "~"
+
+
+def _is_sentence_end(
+    para: str,
+    i: int,
+    para_start: int,
+    spans: Sequence[CitationSpan],
+    span_by_start: Mapping[int, CitationSpan],
+) -> int | None:
     """Return the exclusive local end offset when ``para[i]`` ends a sentence, else ``None``."""
     if _inside_citation(para_start + i, spans):
         return None
@@ -334,11 +349,12 @@ def _is_sentence_end(para: str, i: int, para_start: int, spans: Sequence[Citatio
             return None
         if i + 1 < n and para[i + 1] == ".":
             return None
-    # Allow closing quotes/brackets immediately after the terminator, then require whitespace or end.
+    # Allow closing quotes/brackets immediately after the terminator, then require whitespace, ~,
+    # an immediately following citation marker, or end of paragraph.
     end = i + 1
     while end < n and para[end] in _CLOSERS:
         end += 1
-    if end < n and not para[end].isspace():
+    if end < n and not _is_sent_space(para[end]) and (para_start + end) not in span_by_start:
         return None
     if ch == ".":
         prefix = para[: i + 1]
@@ -361,14 +377,14 @@ def _split_paragraph(
         cur += 1
     i = cur
     while i < n:
-        end = _is_sentence_end(para, i, para_start, spans)
+        end = _is_sentence_end(para, i, para_start, spans, span_by_start)
         if end is None:
             i += 1
             continue
-        # Attach citations placed immediately after the terminator (e.g. "... works. [@a]").
+        # Attach citations placed immediately after the terminator (e.g. "... works.[@a]", "... works.~[@a]").
         while True:
             k = end
-            while k < n and para[k].isspace():
+            while k < n and _is_sent_space(para[k]):
                 k += 1
             trailing = span_by_start.get(para_start + k)
             if trailing is None or trailing.end > para_start + n:
@@ -377,7 +393,7 @@ def _split_paragraph(
         if para[cur:end].strip():
             out.append((para_start + cur, para_start + end))
         cur = end
-        while cur < n and para[cur].isspace():
+        while cur < n and _is_sent_space(para[cur]):
             cur += 1
         i = cur
     if cur < n and para[cur:n].strip():
@@ -387,6 +403,51 @@ def _split_paragraph(
         if tail_end > cur:
             out.append((para_start + cur, para_start + tail_end))
     return out
+
+
+def _find_key_span(sentence: str, citekey: str) -> CitationSpan | None:
+    for span in find_citations(sentence):
+        if span.problem is None and citekey in span.keys:
+            return span
+    return None
+
+
+def _window_around_key(sentence: str, citekey: str, limit: int = MAX_SENTENCE_CHARS) -> str:
+    """Cut a sentence longer than ``limit`` around ``citekey``'s marker at whitespace, never inside it."""
+    if len(sentence) <= limit:
+        return sentence
+    span = _find_key_span(sentence, citekey)
+    if span is None:
+        cut = sentence[:limit]
+        if limit < len(sentence) and not sentence[limit].isspace():
+            sp = cut.rfind(" ")
+            if sp > 0:
+                cut = cut[:sp]
+        return cut.strip()
+    m_start, m_end = span.start, span.end
+    if m_end - m_start >= limit:
+        return sentence[m_start:m_end]
+    mid = (m_start + m_end) // 2
+    w_start = max(0, mid - limit // 2)
+    w_end = w_start + limit
+    if w_end > len(sentence):
+        w_end = len(sentence)
+        w_start = max(0, w_end - limit)
+    if m_start < w_start:
+        w_start = m_start
+        w_end = min(len(sentence), w_start + limit)
+    if m_end > w_end:
+        w_end = m_end
+        w_start = max(0, w_end - limit)
+    if w_start > 0 and not sentence[w_start - 1].isspace() and not sentence[w_start].isspace():
+        next_sp = sentence.find(" ", w_start)
+        if 0 <= next_sp < m_start:
+            w_start = next_sp + 1
+    if w_end < len(sentence) and not sentence[w_end].isspace() and not sentence[w_end - 1].isspace():
+        prev_sp = sentence.rfind(" ", m_end, w_end)
+        if prev_sp >= m_end:
+            w_end = prev_sp
+    return sentence[w_start:w_end].strip()
 
 
 def citing_pairs(
@@ -441,7 +502,7 @@ def citing_pairs(
                                 file=rel,
                                 line=line,
                                 section=section,
-                                sentence=sentence,
+                                sentence=_window_around_key(sentence, key),
                                 context=context,
                             )
                         )
@@ -479,17 +540,43 @@ def redact_context(context: str, tokens: Iterable[str]) -> str:
     return "\n".join(redact_sentence(line, toks) for line in context.split("\n"))
 
 
-def query_text(sentence: str) -> str:
-    """``sentence`` without citation markers and LaTeX commands, truncated to :data:`QUERY_CHARS`."""
-    text = re.sub(r"\[@[^\]\n]*\]", " ", sentence)
+def _clean_query_part(text: str) -> str:
+    text = re.sub(r"\[@[^\]\n]*\]", " ", text)
     text = re.sub(r"\\(?:ref|eqref|pageref|autoref|cref|Cref|label)\*?\s*\{[^{}]*\}", " ", text)
     text = re.sub(r"\\[A-Za-z]+\*?(?:\[[^\]]*\])?", " ", text)
     text = text.replace("{", " ").replace("}", " ").replace("~", " ").replace("$", " ")
-    return " ".join(text.split())[:QUERY_CHARS]
+    return " ".join(text.split())
+
+
+def query_text(sentence: str, citekey: str | None = None) -> str:
+    """``sentence`` without citation markers and LaTeX commands, truncated to :data:`QUERY_CHARS`.
+
+    When ``citekey`` is given and the plain text is longer than :data:`QUERY_CHARS`, keeps the
+    :data:`QUERY_CHARS` ending at (or, near the start, surrounding) ``citekey``'s marker.
+    """
+    plain = _clean_query_part(sentence)
+    if len(plain) <= QUERY_CHARS or not citekey:
+        return plain[:QUERY_CHARS]
+    span = _find_key_span(sentence, citekey)
+    if span is None:
+        return plain[:QUERY_CHARS]
+    before = _clean_query_part(sentence[: span.start])
+    after = _clean_query_part(sentence[span.end :])
+    if len(before) >= QUERY_CHARS:
+        tail = before[-QUERY_CHARS:]
+        if len(before) > QUERY_CHARS and not before[-QUERY_CHARS - 1].isspace() and " " in tail:
+            tail = tail.split(" ", 1)[1]
+        return tail
+    combined = f"{before} {after}".strip()
+    return combined[:QUERY_CHARS]
 
 
 def format_work_line(entry: LibraryEntry, tokens: Iterable[str] = ()) -> str:
-    """One-line bibliographic header of a cited work for the prompt, redacted and fenced."""
+    """One-line bibliographic header of a cited work for the prompt, redacted and fenced.
+
+    ``[@citekey]`` is always kept; title and bracketed metadata are redacted separately so a
+    self-citation never loses its citekey.
+    """
     csl = entry.csl or {}
     authors = [
         str(a.get("family") or a.get("literal") or "").strip()
@@ -498,27 +585,31 @@ def format_work_line(entry: LibraryEntry, tokens: Iterable[str] = ()) -> str:
     ]
     authors = [a for a in authors if a][:6]
     meta = "; ".join(str(x) for x in (entry.year, ", ".join(authors), csl.get("container-title")) if x)
-    line = f"[@{entry.citekey}] {entry.title or entry.citekey}" + (f" ({meta})" if meta else "")
-    line = rv.redact_personal(line, tokens)
+    title_text = rv.redact_personal(entry.title or entry.citekey, tokens)
+    meta_text = rv.redact_personal(meta, tokens) if meta else ""
+    line = f"[@{entry.citekey}] {title_text}" + (f" ({meta_text})" if meta_text else "")
     return fence(line, limit=600)
 
 
-def format_passages(
+def _pack_passages(
     passages: Sequence[str],
     *,
     tokens: Iterable[str] = (),
     limit: int = MAX_PASSAGE_CHARS,
-) -> tuple[list[tuple[str, str]], str]:
-    """Redact, fence and pack passages as ``P1``, ``P2`` … within ``limit`` characters total.
+) -> tuple[list[tuple[str, str]], str, list[int]]:
+    """Redact, drop placeholder-only passages, fence and pack within ``limit`` characters.
 
-    Returns ``(sent_passages, prompt_block)`` where ``sent_passages`` is ``[(id, fenced_text), ...]``
-    holding the exact passage texts placed in ``prompt_block``.
+    Returns ``(sent_passages, prompt_block, kept_indices)`` where ``kept_indices`` are the 0-based
+    indices in ``passages`` of every passage included in ``sent_passages``.
     """
     sent: list[tuple[str, str]] = []
     blocks: list[str] = []
+    kept_indices: list[int] = []
     used = 0
-    for raw in passages:
+    for idx, raw in enumerate(passages):
         redacted = rv.redact_personal(raw, tokens)
+        if not redacted.replace(rv.AUTHOR_BLOCK, "").strip():
+            continue
         fenced = fence(redacted, empty="")
         if not fenced:
             continue
@@ -536,8 +627,24 @@ def format_passages(
         block = header + body
         sent.append((pid, body))
         blocks.append(block)
+        kept_indices.append(idx)
         used += sep + len(block)
-    return sent, "\n\n".join(blocks)
+    return sent, "\n\n".join(blocks), kept_indices
+
+
+def format_passages(
+    passages: Sequence[str],
+    *,
+    tokens: Iterable[str] = (),
+    limit: int = MAX_PASSAGE_CHARS,
+) -> tuple[list[tuple[str, str]], str]:
+    """Redact, fence and pack passages as ``P1``, ``P2`` … within ``limit`` characters total.
+
+    Returns ``(sent_passages, prompt_block)`` where ``sent_passages`` is ``[(id, fenced_text), ...]``
+    holding the exact passage texts placed in ``prompt_block``.
+    """
+    sent, block, _indices = _pack_passages(passages, tokens=tokens, limit=limit)
+    return sent, block
 
 
 # ============================================================================================
@@ -570,15 +677,29 @@ def load_source(ws: Workspace, entry: LibraryEntry) -> SupportSource:
         except (OrangeError, OSError):
             loaded = None
         if loaded is not None:
-            raw_body = parsed_body(str(loaded.get("text") or "")).strip()
+            raw_body = sanitize_text(parsed_body(str(loaded.get("text") or ""))).strip()
             if raw_body:
                 body = raw_body
                 relpath = _parsed_relpath(ws, str(loaded.get("path") or parsed))
     raw_abs = (entry.csl or {}).get("abstract")
-    abstract = raw_abs.strip() if isinstance(raw_abs, str) and raw_abs.strip() else None
+    cleaned_abs = sanitize_text(raw_abs).strip() if isinstance(raw_abs, str) else ""
+    abstract = cleaned_abs or None
     sha_payload = json.dumps([body, abstract], ensure_ascii=False).encode("utf-8")
     digest = hashlib.sha256(sha_payload).hexdigest()
     return SupportSource(body=body, abstract=abstract, relpath=relpath, sha256=digest)
+
+
+def sent_sha(source: SupportSource, tokens: Iterable[str]) -> str:
+    """SHA-256 of ``source`` after redacting ``tokens`` (equals ``source.sha256`` when unchanged)."""
+    toks = [x for x in tokens if x and str(x).strip()]
+    if not toks:
+        return source.sha256
+    r_body = rv.redact_personal(source.body, toks) if source.body is not None else None
+    r_abs = rv.redact_personal(source.abstract, toks) if source.abstract is not None else None
+    if r_body == source.body and r_abs == source.abstract:
+        return source.sha256
+    payload = json.dumps([r_body, r_abs], ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
 
 
 def pair_key(pair: CitingPair, source_sha: str, prompt_ref: str) -> str:
@@ -599,9 +720,59 @@ def _cache_dir(ws: Workspace) -> Path:
     return ws.paths.cache_dir / CITE_SUPPORT_DIR
 
 
+_BASIS_VALUES = frozenset({"fulltext", "abstract"})
+_WEAK_REASONS = frozenset({"abstract_only", "cross_language"})
+
+
+def _valid_cache_entry(data: Any, key: str) -> bool:
+    if not isinstance(data, dict):
+        return False
+    if type(data.get("version")) is not int or data.get("version") != CITE_SUPPORT_VERSION:
+        return False
+    if data.get("key") != key:
+        return False
+    job_id = data.get("job_id")
+    if job_id is not None and not isinstance(job_id, str):
+        return False
+    verdict = data.get("verdict")
+    if not isinstance(verdict, str) or verdict not in VERDICTS:
+        return False
+    basis = data.get("basis")
+    if basis is not None and (not isinstance(basis, str) or basis not in _BASIS_VALUES):
+        return False
+    quote = data.get("quote")
+    if quote is not None and not isinstance(quote, str):
+        return False
+    explanation = data.get("explanation")
+    if explanation is not None and not isinstance(explanation, str):
+        return False
+    reason = data.get("reason")
+    if reason is not None and not isinstance(reason, str):
+        return False
+    weak_reason = data.get("weak_reason")
+    if weak_reason is not None and (not isinstance(weak_reason, str) or weak_reason not in _WEAK_REASONS):
+        return False
+    proposed = data.get("proposed_verdict")
+    if proposed is not None and (not isinstance(proposed, str) or proposed not in QUOTED_VERDICTS):
+        return False
+    model = data.get("model")
+    if model is not None and not isinstance(model, str):
+        return False
+    if verdict in QUOTED_VERDICTS:
+        if basis is None or not (quote and quote.strip()) or reason is not None or weak_reason is not None:
+            return False
+    elif verdict == "not_found":
+        if basis is None or reason is not None:
+            return False
+    elif verdict == "cannot_check":
+        if not (reason and reason.strip()) or weak_reason is not None:
+            return False
+    return True
+
+
 def cache_get(ws: Workspace, key: str) -> dict[str, Any] | None:
     """Read one cached verdict from ``<cache_dir>/cite-support/<key>.json`` (``None`` if missing,
-    corrupt, linked or another schema version)."""
+    corrupt, structurally invalid, linked or another schema version)."""
     if not _KEY_HEX_RE.match(key):
         return None
     folder = _cache_dir(ws)
@@ -618,11 +789,7 @@ def cache_get(ws: Workspace, key: str) -> dict[str, Any] | None:
             data = json.loads(fh.read().decode("utf-8"))
     except (OSError, UnicodeDecodeError, ValueError):
         return None
-    if not isinstance(data, dict):
-        return None
-    if data.get("version") != CITE_SUPPORT_VERSION or data.get("key") != key:
-        return None
-    if data.get("verdict") not in VERDICTS:
+    if not _valid_cache_entry(data, key):
         return None
     return data
 
@@ -690,7 +857,7 @@ def plan_support(
 
     paper = papers.get(paper_id)
     toml = papers.read_toml(paper.id, sync=False)
-    body = papers._body(paper, toml)
+    body = papers._body_checked(paper, toml)
     values = papers._collect(toml).by_key()
     all_pairs = citing_pairs(body, paper.dir, values)
     kept_pairs = all_pairs[:MAX_PAIRS]
@@ -698,11 +865,14 @@ def plan_support(
     tokens = author_tokens(toml)
     library = {e.citekey: e for e in Library.for_workspace(papers.ws).list()}
     sources: dict[str, SupportSource] = {}
+    source_shas: dict[str, str] = {}
     work_lines: dict[str, str] = {}
 
     items: list[SupportItem] = []
     open_keys: list[str] = []
     open_specs: dict[str, dict[str, Any]] = {}
+    prior_call_keys: list[str] = []
+    prior_call_set: set[str] = set()
     cannot_check: dict[str, int] = {}
     by_basis: dict[str, int] = {"fulltext": 0, "abstract": 0}
     cached_count = 0
@@ -748,6 +918,7 @@ def plan_support(
         if source is None:
             source = load_source(papers.ws, entry)
             sources[pair.citekey] = source
+            source_shas[pair.citekey] = sent_sha(source, tokens)
         if not source.has_text:
             cannot_check["no_text"] = cannot_check.get("no_text", 0) + 1
             items.append(
@@ -777,11 +948,18 @@ def plan_support(
             sentence=pair.sentence,
             context=redacted_ctx,
         )
-        key = pair_key(redacted_pair, source.sha256, prompt_ref)
+        src_sha = source_shas[pair.citekey]
+        key = pair_key(redacted_pair, src_sha, prompt_ref)
         cached_entry = cache_get(papers.ws, key)
         if usable(cached_entry, refresh, job_id):
             assert cached_entry is not None
-            cached_count += 1
+            own_call = bool(job_id) and cached_entry.get("job_id") == job_id and bool(cached_entry.get("model"))
+            if own_call:
+                if key not in prior_call_set:
+                    prior_call_set.add(key)
+                    prior_call_keys.append(key)
+            else:
+                cached_count += 1
             items.append(
                 SupportItem(
                     id=item_id,
@@ -799,7 +977,7 @@ def plan_support(
                     weak_reason=cached_entry.get("weak_reason"),
                     proposed_verdict=cached_entry.get("proposed_verdict"),
                     model=cached_entry.get("model"),
-                    cached=True,
+                    cached=not own_call,
                     key=key,
                 )
             )
@@ -830,7 +1008,7 @@ def plan_support(
                 "sentence": pair.sentence,
                 "context": redacted_ctx,
                 "work": work_lines[pair.citekey],
-                "source_sha": source.sha256,
+                "source_sha": src_sha,
                 "relpath": source.relpath,
                 "basis": basis,
             }
@@ -849,6 +1027,7 @@ def plan_support(
         items=items,
         open_keys=open_keys,
         open_specs=open_specs,
+        prior_call_keys=prior_call_keys,
         skipped=skipped,
         estimate=estimate,
     )
@@ -856,7 +1035,8 @@ def plan_support(
 
 def fresh_items(papers: PaperService, paper_id: str, prompt_ref: str) -> list[SupportItem]:
     """Items from the paper's last cite-support report whose key matches a current pair with the
-    same citekey, with ``file``, ``line`` and ``section`` updated to the current pair.
+    same citekey (each current pair matched at most once), with ``file``, ``line`` and ``section``
+    updated to the current pair.
 
     Items without a key are never fresh. Returns ``[]`` at once when there is no report file.
     """
@@ -866,25 +1046,20 @@ def fresh_items(papers: PaperService, paper_id: str, prompt_ref: str) -> list[Su
         return []
     plan = plan_support(papers, paper.id, prompt_ref)
     current_by_pair: dict[tuple[str, str], deque[SupportItem]] = {}
-    fallback_by_pair: dict[tuple[str, str], SupportItem] = {}
     for cur in plan.items:
         if not cur.key:
             continue
         pair_id = (cur.citekey, cur.key)
         current_by_pair.setdefault(pair_id, deque()).append(cur)
-        fallback_by_pair.setdefault(pair_id, cur)
     out: list[SupportItem] = []
     for item in report.items:
         if not item.key:
             continue
         pair_id = (item.citekey, item.key)
         bucket = current_by_pair.get(pair_id)
-        if bucket:
-            cur = bucket.popleft()
-        elif pair_id in fallback_by_pair:
-            cur = fallback_by_pair[pair_id]
-        else:
+        if not bucket:
             continue
+        cur = bucket.popleft()
         out.append(item.model_copy(update={"file": cur.file, "line": cur.line, "section": cur.section}))
     return out
 
@@ -939,6 +1114,77 @@ def _source_text(source: SupportSource | str | None, basis: SupportBasis) -> str
     return str(source or "")
 
 
+def _clean_number_start(text: str, at: int) -> bool:
+    """Whether an occurrence at ``at`` in single-spaced normalised ``text`` does not cut off a
+    preceding sign or digits (for quotes starting with a digit)."""
+    if at == 0:
+        return True
+    prev = text[at - 1]
+    if prev.isdigit():
+        return False
+    if prev in ".," and at >= 2 and text[at - 2].isdigit():
+        return False
+    if prev == "-" and (at < 2 or not text[at - 2].isalnum()):
+        return False
+    return True
+
+
+def _clean_number_end(text: str, end: int) -> bool:
+    """Whether an occurrence ending before ``end`` does not cut off further digits, also after a
+    decimal point or thousands separator (for quotes ending with a digit)."""
+    if end >= len(text):
+        return True
+    if text[end].isdigit():
+        return False
+    return not (text[end] in ".," and end + 1 < len(text) and text[end + 1].isdigit())
+
+
+def _quote_in_text(text: str, quote: str) -> bool:
+    """Verbatim quote check for citation support: no hyphen-free fallback, and a quote starting or
+    ending with a digit must not cut a number (or its leading sign) on single-spaced normalised text."""
+    lines = text.splitlines()
+    if rv.QuoteIndex(lines).find(quote, allow_bare=False) is None:
+        return False
+    needle = "".join(rv._norm(quote).split()).strip("\"'.…")
+    if len(needle) < rv.MIN_QUOTE_CHARS:
+        return False
+    starts, ends = needle[:1].isdigit(), needle[-1:].isdigit()
+    if not (starts or ends):
+        return True
+    norms = [" ".join(rv._norm(line).split()) for line in lines]
+    for hyphenation in (True, False):
+        spaced_parts: list[str] = []
+        for norm in norms:
+            if not norm:
+                continue
+            if spaced_parts:
+                if hyphenation and spaced_parts[-1].endswith("-") and norm[:1].isalpha():
+                    spaced_parts[-1] = spaced_parts[-1][:-1]
+                else:
+                    spaced_parts.append(" ")
+            spaced_parts.append(norm)
+        spaced = "".join(spaced_parts)
+        compact_chars: list[str] = []
+        compact_pos: list[int] = []
+        for idx, ch in enumerate(spaced):
+            if not ch.isspace():
+                compact_chars.append(ch)
+                compact_pos.append(idx)
+        compact = "".join(compact_chars)
+        start = 0
+        while True:
+            at = compact.find(needle, start)
+            if at < 0:
+                break
+            first, last = compact_pos[at], compact_pos[at + len(needle) - 1]
+            if (not starts or _clean_number_start(spaced, first)) and (
+                not ends or _clean_number_end(spaced, last + 1)
+            ):
+                return True
+            start = at + 1
+    return False
+
+
 def settle(
     draft: SupportDraft | Mapping[str, Any],
     passages: Mapping[str, str] | Sequence[tuple[str, str]],
@@ -981,7 +1227,7 @@ def settle(
     found_in_passage = False
     if quote and _quote_long_enough(quote):
         for _pid, text in ordered:
-            if rv.QuoteIndex(text.splitlines()).find(quote) is not None:
+            if _quote_in_text(text, quote):
                 found_in_passage = True
                 break
 
@@ -989,10 +1235,7 @@ def settle(
     if found_in_passage:
         src_text = _source_text(source, basis)
         if src_text:
-            found_in_source = (
-                rv.QuoteIndex(src_text.splitlines()).find(quote) is not None
-                or rv.QuoteIndex(fence(src_text, empty="").splitlines()).find(quote) is not None
-            )
+            found_in_source = _quote_in_text(src_text, quote) or _quote_in_text(fence(src_text, empty=""), quote)
 
     if not (found_in_passage and found_in_source):
         return {
@@ -1184,10 +1427,14 @@ def write_report_files(
     folder = papers.paper_dir(paper)
     cs_dir = folder / CITE_SUPPORT_DIR
     paper_files.check_folder(folder, cs_dir, paper=paper.id)
+    md_path = cs_dir / REPORT_MD
+    json_path = cs_dir / REPORT_JSON
+    paper_files.check_file(folder, md_path, paper=paper.id)
+    paper_files.check_file(folder, json_path, paper=paper.id)
     json_text = json.dumps(report.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n"
     markdown = render_markdown(report, language)
-    paper_files.write_text(folder, cs_dir / REPORT_JSON, json_text, paper=paper.id)
-    paper_files.write_text(folder, cs_dir / REPORT_MD, markdown, paper=paper.id)
+    paper_files.write_text(folder, md_path, markdown, paper=paper.id)
+    paper_files.write_text(folder, json_path, json_text, paper=paper.id)
     return {
         "path": f"{paper.dir}/{CITE_SUPPORT_DIR}/{REPORT_JSON}",
         "md_path": f"{paper.dir}/{CITE_SUPPORT_DIR}/{REPORT_MD}",

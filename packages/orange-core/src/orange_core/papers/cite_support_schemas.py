@@ -143,9 +143,9 @@ class CiteSupportReport(BaseModel):
     skipped: int = 0
     """Pairs left out because the paper exceeded the per-check pair cap."""
     calls: int = 0
-    """Model calls actually made by this run."""
+    """Distinct pairs checked by a model call in this job (across all attempts)."""
     cached: int = 0
-    """Pairs answered from the local cite-support cache."""
+    """Pairs answered from earlier jobs' entries in the local cite-support cache."""
     items: list[SupportItem] = Field(default_factory=list)
 
 

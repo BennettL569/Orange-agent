@@ -2300,22 +2300,28 @@ abstract; if neither is stored, the pair is reported as **cannot check** without
 
 - **Important limits:** verdicts are automated judgements by the `citation_reviewer` model, and **real-model
   quality has not been measured on real papers yet** — verify every flagged citation yourself.
-  **Not found** means no supporting passage appeared among the best-matching retrieved passages of the
-  stored text (not that the cited work is wrong). When only an abstract was available, or when the
-  sentence and stored full text use different scripts without vector search, **not found** is marked as
-  **weak evidence**.
+  Only the first 8 MiB of a stored parsed text are read and searched, and sentences over 2,000 characters
+  are trimmed to a window around the citation marker. **Not found** means no supporting passage appeared
+  among the best-matching retrieved passages of the stored text (Orange did not read the whole text, and
+  this does not mean the cited work or your sentence is wrong). When only an abstract was available, or
+  when the sentence and stored full text use different scripts without a sent vector match, **not found**
+  is marked as **weak evidence**. If a reranker is configured for the knowledge base, it receives the
+  citing sentence and the candidate passages of the stored work as they are in the index (not redacted for
+  the paper's authors). Unreadable section files (non-UTF-8, over 2 MiB, or symbolic links) refuse the
+  check before it starts.
 - **Quote verification and caching:** for `supported`, `partly_supported` and `contradicted`, Orange
-  checks that the model's quote appears verbatim in the retrieved passage and current source text; if
-  not, the verdict is lowered to `cannot_check` (`quote_not_found`). Finished verdicts are cached by
-  sentence, context, source text and prompt version, so re-running after editing one sentence only
-  re-checks the affected pairs.
+  checks that the model's quote appears verbatim in the retrieved passage and current source text (keeping
+  signs and whole numbers intact); if not, the verdict is lowered to `cannot_check` (`quote_not_found`).
+  Finished verdicts are cached by sentence, context, redacted source text and prompt version, so
+  re-running after editing one sentence only re-checks the affected pairs.
 - **Self-check integration and web UI:** a citation support check runs independently of writing and
-  self-check jobs. When fresh results exist for the current text, `orange paper review` turns
-  contradictions into `major` findings and full-text (non-weak) `not found` results into `minor`
-  findings (weak and `cannot_check` items never become findings). On the paper's web page, the
-  **Citation support** panel next to **Self-check** shows the estimate, starts checks, marks items whose
-  text changed since the check, keeps supported items collapsed and displays weak evidence without error
-  colour.
+  self-check jobs (`orange paper progress` and `orange paper report` prefer an active job when one is
+  running). When fresh results exist for the current text, `orange paper review` turns contradictions
+  into `major` findings and full-text (non-weak) `not found` results into `minor` findings (weak and
+  `cannot_check` items never become findings). On the paper's web page, the **Citation support** panel
+  next to **Self-check** shows the estimate before letting you start a check, explains what a full-text
+  **Not found** means, marks items whose text changed since the check, keeps supported items collapsed and
+  displays weak evidence without error colour.
 
 ### 15.4 Reviewing someone else's manuscript
 

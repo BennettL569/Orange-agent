@@ -33,7 +33,9 @@ attributes to, that work.
      written in another language. Orange verifies the quote character for character against the
      passage; an unverified quote invalidates the verdict.
    - For `not_found`: leave `passage` null/empty and `quote` empty (`""`).
-5. **Output.** Return strict JSON matching the schema: `verdict`, `passage`, `quote`, `explanation`.
+5. **Neutral explanation.** In `explanation`, describe only what the passages say or do not say.
+   For `not_found`, never say that the sentence, the citation, or the author is wrong.
+6. **Output.** Return strict JSON matching the schema: `verdict`, `passage`, `quote`, `explanation`.
 
 ## Data
 

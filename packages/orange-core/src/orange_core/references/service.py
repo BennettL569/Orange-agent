@@ -964,11 +964,26 @@ class ReferenceService:
         rel = (entry.fulltext or {}).get("parsed")
         if not isinstance(rel, str) or not rel:
             raise FulltextNotFound(f"{citekey} has no full text", details={"citekey": citekey})
+        base = self.ws.paths.references_parsed
         path = self.ws.root / rel
-        if not self._inside_references(path):
+        if ".." in path.parts:
             raise FulltextNotFound(f"{citekey} has no full text", details={"citekey": citekey})
-        if path.is_symlink():
-            raise FulltextFileLink("the parsed file is a link", details={"file": path.name})
+        try:
+            sub = path.relative_to(base)
+        except ValueError as exc:
+            raise FulltextNotFound(f"{citekey} has no full text", details={"citekey": citekey}) from exc
+        if not sub.parts:
+            raise FulltextNotFound(f"{citekey} has no full text", details={"citekey": citekey})
+        cur = base
+        for part in sub.parts:
+            cur = cur / part
+            if cur.is_symlink():
+                raise FulltextFileLink("the parsed file is a link", details={"file": sub.as_posix()})
+        try:
+            if not path.resolve().is_relative_to(base.resolve()):
+                raise FulltextFileLink("the parsed file is a link", details={"file": sub.as_posix()})
+        except (OSError, RuntimeError) as exc:
+            raise FulltextFileLink("the parsed file is a link", details={"file": sub.as_posix()}) from exc
         try:
             with open(path, "rb") as fh:
                 data = fh.read(limit + 1)

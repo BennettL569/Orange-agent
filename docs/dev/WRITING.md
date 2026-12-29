@@ -2100,62 +2100,98 @@ web panel `web/app/src/components/PaperCiteSupport.tsx`, eval set `evals/dataset
 
 ## 2. Pairs, privacy, retrieval, caching and settling (`cite_support.py`)
 
-* **Pair extraction (`citing_pairs`):** runs on `PaperService._body(paper, toml)` using
-  `cite.find_citations` and `texscan.code_view` (comments blanked, offsets preserved). Sentence boundaries
-  handle abbreviations (`e.g.`, `i.e.`, `et al.`, `Fig.`, `Eq.`, `Sec.`, `Tab.`, `Ref.`, `No.`, `approx.`,
-  `resp.`, initials, decimals), CJK terminators (`。！？`), hard borders (blank lines on raw text,
+* **Pair extraction (`citing_pairs`):** runs on `PaperService._body_checked(paper, toml)` (missing
+  sections stay allowed; a body file that is not UTF-8, over 2 MiB or a link raises 422
+  `papers.source_unreadable` before a plan or job proceeds) using `cite.find_citations` and
+  `texscan.code_view` (comments blanked, offsets preserved). Sentence boundaries handle abbreviations
+  (`e.g.`, `i.e.`, `et al.`, `Fig.`, `Eq.`, `Sec.`, `Tab.`, `Ref.`, `No.`, `approx.`, `resp.`,
+  initials, decimals), CJK terminators (`。！？`), hard borders (blank lines on raw text,
   `\section`-like commands, `\item`, `\begin`, `\end`, `\caption{`), citations immediately after a
-  terminator (`... works. [@a]`), multi-key citations (`[@a; @b]`), per-sentence deduplication, and
-  `\ov{key}` expansion from the paper's ledger values. Keeps up to `MAX_PAIRS = 500` in file/position
+  terminator (including glued `... works.[@a]` and `~`-separated `... works.~[@a]`; `et al.~[@a]`
+  keeps the sentence open), multi-key citations (`[@a; @b]`), per-sentence deduplication, and
+  `\ov{key}` expansion from the paper's ledger values. Sentences longer than `MAX_SENTENCE_CHARS = 2000`
+  are cut per citekey to a whitespace-aligned window around that key's marker (never inside the
+  marker), so stored, hashed and prompted text match. Keeps up to `MAX_PAIRS = 500` in file/position
   order; the rest are counted as `skipped`.
-* **Personal data:** `reviewing.author_tokens(toml)` + `review.redact_personal`. If redacting the citing
-  sentence changes it, the pair settles as `cannot_check` (`personal_data`) with zero calls and stores the
-  redacted sentence. Context sentences, the work header line and every retrieved passage are redacted the
-  same way before any prompt or embedding query is built, and passages are fenced with `prompts.fence`.
-* **Source & key (`load_source`, `pair_key`):** reads the parsed file via `ReferenceService.read_fulltext`
-  (≤ 8 MiB, link-safe) with YAML front matter stripped (`references.fulltext.parsed_body`), plus the CSL
-  abstract; `sha256` covers both. `pair_key` hashes `[CITE_SUPPORT_VERSION, citekey, sentence, context,
-  source_sha, prompt_ref]` over the redacted texts.
+* **Personal data:** `reviewing.author_tokens(toml)` + `review.redact_personal` (reading `paper.toml`
+  fails closed — an `OrangeError` propagates and aborts before any call). If redacting the citing
+  sentence changes it, the pair settles as `cannot_check` (`personal_data`) with zero calls and stores
+  the redacted sentence (never sent to the embedder, reranker or model). Context sentences, the work
+  header line (`[@key]` kept, title and bracketed metadata redacted separately) and every retrieved
+  passage are redacted before building the prompt — **not** before retrieval (a configured reranker
+  receives the citing sentence and the candidate passages of the stored work as they are in the index).
+  Passages are fenced with `prompts.fence`; any passage that reduces to only `[author block removed]`
+  and white space is dropped (falling back to the abstract, then `cannot_check / no_passage`).
+* **Source & key (`load_source`, `sent_sha`, `pair_key`):** reads only the first 8 MiB
+  (`MAX_SOURCE_BYTES`) of the parsed file via `ReferenceService.read_fulltext` (refusing links at any
+  component below `references/parsed/` or escaping its real path, while keeping a linked `references/`
+  folder working), strips YAML front matter (`references.fulltext.parsed_body`), and cleans both the
+  body and the CSL abstract with `pdftext.chars.sanitize_text` (removing zero-width, bidirectional and
+  tag characters). Only the first 8 MiB of a stored text are hashed and searched. `sent_sha(source,
+  tokens)` hashes the redacted `[body, abstract]` (falling back to `source.sha256` whenever redaction
+  changes neither), so redacted verdicts are never shared with papers by other authors while unrelated
+  authors share the cache key. `pair_key` hashes `[CITE_SUPPORT_VERSION, citekey, sentence, context,
+  sent_sha, prompt_ref]`.
 * **Cache (`cache_get` / `cache_put` / `usable`):** atomic link-safe JSON entries under
-  `<cache_dir>/cite-support/<key>.json` storing only verdict fields (never passage text). Reused unless
-  `refresh=True` and written by another job (so a resumed refresh never repeats its own finished calls).
+  `<cache_dir>/cite-support/<key>.json` storing only verdict fields (never passage text). `cache_get`
+  treats any entry with invalid field types/values or missing verdict requirements (quoted verdicts
+  need a basis and non-empty quote; `not_found` needs a basis; `cannot_check` needs a reason) as a
+  miss. Reused unless `refresh=True` and written by another job (so a resumed refresh never repeats its
+  own finished calls). Cache write failures (`OSError`, `PaperFileLink`) during `check_one` are logged
+  so paid model answers are not lost.
 * **Plan (`plan_support`):** read-only (no writes, no `paper.updated`, no model/embedding call), shared by
   the job, `GET …/cite-support` and `fresh_items`. Unknown citekeys settle as `unknown_citekey`, works
-  without stored text as `no_text`.
-* **Retrieval (`check_one`):** searches `s.kb.search(query, k=6, filters=SearchFilters(layers=[REFERENCES],
-  doc_ids=[f"references:{relpath}"]))` inside `request_metering` (embedder attribution, stage
-  `cite_support`). On no KB, an error or no hit, falls back to in-memory `ingest_file` + `BM25Index` on
-  that work's parsed file alone; then falls back to the abstract as a single passage; if still empty,
-  settles as `cannot_check / no_passage` (cached, no call). A passage of another work can never enter the
-  prompt.
+  without stored text as `no_text`. When `job_id` is given, cache entries written by that same job with
+  a `model` count as calls of the job rather than `cached`.
+* **Retrieval (`check_one`):** builds a `QUERY_CHARS` query around the citekey's marker
+  (`query_text(sentence, citekey=...)`) and searches `s.kb.search(query, k=6,
+  filters=SearchFilters(layers=[REFERENCES], doc_ids=[f"references:{relpath}"]))` inside
+  `request_metering` (embedder attribution, stage `cite_support`). Index hits are kept **only** when
+  every scoped hit's whitespace-free text occurs in the whitespace-free hashed `source.body` (otherwise
+  the index is stale or beyond the 8 MiB cap and all hits are dropped). On no usable KB hits, falls
+  back in memory without re-opening the file: `kb.ingest.chunk_source(LoadedSource(MARKDOWN,
+  source.body, ...))` + `BM25Index` over heading path + text. If no full-text passage survives packing
+  and redaction, falls back to the abstract as a single passage; if still empty, settles as
+  `cannot_check / no_passage` (cached, no call). A passage of another work can never enter the prompt.
 * **Settling (`settle`):** `supported`, `partly_supported` and `contradicted` require a verbatim quote of
-  at least 12 non-space characters (6 when mostly CJK) found in a sent passage (`QuoteIndex`, named passage
-  checked first) and in the current source text, truncated to 300 characters only *after* checking.
-  Missing quotes are lowered to `cannot_check` (`quote_not_found`, `proposed_verdict` kept, quote
-  cleared). `not_found` drops any quote and sets `weak_reason = "abstract_only"` on abstract basis or
-  `"cross_language"` on full-text basis when sentence and source differ in CJK share across 0.3 without a
-  vector match.
+  at least 12 non-space characters (6 when mostly CJK) found in a sent passage and in the current
+  source text without `QuoteIndex.find`'s hyphen-free fallback, and a quote starting with a digit must
+  not cut off a preceding sign (`-` not preceded by a letter or digit) or preceding digits (including
+  after `.` or `,`), nor one ending in a digit cut off the rest of a number, on single-spaced normalised
+  text. Quotes are truncated to 300 characters only *after*
+  checking. Missing quotes are lowered to `cannot_check` (`quote_not_found`, `proposed_verdict` kept,
+  quote cleared). `not_found` drops any quote and sets `weak_reason = "abstract_only"` on abstract basis
+  or `"cross_language"` on full-text basis when sentence and source differ in CJK share across 0.3
+  without a vector match among the passages actually sent within the 14,000-character limit.
 * **Reports & freshness:** `papers/<ID>/cite-support/report.json` (validated against
   `schemas/papers/cite-support-report.schema.json`, no passages stored beyond quotes) and `report.md`
   (localized labels, `review.md_text` neutralisation, ordered contradicted → full-text not_found →
-  partly_supported → weak not_found → cannot_check → supported). `fresh_items` keeps only report items
-  whose `key` matches a current pair of the same citekey, updating `file`, `line` and `section`.
+  partly_supported → weak not_found → cannot_check → supported). `write_report_files` checks both
+  target files before writing either, writing Markdown first and JSON last. `fresh_items` matches each
+  current pair at most once by `(citekey, key)`, updating `file`, `line` and `section`.
 
 ## 3. Durable job, event and review integration (`cite_support_job.py`)
 
 * `JobKind.CITE_SUPPORT` (`cite_support_pipeline`), stage `cite_support` (not in `STAGE_ALIASES`).
   Refused before a job exists for unknown papers (404), cancelled/archived papers (409
-  `papers.invalid_transition`), linked `cite-support/` folders (422 `papers.file_link`) and a second
-  active `cite_support` job of the same paper (409 `papers.cite_support_running`). Independent of `write`
-  and `review` jobs (may run concurrently with them).
+  `papers.invalid_transition`), linked `cite-support/`, `report.json`, `report.md`, `reports/`,
+  `ai-use.jsonl` or `<cache_dir>/cite-support` (422 `papers.file_link`), unreadable body files (422
+  `papers.source_unreadable`), and a second active `cite_support` job of the same paper (409
+  `papers.cite_support_running`). Independent of `write` and `review` jobs (may run concurrently with
+  them).
 * When `calls > 0`, checks `require_priced_role("citation_reviewer")` and the family rule for
   `("citation_reviewer",)` only; when `calls == 0` (no citations or all cached/`cannot_check`), completes
   without a configured model.
 * Runs distinct open keys in batches of 4 via `_gather`, checking `run.control` before each batch and
-  reporting `pairs_done` / `pairs_total` after each batch. Fails the job if ≥ 4 calls fail and none
-  succeed. On pause, cancel, budget exhaustion or failure, any previous `report.json` stays untouched and
-  no `paper.cite_support_checked` event is written; cancel writes a short job report (`report_stopped_cite_support_job`).
-* On completion: writes `report.json` and `report.md`, commits `paper.cite_support_checked` (updating
+  again after the last batch before `cite:record` (so pause/cancel during the final batch leaves any
+  previous report untouched), and reporting `pairs_done` / `pairs_total` after each batch. Fails the
+  job if ≥ 4 calls fail and none succeed, or after the last batch if at least one call failed, none
+  succeeded and no pair came from cache. `report.calls` counts distinct keys checked by a model call
+  across all attempts of the job (own-job cache hits on resume or step re-execution count once as calls
+  and not as `cached`). On pause, cancel, budget exhaustion or failure, any previous `report.json` stays
+  untouched and no `paper.cite_support_checked` event is written; cancel writes a short job report
+  (`report_stopped_cite_support_job`).
+* On completion: writes `report.md` then `report.json`, commits `paper.cite_support_checked` (updating
   `Paper.last_cite_support` and `Paper.history`), writes the job report (`REPORT_GENERATED`, kind
   `cite_support`), and records acceptance receipt (`cite_support_recorded`, `within_budget`).
 * **Review integration (`reviewing.py`, `review.py`):** `_r_inputs` attaches `cite_support` only when a
@@ -2164,15 +2200,15 @@ web panel `web/app/src/components/PaperCiteSupport.tsx`, eval set `evals/dataset
   `cite_support_contradicted_abstract` (`major`, one per pair) and `cite_support_not_found` (`minor`, one
   per cited work, full-text non-weak only, neutral wording) after existing findings so existing `K` ids
   stay unchanged. Weak, lowered, `cannot_check`, `supported` and `partly_supported` items never become
-  findings. `_citations_block` appends one fenced summary line per verdict under each work with a top
-  caveat.
+  findings. `_citations_block` appends one fenced summary line per verdict under each work carrying
+  `file:line` and the citing sentence (cut to ~200 characters) with a top caveat.
 
 ## 4. API, CLI, web and eval
 
 | Surface | Path / command | Behaviour |
 |---|---|---|
-| REST GET | `GET /workspaces/{ws}/papers/{pid}/cite-support?refresh=` | `{report \| null, markdown \| null, fresh, estimate}` — read-only, no writes or model/embedding calls |
+| REST GET | `GET /workspaces/{ws}/papers/{pid}/cite-support?refresh=` | `{report \| null, markdown \| null, fresh, estimate}` — read-only, no writes or model/embedding calls; uses the cached `job_services` prompt registry so GET, jobs and review agree |
 | REST POST | `POST /workspaces/{ws}/papers/{pid}/cite-support` `{budget?, models?, refresh?}` | 202 job (`cite_support`) |
-| CLI | `orange paper cite-support PAPER [--estimate] [--show] [--refresh] [--budget X] [--model role=ref] [--follow] [--yes]` | prints call estimate (noting retry-once and embedding model), confirms unless `--yes` or `calls == 0` (refuses non-interactive / `--json` without `--yes`), starts or shows report |
-| Web | `PaperCiteSupport.tsx` on `PaperDetailPage.tsx`, `ExplorePage.tsx` | estimate, start button, running job banner with link, A2 ordering, weak `not_found` without error colour, stale ("changed since") mark, collapsed supported items, model text rendered as plain text only |
+| CLI | `orange paper cite-support PAPER [--estimate] [--show] [--refresh] [--budget X] [--model role=ref] [--follow] [--yes]` | prints call estimate (noting retry-once and embedding model), confirms with planned call count unless `--yes` or `calls == 0` (refuses non-interactive / `--json` without `--yes`), starts or shows report; `orange paper progress` / `report` pick the newest active writing, review or cite-support job first |
+| Web | `PaperCiteSupport.tsx` on `PaperDetailPage.tsx`, `ExplorePage.tsx` | estimate (start disabled until estimate for current re-check choice is loaded), start button, running job banner with link, A2 ordering, full-text `not_found` note, weak `not_found` without error colour, stale ("changed since") mark, collapsed supported items, model text rendered as plain text only |
 | Eval | `evals/datasets/cite-support.v0.jsonl`, `runners/cite_support.py` | 24 constructed baseline-only items (`constructed: true`, no gate, skipped by `all --runtime real`) |

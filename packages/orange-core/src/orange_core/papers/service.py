@@ -72,6 +72,7 @@ from orange_core.papers.errors import (
     PaperLanguageUnsupported,
     PaperNotFound,
     PaperPrefixInvalid,
+    PaperSourceUnreadable,
     SectionInvalid,
 )
 from orange_core.papers.figures import FigureInputs
@@ -88,7 +89,7 @@ from orange_core.papers.model import (
     normalize_paper_id,
     normalize_paper_language,
 )
-from orange_core.papers.sanitize import sanitize_paper
+from orange_core.papers.sanitize import SanitizeReport, sanitize_paper
 from orange_core.papers.scaffold import outline_md, paper_toml_text, section_file
 from orange_core.papers.states import (
     USER_ACTIONS,
@@ -540,8 +541,8 @@ class PaperService:
         return out
 
     # --- body files ----------------------------------------------------------------------------
-    def _body(self, paper: Paper, toml: PaperToml) -> list[tuple[str, str]]:
-        """``(workspace-relative file, text)`` of every body file (sections and what they input)."""
+    def _sanitize_body(self, paper: Paper, toml: PaperToml) -> SanitizeReport:
+        """Sanitize every present body file (sections and what they ``\\input``)."""
         from orange_core.papers.build import body_files
 
         folder = self.paper_dir(paper)
@@ -550,9 +551,32 @@ class PaperService:
             environments = self._template(toml).spec.environments
         except Exception:  # a broken template is reported by the build; the body is still checked
             environments = []
-        report = sanitize_paper(
+        return sanitize_paper(
             folder, present, figures_dir=self.ws.paths.results_figures, environments=environments
         )
+
+    def _body_checked(self, paper: Paper, toml: PaperToml) -> list[tuple[str, str]]:
+        """Like :meth:`_body`, but refuses the first unreadable body file with
+        :class:`~orange_core.papers.errors.PaperSourceUnreadable`."""
+        report = self._sanitize_body(paper, toml)
+        for finding in report.findings:
+            if finding.code in ("not_utf8", "file_too_large", "file_link"):
+                rel = finding.detail if finding.code == "file_link" and finding.detail else finding.file
+                raise PaperSourceUnreadable(
+                    f"{rel} of paper {paper.id} cannot be read ({finding.code})",
+                    details={"file": rel, "reason": finding.code, "paper": paper.id},
+                )
+            if finding.code == "path_outside_paper" and finding.token is None:
+                rel = finding.detail or finding.file
+                raise PaperSourceUnreadable(
+                    f"{rel} of paper {paper.id} cannot be read (file_link)",
+                    details={"file": rel, "reason": "file_link", "paper": paper.id},
+                )
+        return [(f"{paper.dir}/{rel}", report.texts[rel]) for rel in report.files]
+
+    def _body(self, paper: Paper, toml: PaperToml) -> list[tuple[str, str]]:
+        """``(workspace-relative file, text)`` of every body file (sections and what they input)."""
+        report = self._sanitize_body(paper, toml)
         return [(f"{paper.dir}/{rel}", report.texts[rel]) for rel in report.files]
 
     def lint_numbers(self, paper_id: str, *, actor: Actor | None = None, record: bool = True) -> LintReport:
@@ -1261,8 +1285,10 @@ class PaperService:
 
     def check_cite_support(self, paper_id: str) -> PaperToml:
         """Refuse a citation support check that could not run (before a job exists): unknown paper
-        (404), cancelled or archived paper (``papers.invalid_transition``), or a linked
-        ``cite-support/``, ``reports/`` or ``ai-use.jsonl`` (``papers.file_link``)."""
+        (404), cancelled or archived paper (``papers.invalid_transition``), a linked
+        ``cite-support/``, ``report.json``, ``report.md``, ``<cache_dir>/cite-support``,
+        ``reports/`` or ``ai-use.jsonl`` (``papers.file_link``), or an unreadable body file
+        (``papers.source_unreadable``)."""
         paper = self.get(paper_id)
         toml = self.read_toml(paper.id, sync=False)
         if paper.status in (PaperStatus.CANCELLED, PaperStatus.ARCHIVED):
@@ -1270,9 +1296,16 @@ class PaperService:
                 f"paper {paper.id} cannot run citation support check while it is {paper.status}",
                 details={"status": paper.status, "action": "cite_support", "reason": "not_allowed"},
             )
-        from orange_core.papers.cite_support import CITE_SUPPORT_DIR
+        from orange_core.papers.cite_support import CITE_SUPPORT_DIR, REPORT_JSON, REPORT_MD
 
         self._check_job_files(paper, CITE_SUPPORT_DIR)
+        folder = self.paper_dir(paper)
+        cs_dir = folder / CITE_SUPPORT_DIR
+        paper_files.check_file(folder, cs_dir / REPORT_JSON, paper=paper.id)
+        paper_files.check_file(folder, cs_dir / REPORT_MD, paper=paper.id)
+        cache_cs = self.ws.paths.cache_dir / CITE_SUPPORT_DIR
+        paper_files.check_folder(self.ws.paths.cache_dir, cache_cs, paper=paper.id)
+        self._body_checked(paper, toml)
         return toml
 
     def _check_job_files(self, paper: Paper, *folders: str) -> None:

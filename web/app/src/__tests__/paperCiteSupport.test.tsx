@@ -214,4 +214,23 @@ describe('paper citation support panel', () => {
     renderApp(wsPath('/papers/W0001'), { backend, locale: 'zh-CN' });
     expect(await screen.findByText(/引用支持度检查：共 6 组（1 组矛盾，2 组未找到，1 组支持）/)).toBeTruthy();
   });
+
+  it('cannot start a check before its estimate is shown', async () => {
+    const backend = createMockBackend();
+    backend.failNext('GET', /\/papers\/W0002\/cite-support$/, 500, 'internal', 'offline');
+    const { user } = renderApp(wsPath('/papers/W0002'), { backend });
+    const panel = await screen.findByRole('region', { name: 'Citation support' });
+    await within(panel).findByRole('alert');
+    const start = within(panel).getByRole('button', { name: 'Check citation support' }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    await user.click(start);
+    expect(requestsTo(backend, 'POST', /\/papers\/W0002\/cite-support$/)).toHaveLength(0);
+  });
+
+  it('says what a full-text "not found" means', async () => {
+    renderApp(wsPath('/papers/W0001'));
+    const panel = await screen.findByRole('region', { name: 'Citation support' });
+    const item = await within(panel).findByTestId('cite-support-item-S2'); // full-text not_found
+    expect(item.textContent).toMatch(/best-matching/i);
+  });
 });

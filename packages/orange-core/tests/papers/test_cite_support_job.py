@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 from orange_core.config import ProviderConfig
-from orange_core.errors import BudgetExceeded
+from orange_core.errors import BudgetExceeded, OrangeError
 from orange_core.events import Actor
 from orange_core.explore.acceptance import evaluate_receipt
 from orange_core.explore.demo import build_demo_runtime, demo_app_config, demo_literature
@@ -677,7 +677,10 @@ async def test_review_integration_identity_without_check_and_findings_with_fresh
                 "The method improves accuracy on synthetic splits [@contra_ft].\n\n"
                 "The baseline reduces memory usage [@contra_abs].\n\n"
                 "The solver converges linearly on sparse grids [@supp_ft].\n\n"
-                "Distributed consensus protocol scales globally [@nf_ft].\n"
+                "Distributed consensus protocol scales globally [@nf_ft].\n\n"
+                "Weak abstract claim about baseline [@contra_abs].\n\n"
+                "Partly supported claim about solver [@supp_ft].\n\n"
+                "Lowered claim about solver [@supp_ft].\n"
             )
         },
     )
@@ -719,99 +722,99 @@ async def test_review_integration_identity_without_check_and_findings_with_fresh
     # 3. Write fresh cite-support report with every verdict kind
     prompt_ref = services.prompts.get(cs.PROMPT_ID).ref
     plan = cs.plan_support(PaperService(workspace), pid, prompt_ref)
-    key_by_cite = {i.citekey: i.key for i in plan.items}
+    assert len(plan.items) == 7
     fresh_report = cs.build_report(
         pid,
         [
             SupportItem(
                 id="S1",
                 citekey="contra_ft",
-                file=f"{st['dir']}/sections/introduction.tex",
-                line=2,
+                file=plan.items[0].file,
+                line=plan.items[0].line,
                 section="introduction",
-                sentence="The method improves accuracy on synthetic splits [@contra_ft].",
+                sentence=plan.items[0].sentence,
                 verdict="contradicted",
                 basis="fulltext",
                 quote="Synthetic method does not improve accuracy on synthetic splits.",
                 explanation="Opposite polarity.",
-                key=key_by_cite["contra_ft"],
+                key=plan.items[0].key,
             ),
             SupportItem(
                 id="S2",
                 citekey="contra_abs",
-                file=f"{st['dir']}/sections/introduction.tex",
-                line=4,
+                file=plan.items[1].file,
+                line=plan.items[1].line,
                 section="introduction",
-                sentence="The baseline reduces memory usage [@contra_abs].",
+                sentence=plan.items[1].sentence,
                 verdict="contradicted",
                 basis="abstract",
                 quote="Synthetic baseline does not reduce memory usage.",
                 explanation="Abstract disagrees.",
-                key=key_by_cite["contra_abs"],
+                key=plan.items[1].key,
             ),
             SupportItem(
                 id="S3",
                 citekey="supp_ft",
-                file=f"{st['dir']}/sections/introduction.tex",
-                line=6,
+                file=plan.items[2].file,
+                line=plan.items[2].line,
                 section="introduction",
-                sentence="The solver converges linearly on sparse grids [@supp_ft].",
+                sentence=plan.items[2].sentence,
                 verdict="supported",
                 basis="fulltext",
                 quote="Synthetic solver converges linearly on sparse grids.",
                 explanation="Matches.",
-                key=key_by_cite["supp_ft"],
+                key=plan.items[2].key,
             ),
             SupportItem(
                 id="S4",
                 citekey="nf_ft",
-                file=f"{st['dir']}/sections/introduction.tex",
-                line=8,
+                file=plan.items[3].file,
+                line=plan.items[3].line,
                 section="introduction",
-                sentence="Distributed consensus protocol scales globally [@nf_ft].",
+                sentence=plan.items[3].sentence,
                 verdict="not_found",
                 basis="fulltext",
                 explanation="Unrelated.",
-                key=key_by_cite["nf_ft"],
+                key=plan.items[3].key,
             ),
-            # Weak not_found and cannot_check should NEVER become check findings
+            # Weak not_found, partly_supported and cannot_check should NEVER become check findings
             SupportItem(
                 id="S5",
                 citekey="contra_abs",
-                file=f"{st['dir']}/sections/introduction.tex",
-                line=4,
+                file=plan.items[4].file,
+                line=plan.items[4].line,
                 section="introduction",
-                sentence="Weak item.",
+                sentence=plan.items[4].sentence,
                 verdict="not_found",
                 basis="abstract",
                 weak_reason="abstract_only",
                 explanation="Only abstract.",
-                key=key_by_cite["contra_abs"],
+                key=plan.items[4].key,
             ),
             SupportItem(
                 id="S6",
                 citekey="supp_ft",
-                file=f"{st['dir']}/sections/introduction.tex",
-                line=6,
+                file=plan.items[5].file,
+                line=plan.items[5].line,
                 section="introduction",
-                sentence="Partly supported item.",
+                sentence=plan.items[5].sentence,
                 verdict="partly_supported",
                 basis="fulltext",
                 quote="Synthetic solver converges linearly on sparse grids.",
                 explanation="Hedged.",
-                key=key_by_cite["supp_ft"],
+                key=plan.items[5].key,
             ),
             SupportItem(
                 id="S7",
                 citekey="supp_ft",
-                file=f"{st['dir']}/sections/introduction.tex",
-                line=6,
+                file=plan.items[6].file,
+                line=plan.items[6].line,
                 section="introduction",
-                sentence="Lowered item.",
+                sentence=plan.items[6].sentence,
                 verdict="cannot_check",
                 reason="quote_not_found",
                 proposed_verdict="contradicted",
-                key=key_by_cite["supp_ft"],
+                key=plan.items[6].key,
             ),
         ],
         prompt_ref=prompt_ref,
@@ -846,7 +849,10 @@ async def test_review_integration_identity_without_check_and_findings_with_fresh
         "Edited sentence one [@contra_ft].\n\n"
         "Edited sentence two [@contra_abs].\n\n"
         "Edited sentence three [@supp_ft].\n\n"
-        "Edited sentence four [@nf_ft].\n",
+        "Edited sentence four [@nf_ft].\n\n"
+        "Edited sentence five [@contra_abs].\n\n"
+        "Edited sentence six [@supp_ft].\n\n"
+        "Edited sentence seven [@supp_ft].\n",
         encoding="utf-8",
     )
     inputs_stale = _r_inputs(services, st, visible)
@@ -929,3 +935,319 @@ async def test_passage_text_beyond_the_quote_is_stored_nowhere(workspace: Worksp
     texts = [p.read_text(encoding="utf-8") for p in stored] + steps
     texts += [repr(e.data) for e in workspace.events.iter_events()]
     assert not [t for t in texts if "UNQUOTED_PASSAGE_MARKER" in t]
+
+
+# --- Regression tests for H1-H3, M1, M3, M5, M6, M9, M13, L1, L2 ----------------------------
+
+_INTRO = "\\section{Introduction}\n"
+
+
+def _nf(call: Any, n: int) -> SupportDraft:
+    return SupportDraft(verdict="not_found", explanation="Not in the passages.")
+
+
+def _prompt_ref() -> str:
+    return PromptRegistry().get(cs.PROMPT_ID).ref
+
+
+async def _run_job(s: Any, pid: str, ctx: Any = None, params: Any = None, **kw: Any) -> Any:
+    p = params or _cs_job(s, pid, **kw)
+    return await cite_support_pipeline(ctx(s, p.job_id) if ctx else AutoAnswerJobContext(s, p.job_id), s, p)
+
+
+def _read_rep(ws: Workspace, pid: str) -> Any:
+    svc = PaperService(ws)
+    return cs.read_report(svc, svc.get(pid))
+
+
+def _svc_for(ws: Workspace, **kw: Any) -> tuple[_Capture, Any]:
+    cap = _Capture(build_demo_runtime(), **kw)
+    return cap, make_demo_services(ws, runtime=cap)
+
+
+async def test_stale_index_passages_are_not_used(workspace: Workspace) -> None:
+    _add_ref(workspace, "k", body="Irrigation trials of wheat changed the yield of unrelated crops.\n")
+    pid = _make_paper(workspace, {"introduction": _INTRO + "Trials changed the mortality of patients [@k].\n"})
+    kb = KnowledgeBase(workspace)
+    await kb.refresh(layers=[KbLayer.REFERENCES])
+    (workspace.paths.references_parsed / "k.md").write_text("Trials changed the mortality of patients by a third.\n")
+    cap, s = _svc_for(workspace, override=_nf)
+    s.kb = kb
+    await _run_job(s, pid)
+    assert "Irrigation" not in cap.calls[0].instructions
+    assert "mortality of patients by a third" in cap.calls[0].instructions
+
+
+async def test_passages_come_from_the_text_that_was_hashed(workspace: Workspace) -> None:
+    _add_ref(workspace, "k", body="Trials changed the mortality of patients by a third.\n")
+    pid = _make_paper(workspace, {"introduction": _INTRO + "Trials changed the mortality of patients [@k].\n"})
+
+    class Edits:
+        async def search(self, *a: Any, **k: Any) -> list[Hit]:
+            (workspace.paths.references_parsed / "k.md").write_text("LATER EDIT: trials changed the mortality.\n")
+            return []
+
+    cap, s = _svc_for(workspace, override=_nf)
+    s.kb = Edits()
+    await _run_job(s, pid)
+    assert all("LATER EDIT" not in c.instructions for c in cap.calls)
+
+
+async def test_text_beyond_the_read_limit_is_never_sent(workspace: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cs, "MAX_SOURCE_BYTES", 200)
+    _add_ref(workspace, "k", body="Filler words only here.\n\n" * 20 + "TAIL trials changed the mortality of patients.\n")
+    pid = _make_paper(workspace, {"introduction": _INTRO + "Trials changed the mortality of patients [@k].\n"})
+    cap, s = _svc_for(workspace, override=_nf)
+    await _run_job(s, pid)
+    assert all("TAIL trials" not in c.instructions for c in cap.calls)
+
+
+@pytest.mark.parametrize("control,outcome", [(Control.PAUSE, "paused"), (Control.CANCEL, "cancelled")])
+async def test_control_during_the_last_batch(workspace: Workspace, control: Control, outcome: str) -> None:
+    _add_ref(workspace, "k", body="Trials changed the mortality of patients by a third.\n")
+    pid = _make_paper(workspace, {"introduction": _INTRO + "Trials changed the mortality of patients [@k].\n"})
+    _c, s0 = _svc_for(workspace)
+    first = await _run_job(s0, pid)
+    cap, s = _svc_for(workspace)
+    p = _cs_job(s, pid, refresh=True)
+    r = await cite_support_pipeline(_PauseAfterStep(s, p.job_id, after="cite:0", control=control), s, p)
+    assert r.outcome == outcome
+    assert _read_rep(workspace, pid).job_id == first.job_id
+    assert PaperService(workspace).get(pid).last_cite_support["job_id"] == first.job_id
+    if control is Control.PAUSE:
+        s.jobs.request_control(p.job_id, Control.RUN, actor=Actor.user())
+        r = await _run_job(s, pid, params=p)
+        assert r.outcome == "done" and len(cap.calls) == 1
+
+
+async def test_redaction_fails_closed(workspace: Workspace) -> None:
+    _add_ref(workspace, "k", body="Ada Lovelace reported that trials changed the mortality of patients.\n\nTrials changed mortality.\n")
+    pid = _make_paper(workspace, {"introduction": _INTRO + "Trials changed the mortality of patients [@k].\n"})
+    svc = PaperService(workspace)
+    toml = svc.paper_dir(svc.get(pid)) / "paper.toml"
+
+    class Breaks(AutoAnswerJobContext):
+        async def step(self, name: str, fn: Any, *a: Any, **k: Any) -> Any:
+            out = await super().step(name, fn, *a, **k)
+            if name == "cite:plan":
+                toml.write_text("invalid [[[")
+            return out
+
+    cap, s = _svc_for(workspace)
+    r = await _run_job(s, pid, ctx=Breaks)
+    assert cap.calls == []
+    assert (r.outcome, r.reason) == ("failed", "papers.config_invalid")
+
+
+async def test_redacted_verdict_is_not_reused_by_a_paper_with_other_authors(workspace: Workspace) -> None:
+    body = "Ada Lovelace reported that trials changed the mortality of patients.\n\nTrials of other things.\n"
+    _add_ref(workspace, "k", body=body)
+    text = _INTRO + "Trials changed the mortality of patients [@k].\n"
+    a = _make_paper(workspace, {"introduction": text}, authors=["Ada Lovelace"])
+    b = _make_paper(workspace, {"introduction": text}, authors=["Grace Hopper"])
+    c = _make_paper(workspace, {"introduction": text}, authors=["Alan Turing"])
+    svc = PaperService(workspace)
+    ka, kb_, kc = (cs.plan_support(svc, p, _prompt_ref()).items[0].key for p in (a, b, c))
+    assert ka != kb_
+    assert kb_ == kc  # authors who do not occur in the source change nothing
+
+
+async def test_placeholder_only_passages_are_no_evidence(workspace: Workspace) -> None:
+    _add_ref(workspace, "k", body="Ada Lovelace reported that trials changed the mortality of patients.\n")
+    pid = _make_paper(workspace, {"introduction": _INTRO + "Trials changed the mortality of patients [@k].\n"})
+    cap, s = _svc_for(workspace, override=_nf)
+    await _run_job(s, pid)
+    item = _read_rep(workspace, pid).items[0]
+    assert (len(cap.calls), item.verdict, item.reason) == (0, "cannot_check", "no_passage")
+
+
+async def test_work_line_of_a_self_citation_still_names_the_key(workspace: Workspace) -> None:
+    _add_ref(
+        workspace,
+        "own",
+        title="Sparse Solver",
+        authors=["Ada Lovelace"],
+        body="The sparse solver converges fast on grids.\n",
+    )
+    pid = _make_paper(
+        workspace,
+        {"introduction": _INTRO + "The sparse solver converges fast on grids [@own].\n"},
+        authors=[{"name": "Lovelace"}],
+    )
+    cap, s = _svc_for(workspace)
+    await _run_job(s, pid)
+    work = cap.calls[0].instructions.split("<work>\n")[-1].split("\n</work>")[0]
+    assert "[@own]" in work and "Sparse Solver" in work and "Lovelace" not in work
+
+
+async def test_a_long_sentence_is_cut_around_its_citation(workspace: Workspace) -> None:
+    _add_ref(workspace, "k", body="Mortality doubled in the trials.\n")
+    long = "Trials " + "additional details " * 200 + "CLAIM mortality doubled [@k] " + "more words " * 200 + "end."
+    pid = _make_paper(workspace, {"introduction": _INTRO + long + "\n"})
+    cap, s = _svc_for(workspace)
+    await _run_job(s, pid)
+    sent = cap.calls[0].instructions.split("<sentence>\n")[-1].split("\n</sentence>")[0]
+    assert "CLAIM mortality doubled [@k]" in sent
+    assert _read_rep(workspace, pid).items[0].sentence == sent
+
+
+async def test_the_search_query_of_a_long_sentence_covers_the_words_at_the_citation(workspace: Workspace) -> None:
+    _add_ref(workspace, "k", body="Mortality doubled in the trials.\n")
+    pid = _make_paper(
+        workspace,
+        {"introduction": _INTRO + "Background " + "general remark " * 50 + "while mortality doubled [@k].\n"},
+    )
+    seen: list[str] = []
+
+    class K:
+        async def search(self, query: str, *a: Any, **k: Any) -> list[Hit]:
+            seen.append(query)
+            return []
+
+    _c, s = _svc_for(workspace)
+    s.kb = K()
+    await _run_job(s, pid)
+    assert "mortality doubled" in seen[0] and len(seen[0]) <= cs.QUERY_CHARS
+
+
+async def test_cache_write_failure_keeps_the_paid_answer(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _add_ref(workspace, "k", body="Trials changed the mortality of patients by a third.\n")
+    pid = _make_paper(workspace, {"introduction": _INTRO + "Trials changed the mortality of patients [@k].\n"})
+
+    def full(*a: Any, **k: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(cs, "cache_put", full)
+    cap, s = _svc_for(workspace)
+    try:
+        r = await _run_job(s, pid)
+    except OSError as e:
+        pytest.fail(f"escaped {e}")
+    assert r.outcome == "done" and _read_rep(workspace, pid).items[0].verdict == "supported" and len(cap.calls) == 1
+
+
+def test_linked_cache_folder_is_refused_before_a_job(workspace: Workspace, tmp_path: Path) -> None:
+    pid = _make_paper(workspace, {"introduction": _INTRO + "Hi [@k].\n"})
+    out = tmp_path / "elsewhere"
+    out.mkdir()
+    cache = workspace.paths.cache_dir / cs.CITE_SUPPORT_DIR
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.symlink_to(out, target_is_directory=True)
+    with pytest.raises(PaperFileLink):
+        PaperService(workspace).check_cite_support(pid)
+
+
+@pytest.mark.parametrize("name", [cs.REPORT_MD, cs.REPORT_JSON])
+async def test_linked_report_file_is_refused_before_a_job_and_changes_nothing(
+    workspace: Workspace, tmp_path: Path, name: str
+) -> None:
+    _add_ref(workspace, "k", body="Trials changed the mortality of patients by a third.\n")
+    pid = _make_paper(workspace, {"introduction": _INTRO + "Trials changed the mortality of patients [@k].\n"})
+    _c, s = _svc_for(workspace)
+    await _run_job(s, pid)
+    svc = PaperService(workspace)
+    paper = svc.get(pid)
+    folder = svc.paper_dir(paper) / cs.CITE_SUPPORT_DIR
+    rep = cs.read_report(svc, paper)
+    assert rep is not None
+    keep = folder / (cs.REPORT_JSON if name == cs.REPORT_MD else cs.REPORT_MD)
+    before = keep.read_bytes()
+    (folder / name).unlink()
+    (folder / name).symlink_to(tmp_path / "x")
+    with pytest.raises(PaperFileLink):
+        cs.write_report_files(svc, paper, rep.model_copy(update={"job_id": "J9999"}), "zh-CN")
+    assert keep.read_bytes() == before
+    with pytest.raises(PaperFileLink):
+        svc.check_cite_support(pid)
+
+
+async def test_a_check_whose_calls_all_failed_is_failed(workspace: Workspace) -> None:
+    _add_ref(workspace, "k", body="Trials changed the mortality of patients by a third.\n")
+    pid = _make_paper(workspace, {"introduction": _INTRO + "Trials changed the mortality of patients [@k].\n"})
+    _c, s0 = _svc_for(workspace)
+    first = await _run_job(s0, pid)
+    _c, s = _svc_for(workspace, fail_all=RuntimeFailure("provider down"))
+    r = await _run_job(s, pid, refresh=True)
+    assert r.outcome == "failed" and r.reason == "runtime.failure"
+    assert _read_rep(workspace, pid).job_id == first.job_id
+
+
+async def test_a_deleted_duplicate_is_not_fresh(workspace: Workspace) -> None:
+    _add_ref(workspace, "k", body="Trials changed the mortality of patients by a third.\n")
+    one = "Trials changed the mortality of patients [@k].\n"
+    pid = _make_paper(workspace, {"introduction": _INTRO + one + "\n" + one})
+    _c, s = _svc_for(workspace)
+    await _run_job(s, pid)
+    svc = PaperService(workspace)
+    assert len(cs.fresh_items(svc, pid, _prompt_ref())) == 2
+    (svc.paper_dir(svc.get(pid)) / "sections/introduction.tex").write_text(_INTRO + one)
+    assert len(cs.fresh_items(svc, pid, _prompt_ref())) == 1
+
+
+async def test_only_a_sent_vector_hit_counts(workspace: Workspace) -> None:
+    para = ["\u7532" * 3590 + c for c in "abcd"]
+    _add_ref(workspace, "k", body="\n\n".join([*para, "\u5411\u91cf\u547d\u4e2d\u6bb5\u843d"]) + "\n")
+    pid = _make_paper(workspace, {"introduction": _INTRO + "English trials [@k].\n"})
+
+    class K:
+        async def search(self, *a: Any, **k: Any) -> list[Hit]:
+            rows = [(p, "bm25") for p in para] + [("\u5411\u91cf\u547d\u4e2d\u6bb5\u843d", "vector")]
+            return [
+                Hit(
+                    doc_id="references:k.md",
+                    layer=KbLayer.REFERENCES,
+                    source_path="k.md",
+                    chunk_id=f"c{i}",
+                    score=0.1,
+                    text=t,
+                    matched_by=[m],
+                )
+                for i, (t, m) in enumerate(rows)
+            ]
+
+    cap, s = _svc_for(workspace, override=_nf)
+    s.kb = K()
+    await _run_job(s, pid)
+    assert "\u5411\u91cf\u547d\u4e2d" not in cap.calls[0].instructions.split("<passages>")[-1]
+    assert _read_rep(workspace, pid).items[0].weak_reason == "cross_language"
+
+
+async def test_calls_count_the_whole_job(workspace: Workspace) -> None:
+    for i in range(1, 6):
+        _add_ref(workspace, f"r{i}", body=f"Synthetic algorithm {i} lowers latency reliably.\n")
+    pid = _make_paper(
+        workspace,
+        {"introduction": _INTRO + "\n\n".join(f"Algorithm {i} lowers latency reliably [@r{i}]." for i in range(1, 6))},
+    )
+    cap, s = _svc_for(workspace)
+    p = _cs_job(s, pid)
+    await cite_support_pipeline(_PauseAfterStep(s, p.job_id, after="cite:3"), s, p)
+    s.jobs.request_control(p.job_id, Control.RUN, actor=Actor.user())
+    r = await _run_job(s, pid, params=p)
+    rep = _read_rep(workspace, pid)
+    assert len(cap.calls) == 5 and (rep.calls, rep.cached, r.summary["calls"]) == (5, 0, 5)
+
+
+async def test_double_execution_counts_the_calls_once(workspace: Workspace) -> None:
+    _add_ref(workspace, "k", body="Trials changed the mortality of patients by a third.\n")
+    pid = _make_paper(workspace, {"introduction": _INTRO + "Trials changed the mortality of patients [@k].\n"})
+    cap, s = _svc_for(workspace)
+    await _run_job(s, pid, ctx=DoubleExecJobContext)
+    rep = _read_rep(workspace, pid)
+    assert len(cap.calls) == 1 and (rep.calls, rep.cached) == (1, 0)
+
+
+@pytest.mark.parametrize("tail,reason", [(b"\xff", "not_utf8"), (b" " * (2 * 1024 * 1024), "file_too_large")])
+def test_a_check_is_refused_while_a_section_cannot_be_read(workspace: Workspace, tail: bytes, reason: str) -> None:
+    _add_ref(workspace, "k", body="Trials changed the mortality of patients by a third.\n")
+    pid = _make_paper(workspace, {"introduction": _INTRO + "Trials changed the mortality of patients [@k].\n"})
+    svc = PaperService(workspace)
+    path = svc.paper_dir(svc.get(pid)) / "sections/introduction.tex"
+    path.write_bytes(path.read_bytes() + tail)
+    for call in (lambda: svc.check_cite_support(pid), lambda: cs.plan_support(svc, pid, _prompt_ref())):
+        with pytest.raises(OrangeError) as exc:
+            call()
+        assert exc.value.code == "papers.source_unreadable"
+        assert exc.value.details["file"] == "sections/introduction.tex" and exc.value.details["reason"] == reason
