@@ -1755,6 +1755,9 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
 - **自定义宏和版式。** 把环境、标签或引用藏起来的宏（例如 `\newcommand{\be}{\begin{equation}}`）会在编号前展开。
   `subequations` 与 PDF 一样编为 (1a)、(1b)。公式里的引用只是普通编号，没有链接。并排的 `minipage` 在 Word 里上下
   排列，子表题注变成“(a) …”段落。Orange 无法展开的宏（包括用 `\newenvironment` 包住公式的环境）会列在报告里。
+- **列表、长表格、尺寸。** 你自己写的 `\item[…]` 标签（如 (a)、RQ1）会写在该项开头；如果一个列表里只有部分项带
+  标签，Word 里的序号可能与 PDF 不同。`longtable` 的表头只出现一次，并像其他表格一样编号。相对于行宽或栏宽的图片
+  宽度会保留；Word 无法使用的尺寸（计算出的长度、相对页面高度的高度）会列在报告里。
 - **请看报告。** Word 里显示得不一样或没有显示的内容都会列出文件和行号：无法转换或没有进入文件的图、以 LaTeX 源码显示的公式或
   算法、pandoc 跳过的命令、显示为 `??` 的引用、在 Word 文件里找不到的文字。报告同时保存在 `export/word-report.json`。
 - **限制。** 图、表、公式、定理的编号是 Orange 写入的普通文本，不是 Word 域：可能与期刊 LaTeX 文档类的编号不同，

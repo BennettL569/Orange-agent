@@ -603,3 +603,86 @@ def test_a_box_in_the_text_of_a_formula_keeps_the_formula(tmp_path: Path) -> Non
         "\\begin{equation} x \\quad \\text{\\mbox{abc}} \\end{equation}\n"
     )
     assert not warned(exported(tmp_path, body)[0], "math_as_tex", "command_skipped")
+
+
+@pytest.mark.parametrize(
+    ("environment", "labels"),
+    [("itemize", ["(RQ1)", "(RQ2)"]), ("enumerate", ["(a)", "(b)"])],
+)
+def test_the_label_of_an_item_is_in_its_paragraph(tmp_path: Path, environment: str, labels: list[str]) -> None:
+    body = (
+        f"\\begin{{{environment}}}\\item[{labels[0]}] First one.\\item[{labels[1]}] Second one.\\end{{{environment}}}\n"
+        "\\begin{description}\\item[Precision] is measured.\\end{description}\n"
+    )
+    warnings, text, _, _ = exported(tmp_path, body)
+    lines = text.splitlines()
+    assert f"{labels[0]} First one." in lines and f"{labels[1]} Second one." in lines
+    assert "Precision" in text
+    assert not warned(warnings, "text_missing")
+
+
+def test_horizontal_space_keeps_words_apart(tmp_path: Path) -> None:
+    body = (
+        "\\textbf{Complexity.}\\quad The cost.\n\n$x$,\\qquad where.\n\nOne\\hspace{1em}Two, "
+        "Three\\enspace Four.\n\nFi\\hspace{-1em}ve.\n"
+    )
+    warnings, text, _, _ = exported(tmp_path, body)
+    spaced = re.sub(r"\s+", " ", text)
+    for expected in ("Complexity. The cost", ", where", "One Two", "Three Four", "Five"):
+        assert expected in spaced
+    assert not warned(warnings, "text_missing")
+
+
+def test_a_longtable_is_numbered_between_the_other_tables(tmp_path: Path) -> None:
+    inner = "\\begin{tabular}{ll}a&b\\end{tabular}"
+    body = (
+        "\\begin{table}\\caption{First}" + inner + "\\end{table}\n"
+        "\\begin{longtable}{lp{6cm}}\\caption{Long}\\label{lt}\\\\\n\\hline Name & Notes\\\\\n\\endfirsthead\n"
+        "\\hline Name & Notes\\\\\n\\endhead\n\\multicolumn{2}{r}{Carried over}\\\\\n\\endfoot\n\\hline\n\\endlastfoot\n"
+        "alpha & beta\\\\\n\\end{longtable}\n"
+        "\\begin{longtable*}{ll}\\caption*{Unnumbered title}\\\\ gamma&delta\\end{longtable*}\n"
+        "\\begin{longtable}{ll}epsilon&zeta\\end{longtable}\n"
+        "\\begin{table}\\caption{Third}\\label{t3}" + inner + "\\end{table}\n"
+        "See Table \\ref{t3} and Table \\ref{lt}.\n"
+    )
+    warnings, text, document, _ = exported(tmp_path, body)
+    spaced = text.replace("\xa0", " ")
+    for expected in ("Table 1: First", "Table 2: Long", "Table 3: Third", "See Table 3 and Table 2", "Unnumbered title"):
+        assert expected in spaced
+    assert spaced.count("Name") == 1 and "Carried over" not in spaced
+    assert all(word in spaced for word in ("alpha", "gamma", "delta", "epsilon", "zeta"))
+    assert "*" not in spaced
+    assert bookmarked(document, "lt") and bookmarked(document, "t3")
+    assert not warned(warnings, "command_skipped", "text_missing", "reference_unresolved")
+
+
+@pytest.mark.parametrize("environment", ["figure", "figure*", "subfigure"])
+def test_column_widths_are_read(tmp_path: Path, environment: str) -> None:
+    def extents(width: str, folder: str) -> list[str]:
+        picture = f"\\includegraphics[width={width}]{{figures/result.png}}"
+        if environment == "subfigure":
+            picture = "\\begin{subfigure}{\\textwidth}" + picture + "\\caption{S}\\end{subfigure}"
+        outer = "figure" if environment == "subfigure" else environment
+        document = exported(tmp_path / folder, f"\\begin{{{outer}}}{picture}\\caption{{C}}\\end{{{outer}}}\n")[2]
+        return shape(document)[0]
+
+    half = extents("0.5\\linewidth", "a")
+    assert half != extents("\\linewidth", "full")
+    for n, width in enumerate(["0.5\\columnwidth", "0.5\\hsize", ".5\\textwidth", "0.5 \\linewidth"]):
+        assert extents(width, str(n)) == half, width
+
+
+@pytest.mark.parametrize("option", ["width=\\dimexpr\\linewidth-2cm\\relax", "width=\\mylength", "height=0.3\\textheight"])
+def test_a_length_pandoc_cannot_read_is_reported(tmp_path: Path, option: str) -> None:
+    warnings = exported(tmp_path, f"\\includegraphics[{option}]{{figures/result.png}}\n")[0]
+    assert [detail for _, detail, _ in warned(warnings, "figure_option_ignored")] == [option]
+
+
+def test_what_the_pdf_does_not_print_and_grouped_words(tmp_path: Path) -> None:
+    body = (
+        "\\captionsetup{width=8cm}\n\\begin{comment}\nsecret unprinted remark\n\\end{comment}\n"
+        "\\noindent{Kept words} here.\n\n\\centering{Also kept words}\n"
+    )
+    warnings, text, _, _ = exported(tmp_path, body)
+    assert "Kept words here." in text and "Also kept words" in text and "secret" not in text
+    assert not warned(warnings, "text_missing", "command_skipped")

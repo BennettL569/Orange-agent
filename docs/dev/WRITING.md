@@ -1103,6 +1103,19 @@ Orange performs these itself rather than relying on a venue class or hoping pand
   `\citep`. Only cited, citable entries reach `references.json`, with `id = citekey`, no `abstract`,
   `note` or `custom`, and a language inferred from the title when absent (Han → `zh-CN`, kana → `ja`,
   otherwise `en-US`).
+* `comment` environments and `\captionsetup` are removed: the PDF prints neither.
+* pandoc keeps the label of `\item[…]` in `description` only. In `itemize` and `enumerate` (the
+  innermost list decides) the label becomes the first text of the item; a label that is only a bullet
+  symbol, or empty, is dropped. An `enumerate` whose items all carry a label becomes `itemize`, so no
+  second number shows. In a list where only some items do, LaTeX does not count the labelled ones but
+  Word does, so the numbers of such a mixed list can differ from the PDF.
+* `longtable`: the repeated head (`\endhead` after `\endfirsthead`) and the foot of each page
+  (`\endfoot`) are dropped, the last foot (`\endlastfoot`, or a lone `\endfoot`) ends the table. A
+  `\caption` in it takes a table number like a `table`'s; `longtable*` takes none.
+* Outside formulas `\quad` and `\qquad` become U+2003, `\enspace` and a positive `\hspace` a control
+  space (pandoc drops them all, which joins words); a zero or negative `\hspace` adds nothing.
+* `\noindent`, `\centering`, `\raggedright` and `\raggedleft` before a `{…}` group are followed by
+  `\/`, or pandoc takes the group for an argument and drops its words.
 * Starred/wrapped floats become plain `figure` / `table`; `multicols` and `adjustbox` are unwrapped.
   Table column specifications keep only `l c r p{…}` (`m` / `b` → `p`, `X` → `l`, `S` / `s` / `D` →
   `r`, `w` / `W` → their alignment, any other column type → `l` with its arguments removed;
@@ -1136,7 +1149,10 @@ Orange performs these itself rather than relying on a venue class or hoping pand
   `page_reference`. The numbers are plain text, not Word fields, and can differ from a venue class
   (for example theorems numbered within sections).
 * `\includegraphics` keeps only width, height, scale and `keepaspectratio` (other options are
-  reported with `figure_option_ignored`) and points to `fig-N`. PNG / JPEG bytes come directly from
+  reported with `figure_option_ignored`) and points to `fig-N`. pandoc ignores a length it cannot
+  read without saying so, so `width` / `height` are normalized first: `\columnwidth` and `\hsize`
+  become `\linewidth` in a width, `bp` becomes `pt`, `.5` gets its zero. What remains unreadable (a
+  computed or user-defined length, `ex`, a height relative to the page) is reported the same way. PNG / JPEG bytes come directly from
   `Prepared.figure_data`; a PDF's first page is converted at 300 dpi by the first of `pdftocairo`,
   `pdftoppm`, Ghostscript and macOS `sips` (the last gets `figure_low_resolution`). Failure or no
   converter inserts a visible localized placeholder and `figure_not_converted`, naming the figure

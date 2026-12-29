@@ -2148,6 +2148,11 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   (1a), (1b) as in the PDF. References inside formulas are plain numbers without links. Side-by-side
   `minipage`s come one below the other, and sub-table captions become "(a) …" paragraphs. A macro
   Orange cannot expand, including a `\newenvironment` around an equation, is listed in the report.
+- **Lists, long tables, sizes.** Your own `\item[…]` labels, such as (a) or RQ1, are written at the
+  start of the item; in a list where only some items have one, Word's numbers can differ from the PDF. A
+  `longtable` gets its head once and a table number like any table. Picture widths relative to the line
+  or column are kept; a size Word cannot take (a computed length, a height relative to the page) is
+  reported.
 - **Read the report.** Whatever Word shows differently or not at all is listed with file and line: a
   figure that could not be converted or did not arrive in the file, a formula or an algorithm shown as LaTeX source, a command pandoc
   skipped, a reference shown as `??`, or a passage not found in the Word file. The report is also in

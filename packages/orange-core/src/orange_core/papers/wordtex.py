@@ -97,6 +97,18 @@ _STRUCTURE = _REF_COMMANDS | frozenset(
 _MAX_MACRO_DEPTH = 10
 _MAX_MACRO_CHARS = 400_000
 _LABEL_RE = re.compile(r"^[^{}\\%#\s]+$")
+_LISTS = frozenset({"itemize", "itemize*", "enumerate", "enumerate*", "description", "description*"})
+_LONGTABLES = frozenset({"longtable", "longtable*"})
+# an \item label that is only a list mark: Word shows its own
+_BULLETS = frozenset(
+    {"-", "--", "---", "*", "•", "$*$", "$-$", "$\\bullet$", "$\\cdot$", "$\\circ$", "$\\ast$", "$\\star$"}
+    | {"\\textbullet", "\\textendash", "\\textemdash"}
+)
+_GLUE = frozenset({"quad", "qquad", "enspace", "hspace"})
+_LONGTABLE_PARTS = frozenset({"endfirsthead", "endhead", "endfoot", "endlastfoot"})
+_RULES = re.compile(r"\\(?:hline|toprule|midrule|bottomrule)\b|\\(?:cline|cmidrule)(?:\([^)]*\))?\{[^{}]*\}")
+_RELATIVE_WIDTH = re.compile(r"(\d+(?:\.\d*)?|\.\d+)?\s*\\(linewidth|textwidth|columnwidth|hsize)")
+_FIXED_LENGTH = re.compile(r"(\d+(?:\.\d*)?|\.\d+)\s*(cm|mm|in|pt|bp|pc|em|px)?")
 _SIZED_ENVS = frozenset({"subfigure", "subfigure*", "subtable", "subtable*", "minipage"})
 _COLUMN_LEFT = "l"
 _COLUMN_RIGHT = "r"
@@ -169,6 +181,30 @@ class _Theorem:
     title: str
     numbered: bool
     counter: str
+
+
+def _emptied(text: str) -> str:
+    """Stands for removed source: it prints nothing and keeps the line breaks, without a blank line."""
+    lines = text.count("\n")
+    return "{}" if not lines else "{}%\n" + "%\n" * (lines - 1) + "{}"
+
+
+def _picture_size(key: str, value: str) -> str | None:
+    """A ``width`` / ``height`` value as pandoc reads it; ``None`` when it would ignore it."""
+    value = value.strip()
+    if value.startswith("{") and value.endswith("}"):
+        value = value[1:-1].strip()
+    fixed = _FIXED_LENGTH.fullmatch(value)
+    if fixed is not None:
+        unit = fixed[2] or ""
+        return fixed[1] + ("pt" if unit == "bp" else unit)  # a quarter of a per cent apart
+    relative = _RELATIVE_WIDTH.fullmatch(value) if key == "width" else None
+    if relative is None:
+        return None
+    factor = relative[1] or ""
+    factor = "0" + factor if factor.startswith(".") else factor.removesuffix(".")
+    name = "textwidth" if relative[2] == "textwidth" else "linewidth"
+    return factor + "\\" + name
 
 
 def _apply(
@@ -702,6 +738,150 @@ class _Rewrite:
                 ops.append((offset, group[1], "\\textbf{[" + label + ": " + group[0] + "]}"))
         self.apply(ops)
 
+    def unprinted(self) -> None:
+        """What the PDF does not print: ``comment`` environments and ``\\captionsetup``."""
+        ops = [(e.start, e.end, _emptied(self.text[e.start : e.end])) for e in _environments(self.text) if e.name == "comment"]
+        for offset, name in self.commands(frozenset({"captionsetup"})):
+            i = skip_space(self.text, offset + 1 + len(name))
+            optional = read_group(self.text, i, "[")
+            group = read_group(self.text, i if optional is None else skip_space(self.text, optional[1]))
+            if group is not None:
+                ops.append((offset, group[1], _emptied(self.text[offset : group[1]])))
+        self.apply(ops)
+
+    def item_labels(self) -> None:
+        """pandoc keeps the label of ``\\item[..]`` in ``description`` only: in the other lists it
+        becomes the first text of the item. A list whose items all have a label shows no numbers."""
+        envs = _environments(self.text)
+        lists = [e for e in envs if e.name in _LISTS]
+        labelled: dict[int, list[bool]] = {}
+        ops: list[tuple[int, int, str]] = []
+        for offset, name in self.commands(frozenset({"item"})):
+            around = [e for e in lists if e.start < offset < e.body_end]
+            if not around:
+                continue
+            owner = min(around, key=lambda e: e.body_end - e.start)
+            if owner.name.startswith("description"):
+                continue
+            end = offset + 1 + len(name)
+            i = skip_space(self.text, end)
+            group = read_group(self.text, i, "[")
+            labelled.setdefault(owner.start, []).append(group is not None)
+            if group is None:
+                continue
+            label = group[0].strip()
+            if not label or label.strip("{}").replace(" ", "") in _BULLETS:
+                ops.append((i, group[1], _emptied(self.text[i : group[1]])))
+                continue
+            close = group[1] - 1
+            after = group[1]
+            while self.text[after : after + 1] in (" ", "\t"):
+                after += 1
+            # the braces keep pandoc from reading the label as anything but text
+            ops.append((i, i + 1, " {" if i == end else "{"))
+            ops.append((close, after, "} "))
+        for env in lists:
+            own = labelled.get(env.start)
+            if not env.name.startswith("enumerate") or not own or not all(own):
+                continue
+            ops.append((env.name_start, env.name_end, "itemize"))
+            end_name = self.text.rfind("{" + env.name + "}", env.body_end, env.end)
+            if end_name >= 0:
+                ops.append((end_name + 1, end_name + 1 + len(env.name), "itemize"))
+            optional = read_group(self.text, skip_space(self.text, env.body_start), "[")
+            if optional is not None:  # the numbering style of the list it no longer is
+                ops.append((env.body_start, optional[1], _emptied(self.text[env.body_start : optional[1]])))
+        self.apply(ops)
+
+    def longtable_parts(self) -> None:
+        """A ``longtable`` repeats its head and foot on every page; Word gets each once."""
+        ops: list[tuple[int, int, str]] = []
+        for env in _environments(self.text):
+            if env.name not in _LONGTABLES:
+                continue
+            body = self.text[env.body_start : env.body_end]
+            marks = [(env.body_start + at, name) for at, name in _commands(body, _LONGTABLE_PARTS)]
+            if not marks:
+                continue
+            i = skip_space(self.text, env.body_start)
+            optional = read_group(self.text, i, "[")
+            spec = read_group(self.text, i if optional is None else skip_space(self.text, optional[1]))
+            start = env.body_start if spec is None else spec[1]
+            names = {name for _, name in marks}
+            moved = ""
+            for at, name in marks:
+                part = self.text[start:at]
+                end = at + 1 + len(name)
+                # the last foot (or the only one) ends the table; a repeated head or foot goes
+                last = name == "endlastfoot" or (name == "endfoot" and "endlastfoot" not in names)
+                if last and _RULES.sub("", part).replace("\\\\", "").strip():
+                    moved += " ".join(part.split()) + " "
+                # a comment where a line would be left empty: a blank line starts a paragraph
+                comment = "%" if self.text.startswith("\n", end) else ""
+                if last or name == "endfoot" or (name == "endhead" and "endfirsthead" in names):
+                    # comments only: a group here would open a row of its own before a rule
+                    ops.append((start, end, "%\n" * self.text.count("\n", start, end) + comment))
+                else:
+                    ops.append((at, end, comment))
+                start = end
+            if moved:
+                rest = _RULES.sub("", self.text[start : env.body_end]).rstrip()
+                row_end = "" if not rest or rest.endswith("\\\\") else "\\\\ "
+                ops.append((env.body_end, env.body_end, row_end + moved))
+        self.apply(ops)
+
+    def longtable_titles(self) -> None:
+        """After numbering: pandoc prints the ``*`` of ``\\caption*`` in a ``longtable`` as its title,
+        and does not read ``longtable*``."""
+        ops: list[tuple[int, int, str]] = []
+        for env in _environments(self.text):
+            if env.name not in _LONGTABLES:
+                continue
+            if env.name == "longtable*":
+                ops.append((env.name_start, env.name_end, "longtable"))
+                end_name = self.text.rfind("{" + env.name + "}", env.body_end, env.end)
+                if end_name >= 0:
+                    ops.append((end_name + 1, end_name + 1 + len(env.name), "longtable"))
+            for at, name in _commands(self.text[env.body_start : env.body_end], frozenset({"caption"})):
+                star = env.body_start + at + 1 + len(name)
+                if self.text.startswith("*", star):
+                    ops.append((star, star + 1, ""))
+        self.apply(ops)
+
+    def spaces(self) -> None:
+        """pandoc drops ``\\quad``, ``\\hspace`` and the like outside formulas, which joins words."""
+        math = _math_spans(self.text)
+        definitions = [(d.start, d.end) for d in _definitions(self.text)]
+        ops: list[tuple[int, int, str]] = []
+        for offset, name in self.commands(_GLUE):
+            if any(a <= offset < b for a, b in math):
+                continue
+            end = offset + 1 + len(name)
+            positive = True
+            if name == "hspace":
+                i = skip_space(self.text, end)
+                if self.text.startswith("*", i):
+                    i = skip_space(self.text, i + 1)
+                group = read_group(self.text, i)
+                if group is None:
+                    continue
+                end = group[1]
+                length = group[0].replace(" ", "")
+                amount = re.match(r"\+?(\d*\.?\d+)", length)
+                positive = bool(length) and not length.startswith("-") and not (amount and float(amount[1]) == 0)
+            elif self.text[end : end + 2] == "{}":
+                end += 2
+            while self.text[end : end + 1] in (" ", "\t"):
+                end += 1  # TeX skips them after a command word
+            if not positive:
+                shown = "{}"
+            elif name in ("quad", "qquad") and not any(a <= offset < b for a, b in definitions):
+                shown = "\u2003"
+            else:
+                shown = "\\ "  # also right where the macro is used in a formula
+            ops.append((offset, end, shown))
+        self.apply(ops)
+
     def boxes_and_rules(self) -> None:
         ops: list[tuple[int, int, str]] = []
         boxes: list[tuple[int, int, int]] = []  # (command, opening brace, after the closing brace)
@@ -764,6 +944,10 @@ class _Rewrite:
             ops.append((offset, opening + 1, "\\text{"))
             for n, (at, width) in enumerate(shifts):
                 ops.append((opening + 1 + at, opening + 1 + at + width, "}{" if n % 2 == 0 else "}\\text{"))
+        for offset, name in self.commands(frozenset({"noindent", "centering", "raggedright", "raggedleft"})):
+            i = skip_space(self.text, offset + 1 + len(name))
+            if self.text.startswith("{", i) and not any(a <= offset < b for a, b in math):
+                ops.append((i, i, "\\/"))  # or pandoc takes the group for an argument and drops it
         for offset, name in self.commands(frozenset({"paragraph", "subparagraph"})):
             i = offset + 1 + len(name)
             if i < len(self.text) and self.text[i] != "*":
@@ -790,7 +974,7 @@ class _Rewrite:
         envs = _environments(self.text)
         ops: list[tuple[int, int, str]] = []
         for env in envs:
-            if env.name not in ("tabular", "tabular*", "tabularx", "longtable", "array"):
+            if env.name not in ("tabular", "tabular*", "tabularx", "longtable", "longtable*", "array"):
                 continue
             i = skip_space(self.text, env.body_start)
             if env.name in ("tabular*", "tabularx"):
@@ -898,8 +1082,12 @@ class _Rewrite:
                 option = option.strip()
                 if not option:
                     continue
-                key = option.split("=", 1)[0].strip()
-                (kept if key in allowed else ignored).append(option)
+                key, _, value = (part.strip() for part in option.partition("="))
+                if key in ("width", "height"):
+                    size = _picture_size(key, value)
+                    (ignored if size is None else kept).append(option if size is None else f"{key}={size}")
+                else:
+                    (kept if key in allowed else ignored).append(option)
             if ignored:
                 self.issue(offset, "figure_option_ignored", token=original, detail=", ".join(ignored))
             opt = "[" + ",".join(kept) + "]" if kept else ""
@@ -909,7 +1097,7 @@ class _Rewrite:
     def _caption_owner(self, envs: list[_Env], offset: int) -> _Env | None:
         owners = [e for e in envs if e.start < offset < e.body_end]
         owners.sort(key=lambda e: e.body_end - e.start)
-        return next((e for e in owners if e.name in _FLOATS | _SUBFLOATS | _ALGORITHMS), None)
+        return next((e for e in owners if e.name in _FLOATS | _SUBFLOATS | _ALGORITHMS | {"longtable"}), None)
 
     def captions(self) -> None:
         envs = _environments(self.text)
@@ -1031,7 +1219,7 @@ class _Rewrite:
             needed = "includegraphics" if env.name == "figure" else "tabular"
             if any(name == needed for _, name in _commands(body, frozenset({needed}))):
                 continue
-            if env.name == "table" and re.search(r"\\begin\s*\{tabular", code_view(body)):
+            if env.name == "table" and re.search(r"\\begin\s*\{(?:tabular|longtable)", code_view(body)):
                 continue
             caption_ops: list[tuple[int, int, str]] = []
             captions: list[str] = []
@@ -1415,7 +1603,6 @@ class _Rewrite:
         """A ``\\hypertarget`` for every label. In a float it goes into the caption: beside it, pandoc
         takes the anchor for a second picture and halves the real one."""
         envs = _environments(self.text)
-        floats = [e for e in envs if e.name in _FLOATS | _SUBFLOATS]
         captions: dict[int, list[tuple[int, int, int]]] = {}  # float: (command, opening brace, end)
         for offset, _ in _commands(self.text, frozenset({"caption"})):
             owner = self._caption_owner(envs, offset)
@@ -1428,6 +1615,10 @@ class _Rewrite:
             if owner is not None and group is not None:
                 captions.setdefault(owner.start, []).append((offset, i, group[1]))
         inside = [(a, b) for found in captions.values() for _, a, b in found]
+        # a longtable takes its anchor in the caption like a float; without one it stays where it is
+        floats = [
+            e for e in envs if e.name in _FLOATS | _SUBFLOATS or (e.name == "longtable" and e.start in captions)
+        ]
         ops: list[tuple[int, int, str]] = []
         for label, start, end in _labels(self.text):
             anchor = "\\hypertarget{" + label + "}{}"
@@ -1451,12 +1642,17 @@ class _Rewrite:
 
     def run(self) -> WordSource:
         self.macros()
+        self.unprinted()
         self.values_and_citations()
+        self.item_labels()
         self.boxes_and_rules()
         self.columns()
+        self.longtable_parts()
+        self.spaces()
         self.simplify_environments()
         self.includegraphics()
         self.captions()
+        self.longtable_titles()
         self.empty_floats()
         self.unsupported()
         self.equations()

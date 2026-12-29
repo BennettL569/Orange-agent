@@ -421,3 +421,69 @@ def test_wrapfigure_overhang_is_removed(tmp_path: Path) -> None:
     body = "\\begin{wrapfigure}[8]{r}[1cm]{0.4\\textwidth}\n\\includegraphics{a.png}\n\\end{wrapfigure}\n"
     result = flatten(make_prepared(tmp_path, body))
     assert "1cm" not in result.tex and "0.4" not in result.tex
+
+
+def printed_body(result) -> str:
+    return result.tex.split("\\maketitle")[1].split("\\end{document}")[0]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "\\begin{enumerate}[(a)]\\item[(a)] One.\\item [(b)] Two.\\end{enumerate}",
+            "\\begin{itemize}{}\\item {(a)} One.\\item {(b)} Two.\\end{itemize}",
+        ),
+        (
+            "\\begin{enumerate}\\item One.\\item[(b)] Two.\\end{enumerate}",
+            "\\begin{enumerate}\\item One.\\item {(b)} Two.\\end{enumerate}",
+        ),
+        (
+            "\\begin{itemize}\\item[] a\\item[--] b\\item[$\\bullet$] c\\item[{[1]}] d\\item[\\textbf{RQ1:}] e\\end{itemize}",
+            "\\begin{itemize}\\item{} a\\item{} b\\item{} c\\item {{[1]}} d\\item {\\textbf{RQ1:}} e\\end{itemize}",
+        ),
+        (
+            "\\begin{itemize}\\item[(i)] a\\begin{description}\\item[T] d\\end{description}\\end{itemize}",
+            "\\begin{itemize}\\item {(i)} a\\begin{description}\\item[T] d\\end{description}\\end{itemize}",
+        ),
+        (
+            "\\begin{description}\\item[T] d\\begin{itemize}\\item[(i)] e\\end{itemize}\\end{description}",
+            "\\begin{description}\\item[T] d\\begin{itemize}\\item {(i)} e\\end{itemize}\\end{description}",
+        ),
+    ],
+)
+def test_item_labels_become_text(tmp_path: Path, source: str, expected: str) -> None:
+    assert expected in printed_body(flatten(make_prepared(tmp_path, source + "\n")))
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("A\\quad B", "A\u2003B"),
+        ("A\\qquad{}B", "A\u2003B"),
+        ("A\\enspace B", "A\\ B"),
+        ("A\\hspace{1em}B \\hspace*{\\fill}C", "A\\ B \\ C"),
+        ("A\\hspace{-1em}B\\hspace{0pt}C\\hspace{0.0em}D", "A{}B{}C{}D"),
+        ("$x\\quad y\\hspace{1em}$ \\verb|\\quad|", "$x\\quad y\\hspace{1em}$ \\verb|\\quad|"),
+        ("\\LaTeX\\quad x", "\\LaTeX\u2003x"),
+    ],
+)
+def test_horizontal_space_outside_formulas_stays(tmp_path: Path, source: str, expected: str) -> None:
+    assert expected in printed_body(flatten(make_prepared(tmp_path, source + "\n")))
+
+
+def test_longtable_parts_are_printed_once_and_lines_keep_their_numbers(tmp_path: Path) -> None:
+    body = (
+        "\\begin{longtable}{ll}\n\\caption{Long}\\label{l}\\\\\n\\hline N & M\\\\\n\\endfirsthead\n"
+        "\\caption[]{Again}\\\\\nN & M\\\\\n\\endhead\n\\multicolumn{2}{r}{Continued}\\\\\n\\endfoot\n"
+        "\\bottomrule\nLast & foot\\\\\n\\endlastfoot\na & b\n\\end{longtable}\nSee \\ref{l}. \\todo{here}\n"
+    )
+    result = flatten(make_prepared(tmp_path, body))
+    for gone in ("Again", "Continued", "\\endhead", "\\endfoot", "\\endfirsthead", "\\endlastfoot"):
+        assert gone not in result.tex
+    assert "\\caption{\\hypertarget{l}{}Table~1: Long}" in result.tex
+    assert result.counts["tables"] == 1
+    assert "a & b\n\\\\ \\bottomrule Last & foot\\\\ \\end{longtable}" in result.tex
+    assert "\n\n" not in result.tex.split("\\begin{longtable}")[1].split("\\end{longtable}")[0]
+    line = result.tex[: result.tex.index("See ")].count("\n")
+    assert result.line_map[line] == ("papers/W0001/sections/main.tex", body[: body.index("See ")].count("\n") + 1)
