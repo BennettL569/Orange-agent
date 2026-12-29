@@ -61,6 +61,8 @@ export interface SystemRow {
   tier: string;
   edition: string;
   source?: Obj;
+  /** Source and date written inside the rank only; kept there until the source is changed. */
+  inline?: Obj;
 }
 
 export function toForm(profile: ProfileDocument): Obj {
@@ -74,6 +76,7 @@ export function toForm(profile: ProfileDocument): Obj {
       tier: text(rank.tier),
       edition: text(rank.edition),
       source: isObj(entry) ? entry : rank.source ? { source_url: rank.source, retrieved_at: rank.retrieved_at } : undefined,
+      inline: isObj(entry) ? undefined : { source: rank.source, retrieved_at: rank.retrieved_at },
     };
   });
   return { ...profile, systems: rows, field_provenance: sources };
@@ -111,8 +114,8 @@ export function toProfile(form: Obj): ProfileDocument {
   for (const row of rows) {
     if (!row.id.trim() && !row.tier.trim()) continue;
     const id = row.id.trim();
-    systems[id] = { tier: row.tier, edition: row.edition };
-    if (row.source) sources[`systems.${id}`] = row.source;
+    systems[id] = { tier: row.tier, edition: row.edition, ...row.inline };
+    if (row.source && !row.inline) sources[`systems.${id}`] = row.source;
   }
   const lines = (v: unknown) => list(v).map((x) => text(x).trim()).filter(Boolean);
   let doc: Obj = { ...form, systems, field_provenance: sources };

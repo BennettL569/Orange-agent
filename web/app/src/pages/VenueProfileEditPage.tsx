@@ -465,7 +465,7 @@ function Ranks() {
                 <RankInput key={k} row={row} name={k} onChange={(v) => change(i, { [k]: v })} />
               ))}
             </div>
-            <SourceFields field={`systems.${row.id}`} title={row.id || t('web.venues.section.ranks')} entry={row.source} onChange={(source) => change(i, { source })} />
+            <SourceFields field={`systems.${row.id}`} title={row.id || t('web.venues.section.ranks')} entry={row.source} onChange={(source) => change(i, { source, inline: undefined })} />
           </>
         );
       }}

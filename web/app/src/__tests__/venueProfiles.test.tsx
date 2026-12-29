@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
+import { toForm, toProfile } from '../lib/profileForm';
 import { createMockBackend } from '../mocks/backend';
 import { renderApp, requestsTo, wsPath } from '../test/renderApp';
 
@@ -83,6 +84,17 @@ describe('own venue profiles', () => {
     expect(lastPut(backend).profile).toMatchObject({ exemplars: ['10.1000/x'], notes: 'keep me', template: 'LNCS' });
     await user.click(screen.getByRole('button', { name: /load the saved profile/ }));
     await waitFor(() => expect((screen.getByLabelText('Template') as HTMLInputElement).value).toBe(''));
+  });
+
+  it('leaves a loaded profile as it was when nothing is changed', () => {
+    const profile = {
+      id: 'tier/x',
+      systems: { ccf: { tier: 'A', source: 'https://example.org/list', retrieved_at: '2026-11-27' }, ei: { tier: 'indexed', retrieved_at: '2026-11-27' } },
+      scope: { summary: { en: 'S' } },
+      name: { en: 'X' },
+      evidence_bar: { N_min: 0, requires_experiment: false },
+    };
+    expect(toProfile(toForm(profile))).toEqual(profile);
   });
 
   it('lists the uses before deleting', async () => {
