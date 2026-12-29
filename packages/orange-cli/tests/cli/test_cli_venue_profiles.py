@@ -164,3 +164,34 @@ def test_project_layer_replace_show_original_and_broken_files(
     out(["venue", "profile", "delete", "venue/neurips", "--yes"])
     assert as_json(["venue", "show", "neurips"])["layer"] == "builtin"
     out(["venue", "profile", "delete", "venue/neurips", "--yes"], 1)  # built in
+
+
+def test_edit_export_import_and_copy_inside_a_project(
+    project: Path, orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    editor(tmp_path, monkeypatch, FILL)
+    out(["venue", "profile", "new", "venue/mine", "--name", "Mine"])
+    mine = project / ".orange" / "venues" / "venue-mine.yaml"
+    assert mine.is_file()
+    editor(tmp_path, monkeypatch, "t = t.replace('Things.', 'Other things.')")
+    out(["venue", "profile", "edit", "venue/mine"])
+    assert "Other things." in mine.read_text(encoding="utf-8")
+    exported = tmp_path / "mine.yaml"
+    out(["venue", "profile", "export", "venue/mine", "-o", str(exported)])
+    taken = as_json(["venue", "profile", "import", str(exported), "--id", "venue/two"])
+    assert taken["summary"]["id"] == "venue/two" and taken["layer"] == "workspace"
+    copied = as_json(["venue", "profile", "copy", "venue/mine", "venue/three", "--layer", "user"])
+    assert copied["layer"] == "user" and (orange_home / "venues" / "venue-three.yaml").is_file()
+
+
+def test_new_from_openalex_lists_several_candidates(outside: Path, server: TestClient) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        sources = [
+            {"id": f"https://openalex.org/S{i}", "display_name": name}
+            for i, name in ((1, "Journal of Things"), (2, "Journal of Other Things"))
+        ]
+        return httpx.Response(200, json={"results": sources if request.url.path == "/sources" else []})
+
+    server.app.state.orange.extras["venues.http_transport"] = httpx.MockTransport(handler)  # type: ignore[attr-defined]
+    text = out(["venue", "profile", "new", "--openalex", "Things", "--no-edit"], 2)
+    assert "S1" in text and "S2" in text

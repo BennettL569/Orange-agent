@@ -242,3 +242,47 @@ def test_openalex_draft(api: Any, ws_id: str, state: Any, err: Any) -> None:
     assert api.patch(f"/api/workspaces/{ws_id}/config", {"literature": {"external_search": "off"}}).status_code == 200
     err(api.post(url, {"from": "openalex", "query": "x", "workspace": ws_id}), 409, "venues.offline")
     assert len(requests) == seen
+
+
+def test_openalex_draft_by_issn_nothing_found_and_no_request_when_off(
+    api: Any, ws_id: str, state: Any, err: Any, monkeypatch: Any
+) -> None:
+    requests: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(str(request.url))
+        source = {"id": "https://openalex.org/S1", "display_name": "Journal of Things", "issn_l": "0021-9991"}
+        if request.url.path == "/sources" and "0021-9991" in str(request.url):
+            return httpx.Response(200, json={"results": [source]})
+        if request.url.path.startswith("/sources/"):
+            return httpx.Response(200, json=source)
+        return httpx.Response(200, json={"results": [], "group_by": [], "meta": {"count": 0}})
+
+    state.extras["venues.http_transport"] = httpx.MockTransport(handler)
+    url = f"{BASE}/draft"
+    found = api.post(url, {"from": "openalex", "query": "0021-9991"}).json()
+    assert found["profile"]["openalex_id"] == "S1" and found["candidates"] == []
+    assert api.post(url, {"from": "openalex", "query": "Nothing like it"}).json() == {
+        "profile": None,
+        "suggested_id": None,
+        "candidates": [],
+    }
+    seen = len(requests)
+    sources = {"literature": {"sources": ["arxiv"]}}
+    assert api.patch(f"/api/workspaces/{ws_id}/config", sources).status_code == 200
+    off = err(api.post(url, {"from": "openalex", "query": "x", "workspace": ws_id}), 409, "venues.offline")
+    assert off["details"]["reason"] == "openalex_disabled"
+    monkeypatch.setattr(state.settings, "runtime_mode", "demo")
+    demo = err(api.post(url, {"from": "openalex", "query": "x"}), 409, "venues.offline")
+    assert demo["details"]["reason"] == "demo"
+    assert len(requests) == seen
+
+
+def test_copy_draft_saved_over_http(api: Any, ws_id: str) -> None:
+    body = {"from": "copy", "source_id": "venue/neurips", "new_id": "venue/my-neurips", "workspace": ws_id}
+    draft = api.post(f"{BASE}/draft", body).json()["profile"]
+    made = api.put(f"{BASE}/venue/my-neurips", {"layer": "workspace", "workspace": ws_id, "profile": draft})
+    assert made.status_code == 201, made.text
+    original = api.get(f"{BASE}/venue/neurips").json()["profile"]
+    assert made.json()["profile"]["scope"] == original["scope"]
+    assert made.json()["profile"]["field_provenance"] == original["field_provenance"]

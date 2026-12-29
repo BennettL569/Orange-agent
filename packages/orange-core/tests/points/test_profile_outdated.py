@@ -117,12 +117,16 @@ def test_marking_replays_and_is_cleared_by_a_new_assessment(reg: VenueRegistry, 
     pid = points.create_candidate(title="T", problem="p", hypothesis="h", method="m").id
     points.record_venue_verdicts(pid, [verdict(reg), verdict(reg, "venue/neurips")])
     assert points.outdate_profile_verdicts(reg) == []
+    def best(listed: PointService) -> str | None:
+        return next(row for row in listed.list() if row.id == pid).best_target
+
     put(reg, "workspace", data(template="x"))
     assert points.outdate_profile_verdicts(reg) == [pid]
     point = points.get(pid)
     assert point.outdated_verdicts == ["venue/mine"]
     assert point.outdated_reasons == {"venue/mine": "profile_changed"}
     assert not point.flags.stale
+    assert best(points) == "venue/neurips"  # nothing rests on the outdated verdict
     count = len(list(workspace.events.read_all()))
     assert points.outdate_profile_verdicts(reg) == []
     assert len(list(workspace.events.read_all())) == count
