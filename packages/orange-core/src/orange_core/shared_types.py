@@ -208,6 +208,14 @@ class VenueVerdict(BaseModel):
     """Non-blocking format / policy findings (blocking ones are already in ``gaps``)."""
     record: JudgmentRecord | None = None
     """The judgment record (None for verdicts made before it was kept)."""
+    profile_layer: Literal["builtin", "user", "workspace"] | None = None
+    """Which layer the profile came from (None: verdict made before it was kept)."""
+    profile_digest: str | None = None
+    """Content digest of an own profile (None for built-in ones)."""
+    profile_name: str | None = None
+    """The profile's name, so the verdict stays readable when the profile is deleted."""
+    unconfirmed_fields: list[str] = Field(default_factory=list)
+    """Fields of an own profile that no source confirmed when the verdict was made."""
 
 
 class Conclusion(StrEnum):

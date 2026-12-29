@@ -371,5 +371,8 @@
   "points.view.revision_meta": "Model: `{model}` · {date} UTC",
   "points.view.revision_item": "Revision {index, number} ({date} UTC, `{model}`)",
   "points.view.revision_change": "- **Objection:** {objection} — **Response:** {response}",
-  "points.view.label.earlier_hypothesis": "Earlier hypothesis"
+  "points.view.label.earlier_hypothesis": "Earlier hypothesis",
+  "points.reason.verdict_outdated_profile": "The venue profile changed after these verdicts were made.",
+  "points.view.outdated_profile": "the profile changed since",
+  "points.view.verdict_outdated_profile": "The venue profile changed after this verdict was made. Assess the target again before you rely on it."
 }

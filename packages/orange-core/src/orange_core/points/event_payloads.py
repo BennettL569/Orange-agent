@@ -153,6 +153,14 @@ class PointVenueAssessedData(_PointEventData):
     """Venue verdicts, merged by target (latest wins)."""
 
 
+class PointVerdictsOutdatedData(_PointEventData):
+    """``data`` of ``point.verdicts_outdated``."""
+
+    targets: list[str]
+    """Targets whose stored verdict no longer matches its target."""
+    reason: str = "profile_changed"
+
+
 class PointFlaggedData(_PointEventData):
     """``data`` of ``point.flagged``."""
 
@@ -257,6 +265,7 @@ def register_payloads() -> None:
     register_payload(ev.TRANSITIONED, PointTransitionedData)
     register_payload(ev.SCORED, PointScoredData)
     register_payload(ev.VENUE_ASSESSED, PointVenueAssessedData)
+    register_payload(ev.VERDICTS_OUTDATED, PointVerdictsOutdatedData)
     register_payload(ev.FLAGGED, PointFlaggedData)
     register_payload(ev.PINNED, PointPinnedData)
     register_payload(ev.UNPINNED, PointUnpinnedData)

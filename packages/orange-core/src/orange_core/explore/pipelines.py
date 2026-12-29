@@ -2045,9 +2045,10 @@ async def _assess_venue(s: ExploreServices, payload: dict[str, Any]) -> dict[str
     from orange_core.venues.similarity import venue_scope_similarity
 
     try:
-        profile = s.venues.get(payload["target"])
+        entry = s.venues.entry(payload["target"])
     except VenueNotFound:
         return {"error": "venue.not_found"}
+    profile = entry.profile
     systems = _basis_systems(payload.get("systems") or [])
     try:
         ranks = ranks_for_profile(profile)
@@ -2101,6 +2102,7 @@ async def _assess_venue(s: ExploreServices, payload: dict[str, Any]) -> dict[str
             ranks=ranks,
             systems=systems,
             scope_similarity=similarity,
+            layer=entry.layer,
         )
     except (BudgetExceeded, PriceUnknown):
         raise
@@ -2226,6 +2228,7 @@ def _finish_point_locked(s: ExploreServices, pid: str, payload: dict[str, Any]) 
             actor=Actor.agent("verifier"),
             idem=idem,
         )
+        _outdate_changed_profiles(s, pid)
     return {"outcome": outcome, "reason": reason}
 
 
@@ -4983,6 +4986,11 @@ def _assess_load(
     }
 
 
+def _outdate_changed_profiles(s: ExploreServices, pid: str) -> None:
+    s.venues.refresh()
+    s.points.outdate_profile_verdicts(s.venues, [pid])
+
+
 def _record_assessed(
     s: ExploreServices, pid: str, verdict: dict[str, Any], idem: str, evidence_stamp: str | None = None
 ) -> dict[str, Any]:
@@ -4996,6 +5004,7 @@ def _record_assessed(
         if evidence_stamp is not None and _evidence_stamp(s.points.get(pid)) != evidence_stamp:
             return {"recorded": False, "reason": "evidence_changed"}
         s.points.record_venue_verdicts(pid, [verdict], actor=Actor.agent("venue_assessor"), idem=idem)
+        _outdate_changed_profiles(s, pid)  # the profile may have changed while the judges worked
     return {"recorded": True}
 
 

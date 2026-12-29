@@ -150,9 +150,9 @@ def test_weights():
         VenueProfile.model_validate(base(weights={"N": 0}))
 
 
-def test_acceptance_rate_requires_public_source_url():
-    with pytest.raises(ValidationError):
-        AcceptanceRate.model_validate({"value": 0.2})
+def test_acceptance_rate_source_is_a_public_url_or_absent():
+    # only the user's own profiles leave it out; every built-in rate has one (test_loader)
+    assert AcceptanceRate.model_validate({"value": 0.2}).source is None
     with pytest.raises(ValidationError):
         AcceptanceRate.model_validate({"value": 0.2, "source": "my memory"})
     with pytest.raises(ValidationError):

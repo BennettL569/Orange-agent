@@ -11,7 +11,7 @@ from typing import Any
 from orange_core.i18n import t
 from orange_core.shared_types import JudgmentRecord, VenueVerdict, VerdictLevel, VerdictScope
 
-__all__ = ["flag_lines", "rank_text", "record_lines", "similarity_line"]
+__all__ = ["flag_lines", "profile_line", "rank_text", "record_lines", "similarity_line"]
 
 #: Threshold gaps that make a ``borderline`` verdict stop there for want of experiment evidence
 #: (design §9): the hint is rendered from the code at display time, so older verdicts get it too.
@@ -63,11 +63,28 @@ def rank_text(ranks: Sequence[Any], locale: str) -> str:
     return _sep(locale).join(parts)
 
 
+def profile_line(verdict: VenueVerdict, locale: str) -> str:
+    """"Profile: id version (your profile: …)" for a verdict made against an own profile, else ""."""
+    if verdict.profile_layer not in ("user", "workspace"):
+        return ""
+    return t(
+        "venues.profile.line",
+        locale,
+        id=verdict.target_id,
+        version=verdict.profile_version or "",
+        layer=t(f"venues.profile.layer.{verdict.profile_layer}", locale),
+    )
+
+
 def flag_lines(verdict: VenueVerdict, locale: str) -> list[str]:
     """The "data may be outdated" and "low-confidence estimate" lines of a verdict (may be empty)."""
     out = []
     if verdict.stale_fields:
         out.append(t("venues.stale.fields", locale, fields=_sep(locale).join(verdict.stale_fields)))
+    if verdict.unconfirmed_fields:
+        out.append(
+            t("venues.unconfirmed.fields", locale, fields=_sep(locale).join(verdict.unconfirmed_fields))
+        )
     if verdict.low_confidence_only:
         out.append(t("venues.confidence.low_estimate", locale))
     return out

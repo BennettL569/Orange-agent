@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://orange.local/schemas/venues/profile.schema.json",
-  "$comment": "Generated from orange_core.venues.schema.VenueProfile by scripts/export_schemas.py (schema_version 1). Do not edit by hand.",
+  "$comment": "Generated from orange_core.venues.schema.VenueProfile by scripts/export_schemas.py (schema_version 2). Do not edit by hand.",
   "$defs": {
     "AcceptanceRate": {
       "additionalProperties": false,
-      "description": "A published acceptance rate. ``source`` must be a public URL — Orange never invents statistics.",
+      "description": "An acceptance rate. ``source`` is a public URL — Orange never invents statistics; only a user's own\nprofile may leave it out (their own statement, or unconfirmed).",
       "properties": {
         "value": {
           "maximum": 1,
@@ -14,8 +14,16 @@
           "type": "number"
         },
         "source": {
-          "title": "Source",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
         },
         "year": {
           "anyOf": [
@@ -57,8 +65,7 @@
         }
       },
       "required": [
-        "value",
-        "source"
+        "value"
       ],
       "title": "AcceptanceRate",
       "type": "object"
@@ -460,10 +467,24 @@
     },
     "Provenance": {
       "additionalProperties": false,
+      "description": "Where a value comes from: a page (``source_url``) or the user's own statement, and the date checked.",
       "properties": {
         "source_url": {
-          "title": "Source Url",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Url"
+        },
+        "own_statement": {
+          "default": false,
+          "title": "Own Statement",
+          "type": "boolean"
         },
         "retrieved_at": {
           "format": "date",
@@ -497,7 +518,6 @@
         }
       },
       "required": [
-        "source_url",
         "retrieved_at"
       ],
       "title": "Provenance",
@@ -736,7 +756,7 @@
       "type": "string"
     },
     "schema_version": {
-      "default": 1,
+      "default": 2,
       "minimum": 1,
       "title": "Schema Version",
       "type": "integer"

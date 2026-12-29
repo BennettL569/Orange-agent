@@ -37,12 +37,25 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from orange_core.venues.errors import ProfileInvalid, VenueNotFound
 from orange_core.venues.manifest import IntegrityReport, check_integrity, read_manifest
+from orange_core.venues.reader import (
+    FieldError,
+    ProfileReadError,
+    describe,
+    field_error,
+    field_errors,
+    read_bytes,
+    strict_load,
+)
 from orange_core.venues.schema import ProfileKind, VenueProfile, expired_fields
 
 __all__ = [
     "LAYERS",
+    "MAX_LAYER_FILES",
+    "OWN_LAYERS",
+    "BrokenFile",
     "ProfileEntry",
     "VenueRegistry",
+    "load_own_file",
     "load_profile_file",
     "validate_profiles",
 ]
@@ -51,6 +64,21 @@ log = logging.getLogger(__name__)
 
 Layer = Literal["builtin", "user", "workspace"]
 LAYERS: tuple[Layer, ...] = ("builtin", "user", "workspace")
+#: The layers holding the user's own files: strictly read, writable through :mod:`orange_core.venues.own`.
+OWN_LAYERS: tuple[Layer, ...] = ("user", "workspace")
+#: Profile files read per own layer (the rest is reported).
+MAX_LAYER_FILES = 300
+
+
+class BrokenFile(BaseModel):
+    """An own-layer profile file that was skipped, and why (no file content)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    layer: Layer
+    file: str
+    path: str
+    errors: list[FieldError]
 
 
 class ProfileEntry(BaseModel):
@@ -95,6 +123,44 @@ def load_profile_file(path: Path) -> list[VenueProfile]:
     return profiles
 
 
+def load_own_file(path: Path) -> list[VenueProfile]:
+    """Parse one file of the user or workspace layer with the strict reader; raises
+    :class:`~orange_core.venues.reader.ProfileReadError` (field-level errors, no file content)."""
+    return parse_profiles(read_bytes(path))
+
+
+def parse_profiles(data: bytes | str) -> list[VenueProfile]:
+    """The profiles of an own file's content (a mapping or a list of mappings), strictly read."""
+    raw = strict_load(data)
+    items = raw if isinstance(raw, list) else [raw]
+    profiles: list[VenueProfile] = []
+    errors: list[FieldError] = []
+    for index, item in enumerate(items):
+        prefix = f"{index}." if isinstance(raw, list) else ""
+        if not isinstance(item, dict):
+            errors.append(field_error(prefix.rstrip("."), "not_mapping"))
+            continue
+        try:
+            profiles.append(VenueProfile.model_validate(item))
+        except ValidationError as exc:
+            errors.extend(
+                e.model_copy(update={"field": (prefix + e.field).rstrip(".")}) for e in field_errors(exc)
+            )
+        except Exception:  # a validator that trips over an odd value must not stop the other files
+            errors.append(field_error(prefix.rstrip("."), "invalid_value"))
+    if errors or not items:
+        raise ProfileReadError(errors or [field_error("", "not_mapping")])
+    return profiles
+
+
+def _own_files(root: Path) -> list[Path]:
+    """The YAML files directly in an own-layer folder, sorted; never raises."""
+    try:
+        return _yaml_files(root, recursive=False)
+    except OSError:
+        return []
+
+
 def _yaml_files(root: Path, *, recursive: bool) -> list[Path]:
     if not root.is_dir():
         return []
@@ -122,6 +188,11 @@ class VenueRegistry:
         self._builtin_root = builtin_root
         self._user_root = user_root
         self._entries: dict[str, ProfileEntry] | None = None
+        self._layers: dict[str, list[ProfileEntry]] = {}  # every definition, highest layer first
+        self._loaded_signature: tuple[tuple[str, str, int, int, int], ...] = ()
+        self.generation = 0
+        """Increased by :meth:`reload`; caches derived from the profiles compare it."""
+        self.broken: list[BrokenFile] = []
         self.problems: list[str] = []
         self.integrity: IntegrityReport | None = None  # built-in layer check (None: not checked)
 
@@ -155,8 +226,18 @@ class VenueRegistry:
         if self._entries is not None:
             return self._entries
         entries: dict[str, ProfileEntry] = {}
+        signature = self.signature()  # taken first: a change while reading is noticed next time
         problems: list[str] = []
+        broken: list[BrokenFile] = []
+        layers: dict[str, list[ProfileEntry]] = {}
         integrity: IntegrityReport | None = None
+
+        def skip(layer: Layer, path: Path, errors: list[FieldError]) -> None:
+            broken.append(BrokenFile(layer=layer, file=path.name, path=str(path), errors=errors))
+            line = f"{path}: {'; '.join(describe(e) for e in errors)}"
+            log.warning("ignoring invalid venue profile: %s", line)
+            problems.append(line)
+
         for layer, root in self.layer_roots():
             seen_here: dict[str, str] = {}
             verified: set[str] | None = None
@@ -165,29 +246,47 @@ class VenueRegistry:
                 integrity, verified, refused, notes = self._check_builtin(root)
                 problems.extend(notes)
             # user / workspace layers: only top-level files (``venues/imports/`` holds rank data)
-            for path in _yaml_files(root, recursive=layer == "builtin"):
+            files = _yaml_files(root, recursive=True) if layer == "builtin" else _own_files(root)
+            if layer != "builtin" and len(files) > MAX_LAYER_FILES:
+                skip(layer, files[MAX_LAYER_FILES], [field_error("", "too_many_files", limit=MAX_LAYER_FILES)])
+                files = files[:MAX_LAYER_FILES]
+            for path in files:
                 rel = path.relative_to(root).as_posix() if layer == "builtin" else ""
                 if rel in refused:
                     continue
                 # ids of this file are only registered once the whole file is accepted, so a skipped
                 # file never makes a later valid file look like a duplicate
                 local: dict[str, str] = {}
-                try:
+                if layer == "builtin":
                     profiles = load_profile_file(path)
-                    for profile in profiles:
-                        other = seen_here.get(profile.id) or local.get(profile.id)
-                        if other is not None:
-                            raise ProfileInvalid(
-                                f"{path}: duplicate profile id {profile.id!r} (also in {other})",
-                                details={"path": str(path), "id": profile.id},
-                            )
-                        local[profile.id] = str(path)
-                except ProfileInvalid as exc:
-                    if layer == "builtin":
-                        raise
-                    log.warning("ignoring invalid venue profile: %s", exc.message)
-                    problems.append(exc.message)
+                elif layer == "workspace" and not self.inside_workspace(path):
+                    skip(layer, path, [field_error("", "file_link")])
                     continue
+                else:
+                    try:
+                        profiles = load_own_file(path)
+                    except ProfileReadError as exc:
+                        skip(layer, path, exc.errors)
+                        continue
+                twice = next(
+                    (
+                        p.id
+                        for i, p in enumerate(profiles)
+                        if p.id in seen_here or p.id in [q.id for q in profiles[:i]]
+                    ),
+                    None,
+                )
+                if twice is not None:
+                    other = seen_here.get(twice) or str(path)
+                    message = f"{path}: duplicate profile id {twice!r} (also in {other})"
+                    if layer == "builtin":
+                        raise ProfileInvalid(message, details={"path": str(path), "id": twice})
+                    error = field_error("id", "duplicate_id")
+                    broken.append(BrokenFile(layer=layer, file=path.name, path=str(path), errors=[error]))
+                    log.warning("ignoring invalid venue profile: %s", message)
+                    problems.append(message)
+                    continue
+                local.update({p.id: str(path) for p in profiles})
                 seen_here.update(local)
                 for profile in profiles:
                     lower = entries.get(profile.id)
@@ -201,7 +300,11 @@ class VenueRegistry:
                         shadowed=shadowed,
                         verified=(rel in verified) if verified is not None else None,
                     )
+                    layers.setdefault(profile.id, []).insert(0, entries[profile.id])
         self._entries = entries
+        self._loaded_signature = signature
+        self._layers = layers
+        self.broken = broken
         self.problems = problems
         self.integrity = integrity
         return entries
@@ -225,6 +328,50 @@ class VenueRegistry:
     def reload(self) -> None:
         """Forget cached profiles (re-read on next access)."""
         self._entries = None
+        self.generation += 1
+
+    def refresh(self) -> bool:
+        """Reload when the own folders changed since the files were read; returns whether they did."""
+        if self._entries is None or self.signature() == self._loaded_signature:
+            return False
+        self.reload()
+        return True
+
+    def load(self) -> VenueRegistry:
+        """Read the files now (when not already read): :attr:`broken` and :attr:`problems` are current."""
+        self._load()
+        return self
+
+    def layer_root(self, layer: str) -> Path | None:
+        """The folder of ``layer`` (``None`` when this registry has no such layer)."""
+        return next((root for name, root in self.layer_roots() if name == layer), None)
+
+    def inside_workspace(self, path: Path) -> bool:
+        """Whether ``path``, links resolved, stays in the project's profile folder, and the folder itself
+        is not reached through a link."""
+        root = self.layer_root("workspace")
+        if root is None or self._workspace_root is None:
+            return False
+        try:
+            expected = self._workspace_root.resolve() / ".orange" / "venues"
+            return root.resolve() == expected and path.resolve().is_relative_to(expected)
+        except (OSError, RuntimeError):  # RuntimeError: a link loop
+            return False
+
+    def signature(self) -> tuple[tuple[str, str, int, int, int], ...]:
+        """``(layer, name, inode, mtime_ns, size)`` of every own profile file: cheap (no reading), and
+        different after any change to the folders."""
+        out: list[tuple[str, str, int, int, int]] = []
+        for layer, root in self.layer_roots():
+            if layer == "builtin":
+                continue
+            for path in _own_files(root):
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                out.append((layer, path.name, stat.st_ino, stat.st_mtime_ns, stat.st_size))
+        return tuple(out)
 
     # --- lookup ----------------------------------------------------------------------------------
     def resolve_id(self, ref: str) -> str:
@@ -260,9 +407,24 @@ class VenueRegistry:
             return False
         return True
 
-    def entry(self, ref: str) -> ProfileEntry:
-        """Profile plus the layer that won; raises :class:`VenueNotFound`."""
-        return self._load()[self.resolve_id(ref)]
+    def entry(self, ref: str, layer: str | None = None) -> ProfileEntry:
+        """Profile plus the layer that won (or the definition of ``layer``); raises
+        :class:`VenueNotFound`."""
+        winner = self._load()[self.resolve_id(ref)]
+        if layer is None:
+            return winner
+        found = next((e for e in self._layers.get(winner.profile.id, [winner]) if e.layer == layer), None)
+        if found is None:
+            raise VenueNotFound(
+                f"layer {layer!r} does not define {winner.profile.id!r}",
+                details={"id": winner.profile.id, "layer": layer},
+            )
+        return found
+
+    def layers_of(self, ref: str) -> list[ProfileEntry]:
+        """Every definition of the id, highest layer first; raises :class:`VenueNotFound`."""
+        winner = self.entry(ref)
+        return list(self._layers.get(winner.profile.id, [winner]))
 
     def get(self, ref: str) -> VenueProfile:
         """The profile for ``ref``; raises :class:`VenueNotFound`."""

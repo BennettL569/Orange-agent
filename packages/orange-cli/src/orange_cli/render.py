@@ -403,6 +403,8 @@ def _venue_table(point: Mapping[str, Any], targets: Mapping[str, Any] | None = N
         verdict = Text(verdict_label(level), style=VERDICT_STYLE.get(str(level), ""))
         if target in outdated:
             verdict.append(" †", style="yellow")
+        if fit.get("unconfirmed_fields"):
+            confidence.append(" ?", style="yellow")
         table.add_row(
             name,
             shown,
@@ -423,8 +425,25 @@ def _venue_notes(point: Mapping[str, Any], targets: Mapping[str, Any] | None = N
     if any(_fit_flags(f, targets)[0] for f in fits):
         lines.append(Text("≈ " + msg("venues.confidence.low_estimate"), style="dim"))
     outdated = {s(t) for t in _items(point.get("outdated_verdicts"))}
-    if any(s(f.get("target_id")) in outdated for f in fits):
-        lines.append(Text("† " + msg("points.view.verdict_outdated"), style="yellow"))
+    reasons = point.get("outdated_reasons") if isinstance(point.get("outdated_reasons"), dict) else {}
+    why = {reasons.get(str(f.get("target_id"))) == "profile_changed" for f in fits if s(f.get("target_id")) in outdated}
+    for changed in sorted(why):
+        suffix = "_profile" if changed else ""
+        lines.append(Text("† " + msg(f"points.view.verdict_outdated{suffix}"), style="yellow"))
+    for fit in fits:
+        own = fit.get("profile_layer") in ("user", "workspace")
+        if own:
+            line = msg(
+                "venues.profile.line",
+                id=s(fit.get("target_id")),
+                version=s(fit.get("profile_version")),
+                layer=msg(f"venues.profile.layer.{fit['profile_layer']}"),
+            )
+            lines.append(Text(line, style="dim"))
+        fields = [s(f) for f in _items(fit.get("unconfirmed_fields"))]
+        if fields:
+            text = msg("venues.unconfirmed.fields", fields=", ".join(fields))
+            lines.append(Text(f"? {s(fit.get('target_id'))}: {text}", style="yellow"))
     for fit in fits:
         stale = _fit_flags(fit, targets)[1]
         if stale:

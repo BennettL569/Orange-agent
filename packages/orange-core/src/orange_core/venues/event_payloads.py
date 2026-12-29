@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from orange_core.events.payloads import register_payload
 
-__all__ = ["VenueImportedData", "VenueTargetData", "VenueTargetsChangedData"]
+__all__ = ["VenueImportedData", "VenueProfileChangedData", "VenueTargetData", "VenueTargetsChangedData"]
 
 _CONFIG = ConfigDict(extra="allow", use_attribute_docstrings=True)
 
@@ -57,8 +57,24 @@ class VenueTargetsChangedData(BaseModel):
     revision: int | None = None
 
 
+class VenueProfileChangedData(BaseModel):
+    """``data`` of ``venue.profile_changed`` (one of the user's own profiles was written or deleted)."""
+
+    model_config = _CONFIG
+
+    layer: Literal["user", "workspace"]
+    action: Literal["created", "updated", "imported", "deleted"]
+    profile_version: str | None = None
+    previous_version: str | None = None
+    digest: str | None = None
+    """Content digest of the saved profile (16 hex)."""
+    file: str = ""
+    """File name inside the layer's folder."""
+
+
 def register_payloads() -> None:
     from orange_core.venues import events as ev
 
     register_payload(ev.IMPORTED, VenueImportedData)
     register_payload(ev.TARGETS_CHANGED, VenueTargetsChangedData)
+    register_payload(ev.PROFILE_CHANGED, VenueProfileChangedData)

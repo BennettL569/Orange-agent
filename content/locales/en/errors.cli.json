@@ -69,5 +69,11 @@
   "errors.cli.self.not_installable": "Release {version} has no installer files (SHA256SUMS and install.sh), so Orange cannot install it by itself. Install it by hand: {command}",
   "errors.cli.provider.price_invalid": "Give finite, non-negative --input and --output prices, or use --clear alone.",
   "errors.cli.provider.multiplier_invalid": "The price multiplier must be between 0 and 1000.",
-  "errors.cli.provider.edit_empty": "Specify a setting to change. See orange provider edit --help."
+  "errors.cli.provider.edit_empty": "Specify a setting to change. See orange provider edit --help.",
+  "errors.cli.venue.builtin": "{id} is built in and cannot be changed: copy it, or create your own profile with the same id and --replace.",
+  "errors.cli.venue.profile.not_a_file_name": "Give the file name only, not a path: {file}",
+  "errors.cli.venue.profile.no_file": "There is no profile file {file}.",
+  "errors.cli.venue.profile.yes_required": "With --json, add --yes.",
+  "errors.cli.venue.profile.exists": "{path} already exists; it is not overwritten.",
+  "errors.cli.venue.profile.unreadable": "Cannot use the file {path} (missing, not UTF-8 or too large)."
 }

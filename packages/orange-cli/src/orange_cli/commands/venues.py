@@ -31,6 +31,7 @@ from rich.table import Table
 from rich.text import Text
 
 from orange_cli import render
+from orange_cli.commands.venue_profiles import profile_app
 from orange_cli.sdk import OrangeApiError
 from orange_cli.state import (
     AppState,
@@ -48,11 +49,18 @@ __all__ = ["find_profile", "venue_app"]
 venue_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
 target_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
 venue_app.add_typer(target_app, name="target")
+venue_app.add_typer(profile_app, name="profile")
 
 
 class VenueKind(StrEnum):
     tier = "tier"
     venue = "venue"
+
+
+class ShowLayer(StrEnum):
+    builtin = "builtin"
+    user = "user"
+    project = "project"
 
 
 class Priority(StrEnum):
@@ -89,9 +97,19 @@ def _catalog(state: AppState) -> dict[str, Any]:
     if state.workspace(required=False) is not None:
         data = state.ws_call(state.client().venues, locale=state.locale)
         return data if isinstance(data, dict) else {}
+    from orange_core.venues.reader import field_error_text
+
     registry = _local_registry(state)
     profiles = [_profile_json(e, state.locale) for e in registry.entries()]
-    return {"profiles": profiles, "targets": [], "problems": list(registry.problems)}
+    broken = [
+        {
+            "layer": b.layer,
+            "file": b.file,
+            "errors": [{**e.model_dump(mode="json"), "message": field_error_text(e, state.locale)} for e in b.errors],
+        }
+        for b in registry.load().broken
+    ]
+    return {"profiles": profiles, "targets": [], "problems": list(registry.problems), "broken": broken}
 
 
 def _profiles(catalog: dict[str, Any]) -> list[dict[str, Any]]:
@@ -147,10 +165,10 @@ def _target_of(profile: dict[str, Any], targets: Iterable[dict[str, Any]]) -> di
     return None
 
 
-def _local_detail(state: AppState, profile_id: str) -> Any:
+def _local_detail(state: AppState, profile_id: str, layer: str | None = None) -> Any:
     """The full profile (``VenueProfile``) read from the profile files, or ``None``."""
     try:
-        return _local_registry(state).get(profile_id)
+        return _local_registry(state).entry(profile_id, layer).profile
     except Exception:  # not readable here (e.g. another machine's layer): the summary is enough
         return None
 
@@ -212,6 +230,8 @@ def _marks(profile: dict[str, Any] | None) -> str:
         marks += "≈"
     if (profile or {}).get("verified") is False:
         marks += "✗"
+    if (profile or {}).get("unconfirmed_fields"):
+        marks += "?"
     return marks
 
 
@@ -225,6 +245,8 @@ def _mark_notes(profiles: Iterable[dict[str, Any]]) -> list[str]:
         notes.append(msg("cli.venue.note.low_estimate"))
     if "✗" in used:
         notes.append(msg("cli.venue.note.unverified"))
+    if "?" in used:
+        notes.append(msg("cli.venue.note.unconfirmed"))
     return notes
 
 
@@ -298,6 +320,16 @@ def _search(state: AppState, profiles: list[dict[str, Any]], text: str) -> list[
     return out
 
 
+def _layer_text(profile: dict[str, Any]) -> str:
+    """The profile's layer, and what it replaces."""
+    layer = str(profile.get("layer"))
+    text = label(f"cli.layer.{layer}", layer)
+    replaces = profile.get("replaces") or []
+    if replaces:
+        text += ", " + msg("cli.venue.replaces", layer=label(f"cli.layer.{replaces[-1]}", str(replaces[-1])))
+    return text
+
+
 def _render_list(state: AppState, profiles: list[dict[str, Any]], targets: list[dict[str, Any]]) -> None:
     table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
     table.add_column(msg("cli.col.id"), no_wrap=True)
@@ -312,6 +344,8 @@ def _render_list(state: AppState, profiles: list[dict[str, Any]], targets: list[
         marks = _marks(profile)
         if marks:
             name.append(f" {marks}", style="yellow")
+        if profile.get("layer") in ("user", "workspace"):
+            name.append(f" [{_layer_text(profile)}]", style="dim")
         table.add_row(
             Text(str(profile["id"]), style="bold" if target else ""),
             name,
@@ -340,7 +374,13 @@ def venue_list(
     targets = _targets(catalog)
     problems = [str(p) for p in catalog.get("problems") or []]
 
+    broken = [b for b in catalog.get("broken") or [] if isinstance(b, dict)]
+
     def show() -> None:
+        for item in broken:
+            errors = "; ".join(f"{e.get('field') or '-'}: {e.get('message')}" for e in item.get("errors") or [])
+            layer = label(f"cli.layer.{item.get('layer')}", str(item.get("layer")))
+            state.note(msg("cli.venue.broken", layer=layer, file=item.get("file"), errors=errors), style="yellow")
         if not profiles:
             state.text(msg("cli.venue.none"), style="yellow")
         else:
@@ -350,10 +390,10 @@ def venue_list(
             state.text(msg("cli.venue.count", count=len(profiles)), style="dim")
             if state.workspace(required=False) is not None:
                 state.text(msg("cli.venue.list_hint"), style="dim")
-        for problem in problems:
+        for problem in [] if broken else problems:
             state.note(msg("cli.venue.problem", problem=problem), style="yellow")
 
-    state.result({"items": profiles, "targets": targets, "problems": problems}, show)
+    state.result({"items": profiles, "targets": targets, "problems": problems, "broken": broken}, show)
 
 
 def _detail_rows(detail: Any, locale: str) -> list[tuple[str, Any]]:
@@ -421,7 +461,8 @@ def _detail_rows(detail: Any, locale: str) -> list[tuple[str, Any]]:
         text = msg("common.percent", value=rate.value)
         if rate.year:
             text += f" ({rate.year})"
-        rows.append((msg("cli.venue.show.acceptance_rate"), Text(f"{text} — {rate.source}")))
+        source = rate.source or msg("cli.venue.show.no_source")
+        rows.append((msg("cli.venue.show.acceptance_rate"), Text(f"{text} — {source}")))
     if detail.apc is not None and (detail.apc.amount is not None or detail.apc.notes):
         apc = detail.apc
         amount = f"{apc.amount:g} {apc.currency or ''}".strip() if apc.amount is not None else ""
@@ -538,6 +579,9 @@ def _render_show(
         parts.append(Text("⚠ " + msg("venues.stale.fields", fields=", ".join(stale)), style="yellow"))
     if profile.get("verified") is False:
         parts.append(Text("✗ " + msg("venues.verified.no"), style="bold red"))
+    if profile.get("unconfirmed_fields"):
+        fields = ", ".join(str(f) for f in profile["unconfirmed_fields"])
+        parts.append(Text("? " + msg("venues.unconfirmed.fields", fields=fields), style="yellow"))
     rows: list[tuple[str, Any]] = [
         (
             msg("cli.venue.col.target"),
@@ -549,7 +593,7 @@ def _render_show(
         (
             msg("cli.venue.show.source"),
             Text(
-                label(f"cli.layer.{profile.get('layer')}", render.s(profile.get("layer")))
+                _layer_text(profile)
                 + (f" · {profile['profile_version']}" if profile.get("profile_version") else "")
             ),
         ),
@@ -592,12 +636,20 @@ def _render_show(
 
 @venue_app.command("show", cls=LocalizedCommand)
 @cli_command
-def venue_show(ctx: typer.Context, venue_id: Annotated[str, typer.Argument()]) -> None:
+def venue_show(
+    ctx: typer.Context,
+    venue_id: Annotated[str, typer.Argument()],
+    layer: Annotated[ShowLayer | None, typer.Option("--layer")] = None,
+) -> None:
     state = get_state(ctx)
     catalog = _catalog(state)
     profile = find_profile(_profiles(catalog), venue_id)
     target = _target_of(profile, _targets(catalog))
-    detail = _local_detail(state, str(profile["id"]))
+    wanted = None if layer is None else "workspace" if layer is ShowLayer.project else layer.value
+    if wanted is not None:  # another definition of the id, e.g. the replaced built-in one
+        entry = _local_registry(state).entry(str(profile["id"]), wanted)
+        profile = _profile_json(entry, state.locale)
+    detail = _local_detail(state, str(profile["id"]), wanted)
     payload: dict[str, Any] = {**profile, "target": target}
     if detail is not None:
         payload["profile"] = detail.model_dump(mode="json", exclude_none=True)

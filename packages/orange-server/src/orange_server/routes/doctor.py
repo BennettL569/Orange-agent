@@ -263,13 +263,20 @@ def _venue_profiles_check(locale: str) -> dict[str, Any]:
             **extra,
         )
     if registry.problems:
+        from orange_core.venues.reader import field_error_text
+
+        lines = [
+            f"{b.path}: "
+            + "; ".join(f"{e.field or '-'}: {field_error_text(e, locale)}" for e in b.errors)
+            for b in registry.broken
+        ] or list(registry.problems)
         return _check(
             "venue_profiles",
             "warn",
             locale,
             code="doctor.venue_profiles_invalid",
             count=len(registry.problems),
-            files="; ".join(registry.problems[:3]) + (" …" if len(registry.problems) > 3 else ""),
+            files="; ".join(lines[:3]) + (" …" if len(lines) > 3 else ""),
             problems=list(registry.problems),
             **extra,
         )

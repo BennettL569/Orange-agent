@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from orange_core.venues.importers import list_imports
+from orange_core.venues.own import unconfirmed_fields
 from orange_core.venues.ranks import rank_json, ranks_for_profile
 from orange_core.venues.schema import expired_fields
 from orange_core.venues.systems import SYSTEMS, canonical_system_id, list_systems, system_label
@@ -66,6 +67,9 @@ def profile_summary(
         "low_confidence_only": profile.low_confidence_only,
         "stale_fields": expired_fields(profile, now or utcnow()),
         "layer": entry.layer,
+        "editable": entry.layer != "builtin",
+        "replaces": list(entry.shadowed),
+        "unconfirmed_fields": unconfirmed_fields(profile) if entry.layer != "builtin" else [],
         "verified": getattr(entry, "verified", None),
         "imported_ranks": imported_ranks,
     }

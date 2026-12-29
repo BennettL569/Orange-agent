@@ -1,0 +1,299 @@
+"""Writing own profiles: unconfirmed fields, the digest, save / delete / import, path safety."""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from orange_core.resources import venues_root
+from orange_core.venues import own
+from orange_core.venues.errors import (
+    ProfileBuiltin,
+    ProfileCollision,
+    ProfileConflict,
+    ProfileFileLink,
+    ProfileInvalid,
+    ProfileSharedFile,
+    VenueNotFound,
+)
+from orange_core.venues.loader import VenueRegistry
+from orange_core.venues.schema import VenueProfile
+
+TODAY = date(2026, 12, 29)
+URL = {"source_url": "https://example.org/cfp", "retrieved_at": "2026-12-01"}
+OWN = {"own_statement": True, "retrieved_at": "2026-12-02"}
+
+
+def data(pid: str = "venue/mine", **over: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": pid,
+        "kind": pid.split("/")[0],
+        "name": {"en": "Mine"},
+        "venue_type": "journal",
+        "discipline": "cs",
+        "scope": {"summary": {"en": "Things."}},
+    }
+    out.update(over)
+    return out
+
+
+@pytest.fixture
+def reg(tmp_path: Path, orange_home: Path) -> VenueRegistry:
+    (tmp_path / "ws").mkdir()
+    return VenueRegistry(tmp_path / "ws", user_root=tmp_path / "user")
+
+
+def save(reg: VenueRegistry, payload: Any, layer: str = "workspace", **kw: Any) -> own.SaveResult:
+    kw.setdefault("expected_revision", None)
+    return own.save_profile(reg, layer, payload, today=TODAY, **kw)
+
+
+def folder(reg: VenueRegistry, layer: str = "workspace") -> Path:
+    root = reg.layer_root(layer)
+    assert root is not None
+    return root
+
+
+def tree(root: Path) -> dict[str, str]:
+    return {
+        str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+# ----------------------------------------------------------------------------- unconfirmed fields
+
+#: field → (a set value, its sub-fields)
+CASES: dict[str, tuple[Any, list[str]]] = {
+    "scope": ({"summary": "S."}, []),
+    "article_types": (["research_article"], []),
+    "contribution_types": (["theory"], []),
+    "length": ({"pages": 8, "words": 5000}, ["pages", "words"]),
+    "template": ("LNCS", []),
+    "languages": (["en"], []),
+    "review_criteria": ([{"id": "a", "name": "A", "weight": 1}], []),
+    "evidence_bar": ({"N_min": 3, "S_min": 2}, ["N_min", "S_min"]),
+    "weights": ({"N": 1, "S": 2}, ["N", "S"]),
+    "acceptance_rate": ({"value": 0.2}, []),
+    "review_cycle": ("3 months", []),
+    "apc": ({"amount": 10, "currency": "EUR"}, ["amount", "currency"]),
+    "ai_policy": ({"summary": "Disclose."}, []),
+    "warnings": ([{"code": "discontinued"}], []),
+}
+
+
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_unconfirmed_fields_table(name: str) -> None:
+    value, subs = CASES[name]
+
+    def missing(provenance: dict[str, Any]) -> bool:
+        payload = data(profile_version="1", **{name: value}, field_provenance=provenance)
+        return name in own.unconfirmed_fields(VenueProfile.model_validate(payload))
+
+    assert missing({})
+    assert not missing({name: OWN})
+    assert not missing({name: URL})
+    if subs:
+        assert not missing({f"{name}.{sub}": URL for sub in subs})
+        assert missing({f"{name}.{subs[0]}": URL})
+
+
+def test_inline_sources_systems_and_unset_fields() -> None:
+    def fields(**over: Any) -> list[str]:
+        return own.unconfirmed_fields(VenueProfile.model_validate(data(profile_version="1", **over)))
+
+    assert fields() == ["scope"]  # nothing else is set
+    scope = {"field_provenance": {"scope": OWN}}
+    dated = {"tier": "A", "source": "https://a.org", "retrieved_at": "2026-12-01"}
+    assert fields(systems={"ccf": dated}, **scope) == []
+    assert fields(systems={"ccf": {"tier": "A", "source": "https://a.org"}}, **scope) == ["systems.ccf"]
+    assert fields(systems={"ccf": {"tier": "A"}}, field_provenance={"scope": OWN, "systems.ccf": OWN}) == []
+    policy = {"summary": "x", "url": "https://a.org", "retrieved_at": "2026-12-01"}
+    assert fields(ai_policy=policy, **scope) == []
+    assert fields(ai_policy={"summary": "x", "url": "https://a.org"}, **scope) == ["ai_policy"]
+
+
+def test_digest_ignores_version_and_defaults_but_not_content() -> None:
+    a = VenueProfile.model_validate(data(profile_version="1"))
+    b = VenueProfile.model_validate(data(profile_version="2", schema_version=2, warnings=[]))
+    c = VenueProfile.model_validate(data(profile_version="1", template="x"))
+    assert own.profile_digest(a) == own.profile_digest(b) != own.profile_digest(c)
+    assert len(own.profile_digest(a)) == 16
+
+
+# ----------------------------------------------------------------------------- saving
+
+
+def test_create_update_unchanged(reg: VenueRegistry) -> None:
+    first = save(reg, data(name={"zh": "中文刊"}, scope={"summary": {"zh": "范围"}}))
+    assert (first.action, first.changed, first.file) == ("created", True, "venue-mine.yaml")
+    profile = first.entry.profile
+    assert (profile.profile_version, profile.schema_version) == ("2026.12.0", 1)
+    assert profile.name.en == profile.name.zh == "中文刊"
+    same = save(reg, profile.model_dump(mode="json"), expected_revision=first.revision)
+    assert (same.changed, same.action, same.revision) == (False, "unchanged", first.revision)
+    changed = profile.model_dump(mode="json") | {"field_provenance": {"scope": OWN}}
+    second = save(reg, changed, expected_revision=first.revision)
+    assert (second.action, second.previous_version) == ("updated", "2026.12.0")
+    assert (second.entry.profile.profile_version, second.entry.profile.schema_version) == ("2026.12.1", 2)
+
+
+def test_second_save_of_one_revision_and_a_hand_edit_conflict(reg: VenueRegistry) -> None:
+    first = save(reg, data())
+    save(reg, data(template="a"), expected_revision=first.revision)
+    path = folder(reg) / first.file
+    before = path.read_bytes()
+    with pytest.raises(ProfileConflict):
+        save(reg, data(template="b"), expected_revision=first.revision)
+    assert path.read_bytes() == before
+    path.write_bytes(before + b"# mine\n")
+    with pytest.raises(ProfileConflict):
+        save(reg, data(template="b"), expected_revision=own.file_revision(before))
+    assert path.read_bytes() == before + b"# mine\n"
+
+
+def test_an_id_of_a_lower_layer_needs_replace(reg: VenueRegistry) -> None:
+    built = reg.get("venue/neurips")
+    with pytest.raises(ProfileCollision) as info:
+        save(reg, data("venue/neurips"))
+    assert info.value.details["layers"] == ["builtin"]
+    result = save(reg, data("venue/neurips"), replace=True)
+    assert own._version_key(result.entry.profile.profile_version) > own._version_key(built.profile_version)
+    assert reg.get("venue/neurips").name.en == "Mine"
+    assert reg.entry("venue/neurips", "builtin").profile == built
+    own.delete_profile(reg, "workspace", "venue/neurips")
+    assert reg.get("venue/neurips") == built
+    with pytest.raises(ProfileBuiltin):
+        save(reg, data(), layer="builtin")
+
+
+def test_invalid_data_writes_nothing(reg: VenueRegistry) -> None:
+    with pytest.raises(ProfileInvalid) as info:
+        save(reg, data(review_cycle="x" * 2001, warnings=[{"code": "a"}] * 11, issn="nope"))
+    assert {(e["field"], e["code"]) for e in info.value.details["errors"]} == {("issn", "invalid_issn")}
+    with pytest.raises(ProfileInvalid) as info:
+        save(reg, data(review_cycle="x" * 2001, warnings=[{"code": "a"}] * 11))
+    assert {(e["field"], e["code"]) for e in info.value.details["errors"]} == {
+        ("review_cycle", "too_long"),
+        ("warnings", "too_many"),
+    }
+    assert not list(folder(reg).glob("*.yaml"))
+
+
+def test_tier_gets_the_own_disclaimer(reg: VenueRegistry) -> None:
+    result = save(reg, data("tier/school-a", systems={"school": {"tier": "A"}}))
+    assert result.entry.profile.disclaimer.zh and "user" in result.entry.profile.disclaimer.en
+
+
+def test_text_save_keeps_comments_and_bumps_a_forgotten_version(reg: VenueRegistry) -> None:
+    first = save(reg, data())
+    text, revision, errors = own.read_file(reg, "workspace", first.file)
+    assert errors == [] and revision == first.revision
+    edited = "# keep me\n" + text.replace("en: Things.", "en: Other things.")
+    result = own.save_file_text(reg, "workspace", first.file, edited, expected_revision=revision, today=TODAY)
+    saved = (folder(reg) / first.file).read_text(encoding="utf-8")
+    assert result.changed and saved.startswith("# keep me\n")
+    assert reg.get("venue/mine").profile_version == "2026.12.1"
+    assert saved == edited.replace("profile_version: 2026.12.0", "profile_version: '2026.12.1'")
+
+
+def test_a_shared_file_is_text_only(reg: VenueRegistry) -> None:
+    root = folder(reg)
+    root.mkdir(parents=True)
+    both = [data("venue/a", profile_version="1"), data("venue/b", profile_version="1")]
+    (root / "many.yaml").write_text(yaml.safe_dump(both), encoding="utf-8")
+    with pytest.raises(ProfileSharedFile):
+        own.delete_profile(reg, "workspace", "venue/a")
+    with pytest.raises(ProfileSharedFile):
+        save(reg, data("venue/a", template="z"), expected_revision=own.file_revision((root / "many.yaml").read_bytes()))
+
+
+@pytest.mark.parametrize("name", ["../x.yaml", "a/b.yaml", "x\x00.yaml", "absent.yaml", "..", "x.txt"])
+def test_file_names_never_leave_the_folder(reg: VenueRegistry, tmp_path: Path, name: str) -> None:
+    save(reg, data())
+    victim = folder(reg).parent / "x.yaml"
+    victim.write_text("keep", encoding="utf-8")
+    before = tree(tmp_path / "ws")
+    with pytest.raises(VenueNotFound):
+        own.read_file(reg, "workspace", name)
+    with pytest.raises(VenueNotFound):
+        own.delete_file(reg, "workspace", name)
+    if name != "absent.yaml":
+        with pytest.raises(ProfileInvalid):
+            own.save_file_text(
+                reg, "workspace", name, yaml.safe_dump(data(profile_version="1")), expected_revision=None, today=TODAY
+            )
+    assert tree(tmp_path / "ws") == before
+
+
+def test_nothing_is_written_through_a_link(reg: VenueRegistry, tmp_path: Path) -> None:
+    root = folder(reg)
+    root.mkdir(parents=True)
+    outside = tmp_path / "outside.yaml"
+    outside.write_text("keep", encoding="utf-8")
+    (root / "venue-mine.yaml").symlink_to(outside)
+    with pytest.raises(ProfileFileLink):
+        save(reg, data())
+    with pytest.raises(ProfileFileLink):
+        own.delete_file(reg, "workspace", "venue-mine.yaml")
+    (root / "venue-mine.yaml").unlink()
+    (root / ".profiles.lock").unlink()
+    (root / ".profiles.lock").symlink_to(outside)
+    with pytest.raises(ProfileFileLink):
+        save(reg, data())
+    assert outside.read_text(encoding="utf-8") == "keep"
+
+
+# ----------------------------------------------------------------------------- export / import / drafts
+
+
+def test_export_imports_without_the_senders_statements(reg: VenueRegistry, tmp_path: Path) -> None:
+    built_before = tree(venues_root())
+    save(
+        reg,
+        data(
+            template="t",
+            review_cycle="2 months",
+            field_provenance={"scope": OWN, "template": URL, "review_cycle": OWN},
+        ),
+    )
+    name, text = own.export_text(reg.entry("venue/mine"))
+    assert name == "venue-mine.yaml" and str(tmp_path) not in text
+    other = VenueRegistry(user_root=tmp_path / "clean")
+    result, dropped = own.import_text(other, "user", text, today=TODAY)
+    profile = result.entry.profile
+    assert dropped == ["review_cycle", "scope"]
+    assert own.unconfirmed_fields(profile) == ["review_cycle", "scope"]
+    assert {k: v.verified_by for k, v in profile.field_provenance.items()} == {"template": "imported"}
+    assert tree(venues_root()) == built_before
+
+
+@pytest.mark.parametrize(
+    ("text", "code"),
+    [
+        (yaml.safe_dump([data(profile_version="1")]), "import_one_profile"),
+        ("a: &x 1\nb: *x\n", "yaml_alias"),
+        ("#" * 300_000, "file_too_large"),
+        ("just text", "not_mapping"),
+    ],
+)
+def test_import_refuses(reg: VenueRegistry, text: str, code: str) -> None:
+    with pytest.raises(ProfileInvalid) as info:
+        own.import_text(reg, "user", text, today=TODAY)
+    assert [e["code"] for e in info.value.details["errors"]] == [code]
+
+
+def test_drafts_and_suggested_ids(reg: VenueRegistry) -> None:
+    assert own.suggest_id(reg, "venue", "My Journal!") == "venue/my-journal"
+    assert own.suggest_id(reg, "venue", "NeurIPS") == "venue/neurips-2"
+    assert own.suggest_id(reg, "venue", "中文刊") == "venue/own-1"
+    copy = own.draft_copy(reg.entry("venue/neurips"), "venue/my-neurips")
+    built = reg.get("venue/neurips")
+    assert copy["id"] == "venue/my-neurips" and "Based on venue/neurips" in copy["disclaimer"]["en"]
+    saved = save(reg, copy).entry.profile
+    assert saved.scope == built.scope and saved.field_provenance == built.field_provenance

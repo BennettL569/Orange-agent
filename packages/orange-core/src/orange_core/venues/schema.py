@@ -30,6 +30,7 @@ from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from orange_core.shared_types import Confidence, Dimension
 from orange_core.venues.errors import InvalidTier
@@ -76,7 +77,8 @@ __all__ = [
 
 #: Format version of venue profile files (plan §5.19). A file written for a newer format is refused
 #: ("upgrade Orange") instead of being half-read; the JSON Schema is ``schemas/venues/profile.schema.json``.
-VENUE_PROFILE_SCHEMA_VERSION = 1
+#: 2 added "my own statement" as a source and acceptance rates without one; built-in files stay at 1.
+VENUE_PROFILE_SCHEMA_VERSION = 2
 
 CONFERENCE_EXPIRY_MONTHS = 12
 JOURNAL_EXPIRY_MONTHS = 24
@@ -401,17 +403,18 @@ class EvidenceBar(_Model):
 
 
 class AcceptanceRate(_Model):
-    """A published acceptance rate. ``source`` must be a public URL — Orange never invents statistics."""
+    """An acceptance rate. ``source`` is a public URL — Orange never invents statistics; only a user's own
+    profile may leave it out (their own statement, or unconfirmed)."""
 
     value: float = Field(ge=0, le=1)
-    source: str
+    source: str | None = None
     year: int | None = None
     submitted: int | None = Field(default=None, ge=0)
     accepted: int | None = Field(default=None, ge=0)
 
     @field_validator("source")
     @classmethod
-    def _src(cls, v: str) -> str:
+    def _src(cls, v: str | None) -> str | None:
         _check_url(v)
         return v
 
@@ -460,16 +463,28 @@ class ProfileWarning(_Model):
 
 
 class Provenance(_Model):
-    source_url: str
+    """Where a value comes from: a page (``source_url``) or the user's own statement, and the date checked."""
+
+    source_url: str | None = None
+    own_statement: bool = False
+    """The user states it; there is no page."""
     retrieved_at: date
     verified_by: str | None = None  # person / process that checked the value
     expires_at: date | None = None
 
     @field_validator("source_url")
     @classmethod
-    def _source_url(cls, v: str) -> str:
+    def _source_url(cls, v: str | None) -> str | None:
         _check_url(v)
         return v
+
+    @model_validator(mode="after")
+    def _one_source(self) -> Provenance:
+        if (self.source_url is None) != self.own_statement:
+            raise PydanticCustomError(
+                "source_choice", "give exactly one of source_url and own_statement: true"
+            )
+        return self
 
 
 class VenueProfile(_Model):
@@ -596,39 +611,45 @@ class VenueProfile(_Model):
     def _rules(self) -> VenueProfile:
         prefix = self.id.split("/", 1)[0]
         if prefix != self.kind.value:
-            raise ValueError(f"id prefix {prefix!r} does not match kind {self.kind.value!r}")
+            raise PydanticCustomError(
+                "id_kind_mismatch", f"id prefix {prefix!r} does not match kind {self.kind.value!r}"
+            )
         normalized: dict[str, SystemRank] = {}
         for raw_id, rank in self.systems.items():
             system_id = canonical_system_id(raw_id) if canonical_system_id(raw_id) in SYSTEMS else raw_id
             if system_id in normalized:
-                raise ValueError(f"system {system_id!r} is listed twice")
+                raise PydanticCustomError("system_twice", f"system {system_id!r} is listed twice")
             if system_id in SYSTEMS:
                 try:
                     tier = normalize_tier(system_id, rank.tier)
                 except InvalidTier as exc:
-                    raise ValueError(exc.message) from None
+                    raise PydanticCustomError("invalid_tier", exc.message.replace("{", "{{")) from None
                 rank = rank.model_copy(update={"tier": tier})
             elif not re.match(r"^[a-z][a-z0-9_]*$", system_id):
-                raise ValueError(f"invalid system id {system_id!r}")
+                raise PydanticCustomError("invalid_system_id", "invalid system id")
             normalized[system_id] = rank
         self.systems = normalized
         if self.kind == ProfileKind.TIER and self.disclaimer is None:
-            raise ValueError("tier profiles must carry a disclaimer (Orange-authored empirical profile)")
+            raise PydanticCustomError(
+                "disclaimer_missing",
+                "tier profiles must carry a disclaimer (Orange-authored empirical profile)",
+            )
         if self.low_confidence_only and self.default_confidence != Confidence.LOW:
-            raise ValueError(
+            raise PydanticCustomError(
+                "low_confidence_required",
                 "non-CS profiles and Chinese-language journals must use default_confidence: low "
-                "(no public review data to calibrate against)"
+                "(no public review data to calibrate against)",
             )
         total = sum(c.weight for c in self.review_criteria)
         if self.review_criteria and total <= 0:  # pragma: no cover - weight > 0 enforced per item
             raise ValueError("review criteria weights must be positive")
         ids = [c.id for c in self.review_criteria]
         if len(set(ids)) != len(ids):
-            raise ValueError("review criteria ids must be unique")
+            raise PydanticCustomError("criteria_ids_twice", "review criteria ids must be unique")
         for key in self.field_provenance:
             top = key.split(".", 1)[0]
             if top not in type(self).model_fields:
-                raise ValueError(f"field_provenance refers to unknown field {key!r}")
+                raise PydanticCustomError("provenance_unknown_field", "field_provenance refers to an unknown field")
         return self
 
     # --- helpers -------------------------------------------------------------------------------

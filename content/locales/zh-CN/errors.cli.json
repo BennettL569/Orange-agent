@@ -69,5 +69,11 @@
   "errors.cli.self.not_installable": "版本 {version} 没有安装文件（SHA256SUMS 和 install.sh），Orange 无法自行安装它。请手动安装：{command}",
   "errors.cli.provider.price_invalid": "请同时填写 --input 和 --output，价格须为非负有限数。如要清除价格，请单独用 --clear。",
   "errors.cli.provider.multiplier_invalid": "价格倍率必须在 0 到 1000 之间。",
-  "errors.cli.provider.edit_empty": "请指定要修改的设置。可运行 orange provider edit --help 查看选项。"
+  "errors.cli.provider.edit_empty": "请指定要修改的设置。可运行 orange provider edit --help 查看选项。",
+  "errors.cli.venue.builtin": "{id} 是内置画像，不能修改：请复制一份，或用相同 id 加 --replace 新建你自己的画像。",
+  "errors.cli.venue.profile.not_a_file_name": "这里只给文件名，不要带路径：{file}",
+  "errors.cli.venue.profile.no_file": "没有画像文件 {file}。",
+  "errors.cli.venue.profile.yes_required": "使用 --json 时请加 --yes。",
+  "errors.cli.venue.profile.exists": "{path} 已存在，不会覆盖。",
+  "errors.cli.venue.profile.unreadable": "无法使用文件 {path}（不存在、不是 UTF-8 或过大）。"
 }

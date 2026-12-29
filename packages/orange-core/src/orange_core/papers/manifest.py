@@ -76,6 +76,10 @@ class PackVenue(_Model):
     outdated: list[str] = Field(default_factory=list)
     """Profile fields past their expiry date on the day of ``created_at`` (sorted); they make
     ``venue/requirements.md`` say so and add the ``venue_data_outdated`` warning."""
+    layer: Literal["builtin", "user", "workspace"] = "builtin"
+    """``user`` / ``workspace``: the user's own profile."""
+    unconfirmed: list[str] = Field(default_factory=list)
+    """Fields of an own profile that no source confirms."""
 
 
 class PackSkill(_Model):

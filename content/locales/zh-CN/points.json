@@ -371,5 +371,8 @@
   "points.view.revision_meta": "模型：`{model}` · {date} UTC",
   "points.view.revision_item": "第 {index, number} 次修订（{date} UTC，`{model}`）",
   "points.view.revision_change": "- **评审意见：**{objection} — **回应：**{response}",
-  "points.view.label.earlier_hypothesis": "修订前的假设"
+  "points.view.label.earlier_hypothesis": "修订前的假设",
+  "points.reason.verdict_outdated_profile": "这些判断做出之后，期刊/会议画像改过了。",
+  "points.view.outdated_profile": "之后画像已改动",
+  "points.view.verdict_outdated_profile": "这条判断做出之后画像改过了。依赖它之前请重新评估该目标。"
 }

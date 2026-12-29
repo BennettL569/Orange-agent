@@ -280,7 +280,13 @@ def _venues(r: _T, point: ResearchPoint, venue_id: str | None) -> list[str]:
         )
         out.append("")
         if v.target_id in point.outdated_verdicts:
-            out += [f"> {r('points.view.verdict_outdated')}", ""]
+            why = "_profile" if point.outdated_reasons.get(v.target_id) == "profile_changed" else ""
+            out += [f"> {r(f'points.view.verdict_outdated{why}')}", ""]
+        from orange_core.venues.record_text import profile_line
+
+        own_line = profile_line(v, r.locale)
+        if own_line:
+            out += [f"_{_cell(own_line)}_", ""]
         if v.gaps:
             out.append(r("points.view.label_line", label=r("points.view.label.gaps")))
             out += [f"- {_cell(g)}" for g in v.gaps]
@@ -568,7 +574,14 @@ def _flag(r: _T, value: bool | None) -> str:
     return r("points.view.yes") if value else r("points.view.no")
 
 
-def render_venue(profile: VenueProfile, *, locale: str, outdated: Sequence[str]) -> str:
+def render_venue(
+    profile: VenueProfile,
+    *,
+    locale: str,
+    outdated: Sequence[str],
+    own: bool = False,
+    unconfirmed: Sequence[str] = (),
+) -> str:
     """``venue/requirements.md``: what the target asks of a paper (scope, format, AI-use policy)."""
     r = _T(locale)
     out = [f"# {r('papers.venue.title', name=r.text(profile.name))}", ""]
@@ -580,6 +593,11 @@ def render_venue(profile: VenueProfile, *, locale: str, outdated: Sequence[str])
     out.append("")
     if outdated:
         out += [f"> ⚠ {r('papers.venue.outdated', fields=r.sep().join(outdated))}", ""]
+    if own:
+        line = r("venues.pack.own_profile")
+        if unconfirmed:
+            line += " " + r("venues.unconfirmed.fields", fields=r.sep().join(unconfirmed))
+        out += [f"> {_cell(line)}", ""]
 
     out += [f"## {r('papers.venue.heading.scope')}", "", r.text(profile.scope.summary), ""]
     if profile.scope.url:
