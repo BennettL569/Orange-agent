@@ -126,7 +126,7 @@ def test_boxes_rules_and_paragraphs_keep_their_text(tmp_path: Path) -> None:
 def test_column_specifications(tmp_path: Path, spec: str, expected: str) -> None:
     result = flatten(make_prepared(tmp_path, "\\begin{tabular}{" + spec + "}\na & b\\\\\n\\end{tabular}\n"))
     assert "\\begin{tabular}{" + expected + "}" in result.tex
-    assert "a & b" in result.tex
+    assert ("az x & b" if "!{x}" in spec else "a & b") in result.tex  # the text of the specification
 
 
 def test_float_rewrites_captions_and_multicols(tmp_path: Path) -> None:
@@ -642,3 +642,26 @@ def test_fix5_a_long_nested_table_takes_linear_time(tmp_path: Path) -> None:
         flatten(make_prepared(tmp_path / str(n), fix5_tab(fix5_tab(rows * n, "l"), "l") + "\n", language="en"))
         times.append(time.perf_counter() - start)
     assert times[1] < 14 * times[0]
+
+
+def test_fix6_lines_stay_where_cells_are_merged(tmp_path: Path) -> None:
+    body = fix5_tab("a & 1 % note & x\n & 2\\\\\nb & 3\n&\n4\\\\\n", "lr@{.}l") + "\n\\pageref{q}\n"
+    result = flatten(make_prepared(tmp_path, body, language="en"))
+    assert "1.2" in result.tex and "3.4" in result.tex
+    assert [i.line for i in result.issues if i.code == "page_reference"] == [7]
+
+
+def test_fix6_much_inline_code_takes_linear_time(tmp_path: Path) -> None:
+    times = []
+    for n in (250, 2000):
+        prepared = make_prepared(tmp_path / str(n), "Some words \\lstinline|\\quad x| here.\n" * n, language="en")
+        start = time.perf_counter()
+        assert flatten(prepared).tex.count("\\verb") == n
+        times.append(time.perf_counter() - start)
+    assert times[1] < 14 * times[0]
+
+
+def test_fix6_multicolumn_column_text_protects_a_bracket(tmp_path: Path) -> None:
+    body = fix5_tab("\\multicolumn{2}{>{[}c}{Values}\\\\a&b", "ll")
+    result = flatten(make_prepared(tmp_path, body, language="en"))
+    assert "\\multicolumn{2}{c}{{}[Values}" in result.tex

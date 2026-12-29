@@ -378,7 +378,14 @@ _ACCENTS = re.compile(
 # letters written as commands, and the plain letter both sides are compared as (one for one)
 _LETTER_COMMANDS = re.compile(r"(?<!\\)\\(AA|aa|AE|ae|OE|oe|ss|O|o|L|l|i|j)(?![A-Za-z])(?:\{\}|[ \t]*)")
 _LETTERS = str.maketrans("øØłŁıȷßæÆœŒ", "oOlLijsaAoO")
-_FORMATS = re.compile(r"\\(?:textbf|textit|emph|texttt|textsc|textrm|textsf|textsl|textup|textmd|textnormal|underline)(?=\{)")
+_FORMATS = re.compile(
+    r"\\(?:textbf|textit|emph|texttt|textsc|textrm|textsf|textsl|textup|textmd|textnormal|underline|textsubscript|textsuperscript|"
+    r"textcolor(?:\[[^]]*\])?\{[^{}]*\})(?=\{)|"
+    r"(?<=\{)\\(?:bfseries|mdseries|itshape|slshape|scshape|upshape|rmfamily|sffamily|ttfamily|normalfont|bf|it|sl|sc|rm|sf|tt|em)(?![A-Za-z])[ \t]*"
+)
+_GLUE_LENGTH = re.compile(
+    r"[+-]?\s*[\d.]+\s*[a-z]{2}(?![A-Za-z])(?:\s*(?:plus|minus)\s*[\d.]+\s*(?:fil{1,3}|[a-z]{2})(?![A-Za-z]))*"
+)
 # layout commands and how many brace arguments of theirs print nothing
 _LAYOUT_ARGUMENTS = {
     "specialrule": 3,
@@ -460,6 +467,7 @@ def _segments(tex: str) -> list[list[tuple[str, int]]]:
     raw = _join_words("".join(text))
     text = list(raw)
     ops: list[tuple[int, int]] = []
+    headings: list[int] = []  # their closing brace ends a word
     for offset, name in control_words(raw):
         i = skip_space(raw, offset + 1 + len(name))
         if name in ("begin", "end"):
@@ -509,6 +517,14 @@ def _segments(tex: str) -> list[list[tuple[str, int]]]:
                     break
                 end = group[1]
             ops.append((offset, end))
+        elif name in ("section", "subsection", "subsubsection", "paragraph", "subparagraph"):
+            group = read_group(raw, skip_space(raw, i + 1) if raw.startswith("*", i) else i)
+            if group is not None:
+                headings.append(group[1] - 1)
+        elif name in ("kern", "hskip", "vskip"):
+            length = _GLUE_LENGTH.match(raw, i)
+            if length is not None:
+                ops.append((offset, length.end()))
         elif name == "documentclass":
             group = read_group(raw, i)
             if group is not None:
@@ -520,6 +536,8 @@ def _segments(tex: str) -> list[list[tuple[str, int]]]:
     raw = re.sub(r"\\\\(?:\[[^\]]*\])?", lambda m: "|" * len(m.group(0)), raw)
     # ``{\bfseries bold}ly``: braces between two letters do not end the word; ``}{`` ends it only between two arguments of one command
     text, opened, argument = list(raw), [], False
+    for at in headings:
+        text[at] = "&"
     for i, ch in enumerate(raw):
         if ch == "{":
             before = raw[i - 1 : i]

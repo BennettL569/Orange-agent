@@ -1097,26 +1097,41 @@ Orange performs these itself rather than relying on a venue class or hoping pand
   `\item`, a stacked-cell command or horizontal spacing, directly or through another macro) are
   expanded before anything is numbered, and their definitions removed; other macros are left to
   pandoc. Argument substitution and every later rewrite insert a space when joining pieces would
-  otherwise lengthen a control word (`\bf` + `words` must not become `\bfwords`). Local definitions
-  are restored at the end of their innermost brace group, `\begingroup` / `\bgroup` group or
-  environment; `\gdef` and `\xdef` stay global. A `\providecommand` of a LaTeX-kernel name Orange
-  rewrites itself is discarded, while a package name such as `\checkmark` remains expandable.
-  Expansion depth (10), macro-argument nesting (60) and total size are limited. A use that cannot be
-  expanded (recursion, excess depth, a missing argument, a structural `\newenvironment`,
-  `\NewDocumentCommand` or `\def` with delimited parameters) is reported once per macro and place as
-  `macro_not_expanded`. Table rules, spacing and colours hidden in such macros are expanded too. A
-  name the document defines itself (also with `\edef`, `\xdef` or `\let`) keeps its own meaning: the
-  stacked-cell, symbol, spacing and table rewrites leave it to pandoc, and never touch a definition.
-* Before macro expansion, the false branch of `\iffalse … \fi` or `\iffalse … \else … \fi` is
-  removed with comment lines that preserve the line map. Nested TeX conditionals and names declared
-  by `\newif` are counted; `\iff` and `\ifthenelse` are ordinary commands. An unmatched conditional
-  is left unchanged. Thus inactive definitions, tables and captions neither print nor advance a
-  number.
+  otherwise lengthen a control word (`\bf` + `words` must not become `\bfwords`). A definition brought
+  in by an expansion takes effect there without having its own name or body expanded at that point;
+  a structural one is removed, and a new name whose body holds structure becomes expandable. An
+  argument containing a definition is substituted unexpanded and then expanded in the body, so a
+  group in that body limits it. Local definitions are restored at the end of their innermost brace
+  group, `\begingroup` / `\bgroup` group, environment, or table cell. Groups and environments opened
+  or closed by macros count at each use. `\gdef` and `\xdef` stay global; `\global` has the same effect
+  on `\def`, `\edef` and `\let`, but not on `\renewcommand`. The prefixes `\global`, `\long`,
+  `\protected` and `\outer` belong to the definition they precede. A `\providecommand` of a
+  LaTeX-kernel name Orange rewrites itself is discarded, while a package name such as `\checkmark`
+  remains expandable. Expansion depth (10), macro-argument nesting (60) and total size are limited.
+  A use that cannot be expanded (recursion, excess depth, a missing argument, a structural
+  `\newenvironment`, `\NewDocumentCommand` or `\def` with delimited parameters) is reported once per
+  macro and place as `macro_not_expanded`. Table rules, spacing and colours hidden in such macros are
+  expanded too. A name the document defines itself (also with `\edef`, `\xdef` or `\let`) keeps its
+  own meaning: the stacked-cell, symbol, spacing and table rewrites leave it to pandoc, and never
+  touch a definition.
+* Before macro expansion, Orange removes the branch that does not print from `\iftrue`, `\iffalse`
+  and a top-level `\newif` conditional, preserving the line map with comment lines. A switch is false
+  initially and takes the value of its last top-level `\nametrue` / `\namefalse`; the name following
+  `\newif` opens no branch. Nested TeX conditionals are counted; `\iff` and `\ifthenelse` are ordinary
+  commands. A switch assigned in a group or definition, a conditional used in a definition, and an
+  unmatched conditional are left to pandoc. Thus inactive definitions, tables, captions and prose
+  neither print nor advance a number, and hidden text is not reported as missing.
 * `\ov`, `\ovn` and `\orangeraw` use the checked ledger renderings; the disclosure macros use the
   checked disclosure body; `\todo` stays visible in bold. Orange's `[@key]` citations become
   `\citep`. Only cited, citable entries reach `references.json`, with `id = citekey`, no `abstract`,
   `note` or `custom`, and a language inferred from the title when absent (Han → `zh-CN`, kana → `ja`,
   otherwise `en-US`).
+* `\lstinline`, `\mintinline` and `\Verb` become `\verb` with a delimiter absent from the code, before
+  comments are stripped from each input and again after macro expansion. Starred, optional-argument,
+  language, delimited and braced forms are accepted, so `%`, `&`, `\\`, braces and conditional-looking
+  code stay literal in prose, headings, footnotes and cells. Definitions, unsupported environments,
+  document-defined command names and code spanning a line break are left alone. Inline code enabled by
+  `\lstMakeShortInline` or `\MakeShortVerb` is not recognized.
 * `comment` environments and `\captionsetup` are removed: the PDF prints neither.
 * pandoc keeps the label of `\item[…]` in `description` only. In `itemize` and `enumerate` (the
   innermost list decides) the label becomes the first text of the item; a label that is only a bullet
@@ -1127,15 +1142,18 @@ Orange performs these itself rather than relying on a venue class or hoping pand
 * Before table processing, `\tabularnewline` becomes `\\` outside definitions unless the document
   defines that name. In table cells, `\makecell`, `\thead`, `\shortstack`, `\rothead` and `\pbox`
   (including their options) lose their wrapper and each top-level `\\`, `\\*` or `\\[…]` becomes
-  `\newline`; breaks inside nested groups stay untouched. `\multirowcell` and `\multirowthead` become
-  the corresponding `\multirow{n}{*}{…}` with the same line breaks. `\multirow` accepts braced or bare
-  row counts and widths, and `\multicolumn` accepts decorated column specifications: options are
-  discarded, the width becomes `*`, and the specification becomes its first `l`, `c` or `r` (or `l`).
-  Inside a stacked cell or an already nested table, a span command contributes its printed text only.
+  `\newline`; breaks inside their nested groups stay untouched, as TeX itself rejects them there.
+  `\multirowcell` and `\multirowthead` become the corresponding `\multirow{n}{*}{…}` with the same
+  line breaks. `\multirow` accepts braced or bare row counts and widths, and `\multicolumn` accepts
+  decorated column specifications: options are discarded, the width becomes `*`, and the
+  specification becomes its first `l`, `c` or `r` (or `l`). Text printed by that specification is put
+  inside the cell's braces. Inside a stacked cell or an already nested table, a span command
+  contributes its printed text only.
 * After nested tables are flattened, innermost `minipage`, `varwidth`, `center`, `flushleft` and
-  `flushright` environments inside any table become a braced stacked cell. Their `\\` therefore
-  becomes `\newline` instead of ending the outer row; options and widths are discarded, line origins
-  are retained, and leading or trailing whitespace stays outside the braces.
+  `flushright` environments inside any table become a braced stacked cell. Their `\\` becomes
+  `\newline` at every brace depth, including font, colour and text-command groups, instead of ending
+  the outer row; formulas and inner environments stay excluded. Options and widths are discarded,
+  line origins are retained, and leading or trailing whitespace stays outside the braces.
 * A nested one-column `tabular`, `tabular*` or `tabularx` becomes lines in its containing cell. With
   more columns, non-empty cells are joined by spaces and rows by `\newline`, with one
   `nested_table_as_text` warning whose token is the environment name. A leading `*` on a later row is
@@ -1145,21 +1163,48 @@ Orange performs these itself rather than relying on a venue class or hoping pand
   neither repeat the float caption nor count as another table of the float. Removed line breaks become
   comment lines between cells or rows, never directly inside a printed brace group, and retain their
   original source lines.
+* A column-specification parser retains the kind pandoc reads and the text before, after and between
+  columns. Repeats and `\newcolumntype{X}[n]{…}` are expanded, and the type definition is removed
+  without a false `command_skipped`. Spacing, fonts, alignment, colours and rules still produce no
+  text or warning. Printed `>{…}`, `<{…}`, `@{…}` and `!{…}` text goes into each non-empty cell,
+  after leading rules and inside `\multirow` braces; a cell beginning with `[`, `(` or `*` as a result
+  is protected by `{}`. `>{$}c<{$}` produces a formula unless the cell already contains `$`. A
+  `\multicolumn` receives only the text of its own specification. A command outside formulas that is
+  neither a plain-text command nor defined in the document (for example `\collectcell`) is omitted
+  with one `command_skipped` per table, whose token is the full specification text.
+* Where `@{text}` separates two table columns, Orange joins them into one, retaining the left
+  column's alignment and reducing the column list and any `\multicolumn` count over the join. Thus
+  `r@{.}l` prints `3.14`, and `r@{$\pm$}l` prints a formula between the two values. The join is not
+  made where a larger cell starts or ends at that boundary in any row, where either cell is a
+  `\multirow`, or where the text ends in `\quad`; the separator then goes at the end of the left cell.
+  `!{text}` always goes there with a preceding space. If both cells are empty, Word prints nothing,
+  whereas the PDF prints the lone separator (for example `.`). In `array`, separators remain in the
+  formula and columns are not joined. Kept source line breaks follow the joined cell so comments do
+  not turn into printed spaces, and caption rows and longtable part markers are excluded.
 * `\diagbox` and `\backslashbox` become `A \textbackslash{} B` (`\slashbox` uses `/`). `\tnote{a}`
   becomes a superscript; `threeparttable` and `tablenotes` are unwrapped, and a labelled note item
   becomes a paragraph beginning with its superscript mark.
 * Table layout is rewritten before stacked and nested cells. `\addlinespace`, `\specialrule`,
-  spacing-only `\noalign`, `\cdashline`, `\hdashline`, `\morecmidrules`, `\Xhline`, `\Xcline`,
-  `\hhline`, `\arrayrulecolor`, `\doublerulesepcolor`, `\pagebreak` and `\nopagebreak` are removed
-  and counted in `layout_ignored`; `\Xhline`, `\hhline` and a `\noalign` containing `\hrule` become
-  `\hline` so pandoc still finds the head row. A `\noalign` with other content stays. `\cmidrule`
-  (including width and trim) and `\cline` are removed without increasing that count. Width arguments
-  of `\toprule`, `\midrule` and `\bottomrule` are dropped while the rule remains. `\rowcolor`,
-  `\cellcolor` and `\columncolor`, including colour models and overhang arguments, are removed with
-  one `command_skipped` warning per outermost table. A starred row delimiter `\\*` becomes `\\`.
-  After a removed or retained rule or row command, a following printed `[` is protected by `{}` once
-  the command's own options have been consumed, so it cannot become row spacing. This ordering keeps
-  a following `\multicolumn` or `\multirow` in its cell, prevents widths from printing as text, and
+  `\cdashline`, `\hdashline`, `\morecmidrules`, `\Xhline`, `\Xcline`, `\hhline`, `\arrayrulecolor`,
+  `\doublerulesepcolor`, `\pagebreak` and `\nopagebreak` are removed and counted in
+  `layout_ignored`; the dash/gap option after `\cdashline{…}` is consumed too. An empty or blank
+  `\noalign`, or one containing only spacing, `\penalty`, `\break`, `\nobreak`, `\allowbreak`,
+  `\smallbreak` … `\bigbreak` or `\relax`, is removed; `\Xhline`, `\hhline` and a `\noalign`
+  containing `\hrule` become `\hline` so pandoc still finds the head row. A `\noalign` with other
+  content stays and is reported by the ordinary command/coverage checks. `\cmidrule` (including width
+  and trim) and `\cline` are removed without increasing the layout count. Width arguments of
+  `\toprule`, `\midrule` and `\bottomrule` are dropped while the rule remains. `\rowcolor`,
+  `\cellcolor` and `\columncolor`, including colour models, are removed with one `command_skipped`
+  warning per outermost table; only row and column colours have overhang arguments, so a following
+  bracketed cell text is not swallowed.
+* After a removed or retained rule or row command, a following printed `[` or `*` is protected by
+  `{}` once the command's own options have been consumed, so it cannot become row spacing or the star
+  of a row delimiter. The star of `\\*` itself is removed, with `{}` inserted when another `*`
+  follows immediately. Thus stars after `\addlinespace`, `\cmidrule`, a nested row end and
+  `\makecell` line breaks survive. With whitespace after `\\`, as in `\\ ***`, Word and an `amsmath`
+  PDF show all three stars; without `amsmath`, LaTeX consumes the first as the row-delimiter star and
+  prints two. Orange retains its existing behaviour in that case. This ordering also keeps a
+  following `\multicolumn` or `\multirow` in its cell, prevents widths from printing as text, and
   avoids empty rows at a trailing rule.
 * `longtable`: the repeated head (`\endhead` after `\endfirsthead`) and the foot of each page
   (`\endfoot`) are dropped, and the last foot (`\endlastfoot`, or a lone `\endfoot`) is moved to the
@@ -1167,16 +1212,27 @@ Orange performs these itself rather than relying on a venue class or hoping pand
   source-line origins; an optional or starred final row delimiter does not create an empty row.
   Removed environments and table-part markers leave comment lines only, never `{}` groups that could
   open a cell. A dropped repeated row whose printed words do not all occur in the retained longtable
-  gets `text_missing` (at most 200 characters, at its own source line). Real repeats, continuation /
-  next-page rows (including the Chinese forms), and a repeated caption when the retained part has one
-  are not reported.
+  gets `text_missing` (at most 200 characters, at its own source line). Real repeats and a repeated
+  caption when the retained part has one are not reported. A continuation row is omitted silently
+  only when the whole row consists of continuation / carryover mark words and fillers (including the
+  Chinese forms), not merely because it contains a word such as `continued`, `carried` or `续`;
+  substantive notes therefore remain reported.
 * Every non-starred `longtable` takes one table number at its start, even with no caption or only
   `\caption*`; all of its captions and labels use that number. The first caption stays in place and
   every later `\caption` or `\caption*` becomes a centred `\multicolumn` row (without a prefix for the
   star form), because pandoc otherwise keeps only the last caption. The `tables` result count still
   counts captioned tables only. `longtable*` takes no number, as `ltcaption` documents; some LaTeX
   versions (including TeX Live 2026) nevertheless step the PDF counter, so the PDF number for this
-  form depends on the LaTeX version.
+  form depends on the LaTeX version. The automatic prefix is written only once: at the first
+  caption's original location when it is unstarred, or by the extra-row handling of the first
+  unstarred title when a `\caption*` comes first. Later titles use these extra rows, avoiding a
+  doubled `Table 1: Table 1:`.
+* `\captionof{table}{…}` / `\captionof{figure}{…}` becomes `\caption` (a star is kept), and its
+  innermost `minipage`, `varwidth`, `center`, `flushleft` or `flushright` box becomes that kind of
+  float. Inside a float of the same kind only the command changes. A box directly inside a float of
+  the other kind is moved between a close and reopening of that outer float, allowing a table beside
+  a figure. A bare `\captionof` without such a box, and captions of both kinds in one box outside a
+  float, remain unconverted and are reported by the normal command and coverage checks.
 * Outside formulas `\quad` and `\qquad` become U+2003; `\enspace`, `\thinspace`, positive `\hspace`,
   positive `\hskip` and non-empty `\hphantom` become a control space (pandoc otherwise drops them and
   joins words). `\hskip` consumes its complete glue, including any `plus` / `minus` parts, `fil` /
@@ -1188,10 +1244,11 @@ Orange performs these itself rather than relying on a venue class or hoping pand
 * `\noindent`, `\centering`, `\raggedright` and `\raggedleft` before a `{…}` group, `[`, digit, `.`,
   `+` or `-` are followed by `\/`, or pandoc takes the following text for an argument and drops it.
 * Starred/wrapped floats become plain `figure` / `table`; `multicols` and `adjustbox` are unwrapped.
-  Table column specifications keep only `l c r p{…}` (`m` / `b` → `p`, `X` → `l`, `S` / `s` / `D` →
-  `r`, `w` / `W` → their alignment, any other column type → `l` with its arguments removed;
-  decoration removed, repeats expanded). The width argument of `tabular*` and `tabularx` becomes
-  `{0pt}`, which pandoc accepts without trying to print or interpret a length such as `\linewidth`.
+  Column kinds reduce to `l c r p{…}` (`m` / `b` → `p`, `X` → `l`, `S` / `s` / `D` → `r`, `w` / `W`
+  → their alignment, an unknown package type → `l` with its arguments removed); printed column text
+  follows the rules above instead of being discarded as decoration. The width argument of `tabular*`
+  and `tabularx` becomes `{0pt}`, which pandoc accepts without trying to print or interpret a length
+  such as `\linewidth`.
   Rules that pandoc drops are removed (`\cmidrule`,
   `\cline`) and boxes unwrapped (`\resizebox`, `\scalebox`, `\fbox`, `\framebox`, `\makebox`, `\mbox`,
   `\raisebox`, `\rotatebox`): the braces stay, so a font switch stays inside, and outside formulas
@@ -1222,12 +1279,14 @@ Orange performs these itself rather than relying on a venue class or hoping pand
   `page_reference`. The numbers are plain text, not Word fields, and can differ from a venue class
   (for example theorems numbered within sections).
 * `\includegraphics` keeps only width, height, scale and `keepaspectratio` (other options are
-  reported with `figure_option_ignored`) and points to `fig-N`. Argument-free macros defined before
-  the picture are expanded in `width` / `height` for at most three rounds. pandoc ignores a length it
-  cannot read without saying so, so sizes are then normalized: `\columnwidth` and `\hsize` become
-  `\linewidth` in a width, `bp` becomes `pt`, `.5` becomes `0.5`, and `5.` becomes `5`. What remains
-  unreadable (a `\newlength`, computed length, `ex`, or a height relative to the page) is reported the
-  same way. PNG / JPEG bytes come directly from
+  reported with `figure_option_ignored`) and points to `fig-N`. Argument-free macros in force at the
+  picture are expanded in `width` / `height` for at most three rounds: a definition whose group has
+  ended is ignored, `\providecommand` does not replace a known name, and `\let` or a redefinition with
+  parameters removes the earlier simple value. pandoc ignores a length it cannot read without saying
+  so, so sizes are then normalized: `\columnwidth` and `\hsize` become `\linewidth` in a width, `bp`
+  becomes `pt`, `.5` becomes `0.5`, and `5.` becomes `5`. What remains unreadable (a `\newlength`,
+  computed length, `ex`, or a height relative to the page) is reported the same way. PNG / JPEG bytes
+  come directly from
   `Prepared.figure_data`; a PDF's first page is converted at 300 dpi by the first of `pdftocairo`,
   `pdftoppm`, Ghostscript and macOS `sips` (the last gets `figure_low_resolution`). Failure or no
   converter inserts a visible localized placeholder and `figure_not_converted`, naming the figure
