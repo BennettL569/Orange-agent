@@ -387,6 +387,7 @@ _LAYOUT_ARGUMENTS = {
     "cellcolor": 1,
     "columncolor": 1,
     "arrayrulecolor": 1,
+    "rowcolors": 3,
     "color": 1,
 }
 # commands whose arguments are lengths, definitions or numbers that Word shows differently
@@ -517,8 +518,18 @@ def _segments(tex: str) -> list[list[tuple[str, int]]]:
     raw = "".join(text)
     raw = re.sub(r"\\([A-Za-z]+)\*?", lambda m: "|" * len(m.group(0)), raw)
     raw = re.sub(r"\\\\(?:\[[^\]]*\])?", lambda m: "|" * len(m.group(0)), raw)
-    # ``{\bfseries bold}ly``: braces between two letters do not end the word
-    raw = re.sub(r"(?<=[A-Za-z\0])(?:(?!\}\{)[{}\0])+(?=[A-Za-z])", lambda m: "\0" * len(m[0]), raw)
+    # ``{\bfseries bold}ly``: braces between two letters do not end the word; ``}{`` ends it only between two arguments of one command
+    text, opened, argument = list(raw), [], False
+    for i, ch in enumerate(raw):
+        if ch == "{":
+            before = raw[i - 1 : i]
+            opened.append(before in ("|", "]") or (before == "}" and argument))
+            if before == "}" and argument:
+                text[i] = "&"
+        elif ch == "}" and opened:
+            argument = opened.pop()
+    raw = "".join(text)
+    raw = re.sub(r"(?<=[A-Za-z\0])[{}\0]+(?=[A-Za-z])", lambda m: "\0" * len(m[0]), raw)
     out: list[list[tuple[str, int]]] = []
     current: list[tuple[str, int]] = []
     pattern = _TOKEN.pattern.replace("[A-Za-z]+", "[A-Za-z][A-Za-z\0]*") + r"|[|&{}\]]|\n"

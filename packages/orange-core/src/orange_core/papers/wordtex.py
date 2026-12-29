@@ -122,24 +122,62 @@ _STRUCTURE = _REF_COMMANDS | frozenset(
         "toprule",
         "midrule",
         "bottomrule",
+        "cmidrule",
+        "cline",
+        "Xhline",
+        "Xcline",
+        "hhline",
+        "arrayrulecolor",
+        "doublerulesepcolor",
+        "tabularnewline",
+        "multicolumn",
+        "multirow",
+        "multirowcell",
+        "multirowthead",
+        "rothead",
+        "pbox",
+        "diagbox",
+        "backslashbox",
+        "slashbox",
+        "tnote",
     }
 )
 _MAX_MACRO_DEPTH = 10
+_MAX_MACRO_NESTING = 60  # uses of macros in the arguments of macros
+# names the LaTeX kernel defines and Orange rewrites: \providecommand leaves them as they are
+_KERNEL = {
+    "ref", "pageref", "begin", "end", "label", "caption", "item", "section", "subsection", "subsubsection", "paragraph",
+    "subparagraph", "quad", "qquad", "enspace", "hspace", "hskip", "thinspace", "hphantom", "dag", "ddag",
+    "shortstack", "noalign", "cline", "hline", "multicolumn", "tabularnewline",
+}  # fmt: skip
+_CONDITIONALS = frozenset(
+    {
+        "if", "ifcat", "ifnum", "ifdim", "ifodd", "ifvmode", "ifhmode", "ifmmode", "ifinner", "ifvoid", "ifhbox",
+        "ifvbox", "ifx", "ifeof", "iftrue", "iffalse", "ifcase", "ifdefined", "ifcsname", "iffontchar",
+    }
+)  # fmt: skip
 _MAX_MACRO_CHARS = 400_000
 _LABEL_RE = re.compile(r"^[^{}\\%#\s]+$")
 _LISTS = frozenset({"itemize", "itemize*", "enumerate", "enumerate*", "description", "description*"})
 _LONGTABLES = frozenset({"longtable", "longtable*"})
 _TABLES = frozenset({"tabular", "tabular*", "tabularx", "longtable", "longtable*"})
 _NESTED_TABLES = frozenset({"tabular", "tabular*", "tabularx"})
-_STACKED_CELLS = frozenset({"makecell", "thead", "shortstack"})
+_STACKED_CELLS = frozenset({"makecell", "thead", "shortstack", "rothead", "pbox", "multirowcell", "multirowthead"})
+_CELL_BOXES = {"minipage": 1, "varwidth": 1, "center": 0, "flushleft": 0, "flushright": 0}  # brace arguments
 _TABLE_COLOURS = frozenset({"rowcolor", "cellcolor", "columncolor"})
-_TABLE_LAYOUT = frozenset(
-    {"addlinespace", "specialrule", "noalign", "cdashline", "hdashline", "morecmidrules"}
-)
-_NOALIGN_SPACING = re.compile(
+# between rows: brace arguments. Those in _DRAWN draw a whole line: \\hline keeps the head row for pandoc
+_TABLE_LAYOUT = {
+    "addlinespace": 0, "specialrule": 3, "noalign": 1, "cdashline": 1, "hdashline": 0, "morecmidrules": 0,
+    "cmidrule": 1, "cline": 1, "Xcline": 2, "Xhline": 1, "hhline": 1, "arrayrulecolor": 1,
+    "doublerulesepcolor": 1, "pagebreak": 0, "nopagebreak": 0,
+}  # fmt: skip
+_DRAWN = frozenset({"Xhline", "hhline"})
+_PLAIN_RULES = frozenset({"hline", "toprule", "midrule", "bottomrule"})
+_DIMEN = r"[+-]?\s*(?:\d+(?:\.\d*)?|\.\d+)?\s*(?:pt|cm|mm|in|bp|pc|em|ex|mu|sp|fil{1,3}|\\[A-Za-z]+)(?![A-Za-z])"
+_NOALIGN_LAYOUT = re.compile(
     r"(?:\s|\\(?:smallskip|medskip|bigskip|vspace\*?\s*\{[^{}]*\}|"
-    r"vskip\s+[+-]?(?:\d+(?:\.\d*)?|\.\d+)\s*[A-Za-z]+|"
-    r"kern\s+[+-]?(?:\d+(?:\.\d*)?|\.\d+)\s*[A-Za-z]+))+"
+    rf"(?:vskip|kern)\s*{_DIMEN}(?:\s*(?:plus|minus)\s*{_DIMEN})*|"
+    rf"hrule(?![A-Za-z])(?:\s*(?:height|depth|width)\s*{_DIMEN})*))+"
 )
 # an \item label that is only a list mark: Word shows its own
 _BULLETS = frozenset(
@@ -148,16 +186,16 @@ _BULLETS = frozenset(
 )
 _GLUE = frozenset({"quad", "qquad", "enspace", "hspace", "hskip", "thinspace", "hphantom"})
 _HSKIP = re.compile(
-    r"[ \t]*(?P<amount>[+-]?(?:\d+(?:\.\d*)?|\.\d+))[ \t]*"
-    r"(?:pt|cm|mm|in|bp|pc|em|ex|mu)[ \t]*"
+    rf"[ \t]*(?P<amount>{_DIMEN})(?P<stretch>(?:\s*(?:plus|minus)\s*{_DIMEN})*)[ \t]?"
 )
 _TEXT_SYMBOLS = {"checkmark": "✓", "dag": "†", "ddag": "‡"}
 _DING_SYMBOLS = {"51": "✓", "55": "✗"}
 _LONGTABLE_PARTS = frozenset({"endfirsthead", "endhead", "endfoot", "endlastfoot"})
 _RULES = re.compile(
     r"\\(?:hline\b|(?:toprule|midrule|bottomrule)\b(?:\s*\[[^]]*\])?)|"
-    r"\\(?:cline|cmidrule)(?:\([^)]*\))?\{[^{}]*\}"
+    r"\\(?:cline|cmidrule)(?:\[[^]]*\])?(?:\([^)]*\))?\{[^{}]*\}"
 )
+_CONTINUED = re.compile(r"(?i)\b(?:continue[ds]?|carried)\b|\bcont\.|\b(?:next|previous) page\b|续|接[上下]|[下上转接]页")
 _RELATIVE_WIDTH = re.compile(r"(\d+(?:\.\d*)?|\.\d+)?\s*\\(linewidth|textwidth|columnwidth|hsize)")
 _FIXED_LENGTH = re.compile(r"(\d+(?:\.\d*)?|\.\d+)\s*(cm|mm|in|pt|bp|pc|em|px)?")
 _SIZED_ENVS = frozenset({"subfigure", "subfigure*", "subtable", "subtable*", "minipage"})
@@ -241,6 +279,39 @@ def _emptied(text: str) -> str:
     return "{}" if not lines else "{}%\n" + "%\n" * (lines - 1) + "{}"
 
 
+def _gone(text: str, start: int, end: int) -> str:
+    """Stands for source removed between table rows (or anywhere it must not open a group): comment
+    lines keep the line breaks, and no blank line, which would end the paragraph, is left."""
+    after = skip_space(text, end, newlines=False)
+    return "%\n" * text.count("\n", start, end) + ("%" if text[after : after + 1] in ("\n", "\r") else "")
+
+
+def _covered(spans: list[tuple[int, int]], length: int) -> bytearray:
+    out = bytearray(length)
+    for start, end in spans:
+        out[start:end] = b"\1" * (min(end, length) - start)
+    return out
+
+
+def _ends_in_word(text: str, end: int) -> bool:
+    """Whether ``text[:end]`` ends in a control word, which a following letter would lengthen."""
+    i = end
+    while i > 0 and text[i - 1].isascii() and (text[i - 1].isalpha() or text[i - 1] == "@"):
+        i -= 1
+    slashes = i
+    while slashes > 0 and text[slashes - 1] == "\\":
+        slashes -= 1
+    return i < end and (i - slashes) % 2 == 1
+
+
+def _glued(pieces: list[str]) -> str:
+    """The pieces joined as TeX joins tokens: a letter never lengthens a control word before it."""
+    out = ""
+    for piece in pieces:
+        out += " " + piece if (piece[:1].isalpha() or piece[:1] == "@") and _ends_in_word(out, len(out)) else piece
+    return out
+
+
 def _picture_size(key: str, value: str) -> str | None:
     """A ``width`` / ``height`` value as pandoc reads it; ``None`` when it would ignore it."""
     value = value.strip()
@@ -249,7 +320,8 @@ def _picture_size(key: str, value: str) -> str | None:
     fixed = _FIXED_LENGTH.fullmatch(value)
     if fixed is not None:
         unit = fixed[2] or ""
-        return fixed[1] + ("pt" if unit == "bp" else unit)  # a quarter of a per cent apart
+        number = fixed[1].removesuffix(".")
+        return ("0" + number if number.startswith(".") else number) + ("pt" if unit == "bp" else unit)  # a quarter of a per cent apart
     relative = _RELATIVE_WIDTH.fullmatch(value) if key == "width" else None
     if relative is None:
         return None
@@ -280,6 +352,11 @@ def _apply(
                 old = line_map[index + 1 : index + 1 + before]
                 last = old[-1] if old else line_map[min(index, len(line_map) - 1)]
                 line_map[index + 1 : index + 1 + before] = old[:after] + [last] * (after - len(old))
+        following = text[end : end + 1]
+        if (replacement[:1] or following).isalpha() and _ends_in_word(text, start):
+            replacement = " " + replacement
+        if following.isalpha() and _ends_in_word(replacement, len(replacement)):
+            replacement += " "
         text = text[:start] + replacement + text[end:]
     return text
 
@@ -665,13 +742,49 @@ def _clean_columns(spec: str) -> str:
     return "".join(out)
 
 
+def _column_count(spec: str) -> int:
+    return sum(ch in "lcrp" for ch in re.sub(r"\{[^{}]*\}", "", _clean_columns(spec)))
+
+
+def _span_text(text: str, i: int, name: str) -> tuple[str, int] | None:
+    """``(number of cells, opening brace of the printed text)`` of a ``\\multicolumn`` / ``\\multirow``."""
+
+    def argument(i: int) -> tuple[str, int] | None:
+        i = skip_space(text, i)
+        group = read_group(text, i)
+        return group if group is not None else (text[i], i + 1) if text[i : i + 1] in tuple("*=0123456789") else None
+
+    def options(i: int) -> int:
+        while (found := _optional(text, i)) is not None:
+            i = found[1]
+        return i
+
+    multirow = name == "multirow"
+    count = argument(options(i) if multirow else i)
+    second = None if count is None else argument(options(count[1]) if multirow else count[1])
+    if count is None or second is None:
+        return None
+    opening = skip_space(text, options(second[1]) if multirow else second[1])
+    return (count[0].strip(), opening) if read_group(text, opening) is not None else None
+
+
+def _unspanned(text: str) -> str:
+    """Text for one cell: a ``\\multicolumn`` / ``\\multirow`` in it is only its words."""
+    ops = []
+    for offset, name in _commands(text, frozenset({"multicolumn", "multirow"})):
+        found = _span_text(text, offset + 1 + len(name), name)
+        if found is not None:
+            ops.append((offset, found[1], "%\n" * text.count("\n", offset, found[1])))
+    return _apply(text, ops)
+
+
 def _stacked_lines(text: str) -> str:
     code = code_view(text)
-    math = _math_spans(text)
+    math = _covered(_math_spans(text), len(text))
     ops: list[tuple[int, int, str]] = []
     braces = environments = i = 0
     while i < len(code):
-        if code.startswith("\\\\", i) and not braces and not environments and not any(a <= i < b for a, b in math):
+        if code.startswith("\\\\", i) and not braces and not environments and not math[i]:
             end = i + 2
             if code.startswith("*", end):
                 end += 1
@@ -701,54 +814,75 @@ def _stacked_lines(text: str) -> str:
     return _apply(text, ops)
 
 
-def _nested_rows(body: str) -> list[list[str]]:
-    body = _RULES.sub("", body)
+def _nested_rows(body: str, defined: frozenset[str] = frozenset()) -> list[list[tuple[int, int]]]:
+    """The rows of a nested table as ``(start, end)`` of their cells that print something."""
     code = code_view(body)
-    math = _math_spans(body)
-    rows: list[list[str]] = []
-    row: list[str] = []
+    printed = strip_comments(body)
+    math = _covered(_math_spans(body), len(body))
+    rows: list[list[tuple[int, int]]] = [[]]
     start = braces = environments = i = 0
+
+    def cell(start: int, end: int) -> None:
+        start = skip_space(printed, start)
+        while (rule := _RULES.match(code, start)) is not None and rule[0][1:].split("[")[0].strip() not in defined:
+            start = skip_space(printed, rule.end())
+        end = start + len(printed[start:end].rstrip())
+        if start < end:
+            rows[-1].append((start, end))
+
     while i < len(code):
-        top = not braces and not environments and not any(a <= i < b for a, b in math)
-        if top and (code.startswith("\\\\", i) or code[i] == "&"):
-            row.append(body[start:i].strip())
-            if code[i] == "&":
-                i += 1
-            else:
-                i += 2
-                if code.startswith("*", i):
-                    i += 1
-                optional = read_group(code, i, "[") if i < len(code) and code[i] == "[" else None
-                if optional is not None:
-                    i = optional[1]
-                rows.append(row)
-                row = []
+        top = not braces and not environments and not math[i]
+        if top and code[i] == "&":
+            cell(start, i)
+            i += 1
             start = i
             continue
+        if top and code.startswith("\\\\", i):
+            cell(start, i)
+            i += 3 if code.startswith("*", i + 2) else 2
+            optional = read_group(code, i, "[")
+            i = i if optional is None else optional[1]
+            start = i
+            rows.append([])
+            continue
         if code[i] == "\\":
-            found = re.match(r"\\(begin|end)(?![A-Za-z])", code[i:])
-            if found is not None:
-                group = read_group(code, skip_space(code, i + found.end()))
-                if group is not None:
-                    environments += 1 if found[1] == "begin" else -1
-                    environments = max(0, environments)
-                    i = group[1]
-                    continue
+            found = re.compile(r"\\(begin|end)(?![A-Za-z])").match(code, i)
+            group = None if found is None else read_group(code, skip_space(code, found.end()))
+            if found is not None and group is not None:
+                environments = max(0, environments + (1 if found[1] == "begin" else -1))
+                i = group[1]
+                continue
             i += 2
             continue
-        braces += {"{": 1, "}": -1}.get(code[i], 0)
-        braces = max(0, braces)
+        braces = max(0, braces + {"{": 1, "}": -1}.get(code[i], 0))
         i += 1
-    row.append(body[start:].strip())
-    rows.append(row)
-    return [row for row in rows if any(row)]
+    cell(start, len(body))
+    return [row for row in rows if row]
+
+
+def _nested_text(text: str, start: int, body_start: int, body_end: int, end: int, defined: frozenset[str]) -> str:
+    """The nested table ``text[start:end]`` as the lines of one cell, every line break where it was."""
+    out = ""
+    done = start  # line breaks up to here are written
+    for n, row in enumerate(_nested_rows(text[body_start:body_end], defined)):
+        for m, (a, b) in enumerate(row):
+            a, b = a + body_start, b + body_start
+            breaks = "%\n" * text.count("\n", done, a)
+            words = _unspanned(re.sub(r"\n[ \t\r]*(?=\n)", "\n%", text[a:b]))
+            if m:
+                out += " " + breaks + words
+            elif n:
+                out += "\\newline " + breaks + ("{*}" + words[1:] if words.startswith("*") else words)
+            else:
+                out += breaks + "{" + words
+            done = b
+    tail = _gone(text, done, end) if "\n" in text[done:end] else ""
+    return out + "}" + tail if out else "{}" + tail
 
 
 def _same_line_count(original: str, replacement: str) -> str:
     missing = original.count("\n") - replacement.count("\n")
-    if missing <= 0:
-        return replacement
-    return replacement[:-1] + "%\n" * missing + replacement[-1]
+    return replacement + "%\n" * missing if missing > 0 else replacement
 
 
 class _Rewrite:
@@ -790,19 +924,34 @@ class _Rewrite:
     def macros(self) -> None:
         """Expand user macros that hide structure (environments, labels, references, floats)."""
         definitions = _definitions(self.text)
+        kept = [d for d in definitions if d.command == "providecommand" and d.name in _KERNEL]
+        if kept:
+            self.apply([(d.start, d.end, _gone(self.text, d.start, d.end)) for d in kept])
+            definitions = _definitions(self.text)
         structural = _structural_names(definitions)
         if not structural:
             return
         code = code_view(self.text)
+        scopes = self._scopes(code, definitions)
+        reported: set[tuple[int, str]] = set()
+
+        def lost(place: int, token: str) -> None:
+            if (place, token) not in reported:
+                reported.add((place, token))
+                self.issue(place, "macro_not_expanded", token=token)
+
+        undo: list[tuple[int, str, _Macro | None, bool]] = []  # (end of the group, name, before it)
         known: dict[str, _Macro] = {}
         other: set[str] = set()  # defined in a form Orange does not expand
         budget = [_MAX_MACRO_CHARS]
         ops: list[tuple[int, int, str]] = []
 
-        def expanded(text: str, stack: tuple[str, ...], at: int) -> str:
-            return _apply(text, expand(text, code_view(text), stack, at))
+        def expanded(text: str, stack: tuple[str, ...], at: int, level: int) -> str:
+            return _apply(text, expand(text, code_view(text), stack, at, level))
 
-        def expand(text: str, view: str, stack: tuple[str, ...], at: int | None) -> list[tuple[int, int, str]]:
+        def expand(
+            text: str, view: str, stack: tuple[str, ...], at: int | None, level: int = 0
+        ) -> list[tuple[int, int, str]]:
             found: list[tuple[int, int, str]] = []
             done = 0
             for offset, name in control_words(view, at_letter=True):
@@ -810,19 +959,21 @@ class _Rewrite:
                     continue
                 if at is None:
                     while definitions_left and definitions_left[0].start <= offset:
+                        leave(definitions_left[0].start)
                         define(definitions_left.pop(0))
+                    leave(offset)
                     if any(d.start <= offset < d.end for d in definitions):
                         continue
                 place = offset if at is None else at
                 if name == "begin" and at is None:
                     env = read_group(view, skip_space(view, offset + 6))
                     if env is not None and env[0].strip() in other:
-                        self.issue(place, "macro_not_expanded", token=env[0].strip())
+                        lost(place, env[0].strip())
                     continue
                 macro = known.get(name)
                 if macro is None:
                     if name in other:
-                        self.issue(place, "macro_not_expanded", token="\\" + name)
+                        lost(place, "\\" + name)
                     continue
                 i = offset + 1 + len(name)
                 args: list[str] = []
@@ -848,27 +999,42 @@ class _Rewrite:
                 shown = None
                 recursive = name in stack or len(stack) >= _MAX_MACRO_DEPTH
                 if len(args) == macro.args and not recursive and budget[0] > 0:
-                    args = [expanded(arg, stack, place) for arg in args]
+                    if level < _MAX_MACRO_NESTING:
+                        args = [expanded(arg, stack, place, level + 1) for arg in args]
+                    else:
+                        lost(place, "\\" + name)
                     body = re.sub(r"\n[ \t\r]*\n\s*", r"\\par ", macro.body).replace("\n", " ")
-                    body = re.sub(
-                        r"##|#([1-9])",
-                        lambda m, args=args: "#" if m[1] is None else args[int(m[1]) - 1] if int(m[1]) <= len(args) else "",
-                        body,
-                    )
+                    pieces = re.split(r"(##|#[1-9])", body)
+                    for n in range(1, len(pieces), 2):
+                        number = pieces[n][1:]
+                        pieces[n] = "#" if number == "#" else args[int(number) - 1] if int(number) <= len(args) else ""
+                    body = _glued(pieces)
                     budget[0] -= len(body) + 1
                     if budget[0] >= 0:
-                        shown = expanded(body, (*stack, name), place)
+                        shown = expanded(body, (*stack, name), place, level)
                         if re.search(r"\\[A-Za-z@]+$", shown) and text[i : i + 1].isalpha():
                             shown += " "
                 if shown is None:
-                    self.issue(place, "macro_not_expanded", token="\\" + name)
+                    lost(place, "\\" + name)
                     shown, i = "\\texttt{\\textbackslash{}" + name + "}", offset + 1 + len(name)
                 found.append((offset, i, shown))
                 done = i
             return found
 
+        def leave(offset: int) -> None:
+            while undo and undo[-1][0] <= offset:
+                _, name, macro, unknown = undo.pop()
+                known.pop(name, None)
+                other.discard(name)
+                if macro is not None:
+                    known[name] = macro
+                if unknown:
+                    other.add(name)
+
         def define(definition: _Definition) -> None:
             name = definition.name
+            if scopes.get(definition.start) is not None:
+                undo.append((scopes[definition.start], name, known.get(name), name in other))
             if name not in structural:
                 known.pop(name, None)
                 return
@@ -888,6 +1054,71 @@ class _Rewrite:
         ops += expand(self.text, code, (), None)
         while definitions_left:
             define(definitions_left.pop(0))
+        self.apply(ops)
+
+    def _scopes(self, code: str, definitions: list[_Definition]) -> dict[int, int]:
+        """Where the group or environment around each local definition ends."""
+        out: dict[int, int] = {}
+        opened: list[list[int]] = [[]]
+        tokens = re.compile(r"\\(?:(begingroup|bgroup|begin)|(endgroup|egroup|end))(?![A-Za-z@])|\\.|([{])|([}])", re.S)
+        i = 0
+        for d in [*definitions, None]:
+            stop = len(code) if d is None else d.start
+            while (found := tokens.search(code, i, stop)) is not None:
+                i = found.end()
+                if found[1] or found[3]:
+                    group = read_group(code, skip_space(code, i)) if found[1] == "begin" else None
+                    i = i if group is None else group[1]
+                    opened.append([])
+                    if group is not None and group[0].strip() == "document":
+                        opened.pop()
+                elif found[2] or found[4]:
+                    group = read_group(code, skip_space(code, i)) if found[2] == "end" else None
+                    if len(opened) > 1 and not (group is not None and group[0].strip() == "document"):
+                        for start in opened.pop():
+                            out[start] = found.start()
+                    i = i if group is None else group[1]
+            if d is not None:
+                if d.command not in ("gdef", "xdef") and len(opened) > 1:
+                    opened[-1].append(d.start)
+                i = d.end
+        return out
+
+    def inactive(self) -> None:
+        r"""``\iffalse .. \fi`` (up to its ``\else``): the PDF shows nothing of it, and a definition in it
+        defines nothing."""
+        code = code_view(self.text)
+        words = list(control_words(code, at_letter=True))
+        names = _CONDITIONALS | {
+            m[1] for m in re.finditer(r"\\newif\s*\{?\s*\\(if[A-Za-z@]+)", code)
+        }
+        ops: list[tuple[int, int, str]] = []
+        done = 0
+        for n, (offset, name) in enumerate(words):
+            if name != "iffalse" or offset < done:
+                continue
+            depth = 0
+            alternative = None
+            matched = False
+            for at, word in words[n + 1 :]:
+                if word in names:
+                    depth += 1
+                elif word == "fi":
+                    if depth:
+                        depth -= 1
+                        continue
+                    end = at + 1 + len(word)
+                    first_end = end if alternative is None else alternative
+                    ops.append((offset, first_end, _gone(self.text, offset, first_end)))
+                    if alternative is not None:
+                        ops.append((at, end, _gone(self.text, at, end)))
+                    done = first_end
+                    matched = True
+                    break
+                elif word == "else" and not depth and alternative is None:
+                    alternative = at + 1 + len(word)
+            if not matched:
+                done = len(self.text)
         self.apply(ops)
 
     def values_and_citations(self) -> None:
@@ -928,20 +1159,20 @@ class _Rewrite:
 
     def unprinted(self) -> None:
         """What the PDF does not print: ``comment`` environments and ``\\captionsetup``."""
-        ops = [(e.start, e.end, _emptied(self.text[e.start : e.end])) for e in _environments(self.text) if e.name == "comment"]
+        ops = [(e.start, e.end, _gone(self.text, e.start, e.end)) for e in _environments(self.text) if e.name == "comment"]
         for offset, name in self.commands(frozenset({"captionsetup"})):
             i = skip_space(self.text, offset + 1 + len(name))
             optional = read_group(self.text, i, "[")
             group = read_group(self.text, i if optional is None else skip_space(self.text, optional[1]))
             if group is not None:
-                ops.append((offset, group[1], _emptied(self.text[offset : group[1]])))
+                ops.append((offset, group[1], _gone(self.text, offset, group[1])))
         self.apply(ops)
 
     def item_labels(self) -> None:
         """pandoc keeps the label of ``\\item[..]`` in ``description`` only: in the other lists it
         becomes the first text of the item. A list whose items all have a label shows no numbers."""
         envs = _environments(self.text)
-        lists = [e for e in envs if e.name in _LISTS]
+        lists = [e for e in envs if e.name in _LISTS or e.name == "tablenotes"]
         labelled: dict[int, list[bool]] = {}
         ops: list[tuple[int, int, str]] = []
         for offset, name in self.commands(frozenset({"item"})):
@@ -954,6 +1185,10 @@ class _Rewrite:
             end = offset + 1 + len(name)
             i = skip_space(self.text, end)
             group = read_group(self.text, i, "[")
+            if owner.name == "tablenotes":  # not a list to pandoc: a paragraph for each note
+                shown = "" if group is None else "\\textsuperscript{" + group[0] + "} "
+                ops.append((offset, end if group is None else group[1], "\\par " + shown))
+                continue
             labelled.setdefault(owner.start, []).append(group is not None)
             if group is None:
                 continue
@@ -984,6 +1219,8 @@ class _Rewrite:
     def longtable_parts(self) -> None:
         """A ``longtable`` repeats its head and foot on every page; Word gets each once."""
         ops: list[tuple[int, int, str]] = []
+        code = code_view(self.text)
+        moves: list[tuple[int, list[tuple[str | None, int | None]]]] = []  # line, origins of the next ones
         for env in _environments(self.text):
             if env.name not in _LONGTABLES:
                 continue
@@ -996,27 +1233,63 @@ class _Rewrite:
             spec = read_group(self.text, i if optional is None else skip_space(self.text, optional[1]))
             start = env.body_start if spec is None else spec[1]
             names = {name for _, name in marks}
-            moved = ""
+            moved: list[tuple[str, int]] = []  # (text, line)
+            dropped: list[tuple[int, int]] = []
             for at, name in marks:
-                part = self.text[start:at]
                 end = at + 1 + len(name)
                 # the last foot (or the only one) ends the table; a repeated head or foot goes
                 last = name == "endlastfoot" or (name == "endfoot" and "endlastfoot" not in names)
-                if last and _RULES.sub("", part).replace("\\\\", "").strip():
-                    moved += " ".join(part.split()) + " "
-                # a comment where a line would be left empty: a blank line starts a paragraph
-                comment = "%" if self.text.startswith("\n", end) else ""
+                if last:
+                    part = strip_comments(self.text[start:at])
+                    if _RULES.sub("", part).replace("\\\\", "").strip():
+                        first = self.text.count("\n", 0, start)
+                        moved += [(x.strip(), first + n) for n, x in enumerate(part.split("\n")) if x.strip()]
+                elif name == "endfoot" or (name == "endhead" and "endfirsthead" in names):
+                    dropped.append((start, at))
                 if last or name == "endfoot" or (name == "endhead" and "endfirsthead" in names):
                     # comments only: a group here would open a row of its own before a rule
-                    ops.append((start, end, "%\n" * self.text.count("\n", start, end) + comment))
+                    ops.append((start, end, _gone(self.text, start, end)))
                 else:
-                    ops.append((at, end, comment))
+                    ops.append((at, end, _gone(self.text, at, end)))
+                following = skip_space(code, end)
+                if code.startswith("[", following):  # or pandoc reads it as an option of the row end
+                    ops.append((following, following, "{}"))
                 start = end
+            shown = self.text[env.body_start : env.body_end]
+            for a, b in reversed(dropped):
+                shown = shown[: a - env.body_start] + shown[b - env.body_start :]
+            for a, b in dropped:
+                self._report_lost_rows(a, b, shown)
             if moved:
-                rest = _RULES.sub("", self.text[start : env.body_end]).rstrip()
-                row_end = "" if not rest or rest.endswith("\\\\") else "\\\\ "
-                ops.append((env.body_end, env.body_end, row_end + moved))
+                rest = _RULES.sub("", strip_comments(self.text[start : env.body_end])).rstrip()
+                row_end = "" if not rest or re.search(r"\\\\\*?\s*(?:\[[^][]*\])?$", rest) else "\\\\ "
+                if moved[0][0].startswith("["):
+                    moved[0] = ("{}" + moved[0][0], moved[0][1])
+                line = self.text.count("\n", 0, env.body_end) + sum(len(x) + 1 for _, x in moves)
+                moves.append((line, [self.line_map[n] for _, n in moved]))
+                ops.append((env.body_end, env.body_end, row_end + "%\n" + "".join(x + "\n" for x, _ in moved)))
         self.apply(ops)
+        for line, origins in moves:
+            self.line_map[line + 1 : line + 1 + len(origins)] = origins
+
+    def _report_lost_rows(self, start: int, end: int, shown: str) -> None:
+        """A repeated head or foot is not written twice; what stands only in it is reported."""
+
+        def words(text: str) -> list[str]:
+            text = text.replace("\\\\", " ")
+            text = re.sub(r"\\(?:begin|end|label|hypertarget)\s*\{[^{}]*\}", " ", _unspanned(strip_comments(text)))
+            return re.findall(r"[^\W_]+", re.sub(r"\\[A-Za-z@]+\*?", " ", _RULES.sub(" ", text)))
+
+        known = {word.casefold() for word in words(shown)}
+        for row in _nested_rows(self.text[start:end]):
+            a, b = start + row[0][0], start + row[-1][1]
+            text = self.text[a:b]
+            own = words(text)
+            if all(word.casefold() in known for word in own) or _CONTINUED.search(text):
+                continue
+            if "\\caption" in text and "\\caption" in shown:
+                continue  # the short caption of the next pages
+            self.issue(a, "text_missing", detail=" ".join(own)[:200])
 
     def longtable_titles(self) -> None:
         """After numbering: pandoc prints the ``*`` of ``\\caption*`` in a ``longtable`` as its title,
@@ -1057,12 +1330,15 @@ class _Rewrite:
                 length = group[0].replace(" ", "")
                 amount = re.match(r"\+?(\d*\.?\d+)", length)
                 positive = bool(length) and not length.startswith("-") and not (amount and float(amount[1]) == 0)
+                positive = positive or "plus" in length
             elif name == "hskip":
                 found = _HSKIP.match(self.text, end)
                 if found is None:
                     continue
                 end = found.end()
-                positive = float(found["amount"]) > 0
+                amount = re.match(r"\+?\s*(\d*\.?\d*)", found["amount"])
+                positive = not found["amount"].startswith("-") and (amount is None or not amount[1] or float(amount[1]) > 0)
+                positive = positive or "plus" in found["stretch"]
             elif name == "hphantom":
                 group = read_group(self.text, skip_space(self.text, end))
                 if group is None:
@@ -1071,8 +1347,9 @@ class _Rewrite:
                 positive = bool(group[0])
             elif self.text[end : end + 2] == "{}":
                 end += 2
-            while self.text[end : end + 1] in (" ", "\t"):
-                end += 1  # TeX skips them after a command word
+            # TeX skips them after a command word; after an argument they print, and must when nothing else does
+            while (positive or name in ("quad", "qquad", "enspace", "thinspace")) and self.text[end : end + 1] in (" ", "\t"):
+                end += 1
             if not positive:
                 shown = "{}"
             elif name in ("quad", "qquad") and not any(a <= offset < b for a, b in definitions):
@@ -1098,48 +1375,89 @@ class _Rewrite:
                 symbol = _DING_SYMBOLS[group[0].strip()]
             else:
                 symbol = _TEXT_SYMBOLS[name]
+                end = skip_space(self.text, end, newlines=False)  # as TeX does after a command word
             ops.append((offset, end, symbol))
         self.apply(ops)
 
+    def spans(self) -> None:
+        """``\\multirow`` and ``\\multicolumn`` in the one form pandoc reads; one row end only."""
+        definitions, defined_names = _definition_guard(self.text)
+        ops: list[tuple[int, int, str]] = []
+        for offset, name in self.commands(frozenset({"multirow", "multicolumn", "tabularnewline"}) - defined_names):
+            if any(a <= offset < b for a, b in definitions):
+                continue
+            i = offset + 1 + len(name)
+            if name == "tabularnewline":
+                ops.append((offset, i, "\\\\"))
+                continue
+            found = _span_text(self.text, i, name)
+            if found is None:
+                continue
+            count, opening = found
+            second = "*"
+            if name == "multicolumn":
+                spec = read_group(self.text, skip_space(self.text, i))
+                spec = None if spec is None else read_group(self.text, skip_space(self.text, spec[1]))
+                second = next((ch for ch in _clean_columns(spec[0] if spec else "l") if ch in "lcr"), "l")
+            pad = "%\n" * self.text.count("\n", offset, opening)
+            ops.append((offset, opening, "\\" + name + "{" + count + "}{" + second + "}" + pad))
+        self.apply(ops)
+
     def table_cells(self) -> None:
+        names = _STACKED_CELLS | {"diagbox", "backslashbox", "slashbox", "tnote"}
         while True:
             math = _math_spans(self.text)
             definitions, defined_names = _definition_guard(self.text)
             ops: list[tuple[int, int, str]] = []
-            for offset, name in self.commands(_STACKED_CELLS):
-                if name in defined_names or any(a <= offset < b for a, b in math + definitions):
+            for offset, name in self.commands(names - defined_names):
+                if any(a <= offset < b for a, b in math + definitions):
                     continue
                 i = skip_space(self.text, offset + 1 + len(name))
                 if self.text.startswith("*", i):
                     i = skip_space(self.text, i + 1)
-                optional = _optional(self.text, i)
-                if optional is not None:
-                    i = skip_space(self.text, optional[1])
-                group = read_group(self.text, i)
-                if group is not None:
-                    ops.append((offset, group[1], "{" + _stacked_lines(group[0]) + "}"))
+                rows = None
+                if name.startswith("multirow"):
+                    rows = read_group(self.text, i)
+                    i = i if rows is None else rows[1]
+                while (optional := _optional(self.text, i)) is not None:
+                    i = optional[1]
+                if name == "pbox":  # the width
+                    group = read_group(self.text, skip_space(self.text, i))
+                    i = i if group is None else group[1]
+                group = read_group(self.text, skip_space(self.text, i))
+                if group is None:
+                    continue
+                end = group[1]
+                if name == "tnote":
+                    shown = "\\textsuperscript{" + group[0] + "}"
+                elif name.endswith("box") and name != "pbox":
+                    parts = [group[0]]
+                    while (group := read_group(self.text, end)) is not None and len(parts) < 3:
+                        parts.append(group[0])
+                        end = group[1]
+                    shown = "{" + (" / " if name == "slashbox" else " \\textbackslash{} ").join(parts) + "}"
+                else:
+                    shown = "{" + _stacked_lines(_unspanned(group[0])) + "}"
+                    if name.startswith("multirow"):
+                        shown = "\\multirow{" + (rows[0] if rows else "1") + "}{*}" + shown
+                ops.append((offset, end, _same_line_count(self.text[offset:end], shown)))
             if not ops:
                 break
             self.apply(ops)
 
         while True:
             envs = _environments(self.text)
+            _, defined_names = _definition_guard(self.text)
+            outside = [e for e in envs if e.name in _TABLES]
             nested = [
-                env
-                for env in envs
-                if env.name in _NESTED_TABLES
-                and any(
-                    outer.name in _TABLES and outer.start < env.start and env.end <= outer.body_end
-                    for outer in envs
-                )
-            ]
-            innermost = [
-                env
-                for env in nested
-                if not any(other.start < env.start and env.end <= other.end for other in nested)
+                e
+                for e in envs
+                if e.name in _NESTED_TABLES and any(o.start < e.start and e.end <= o.body_end for o in outside)
             ]
             ops = []
-            for env in innermost:
+            for env in nested:
+                if any(env.start < other.start and other.end <= env.end for other in nested):
+                    continue  # the innermost first
                 i = skip_space(self.text, env.body_start)
                 if env.name in ("tabular*", "tabularx"):
                     width = read_group(self.text, i)
@@ -1152,90 +1470,112 @@ class _Rewrite:
                 spec = read_group(self.text, i)
                 if spec is None:
                     continue
-                cleaned = re.sub(r"\{[^{}]*\}", "", _clean_columns(spec[0]))
-                columns = sum(ch in "lcrp" for ch in cleaned)
-                rows = _nested_rows(self.text[spec[1] : env.body_end])
-                lines = [" ".join(row) for row in rows]
-                if columns != 1:
-                    self.issue(env.start, "environment_as_source", token=f"nested {env.name}")
-                original = self.text[env.start : env.end]
-                replacement = "{" + "\\newline ".join(lines) + "}"
-                ops.append((env.start, env.end, _same_line_count(original, replacement)))
+                if _column_count(spec[0]) != 1:
+                    self.issue(env.start, "nested_table_as_text", token=env.name)
+                shown = _nested_text(self.text, env.start, spec[1], env.body_end, env.end, defined_names)
+                ops.append((env.start, env.end, shown))
             if not ops:
                 break
+            self.apply(ops)
+        self.cell_boxes()
+
+    def cell_boxes(self) -> None:
+        """A ``minipage`` or ``center`` in a cell: its ``\\\\`` would end the row of the table."""
+        while True:
+            envs = _environments(self.text)
+            tables = [e for e in envs if e.name in _TABLES]
+            boxes = [
+                e
+                for e in envs
+                if e.name in _CELL_BOXES and any(o.start < e.start and e.end <= o.body_end for o in tables)
+            ]
+            code = code_view(self.text)
+            ops: list[tuple[int, int, str]] = []
+            for env in boxes:
+                if any(env.start < other.start and other.end <= env.end for other in boxes):
+                    continue
+                i = env.body_start
+                if _CELL_BOXES[env.name]:
+                    while (optional := _optional(self.text, i)) is not None:
+                        i = optional[1]
+                    width = read_group(self.text, skip_space(self.text, i))
+                    i = i if width is None else width[1]
+                start = min(skip_space(code, i), env.body_end)
+                end = start + len(code[start : env.body_end].rstrip())
+                words = _stacked_lines(self.text[start:end])
+                shown = (
+                    _gone(self.text, env.start, i)
+                    + self.text[i:start]
+                    + "{"
+                    + words
+                    + "}"
+                    + self.text[end : env.body_end]
+                    + _gone(self.text, env.body_end, env.end)
+                )
+                ops.append((env.start, env.end, shown))
+            if not ops:
+                return
             self.apply(ops)
 
     def table_layout(self) -> None:
         envs = [env for env in _environments(self.text) if env.name in _TABLES]
         math = _math_spans(self.text)
         definitions, defined_names = _definition_guard(self.text)
+        code = code_view(self.text)
         ops: list[tuple[int, int, str]] = []
         colours_reported: set[int] = set()
-        names = _TABLE_LAYOUT | _TABLE_COLOURS | frozenset({"toprule", "midrule", "bottomrule"})
-        for offset, name in self.commands(names):
+        for offset, name in self.commands((frozenset(_TABLE_LAYOUT) | _TABLE_COLOURS | _PLAIN_RULES) - defined_names):
             owners = [env for env in envs if env.body_start <= offset < env.body_end]
-            if name in defined_names or not owners or any(a <= offset < b for a, b in math + definitions):
+            if not owners or any(a <= offset < b for a, b in math + definitions):
                 continue
-            owner = min(owners, key=lambda env: env.body_end - env.body_start)
-            i = skip_space(self.text, offset + 1 + len(name))
-            if name in ("toprule", "midrule", "bottomrule"):
-                optional = _optional(self.text, i)
+            # the outermost: nested tables become text of its cells
+            owner = max(owners, key=lambda env: env.body_end - env.body_start)
+            end = after = offset + 1 + len(name)
+            shown = ""
+            if name in _PLAIN_RULES:
+                optional = None if name == "hline" else _optional(self.text, end)
                 if optional is not None:
-                    ops.append((i, optional[1], ""))
-                continue
-            end = i
-            if name == "addlinespace":
-                optional = _optional(self.text, i)
-                end = optional[1] if optional is not None else i
-            elif name == "specialrule":
-                for _ in range(3):
-                    group = read_group(self.text, skip_space(self.text, end))
+                    after = optional[1]
+                    ops.append((end, after, _gone(self.text, end, after)))
+            else:
+                optional = None if name in ("specialrule", "noalign", "cline", "hhline") else _optional(self.text, end)
+                after = end if optional is None else optional[1]
+                if name == "cmidrule":
+                    trim = read_group(self.text, skip_space(self.text, after), "(")
+                    after = after if trim is None else trim[1]
+                content = ""
+                for _ in range(_TABLE_LAYOUT.get(name, 1)):
+                    group = read_group(self.text, skip_space(self.text, after))
                     if group is None:
-                        end = i
                         break
-                    end = group[1]
-                if end == i:
+                    content, after = group
+                else:
+                    group = ("", after)
+                if group is None or (name == "noalign" and _NOALIGN_LAYOUT.fullmatch(content) is None):
                     continue
-            elif name == "noalign":
-                group = read_group(self.text, i)
-                if group is None or _NOALIGN_SPACING.fullmatch(group[0]) is None:
-                    continue
-                end = group[1]
-            elif name == "cdashline":
-                group = read_group(self.text, i)
-                if group is None:
-                    continue
-                end = group[1]
-            elif name in _TABLE_COLOURS:
-                optional = _optional(self.text, i)
-                if optional is not None:
-                    end = optional[1]
-                group = read_group(self.text, skip_space(self.text, end))
-                if group is None:
-                    continue
-                end = group[1]
-                for _ in range(2):
-                    optional = _optional(self.text, end)
-                    if optional is None:
-                        break
-                    end = optional[1]
-                if owner.start not in colours_reported:
-                    self.issue(offset, "command_skipped", token="\\" + name)
-                    colours_reported.add(owner.start)
-            if name in _TABLE_LAYOUT | _TABLE_COLOURS:
-                ops.append((offset, end, ""))
-                if name in _TABLE_LAYOUT:
+                if name in _TABLE_COLOURS:
+                    for _ in range(2):
+                        optional = _optional(self.text, after)
+                        after = after if optional is None else optional[1]
+                    if owner.start not in colours_reported:
+                        self.issue(offset, "command_skipped", token="\\" + name)
+                        colours_reported.add(owner.start)
+                elif name not in ("cline", "cmidrule"):
                     self.counts["layout_ignored"] += 1
+                if name in _DRAWN or (name == "noalign" and "\\hrule" in content):
+                    shown = "\\hline "
+                ops.append((offset, after, shown + _gone(self.text, offset, after)))
+            following = skip_space(code, after)
+            if code.startswith("[", following):  # pandoc would read it as an option of the row end or rule
+                ops.append((following, following, "{}"))
         for env in envs:
             body = self.text[env.body_start : env.body_end]
-            code = code_view(body)
-            local_math = _math_spans(body)
+            view = code_view(body)
+            local_math = _covered(_math_spans(body), len(body))
             start = 0
-            while (found := code.find("\\\\*", start)) >= 0:
+            while (found := view.find("\\\\*", start)) >= 0:
                 absolute = env.body_start + found
-                if not any(a <= found < b for a, b in local_math) and not any(
-                    a <= absolute < b for a, b in definitions
-                ):
+                if not local_math[found] and not any(a <= absolute < b for a, b in definitions):
                     ops.append((absolute + 2, absolute + 3, ""))
                 start = found + 3
         self.apply(ops)
@@ -1304,8 +1644,8 @@ class _Rewrite:
                 ops.append((opening + 1 + at, opening + 1 + at + width, "}{" if n % 2 == 0 else "}\\text{"))
         for offset, name in self.commands(frozenset({"noindent", "centering", "raggedright", "raggedleft"})):
             i = skip_space(self.text, offset + 1 + len(name))
-            if self.text.startswith("{", i) and not any(a <= offset < b for a, b in math):
-                ops.append((i, i, "\\/"))  # or pandoc takes the group for an argument and drops it
+            if re.compile(r"[{[0-9.+-]").match(self.text, i) and not any(a <= offset < b for a, b in math):
+                ops.append((i, i, "\\/"))  # or pandoc takes the group or number for an argument and drops it
         for offset, name in self.commands(frozenset({"paragraph", "subparagraph"})):
             i = offset + 1 + len(name)
             if i < len(self.text) and self.text[i] != "*":
@@ -1393,6 +1733,10 @@ class _Rewrite:
                     ops.append((env.body_start, after, "{0pt}"))
                 elif width is not None:
                     ops.append((env.body_start, after, ""))
+            if env.name in ("threeparttable", "tablenotes"):
+                optional = _optional(self.text, env.body_start)
+                ops.append((env.start, env.body_start if optional is None else optional[1], ""))
+                ops.append((env.body_end, env.end, "\\par "))
             if env.name in ("multicols", "multicols*", "adjustbox"):
                 i = skip_space(self.text, env.body_start)
                 end = i
@@ -1414,6 +1758,7 @@ class _Rewrite:
     def includegraphics(self) -> None:
         ops: list[tuple[int, int, str]] = []
         allowed = {"width", "height", "scale", "keepaspectratio"}
+        definitions = [d for d in _definitions(self.text) if d.command != "let"]
         for offset, name in self.commands(frozenset({"includegraphics"})):
             i = skip_space(self.text, offset + 1 + len(name))
             if i < len(self.text) and self.text[i] == "*":
@@ -1437,12 +1782,15 @@ class _Rewrite:
             )
             kept: list[str] = []
             ignored: list[str] = []
+            words = {d.name: d.macro.body for d in definitions if not d.macro.args and d.start < offset}
             for option in ",".join(options).split(","):
                 option = option.strip()
                 if not option:
                     continue
                 key, _, value = (part.strip() for part in option.partition("="))
                 if key in ("width", "height"):
+                    for _ in range(3):  # \newcommand{\plotwidth}{0.5\linewidth}
+                        value = re.sub(r"\\([A-Za-z@]+)", lambda m, w=words: w.get(m[1], m[0]), value)
                     size = _picture_size(key, value)
                     (ignored if size is None else kept).append(option if size is None else f"{key}={size}")
                 else:
@@ -1479,16 +1827,38 @@ class _Rewrite:
             if optional is not None and not owner.name.startswith("subtable") and found not in subs:
                 ops.append((i, after, ""))
         by_float: dict[int, list[tuple[str, _Target]]] = {}
-        for _, group_start, group_end, owner in captions:
+        numbers = {"figure": 0, "table": 0}
+        longtables = [e for e in envs if e.name == "longtable"]  # each takes a number, also without a caption
+        numbered: dict[int, str] = {}
+
+        def pass_longtables(offset: int) -> None:
+            while longtables and longtables[0].start < offset:
+                numbers["table"] += 1
+                numbered[longtables.pop(0).start] = str(numbers["table"])
+
+        for offset, group_start, group_end, owner in captions:
+            pass_longtables(offset)
             kind = "figure" if "figure" in owner.name else "table"
-            count_key = "figures" if kind == "figure" else "tables"
-            self.counts[count_key] += 1
-            prefix = t(f"papers.word.caption.{kind}", self.language, n=self.counts[count_key])
-            target = _Target(kind, str(self.counts[count_key]), self.text[group_start + 1 : group_end - 1])
+            title = self.text[group_start + 1 : group_end - 1]
+            repeated = owner.start in by_float and owner.start in numbered
+            if owner.start in numbered:
+                number = numbered[owner.start]
+            else:
+                numbers[kind] += 1
+                number = str(numbers[kind])
+            self.counts["figures" if kind == "figure" else "tables"] += not repeated
+            prefix = t(f"papers.word.caption.{kind}", self.language, n=number)
+            target = _Target(kind, number, title)
             by_float.setdefault(owner.start, []).append((prefix, target))
-            ops.append((group_start + 1, group_start + 1, prefix))
+            if not repeated:
+                ops.append((group_start + 1, group_start + 1, prefix))
             labels = _labels(self.text, group_start, group_end) + _following_label(self.text, group_end)
             self.register(labels, target)
+        pass_longtables(len(self.text))
+        for env in envs:
+            if env.start in numbered and env.start not in by_float:
+                self.register(_labels(self.text, env.body_start, env.body_end), _Target("table", numbered[env.start], ""))
+        ops += self._further_titles(envs, numbered)
         subcounts: dict[int, int] = {}
         for offset, group_start, group_end, owner in subs:
             direct = owner.name in _FLOATS  # \subcaption in a float or in one of its minipages
@@ -1521,6 +1891,31 @@ class _Rewrite:
                 self.register(rest, by_float[env.start][0][1])
         ops += self._split_floats(envs, captions)
         self.apply(ops)
+
+    def _further_titles(self, envs: list[_Env], numbered: dict[int, str]) -> list[tuple[int, int, str]]:
+        """pandoc keeps the last caption of a ``longtable`` only: the first stays, the others become rows."""
+        ops: list[tuple[int, int, str]] = []
+        for env in envs:
+            if env.name not in _LONGTABLES:
+                continue
+            i = skip_space(self.text, env.body_start)
+            optional = read_group(self.text, i, "[")
+            spec = read_group(self.text, i if optional is None else skip_space(self.text, optional[1]))
+            columns = 1 if spec is None else max(1, _column_count(spec[0]))
+            own = _commands(self.text[env.body_start : env.body_end], frozenset({"caption"}))
+            for at, name in own[1:]:
+                at += env.body_start
+                i = skip_space(self.text, at + 1 + len(name))
+                starred = self.text.startswith("*", i)
+                i = skip_space(self.text, i + 1) if starred else i
+                optional = read_group(self.text, i, "[")
+                i = i if optional is None else skip_space(self.text, optional[1])
+                if read_group(self.text, i) is None:
+                    continue
+                number = numbered.get(env.start)
+                prefix = "" if starred or number is None else t("papers.word.caption.table", self.language, n=number)
+                ops.append((at, i + 1, "\\multicolumn{" + str(columns) + "}{c}{" + prefix))
+        return ops
 
     def _split_floats(self, envs: list[_Env], captions: list[tuple[int, int, int, _Env]]) -> list[tuple[int, int, str]]:
         """pandoc keeps one caption per float and repeats it for every table in it: give every further
@@ -2000,12 +2395,14 @@ class _Rewrite:
         self.apply(ops)
 
     def run(self) -> WordSource:
-        self.macros()
         self.unprinted()
+        self.inactive()
+        self.macros()
         self.values_and_citations()
         self.item_labels()
-        self.table_cells()
+        self.spans()
         self.table_layout()
+        self.table_cells()
         self.boxes_and_rules()
         self.columns()
         self.longtable_parts()

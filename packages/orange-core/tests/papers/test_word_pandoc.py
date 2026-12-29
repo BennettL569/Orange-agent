@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from xml.etree import ElementTree
 
 import pytest
+from orange_core.i18n import t
 from orange_core.literature.library import LibraryEntry
 from orange_core.papers import worddoc
 from orange_core.papers.aiuse import Disclosure
@@ -647,7 +648,7 @@ def test_a_longtable_is_numbered_between_the_other_tables(tmp_path: Path) -> Non
     )
     warnings, text, document, _ = exported(tmp_path, body)
     spaced = text.replace("\xa0", " ")
-    for expected in ("Table 1: First", "Table 2: Long", "Table 3: Third", "See Table 3 and Table 2", "Unnumbered title"):
+    for expected in ("Table 1: First", "Table 2: Long", "Table 4: Third", "See Table 4 and Table 2", "Unnumbered title"):
         assert expected in spaced
     assert spaced.count("Name") == 1 and "Carried over" not in spaced
     assert all(word in spaced for word in ("alpha", "gamma", "delta", "epsilon", "zeta"))
@@ -783,9 +784,7 @@ def test_a_two_column_nested_table_is_flattened_and_reported_once(tmp_path: Path
     assert word_grid(table) == [["A BC D"]]
     assert len(word_cells(table)[0][0].findall(f".//{{{W}}}br")) == 1
     assert text.count("Table 1: Main results.") == 1
-    assert [item for item in warned(warnings, "environment_as_source") if item[2] == "nested tabular"] == [
-        ("environment_as_source", None, "nested tabular")
-    ]
+    assert warned(warnings, "nested_table_as_text", "environment_as_source") == [("nested_table_as_text", None, "tabular")]
     assert not warned(warnings, "text_missing", "command_skipped")
 
 
@@ -1043,3 +1042,193 @@ def test_gdef_edef_and_let_definitions_are_not_broken(tmp_path: Path) -> None:
         if expected is not None:
             assert expected in re.sub(r"\s+", " ", text)
         assert not warned(warnings, "pandoc_message")
+
+
+def fix5_tab(rows: str, spec: str = "lll") -> str:
+    return "\\begin{tabular}{" + spec + "}" + rows + "\\end{tabular}"
+
+
+def fix5_flo(rows: str, spec: str = "lll") -> str:
+    return "\\begin{table}\\caption{Cap words}" + fix5_tab(rows, spec) + "\\end{table}"
+
+
+def fix5_lt(rows: str, spec: str = "ll") -> str:
+    return "\\begin{longtable}{" + spec + "}" + rows + "\\end{longtable}"
+
+
+def fix5_cell(inner: str) -> str:
+    return fix5_tab("L&" + inner + "&R\\\\a&b&c")
+
+
+def fix5_cells(document: str) -> list[list[str]]:
+    out = []
+    for table in ElementTree.fromstring(document.encode()).iter(f"{{{W}}}tbl"):
+        for row in word_cells(table):
+            out.append(
+                [
+                    "".join(
+                        "/" if n.tag == f"{{{W}}}br" else n.text or ""
+                        for n in c.iter()
+                        if n.tag.endswith("}t") or n.tag == f"{{{W}}}br"
+                    ).strip()
+                    for c in row
+                ]
+            )
+    return out
+
+
+FIX5_LOST = ("text_missing", "command_skipped", "macro_not_expanded", "math_as_tex")
+FIX5_GROUP = [["Me", "A", "B"], ["Group words"], ["Oz", "e", "f"]]
+
+
+def fix5_group(rule: str) -> str:
+    return fix5_flo("Me & A & B\\\\ " + rule + " \\multicolumn{3}{c}{Group words}\\\\ Oz & e & f\\\\")
+
+
+FIX5_GRIDS = {
+    "glue in a cell": ("\\newcommand{\\cl}[1]{\\textbf{\\bf#1}\\quad}" + fix5_cell("\\cl{words}"), [["L", "words", "R"], ["a", "b", "c"]]),
+    "glue in thead": ("\\newcommand{\\hd}[1]{\\thead{\\bfseries#1}}" + fix5_cell("\\hd{Model}"), [["L", "Model", "R"], ["a", "b", "c"]]),
+    "nested tabularnewline": (fix5_cell(fix5_tab("$x$\\tabularnewline $y$", "l")), [["L", "x/y", "R"], ["a", "b", "c"]]),
+    "makecell tabularnewline": (fix5_cell("\\makecell{left words\\tabularnewline right words}"), [["L", "left words/right words", "R"], ["a", "b", "c"]]),
+    "nested table in a longtable foot": (
+        fix5_lt("Name&Value\\\\\\endhead\n\\bottomrule\n\\multicolumn{2}{l}{\\begin{tabular}{@{}l@{}}\nNote: first words\\\\\nsecond words\n\\end{tabular}}\\\\\n\\endlastfoot\nA&1\\\\\n"),
+        [["Name", "Value"], ["A", "1"], ["Note: first words/second words"]],
+    ),
+    "comment environment in a longtable foot": (
+        fix5_lt("Name&Value\\\\\\endhead\n\\bottomrule\n\\begin{comment}\nhidden\n\\end{comment}\n\\multicolumn{2}{l}{Note words}\\\\\n\\endlastfoot\nA&1\\\\\n"),
+        [["Name", "Value"], ["A", "1"], ["Note words"]],
+    ),
+    "minipage in cells": (
+        fix5_flo("Model & \\begin{minipage}[c]{2cm}\\centering Accuracy\\\\(percent)\\end{minipage} & Cost\\\\ GCN & \\begin{minipage}{2cm}\\centering \\orangeraw{81.5}\\\\(\\orangeraw{0.3})\\end{minipage} & 12\\\\"),
+        [["Model", "Accuracy/(percent)", "Cost"], ["GCN", "81.5/(0.3)", "12"]],
+    ),
+    "minipage outside a float": (fix5_cell("\\begin{minipage}{2cm}F1\\\\up\\end{minipage}"), [["L", "F1/up", "R"], ["a", "b", "c"]]),
+    "center in a cell": (
+        fix5_tab("L & \\begin{center}ab\\\\cd\\end{center} & \\begin{flushright}ef\\\\gh\\end{flushright}\\\\", "lp{2cm}p{2cm}"),
+        [["L", "ab/cd", "ef/gh"]],
+    ),
+    "multicolumn and multirow in a nested table": (
+        fix5_flo("L & " + fix5_tab("\\multirow{2}{*}{Rowhead words}&\\multicolumn{2}{c}{Dataset words}\\\\\\cmidrule[1pt](lr){2-3}&lo&hi\\\\Oz&91&92", "lcc") + "\\\\", "ll"),
+        [["L", "Rowhead words Dataset words/lo hi/Oz 91 92"]],
+    ),
+    "multirow star": (
+        fix5_flo("Kind&Me&Sc\\\\ \\multirow{2}*{Space}&GAT&high\\\\ &Ours&low\\\\ \\multirow[t]{2}*[2pt]{Two}&GAT&high\\\\ &Ours&low\\\\"),
+        [["Kind", "Me", "Sc"], ["Space", "GAT", "high"], ["", "Ours", "low"], ["Two", "GAT", "high"], ["", "Ours", "low"]],
+    ),
+    "multicolumn specification": (
+        fix5_flo("Me&A&B\\\\ \\multicolumn{3}{@{}l}{Gr}\\\\ \\multicolumn{3}{@{}l@{}}{Gs}\\\\ \\multicolumn{3}{>{\\bfseries}l}{Gt}\\\\"),
+        [["Me", "A", "B"], ["Gr"], ["Gs"], ["Gt"]],
+    ),
+    "Xhline": (fix5_group("\\Xhline{1.2pt}"), FIX5_GROUP),
+    "Xcline": (fix5_group("\\Xcline{1-2}{1pt}"), FIX5_GROUP),
+    "hhline": (fix5_group("\\hhline{|=|=|=|}"), FIX5_GROUP),
+    "noalign hrule": (fix5_group("\\noalign{\\hrule height 1pt}"), FIX5_GROUP),
+    "thickhline": ("\\newcommand{\\thickhline}{\\noalign{\\hrule height 1pt}}" + fix5_group("\\thickhline"), FIX5_GROUP),
+    "arrayrulecolor": (fix5_group("\\arrayrulecolor[gray]{0.8}\\hline"), FIX5_GROUP),
+    "pagebreak": (fix5_group("\\pagebreak[2]"), FIX5_GROUP),
+    "cmidrule width": (fix5_group("\\cmidrule[0.5pt](lr){2-3}"), FIX5_GROUP),
+    "Xhline at the end": (fix5_flo("\\Xhline{1.2pt} Me&A&B\\\\ \\Xhline{1.2pt} Oz&e&f\\\\ \\Xhline{1.2pt}"), [["Me", "A", "B"], ["Oz", "e", "f"]]),
+    "noalign before a bracket": (fix5_tab("A&B\\\\\\noalign{\\smallskip}[95\\% CI]&X\\\\C&D", "ll"), [["A", "B"], ["[95% CI]", "X"], ["C", "D"]]),
+    "specialrule before a bracket": (fix5_tab("A&B\\\\\\specialrule{1pt}{2pt}{3pt}[Trial]&X\\\\C&D", "ll"), [["A", "B"], ["[Trial]", "X"], ["C", "D"]]),
+    "midrule width before a bracket": (fix5_tab("A&B\\\\\\midrule[1pt]\n[95\\% CI]&X\\\\C&D", "ll"), [["A", "B"], ["[95% CI]", "X"], ["C", "D"]]),
+    "hline before a bracket": (fix5_tab("A&B\\\\ \\hline [b]&X\\\\C&D", "ll"), [["A", "B"], ["[b]", "X"], ["C", "D"]]),
+    "cmidrule before a bracket": (fix5_tab("A&B\\\\\\cmidrule(lr){1-2}[Trial]&X\\\\C&D", "ll"), [["A", "B"], ["[Trial]", "X"], ["C", "D"]]),
+    "toprule width before a letter": (fix5_tab("\\toprule[1pt]Name&Value\\\\\\midrule[1pt]Base&X\\\\\\bottomrule", "ll"), [["Name", "Value"], ["Base", "X"]]),
+    "stars in a nested table": (fix5_cell("\\begin{tabular}[c]{@{}c@{}}0.12\\\\ ***\\end{tabular}"), [["L", "0.12/***", "R"], ["a", "b", "c"]]),
+    "no empty row before the foot": (fix5_lt("A&B\\\\\\endhead M&N\\\\\\endfoot C&D\\\\[2pt]"), [["A", "B"], ["C", "D"], ["M", "N"]]),
+    "verb in a nested table": (fix5_cell(fix5_tab("Uses \\verb|\\hline| words\\\\two", "l")), [["L", "Uses \\hline words/two", "R"], ["a", "b", "c"]]),
+    "own toprule in a nested table": ("\\renewcommand{\\toprule}{Title}" + fix5_cell(fix5_tab("\\toprule\\\\two", "l")), [["L", "Title/two", "R"], ["a", "b", "c"]]),
+    "rare stacked cells": (
+        fix5_flo("\\rothead{F1\\\\up}&A&B\\\\ \\multirowcell{2}[2pt][l]{F1\\\\up}&A&B\\\\&c&d\\\\ \\pbox[t]{2cm}{F1\\\\up}&g&h\\\\"),
+        [["F1/up", "A", "B"], ["F1/up", "A", "B"], ["", "c", "d"], ["F1/up", "g", "h"]],
+    ),
+    "diagbox": (fix5_flo("\\diagbox[width=2cm]{Rows}{Cols}&A&B\\\\ \\backslashbox{Rr}{Cc}&c&d\\\\"), [["Rows \\ Cols", "A", "B"], ["Rr \\ Cc", "c", "d"]]),
+}
+
+
+@pytest.mark.parametrize("name", FIX5_GRIDS)
+def test_fix5_grid(tmp_path: Path, name: str) -> None:
+    body, expected = FIX5_GRIDS[name]
+    warnings, _, document, _ = exported(tmp_path, body + "\n")
+    assert fix5_cells(document) == expected
+    assert not warned(warnings, *FIX5_LOST, "environment_as_source")
+
+
+FIX5_SEE = "See \\ref{t}."
+FIX5_TEXTS = {
+    "glue in an item": ("\\newcommand{\\rqitem}[1]{\\item\\it#1}\\begin{itemize}\\rqitem{First words}\\end{itemize}", "First words"),
+    "glue before a macro": ("\\newcommand{\\nm}{Orange\\quad tool}{\\bf\\nm} here", "Orange tool here"),
+    "hskip glue": ("Alpha\\hskip 1em plus 2pt minus 1pt Beta. One\\hskip 2pt plus 1fil two.", "Alpha Beta. One two."),
+    "zero space": ("This is\\hspace{0pt} important; word\\hspace{-1pt} next; inter\\hspace{0pt}national.", "This is important; word next; international."),
+    "longtable without caption counts": (fix5_lt("A&B\\\\") + "\n" + fix5_lt("\\caption{Later}\\label{t}\\\\C&D\\\\") + FIX5_SEE, "Table 2: Later", "See 2."),
+    "longtable with caption* counts": (fix5_lt("\\caption*{Note}\\\\A&B\\\\") + "\n" + fix5_lt("\\caption{Later}\\label{t}\\\\C&D\\\\") + FIX5_SEE, "Table 2: Later", "See 2."),
+    "second caption of a longtable": (
+        fix5_lt("\\caption{Main}\\label{m}\\\\A&B\\\\\\caption[]{Extra}\\\\") + "\n" + fix5_lt("\\caption{Next}\\label{t}\\\\C&D\\\\") + "See \\ref{m} and \\ref{t}.",
+        "Table 1: Main", "Table 1: Extra", "Table 2: Next", "See 1 and 2.",
+    ),
+    "local definition": ("\\newcommand{\\answer}{Yes}{\\renewcommand{\\answer}{No\\quad way}\\answer} \\answer.", "No way Yes."),
+    "local definition in an environment": (
+        "\\newcommand{\\answer}{Yes\\quad so}\\begin{center}\\renewcommand{\\answer}{Wrong}\\answer\\end{center}Now \\answer.", "Now Yes so.",
+    ),
+    "inactive definition": ("\\iffalse\\newcommand{\\status}{Estimated\\quad only}\\fi \\providecommand{\\status}{Measured} \\status.", "Measured."),
+    "inactive longtable": ("\\iffalse " + fix5_lt("\\caption{Hidden}\\\\A&B\\\\") + "\\fi " + fix5_lt("\\caption{Shown}\\label{t}\\\\C&D\\\\") + FIX5_SEE, "Table 1: Shown", "See 1."),
+    "structure without a word end": ("The \\textbf{micro}{structure} changed. The {micro}{structure} stays.", "The microstructure changed. The microstructure stays."),
+    "kernel name": ("\\providecommand{\\dag}{\\ding{55}}A\\dag{} B.", "A† B."),
+    "number after centering": ("\\noindent 81.5 words stay.", "81.5 words stay."),
+    "table notes": (
+        "\\begin{table}\\begin{threeparttable}\\caption{Cap words.}" + fix5_tab("Me\\tnote{a}&F1\\\\", "lc")
+        + "\\begin{tablenotes}\\footnotesize\\item[a] Note first.\\end{tablenotes}\\end{threeparttable}\\end{table}",
+        "Mea", "a Note first.",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", FIX5_TEXTS)
+def test_fix5_text(tmp_path: Path, name: str) -> None:
+    body, *expected = FIX5_TEXTS[name]
+    warnings, text, _, _ = exported(tmp_path, body + "\n")
+    spaced = re.sub(r"\s+", " ", text)
+    for words in expected:
+        assert words in spaced, (words, spaced)
+    assert "Hidden" not in spaced and "Estimated" not in spaced
+    assert not warned(warnings, *FIX5_LOST, "reference_unresolved")
+
+
+def test_fix5_relation_arrow_stays_a_relation(tmp_path: Path) -> None:
+    body = "\\newcommand{\\step}[1]{\\quad\\to#1} $x\\step{p}$ \\newcommand{\\intime}[1]{\\quad\\in#1} $x\\intime{t}$\n"
+    _, _, document, _ = exported(tmp_path, body)
+    assert "→" in document and "∈" in document
+    assert "⊤" not in document and "∫" not in document
+
+
+@pytest.mark.parametrize(
+    ("body", "width"),
+    [
+        ("\\newcommand{\\plotwidth}{0.5\\linewidth}\\includegraphics[width=\\plotwidth]{figures/result.png}", 2667000),
+        ("\\newcommand{\\plotwidth}{2cm}\\includegraphics[width=\\plotwidth]{figures/result.png}", 719999),
+        ("\\includegraphics[width=.5in]{figures/result.png}", 457200),
+    ],
+)
+def test_fix5_picture_width(tmp_path: Path, body: str, width: int) -> None:
+    warnings, _, document, _ = exported(tmp_path, body + "\n")
+    assert shape(document)[0] == [str(width)]
+    assert not warned(warnings, "figure_option_ignored")
+
+
+@pytest.mark.parametrize(
+    ("rows", "lost"),
+    [
+        ("Name&Value\\\\\\endhead \\multicolumn{2}{l}{Note words: SE in brackets}\\\\\\endfoot \\bottomrule\\endlastfoot A&1\\\\", "Note words SE in brackets"),
+        ("Name&Value\\\\\\endfirsthead \\caption{Important}\\label{x}\\\\Name&Value\\\\\\endhead A&1\\\\", "Important"),
+    ],
+)
+def test_fix5_what_stands_only_in_a_repeated_part_is_reported(tmp_path: Path, rows: str, lost: str) -> None:
+    warnings, _, _, _ = exported(tmp_path, fix5_lt(rows) + "\n")
+    assert [detail for _, detail, _ in warned(warnings, "text_missing")] == [lost]
+
+
+def test_fix5_a_flattened_nested_table_has_its_own_message(tmp_path: Path) -> None:
+    warnings, _, _, _ = exported(tmp_path, fix5_flo(fix5_tab("A&B\\\\C&D", "cc"), "l") + "\n")
+    assert warned(warnings, "nested_table_as_text", "environment_as_source") == [("nested_table_as_text", None, "tabular")]
+    for language in ("en", "zh-CN"):
+        assert "tabular" in t("papers.word.nested_table_as_text", language, token="tabular")

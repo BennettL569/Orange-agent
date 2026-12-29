@@ -240,6 +240,7 @@
   "papers.word.figure_option_ignored": "Word 导出只保留图片 {token} 的 width、height、scale 和 keepaspectratio 选项；已忽略：{detail}。如果图片需要这些选项，请修改 LaTeX",
   "papers.word.math_as_tex": "Word 无法转换这个公式，因此显示其 LaTeX 源码：{detail}",
   "papers.word.environment_as_source": "Word 无法排版 {detail} 环境，因此显示其标题和 LaTeX 源码",
+  "papers.word.nested_table_as_text": "嵌套表格（{token}）在单元格里显示为文字：各列用空格连接，各行换行；请检查，如果分列很重要，请改成单独的表格",
   "papers.word.command_skipped": "pandoc 跳过了 {token}；请检查 Word 文本，如果内容缺失，请替换这个 LaTeX 命令",
   "papers.word.reference_unresolved": "对 {key} 的引用没有 Orange 能输出的编号，因此显示为 ??；请改用带编号的章节、图、表、公式或定理",
   "papers.word.macro_not_expanded": "{token} 是含有结构的自定义宏或环境，Orange 无法展开；请在 Word 文件中检查此处",

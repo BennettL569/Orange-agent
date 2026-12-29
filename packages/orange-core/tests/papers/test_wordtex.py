@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -483,7 +484,7 @@ def test_longtable_parts_are_printed_once_and_lines_keep_their_numbers(tmp_path:
         assert gone not in result.tex
     assert "\\caption{\\hypertarget{l}{}Table~1: Long}" in result.tex
     assert result.counts["tables"] == 1
-    assert "a & b\n\\\\ \\bottomrule Last & foot\\\\ \\end{longtable}" in result.tex
+    assert "a & b\n\\\\ %\n\\bottomrule\nLast & foot\\\\\n\\end{longtable}" in result.tex
     assert "\n\n" not in result.tex.split("\\begin{longtable}")[1].split("\\end{longtable}")[0]
     line = result.tex[: result.tex.index("See ")].count("\n")
     assert result.line_map[line] == ("papers/W0001/sections/main.tex", body[: body.index("See ")].count("\n") + 1)
@@ -522,7 +523,7 @@ def test_nested_tables_become_cell_text_without_moving_later_lines(tmp_path: Pat
     )
     result = flatten(make_prepared(tmp_path, body))
     assert result.tex.count("\\begin{tabular}") == 1
-    assert "{First\\newline Second" in result.tex
+    assert "{First\\newline %\nSecond}" in result.tex
     assert result.tex.count("\\caption{Table~1: Main}") == 1
     assert result.counts["tables"] == 1
     assert next(issue for issue in result.issues if issue.code == "page_reference").line == 10
@@ -535,8 +536,8 @@ def test_nested_tables_become_cell_text_without_moving_later_lines(tmp_path: Pat
     result = flatten(make_prepared(tmp_path, body))
     assert "{A B\\newline C D}" in result.tex
     assert result.tex.count("\\caption{Table~1: Main}") == 1
-    warning = next(issue for issue in result.issues if issue.code == "environment_as_source")
-    assert warning.token == "nested tabular"
+    warning = next(issue for issue in result.issues if issue.code == "nested_table_as_text")
+    assert warning.token == "tabular"
 
 
 def test_table_layout_commands_are_removed_before_span_cells(tmp_path: Path) -> None:
@@ -604,3 +605,40 @@ def test_raw_definition_parsing_is_strict_and_preserves_names() -> None:
     assert getattr(found["delimited"], "delimited", False)
     assert found["g"].command == "gdef" and found["e"].command == "edef" and found["x"].command == "xdef"
     assert source[found["checkmark"].start : found["checkmark"].end] == "\\let\\checkmark\\relax"
+
+
+def fix5_tab(rows: str, spec: str = "lll") -> str:
+    return "\\begin{tabular}{" + spec + "}" + rows + "\\end{tabular}"
+
+
+def fix5_lt(rows: str, spec: str = "ll") -> str:
+    return "\\begin{longtable}{" + spec + "}" + rows + "\\end{longtable}"
+
+
+@pytest.mark.parametrize(
+    ("body", "lines"),
+    [
+        ("One\n" + fix5_tab("A&B\\\\\n\\addlinespace\nC&\\pageref{q}\\\\\n", "ll"), [4]),
+        (fix5_lt("\nA&B\\\\\n\\endhead\nF&\\pageref{q}\\\\\n\\endfoot\nC&D\\\\\n") + "\n\\pageref{q}", [4, 8]),
+        (fix5_tab("L&\\begin{tabular}{l}\nFoo\\\\\n\\pageref{q}\n\\end{tabular}\\\\\nx&\\pageref{q}", "ll"), [3, 5]),
+    ],
+)
+def test_fix5_lines_in_rewritten_tables(tmp_path: Path, body: str, lines: list[int]) -> None:
+    result = flatten(make_prepared(tmp_path, body + "\n", language="en"))
+    assert sorted(i.line for i in result.issues if i.code == "page_reference") == lines
+
+
+def test_fix5_deep_macro_arguments_are_reported(tmp_path: Path) -> None:
+    body = "\\newcommand{\\pad}[1]{\\hspace{0pt}#1}" + "\\pad{" * 550 + "END" + "}" * 550 + "\n"
+    result = flatten(make_prepared(tmp_path, body, language="en"))
+    assert any(i.code == "macro_not_expanded" for i in result.issues)
+
+
+def test_fix5_a_long_nested_table_takes_linear_time(tmp_path: Path) -> None:
+    rows = "Number of samples contributing to the mean $a+b$\\\\\n"
+    times = []
+    for n in (500, 4000):
+        start = time.perf_counter()
+        flatten(make_prepared(tmp_path / str(n), fix5_tab(fix5_tab(rows * n, "l"), "l") + "\n", language="en"))
+        times.append(time.perf_counter() - start)
+    assert times[1] < 14 * times[0]

@@ -2150,16 +2150,26 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   sub-table captions become "(a) …" paragraphs. A macro Orange cannot expand, including a
   `\newenvironment` around an equation, is listed in the report.
 - **Lists, long tables, sizes.** Your own `\item[…]` labels, such as (a) or RQ1, are written at the
-  start of the item; in a list where only some items have one, Word's numbers can differ from the PDF. A
-  `longtable` gets its head once and a table number like any table. Picture widths relative to the line
-  or column are kept; a size Word cannot take (a computed length, a height relative to the page) is
-  reported.
-- **Table cells and row layout.** Line breaks in `\makecell`, `\thead` and `\shortstack` are kept,
-  including inside `\multirow` and `\multicolumn`. A one-column nested table becomes lines in its cell;
-  a nested table with more columns is flattened into text and listed once in the report. Row spacing
-  and rule widths are layout and are not printed. Row, cell and column colours are not preserved; one
-  warning per table tells you. `\checkmark`, `\dag`, `\ddag`, `\ding{51}` and `\ding{55}` become ✓, †,
-  ‡, ✓ and ✗ outside formulas, while explicit horizontal spaces keep neighbouring words apart.
+  start of the item; in a list where only some items have one, Word's numbers can differ from the PDF.
+  Every non-starred `longtable` takes one number, even without a caption or with only `\caption*`. Its
+  first head and last foot appear once; repeated heads and feet are omitted, and unique words lost with
+  them are reported unless they are continuation or page-carryover text. Further captions become rows
+  instead of replacing the first. Orange does not number `longtable*`; whether the PDF steps its counter
+  depends on the LaTeX version. Picture widths relative to the line or column, fixed sizes, and sizes in
+  argument-free macros defined before the picture are kept. A size Word cannot take (a `\newlength`, a
+  computed length, or a height relative to the page) is reported.
+- **Table cells and row layout.** `\tabularnewline` is treated like `\\`. Line breaks in `\makecell`,
+  `\thead`, `\shortstack`, `\rothead`, `\pbox`, `\multirowcell` and `\multirowthead` are kept, including
+  inside `\multirow` and `\multicolumn`; their common optional forms and decorated column specifications
+  are accepted. `minipage`, `varwidth`, `center`, `flushleft` and `flushright` inside a cell also keep
+  their line breaks without ending the outer row. A one-column nested table becomes lines in its cell;
+  a nested table with more columns is flattened into text and listed once in the report. Row spacing,
+  rule widths, `\Xhline`, `\Xcline`, `\hhline`, rule colours and page-break commands are layout and are
+  not printed; text in brackets or a leading `*` after them is preserved. Row, cell and column colours
+  are not preserved; one warning per table tells you. Diagonal-header boxes show their two labels with
+  a slash, and table-note marks become superscripts. `\checkmark`, `\dag`, `\ddag`, `\ding{51}` and
+  `\ding{55}` become ✓, †, ‡, ✓ and ✗ outside formulas. Explicit horizontal spaces keep neighbouring
+  words apart, including glue with `plus` or `minus`; zero-width spaces do not split a word.
 - **Read the report.** Whatever Word shows differently or not at all is listed with file and line: a
   figure that could not be converted or did not arrive in the file, a formula or an algorithm shown as LaTeX source, a command pandoc
   skipped, a reference shown as `??`, or a passage not found in the Word file. The report is also in

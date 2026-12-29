@@ -240,6 +240,7 @@
   "papers.word.figure_option_ignored": "Word keeps only width, height, scale and keepaspectratio for figure {token}; ignored: {detail}. Change the LaTeX options if the image needs them",
   "papers.word.math_as_tex": "Word could not convert this formula, so its LaTeX source is shown instead: {detail}",
   "papers.word.environment_as_source": "Word cannot typeset the {detail} environment; its caption and LaTeX source are shown instead",
+  "papers.word.nested_table_as_text": "the nested table ({token}) is shown as text in its cell: cells joined by spaces, rows by line breaks; check it, or make it a table of its own if the columns matter",
   "papers.word.command_skipped": "pandoc skipped {token}; check the Word text and replace this LaTeX command if content is missing",
   "papers.word.reference_unresolved": "reference to {key} has no number Orange can print and is shown as ??; use a numbered section, figure, table, equation or theorem",
   "papers.word.macro_not_expanded": "{token} is a user macro or environment with structure Orange could not expand; check this place in the Word file",
