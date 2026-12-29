@@ -180,6 +180,8 @@
   "explore.activity.extracting_text": "Reading the visible text of the PDF",
   "explore.activity.reviewing_methods": "Methods and statistics review (round {round})",
   "explore.activity.reviewing_citations": "Citation review (round {round})",
+  "explore.activity.reviewing_panel": "Review panel of {models, plural, one {# model} other {# models}} (round {round})",
+  "explore.activity.merging_reviews": "Area chair merging the reviews (round {round})",
   "explore.activity.revising_section": "Revising the section {section}",
   "explore.activity.review_reporting": "Writing the self-check report",
   "explore.phase.rescoring": "Re-scoring",

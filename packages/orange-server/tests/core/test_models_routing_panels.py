@@ -146,3 +146,29 @@ def test_panel_for_non_panel_role_refused(api: Any, err: Any) -> None:
         api.put("/api/models/routing", {"scope": "app", "roles": {}, "panels": {"writer": []}}).status_code
         == 200
     )
+
+
+def test_the_review_panel_takes_two_models_of_two_families(api: Any, err: Any) -> None:
+    put = api.put("/api/models/routing", {"scope": "app", "roles": {}, "panels": {"review_panel": [DS, GLM]}})
+    assert put.status_code == 200, put.text
+    roles = {r["role"]: r for r in put.json()["roles"]}
+    panel = roles["review_panel"]
+    assert panel["panel"]["app"] == [DS, GLM] and panel["from_panel"] is True
+    assert panel["panel_rule"] == {"min_size": 2, "min_families": 2}
+    assert roles["judge"]["panel_rule"] == {"min_size": 3, "min_families": 2}
+    assert roles["area_chair"]["panel_rule"] is None and roles["area_chair"]["panel"] is None
+    for members, code, numbers in (
+        ([DS], "models.panel_too_small", {"size": 1, "min_size": 2}),
+        ([DS, "deepseek:deepseek-v4-flash"], "models.panel_single_family", {"family_count": 1, "min_families": 2}),
+    ):
+        error = err(
+            api.put("/api/models/routing", {"scope": "app", "roles": {}, "panels": {"review_panel": members}}), 422, code
+        )
+        details = error["details"] if "details" in error else error["error"]["details"]
+        assert numbers.items() <= details.items(), details
+    refused = err(api.put("/api/models/routing", {"scope": "app", "roles": {"review_panel": DS}}), 422, "models.panel_role")
+    details = refused["details"] if "details" in refused else refused["error"]["details"]
+    assert (details["min_size"], details["min_families"]) == (2, 2)
+    assert details["command"] == "orange model panel review_panel <provider:model> <provider:model>"
+    err(api.put("/api/models/routing", {"scope": "app", "roles": {}, "panels": {"area_chair": [DS, GLM]}}), 422,
+        "models.not_panel")  # fmt: skip

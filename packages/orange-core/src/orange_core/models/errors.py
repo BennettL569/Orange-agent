@@ -93,14 +93,14 @@ class ModelKindMismatch(RoutingError):
 
 
 class PanelRole(ValidationFailed):
-    """A single model or a fallback list was given for a panel role (judge): it is configured with
+    """A single model or a fallback list was given for a panel role (judge, review_panel): it is configured with
     ``[models.panels]`` only (``details``: ``role``)."""
 
     code = "models.panel_role"
 
 
 class NotAPanel(ValidationFailed):
-    """A panel was given for a role that is not a panel role (only the judge is a panel;
+    """A panel was given for a role that is not a panel role (only the judge and the review panel are panels;
     ``details``: ``role``)."""
 
     code = "models.not_panel"

@@ -138,8 +138,8 @@ replays them with no provider and enforces the LLM gates as for a real run.
 
 ## 5. Task-level routing (`models` job parameter)
 
-* Shape (`orange_core.models.routing.TaskModels`): `{role: "provider:model"}`, and for the panel role
-  `judge` a list (or a comma-separated string). `normalize_task_models` accepts only chat roles that
+* Shape (`orange_core.models.routing.TaskModels`): `{role: "provider:model"}`, and for the panel roles
+  `judge` and `review_panel` a list (or a comma-separated string). `normalize_task_models` accepts only chat roles that
   use an LLM, drops empty values, de-duplicates panel members and returns a sorted dict or `None`.
   `TaskModelsParam` is the Pydantic field type used by `ExploreParams`, `VerifyParams`, `ScanParams`,
   `AnalyzeParams`, `WriteParams` and `ReviewParams`.
@@ -169,7 +169,10 @@ replays them with no provider and enforces the LLM gates as for a real run.
   (`pages/settings/RoutingSettings.tsx`) and the CLI (`orange model routing|set|panel|fallbacks`)
   render the warnings as localized notes (`models.pin.resolved` informational, everything else a
   warning; `models.pin.exact` is not shown). An alias warns *after* saving, never before.
-* Panel roles (judge) are edited as a panel, never as a single model: `orange model panel [NAME]
+* Panel roles (`judge`: at least 3 models of 2 families; `review_panel`: at least 2 of 2, used by the
+  self-check's panel, `WRITING.md` part 3) report their limits as `panel_rule: {min_size, min_families}`
+  in `GET /models/routing`, and the editors read them from there.
+* Panel roles are edited as a panel, never as a single model: `orange model panel [NAME]
   MODEL… [--clear] [--app]` and the web panel editor send `panels: {judge: [...]}`. The server
   validates size and family diversity with `routing.check_panel` (422 `models.panel_too_small` /
   `models.panel_single_family`) and stores the refs as given (stripped, de-duplicated in order);

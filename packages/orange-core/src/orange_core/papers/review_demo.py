@@ -1,6 +1,6 @@
 """DEMO stand-ins of the review roles (``ORANGE_RUNTIME=demo``; ``docs/dev/WRITING.md`` part 3 §8).
 
-:func:`demo_review_handlers` maps ``methods_reviewer.review``, ``citation_reviewer.review`` and
+:func:`demo_review_handlers` maps ``methods_reviewer.review``, ``area_chair.merge``, ``citation_reviewer.review`` and
 ``section_writer.revise`` to deterministic functions that read the data blocks of the rendered prompt
 (``<text>`` with its ``L<n>|`` lines, ``<values>``, ``<citations>``, ``<rigor>``, ``<items>``,
 ``<current_text>``) and answer like a model would:
@@ -119,6 +119,72 @@ def _methods(call: AgentCall[Any]) -> dict[str, Any]:
     ]  # fmt: skip
     return {"summary": f"{DEMO_TAG} " + ("离线演示的方法审稿意见。" if zh else "Offline demo review of the methods."),
             "items": items, "checklist": checklist}  # fmt: skip
+
+
+def _panel_member(call: AgentCall[Any]) -> dict[str, Any]:
+    """A panel reviewer on the Claude demo model says the first item in other words and more mildly, and
+    adds one minor item of its own (which the DEMO area chair sets aside)."""
+    zh = _zh(call)
+    out = _methods(call)
+    lines = _lines(call)
+    if _external(call) or not call.model.model.startswith("claude") or not lines:
+        return out
+    n, line = lines[0]
+    shared = next((i for i in out["items"] if i["id"] == "M1"), None)
+    items = []
+    if shared is not None:
+        items.append({
+            **shared, "severity": "minor",
+            "issue": f"{DEMO_TAG} " + ("只有一次运行，结论的稳定性无法判断。" if zh else
+                                       "With one run it is unclear how stable the result is."),
+            "required_change": f"{DEMO_TAG} " + ("给出多次运行的波动。" if zh else "Give the variation over repeated runs."),
+        })  # fmt: skip
+    items.append({
+        "id": "M2", "severity": "minor", "section": None, "quote": line[:120],
+        "issue": f"{DEMO_TAG} " + ("标题行的措辞可以更具体。" if zh else "The wording of the first line could be more specific."),
+        "evidence": [f"line:{n}"],
+        "required_change": f"{DEMO_TAG} " + ("改得更具体。" if zh else "Make it more specific."),
+    })  # fmt: skip
+    return {**out, "items": items}
+
+
+def _area_chair(call: AgentCall[Any]) -> dict[str, Any]:
+    """Groups the items with the same quote and sets aside what only reviewer 2 raised about no
+    particular number (the item the DEMO panel reviewer adds)."""
+    zh = _zh(call)
+    groups: dict[str, list[str]] = {}
+    alone: list[str] = []
+    own: set[str] = set()
+    for line in _block(call.instructions, "reviews").splitlines():
+        found = re.match(r"- (R(\d+)-\d+) \[(\w+)\]", line)
+        if found is None:
+            continue
+        ident, reviewer, severity = found.groups()
+        quote = re.search(r'\| quote: "(.*?)" \| issue:', line)
+        if quote is None:
+            alone.append(ident)
+            continue
+        groups.setdefault(quote.group(1), []).append(ident)
+        if reviewer == "2" and severity == "minor" and "evidence: line:" in line:
+            own.add(ident)
+    out = []
+    for members in [*groups.values(), *([x] for x in alone)]:
+        if len(members) == 1 and members[0] in own:
+            out.append({"items": members, "decision": "set_aside", "agreement": "",
+                        "reason": f"{DEMO_TAG} " + ("这一行是排版内容，不需要修改。" if zh else
+                                                   "The line named is typesetting and needs no change.")})  # fmt: skip
+            continue
+        agreement = ""
+        if len({m.split("-")[0] for m in members}) > 1:
+            agreement = f"{DEMO_TAG} " + ("两位审稿人都提出了这一点，严重程度不同。" if zh else
+                                          "Both reviewers raise this; they differ in severity.")  # fmt: skip
+        out.append({"items": members, "decision": "keep", "reason": "", "agreement": agreement})
+    return {"assessment": f"{DEMO_TAG} " + ("离线演示的领域主席总评。" if zh else "Offline demo assessment of the area chair."),
+            "groups": out}  # fmt: skip
+
+
+def _review_methods(call: AgentCall[Any]) -> dict[str, Any]:
+    return _panel_member(call) if call.role == "review_panel" else _methods(call)
 
 
 def _citations(call: AgentCall[Any]) -> dict[str, Any]:
@@ -276,7 +342,8 @@ def demo_support(call: AgentCall[Any]) -> dict[str, Any]:
 def demo_review_handlers() -> dict[str, Callable[[AgentCall[Any]], Any]]:
     """Prompt id → DEMO handler of the review roles."""
     return {
-        "methods_reviewer.review": _methods,
+        "methods_reviewer.review": _review_methods,
+        "area_chair.merge": _area_chair,
         "citation_reviewer.review": _citations,
         "citation_reviewer.support": demo_support,
         "section_writer.revise": _revise,

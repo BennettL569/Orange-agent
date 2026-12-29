@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from orange_core.events import Actor, NewEvent
+from orange_core.jobs import JobKind
 
 from .test_write_demo import _paper
 
@@ -141,3 +143,65 @@ async def test_external_review_route(demo_server: Any, orange_home: Path, tmp_pa
         f"/api/workspaces/{ws}/papers:review-external", json={"path": str(tmp_path / "missing.pdf")}
     )
     assert r.status_code == 422 and r.json()["error"]["details"]["reason"] == "not_found"
+
+
+@needs_tex
+async def test_a_panel_review_over_http(demo_server: Any, tmp_path: Path) -> None:
+    ws = await demo_server.new_workspace()
+    pid = await _written(demo_server, ws, tmp_path)
+    client = demo_server.client
+    r = await client.post(f"/api/workspaces/{ws}/papers/{pid}/review", json={"panel": True})
+    assert r.status_code == 202, r.text
+    job = r.json()
+    assert job["params"]["panel"] is True
+    final = await demo_server.wait_state(ws, job["id"], "completed", "failed", "paused", "cancelled", limit_s=120)
+    assert final["state"] == "completed", final
+    listed = (await client.get(f"/api/workspaces/{ws}/papers/{pid}/reviews")).json()
+    assert [(x["round"], x["panel"], x["disputed"]) for x in listed["items"]] == [(2, 2, []), (1, 2, [])]
+    first = (await client.get(f"/api/workspaces/{ws}/papers/{pid}/reviews/1")).json()
+    merged = [i for i in first["items"] if len(i["raised"]) == 2]
+    assert [x["reviewer"] for x in merged[0]["raised"]] == [1, 2]
+    assert len(first["set_aside"]) == 1 and first["set_aside"][0]["ac_reason"].startswith("[DEMO]")
+    assert "Set aside by the area chair" in first["markdown"]
+    report = (await client.get(f"/api/workspaces/{ws}/papers/{pid}/reviews/latest")).json()
+    assert not [i for i in report["items"] if i["origin"] != "check" and i["severity"] != "minor"], report["items"]
+    done = await demo_server.wait_job(ws, job["id"], lambda j: j.get("receipt") is not None)
+    events = demo_server.state.workspaces.get(ws).workspace.events.read_all()
+    assert done["receipt"]["passed"] is True, done["receipt"]
+    stops = [e.data.get("reason") for e in events if e.type == "job.state_changed" and e.subject == job["id"]]
+    assert stops[-1] == "clean", stops
+    used = (await client.get(f"/api/workspaces/{ws}/papers/{pid}/ai-use")).json()
+    assert [e for e in used["items"] if e["target"] == "review" and e["action"] == "reviewed"]
+
+
+async def test_an_incomplete_panel_is_refused_before_a_job_exists(demo_server: Any, tmp_path: Path) -> None:
+    ws = await demo_server.new_workspace()
+    client = demo_server.client
+    pid = await _paper(demo_server, ws, tmp_path)
+    # a paper the review accepts, without writing it
+    ow = demo_server.state.workspaces.get(ws)
+    with ow.workspace.transaction():
+        ow.workspace.commit(NewEvent(type="paper.status_changed", actor=Actor.user(), subject=pid,
+                                     data={"from": "draft", "to": "built", "action": "build"}))  # fmt: skip
+    url = f"/api/workspaces/{ws}/papers/{pid}/review"
+
+    async def refused(body: dict[str, Any]) -> str:
+        r = await client.post(url, json=body)
+        assert r.status_code == 422, r.text
+        assert not ow.jobs.running(JobKind.REVIEW)
+        return str(r.json()["error"]["code"])
+
+    one = {"review_panel": ["demo:gpt-demo-1"]}
+    assert await refused({"panel": True, "models": one}) == "models.panel_too_small"
+    family = {"review_panel": ["demo:gpt-demo-1", "demo:gpt-demo-2"]}
+    assert await refused({"panel": True, "models": family}) == "models.panel_single_family"
+    # a member of the family that drafts the sections: only the panel check can see it
+    writer = {"review_panel": ["demo:gpt-demo-1", "demo:deepseek-demo-2"]}
+    assert await refused({"panel": True, "models": writer}) == "models.same_family"
+    # paper.toml turns the panel on, "panel": false turns it off for one job
+    path = ow.workspace.root / ow.papers.get(pid).dir / "paper.toml"
+    path.write_text(path.read_text(encoding="utf-8").replace("panel = false", "panel = true"), encoding="utf-8")
+    assert await refused({"models": writer}) == "models.same_family"
+    r = await client.post(url, json={"panel": False, "models": writer})
+    assert r.status_code == 202, r.text
+    await demo_server.wait_state(ws, r.json()["id"], "completed", "failed", "paused", "cancelled", limit_s=120)

@@ -26,8 +26,8 @@ disagree, this file wins for code; raise the conflict in the PR / report.
   and questions settings. `[notifications] os` sends a desktop notification when a question is created
   (macOS / Linux; no third-party service).
 * Out of scope for v0.1 (stubs that say "planned for M1b/M2" are fine): the experiment executor
-  (MVE runner, sandbox, Docker/SSH execution), the remaining M2 parts of writing and review (the reviewer
-  panel with a meta-review, D11b option C; the layout check of the PDF),
+  (MVE runner, sandbox, Docker/SSH execution), the remaining M2 parts of writing and review (the layout check of the
+  PDF; the reviewer panel with an area chair exists, off by default, `docs/dev/WRITING.md` part 3),
   Elo tournament, Zotero, Word channel. What exists instead (`docs/dev/COMPUTE.md`): the fixed `RunSpec`, `run.json` with
   provenance, the `ComputeBackend` interface with `local` / `ssh` connection checks and plugins,
   `orange run import` of results computed elsewhere into the evidence ledger, and self-hosted model

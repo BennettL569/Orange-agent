@@ -8,7 +8,7 @@
   becomes ``minor`` (``quote_only``; its line is added as evidence); an item with neither is dropped.
   Reviewers never edit the paper: their items are data.
 * :func:`check_items` — Orange's own findings (``origin: check``): a reviewer whose call failed (the round
-  is no complete self-check), hidden text in the PDF, citations that are unverified / retracted / of
+  is no complete self-check; with the review panel also an area chair whose call failed), hidden text in the PDF, citations that are unverified / retracted / of
   unknown retraction status / still a ``\\todo``, ``[?]`` and ``??`` left by the last build, numbers that
   are not ledger values, hand-typed ``\\orangeraw`` numbers, runs with partial provenance, an AI-use
   statement that is not visible in the PDF.
@@ -72,6 +72,7 @@ __all__ = [
     "render_response_md",
     "render_review_md",
     "resolve_ref",
+    "reviewer_label",
     "round_dir",
     "round_folder",
     "round_has",
@@ -79,6 +80,7 @@ __all__ = [
     "settle_items",
     "settle_responses",
     "severity_counts",
+    "squash_quote",
 ]
 
 REVIEWS_DIR = "reviews"
@@ -96,6 +98,8 @@ AUTHOR_BLOCK = "[author block removed]"
 MIN_QUOTE_CHARS = 6
 _REF_RE = re.compile(r"^(ledger|run|cite|claim|rigor|line|src):\s*(\S.*)$")
 _LINE_RE = re.compile(r"^(\d+)(?:\s*[-–]\s*(\d+))?$")
+#: The key of a panel reviewer in ``ReviewRound.reviewers``.
+_PANEL_MEMBER_RE = re.compile(r"^methods_(\d+)$")
 _PREFIX = {"methods": "M", "citations": "C", "check": "K"}
 _TYPOGRAPHIC = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": "-", "−": "-", "‐": "-"})
 
@@ -129,6 +133,11 @@ def _norm(text: str) -> str:
     return unicodedata.normalize("NFKC", text).translate(_TYPOGRAPHIC).casefold()
 
 
+def squash_quote(quote: str) -> str:
+    """A quote as it is compared: no white space, case, ligature or typographic difference."""
+    return "".join(_norm(quote).split()).strip("\"'.…")
+
+
 class QuoteIndex:
     """Finds a quote in the visible text regardless of white space, line breaks, end-of-line
     hyphenation, ligatures, typographic quotes and case; answers the (1-based) line it starts on.
@@ -156,7 +165,7 @@ class QuoteIndex:
         self.lines = len(lines)
 
     def find(self, quote: str, *, allow_bare: bool = True) -> int | None:
-        needle = "".join(_norm(quote).split()).strip("\"'.…")
+        needle = squash_quote(quote)
         if len(needle) < MIN_QUOTE_CHARS:
             return None
         for text, owner in self._variants:
@@ -424,14 +433,20 @@ def check_items(
     """Orange's deterministic findings for one round (``inputs``: the round's input step, see
     :mod:`orange_core.papers.reviewing`); ``issue`` / ``required_change`` are written in ``language``
     (catalog ``papers.review.check.<code>`` / ``.fix``). ``failed``: the reviewers whose call failed
-    (``{role, error}``): each is a blocker, a round without it is no complete self-check. ``external``:
+    (``{role, error}``): each is a blocker, a round without it is no complete self-check (a panel
+    reviewer's role is ``methods_<n>``, the area chair's ``area_chair``). ``external``:
     someone else's manuscript (the wording of ``hidden_text``, ``undecodable_text`` and ``reviewer_failed``
     differs)."""
     found: list[dict[str, Any]] = []
     suffix = "_external" if external else ""
     for f in failed:
-        found.append(_check("reviewer_failed" + suffix, "blocker", reviewer=str(f.get("role") or "-"),
-                            error=str(f.get("error") or "unknown")))  # fmt: skip
+        role, error = str(f.get("role") or "-"), str(f.get("error") or "unknown")
+        if role == "area_chair":
+            found.append(_check("area_chair_failed", "blocker", error=error))
+            continue
+        member = _PANEL_MEMBER_RE.match(role)
+        found.append(_check("reviewer_failed" + suffix, "blocker", reviewer="panel" if member else role,
+                            number=int(member.group(1)) if member else 0, error=error))  # fmt: skip
     hidden = inputs.get("hidden") or {}
     by_reason = {str(k): int(v) for k, v in (hidden.get("pieces") or {}).items()}
     pieces = blocking_pieces(by_reason)
@@ -620,6 +635,49 @@ def _code(text: Any) -> str:
     return f"`{value}`"
 
 
+def reviewer_label(key: str, locale: str) -> str:
+    """The name of a reviewer key of ``ReviewRound.reviewers`` (``methods``, ``citations``,
+    ``methods_<n>``, ``area_chair``)."""
+    member = _PANEL_MEMBER_RE.match(key)
+    if member:
+        return t("papers.review.md.reviewer.panel", locale, number=int(member.group(1)))
+    return t(f"papers.review.md.reviewer.{key}", locale)
+
+
+def _panel_item_lines(item: ReviewItem, locale: str) -> list[str]:
+    """What the panel adds to an item in ``review.md``: who raised it, how its severity came about, the
+    other reviewers' wording and what the area chair said."""
+
+    def r(key: str, **args: Any) -> str:
+        return t(f"papers.review.md.{key}", locale, **args)
+
+    def who(number: int) -> str:
+        return reviewer_label(f"methods_{number}", locale)
+
+    if not item.raised:
+        return []
+    given = [r("panel.raised_one", reviewer=who(x.reviewer), severity=r("severity." + x.severity)) for x in item.raised]
+    sep = r("panel.list_sep")
+    lines = [f"- {r('panel.raised_by')}: {sep.join(given)}"]
+    if len({x.severity for x in item.raised}) > 1:
+        lines.append(f"- {r('panel.severity_explained', severity=r('severity.' + item.severity))}")
+    for other in item.raised[1:]:
+        lines.append(
+            f"- {r('panel.wrote', reviewer=who(other.reviewer))}: {_md(other.issue)} "
+            f"({r('required_change')}: {_md(other.required_change)})"
+        )
+    if item.agreement:
+        lines.append(f"- {r('panel.agreement')}: {_md(item.agreement)}")
+    reason = _md(item.ac_reason) or "-"
+    if item.ac == "disputed":
+        lines.append(f"- **{r('panel.disputed')}**: {reason}")
+    elif item.ac == "overruled":
+        lines.append(f"- {r('panel.overruled.' + str(item.ac_rule), reason=reason)}")
+    elif item.ac == "not_covered":
+        lines.append(f"- {r('panel.not_covered')}")
+    return lines
+
+
 def render_review_md(rnd: ReviewRound, locale: str, *, title: str = "") -> str:
     """``review.md`` of a round in ``locale`` (the workspace's agent language)."""
 
@@ -651,17 +709,25 @@ def render_review_md(rnd: ReviewRound, locale: str, *, title: str = "") -> str:
     if glyphs:
         fonts = ", ".join(sorted({str(f.get("font") or "?") for f in undecodable}))
         lines += [r("undecodable", count=glyphs, fonts=_md(fonts)), ""]
-    for role in ("methods", "citations"):
+    roles = ("methods", "citations")
+    level = "##"
+    if rnd.panel:
+        lines += [r("panel.intro", count=rnd.panel), "", f"## {r('panel.reviewers')}", ""]
+        roles, level = tuple(rnd.reviewers), "###"
+    for role in roles:
         info = rnd.reviewers.get(role) or {}
         if not info:
             continue
         status = r(f"reviewer_{info.get('status', 'ok')}")
-        lines.append(f"## {r('reviewer.' + role)} — {status}")
+        lines.append(f"{level} {reviewer_label(role, locale)} — {status}")
         if info.get("model"):
             lines.append(f"*{_md(info.get('model'))}*")
-        if info.get("summary"):
+        if info.get("summary") and role != "area_chair":
             lines += ["", _md(info.get("summary"))]
         lines.append("")
+    assessment = (rnd.reviewers.get("area_chair") or {}).get("summary")
+    if rnd.panel and assessment:
+        lines += [f"## {r('panel.assessment')}", "", _md(assessment), ""]
     for severity in ("blocker", "major", "minor"):
         items = [i for i in rnd.items if i.severity == severity]
         if not items:
@@ -680,12 +746,31 @@ def render_review_md(rnd: ReviewRound, locale: str, *, title: str = "") -> str:
                 lines.append(
                     f"- {r('downgraded.' + item.downgraded, proposed=r('severity.' + (item.proposed_severity or 'minor')))}"
                 )
+            lines += _panel_item_lines(item, locale)
+            lines.append("")
+    if rnd.set_aside:
+        lines += [f"## {r('panel.set_aside')} ({len(rnd.set_aside)})", ""]
+        for item in rnd.set_aside:
+            where = f" · {_md(item.section)}" if item.section else ""
+            lines.append(f"### {item.id} ({r('severity.' + item.severity)}){where}")
+            if item.quote:
+                lines.append(f"> {_md(item.quote)}")
+            lines.append(f"- {r('issue')}: {_md(item.issue)}")
+            lines.append(f"- {r('required_change')}: {_md(item.required_change)}")
+            lines.append(f"- {r('panel.set_aside_reason')}: {_md(item.ac_reason)}")
+            lines += _panel_item_lines(item, locale)
             lines.append("")
     if rnd.checklist:
         lines += [f"## {r('checklist')}", ""]
         for v in rnd.checklist:
             label = t(f"points.rigor.{v.item}", locale)
-            lines.append(f"- {label}: {r('verdict.' + v.verdict)}" + (f" — {_md(v.note)}" if v.note else ""))
+            each = ""
+            if len(set(v.by.values())) > 1:  # the review panel: the reviewers disagree
+                sep = r("panel.list_sep")
+                each = " (" + sep.join(
+                    f"{reviewer_label(f'methods_{n}', locale)}: {r('verdict.' + x)}" for n, x in v.by.items()
+                ) + ")"
+            lines.append(f"- {label}: {r('verdict.' + v.verdict)}{each}" + (f" — {_md(v.note)}" if v.note else ""))
         lines.append("")
     lines.append(f"*{r('files_note')}*")
     return "\n".join(lines).rstrip() + "\n"

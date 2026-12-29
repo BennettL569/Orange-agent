@@ -154,6 +154,7 @@ the same paper.
 | `keywords`, `sections`, `appendix` | keywords; section names in reading order (`sections/<name>.tex`; `abstract` goes into the abstract, `acknowledgements` before the references); appendix sections |
 | `[values."<key>"]` | `precision`, `unit`, `scale` of one value key (§3) |
 | `[review] max_rounds` | review rounds of one review job: the revise → re-review loop stops after this many (default 2; `orange paper review --rounds` overrides it per job; part 3) |
+| `[review] panel` | `true`: self-check rounds use the review panel and area chair (default `false`; `--panel` / `--no-panel` override it per job; part 3 §5a) |
 | `[disclosure] statement` | the authors' own AI-use statement (plain text, typeset as written; §7) |
 
 `read_toml` validates on every operation (`papers.config_invalid` with `details.errors`); when the
@@ -181,7 +182,7 @@ read of `paper.toml`. Author data stays on this computer: it is typeset into the
 | `paper.built` | `ok, stage, engine, program, template, bibliography, errors, warnings, pages, pdf, pdf_sha256, sources_sha256, duration_ms, undefined_citations, undefined_references, issues` (the first 20 errors, then the first 20 warnings: `{severity, stage, code, file?, line?, column?, key?, token?, detail?, message?}`, text fields shortened; `errors` / `warnings` stay the full counts; projected as `last_build.issues`) |
 | `paper.linted` / `paper.cite_checked` | summary counts (recorded only when they differ from the last one) |
 | `paper.review_started` | `round, job_id?` (part 3) |
-| `paper.reviewed` | `round, job_id?`, and either `aborted: true` (the job stopped while reviewing) or `blockers, majors, minors, open_blockers, dropped, downgraded, hidden_pieces, sources_sha256, pdf_sha256, path` |
+| `paper.reviewed` | `round, job_id?`, and either `aborted: true` (the job stopped while reviewing) or `blockers, majors, minors, open_blockers, dropped, downgraded, hidden_pieces, sources_sha256, pdf_sha256, path`; a panel round adds `panel` (number of reviewers), `disputed` (blocker ids), `set_aside` (count) |
 | `paper.review_accepted` | `round, items, reason` — the user accepts open blockers of the latest round; round `0` before any round: the self-check is waived |
 | `paper.ai_use_recorded` | `entry_id, target, ref, action, model` |
 | `paper.status_changed` | `from, to, action, status_before?, status_before_cancel?, sources_sha256?, reason?` |
@@ -832,8 +833,11 @@ For `missing_character`, `missing_characters_truncated` and `cjk_support_missing
 ## 7. AI-use ledger, disclosure, figures
 
 `papers/<ID>/ai-use.jsonl` (append-only, under the paper's lock, fsynced; malformed lines skipped):
-`{schema_version, id, target: section|outline|code|figure, ref, model, prompt_id, prompt_version,
-date, action: generated|revised, script?, note?}`. `PaperService.record_ai_use` and
+`{schema_version, id, target: section|outline|code|figure|review, ref, model, prompt_id, prompt_version,
+date, action: generated|revised|reviewed, script?, note?}`. A `review` / `reviewed` entry is one answered
+reviewer or area-chair call of a self-check round (`ref: round-<N>`; part 3 §5a). Those entries are
+**left out of the generated statement** and of its fingerprint: a reviewer writes no text of the paper.
+A venue that asks for any use of AI needs the authors' own sentence (`[disclosure] statement`). `PaperService.record_ai_use` and
 `write_section(…, ai_use=…)` write it; a `paper.ai_use_recorded` event mirrors each entry. It is
 appended to (`files.append_line`) and read through `papers/files.py`: an `ai-use.jsonl` that is a link
 is refused (`papers.file_link`) — never appended to, never read into the statement (part 1 §1).
@@ -1468,10 +1472,11 @@ orange_core.papers
                     check_items (Orange's own findings), personal_lines (the authors' data, never sent),
                     md_text, review.md / response.md, round files
   .reviewing        review_pipeline (JobKind.REVIEW), settle_round, reviewer_vars, report_stopped_review_job
+  .review_panel     settle each panel reviewer's items on their own, the area chair's merge (no model calls)
   .review_report    the job report (agent language)
   .review_external  review_external: someone else's manuscript (local models, local folder)
   .review_demo      DEMO stand-ins of the reviewers and the reviser
-content/prompts/methods_reviewer/review.md, citation_reviewer/review.md, section_writer/revise.md
+content/prompts/methods_reviewer/review.md, citation_reviewer/review.md, area_chair/merge.md, section_writer/revise.md
 orange_server.routes.papers    POST …/review, GET …/reviews, GET …/reviews/{round}, POST …/review/accept,
                                POST …/papers:review-external
 orange_cli.commands.papers     orange paper review|reviews|accept-review|review-external
@@ -1738,6 +1743,8 @@ rewrites the same files and records once), through `papers/files.py` (part 1 §1
 (`papers.file_link`, the job fails) and nothing is written through it; the job's report
 (`reports/<job>.md`) follows the same rule. Rounds are read the same way: a linked `reviews/` has no
 rounds, a linked `round-<N>/`, `review.json`, `response.json` or `response.partial.json` is not read.
+A panel round's `review.json` also has `panel` and `set_aside` (§5a; the area chair's output is
+`schemas/papers/area-chair-review.schema.json`).
 `GET …/reviews` lists rounds; `GET …/reviews/{round|latest}` returns `review.json` plus `markdown`,
 `response`, `response_markdown`, `accepted`, `latest`.
 
@@ -1768,6 +1775,62 @@ item of the section: an unknown id is ignored, an item without a response is `no
 claimed `changed` becomes `not_addressed` when the section's body did not change at all. Items without
 a section and Orange's own findings are listed as `unassigned`. Then lint-numbers and the citation gate
 are recorded (`_w_checks`), and the next round builds and reviews the revised paper.
+
+## 5a. Review panel and area chair (`[review] panel`)
+
+Off by default: a round then makes the two calls described above, with unchanged instructions. Turned
+on by `[review] panel = true` in `paper.toml`, or per job (`ReviewParams.panel`: `--panel` /
+`--no-panel`, the API field `panel`, the web check box; the job value wins).
+
+**Models.** `review_panel` is a panel role (`[models.panels] review_panel`, at least 2 models from at
+least 2 families; same editor as the judge panel) and `area_chair` a single-model role. Before a job is
+created `check_review_panel` requires both, the panel size and families, no member or area chair of a
+writer's family (configured writers and every model of the AI-use ledger), a known family and, for a
+remote model, a price; a refusal is a 4xx naming what is missing. The methods reviewer's route is not
+used in a panel round; the citation reviewer works as before.
+
+**A round** makes N + 2 calls: `r<k>:panel:<n>` (each member, the methods reviewer's prompt, byte-identical
+instructions, no other member's items), the citation reviewer, and `r<k>:chair` (`area_chair.merge`).
+
+**Settling** (`review_panel.settle_reviews`). Each member's items pass the evidence and quote checks of §3
+*before* the area chair sees them; a dropped item never reaches it, a lowered one shows its lowered
+level. Ids are `R<reviewer>-<k>`. The area chair sees reviewers as numbers only, the settled items and the
+lines of the redacted visible text around their `line:` references.
+
+**Merging** (`review_panel.merge`, code). The area chair returns groups of ids, a decision and a reason
+per group, and a short assessment. It cannot invent or drop an item:
+
+* unknown ids are ignored, a repeated id counts once, a settled id in no group becomes its own item
+  (`ac: not_covered`); every settled id ends up in exactly one of `items` or `set_aside`;
+* a group's severity is the **highest** of its items; `raised` keeps each reviewer's own severity, and
+  `review.md` and the web say so where they differ; the text shown is that of the most severe item;
+* a group set aside without a reason stays (`overruled`, `no_reason`);
+* a group set aside that holds a **blocker** stays open when more than one reviewer raised it
+  (`raised_by_others`, at any severity) or another reviewer raised a major or blocker item about the same
+  passage (`same_passage`: one normalised quote contains the other, at least 12 characters);
+* a blocker of one reviewer set aside with a reason is **`disputed`**: it stays an open blocker (the
+  `review_blockers` gate fails until the user accepts it), is not sent to the reviser and is listed as
+  unassigned; when only disputed blockers are left the job stops with reason `disputed`;
+* any other group set aside with a reason goes to `set_aside` with that reason.
+
+Merged items are `M1…`; the reviser gets each once, with the other reviewers' wording.
+
+**Failures.** A failed member: `reviewer_failed` naming it, the others' items kept, the job stops
+(`reviewer_failed`), never `clean`. A failed area chair: every item stays, unmerged, plus the blocker
+`area_chair_failed`, with the same stop. With fewer than two answering members or no item left, the area
+chair is not called (`skipped`).
+
+**Records.** `review.json` adds `panel`, `set_aside`, and per item `raised`, `ac`, `ac_reason`,
+`ac_rule`, `agreement`; rigor verdicts add `by` (reviewer number to verdict; the worst one counts).
+One AI-use entry per answered call (§7 of part 1), once even when a step runs twice; the budget ledger
+has one entry per call (roles `review_panel`, `area_chair`, `citation_reviewer`).
+
+**Limits.** Tried only with demo and test models; whether a panel finds more real problems than one
+reviewer has not been measured. Grouping is the area chair's judgment: a wrong group keeps every
+reviewer's wording but hides it behind one item. `same_passage` compares quotes only. The paper's own
+visible text is in the prompts, including an AI-use statement that names models. Hand-written
+`[models.fallbacks] review_panel` entries would apply to every member. Not available for
+`review-external`.
 
 ## 6. Someone else's manuscript (`review_external.py`)
 
@@ -1836,6 +1899,11 @@ wrong quote (lowered) and one without evidence (dropped); the citation reviewer 
 cited work (`minor`); the reviser appends one sentence and maps every item. So a demo paper written by the
 writing job goes round 1 → revision → round 2 → `clean`.
 
+With the review panel (§5a): roles `review_panel` (a panel role: at least 2 models of 2 families,
+`must_differ_from` the writers; no tools) and `area_chair` (the same family rule), prompt
+`area_chair.merge` (`content/prompts/area_chair/merge.md`); the members use `methods_reviewer.review`.
+DEMO has both configured and an area-chair stand-in.
+
 ## 9. API and CLI
 
 | Method & path | CLI | Purpose |
@@ -1847,6 +1915,10 @@ writing job goes round 1 → revision → round 2 → `clean`.
 | POST `…/papers/{pid}/review/accept` `{reason, items?}` | `orange paper accept-review W1 --reason "…" [-i K1]` | accept open blockers / waive the self-check → detail + `gates` |
 | POST `…/papers:review-external` `{path, out?, confirm_remote?}` | `orange paper review-external FILE.pdf [--out DIR] [--confirm-remote]` | review someone else's manuscript |
 | GET `…/jobs/{jid}/report` | `orange paper report W1 [--job J]` | the report |
+
+Review panel: `POST …/papers/{pid}/review` takes `panel` (`true` / `false`; omitted: `paper.toml`),
+`orange paper review` `--panel` / `--no-panel`; an incomplete configuration is a 422 before a job exists.
+Round summaries add `panel`, `disputed`, `set_aside`.
 
 ## 10. Tests
 
@@ -1893,7 +1965,13 @@ registered one, through a link, under an Orange home — refused before anything
 inside a git repository ignored by it); `packages/orange-server/tests/jobs/test_review_demo.py` (HTTP on DBOS in demo mode);
 `packages/orange-cli/tests/cli/test_cli_paper_review.py`.
 
-Not built (open): the M2 reviewer panel with an AC meta-review and calibration (D11b option C), a SIGKILL crash drill for the review job, a replay test of the review job like
+The review panel: `test_review_panel.py` (settling, the merge invariant and blocker rules, `review.md`,
+failures, the area chair's inputs) and `test_review_panel_job.py` (calls and identical instructions, AI-use
+and budget records, the revise loop, disputed blockers, failures, pause and budget stop with every step run
+twice, personal data, the refusals before a job).
+
+Not built (open): calibration of the review panel (whether it finds more than one reviewer), a panel for
+`review-external`, a SIGKILL crash drill for the review job, a replay test of the review job like
 `test_writing_replay.py` (its double-execution test runs every step twice, the build steps included:
 the rebuilt PDF is byte-identical and recorded once, §6). Full-text citation support (M2) is implemented
 in part 5 below (automated judgement; real-model quality has not been measured on real papers yet). The provenance eval of the revised paper

@@ -3,6 +3,103 @@
   "$id": "https://orange.local/schemas/papers/review-round.schema.json",
   "$comment": "Generated from orange_core.papers.review_schemas.ReviewRound by scripts/export_schemas.py (schema_version 1). Do not edit by hand.",
   "$defs": {
+    "RaisedItem": {
+      "description": "One panel reviewer's own item behind a merged item (after Orange's checks).",
+      "properties": {
+        "reviewer": {
+          "title": "Reviewer",
+          "type": "integer"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "blocker",
+            "major",
+            "minor"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "proposed_severity": {
+          "anyOf": [
+            {
+              "enum": [
+                "blocker",
+                "major",
+                "minor"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Proposed Severity"
+        },
+        "downgraded": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Downgraded"
+        },
+        "section": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Section"
+        },
+        "quote": {
+          "default": "",
+          "title": "Quote",
+          "type": "string"
+        },
+        "quote_found": {
+          "default": false,
+          "title": "Quote Found",
+          "type": "boolean"
+        },
+        "issue": {
+          "title": "Issue",
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "required_change": {
+          "title": "Required Change",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reviewer",
+        "id",
+        "severity",
+        "issue",
+        "required_change"
+      ],
+      "title": "RaisedItem",
+      "type": "object"
+    },
     "ReviewItem": {
       "description": "One item of a review round after the deterministic checks.",
       "properties": {
@@ -129,6 +226,59 @@
           "additionalProperties": true,
           "title": "Args",
           "type": "object"
+        },
+        "raised": {
+          "items": {
+            "$ref": "#/$defs/RaisedItem"
+          },
+          "title": "Raised",
+          "type": "array"
+        },
+        "ac": {
+          "anyOf": [
+            {
+              "enum": [
+                "kept",
+                "set_aside",
+                "disputed",
+                "overruled",
+                "not_covered"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ac"
+        },
+        "ac_reason": {
+          "default": "",
+          "title": "Ac Reason",
+          "type": "string"
+        },
+        "ac_rule": {
+          "anyOf": [
+            {
+              "enum": [
+                "no_reason",
+                "raised_by_others",
+                "same_passage"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ac Rule"
+        },
+        "agreement": {
+          "default": "",
+          "title": "Agreement",
+          "type": "string"
         }
       },
       "required": [
@@ -173,6 +323,13 @@
           "default": false,
           "title": "Downgraded",
           "type": "boolean"
+        },
+        "by": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "By",
+          "type": "object"
         }
       },
       "required": [
@@ -298,6 +455,18 @@
         "type": "object"
       },
       "title": "Dropped",
+      "type": "array"
+    },
+    "panel": {
+      "default": 0,
+      "title": "Panel",
+      "type": "integer"
+    },
+    "set_aside": {
+      "items": {
+        "$ref": "#/$defs/ReviewItem"
+      },
+      "title": "Set Aside",
       "type": "array"
     }
   },

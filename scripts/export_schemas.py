@@ -78,6 +78,7 @@ def _targets() -> list[tuple[str, Any, str, str]]:
     from orange_core.papers.model import PAPER_TOML_VERSION
     from orange_core.papers.review_schemas import (
         REVIEW_FILE_VERSION,
+        AreaChairDraft,
         CitationReviewDraft,
         MethodsReviewDraft,
         ReviewResponse,
@@ -133,6 +134,12 @@ def _targets() -> list[tuple[str, Any, str, str]]:
             "Orange response to a review round (papers/<ID>/reviews/round-<N>/response.json, a pre-submission "
             "self-check)",
             f"schema_version {REVIEW_FILE_VERSION}",
+        ),
+        (
+            "papers/area-chair-review.schema.json",
+            AreaChairDraft,
+            "Orange review panel: the area chair's output (strict JSON, prompt area_chair.merge)",
+            "prompt version 1",
         ),
         (
             "papers/methods-review.schema.json",

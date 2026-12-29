@@ -302,15 +302,15 @@ export function cardPatchErrors(patch: Record<string, unknown>): { loc: string; 
 const DECISION_RANK: Record<PermissionAction, number> = { allow: 0, ask: 1, deny: 2 };
 const KNOWN_TOOL_TARGETS = new Set(['*', ...fx.permissionTools.map((t) => t.name), ...fx.permissionTools.map((t) => `group:${t.group}`)]);
 
-/** Agent roles (orange_core.models.roles ROLES); only the judge is configured as a panel. */
+/** Agent roles (orange_core.models.roles ROLES); the judge and the review panel are panels. */
 const KNOWN_ROLES = new Set([
   'orchestrator', 'direction_clarifier', 'approval_reviewer', 'explorer', 'literature_scout', 'novelty_critic',
   'judge', 'venue_assessor', 'experiment_designer', 'experiment_engineer', 'run_monitor', 'data_analyst',
   'writer', 'typesetter', 'citation_verifier', 'reviewer', 'outliner', 'section_writer', 'latex_fixer',
-  'methods_reviewer', 'citation_reviewer', 'embedder', 'reranker',
+  'methods_reviewer', 'citation_reviewer', 'review_panel', 'area_chair', 'embedder', 'reranker',
 ]);
-const PANEL_ROLES = new Set(['judge']);
-const PANEL_MIN_SIZE = 3;
+const PANEL_ROLES = new Set(['judge', 'review_panel']);
+const PANEL_MIN_SIZE: Record<string, number> = { judge: 3, review_panel: 2 };
 const PANEL_MIN_FAMILIES = 2;
 
 /** GET /permissions, simplified from orange_capabilities.permissions (deny > ask > allow; unknown targets deny side effects). */
@@ -1581,8 +1581,9 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         const members = [...new Set(refs.map((x) => x.trim()).filter((x) => x.length > 0))];
         const familyOf = (m: string) => state.models.find((x) => x.id === m)?.family ?? MOCK_REF_PRICES[m.split(':').slice(1).join(':')]?.family;
         const families = new Set(members.map(familyOf).filter((f): f is string => Boolean(f)));
-        if (members.length < PANEL_MIN_SIZE) {
-          return error(422, 'models.panel_too_small', `panel ${name} has ${members.length} distinct models`, { panel: name, size: members.length, min_size: PANEL_MIN_SIZE, members });
+        const minSize = PANEL_MIN_SIZE[name] ?? 3;
+        if (members.length < minSize) {
+          return error(422, 'models.panel_too_small', `panel ${name} has ${members.length} distinct models`, { panel: name, size: members.length, min_size: minSize, members });
         }
         if (families.size < PANEL_MIN_FAMILIES) {
           return error(422, 'models.panel_single_family', `panel ${name} uses ${families.size} known families`, { panel: name, families: [...families].sort(), family_count: families.size, min_families: PANEL_MIN_FAMILIES, unknown: members.filter((m) => !familyOf(m)) });

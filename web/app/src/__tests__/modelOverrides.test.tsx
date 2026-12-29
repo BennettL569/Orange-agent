@@ -22,6 +22,12 @@ describe('task-level models (plan §5.7)', () => {
     expect(parseModelOverrides('writer = a:b, c:d')).toEqual({ invalid: { line: 1, text: 'writer = a:b, c:d' } });
   });
 
+  it('reads the review panel as a list of models', () => {
+    expect(parseModelOverrides('review_panel = openai:gpt-5.1, anthropic:claude-opus-5-5').models).toEqual({
+      review_panel: ['openai:gpt-5.1', 'anthropic:claude-opus-5-5'],
+    });
+  });
+
   it('the exploration dialog sends them, and refuses a malformed line', async () => {
     const { user, backend } = renderApp(wsPath('/explore/J0003'));
     await screen.findByTestId('job-J0003');

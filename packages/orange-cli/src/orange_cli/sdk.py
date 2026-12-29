@@ -1465,8 +1465,10 @@ class OrangeClient:
         timeout_s: int = 180,
         budget: float | None = None,
         models: dict[str, Any] | None = None,
+        panel: bool | None = None,
     ) -> dict[str, Any]:
-        """``POST …/papers/{pid}/review`` → the ``review`` job (202)."""
+        """``POST …/papers/{pid}/review`` → the ``review`` job (202). ``panel``: the review panel for this
+        job (``None``: paper.toml ``[review] panel``)."""
         body = _drop_none(
             {
                 "rounds": rounds,
@@ -1475,6 +1477,7 @@ class OrangeClient:
                 "timeout_s": timeout_s,
                 "budget": budget,
                 "models": models or None,
+                "panel": panel,
             }
         )
         return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/review", body)

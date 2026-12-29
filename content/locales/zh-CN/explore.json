@@ -180,6 +180,8 @@
   "explore.activity.extracting_text": "读取 PDF 中可见的文字",
   "explore.activity.reviewing_methods": "方法与统计审稿（第 {round} 轮）",
   "explore.activity.reviewing_citations": "引用审稿（第 {round} 轮）",
+  "explore.activity.reviewing_panel": "审稿团（{models} 个模型）审阅中（第 {round} 轮）",
+  "explore.activity.merging_reviews": "领域主席合并审稿意见（第 {round} 轮）",
   "explore.activity.revising_section": "修改章节“{section}”",
   "explore.activity.review_reporting": "撰写自查报告",
   "explore.phase.rescoring": "重新评分",

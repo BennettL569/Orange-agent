@@ -1464,7 +1464,8 @@ export interface paths {
         put?: never;
         /**
          * Start Review
-         * @description Start the review job of the paper (see the module docstring).
+         * @description Start the review job of the paper (see the module docstring). With the review panel (``panel``, or
+         *     paper.toml ``[review] panel``), an incomplete configuration is refused (422) before a job exists.
          */
         post: operations["start_review_api_workspaces__ws__papers__pid__review_post"];
         delete?: never;
@@ -3388,7 +3389,7 @@ export interface components {
             budget?: number | null;
             /**
              * Models
-             * @description Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of models; this job only, on top of the project / app routing
+             * @description Task-level model routing (plan §5.7): role -> "provider:model", a panel role (judge, review_panel) -> a list of models; this job only, on top of the project / app routing
              */
             models?: {
                 [key: string]: string | string[];
@@ -4214,6 +4215,11 @@ export interface components {
         /** ReviewRequest */
         ReviewRequest: {
             /**
+             * Panel
+             * @description Review with the panel and area chair (default paper.toml [review] panel)
+             */
+            panel?: boolean | null;
+            /**
              * Rounds
              * @description Review rounds (default paper.toml)
              */
@@ -4242,7 +4248,7 @@ export interface components {
             budget?: number | null;
             /**
              * Models
-             * @description Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of models; this job only, on top of the project / app routing
+             * @description Task-level model routing (plan §5.7): role -> "provider:model", a panel role (judge, review_panel) -> a list of models; this job only, on top of the project / app routing
              */
             models?: {
                 [key: string]: string | string[];
@@ -4522,7 +4528,7 @@ export interface components {
             budget?: number | null;
             /**
              * Models
-             * @description Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of models; this job only, on top of the project / app routing
+             * @description Task-level model routing (plan §5.7): role -> "provider:model", a panel role (judge, review_panel) -> a list of models; this job only, on top of the project / app routing
              */
             models?: {
                 [key: string]: string | string[];

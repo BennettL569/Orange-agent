@@ -5193,7 +5193,7 @@
           "papers"
         ],
         "summary": "Start Review",
-        "description": "Start the review job of the paper (see the module docstring).",
+        "description": "Start the review job of the paper (see the module docstring). With the review panel (``panel``, or\npaper.toml ``[review] panel``), an incomplete configuration is refused (422) before a job exists.",
         "operationId": "start_review_api_workspaces__ws__papers__pid__review_post",
         "parameters": [
           {
@@ -11620,7 +11620,7 @@
               }
             ],
             "title": "Models",
-            "description": "Task-level model routing (plan §5.7): role -> \"provider:model\", the judge panel -> a list of models; this job only, on top of the project / app routing"
+            "description": "Task-level model routing (plan §5.7): role -> \"provider:model\", a panel role (judge, review_panel) -> a list of models; this job only, on top of the project / app routing"
           },
           "refresh": {
             "type": "boolean",
@@ -13647,6 +13647,18 @@
       },
       "ReviewRequest": {
         "properties": {
+          "panel": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Panel",
+            "description": "Review with the panel and area chair (default paper.toml [review] panel)"
+          },
           "rounds": {
             "anyOf": [
               {
@@ -13722,7 +13734,7 @@
               }
             ],
             "title": "Models",
-            "description": "Task-level model routing (plan §5.7): role -> \"provider:model\", the judge panel -> a list of models; this job only, on top of the project / app routing"
+            "description": "Task-level model routing (plan §5.7): role -> \"provider:model\", a panel role (judge, review_panel) -> a list of models; this job only, on top of the project / app routing"
           }
         },
         "type": "object",
@@ -14518,7 +14530,7 @@
               }
             ],
             "title": "Models",
-            "description": "Task-level model routing (plan §5.7): role -> \"provider:model\", the judge panel -> a list of models; this job only, on top of the project / app routing"
+            "description": "Task-level model routing (plan §5.7): role -> \"provider:model\", a panel role (judge, review_panel) -> a list of models; this job only, on top of the project / app routing"
           }
         },
         "type": "object",

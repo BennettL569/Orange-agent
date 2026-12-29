@@ -1216,3 +1216,11 @@ def test_model_test_shows_the_status_and_missing_usage(bare_server: FakeServer) 
         "ok": True, "code": None, "latency_ms": 3, "cost_usd": 0.001, "usage_estimated": True,
     })
     assert t("cli.provider.test_usage_missing", "en")[:40] in run_cli(["provider", "test", "rel", "--model", "m"]).output
+
+
+def test_model_panel_of_the_review_panel(bare_server: FakeServer) -> None:
+    members = ["a:gpt-x", "b:claude-y"]
+    route = bare_server.json("PUT", "/models/routing", {"roles": [], "providers": []})
+    result = run_cli(["model", "panel", "review_panel", *members, "--lang", "en"])
+    assert result.exit_code == 0, result.output
+    assert body(route) == {"scope": "app", "roles": {}, "panels": {"review_panel": members}}

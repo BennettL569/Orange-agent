@@ -14,7 +14,7 @@ PLAN_ROLES = (
     "orchestrator", "direction_clarifier", "approval_reviewer", "explorer", "literature_scout", "novelty_critic", "judge",
     "venue_assessor", "experiment_designer", "experiment_engineer", "run_monitor", "data_analyst",
     "writer", "typesetter", "citation_verifier", "reviewer", "outliner", "section_writer", "latex_fixer",
-    "methods_reviewer", "citation_reviewer", "embedder", "reranker",
+    "methods_reviewer", "citation_reviewer", "review_panel", "area_chair", "embedder", "reranker",
 )  # fmt: skip
 
 EXPECTED_TIERS = {
@@ -39,6 +39,8 @@ EXPECTED_TIERS = {
     "latex_fixer": Tier.CODING,
     "methods_reviewer": Tier.STRONG_REASONING,
     "citation_reviewer": Tier.STRONG_REASONING,
+    "review_panel": Tier.STRONG_REASONING,
+    "area_chair": Tier.STRONG_REASONING,
     "embedder": Tier.LOCAL_SMALL,
     "reranker": Tier.LOCAL_SMALL,
 }
@@ -80,6 +82,11 @@ def test_special_rules() -> None:
     )
     assert ROLES["reviewer"].must_differ_from == ("writer", "section_writer")
     for role in ("methods_reviewer", "citation_reviewer"):  # the review stage (docs/dev/WRITING.md part 3)
+        assert ROLES[role].must_differ_from == ("writer", "section_writer")
+    panel = ROLES["review_panel"]
+    assert panel.needs_panel and (panel.panel_min_size, panel.panel_min_families) == (2, 2)
+    assert not ROLES["area_chair"].needs_panel
+    for role in ("review_panel", "area_chair"):
         assert ROLES[role].must_differ_from == ("writer", "section_writer")
     assert ROLES["novelty_critic"].prefer_differ_from == ("explorer",)
     assert ROLES["explorer"].instances == 3

@@ -382,6 +382,8 @@ orange model set --app venue_assessor      dashscope:qwen-max
 | `literature_scout` | 文献相关的辅助工作，例如为你添加的研究点拟定检索关键词（见第 8 节） | 长上下文、便宜的模型 |
 | `novelty_critic` | 对照检索结果判断新颖性 | 最好和 explorer 不是同一家族 |
 | `judge` | 评审团打分、推理验证 | **至少 3 个模型、至少 2 个家族**（见下） |
+| `review_panel` | 自查的审稿团，默认关闭（15.3） | **至少 2 个模型、至少 2 个家族** |
+| `area_chair` | 归并审稿团的意见（15.3） | 推理强的模型 |
 | `venue_assessor` | 对照目标期刊画像评估 | 强推理模型 |
 | `outliner` | 拟定论文大纲和论断清单（15.2） | 强推理模型 |
 | `section_writer` | 逐节撰写论文（15.2） | 写作能力强的模型 |
@@ -447,6 +449,14 @@ orange config set --app models.panels.judge '["dashscope:deepseek-v4.1-flash", "
 `orange model routing` 列出每个角色实际使用的模型和设置来源；评审团一行会显示第一个成员，其余成员显示在
 “备选”列。配置无效（成员太少、家族不够、模型 id 写错）时这里会报错；命令行和网页端还会在每个角色下方显示
 路由提示（例如某个别名没有对应的确切快照）。
+
+自查用的**审稿团**用同样的方式配置：至少 2 个模型、至少 2 个家族，另需一个领域主席（AC）模型（15.3）。
+在你开启审稿团之前，这些设置不会被使用。
+
+```sh
+orange model panel review_panel moonshot:kimi-k3 dashscope:qwen-max
+orange model set area_chair dashscope:deepseek-v4.1-flash
+```
 
 ### 4.4 你自己的模型服务器（实验室或云上的机器）
 
@@ -1169,6 +1179,7 @@ orange config set --app locale.ui_locale zh-CN
 | `notifications.os`（全局） | `true` 时有问题等待回答时显示桌面通知，并在 12 小时提醒时再次显示；只显示编号和第一行，仅在本机（第 9 节） |
 | `executors.default` | 本项目实验使用的计算服务器（`local` 或服务器 id，见第 14 节） |
 | `models.panels.judge` | 评审团（JSON 列表） |
+| `models.panels.review_panel` | 自查的审稿团（JSON 列表） |
 | `kb.watch` | `true`（默认）/ `false`：知识文件改动后是否自动建索引（第 13 节） |
 | `kb.embedding_dimensions`, `kb.request_dimensions` | 嵌入模型的向量维度，以及是否要求模型按这个维度输出（4.5） |
 
@@ -1852,6 +1863,34 @@ orange paper mark W1 submittable
   写作者同一家族（或家族未知），不会被用到；如果实际作答的模型属于写作者的家族，这位审稿人算作调用失败。演示模式下整个
   循环离线运行（意见带 `[DEMO]` 标记）。
 - 审稿人只看到论文正文和上面列出的数据，不会改动你的文件。这些意见是判断而不是结论：请自己阅读、自己决定，论文由你负责。
+
+#### 审稿团与领域主席（可选）
+
+默认由一位方法审稿人读论文。开启**审稿团**后，由多个来自不同模型家族的审稿人分别独立完成这项工作，再由
+**领域主席（AC）**模型把他们的意见归组。
+
+```sh
+orange model panel review_panel <模型 A> <模型 B>    # 至少 2 个模型、2 个家族（4.3）
+orange model set area_chair <模型 C>
+orange paper review W1 --panel                       # 只对这一次开启
+orange paper review W1 --no-panel                    # 这一次不用
+```
+
+如果想让某篇论文一直使用审稿团，在 `paper.toml` 的 `[review]` 下设 `panel = true`。请在开始一轮**之前**设置，
+或改用 `--panel`：某一轮结束后再改 `paper.toml`，那一轮就算过期了。
+
+- 每一轮按审稿团模型数各调用一次，领域主席一次，引用审稿人一次，费用相应增加。
+- 每条意见仍要先通过上面的依据核对，领域主席才能看到。领域主席不能增删意见：它搁置的意见连同理由留在报告里。
+  每条意见都标明由谁提出；归并后按其中最高的严重程度计。
+- 出现以下任一情况时阻断项保持未解决：领域主席没有给出理由；另一位审稿人也提出了它（或就同一段文字提出了严重
+  意见）。只有一位审稿人提出、而领域主席认为应搁置的阻断项显示为**有争议**：它保持未解决，不发给修订者，由你
+  决定（自己修改，或用 `orange paper accept-review` 写明理由接受）。
+- 任何一位审稿人或领域主席调用失败时，这一轮不算完整的自查。
+- 与单个审稿人一样，这些模型必须与写作模型来自不同家族。
+- 局限：审稿团只用演示和测试模型试过；**它是否比单个审稿人发现更多真实问题，尚未测量**。
+  `orange paper review-external` 不支持审稿团。
+- 审稿人和领域主席的调用记入 AI 使用台账，但**不写进**自动生成的声明，因为它们没有写论文的任何文字。如果投稿处
+  要求说明任何 AI 使用，请用 `[disclosure] statement` 自己补一句。
 
 #### 检查被引文献是否支持引用句（`cite-support`）
 

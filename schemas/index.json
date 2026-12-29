@@ -628,6 +628,12 @@
       "version": "schema_version 1"
     },
     {
+      "path": "papers/area-chair-review.schema.json",
+      "title": "Orange review panel: the area chair's output (strict JSON, prompt area_chair.merge)",
+      "model": "orange_core.papers.review_schemas.AreaChairDraft",
+      "version": "prompt version 1"
+    },
+    {
       "path": "papers/citation-review.schema.json",
       "title": "Orange citation reviewer output (strict JSON, prompt citation_reviewer.review)",
       "model": "orange_core.papers.review_schemas.CitationReviewDraft",

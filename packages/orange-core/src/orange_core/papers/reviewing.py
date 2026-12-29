@@ -28,6 +28,11 @@ One round (at most ``rounds``: the job parameter, default ``paper.toml`` ``[revi
    every item mapped to its change (``response.json`` / ``response.md``), an AI-use entry ``revised``;
    then lint-numbers and the citation gate run again and the next round builds again.
 
+With the **review panel** (``paper.toml`` ``[review] panel`` or the job's ``panel``; off by default) the
+methods call of step 4 is one call per model of the panel role ``review_panel``, each with the same
+prompt and inputs; their items are settled one reviewer at a time and the role ``area_chair`` groups
+them (:mod:`orange_core.papers.review_panel`: code builds the merged items from the reviewers' texts).
+
 A round in which a reviewer's call failed is no complete self-check: Orange adds a ``reviewer_failed``
 blocker (it keeps the paper from being submittable until a complete round, or the user accepts it) and
 the job stops with ``reviewer_failed``. The reviewers never get the authors' names, e-mail addresses,
@@ -41,6 +46,7 @@ an interrupted revision already revised (``response.partial.json``). The reviewe
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -54,13 +60,14 @@ from pydantic import BaseModel
 from orange_core.errors import BudgetExceeded, ConflictError, OrangeError
 from orange_core.events import Actor, NewEvent
 from orange_core.explore import events as xev
-from orange_core.explore.pipelines import LlmSpec, _cancel_job, _llm_step, _write_progress
+from orange_core.explore.pipelines import LlmSpec, _cancel_job, _gather, _llm_step, _write_progress
 from orange_core.explore.services import ExploreServices
 from orange_core.i18n import t
 from orange_core.jobs import JobCancelled, JobContext, JobPaused, JobState
 from orange_core.literature.library import Library
 from orange_core.papers import files as paper_files
 from orange_core.papers import review as rv
+from orange_core.papers import review_panel as rp
 from orange_core.papers.drafting import (
     check_section,
     clean_model_text,
@@ -71,6 +78,7 @@ from orange_core.papers.drafting import (
 )
 from orange_core.papers.errors import PaperFileLink
 from orange_core.papers.review_schemas import (
+    AreaChairDraft,
     CitationReviewDraft,
     MethodsReviewDraft,
     ReviewItem,
@@ -102,12 +110,14 @@ from orange_core.papers.writing import (
     _WriteRun,
     fence,
 )
+from orange_core.runtime_api import ModelRef
 from orange_core.shared_types import RigorItem
 
 __all__ = [
     "REVIEW_ACTIVITY_KEYS",
     "REVIEW_PHASES",
     "REVIEW_ROLES",
+    "check_review_panel",
     "report_stopped_review_job",
     "review_pipeline",
     "reviewer_vars",
@@ -116,9 +126,15 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 REVIEW_ROLES: tuple[str, ...] = ("methods_reviewer", "citation_reviewer")
+#: The reviewers configured as single roles when the review panel is on (its members are a panel role).
+_PANEL_ROUND_ROLES: tuple[str, ...] = ("citation_reviewer", "area_chair")
 _REVISE_ROLES: tuple[str, ...] = ("section_writer", "latex_fixer")
 #: Characters of visible text a reviewer gets (a longer paper is cut, the report says so).
 TEXT_LIMIT = 300_000
+#: Excerpts the area chair gets: lines before and after a referenced line, lines per item, characters.
+EXCERPT_CONTEXT = 4
+EXCERPT_LINES = 40
+EXCERPT_LIMIT = 60_000
 #: Characters of a section body a revision call is shown; a longer section is not revised (``too_long``):
 #: the reviser returns the whole body, so a cut would lose the rest of the section.
 REVISE_LIMIT = 20_000
@@ -130,7 +146,7 @@ REVIEW_PHASES: tuple[str, ...] = (
 #: ``agents[].activity_key`` values of the review job (message ``explore.activity.<key>``).
 REVIEW_ACTIVITY_KEYS: tuple[str, ...] = (
     "review_starting", "building", "fixing", "extracting_text", "reviewing_methods", "reviewing_citations",
-    "revising_section", "checking", "review_reporting",
+    "reviewing_panel", "merging_reviews", "revising_section", "checking", "review_reporting",
 )  # fmt: skip
 
 
@@ -140,17 +156,18 @@ REVIEW_ACTIVITY_KEYS: tuple[str, ...] = (
 
 
 def _family_rule(
-    s: ExploreServices, paper_id: str, roles: Sequence[str] = REVIEW_ROLES
+    s: ExploreServices, paper_id: str, roles: Sequence[str] = REVIEW_ROLES, panel: Sequence[ModelRef] = ()
 ) -> dict[str, list[str]]:
     """The families each reviewer role must not be served by: those of the configured ``writer`` and
     ``section_writer`` and those of every model the AI-use ledger records for the paper's sections (the
     models that wrote the text under review). Refused before anything is reviewed:
     :class:`~orange_core.models.errors.FamilyConflict` when a reviewer's model shares one (also: the very
     same model, whatever its family), :class:`~orange_core.models.errors.FamilyUnknown` when a family
-    that must be compared is unknown (declaring it in ``~/.orange/models.toml`` allows the model)."""
+    that must be compared is unknown (declaring it in ``~/.orange/models.toml`` allows the model).
+    ``panel``: the members of the review panel, each held to the rule like a role; their result is
+    keyed ``review_panel``."""
     from orange_core.models.errors import FamilyConflict, FamilyUnknown
     from orange_core.models.routing import check_constraints, same_model
-    from orange_core.runtime_api import ModelRef
 
     written: list[tuple[str | None, ModelRef, str]] = []  # (family, model, role) of the sections' text
     for entry in _papers(s).ai_use(paper_id):
@@ -171,8 +188,9 @@ def _family_rule(
         if plan.primary is not None and s.family_of(plan.primary):
             avoid.add(str(s.family_of(plan.primary)))
     out: dict[str, list[str]] = {}
-    for role in roles:
-        plan = s.route(role)
+    routes = [(role, s.route(role)) for role in roles]
+    routes += [("review_panel", s.route("review_panel", model_override=ref)) for ref in panel]
+    for role, plan in routes:
         # raises FamilyConflict for a writer of the same family, or the same model
         issues = check_constraints(
             plan, app=s.app_config, project=s.workspace.config, catalog=s.catalog, others=s.task_plans()
@@ -204,6 +222,21 @@ def _family_rule(
     return out
 
 
+def check_review_panel(s: ExploreServices, paper_id: str, panel: bool | None) -> list[ModelRef]:
+    """The members of the review panel for a job of this paper, ``[]`` when the panel is off (``panel``
+    ``None``: ``paper.toml`` ``[review] panel``). On, everything it needs is checked, so an incomplete
+    configuration is refused before a job exists: the panel (size, families, prices), the
+    ``area_chair`` and the family rule for every member, the area chair and the citation reviewer."""
+    if panel is None:
+        panel = _papers(s).read_toml(paper_id, sync=False).review.panel
+    if not panel:
+        return []
+    members = s.panel("review_panel")
+    s.require_priced_role("area_chair")
+    _family_rule(s, paper_id, roles=_PANEL_ROUND_ROLES, panel=members)
+    return members
+
+
 def _r_settings(s: ExploreServices, params: ReviewParams, job_id: str) -> dict[str, Any]:
     papers = _papers(s)
     paper = papers.get(params.paper_id)
@@ -216,12 +249,14 @@ def _r_settings(s: ExploreServices, params: ReviewParams, job_id: str) -> dict[s
         revise_blocked = "off"
     elif policy is not None and policy.ai_text_allowed is False:
         revise_blocked = "ai_text_prohibited"  # Orange writes no text for such a venue (D11c)
-    roles = list(REVIEW_ROLES) + (list(_REVISE_ROLES) if revise_blocked is None else [])
+    members = check_review_panel(s, paper.id, params.panel)  # may have changed since the job was created
+    reviewers = _PANEL_ROUND_ROLES if members else REVIEW_ROLES
+    roles = list(reviewers) + (list(_REVISE_ROLES) if revise_blocked is None else [])
     for role in roles:  # a routing problem fails the job before anything is reviewed
         s.require_priced_role(role)
     # a reviewer of the writer's family would share its blind spots: checked against the configured
     # writers and the models that wrote the text; the calls are held to it too (fallbacks, served model)
-    family_rule = _family_rule(s, paper.id)
+    family_rule = _family_rule(s, paper.id, roles=reviewers, panel=members)
     if params.budget is not None:
         status = s.budget.status("job", job_id)
         if status.limit_source != "set":
@@ -258,6 +293,7 @@ def _r_settings(s: ExploreServices, params: ReviewParams, job_id: str) -> dict[s
         "rounds": int(params.rounds or toml.review.max_rounds),
         "revise_blocked": revise_blocked,
         "family_rule": family_rule,
+        "panel": [m.ref for m in members],  # [] = the review panel is off
     }
 
 
@@ -277,6 +313,8 @@ def _r_job_rounds(s: ExploreServices, st: dict[str, Any], job_id: str) -> dict[s
             rounds.append(
                 {k: event.data.get(k) for k in ("round", "blockers", "majors", "minors", "open_blockers", "failed_reviewers")}
             )
+            if event.data.get("panel"):
+                rounds[-1] |= {k: event.data.get(k) for k in ("panel", "disputed", "set_aside")}
     last = rounds[-1] if rounds else None
     if last is not None:
         papers = _papers(s)
@@ -525,14 +563,60 @@ def settle_round(
     job_id: str | None,
     created_at: str,
     external: bool = False,
+    panel: list[dict[str, Any]] | None = None,
+    chair: dict[str, Any] | None = None,
 ) -> ReviewRound:
-    """The round's file from the reviewer results (pure): settled items, Orange's checks, the checklist."""
+    """The round's file from the reviewer results (pure): settled items, Orange's checks, the checklist.
+    With the review panel ``panel`` holds its reviewers' results (``methods`` is ignored) and ``chair``
+    the area chair's (``None``: there was nothing to merge)."""
     ctx = _context(st, inputs, visible)
     items: list[ReviewItem] = []
     dropped: list[dict[str, Any]] = []
     reviewers: dict[str, dict[str, Any]] = {}
     checklist = []
-    for role, res in (("methods", methods), ("citations", citations)):
+    set_aside: list[ReviewItem] = []
+    extra: dict[str, Any] = {}  # the statistics only the panel has
+    lowered = 0  # panel items Orange lowered, counted before they are merged
+    rejected = 0
+    single = [("methods", methods), ("citations", citations)]
+    if panel:
+        single = single[1:]
+        reviews = rp.settle_reviews(panel, ctx)
+        refs = list(st.get("panel") or [])
+        for review in reviews:
+            number = review.number
+            if review.status == "ok":
+                info = {"status": "ok", "number": number, "model": review.model, "prompt_ref": review.prompt_ref,
+                        "summary": review.summary, "proposed": review.proposed}  # fmt: skip
+            else:  # which model it was, although it did not answer
+                model = review.model or (refs[number - 1] if number <= len(refs) else None)
+                info = {"status": "failed", "number": number, "error": review.error, "model": model}
+            reviewers[f"methods_{number}"] = info
+            dropped += review.dropped
+            lowered += sum(1 for i in review.items if i.downgraded)
+            rejected += sum(len(i.rejected_evidence) for i in review.items)
+        draft = None
+        if chair is None:
+            reviewers["area_chair"] = {"status": "skipped"}
+        elif chair.get("error") or not chair.get("output"):
+            reviewers["area_chair"] = {"status": "failed", "error": (chair.get("error") or {}).get("code"),
+                                       "model": chair.get("model")}  # fmt: skip
+        else:
+            draft = AreaChairDraft.model_validate(chair["output"])
+            reviewers["area_chair"] = {"status": "ok", "model": chair.get("model"),
+                                       "prompt_ref": chair.get("prompt_ref"),
+                                       "summary": " ".join(draft.assessment.split())[:1500]}  # fmt: skip
+        merged = rp.merge(reviews, draft)
+        items += merged.items
+        set_aside = merged.set_aside
+        checklist = rp.merge_checklist(reviews)
+        extra = {
+            "raised": sum(len(x.items) for x in reviews),
+            "set_aside": len(set_aside),
+            "disputed": [i.id for i in merged.items if i.ac == "disputed"],
+            **merged.stats,
+        }
+    for role, res in single:
         if res is None:
             continue
         if res.get("error") or not res.get("output"):
@@ -554,6 +638,12 @@ def settle_round(
     counts = rv.severity_counts(items)
     hidden = dict(visible.get("report") or {})
     hidden.pop("samples", None)
+    downgraded = sum(1 for i in items if i.downgraded)
+    rejected_evidence = sum(len(i.rejected_evidence) for i in items)
+    if panel:  # the reviewers' own items, not the merged ones
+        others = [i for i in items if i.origin != "methods"]
+        downgraded = lowered + sum(1 for i in others if i.downgraded)
+        rejected_evidence = rejected + sum(len(i.rejected_evidence) for i in others)
     return ReviewRound(
         paper_id=st["paper_id"],
         round=round_no,
@@ -571,14 +661,17 @@ def settle_round(
             "proposed": sum(int(r.get("proposed") or 0) for r in reviewers.values()),
             "kept": sum(1 for i in items if i.origin != "check"),
             "checks": len(checks),
-            "downgraded": sum(1 for i in items if i.downgraded),
+            "downgraded": downgraded,
             "dropped": len(dropped),
-            "rejected_evidence": sum(len(i.rejected_evidence) for i in items),
+            "rejected_evidence": rejected_evidence,
             "by_severity": counts,
             "failed_reviewers": [f["role"] for f in failed],
             "redacted_lines": int(visible.get("redacted_lines") or 0),
+            **extra,
         },
         dropped=dropped,
+        panel=len(panel or []),
+        set_aside=set_aside,
     )
 
 
@@ -619,16 +712,19 @@ def _r_record(
     round_no: int,
     visible: dict[str, Any],
     inputs: dict[str, Any],
-    methods: dict[str, Any],
+    methods: dict[str, Any] | None,
     citations: dict[str, Any],
     created_at: str,
     idem: str,
+    panel: list[dict[str, Any]] | None = None,
+    chair: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     papers = _papers(s)
     paper = papers.get(st["paper_id"])
     rnd = settle_round(
-        st, inputs, visible, methods, citations, round_no=round_no, job_id=job_id, created_at=created_at
-    )
+        st, inputs, visible, methods, citations, round_no=round_no, job_id=job_id, created_at=created_at,
+        panel=panel, chair=chair,
+    )  # fmt: skip
     paper_dir = papers.paper_dir(paper)
     folder = rv.round_dir(paper_dir, round_no)
     write_round_files(folder, rnd, visible, st["locale"], st["title"], root=paper_dir, paper=paper.id)
@@ -647,6 +743,14 @@ def _r_record(
         "pdf_sha256": rnd.pdf_sha256,
         "path": f"{paper.dir}/{rv.REVIEWS_DIR}/round-{round_no}",
     }
+    panel_keys: tuple[str, ...] = ()
+    if rnd.panel:
+        summary |= {
+            "panel": rnd.panel,
+            "disputed": list(rnd.stats.get("disputed") or []),
+            "set_aside": len(rnd.set_aside),
+        }
+        panel_keys = ("panel", "disputed", "set_aside")
     if not papers._replayed(idem):  # a step that runs twice records once
         current = papers.get(paper.id)
         if current.status != "reviewing" or current.review_round != round_no:
@@ -658,13 +762,37 @@ def _r_record(
                          "round": round_no, "open_round": current.review_round},
             )  # fmt: skip
         papers.finish_review(paper.id, actor=Actor.agent("reviewer"), idem=idem, job_id=job_id, summary=summary)
+    _record_review_use(papers, rnd, job_id, idem)  # also when the step runs again: each entry only once
     return {
         "round": round_no,
         **{k: summary[k] for k in ("blockers", "majors", "minors", "open_blockers", "dropped", "downgraded", "hidden_pieces",
-                                   "failed_reviewers")},
+                                   "failed_reviewers", *panel_keys)},
         "items": [i.model_dump(mode="json") for i in rnd.items],
         "revised": False,
     }  # fmt: skip
+
+
+def _record_review_use(papers: Any, rnd: ReviewRound, job_id: str, idem: str) -> None:
+    """One AI-use entry per answered call of the round (``target: review``: kept out of the disclosure
+    statement, :mod:`orange_core.papers.aiuse`). The entry id comes from the step's idempotency key."""
+    for key, info in rnd.reviewers.items():
+        if info.get("status") != "ok":
+            continue
+        prompt_id, version = _prompt_version(info.get("prompt_ref"))
+        role = "review_panel" if rnd.panel and key.startswith("methods_") else key
+        role = {"methods": "methods_reviewer", "citations": "citation_reviewer"}.get(role, role)
+        papers.record_ai_use(
+            rnd.paper_id,
+            target="review",
+            ref=f"{rv.REVIEWS_DIR}/round-{rnd.round}/{rv.ROUND_FILE}",
+            model=info.get("model") or "unknown",
+            action="reviewed",
+            prompt_id=prompt_id,
+            prompt_version=version,
+            note=f"review job {job_id}, round {rnd.round}: {key}",
+            actor=Actor.agent(role),
+            entry_id=f"aiu_{hashlib.sha256(f'{idem}:{key}'.encode()).hexdigest()[:24]}",
+        )
 
 
 def _r_begin(
@@ -1105,6 +1233,81 @@ def _r_reviewer_vars(s: ExploreServices, st: dict[str, Any], inputs: dict[str, A
     return reviewer_vars(st, inputs, visible, tokens=author_tokens(toml))
 
 
+def _excerpts(lines: Sequence[Sequence[Any]], reviews: Sequence[rp.PanelReview]) -> str:  # i18n: allow — prompt input (English by design, plan §5.13)
+    """The lines of the redacted visible text around every ``line:`` reference of the reviewers' items
+    (numbered like the reviewers' text; overlapping ranges joined; at most :data:`EXCERPT_LINES` lines
+    per item and :data:`EXCERPT_LIMIT` characters in all)."""
+    shown: set[int] = set()
+    used = 0
+    for item in (i for review in reviews for i in review.items):
+        mine: list[int] = []
+        for ref in item.evidence:
+            m = re.fullmatch(r"line:(\d+)(?:-(\d+))?", ref)
+            if m is None:
+                continue
+            lo, hi = int(m.group(1)), int(m.group(2) or m.group(1))
+            mine += range(max(1, lo - EXCERPT_CONTEXT), min(len(lines), hi + EXCERPT_CONTEXT) + 1)
+        for number in list(dict.fromkeys(mine))[:EXCERPT_LINES]:
+            if number in shown:
+                continue
+            size = len(f"L{number}| {lines[number - 1][1]}") + 1
+            if used + size > EXCERPT_LIMIT:
+                break
+            shown.add(number)
+            used += size
+    out: list[str] = []
+    before = 0
+    for number in sorted(shown):
+        if before and number != before + 1:
+            out.append("…")
+        out.append(f"L{number}| {lines[number - 1][1]}")
+        before = number
+    return "\n".join(out)
+
+
+def _r_chair_vars(  # i18n: allow — prompt input (English by design, plan §5.13)
+    s: ExploreServices, st: dict[str, Any], inputs: dict[str, Any], visible: dict[str, Any],
+    results: list[dict[str, Any]],
+) -> dict[str, Any] | None:  # fmt: skip
+    """The area chair's prompt variables, built from the reviewers' *settled* items (``None``: nothing
+    to merge, no call). The reviewers are numbers only: no model, provider or family; the authors'
+    personal data is removed as in the reviewers' blocks."""
+    reviews = rp.settle_reviews(results, _context(st, inputs, visible))
+    if not rp.needs_chair(reviews):
+        return None
+    tokens = author_tokens(_papers(s).read_toml(st["paper_id"], sync=False))
+
+    def safe(value: Any, limit: int = 1500) -> str:
+        return rv.redact_personal(fence(value, limit=limit), tokens)
+
+    out: list[str] = []
+    for review in reviews:
+        if review.status != "ok":
+            out.append(f"Reviewer {review.number}: no answer (the call failed)")
+            continue
+        out.append(f"Reviewer {review.number}: {len(review.items)} items")
+        if review.summary:
+            out.append(f"Summary: {safe(review.summary)}")
+        for item in review.items:
+            parts = [f"- {item.id} [{item.severity}]" + (f" section {item.section}" if item.section else "")]
+            if item.quote:
+                parts.append(f'quote: "{safe(item.quote, 500)}"')
+            parts.append(f"issue: {safe(item.issue)}")
+            parts.append(f"required change: {safe(item.required_change)}")
+            if item.evidence:
+                parts.append("evidence: " + ", ".join(safe(e, 120) for e in item.evidence))
+            if item.downgraded:
+                parts.append(f"lowered by Orange from {item.proposed_severity}: {item.downgraded}")
+            out.append(" | ".join(parts))
+    excerpts = _excerpts(visible.get("lines") or [], reviews)
+    return {
+        "paper": rv.redact_personal(_paper_block(st), tokens),
+        "sections": rv.redact_personal(_sections_list(st), tokens),
+        "reviews": "\n".join(out),
+        "excerpts": fence(excerpts, limit=EXCERPT_LIMIT, empty="none"),
+    }
+
+
 def _r_revise_vars(
     s: ExploreServices, st: dict[str, Any], name: str, items: list[dict[str, Any]], evidence: dict[str, Any],
     existing: str,
@@ -1140,6 +1343,11 @@ def _items_block(items: list[dict[str, Any]]) -> str:  # i18n: allow — prompt 
         parts.append(f"required change: {fence(i.get('required_change'), limit=1500)}")
         if i.get("evidence"):
             parts.append("evidence: " + ", ".join(fence(e, limit=120) for e in i["evidence"]))
+        for other in (i.get("raised") or [])[1:]:  # the review panel: the other reviewers' wording
+            parts.append(
+                f"also raised by another reviewer: issue: {fence(other.get('issue'), limit=1500)} | "
+                f"required change: {fence(other.get('required_change'), limit=1500)}"
+            )
         out.append(" | ".join(parts))
     return "\n".join(out)
 
@@ -1199,15 +1407,17 @@ class _ReviewRun(_WriteRun):
         )  # fmt: skip
 
     async def llm(
-        self, name: str, role: str, prompt_id: str, vars: dict[str, Any], output: type[BaseModel]
-    ) -> dict[str, Any]:
+        self, name: str, role: str, prompt_id: str, vars: dict[str, Any], output: type[BaseModel],
+        model: str | None = None,
+    ) -> dict[str, Any]:  # fmt: skip
         rule = (self.acc.settings.get("family_rule") or {}).get(role)
         spec = LlmSpec(
             role=role, prompt_id=prompt_id, vars=vars, output_type=output, stage="review",
             idem=self.idem(name), job_id=self.job_id, language=self._language_for(role),
             # a reviewer is never served by the writers' families (nor, then, by a family Orange does not
             # know); with nothing to compare (no writer, no AI-written text) there is no rule
-            avoid_families=tuple(rule) if role in REVIEW_ROLES and rule else None,
+            avoid_families=tuple(rule) if rule else None,
+            model_override=model,  # one member of the review panel
         )  # fmt: skip
         return await self.step(name, _llm_step, self.s, spec)
 
@@ -1243,18 +1453,41 @@ async def _review_round(run: _ReviewRun, k: int, rounds_done: int) -> dict[str, 
     begun = await run.step(f"{tag}:begin", _r_begin, s, st, run.job_id, rounds_done, run.idem(tag, "begin"))
     round_no = int(begun["round"])
     variables = await run.step(f"{tag}:vars", _r_reviewer_vars, s, st, inputs, visible)
-    await run.progress(f"{tag}:methods", "reviewing",
-                       agents=[run.agent("methods_reviewer", "reviewing_methods", round=round_no)])  # fmt: skip
-    methods = await run.llm(f"{tag}:methods", "methods_reviewer", "methods_reviewer.review", variables["methods"],
-                            MethodsReviewDraft)  # fmt: skip
+    panel: list[str] = list(st.get("panel") or [])  # a step of an older job has no such key
+    methods = None
+    results: list[dict[str, Any]] = []
+    if panel:
+        await run.progress(f"{tag}:panel", "reviewing",
+                           agents=[run.agent("review_panel", "reviewing_panel", round=round_no, models=len(panel))])  # fmt: skip
+        results = await _gather(
+            [
+                run.llm(f"{tag}:panel:{n}", "review_panel", "methods_reviewer.review", variables["methods"],
+                        MethodsReviewDraft, model=ref)
+                for n, ref in enumerate(panel, start=1)
+            ]
+        )  # fmt: skip
+    else:
+        await run.progress(f"{tag}:methods", "reviewing",
+                           agents=[run.agent("methods_reviewer", "reviewing_methods", round=round_no)])  # fmt: skip
+        methods = await run.llm(f"{tag}:methods", "methods_reviewer", "methods_reviewer.review",
+                                variables["methods"], MethodsReviewDraft)  # fmt: skip
     await run.progress(f"{tag}:citations", "reviewing",
                        agents=[run.agent("citation_reviewer", "reviewing_citations", round=round_no)])  # fmt: skip
     citations = await run.llm(f"{tag}:citations", "citation_reviewer", "citation_reviewer.review",
                               variables["citations"], CitationReviewDraft)  # fmt: skip
+    merged: list[Any] = []  # what the record step needs of the panel; nothing without it
+    if panel:
+        chair = None
+        chair_vars = await run.step(f"{tag}:chair:vars", _r_chair_vars, s, st, inputs, visible, results)
+        if chair_vars is not None:
+            await run.progress(f"{tag}:chair", "reviewing",
+                               agents=[run.agent("area_chair", "merging_reviews", round=round_no)])  # fmt: skip
+            chair = await run.llm(f"{tag}:chair", "area_chair", "area_chair.merge", chair_vars, AreaChairDraft)
+        merged = [results, chair]
     created = (await run.ctx.now()).isoformat()
     recorded = await run.step(
         f"{tag}:record", _r_record, s, st, run.job_id, round_no, visible, inputs, methods, citations, created,
-        run.idem(tag, "record"),
+        run.idem(tag, "record"), *merged,
     )  # fmt: skip
     acc.hidden.append({"round": round_no, **{k2: visible["report"].get(k2) for k2 in ("pieces", "characters", "pages_affected")}})
     return recorded
@@ -1269,7 +1502,8 @@ async def _revise_phase(run: _ReviewRun, last: dict[str, Any], evidence: dict[st
     for item in last.get("items") or []:
         # the reviewers' items go to their section; Orange's own findings (a hand-typed number, a
         # missing reference, hidden text) need the authors and are listed for them
-        if item.get("origin") != "check" and item.get("section") in names:
+        # a disputed blocker is the user's to settle: it is not revised
+        if item.get("origin") != "check" and item.get("ac") != "disputed" and item.get("section") in names:
             by_section.setdefault(item["section"], []).append(item)
         else:
             unassigned.append(item["id"])
@@ -1314,24 +1548,30 @@ def _actionable(last: dict[str, Any]) -> int:
     """Blocker and major items of the reviewers (Orange's own findings need the authors: a revision
     cannot add a ledger value or a verified reference)."""
     return sum(
-        1 for i in last.get("items") or [] if i.get("origin") != "check" and i.get("severity") in ("blocker", "major")
+        1
+        for i in last.get("items") or []
+        if i.get("origin") != "check" and i.get("ac") != "disputed" and i.get("severity") in ("blocker", "major")
     )
 
 
 def _next(last: dict[str, Any], done: int, st: dict[str, Any]) -> str:
     """What follows a finished round: ``reviewer_failed`` (a reviewer's call failed: the round is no
     complete self-check, never ``clean``), ``clean`` (no blocker or major item of the reviewers left),
+    ``disputed`` (only disputed blockers of the review panel left: the user settles them),
     ``rounds_exhausted``, ``revise_off`` / ``ai_text_prohibited`` (no revision allowed) or ``revise``."""
     if last.get("failed_reviewers"):
         return "reviewer_failed"
     if not _actionable(last):
-        return "clean"
+        return "disputed" if any(i.get("ac") == "disputed" for i in last.get("items") or []) else "clean"
     if done >= int(st["rounds"]):
         return "rounds_exhausted"
     if st.get("revise_blocked"):
         return "revise_" + str(st["revise_blocked"]) if st["revise_blocked"] == "off" else str(st["revise_blocked"])
     names = {n for n, _h in st.get("sections") or []}
-    if not any(i.get("origin") != "check" and i.get("section") in names for i in last.get("items") or []):
+    if not any(
+        i.get("origin") != "check" and i.get("ac") != "disputed" and i.get("section") in names
+        for i in last.get("items") or []
+    ):
         return "nothing_to_revise"  # no item names a section: a revision could change nothing
     return "revise"
 
@@ -1464,6 +1704,9 @@ def report_stopped_review_job(s: ExploreServices, job_id: str, *, outcome: str =
             rounds.append({"round": n, "blockers": counts["blocker"], "majors": counts["major"],
                            "minors": counts["minor"], "open_blockers": rv.open_blockers(rnd.items),
                            "failed_reviewers": list(rnd.stats.get("failed_reviewers") or [])})  # fmt: skip
+            if rnd.panel:
+                rounds[-1] |= {"panel": rnd.panel, "disputed": list(rnd.stats.get("disputed") or []),
+                               "set_aside": len(rnd.set_aside)}  # fmt: skip
     payload = {"outcome": outcome, "reason": "user", "finished_at": utcnow().isoformat(), "rounds": rounds}
     rel = _r_report(s, st, job_id, payload, f"{job_id}:stopped:report:{outcome}")
     progress = {**(job.progress or {}), "phase": "done", "agents": [], "verdict": "done"}

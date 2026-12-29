@@ -80,16 +80,21 @@ DEMO_MODELS: dict[str, str] = {
     # the review stage (orange_core.papers.reviewing; handlers in orange_core.papers.review_demo)
     "methods_reviewer": "demo:gpt-demo-1",
     "citation_reviewer": "demo:claude-demo-1",
+    # the review panel (off unless switched on; the panel itself is below)
+    "review_panel": "demo:gpt-demo-1",
+    "area_chair": "demo:qwen-demo-1",
     # approvals of the chat's tool calls (approvals_reviewer = "auto_review")
     "approval_reviewer": "demo:qwen-demo-1",
 }
 DEMO_PANEL: list[str] = ["demo:gpt-demo-1", "demo:claude-demo-1", "demo:qwen-demo-1"]
+DEMO_REVIEW_PANEL: list[str] = ["demo:gpt-demo-1", "demo:claude-demo-1"]
 
 
 def demo_app_config(base: AppConfig | None = None) -> AppConfig:
     """``base`` (default: empty) with every explore role and the judge panel routed to demo models."""
     app = (base or AppConfig()).model_copy(deep=True)
-    app.models = ModelsSection(roles=dict(DEMO_MODELS), panels={"judge": list(DEMO_PANEL)}, fallbacks={})
+    panels = {"judge": list(DEMO_PANEL), "review_panel": list(DEMO_REVIEW_PANEL)}
+    app.models = ModelsSection(roles=dict(DEMO_MODELS), panels=panels, fallbacks={})
     return app
 
 

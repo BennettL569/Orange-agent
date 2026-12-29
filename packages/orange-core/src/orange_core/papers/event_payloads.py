@@ -224,6 +224,10 @@ class PaperReviewedData(BaseModel):
     sources_sha256: str | None = None
     pdf_sha256: str | None = None
     path: str | None = None
+    panel: int | None = None
+    """Number of panel reviewers (written only with the review panel, like ``disputed`` / ``set_aside``)."""
+    disputed: list[str] = Field(default_factory=list)
+    set_aside: int | None = None
 
 
 class PaperReviewAcceptedData(BaseModel):
@@ -243,9 +247,9 @@ class PaperAiUseRecordedData(BaseModel):
     model_config = _CONFIG
 
     entry_id: str
-    target: Literal["section", "outline", "code", "figure"]
+    target: Literal["section", "outline", "code", "figure", "review"]
     ref: str
-    action: Literal["generated", "revised"]
+    action: Literal["generated", "revised", "reviewed"]
     model: str
 
 

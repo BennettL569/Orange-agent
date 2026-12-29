@@ -476,7 +476,7 @@ class WriteRequest(BaseModel):
         default=None,
         max_length=40,
         description=(
-            'Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of '
+            'Task-level model routing (plan §5.7): role -> "provider:model", a panel role (judge, review_panel) -> a list of '
             "models; this job only, on top of the project / app routing"
         ),
     )
@@ -525,6 +525,9 @@ async def start_writing(
 
 
 class ReviewRequest(BaseModel):
+    panel: bool | None = Field(
+        default=None, description="Review with the panel and area chair (default paper.toml [review] panel)"
+    )
     rounds: int | None = Field(default=None, ge=1, le=10, description="Review rounds (default paper.toml)")
     revise: bool = Field(default=True, description="Revise the sections between the rounds")
     engine: Literal["auto", "texlive", "docker", "tectonic"] = "auto"
@@ -534,7 +537,7 @@ class ReviewRequest(BaseModel):
         default=None,
         max_length=40,
         description=(
-            'Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of '
+            'Task-level model routing (plan §5.7): role -> "provider:model", a panel role (judge, review_panel) -> a list of '
             "models; this job only, on top of the project / app routing"
         ),
     )
@@ -569,7 +572,7 @@ class CiteSupportRequest(BaseModel):
         default=None,
         max_length=40,
         description=(
-            'Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of '
+            'Task-level model routing (plan §5.7): role -> "provider:model", a panel role (judge, review_panel) -> a list of '
             "models; this job only, on top of the project / app routing"
         ),
     )
@@ -652,7 +655,8 @@ async def start_cite_support(
 async def start_review(
     state: StateDep, ow: WorkspaceDep, actor: ActorDep, pid: str, body: Annotated[ReviewRequest | None, Body()] = None
 ) -> dict[str, Any]:
-    """Start the review job of the paper (see the module docstring)."""
+    """Start the review job of the paper (see the module docstring). With the review panel (``panel``, or
+    paper.toml ``[review] panel``), an incomplete configuration is refused (422) before a job exists."""
     from orange_server.jobs.runner import start_job
     from orange_server.routes.jobs import job_json
 
@@ -665,6 +669,8 @@ async def start_review(
         params["budget"] = req.budget
     if req.models:
         params["models"] = req.models
+    if req.panel is not None:
+        params["panel"] = req.panel
     job = await start_job(state, ow, "review", params, actor=actor)
     return job_json(job)
 

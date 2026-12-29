@@ -882,6 +882,7 @@ def paper_review(
     budget: Annotated[float | None, typer.Option("--budget", min=0)] = None,
     follow: Annotated[bool, typer.Option("--follow", "-f")] = False,
     model: Annotated[list[str] | None, typer.Option("--model", "-m")] = None,
+    panel: Annotated[bool | None, typer.Option("--panel/--no-panel")] = None,
 ) -> None:
     """Start the pre-submission self-check of a paper: reviewers → revision → review again."""
     from orange_cli.commands.research import _currency, _follow, _resume_point
@@ -894,7 +895,7 @@ def paper_review(
     models = parse_model_options(model)
     job = state.ws_call(
         client.start_review, pid, rounds=rounds, revise=not no_revise, engine=engine.value, timeout_s=timeout,
-        budget=budget, models=models,
+        budget=budget, models=models, panel=panel,
     )  # fmt: skip
     if follow:
         if state.json_output:
@@ -923,6 +924,9 @@ def _review_gate_line(state: CliState, data: dict[str, Any], pid: str) -> None:
     if still:
         state.text(msg("cli.paper.reviews.open_blockers", count=len(still), items=", ".join(still), paper=pid),
                    style="yellow")  # fmt: skip
+        disputed = [i for i in still if i in (last.get("disputed") or [])]
+        if disputed:  # the review panel: the reviewers and the area chair do not agree; the user settles it
+            state.text(msg("cli.paper.reviews.disputed", items=", ".join(disputed), paper=pid), style="yellow")
     elif accepted:
         state.text(msg("cli.paper.reviews.accepted", items=", ".join(sorted(accepted))), style="dim")
 

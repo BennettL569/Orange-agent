@@ -1403,6 +1403,9 @@ class PaperService:
                     "hidden_pieces": blocking_pieces(rnd.hidden_text.get("pieces")),
                     "dir": f"{paper.dir}/{rv.REVIEWS_DIR}/round-{rnd.round}",
                     "response": rv.round_has(folder, rnd.round, rv.RESPONSE_FILE),
+                    "panel": rnd.panel,
+                    "disputed": [i.id for i in rnd.items if i.ac == "disputed"],
+                    "set_aside": len(rnd.set_aside),
                 }
             )
         return out

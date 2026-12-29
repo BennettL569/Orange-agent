@@ -192,3 +192,21 @@ describe('model routing: server refusals and notes', () => {
     expect(within(editor).getByText(/same as the main model — skipped/)).toBeTruthy();
   });
 });
+
+describe('model routing: the review panel editor', () => {
+  it('asks for two models of two families, the judge for three', async () => {
+    const { user, backend } = renderApp(wsPath('/settings'));
+    const editor = await screen.findByTestId('panel-editor-review_panel');
+    expect(editor.textContent).toContain('Add at least 2 from at least 2 families.');
+    const add = within(editor).getByLabelText('Add a model to the Review panel');
+    const save = within(editor).getByRole('button', { name: 'Save panel: Review panel' }) as HTMLButtonElement;
+    await user.selectOptions(add, CLAUDE);
+    expect(within(editor).getByTestId('panel-check-review_panel').textContent).toContain('needs at least 2 models from at least 2 families');
+    expect(save.disabled).toBe(true);
+    await user.selectOptions(add, DEEPSEEK);
+    expect(save.disabled).toBe(false);
+    await user.click(save);
+    await waitFor(() => expect(requestsTo(backend, 'PUT', /^\/models\/routing$/)[0]?.body).toMatchObject({ panels: { review_panel: [CLAUDE, DEEPSEEK] } }));
+    expect(screen.getByTestId('panel-editor-judge').textContent).toContain('needs at least 3 models from at least 2 families');
+  });
+});

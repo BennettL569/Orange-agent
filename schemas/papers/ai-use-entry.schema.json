@@ -18,7 +18,8 @@
         "section",
         "outline",
         "code",
-        "figure"
+        "figure",
+        "review"
       ],
       "title": "Target",
       "type": "string"
@@ -69,7 +70,8 @@
     "action": {
       "enum": [
         "generated",
-        "revised"
+        "revised",
+        "reviewed"
       ],
       "title": "Action",
       "type": "string"

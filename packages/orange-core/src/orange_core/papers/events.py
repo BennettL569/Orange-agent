@@ -459,6 +459,7 @@ def _on_reviewed(state: PapersState, event: Event) -> None:
         "minors": _int(data.get("minors")) or 0,
         "open_blockers": _strs(data.get("open_blockers")),
         "failed_reviewers": _strs(data.get("failed_reviewers")),
+        "disputed": _strs(data.get("disputed")),
         "accepted": [],
         "accepted_reason": None,
         "accepted_sources_sha256": None,

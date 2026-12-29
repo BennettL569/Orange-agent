@@ -221,10 +221,15 @@ class ExploreServices:
     def judge_panel(self) -> list[ModelRef]:
         """The validated judge panel (≥3 members from ≥2 families; the task's panel when it sets
         one); raises the routing errors."""
-        override = task_model_for(self.task_models, "judge")
+        return self.panel("judge")
+
+    def panel(self, name: str) -> list[ModelRef]:
+        """The validated, priced members of the panel role ``name`` (``judge``, ``review_panel``; the
+        task's panel when it sets one); raises the routing errors."""
+        override = task_model_for(self.task_models, name)
         members = None if override is None else ([override] if isinstance(override, str) else list(override))
         panel = plan_panel(
-            "judge",
+            name,
             app=self.app_config,
             project=self.workspace.config,
             task_override=members,

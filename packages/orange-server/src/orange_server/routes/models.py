@@ -3,7 +3,7 @@
 Routing has three levels (task → project → app). ``PUT /models/routing`` writes one level:
 ``{scope: "app"}`` updates ``~/.orange/config.toml``, ``{scope: "project", workspace}`` updates the
 workspace's ``orange.toml``; ``roles: {role: "provider:model" | null}`` (``null`` clears the role at
-that level), optional ``fallbacks`` / ``panels`` likewise. Panel roles (judge) take only a panel:
+that level), optional ``fallbacks`` / ``panels`` likewise. Panel roles (judge, review_panel) take only a panel:
 a non-empty ``roles`` / ``fallbacks`` value for them is refused (422 ``models.panel_role``), and a
 ``panels`` list is validated for size and family diversity (422 ``models.panel_too_small`` /
 ``models.panel_single_family``) and stored as the user gave it (stripped, de-duplicated in order;
@@ -28,8 +28,8 @@ from orange_core.errors import ValidationFailed
 from orange_core.models import ROLES, ModelCatalog, RoleUnknown, resolve_all
 from orange_core.models.catalog import ModelInfo
 from orange_core.models.errors import InvalidModelRef, ModelKindMismatch, NotAPanel, PanelRole
-from orange_core.models.roles import is_known_role
-from orange_core.models.routing import check_panel, is_panel_role
+from orange_core.models.roles import base_role, get_role, is_known_role
+from orange_core.models.routing import check_panel, is_panel_role, panel_config_hint
 from orange_core.runtime_api import ModelRef
 from pydantic import BaseModel, Field
 
@@ -206,6 +206,9 @@ def routing_json(state: AppState, ow: OpenWorkspace | None) -> dict[str, Any]:
                 }
                 if spec is not None and spec.needs_panel
                 else None,
+                "panel_rule": {"min_size": spec.panel_min_size, "min_families": spec.panel_min_families}
+                if spec is not None and spec.needs_panel
+                else None,
                 "tier": spec.tier.value if spec is not None else None,
                 "kind": spec.kind if spec is not None else "chat",
                 "warnings": [w.model_dump(mode="json") for w in plan.warnings],
@@ -290,6 +293,17 @@ def _role_kind(role: str) -> str:
     return spec.kind if spec is not None else "chat"
 
 
+def _panel_role_error(message: str, role: str) -> PanelRole:
+    spec = get_role(role)
+    return PanelRole(
+        message,
+        details={
+            "role": role, "min_size": spec.panel_min_size, "min_families": spec.panel_min_families,
+            "command": panel_config_hint(base_role(role)),
+        },
+    )  # fmt: skip
+
+
 def _apply(
     section: ModelsSection, body: PutRoutingRequest, catalog: ModelCatalog | None, app: AppConfig
 ) -> ModelsSection:
@@ -300,9 +314,7 @@ def _apply(
         if ref is None or ref.strip() == "":
             roles.pop(role, None)
         elif is_panel_role(role):
-            raise PanelRole(
-                f"role {role!r} is a panel; set its panel instead of a single model", details={"role": role}
-            )
+            raise _panel_role_error(f"role {role!r} is a panel; set its panel instead of a single model", role)
         else:
             roles[role] = _check_kind(catalog, role, _role_kind(role), _check_ref(role, ref.strip()))
     fallbacks = dict(section.fallbacks)
@@ -312,7 +324,7 @@ def _apply(
         if not refs:
             fallbacks.pop(role, None)
         elif is_panel_role(role):
-            raise PanelRole(f"role {role!r} is a panel; it has no fallbacks", details={"role": role})
+            raise _panel_role_error(f"role {role!r} is a panel; it has no fallbacks", role)
         else:
             fallbacks[role] = [
                 _check_kind(catalog, role, _role_kind(role), _check_ref(role, r.strip())) for r in refs

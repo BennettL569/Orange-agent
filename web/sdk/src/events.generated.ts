@@ -950,9 +950,9 @@ export interface MemoryFindingAddedData {
 /** ``data`` of ``paper.ai_use_recorded``. */
 export interface PaperAiUseRecordedData {
   entry_id: string;
-  target: 'section' | 'outline' | 'code' | 'figure';
+  target: 'section' | 'outline' | 'code' | 'figure' | 'review';
   ref: string;
-  action: 'generated' | 'revised';
+  action: 'generated' | 'revised' | 'reviewed';
   model: string;
   [key: string]: unknown;
 }
@@ -1105,6 +1105,10 @@ export interface PaperReviewedData {
   sources_sha256?: string | null;
   pdf_sha256?: string | null;
   path?: string | null;
+  /** Number of panel reviewers (written only with the review panel, like ``disputed`` / ``set_aside``). */
+  panel?: number | null;
+  disputed?: string[];
+  set_aside?: number | null;
   [key: string]: unknown;
 }
 

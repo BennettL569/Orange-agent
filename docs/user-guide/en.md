@@ -436,6 +436,8 @@ DashScope and `deepseek-flash` at DeepSeek's own API. Use the ids that `orange m
 | `novelty_critic` | judges novelty against the retrieved works | preferably another family than the explorer |
 | `judge` | panel scoring and reasoning verification | **at least 3 models from at least 2 families** (below) |
 | `venue_assessor` | assesses points against target venue profiles | strong reasoning model |
+| `review_panel` | the panel of the self-check, off by default (15.3) | **at least 2 models from at least 2 families** |
+| `area_chair` | merges the panel's items (15.3) | strong reasoning model |
 | `outliner` | the paper's outline and claim list (15.2) | strong reasoning model |
 | `section_writer` | writes one section at a time (15.2) | strong writing model |
 | `latex_fixer` | fixes compile errors in section files (15.2) | coding model |
@@ -458,7 +460,7 @@ fallbacks of its own (its members are the panel).
 
 The task level is for one job only. Every command that starts a job takes `--model ROLE=PROVIDER:MODEL`
 (short `-m`, repeatable): `orange explore start`, `orange point verify`, `orange direction scan`,
-`orange paper write` and `orange paper review`. The judge panel takes its models separated by commas:
+`orange paper write` and `orange paper review`. A panel (`judge`, `review_panel`) takes its models separated by commas:
 
 ```sh
 orange explore start --hours 4 -m explorer=moonshot:kimi-k3 \
@@ -509,6 +511,14 @@ orange config set --app models.panels.judge '["dashscope:deepseek-v4.1-flash", "
 The judge row shows the first member, with the others in the "Fallbacks" column. An invalid setup
 (too few members or families, a wrong model id) is reported here, and both the CLI and the web show
 the routing notes (for example an alias that has no exact snapshot) under each role.
+
+The self-check's **review panel** is configured the same way; it needs at least 2 models from at least
+2 families, plus one area chair model (15.3). Nothing uses it until you turn the panel on.
+
+```sh
+orange model panel review_panel moonshot:kimi-k3 dashscope:qwen-max
+orange model set area_chair dashscope:deepseek-v4.1-flash
+```
 
 ### 4.4 Your own model server (lab or cloud machine)
 
@@ -1415,6 +1425,7 @@ A value can be a number, `true`/`false`, `null` (back to the default), a JSON li
 | `notifications.os` (app) | `true` shows a desktop notification when a question is waiting and at the 12-hour reminders; only the id and first line, on this computer only (9) |
 | `executors.default` | compute server for this project's experiments (`local` or a server id, see 14) |
 | `models.panels.judge` | the judge panel (JSON list) |
+| `models.panels.review_panel` | the review panel of the self-check (JSON list) |
 | `kb.watch` | `true` (default) / `false`: index changed knowledge files automatically (13) |
 | `kb.embedding_dimensions`, `kb.request_dimensions` | vector size of the embedding model, and whether to ask the model for it (4.5) |
 
@@ -2283,6 +2294,38 @@ How it works and what you can rely on:
 - The reviewers see the paper's text and the data listed above, nothing else; they never change your
   files. The items are judgments: read them, decide, and stay responsible for the paper.
 
+#### Review panel and area chair (optional)
+
+By default one methods reviewer reads the paper. With the **review panel**, several reviewers from
+different model families do that work independently, and an **area chair** model groups their items.
+
+```sh
+orange model panel review_panel <model-a> <model-b>   # at least 2 models from 2 families (4.3)
+orange model set area_chair <model-c>
+orange paper review W1 --panel                        # this run only
+orange paper review W1 --no-panel                     # this run without it
+```
+
+To have it on for a paper, set `panel = true` under `[review]` in `paper.toml`. Set it **before** a
+round, or use `--panel`: changing `paper.toml` after a round makes that round outdated.
+
+- A round makes one call per panel model, one for the area chair and one for the citation reviewer, so it
+  costs correspondingly more.
+- Each item still has to pass the evidence checks above before the area chair sees it. The area chair
+  cannot add or remove items: what it sets aside stays in the report with its reason. Each item shows who
+  raised it; after merging, the highest severity any of them gave counts.
+- A blocker stays open when the area chair gives no reason, or another reviewer raised it too (or raised a
+  serious item about the same passage). A blocker only one reviewer raised, which the area chair would set
+  aside, is shown as **disputed**: it stays open, is not sent to the reviser, and you decide (fix it, or
+  `orange paper accept-review` with your reason).
+- If a reviewer or the area chair fails, the round is not a complete self-check.
+- The models must be of other families than the writers, as for the single reviewer.
+- Limits: the panel has only been tried with demo and test models; **whether it finds more real problems
+  than one reviewer has not been measured**. It is not available for `orange paper review-external`.
+- Reviewer and area chair calls are recorded in the AI-use ledger but are **not** part of the generated
+  statement, because they write no text of the paper. If your venue asks for any use of AI, add your own
+  sentence with `[disclosure] statement`.
+
 #### Checking whether cited texts support your sentences (`cite-support`)
 
 ```sh
@@ -2436,7 +2479,7 @@ page show the same paper, and the page updates itself while a job runs.
    prompt version and date. If the venue requires a statement and Orange recorded nothing, write your own
    in `paper.toml` (`[disclosure] statement`): Orange never claims that no tool was used.
 10. **Self-check.** **Start self-check** runs the pre-submission self-check of 15.3 (rounds: as in
-    `paper.toml`, or 1–3; revise between rounds or not); it is offered once sections are written (not
+    `paper.toml`, or 1–3; revise between rounds or not; **Review panel** on or off for this run, 15.3); it is offered once sections are written (not
     right after the outline is confirmed). Every round is labelled **Pre-submission self-check**: it is
     not the venue's review. Open a round to read its items by severity: the issue, the quote (marked when
     it is not in the paper), the evidence, what to change, whether Orange lowered it, and what the
