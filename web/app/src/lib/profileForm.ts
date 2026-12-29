@@ -172,14 +172,45 @@ export const SOURCED_FIELDS = [
   'warnings',
 ] as const;
 
-/** "My own statement, checked today" for every filled field that names no source. */
-export function stateOwn(form: Obj, today: string): Obj {
+const URL_RE = /^https?:\/\/\S+$/;
+
+function isConfirmedSource(entry: Obj | undefined): boolean {
+  if (!entry) return false;
+  if (entry.own_statement) return Boolean(text(entry.retrieved_at).trim());
+  return URL_RE.test(text(entry.source_url).trim()) && Boolean(text(entry.retrieved_at).trim());
+}
+
+/** "My own statement, checked today" for every filled field that names no source, plus how many values
+ * were left alone because they already carry an incomplete or free-text source. */
+export function stateOwnReport(form: Obj, today: string): { doc: Obj; marked: number; leftAlone: number } {
   const own = (): Obj => ({ own_statement: true, retrieved_at: today });
   const filled = toProfile(form);
   let out = form;
+  let marked = 0;
+  let leftAlone = 0;
   for (const key of SOURCED_FIELDS) {
-    if (filled[key] !== undefined && !sourceOf(out, key)) out = setSource(out, key, own());
+    if (filled[key] === undefined) continue;
+    const src = sourceOf(out, key);
+    if (!src) {
+      out = setSource(out, key, own());
+      marked += 1;
+    } else if (!isConfirmedSource(src)) {
+      leftAlone += 1;
+    }
   }
-  const rows = (list(out.systems) as SystemRow[]).map((row) => (row.id.trim() && !row.source ? { ...row, source: own(), inline: undefined } : row));
-  return { ...out, systems: rows };
+  const rows = (list(out.systems) as SystemRow[]).map((row) => {
+    if (!row.id.trim()) return row;
+    if (!row.source) {
+      marked += 1;
+      return { ...row, source: own(), inline: undefined };
+    }
+    if (!isConfirmedSource(row.source)) leftAlone += 1;
+    return row;
+  });
+  return { doc: { ...out, systems: rows }, marked, leftAlone };
+}
+
+/** "My own statement, checked today" for every filled field that names no source. */
+export function stateOwn(form: Obj, today: string): Obj {
+  return stateOwnReport(form, today).doc;
 }

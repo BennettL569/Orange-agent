@@ -271,9 +271,12 @@ function RoundDetail({ round }: { round: ReviewRoundDetail }) {
       })}
       {round.items.length === 0 && <p className="muted text-sm">{t('web.paper.review.no_items')}</p>}
       {setAside.length > 0 && (
-        <details data-testid="round-set-aside">
-          <summary className="label cursor-pointer">{t('web.paper.review.set_aside', { count: setAside.length })}</summary>
-          <ul className="mt-1 grid gap-2">
+        <details
+          className="rounded-md border border-stone-200 px-3 py-2 text-sm dark:border-stone-700"
+          data-testid="round-set-aside"
+        >
+          <summary className="cursor-pointer font-medium">{t('web.paper.review.set_aside', { count: setAside.length })}</summary>
+          <ul className="mt-2 grid gap-2">
             {setAside.map((item) => (
               <li key={item.id}>
                 <ItemView item={item} accepted={false} />

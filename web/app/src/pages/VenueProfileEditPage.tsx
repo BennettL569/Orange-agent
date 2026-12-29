@@ -24,7 +24,7 @@ import {
   setPath,
   setSource,
   sourceOf,
-  stateOwn,
+  stateOwnReport,
   text,
   toForm,
   toProfile,
@@ -534,6 +534,7 @@ function Editor({
   const [errors, setErrors] = useState<ProfileFieldError[]>([]);
   const [failure, setFailure] = useState<unknown>(null);
   const [collision, setCollision] = useState<string[] | null>(null);
+  const [stateOwnLeftAlone, setStateOwnLeftAlone] = useState(0);
   const [saving, setSaving] = useState(false);
   const summary = useRef<HTMLDivElement>(null);
   const layerId = useId();
@@ -550,6 +551,7 @@ function Editor({
     setErrors([]);
     setFailure(null);
     setCollision(null);
+    setStateOwnLeftAlone(0);
     const profile = toProfile(doc);
     const id = text(profile.id);
     try {
@@ -594,6 +596,7 @@ function Editor({
     }
   };
   const conflict = isApiError(failure) && failure.code === 'venues.profile_conflict';
+  const fileExists = conflict && failure.details?.reason === 'file_exists';
   const value: Form = { doc, errors, set: (path, v) => setDoc((d) => setPath(d, path, v)), update: (change) => setDoc(change) };
 
   return (
@@ -633,19 +636,32 @@ function Editor({
         <Fields editing={editing} />
         {failure !== null && (
           <div role="alert" className={`mb-3 rounded-md border px-4 py-3 text-sm ${TONE_CLASSES.danger}`} data-testid="profile-failure">
-            <p>{conflict ? t('web.venues.conflict') : errorText(failure)}</p>
-            {conflict && onReload && (
+            <p>{conflict && !fileExists ? t('web.venues.conflict') : errorText(failure)}</p>
+            {conflict && !fileExists && onReload && (
               <button type="button" className="btn btn-sm mt-2" onClick={onReload}>
                 {t('web.venues.load_saved')}
               </button>
             )}
           </div>
         )}
+        {stateOwnLeftAlone > 0 && (
+          <p role="status" className={`mb-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`} data-testid="state-own-note">
+            {t('web.venues.state_own_skipped', { count: stateOwnLeftAlone })}
+          </p>
+        )}
         <div className="flex flex-wrap gap-2">
           <button type="submit" className="btn btn-primary" disabled={saving || blocked} title={blocked ? hint : undefined} aria-busy={saving}>
             {t('common.save')}
           </button>
-          <button type="button" className="btn" onClick={() => setDoc((d) => stateOwn(d, today()))}>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              const res = stateOwnReport(doc, today());
+              setDoc(res.doc);
+              setStateOwnLeftAlone(res.leftAlone);
+            }}
+          >
             {t('web.venues.state_own')}
           </button>
           <Link className="btn btn-ghost" to={`/w/${ws}/venues`}>

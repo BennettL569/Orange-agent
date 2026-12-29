@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -25,10 +26,15 @@ from typer.testing import CliRunner
 
 
 @pytest.fixture(autouse=True)
-def _no_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_spawn(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(sdk, "spawn_server", lambda home: pytest.fail("the CLI must not spawn a server here"))
     monkeypatch.delenv("ORANGE_LOCALE", raising=False)
+    monkeypatch.delenv("ORANGE_RUNTIME", raising=False)
     monkeypatch.delenv("VISUAL", raising=False)
+    kept_tmp = tmp_path / "tmp"
+    kept_tmp.mkdir()
+    monkeypatch.setenv("TMPDIR", str(kept_tmp))
+    monkeypatch.setattr(tempfile, "tempdir", str(kept_tmp))
 
 
 @pytest.fixture
@@ -372,3 +378,43 @@ def test_a_taken_id_says_what_replace_would_do(project: Path, tmp_path: Path) ->
     # another layer of the user's own: theirs stays
     out(["venue", "profile", "copy", "venue/neurips", "venue/two", "--layer", "user"])
     assert "keeps the original" in told(["copy", "venue/neurips", "venue/two", "--layer", "project"])
+
+
+def test_check_missing_file_calls_it_missing(outside: Path) -> None:
+    for lang, expected, forbidden in (
+        ("en", "missing", "UTF-8"),
+        ("zh-CN", "不存在", "UTF-8"),
+    ):
+        result = run_cli(["venue", "profile", "check", "nofile.yaml", "--lang", lang])
+        assert result.exit_code == 1
+        assert expected in result.output.lower() if lang == "en" else expected in result.output
+        assert forbidden not in result.output
+    data = as_json(["venue", "profile", "check", "nofile.yaml"], 1)
+    assert data["items"][0]["errors"][0]["code"] == "file_not_found"
+
+
+def test_delete_confirmation_uses_translated_layer_name(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from orange_cli.commands import common
+
+    out(["venue", "profile", "copy", "venue/neurips", "venue/neurips", "--replace"])
+    out(["venue", "profile", "copy", "venue/neurips", "venue/user-one", "--layer", "user"])
+    monkeypatch.setattr(common, "is_interactive", lambda: True)
+    res_proj = run_cli(["venue", "profile", "delete", "venue/neurips", "--lang", "zh-CN"], input="n\n")
+    assert "删除 venue/neurips（项目）吗？" in res_proj.output
+    assert "project" not in res_proj.output
+    res_user = run_cli(["venue", "profile", "delete", "venue/user-one", "--lang", "zh-CN"], input="n\n")
+    assert "删除 venue/user-one（用户）吗？" in res_user.output
+    assert "user" not in res_user.output.replace("venue/user-one", "")
+
+
+def test_kept_files_go_into_test_tmp_dir(outside: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import tempfile
+
+    assert Path(tempfile.gettempdir()).is_relative_to(tmp_path)
+    result = run_cli(["venue", "profile", "new", "--from", "venue/neurips", "venue/neurips", "--no-edit"])
+    assert result.exit_code == 1
+    kept = Path(result.stderr.rsplit("is kept in ", 1)[1].split()[0])
+    assert kept.is_relative_to(tmp_path) and kept.is_file()
+

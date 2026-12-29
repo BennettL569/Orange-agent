@@ -295,6 +295,19 @@ def referencing_roles(app: AppConfig | ProjectConfig, provider_id: str) -> list[
     return found
 
 
+def _check_cache_read(
+    provider_id: str, prices: Mapping[str, ModelPrice], stored: Mapping[str, ModelPrice]
+) -> None:
+    """Refuse a new or changed price whose cached input costs more than its input. Checked where prices
+    are entered, not when ``config.toml`` is read: an entry written by hand must not stop Orange."""
+    for model, price in prices.items():
+        if price != stored.get(model) and price.cache_read is not None and price.cache_read > price.input:
+            raise ValidationFailed(
+                "the cached input price cannot exceed the input price",
+                details={"provider": provider_id, "model": model, "field": "cache_read"},
+            )
+
+
 class ProviderResolverImpl:
     """:class:`~orange_core.runtime_api.ProviderResolver` over the app config, presets and secrets.
 
@@ -658,6 +671,7 @@ class ProviderResolverImpl:
             )
         except ValueError as exc:
             raise ValidationFailed(str(exc), details={"provider": pid}) from exc
+        _check_cache_read(pid, cfg.model_prices, {})
         with self._lock:
             if pid in self._app.providers and not replace:
                 raise ProviderExists(f"provider {pid!r} already exists", details={"provider": pid})
@@ -677,8 +691,38 @@ class ProviderResolverImpl:
                 raise ProviderNotFound("unknown provider", details={"provider": provider_id})
             if fields.keys() - allowed or ("kind" in fields and fields["kind"] is None):
                 raise ValidationFailed("invalid provider edit", details={"provider": provider_id})
-            if "model_prices" in fields and fields["model_prices"] is None:
-                fields["model_prices"] = {}
+            if "model_prices" in fields:
+                raw_prices = fields["model_prices"]
+                if raw_prices is None:
+                    fields["model_prices"] = {}
+                elif isinstance(raw_prices, dict):
+                    merged_prices: dict[str, Any] = {}
+                    for mid, entry in raw_prices.items():
+                        prev = cfg.model_prices.get(mid)
+                        if prev is not None:
+                            patch_entry: dict[str, Any] | None = None
+                            if isinstance(entry, ModelPrice):
+                                patch_entry = entry.model_dump(exclude_unset=True)
+                            elif isinstance(entry, dict):
+                                patch_entry = dict(entry)
+                            if patch_entry is not None:
+                                if "currency" not in patch_entry:
+                                    patch_entry["currency"] = prev.currency
+                                for rate in ("cache_read", "cache_write"):
+                                    if rate in patch_entry or getattr(prev, rate) is None:
+                                        continue
+                                    if patch_entry["currency"] != prev.currency:
+                                        # a kept rate would silently change its currency
+                                        raise ValidationFailed(
+                                            "the stored cache prices are in another currency: send them "
+                                            "in the new one, or null",
+                                            details={"provider": provider_id, "model": mid, "field": rate},
+                                        )
+                                    patch_entry[rate] = getattr(prev, rate)
+                                merged_prices[mid] = patch_entry
+                                continue
+                        merged_prices[mid] = entry
+                    fields["model_prices"] = merged_prices
             data = {**cfg.model_dump(), **fields}
             preset = self._presets.get(cfg.preset or provider_id)
             data["base_url"], _ = self._endpoint(
@@ -693,6 +737,8 @@ class ProviderResolverImpl:
                 updated = ProviderConfig.model_validate(data)
             except ValueError as exc:
                 raise ValidationFailed("invalid provider settings", details={"provider": provider_id}) from exc
+            if "model_prices" in fields:
+                _check_cache_read(provider_id, updated.model_prices, cfg.model_prices)
             providers = {**self._app.providers, provider_id: updated}
             self._app = self._app.model_copy(update={"providers": providers})
             return self._app

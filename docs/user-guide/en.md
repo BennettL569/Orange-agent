@@ -398,9 +398,15 @@ so the bill can be higher.
 
 Check prices against your bill. If the relay charges 1 CNY per listed USD, the multiplier is
 about 0.14 at 7.2 CNY/USD. An exact price overrides the multiplier. For example, to charge
-2 CNY for input and 8 CNY for output per million tokens, use
-`orange provider price relay-a foo-1 --input 2 --output 8 --currency CNY`.
-Use 0 for both rates for a free model. `orange provider price relay-a foo-1 --clear` removes the price.
+2 CNY for input, 8 CNY for output and 0.5 CNY for cached input per million tokens, use
+`orange provider price relay-a foo-1 --input 2 --output 8 --cache-read 0.5 --currency CNY`.
+The `--cache-read` rate (and the optional **Cached input** field in the web form) uses the same unit
+and currency and cannot exceed the input price; without a cached input price, cached input tokens are
+counted at the full input price. Run `orange provider price relay-a foo-1` without price flags to view
+the stored price and its currency. Updating only `--input` and `--output` keeps any stored cache
+prices; when you change the currency,
+give `--cache-read` in the new one as well. Use 0 for free rates, and `orange provider price relay-a foo-1 --clear` to remove the whole
+custom price entry (including cache prices).
 
 Use the exact IDs each relay lists. For example, if both lists offer the models below, you can
 mix them on one judge panel. `orange provider remove relay-b` shows affected roles before you confirm.
@@ -2370,7 +2376,9 @@ round, or use `--panel`: changing `paper.toml` after a round makes that round ou
 - A blocker only one reviewer raised, which the area chair would set aside, is shown as **disputed**: it
   stays open, is not sent to the reviser, and you decide (fix it, or `orange paper accept-review` with your
   reason). Until you do, the later rounds of the same job carry it along, marked with the round it comes
-  from, also when no reviewer raises it again. A new job (a new `orange paper review`) starts afresh.
+  from, also when no reviewer raises it again — unless a later round has a blocker quoting the same
+  passage (even when that blocker is about something else), in which case the new round's blocker replaces
+  it. A new job (a new `orange paper review`) starts afresh.
 - "The same passage" is decided from the quotes and evidence references alone: two reviewers who describe
   one problem with different quotes and evidence are not recognised as agreeing unless the area chair
   groups them.
@@ -2406,13 +2414,16 @@ abstract; if neither is stored, the pair is reported as **cannot check** without
   when the sentence and stored full text use different scripts without a sent vector match, **not found**
   is marked as **weak evidence**. If a reranker is configured for the knowledge base, it receives the
   citing sentence and the candidate passages of the stored work as they are in the index (not redacted for
-  the paper's authors). Unreadable section files (non-UTF-8, over 2 MiB, or symbolic links) refuse the
-  check before it starts.
+  the paper's authors). Unreadable section files (non-UTF-8, over 2 MiB, or symbolic links) refuse
+  starting a new check, while `--show` and the web panel still display the last intact report with a
+  note that outdated items cannot be determined until the file is readable again.
 - **Quote verification and caching:** for `supported`, `partly_supported` and `contradicted`, Orange
-  checks that the model's quote appears verbatim in the retrieved passage and current source text (keeping
-  signs and whole numbers intact); if not, the verdict is lowered to `cannot_check` (`quote_not_found`).
-  Finished verdicts are cached by sentence, context, redacted source text and prompt version, so
-  re-running after editing one sentence only re-checks the affected pairs.
+  checks that the model's quote appears verbatim in the retrieved passage and current source text (at
+  word boundaries for non-CJK scripts, and keeping signs and whole numbers intact without slicing a
+  range such as `10-25`); if not, the verdict is lowered to `cannot_check` (`quote_not_found`).
+  Finished model verdicts are cached by sentence, context, redacted source text and prompt version, so
+  re-running after editing one sentence only re-checks the affected pairs (`cannot_check / no_passage`
+  is not cached, so a later run searches again — for example after configuring an embedding model).
 - **Self-check integration and web UI:** a citation support check runs independently of writing and
   self-check jobs (`orange paper progress` and `orange paper report` prefer an active job when one is
   running). When fresh results exist for the current text, `orange paper review` turns contradictions

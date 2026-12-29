@@ -618,7 +618,9 @@ def plan_panel(
         )
     for ref, fam in families.items():
         if fam is None:
-            warnings.append(RouteWarning(code="models.warning.family_unknown", ref=ref, details={"ref": ref}))
+            warnings.append(
+                RouteWarning(code="models.warning.family_unknown", ref=ref, details={"ref": ref, "panel": name})
+            )
     warnings.extend(_price_warnings(cat, members))
     return PanelPlan(name=name, members=members, families=families, source=source, warnings=warnings)
 

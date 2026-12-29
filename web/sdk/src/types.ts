@@ -2100,7 +2100,7 @@ export interface EditProviderRequest {
   base_url?: string | null;
   region?: 'cn' | 'intl' | null;
   price_multiplier?: number | null;
-  /** Replaces the whole map. Null clears all per-model prices. */
+  /** Replaces the set of priced models (`null` clears all). For an existing model, omitted cache rates and currency are kept; `null` clears a cache rate. */
   model_prices?: Record<string, ModelPrice> | null;
 }
 
@@ -2695,8 +2695,9 @@ export interface CiteSupportEstimate {
 export interface CiteSupportView {
   report: CiteSupportReport | null;
   markdown: string | null;
-  fresh: string[];
-  estimate: CiteSupportEstimate;
+  fresh: string[] | null;
+  estimate: CiteSupportEstimate | null;
+  source_error?: { code: string; message?: string; details?: Record<string, unknown> } | null;
 }
 
 export interface CiteSupportPaperRequest {

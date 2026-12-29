@@ -72,10 +72,6 @@ def _wire(layer: Layer | str) -> str:
     return "workspace" if str(layer) in ("project", "workspace") else str(layer)
 
 
-def _shown(layer: str) -> str:
-    return "project" if layer == "workspace" else layer
-
-
 def _default_layer(state: AppState, layer: Layer | None) -> str:
     if layer is not None:
         return _wire(layer)
@@ -549,7 +545,7 @@ def profile_delete(
         lines = _file_usage_lines(state, path, workspace)
     for line in lines:
         state.note(line)
-    common.confirm(state, msg("cli.venue.profile.confirm_delete", id=ref, layer=_shown(target)), yes=yes)
+    common.confirm(state, msg("cli.venue.profile.confirm_delete", id=ref, layer=msg(f"cli.layer.{target}")), yes=yes)
     done = _call(state, "DELETE", path, workspace=workspace, force=True, **params)
     state.result(done, lambda: state.text(msg("cli.venue.profile.deleted", id=ref), style="green"))
 

@@ -194,6 +194,8 @@ def read_bytes(path: Any) -> bytes:
     try:
         with open(path, "rb") as handle:
             data = handle.read(MAX_PROFILE_BYTES + 1)
+    except FileNotFoundError as exc:
+        raise ProfileReadError([field_error("", "file_not_found")]) from exc
     except OSError as exc:
         raise ProfileReadError([field_error("", "file_unreadable")]) from exc
     if len(data) > MAX_PROFILE_BYTES:

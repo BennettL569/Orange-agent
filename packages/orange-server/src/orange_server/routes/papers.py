@@ -118,10 +118,11 @@ The review stage (``docs/dev/WRITING.md`` part 3; every review is a pre-submissi
 
 Citation support check (``docs/dev/WRITING.md`` part 5):
 
-* ``GET …/papers/{pid}/cite-support?refresh=`` → ``{report | null, markdown | null, fresh: [item ids],
-  estimate}``: read-only, no writes, no model or embedding call (422 ``papers.source_unreadable`` when
-  a section file cannot be read). ``estimate`` counts pairs, distinct open model calls, cached pairs,
-  skipped pairs and ``cannot_check`` reasons (and by basis);
+* ``GET …/papers/{pid}/cite-support?refresh=`` → ``{report | null, markdown | null, fresh: [item ids] | null,
+  estimate | null, source_error?}``: read-only, no writes, no model or embedding call; when a section file
+  cannot be read (``papers.source_unreadable``), still returns any intact report with ``fresh: null``,
+  ``estimate: null`` and ``source_error: {code, message, details}``. ``estimate`` counts pairs, distinct open
+  model calls, cached pairs, skipped pairs and ``cannot_check`` reasons (and by basis);
 * ``POST …/papers/{pid}/cite-support`` ``{budget?, models?, refresh?}`` → 202 the job (kind
   ``cite_support``). Refused before a job exists: unknown paper 404, cancelled / archived paper 409
   ``papers.invalid_transition``, a linked ``cite-support/``, report file or cache folder 422
@@ -582,20 +583,24 @@ class CiteSupportRequest(BaseModel):
     )
 
 
-def _cite_support_prompts(state: Any, ow: Any) -> Any:
-    """Prompt registry matching what a ``cite_support`` job runs with (falls back to a fresh one
-    only when services cannot be built)."""
+def _cite_support_context(state: Any, ow: Any) -> tuple[Any, bool]:
+    """The prompt registry matching what a ``cite_support`` job runs with (a fresh one only when
+    services cannot be built), and whether its knowledge base can search by vector (assumed when
+    unknown, so that the estimate never names too few calls)."""
+    from orange_core.papers.cite_support import can_search_by_vector
+
     try:
         from orange_server.jobs.runtime_select import job_services
 
-        registry = getattr(job_services(state, ow), "prompts", None)
+        services = job_services(state, ow)
     except Exception:
-        registry = None
+        services = None
+    registry = getattr(services, "prompts", None)
     if registry is None:
         from orange_core.prompts import PromptRegistry
 
         registry = PromptRegistry.for_workspace(ow.workspace.paths.prompts_dir)
-    return registry
+    return registry, services is None or can_search_by_vector(getattr(services, "kb", None))
 
 
 @router.get("/workspaces/{ws}/papers/{pid}/cite-support")
@@ -613,19 +618,33 @@ def get_cite_support(
         read_report,
         read_report_markdown,
     )
+    from orange_core.papers.errors import PaperSourceUnreadable
 
     paper = ow.papers.get(pid)
-    prompt_ref = _cite_support_prompts(state, ow).get(PROMPT_ID).ref
-    plan = plan_support(ow.papers, paper.id, prompt_ref, refresh=refresh)
     report = read_report(ow.papers, paper)
     markdown = read_report_markdown(ow.papers, paper) if report is not None else None
-    fresh = [item.id for item in fresh_items(ow.papers, paper.id, prompt_ref)] if report is not None else []
-    return {
+    prompts, vector_search = _cite_support_context(state, ow)
+    prompt_ref = prompts.get(PROMPT_ID).ref
+    try:
+        plan = plan_support(ow.papers, paper.id, prompt_ref, refresh=refresh, vector_search=vector_search)
+        fresh: list[str] | None = (
+            [item.id for item in fresh_items(ow.papers, paper.id, prompt_ref)] if report is not None else []
+        )
+        estimate: dict[str, Any] | None = plan.estimate
+        source_error: dict[str, Any] | None = None
+    except PaperSourceUnreadable as exc:
+        fresh = None
+        estimate = None
+        source_error = {"code": exc.code, "message": exc.message, "details": exc.details}
+    out: dict[str, Any] = {
         "report": report.model_dump(mode="json") if report is not None else None,
         "markdown": markdown,
         "fresh": fresh,
-        "estimate": plan.estimate,
+        "estimate": estimate,
     }
+    if source_error is not None:
+        out["source_error"] = source_error
+    return out
 
 
 @router.post("/workspaces/{ws}/papers/{pid}/cite-support", status_code=202)

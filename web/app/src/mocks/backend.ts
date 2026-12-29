@@ -1327,9 +1327,11 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     if (rest === '/cite-support' && method === 'GET') {
       const refresh = query.get('refresh') === 'true';
       const base = p.citeSupport;
-      const estimate = refresh
-        ? { ...base.estimate, calls: base.estimate.calls + base.estimate.cached, cached: 0 }
-        : base.estimate;
+      const estimate = base.estimate
+        ? refresh
+          ? { ...base.estimate, calls: base.estimate.calls + base.estimate.cached, cached: 0 }
+          : base.estimate
+        : null;
       return json({ ...base, estimate });
     }
     if (rest === '/cite-support' && method === 'POST') {
@@ -1348,7 +1350,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         phase: 'checking_support',
         agents: [],
         paper_id: p.detail.id,
-        pairs_total: p.citeSupport.estimate.pairs,
+        pairs_total: p.citeSupport.estimate?.pairs ?? 0,
         pairs_done: 0,
       };
       return json(job, 202);
@@ -1815,7 +1817,32 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         }
       }
       if ('price_multiplier' in b) p.price_multiplier = b.price_multiplier ?? null;
-      if ('model_prices' in b) p.model_prices = b.model_prices ? { ...b.model_prices } : {};
+      if ('model_prices' in b) {
+        if (!b.model_prices) {
+          p.model_prices = {};
+        } else {
+          const prevMap = p.model_prices ?? {};
+          const nextMap: Record<string, ModelPrice> = {};
+          for (const [mid, raw] of Object.entries(b.model_prices)) {
+            const prev = prevMap[mid];
+            const merged: ModelPrice = {
+              ...raw,
+              currency: raw.currency ?? prev?.currency ?? 'USD',
+            };
+            if (!('cache_read' in raw) && prev?.cache_read != null) {
+              merged.cache_read = prev.cache_read;
+            }
+            if (!('cache_write' in raw) && prev?.cache_write != null) {
+              merged.cache_write = prev.cache_write;
+            }
+            if (merged.cache_read != null && merged.cache_read > merged.input) {
+              return error(422, 'validation_failed', 'cache_read price cannot exceed the input price');
+            }
+            nextMap[mid] = merged;
+          }
+          p.model_prices = nextMap;
+        }
+      }
       return json(p);
     }
     if ((m = path.match(/^\/providers\/([^/]+)$/)) && method === 'DELETE') {

@@ -932,4 +932,32 @@ describe('paper page: the review panel', () => {
     expect(within(m1).getByText('有争议')).toBeTruthy();
     expect(within(round).getByTestId('round-set-aside').textContent).toContain('领域主席搁置的意见（1 条）');
   });
+
+  it('keeps the set-aside summary disclosure triangle visible and sets the disputed reason apart in both languages', async () => {
+    const backend = createMockBackend();
+    panelRound(backend);
+    backend.state.papers[0]!.reviews[0]!.items[0]!.ac_reason = 'Already covered in Section 3';
+    const { user, unmount } = renderApp(wsPath('/papers/W0001'), { backend, locale: 'en' });
+    const reviewsEn = await screen.findByRole('region', { name: /Self-check/ });
+    const roundEn = await within(reviewsEn).findByTestId('round-1');
+    await user.click(within(roundEn).getByText('Round 1'));
+    const asideEn = await within(roundEn).findByTestId('round-set-aside');
+    const summaryEn = asideEn.querySelector('summary')!;
+    expect(summaryEn.className).not.toMatch(/\blabel\b|\bblock\b/);
+    expect(summaryEn.className).toMatch(/\bcursor-pointer\b/);
+    const m1En = within(roundEn).getByTestId('item-M1');
+    expect(m1En.textContent).toContain('“Already covered in Section 3”');
+    expect(m1En.textContent).not.toContain('Already covered in Section 3 It stays open');
+    unmount();
+
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    backend.state.papers[0]!.reviews[0]!.items[0]!.ac_reason = '第 3 节已说明';
+    const zh = renderApp(wsPath('/papers/W0001'), { backend, locale: 'zh-CN' });
+    const reviewsZh = await screen.findByRole('region', { name: /自查/ });
+    const roundZh = await within(reviewsZh).findByTestId('round-1');
+    await zh.user.click(within(roundZh).getByText('第 1 轮'));
+    const m1Zh = await within(roundZh).findByTestId('item-M1');
+    expect(m1Zh.textContent).toContain('「第 3 节已说明」');
+    expect(m1Zh.textContent).not.toContain('第 3 节已说明在你决定之前');
+  });
 });

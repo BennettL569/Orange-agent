@@ -142,7 +142,7 @@ export function venueProfilesRoute(
     return error(422, 'venues.profile_invalid', { errors });
   }
   const found = own.docs.get(id);
-  if (b.expected_revision && b.expected_revision !== `r${found?.revision}`) return error(409, 'venues.profile_conflict', { id });
+  if (b.expected_revision && b.expected_revision !== `r${found?.revision}`) return error(409, 'venues.profile_conflict', { id, reason: 'changed' });
   if (!b.expected_revision && (found || BUILTIN.has(id)) && !b.replace) return error(409, 'venues.profile_collision', { id, layers: [found?.layer ?? 'builtin'] });
   own.docs.set(id, { layer: b.layer, doc: b.profile, revision: (found?.revision ?? 0) + 1 });
   list();

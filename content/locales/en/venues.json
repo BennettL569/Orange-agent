@@ -277,6 +277,7 @@
   "venues.profile.error.yaml_too_deep": "is nested too deeply",
   "venues.profile.error.yaml_value": "holds a value that cannot be read, for example an impossible date",
   "venues.profile.error.file_too_large": "is larger than {limit} bytes",
+  "venues.profile.error.file_not_found": "file is missing",
   "venues.profile.error.file_unreadable": "cannot be read as UTF-8 text",
   "venues.profile.error.file_link": "is a link that leaves the profile folder",
   "venues.profile.error.too_many_files": "more than {limit} profile files; the rest are ignored",

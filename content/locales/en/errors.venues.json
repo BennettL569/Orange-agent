@@ -20,7 +20,7 @@
   "errors.venues.ccf_file_rejected.reason.unknown_edition": "The PDF does not say which edition of the CCF list it is.",
   "errors.venues.ccf_file_rejected.reason.not_ccf_list": "The PDF could not be read as the CCF recommended list.",
   "errors.venues.profile_collision": "A venue profile with the id {id} already exists. Choose another id, or confirm that yours replaces it.",
-  "errors.venues.profile_conflict": "The profile file was changed or removed since you opened it. Nothing was saved.",
+  "errors.venues.profile_conflict": "{reason, select, file_exists {A file named {file} already exists. Nothing was saved.} other {The profile file was changed or removed since you opened it. Nothing was saved.}}",
   "errors.venues.profile_in_use": "The profile {id} is in use.",
   "errors.venues.profile_shared_file": "The file {file} holds several profiles; edit it as text.",
   "errors.venues.profiles_busy": "Another Orange process is changing venue profiles. Try again in a moment.",

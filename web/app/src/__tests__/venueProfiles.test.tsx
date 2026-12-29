@@ -390,4 +390,44 @@ describe('own venue profiles', () => {
     await screen.findByTestId('field-venue_type');
     expect(screen.queryByTestId('field-evidence_bar')).toBeNull();
   });
+
+  it('says how many values were left alone when marking own statements skips ranks with free-text or undated sources', async () => {
+    const backend = own({
+      systems: {
+        ccf: { tier: 'A', source: 'CCF official list' },
+        school: { tier: '1', source: 'https://example.org/school-list' },
+        clean: { tier: 'B' },
+      },
+    });
+    const { user, unmount } = renderApp(wsPath('/venues/venue/mine/edit?layer=workspace'), { backend });
+    await user.click(await screen.findByRole('button', { name: /Mark everything without a source/ }));
+    const note = await screen.findByTestId('state-own-note');
+    expect(note.textContent).toContain('2 values');
+    expect(note.textContent).toMatch(/correct their source by hand/i);
+    unmount();
+
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    const zh = renderApp(wsPath('/venues/venue/mine/edit?layer=workspace'), { backend, locale: 'zh-CN' });
+    await zh.user.click(await screen.findByRole('button', { name: /标记为本人陈述/ }));
+    const zhNote = await screen.findByTestId('state-own-note');
+    expect(zhNote.textContent).toContain('2');
+    expect(zhNote.textContent).toContain('手动更正');
+    localStorage.removeItem(LOCALE_STORAGE_KEY);
+  });
+
+  it('shows a file-already-exists headline instead of changed-since-opened on a case-collision conflict', async () => {
+    const backend = createMockBackend();
+    backend.failNext('PUT', PROFILE, 409, 'venues.profile_conflict', 'a file of this name already exists', {
+      file: 'venue-mine.yaml',
+      reason: 'file_exists',
+    });
+    const { user } = renderApp(wsPath('/venues/new'), { backend });
+    await user.type(await screen.findByLabelText('Name'), 'Mine');
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await user.click(await screen.findByRole('button', { name: 'Save' }));
+    const failure = await screen.findByTestId('profile-failure');
+    expect(failure.textContent).toContain('venue-mine.yaml');
+    expect(failure.textContent).toMatch(/already exists/i);
+    expect(failure.textContent).not.toMatch(/changed since you opened it/i);
+  });
 });

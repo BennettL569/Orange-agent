@@ -2026,7 +2026,12 @@ export interface paths {
         head?: never;
         /**
          * Edit Provider
-         * @description Edit configured providers. Null resets optional fields. The price map is replaced in full.
+         * @description Edit configured providers. Null resets optional fields.
+         *
+         *     The ``model_prices`` map replaces the set of priced models (``null`` clears all). For a model
+         *     already present in ``model_prices``, omitting ``cache_read``, ``cache_write`` or ``currency``
+         *     keeps the stored value; pass ``null`` for ``cache_read`` / ``cache_write`` to clear it, or omit
+         *     the model id to clear its entire price entry.
          */
         patch: operations["edit_provider_api_providers__provider_id__patch"];
         trace?: never;
@@ -4082,7 +4087,7 @@ export interface components {
             output: number;
             /**
              * Cache Read
-             * @description Cache read price, defaults to the input price.
+             * @description Cached input (cache read) price; defaults to the input price.
              */
             cache_read?: number | null;
             /**

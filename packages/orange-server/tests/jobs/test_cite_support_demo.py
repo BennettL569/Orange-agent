@@ -255,3 +255,53 @@ async def test_get_and_job_use_the_same_prompt(demo_server: Any) -> None:
 def _write_override(target: Path, source: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(source.read_text(encoding="utf-8") + "\nBe brief.\n", encoding="utf-8")
+
+
+async def test_get_shows_last_report_when_section_unreadable_while_post_stays_refused(demo_server: Any) -> None:
+    ws = await demo_server.new_workspace()
+    pid = _seed_paper(demo_server, ws)
+    url = f"/api/workspaces/{ws}/papers/{pid}/cite-support"
+
+    job = (await demo_server.client.post(url, json={})).json()
+    await demo_server.wait_state(ws, job["id"], "completed", limit_s=60)
+
+    # Corrupt a section file with invalid UTF-8
+    ows = demo_server.ows(ws)
+    sec = ows.papers.paper_dir(ows.papers.get(pid)) / "sections" / "introduction.tex"
+    sec.write_bytes(sec.read_bytes() + b"\xff")
+
+    # GET still returns the intact report with source_error and fresh/estimate = null
+    r_get = await demo_server.client.get(url)
+    assert r_get.status_code == 200, r_get.text
+    data = r_get.json()
+    assert data["report"] is not None and data["report"]["job_id"] == job["id"]
+    assert data["markdown"] and pid in data["markdown"]
+    assert data["fresh"] is None
+    assert data["estimate"] is None
+    assert data["source_error"]["code"] == "papers.source_unreadable"
+    assert data["source_error"]["details"]["file"] == "sections/introduction.tex"
+
+    # POST stays refused with 422 papers.source_unreadable
+    r_post = await demo_server.client.post(url, json={})
+    assert r_post.status_code == 422
+    assert r_post.json()["error"]["code"] == "papers.source_unreadable"
+
+
+
+async def test_estimate_counts_no_call_for_a_pair_without_passages(demo_server: Any) -> None:
+    ws = await demo_server.new_workspace()
+    pid = _seed_paper(demo_server, ws)
+    ows = demo_server.ows(ws)
+    folder = ows.papers.paper_dir(ows.papers.get(pid))
+    # nothing in ft_ref's text matches, it has no abstract, and no embedding model is configured
+    (folder / "sections" / "introduction.tex").write_text(
+        "\\section{Introduction}\nQuantum botany charts alpine lichens [@ft_ref].\n", encoding="utf-8"
+    )
+    url = f"/api/workspaces/{ws}/papers/{pid}/cite-support"
+
+    estimate = (await demo_server.client.get(url)).json()["estimate"]
+    assert estimate["calls"] == 0 and estimate["cannot_check"]["no_passage"] == 1
+    job = (await demo_server.client.post(url, json={})).json()
+    await demo_server.wait_state(ws, job["id"], "completed", limit_s=60)
+    after = (await demo_server.client.get(url)).json()
+    assert after["report"]["calls"] == 0 and after["estimate"]["calls"] == 0

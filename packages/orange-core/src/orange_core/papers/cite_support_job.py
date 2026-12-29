@@ -39,9 +39,7 @@ from orange_core.explore.pipelines import (
 from orange_core.explore.services import ExploreServices
 from orange_core.i18n import t
 from orange_core.jobs import JobCancelled, JobContext, JobPaused, JobState
-from orange_core.kb.bm25 import BM25Index
-from orange_core.kb.ingest import LoadedSource, chunk_source
-from orange_core.kb.model import KbLayer, MediaType
+from orange_core.kb.model import KbLayer
 from orange_core.kb.retriever import SearchFilters
 from orange_core.literature.library import Library
 from orange_core.papers import cite_support as cs
@@ -131,6 +129,7 @@ def _cs_plan(s: ExploreServices, st: dict[str, Any], job_id: str) -> dict[str, A
         st["prompt_ref"],
         refresh=bool(st.get("refresh")),
         job_id=job_id,
+        vector_search=cs.can_search_by_vector(s.kb),
     )
     avoid_families: list[str] = []
     if int(plan.estimate.get("calls") or 0) > 0:
@@ -194,7 +193,7 @@ async def check_one(s: ExploreServices, spec: dict[str, Any]) -> dict[str, Any]:
 
     Checks the local cache first (honouring ``refresh`` via :func:`~orange_core.papers.cite_support.usable`),
     verifies the redacted source SHA-256 has not changed, retrieves passages strictly from the hashed
-    text (KB if up to date -> in-memory ``chunk_source`` + ``BM25Index`` -> abstract), runs one
+    text (KB if up to date -> :func:`~orange_core.papers.cite_support.bm25_passages` -> abstract), runs one
     ``_llm_step`` for ``citation_reviewer.support``, settles the quote deterministically and caches
     the result. Never returns passages.
     """
@@ -264,29 +263,10 @@ async def check_one(s: ExploreServices, spec: dict[str, Any]) -> dict[str, Any]:
                     raw_passages = [h.text for h in scoped]
                     kb_scoped = scoped
 
-        # 2. Fallback: in-memory chunk_source + BM25Index on the hashed source.body (never re-opens file)
+        # 2. Fallback: in-memory BM25 on the hashed source.body (never re-opens file)
         if not raw_passages:
             try:
-                drafts = chunk_source(
-                    LoadedSource(
-                        media_type=MediaType.MARKDOWN,
-                        text=source.body,
-                        title=entry.title or citekey,
-                    )
-                )
-                if drafts:
-                    docs = [
-                        (
-                            str(i),
-                            (" > ".join(d.heading_path) + "\n" + d.text) if d.heading_path else d.text,
-                        )
-                        for i, d in enumerate(drafts)
-                    ]
-                    bm25 = BM25Index(docs)
-                    scored = bm25.search(query, cs.TOP_K)
-                    raw_passages = [
-                        drafts[int(cid)].text for cid, _score in scored if drafts[int(cid)].text.strip()
-                    ]
+                raw_passages = cs.bm25_passages(source.body, entry.title or citekey, query)
             except Exception as exc:
                 log.warning("cite-support in-memory BM25 failed for %s: %s", citekey, exc)
 
@@ -320,7 +300,6 @@ async def check_one(s: ExploreServices, spec: dict[str, Any]) -> dict[str, Any]:
             "proposed_verdict": None,
             "model": None,
         }
-        _cache_put_safe(s, key, settled_empty, job_id=job_id)
         return _step_result(key, **settled_empty, cached=False, called=False)
 
     work_line = (

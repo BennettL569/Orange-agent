@@ -354,6 +354,22 @@ def test_a_file_name_that_differs_in_case_is_not_overwritten(reg: VenueRegistry)
     assert reg.get("venue/other").name.en == "Mine"
 
 
+def test_profile_conflict_file_exists_message_says_file_exists() -> None:
+    from orange_core.i18n import error_message
+
+    en_exists = error_message("venues.profile_conflict", locale="en", file="venue-mine.yaml", reason="file_exists")
+    zh_exists = error_message("venues.profile_conflict", locale="zh-CN", file="venue-mine.yaml", reason="file_exists")
+    assert "already exists" in en_exists and "venue-mine.yaml" in en_exists
+    assert "changed or removed" not in en_exists
+    assert "已存在" in zh_exists and "venue-mine.yaml" in zh_exists
+    assert "修改或删除" not in zh_exists
+
+    en_changed = error_message("venues.profile_conflict", locale="en", file="venue-mine.yaml", reason="changed")
+    zh_changed = error_message("venues.profile_conflict", locale="zh-CN", file="venue-mine.yaml", reason="changed")
+    assert "changed or removed" in en_changed
+    assert "修改或删除" in zh_changed
+
+
 @pytest.mark.parametrize(
     ("over", "field", "code"),
     [

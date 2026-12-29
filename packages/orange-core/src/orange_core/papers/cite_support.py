@@ -23,10 +23,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import stat
 import tempfile
+import unicodedata
 from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -35,7 +37,9 @@ from typing import TYPE_CHECKING, Any
 
 from orange_core.errors import OrangeError
 from orange_core.i18n import t
-from orange_core.kb.ingest import is_cjk
+from orange_core.kb.bm25 import BM25Index
+from orange_core.kb.ingest import LoadedSource, chunk_source, is_cjk
+from orange_core.kb.model import MediaType
 from orange_core.literature.library import Library, LibraryEntry
 from orange_core.papers import files as paper_files
 from orange_core.papers import review as rv
@@ -101,6 +105,8 @@ __all__ = [
     "usable",
     "write_report_files",
 ]
+
+log = logging.getLogger(__name__)
 
 CITE_SUPPORT_DIR = "cite-support"
 REPORT_JSON = "report.json"
@@ -324,6 +330,19 @@ def _is_sent_space(ch: str) -> bool:
     return ch.isspace() or ch == "~"
 
 
+def _is_lower_latin(ch: str) -> bool:
+    return bool(ch) and ch.islower() and (ch.isascii() or "LATIN" in unicodedata.name(ch, ""))
+
+
+def _starts_with_lower_latin_word(para: str, pos: int) -> bool:
+    """Whether ``para[pos:]`` (after sentence whitespace) starts with a lower-case Latin word."""
+    n = len(para)
+    k = pos
+    while k < n and _is_sent_space(para[k]):
+        k += 1
+    return k > pos and k < n and _is_lower_latin(para[k])
+
+
 def _is_sentence_end(
     para: str,
     i: int,
@@ -381,13 +400,16 @@ def _split_paragraph(
         if end is None:
             i += 1
             continue
-        # Attach citations placed immediately after the terminator (e.g. "... works.[@a]", "... works.~[@a]").
+        # Attach citations placed immediately after the terminator (e.g. "... works.[@a]", "... works.~[@a]"),
+        # unless a citation opens the next sentence (followed by a lower-case Latin word, e.g. "[@a] showed...").
         while True:
             k = end
             while k < n and _is_sent_space(para[k]):
                 k += 1
             trailing = span_by_start.get(para_start + k)
             if trailing is None or trailing.end > para_start + n:
+                break
+            if _starts_with_lower_latin_word(para, trailing.end - para_start):
                 break
             end = trailing.end - para_start
         if para[cur:end].strip():
@@ -765,7 +787,7 @@ def _valid_cache_entry(data: Any, key: str) -> bool:
         if basis is None or reason is not None:
             return False
     elif verdict == "cannot_check":
-        if not (reason and reason.strip()) or weak_reason is not None:
+        if not (reason and reason.strip()) or reason == "no_passage" or weak_reason is not None:
             return False
     return True
 
@@ -840,6 +862,40 @@ def usable(entry: Mapping[str, Any] | None, refresh: bool, job_id: str | None) -
 # ============================================================================================
 
 
+def can_search_by_vector(kb: Any) -> bool:
+    """Whether ``kb`` may find passages by vector: only a missing knowledge base, or one that says it
+    has no embedding model, cannot."""
+    return kb is not None and getattr(kb, "embedder", True) is not None
+
+
+def bm25_passages(body: str, title: str, query: str) -> list[str]:
+    """The passages of ``body`` that match ``query`` lexically (in memory; no model, no index)."""
+    drafts = chunk_source(LoadedSource(media_type=MediaType.MARKDOWN, text=body, title=title))
+    if not drafts:
+        return []
+    docs = [
+        (str(i), (" > ".join(d.heading_path) + "\n" + d.text) if d.heading_path else d.text)
+        for i, d in enumerate(drafts)
+    ]
+    scored = BM25Index(docs).search(query, TOP_K)
+    return [drafts[int(cid)].text for cid, _score in scored if drafts[int(cid)].text.strip()]
+
+
+def _has_local_passages(source: SupportSource, title: str, pair: CitingPair, tokens: Sequence[str]) -> bool:
+    """Whether the job would find a passage to send without vector search (see ``check_one``)."""
+    if source.abstract and _pack_passages([source.abstract], tokens=tokens, limit=MAX_PASSAGE_CHARS)[0]:
+        return True
+    query = query_text(pair.sentence, citekey=pair.citekey)
+    if not (source.body and query):
+        return False
+    try:
+        found = bm25_passages(source.body, title, query)
+    except Exception as exc:
+        log.warning("cite-support in-memory BM25 failed for %s: %s", pair.citekey, exc)
+        return False
+    return bool(_pack_passages(found, tokens=tokens, limit=MAX_PASSAGE_CHARS)[0])
+
+
 def plan_support(
     papers: PaperService,
     paper_id: str,
@@ -847,11 +903,14 @@ def plan_support(
     *,
     refresh: bool = False,
     job_id: str | None = None,
+    vector_search: bool = True,
 ) -> SupportPlan:
     """Plan a citation support check for ``paper_id`` without writing anything.
 
     The sole decision point for what costs a model call (used by the job, ``GET /cite-support`` and
-    :func:`fresh_items`).
+    :func:`fresh_items`). ``vector_search``: whether the job's knowledge base has an embedding model;
+    without one, a pair whose stored text yields no passage is settled here as ``no_passage`` (no
+    model call, not cached), so that ``estimate["calls"]`` is the number of calls the job makes.
     """
     from orange_core.papers.reviewing import author_tokens
 
@@ -938,7 +997,6 @@ def plan_support(
 
         basis = source.basis
         assert basis is not None
-        by_basis[basis] += 1
         redacted_ctx = redact_context(pair.context, tokens)
         redacted_pair = CitingPair(
             citekey=pair.citekey,
@@ -953,6 +1011,7 @@ def plan_support(
         cached_entry = cache_get(papers.ws, key)
         if usable(cached_entry, refresh, job_id):
             assert cached_entry is not None
+            by_basis[basis] += 1
             own_call = bool(job_id) and cached_entry.get("job_id") == job_id and bool(cached_entry.get("model"))
             if own_call:
                 if key not in prior_call_set:
@@ -983,6 +1042,29 @@ def plan_support(
             )
             continue
 
+        if (
+            not vector_search
+            and key not in open_specs
+            and not _has_local_passages(source, entry.title or pair.citekey, pair, tokens)
+        ):
+            cannot_check["no_passage"] = cannot_check.get("no_passage", 0) + 1
+            items.append(
+                SupportItem(
+                    id=item_id,
+                    citekey=pair.citekey,
+                    title=title,
+                    file=pair.file,
+                    line=pair.line,
+                    section=pair.section,
+                    sentence=pair.sentence,
+                    verdict="cannot_check",
+                    reason="no_passage",
+                    key=key,
+                )
+            )
+            continue
+
+        by_basis[basis] += 1
         items.append(
             SupportItem(
                 id=item_id,
@@ -1140,27 +1222,82 @@ def _clean_number_end(text: str, end: int) -> bool:
     return not (text[end] in ".," and end + 1 < len(text) and text[end + 1].isdigit())
 
 
+def _is_non_cjk_letter(ch: str) -> bool:
+    return bool(ch) and ch.isalpha() and not is_cjk(ch)
+
+
+def _is_non_cjk_word_char(ch: str) -> bool:
+    return bool(ch) and ch.isalnum() and not is_cjk(ch)
+
+
+def _clean_letter_start(text: str, at: int) -> bool:
+    """Whether an occurrence at ``at`` starts at a word boundary (for non-CJK letters)."""
+    if at == 0:
+        return True
+    if text[at - 1] == "-":  # "non-significant" is one word
+        return at < 2 or not _is_non_cjk_word_char(text[at - 2])
+    return not _is_non_cjk_word_char(text[at - 1])
+
+
+def _clean_letter_end(text: str, end: int) -> bool:
+    """Whether an occurrence ending before ``end`` ends at a word boundary (for non-CJK letters)."""
+    if end >= len(text):
+        return True
+    if text[end] == "-":
+        return not _is_non_cjk_word_char(text[end + 1 : end + 2])
+    if text[end : end + 2] == "'t":  # "can't" does not say "can"
+        return False
+    return not _is_non_cjk_word_char(text[end])
+
+
+def _clean_signed_start(text: str, at: int) -> bool:
+    """Whether a leading ``-`` before digits at ``at`` is a unary sign rather than a range hyphen
+    (e.g. ``10-25`` or ``10 - 25``)."""
+    if at == 0:
+        return True
+    prev = text[at - 1]
+    if prev.isalnum() or prev == "-":
+        return False
+    if prev.isspace():
+        k = at - 1
+        while k > 0 and text[k - 1].isspace():
+            k -= 1
+        if k > 0 and text[k - 1].isdigit():
+            return False
+    return True
+
+
 def _quote_in_text(text: str, quote: str) -> bool:
-    """Verbatim quote check for citation support: no hyphen-free fallback, and a quote starting or
-    ending with a digit must not cut a number (or its leading sign) on single-spaced normalised text."""
+    """Verbatim quote check for citation support: no hyphen-free fallback; a quote starting or ending
+    with a digit must not cut a number (or its leading sign), one starting with ``-`` + digit must not
+    come from a range like ``10-25``, and one starting or ending with a non-CJK letter must sit on a
+    word boundary on single-spaced normalised text."""
     lines = text.splitlines()
     if rv.QuoteIndex(lines).find(quote, allow_bare=False) is None:
         return False
     needle = "".join(rv._norm(quote).split()).strip("\"'.…")
     if len(needle) < rv.MIN_QUOTE_CHARS:
         return False
-    starts, ends = needle[:1].isdigit(), needle[-1:].isdigit()
-    if not (starts or ends):
+    start_digit = needle[:1].isdigit()
+    start_signed = needle[:1] == "-" and (
+        needle[1:2].isdigit() or (needle[1:2] == "." and needle[2:3].isdigit())
+    )
+    start_letter = _is_non_cjk_letter(needle[:1])
+    end_digit = needle[-1:].isdigit()
+    end_letter = _is_non_cjk_letter(needle[-1:])
+    if not (start_digit or start_signed or start_letter or end_digit or end_letter):
         return True
-    norms = [" ".join(rv._norm(line).split()) for line in lines]
+    # An em dash separates words (``_norm`` turns it into a hyphen, so set it apart first).
+    norms = [" ".join(rv._norm(line.replace("\u2014", " \u2014 ")).split()) for line in lines]
     for hyphenation in (True, False):
         spaced_parts: list[str] = []
         for norm in norms:
             if not norm:
                 continue
             if spaced_parts:
-                if hyphenation and spaced_parts[-1].endswith("-") and norm[:1].isalpha():
-                    spaced_parts[-1] = spaced_parts[-1][:-1]
+                if spaced_parts[-1].endswith("-") and norm[:1].isalpha():
+                    if hyphenation:  # else the hyphen of a compound broken at the line end
+                        spaced_parts[-1] = spaced_parts[-1][:-1]
                 else:
                     spaced_parts.append(" ")
             spaced_parts.append(norm)
@@ -1178,9 +1315,15 @@ def _quote_in_text(text: str, quote: str) -> bool:
             if at < 0:
                 break
             first, last = compact_pos[at], compact_pos[at + len(needle) - 1]
-            if (not starts or _clean_number_start(spaced, first)) and (
-                not ends or _clean_number_end(spaced, last + 1)
-            ):
+            start_ok = (
+                (not start_digit or _clean_number_start(spaced, first))
+                and (not start_signed or _clean_signed_start(spaced, first))
+                and (not start_letter or _clean_letter_start(spaced, first))
+            )
+            end_ok = (not end_digit or _clean_number_end(spaced, last + 1)) and (
+                not end_letter or _clean_letter_end(spaced, last + 1)
+            )
+            if start_ok and end_ok:
                 return True
             start = at + 1
     return False

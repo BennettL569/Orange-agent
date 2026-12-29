@@ -307,7 +307,7 @@ function PanelEditor({ r, scope, ws, models, providers, providerLabels, save, pe
   return (
     <div className="grid min-w-56 gap-2" data-testid={`panel-editor-${r.role}`}>
       {members.length === 0 ? (
-        <p className="muted text-xs">{t('web.settings.routing.panel_empty', rule)}</p>
+        <p className="muted text-xs">{t('web.settings.routing.panel_empty', { ...rule, role: roleLabel(r.role) })}</p>
       ) : (
         <ul className="grid gap-1">
           {members.map((m) => (
@@ -356,7 +356,7 @@ function PanelEditor({ r, scope, ws, models, providers, providerLabels, save, pe
           title={blocked ? hint : undefined}
           onClick={() => save(panelBody({ [r.role]: members }), r.role)}
         >
-          {t('web.settings.routing.panel_save')}
+          {t('web.settings.routing.panel_save', { role: roleLabel(r.role) })}
         </button>
         <button
           type="button"
@@ -369,10 +369,10 @@ function PanelEditor({ r, scope, ws, models, providers, providerLabels, save, pe
           {t('web.settings.routing.panel_clear')}
         </button>
       </div>
-      {scope === 'project' && <p className="muted text-xs">{t('web.settings.routing.panel_clear_hint')}</p>}
+      {scope === 'project' && <p className="muted text-xs">{t('web.settings.routing.panel_clear_hint', { role: roleLabel(r.role) })}</p>}
       {legacy && (
         <p className={`rounded-md border px-2 py-1 text-xs ${TONE_CLASSES.warning}`} data-testid={`panel-legacy-${r.role}`}>
-          {t('web.settings.routing.panel_legacy_note', { model: legacy })}{' '}
+          {t('web.settings.routing.panel_legacy_note', { model: legacy, role: roleLabel(r.role) })}{' '}
           <button
             type="button"
             className="btn btn-sm"

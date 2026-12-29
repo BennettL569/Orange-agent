@@ -42,6 +42,12 @@ function formatReason(tr: Translator, reason: SnapshotReason, hideGit: boolean):
       const count = Number(raw);
       return tr.t('web.history.reason.references_verified', { count: Number.isFinite(count) ? count : 0 });
     }
+    case 'reference':
+      return tr.t('web.history.reason.reference', { subject, value: raw });
+    case 'reference_retractions':
+      return tr.t('web.history.reason.reference_retractions');
+    case 'dataset':
+      return tr.t('web.history.reason.dataset', { subject, value: raw });
     case 'imported':
       return tr.t('web.history.reason.imported', { subject });
     case 'before_rollback':
@@ -194,7 +200,7 @@ export function HistoryPage() {
                             </time>
                             {isCurrent && <Badge tone="accent">{t('web.history.current')}</Badge>}
                           </div>
-                          <p className="mt-1 text-sm text-stone-800 dark:text-stone-200">{description}</p>
+                          <p className="mt-1 break-words text-sm text-stone-800 [overflow-wrap:anywhere] dark:text-stone-200">{description}</p>
                           {!hideGit && (
                             <p className="muted mt-1 text-xs" data-testid={`history-meta-${index}`}>
                               <code className="font-mono">{entry.short}</code>
@@ -326,7 +332,7 @@ function RollbackDialog({
             </time>
             {!hideGit && <code className="muted font-mono text-xs">{entry.short}</code>}
           </div>
-          <p className="muted mt-0.5">{formatSnapshotDescription(tr, entry, hideGit)}</p>
+          <p className="muted mt-0.5 break-words [overflow-wrap:anywhere]">{formatSnapshotDescription(tr, entry, hideGit)}</p>
         </div>
 
         {preview.isPending ? (

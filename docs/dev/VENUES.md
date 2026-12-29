@@ -54,9 +54,10 @@ All writing goes through this module (API `routes/venue_profiles.py`, CLI `orang
 `/w/:ws/venues`). Built-in folders are never written. Rules:
 
 * Orange sets `profile_version` and `schema_version`; a save needs the revision it was based on (409
-  `venues.profile_conflict`); an id of the same or a lower layer needs `replace` (also when a broken file is
+  `venues.profile_conflict`, `details.reason = "changed"`); an id of the same or a lower layer needs `replace` (also when a broken file is
   repaired; a second file of the same folder defining the id is refused with `reason: same_folder`). A file
-  that exists under a name differing only in case is never overwritten.
+  that exists under a name differing only in case is never overwritten (`reason: file_exists`). A missing file
+  passed to `check` reports `file_not_found`.
 * A text save that changes a profile without changing its `profile_version` raises it, for each changed profile
   of the file; only those values are replaced, so comments stay.
 * Reading follows what the loader accepts (user layer: links allowed; project layer: links that stay in the

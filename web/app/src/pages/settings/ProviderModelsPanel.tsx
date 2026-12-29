@@ -242,8 +242,11 @@ export function ProviderModelsPanel({ provider }: { provider: ProviderInfo }) {
               {visible.map((m) => {
                 const unknown = m.price.source === 'unknown' || m.price.input === null || m.price.output === null;
                 const userEntry = provider.model_prices?.[m.model];
-                // Unlisted entries store their original currency directly; discovered entries are effective USD.
-                const displayCurrency: 'USD' | 'CNY' = m.unlisted ? (userEntry?.currency ?? 'USD') : 'USD';
+                const isUserEntry = m.price.source === 'user' && Boolean(userEntry);
+                const displayCurrency: 'USD' | 'CNY' = isUserEntry ? (userEntry!.currency ?? 'USD') : 'USD';
+                const displayInput = isUserEntry ? userEntry!.input : m.price.input;
+                const displayOutput = isUserEntry ? userEntry!.output : m.price.output;
+                const displayCacheRead = isUserEntry ? (userEntry!.cache_read ?? null) : (m.price.cache_read ?? null);
                 const testRes = modelTests[m.model];
                 const isTesting = testingModels.has(m.model);
                 const chat = isChatModel(m);
@@ -270,10 +273,16 @@ export function ProviderModelsPanel({ provider }: { provider: ProviderInfo }) {
                       ) : (
                         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
                           <span className="muted tabular-nums">
-                            {t('web.settings.providers.price_per_million', {
-                              input: formatRate(m.price.input!, displayCurrency, formatNumber),
-                              output: formatRate(m.price.output!, displayCurrency, formatNumber),
-                            })}
+                            {displayCacheRead !== null
+                              ? t('web.settings.providers.price_per_million_cached', {
+                                  input: formatRate(displayInput!, displayCurrency, formatNumber),
+                                  output: formatRate(displayOutput!, displayCurrency, formatNumber),
+                                  cache_read: formatRate(displayCacheRead, displayCurrency, formatNumber),
+                                })
+                              : t('web.settings.providers.price_per_million', {
+                                  input: formatRate(displayInput!, displayCurrency, formatNumber),
+                                  output: formatRate(displayOutput!, displayCurrency, formatNumber),
+                                })}
                           </span>
                           <Badge>{sourceLabel(m)}</Badge>
                         </div>
@@ -393,11 +402,13 @@ function ModelPriceDialog({
   const modelFieldId = useId();
   const inputFieldId = useId();
   const outputFieldId = useId();
+  const cacheReadFieldId = useId();
   const currencyFieldId = useId();
 
   const [modelId, setModelId] = useState('');
   const [inputPrice, setInputPrice] = useState('');
   const [outputPrice, setOutputPrice] = useState('');
+  const [cacheReadPrice, setCacheReadPrice] = useState('');
   const [currency, setCurrency] = useState<'USD' | 'CNY'>('USD');
   const [problem, setProblem] = useState<string | null>(null);
   const busyRef = useRef(false);
@@ -414,12 +425,14 @@ function ModelPriceDialog({
       setModelId('');
       setInputPrice('');
       setOutputPrice('');
+      setCacheReadPrice('');
       setCurrency('USD');
     } else {
       const cur = provider.model_prices?.[target.model];
       setModelId(target.model);
       setInputPrice(cur ? String(cur.input) : '');
       setOutputPrice(cur ? String(cur.output) : '');
+      setCacheReadPrice(cur?.cache_read != null ? String(cur.cache_read) : '');
       setCurrency(cur?.currency ?? 'USD');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -453,9 +466,34 @@ function ModelPriceDialog({
       setProblem(t('web.settings.providers.price_invalid'));
       return;
     }
+    const cacheTrimmed = cacheReadPrice.trim();
+    let cacheVal: number | null = null;
+    if (cacheTrimmed !== '') {
+      const parsed = Number(cacheTrimmed);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        setProblem(t('web.settings.providers.price_cache_read_invalid'));
+        return;
+      }
+      if (parsed > inVal) {
+        setProblem(t('web.settings.providers.price_cache_read_above_input'));
+        return;
+      }
+      cacheVal = parsed;
+    }
+    const prev = provider.model_prices?.[mid];
+    const entry: ModelPrice = { input: inVal, output: outVal, currency };
+    if (cacheVal !== null) {
+      entry.cache_read = cacheVal;
+    } else if (prev?.cache_read != null) {
+      entry.cache_read = null;
+    }
+    if (prev?.cache_write != null) {
+      // No field for it: kept, unless the currency changes (the number would then mean something else).
+      entry.cache_write = (prev.currency ?? 'USD') === currency ? prev.cache_write : null;
+    }
     const nextMap: Record<string, ModelPrice> = {
       ...(provider.model_prices ?? {}),
-      [mid]: { input: inVal, output: outVal, currency },
+      [mid]: entry,
     };
     busyRef.current = true;
     edit.mutate(
@@ -517,7 +555,7 @@ function ModelPriceDialog({
         </>
       }
     >
-      <form id={formId} onSubmit={submit} autoComplete="off">
+      <form id={formId} onSubmit={submit} autoComplete="off" noValidate>
         {target?.adding && (
           <Field
             label={t('web.settings.providers.price_model_id')}
@@ -568,6 +606,21 @@ function ModelPriceDialog({
             />
           </Field>
         </div>
+        <Field
+          label={t('web.settings.providers.price_cache_read', { currency })}
+          htmlFor={cacheReadFieldId}
+          hint={t('web.settings.providers.price_cache_read_hint')}
+        >
+          <input
+            id={cacheReadFieldId}
+            type="number"
+            min={0}
+            step="any"
+            className="input font-mono"
+            value={cacheReadPrice}
+            onChange={(e) => setCacheReadPrice(e.target.value)}
+          />
+        </Field>
         {(problem || edit.isError) && (
           <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-300">
             {problem ?? errorText(edit.error)}

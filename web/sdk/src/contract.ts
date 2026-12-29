@@ -168,6 +168,8 @@ export type RequestBodyContract = [
   Assignable<AppConfigPatch, JsonRequest<'/api/config', 'patch'>>,
   Assignable<ConfigPatch, JsonRequest<'/api/workspaces/{ws}/config', 'patch'>>,
   Assignable<SaveComputeBackendRequest, JsonRequest<'/api/compute/backends/{backend_id}', 'put'>>,
+  Assignable<EditProviderRequest, JsonRequest<'/api/providers/{provider_id}', 'patch'>>,
+  Assignable<AddProviderRequest, JsonRequest<'/api/providers', 'post'>>,
   Assignable<CreatePaperRequest, JsonRequest<'/api/workspaces/{ws}/papers', 'post'>>,
   Assignable<OutlineActionRequest, JsonRequest<'/api/workspaces/{ws}/papers/{pid}/outline', 'post'>>,
   Assignable<AcceptReviewRequest, JsonRequest<'/api/workspaces/{ws}/papers/{pid}/review/accept', 'post'>>,

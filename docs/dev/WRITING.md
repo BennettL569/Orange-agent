@@ -2209,7 +2209,8 @@ web panel `web/app/src/components/PaperCiteSupport.tsx`, eval set `evals/dataset
   initials, decimals), CJK terminators (`。！？`), hard borders (blank lines on raw text,
   `\section`-like commands, `\item`, `\begin`, `\end`, `\caption{`), citations immediately after a
   terminator (including glued `... works.[@a]` and `~`-separated `... works.~[@a]`; `et al.~[@a]`
-  keeps the sentence open), multi-key citations (`[@a; @b]`), per-sentence deduplication, and
+  keeps the sentence open; a citation after a full stop followed by a lower-case Latin word such as
+  `Memory falls. [@a] showed that speed rises.` belongs to the sentence it opens), multi-key citations (`[@a; @b]`), per-sentence deduplication, and
   `\ov{key}` expansion from the paper's ledger values. Sentences longer than `MAX_SENTENCE_CHARS = 2000`
   are cut per citekey to a whitespace-aligned window around that key's marker (never inside the
   marker), so stored, hashed and prompted text match. Keeps up to `MAX_PAIRS = 500` in file/position
@@ -2253,13 +2254,20 @@ web panel `web/app/src/components/PaperCiteSupport.tsx`, eval set `evals/dataset
   back in memory without re-opening the file: `kb.ingest.chunk_source(LoadedSource(MARKDOWN,
   source.body, ...))` + `BM25Index` over heading path + text. If no full-text passage survives packing
   and redaction, falls back to the abstract as a single passage; if still empty, settles as
-  `cannot_check / no_passage` (cached, no call). A passage of another work can never enter the prompt.
+  `cannot_check / no_passage` (not cached, so later runs search again; `cache_get` also ignores any
+  legacy `no_passage` cache entry). Without an embedding model the planner runs the same in-memory
+  search and settles such a pair itself, so the estimate counts no call for it; with one, only the job
+  can search by vector, so the estimate counts a call that may turn out not to be needed. A quote
+  check treats a hyphenated compound (`non-significant`) and a contraction (`can't`) as one word. A passage of
+  another work can never enter the prompt.
 * **Settling (`settle`):** `supported`, `partly_supported` and `contradicted` require a verbatim quote of
   at least 12 non-space characters (6 when mostly CJK) found in a sent passage and in the current
-  source text without `QuoteIndex.find`'s hyphen-free fallback, and a quote starting with a digit must
-  not cut off a preceding sign (`-` not preceded by a letter or digit) or preceding digits (including
-  after `.` or `,`), nor one ending in a digit cut off the rest of a number, on single-spaced normalised
-  text. Quotes are truncated to 300 characters only *after*
+  source text without `QuoteIndex.find`'s hyphen-free fallback. On single-spaced normalised text, a
+  quote starting or ending with a letter of a non-CJK script must sit on a word boundary (CJK text has
+  no word-boundary rule), a quote starting with `-` + digit must not slice a numeric range such as
+  `10-25` or `10 - 25`, a quote starting with a digit must not cut off a preceding sign (`-` not
+  preceded by a letter or digit) or preceding digits (including after `.` or `,`), and one ending in a
+  digit must not cut off the rest of a number. Quotes are truncated to 300 characters only *after*
   checking. Missing quotes are lowered to `cannot_check` (`quote_not_found`, `proposed_verdict` kept,
   quote cleared). `not_found` drops any quote and sets `weak_reason = "abstract_only"` on abstract basis
   or `"cross_language"` on full-text basis when sentence and source differ in CJK share across 0.3
@@ -2308,8 +2316,8 @@ web panel `web/app/src/components/PaperCiteSupport.tsx`, eval set `evals/dataset
 
 | Surface | Path / command | Behaviour |
 |---|---|---|
-| REST GET | `GET /workspaces/{ws}/papers/{pid}/cite-support?refresh=` | `{report \| null, markdown \| null, fresh, estimate}` — read-only, no writes or model/embedding calls; uses the cached `job_services` prompt registry so GET, jobs and review agree |
+| REST GET | `GET /workspaces/{ws}/papers/{pid}/cite-support?refresh=` | `{report \| null, markdown \| null, fresh \| null, estimate \| null, source_error?}` — read-only, no writes or model/embedding calls; uses the cached `job_services` prompt registry so GET, jobs and review agree; if a section file is unreadable (`papers.source_unreadable`), still returns any intact report with `fresh: null`, `estimate: null` and `source_error` |
 | REST POST | `POST /workspaces/{ws}/papers/{pid}/cite-support` `{budget?, models?, refresh?}` | 202 job (`cite_support`) |
-| CLI | `orange paper cite-support PAPER [--estimate] [--show] [--refresh] [--budget X] [--model role=ref] [--follow] [--yes]` | prints call estimate (noting retry-once and embedding model), confirms with planned call count unless `--yes` or `calls == 0` (refuses non-interactive / `--json` without `--yes`), starts or shows report; `orange paper progress` / `report` pick the newest active writing, review or cite-support job first |
-| Web | `PaperCiteSupport.tsx` on `PaperDetailPage.tsx`, `ExplorePage.tsx` | estimate (start disabled until estimate for current re-check choice is loaded), start button, running job banner with link, A2 ordering, full-text `not_found` note, weak `not_found` without error colour, stale ("changed since") mark, collapsed supported items, model text rendered as plain text only |
+| CLI | `orange paper cite-support PAPER [--estimate] [--show] [--refresh] [--budget X] [--model role=ref] [--follow] [--yes]` | prints call estimate (noting retry-once and embedding model), confirms with planned call count unless `--yes` or `calls == 0` (refuses non-interactive / `--json` without `--yes`), starts or shows report (`--show` still shows the last report with a note when a section file is unreadable, and omits empty quote/explanation lines); `orange paper progress` / `report` pick the newest active writing, review or cite-support job first |
+| Web | `PaperCiteSupport.tsx` on `PaperDetailPage.tsx`, `ExplorePage.tsx` | estimate (start disabled until estimate for current re-check choice is loaded), start button, running job banner with link, report's own order preserved verbatim, full-text `not_found` note, weak `not_found` without error colour, stale ("changed since") mark (omitted with a plain note when a section file is unreadable), collapsed supported items, model text rendered as plain text only |
 | Eval | `evals/datasets/cite-support.v0.jsonl`, `runners/cite_support.py` | 24 constructed baseline-only items (`constructed: true`, no gate, skipped by `all --runtime real`) |

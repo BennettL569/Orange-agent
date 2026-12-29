@@ -691,3 +691,56 @@ def test_support_prompt_forbids_blaming_author_on_not_found() -> None:
     text = rendered.text.lower()
     assert "only what the passages say or do not say" in text
     assert "not_found" in text and "never say that the sentence, the citation, or the author is wrong" in text
+
+
+# --- Polish A2 & A3: word boundaries, range signs, sentence-opening citations ----------------
+
+
+@pytest.mark.parametrize(
+    "text,quote,kept",
+    [
+        ("An insignificant improvement in accuracy was observed.", "significant improvement in accuracy", False),
+        ("We saw significant improvements in accuracy overall.", "significant improvement", False),
+        ("An insignificant improvement in accuracy was observed.", "insignificant improvement in accuracy", True),
+        ("中文significant improvement in accuracy中文", "significant improvement in accuracy", True),
+        ("本方法在合成数据上收敛更快。", "在合成数据上收敛", True),
+        ("Trials ran in 10-25 percent of wards.", "-25 percent of wards", False),
+        ("Trials ran in 10\u201325 percent of wards.", "-25 percent of wards", False),
+        ("Trials ran in 10 - 25 percent of wards.", "-25 percent of wards", False),
+        ("Trials showed a change of \u221225 percent in mortality.", "-25 percent in mortality", True),
+        ("Trials showed (-25 percent in mortality).", "-25 percent in mortality", True),
+        ("Наблюдалось незначительное улучшение точности модели.", "значительное улучшение точности", False),
+        ("A non-significant improvement in accuracy was observed.", "significant improvement in accuracy", False),
+        ("An in-\nsignificant improvement in accuracy was observed.", "significant improvement in accuracy", False),
+        ("A state-of-the-\nart solver for sparse grids.", "state-of-the-art solver", True),
+        ("The method cannot help and the model can't converge here.", "and the model can", False),
+        ("Errors fell\u2014significant improvement in accuracy followed.", "significant improvement in accuracy", True),
+        ("We saw a significant improvement\u2014in every trial.", "a significant improvement", True),
+        ("The solver is rate-limited on large grids.", "The solver is rate", False),
+    ],
+)
+def test_quote_word_boundaries_and_range_signs(text: str, quote: str, kept: bool) -> None:
+    assert cs._quote_in_text(text, quote) is kept
+
+
+def test_citation_after_period_before_lower_case_latin_opens_next_sentence() -> None:
+    tex = (
+        "Memory falls. [@a] showed that speed rises.\n\n"
+        "Memory falls. [@b] The next sentence.\n\n"
+        "Memory falls. [@c]\n\n"
+        "Memory falls. [@d] [@e] showed that speed rises.\n\n"
+        "Memory falls. [@f] and [@g] showed that speed rises.\n"
+    )
+    pairs = cs.citing_pairs([("papers/W0001/sections/a.tex", tex)], "papers/W0001", {})
+    assert [(p.citekey, p.sentence) for p in pairs] == [
+        ("a", "[@a] showed that speed rises."),
+        ("b", "Memory falls. [@b]"),
+        ("c", "Memory falls. [@c]"),
+        ("d", "Memory falls. [@d]"),
+        ("e", "[@e] showed that speed rises."),
+        ("f", "[@f] and [@g] showed that speed rises."),
+        ("g", "[@f] and [@g] showed that speed rises."),
+    ]
+    assert pairs[0].context == "Memory falls."
+    assert pairs[1].context == "The next sentence."
+

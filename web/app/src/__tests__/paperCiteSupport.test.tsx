@@ -233,4 +233,50 @@ describe('paper citation support panel', () => {
     const item = await within(panel).findByTestId('cite-support-item-S2'); // full-text not_found
     expect(item.textContent).toMatch(/best-matching/i);
   });
+
+  it('keeps the report own order instead of re-sorting by file, line and key', async () => {
+    const backend = createMockBackend();
+    const w1 = backend.state.papers.find((p) => p.detail.id === 'W0001')!;
+    const base = w1.citeSupport.report!.items[0]!;
+    w1.citeSupport.report!.items = [
+      { ...base, id: 'S1', file: 'sections/method.tex', line: 20, citekey: 'zeta2025' },
+      { ...base, id: 'S2', file: 'sections/abstract.tex', line: 1, citekey: 'alpha2025' },
+      { ...base, id: 'S3', file: 'sections/method.tex', line: 5, citekey: 'beta2025' },
+    ];
+    w1.citeSupport.fresh = ['S1', 'S2', 'S3'];
+    renderApp(wsPath('/papers/W0001'), { backend });
+    const panel = await screen.findByRole('region', { name: 'Citation support' });
+    const list = await within(panel).findByTestId('cite-support-items');
+    const ids = within(list)
+      .getAllByRole('article')
+      .map((el) => el.getAttribute('data-testid'));
+    expect(ids).toEqual(['cite-support-item-S1', 'cite-support-item-S2', 'cite-support-item-S3']);
+  });
+
+  it('shows the intact report with a plain note when a section file cannot be read', async () => {
+    const backend = createMockBackend();
+    const w1 = backend.state.papers.find((p) => p.detail.id === 'W0001')!;
+    w1.citeSupport = {
+      ...w1.citeSupport,
+      fresh: null,
+      estimate: null,
+      source_error: {
+        code: 'papers.source_unreadable',
+        message: 'sections/introduction.tex of paper W0001 cannot be read (not_utf8)',
+        details: { file: 'sections/introduction.tex', reason: 'not_utf8', paper: 'W0001' },
+      },
+    };
+    renderApp(wsPath('/papers/W0001'), { backend });
+    const panel = await screen.findByRole('region', { name: 'Citation support' });
+    const note = await within(panel).findByTestId('cite-support-source-error');
+    expect(note.textContent).toMatch(/not known which results are outdated/i);
+    expect(note.textContent).toContain('sections/introduction.tex');
+    // Intact report is rendered and no item is marked stale
+    const list = await within(panel).findByTestId('cite-support-items');
+    expect(within(list).getByTestId('cite-support-item-S1')).toBeTruthy();
+    expect(within(list).queryByTestId('cite-support-stale-S1')).toBeNull();
+    expect(within(list).queryByTestId('cite-support-stale-S3')).toBeNull();
+    // Start button remains disabled
+    expect((within(panel).getByRole('button', { name: 'Check citation support' }) as HTMLButtonElement).disabled).toBe(true);
+  });
 });

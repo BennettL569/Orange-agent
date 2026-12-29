@@ -611,7 +611,8 @@ def save_profile(
                 )
         elif here is None or old_bytes is None or file_revision(old_bytes) != expected_revision:
             raise ProfileConflict(
-                "the profile file changed or was removed", details={"id": profile.id, "file": path.name}
+                "the profile file changed or was removed",
+                details={"id": profile.id, "file": path.name, "reason": "changed"},
             )
         if here is not None and old_bytes is not None and len(parse_profiles(old_bytes)) > 1:
             raise ProfileSharedFile("the file holds several profiles", details={"file": path.name})
@@ -708,7 +709,7 @@ def save_file_text(
                     "a file of this name already exists", details={"file": name, "reason": "file_exists"}
                 )
         elif old_bytes is None or file_revision(old_bytes) != expected_revision:
-            raise ProfileConflict("the file changed or was removed", details={"file": name})
+            raise ProfileConflict("the file changed or was removed", details={"file": name, "reason": "changed"})
         if path is None:
             _refuse_other_case(root / name)
         path = root / name
@@ -777,7 +778,7 @@ def delete_profile(
         path = Path(entry.path)
         data = _existing_bytes(path)
         if expected_revision is not None and file_revision(data) != expected_revision:
-            raise ProfileConflict("the profile file changed", details={"file": path.name})
+            raise ProfileConflict("the profile file changed", details={"file": path.name, "reason": "changed"})
         if len(parse_profiles(data)) > 1:
             raise ProfileSharedFile("the file holds several profiles", details={"file": path.name})
         path.unlink()

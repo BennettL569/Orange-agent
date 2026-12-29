@@ -1251,3 +1251,66 @@ def test_a_check_is_refused_while_a_section_cannot_be_read(workspace: Workspace,
             call()
         assert exc.value.code == "papers.source_unreadable"
         assert exc.value.details["file"] == "sections/introduction.tex" and exc.value.details["reason"] == reason
+
+
+async def test_no_passage_is_not_cached_and_estimate_matches_retry_calls(workspace: Workspace) -> None:
+    body = "# Taxonomy\n\nQuantum botanical taxonomy of alpine lichens.\n"
+    _add_ref(workspace, "nomatch", body=body)
+    pid = _make_paper(
+        workspace,
+        {"introduction": _INTRO + "Distributed consensus protocol tolerates crashes [@nomatch].\n"},
+    )
+    svc = PaperService(workspace)
+    pref = _prompt_ref()
+    plan1 = cs.plan_support(svc, pid, pref)
+    key = plan1.items[0].key
+    assert key is not None and plan1.estimate["calls"] == 1  # a vector search might still find a passage
+    local = cs.plan_support(svc, pid, pref, vector_search=False)
+    assert local.estimate["calls"] == 0 and local.estimate["cannot_check"] == {"no_passage": 1}
+    assert local.items[0].key == key and local.open_keys == []
+
+    # First run: no lexical match and no abstract -> cannot_check / no_passage without a model call
+    cap1, s1 = _svc_for(workspace)
+    res1 = await _run_job(s1, pid)
+    assert res1.outcome == "done" and len(cap1.calls) == 0
+    rep1 = _read_rep(workspace, pid)
+    assert rep1.items[0].verdict == "cannot_check" and rep1.items[0].reason == "no_passage"
+    assert cs.cache_get(workspace, key) is None
+
+    # A stale no_passage cache entry on disk is also ignored by cache_get
+    cs.cache_put(
+        workspace,
+        key,
+        {"verdict": "cannot_check", "basis": None, "quote": "", "explanation": "", "reason": "no_passage"},
+        job_id="J0000",
+    )
+    assert cs.cache_get(workspace, key) is None
+
+    # Later run (e.g. after an embedding model is configured): estimate still plans 1 call and job makes 1 call
+    plan2 = cs.plan_support(svc, pid, pref)
+    assert plan2.estimate["calls"] == 1 and plan2.estimate["cached"] == 0
+
+    class _VectorKb:
+        embedder = object()
+
+        async def search(self, *args: Any, **kwargs: Any) -> list[Hit]:
+            return [
+                Hit(
+                    doc_id="references:nomatch.md",
+                    layer=KbLayer.REFERENCES,
+                    source_path="nomatch.md",
+                    chunk_id="c0",
+                    score=0.9,
+                    text="Quantum botanical taxonomy of alpine lichens.",
+                    matched_by=["vector"],
+                )
+            ]
+
+    cap2, s2 = _svc_for(workspace)
+    s2.kb = _VectorKb()  # type: ignore[assignment]
+    res2 = await _run_job(s2, pid)
+    assert res2.outcome == "done" and len(cap2.calls) == plan2.estimate["calls"] == 1
+    rep2 = _read_rep(workspace, pid)
+    assert rep2.calls == plan2.estimate["calls"] == 1
+    assert rep2.items[0].verdict == "not_found"
+

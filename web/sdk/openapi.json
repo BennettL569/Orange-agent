@@ -7884,7 +7884,7 @@
           "providers"
         ],
         "summary": "Edit Provider",
-        "description": "Edit configured providers. Null resets optional fields. The price map is replaced in full.",
+        "description": "Edit configured providers. Null resets optional fields.\n\nThe ``model_prices`` map replaces the set of priced models (``null`` clears all). For a model\nalready present in ``model_prices``, omitting ``cache_read``, ``cache_write`` or ``currency``\nkeeps the stored value; pass ``null`` for ``cache_read`` / ``cache_write`` to clear it, or omit\nthe model id to clear its entire price entry.",
         "operationId": "edit_provider_api_providers__provider_id__patch",
         "parameters": [
           {
@@ -14000,7 +14000,7 @@
               }
             ],
             "title": "Cache Read",
-            "description": "Cache read price, defaults to the input price."
+            "description": "Cached input (cache read) price; defaults to the input price."
           },
           "cache_write": {
             "anyOf": [

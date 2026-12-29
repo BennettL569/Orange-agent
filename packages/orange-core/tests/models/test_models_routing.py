@@ -612,6 +612,67 @@ def test_judge_unset_hint_points_to_the_panel_command(catalog: ModelCatalog) -> 
     assert "orange model panel judge" in text and "{" not in text
 
 
+def test_panel_error_and_warning_names_distinguish_judge_and_review_panel(catalog: ModelCatalog) -> None:
+    from orange_core import i18n
+
+    # review_panel uses 审稿团 / review panel; judge uses 评审团 / judge panel
+    for panel, zh_word, zh_other, en_word in (
+        ("review_panel", "审稿团", "评审团", "review panel"),
+        ("judge", "评审团", "审稿团", "judge panel"),
+    ):
+        with pytest.raises(PanelUnset) as unset_exc:
+            resolve_panel(panel, app=app_cfg(), catalog=catalog)
+        zh_unset = i18n.t("errors.models.panel_unset", "zh-CN", **unset_exc.value.details)
+        en_unset = i18n.t("errors.models.panel_unset", "en", **unset_exc.value.details)
+        assert zh_word in zh_unset and zh_other not in zh_unset
+        assert en_word in en_unset
+
+        with pytest.raises(RoleUnset) as role_exc:
+            resolve_role(panel, app=app_cfg(), catalog=catalog)
+        zh_role = i18n.t("errors.models.role_unset", "zh-CN", **role_exc.value.details)
+        en_role = i18n.t("errors.models.role_unset", "en", **role_exc.value.details)
+        assert zh_word in zh_role and zh_other not in zh_role
+        assert en_word in en_role
+
+        with pytest.raises(PanelTooSmall) as small_exc:
+            resolve_panel(panel, app=app_cfg(panels={panel: [DS]}), catalog=catalog)
+        zh_small = i18n.t("errors.models.panel_too_small", "zh-CN", **small_exc.value.details)
+        en_small = i18n.t("errors.models.panel_too_small", "en", **small_exc.value.details)
+        assert zh_word in zh_small and zh_other not in zh_small
+        assert en_word in en_small
+
+        members = [DS, "deepseek:deepseek-v4-flash"] if panel == "review_panel" else [
+            DS, "deepseek:deepseek-v4-flash", "dashscope:deepseek-v4-pro"
+        ]
+        with pytest.raises(PanelSingleFamily) as fam_exc:
+            resolve_panel(panel, app=app_cfg(panels={panel: members}), catalog=catalog)
+        zh_fam = i18n.t("errors.models.panel_single_family", "zh-CN", **fam_exc.value.details)
+        en_fam = i18n.t("errors.models.panel_single_family", "en", **fam_exc.value.details)
+        assert zh_word in zh_fam and zh_other not in zh_fam
+        assert en_word in en_fam
+
+        zh_pr = i18n.t("errors.models.panel_role", "zh-CN", role=panel, min_size=2, min_families=2, command="cmd")
+        en_pr = i18n.t("errors.models.panel_role", "en", role=panel, min_size=2, min_families=2, command="cmd")
+        assert zh_word in zh_pr and zh_other not in zh_pr
+        assert en_word in en_pr
+
+        zh_ign = i18n.t("models.warning.panel_role_model_ignored", "zh-CN", role=panel, ref=DS)
+        en_ign = i18n.t("models.warning.panel_role_model_ignored", "en", role=panel, ref=DS)
+        assert zh_word in zh_ign and zh_other not in zh_ign
+        assert en_word in en_ign
+
+        plan = plan_panel(
+            panel,
+            app=app_cfg(panels={panel: [DS, GLM, "custom:unknown-model"]}),
+            catalog=catalog,
+        )
+        fam_warn = next(w for w in plan.warnings if w.code == "models.warning.family_unknown")
+        zh_fw = i18n.t(fam_warn.code, "zh-CN", **fam_warn.details)
+        en_fw = i18n.t(fam_warn.code, "en", **fam_warn.details)
+        assert zh_word in zh_fw and zh_other not in zh_fw
+        assert en_word in en_fw
+
+
 def test_novelty_critic_checked_against_explorer_perspectives(catalog: ModelCatalog) -> None:
     a = app_cfg(
         roles={

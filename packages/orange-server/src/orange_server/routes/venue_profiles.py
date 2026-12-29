@@ -588,7 +588,7 @@ def delete_profile_file(
     _writable(ow, layer)
     registry = _registry(ow)
     if expected_revision is not None and own.read_file(registry, layer, name)[1] != expected_revision:
-        raise ProfileConflict("the file changed", details={"file": name})
+        raise ProfileConflict("the file changed", details={"file": name, "reason": "changed"})
     used = _file_usage(state, ow, registry, layer, name)
     if not force:
         busy = {ref: found for ref, found in used.items() if _in_use(found)}

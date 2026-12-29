@@ -1224,3 +1224,97 @@ def test_model_panel_of_the_review_panel(bare_server: FakeServer) -> None:
     result = run_cli(["model", "panel", "review_panel", *members, "--lang", "en"])
     assert result.exit_code == 0, result.output
     assert body(route) == {"scope": "app", "roles": {}, "panels": {"review_panel": members}}
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_provider_price_cache_read_show_and_preservation(bare_server: FakeServer, lang: str) -> None:
+    fake = bare_server
+    rel = {"id": "rel", "kind": "openai-compatible", "configured": True}
+    stored: dict[str, dict[str, Any]] = {}
+
+    def set_stored(prices: dict[str, dict[str, Any]]) -> None:
+        stored.clear()
+        stored.update(prices)
+        fake.json("GET", "/providers", {"items": [{**rel, "model_prices": dict(stored)}]})
+
+    set_stored({})
+    edit = fake.json("PATCH", "/providers/rel", rel)
+
+    # 1. Set input, output and cache-read in CNY -> payload carries cache_read and output shows it with currency.
+    res = run_cli([
+        "provider", "price", "rel", "foo",
+        "--input", "7.2", "--output", "14.4", "--cache-read", "1.8", "--currency", "CNY", "--lang", lang,
+    ])
+    assert res.exit_code == 0, res.output
+    assert body(edit)["model_prices"] == {
+        "foo": {"input": 7.2, "output": 14.4, "cache_read": 1.8, "currency": "CNY"},
+    }
+    assert "1.8" in res.output and "CNY" in res.output
+
+    # 2. Calling without flags shows the stored value with its currency (no PATCH).
+    set_stored({"foo": {"input": 7.2, "output": 14.4, "cache_read": 1.8, "cache_write": 9.0, "currency": "CNY"}})
+    before_calls = len(edit.calls)
+    shown = run_cli(["provider", "price", "rel", "foo", "--lang", lang])
+    assert shown.exit_code == 0, shown.output
+    assert len(edit.calls) == before_calls
+    assert "7.2" in shown.output and "14.4" in shown.output and "1.8" in shown.output and "CNY" in shown.output
+
+    # 3. Setting only input/output keeps stored cache_read & cache_write (and CNY) and says so in CLI output.
+    res = run_cli(["provider", "price", "rel", "foo", "--input", "8", "--output", "16", "--lang", lang])
+    assert res.exit_code == 0, res.output
+    assert body(edit)["model_prices"] == {
+        "foo": {"input": 8.0, "output": 16.0, "cache_read": 1.8, "cache_write": 9.0, "currency": "CNY"},
+    }
+    assert "1.8" in res.output and "CNY" in res.output
+    assert ("Kept" in res.output or "保留" in res.output)
+
+    # 4. Updating only --cache-read updates cache_read and keeps input/output/currency/cache_write.
+    res = run_cli(["provider", "price", "rel", "foo", "--cache-read", "0.9", "--lang", lang])
+    assert res.exit_code == 0, res.output
+    assert body(edit)["model_prices"] == {
+        "foo": {"input": 7.2, "output": 14.4, "cache_read": 0.9, "cache_write": 9.0, "currency": "CNY"},
+    }
+
+    # 5. Validation failures: negative, nan/inf, cache_read > input, lowering input below stored cache_read, --clear combo.
+    for bad in (
+        ["--input", "2", "--output", "4", "--cache-read", "-1"],
+        ["--input", "2", "--output", "4", "--cache-read", "nan"],
+        ["--input", "2", "--output", "4", "--cache-read", "inf"],
+        ["--input", "2", "--output", "4", "--cache-read", "2.5"],
+        ["--input", "1", "--output", "4"],
+        ["--clear", "--cache-read", "0.5"],
+    ):
+        failed = run_cli(["provider", "price", "rel", "foo", *bad, "--lang", lang])
+        assert failed.exit_code == 1, (bad, failed.output)
+
+    # A new currency needs a new cached input price; a stored cache-write price is dropped, and said so.
+    refused = run_cli([
+        "provider", "price", "rel", "foo", "--input", "1", "--output", "2", "--currency", "USD", "--lang", lang,
+    ])
+    assert refused.exit_code == 1 and "CNY" in refused.output
+    relabel = run_cli(["provider", "price", "rel", "foo", "--cache-read", "0.1", "--currency", "USD", "--lang", lang])
+    assert relabel.exit_code == 1, relabel.output
+    changed = run_cli([
+        "provider", "price", "rel", "foo",
+        "--input", "1", "--output", "2", "--cache-read", "0.1", "--currency", "USD", "--lang", lang,
+    ])
+    assert changed.exit_code == 0, changed.output
+    assert body(edit)["model_prices"]["foo"] == {
+        "input": 1.0, "output": 2.0, "cache_read": 0.1, "cache_write": None, "currency": "USD",
+    }
+    assert "9 CNY" in changed.output
+
+    # 6. --clear removes everything (input, output, cache_read, cache_write).
+    cleared = run_cli(["provider", "price", "rel", "foo", "--clear", "--lang", lang])
+    assert cleared.exit_code == 0, cleared.output
+    assert body(edit) == {"model_prices": {}}
+
+    # 7. provider models displays cached input price when present.
+    fake.json("GET", "/providers/rel/models", {
+        "items": [{"model": "gpt-5.5", "family": "gpt", "price": {
+            "input": 2.5, "output": 15, "cache_read": 0.25, "source": "reference",
+        }}], "stale": False,
+    })
+    models_out = run_cli(["provider", "models", "rel", "--lang", lang])
+    assert models_out.exit_code == 0, models_out.output
+    assert "0.25" in models_out.output

@@ -122,5 +122,6 @@
   "web.paper.cite_support.reason": "Reason",
   "web.paper.cite_support.lowered": "{reason} (model proposed: {proposed})",
   "web.paper.cite_support.not_found_fulltext_note": "No supporting passage was among the best-matching passages of the stored full text; Orange did not read the whole text.",
-  "web.paper.cite_support.cached": "cached"
+  "web.paper.cite_support.cached": "cached",
+  "web.paper.cite_support.source_unreadable_note": "The current paper text could not be read, so it is not known which results are outdated."
 }

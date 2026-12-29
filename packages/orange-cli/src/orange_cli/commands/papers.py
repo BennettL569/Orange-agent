@@ -1146,8 +1146,16 @@ def _print_cite_support_report(
     state: CliState,
     pid: str,
     report: dict[str, Any] | None,
-    fresh: set[str],
+    fresh: set[str] | None,
+    source_error: dict[str, Any] | None = None,
 ) -> None:
+    if source_error is not None:
+        state.text(msg("cli.paper.cite_support.source_unreadable_note"), style="yellow")
+        code = str(source_error.get("code") or "")
+        details = source_error.get("details") if isinstance(source_error.get("details"), dict) else {}
+        err_text = label(f"errors.{code}", str(source_error.get("message") or code), **details) if code else ""
+        if err_text:
+            state.text(err_text, style="dim")
     if report is None:
         state.text(msg("cli.paper.cite_support.none", paper=pid), style="yellow")
         state.text(msg("cli.paper.cite_support.none_hint", paper=pid), style="dim")
@@ -1185,7 +1193,7 @@ def _print_cite_support_report(
             label(f"papers.cite_support.basis.{basis}", basis) if basis else msg("papers.cite_support.basis.none")
         )
         verdict_text = label(f"papers.cite_support.verdict.{verdict}", verdict)
-        stale = bool(item.get("key")) and iid not in fresh  # no key: nothing to compare with
+        stale = bool(item.get("key")) and fresh is not None and iid not in fresh  # no key or unreadable source: cannot compare
         head_key = "cli.paper.cite_support.item_head_stale" if stale else "cli.paper.cite_support.item_head"
         state.text(
             msg(
@@ -1199,10 +1207,12 @@ def _print_cite_support_report(
             style=_cite_support_verdict_style(verdict, weak_reason),
         )
         state.text(f"  {msg('papers.cite_support.md.sentence')}: {render.s(item.get('sentence'))}")
-        quote = render.s(item.get("quote")).strip()
+        raw_quote = item.get("quote")
+        quote = raw_quote.strip() if isinstance(raw_quote, str) else ""
         if quote:
             state.text(f"  > {quote}", style="dim")
-        explanation = render.s(item.get("explanation")).strip()
+        raw_explanation = item.get("explanation")
+        explanation = raw_explanation.strip() if isinstance(raw_explanation, str) else ""
         if explanation:
             state.text(f"  {msg('papers.cite_support.md.explanation')}: {explanation}")
         if weak_reason:
@@ -1242,6 +1252,7 @@ def paper_cite_support(
     from orange_cli.commands.common import is_interactive
     from orange_cli.commands.research import _currency, _follow, _resume_point
     from orange_cli.progress import JobView
+    from orange_cli.sdk import OrangeApiError
     from orange_cli.state import CliError
 
     state = get_state(ctx)
@@ -1252,10 +1263,20 @@ def paper_cite_support(
     if show:
         data = state.ws_call(client.get_cite_support, pid)
         report = data.get("report") if isinstance(data.get("report"), dict) else None
-        fresh = {str(i) for i in data.get("fresh") or []}
-        state.result(data, lambda: _print_cite_support_report(state, pid, report, fresh))
+        raw_fresh = data.get("fresh")
+        fresh = {str(i) for i in raw_fresh} if isinstance(raw_fresh, list) else None
+        source_error = data.get("source_error") if isinstance(data.get("source_error"), dict) else None
+        state.result(data, lambda: _print_cite_support_report(state, pid, report, fresh, source_error))
         return
     data = state.ws_call(client.get_cite_support, pid, refresh=refresh)
+    source_error = data.get("source_error") if isinstance(data.get("source_error"), dict) else None
+    if source_error is not None:
+        raise OrangeApiError(
+            str(source_error.get("code") or "papers.source_unreadable"),
+            str(source_error.get("message") or ""),
+            details=source_error.get("details") if isinstance(source_error.get("details"), dict) else {},
+            status=422,
+        )
     est = data.get("estimate") if isinstance(data.get("estimate"), dict) else {}
     if estimate:
         state.result(est, lambda: _print_cite_support_estimate(state, pid, est))

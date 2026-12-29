@@ -483,3 +483,59 @@ def test_progress_prefers_running_write_job_over_newer_completed_cite_support_jo
     res = run_cli(["--json", "paper", "progress", "W1"])
     assert res.exit_code == 0, res.output
     assert json.loads(res.output)["id"] == "J0005"
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_show_omits_empty_quote_and_explanation(server: FakeServer, lang: str) -> None:
+    empty_item = {
+        **SAMPLE_REPORT["items"][1],
+        "id": "S1",
+        "quote": "",
+        "explanation": "",
+        "verdict": "cannot_check",
+        "reason": "no_text",
+        "weak_reason": None,
+        "key": None,
+    }
+    report = {**SAMPLE_REPORT, "items": [empty_item], "pairs": 1}
+    server.json(
+        "GET",
+        server.wpath("/papers/W0001/cite-support"),
+        {"report": report, "markdown": "# Report\n", "fresh": [], "estimate": ESTIMATE_ZERO},
+    )
+    res = run_cli(["paper", "cite-support", "W1", "--show", "--lang", lang])
+    assert res.exit_code == 0, res.output
+    assert "> —" not in res.output
+    expl_label = t("papers.cite_support.md.explanation", lang)
+    assert f"{expl_label}: —" not in res.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_show_with_unreadable_source_displays_report_and_note_without_stale_marks(
+    server: FakeServer, lang: str
+) -> None:
+    payload = {
+        "report": SAMPLE_REPORT,
+        "markdown": "# Citation support check of W0001\n",
+        "fresh": None,
+        "estimate": None,
+        "source_error": {
+            "code": "papers.source_unreadable",
+            "message": "sections/introduction.tex of paper W0001 cannot be read (not_utf8)",
+            "details": {"file": "sections/introduction.tex", "reason": "not_utf8", "paper": "W0001"},
+        },
+    }
+    server.json("GET", server.wpath("/papers/W0001/cite-support"), payload)
+    res = run_cli(["paper", "cite-support", "W1", "--show", "--lang", lang])
+    assert res.exit_code == 0, res.output
+    out = squash(res.output)
+    assert "alpha2026" in out
+    assert squash(t("cli.paper.cite_support.source_unreadable_note", lang)) in out
+    marker = t("cli.paper.cite_support.item_head_stale", lang, id="", citekey="", verdict="", where="", basis="")
+    assert squash(marker).split()[-1] not in out
+
+    # --estimate refuses with papers.source_unreadable when source is unreadable
+    est_res = run_cli(["--json", "paper", "cite-support", "W1", "--estimate", "--lang", lang])
+    assert est_res.exit_code != 0
+    assert json.loads(est_res.output)["error"]["code"] == "papers.source_unreadable"
+

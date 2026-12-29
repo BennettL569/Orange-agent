@@ -58,6 +58,16 @@ def test_parse_reasons():
         {"kind": "references_imported", "value": "3"},
         {"kind": "references_verified", "value": "1"},
     ]
+    assert parse_reasons(
+        "Orange snapshot: reference smith2024 added, reference jones2023 confirmed, "
+        "reference lee2022 removed, reference retraction status changed, dataset D0001 created"
+    ) == [
+        {"kind": "reference", "subject": "smith2024", "value": "added"},
+        {"kind": "reference", "subject": "jones2023", "value": "confirmed"},
+        {"kind": "reference", "subject": "lee2022", "value": "removed"},
+        {"kind": "reference_retractions"},
+        {"kind": "dataset", "subject": "D0001", "value": "created"},
+    ]
     assert parse_reasons("Fix a typo") == []
 
 

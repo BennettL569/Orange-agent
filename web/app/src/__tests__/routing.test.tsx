@@ -1,7 +1,10 @@
 import { screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
 import { createMockBackend } from '../mocks/backend';
 import { renderApp, requestsTo, wsPath, WS_ID } from '../test/renderApp';
+
+afterEach(() => localStorage.removeItem(LOCALE_STORAGE_KEY));
 
 const CLAUDE = 'anthropic:claude-sonnet-4-5-20250929';
 const DEEPSEEK = 'deepseek:deepseek-v3.2';
@@ -208,5 +211,24 @@ describe('model routing: the review panel editor', () => {
     await user.click(save);
     await waitFor(() => expect(requestsTo(backend, 'PUT', /^\/models\/routing$/)[0]?.body).toMatchObject({ panels: { review_panel: [CLAUDE, DEEPSEEK] } }));
     expect(screen.getByTestId('panel-editor-judge').textContent).toContain('needs at least 3 models from at least 2 families');
+  });
+
+  it('uses 审稿团 for review_panel and 评审团 for judge in Chinese editor and errors', async () => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    const backend = createMockBackend();
+    const rp = backend.state.routing.roles.find((r) => r.role === 'review_panel')!;
+    rp.project = DEEPSEEK;
+    rp.warnings = [{ code: 'errors.models.panel_too_small', details: { panel: 'review_panel', size: 1, min_size: 2 } }];
+    renderApp(wsPath('/settings'), { backend, locale: 'zh-CN' });
+    const rpEditor = await screen.findByTestId('panel-editor-review_panel');
+    expect(rpEditor.textContent).toContain('保存审稿团');
+    expect(rpEditor.textContent).toContain('清除项目审稿团后');
+    expect(rpEditor.textContent).not.toContain('评审团');
+    const rpWarnings = await screen.findByTestId('route-warnings-review_panel');
+    expect(rpWarnings.textContent).toContain('审稿团');
+    expect(rpWarnings.textContent).not.toContain('评审团');
+    const judgeEditor = screen.getByTestId('panel-editor-judge');
+    expect(judgeEditor.textContent).toContain('保存评审团');
+    expect(judgeEditor.textContent).toContain('清除项目评审团后');
   });
 });

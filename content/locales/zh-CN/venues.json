@@ -277,6 +277,7 @@
   "venues.profile.error.yaml_too_deep": "嵌套层次过深",
   "venues.profile.error.yaml_value": "含有无法读取的值，例如不存在的日期",
   "venues.profile.error.file_too_large": "超过 {limit} 字节",
+  "venues.profile.error.file_not_found": "文件不存在",
   "venues.profile.error.file_unreadable": "无法按 UTF-8 文本读取",
   "venues.profile.error.file_link": "是指向画像目录之外的链接",
   "venues.profile.error.too_many_files": "画像文件超过 {limit} 个，其余被忽略",

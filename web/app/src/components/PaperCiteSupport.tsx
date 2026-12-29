@@ -2,6 +2,7 @@ import { useId, useState } from 'react';
 import { Link } from 'react-router';
 import {
   ACTIVE_JOB_STATES,
+  ApiError,
   type CiteSupportEstimate,
   type CiteSupportItem,
   type Job,
@@ -19,26 +20,6 @@ import { useToast } from './Toasts';
 import { Badge, EmptyState, ErrorState, Loading, Section, TONE_CLASSES, useErrorText, type Tone } from './ui';
 
 const CLOSED = new Set(['cancelled', 'archived']);
-
-/** Order from A2: contradicted, full-text not_found, partly_supported, weak not_found, cannot_check, supported. */
-function itemGroup(item: CiteSupportItem): number {
-  if (item.verdict === 'contradicted') return 0;
-  if (item.verdict === 'not_found') return item.weak_reason ? 3 : 1;
-  if (item.verdict === 'partly_supported') return 2;
-  if (item.verdict === 'cannot_check') return 4;
-  return 5;
-}
-
-function compareItems(a: CiteSupportItem, b: CiteSupportItem): number {
-  const g = itemGroup(a) - itemGroup(b);
-  if (g !== 0) return g;
-  const f = a.file.localeCompare(b.file);
-  if (f !== 0) return f;
-  if (a.line !== b.line) return a.line - b.line;
-  const c = a.citekey.localeCompare(b.citekey);
-  if (c !== 0) return c;
-  return a.id.localeCompare(b.id);
-}
 
 /** Weak `not_found` stays neutral — never an error colour. */
 function verdictTone(item: CiteSupportItem): Tone {
@@ -83,7 +64,9 @@ export function PaperCiteSupport({
   const closed = CLOSED.has(paper.status);
   const active = Boolean(job && ACTIVE_JOB_STATES.includes(job.state));
   const report = view.data?.report ?? null;
-  const freshSet = new Set(view.data?.fresh ?? []);
+  const freshList = view.data?.fresh;
+  const freshSet = freshList ? new Set(freshList) : null;
+  const sourceError = view.isError ? null : (view.data?.source_error ?? null);
   const estimate = view.isError ? null : (view.data?.estimate ?? null);
   const disabled = closed || active || !estimate || start.isPending || Boolean(invalid) || readOnly;
 
@@ -99,11 +82,11 @@ export function PaperCiteSupport({
     );
   };
 
-  const ordered = report ? [...report.items].sort(compareItems) : [];
+  const ordered = report ? report.items : [];
   const mainItems = ordered.filter((i) => i.verdict !== 'supported');
   const supportedItems = ordered.filter((i) => i.verdict === 'supported');
-  // An item without a key (nothing was sent) cannot be matched to the text: it is not marked.
-  const isStale = (i: CiteSupportItem) => Boolean(i.key) && !freshSet.has(i.id);
+  // An item without a key (nothing was sent) or when the current text could not be read is not marked.
+  const isStale = (i: CiteSupportItem) => Boolean(i.key) && freshSet !== null && !freshSet.has(i.id);
 
   return (
     <Section title={t('web.paper.cite_support.title')} id="paper-cite-support">
@@ -131,6 +114,19 @@ export function PaperCiteSupport({
             <Link className="ml-auto" to={`/w/${encodeURIComponent(ws)}/explore/${encodeURIComponent(job.id)}`}>
               {t('web.paper.cite_support.follow_job')}
             </Link>
+          </p>
+        </div>
+      )}
+
+      {sourceError && (
+        <div
+          role="note"
+          className={`mb-3 rounded-md border px-3 py-2 text-xs ${TONE_CLASSES.warning}`}
+          data-testid="cite-support-source-error"
+        >
+          <p className="font-medium">{t('web.paper.cite_support.source_unreadable_note')}</p>
+          <p className="mt-0.5">
+            {errorText(new ApiError(422, sourceError.code, sourceError.message ?? '', sourceError.details ?? {}))}
           </p>
         </div>
       )}

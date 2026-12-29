@@ -243,6 +243,18 @@ def test_verify_batches_privacy_issues_and_exit_codes(server: FakeServer, lang: 
 def test_history_reason_localization_for_import_and_verify(lang: str) -> None:
     assert "3" in t("cli.history.reason.references_imported", lang, value="3")
     assert "1" in t("cli.history.reason.references_verified", lang, value="1")
+    for action in ("added", "confirmed", "removed"):
+        rendered = t("cli.history.reason.reference", lang, subject="k01", value=action)
+        assert "k01" in rendered
+        if lang == "zh-CN":
+            assert action not in rendered and "reference" not in rendered.lower()
+    retr = t("cli.history.reason.reference_retractions", lang)
+    assert retr != "cli.history.reason.reference_retractions"
+    for action in ("created", "updated", "rehashed", "removed"):
+        ds = t("cli.history.reason.dataset", lang, subject="D0001", value=action)
+        assert "D0001" in ds
+        if lang == "zh-CN":
+            assert action not in ds and "dataset" not in ds.lower()
 
 
 @pytest.mark.parametrize("lang", LOCALES)

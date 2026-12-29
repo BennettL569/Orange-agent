@@ -20,7 +20,7 @@
   "errors.venues.ccf_file_rejected.reason.unknown_edition": "该 PDF 没有写明是哪一版 CCF 目录。",
   "errors.venues.ccf_file_rejected.reason.not_ccf_list": "无法把该 PDF 识别为 CCF 推荐目录。",
   "errors.venues.profile_collision": "已存在 id 为 {id} 的期刊/会议画像。请换一个 id，或确认用你的画像替换它。",
-  "errors.venues.profile_conflict": "画像文件在你打开之后被修改或删除了，本次没有保存任何内容。",
+  "errors.venues.profile_conflict": "{reason, select, file_exists {已存在名为 {file} 的文件，本次没有保存任何内容。} other {画像文件在你打开之后被修改或删除了，本次没有保存任何内容。}}",
   "errors.venues.profile_in_use": "画像 {id} 正在被使用。",
   "errors.venues.profile_shared_file": "文件 {file} 里有多个画像，请以文本方式编辑。",
   "errors.venues.profiles_busy": "另一个 Orange 进程正在修改画像，请稍后再试。",

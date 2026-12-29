@@ -73,7 +73,11 @@ remote provider without a preset, look up a vendor reference instead. Only catal
 rates take `price_multiplier` (0–1000, default 1). Local models without a price cost zero.
 An explicit zero multiplier can also mark an unlisted model free. Convert CNY prices at the
 project's `BudgetSection.usd_to_cny`, or its default for workspace-independent views.
-Cache read and write rates default to the input rate.
+Cache read and write rates default to the input rate. Editing refuses a new or changed price whose
+`cache_read` exceeds `input` (a hand-written one in `config.toml` still loads), and does not carry a
+stored cache rate over to another currency. Editing
+only `input` and `output` for a model keeps stored `cache_read` / `cache_write` rates unless they
+are explicitly set to `null` or the model entry is cleared.
 
 `reference_price` searches nonzero snapshot entries by the whole ID, then the component after the
 last slash, ignoring case and treating dots and dashes alike. Prefer vendors whose preset declares

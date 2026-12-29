@@ -122,5 +122,6 @@
   "web.paper.cite_support.reason": "原因",
   "web.paper.cite_support.lowered": "{reason}（模型原判：{proposed}）",
   "web.paper.cite_support.not_found_fulltext_note": "在已保存全文最匹配的检索段落中没有找到支持依据；Orange 并未通读全文。",
-  "web.paper.cite_support.cached": "已缓存"
+  "web.paper.cite_support.cached": "已缓存",
+  "web.paper.cite_support.source_unreadable_note": "当前论文正文无法读取，因此无法判断哪些结果已经过时。"
 }

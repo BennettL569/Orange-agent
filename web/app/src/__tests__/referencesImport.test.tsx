@@ -487,4 +487,52 @@ describe('importing reference lists and verifying entries', () => {
     expect(within(alert).getByRole('listitem').textContent).toContain(title);
     expect(within(alert).getByRole('listitem').closest('.break-words')).not.toBeNull();
   });
+
+  it('breaks a 200-char unbroken citekey in toasts and Version history and translates reference/dataset reasons in Chinese', async () => {
+    const citekey = 'k'.repeat(200);
+    const backend = createMockBackend();
+    backend.state.references = [
+      entry({ citekey, title: 'Sample work', status: 'verified', verified: true, citable: true }),
+    ];
+    const { user, unmount } = renderApp(wsPath('/references'), { backend });
+    const row = await screen.findByTestId(`reference-${citekey}`);
+    await user.click(within(row).getByRole('button', { name: `Remove ${citekey}` }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Remove' }));
+    const toast = (await screen.findByText(`${citekey} removed.`)).closest('[role="status"]') as HTMLElement;
+    expect(toast).not.toBeNull();
+    const msg = toast.querySelector('p')!;
+    expect(msg.className).toContain('min-w-0');
+    expect(msg.className).toContain('break-words');
+    const dismiss = within(toast).getByRole('button', { name: 'Dismiss' });
+    expect(dismiss.className).toContain('shrink-0');
+    unmount();
+
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    backend.state.history.items.unshift({
+      commit: 'beef1234567890abcdef1234567890abcdef1234',
+      short: 'beef123',
+      at: '2026-12-01T11:00:00Z',
+      subject: `Orange snapshot: reference ${citekey} confirmed, reference a1 added, reference a2 removed, reference retraction status changed, dataset D0001 created`,
+      author_name: 'Orange',
+      by_orange: true,
+      reasons: [
+        { kind: 'reference', subject: citekey, value: 'confirmed' },
+        { kind: 'reference', subject: 'a1', value: 'added' },
+        { kind: 'reference', subject: 'a2', value: 'removed' },
+        { kind: 'reference_retractions' },
+        { kind: 'dataset', subject: 'D0001', value: 'created' },
+      ],
+    });
+    renderApp(wsPath('/history'), { backend, locale: 'zh-CN' });
+    const item = await screen.findByTestId('history-item-0');
+    const desc = item.querySelector('p')!;
+    expect(desc.className).toContain('break-words');
+    expect(desc.textContent).toContain(`确认了参考文献 ${citekey}`);
+    expect(desc.textContent).toContain('添加了参考文献 a1');
+    expect(desc.textContent).toContain('移除了参考文献 a2');
+    expect(desc.textContent).toContain('参考文献撤稿状态已更新');
+    expect(desc.textContent).toContain('登记了数据集 D0001');
+    expect(desc.textContent).not.toMatch(/confirmed|added|removed|created/i);
+  });
 });
