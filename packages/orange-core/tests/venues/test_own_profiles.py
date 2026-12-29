@@ -202,6 +202,22 @@ def test_text_save_keeps_comments_and_bumps_a_forgotten_version(reg: VenueRegist
     assert saved == edited.replace("profile_version: 2026.12.0", "profile_version: '2026.12.1'")
 
 
+def test_text_save_bumps_each_changed_profile_of_a_shared_file(reg: VenueRegistry) -> None:
+    root = folder(reg)
+    root.mkdir(parents=True)
+    ids = ["venue/a", "venue/b", "venue/c"]
+    both = [data(ref, profile_version="2026.12.0", template="old-" + ref[-1]) for ref in ids]
+    both[2]["profile_version"] = "2026.12.4"
+    text = "# keep me\n" + yaml.safe_dump(both, sort_keys=False)
+    (root / "many.yaml").write_text(text, encoding="utf-8")
+    revision = own.file_revision(text.encode())
+    edited = text.replace("template: old-a", "template: new-a").replace("template: old-c", "template: new-c")
+    own.save_file_text(reg, "workspace", "many.yaml", edited, expected_revision=revision, today=TODAY)
+    saved = (root / "many.yaml").read_text(encoding="utf-8")
+    assert saved.startswith("# keep me\n")
+    assert [reg.get(ref).profile_version for ref in ids] == ["2026.12.1", "2026.12.0", "2026.12.5"]
+
+
 def test_a_shared_file_is_text_only(reg: VenueRegistry) -> None:
     root = folder(reg)
     root.mkdir(parents=True)

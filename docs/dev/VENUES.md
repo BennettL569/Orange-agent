@@ -57,6 +57,8 @@ All writing goes through this module (API `routes/venue_profiles.py`, CLI `orang
   `venues.profile_conflict`); an id of the same or a lower layer needs `replace` (also when a broken file is
   repaired; a second file of the same folder defining the id is refused with `reason: same_folder`). A file
   that exists under a name differing only in case is never overwritten.
+* A text save that changes a profile without changing its `profile_version` raises it, for each changed profile
+  of the file; only those values are replaced, so comments stay.
 * Reading follows what the loader accepts (user layer: links allowed; project layer: links that stay in the
   profile folder); writing and deleting through a link are refused. The project's lock file is added to
   `.gitignore`.

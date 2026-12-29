@@ -7,6 +7,7 @@ import { useReadOnly } from '../api/useReadOnly';
 import { Badge, Dialog, ErrorState, Loading, PageHeader, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useT } from '../i18n/useT';
 import { list } from '../lib/profileForm';
+import { fieldLabel } from '../lib/profileLabels';
 import { useClient } from '../services';
 
 const fieldErrors = (error: unknown): ProfileFieldError[] =>
@@ -255,12 +256,12 @@ function ImportDialog({ ws, onClose }: { ws: WorkspaceId; onClose: () => void })
 
 export function VenuesPage() {
   const ws = useParams().ws as WorkspaceId;
-  const { t, label } = useT();
+  const { t, label, tryT } = useT();
   const venues = useVenues(ws);
   const [importing, setImporting] = useState(false);
   const rank = (p: VenueProfile) =>
     Object.entries(p.systems ?? {})
-      .map(([system, tier]) => `${system.toUpperCase()} ${tier}`)
+      .map(([system, tier]) => `${fieldLabel(tryT, `systems.${system}`)} ${tryT(`venues.tier.${tier}`) ?? tier}`)
       .join(', ');
   const profiles = [...(venues.data?.profiles ?? [])].sort(
     (a, b) => Number(b.editable ?? false) - Number(a.editable ?? false) || a.name.localeCompare(b.name),

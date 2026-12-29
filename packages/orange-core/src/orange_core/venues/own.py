@@ -651,6 +651,21 @@ def save_profile(
         )
 
 
+def _set_versions(text: str, versions: Mapping[int, str]) -> str:
+    """``text`` with a new ``profile_version`` for the profiles at these positions of the file; only those
+    values are replaced, so comments and layout stay."""
+    node = yaml.compose(text, Loader=yaml.SafeLoader)
+    items = node.value if isinstance(node, yaml.SequenceNode) else [node]
+    spans: dict[tuple[int, int], str] = {}
+    for index, version in versions.items():
+        for key, value in items[index].value:
+            if key.value == "profile_version" and value.style not in ("|", ">"):
+                spans[value.start_mark.index, value.end_mark.index] = f"'{version}'"
+    for (start, end), new in sorted(spans.items(), reverse=True):
+        text = text[:start] + new + text[end:]
+    return text
+
+
 def save_file_text(
     registry: VenueRegistry,
     layer: str,
@@ -662,8 +677,8 @@ def save_file_text(
     today: date,
 ) -> SaveResult:
     """Save one file of an own layer as text (comments are kept). ids new in the file follow the
-    collision rule. When the content of a single profile changed but its version did not, only the
-    ``profile_version`` line is replaced."""
+    collision rule. When the content of a profile changed but its version did not, only that
+    ``profile_version`` value is replaced."""
     root = _folder(registry, layer)
     if not _FILE_NAME.match(name) or Path(name).name != name or name.startswith("."):
         raise invalid([field_error("", "invalid_value")])
@@ -708,16 +723,17 @@ def save_file_text(
                 raise _collision(ref, [layer], reason="same_folder")  # "replace" cannot help
             if ref not in old and defined and not replace:
                 raise _collision(ref, [e.layer for e in defined])
-        if len(profiles) == 1 and ids[0] in old:
-            previous = old[ids[0]]
+        versions: dict[int, str] = {}
+        for index, profile in enumerate(profiles):
+            previous = old.get(profile.id)
             if (
-                profile_digest(previous) != profile_digest(profiles[0])
-                and previous.profile_version == profiles[0].profile_version
+                previous is not None
+                and profile_digest(previous) != profile_digest(profile)
+                and previous.profile_version == profile.profile_version
             ):
-                version = _next_version(previous.profile_version, today)
-                text = re.sub(
-                    r"(?m)^profile_version:[^\r\n#]*", f"profile_version: '{version}'", text, count=1
-                )
+                versions[index] = _next_version(previous.profile_version, today)
+        if versions:
+            text = _set_versions(text, versions)
         raw = text.encode("utf-8")
         if raw == old_bytes:
             return SaveResult(

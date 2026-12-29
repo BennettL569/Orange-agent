@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
-import { defaultExpiry, toForm, toProfile } from '../lib/profileForm';
+import { defaultExpiry, stateOwn, toForm, toProfile } from '../lib/profileForm';
 import { createMockBackend } from '../mocks/backend';
 import { renderApp, requestsTo, wsPath } from '../test/renderApp';
 
@@ -95,6 +95,37 @@ describe('own venue profiles', () => {
       evidence_bar: { N_min: 0, requires_experiment: false },
     };
     expect(toProfile(toForm(profile))).toEqual(profile);
+  });
+
+  it('states a rank without a source as the own statement, and leaves a sourced one alone', () => {
+    const state = (rank: Record<string, unknown>) => toProfile(stateOwn(toForm({ id: 'tier/x', name: { en: 'X' }, systems: { school: rank } }), '2026-12-29'));
+    for (const rank of [{ tier: 'A' }, { tier: 'A', retrieved_at: '2026-11-27' }]) {
+      const out = state(rank);
+      expect((out.field_provenance as Record<string, unknown>)['systems.school']).toEqual({ own_statement: true, retrieved_at: '2026-12-29' });
+      expect(out.systems).toEqual({ school: { tier: 'A' } });
+    }
+    const sourced = { tier: 'A', source: 'https://example.org/list', retrieved_at: '2026-11-27' };
+    expect(state(sourced)).toMatchObject({ systems: { school: sourced } });
+    expect(state(sourced).field_provenance).not.toHaveProperty(['systems.school']);
+  });
+
+  it('saves the own statement of a rank of an existing profile', async () => {
+    const backend = own({ systems: { school: { tier: 'A' } } });
+    const { user } = renderApp(wsPath('/venues/venue/mine/edit?layer=workspace'), { backend });
+    await user.click(await screen.findByRole('button', { name: /Mark everything without a source/ }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(requestsTo(backend, 'PUT', PROFILE)).toHaveLength(1));
+    expect(lastPut(backend).profile.field_provenance['systems.school']).toMatchObject({ own_statement: true });
+    expect(lastPut(backend).profile.systems).toEqual({ school: { tier: 'A' } });
+  });
+
+  it('names the ranks of the profile list with labels', async () => {
+    const backend = createMockBackend();
+    backend.state.venues.profiles.push({ id: 'venue/ranked', name: 'Ranked', kind: 'venue', systems: { pku_core: 'core', openalex: 'listed', school: 'A' } });
+    renderApp(wsPath('/venues'), { backend });
+    const list = await screen.findByTestId('venue-list');
+    expect(list.textContent).not.toMatch(/PKU_CORE|OPENALEX listed/);
+    expect(list.textContent).toContain('school A');
   });
 
   it('lists the uses before deleting', async () => {

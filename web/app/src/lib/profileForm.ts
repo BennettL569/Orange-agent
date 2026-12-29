@@ -76,7 +76,7 @@ export function toForm(profile: ProfileDocument): Obj {
       tier: text(rank.tier),
       edition: text(rank.edition),
       source: isObj(entry) ? entry : rank.source ? { source_url: rank.source, retrieved_at: rank.retrieved_at } : undefined,
-      inline: isObj(entry) ? undefined : { source: rank.source, retrieved_at: rank.retrieved_at },
+      inline: isObj(entry) || !(rank.source || rank.retrieved_at) ? undefined : { source: rank.source, retrieved_at: rank.retrieved_at },
     };
   });
   return { ...profile, systems: rows, field_provenance: sources };
@@ -180,6 +180,6 @@ export function stateOwn(form: Obj, today: string): Obj {
   for (const key of SOURCED_FIELDS) {
     if (filled[key] !== undefined && !sourceOf(out, key)) out = setSource(out, key, own());
   }
-  const rows = (list(out.systems) as SystemRow[]).map((row) => (row.id.trim() && !row.source ? { ...row, source: own() } : row));
+  const rows = (list(out.systems) as SystemRow[]).map((row) => (row.id.trim() && !row.source ? { ...row, source: own(), inline: undefined } : row));
   return { ...out, systems: rows };
 }
