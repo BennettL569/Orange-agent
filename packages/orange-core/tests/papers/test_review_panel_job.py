@@ -77,9 +77,9 @@ async def test_without_the_panel_a_round_makes_the_two_calls(workspace: Workspac
     services = _services(workspace, capture)
     result = await _run(services, _review_job(services, pid, rounds=1))
     assert result.rounds == [1]
-    assert [(c.role, c.prompt_ref.split("@")[0]) for c in capture.review_calls()] == [
-        ("methods_reviewer", "methods_reviewer.review"),
+    assert sorted((c.role, c.prompt_ref.split("@")[0]) for c in capture.review_calls()) == [
         ("citation_reviewer", "citation_reviewer.review"),
+        ("methods_reviewer", "methods_reviewer.review"),
     ]
     rnd = _round(workspace, pid)
     assert rnd.panel == 0 and list(rnd.reviewers) == ["methods", "citations"]
@@ -107,7 +107,8 @@ async def test_a_panel_review_calls_ledgers_and_merge(workspace: Workspace, tmp_
     calls = capture.review_calls()  # N + 2
     assert Counter(c.role for c in calls) == {"review_panel": 2, "citation_reviewer": 1, "area_chair": 1}
     members = [c for c in calls if c.role == "review_panel"]
-    assert [c.model.ref for c in members] == MEMBERS
+    # the members run at the same time, so the order of the calls is open; who is reviewer 1 is checked in the ledger
+    assert sorted(c.model.ref for c in members) == sorted(MEMBERS)
     assert members[0].instructions == members[1].instructions
     assert {c.prompt_ref.split("@")[0] for c in members} == {"methods_reviewer.review"}
     chair = next(c for c in calls if c.role == "area_chair")
