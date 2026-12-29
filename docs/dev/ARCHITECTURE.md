@@ -26,8 +26,8 @@ disagree, this file wins for code; raise the conflict in the PR / report.
   and questions settings. `[notifications] os` sends a desktop notification when a question is created
   (macOS / Linux; no third-party service).
 * Out of scope for v0.1 (stubs that say "planned for M1b/M2" are fine): the experiment executor
-  (MVE runner, sandbox, Docker/SSH execution), the M2 parts of writing and review (the reviewer panel
-  with a meta-review, D11b option C; full-text citation-support checking; the layout check of the PDF),
+  (MVE runner, sandbox, Docker/SSH execution), the remaining M2 parts of writing and review (the layout check of the
+  PDF; the reviewer panel with an area chair exists, off by default, `docs/dev/WRITING.md` part 3),
   Elo tournament, Zotero, Word channel. What exists instead (`docs/dev/COMPUTE.md`): the fixed `RunSpec`, `run.json` with
   provenance, the `ComputeBackend` interface with `local` / `ssh` connection checks and plugins,
   `orange run import` of results computed elsewhere into the evidence ledger, and self-hosted model
@@ -43,7 +43,10 @@ disagree, this file wins for code; raise the conflict in the PR / report.
   and the **review stage** (`JobKind.REVIEW`, `docs/dev/WRITING.md` part 3): the PDF's visible text
   with hidden text stripped → a methods / statistics reviewer (numbers against the ledger) and a
   citation reviewer → items whose evidence and quotes Orange checks → revision through the writing gates
-  → review again (round cap), every round a pre-submission self-check that gates "submittable"; and
+  → review again (round cap), every round a pre-submission self-check that gates "submittable";
+  the **citation support check** (`JobKind.CITE_SUPPORT`, `docs/dev/WRITING.md` part 5): checks each
+  `(citing sentence, cited key)` pair against that cited work's stored local full text (or abstract)
+  with deterministic quote verification (automated judgement; real-model quality unmeasured); and
   `orange paper review-external` for someone else's manuscript (local models, local folder only).
   The web UI has a **Papers** page and a paper page over these routes (start a paper from points,
   outline confirm / edit, sections, build and log, checks, proposed references, AI use, self-check
@@ -328,6 +331,7 @@ the same rules):
 | `analyze` | `analyze_direction_pipeline` | `PUT …/direction` when the text changed |
 | `write` | `orange_core.papers.writing.write_pipeline` | `POST …/papers/{pid}/write` (one active per paper) |
 | `review` | `orange_core.papers.reviewing.review_pipeline` | `POST …/papers/{pid}/review` (one active per paper) |
+| `cite_support` | `orange_core.papers.cite_support_job.cite_support_pipeline` | `POST …/papers/{pid}/cite-support` (one active per paper; runs independently of `write` / `review`) |
 
 Rules (DBOS determinism, plan §D5):
 * Everything non-deterministic or side-effecting goes through `await ctx.step(name, fn, ...)`:
@@ -383,7 +387,7 @@ Rules (DBOS determinism, plan §D5):
   `needs_input_asked`, `within_budget`; rescore — `points_settled`, `current_rubric`, `within_budget`;
   scan — `scan_written`, `scope_question_asked`; analyze — `direction_analyzed`; write —
   `outline_confirmed`, `sections_written`, `build_attempted`, `within_budget`; review —
-  `review_round_recorded`, `within_budget`; draft — `drafts_completed` (every requested or imported
+  `review_round_recorded`, `within_budget`; cite_support — `cite_support_recorded`, `within_budget`; draft — `drafts_completed` (every requested or imported
   point drafted, waiting for an answer, stopped at its own budget or already confirmed),
   `within_budget`; assess — `venues_assessed` (every target of every assessable point has a verdict
   recorded since the job started, unless the point's own budget ran out), `within_budget`.
@@ -467,7 +471,7 @@ inside `data` survive (the payload schemas accept both).
 | POST `/workspaces/{ws}/points:assess` | `{ids, targets?, budget?, models?, dry_run?}` (`targets`: profile ids or short names, at most 20; omitted: each point's primary venue, its own venue, then the configured targets): `dry_run` → 200 `{point_ids, skipped, targets}` (`targets`: point → profile ids); otherwise 202 `assess` job; an unknown target → 404 `venues.not_found` (`details.unknown`); nothing assessable → 422 `points.nothing_to_assess` (`details.skipped`: `not_found`, `archived`, `rejected`, `verifying`, `not_verified`, `not_scored`, `legacy_scores`) |
 | GET `/workspaces/{ws}/questions`, GET `…/questions/{qid}` | inbox (`status=open` default). With `[notifications] os = true` the server shows a desktop notification when a question is created (`jobs/question_notify.py`, throttled to one per workspace per 60 s, fresh events only) and at the 12-hour reminders (`jobs/reminders.py`); it shows only the question id and its first line, in the workspace UI locale, and stays on this computer |
 | POST `/workspaces/{ws}/questions/{qid}/answer` | `{answer, option_index?}`; an option plus a note is stored as `"<option> — <note>"`. A direction answer is applied at once (scope → sub-directions selected, or the scope question asked again; clarification → `clarifications.md`); a point question whose job ended starts a `verify` job for the point when no exploration is active |
-| GET/POST `/workspaces/{ws}/jobs` | list / start `{kind: explore|verify|scan|analyze|rescore|draft|assess, params}`; explore / scan without a direction text → 422 `direction.empty`; `params.models` (task-level routing, also on `/points:verify`, `/direction/scan`, `/papers/{id}/write|review`) → 422 `jobs.invalid_params` / a routing error before the job is created |
+| GET/POST `/workspaces/{ws}/jobs` | list / start `{kind: explore|verify|scan|analyze|rescore|draft|assess, params}`; explore / scan without a direction text → 422 `direction.empty`; `params.models` (task-level routing, also on `/points:verify`, `/direction/scan`, `/papers/{id}/write|review|cite-support`) → 422 `jobs.invalid_params` / a routing error before the job is created |
 | GET `/workspaces/{ws}/jobs/{jid}` / POST `.../{pause,resume,cancel}` | status / control (`resume` also continues an `orphaned` job; a job paused for budget while that budget is still used up → 409 `jobs.budget_exhausted`). A cancelled exploration gets a report (outcome `cancelled`) and a final `job.progress` (phase `done`) |
 | GET `/workspaces/{ws}/jobs/{jid}/report` | markdown report |
 | (job JSON) | every job carries `contract` (acceptance criteria), `receipt` (verification receipt once it ended), `created_by`, `delegation` (`via`) and `queued` (waits for a `[jobs] max_running` slot); `GET …/jobs?via=user|chat|auto_verify|auto_assess|answer|api` filters (§6 "Job contracts") |
@@ -510,6 +514,7 @@ inside `data` survive (the payload schemas accept both).
 | GET `…/papers/{pid}/build/log`, GET `…/papers/{pid}/sections`, GET `…/papers/{pid}/sections/{name}`, GET `…/papers/{pid}/ai-use` | read-only views for the web paper page: the end of `build/main.log` of the last build (`log: null` when TeX did not run); the section files; one section's LaTeX source (not a section of the paper, or a link → 422 `papers.section_invalid`); the AI-use ledger with the statement the next build typesets (`docs/dev/WRITING.md` §9) |
 | POST `…/papers/{pid}/write`, GET/POST/PUT `…/papers/{pid}/outline`, GET `…/papers/{pid}/references`, POST `…/papers/{pid}/references/{rid}/{accept,dismiss}` | start the `write` job `{sections?, engine?, timeout_s?, budget?}` (202; refusals: 404, `papers.invalid_transition`, `papers.ai_text_prohibited`, `papers.writing_running`); the outline `{markdown, outline, status, question_id, sha256}` / confirm or revise it `{action, note?}` (answers the job's blocking question) / the user's own edit `{markdown, sha256}` before it is confirmed (stale `sha256` → 409 `conflict`, confirmed → 409 `papers.outline_not_pending`); proposed references (verified candidates) / accept one into the library `{candidate}` or dismiss it (`docs/dev/WRITING.md` part 2) |
 | POST `…/papers/{pid}/review`, GET `…/papers/{pid}/reviews`, GET `…/papers/{pid}/reviews/{round\|latest}`, POST `…/papers/{pid}/review/accept`, GET/POST `…/papers:review-external` | start the `review` job `{rounds?, revise?, engine?, timeout_s?, budget?}` (202; refusals: 404, `papers.invalid_transition`, `papers.review_running`); the pre-submission self-check rounds / one round with its Markdown and response; accept the latest round's open blockers (all, or the ticked `items`) or waive the self-check `{reason, items?}`; the external-review preflight (GET: `{models, needs_confirmation, remote_fallbacks, warning, default_dir}`) and review someone else's manuscript (POST `{path \| name + content_base64, out?, confirm_remote?}`, exactly one source; an upload ≤ 10 MiB is validated, kept in a private temp folder outside every workspace and deleted after the review; 409 `papers.external_review_remote` unless every reviewer is local or the run is confirmed; results only under `~/.orange/reviews/external/` or `out`; the response carries `items`) (`docs/dev/WRITING.md` part 3) |
+| GET/POST `…/papers/{pid}/cite-support` | citation support check (`docs/dev/WRITING.md` part 5): read-only report, Markdown, fresh item ids and call estimate (`?refresh=`; no writes, no model/embedding calls; 422 `papers.source_unreadable` when a section cannot be read) / start the `cite_support` job `{budget?, models?, refresh?}` (202; refusals: 404, `papers.invalid_transition`, `papers.file_link`, `papers.source_unreadable`, 409 `papers.cite_support_running`; runs independently of `write` and `review`) |
 | GET/POST `/kb`, GET/POST `/skills` | knowledge packs and skills by layer; POST `/kb` `{path, scope, workspace?, kind: auto\|pack\|files, subdir?, overwrite?, replace?}` adds a pack or Markdown / text / PDF files and folders, indexed in the background when a workspace is given (`indexing: true`) |
 | GET `/skills/overrides?workspace=`, POST `/skills/{name}/override`, GET `/skills/{name}/diff`, POST `/skills/{name}/keep`, GET `/skills/{name}/scripts`, POST/DELETE `/skills/{name}/confirm` | builtin-skill override lifecycle (plan §5.8, §5.17 item 9; `orange_core.skills.manage`): list the copies whose builtin changed or was removed `{items}` / copy a builtin into a writable layer `{scope, workspace?, overwrite?}` (201; 409 `skills.exists`) / the copy→builtin and builtin-as-copied→builtin diffs (untrusted text) / keep my copy (re-points its source at the builtin now; 409 `skills.builtin_removed`) / the script files + strict hash for informed consent / record consent `{scope, workspace?, expected_sha256?}` (409 `skills.changed` when the files changed since) or withdraw it `{revoked}`. Without `scope`, the nearest writable layer with the skill is used (project when a workspace has one, else user; 404 `skills.not_found`). Scripts are never run automatically |
 | GET `/kb/status?workspace=&locale=` | index health per layer (files, passages, failures, hidden text, rebuild reasons), the embedder / reranker wiring (`state`: `unset`, `ready`, `pending`, `unusable` with a `reason`; embedder `reason_message` is localized), `watch`, the running / last background refresh. Pending probes refused for `price_unknown` / `budget_exceeded` keep that reason without a five-minute cooldown |

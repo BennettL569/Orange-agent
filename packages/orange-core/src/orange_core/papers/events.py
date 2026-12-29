@@ -14,6 +14,8 @@ Event types owned here (``subject`` is the paper id)::
                             column?, key?, token?, detail?, message?}]}
     paper.linted           {ok, findings, raw_numbers, files}
     paper.cite_checked     {ok, errors, warnings, todos, cited}
+    paper.cite_support_checked {job_id, path, sha256, pairs, supported, partly_supported, contradicted,
+                            not_found, cannot_check, weak, lowered, calls, cached, skipped}
     paper.review_started   {round, job_id?}
     paper.reviewed         {round, job_id?, aborted?, blockers, majors, minors, open_blockers, dropped,
                             downgraded, hidden_pieces, failed_reviewers, sources_sha256, pdf_sha256, path}
@@ -73,6 +75,7 @@ __all__ = [
     "PAPER_AI_USE_RECORDED",
     "PAPER_BUILT",
     "PAPER_CITE_CHECKED",
+    "PAPER_CITE_SUPPORT_CHECKED",
     "PAPER_CREATED",
     "PAPER_LINTED",
     "PAPER_OUTLINE_CONFIRMED",
@@ -101,6 +104,7 @@ PAPER_SECTION_WRITTEN = "paper.section_written"
 PAPER_BUILT = "paper.built"
 PAPER_LINTED = "paper.linted"
 PAPER_CITE_CHECKED = "paper.cite_checked"
+PAPER_CITE_SUPPORT_CHECKED = "paper.cite_support_checked"
 PAPER_REVIEW_STARTED = "paper.review_started"
 PAPER_REVIEWED = "paper.reviewed"
 PAPER_REVIEW_ACCEPTED = "paper.review_accepted"
@@ -118,6 +122,7 @@ EVENT_TYPES = (
     PAPER_BUILT,
     PAPER_LINTED,
     PAPER_CITE_CHECKED,
+    PAPER_CITE_SUPPORT_CHECKED,
     PAPER_REVIEW_STARTED,
     PAPER_REVIEWED,
     PAPER_AI_USE_RECORDED,
@@ -217,6 +222,17 @@ _HISTORY_KEYS: dict[str, tuple[str, ...]] = {
     ),
     "paper.linted": ("ok", "findings"),
     "paper.cite_checked": ("ok", "errors", "warnings", "todos"),
+    "paper.cite_support_checked": (
+        "job_id",
+        "pairs",
+        "supported",
+        "partly_supported",
+        "contradicted",
+        "not_found",
+        "cannot_check",
+        "weak",
+        "lowered",
+    ),
     "paper.review_started": ("round", "job_id"),
     "paper.reviewed": ("round", "job_id", "aborted", "blockers", "majors", "minors"),
     "paper.review_accepted": ("round", "reason"),
@@ -395,6 +411,26 @@ def _on_cite_checked(state: PapersState, event: Event) -> None:
     _touch(state, event, {"last_cite_check": _summary(event, keys)})
 
 
+def _on_cite_support_checked(state: PapersState, event: Event) -> None:
+    keys = (
+        "job_id",
+        "path",
+        "sha256",
+        "pairs",
+        "supported",
+        "partly_supported",
+        "contradicted",
+        "not_found",
+        "cannot_check",
+        "weak",
+        "lowered",
+        "calls",
+        "cached",
+        "skipped",
+    )
+    _touch(state, event, {"last_cite_support": _summary(event, keys)})
+
+
 def _on_review_started(state: PapersState, event: Event) -> None:
     paper = state.get(event.subject or "")
     if paper is None:
@@ -423,6 +459,7 @@ def _on_reviewed(state: PapersState, event: Event) -> None:
         "minors": _int(data.get("minors")) or 0,
         "open_blockers": _strs(data.get("open_blockers")),
         "failed_reviewers": _strs(data.get("failed_reviewers")),
+        "disputed": _strs(data.get("disputed")),
         "accepted": [],
         "accepted_reason": None,
         "accepted_sources_sha256": None,
@@ -559,6 +596,7 @@ register_slice(
         PAPER_BUILT: _on_built,
         PAPER_LINTED: _on_linted,
         PAPER_CITE_CHECKED: _on_cite_checked,
+        PAPER_CITE_SUPPORT_CHECKED: _on_cite_support_checked,
         PAPER_REVIEW_STARTED: _on_review_started,
         PAPER_REVIEWED: _on_reviewed,
         PAPER_REVIEW_ACCEPTED: _on_review_accepted,

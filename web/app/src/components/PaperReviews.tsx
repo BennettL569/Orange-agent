@@ -33,7 +33,7 @@ const SECTION_TONE: Record<ReviewSectionResponse['status'], Tone> = {
 const SEVERITIES: ReviewSeverity[] = ['blocker', 'major', 'minor'];
 
 /**
- * The pre-submission self-check (plan §5.12): rounds of two AI reviewers, each item with its checked
+ * The pre-submission self-check (plan §5.12): rounds of AI reviewers (optionally a panel with an area chair), each item with its checked
  * evidence, the revision's answer to it, and the user's acceptance of what is left. Always labelled a
  * self-check: it is never the venue's review.
  */
@@ -57,6 +57,9 @@ export function ReviewsPanel({
   const errorText = useErrorText();
   const [rounds, setRounds] = useState('');
   const [revise, setRevise] = useState(true);
+  // null: not touched — the box shows paper.toml and the request says nothing about the panel
+  const [panelChoice, setPanelChoice] = useState<boolean | null>(null);
+  const panel = panelChoice ?? paper.toml?.review?.panel ?? false;
   const [modelText, setModelText] = useState('');
   const { models, invalid } = parseModelOverrides(modelText);
   const ids = { rounds: useId(), models: useId() };
@@ -65,7 +68,7 @@ export function ReviewsPanel({
   const run = () => {
     if (readOnly) return;
     start.mutate(
-      { rounds: rounds ? Number(rounds) : null, revise, ...(models && { models }) },
+      { rounds: rounds ? Number(rounds) : null, revise, ...(panelChoice !== null && { panel: panelChoice }), ...(models && { models }) },
       {
         onSuccess: (job) => toast.push({ kind: 'success', message: t('web.paper.review.started', { job: job.id }) }),
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
@@ -102,10 +105,15 @@ export function ReviewsPanel({
           <input type="checkbox" checked={revise} onChange={(e) => setRevise(e.target.checked)} />
           {t('web.paper.review.revise')}
         </label>
+        <label className="inline-flex items-center gap-2 py-1.5">
+          <input type="checkbox" checked={panel} onChange={(e) => setPanelChoice(e.target.checked)} />
+          {t('web.paper.review.panel')}
+        </label>
         <button type="button" className="btn btn-primary" disabled={blocked || jobActive || start.isPending || Boolean(invalid) || readOnly} title={readOnly ? hint : undefined} onClick={run} aria-busy={start.isPending}>
           {t('web.paper.review.start')}
         </button>
       </div>
+      <p className="muted mt-1 text-xs" data-testid="panel-hint">{t('web.paper.review.panel_hint')}</p>
       <div className="mb-4">
         <ModelOverridesField id={ids.models} value={modelText} onChange={setModelText} />
       </div>
@@ -218,19 +226,32 @@ function RoundDetail({ round }: { round: ReviewRoundDetail }) {
   const reviewers = Object.entries(round.reviewers ?? {});
   const revised = round.response?.sections ?? [];
   const unassigned = round.response?.unassigned ?? [];
+  const setAside = round.set_aside ?? [];
   return (
     <div className="mt-3 grid gap-3">
       {reviewers.length > 0 && (
         <ul className="muted grid gap-1 text-xs" aria-label={t('web.paper.review.reviewers')}>
           {reviewers.map(([role, r]) => (
             <li key={role}>
-              {t(role === 'methods' ? 'web.paper.review.reviewer_methods' : role === 'citations' ? 'web.paper.review.reviewer_citations' : 'web.paper.review.reviewer_other', { role })}
+              {reviewerName(t, role)}
               {': '}
-              {r.status === 'failed' ? <span className="text-red-700 dark:text-red-300">{t('web.paper.review.reviewer_failed')}</span> : t('web.paper.review.reviewer_ok')}
+              {r.status === 'failed' ? (
+                <span className="text-red-700 dark:text-red-300">{t('web.paper.review.reviewer_failed')}</span>
+              ) : r.status === 'skipped' ? (
+                t('web.paper.review.reviewer_skipped')
+              ) : (
+                t('web.paper.review.reviewer_ok')
+              )}
               {r.model && <span className="font-mono"> · {r.model}</span>}
             </li>
           ))}
         </ul>
+      )}
+      {Boolean(round.panel) && round.reviewers?.area_chair?.summary && (
+        <div data-testid="round-assessment">
+          <h4 className="label">{t('web.paper.review.assessment')}</h4>
+          <p className="text-sm leading-relaxed">{round.reviewers.area_chair.summary}</p>
+        </div>
       )}
       {SEVERITIES.map((sev) => {
         const items = round.items.filter((i) => i.severity === sev);
@@ -249,6 +270,18 @@ function RoundDetail({ round }: { round: ReviewRoundDetail }) {
         );
       })}
       {round.items.length === 0 && <p className="muted text-sm">{t('web.paper.review.no_items')}</p>}
+      {setAside.length > 0 && (
+        <details data-testid="round-set-aside">
+          <summary className="label cursor-pointer">{t('web.paper.review.set_aside', { count: setAside.length })}</summary>
+          <ul className="mt-1 grid gap-2">
+            {setAside.map((item) => (
+              <li key={item.id}>
+                <ItemView item={item} accepted={false} />
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {round.checklist.length > 0 && (
         <div>
           <h4 className="label">{t('web.paper.review.checklist')}</h4>
@@ -256,6 +289,15 @@ function RoundDetail({ round }: { round: ReviewRoundDetail }) {
             {round.checklist.map((c) => (
               <li key={c.item}>
                 {label([`points.rigor.${c.item}`])}: <strong>{label(`papers.review.md.verdict.${c.verdict}`)}</strong>
+                {new Set(Object.values(c.by ?? {})).size > 1 && (
+                  <span>
+                    {' ('}
+                    {Object.entries(c.by ?? {})
+                      .map(([n, verdict]) => `${reviewerName(t, `methods_${n}`)}: ${label(`papers.review.md.verdict.${verdict}`)}`)
+                      .join(t('web.paper.review.list_sep'))}
+                    {')'}
+                  </span>
+                )}
                 {c.note && <span className="muted"> — {c.note}</span>}
               </li>
             ))}
@@ -296,6 +338,60 @@ function RoundDetail({ round }: { round: ReviewRoundDetail }) {
   );
 }
 
+/** The name of a key of a round's `reviewers` (`methods`, `citations`, `methods_<n>`, `area_chair`). */
+function reviewerName(t: ReturnType<typeof useT>['t'], role: string): string {
+  const member = /^methods_(\d+)$/.exec(role);
+  if (member) return t('web.paper.review.reviewer_panel', { number: Number(member[1]) });
+  if (role === 'methods') return t('web.paper.review.reviewer_methods');
+  if (role === 'citations') return t('web.paper.review.reviewer_citations');
+  if (role === 'area_chair') return t('web.paper.review.reviewer_chair');
+  return t('web.paper.review.reviewer_other', { role });
+}
+
+/** What the review panel adds to an item: who raised it, how its severity came about, the other
+ * reviewers' wording and what the area chair said. All model text is rendered as text. */
+function PanelNotes({ item }: { item: ReviewItem }) {
+  const { t, label } = useT();
+  const raised = item.raised ?? [];
+  if (raised.length === 0) return null;
+  const severity = (value: ReviewSeverity) => label(`papers.review.md.severity.${value}`);
+  const who = (number: number) => reviewerName(t, `methods_${number}`);
+  const others = raised.slice(1);
+  return (
+    <div className="mt-1 grid gap-1 text-xs" data-testid={`panel-notes-${item.id}`}>
+      <p className="muted">
+        {t('web.paper.review.raised_by', {
+          list: raised.map((r) => t('web.paper.review.raised_one', { reviewer: who(r.reviewer), severity: severity(r.severity) })).join(t('web.paper.review.list_sep')),
+        })}
+      </p>
+      {new Set(raised.map((r) => r.severity)).size > 1 && (
+        <p className="muted">{t('web.paper.review.severity_explained', { severity: severity(item.severity) })}</p>
+      )}
+      {others.length > 0 && (
+        <details>
+          <summary className="cursor-pointer">{t('web.paper.review.other_wording', { count: others.length })}</summary>
+          <ul className="ml-4 list-disc">
+            {others.map((r) => (
+              <li key={r.id}>
+                <span className="font-medium">{who(r.reviewer)}</span>: {r.issue}{' '}
+                <span className="muted">
+                  {t('web.paper.review.change')} {r.required_change}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {item.agreement && <p>{t('web.paper.review.agreement', { text: item.agreement })}</p>}
+      {item.carried_from && <p>{t('web.paper.review.carried', { round: item.carried_from })}</p>}
+      {item.ac === 'disputed' && <p className={`rounded border px-2 py-1 ${TONE_CLASSES.warning}`}>{t('web.paper.review.disputed_reason', { reason: item.ac_reason ?? '' })}</p>}
+      {item.ac === 'overruled' && item.ac_rule && <p className="muted">{t(`web.paper.review.overruled_${item.ac_rule}`, { reason: item.ac_reason ?? '' })}</p>}
+      {item.ac === 'not_covered' && <p className="muted">{t('web.paper.review.not_covered')}</p>}
+      {item.ac === 'set_aside' && <p>{t('web.paper.review.set_aside_reason', { reason: item.ac_reason ?? '' })}</p>}
+    </div>
+  );
+}
+
 export function ItemView({ item, accepted, response }: { item: ReviewItem; accepted: boolean; response?: ReviewItemResponse }) {
   const tr = useT();
   const { t, label } = tr;
@@ -308,6 +404,7 @@ export function ItemView({ item, accepted, response }: { item: ReviewItem; accep
         <Badge tone={SEVERITY_TONE[item.severity]}>{label(`papers.review.md.severity.${item.severity}`)}</Badge>
         <span className="muted">{label(`papers.review.md.origin.${item.origin}`)}</span>
         {item.section && <Badge>{sectionLabel(item.section)}</Badge>}
+        {item.ac === 'disputed' && <Badge tone="warning">{t('web.paper.review.disputed')}</Badge>}
         {accepted && <Badge tone="neutral">{t('web.paper.review.accepted')}</Badge>}
       </div>
       <p className="leading-relaxed">{own ? own.issue : item.issue}</p>
@@ -330,6 +427,7 @@ export function ItemView({ item, accepted, response }: { item: ReviewItem; accep
           {t('web.paper.review.evidence')} <span className="font-mono">{item.evidence.join(' · ')}</span>
         </p>
       )}
+      <PanelNotes item={item} />
       {response && (
         <p className={`mt-1 rounded px-2 py-1 text-xs ${response.action === 'changed' ? TONE_CLASSES.success : TONE_CLASSES.neutral} border`}>
           {label(`papers.review.md.action.${response.action}`)}
@@ -430,7 +528,8 @@ function AcceptForm({
                   onChange={(e) => toggle(itemId, e.target.checked)}
                 />
                 <span>
-                  <span className="font-mono text-xs font-semibold">{itemId}</span>
+                  <span className="font-mono text-xs font-semibold">{itemId}</span>{' '}
+                  {last?.disputed?.includes(itemId) && <Badge tone="warning">{t('web.paper.review.disputed')}</Badge>}
                   {issueOf(itemId) && <span className="muted block text-xs">{issueOf(itemId)}</span>}
                 </span>
               </label>

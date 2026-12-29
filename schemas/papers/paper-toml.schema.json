@@ -104,6 +104,11 @@
           "minimum": 1,
           "title": "Max Rounds",
           "type": "integer"
+        },
+        "panel": {
+          "default": false,
+          "title": "Panel",
+          "type": "boolean"
         }
       },
       "title": "ReviewSettings",

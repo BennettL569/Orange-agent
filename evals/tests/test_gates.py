@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from orange_evals.gates import GATES, compare_to_baseline, evaluate_gates
+from orange_evals.gates import BASELINE_ONLY_SETS, GATES, compare_to_baseline, evaluate_gates
 
 
 def test_gates_match_plan_table() -> None:
@@ -230,3 +230,8 @@ def test_a_rerecorded_fixture_is_compared_unless_its_header_acknowledges_it() ->
     live_a = {"sets": [_set("novelty-prior", {"recall_at_10": 0.9}, literature_mode="live")]}
     live_b = {"sets": [_set("novelty-prior", {"recall_at_10": 0.8}, literature_mode="live")]}
     assert [r["metric"] for r in compare_to_baseline(live_b, live_a)["regressions"]] == ["recall_at_10"]
+
+
+def test_cite_support_is_baseline_only_with_no_gate() -> None:
+    assert "cite-support" in BASELINE_ONLY_SETS
+    assert evaluate_gates("cite-support", {"accuracy": 0.0, "false_contradiction_rate": 1.0}, runtime="real") == []

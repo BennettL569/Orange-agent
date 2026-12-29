@@ -75,7 +75,9 @@ log = logging.getLogger(__name__)
 
 
 class StartJobRequest(BaseModel):
-    kind: str = Field(description="explore | verify | scan | analyze | write | review | rescore | draft | assess")
+    kind: str = Field(
+        description="explore | verify | scan | analyze | write | review | cite_support | rescore | draft | assess"
+    )
     params: dict[str, Any] = Field(default_factory=dict)
 
 

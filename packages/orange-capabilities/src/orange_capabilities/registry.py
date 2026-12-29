@@ -351,6 +351,8 @@ ROLE_TOOLSETS: Mapping[str, frozenset[str]] = MappingProxyType(
         "latex_fixer": frozenset(),
         "methods_reviewer": frozenset(),
         "citation_reviewer": frozenset(),
+        "review_panel": frozenset(),
+        "area_chair": frozenset(),
         "approval_reviewer": frozenset(),
         "embedder": frozenset(),
         "reranker": frozenset(),

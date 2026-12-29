@@ -30,7 +30,7 @@ __all__ = [
 ]
 
 #: Roles whose ``--model`` value is a panel (several models, comma-separated).
-PANEL_ROLES = frozenset({"judge"})
+PANEL_ROLES = frozenset({"judge", "review_panel"})
 
 _ID_RE = re.compile(r"^(?P<prefix>[A-Za-z]{0,3})(?P<number>\d+)$")
 

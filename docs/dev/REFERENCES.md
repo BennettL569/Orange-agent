@@ -258,7 +258,16 @@ The knowledge base indexes `references/parsed/` as the read-only layer `referenc
 (`KbLayer.REFERENCES`, index `.orange-cache/index/kb-references`, `LAYER_BOOST` 1.08 — between project and
 user; `docs/dev/KNOWLEDGE.md` §1). Only the `.md` files are indexed (not the `.source` TeX files). A fetch
 needs no explicit refresh: the server's watcher picks the new file up within a round, and every search
-refreshes a changed layer before reading. `GET …/references/{citekey}/fulltext` returns the parsed text
+refreshes a changed layer before reading. Who reads this layer:
+
+* agents via `search_knowledge` (chat and exploration roles), across all indexed full texts;
+* the **citation support check** job (`cite_support`, `docs/dev/WRITING.md` part 5), which searches with
+  `filters=SearchFilters(layers=[KbLayer.REFERENCES], doc_ids=[f"references:{relpath}"])` so only the
+  cited work's own document can match, falling back to an in-memory BM25 search over
+  `references/parsed/<stem>.md` when the knowledge base is absent, errors, or returns no hit (and then to
+  the entry's CSL abstract). It never fetches anything over the network.
+
+`GET …/references/{citekey}/fulltext` returns the parsed text
 (≤ 512 KB, `truncated` says so) for the CLI (`orange ref text`) and the web reader, which shows it as plain
 text only.
 

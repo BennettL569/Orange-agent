@@ -188,8 +188,8 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
   // Rounds only mean something for explorations and self-checks (scans, analyses, verifications and
   // writing jobs run once; a writing job's `round` counts compile fixes).
   const rounds = (j.kind === 'explore' || j.kind === 'review') && (p?.max_rounds ?? 0) > 0;
-  // writing and self-check jobs belong to a paper: their own counts, and a way back to the paper
-  const paperJob = j.kind === 'write' || j.kind === 'review';
+  // writing, self-check and citation-support jobs belong to a paper: their own counts, and a way back to the paper
+  const paperJob = j.kind === 'write' || j.kind === 'review' || j.kind === 'cite_support';
   const paperId = typeof j.params?.paper_id === 'string' ? j.params.paper_id : (p?.paper_id ?? null);
   // `progress.open_questions` is a snapshot taken when the job last reported; the summary is live.
   const openQuestions = summary.data?.open_questions ?? p?.open_questions ?? 0;
@@ -300,6 +300,8 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
                   <Stat label={t('web.explore.review_round')} value={p.review_round ?? '—'} testId="stat-review-round" />
                   <Stat label={t('web.explore.open_blockers')} value={p.open_blockers ?? 0} testId="stat-open-blockers" />
                 </>
+              ) : j.kind === 'cite_support' ? (
+                <Stat label={t('web.explore.pairs_checked')} value={`${p.pairs_done ?? 0}/${p.pairs_total ?? 0}`} testId="stat-pairs" />
               ) : (
                 <>
                   <Stat label={t('web.explore.points_added')} value={p.points_added} testId="stat-added" />

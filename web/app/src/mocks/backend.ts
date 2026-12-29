@@ -302,15 +302,15 @@ export function cardPatchErrors(patch: Record<string, unknown>): { loc: string; 
 const DECISION_RANK: Record<PermissionAction, number> = { allow: 0, ask: 1, deny: 2 };
 const KNOWN_TOOL_TARGETS = new Set(['*', ...fx.permissionTools.map((t) => t.name), ...fx.permissionTools.map((t) => `group:${t.group}`)]);
 
-/** Agent roles (orange_core.models.roles ROLES); only the judge is configured as a panel. */
+/** Agent roles (orange_core.models.roles ROLES); the judge and the review panel are panels. */
 const KNOWN_ROLES = new Set([
   'orchestrator', 'direction_clarifier', 'approval_reviewer', 'explorer', 'literature_scout', 'novelty_critic',
   'judge', 'venue_assessor', 'experiment_designer', 'experiment_engineer', 'run_monitor', 'data_analyst',
   'writer', 'typesetter', 'citation_verifier', 'reviewer', 'outliner', 'section_writer', 'latex_fixer',
-  'methods_reviewer', 'citation_reviewer', 'embedder', 'reranker',
+  'methods_reviewer', 'citation_reviewer', 'review_panel', 'area_chair', 'embedder', 'reranker',
 ]);
-const PANEL_ROLES = new Set(['judge']);
-const PANEL_MIN_SIZE = 3;
+const PANEL_ROLES = new Set(['judge', 'review_panel']);
+const PANEL_MIN_SIZE: Record<string, number> = { judge: 3, review_panel: 2 };
 const PANEL_MIN_FAMILIES = 2;
 
 /** GET /permissions, simplified from orange_capabilities.permissions (deny > ask > allow; unknown targets deny side effects). */
@@ -769,6 +769,8 @@ export function createMockBackend(options: MockBackendOptions = {}) {
   const AI_NAME = /^(orange|chatgpt|claude|gemini|gpt[-\s]?\d.*|.*\b(ai|llm|bot)\b.*)$/i;
   const paperBusy = (p: MockPaper) =>
     state.jobs.find((j) => (j.kind === 'write' || j.kind === 'review') && j.params?.paper_id === p.detail.id && ACTIVE_JOB_STATES.includes(j.state));
+  const citeSupportBusy = (p: MockPaper) =>
+    state.jobs.find((j) => j.kind === 'cite_support' && j.params?.paper_id === p.detail.id && ACTIVE_JOB_STATES.includes(j.state));
 
   // -- the reference library (docs/dev/REFERENCES.md) ------------------------------------------
   const findReference = (ck: string) => state.references.find((e) => e.citekey === ck);
@@ -1031,6 +1033,12 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         aiUse: { paper: id, file: `${dir}/ai-use.jsonl`, items: [], disclosure: { include: false, required: null, placements: ['dedicated_section'], in_paper: ['dedicated_section'], outside: [], recorded: false, needs_statement: false, text: '' }, submission_file: null },
         buildLog: null,
         reviews: [],
+        citeSupport: {
+          report: null,
+          markdown: null,
+          fresh: [],
+          estimate: { pairs: 0, calls: 0, cached: 0, skipped: 0, cannot_check: {}, by_basis: { fulltext: 0, abstract: 0 } },
+        },
       };
       state.papers.push(paper);
       paperHistory(paper, 'created', { display_id: paper.detail.id, title: paper.detail.title, venue, type: paper.detail.type });
@@ -1173,6 +1181,35 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         ...(kind === 'write'
           ? { sections_total: wanted?.length || p.sections.length, sections_done: 0 }
           : { review_round: last?.round ?? null, open_blockers: last ? last.open_blockers.filter((x) => !last.accepted.includes(x)).length : 0 }),
+      };
+      return json(job, 202);
+    }
+    if (rest === '/cite-support' && method === 'GET') {
+      const refresh = query.get('refresh') === 'true';
+      const base = p.citeSupport;
+      const estimate = refresh
+        ? { ...base.estimate, calls: base.estimate.calls + base.estimate.cached, cached: 0 }
+        : base.estimate;
+      return json({ ...base, estimate });
+    }
+    if (rest === '/cite-support' && method === 'POST') {
+      if (closed) return invalid('cite_support');
+      const busy = citeSupportBusy(p);
+      if (busy) {
+        return error(409, 'papers.cite_support_running', `a citation support check of ${p.detail.id} is already active`, {
+          paper: p.detail.id,
+          job_id: busy.id,
+        });
+      }
+      const req = (body as Record<string, unknown> | null) ?? {};
+      const job = newJob('cite_support', { paper_id: p.detail.id, ...req });
+      job.progress = {
+        ...job.progress!,
+        phase: 'checking_support',
+        agents: [],
+        paper_id: p.detail.id,
+        pairs_total: p.citeSupport.estimate.pairs,
+        pairs_done: 0,
       };
       return json(job, 202);
     }
@@ -1544,8 +1581,9 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         const members = [...new Set(refs.map((x) => x.trim()).filter((x) => x.length > 0))];
         const familyOf = (m: string) => state.models.find((x) => x.id === m)?.family ?? MOCK_REF_PRICES[m.split(':').slice(1).join(':')]?.family;
         const families = new Set(members.map(familyOf).filter((f): f is string => Boolean(f)));
-        if (members.length < PANEL_MIN_SIZE) {
-          return error(422, 'models.panel_too_small', `panel ${name} has ${members.length} distinct models`, { panel: name, size: members.length, min_size: PANEL_MIN_SIZE, members });
+        const minSize = PANEL_MIN_SIZE[name] ?? 3;
+        if (members.length < minSize) {
+          return error(422, 'models.panel_too_small', `panel ${name} has ${members.length} distinct models`, { panel: name, size: members.length, min_size: minSize, members });
         }
         if (families.size < PANEL_MIN_FAMILIES) {
           return error(422, 'models.panel_single_family', `panel ${name} uses ${families.size} known families`, { panel: name, families: [...families].sort(), family_count: families.size, min_families: PANEL_MIN_FAMILIES, unknown: members.filter((m) => !familyOf(m)) });

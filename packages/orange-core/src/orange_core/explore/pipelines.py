@@ -830,7 +830,7 @@ async def _llm_step(s: ExploreServices, spec: LlmSpec) -> dict[str, Any]:
                 return {
                     "error": {"code": "models.same_family",
                               "message": f"{result.model.ref} ({served or 'unknown family'}) may not answer for {spec.role}"},
-                    "model": result.model.ref, "family": served or "",
+                    "model": result.model.ref, "family": served or "", "prompt_ref": result.prompt_ref,
                 }  # fmt: skip
         return _result_payload(s, result)
     assert last is not None
@@ -2286,7 +2286,7 @@ def report_stopped_job(
     job = s.jobs.get(job_id)
     prefix = f"{job_id}:a{job.resumes}:stopped"
     if outcome == "paused" and job.kind.value != "explore":
-        if job.kind.value in ("write", "review"):
+        if job.kind.value in ("write", "review", "cite_support"):
             progress = {**(job.progress or {}), "phase": "paused", "agents": [], "verdict": "paused"}
             _write_progress(s, job_id, progress, f"{prefix}:progress:paused")
         return None
@@ -2298,6 +2298,10 @@ def report_stopped_job(
         from orange_core.papers.reviewing import report_stopped_review_job  # it imports this module
 
         return report_stopped_review_job(s, job_id, outcome=outcome)
+    if job.kind.value == "cite_support":
+        from orange_core.papers.cite_support_job import report_stopped_cite_support_job
+
+        return report_stopped_cite_support_job(s, job_id, outcome=outcome)
     if job.kind.value == "verify":
         if outcome == "cancelled":
             _release_verify_queue(s, job_id)

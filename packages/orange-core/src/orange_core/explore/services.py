@@ -196,14 +196,17 @@ class ExploreServices:
 
     def route(self, role: str, *, model_override: str | ModelRef | None = None) -> RoutePlan:
         """Concrete models for ``role`` (plan §5.7): ``model_override`` (one call, e.g. one judge
-        of a panel), else the task level (:attr:`task_models`), else project → app."""
-        return resolve_role(
+        of a panel), else the task level (:attr:`task_models`), else project → app. A panel role has
+        no fallbacks (a hand-written ``[models.fallbacks]`` entry would turn two independent members into
+        one model): a member that does not answer is a failed member."""
+        plan = resolve_role(
             role,
             app=self.app_config,
             project=self.workspace.config,
             task_override=model_override if model_override is not None else self.task_model(role),
             catalog=self.catalog,
         )
+        return plan.model_copy(update={"fallbacks": []}) if is_panel_role(role) else plan
 
     def require_priced_role(self, role: str) -> RoutePlan:
         """Preflight a role and its whole fallback chain before a job starts spending."""
@@ -221,10 +224,15 @@ class ExploreServices:
     def judge_panel(self) -> list[ModelRef]:
         """The validated judge panel (≥3 members from ≥2 families; the task's panel when it sets
         one); raises the routing errors."""
-        override = task_model_for(self.task_models, "judge")
+        return self.panel("judge")
+
+    def panel(self, name: str) -> list[ModelRef]:
+        """The validated, priced members of the panel role ``name`` (``judge``, ``review_panel``; the
+        task's panel when it sets one); raises the routing errors."""
+        override = task_model_for(self.task_models, name)
         members = None if override is None else ([override] if isinstance(override, str) else list(override))
         panel = plan_panel(
-            "judge",
+            name,
             app=self.app_config,
             project=self.workspace.config,
             task_override=members,

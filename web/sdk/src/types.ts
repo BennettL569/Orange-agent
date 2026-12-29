@@ -994,6 +994,7 @@ export type JobKind =
   | 'analyze'
   | 'write'
   | 'review'
+  | 'cite_support'
   | 'rescore'
   | 'draft'
   | 'assess';
@@ -1058,6 +1059,9 @@ export interface JobProgress {
   /** Review job: the paper's latest finished round and its open blockers. */
   review_round?: number | null;
   open_blockers?: number;
+  /** Citation support job: citation pairs checked so far and total pairs. */
+  pairs_total?: number;
+  pairs_done?: number;
   /** Writing job: no TeX engine was found; no PDF was built. */
   no_tex?: boolean;
 }
@@ -1813,13 +1817,15 @@ export interface RoleRouting {
   /** Per-scope values, when the server reports them. */
   app?: string | null;
   project?: string | null;
-  /** Panel roles (judge): the scope's own `[models.panels]` members (`null` = none at that scope). */
+  /** What a panel role needs (`null` for every other role). */
+  panel_rule?: { min_size: number; min_families: number } | null;
+  /** Panel roles (judge, review_panel): the scope's own `[models.panels]` members (`null` = none at that scope). */
   panel?: { app?: string[] | null; project?: string[] | null } | null;
   /** The scope's own `[models.fallbacks]` entry (`null` = none at that scope / no workspace). */
   fallbacks_at?: { app?: string[] | null; project?: string[] | null };
   /** Where the effective fallbacks come from. */
   fallback_source?: RoutingSource;
-  /** True when the plan was built from `[models.panels]` (the judge). */
+  /** True when the plan was built from `[models.panels]` (a panel role). */
   from_panel?: boolean;
   /** Routing notes (pinning, dropped fallbacks, an ignored single model, invalid panels). */
   warnings?: RouteWarning[];
@@ -2488,10 +2494,94 @@ export interface PaperLastReview {
   minors: number;
   open_blockers: string[];
   failed_reviewers?: string[];
+  /** Review panel: the open blockers the area chair disagrees with. */
+  disputed?: string[];
   accepted: string[];
   accepted_reason?: string | null;
   sources_sha256?: string | null;
   at?: string | null;
+}
+
+/** `Paper.last_cite_support`: summary of the latest finished citation support check. */
+export interface PaperLastCiteSupport {
+  job_id?: string | null;
+  path?: string | null;
+  sha256?: string | null;
+  pairs: number;
+  supported: number;
+  partly_supported: number;
+  contradicted: number;
+  not_found: number;
+  cannot_check: number;
+  weak: number;
+  lowered: number;
+  calls: number;
+  cached: number;
+  skipped: number;
+  at?: string | null;
+}
+
+export type CiteSupportVerdict = 'supported' | 'partly_supported' | 'contradicted' | 'not_found' | 'cannot_check';
+export type CiteSupportBasis = 'fulltext' | 'abstract';
+export type CiteSupportWeakReason = 'abstract_only' | 'cross_language';
+
+export interface CiteSupportItem {
+  id: string;
+  citekey: string;
+  title?: string | null;
+  file: string;
+  line: number;
+  section?: string | null;
+  sentence: string;
+  verdict: CiteSupportVerdict;
+  basis?: CiteSupportBasis | null;
+  quote: string;
+  explanation: string;
+  reason?: string | null;
+  weak_reason?: CiteSupportWeakReason | null;
+  proposed_verdict?: string | null;
+  model?: string | null;
+  cached: boolean;
+  key?: string | null;
+}
+
+export interface CiteSupportReport {
+  schema_version: number;
+  kind: 'citation_support_check';
+  paper_id: string;
+  job_id: string;
+  created_at: Timestamp;
+  prompt_ref: string;
+  counts: Record<CiteSupportVerdict, number>;
+  weak: number;
+  lowered: number;
+  pairs: number;
+  skipped: number;
+  calls: number;
+  cached: number;
+  items: CiteSupportItem[];
+}
+
+export interface CiteSupportEstimate {
+  pairs: number;
+  calls: number;
+  cached: number;
+  skipped: number;
+  cannot_check: Record<string, number>;
+  by_basis: { fulltext: number; abstract: number };
+}
+
+export interface CiteSupportView {
+  report: CiteSupportReport | null;
+  markdown: string | null;
+  fresh: string[];
+  estimate: CiteSupportEstimate;
+}
+
+export interface CiteSupportPaperRequest {
+  budget?: number | null;
+  models?: TaskModels | null;
+  refresh?: boolean;
 }
 
 /** A missing citation the writing job asked for, with verified candidates (nothing cited before accept). */
@@ -2539,6 +2629,7 @@ export interface Paper {
   reference_proposals: ReferenceProposal[];
   last_build?: PaperBuildRecord | null;
   last_review?: PaperLastReview | null;
+  last_cite_support?: PaperLastCiteSupport | null;
   review_waived?: { reason?: string | null; at?: string | null } | null;
   last_lint?: { ok?: boolean; findings?: number; raw_numbers?: number; files?: number; at?: string } | null;
   last_cite_check?: { ok?: boolean; errors?: number; warnings?: number; todos?: number; cited?: number; at?: string } | null;
@@ -2559,6 +2650,7 @@ export interface PaperGate {
 /** `GET …/papers/{pid}`: the paper plus paper.toml, files and the user actions allowed now. */
 export interface PaperDetail extends Paper {
   toml?: {
+    review?: { max_rounds?: number; panel?: boolean };
     title?: string;
     authors?: { name: string; affiliation?: string; corresponding?: boolean }[];
     sections?: string[];
@@ -2609,6 +2701,8 @@ export interface WritePaperRequest {
 export interface ReviewPaperRequest {
   rounds?: number | null;
   revise?: boolean;
+  /** Review with the panel and area chair; omitted / `null`: paper.toml `[review] panel`. */
+  panel?: boolean | null;
   engine?: TexEngineChoice;
   budget?: number | null;
   /** Task-level model routing of this review job. */
@@ -2900,13 +2994,14 @@ export interface PaperSectionSource extends PaperSection {
 
 export interface AiUseEntry {
   id: string;
-  target: 'section' | 'outline' | 'code' | 'figure';
+  /** `review`: a reviewer call of a self-check round; never part of the disclosure statement. */
+  target: 'section' | 'outline' | 'code' | 'figure' | 'review';
   ref: string;
   model: string;
   prompt_id?: string | null;
   prompt_version?: string | null;
   date: string;
-  action: 'generated' | 'revised';
+  action: 'generated' | 'revised' | 'reviewed';
   script?: string | null;
   note?: string | null;
 }
@@ -2946,6 +3041,24 @@ export interface ReviewItem {
   required_change: string;
   code?: string | null;
   args?: Record<string, unknown>;
+  /** Review panel: who raised the item, the one whose text it shows first. */
+  raised?: ReviewRaisedItem[];
+  /** Review panel: what became of the area chair's decision (`disputed` blockers are the user's to settle). */
+  ac?: 'kept' | 'set_aside' | 'disputed' | 'overruled' | 'not_covered' | null;
+  ac_reason?: string;
+  ac_rule?: 'no_reason' | 'raised_by_others' | 'same_passage' | null;
+  agreement?: string;
+  /** Review panel: the round a carried-over disputed blocker was first raised in. */
+  carried_from?: number | null;
+}
+
+/** One panel reviewer's own item behind a merged item. */
+export interface ReviewRaisedItem {
+  reviewer: number;
+  id: string;
+  severity: ReviewSeverity;
+  issue: string;
+  required_change: string;
 }
 
 export interface ReviewRoundSummary {
@@ -2962,6 +3075,10 @@ export interface ReviewRoundSummary {
   hidden_pieces: number;
   dir: string;
   response: boolean;
+  /** Number of panel reviewers (`0`: no review panel). */
+  panel?: number;
+  disputed?: string[];
+  set_aside?: number;
 }
 
 export interface ReviewRoundsResponse {
@@ -2997,8 +3114,19 @@ export interface ReviewRoundDetail {
   reviewers: Record<string, { status?: string; model?: string; summary?: string; error?: string }>;
   hidden_text: { pieces?: Record<string, number>; pages?: number[]; [key: string]: unknown };
   items: ReviewItem[];
-  checklist: { item: string; verdict: 'pass' | 'fail' | 'unclear' | 'not_applicable'; note?: string; evidence?: string[] }[];
+  checklist: {
+    item: string;
+    verdict: 'pass' | 'fail' | 'unclear' | 'not_applicable';
+    note?: string;
+    evidence?: string[];
+    /** Review panel: reviewer number to its verdict. */
+    by?: Record<string, string>;
+  }[];
   dropped: unknown[];
+  /** Number of panel reviewers (`0`: no review panel). */
+  panel?: number;
+  /** Items the area chair set aside, each with `ac_reason`. */
+  set_aside?: ReviewItem[];
   dir: string;
   markdown: string;
   response?: {

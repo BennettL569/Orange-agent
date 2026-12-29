@@ -71,6 +71,8 @@ import type {
   ComputeBackendsResponse,
   ComputeCheckReport,
   CiteReport,
+  CiteSupportPaperRequest,
+  CiteSupportView,
   ConfigPatch,
   ConnectionTestResult,
   CrashReport,
@@ -680,6 +682,14 @@ export function createClient(options: ClientOptions = {}) {
     /** Accept the open blockers of the latest round (all, or `items`), or waive the self-check before any round. */
     acceptPaperReview: (id: WorkspaceId, pid: string, body: AcceptReviewRequest) =>
       request<PaperDetail & { gates: PaperGate[] }>('POST', `${ws(id)}/papers/${seg(pid)}/review/accept`, { body }),
+    /** Current citation-support report, Markdown, fresh item ids and call estimate (read-only). */
+    getPaperCiteSupport: (id: WorkspaceId, pid: string, opts?: { refresh?: boolean }) =>
+      request<CiteSupportView>('GET', `${ws(id)}/papers/${seg(pid)}/cite-support`, {
+        query: opts?.refresh ? { refresh: 'true' } : undefined,
+      }),
+    /** Start the citation support check job; 202 with the job. */
+    startPaperCiteSupport: (id: WorkspaceId, pid: string, body: CiteSupportPaperRequest = {}) =>
+      request<Job>('POST', `${ws(id)}/papers/${seg(pid)}/cite-support`, { body }),
     /** URL of the PDF of the last successful build (same-origin link). `inline` serves it for the
      * browser's own PDF viewer (a same-origin iframe); `v` busts the cache after a rebuild. */
     paperPdfUrl: (id: WorkspaceId, pid: string, opts?: { inline?: boolean; v?: string }) =>

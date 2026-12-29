@@ -19,9 +19,11 @@ from dataclasses import dataclass
 from typing import Any
 
 __all__ = [
+    "CITE_SUPPORT_VERDICTS",
     "CitationOutcome",
     "ask_metrics",
     "citation_gate_metrics",
+    "cite_support_metrics",
     "count_printed_unsourced",
     "count_unsourced_numbers",
     "false_refutation_rate",
@@ -431,4 +433,50 @@ def provenance_metrics(papers: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "sections_replaced": sum(int(p.get("replaced") or 0) for p in written),
         "builds_ok": sum(1 for p in written if p.get("build_ok") is True),
         "builds_without_tex": sum(1 for p in written if p.get("no_tex")),
+    }
+
+
+# --------------------------------------------------------------------------------------------
+# cite-support (baseline only, constructed items)
+# --------------------------------------------------------------------------------------------
+
+CITE_SUPPORT_VERDICTS: tuple[str, ...] = (
+    "supported",
+    "partly_supported",
+    "contradicted",
+    "not_found",
+    "cannot_check",
+)
+
+
+def cite_support_metrics(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Baseline metrics for ``cite-support``: overall accuracy, per-verdict precision and recall,
+    ``false_contradiction_rate`` (items not labelled ``contradicted`` but judged ``contradicted``),
+    and ``quote_lowered_rate`` (share lowered for ``quote_not_found``)."""
+    n = len(rows)
+    correct = sum(1 for r in rows if r.get("pred") == r.get("gold"))
+    per_verdict: dict[str, dict[str, Any]] = {}
+    for verdict in CITE_SUPPORT_VERDICTS:
+        tp = sum(1 for r in rows if r.get("gold") == verdict and r.get("pred") == verdict)
+        fp = sum(1 for r in rows if r.get("gold") != verdict and r.get("pred") == verdict)
+        fn = sum(1 for r in rows if r.get("gold") == verdict and r.get("pred") != verdict)
+        per_verdict[verdict] = {
+            "precision": _ratio(tp, tp + fp),
+            "recall": _ratio(tp, tp + fn),
+            "tp": tp,
+            "fp": fp,
+            "fn": fn,
+            "support": tp + fn,
+        }
+    non_contradicted = [r for r in rows if r.get("gold") != "contradicted"]
+    false_contradictions = sum(1 for r in non_contradicted if r.get("pred") == "contradicted")
+    quote_lowered = sum(1 for r in rows if r.get("reason") == "quote_not_found")
+    return {
+        "n_items": n,
+        "accuracy": _ratio(correct, n),
+        "per_verdict": per_verdict,
+        "false_contradictions": false_contradictions,
+        "false_contradiction_rate": _ratio(false_contradictions, len(non_contradicted)),
+        "quote_lowered": quote_lowered,
+        "quote_lowered_rate": _ratio(quote_lowered, n),
     }

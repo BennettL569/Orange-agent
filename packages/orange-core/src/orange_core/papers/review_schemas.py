@@ -24,9 +24,12 @@ __all__ = [
     "REVIEW_FILE_VERSION",
     "REVIEW_KIND",
     "SEVERITIES",
+    "AreaChairDraft",
+    "AreaChairGroup",
     "CitationReviewDraft",
     "ItemResponse",
     "MethodsReviewDraft",
+    "RaisedItem",
     "ReviewItem",
     "ReviewItemDraft",
     "ReviewParams",
@@ -88,7 +91,39 @@ class CitationReviewDraft(BaseModel):
     items: list[ReviewItemDraft] = Field(default_factory=list, max_length=40)
 
 
+class AreaChairGroup(BaseModel):
+    items: list[str] = Field(min_length=1, description="Ids of the reviewers' items about one problem (R1-1, R2-3 …)")
+    decision: Literal["keep", "set_aside"]
+    reason: str = Field(default="", max_length=800, description="Why it is set aside (required then)")
+    agreement: str = Field(default="", max_length=800, description="Where the reviewers agree or disagree about it")
+
+
+class AreaChairDraft(BaseModel):
+    """What the area chair of the review panel returns: groups of item ids and short texts. It has no
+    field for an issue, a quote, evidence or a severity, so it can neither invent nor rewrite an item."""
+
+    assessment: str = Field(max_length=1500, description="Your overall assessment, three to five sentences")
+    groups: list[AreaChairGroup] = Field(default_factory=list, max_length=400)
+
+
 # --- what deterministic code keeps ------------------------------------------------------------------
+
+
+class RaisedItem(BaseModel):
+    """One panel reviewer's own item behind a merged item (after Orange's checks)."""
+
+    reviewer: int
+    id: str
+    """``R<reviewer>-<k>``."""
+    severity: Severity
+    proposed_severity: Severity | None = None
+    downgraded: str | None = None
+    section: str | None = None
+    quote: str = ""
+    quote_found: bool = False
+    issue: str
+    evidence: list[str] = Field(default_factory=list)
+    required_change: str
 
 
 class ReviewItem(BaseModel):
@@ -117,6 +152,20 @@ class ReviewItem(BaseModel):
     """Orange's checks: the finding code (``unverified_citekey``, ``hidden_text`` …)."""
     args: dict[str, Any] = Field(default_factory=dict)
     """Orange's checks: the message arguments of ``code`` (``papers.review.check.<code>``)."""
+    raised: list[RaisedItem] = Field(default_factory=list)
+    """Review panel only: who raised the item, the one whose text it shows first (the lead)."""
+    ac: Literal["kept", "set_aside", "disputed", "overruled", "not_covered"] | None = None
+    """What became of the area chair's decision: ``disputed`` (a single reviewer's blocker it would set
+    aside: it stays open until the user settles it), ``overruled`` (it would set aside what Orange keeps,
+    ``ac_rule``: several reviewers raised it, or there is no reason),
+    ``not_covered`` (it did not mention the item, which is kept). ``None``: not merged."""
+    ac_reason: str = ""
+    ac_rule: Literal["no_reason", "raised_by_others", "same_passage"] | None = None
+    agreement: str = ""
+    carried_from: int | None = None
+    """Review panel only: a disputed blocker of an earlier round of the same job that the user has not
+    settled and this round did not raise again; the round that first raised it (the ``R…`` ids in
+    ``raised`` are that round's)."""
 
 
 class RigorVerdict(BaseModel):
@@ -126,6 +175,8 @@ class RigorVerdict(BaseModel):
     note: str = ""
     downgraded: bool = False
     """A ``fail`` without resolvable evidence is recorded as ``unclear``."""
+    by: dict[str, str] = Field(default_factory=dict)
+    """Review panel only: reviewer number to its verdict (``verdict`` is the worst of them)."""
 
 
 class ReviewRound(BaseModel):
@@ -143,7 +194,10 @@ class ReviewRound(BaseModel):
     pdf_sha256: str | None = None
     sources_sha256: str | None = None
     reviewers: dict[str, dict[str, Any]] = Field(default_factory=dict)
-    """``methods`` / ``citations`` → ``{status: ok|failed, model, prompt_ref, summary, error?}``."""
+    """``methods`` / ``citations`` → ``{status: ok|failed, model, prompt_ref, summary, error?}``. With the
+    review panel ``methods_1`` … ``methods_N`` (also ``number``) instead of ``methods``, and
+    ``area_chair``, whose ``summary`` is the overall assessment and whose ``status`` is ``skipped`` when
+    there was nothing to merge."""
     hidden_text: dict[str, Any] = Field(default_factory=dict)
     """What was stripped from the PDF before the reviewers saw it (counts and pages; the samples are
     in ``hidden-text.json``), and ``undecodable``: the fonts whose glyphs Orange could not decode (the
@@ -154,6 +208,10 @@ class ReviewRound(BaseModel):
     """``proposed``, ``kept``, ``downgraded``, ``dropped``, ``rejected_evidence``, ``by_severity``."""
     dropped: list[dict[str, Any]] = Field(default_factory=list)
     """Reviewer items without any evidence (neither a resolvable reference nor a quote of the text)."""
+    panel: int = 0
+    """Number of panel reviewers of the round (``0``: no review panel)."""
+    set_aside: list[ReviewItem] = Field(default_factory=list)
+    """Items the area chair set aside, each with its reason (``ac_reason``); they are not open."""
 
 
 # --- the reviser ------------------------------------------------------------------------------------
@@ -234,6 +292,9 @@ class ReviewParams(BaseModel):
         default=None, ge=1, le=10, description="Review rounds of this job (default paper.toml [review] max_rounds)"
     )
     revise: bool = Field(default=True, description="Revise the sections between the rounds")
+    panel: bool | None = Field(
+        default=None, description="Review with the panel and area chair (default paper.toml [review] panel)"
+    )
     engine: Literal["auto", "texlive", "docker", "tectonic"] = "auto"
     timeout_s: int = Field(default=180, ge=10, le=1800)
     budget: float | None = Field(default=None, ge=0, description="Job budget in the display currency")

@@ -727,6 +727,7 @@ export function AiUsePanel({ ws, paper }: { ws: WorkspaceId; paper: PaperDetail 
               </div>
             )}
           </div>
+          {view.data.items.some((e) => e.target === 'review') && <p className="muted text-xs">{t('web.paper.ai.review_note')}</p>}
           <p className="muted text-xs">{t('web.paper.ai.hint')}</p>
         </div>
       )}

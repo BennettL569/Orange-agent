@@ -3,7 +3,7 @@ import { Field } from './ui';
 import { useT } from '../i18n/useT';
 
 /** Roles whose value is a panel: several models, comma-separated (plan §5.7). */
-const PANEL_ROLES = new Set(['judge']);
+const PANEL_ROLES = new Set(['judge', 'review_panel']);
 const LINE = /^([A-Za-z_][\w.]*)\s*=\s*(.+)$/;
 const isRef = (value: string) => /^[^\s:]+:\S+$/.test(value);
 
@@ -16,7 +16,7 @@ export interface ParsedModelOverrides {
 
 /**
  * The text of {@link ModelOverridesField} as the `models` job parameter. One `role = provider:model`
- * per line; the judge panel takes comma-separated models; blank lines and `#` comments are skipped;
+ * per line; a panel role (judge, review_panel) takes comma-separated models; blank lines and `#` comments are skipped;
  * a later line for the same role replaces an earlier one. Roles are checked by the server.
  */
 export function parseModelOverrides(text: string): ParsedModelOverrides {

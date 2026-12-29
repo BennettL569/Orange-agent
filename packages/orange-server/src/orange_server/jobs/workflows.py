@@ -1,7 +1,8 @@
-"""DBOS workflows of the background jobs: explore / verify / scan / analyze / write / review / rescore /
-assess (plan D5,
+"""DBOS workflows of the background jobs: explore / verify / scan / analyze / write / review /
+cite_support / rescore / assess (plan D5,
 §5.5, §5.11, §5.12; the ``write`` pipeline is ``orange_core.papers.writing.write_pipeline``, the
-``review`` pipeline ``orange_core.papers.reviewing.review_pipeline``).
+``review`` pipeline ``orange_core.papers.reviewing.review_pipeline``, the ``cite_support`` pipeline
+``orange_core.papers.cite_support_job.cite_support_pipeline``).
 
 Every workflow has the same picklable arguments ``(ws_id, ws_path, job_id, params_json)`` and runs
 :func:`run_job`, which
@@ -71,6 +72,7 @@ __all__ = [
     "WORKFLOW_NAMES",
     "analyze_workflow",
     "assess_workflow",
+    "cite_support_workflow",
     "clear_pipeline_overrides",
     "draft_workflow",
     "explore_workflow",
@@ -102,6 +104,7 @@ PIPELINES: dict[str, tuple[str, str]] = {
     "analyze": ("analyze_direction_pipeline", "AnalyzeParams"),
     "write": ("write_pipeline", "WriteParams"),
     "review": ("review_pipeline", "ReviewParams"),
+    "cite_support": ("cite_support_pipeline", "CiteSupportParams"),
     "rescore": ("rescore_pipeline", "RescoreParams"),
     "draft": ("draft_pipeline", "DraftParams"),
     "assess": ("assess_pipeline", "AssessParams"),
@@ -110,6 +113,7 @@ PIPELINES: dict[str, tuple[str, str]] = {
 PIPELINE_MODULES: dict[str, tuple[str, str]] = {
     "write": ("orange_core.papers.writing", "orange_core.papers.writing_schemas"),
     "review": ("orange_core.papers.reviewing", "orange_core.papers.review_schemas"),
+    "cite_support": ("orange_core.papers.cite_support_job", "orange_core.papers.cite_support_schemas"),
     "draft": ("orange_core.explore.drafting", "orange_core.explore.contracts"),
 }
 _EXPLORE_MODULES = ("orange_core.explore.pipelines", "orange_core.explore.contracts")
@@ -179,7 +183,7 @@ def normalize_params(kind: str, params: dict[str, Any] | None) -> dict[str, Any]
     raw = dict(params or {})
     if kind in ("verify", "rescore", "draft", "assess") and "ids" in raw and "point_ids" not in raw:
         raw["point_ids"] = raw.pop("ids")
-    if kind in ("write", "review") and isinstance(raw.get("paper_id"), str):
+    if kind in ("write", "review", "cite_support") and isinstance(raw.get("paper_id"), str):
         from orange_core.papers import normalize_paper_id
 
         raw["paper_id"] = normalize_paper_id(raw["paper_id"]) or raw["paper_id"]
@@ -260,6 +264,11 @@ async def review_workflow(ws_id: str, ws_path: str, job_id: str, params_json: st
     return await run_job("review", ws_id, ws_path, job_id, params_json)
 
 
+@DBOS.workflow(name=WORKFLOW_NAMES["cite_support"], max_recovery_attempts=None)
+async def cite_support_workflow(ws_id: str, ws_path: str, job_id: str, params_json: str) -> dict[str, Any]:
+    return await run_job("cite_support", ws_id, ws_path, job_id, params_json)
+
+
 @DBOS.workflow(name=WORKFLOW_NAMES["rescore"], max_recovery_attempts=None)
 async def rescore_workflow(ws_id: str, ws_path: str, job_id: str, params_json: str) -> dict[str, Any]:
     return await run_job("rescore", ws_id, ws_path, job_id, params_json)
@@ -282,6 +291,7 @@ WORKFLOWS: dict[str, Callable[..., Awaitable[dict[str, Any]]]] = {
     "analyze": analyze_workflow,
     "write": write_workflow,
     "review": review_workflow,
+    "cite_support": cite_support_workflow,
     "rescore": rescore_workflow,
     "draft": draft_workflow,
     "assess": assess_workflow,

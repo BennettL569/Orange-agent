@@ -104,6 +104,7 @@ CRITERIA: dict[JobKind, tuple[AcceptanceCriterion, ...]] = {
         _c("within_budget"),
     ),
     JobKind.REVIEW: (_c("review_round_recorded"), _c("within_budget")),
+    JobKind.CITE_SUPPORT: (_c("cite_support_recorded"), _c("within_budget")),
     JobKind.DRAFT: (_c("drafts_completed"), _c("within_budget")),
     JobKind.ASSESS: (_c("venues_assessed"), _c("within_budget")),
 }
@@ -295,6 +296,15 @@ def _review_round_recorded(s: Any, job: Any) -> tuple[CriterionStatus, dict[str,
     return ("passed" if rounds else "failed"), {"paper_id": pid, "rounds": sorted(rounds)}
 
 
+def _cite_support_recorded(s: Any, job: Any) -> tuple[CriterionStatus, dict[str, Any]]:
+    papers, pid = _paper(s, job)
+    if not pid:
+        return "not_applicable", {}
+    last = papers.get(pid).last_cite_support or {}
+    ok = last.get("job_id") == job.id
+    return ("passed" if ok else "failed"), {"paper_id": pid, "job_id": last.get("job_id")}
+
+
 def _point_budget_out(s: Any, pid: str) -> bool:
     """The point's own budget is used up (it stopped that point only: not a failure of the job)."""
     budget = getattr(s, "budget", None)
@@ -389,6 +399,7 @@ CHECKS: dict[str, Check] = {
     "sections_written": _sections_written,
     "build_attempted": _build_attempted,
     "review_round_recorded": _review_round_recorded,
+    "cite_support_recorded": _cite_support_recorded,
     "drafts_completed": _drafts_completed,
     "venues_assessed": _venues_assessed,
 }

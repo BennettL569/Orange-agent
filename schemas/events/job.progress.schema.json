@@ -306,6 +306,16 @@
           "title": "Sections Done",
           "type": "integer"
         },
+        "pairs_total": {
+          "default": 0,
+          "title": "Pairs Total",
+          "type": "integer"
+        },
+        "pairs_done": {
+          "default": 0,
+          "title": "Pairs Done",
+          "type": "integer"
+        },
         "review_round": {
           "anyOf": [
             {

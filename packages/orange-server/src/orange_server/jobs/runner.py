@@ -362,6 +362,13 @@ async def start_job(
         # an unknown paper, or one that cannot be reviewed now (no sections yet, submittable, cancelled,
         # archived), is refused before a job exists (404 / 409)
         await run_in_threadpool(lambda: ows.papers.check_reviewable(clean["paper_id"]))
+        # an incomplete review panel (no panel, one family, no area chair, a writer's family, no price)
+        # is refused before a job exists (422)
+        await run_in_threadpool(_check_review_panel, state, ows, clean)
+    if job_kind is JobKind.CITE_SUPPORT:
+        # an unknown, cancelled or archived paper, or a linked cite-support/ folder, is refused before
+        # a job exists (404 / 409 / 422)
+        await run_in_threadpool(lambda: ows.papers.check_cite_support(clean["paper_id"]))
     actor = actor or Actor.user("api")
     host.watch_workspace(ows.workspace)
     async with host.start_lock(ows.id):
@@ -398,6 +405,22 @@ def check_job_models(state: Any, ows: Any, models: dict[str, Any]) -> None:
     from orange_core.models.routing import check_task_models
 
     check_task_models(models, app=state.app_config, project=ows.workspace.config)
+
+
+def _check_review_panel(state: Any, ows: Any, params: Mapping[str, Any]) -> None:
+    """:func:`orange_core.papers.reviewing.check_review_panel` with the services the job will run with,
+    built only when the panel is on."""
+    on = params.get("panel")
+    if on is None:
+        on = ows.papers.read_toml(params["paper_id"], sync=False).review.panel
+    if not on:
+        return
+    from orange_core.papers.reviewing import check_review_panel
+
+    from orange_server.jobs.runtime_select import job_services
+
+    services = job_services(state, ows).for_task(params.get("models"))
+    check_review_panel(services, params["paper_id"], True)
 
 
 def _check_revisable(ows: Any, point_ids: Sequence[str]) -> None:

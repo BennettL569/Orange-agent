@@ -376,6 +376,10 @@ class ReviewSettings(BaseModel):
     max_rounds: int = Field(default=2, ge=1, le=10)
     """Review rounds of one review job: the revise → re-review loop stops after this many rounds
     (plan §5.12; ``docs/dev/WRITING.md`` part 3). ``orange paper review --rounds`` overrides it per job."""
+    panel: bool = False
+    """Review with the panel (several methods reviewers from different model families and an area chair
+    that merges their items) instead of one methods reviewer; ``--panel`` / ``--no-panel`` override it
+    per job."""
 
 
 def _id_list(prefix: str) -> Any:
@@ -585,13 +589,15 @@ class Paper(BaseModel):
     last_build: BuildRecord | None = None
     last_review: dict[str, Any] | None = None
     """The latest finished review round (``paper.reviewed``, not aborted): ``{round, job_id, blockers,
-    majors, minors, open_blockers, accepted, accepted_reason, sources_sha256, pdf_sha256, path, at}``;
+    majors, minors, open_blockers, disputed, accepted, accepted_reason, sources_sha256, pdf_sha256, path, at}``;
     ``accepted`` lists the open blockers the user accepted (``paper.review_accepted``)."""
     review_waived: dict[str, Any] | None = None
     """``{reason, at}`` when the user chose to mark the paper submittable without any self-check
     (``paper.review_accepted`` with round 0, before any review)."""
     last_lint: dict[str, Any] | None = None
     last_cite_check: dict[str, Any] | None = None
+    last_cite_support: dict[str, Any] | None = None
+    """Summary of the latest completed citation support check (``paper.cite_support_checked``)."""
     history: tuple[dict[str, Any], ...] = ()
     """The paper's timeline, oldest first (one entry per ``paper.*`` event except
     ``paper.ai_use_recorded``, at most :data:`HISTORY_KEPT`): ``{seq, ts, type, actor: {kind, id},

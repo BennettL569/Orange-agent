@@ -320,3 +320,66 @@ def test_github_annotations_name_failing_absolute_gates() -> None:
         "citation-fake detection_rate = 0.972" in lines[0]
         and "novelty-prior errors: 50%25 failed" in lines[1]
     )
+
+
+def test_cite_support_demo_run_and_all_real_skips_without_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. Demo run executes all 24 items, reports baseline-only metrics and zero gates
+    out = tmp_path / "results-demo"
+    code = cli.main(["cite-support", "--runtime", "demo", "--offline", "--out", str(out), "-q"])
+    assert code == 0
+    summary = _summary(out)
+    assert summary["overall"] == "pass"
+    [cs_set] = summary["sets"]
+    assert cs_set["set"] == "cite-support"
+    assert cs_set["status"] == "ok"
+    assert cs_set["baseline_only"] is True
+    assert cs_set["gates"] == []
+    assert cs_set["n_items"] == 24
+    m = cs_set["metrics"]
+    assert set(m) >= {"accuracy", "per_verdict", "false_contradiction_rate", "quote_lowered_rate"}
+    assert set(m["per_verdict"]) == {
+        "supported",
+        "partly_supported",
+        "contradicted",
+        "not_found",
+        "cannot_check",
+    }
+    detail = json.loads((next(out.iterdir()) / "cite-support.json").read_text(encoding="utf-8"))
+    cc_items = [r for r in detail["items"] if r["gold"] == "cannot_check"]
+    assert len(cc_items) >= 2 and all(r["pred"] == "cannot_check" and r["called"] is False for r in cc_items)
+
+    # 2. `all --runtime real` skips cite-support and logs why, making ZERO model calls
+    calls: list[str] = []
+
+    class _NoCallRuntime:
+        async def run(self, call: object) -> object:
+            calls.append("called")
+            raise AssertionError("cite-support must not make any model call under `all --runtime real`")
+
+        def describe(self) -> dict[str, str]:
+            return {"runtime": "no-call"}
+
+    logs: list[str] = []
+    monkeypatch.setattr(cli, "SET_NAMES", ("cite-support",))
+    monkeypatch.setattr(
+        "orange_evals.runners.base.make_env",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("make_env must not be called")),
+    )
+    out_real = tmp_path / "results-real-all"
+    code_real = cli.main(["all", "--runtime", "real", "--out", str(out_real)])
+    assert code_real == 0 and calls == []
+    real_summary = _summary(out_real)
+    [skipped] = real_summary["sets"]
+    assert skipped["set"] == "cite-support" and skipped["status"] == "skipped"
+    assert "all" in (skipped["reason"] or "") and "--runtime real" in (skipped["reason"] or "")
+
+    # Direct run_sets check confirming logs record why
+    import asyncio
+
+    ctx_real = RunContext(runtime="real", literature_mode="replay", scratch=tmp_path / "s", log=logs.append)
+    res = asyncio.run(cli.run_sets(["cite-support"], ctx_real, explicit=set()))
+    assert len(res) == 1 and res[0].status == "skipped"
+    assert any("skipped:" in line and "--runtime real" in line for line in logs)
+    assert calls == []

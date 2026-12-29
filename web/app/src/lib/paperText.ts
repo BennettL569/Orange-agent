@@ -121,6 +121,16 @@ export function historyText(tr: Translator, h: PaperHistoryEntry, sectionLabel: 
       values.errors = Number(d.errors ?? 0);
       values.todos = Number(d.todos ?? 0);
       break;
+    case 'cite_support_checked':
+      values.pairs = Number(d.pairs ?? 0);
+      values.contradicted = Number(d.contradicted ?? 0);
+      values.not_found = Number(d.not_found ?? 0);
+      values.partly_supported = Number(d.partly_supported ?? 0);
+      values.cannot_check = Number(d.cannot_check ?? 0);
+      values.supported = Number(d.supported ?? 0);
+      values.weak = Number(d.weak ?? 0);
+      values.lowered = Number(d.lowered ?? 0);
+      break;
     case 'references_proposed':
       values.count = Number(d.count ?? 0);
       break;

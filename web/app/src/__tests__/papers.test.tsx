@@ -830,3 +830,106 @@ describe('reviewing someone else’s manuscript from the web', () => {
     expect(err.querySelector('input[type="checkbox"]')).toBeTruthy();
   });
 });
+
+/** Turns the mock's round 1 into a panel round with a merged, a disputed and a set-aside item. */
+function panelRound(backend: ReturnType<typeof createMockBackend>) {
+  const paper = backend.state.papers[0]!;
+  const round = paper.reviews[0]!;
+  const raised = (reviewer: number, severity: 'blocker' | 'major' | 'minor', issue: string) => ({
+    reviewer, id: `R${reviewer}-1`, severity, issue, required_change: `Change ${reviewer}.`,
+  });
+  const base = { origin: 'methods' as const, quote: '', quote_found: false, evidence: ['line:1'], required_change: 'Change 1.' };
+  round.panel = 2;
+  round.reviewers = {
+    methods_1: { status: 'ok', model: 'demo:gpt' },
+    methods_2: { status: 'failed', model: 'demo:claude' },
+    area_chair: { status: 'ok', model: 'demo:qwen', summary: 'The <b>seeds</b> matter most.' },
+    citations: { status: 'ok', model: 'demo:claude' },
+  };
+  round.items = [
+    { ...base, id: 'M1', severity: 'blocker', issue: 'Tuned on the test set.', raised: [raised(1, 'blocker', 'Tuned on the test set.')], ac: 'disputed', ac_reason: 'A validation split was used.' },
+    { ...base, id: 'M2', severity: 'major', issue: 'One seed only.', raised: [raised(1, 'major', 'One seed only.'), raised(2, 'minor', 'No spread.')], ac: 'kept', agreement: 'Both raise it.' },
+  ];
+  round.set_aside = [{ ...base, id: 'M3', severity: 'minor', issue: 'Odd title.', raised: [raised(2, 'minor', 'Odd title.')], ac: 'set_aside', ac_reason: 'The title is fine.' }];
+  paper.detail.last_review = { ...paper.detail.last_review!, open_blockers: ['M1'], disputed: ['M1'], accepted: [] };
+}
+
+describe('paper page: the review panel', () => {
+  it('is off by default, says what it costs and is sent only when touched', async () => {
+    const { user, backend } = renderApp(wsPath('/papers/W0001'));
+    const reviews = await screen.findByRole('region', { name: /Self-check/ });
+    const box = within(reviews).getByRole('checkbox', { name: 'Review panel' }) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(within(reviews).getByTestId('panel-hint').textContent).toContain('one call per panel model plus one for the area chair');
+    await user.click(box);
+    await user.click(within(reviews).getByRole('button', { name: 'Start self-check' }));
+    await waitFor(() => expect(requestsTo(backend, 'POST', /\/papers\/W0001\/review$/)[0]?.body).toEqual({ rounds: null, revise: true, panel: true }));
+  });
+
+  it('follows paper.toml and can be switched off for one job', async () => {
+    const backend = createMockBackend();
+    backend.state.papers[0]!.detail.toml!.review = { panel: true };
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend });
+    const reviews = await screen.findByRole('region', { name: /Self-check/ });
+    const box = within(reviews).getByRole('checkbox', { name: 'Review panel' }) as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    await user.click(box);
+    await user.click(within(reviews).getByRole('button', { name: 'Start self-check' }));
+    await waitFor(() => expect(requestsTo(backend, 'POST', /\/papers\/W0001\/review$/)[0]?.body).toEqual({ rounds: null, revise: true, panel: false }));
+  });
+
+  it('shows who raised what, the disputed blocker and what the area chair set aside', async () => {
+    const backend = createMockBackend();
+    panelRound(backend);
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend });
+    const reviews = await screen.findByRole('region', { name: /Self-check/ });
+    const round = await within(reviews).findByTestId('round-1');
+    await user.click(within(round).getByText('Round 1'));
+    const m2 = await within(round).findByTestId('item-M2');
+    expect(m2.textContent).toContain('Raised by: Methods reviewer 1 (Major), Methods reviewer 2 (Minor)');
+    expect(m2.textContent).toContain('Severity Major: the highest any of these reviewers gave counts.');
+    expect(m2.textContent).toContain('No spread.');
+    expect(m2.textContent).toContain('Area chair: Both raise it.');
+    const m1 = within(round).getByTestId('item-M1');
+    expect(within(m1).getByText('Disputed')).toBeTruthy();
+    expect(m1.textContent).toContain('A validation split was used.');
+    const aside = within(round).getByTestId('round-set-aside') as HTMLDetailsElement;
+    expect(aside.open).toBe(false);
+    expect(aside.textContent).toContain('Why set aside: The title is fine.');
+    // model text stays text
+    expect(within(round).getByTestId('round-assessment').textContent).toContain('The <b>seeds</b> matter most.');
+    expect(round.textContent).toContain('Methods reviewer 2: failed');
+    expect(within(within(reviews).getByTestId('review-accept')).getByText('Disputed')).toBeTruthy();
+    expect(m1.textContent).not.toContain('not raised again');
+  });
+
+  it.each([
+    ['en', /Self-check/, 'Round 1', 'From round 1: not revised and not raised again. You decide.'],
+    ['zh-CN', /自查/, '第 1 轮', '来自第 1 轮：没有据此修改，也没有被再次提出。由你决定。'],
+  ] as const)('says in %s that a blocker was carried over', async (locale, name, title, line) => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+    const backend = createMockBackend();
+    panelRound(backend);
+    backend.state.papers[0]!.reviews[0]!.items[0]!.carried_from = 1;
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend, locale });
+    const reviews = await screen.findByRole('region', { name });
+    const round = await within(reviews).findByTestId('round-1');
+    await user.click(within(round).getByText(title));
+    expect((await within(round).findByTestId('item-M1')).textContent).toContain(line);
+    expect(within(round).getByTestId('item-M2').textContent).not.toContain(line);
+  });
+
+  it('shows the Chinese texts', async () => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    const backend = createMockBackend();
+    panelRound(backend);
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend, locale: 'zh-CN' });
+    const reviews = await screen.findByRole('region', { name: /自查/ });
+    expect(within(reviews).getByRole('checkbox', { name: '审稿团' })).toBeTruthy();
+    const round = await within(reviews).findByTestId('round-1');
+    await user.click(within(round).getByText('第 1 轮'));
+    const m1 = await within(round).findByTestId('item-M1');
+    expect(within(m1).getByText('有争议')).toBeTruthy();
+    expect(within(round).getByTestId('round-set-aside').textContent).toContain('领域主席搁置的意见（1 条）');
+  });
+});

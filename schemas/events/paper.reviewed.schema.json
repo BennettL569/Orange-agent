@@ -166,6 +166,38 @@
           ],
           "default": null,
           "title": "Path"
+        },
+        "panel": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Number of panel reviewers (written only with the review panel, like ``disputed`` / ``set_aside``).",
+          "title": "Panel"
+        },
+        "disputed": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Disputed",
+          "type": "array"
+        },
+        "set_aside": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Set Aside"
         }
       },
       "required": [

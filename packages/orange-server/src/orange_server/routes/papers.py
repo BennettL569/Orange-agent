@@ -116,6 +116,19 @@ The review stage (``docs/dev/WRITING.md`` part 3; every review is a pre-submissi
   ``papers.external_review_in_workspace`` (a workspace's snapshots would commit the manuscript's text).
   Unreadable PDF 422 ``papers.pdf_unreadable``.
 
+Citation support check (``docs/dev/WRITING.md`` part 5):
+
+* ``GET …/papers/{pid}/cite-support?refresh=`` → ``{report | null, markdown | null, fresh: [item ids],
+  estimate}``: read-only, no writes, no model or embedding call (422 ``papers.source_unreadable`` when
+  a section file cannot be read). ``estimate`` counts pairs, distinct open model calls, cached pairs,
+  skipped pairs and ``cannot_check`` reasons (and by basis);
+* ``POST …/papers/{pid}/cite-support`` ``{budget?, models?, refresh?}`` → 202 the job (kind
+  ``cite_support``). Refused before a job exists: unknown paper 404, cancelled / archived paper 409
+  ``papers.invalid_transition``, a linked ``cite-support/``, report file or cache folder 422
+  ``papers.file_link``, an unreadable section file 422 ``papers.source_unreadable``, a second active
+  check of the paper 409 ``papers.cite_support_running``. Runs independently of writing and review
+  jobs.
+
 Writing packages:
 
 * ``POST …/papers:pack`` ``{points: [P0007, …], venue?, out?, zip?}`` → 201 ``{name, path, zip,
@@ -463,7 +476,7 @@ class WriteRequest(BaseModel):
         default=None,
         max_length=40,
         description=(
-            'Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of '
+            'Task-level model routing (plan §5.7): role -> "provider:model", a panel role (judge, review_panel) -> a list of '
             "models; this job only, on top of the project / app routing"
         ),
     )
@@ -512,6 +525,9 @@ async def start_writing(
 
 
 class ReviewRequest(BaseModel):
+    panel: bool | None = Field(
+        default=None, description="Review with the panel and area chair (default paper.toml [review] panel)"
+    )
     rounds: int | None = Field(default=None, ge=1, le=10, description="Review rounds (default paper.toml)")
     revise: bool = Field(default=True, description="Revise the sections between the rounds")
     engine: Literal["auto", "texlive", "docker", "tectonic"] = "auto"
@@ -521,7 +537,7 @@ class ReviewRequest(BaseModel):
         default=None,
         max_length=40,
         description=(
-            'Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of '
+            'Task-level model routing (plan §5.7): role -> "provider:model", a panel role (judge, review_panel) -> a list of '
             "models; this job only, on top of the project / app routing"
         ),
     )
@@ -550,11 +566,97 @@ class ExternalReviewRequest(BaseModel):
     )
 
 
+class CiteSupportRequest(BaseModel):
+    budget: float | None = Field(default=None, ge=0, description="Job budget (display currency)")
+    models: dict[str, str | list[str]] | None = Field(
+        default=None,
+        max_length=40,
+        description=(
+            'Task-level model routing (plan §5.7): role -> "provider:model", a panel role (judge, review_panel) -> a list of '
+            "models; this job only, on top of the project / app routing"
+        ),
+    )
+    refresh: bool = Field(
+        default=False,
+        description="Ignore cached verdicts of earlier runs and re-check every checkable pair",
+    )
+
+
+def _cite_support_prompts(state: Any, ow: Any) -> Any:
+    """Prompt registry matching what a ``cite_support`` job runs with (falls back to a fresh one
+    only when services cannot be built)."""
+    try:
+        from orange_server.jobs.runtime_select import job_services
+
+        registry = getattr(job_services(state, ow), "prompts", None)
+    except Exception:
+        registry = None
+    if registry is None:
+        from orange_core.prompts import PromptRegistry
+
+        registry = PromptRegistry.for_workspace(ow.workspace.paths.prompts_dir)
+    return registry
+
+
+@router.get("/workspaces/{ws}/papers/{pid}/cite-support")
+def get_cite_support(
+    state: StateDep,
+    ow: WorkspaceDep,
+    pid: str,
+    refresh: bool = Query(default=False, description="Estimate as if ignoring cached verdicts of earlier runs"),
+) -> dict[str, Any]:
+    """Current citation-support report, Markdown, fresh item ids and call estimate (read-only)."""
+    from orange_core.papers.cite_support import (
+        PROMPT_ID,
+        fresh_items,
+        plan_support,
+        read_report,
+        read_report_markdown,
+    )
+
+    paper = ow.papers.get(pid)
+    prompt_ref = _cite_support_prompts(state, ow).get(PROMPT_ID).ref
+    plan = plan_support(ow.papers, paper.id, prompt_ref, refresh=refresh)
+    report = read_report(ow.papers, paper)
+    markdown = read_report_markdown(ow.papers, paper) if report is not None else None
+    fresh = [item.id for item in fresh_items(ow.papers, paper.id, prompt_ref)] if report is not None else []
+    return {
+        "report": report.model_dump(mode="json") if report is not None else None,
+        "markdown": markdown,
+        "fresh": fresh,
+        "estimate": plan.estimate,
+    }
+
+
+@router.post("/workspaces/{ws}/papers/{pid}/cite-support", status_code=202)
+async def start_cite_support(
+    state: StateDep,
+    ow: WorkspaceDep,
+    actor: ActorDep,
+    pid: str,
+    body: Annotated[CiteSupportRequest | None, Body()] = None,
+) -> dict[str, Any]:
+    """Start the citation-support check job of the paper (see the module docstring)."""
+    from orange_server.jobs.runner import start_job
+    from orange_server.routes.jobs import job_json
+
+    req = body or CiteSupportRequest()
+    paper = await run_in_threadpool(ow.papers.get, pid)
+    params: dict[str, Any] = {"paper_id": paper.id, "refresh": req.refresh}
+    if req.budget is not None:
+        params["budget"] = req.budget
+    if req.models:
+        params["models"] = req.models
+    job = await start_job(state, ow, "cite_support", params, actor=actor)
+    return job_json(job)
+
+
 @router.post("/workspaces/{ws}/papers/{pid}/review", status_code=202)
 async def start_review(
     state: StateDep, ow: WorkspaceDep, actor: ActorDep, pid: str, body: Annotated[ReviewRequest | None, Body()] = None
 ) -> dict[str, Any]:
-    """Start the review job of the paper (see the module docstring)."""
+    """Start the review job of the paper (see the module docstring). With the review panel (``panel``, or
+    paper.toml ``[review] panel``), an incomplete configuration is refused (422) before a job exists."""
     from orange_server.jobs.runner import start_job
     from orange_server.routes.jobs import job_json
 
@@ -567,6 +669,8 @@ async def start_review(
         params["budget"] = req.budget
     if req.models:
         params["models"] = req.models
+    if req.panel is not None:
+        params["panel"] = req.panel
     job = await start_job(state, ow, "review", params, actor=actor)
     return job_json(job)
 

@@ -1429,6 +1429,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{ws}/papers/{pid}/cite-support": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Cite Support
+         * @description Current citation-support report, Markdown, fresh item ids and call estimate (read-only).
+         */
+        get: operations["get_cite_support_api_workspaces__ws__papers__pid__cite_support_get"];
+        put?: never;
+        /**
+         * Start Cite Support
+         * @description Start the citation-support check job of the paper (see the module docstring).
+         */
+        post: operations["start_cite_support_api_workspaces__ws__papers__pid__cite_support_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{ws}/papers/{pid}/review": {
         parameters: {
             query?: never;
@@ -1440,7 +1464,8 @@ export interface paths {
         put?: never;
         /**
          * Start Review
-         * @description Start the review job of the paper (see the module docstring).
+         * @description Start the review job of the paper (see the module docstring). With the review panel (``panel``, or
+         *     paper.toml ``[review] panel``), an incomplete configuration is refused (422) before a job exists.
          */
         post: operations["start_review_api_workspaces__ws__papers__pid__review_post"];
         delete?: never;
@@ -3355,6 +3380,27 @@ export interface components {
              */
             recheck_retractions?: boolean;
         };
+        /** CiteSupportRequest */
+        CiteSupportRequest: {
+            /**
+             * Budget
+             * @description Job budget (display currency)
+             */
+            budget?: number | null;
+            /**
+             * Models
+             * @description Task-level model routing (plan §5.7): role -> "provider:model", a panel role (judge, review_panel) -> a list of models; this job only, on top of the project / app routing
+             */
+            models?: {
+                [key: string]: string | string[];
+            } | null;
+            /**
+             * Refresh
+             * @description Ignore cached verdicts of earlier runs and re-check every checkable pair
+             * @default false
+             */
+            refresh?: boolean;
+        };
         /** CodeResponse */
         CodeResponse: {
             /** Code */
@@ -4169,6 +4215,11 @@ export interface components {
         /** ReviewRequest */
         ReviewRequest: {
             /**
+             * Panel
+             * @description Review with the panel and area chair (default paper.toml [review] panel)
+             */
+            panel?: boolean | null;
+            /**
              * Rounds
              * @description Review rounds (default paper.toml)
              */
@@ -4197,7 +4248,7 @@ export interface components {
             budget?: number | null;
             /**
              * Models
-             * @description Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of models; this job only, on top of the project / app routing
+             * @description Task-level model routing (plan §5.7): role -> "provider:model", a panel role (judge, review_panel) -> a list of models; this job only, on top of the project / app routing
              */
             models?: {
                 [key: string]: string | string[];
@@ -4337,7 +4388,7 @@ export interface components {
         StartJobRequest: {
             /**
              * Kind
-             * @description explore | verify | scan | analyze | write | review | rescore | draft | assess
+             * @description explore | verify | scan | analyze | write | review | cite_support | rescore | draft | assess
              */
             kind: string;
             /** Params */
@@ -4477,7 +4528,7 @@ export interface components {
             budget?: number | null;
             /**
              * Models
-             * @description Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of models; this job only, on top of the project / app routing
+             * @description Task-level model routing (plan §5.7): role -> "provider:model", a panel role (judge, review_panel) -> a list of models; this job only, on top of the project / app routing
              */
             models?: {
                 [key: string]: string | string[];
@@ -7535,6 +7586,83 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": components["schemas"]["WriteRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_cite_support_api_workspaces__ws__papers__pid__cite_support_get: {
+        parameters: {
+            query?: {
+                /** @description Estimate as if ignoring cached verdicts of earlier runs */
+                refresh?: boolean;
+            };
+            header?: never;
+            path: {
+                pid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_cite_support_api_workspaces__ws__papers__pid__cite_support_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CiteSupportRequest"] | null;
             };
         };
         responses: {

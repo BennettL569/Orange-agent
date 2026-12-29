@@ -180,6 +180,8 @@
   "explore.activity.extracting_text": "读取 PDF 中可见的文字",
   "explore.activity.reviewing_methods": "方法与统计审稿（第 {round} 轮）",
   "explore.activity.reviewing_citations": "引用审稿（第 {round} 轮）",
+  "explore.activity.reviewing_panel": "审稿团（{models} 个模型）审阅中（第 {round} 轮）",
+  "explore.activity.merging_reviews": "领域主席合并审稿意见（第 {round} 轮）",
   "explore.activity.revising_section": "修改章节“{section}”",
   "explore.activity.review_reporting": "撰写自查报告",
   "explore.phase.rescoring": "重新评分",
@@ -199,5 +201,9 @@
   "explore.finding.draft_needs_input": "{pid} 需要你回答问题（{question}）后才能起草卡片。",
   "explore.finding.point_revised": "{pid}「{title}」已根据推理复核意见修订并重新验证。",
   "explore.finding.revision_given_up": "{pid}「{title}」没有修订，因为核心想法无法挽救：{reason}",
-  "explore.finding.revision_failed": "{pid}「{title}」没有得到可用的修订，原结论不变（{reason, select, error {调用失败} unchanged {内容没有变化} card_changed {卡片在复核或修订期间被编辑过} other {修订后的卡片不完整}}）。"
+  "explore.finding.revision_failed": "{pid}「{title}」没有得到可用的修订，原结论不变（{reason, select, error {调用失败} unchanged {内容没有变化} card_changed {卡片在复核或修订期间被编辑过} other {修订后的卡片不完整}}）。",
+  "explore.phase.checking_support": "检查引用支持度",
+  "explore.activity.cite_support_starting": "准备引用支持度检查",
+  "explore.activity.checking_cite_support": "正在检查引用支持度（{done}/{total} 处）",
+  "explore.activity.cite_support_reporting": "撰写引用支持度检查报告"
 }
