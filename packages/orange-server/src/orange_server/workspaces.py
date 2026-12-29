@@ -236,6 +236,9 @@ class OpenWorkspace:
         self.lock = threading.RLock()
         self._manager = manager
         self.venues = VenueRegistry.for_workspace(workspace)
+        self._venue_signature: Any = _UNSET
+        self._venue_failed: Any = _UNSET
+        self._venue_watch_lock = threading.Lock()
         self._profiles: dict[str, str] = {}
         self.points = PointService(workspace, profile_for=self.profile_for)
         self.questions = QuestionService(workspace)
@@ -280,6 +283,42 @@ class OpenWorkspace:
         with self.lock:
             self.venues.reload()
             self._profiles.clear()
+
+    def check_venue_files(self) -> bool:
+        """Notice a change of the own venue profiles (a form, the CLI, a hand edit, another project) and
+        mark the verdicts that no longer match (``point.verdicts_outdated``). Called for every request that
+        resolves this workspace: one folder listing each when nothing changed. Never raises. Returns
+        whether something changed since the last look."""
+        signature: Any = None
+        try:
+            signature = self.venues.signature()
+            if signature == self._venue_signature:
+                return False
+            with self._venue_watch_lock:
+                if signature == self._venue_signature:
+                    return False
+                if self._venue_signature is _UNSET:
+                    # something (a recovered job) may have read the files before an edit
+                    changed = self.venues.refresh()
+                    if changed:
+                        self._profiles.clear()
+                else:
+                    changed = True
+                    self.reload_venues()
+                if not self.workspace.read_only:
+                    with self.workspace.transaction():
+                        marked = self.points.outdate_profile_verdicts(self.venues)
+                        if changed:
+                            self.points.refresh_conclusions(actor=Actor.system("venues"))
+                    if (marked or changed) and self._unsubscribe_views is not None:
+                        write_all_views(self.workspace)
+                self._venue_signature = signature  # only now: a failure is tried again
+            return changed
+        except Exception:
+            if signature != self._venue_failed:  # logged once per state of the files
+                self._venue_failed = signature
+                log.warning("cannot take in a change of the venue profiles of %s", self.id, exc_info=True)
+            return False
 
     def after_config_change(self, old: Any, changed: list[str], *, actor: Any = None) -> list[str]:
         """Apply a saved / reloaded ``orange.toml`` change (``old``: the config before it, ``changed``:

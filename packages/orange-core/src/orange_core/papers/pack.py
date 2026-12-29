@@ -105,6 +105,7 @@ from orange_core.references.points import canonical_key, entry_keys, point_work_
 from orange_core.shared_types import EvidenceType
 from orange_core.venues.errors import VenueNotFound
 from orange_core.venues.loader import VenueRegistry
+from orange_core.venues.own import unconfirmed_fields
 from orange_core.venues.schema import VenueProfile
 from orange_core.workspace import PACKS_GITIGNORE_LINE
 
@@ -416,6 +417,7 @@ def _point_card_json(
         "rubric_version",
         "venue_fit",
         "outdated_verdicts",
+        "outdated_reasons",
         "primary_venue",
         "evidence_type",
         "experiment_evidence",
@@ -634,7 +636,13 @@ def build_writing_pack(
         outdated = sorted(registry.expired(now.date()).get(profile.id, []))
         if outdated:
             warnings.append(PackWarning(code="venue_data_outdated", detail=", ".join(outdated)))
-        files["venue/requirements.md"] = _text_bytes(render_venue(profile, locale=locale, outdated=outdated))
+        layer = registry.entry(profile.id).layer
+        unconfirmed = unconfirmed_fields(profile) if layer != "builtin" else []
+        files["venue/requirements.md"] = _text_bytes(
+            render_venue(
+                profile, locale=locale, outdated=outdated, own=layer != "builtin", unconfirmed=unconfirmed
+            )
+        )
         files["venue/profile.json"] = _json_bytes(_profile_json(profile))
         pack_venue = PackVenue(
             id=profile.id,
@@ -643,6 +651,8 @@ def build_writing_pack(
             name=profile.name.zh if locale.startswith("zh") and profile.name.zh else profile.name.en,
             source=venue_source or "option",
             outdated=outdated,
+            layer=layer,
+            unconfirmed=unconfirmed,
         )
 
     # --- cards

@@ -60,7 +60,7 @@ def _no_strict_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_slice_is_registered_and_listed() -> None:
     assert "points" in registered_slices()
     assert "orange_core.points.events" in SLICE_MODULES
-    assert len(EVENT_TYPES) == len(set(EVENT_TYPES)) == 16
+    assert len(EVENT_TYPES) == len(set(EVENT_TYPES)) == 17
 
 
 def test_created(workspace: Workspace) -> None:

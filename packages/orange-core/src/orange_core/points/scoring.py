@@ -658,7 +658,10 @@ def _judge(
     outdated = [v for v in verdicts if v.target_id in point.outdated_verdicts]
     best = best_verdict([v for v in verdicts if v not in outdated], primary_target)
     if outdated and (best is None or best.level not in (VerdictLevel.MEETS, VerdictLevel.BORDERLINE)):
-        return _conclusion(gaps, "verdict_outdated", "assess_again", {"id": point.id})
+        code = "verdict_outdated"
+        if all(point.outdated_reasons.get(v.target_id) == "profile_changed" for v in outdated):
+            code = "verdict_outdated_profile"
+        return _conclusion(gaps, code, "assess_again", {"id": point.id})
     if best is not None:
         target = best.target_id
         if best.level is VerdictLevel.MEETS:

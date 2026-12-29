@@ -596,3 +596,19 @@ def test_read_only_pack_refused_in_workspace_allowed_outside(
     _pack, result = export_writing_pack(workspace, [project["verified"].id], out=outside)
     assert result.path.parent == outside
     assert (gitignore.read_bytes() if gitignore.exists() else None) == before
+
+
+def test_an_own_venue_in_a_writing_package(workspace: Workspace, project: dict[str, Any]) -> None:
+    """An own tier with a rating system of its own is a venue of a package like a built-in one."""
+    folder = workspace.root / ".orange" / "venues"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "tier.yaml").write_text(
+        "id: tier/school-a\nkind: tier\nprofile_version: '1'\nname: School list A\nvenue_type: journal\n"
+        "discipline: cs\ndefault_confidence: low\nscope: {summary: Journals of the school list.}\n"
+        "disclaimer: {en: Own list.}\nsystems: {school_list: {tier: A}}\n",
+        encoding="utf-8",
+    )
+    pack = build_writing_pack(workspace, [project["verified"].id], venue="tier/school-a", now=T0)
+    assert pack.manifest.venue is not None and pack.manifest.venue.id == "tier/school-a"
+    assert "School list A" in pack.files["venue/requirements.md"].decode()
+    assert json.loads(pack.files["venue/profile.json"])["id"] == "tier/school-a"

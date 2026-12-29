@@ -134,6 +134,7 @@ class ExploreServices:
     task_models: TaskModels = field(default_factory=dict)
     """Task-level routing of the running job (its ``models`` parameter, see :meth:`for_task`)."""
     _profile_cache: dict[str, str] = field(default_factory=dict, repr=False)
+    _profile_generation: int = field(default=0, repr=False)
 
     # --- settings -----------------------------------------------------------------------------
     @property
@@ -152,6 +153,9 @@ class ExploreServices:
     # --- venues -------------------------------------------------------------------------------
     def profile_for(self, target_id: str) -> str:
         """Weight profile of a target (venue registry tier → ``top`` / ``standard`` / ``entry``)."""
+        if self._profile_generation != self.venues.generation:  # the profiles were re-read
+            self._profile_cache.clear()
+            self._profile_generation = self.venues.generation
         cached = self._profile_cache.get(target_id)
         if cached is not None:
             return cached

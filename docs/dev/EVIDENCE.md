@@ -115,6 +115,10 @@ Recording or invalidating evidence puts every stored verdict into `outdated_verd
 again. An outdated verdict is still shown (marked), but it is not the highest target reached and supports no
 recommendation: without a current verdict that reaches a target the conclusion is `verdict_outdated`.
 
+A change of an own venue profile outdates the verdicts of that target alone (event `point.verdicts_outdated`,
+`outdated_reasons[target] = "profile_changed"`; conclusion `verdict_outdated_profile` when that is the only
+reason). The point is not flagged `stale`. See `docs/dev/VENUES.md` §1.
+
 A verification takes its evidence in the step that moves the point to `verifying`, where recording is refused. If the
 evidence changes before it finishes, the verdicts it made are not stored. If it needed the experiment, or those verdicts
 decided its outcome (`verified` or `below_bar`), it ends `inconclusive` (`evidence_run_void` or

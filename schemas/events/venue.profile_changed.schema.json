@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/venue.profile_changed.schema.json",
+  "$comment": "Generated from orange_core.venues.event_payloads.VenueProfileChangedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event venue.profile_changed",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "venue.profile_changed"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``venue.profile_changed`` (one of the user's own profiles was written or deleted).",
+      "properties": {
+        "layer": {
+          "enum": [
+            "user",
+            "workspace"
+          ],
+          "title": "Layer",
+          "type": "string"
+        },
+        "action": {
+          "enum": [
+            "created",
+            "updated",
+            "imported",
+            "deleted"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "profile_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Profile Version"
+        },
+        "previous_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Previous Version"
+        },
+        "digest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Content digest of the saved profile (16 hex).",
+          "title": "Digest"
+        },
+        "file": {
+          "default": "",
+          "description": "File name inside the layer's folder.",
+          "title": "File",
+          "type": "string"
+        }
+      },
+      "required": [
+        "layer",
+        "action"
+      ],
+      "title": "VenueProfileChangedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

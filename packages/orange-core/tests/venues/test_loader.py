@@ -420,8 +420,8 @@ def test_builtin_profiles_carry_schema_version():
 
     for path in sorted(venues_root().rglob("*.yaml")):
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-        assert raw.get("schema_version") == VENUE_PROFILE_SCHEMA_VERSION, path
-    assert {p.schema_version for p in builtin().list()} == {VENUE_PROFILE_SCHEMA_VERSION}
+        assert raw.get("schema_version") == 1, path
+    assert {p.schema_version for p in builtin().list()} == {1} and VENUE_PROFILE_SCHEMA_VERSION == 2
 
 
 def test_newer_schema_version_is_refused(tmp_path, orange_home):

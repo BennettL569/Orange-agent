@@ -61,6 +61,7 @@ def get_workspace(
     taken = ow.check_config_file()
     if taken is not None:
         request.state.config_taken_in = taken
+    ow.check_venue_files()
     return ow
 
 
@@ -107,6 +108,7 @@ def api_routers() -> list[APIRouter]:
         skills,
         storage,
         updates,
+        venue_profiles,
         venues,
         workspaces,
     )
@@ -121,6 +123,7 @@ def api_routers() -> list[APIRouter]:
         points.router,
         questions.router,
         venues.router,
+        venue_profiles.router,
         budget.router,
         runs.router,
         datasets.router,

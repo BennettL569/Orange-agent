@@ -11,7 +11,7 @@ from typing import Any
 from orange_core.i18n import t
 from orange_core.shared_types import JudgmentRecord, VenueVerdict, VerdictLevel, VerdictScope
 
-__all__ = ["flag_lines", "rank_text", "record_lines", "similarity_line"]
+__all__ = ["flag_lines", "own_profile_line", "profile_line", "rank_text", "record_lines", "similarity_line"]
 
 #: Threshold gaps that make a ``borderline`` verdict stop there for want of experiment evidence
 #: (design §9): the hint is rendered from the code at display time, so older verdicts get it too.
@@ -63,11 +63,43 @@ def rank_text(ranks: Sequence[Any], locale: str) -> str:
     return _sep(locale).join(parts)
 
 
+def profile_line(verdict: VenueVerdict, locale: str) -> str:
+    """"Profile: name (id version; your profile: …)" for a verdict made against an own profile, else ""."""
+    return own_profile_line(
+        locale,
+        id=verdict.target_id,
+        version=verdict.profile_version,
+        layer=verdict.profile_layer,
+        name=verdict.profile_name,
+    )
+
+
+def own_profile_line(
+    locale: str | None, *, id: str, version: str | None, layer: str | None, name: str | None
+) -> str:
+    """:func:`profile_line` from the parts (the CLI holds verdicts as data); the name is what the profile
+    was called when the verdict was made, so it outlives the profile."""
+    if layer not in ("user", "workspace"):
+        return ""
+    return t(
+        "venues.profile.line_named" if name else "venues.profile.line",
+        locale,
+        id=id,
+        version=version or "",
+        name=name or "",
+        layer=t(f"venues.profile.layer.{layer}", locale),
+    )
+
+
 def flag_lines(verdict: VenueVerdict, locale: str) -> list[str]:
     """The "data may be outdated" and "low-confidence estimate" lines of a verdict (may be empty)."""
     out = []
     if verdict.stale_fields:
         out.append(t("venues.stale.fields", locale, fields=_sep(locale).join(verdict.stale_fields)))
+    if verdict.unconfirmed_fields:
+        out.append(
+            t("venues.unconfirmed.fields", locale, fields=_sep(locale).join(verdict.unconfirmed_fields))
+        )
     if verdict.low_confidence_only:
         out.append(t("venues.confidence.low_estimate", locale))
     return out

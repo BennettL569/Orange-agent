@@ -10,7 +10,7 @@ fails when it is stale.
 |---|---|---|
 | `profile.schema.json` | one venue / tier profile: a YAML file under `content/kb-venues/` (built in), `~/.orange/venues/` (yours) or `<workspace>/.orange/venues/` (the project's). A YAML file may also hold a list of profiles; each item follows this schema. | `orange_core.venues.schema.VenueProfile` |
 
-Every profile carries `schema_version` (currently `1`; a file written for a newer version is refused
+Every profile carries `schema_version` (currently `2`; built-in files use `1`; a file written for a newer version is refused
 with "upgrade Orange" instead of being half-read). Localised texts (`name`, `scope.summary`,
 `disclaimer`, review criterion names) are either a plain string (English) or `{en, zh}`. The `$id` URI
 uses the placeholder host `orange.local`: an identifier, not a URL that resolves.

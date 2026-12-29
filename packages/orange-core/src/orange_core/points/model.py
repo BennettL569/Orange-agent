@@ -532,6 +532,8 @@ class ResearchPoint(BaseModel):
     outdated_verdicts: list[str] = Field(default_factory=list)
     """Targets whose verdict was made before the current evidence (recorded or invalidated since). Such
     a verdict is still shown, but supports no recommendation until the target is assessed again."""
+    outdated_reasons: dict[str, str] = Field(default_factory=dict)
+    """Target → why its verdict is outdated (``evidence`` | ``profile_changed``; missing: ``evidence``)."""
     primary_venue: str | None = None
     """Primary target confirmed when the point was selected."""
     evidence_type: EvidenceType | None = None

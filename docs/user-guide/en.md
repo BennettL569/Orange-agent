@@ -726,7 +726,7 @@ nothing is compared and nothing is sent.
 **Profiles of specific venues.** `orange venue show venue/jcp` lists, when the profile has them, the venue's
 topics of the last three years with their shares and five typical papers (from OpenAlex). Maintainers draft
 and refresh profiles with `orange-venue-builder` (see `docs/dev/VENUES.md` §7); every value it finds carries
-its source and must be checked by a person before it is merged. Your own profiles go into `~/.orange/venues/`.
+its source and must be checked by a person before it is merged. Your own profiles are described in 5.2.
 
 ### 5.1 Evaluation basis and ranking lists
 
@@ -807,12 +807,61 @@ AI-use policy …). `orange venue list`/`show`, `orange point show` and the web 
 
 Built-in profiles are checked against their SHA-256 (`content/kb-venues/SHA256SUMS.json`) when they
 load: a modified file is not used, and `orange doctor` names it (reinstall Orange; your own profiles
-belong in `~/.orange/venues/`).
+belong in `~/.orange/venues/` or the project, see 5.2).
 
 Every venue verdict keeps a **judgment record**: the scope check, each simulated reviewer's verdict
 with strengths, weaknesses and what is missing, why a level was capped, the weighted composite (a
 score, never a probability), the ranks the reviewers saw and the evaluation basis. It is in
 `venue-fit.md`, `orange point show --json` and the venue-fit matrix of the web board.
+
+### 5.2 Your own venue profiles
+
+You can describe a journal, a conference (`venue/…`) or a class of venues such as your school's list A
+(`tier/…`) yourself and use it everywhere a built-in profile is used: as a target, for a point, a paper or a
+writing package. In the web app open **Manage profiles** (from the target settings or a venue picker), or:
+
+```sh
+orange venue profile new --name "Journal of Things"   # opens your editor; --from, --openalex to start from something
+orange venue profile edit venue/journal-of-things
+orange venue profile check                            # every own profile and broken file
+orange venue profile copy venue/neurips venue/my-neurips   # --from-layer builtin copies a replaced original
+orange venue profile export venue/journal-of-things -o mine.yaml
+orange venue profile import mine.yaml
+orange venue profile delete venue/journal-of-things
+```
+
+**Starting point.** An empty form, a copy of any profile, or an OpenAlex lookup by name or ISSN. The lookup
+runs only when you ask: the name or ISSN, then the chosen venue's public id, go to api.openalex.org. It is
+not available in demo mode, with `external_search = off` or with OpenAlex switched off. No model is called.
+
+**Sources.** Every rule or number can name a web page or be marked as your own statement, with the date you
+checked it and, if you like, an expiry date. A value without a source is allowed; it is shown as **no
+source** and lowers the confidence of every verdict against the profile to low. A rank's source written by
+hand in the YAML counts only when it is a web address with a date. Without an expiry date a source expires
+6 months (AI policy), 12 months (conference) or 24 months (journal) after the date checked. With all sources
+given the highest confidence is medium, never high: the bar is your own estimate and is not calibrated.
+
+**Where the files are.** "This project" stores the profile in `<project>/.orange/venues/` (it travels with
+`orange export` and git). "All my projects" stores it in `~/.orange/venues/` (it does not). You may edit the
+YAML by hand (without anchors such as `&name` / `*name` and without repeating a key: a file that uses them, even
+one that loaded in an earlier version, is now listed as broken); a file that cannot be read is listed with the field that is wrong and never stops the other
+profiles from loading. Until the file is repaired, another profile with the same id (for example the
+built-in one) is used if there is one. Repairing a broken replacement asks again whether to replace
+(`orange venue profile edit <file> --replace`). Saving through the web form removes YAML comments.
+
+**Replacing a built-in profile** needs an explicit confirmation (`--replace`). Yours is then used; the
+original can still be viewed and returns when you delete yours. Replacing one of your own profiles in the same place
+(same project, or the profiles for all your projects) is different: it overwrites the file and the old content is
+lost, so export it first if you want to keep it.
+
+**Sharing.** Export gives one YAML file. On import, the sender's "own statements" are removed: check those
+fields and state a source yourself. The same happens to a rank "source" that is not a web address.
+
+**Changes and deletion.** When a profile changes, the verdicts made with the older version are marked as
+outdated until the target is assessed again. Deleting a profile that is in use lists the targets, points and
+papers first; past verdicts stay readable and keep the profile's name. Deleting by file name lists the uses
+of every profile in the file; for a file that cannot be read they cannot be checked. Projects that are not
+open are not checked.
 
 ## 6. The research direction
 

@@ -639,6 +639,146 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/venues/profiles/{kind}/{slug}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Profile
+         * @description ``{summary, profile, layer, layers, file, revision, shared_file, has_comments, expiry,
+         *     unconfirmed_fields, stale_fields, usage}``; ``layer`` picks a replaced definition.
+         */
+        get: operations["get_profile_api_venues_profiles__kind___slug__get"];
+        /**
+         * Put Profile
+         * @description Create (no ``expected_revision``; 201) or update an own profile: the GET body plus ``changed``.
+         */
+        put: operations["put_profile_api_venues_profiles__kind___slug__put"];
+        post?: never;
+        /**
+         * Delete Profile
+         * @description Delete an own profile: ``{deleted: {id, layer, file}, usage}``; in use and not ``force`` → 409
+         *     ``venues.profile_in_use`` with ``details.usage``.
+         */
+        delete: operations["delete_profile_api_venues_profiles__kind___slug__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/venues/profiles/{kind}/{slug}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Profile
+         * @description ``{filename, yaml}`` of one profile.
+         */
+        get: operations["export_profile_api_venues_profiles__kind___slug__export_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/venues/profiles/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Profile
+         * @description ``{ok, errors, unconfirmed_fields, stale_fields}``; nothing is stored.
+         */
+        post: operations["check_profile_api_venues_profiles_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/venues/profiles/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import Profile
+         * @description Take in a profile somebody else wrote: the GET body plus ``dropped_statements``.
+         */
+        post: operations["import_profile_api_venues_profiles_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/venues/profiles/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Draft Profile
+         * @description ``{profile, suggested_id, candidates}``; nothing is stored. ``openalex`` sends the typed name or
+         *     ISSN, then the public source id, to api.openalex.org.
+         */
+        post: operations["draft_profile_api_venues_profiles_draft_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/venues/profile-files/{layer}/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Profile File
+         * @description ``{yaml, revision, errors, usage}`` of one file of an own layer; ``usage`` is ``{id: usage}`` for
+         *     the ids it defines (empty for a file that cannot be read).
+         */
+        get: operations["get_profile_file_api_venues_profile_files__layer___name__get"];
+        /**
+         * Put Profile File
+         * @description Save one file as text (comments kept): ``{yaml, revision, errors, changed, ids}``.
+         */
+        put: operations["put_profile_file_api_venues_profile_files__layer___name__put"];
+        post?: never;
+        /**
+         * Delete Profile File
+         * @description Delete one file of an own layer (broken files too): ``{deleted: {ids, layer, file}, usage}``.
+         */
+        delete: operations["delete_profile_file_api_venues_profile_files__layer___name__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{ws}/budget": {
         parameters: {
             query?: never;
@@ -3406,6 +3546,15 @@ export interface components {
              */
             overwrite?: boolean;
         };
+        /** CheckProfileRequest */
+        CheckProfileRequest: {
+            /** Profile */
+            profile?: {
+                [key: string]: unknown;
+            } | null;
+            /** Yaml */
+            yaml?: string | null;
+        };
         /** CheckRetractionsRequest */
         CheckRetractionsRequest: {
             /** Citekeys */
@@ -3541,6 +3690,63 @@ export interface components {
              * Workspace
              * @description Workspace whose literature privacy setting applies; records venue.imported
              */
+            workspace?: string | null;
+        };
+        /** DraftProfileRequest */
+        DraftProfileRequest: {
+            /**
+             * From
+             * @enum {string}
+             */
+            from: "blank" | "copy" | "openalex";
+            /**
+             * Kind
+             * @default venue
+             * @enum {string}
+             */
+            kind?: "venue" | "tier";
+            /**
+             * Name
+             * @default
+             */
+            name?: string;
+            /**
+             * Venue Type
+             * @default journal
+             * @enum {string}
+             */
+            venue_type?: "conference" | "journal";
+            /**
+             * Discipline
+             * @default general
+             * @enum {string}
+             */
+            discipline?: "cs" | "engineering" | "science" | "general";
+            /**
+             * Source Id
+             * @description Profile to copy
+             */
+            source_id?: string | null;
+            /**
+             * Source Layer
+             * @description Copy this layer's definition
+             */
+            source_layer?: ("builtin" | "user" | "workspace") | null;
+            /** New Id */
+            new_id?: string | null;
+            /**
+             * Query
+             * @description ISSN or venue name
+             */
+            query?: string | null;
+            /** Openalex Id */
+            openalex_id?: string | null;
+            /**
+             * Like
+             * @description Tier profile to take estimates from
+             */
+            like?: string | null;
+            /** Workspace */
             workspace?: string | null;
         };
         /** EditProviderRequest */
@@ -3743,6 +3949,28 @@ export interface components {
         ImportPreviewRequest: {
             /** Content Base64 */
             content_base64: string;
+        };
+        /** ImportProfileRequest */
+        ImportProfileRequest: {
+            /** Yaml */
+            yaml: string;
+            /**
+             * Layer
+             * @enum {string}
+             */
+            layer: "user" | "workspace";
+            /** Workspace */
+            workspace?: string | null;
+            /**
+             * Id
+             * @description Import under this id
+             */
+            id?: string | null;
+            /**
+             * Replace
+             * @default false
+             */
+            replace?: boolean;
         };
         /** ImportReferencesRequest */
         ImportReferencesRequest: {
@@ -4384,6 +4612,42 @@ export interface components {
             /**
              * Replace
              * @default true
+             */
+            replace?: boolean;
+        };
+        /** SaveFileRequest */
+        SaveFileRequest: {
+            /** Yaml */
+            yaml: string;
+            /** Expected Revision */
+            expected_revision?: string | null;
+            /**
+             * Replace
+             * @default false
+             */
+            replace?: boolean;
+        };
+        /** SaveProfileRequest */
+        SaveProfileRequest: {
+            /**
+             * Layer
+             * @enum {string}
+             */
+            layer: "user" | "workspace";
+            /** Workspace */
+            workspace?: string | null;
+            /** Profile */
+            profile: {
+                [key: string]: unknown;
+            };
+            /**
+             * Expected Revision
+             * @description Revision the edit is based on; none: create
+             */
+            expected_revision?: string | null;
+            /**
+             * Replace
+             * @default false
              */
             replace?: boolean;
         };
@@ -5874,6 +6138,391 @@ export interface operations {
             };
             header?: never;
             path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_profile_api_venues_profiles__kind___slug__get: {
+        parameters: {
+            query?: {
+                /** @description Workspace id (adds the project layer) */
+                workspace?: string | null;
+                layer?: ("builtin" | "user" | "workspace") | null;
+                locale?: string | null;
+            };
+            header?: never;
+            path: {
+                kind: "venue" | "tier";
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_profile_api_venues_profiles__kind___slug__put: {
+        parameters: {
+            query?: {
+                locale?: string | null;
+            };
+            header?: never;
+            path: {
+                kind: "venue" | "tier";
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_profile_api_venues_profiles__kind___slug__delete: {
+        parameters: {
+            query: {
+                layer: "user" | "workspace";
+                /** @description Workspace id (adds the project layer) */
+                workspace?: string | null;
+                force?: boolean;
+                expected_revision?: string | null;
+            };
+            header?: never;
+            path: {
+                kind: "venue" | "tier";
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_profile_api_venues_profiles__kind___slug__export_get: {
+        parameters: {
+            query?: {
+                /** @description Workspace id (adds the project layer) */
+                workspace?: string | null;
+                layer?: ("builtin" | "user" | "workspace") | null;
+            };
+            header?: never;
+            path: {
+                kind: "venue" | "tier";
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_profile_api_venues_profiles_check_post: {
+        parameters: {
+            query?: {
+                locale?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CheckProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    import_profile_api_venues_profiles_import_post: {
+        parameters: {
+            query?: {
+                locale?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    draft_profile_api_venues_profiles_draft_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DraftProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_profile_file_api_venues_profile_files__layer___name__get: {
+        parameters: {
+            query?: {
+                /** @description Workspace id (adds the project layer) */
+                workspace?: string | null;
+                locale?: string | null;
+            };
+            header?: never;
+            path: {
+                layer: "user" | "workspace";
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_profile_file_api_venues_profile_files__layer___name__put: {
+        parameters: {
+            query?: {
+                /** @description Workspace id (adds the project layer) */
+                workspace?: string | null;
+                locale?: string | null;
+            };
+            header?: never;
+            path: {
+                layer: "user" | "workspace";
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveFileRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_profile_file_api_venues_profile_files__layer___name__delete: {
+        parameters: {
+            query?: {
+                /** @description Workspace id (adds the project layer) */
+                workspace?: string | null;
+                force?: boolean;
+                expected_revision?: string | null;
+            };
+            header?: never;
+            path: {
+                layer: "user" | "workspace";
+                name: string;
+            };
             cookie?: never;
         };
         requestBody?: never;

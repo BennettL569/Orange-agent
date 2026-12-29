@@ -44,3 +44,13 @@ export function pointPdfProblem(files: readonly { name: string; size: number }[]
   }
   return null;
 }
+
+/** Offer `text` as a download named `name`. */
+export function downloadText(name: string, text: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/yaml' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
+}

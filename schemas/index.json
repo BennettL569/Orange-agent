@@ -470,6 +470,13 @@
       "event_type": "point.venue_assessed"
     },
     {
+      "path": "events/point.verdicts_outdated.schema.json",
+      "title": "Orange event point.verdicts_outdated",
+      "model": "orange_core.points.event_payloads.PointVerdictsOutdatedData",
+      "version": "envelope v1",
+      "event_type": "point.verdicts_outdated"
+    },
+    {
       "path": "events/question.answered.schema.json",
       "title": "Orange event question.answered",
       "model": "orange_core.questions.event_payloads.QuestionAnsweredData",
@@ -587,6 +594,13 @@
       "model": "orange_core.venues.event_payloads.VenueImportedData",
       "version": "envelope v1",
       "event_type": "venue.imported"
+    },
+    {
+      "path": "events/venue.profile_changed.schema.json",
+      "title": "Orange event venue.profile_changed",
+      "model": "orange_core.venues.event_payloads.VenueProfileChangedData",
+      "version": "envelope v1",
+      "event_type": "venue.profile_changed"
     },
     {
       "path": "events/venue.targets_changed.schema.json",
@@ -723,7 +737,7 @@
       "path": "venues/profile.schema.json",
       "title": "Orange venue / tier profile (content/kb-venues/**/*.yaml, ~/.orange/venues/*.yaml, <ws>/.orange/venues/*.yaml; YAML: one profile or a list of profiles)",
       "model": "orange_core.venues.schema.VenueProfile",
-      "version": "schema_version 1"
+      "version": "schema_version 2"
     }
   ]
 }

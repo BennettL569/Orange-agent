@@ -9,7 +9,7 @@ import { useT } from '../i18n/useT';
 import { allowedActions, blockedReason, isBackwardStage, WORK_STAGES } from '../lib/points';
 import { useToast } from './Toasts';
 import { Dialog, isStaleConflict, Loading, TONE_CLASSES, useErrorText } from './ui';
-import { useVenueName } from './venueNames';
+import { useOwnMark, useVenueName } from './venueNames';
 
 type ActionPoint = Pick<PointRow, 'id' | 'title' | 'revision' | 'status' | 'pinned' | 'flags'> & {
   primary_target?: string | null;
@@ -366,6 +366,11 @@ export function SelectPointDialog({
   const [confirmed, setConfirmed] = useState(false);
   const [venue, setVenue] = useState('');
   const chosen = venue || defaultTarget;
+  const ownMark = useOwnMark();
+  const ownName = (id: string) => {
+    const profile = venues.data?.profiles.find((p) => p.id === id);
+    return profile ? ownMark(profile) : venueName(id);
+  };
   const confirmId = useId();
   const groupId = useId();
 
@@ -422,12 +427,15 @@ export function SelectPointDialog({
               {targets.map((target) => (
                 <label key={target.id} className="flex items-center gap-2">
                   <input type="radio" name={`primary-${point.id}`} checked={chosen === target.id} onChange={() => setVenue(target.id)} />
-                  <span>{venueName(target.id)}</span>
+                  <span>{ownName(target.id)}</span>
                   <span className="muted text-xs">({label(`venues.priority.${target.priority}`)})</span>
                 </label>
               ))}
             </div>
           )}
+          <Link to={`/w/${encodeURIComponent(ws)}/venues`} className="mt-1 inline-block text-xs">
+            {t('web.venues.manage')}
+          </Link>
         </fieldset>
       </form>
     </Dialog>

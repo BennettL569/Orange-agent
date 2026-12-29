@@ -16,7 +16,7 @@
   "privacy.feature.literature.citation_graph": "已找到文献的引用关系",
   "privacy.feature.literature.reference_checks": "参考文献核查（引用关卡）",
   "privacy.feature.literature.retractions": "撤稿检查",
-  "privacy.feature.venues.facts": "期刊会议信息（出版方、ISSN、开放获取）",
+  "privacy.feature.venues.facts": "期刊会议信息（出版方、ISSN、开放获取）及自建画像的草稿",
   "privacy.feature.venues.ccf_download": "下载 CCF 目录",
   "privacy.feature.venues.doaj_download": "下载 DOAJ 期刊列表",
   "privacy.feature.components.install": "安装可选组件 {id}",

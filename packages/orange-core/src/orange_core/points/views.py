@@ -728,7 +728,7 @@ def _render_venue_md(r: _R, point: ResearchPoint, composites: Mapping[str, float
             continue
         verdict = r(f"points.verdict.{v.level.value}")
         if tid in point.outdated_verdicts:
-            verdict += f" ({r('points.view.outdated')})"
+            verdict += f" ({r(f'points.view.outdated{_why(point, tid)}')})"
         out.append(
             f"| {_cell(tid)}{primary} |{score} {verdict} | {len(v.gaps)} | "
             f"{r(f'points.confidence.{v.confidence.value}')} | ±{_num(v.disagreement)} |"
@@ -738,12 +738,12 @@ def _render_venue_md(r: _R, point: ResearchPoint, composites: Mapping[str, float
         out += [r("points.view.no_verdicts"), ""]
     else:
         out += [r("points.view.no_probability"), ""]
-    from orange_core.venues.record_text import flag_lines, record_lines
+    from orange_core.venues.record_text import flag_lines, profile_line, record_lines
 
     for v in point.venue_fit:
         out += [f"## {_cell(v.target_id)}", ""]
         if v.target_id in point.outdated_verdicts:
-            out += [f"> {r('points.view.verdict_outdated')}", ""]
+            out += [f"> {r(f'points.view.verdict_outdated{_why(point, v.target_id)}')}", ""]
         flags = flag_lines(v, r.locale)
         if flags:
             out += [f"> {_cell(line)}" for line in flags] + [""]
@@ -755,7 +755,10 @@ def _render_venue_md(r: _R, point: ResearchPoint, composites: Mapping[str, float
                 r("points.view.field_line", label=r("points.view.label.rationale"), value=_cell(v.rationale)),
                 "",
             ]
-        if v.profile_version:
+        own_line = profile_line(v, r.locale)
+        if own_line:
+            out += [f"_{_cell(own_line)}_", ""]
+        elif v.profile_version:
             line = r(
                 "points.view.plain_line",
                 label=r("points.view.label.profile_version"),
@@ -764,6 +767,11 @@ def _render_venue_md(r: _R, point: ResearchPoint, composites: Mapping[str, float
             out += [f"_{_cell(line)}_", ""]
         out += record_lines(v, r.locale, escape=_cell)
     return "\n".join(out).rstrip() + "\n"
+
+
+def _why(point: ResearchPoint, target: str) -> str:
+    """Suffix of the "outdated" message keys for why the target's verdict is outdated."""
+    return "_profile" if point.outdated_reasons.get(target) == "profile_changed" else ""
 
 
 def render_views(

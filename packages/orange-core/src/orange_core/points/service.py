@@ -925,6 +925,7 @@ class PointService:
                 "cost_usd",
                 "experiment_evidence",
                 "outdated_verdicts",
+                "outdated_reasons",
             },
         )
 
@@ -1592,6 +1593,33 @@ class PointService:
                     )
             self._commit(events)
         return sorted({e.subject for e in events if e.subject})
+
+    def outdate_profile_verdicts(
+        self, registry: Any, pids: Iterable[str] | None = None, *, actor: Actor | None = None
+    ) -> builtins.list[str]:
+        """Mark the verdicts that no longer match the profile their target resolves to in ``registry``
+        (:func:`~orange_core.points.staleness.profile_outdated`): ``point.verdicts_outdated`` with the
+        reason ``profile_changed``, one event per point. The point is not flagged ``stale`` (its
+        literature and scores did not change). Returns the ids of the points marked."""
+        from orange_core.points.staleness import profile_outdated
+
+        actor = actor or Actor.system("venues")
+        with self.ws.transaction():
+            events: builtins.list[NewEvent] = []
+            for pid in sorted(self._state.points if pids is None else pids):
+                point = self._state.points.get(pid)
+                if point is None:
+                    continue
+                targets = [
+                    v.target_id
+                    for v in point.venue_fit
+                    if v.target_id not in point.outdated_verdicts and profile_outdated(v, registry)
+                ]
+                if targets:
+                    data = {"targets": targets, "reason": "profile_changed"}
+                    events.append(self._event(ev.VERDICTS_OUTDATED, pid, actor, data))
+            self._commit(events)
+        return [str(e.subject) for e in events]
 
     def review_score(
         self,

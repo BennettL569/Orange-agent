@@ -2,6 +2,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 import { useIntl } from 'react-intl';
 import { ACTIVE_JOB_STATES } from '@orange/sdk';
 import type {
+  ProfileLayer,
   EvidenceRequest,
   AcceptReviewRequest,
   AddPointRequest,
@@ -216,6 +217,29 @@ export const useVenues = (ws: WorkspaceId) => {
   const client = useClient();
   const { locale } = useIntl();
   return useQuery({ queryKey: qk.venues(ws, locale), queryFn: () => client.getVenues(ws, locale), staleTime: 5 * 60_000 });
+};
+
+/** One venue / tier profile with its sources, revision and uses. */
+export const useVenueProfile = (ws: WorkspaceId, id: string | null, layer?: ProfileLayer) => {
+  const client = useClient();
+  const { locale } = useIntl();
+  return useQuery({
+    queryKey: [...qk.venues(ws), 'profile', id, layer ?? '', locale] as const,
+    queryFn: () => client.getVenueProfile(id!, { workspace: ws, layer, locale }),
+    enabled: id !== null,
+    refetchOnWindowFocus: false,
+  });
+};
+
+/** After a profile file changed: the lists, and the verdicts that may now be outdated. */
+export const useProfilesChanged = (ws: WorkspaceId) => {
+  const qc = useQueryClient();
+  return () =>
+    Promise.all([
+      qc.invalidateQueries({ queryKey: qk.venues(ws) }),
+      qc.invalidateQueries({ queryKey: qk.points(ws) }),
+      qc.invalidateQueries({ queryKey: qk.summary(ws) }),
+    ]);
 };
 
 /** Ranking lists the user imported or downloaded (JCR, CAS, CCF, DOAJ …); labels in the UI language. */

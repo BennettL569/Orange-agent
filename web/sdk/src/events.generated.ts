@@ -500,6 +500,10 @@ export interface VenueVerdict {
   low_confidence_only?: boolean;
   notes?: VerdictNote[];
   record?: JudgmentRecord | null;
+  profile_layer?: 'builtin' | 'user' | 'workspace' | null;
+  profile_digest?: string | null;
+  profile_name?: string | null;
+  unconfirmed_fields?: string[];
   [key: string]: unknown;
 }
 
@@ -1325,6 +1329,16 @@ export interface PointVenueAssessedData {
   [key: string]: unknown;
 }
 
+/** ``data`` of ``point.verdicts_outdated``. */
+export interface PointVerdictsOutdatedData {
+  /** Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``. */
+  conclusion?: CardConclusion | null;
+  /** Targets whose stored verdict no longer matches its target. */
+  targets: string[];
+  reason?: string;
+  [key: string]: unknown;
+}
+
 /** ``data`` of ``question.answered``. */
 export interface QuestionAnsweredData {
   answer: string;
@@ -1546,6 +1560,19 @@ export interface VenueImportedData {
   [key: string]: unknown;
 }
 
+/** ``data`` of ``venue.profile_changed`` (one of the user's own profiles was written or deleted). */
+export interface VenueProfileChangedData {
+  layer: 'user' | 'workspace';
+  action: 'created' | 'updated' | 'imported' | 'deleted';
+  profile_version?: string | null;
+  previous_version?: string | null;
+  /** Content digest of the saved profile (16 hex). */
+  digest?: string | null;
+  /** File name inside the layer's folder. */
+  file?: string;
+  [key: string]: unknown;
+}
+
 /** ``data`` of ``venue.targets_changed``. */
 export interface VenueTargetsChangedData {
   targets?: VenueTargetData[];
@@ -1686,6 +1713,7 @@ export interface EventDataByType {
   'point.unpinned': PointUnpinnedData;
   'point.updated': PointUpdatedData;
   'point.venue_assessed': PointVenueAssessedData;
+  'point.verdicts_outdated': PointVerdictsOutdatedData;
   'question.answered': QuestionAnsweredData;
   'question.cancelled': QuestionCancelledData;
   'question.created': QuestionCreatedData;
@@ -1703,6 +1731,7 @@ export interface EventDataByType {
   'run.imported': RunImportedData;
   'run.marked': RunMarkedData;
   'venue.imported': VenueImportedData;
+  'venue.profile_changed': VenueProfileChangedData;
   'venue.targets_changed': VenueTargetsChangedData;
   'workspace.imported': WorkspaceImportedData;
   'workspace.initialized': WorkspaceInitializedData;
@@ -1774,6 +1803,7 @@ export const EVENT_TYPES = [
   'point.unpinned',
   'point.updated',
   'point.venue_assessed',
+  'point.verdicts_outdated',
   'question.answered',
   'question.cancelled',
   'question.created',
@@ -1791,6 +1821,7 @@ export const EVENT_TYPES = [
   'run.imported',
   'run.marked',
   'venue.imported',
+  'venue.profile_changed',
   'venue.targets_changed',
   'workspace.imported',
   'workspace.initialized',
