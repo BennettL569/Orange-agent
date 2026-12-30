@@ -1104,6 +1104,42 @@ def test_out_around_a_project_is_refused_and_the_lock_file_stays(
     assert main(args) == 0 and lock.stat().st_ino == inode
 
 
+def test_out_inside_a_project_is_refused_whatever_the_case(tmp_path: Path) -> None:
+    source = tmp_path / "proj"
+    pid = _project(source)
+    if not (tmp_path / "PROJ").exists():
+        pytest.skip("this volume tells upper and lower case apart")
+    before = _snapshot(source)
+    for out in (tmp_path / "PROJ" / "x", tmp_path / "Proj"):
+        assert main(["--demo", "--project", str(source), pid, "--out", str(out)]) == 2
+    assert _snapshot(source) == before and not (source / "x").exists()
+
+
+@pytest.mark.parametrize("length", [0, 18000])
+def test_printed_worst_case_includes_briefing_skills_and_full_checks(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], length: int
+) -> None:
+    source = tmp_path / "source"
+    pid = _project(source)
+    (source / "ORANGE.md").write_text("Notes on the project. " * (length // 22), encoding="utf-8")
+    out = tmp_path / "out"
+    assert main(["--demo", "--project", str(source), pid, "--out", str(out)]) == 0
+    printed = float(capsys.readouterr().out.split("worst case of one call: ")[1].split(" CNY")[0])
+    rows = [json.loads(line) for line in (out / "ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert rows and printed + 1e-4 >= max(row["worst_case_cny"] for row in rows)
+
+
+def test_searches_missing_from_the_cache_are_one_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    source = tmp_path / "source"
+    pid = _project(source)
+    assert main(["--demo", "--project", str(source), pid, "--out", str(tmp_path / "out")]) == 0
+    lines = [line for line in capsys.readouterr().err.splitlines() if "search cache" in line]
+    assert len(lines) == 1 and lines[0].startswith(f"p1:{pid}: ")
+    assert "offline_miss" not in caplog.text
+
+
 def test_copies_stay_in_the_private_folder_and_leftovers_are_removed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

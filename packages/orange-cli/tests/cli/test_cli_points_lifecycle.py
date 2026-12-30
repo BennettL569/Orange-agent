@@ -264,12 +264,13 @@ def test_revised_unchecked_point_promises_nothing(server: FakeServer, lang: str)
         dict(id="D1", state="todo", severity="fatal", kind="other", statement="Old fault", raised_by=["a"],
              check=dict(family="b", model="b:1", verdict="repairable", reasoning="Fixable", repair="Do it")),
     ]}
-    point = dict(status="verified", evidence_type="reasoning", reasoning_check=check, open_fixes=1, revision_pending=True)
+    point = dict(status="verified", evidence_type="reasoning", reasoning_check=check, open_fixes=1, check_outdated=True)
     _point(server, **point)
     out = run_cli(["point", "show", "6", "--lang", lang], env={"COLUMNS": "200"}).output
     promise = t("points.status_label.verified_reasoning_checked", lang, n=1)
     unchecked = t("points.status_label.verified_revision_unchecked", lang)
-    assert unchecked in out and t("points.review.revision_unchecked", lang) in out and promise not in out
+    again = f"{t('points.review.outdated', lang)} {t('points.review.outdated_verify', lang)}"
+    assert unchecked in out and again in out and promise not in out
     assert t("points.review.disputed_repairable", lang) in out and t("points.review.disputed", lang) not in out
     server.json("GET", server.wpath("/points"), {"items": [{**POINT, **point}]})
     listing = run_cli(["point", "list", "--lang", lang], env={"COLUMNS": "200"}).output
@@ -277,10 +278,14 @@ def test_revised_unchecked_point_promises_nothing(server: FakeServer, lang: str)
 
     _point(server, **{**point, "status": "inconclusive", "reasoning_check": {**check, "outcome": "undecided"}})
     out = run_cli(["point", "show", "6", "--lang", lang], env={"COLUMNS": "200"}).output
-    assert t("points.review.revision_unchecked", lang) in out and t("points.review.outcome.undecided", lang) in out
-    _point(server, **{**point, "status": "verifying"})
+    assert again in out and t("points.review.outcome.undecided", lang) in out
+    for status in ("verifying", "selected"):
+        _point(server, **{**point, "status": status})
+        out = run_cli(["point", "show", "6", "--lang", lang], env={"COLUMNS": "200"}).output
+        assert t("points.review.outdated", lang) in out and again not in out and promise not in out
+    _point(server, **{**point, "status": "queued", "check_outdated": False})
     out = run_cli(["point", "show", "6", "--lang", lang], env={"COLUMNS": "200"}).output
-    assert t("points.review.revision_unchecked", lang) not in out
+    assert t("points.review.waiting", lang) in out and t("points.review.outdated", lang) not in out
 
 
 @pytest.mark.parametrize("lang", LOCALES)

@@ -2,7 +2,6 @@ import { useState } from 'react';
 import {
   isApiError,
   type DefectCheck,
-  type PointStatus,
   type ReasoningCheck,
   type ReasoningReview,
   type ResearchPoint,
@@ -12,10 +11,8 @@ import {
 import { useMarkFix } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { useT, type Translator } from '../i18n/useT';
+import { REVERIFIABLE, reviewNotes } from '../lib/points';
 import { Badge, Section, TONE_CLASSES } from './ui';
-
-/** Concluded statuses from which a point can be verified again. */
-const REVERIFIABLE: readonly PointStatus[] = ['verified', 'below_bar', 'rejected', 'inconclusive'];
 
 function codeText(code: string, prefix: string, tryT: Translator['tryT']): string {
   return tryT(`${prefix}.${code}`) ?? code;
@@ -212,7 +209,8 @@ export function PointReview({ ws, point }: { ws: WorkspaceId; point: ResearchPoi
   const openFixes = point.open_fixes ?? check?.defects.filter((d) => d.state === 'todo' && !d.done).length ?? 0;
   // a verification under way makes a new list, so the server refuses ticks until it is done
   const busy = point.status === 'queued' || point.status === 'verifying';
-  const revised = Boolean(point.revision_pending) && point.evidence_type !== 'experiment' && !busy;
+  const outdated = Boolean(point.check_outdated);
+  const notes = reviewNotes(outdated, point.status);
   const mark = (defect: ReviewDefect, done: boolean) => {
     if (readOnly || busy) return;
     setFailure(null);
@@ -238,17 +236,17 @@ export function PointReview({ ws, point }: { ws: WorkspaceId; point: ResearchPoi
       {check ? (
         <div className="grid gap-4">
           <div>
-            {revised && point.status !== 'verified' && (
-              <p className="mb-1 text-sm" data-testid="review-revised">
-                {t('points.review.revision_unchecked')}
+            {notes.length > 0 && (
+              <p className="mb-1 text-sm" data-testid="review-note">
+                {notes.map((key) => t(key)).join(' ')}
               </p>
             )}
-            <p className="text-sm font-medium" data-testid="review-outcome">
-              {/* "no fatal flaw" was said of the text before the revision */}
-              {revised && point.status === 'verified'
-                ? t('points.review.revision_unchecked')
-                : (tryT(`points.review.outcome.${check.outcome}`, { n: openFixes }) ?? check.outcome)}
-            </p>
+            {/* "no fatal flaw" was said of the text before the change */}
+            {!(outdated && check.outcome === 'passed') && (
+              <p className="text-sm font-medium" data-testid="review-outcome">
+                {tryT(`points.review.outcome.${check.outcome}`, { n: openFixes }) ?? check.outcome}
+              </p>
+            )}
             <p className="muted mt-1 text-xs">{t('points.review.limit')}</p>
           </div>
           <ReviewDefectList

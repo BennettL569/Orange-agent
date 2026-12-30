@@ -16,7 +16,7 @@ Since the crash drill (`docs/dev/M0-CRASH-DRILL.md`) an execution that never ret
 
 **Reasoning checks.** Under `defects-1`, each reviewer family with fatal claims requiring a second
 opinion adds one `judge.defect_check` call (role `judge`, stage `verify`, charged to the point).
-One call covers up to five claims. A pass adds 0–2 calls at `quick` or `standard` depth and 0–3
+One call covers up to eight claims. A pass adds 0–2 calls at `quick` or `standard` depth and 0–3
 at `deep`, on top of the reviewer calls. A fresh pass after revision has the same bounds.
 These are call limits. The additional token usage and cost have not been measured.
 

@@ -19,9 +19,18 @@ from orange_core.explore.testing import (
 )
 from orange_core.jobs import Control
 from orange_core.literature.testing import FakeLiteratureService
-from orange_core.points import InvalidTransition, PointStatus, allowed_actions, open_fixes, revision_unchecked
+from orange_core.points import (
+    InvalidTransition,
+    PointStatus,
+    allowed_actions,
+    check_outdated,
+    open_fixes,
+    revision_unchecked,
+)
+from orange_core.points.views import status_text
 from orange_core.runtime_api import AgentCall, CallAttribution, ModelRef, RuntimeFailure
 from orange_core.testing import FakeRuntime
+from pydantic import ValidationError
 
 from .test_revise_point import _agent_point, _scripted_revision, _setup
 
@@ -29,11 +38,14 @@ PROOF = "Identical inputs produce the same result in both arms, so the gap is ze
 REASON = "Recomputing the difference gives zero on the proposed example."
 REPAIR = "Evaluate on distinct samples under the original protocol."
 FIX = {
+    "severity": "fixable",
     "kind": "threshold",
     "statement": "Declare the clipping threshold.",
     "repair": "Set it before sampling.",
 }
-OTHER = {"kind": "control", "statement": "No matched arm.", "repair": "Add the matched control."}
+OTHER = {
+    "severity": "fixable", "kind": "control", "statement": "No matched arm.", "repair": "Add the matched control."
+}
 CLAIM = {"severity": "fatal", "kind": "test_cannot_tell", "statement": "No power.", "proof": PROOF}
 
 
@@ -144,11 +156,11 @@ def test_review_outputs_keep_long_lists_clip_text_and_ignore_votes():
             "argument": long,
             "upgrade_experiment": long,
             "literature_chain": [],
-            "counterexamples": [{"case": " "}, {"case": long}],
+            "counterexamples": [{"case": " "}, {"case": long, "effect": "harmless"}],
             "defects": [
                 {"statement": ""},
                 {**CLAIM, "kind": "control", "statement": long, "proof": long, "repair": long, "quote": long},
-                *[{"statement": str(i), "kind": "unknown"} for i in range(12)],
+                *[{"severity": "fixable", "statement": str(i), "kind": "unknown"} for i in range(12)],
             ],
         }
     )
@@ -589,7 +601,7 @@ async def test_cancelled_revision_of_a_verified_point_promises_nothing(workspace
     point = await scenario.run(revise=True)
     assert scenario.result.outcome == "cancelled"
     assert point.status == PointStatus.VERIFIED and point.hypothesis != first.hypothesis
-    assert revision_unchecked(point)
+    assert revision_unchecked(point) and point.conclusion.next_step_key == "points.next_step.verify_again"
     select = {"direction_confirmed": True, "primary_venue": "tier/ccf-c-ai-ml-conf", "actor": Actor.user()}
     with pytest.raises(InvalidTransition) as exc:
         scenario.s.points.transition(point.id, "select", **select)
@@ -599,6 +611,13 @@ async def test_cancelled_revision_of_a_verified_point_promises_nothing(workspace
     scenario.stop = None
     point = await scenario.run()
     assert point.status == PointStatus.VERIFIED and not revision_unchecked(point)
+    assert point.conclusion.next_step_key != "points.next_step.verify_again"
+
+    # a rewrite by the user is not covered by that check either, although the point can be selected
+    point = scenario.s.points.edit(point.id, {"hypothesis": "Something else."}, expected_revision=point.revision)
+    assert check_outdated(point) and scenario.s.points.summary(point).check_outdated
+    assert point.conclusion.next_step_key == "points.next_step.verify_again"
+    assert "No fatal flaw" not in status_text(point, "en") + status_text(scenario.s.points.summary(point), "en")
     assert scenario.s.points.transition(point.id, "select", **select).status == PointStatus.SELECTED
 
 
@@ -649,3 +668,57 @@ def test_demo_review_variation_and_tagged_second_opinions():
                 assert a.repair.startswith(DEMO_TAG)
     assert (True, True, True) in pairs and (False, False, False) in pairs
     assert outcomes["holds"] > outcomes["repairable"] > 0 and outcomes["cannot_tell"] > 0
+
+
+ANSWER = {"literature_chain": [], "argument": "The input assumptions need testing.", "counterexamples": []}
+
+
+def test_an_answer_without_severity_or_effect_is_refused_and_no_proof_vanishes():
+    for row in ({"statement": "No power.", "proof": PROOF}, {**CLAIM, "severity": None}):
+        with pytest.raises(ValidationError):
+            ReasoningDefects.model_validate({**ANSWER, "defects": [row]})
+    with pytest.raises(ValidationError):
+        ReasoningDefects.model_validate({**ANSWER, "defects": [], "counterexamples": [{"case": PROOF}]})
+    schema = ReasoningDefects.model_json_schema()["$defs"]
+    assert "severity" in schema["DefectOut"]["required"] and "effect" in schema["CounterexampleOut"]["required"]
+
+    rows = [
+        {**CLAIM, "statement": " "},
+        {"severity": "fatal", "proof": "x" * 1000},
+        {**FIX, "statement": ""},
+        {"severity": "fatal", "statement": "", "proof": " "},
+        {"statement": ""},
+    ]
+    named = ReasoningDefects.model_validate({**ANSWER, "defects": rows}).defects
+    assert [d.statement for d in named] == [PROOF, "x" * 198 + " …", FIX["repair"]]
+    assert named[0].proof == PROOF
+
+
+async def test_a_proof_without_a_statement_is_still_checked(workspace, monkeypatch):
+    scenario = Scenario(workspace, monkeypatch)
+    scenario.by_model["gpt"] = [{**CLAIM, "statement": ""}]
+    point = await scenario.run()
+    assert point.status == PointStatus.REJECTED and point.reasoning_check.defects[0].statement == PROOF
+
+
+@pytest.mark.parametrize("judged", [False, True])
+async def test_a_failed_second_opinion_does_not_rewrite_the_card(workspace, monkeypatch, judged):
+    scenario = Scenario(workspace, monkeypatch, auto=True)
+    before = scenario.s.points.get(scenario.pid).hypothesis
+    if judged:  # another claim is open because the checker could not tell
+        scenario.by_model["claude"] = [{**CLAIM, "statement": "Circular.", "proof": PROOF.upper()}]
+    respond = scenario.respond
+
+    def broken(call):
+        if call.prompt_ref.startswith("judge.defect_check") and (not judged or PROOF in call.instructions):
+            scenario.calls.append(call)
+            raise RuntimeFailure("provider down")
+        scenario.verdict = "cannot_tell"
+        return respond(call)
+
+    scenario.s.runtime.inner.inner._default = broken
+    point = await scenario.run()
+    assert bool(scenario.prompts("explorer.revise_card")) == judged
+    if not judged:
+        assert point.status == PointStatus.INCONCLUSIVE and point.hypothesis == before
+        assert [d.check.verdict for d in point.reasoning_check.defects if d.check] == ["failed"]

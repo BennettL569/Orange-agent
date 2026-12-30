@@ -52,11 +52,11 @@ from orange_core.points.model import (
     ResearchPoint,
     ReviewDefect,
     ValidationKind,
+    check_outdated,
     dispute_key,
     earlier_review_rule,
     open_fixes,
-    revision_pending,
-    revision_unchecked,
+    review_notes,
 )
 from orange_core.points.scoring import is_legacy
 from orange_core.points.states import PointStatus
@@ -232,11 +232,11 @@ class _R:
         if point.status is PointStatus.VERIFIED and point.evidence_type is not None:
             if isinstance(point, ResearchPoint):
                 check = point.reasoning_check
-                fixes, revised = len(open_fixes(check)) if check else None, revision_pending(point)
+                fixes, outdated = len(open_fixes(check)) if check else None, check_outdated(point)
             else:
-                fixes, revised = point.open_fixes, point.revision_pending
+                fixes, outdated = point.open_fixes, point.check_outdated
             if point.evidence_type is EvidenceType.REASONING:
-                if revised:
+                if outdated:
                     return self("points.status_label.verified_revision_unchecked")
                 if fixes is not None:
                     return self("points.status_label.verified_reasoning_checked", n=fixes)
@@ -544,11 +544,10 @@ def review_lines(r: _R | str, point: ResearchPoint, *, level: int = 2) -> list[s
         r = _R(r)
     heading = "#" * level
     out = [f"{heading} {r('points.review.heading')}", ""]
-    waiting = point.status in (PointStatus.QUEUED, PointStatus.VERIFYING)
-    revised = revision_unchecked(point) and not waiting
-    if revised:
-        out += [r("points.review.revision_unchecked"), ""]
-    if not (revised and point.status is PointStatus.VERIFIED):  # "no fatal flaw" was said of the earlier text
+    outdated = check_outdated(point)
+    if notes := review_notes(outdated, point.status):
+        out += [" ".join(r(key) for key in notes), ""]
+    if not (outdated and check.outcome == "passed"):  # "no fatal flaw" was said of the earlier text
         out += [r(f"points.review.outcome.{check.outcome}", n=len(open_fixes(check))), ""]
     out += [r("points.review.limit"), ""]
     heading += "#"

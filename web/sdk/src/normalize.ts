@@ -81,6 +81,8 @@ export interface PointRow {
   needs_human_review: boolean;
   /** Latest card revision waits for its verification (from the server). */
   revision_pending: boolean;
+  /** The card's text was changed after its last check, by a revision or by the user (from the server). */
+  check_outdated: boolean;
   flags: PointFlags;
   cost_usd: number;
   pinned: boolean;
@@ -149,6 +151,7 @@ export function toPointRow(input: unknown): PointRow {
     passes_gates: typeof raw.passes_gates === 'boolean' ? raw.passes_gates : null,
     needs_human_review: bool(raw.needs_human_review) || anyNeedsReview(raw.scores),
     revision_pending: bool(raw.revision_pending),
+    check_outdated: bool(raw.check_outdated),
     flags: normalizeFlags(raw),
     cost_usd: num(raw.cost_usd) ?? 0,
     pinned: bool(raw.pinned),
@@ -427,6 +430,7 @@ export function normalizePoint(input: unknown): ResearchPoint {
     revisions: normalizeRevisions(raw.revisions),
     can_revise: bool(raw.can_revise),
     revision_pending: bool(raw.revision_pending),
+    check_outdated: bool(raw.check_outdated),
     experiment_evidence: normalizeEvidence(raw.experiment_evidence),
   };
 }

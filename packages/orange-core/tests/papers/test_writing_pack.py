@@ -319,6 +319,24 @@ def test_reasoning_check_in_writing_pack(workspace: Workspace, project: dict[str
     assert t("points.status_label.verified_reasoning_checked", locale, n=0) in done["README.md"].decode()
 
 
+@pytest.mark.parametrize("change", ["revision", "edit"])
+def test_card_changed_after_its_check_is_not_packed_as_verified(
+    workspace: Workspace, project: dict[str, Any], change: str
+) -> None:
+    svc = PointService(workspace)
+    point = svc.get(project["verified"].id)
+    if change == "edit":
+        svc.edit(point.id, {"hypothesis": "A different claim."}, expected_revision=point.revision)
+    else:
+        svc.update_fields(point.id, {"revisions": [dict(ts=T0.isoformat())]})
+    pack = build_writing_pack(workspace, [point.id], now=T0)
+    assert "point_changed_unchecked" in [w.code for w in pack.manifest.warnings]
+    assert pack.manifest.points[0].verified is False
+    readme = files_of(pack)["README.md"].decode()
+    assert f"{t('points.status_label.verified_revision_unchecked', 'en')} ⚠" in readme
+    assert t("papers.warning.point_changed_unchecked", "en", point_id=point.id) in readme
+
+
 def test_critique_and_ideation_models_include_checkers(workspace: Workspace) -> None:
     svc = PointService(workspace)
     pid = svc.create_candidate(title="Test", provenance={"models": ["author:1"]}).id
@@ -652,6 +670,7 @@ def test_export_date_only_changes_outdated_venue_data(workspace: Workspace, proj
 def test_every_warning_is_localized() -> None:
     codes = (
         "point_not_verified",
+        "point_changed_unchecked",
         "point_stale",
         "point_needs_input",
         "no_venue",

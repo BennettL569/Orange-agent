@@ -1063,10 +1063,14 @@ orange point restore P0009
   these points without editing them if the card says “Checked under the earlier rule”. That rule
   required every reviewer to answer yes. Those points keep their original verdict and label, including
   “Verified (reasoning)”, until you request a new check. Orange does not recheck them automatically.
+  If you change the problem, hypothesis, method or validation plan of a point verified by reasoning, it is
+  marked “Card changed, not checked again yet”: the last check says nothing about the new text. You can still
+  select it, but a writing package lists it with ⚠.
 - **Automatic revision.** At `standard` or `deep` depth (when `points.revise_after_review = true`,
   the default), if an agent-proposed point passes the hard gates (novelty not refuted, N ≥ 2, F ≥ 2, no
   ethics block) and has no valid recorded experiment evidence, a confirmed or unsettled fatal flaw
-  triggers one revision. A list of fixes alone never triggers it.
+  triggers one revision. A list of fixes alone never triggers it, and neither does a claim that is
+  unsettled only because the call for the second opinion failed; verify such a point again.
   Orange revises the card once from the blinded reviewer objections (`explorer.revise_card`) and verifies
   the revised card from scratch (new literature lookup, fresh judge panel scores, fresh blinded reasoning
   reviews). Points you added, and cards whose text you edited, are never rewritten on their own. Each revision's earlier fields, objections and responses
@@ -1079,7 +1083,7 @@ orange point restore P0009
   It uses your earlier edits as the starting point. If you edit the card during review or revision,
   Orange skips the rewrite and records why. If an explicit revision fails or the explorer gives up,
   the previous verdict and reasons stand. If you cancel after the card was rewritten but before it was
-  checked, the new text stays and is marked “Revised card, not checked yet”. You cannot select such a
+  checked, the new text stays and is marked “Card changed, not checked again yet”. You cannot select such a
   point until you verify it again. Resuming a verification job skips points it already finished,
   even if their verdict was inconclusive.
 - Agent points that fail a gate are archived as negative memory with the reason, so they are never

@@ -53,7 +53,8 @@ class PackPoint(_Model):
     status: str
     evidence_type: str | None = None
     verified: bool
-    """The point passed verification (status verified, selected, in progress or completed)."""
+    """The point passed verification (status verified, selected, in progress or completed) and, when it was
+    checked by reasoning and is still ``verified``, its card was not changed since."""
     dir: str
     """Folder of the point in the package (``points/P0007``)."""
 
@@ -125,7 +126,7 @@ class PackRuns(_Model):
 
 class PackWarning(_Model):
     code: str
-    """``point_not_verified``, ``point_stale``, ``point_needs_input``, ``no_venue``,
+    """``point_not_verified``, ``point_changed_unchecked``, ``point_stale``, ``point_needs_input``, ``no_venue``,
     ``venue_data_outdated``, ``no_references``, ``reference_retraction_unknown``,
     ``reference_concern``, ``run_provenance_partial``, ``run_json_unreadable`` (``run.json`` left
     out: missing, a link, not a regular file, outside the workspace or not a valid run record;

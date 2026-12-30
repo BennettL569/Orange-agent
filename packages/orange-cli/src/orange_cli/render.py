@@ -12,7 +12,7 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from orange_core.points.model import REVERIFIABLE, dispute_key
+from orange_core.points.model import REVERIFIABLE, dispute_key, review_notes
 from orange_core.venues.record_text import own_profile_line
 from rich.console import Group, RenderableType
 from rich.panel import Panel
@@ -145,7 +145,7 @@ def status_label(status: Any) -> str:
 def point_status(point: Mapping[str, Any], *, short: bool = False) -> str:
     """Status in words; ``short`` is for lists, which show the number of open items as a flag."""
     if point.get("status") == "verified" and point.get("evidence_type") != "experiment":
-        if point.get("revision_pending"):
+        if point.get("check_outdated"):
             return msg("points.status_label.verified_revision_unchecked")
         if isinstance(point.get("reasoning_check"), Mapping) or num(point.get("open_fixes")) is not None:
             if short:
@@ -699,10 +699,10 @@ def _review_block(point: Mapping[str, Any]) -> list[Text]:
         return [Text(""), Text(line)]
     outcome = s(check.get("outcome"))
     parts = [Text(""), Text(msg("points.review.heading"), style="bold underline")]
-    revised = bool(point.get("revision_pending")) and point.get("evidence_type") != "experiment"
-    if revised and status not in ("queued", "verifying"):
-        parts.append(Text(msg("points.review.revision_unchecked"), style="yellow"))
-    if not (revised and status == "verified"):  # "no fatal flaw" was said of the earlier text
+    outdated = bool(point.get("check_outdated"))
+    if notes := review_notes(outdated, s(status)):
+        parts.append(Text(" ".join(msg(key) for key in notes), style="yellow"))
+    if not (outdated and outcome == "passed"):  # "no fatal flaw" was said of the earlier text
         parts.append(Text(label(f"points.review.outcome.{outcome}", outcome, n=_open_fixes(point))))
     parts.append(Text(msg("points.review.limit"), style="dim"))
     defects = [d for d in _items(check.get("defects")) if isinstance(d, Mapping)]

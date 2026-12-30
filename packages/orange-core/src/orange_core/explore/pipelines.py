@@ -3914,6 +3914,14 @@ def _verification_finding(
     return _finding(outcome.value, point_id=pid, pid=pid, title=title, reasons=", ".join(reasons))
 
 
+def _objection_judged(check: Mapping[str, Any] | None) -> bool:
+    """Whether an open claim is more than a second opinion that failed for technical reasons: a card is
+    not rewritten because of an outage. Without a check (earlier rule) the reviewers judged themselves."""
+    return check is None or any(
+        d["state"] != "todo" and (d.get("check") or {}).get("verdict") != "failed" for d in check["defects"]
+    )
+
+
 async def _verify_body(
     run: _Run,
     pid: str,
@@ -3971,6 +3979,7 @@ async def _verify_body(
             and not pass1["passes"]
             and pass1["ev_snap"] is None
             and any(not r["passed"] for r in pass1["reviews"])
+            and _objection_judged(pass1["check"])
             and passes_pre_gates(
                 {Dimension(k): v for k, v in pass1["scores_now"].items()},
                 refuted=pass1["screen"]["refuted_by"] is not None,

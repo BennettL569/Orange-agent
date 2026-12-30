@@ -9,6 +9,7 @@
   "papers.basis.config": "setting",
   "papers.basis.user_note": "your note",
   "papers.warning.point_not_verified": "{point_id} has not passed verification (status: {detail}). Do not present its claims as verified.",
+  "papers.warning.point_changed_unchecked": "{point_id} was changed after its last check. The check does not cover the present text, so do not present its claims as verified.",
   "papers.warning.point_stale": "{point_id} is marked for re-checking: the direction, the targets or the literature changed since it was assessed.",
   "papers.warning.point_needs_input": "{point_id} waits for your answer to a blocking question.",
   "papers.warning.no_venue": "No target venue: the package has no venue requirements. Pass --venue or set a primary target.",

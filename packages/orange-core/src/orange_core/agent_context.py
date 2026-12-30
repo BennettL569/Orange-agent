@@ -92,8 +92,9 @@ class AgentContextRuntime:
                         tools.append(tool)
         return "\n\n".join(sections), tools, metadata
 
-    async def run(self, call: AgentCall[T]) -> AgentResult[T]:
-        extra, tools, metadata = await asyncio.to_thread(self._context, call)
+    def prepare(self, call: AgentCall[T]) -> tuple[AgentCall[T], dict[str, Any]]:
+        """The call as it is sent, and what was added to it (also used to estimate a call's cost)."""
+        extra, tools, metadata = self._context(call)
         if extra:
             call = call.model_copy(
                 update={
@@ -102,9 +103,13 @@ class AgentContextRuntime:
                     "metadata": {**call.metadata, **metadata},
                 }
             )
+            if tools:
+                metadata = {**metadata, "added_tools": sorted(t.name for t in tools)}
+        return call, metadata
+
+    async def run(self, call: AgentCall[T]) -> AgentResult[T]:
+        call, metadata = await asyncio.to_thread(self.prepare, call)
         result = await self.inner.run(call)
-        if extra and tools:
-            metadata = {**metadata, "added_tools": sorted(t.name for t in tools)}
         if metadata:  # provenance for the ledger (the meter sees the result, not this call)
             result = result.model_copy(update={"metadata": {**result.metadata, **metadata}})
         return result

@@ -218,13 +218,30 @@ def test_reasoning_check_and_earlier_rule(locale: str) -> None:
     assert status_text(revised, locale) == t("points.status_label.verified_revision_unchecked", locale)
     assert not any(promise in text for text in files.values())
     assert t("points.review.outcome.passed", locale, n=1) not in files["evidence.md"]
-    assert t("points.review.revision_unchecked", locale) in files["evidence.md"]
-    rejected = revised.model_copy(update={"status": PointStatus.REJECTED})
+    again = f"{t('points.review.outdated', locale)} {t('points.review.outdated_verify', locale)}"
+    assert again in files["evidence.md"]
+    failed = revised.reasoning_check.model_copy(update={"outcome": "failed"})
+    rejected = revised.model_copy(update={"status": PointStatus.REJECTED, "reasoning_check": failed})
     evidence = render_views(rejected, locale)["evidence.md"]
-    assert t("points.review.revision_unchecked", locale) in evidence
-    assert t("points.review.outcome.passed", locale, n=1) in evidence
-    waiting = revised.model_copy(update={"status": PointStatus.QUEUED})
-    assert t("points.review.revision_unchecked", locale) not in render_views(waiting, locale)["evidence.md"]
+    assert again in evidence and t("points.review.outcome.failed", locale) in evidence
+    # queued again, for example paused by the budget between the revision and its check
+    waiting = rejected.model_copy(update={"status": PointStatus.QUEUED})
+    evidence = render_views(waiting, locale)["evidence.md"]
+    assert t("points.review.outdated", locale) in evidence and again not in evidence
+    waiting.revisions = []
+    assert t("points.review.waiting", locale) in render_views(waiting, locale)["evidence.md"]
+
+    # the same for an edit by the user, also when the point is already selected
+    edited = point.model_copy(deep=True)
+    edited.flags.stale, edited.flags.stale_reasons = True, ["edited_after_verification"]
+    files = render_views(edited, locale)
+    assert status_text(edited, locale) == t("points.status_label.verified_revision_unchecked", locale)
+    assert not any(promise in text for text in files.values()) and again in files["evidence.md"]
+    edited.status = PointStatus.SELECTED
+    evidence = render_views(edited, locale)["evidence.md"]
+    assert t("points.review.outdated", locale) in evidence and again not in evidence and promise not in evidence
+    edited.flags.stale_reasons = ["new_literature"]
+    assert promise in render_views(edited, locale)["evidence.md"]
     point.evidence_type = EvidenceType.EXPERIMENT
     assert t("points.status_label.verified_experiment", locale) in render_views(point, locale)["point.md"]
 

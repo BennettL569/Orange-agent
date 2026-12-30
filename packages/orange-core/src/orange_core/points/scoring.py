@@ -24,6 +24,7 @@ from typing import Literal
 
 from orange_core.errors import ValidationFailed
 from orange_core.points.model import (
+    REVERIFIABLE,
     CardConclusion,
     DimensionScore,
     ExperimentEvidence,
@@ -31,6 +32,7 @@ from orange_core.points.model import (
     ReasoningCheck,
     ReasoningReview,
     ResearchPoint,
+    check_outdated,
 )
 from orange_core.points.states import PointStatus
 from orange_core.shared_types import (
@@ -543,6 +545,9 @@ def build_conclusion(
     next step is ``restore`` — or ``none`` for negative memory and points not recommended — because
     nothing else can be done to an archived point. Rules, first match wins:
 
+    A card checked by reasoning whose text was changed since keeps value and reason but goes back to a
+    verification (``verify_again``) while its status allows one and no experiment evidence is recorded.
+
     1. novelty refuted (refuted_by or N = 0), ethics block, status ``rejected``, N < 2 or F < 2
        → not recommended (next: archive / rethink); within ``rejected``, a refuted experiment
        (E = 0, or valid recorded evidence with E = 0) gives ``evidence_refuted``. Invalid evidence
@@ -573,6 +578,13 @@ def build_conclusion(
     if point.status is PointStatus.ARCHIVED:
         step = "none" if point.negative_memory or result.value is Conclusion.NOT_RECOMMENDED else "restore"
         result = result.model_copy(update={"next_step_key": f"points.next_step.{step}"})
+    elif (
+        point.status in REVERIFIABLE
+        and point.evidence_type is EvidenceType.REASONING
+        and point.experiment_evidence is None
+        and check_outdated(point)
+    ):
+        result = result.model_copy(update={"next_step_key": "points.next_step.verify_again"})
     return result
 
 

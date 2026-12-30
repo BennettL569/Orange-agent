@@ -301,7 +301,6 @@
   "web.point.evidence_hint.reasoning_with_experiment": "Verified by literature evidence and reasoning, cross-checked by at least two model families; the recorded experiment does not count as an experiment verification yet.",
   "web.point.evidence_hint.reasoning_checked": "At least two model families looked for flaws by reasoning and found none that is fatal. The hypothesis itself has not been tested; no experiment yet.",
   "web.point.evidence_hint.reasoning_checked_with_experiment": "At least two model families looked for flaws by reasoning and found none that is fatal. The recorded experiment does not count as an experiment verification yet.",
-  "web.point.evidence_hint.revision_unchecked": "The card was revised after its last check. The result below belongs to the earlier text; verify the point again.",
   "web.point.expand_hint": "Show evidence and judges",
   "web.point.field.claimed_delta": "Claimed contribution",
   "web.point.field.hypothesis": "Falsifiable hypothesis",

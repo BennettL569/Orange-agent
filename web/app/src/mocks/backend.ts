@@ -529,6 +529,10 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     return latest > lastFinish;
   };
 
+  /** Matches core `check_outdated(point)` (orange_core/points/model.py). */
+  const isCheckOutdated = (p: ResearchPoint): boolean =>
+    isRevisionPending(p) || (p.flags.stale_reasons ?? []).includes('edited_after_verification');
+
   const openFixes = (p: ResearchPoint): number | null =>
     p.reasoning_check ? p.reasoning_check.defects.filter((d) => d.state === 'todo' && !d.done).length : null;
   const hasEarlierReviewRule = (p: ResearchPoint): boolean =>
@@ -571,6 +575,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       failed: p.flags.failed,
       stale: p.flags.stale,
       revision_pending: isRevisionPending(p),
+      check_outdated: isCheckOutdated(p),
       negative_memory: false,
       needs_human_review: Object.values(p.scores).some((d) => d?.needs_human_review),
       revision: p.revision,
@@ -613,6 +618,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     earlier_review_rule: hasEarlierReviewRule(p),
     can_revise: canRevise(p),
     revision_pending: isRevisionPending(p),
+    check_outdated: isCheckOutdated(p),
   });
 
   /** UI action → core state-machine action, per status (plan §5.2). */
@@ -2540,8 +2546,13 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       state.packs.push(name);
       const warnings = b.points
         .map((id) => state.points.find((p) => p.id === id)!)
-        .filter((p) => !['verified', 'selected', 'in_progress', 'completed'].includes(p.status))
-        .map((p) => ({ code: 'point_not_verified', point_id: p.id, detail: p.status }));
+        .flatMap((p) => {
+          if (p.status === 'verified' && p.evidence_type === 'reasoning' && isCheckOutdated(p)) {
+            return [{ code: 'point_changed_unchecked', point_id: p.id }];
+          }
+          if (['verified', 'selected', 'in_progress', 'completed'].includes(p.status)) return [];
+          return [{ code: 'point_not_verified', point_id: p.id, detail: p.status }];
+        });
       return json(
         {
           name,

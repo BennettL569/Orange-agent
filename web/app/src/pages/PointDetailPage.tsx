@@ -25,7 +25,8 @@ import {
   NeedsReviewBadge,
   OriginBadge,
   StatusBadge,
-  revisedUnchecked,
+  changedUnchecked,
+  packVerified,
 } from '../components/domain';
 import { PaperStatusBadge } from '../components/domain';
 import { AssessVenuesDialog } from '../components/AssessVenuesDialog';
@@ -36,7 +37,7 @@ import { PointReview, ReviewDefectList } from '../components/PointReview';
 import { CardEditButtons, DraftPanel } from '../components/PointDrafts';
 import { RaiseBudgetDialog } from '../components/RaiseBudgetDialog';
 import { RescoreDialog } from '../components/RescoreDialog';
-import { PACK_VERIFIED_STATUSES, PackResultView } from '../components/WritingPack';
+import { PackResultView } from '../components/WritingPack';
 import { Badge, Dialog, EmptyState, ErrorState, isStaleConflict, Loading, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useVenueName } from '../components/venueNames';
 import { useT, type Translator } from '../i18n/useT';
@@ -77,7 +78,7 @@ export function PointDetailPage() {
       <header className="grid grid-cols-1 gap-3">
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <span className="muted font-mono">{p.id}</span>
-          <StatusBadge status={p.status} checked={p.evidence_type === 'reasoning' && (p.reasoning_check != null || p.open_fixes != null)} revised={revisedUnchecked(p)} />
+          <StatusBadge status={p.status} checked={p.evidence_type === 'reasoning' && (p.reasoning_check != null || p.open_fixes != null)} revised={changedUnchecked(p)} />
           <EvidenceBadge point={p} />
           {p.stage && <Badge tone="accent">{label(`points.stage.${p.stage}`)}</Badge>}
           <OriginBadge origin={p.origin} />
@@ -1007,7 +1008,7 @@ function WritingPack({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }
   const { readOnly, hint } = useReadOnly(ws);
   const [result, setResult] = useState<PackResult | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const verified = PACK_VERIFIED_STATUSES.has(p.status);
+  const verified = packVerified(p);
   const run = () => {
     if (readOnly) return;
     setFailure(null);
@@ -1064,7 +1065,7 @@ function PointPapers({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }
           ))}
         </ul>
       )}
-      {!PACK_VERIFIED_STATUSES.has(p.status) && (
+      {!packVerified(p) && (
         <p className={`mt-2 rounded-md border px-3 py-2 text-xs ${TONE_CLASSES.warning}`}>{t('web.point.papers.unverified')}</p>
       )}
       <button type="button" className="btn btn-sm btn-primary mt-3" onClick={() => setCreating(true)} disabled={readOnly} title={readOnly ? hint : undefined}>

@@ -195,6 +195,14 @@ idempotency keys — no new event payload fields, so older logs continue the sam
   * A revised card that was not checked again (`revision_unchecked`: cancelled after the revision)
     returns to its earlier status with the revision kept. A verified point then loses the "no fatal
     flaw" label and cannot be selected (`revision_pending`) until a verification covers the new text.
+  * `check_outdated(point)` is that case or an edit by the user (stale reason `edited_after_verification`).
+    Every surface then says that the check belongs to an earlier text, leaves out "no fatal flaw", and the
+    conclusion's next step is `verify_again`. After an edit by the user the point can still be selected.
+    A queued or running point with a stored check says that this is the last finished one.
+  * `severity` and `effect` are required in a reviewer's answer, so an answer without them is asked for
+    again. A defect without a statement is named by its proof, repair or quote.
+  * A quote is compared with the title and abstract as shown to the reviewer (`fence`) and without markup,
+    ignoring the kind of dash or quotation mark, spaces and invisible characters.
   * Verify and explore record `review_rule = "defects-1"` in settings. Earlier recordings without
     this key use `judge.reasoning_verify`, its original schema and steps, and the old unanimity rule
     (a split is inconclusive). Earlier verdicts stay in place without a stale flag. The user can
@@ -217,7 +225,8 @@ idempotency keys — no new event payload fields, so older logs continue the sam
   absent in older recordings ⇒ off): when reasoning verification runs at `standard` or `deep` depth
   and the result is failed or undecided for an **agent-proposed** point that passed every hard gate (novelty not
   refuted, `N >= 2`, `F >= 2`, no ethics block) and has no valid recorded experiment evidence, Orange
-  revises the card **once** (`<tag>:revise`, role `explorer`, prompt `explorer.revise_card`, budget
+  revises the card **once** (not when every open claim is open only because its second-opinion call
+  failed: an outage rewrites nothing) (`<tag>:revise`, role `explorer`, prompt `explorer.revise_card`, budget
   stage `verify`, blinded fatal and unsettled claims, open fixes, both reasons and repairs, retrieved works, upgrade
   experiment, project limits). A `give_up`, LLM error, or empty/unchanged (`problem` / `hypothesis` /
   `method`) answer leaves the first verdict standing unchanged. Otherwise `<tag>:revise:apply` stores

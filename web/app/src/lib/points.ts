@@ -40,6 +40,15 @@ type ActionInput = {
 /** Same rule as core `revision_unchecked` (orange_core/points/model.py). */
 const revisionUnchecked = (p: ActionInput): boolean => Boolean(p.revision_pending) && p.evidence_type !== 'experiment';
 
+/** Concluded statuses from which a point can be verified again. */
+export const REVERIFIABLE: readonly PointStatus[] = ['verified', 'below_bar', 'rejected', 'inconclusive'];
+
+/** Which text a stored reasoning check belongs to: same rule as core `review_notes` (orange_core/points/model.py). */
+export function reviewNotes(outdated: boolean, status: PointStatus): string[] {
+  if (outdated) return ['points.review.outdated', ...(REVERIFIABLE.includes(status) ? ['points.review.outdated_verify'] : [])];
+  return status === 'queued' || status === 'verifying' ? ['points.review.waiting'] : [];
+}
+
 /**
  * Why `verify` / `select` cannot run right now although the status allows them (core guards
  * `needs_input` and `paused`, plan §5.2), or `null`. The value is a `points.transition_error.*` reason.

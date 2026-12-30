@@ -890,10 +890,11 @@ revision. A project is only read: its configuration, event state, local prompt/s
 cache are copied to a scratch workspace (`.scratch/` in the output folder) with `external_search=off`,
 and that copy is opened with `register=False` and removed afterward, also after SIGINT and SIGTERM. What
 a killed run leaves there is removed by the next run. The output folder must be neither inside a
-selected project nor around one. The original novelty rationale is not stored on a point, so the
+selected project nor around one, also when the paths differ only in upper and lower case. The original novelty rationale is not stored on a point, so the
 retest uses `n_score` / `refuted_by` from the card; works reconstructed from the cache and closest-work
 entries can differ from the original verification. A point without a usable literature cache is marked
-`works_source: card` and uses its closest works (titles, with abstracts when stored).
+`works_source: card` and uses its closest works (titles, with abstracts when stored). One line per point
+says how many searches the cache does not hold.
 
 ```bash
 # Real project points: print the estimate and stop without --yes; add --yes to make metered calls.
@@ -910,10 +911,10 @@ uv run python evals/retest_review.py --demo --set review-rule --out /private/ora
 
 Routing comes from `ORANGE_HOME/config.toml` plus project routing, or the `[models]` table of
 `--routing FILE.toml`; fallbacks are removed so each answer has one named model and price. `--depth` is
-`standard` (two reviewer families) or `deep` (three). The estimate uses the real prompt lengths and
-**guessed** answer lengths (2500 tokens for a reviewer, 900 for a check): low includes reviewers only,
-high includes a check for every reviewer. The displayed worst case of one call uses two requests, the
-input bound, `--max-output-tokens` (default 8000), catalog prices (for the input the higher of the plain
+`standard` (two reviewer families) or `deep` (three). The estimate uses the real prompt lengths, with
+the project briefing and the skills, and **guessed** answer lengths (2500 tokens for a reviewer, 900 for a check): low includes reviewers only,
+high includes a check for every reviewer. The displayed worst case of one call is the dearest reviewer
+call or full check (eight claims of the greatest length); it uses two requests, the input bound, `--max-output-tokens` (default 8000), catalog prices (for the input the higher of the plain
 and the cache-write price), and the project's USD-to-CNY rate.
 
 The cap is enforced **before every runtime call**, serially across all instances sharing one output

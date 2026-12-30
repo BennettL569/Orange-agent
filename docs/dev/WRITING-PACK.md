@@ -64,7 +64,9 @@ single top folder named after the file.
 * **Points.** 1 to 20 ids (`7`, `p7`, `P0007` are the same point; duplicates are dropped, order is
   kept). An unknown id refuses the whole package (`point.not_found`, 404). A point whose status is not
   verified, selected, in progress or completed is packed with the warning `point_not_verified`; the
-  README marks it with ⚠ and tells the writer to present its claims as open hypotheses. `stale` and
+  README marks it with ⚠ and tells the writer to present its claims as open hypotheses. The same goes for a
+  point verified by reasoning whose card was changed since (`check_outdated`), with the warning
+  `point_changed_unchecked`. `stale` and
   `needs_input` flags add `point_stale` / `point_needs_input`.
 * **Reasoning checks.** When present, `card.json` includes `reasoning_check` with the rule, outcome,
   defects (including second opinions and `done` flags) and counterexamples. A revision can keep its

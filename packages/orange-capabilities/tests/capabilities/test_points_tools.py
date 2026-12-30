@@ -158,7 +158,7 @@ def test_chat_sees_what_the_reasoning_check_covers(ctx: ToolContext, services: T
     assert len(check["items"][0]["statement"]) <= 400 and check["items"][0]["repair"] == "Add one."
 
     points.update_fields(pid, {"revisions": [{"ts": "2026-12-30T00:00:00Z", "seq": 10**6}]})
-    revised = "Revised card, not checked yet"
+    revised = "Card changed, not checked again yet"
     [row] = tools.list_points(ctx)["items"]
     assert row["status_text"] == revised and row["revision_pending"] is True
     card = tools.get_point(ctx, pid)

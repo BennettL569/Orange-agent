@@ -9,6 +9,7 @@
   "papers.basis.config": "设置",
   "papers.basis.user_note": "你的笔记",
   "papers.warning.point_not_verified": "{point_id} 还没有通过验证（状态：{detail}）。不要把它的结论写成已验证。",
+  "papers.warning.point_changed_unchecked": "{point_id} 在上次检查之后改动过，那次检查不包括现在的内容。不要把它的结论写成已验证。",
   "papers.warning.point_stale": "{point_id} 被标记为需要重新检查：评估之后，研究方向、目标期刊或文献有了变化。",
   "papers.warning.point_needs_input": "{point_id} 正在等你回答一个阻塞问题。",
   "papers.warning.no_venue": "没有目标期刊，写作包里不含期刊要求。可以用 --venue 指定，或先设好主目标。",

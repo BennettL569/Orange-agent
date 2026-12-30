@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -22,7 +23,7 @@ import tempfile
 import threading
 import uuid
 import weakref
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -48,6 +49,14 @@ _LEDGER_ASYNC_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[P
 
 def _resolved_path(value: str | Path) -> Path:
     return Path(value).expanduser().resolve()
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    """Whether ``path`` is ``folder`` or lies in it, by file identity: a volume may ignore upper and
+    lower case. The part of ``path`` that does not exist yet cannot be the folder."""
+    if path == folder or folder in path.parents:
+        return True
+    return folder.exists() and any(p.exists() and p.samefile(folder) for p in (path, *path.parents))
 
 
 def _is_real_ledger(path: Path) -> bool:
@@ -194,7 +203,7 @@ def copy_project(src: Path, dst: Path, *, label: str = "project") -> None:
     orange_toml = src / "orange.toml"
     if orange_toml.is_symlink() or not orange_toml.is_file():
         raise RetestUsage(f"{label} is not an Orange project (orange.toml is missing)")
-    if src == dst or src in dst.parents:
+    if _inside(dst, src):
         raise RetestUsage("the scratch copy must be outside the source project")
     try:
         dst.mkdir(parents=True, exist_ok=True)
@@ -623,6 +632,7 @@ class PreparedItem:
     services: Any
     context_digest: dict[str, Any]
     answer_savers: dict[str, Callable[[AgentResult[Any]], None]]
+    cache_misses: int = 0
 
     @property
     def input_digest(self) -> str:
@@ -652,6 +662,24 @@ def _verifiers(panel: Sequence[Mapping[str, Any]], depth: str) -> list[dict[str,
     return unique[:needed]
 
 
+@contextlib.contextmanager
+def _offline_misses() -> Iterator[list[int]]:
+    """Count the searches that are not in the recorded cache instead of logging one line for each."""
+    misses = [0]
+
+    def keep(record: logging.LogRecord) -> bool:
+        missed = isinstance(record.args, tuple) and "literature.offline_miss" in record.args
+        misses[0] += missed
+        return not missed
+
+    logger = logging.getLogger("orange_core.literature.service")
+    logger.addFilter(keep)
+    try:
+        yield misses
+    finally:
+        logger.removeFilter(keep)
+
+
 async def point_inputs(services: Any, pid: str, depth: str, *, label: str = "this project") -> dict[str, Any]:
     from orange_core.explore.pipelines import (
         VERIFY_WORKS,
@@ -670,15 +698,16 @@ async def point_inputs(services: Any, pid: str, depth: str, *, label: str = "thi
     if snapshot is None:
         raise RetestUsage(f"point {pid} does not exist in {label}")
     queries = verify_queries(snapshot, language=services.retrieval_language)
-    literature = await _card_literature(
-        services,
-        queries,
-        VERIFY_WORKS,
-        _lookup_card(snapshot),
-        references=snapshot.get("references", ()),
-        reference_works=_reference_works(snapshot),
-        cited=snapshot.get("cited", ()),
-    )
+    with _offline_misses() as misses:
+        literature = await _card_literature(
+            services,
+            queries,
+            VERIFY_WORKS,
+            _lookup_card(snapshot),
+            references=snapshot.get("references", ()),
+            reference_works=_reference_works(snapshot),
+            cited=snapshot.get("cited", ()),
+        )
     cache_usable = bool(literature.get("works"))
     works = list(literature.get("works") or []) if cache_usable else []
     by_key = {work["key"]: work for work in works}
@@ -702,6 +731,7 @@ async def point_inputs(services: Any, pid: str, depth: str, *, label: str = "thi
     return {
         "inputs": inputs,
         "works_source": "cache" if cache_usable else "card",
+        "cache_misses": misses[0],
         "author_families": _families(services, snapshot.get("models", [])),
         "old_verdict": snapshot["status"],
         "lang": services.agent_language,
@@ -983,7 +1013,8 @@ def _estimate_call(item: PreparedItem, prompt_id: str, output_type: Any, claims:
         variables["claims"] = claims
         output_type = DefectChecks
     call = ReviewCall("estimate", prompt_id, variables, output_type, item.services.judge_panel()[0].ref)
-    return _make_agent_call(item.services, call, item, "review-retest:estimate")
+    agent_call = _make_agent_call(item.services, call, item, "review-retest:estimate")
+    return item.services.inner_runtime.prepare(agent_call)[0]  # with the project briefing and the skills
 
 
 def _price_guess(item: PreparedItem, call: AgentCall[Any], output_tokens: int) -> float:
@@ -1000,20 +1031,22 @@ def _price_guess(item: PreparedItem, call: AgentCall[Any], output_tokens: int) -
 
 
 def estimate_items(items: Sequence[PreparedItem], depth: str, max_output_tokens: int) -> dict[str, float]:
+    from orange_core.explore.schemas import _REVIEW_LIMITS
     from orange_core.points.model import ReviewDefect
-    from orange_core.points.review_rule import claims_text, pick_checker
+    from orange_core.points.review_rule import MAX_CLAIMS_PER_CHECK, claims_text, pick_checker
+
+    def claim(statement: str, proof: str, quote: str = "") -> ReviewDefect:
+        return ReviewDefect(
+            id="", severity="fatal", kind="premise_contradicted", statement=statement, proof=proof, quote=quote,
+            raised_by=[""], state="undecided",
+        )
 
     low = checks = worst = 0.0
     claim_guess = claims_text(
         [
-            ReviewDefect(
-                id="D1",
-                severity="fatal",
-                kind="other",
-                statement="A representative fatal claim whose length is a guess",
-                proof="A representative derivation used only for the estimate. " * 12,
-                raised_by=[""],
-                state="undecided",
+            claim(
+                "A representative fatal claim whose length is a guess",
+                "A representative derivation used only for the estimate. " * 12,
             )
         ]
     )
@@ -1032,6 +1065,12 @@ def estimate_items(items: Sequence[PreparedItem], depth: str, max_output_tokens:
             check = _estimate_call(item, "judge.defect_check", None, claim_guess)
             check = check.model_copy(update={"model": ModelRef.parse(checker["model"])})
             checks += _price_guess(item, check, CHECK_OUTPUT_GUESS)
+            # The largest batch: as many claims as one call takes, each as long as a reviewer can write it.
+            sign = "字" if item.lang.startswith("zh") else "x"
+            longest = claim(*(sign * _REVIEW_LIMITS[f] for f in ("statement", "proof", "quote")))
+            check = _estimate_call(
+                item, "judge.defect_check", None, claims_text([longest] * MAX_CLAIMS_PER_CHECK)
+            ).model_copy(update={"model": check.model})
             worst = max(worst, _worst_case_usd(check, item.services.catalog, max_output_tokens) * rate)
     return {"low_cny": low, "high_cny": low + checks, "worst_call_cny": worst}
 
@@ -1291,6 +1330,7 @@ async def _prepare(
                     expected_kind=None,
                     inputs=data["inputs"],
                     works_source=data["works_source"],
+                    cache_misses=data["cache_misses"],
                     author_families=set(data["author_families"]),
                     services=services,
                     context_digest=_context_digest(services, data["lang"]),
@@ -1361,7 +1401,7 @@ async def _amain(args: argparse.Namespace, redactor: Redactor) -> int:
     out = _resolved_path(args.out)
     for project_index, group in enumerate(args.project or [], start=1):
         source = _resolved_path(group[0])
-        if out == source or source in out.parents or out in source.parents:
+        if _inside(out, source) or _inside(source, out):
             raise RetestUsage(f"--out must be neither inside nor around project p{project_index}")
     try:
         out.mkdir(parents=True, exist_ok=True)
@@ -1438,6 +1478,13 @@ async def _amain(args: argparse.Namespace, redactor: Redactor) -> int:
             f"already spent in this folder: {spent:.4f} CNY"
         )
         print("The cap is the only guarantee.")
+        for item in prepared:
+            if item.cache_misses:
+                print(
+                    f"{item.key}: {item.cache_misses} searches are not in the recorded search cache; "
+                    f"works taken from: {item.works_source}",
+                    file=sys.stderr,
+                )
         if not args.yes and not args.demo:
             return 0
         rows = _load_results(out)

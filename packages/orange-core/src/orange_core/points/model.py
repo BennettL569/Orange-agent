@@ -80,8 +80,10 @@ __all__ = [
     "UserInputs",
     "ValidationKind",
     "ValidationPlan",
+    "check_outdated",
     "earlier_review_rule",
     "open_fixes",
+    "review_notes",
     "revision_pending",
     "revision_unchecked",
 ]
@@ -707,6 +709,24 @@ def revision_unchecked(point: ResearchPoint) -> bool:
     return revision_pending(point) and point.evidence_type is not EvidenceType.EXPERIMENT
 
 
+EDITED_AFTER_VERIFICATION = "edited_after_verification"
+"""Stale reason of a point whose problem, hypothesis, method or validation plan the user changed."""
+
+
+def check_outdated(point: ResearchPoint) -> bool:
+    """The card's text was changed after its last check, by Orange or by the user, so the result of
+    that check says nothing about the present text."""
+    return revision_pending(point) or EDITED_AFTER_VERIFICATION in point.flags.stale_reasons
+
+
+def review_notes(outdated: bool, status: str) -> list[str]:
+    """Message keys saying which text a stored check belongs to; web, CLI and files use the same ones
+    (the web has a copy in PointReview.tsx)."""
+    if outdated:
+        return ["points.review.outdated", *(["points.review.outdated_verify"] if status in REVERIFIABLE else [])]
+    return ["points.review.waiting"] if status in (PointStatus.QUEUED, PointStatus.VERIFYING) else []
+
+
 class PointSummary(BaseModel):
     """List row (plan §5.3.1: ID, title, origin, status, conclusion, primary-target score, highest
     target reached, cost) plus the flags the board needs."""
@@ -740,6 +760,8 @@ class PointSummary(BaseModel):
     earlier_review_rule: bool = False
     revision_pending: bool = False
     """Latest card revision waits for its verification."""
+    check_outdated: bool = False
+    """The card's text was changed after its last check, by a revision or by the user."""
     negative_memory: bool = False
     revision: int = 0
     created_at: datetime | None = None

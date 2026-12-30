@@ -359,6 +359,9 @@ async def test_budget_pause_then_cancel_restores_every_prior_status_and_stale(
     assert after.evidence_type == before.evidence_type
     assert after.flags.stale is before.flags.stale
     assert after.flags.stale_reasons == before.flags.stale_reasons
+    if revise:  # the rewritten card is kept: what is left to do is to check it
+        assert after.conclusion.next_step_key == "points.next_step.verify_again"
+        after.conclusion.next_step_key = before.conclusion.next_step_key
     assert after.conclusion == before.conclusion
     assert after.history[-1].action == "dequeue" and after.history[-1].reason == "verify_cancelled"
 

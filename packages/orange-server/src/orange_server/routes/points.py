@@ -3,7 +3,8 @@
 * ``GET …/points?status=&origin=&archived=&sort=`` → ``{items: [PointSummary + needs_human_review]}``
 * ``GET …/points/{pid}`` → the core ``ResearchPoint`` plus computed ``composite``, ``composites``,
   ``primary_target``, ``legacy_scores``, ``passes_gates``, ``needs_human_review``, ``revision_pending``,
-  ``highest_target``, ``can_revise``, ``open_fixes`` (null without a check), ``earlier_review_rule``
+  ``check_outdated`` (text changed after the last check), ``highest_target``, ``can_revise``, ``open_fixes``
+  (null without a check), ``earlier_review_rule``
 * ``POST …/points`` ``{idea, title?, hypothesis?, method?, dataset?, datasets?, papers?, pdfs?, venue?, draft?}``
   → 201 point (+ ``draft_job``). ``papers``: DOIs, arXiv ids, OpenAlex / DBLP keys or titles; ``pdfs``: at most 5,
   each one of ``{name, content_base64}`` (≤ 10 MiB), ``{path}`` (an absolute local path, ≤ 50 MiB) or
@@ -263,6 +264,7 @@ def point_detail(ow: OpenWorkspace, point: ResearchPoint) -> dict[str, Any]:
     data["open_fixes"] = summary.open_fixes
     data["earlier_review_rule"] = summary.earlier_review_rule
     data["revision_pending"] = revision_pending(point)
+    data["check_outdated"] = summary.check_outdated
     data["highest_target"] = (
         {"target_id": summary.best_target, "level": summary.best_level.value if summary.best_level else None}
         if summary.best_target

@@ -39,6 +39,7 @@ from orange_core.points.events import PointsState, simulate
 from orange_core.points.evidence import evidence_outcome
 from orange_core.points.model import (
     EDITABLE_FIELDS,
+    EDITED_AFTER_VERIFICATION,
     PATCHABLE_FIELDS,
     CardConclusion,
     DimensionScore,
@@ -54,6 +55,7 @@ from orange_core.points.model import (
     Resources,
     UserInputs,
     ValidationPlan,
+    check_outdated,
     earlier_review_rule,
     open_fixes,
     revision_pending,
@@ -557,6 +559,7 @@ class PointService:
             earlier_review_rule=earlier_review_rule(point),
             stale=point.flags.stale,
             revision_pending=revision_pending(point),
+            check_outdated=check_outdated(point),
             negative_memory=point.negative_memory,
             revision=point.revision,
             created_at=point.created_at,
@@ -685,6 +688,11 @@ class PointService:
         for n, event in enumerate(events):
             event.idem = idem if n == 0 else f"{idem}:{n}"
 
+    def _after(self, events: Iterable[NewEvent]) -> PointsState:
+        """The state after ``events``, numbered as the log will number them: whether a revision was
+        checked is told from the order of the numbers."""
+        return simulate(self._state, events, ts=utcnow(), first_seq=self.ws.events.last_seq + 1)
+
     def _commit(self, events: builtins.list[NewEvent], idem: str | None = None) -> builtins.list[Event]:
         """Attach idempotency keys and the post-change card conclusions, then commit (one batch)."""
         if not events:
@@ -695,7 +703,7 @@ class PointService:
         for event in events:
             if event.type.startswith("point.") and event.subject and event.subject not in purged:
                 last[event.subject] = event
-        after = simulate(self._state, events, ts=utcnow())
+        after = self._after(events)
         for pid, event in last.items():
             point = after.get(pid)
             if point is None:
@@ -1390,7 +1398,7 @@ class PointService:
                 ).status
             at_stake = effective not in _NO_VERIFICATION_AT_STAKE
             if at_stake and set(clean) & _SUBSTANTIVE_FIELDS:
-                if "edited_after_verification" not in point.flags.stale_reasons:
+                if EDITED_AFTER_VERIFICATION not in point.flags.stale_reasons:
                     events.append(
                         self._event(
                             ev.FLAGGED,
@@ -1399,7 +1407,7 @@ class PointService:
                             {
                                 "flag": PointFlag.STALE.value,
                                 "value": True,
-                                "reason": "edited_after_verification",
+                                "reason": EDITED_AFTER_VERIFICATION,
                             },
                         )
                     )
@@ -1794,7 +1802,7 @@ class PointService:
             exclude={"recorded_by", "recorded_at", "recorded_seq", "void_runs", "card_changed"},
         )
         events = [self._event(ev.EVIDENCE_RECORDED, pid, actor, {"evidence": data})]
-        point_after = simulate(self._state, events, ts=utcnow()).get(pid)
+        point_after = self._after(events).get(pid)
         new_status = evidence_outcome(point_after, point.experiment_evidence)
         if new_status != point.status:
             events.append(
@@ -1805,7 +1813,7 @@ class PointService:
                     self._transition_data(point, Action.APPLY_EVIDENCE, new_status, "experiment_evidence"),
                 )
             )
-        final_point = simulate(self._state, events, ts=utcnow()).get(pid)
+        final_point = self._after(events).get(pid)
         return events, evidence, point.status, new_status, final_point
 
     def preview_evidence(self, pid: str, request: EvidenceRequest) -> EvidencePreview:

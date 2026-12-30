@@ -301,7 +301,6 @@
   "web.point.evidence_hint.reasoning_with_experiment": "通过文献证据和推理验证，并由至少 2 个模型家族独立复核；已记录的实验目前还不能算作实验验证。",
   "web.point.evidence_hint.reasoning_checked": "至少 2 个模型家族通过推理查找缺陷，没有发现致命的。假设本身尚未检验，也还没有做实验。",
   "web.point.evidence_hint.reasoning_checked_with_experiment": "至少 2 个模型家族通过推理查找缺陷，没有发现致命的。已记录的实验目前还不能算作实验验证。",
-  "web.point.evidence_hint.revision_unchecked": "卡片在上次检查之后修订过。下面的结果属于修订前的内容，请重新验证。",
   "web.point.expand_hint": "查看证据和评审",
   "web.point.field.claimed_delta": "声称的增量",
   "web.point.field.hypothesis": "可证伪的假设",

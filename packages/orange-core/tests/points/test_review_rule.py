@@ -368,3 +368,46 @@ def test_a_number_outside_the_batch_spoils_the_whole_answer(n):
     check = finish_check(checked(rows, [*fine, {**HOLDS, "n": n}]), [])
     assert check.outcome == "undecided"
     assert [d.check.verdict for d in check.defects] == ["cannot_tell", "cannot_tell"]
+
+
+MARKED = {
+    "key": "doi:10.1/ice",
+    "title": "Sparse routing in H<sub>2</sub>O ice models improves accuracy",
+    "abstract": (
+        "<p>We compare state‑of‑the‑art models – 2019–2021 – on R&amp;D data.</p><p>The compre\u00adhensive "
+        "test shows a\u200b gain of 3−5 points when a < b and c > d.</p>"
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("quote", "found"),
+    [
+        ("Sparse routing in ‹sub›2‹/sub›O ice models", False),
+        ("Sparse routing in H‹sub›2‹/sub›O ice models improves accuracy", True),
+        ("Sparse routing in H<sub>2</sub>O ice models", True),
+        ("Sparse routing in H2O ice models", True),
+        ("Sparse routing in H3O ice models", False),
+        ("We compare state-of-the-art models - 2019-2021 - on R&D data.", True),
+        ("models—2019–2021—on R&amp;D data", True),
+        ("The comprehensive test shows a gain of 3-5 points", True),
+        ("data.‹/p›‹p›The compre\u00adhensive test", True),
+        ("points when a < b and c > d", True),
+        ("points when a < b", True),
+        ("The comprehensive test shows a loss of 3-5 points", False),
+        ("‹sub›2‹/sub›", False),  # markup does not make a quote long enough
+    ],
+)
+def test_quote_is_compared_as_shown_and_without_markup(quote, found):
+    claim = {**DONE, "work_key": MARKED["key"], "quote": quote}
+    (row,) = collect_defects([("a", {"defects": [claim]})], [MARKED])
+    assert (row.state, row.note) == (("undecided", "") if found else ("todo", "quote_not_found"))
+
+
+def test_two_repairs_of_one_fault_are_both_kept():
+    first = {**FIX, "repair": "Add a tuned baseline."}
+    answers = [("a", {"defects": [first]}), ("b", {"defects": [{**FIX, "repair": "Match the compute."}]})]
+    (row,) = collect_defects(answers, [])
+    assert row.repair == "Add a tuned baseline. / Match the compute." and row.raised_by == ["a", "b"]
+    (row,) = collect_defects([("a", {"defects": [first]}), ("b", {"defects": [first]})], [])
+    assert row.repair == first["repair"]

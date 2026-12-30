@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import re
 import unicodedata
 from collections.abc import Collection, Mapping, Sequence
@@ -22,7 +23,8 @@ FIXABLE_KINDS = frozenset(
     {"experiment", "control", "definition", "threshold", "sample", "wording", "citation", "other"}
 )
 
-_QUOTES = str.maketrans(dict.fromkeys("“”‘’'「」『』«»`", '"'))
+_SIGNS = str.maketrans(dict.fromkeys("“”‘’'「」『』«»`", '"') | dict.fromkeys("‐‑‒–—―−", "-"))
+_MARKUP = re.compile(r"[<‹]\s*/?\s*[A-Za-z_][^<>‹›]*[>›]")
 
 
 def defect_kind(severity: str, kind: str) -> str:
@@ -32,7 +34,9 @@ def defect_kind(severity: str, kind: str) -> str:
 
 
 def _normal(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", text).casefold().translate(_QUOTES).split())
+    """One sign for every quotation mark and dash, no soft hyphens, zero-width or direction marks."""
+    text = "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf")
+    return " ".join(text.casefold().translate(_SIGNS).split())
 
 
 def source_key(raw: str, works: Collection[str]) -> str | None:
@@ -42,11 +46,19 @@ def source_key(raw: str, works: Collection[str]) -> str | None:
 
 
 def quoted(quote: str, work: Mapping[str, Any]) -> bool:
-    """Whether ``quote`` stands in the title or abstract, whatever marks were put around it."""
-    text = _normal(quote).lstrip('". ').rstrip('".,;:!?。、 ')
-    minimum = 6 if mainly_cjk(text, share=0.5) else 12
-    source = f"{work.get('title') or ''} {work.get('abstract') or ''}"
-    return len(text) >= minimum and text in _normal(source)
+    """Whether ``quote`` stands in the title or abstract, whatever marks were put around it. The reviewer
+    saw the source through ``fence`` and may leave its markup out, so both readings are compared, without
+    spaces: ``<p>`` and a dash are written with or without one."""
+    source = html.unescape(f"{work.get('title') or ''} {work.get('abstract') or ''}")
+    quote = html.unescape(quote)
+    pairs = [
+        (_normal(read(quote)).lstrip('". ').rstrip('".,;:!?。、 '), _normal(read(source)))
+        for read in (lambda text: _MARKUP.sub("", text), fence)
+    ]
+    words = pairs[0][0]
+    if len(words) < (6 if mainly_cjk(words, share=0.5) else 12):
+        return False
+    return any(text.replace(" ", "") in there.replace(" ", "") for text, there in pairs)
 
 
 def _defect(
@@ -165,9 +177,9 @@ def collect_defects(answers: Sequence[tuple[str, Mapping]], works: Sequence[Mapp
             if not _absorbs(kept, other):
                 continue
             kept.raised_by = list(dict.fromkeys(kept.raised_by + other.raised_by))
-            # A concrete repair is useful even if the stronger claim did not give one.
-            if not kept.repair and other.repair:
-                kept.repair = other.repair
+            # A concrete repair is useful even if the stronger claim gave none or another one.
+            if other.repair and _normal(other.repair) not in _normal(kept.repair):
+                kept.repair = f"{kept.repair} / {other.repair}" if kept.repair else other.repair
                 if kept.note == "no_repair":
                     kept.note = ""
             entries[i] = kept

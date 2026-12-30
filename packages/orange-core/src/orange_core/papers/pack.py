@@ -29,7 +29,8 @@ and nothing it must not use::
 Never included (plan §5.1): third-party PDFs, extracted full texts, run artifacts, logs.
 
 Rules: unknown points are refused (``point.not_found``); points that did not pass verification are
-packed with a ``point_not_verified`` warning. The venue is ``venue`` if given (any profile id, else
+packed with a ``point_not_verified`` warning (``point_changed_unchecked`` when the card was changed
+after its last check). The venue is ``venue`` if given (any profile id, else
 ``venues.not_found``), otherwise the primary target the points share, otherwise the project's primary
 target. Building is pure (it reads the workspace state, the library, the ledger and the profiles;
 the export date only decides which venue data are past their expiry date); writing never
@@ -97,7 +98,7 @@ from orange_core.papers.render import (
     render_readme,
     render_venue,
 )
-from orange_core.points.model import ResearchPoint, ValidationKind
+from orange_core.points.model import ResearchPoint, ValidationKind, check_outdated
 from orange_core.points.service import PointNotFound
 from orange_core.points.states import PointStatus
 from orange_core.questions.service import QuestionService
@@ -497,9 +498,17 @@ def build_writing_pack(
     profile, venue_source = _pick_venue(ws, registry, points, venue)
 
     warnings: list[PackWarning] = []
-    verified = {p.id: p.status in VERIFIED_STATUSES for p in points}
+    # "verified" was said of the text before a revision or an edit, not of the card packed here
+    unchecked = {
+        p.id
+        for p in points
+        if p.status is PointStatus.VERIFIED and p.evidence_type is EvidenceType.REASONING and check_outdated(p)
+    }
+    verified = {p.id: p.status in VERIFIED_STATUSES and p.id not in unchecked for p in points}
     for p in points:
-        if not verified[p.id]:
+        if p.id in unchecked:
+            warnings.append(PackWarning(code="point_changed_unchecked", point_id=p.id))
+        elif not verified[p.id]:
             warnings.append(PackWarning(code="point_not_verified", point_id=p.id, detail=p.status.value))
         if p.flags.stale:
             warnings.append(PackWarning(code="point_stale", point_id=p.id))

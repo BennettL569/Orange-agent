@@ -140,22 +140,44 @@ describe('reasoning check', () => {
     const { backend } = revisedBackend();
     renderApp(wsPath('/points/P0011'), { backend });
     const section = await screen.findByRole('region', { name: 'Reasoning check' });
-    expect(within(section).getByTestId('review-outcome').textContent).toBe(
-      'This check belongs to the card before its last revision. Verify the point again.',
-    );
-    expect(screen.getAllByText('Revised card, not checked yet')).toHaveLength(1);
-    expect(screen.getByTestId('evidence-note').textContent).toMatch(/^The card was revised after its last check/);
+    const note = 'This check belongs to an earlier text of the card. Verify the point again.';
+    expect(within(section).getByTestId('review-note').textContent).toBe(note);
+    expect(within(section).queryByTestId('review-outcome')).toBeNull();
+    expect(screen.getByTestId('pack-unverified')).toBeTruthy();
+    expect(screen.getAllByText('Card changed, not checked again yet')).toHaveLength(1);
+    expect(screen.getByTestId('evidence-note').textContent).toBe(note);
     expect(document.body.textContent).not.toMatch(/No fatal flaw found|Reasoning check done|none that is fatal/);
     expect(within(section).getByTestId('defect-D2')).toBeTruthy();
     expect(screen.getByRole('button', { name: /^Verify P0011/ })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^Select P0011/ })).toBeNull();
   });
 
+  it.each(['verified', 'selected'] as const)('does not promise anything after an edit by the user (%s)', async (status) => {
+    const backend = createMockBackend();
+    const p = backend.state.points.find((point) => point.id === 'P0011')!;
+    p.status = status;
+    p.flags = { ...p.flags, stale: true, stale_reasons: ['edited_after_verification'] };
+    renderApp(wsPath('/points/P0011'), { backend });
+    const section = await screen.findByRole('region', { name: 'Reasoning check' });
+    expect(within(section).getByTestId('review-note').textContent).toBe(
+      `This check belongs to an earlier text of the card.${status === 'verified' ? ' Verify the point again.' : ''}`,
+    );
+    expect(document.body.textContent).not.toMatch(/No fatal flaw found|Reasoning check done|none that is fatal/);
+    expect(screen.queryAllByRole('button', { name: /^Select P0011/ })).toHaveLength(status === 'verified' ? 1 : 0);
+  });
+
+  it('says that a waiting point shows its last finished check', async () => {
+    const backend = createMockBackend();
+    backend.state.points.find((point) => point.id === 'P0012')!.status = 'queued';
+    renderApp(wsPath('/points/P0012'), { backend });
+    expect((await screen.findByTestId('review-note')).textContent).toMatch(/^This is the last finished check/);
+  });
+
   it('marks a revised, unchecked card on the board too', async () => {
     const { backend } = revisedBackend();
     renderApp(wsPath('/points'), { backend });
     const card = await screen.findByTestId('card-P0011');
-    expect(within(card).getByText('Revised card, not checked yet')).toBeTruthy();
+    expect(within(card).getByText('Card changed, not checked again yet')).toBeTruthy();
     expect(card.textContent).not.toMatch(/No fatal flaw found/);
   });
 
@@ -166,7 +188,7 @@ describe('reasoning check', () => {
     renderApp(wsPath('/points/P0012'), { backend });
     const outcome = await screen.findByTestId('review-outcome');
     expect(outcome.textContent).toBe('A fatal flaw was found by reasoning and confirmed by a second model family.');
-    expect(screen.getByTestId('review-revised').textContent).toMatch(/before its last revision/);
+    expect(screen.getByTestId('review-note').textContent).toMatch(/earlier text of the card/);
   });
 
   it.each(['queued', 'verifying'] as const)('does not let items be ticked while the point is %s', async (status) => {

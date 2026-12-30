@@ -442,11 +442,13 @@ class _ReviewOut(_Out):
 
 class CounterexampleOut(_ReviewOut):
     case: str
-    effect: Literal["defeats", "narrows", "harmless"] = "harmless"
+    effect: Literal["defeats", "narrows", "harmless"]
 
 
 class DefectOut(_ReviewOut):
-    severity: Literal["fatal", "fixable"] = "fixable"
+    """``severity`` has no default: an answer without it is asked for again, never read as harmless."""
+
+    severity: Literal["fatal", "fixable"]
     kind: str = "other"
     statement: str
     proof: str = ""
@@ -472,10 +474,21 @@ class ReasoningDefects(_ReviewOut):
     @field_validator("counterexamples", "defects", mode="before")
     @classmethod
     def _nonempty(cls, rows: Any, info: Any) -> Any:
+        """Drop rows that say nothing. A defect without a statement is named by the text it does have."""
         if not isinstance(rows, list):
             return rows
-        field = "case" if info.field_name == "counterexamples" else "statement"
-        return [r for r in rows if not isinstance(r, dict) or str(r.get(field) or "").strip()]
+        field, *others = ("case",) if info.field_name == "counterexamples" else (
+            "statement", "proof", "repair", "quote"
+        )
+        kept = []
+        for row in rows:
+            if isinstance(row, dict) and not str(row.get(field) or "").strip():
+                text = next((s for f in others if (s := " ".join(str(row.get(f) or "").split()))), "")
+                if not text:
+                    continue
+                row = {**row, field: text if len(text) <= 200 else text[:198].rstrip() + " …"}
+            kept.append(row)
+        return kept
 
 
 class DefectAnswer(_ReviewOut):

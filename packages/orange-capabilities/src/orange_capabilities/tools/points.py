@@ -25,7 +25,13 @@ from orange_core.i18n import t
 from orange_core.literature.errors import LookupUnsupported
 from orange_core.literature.identifiers import KeyScheme, parse_key
 from orange_core.points import PointService, PointStatus, PointSummary, ResearchPoint
-from orange_core.points.model import ValidationKind, earlier_review_rule, open_fixes, revision_pending
+from orange_core.points.model import (
+    ValidationKind,
+    check_outdated,
+    earlier_review_rule,
+    open_fixes,
+    revision_pending,
+)
 from orange_core.points.views import status_text
 from orange_core.runtime_api import ToolContext
 from orange_core.shared_types import Origin, WorkRef
@@ -98,6 +104,7 @@ def summary_row(row: PointSummary) -> dict[str, Any]:
             "open_fixes": row.open_fixes,
             "earlier_review_rule": row.earlier_review_rule or None,
             "revision_pending": row.revision_pending or None,
+            "check_outdated": row.check_outdated or None,
             "pinned": row.pinned or None,
             "needs_input": row.needs_input or None,
             "paused": row.paused or None,
@@ -222,6 +229,7 @@ def point_card(
         "stage": enum_value(point.stage),
         "evidence_type": enum_value(point.evidence_type),
         "revision_pending": revision_pending(point) or None,
+        "check_outdated": check_outdated(point) or None,
         "earlier_review_rule": earlier_review_rule(point) or None,
         "reasoning_check": _reasoning_check(point),
         "problem": clip(point.problem, TEXT_CHARS),

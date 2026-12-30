@@ -757,6 +757,8 @@ export interface ResearchPoint {
   earlier_review_rule?: boolean;
   /** Latest card revision waits for its verification (computed by the server). */
   revision_pending?: boolean;
+  /** The card's text was changed after its last check, by a revision or by the user (computed by the server). */
+  check_outdated?: boolean;
 }
 
 /** What the server does after a select (`[venues] assess_on_select`). */
@@ -820,6 +822,8 @@ export interface PointSummary {
   stale: boolean;
   /** Latest card revision waits for its verification. */
   revision_pending?: boolean;
+  /** The card's text was changed after its last check, by a revision or by the user (computed by the server). */
+  check_outdated?: boolean;
   negative_memory?: boolean;
   /** Requested addition: any dimension has `needs_human_review` (judge disagreement > 1). */
   needs_human_review?: boolean;

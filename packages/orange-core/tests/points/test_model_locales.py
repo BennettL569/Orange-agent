@@ -184,6 +184,7 @@ def test_every_enum_value_is_translated(locale: str) -> None:
         "points.reason.reasoning_fatal",
         "points.reason.reasoning_undecided",
         "points.next_step.settle_defect",
+        "points.next_step.verify_again",
         "points.status_label.verified_reasoning_checked",
         "points.revise_error.wrong_status",
         "points.revise_error.no_failed_review",
