@@ -2219,55 +2219,28 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
 - **Figures.** PNG and JPEG are used as they are. A PDF figure needs `pdftocairo` or `pdftoppm`
   (Poppler) or Ghostscript; on macOS `sips` is the last resort and gives low resolution. Without any of
   them the Word file shows a visible placeholder.
-- **Your own macros and layout.** Macros that hide an environment, label, reference, `\item`, stacked
-  cell or horizontal space (for example `\newcommand{\be}{\begin{equation}}`) are expanded before
-  numbering and other rewrites. Definitions brought in by a macro take effect there, including macro
-  redefinitions; their scope follows groups in the expanded body, groups opened by macros, and table
-  cells, so a local redefinition does not leak into the next cell. Global primitive definitions stay
-  global. Orange also evaluates top-level `\newif` switches from their latest `\nametrue` or
-  `\namefalse`; switches assigned in groups or definitions are left to pandoc. `subequations` are
-  numbered (1a), (1b) as in the PDF. References inside formulas are plain numbers without links.
-  Side-by-side `minipage`s come one below the other, and sub-table captions become "(a) …" paragraphs.
-  A macro Orange cannot expand, including a `\newenvironment` around an equation, is listed in the
-  report.
-- **Inline code.** `\lstinline`, `\mintinline` and `\Verb` keep their contents literally, including
-  `%`, `&`, `\\`, braces and text that looks like a conditional; starred, option, language, delimited
-  and braced forms are accepted. Code spanning a line break and shorthand enabled by
-  `\lstMakeShortInline` or `\MakeShortVerb` is not recognized.
-- **Lists, long tables, sizes.** Your own `\item[…]` labels, such as (a) or RQ1, are written at the
-  start of the item; in a list where only some items have one, Word's numbers can differ from the PDF.
-  Every non-starred `longtable` takes one number, even without a caption or with only `\caption*`. Its
-  first head and last foot appear once; repeated heads and feet are omitted, and unique words lost with
-  them are reported. A whole continuation or page-carryover row is omitted without a report, but a real
-  note that merely contains a word such as `continued`, `carried` or `续` is still reported. Further
-  captions become rows instead of replacing the first, including when a starred caption comes first.
-  Orange does not number `longtable*`; whether the PDF steps its counter depends on the LaTeX version.
-  `\captionof` inside a `minipage`, `varwidth` or alignment box gets a caption, number and references,
-  including a table beside a figure. A bare `\captionof` without such a box, and captions of both kinds
-  in one box outside a float, stay unconverted and are reported. Picture widths relative to the line or
-  column, fixed sizes, and sizes in argument-free macros in force at the picture are kept; expired
-  local definitions and ineffective `\providecommand` redefinitions do not change them. A size Word
-  cannot take (a `\newlength`, a computed length, or a height relative to the page) is reported.
-- **Table cells and row layout.** `\tabularnewline` is treated like `\\`. Line breaks in `\makecell`,
-  `\thead`, `\shortstack`, `\rothead`, `\pbox`, `\multirowcell` and `\multirowthead` are kept, including
-  inside `\multirow` and `\multicolumn`; their common optional forms and decorated column specifications
-  are accepted. `minipage`, `varwidth`, `center`, `flushleft` and `flushright` inside a cell also keep
-  line breaks inside nested font, colour and text groups without ending the outer row. A one-column
-  nested table becomes lines in its cell; a nested table with more columns is flattened into text and
-  listed once in the report. Printed text in `>{…}`, `<{…}`, `@{…}` and `!{…}` column specifications
-  and `\newcolumntype` is kept. An `@{…}` separator joins its two columns with the left alignment, so
-  `r@{.}l` prints `3.14`. Joining is refused across a larger span or `\multirow`, or for a trailing
-  `\quad`; the text then stays at the end of the left cell. `!{…}` always goes there with a space.
-  In `array`, columns stay separate. If both joined cells are empty, Word omits the separator although
-  the PDF prints it alone. Unsupported commands such as `\collectcell` are omitted and reported once
-  per table. Row spacing, empty or spacing-only `\noalign`, rule widths, `\Xhline`, `\Xcline`,
-  `\hhline`, rule colours and page-break commands are layout and are not printed; bracketed text and
-  significance stars after row commands are preserved. A bracket after `\cellcolor` is cell text, not
-  an overhang. Row, cell and column colours are not preserved; one warning per table tells you.
-  Diagonal-header boxes show their two labels with a slash, and table-note marks become superscripts.
-  `\checkmark`, `\dag`, `\ddag`, `\ding{51}` and `\ding{55}` become ✓, †, ‡, ✓ and ✗ outside formulas.
-  Explicit horizontal spaces keep neighbouring words apart, including glue with `plus` or `minus`;
-  zero-width spaces do not split a word.
+- **Your own macros.** Macros and environments of your paper are carried out as LaTeX would: definitions
+  end with their group or table cell, and `\newif` switches count where they stand. What Orange cannot carry
+  out (a condition on a number, a `\NewDocumentCommand` with a star, a macro that calls itself) stays visible
+  and is listed in the report.
+- **Numbers and references.** Figures, tables, equations, theorems, sections, items, sub-figures and
+  algorithms are numbered as in LaTeX, including `\setcounter`, `\renewcommand{\thetable}{S\arabic{table}}`,
+  `\numberwithin`, `subequations`, `\tag` and the appendix. References show that number and link to the
+  target; inside a formula there is no link. `\setcounter` for a section has no effect and is reported.
+  `\cref` uses Orange's own names (“Figure 1”), not yours from `\crefname`.
+- **Lists.** Word counts the usual numbers (1., (a), i), also with `start` and `resume`). A label of your own
+  (RQ1, “Step 1:”, 一、) is written at the start of the item, behind a bullet.
+- **Tables.** Line breaks in cells (`\makecell`, `\shortstack`, `\parbox`, `minipage`, a nested one-column
+  table), merged cells, table notes and text in the column format are kept; `r@{.}l` becomes one column with
+  `3.14`. A nested table with more columns becomes text, with a report entry. A `longtable` shows its first
+  head and last foot once; a note that stands only in a repeated foot is reported. Row and cell colours are
+  lost, with one entry per table; text colours are lost without one.
+- **Layout.** Side-by-side `minipage`s come one below the other; a float with several captions becomes
+  several; `\intertext` divides its formula in two. Font sizes and spacing follow the Word template.
+  A picture size Word cannot take (a `\newlength`, a computed length, a share of the page height), cropping
+  and rotation are reported.
+- **Inline code** keeps its text as it is. Shorthands from `\lstMakeShortInline` or `\MakeShortVerb` are not
+  recognized.
 - **Read the report.** Whatever Word shows differently or not at all is listed with file and line: a
   figure that could not be converted or did not arrive in the file, a formula or an algorithm shown as LaTeX source, a command pandoc
   skipped, a reference shown as `??`, or a passage not found in the Word file. The report is also in
