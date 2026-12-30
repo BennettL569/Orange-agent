@@ -65,11 +65,13 @@ The step-by-step tutorial is the [user guide](docs/user-guide/en.md).
 
 **Venue assessment**
 - 15 tier profiles + 3 venue profiles; after selection the judge panel acts as simulated reviewers for a fine assessment, and every verdict keeps an auditable judgment record.
+- Your own journal, conference or tier profiles (for example "our school's A list"): fill in a web form, or start from a copy or an OpenAlex lookup; each number can carry its source and the date it was checked.
 - Import the ranking lists you hold (JCR, CAS, SJR, Scopus, CSSCI … as CSV) and download the open CCF / DOAJ lists on request (the CCF site often refuses automated downloads; you can import the PDF you saved in a browser); profile data carries expiry dates and sources.
 
 **Literature and the reference library**
 - Search across OpenAlex, Crossref, arXiv, dblp, OpenReview and Europe PMC; DOI cross-checks, retraction checks, and per-API rate-limit status.
 - The reference library: add works by identifier with verification, confirm unverifiable entries by hand, bring in the works your points name; fetch open-access full texts (hidden text removed) that the agents can search.
+- Import reference lists exported from CNKI, Wanfang, EndNote, NoteExpress or Zotero: preview first, and nothing can be cited before it is verified or confirmed by hand.
 
 **Knowledge base and skills**
 - A layered knowledge base (project / user / built-in, plus a references full-text layer) that indexes changed files automatically; keyword search, plus semantic search once an embedding / reranking model is configured.
@@ -77,7 +79,9 @@ The step-by-step tutorial is the [user guide](docs/user-guide/en.md).
 
 **Writing, citations and review**
 - Paper projects: an outline you confirm, then one section at a time, then a safe LaTeX build (English and Chinese templates); ledger values `\ov{}`, `lint-numbers`, the citation gate, AI-use disclosure.
-- Pre-submission self-check: a methods and a citation reviewer read the visible text of the PDF, then revision and another round; you can also review someone else's manuscript on this computer (local models by default, hidden text stripped first).
+- Word export: your own Pandoc turns the paper into a .docx (references in GB/T 7714 or Chicago), with a list of what differs from the PDF; export only, edits made in Word do not come back.
+- Citation support check: each citing sentence is compared with the stored text of the cited work (the abstract when there is no full text), with the quoted passage.
+- Pre-submission self-check: a methods and a citation reviewer read the visible text of the PDF, then revision and another round; optionally a panel of several model families with an area chair (off by default); you can also review someone else's manuscript on this computer (local models by default, hidden text stripped first).
 
 **Experiment data (import), figures and reproduction packages**
 - `orange run import` imports results computed elsewhere (provenance, metrics, logs); mark runs for_paper / void; dataset registry with a SHA-256 manifest.
