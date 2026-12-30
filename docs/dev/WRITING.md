@@ -1128,7 +1128,8 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   used; the branch that does not print goes. `\ifdefined` with a name the paper does not define and Orange
   does not know counts as false and is reported. Every other condition, a missing argument,
   other argument kinds of `\NewDocumentCommand` and endless macros are reported as `macro_not_expanded` and stay
-  visible. `\def`, `\let` and names with `@` do not occur: the sanitizer refuses them. A macro that is the
+  in the text: both branches of an `\ifnum` print and an endless macro shows its name, but pandoc drops a macro
+  with arguments of another kind (`s m`, `o m`) and `\ifthenelse{…}{…}{…}` with their words (`command_skipped`). `\def`, `\let` and names with `@` do not occur: the sanitizer refuses them. A macro that is the
   argument of an accent, a font or a fraction without braces (`\hat\vx`, `\frac\cD2`, `\textbf\ours`) gets
   them (`_TAKES`). An entry about a place in a long argument (`\revise{…}`) has the line of that place. A `{`
   still open at the end of the paper is closed there, as LaTeX does; it and an environment without its end are
@@ -1150,14 +1151,17 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   placeholder and `figure_not_converted`. The Lua filter admits only `fig-N.<ext>` into pandoc's media bag.
 * **Layout and boxes.** Lengths, vertical space, page breaks and the like go and are counted in
   `layout_ignored`. Boxes (`\resizebox`, `\fbox`, `\parbox`, `\colorbox`, …) become their content, `\text{…}` in a
-  formula; a `minipage` outside of a float becomes paragraphs. Horizontal space outside formulas becomes a
+  formula; a `minipage` outside of a float becomes paragraphs. `\text{…}` outside of a formula is such a box too, opened
+  after the tables are read, for only then a column of formulas (`>{$}c<{$}`) is one. The star of `\\*` goes with
+  its length, everywhere at once. Horizontal space outside formulas becomes a
   real space; zero and negative space joins. Common symbols pandoc drops become characters. After a command
   without arguments (`\ttfamily 81.3`, `\small [a]`, `\selectfont{…}`) the last pass writes `\/`: pandoc
   would take what follows for an argument and drop it. The same keeps the words of `\ce{…}`, `\smash{…}` and the
   like, set plainly and reported. Colours go: the first `\textcolor` and the first `\color` of a paper are
   reported as `colour_lost`, for all of them.
 * **Formulas.** `\ensuremath` becomes `$…$` first, so that the passes see the formula. Old font switches and names
-  pandoc does not know are rewritten; lengths and layout commands go. Text in a formula (`\text{…}`) can only be plain in pandoc:
+  pandoc does not know are rewritten; lengths, layout commands and the position of `aligned`, `alignedat`, `gathered`
+  and `array` (`[t]`) go. `split` has no such option: LaTeX prints it, and so does Word. Text in a formula (`\text{…}`) can only be plain in pandoc:
   a `\textbf` or `\emph` in it is reported as `command_skipped`, its words stay.
 * **Lists.** `enumerate` keeps Word's own numbers for the labels Word can count (`1.`, `(a)`, `i)`, …), with
   `start`, `resume` and `\setcounter`; other labels (`label=RQ\arabic*`, `[Step 1:]`, `\chinese*`, an own
@@ -1184,14 +1188,18 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   `definition`, …) without a `\newtheorem` in the text belong to the venue class, which Orange does not read:
   they get Orange's own title and a counter each, with one `theorem_of_template` per name.
 * **Numbers.** Orange numbers sections, figures, tables, equations, theorems, items and algorithms itself.
-  `_Numbers` reads headings, `\appendix`, `\setcounter`, `\addtocounter`, `\numberwithin`, `\counterwithin`
-  and `\renewcommand{\thetable}{…}` in the order of the document: each holds from its place on. pandoc counts
+  `_Numbers` reads headings, `\appendix`, `\setcounter`, `\addtocounter`, `\stepcounter`, `\refstepcounter`,
+  `\numberwithin`, `\counterwithin` and `\renewcommand{\thetable}{…}` in the order of the document: each holds from
+  its place on. A row of a formula is counted at its end; `\theequation` in a `\tag` is the number at that place
+  (`\addtocounter{equation}{1}\tag{\theequation}`), and `subequations` have a counter of their own as in amsmath. pandoc counts
   the headings; one whose LaTeX number differs (appendix, `\setcounter{section}`, `\renewcommand{\thesection}`)
   gets its number as text. A sub-figure is `1a` in a reference and `a` for `\subref`, or `(a)` with
   `\subfloat`. Lines of an algorithm have no numbers in Word, so a reference to one is unresolved. Rows of a formula end in `\qquad\text{(n)}`; `\intertext` divides the formula in two, with the
   words as a paragraph between them.
 * **References** (`\ref`, `\eqref`, `\autoref`, `\cref`, `\subref`, `\nameref`, …) become links whose text
-  is the number, name or title; in a formula, text without a link. Page forms show `??` (`page_reference`), as do
+  is the number, name or title; in a formula, text without a link. A number or title that holds a reference itself
+  (`\tag{\ref{a}$'$}`, `label=(\ref{t}.\arabic*)`, a heading) is resolved before it is printed; one that leads back
+  to itself shows `??`. Page forms show `??` (`page_reference`), as do
   labels without a number (`reference_unresolved`). The names are Orange's, not those of `\crefname`; so are those of captions: a `\renewcommand{\figurename}`
   is reported.
 * **Footnotes.** A `\footnotemark` and the `\footnotetext` with its number, given or counted as LaTeX counts, become one
@@ -1260,7 +1268,7 @@ git-ignored in new workspaces and added on paper creation/export in existing one
 | `pandoc_message` | another pandoc warning; follow its message |
 
 Known limits: no Word-to-LaTeX path, tracked changes, comments, automatic Word fields, table of
-contents or page references; algorithms and TikZ are source listings; items with a label Word cannot count
+contents or page references; algorithms and `tikzpicture` are source listings, inline `\tikz` is left out; items with a label Word cannot count
 show a bullet before it; text and cell colours are lost, with report entries; SVG is not used;
 first-line indent is not reproduced;
 in LibreOffice aligned equations can show their `&` marks. The output is checked by unpacking the DOCX and, where available,

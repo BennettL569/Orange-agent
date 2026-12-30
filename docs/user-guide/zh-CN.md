@@ -1812,8 +1812,9 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
 - **图。** PNG 和 JPEG 直接使用。PDF 图需要 `pdftocairo` 或 `pdftoppm`（Poppler）或 Ghostscript；macOS 上的
   `sips` 是最后的办法，分辨率较低。这些都没有时，Word 文件里会显示一行醒目的占位文字。
 - **自定义宏。** 论文里自己定义的宏和环境按 LaTeX 的方式展开：定义只在所在的组或单元格内有效，`\newif` 开关按出现的
-  位置判断。Orange 无法展开的内容（对数字的条件判断、带星号参数的 `\NewDocumentCommand`、调用自身的宏）会原样显示，
-  并列在报告里。
+  位置判断。Orange 无法展开的内容都会列在报告里：调用自身的宏显示宏名；对数字的条件判断（`\ifnum`）会把两个分支的文字都
+  显示出来；用了 `\ifthenelse` 的宏，以及 `\NewDocumentCommand` 中带星号参数或以可选参数开头（`o m`）的宏，**连同其中的
+  文字都不会出现在 Word 里**：请把这些地方直接写出来，或对照 PDF 检查。
 - **编号和引用。** 图、表、公式、定理、章节、列表项、子图和算法的编号与 LaTeX 一致，包括 `\setcounter`、
   `\renewcommand{\thetable}{S\arabic{table}}`、`\numberwithin`、`subequations`、`\tag` 和附录。引用显示这个编号并链接到
   目标；公式里的引用没有链接。只由投稿模板的文档类定义的定理、引理、定义等环境使用 Orange 给出的标题和编号，并在报告里
@@ -1834,7 +1835,9 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
 - **请看报告。** Word 丢失或改变的内容排在最前，论文检查的警告在后；命令行只显示 15 条，并给出完整列表的文件。Word 里显示得不一样或没有显示的内容都会列出文件和行号：无法转换或没有进入文件的图、以 LaTeX 源码显示的公式或
   算法、pandoc 跳过的命令、显示为 `??` 的引用、在 Word 文件里找不到的文字。报告同时保存在 `export/word-report.json`。
 - **限制。** 图、表、公式、定理的编号是 Orange 写入的普通文本，不是 Word 域：可能与期刊 LaTeX 文档类的编号不同，
-  编辑后也不会自动更新。不支持页码引用和目录，不提供期刊 Word 模板；算法和 TikZ 图以源码显示。导出结果用
+  编辑后也不会自动更新。不支持页码引用和目录，不提供期刊 Word 模板；算法和 `tikzpicture` 图以源码显示；行内的
+  小图（`\tikz …`，例如带圈数字）、用了 `\ifthenelse` 的宏，以及 `\NewDocumentCommand` 中带星号参数或以可选参数开头的宏
+  不会显示，每处都列在报告里。导出结果用
   LibreOffice 检查过，没有用 Microsoft Word 或 WPS 测试；对齐公式在 LibreOffice 里可能显示出 `&`。投稿前请自己检查一遍。
 
 ### 15.2 写作任务：Orange 起草，你来决定

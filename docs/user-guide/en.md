@@ -2221,8 +2221,9 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   them the Word file shows a visible placeholder.
 - **Your own macros.** Macros and environments of your paper are carried out as LaTeX would: definitions
   end with their group or table cell, and `\newif` switches count where they stand. What Orange cannot carry
-  out (a condition on a number, a `\NewDocumentCommand` with a star, a macro that calls itself) stays visible
-  and is listed in the report.
+  out is listed in the report. A macro that calls itself shows its name, and a condition on a number (`\ifnum`)
+  shows both of its texts. A macro with `\ifthenelse`, or one of `\NewDocumentCommand` with a star or with an
+  optional argument first (`o m`), is **left out with its text**: write such a place out, or check it in the PDF.
 - **Numbers and references.** Figures, tables, equations, theorems, sections, items, sub-figures and
   algorithms are numbered as in LaTeX, including `\setcounter`, `\renewcommand{\thetable}{S\arabic{table}}`,
   `\numberwithin`, `subequations`, `\tag` and the appendix. References show that number and link to the
@@ -2251,8 +2252,9 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   `export/word-report.json`.
 - **Limits.** Numbers (figures, tables, equations, theorems) are plain text that Orange assigns, not Word
   fields: they can differ from your venue's LaTeX class and do not update when you edit. No page
-  references, table of contents or venue Word templates. Algorithms and TikZ pictures are shown as
-  source. The output was checked with LibreOffice, not with Microsoft Word or WPS; aligned equations can
+  references, table of contents or venue Word templates. Algorithms and `tikzpicture` drawings are shown as
+  source; a small drawing in the line (`\tikz …`, such as a circled number) and macros with `\ifthenelse` or
+  with a star or an optional argument first in `\NewDocumentCommand` are left out, each with a report entry. The output was checked with LibreOffice, not with Microsoft Word or WPS; aligned equations can
   show `&` marks in LibreOffice. Check the file before you send it.
 
 ### 15.2 The writing job: Orange drafts the paper, you decide

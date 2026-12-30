@@ -125,7 +125,10 @@ _SYMBOLS = {
     "S": "§", "P": "¶", "copyright": "©", "pm": "±",  # \\pm: outside of a formula it stands in a column of numbers (S)
 }  # fmt: skip
 _DINGS = {"51": "✓", "52": "✓", "55": "✗", "56": "✗"} | {str(172 + n): ch for n, ch in enumerate("①②③④⑤⑥⑦⑧⑨⑩❶❷❸❹❺❻❼❽❾❿➀➁➂➃➄➅➆➇➈➉➊➋➌➍➎➏➐➑➒➓")}
+_ACCENTS = frozenset("'`^\"~=uv")
+_DOTLESS = re.compile(r"\s*(?:\{\s*\\([ij])\s*\}|\\([ij])(?![A-Za-z])[ \t]*)")
 _BULLETS = frozenset(r"- -- --- * • $*$ $-$ $\bullet$ $\cdot$ $\circ$ $\ast$ $\star$ \textbullet \textendash \textemdash".split())
+_POSITION = re.compile(r"\s*\[\s*[tbc]?\s*\]")
 _MATH_FONTS = {"rm": "mathrm", "bf": "mathbf", "it": "mathit", "cal": "mathcal", "sf": "mathsf", "tt": "mathtt"}
 _MATH_NAMES = {
     "mathbbm": "\\mathbb", "nicefrac": "\\frac", "cfrac": "\\frac", "dbinom": "\\binom", "tbinom": "\\binom", "textsc": "\\text", "textnormal": "\\text",
@@ -133,7 +136,7 @@ _MATH_NAMES = {
     "S": "\\text{§}", "P": "\\text{¶}", "copyright": "\\text{©}", "operatornamewithlimits": "\\operatorname*", "vcentcolon": ":",
 } | dict.fromkeys(("mathrlap", "mathllap", "mathclap", "mathnormal", "smash", "mathstrut", "strut", "allowbreak", "nobreak"), "")  # fmt: skip
 _SECTIONS = {"section": "*om", "subsection": "*om", "subsubsection": "*om"}
-_COUNTING = _SECTIONS | {"appendix": "", "setcounter": "mm", "addtocounter": "mm", "numberwithin": "*mm", "counterwithin": "*mm"}
+_COUNTING = _SECTIONS | {"appendix": "", "setcounter": "mm", "addtocounter": "mm", "stepcounter": "m", "refstepcounter": "m", "numberwithin": "*mm", "counterwithin": "*mm"}
 # a venue class may define them: without a \newtheorem in the text Orange gives them a title and a counter
 _THEOREMS = frozenset(
     "theorem lemma corollary proposition definition remark example assumption conjecture claim observation fact hypothesis problem notation".split()
@@ -181,6 +184,7 @@ class _Target:
     title: str
     name: str = ""  # of a theorem
     part: str = ""  # of a sub-figure: what \\subref prints
+    missing: dict[str, list[tuple[str, str]]] = field(default_factory=dict)  # "number", "title": the entries for references in it, once resolved
 
 
 @dataclass
@@ -313,6 +317,8 @@ class _Numbers:
             elif event.name in _SECTIONS:
                 if event.args[0] is None:
                     self._step(event.name)
+            elif event.name in ("stepcounter", "refstepcounter"):
+                self._step(event.args[0].text.strip())
             elif event.name in ("numberwithin", "counterwithin"):
                 child, parent = (x.text.strip() for x in event.args[1:])
                 self.within[child] = parent
@@ -346,8 +352,8 @@ class _Numbers:
 
 
 def _whole(call: Call) -> int | None:
-    r"""The number of ``\setcounter{..}{number}``."""
-    value = call.args[1].text.strip()
+    r"""The number of ``\setcounter{..}{number}``, or of ``\stepcounter{..}``."""
+    value = call.args[1].text.strip() if len(call.args) > 1 else "1"
     return int(value) if re.fullmatch(r"-?\d+", value) else None
 
 
@@ -481,7 +487,8 @@ def _layout(paper: Paper) -> None:
             new = "\\ "
         edits.append((call.start, call.end, new))
     paper.counts["layout_ignored"] += sum(paper.source.place(edit[0])[0] is not None for edit in edits)
-    paper.edit(edits)
+    stars = [at + 2 for at, _ in commands(text, {"\\"}) if text.startswith("*", at + 2)]  # `\\*`: no page break here
+    paper.edit([*edits, *((at, row_end(text, at), "") for at in stars)])
     colours = [call for call in calls(paper.text, {"rowcolors": "*ommm"}) if not any(e.holds(call.start) for e in environments(paper.text, TABLES))]
     for call in colours[:1]:
         paper.issue(call.start, "command_skipped", token="\\rowcolors")
@@ -992,6 +999,11 @@ def _symbols(paper: Paper) -> None:
         if symbol is not None and modes[call.start] != _MATH:
             edits.append((call.start, call.end if call.name in ("ding", "pm") else skip_space(text, call.end, newlines=False), symbol))
     edits += [(at, at + len("\\path"), "\\nolinkurl") for at, _ in commands(text, {"path"})]
+    # a box like \\mbox, but known only now: before the tables are read, a column of formulas is not one yet
+    edits += [(call.start, call.args[0].start, "\\/") for call in calls(text, {"text": "m"}) if modes[call.start] == _OUTSIDE]
+    for at, name in commands(text, _ACCENTS):  # \\'{\\i}: one letter, not an accent behind a letter without its dot
+        if (dotless := _DOTLESS.match(text, at + 1 + len(name))) is not None:
+            edits.append((at + 1 + len(name), dotless.end(), "{" + (dotless[1] or dotless[2]) + "}"))
     paper.edit(edits)
 
 
@@ -1001,6 +1013,9 @@ def _formula_fonts(paper: Paper) -> None:
     modes, math = _modes(text), math_mask(text)
     edits = [edit for env in environments(text, {"dcases"}) for edit in _renamed(text, env, "cases")]
     edits += [(call.start, call.args[2].start, "") for call in calls(text, {"textcolor": "omm"}) if math[call.start]]
+    for env in environments(text, {"aligned", "alignedat", "gathered", "array"}):  # [t]: how it stands beside the rest
+        if (position := _POSITION.match(text, env.body_start)) is not None and (env.name == "array" or position[0][0] == "["):
+            edits.append((env.body_start, position.end(), ""))
     done = 0
     for _, start, end, _ in sorted(math_spans(text)):
         if start < done:  # a formula in the text of another one
@@ -1036,7 +1051,6 @@ class _Equations:
     def __init__(self, paper: Paper) -> None:
         self.paper = paper
         self.numbers = _Numbers(paper)
-        self.group: tuple[str, int] | None = None  # of subequations: the number, and how many rows have a letter
         self.edits: list[Edit] = []
 
     def run(self) -> None:
@@ -1047,13 +1061,20 @@ class _Equations:
         events: list[tuple[int, Env | tuple[int, int, int, int]]] = [(e.start, e) for e in envs if e.name == "subequations"]
         events += [(span[0], span) for span in found]
         current: Env | None = None
+        numbers, before = self.numbers, ({}, {})  # the counters outside of the subequations
         for offset, event in sorted(events, key=lambda e: e[0]):
             if current is not None and offset >= current.end:
-                current = self.group = None
+                numbers.at("equation", current.end)
+                numbers.values["equation"], numbers.formats = before
+                current = None
             if isinstance(event, Env):
-                current, self.group = event, (self.numbers.step("equation", offset), 0)
+                number = numbers.step("equation", offset)
+                before = numbers.values["equation"], numbers.formats
+                numbers.values["equation"] = 0
+                numbers.formats = {**numbers.formats, "parentequation": number, "equation": number + "\\alph{equation}"}
+                current = event
                 own = [x for x in _labels(text, event.body_start, event.body_end) if not any(a < x.start < b for a, _, _, b in found)]
-                self.paper.register(own, _Target("equation", self.group[0], ""))
+                self.paper.register(own, _Target("equation", number, ""))
                 self.edits += [(x.start, x.end, "") for x in own]
                 self.edits += [(event.start, event.body_start, "".join(map(_anchor, own))), (event.body_end, event.end, "")]
             else:
@@ -1087,16 +1108,16 @@ class _Equations:
         labels = _labels(row)
         tags = list(calls(row, {"tag": "*m"}))
         silent = list(calls(row, {"nonumber": "", "notag": ""}))
+        end = offset + len(row)  # there it is counted
         local = Source.of(row, None, self.paper.source.store)
         local.edit((x.start, x.end, "") for x in [*labels, *tags, *silent])
         row = local.text
-        number = tags[-1].args[1].text if tags else None
-        if number is None and not starred and not silent and row.strip():
-            if self.group is not None:
-                self.group = self.group[0], self.group[1] + 1
-                number = self.group[0] + _counted("alph", self.group[1])
-            else:
-                number = self.numbers.step("equation", offset)
+        number = None
+        if tags:  # \\tag{\\theequation}: counted by hand
+            at, known = offset + tags[-1].start, self.paper.counters
+            number = re.sub(r"\\the([A-Za-z]+)", lambda m: self.numbers.at(m[1], at) if m[1] in known else m[0], tags[-1].args[1].text)
+        elif not starred and not silent and row.strip():
+            number = self.numbers.step("equation", end)
         if number is not None:
             self.paper.counts["equations"] += 1
             self.paper.register(labels + after, _Target("equation", number, ""))
@@ -1201,29 +1222,53 @@ def _references(paper: Paper) -> None:
     text, edits = paper.text, []
     modes = _modes(text)
     for call in calls(text, _REFERENCES):
-        mode = modes[call.start]
-        span = call.name in _RANGE_REF_COMMANDS
-        given = [x.text for x in call.args[-2 if span else -1 :]]
-        keys = [key.strip() for key in (given[0].split(",") if ("cref" in call.name.lower() and not span) or call.name == "autoref" else given)]
-        shown = []
-        for key in keys if "page" not in call.name.lower() else []:
-            target = paper.targets.get(key)
-            if target is None:
-                paper.issue(call.start, "reference_unresolved", key=key)
-                shown.append("??")
-                continue
-            words = target.number if span else _reference(paper, call.name, target)
-            shown.append(words if mode != _OUTSIDE else "\\hyperref[" + key + "]{" + words + "}")
-        if not shown:
-            paper.issue(call.start, "page_reference", key=", ".join(keys))
-            new = "??"
-        elif span:
-            first = paper.targets.get(keys[0])
-            new = "–".join(shown) if first is None else _named(paper, first, "–".join(shown))
-        else:
-            new = ("、" if paper.zh else ", ").join(shown)
-        edits.append((call.start, call.end, "\\text{" + new + "}" if mode == _MATH else new))
+        words, missing = _referred(paper, call, linked=modes[call.start] == _OUTSIDE)
+        for code, key in dict.fromkeys(missing):
+            paper.issue(call.start, code, key=key)
+        edits.append((call.start, call.end, "\\text{" + words + "}" if modes[call.start] == _MATH else words))
     paper.edit(edits)
+
+
+def _referred(paper: Paper, call: Call, *, linked: bool) -> tuple[str, list[tuple[str, str]]]:
+    """What the reference ``call`` prints, and the entries (code, key) for what it cannot."""
+    span = call.name in _RANGE_REF_COMMANDS
+    given = [x.text for x in call.args[-2 if span else -1 :]]
+    keys = [key.strip() for key in (given[0].split(",") if ("cref" in call.name.lower() and not span) or call.name == "autoref" else given)]
+    if "page" in call.name.lower():
+        return "??", [("page_reference", ", ".join(keys))]
+    shown, missing = [], []
+    for key in keys:
+        target = paper.targets.get(key)
+        if target is None:
+            missing.append(("reference_unresolved", key))
+            shown.append("??")
+            continue
+        missing += _resolved(paper, key, "title" if call.name == "nameref" else "number")
+        words = target.number if span else _reference(paper, call.name, target)
+        shown.append("\\hyperref[" + key + "]{" + words + "}" if linked else words)
+    if not span:
+        return ("、" if paper.zh else ", ").join(shown), missing
+    first = paper.targets.get(keys[0])
+    return "–".join(shown) if first is None else _named(paper, first, "–".join(shown)), missing
+
+
+def _resolved(paper: Paper, key: str, part: str) -> list[tuple[str, str]]:
+    r"""Put into ``part`` of the target ``key``, its number or its title, what the references in it print (``\tag{\ref{a}$'$}``):
+    no pass reads it again. The result: the entries for what those cannot print."""
+    target = paper.targets[key]
+    if part not in target.missing:
+        text, edits, found = getattr(target, part), [], []
+        setattr(target, part, "??")  # what a reference in it finds that leads back to it
+        target.missing[part] = [("reference_unresolved", key)]
+        for call in calls(text, _REFERENCES):
+            words, missing = _referred(paper, call, linked=False)
+            edits.append((call.start, call.end, words))
+            found += missing
+        source = Source.of(text, None, paper.source.store)
+        source.edit(edits)
+        setattr(target, part, source.text)
+        target.missing[part] = found
+    return target.missing[part]
 
 
 def _bare_commands(paper: Paper) -> None:

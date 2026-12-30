@@ -1707,6 +1707,41 @@ SHOWN = {
         "A\\footnote[2]{Aa.} \\begin{tabular}{l}x\\footnotemark\\end{tabular}\\footnotetext[1]{Bb.} C\\tablefootnote{Cc.} D\\footnotemark[1] E\\footnotemark[\\value{footnote}]",
         ["A", "x", "C D E", "Aa.", "Bb.", "Cc.", "Bb.", "Cc."],
     ),
+    "row ends with a star": (
+        "\\newcommand{\\nl}{\\\\*}\\newcommand{\\sig}{*}One\\\\*two\\\\*[2pt]three\\nl four\\\\\\sig five \\\\ * six \\verb|\\\\*|.\n"
+        "\\begin{align*}a&=b\\\\*c&=d\\\\*[2pt]e&=f\\end{align*}$\\begin{cases}a\\\\*b\\end{cases}$ \\begin{tabular}{l}x\\\\*y\\end{tabular}",
+        ["One/two/three/four/*five/* six \\\\*.", "a&=bc&=de&=f", "ab", "x", "y"],
+    ),
+    "a formula with a position": (  # after a space, or in split, LaTeX prints it
+        "$\\begin{aligned}[t]a&=1\\end{aligned}$ $\\begin{gathered}[b]c\\\\d\\end{gathered}$ $\\begin{alignedat}[c]{2}x&=y\\end{alignedat}$ "
+        "$\\begin{array} [t]{l}p\\\\q\\end{array}$ $\\begin{aligned}[t][0,1]\\end{aligned}$ $\\begin{aligned} [t]u\\end{aligned}$ "
+        "$\\begin{split}[t]v\\end{split}$",
+        ["a&=1 cd x&=y pq [0,1] [t]u [t]v"],
+    ),
+    "references in a tag": (
+        "\\begin{equation}a\\label{e}\\end{equation}\\begin{equation}b\\tag{\\ref{e}a}\\label{ea}\\end{equation}"
+        "\\begin{equation}c\\tag{\\ref{ea}$'$}\\label{eb}\\end{equation}By \\eqref{ea}, \\cref{eb}, $x_{\\ref{eb}}$.",
+        ["a (1)", "b (1a)", "c (1a′)", "By (1a), Equation (1a′), x1a′."],
+    ),
+    "references in what a reference prints": (
+        "\\newtheorem{thm}{Theorem}\\begin{thm}[Of \\ref{c}]\\label{t}A.\\end{thm}\\renewcommand{\\thethm}{\\ref{t}$'$}\\begin{thm}\\label{u}B.\\end{thm}"
+        "\\begin{table}\\caption{For \\ref{t}\\label{c}}\\begin{tabular}{l}x\\end{tabular}\\end{table}\\section{On \\cref{u}}\\label{s}"
+        "\\begin{enumerate}[label=(\\ref{t}.\\arabic*)]\\item C\\label{i}\\end{enumerate}\\cref{u}; \\nameref{t}; \\nameref{c}; \\nameref{s}; \\ref{i}",
+        ["Theorem 1 (Of 1) A.", "Theorem 1′ B.", "Table 1: For 1", "x", "1On Theorem 1′", "*(1.1) C", "Theorem 1′; Of 1; For 1; On Theorem 1′; (1.1)"],
+    ),
+    "text for formulas in the text": (
+        "\\newcommand{\\ours}{\\text{FooNet}}\\section{On \\ours}\\ours{} is \\textbf{\\ours}, $\\ours$, \\text{a $x_{\\text{b}}$ \\emph{c}}, 3\\text{rd}, "
+        "\\fbox{\\text{d}}, \\ensuremath{y_{\\text{e}}}. \\begin{tabular}{lS}\\ours&{\\text{Top}}\\\\\\text{[f]}&1.5\\end{tabular}",
+        ["1On FooNet", "FooNet is FooNet, FooNet, a xb c, 3rd, d, ye.", "FooNet | Top", "[f] | 1.5"],
+    ),
+    "equations counted by hand": (
+        "\\newcommand\\numberthis{\\addtocounter{equation}{1}\\tag{\\theequation}}\\newcommand\\also{\\refstepcounter{equation}\\tag{\\theequation}}"
+        "\\begin{equation}z\\end{equation}one\\begin{align*}a\\\\c\\numberthis\\label{n}\\\\e\\also\\end{align*}two\\begin{equation}q\\tag{\\theequation$'$}\\label{q}\\end{equation}by"
+        "\\begin{subequations}\\begin{align*}r\\numberthis\\label{r}\\end{align*}and\\begin{align}s\\end{align}\\end{subequations}so\\begin{equation}t\\end{equation}"
+        "\\eqref{n}, \\cref{q}, \\eqref{r}",
+        ["z (1)", "one", "ac (2)e (3)", "two", "q (3′)", "by", "r (4a)", "and", "s (4b)", "so", "t (5)", "(2), Equation (3′), (4a)"],
+    ),
+    "accents on a letter without its dot": ("Mart\\'{\\i}nez, na\\\"{\\i}ve, \\^\\i le, \\v{\\j}, a\\\\'{\\i}.", ["Martínez, naïve, île, ǰ, a/’ı."]),
     "the end of a proof": ("\\begin{proof}[Proof of it]Easy.\\qedhere\\end{proof}", ["Proof of it. Easy.", "□"]),
 }
 
@@ -1802,6 +1837,14 @@ def test_what_word_cannot_show_has_one_entry(tmp_path: Path, body: str, expected
     else:
         assert shown == expected
     assert sorted(map(str, warned(warnings, *ALL_LOST, "colour_lost", "theorem_of_template", "environment_as_source"))) == sorted(map(str, entries))
+
+
+def test_a_reference_that_leads_back_to_itself_ends(tmp_path: Path) -> None:
+    body = "ZZZ\n\n\\begin{equation}a\\tag{\\ref{y}}\\label{x}\\end{equation}\n\\begin{equation}b\\tag{\\ref{x}}\\label{y}\\end{equation}\n\\section{On \\ref{zz}}\\label{s}\n\n\\eqref{x}, \\nameref{s}.\n\nZZZ\n"
+    warnings, _, _, data = exported(tmp_path, body)
+    assert lines(data) == ["a (??)", "b (??)", "1On ??", "(??), On ??."]
+    unresolved = [w for w in warnings if w.code == "reference_unresolved"]
+    assert [w.line for w in unresolved] == [3, 4, 5, 7, 7] and unresolved[-1].key == "zz"
 
 
 def test_chinese_lines_join_without_a_space(tmp_path: Path) -> None:

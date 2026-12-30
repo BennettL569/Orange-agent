@@ -73,12 +73,13 @@ class Writer:
             (f"{{\\ttfamily {self.number()[:2]}7}}", None), (f"9\\;[{a}]", f"9 [{a}]"), (f"\\textcolor{{red}}{{{a}}}", a),
             (f"\\add{{{a}}}", a), (f"{{\\color{{blue}} {a}}}", a), ("$\\hat\\vx$", "x"), (f"\\textbf\\ours{{}} {a}", f"Orange {a}"), ("\\SI{16}{\\rate}", "16 GB s−1"),
             ("\\qty{3}{\\watt\\per\\metre\\per\\kelvin}", "3 W m−1 K−1"), (f"\\shortstack{{{a}\\\\{b}}}", f"{a}/{b}"),
+            (f"\\text{{{a}}}", a), (f"\\begin{{math}}\\begin{{aligned}}[t]{'k' if self.zh else a}\\end{{aligned}}\\end{{math}}", "k" if self.zh else a),
         ]  # fmt: skip
         if not cell:
             c, d = self.word(), self.word()
             plain += [
                 (f"\\textbf{{{a}\n% {c} {{\n{b}}}", self.joined(a, b)), (f"\\url{{https://ex.org/{b[:3]}%20x}}", f"https://ex.org/{b[:3]}%20x"),
-                (f"{a}\\footnote{{{b}\n  % {c}\n{d}}}", a),
+                (f"{a}\\footnote{{{b}\n  % {c}\n{d}}}", a), (f"{a}\\\\*{b}", f"{a}/{b}"), (f"{a}\\\\*[2pt]\n{b}", f"{a}/{b}"),
             ]  # fmt: skip
         found = self.r.choice(plain)
         found = found[0], found[1] or found[0][11:14]
