@@ -1197,15 +1197,18 @@ def test_answer_with_text_and_missing(server: FakeServer) -> None:
 
 
 def test_the_folder_is_opened_on_the_server_before_its_id_is_used(server: FakeServer, ws: Path) -> None:
-    other = "99999999-2222-4333-8444-555555555555"
-    by_id = server.json("GET", server.wpath("/questions"), {"items": []})
-    opened = server.json("POST", "/workspaces", {"id": other, "name": "Demo", "path": str(ws)})
-    server.json("GET", f"/workspaces/{other}/questions", {"items": QUESTIONS[:1]})
+    by_id = server.json("GET", server.wpath("/questions"), {"items": QUESTIONS[:1]})
     result = run_cli(["inbox"])
     assert result.exit_code == 0, result.output
-    assert body(opened) == {"path": str(ws), "init": False}
-    assert opened.call_count == 1 and not by_id.called  # the id of orange.toml alone is never trusted
+    assert body(server.open_route) == {"path": str(ws), "init": False}
+    assert server.open_route.call_count == 1 and by_id.called
     assert "Q0003" in result.output
+
+    # the id of orange.toml alone is never trusted
+    refused = server.error("POST", "/workspaces", "workspace.duplicate_id", 409)
+    asked = by_id.call_count
+    assert run_cli(["inbox"]).exit_code == 1
+    assert refused.called and by_id.call_count == asked
 
 
 def test_follow_uses_live_panel_on_a_terminal(server: FakeServer, ws: Path) -> None:

@@ -106,7 +106,8 @@ That folder holds the cache files plus the marker `orange-cache.json` (`workspac
 
 `resolve_cache_dir` (used by every `Workspace`, `WorkspacePaths(cache_root=…)`) picks the home cache when
 its marker names this folder, or when the folder it names no longer holds a workspace with this id (the
-drive was mounted under another name). The marker is then updated. A copy of the workspace with the same
+drive was mounted under another name). The marker is then updated, except by code that only looks
+(`cache_location`, a read-only `Workspace`). A copy of the workspace with the same
 id in another folder uses its own `.orange-cache/`, so two folders never share a `state.db`.
 
 `move_cache` must run with the workspace closed in this process. It holds the event-log lock, copies next
@@ -282,24 +283,30 @@ missing-folder panel instead of showing stale data.
   follows. A copy opened while the original's drive is not connected is taken for the moved project: the two
   cannot be told apart, and the user guide says so (16.6).
 
-It is checked in `register_workspace` (under the registry lock, so whoever writes the list cannot forget it),
-in `open_workspace(register=True)` and in `WorkspaceManager.open_or_init` before the folder is opened, open
-original or not. `WorkspaceManager.get(id)` opens the listed folder only as the project asked for, never as
-the one that is in its place.
+It is checked in `register_workspace` (under the registry lock, so whoever writes the list cannot forget it;
+it also never lists a folder under an id that its `orange.toml` does not have), in
+`open_workspace(register=True)` and in `WorkspaceManager.open_or_init` before the folder is opened, whether the
+original is open or not. The relocated cache follows the same rule (`still_holds`).
+`WorkspaceManager.get(id)` opens the listed folder only as the project asked for, never as the one that is in
+its place.
 
 The CLI turns the folder it works on into an id in one place, `AppState.ws_id()`: the first use opens the
 folder on the server (`POST /workspaces`), which answers with its id or refuses. It never takes the id out of
-`orange.toml` and asks the server for that: this wrote into the original from within a copy. `-w` goes through
-`resolve_workspace`: a path means the folder; an id, name or prefix means the listed project and is refused
+`orange.toml` and asks the server for that: this wrote into the original from within a copy. When the server
+finds another id in the folder than the CLI did, the folder was replaced meanwhile and the command stops.
+`-w` goes through `resolve_workspace`: a path means the folder; an id, name or prefix means the listed project and is refused
 when its folder is missing (`workspace.folder_missing`), holds another project (`workspace.folder_replaced`)
-or several match (`workspace.ambiguous`). A job number that several projects have is not guessed either
-(`cli.explore.orphan_ambiguous`).
+or several match (`workspace.ambiguous`). `orange explore orphaned --resume/--abandon` lists the jobs of all
+projects, but decides only a job of the project it runs in or was given; outside a project the number is enough
+while one project has it (`cli.explore.orphan_ambiguous` otherwise).
 
 `orange workspace new-id` (`orange_core.new_id.give_new_id`, local, without the server: it would refuse the
 copy) is the way out: active jobs become `failed` (`jobs.needs_restart`), `workspace.id_changed` is logged,
-`orange.toml` gets the new id last, the copy goes on the list. It is refused for the listed folder
-(`workspace.id_listed`). The copy is opened with `home_cache=False`, so it cannot take over a relocated cache
-of an original whose folder is not there. No id is ever changed without this command (or `orange import`).
+`orange.toml` gets the new id last, the copy goes on the list. The registry stays locked from the check to that
+entry (`relisting`; lock order: event log, then registry), so a server that opens the copy meanwhile either
+lists it first, and the new id is refused, or is refused itself. It is refused for the listed folder
+(`workspace.id_listed`), before anything is created in it. The copy is opened with `home_cache=False`, so it
+cannot take over a relocated cache of an original whose folder is not there. No id is ever changed without this command (or `orange import`).
 
 ## 7. API
 

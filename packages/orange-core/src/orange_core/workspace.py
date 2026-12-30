@@ -115,12 +115,15 @@ __all__ = [
     "folder_replaced_by_other",
     "folder_workspace_id",
     "init_workspace",
+    "is_listed_at",
     "list_registered_workspaces",
     "match_registered_workspace",
     "open_workspace",
     "register_workspace",
+    "relisting",
     "resolve_workspace",
     "same_folder",
+    "still_holds",
     "unregister_workspace",
     "workspace_home_cache",
 ]
@@ -647,7 +650,7 @@ def same_folder(a: str | os.PathLike[str], b: str | os.PathLike[str]) -> bool:
         return False
 
 
-def _still_holds(root: str, workspace_id: str) -> bool:
+def still_holds(root: str | os.PathLike[str], workspace_id: str) -> bool:
     """:func:`folder_holds_workspace`, but a folder that is there and cannot be read counts as holding the
     project: nobody can tell that it was moved."""
     if folder_holds_workspace(root, workspace_id):
@@ -664,7 +667,7 @@ def _still_holds(root: str, workspace_id: str) -> bool:
 def _refuse_copy(data: Mapping[str, Any], workspace_id: str, path: Path) -> None:
     entry = data.get(workspace_id)
     listed = entry.get("path") if isinstance(entry, dict) else None
-    if not isinstance(listed, str) or same_folder(listed, path) or not _still_holds(listed, workspace_id):
+    if not isinstance(listed, str) or same_folder(listed, path) or not still_holds(listed, workspace_id):
         return
     raise DuplicateWorkspaceId(
         f"two folders have the workspace id {workspace_id}",
@@ -682,14 +685,55 @@ def ensure_not_a_copy(workspace_id: str, path: Path) -> None:
     _refuse_copy(_read_registry(_registry_file()), workspace_id, path)
 
 
+def _registry_entry(path: Path, name: str | None) -> dict[str, Any]:
+    return {"path": str(path), "name": name, "last_opened": utcnow().isoformat()}
+
+
 def register_workspace(workspace_id: str, path: Path, name: str | None) -> None:
     """Add or update a registry entry (``last_opened`` = now). A copy never takes the entry of the original
-    (:func:`ensure_not_a_copy`)."""
+    (:func:`ensure_not_a_copy`), and a folder is never listed under an id that its ``orange.toml`` does not
+    have (any more): :class:`WorkspaceNotFound`."""
     with _registry_locked() as reg:
+        if folder_replaced_by_other(path, workspace_id):
+            raise WorkspaceNotFound(
+                f"the folder no longer holds the workspace {workspace_id}",
+                details={"workspace_id": workspace_id, "path": str(path), "missing": True},
+            )
         data = _read_registry(reg, repair=True)
         _refuse_copy(data, workspace_id, path)
-        data[workspace_id] = {"path": str(path), "name": name, "last_opened": utcnow().isoformat()}
+        data[workspace_id] = _registry_entry(path, name)
         _write_registry(reg, data)
+
+
+def is_listed_at(workspace_id: str, path: str | os.PathLike[str]) -> bool:
+    """Whether the registry lists ``workspace_id`` at this very folder."""
+    entry = _read_registry(_registry_file()).get(workspace_id)
+    return entry is not None and same_folder(str(entry.get("path")), path)
+
+
+@contextmanager
+def relisting(workspace_id: str, path: Path, name: str | None) -> Iterator[None]:
+    """List the folder ``path`` under the new ``workspace_id`` it gets in the block. The registry is locked
+    meanwhile, so that no other process lists the folder under its old id between a check and the change.
+    Take the event-log lock (:meth:`Workspace.transaction`) first, never inside."""
+    with _registry_locked() as reg:
+        yield
+        data = _read_registry(reg, repair=True)
+        data[workspace_id] = _registry_entry(path, name)
+        _write_registry(reg, data)
+
+
+def _rename_listed(workspace_id: str, path: Path, name: str) -> None:
+    """The list shows, and ``--workspace`` finds, a project by its present name."""
+    try:
+        with _registry_locked() as reg:
+            data = _read_registry(reg, repair=True)
+            entry = data.get(workspace_id)
+            if entry is not None and entry.get("name") != name and same_folder(str(entry.get("path")), path):
+                entry["name"] = name
+                _write_registry(reg, data)
+    except (OSError, filelock.Timeout) as exc:  # the name is saved; the list follows at the next opening
+        log.warning("cannot update the name of %s in the workspace list: %s", workspace_id, exc)
 
 
 def unregister_workspace(workspace_id: str) -> bool:
@@ -852,7 +896,9 @@ class Workspace:
         home_cache: bool = True,
     ):
         self.root = root
-        cache = resolve_cache_dir(root, config.project.workspace_id) if home_cache else None
+        cache = (
+            resolve_cache_dir(root, config.project.workspace_id, adopt=not read_only) if home_cache else None
+        )
         self.paths = WorkspacePaths(root, cache_root=cache)
         self.config = config
         self.read_only = read_only
@@ -1250,7 +1296,10 @@ class Workspace:
             save_project_config(self.paths.orange_toml, new_config)
             self.config = new_config
             self._config_sig = self._config_file_signature()
-            return self.commit(self._config_changed_event(keys, "api", actor))
+            events = self.commit(self._config_changed_event(keys, "api", actor))
+            if "project.name" in keys:
+                _rename_listed(self.id, self.root, self.name)
+            return events
 
     def reload_config(self, *, actor: Actor | None = None) -> list[str]:
         """Re-read ``orange.toml`` after a manual edit; commits ``config.changed`` (source ``file``) if it
@@ -1279,6 +1328,8 @@ class Workspace:
             self._config_sig = sig
             if keys and not self.read_only:
                 self.commit(self._config_changed_event(keys, "file", actor))
+                if "project.name" in keys:
+                    _rename_listed(self.id, self.root, self.name)
             return keys
 
     def _config_changed_event(self, keys: list[str], source: str, actor: Actor | None) -> NewEvent:

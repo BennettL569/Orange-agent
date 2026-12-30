@@ -15,12 +15,14 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from orange_core.cache_location import MARKER_NAME, move_cache
 from orange_core.config import load_app_config, patch_config, save_app_config
 from orange_core.errors import OrangeError, ValidationFailed
 from orange_core.i18n import t
 from orange_core.jobs import JobState
+from orange_core.paths import home_paths
 from orange_core.testing import FakeRuntime
-from orange_core.workspace import init_workspace, list_registered_workspaces, register_workspace
+from orange_core.workspace import init_workspace, list_registered_workspaces, open_workspace
 from orange_server.app import MAX_BODY_BYTES, create_app
 from orange_server.auth import COOKIE_NAME
 from orange_server.errors import error_body
@@ -183,8 +185,8 @@ def test_opening_a_copy_of_an_open_workspace_is_refused(api: Any, tmp_path: Path
     # the original itself still opens
     assert api.post("/api/workspaces", {"path": str(original)}).json()["id"] == ws_id
     for lang in ("en", "zh-CN"):  # the message names both folders and the way out
-        msg = t("errors.workspace.duplicate_id", lang, open_path="/X", requested_path="/Y")
-        assert 'orange workspace new-id "/Y"' in msg and 'orange workspace remove "/X"' in msg
+        msg = t("errors.workspace.duplicate_id", lang, open_path="/X", requested_path="/Y", workspace_id="ID")
+        assert "/X" in msg and 'orange workspace new-id "/Y"' in msg and "orange workspace remove ID" in msg
 
 
 def test_a_copy_does_not_take_over_the_id_while_the_original_is_closed(
@@ -234,6 +236,35 @@ def test_the_same_folder_spelled_differently_is_no_copy(api: Any, state: Any, tm
     assert again.status_code == 200 and again.json()["id"] == ws_id
     assert len(state.workspaces.opened()) == 1
 
+    # maintenance has the folder closed: the other spelling must not open it meanwhile
+    def operation(folder: Path) -> dict[str, Any]:
+        shutil.rmtree(folder / ".orange-cache")
+        busy = api.post("/api/workspaces", {"path": str(tmp_path / "pROJ")})
+        return {"status": busy.status_code, "opened": (folder / ".orange-cache").exists()}
+
+    assert state.workspaces.maintenance(ws_id, operation) == {"status": 503, "opened": False}
+
+    # the list may have the other spelling: the project can still be taken off it
+    open_workspace(tmp_path / "pROJ").close()
+    listed = list_registered_workspaces()[0].path
+    assert listed.endswith("pROJ")
+    assert api.delete(f"/api/workspaces/{ws_id}?path={listed}").status_code == 200
+
+
+def test_a_refused_moved_project_is_left_as_it_is(api: Any, state: Any, tmp_path: Path, err: Any) -> None:
+    """A chat answer is still being written when the folder is moved: the new folder and the relocated cache
+    are not touched by the request that is refused."""
+    root = tmp_path / "here"
+    ws_id = api.post("/api/workspaces", {"path": str(root), "init": True}).json()["id"]
+    state.workspaces.maintenance(ws_id, lambda folder: move_cache(folder, ws_id, "home"))
+    marker = home_paths().workspace_cache(ws_id) / MARKER_NAME
+    before = marker.read_bytes()
+    state.workspaces.begin_chat(state.workspaces.get(ws_id))
+    moved = Path(shutil.move(root, tmp_path / "there"))
+    shutil.rmtree(moved / "papers")
+    err(api.post("/api/workspaces", {"path": str(moved)}), 409, "workspace.moved_busy")
+    assert marker.read_bytes() == before and not (moved / "papers").exists()
+
 
 def test_an_id_is_not_answered_by_the_project_open_in_its_folder(state: Any, tmp_path: Path) -> None:
     """A's folder now holds B (open), and B's orange.toml is being edited by hand (not readable): the id of A
@@ -242,7 +273,9 @@ def test_an_id_is_not_answered_by_the_project_open_in_its_folder(state: Any, tmp
     a.close()
     shutil.move(a.root, tmp_path / "moved")
     b = state.workspaces.open_or_init(a.root, init=True, name="B")
-    register_workspace(a.id, a.root, "A")
+    registry = home_paths().workspaces_json
+    entries = json.loads(registry.read_text())
+    registry.write_text(json.dumps({**entries, a.id: {**entries[b.id], "name": "A"}}))
     toml = a.root / "orange.toml"
     toml.write_text(toml.read_text() + "\n[broken")
     with pytest.raises(OrangeError):

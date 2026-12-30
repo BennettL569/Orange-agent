@@ -7,7 +7,11 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import typer
-from orange_core.workspace import WorkspaceNotFound, match_registered_workspace
+from orange_core.workspace import (
+    WorkspaceFolderMissing,
+    WorkspaceFolderReplaced,
+    match_registered_workspace,
+)
 from rich.live import Live
 from rich.markdown import Markdown
 from rich.panel import Panel
@@ -593,14 +597,18 @@ def explore_status(
 
 
 def _named_workspace_id(state: AppState) -> str | None:
-    """Id of the workspace given with ``--workspace`` (also when its folder is gone, as it is for an
-    orphaned job), else of the folder the command runs in, once the server took it for that project."""
-    if state.workspace_option:
-        try:
-            return match_registered_workspace(state.workspace_option).id
-        except WorkspaceNotFound:
-            pass
-    return state.ws_id() if state.workspace(required=False) is not None else None
+    """Id of the project the command runs in or was given with ``--workspace``, once the server took the
+    folder for that project (a copy is refused). For an orphaned job the folder is often gone: then the
+    project is looked up on the list. ``None`` outside a project."""
+    try:
+        handle = state.workspace(required=False)
+    except (WorkspaceFolderMissing, WorkspaceFolderReplaced) as exc:  # named by id or name
+        return str(exc.details["workspace_id"])
+    except CliError:  # a folder that is not there
+        if not state.workspace_option:
+            raise
+        return match_registered_workspace(state.workspace_option).id
+    return state.ws_id() if handle is not None else None
 
 
 @explore_app.command("orphaned", cls=LocalizedCommand)
@@ -623,17 +631,18 @@ def explore_orphaned(
         decision = "resume" if resume else "abandon"
         jid = normalize_id(chosen, "J")
         matches = [e for e in entries if e.get("job_id") == jid and not e.get("decision")]
-        if state.workspace_option or len(matches) > 1:  # job ids are per workspace
-            current = _named_workspace_id(state)
-            own = [e for e in matches if e.get("workspace_id") == current]
-            matches = own if own or state.workspace_option else matches
+        current = _named_workspace_id(state)
+        own = [e for e in matches if e.get("workspace_id") == current]
+        if own or state.workspace_option:
+            matches = own
         if not matches:
             raise CliError("cli.explore.no_orphan", f"no interrupted job {jid}", details={"id": jid})
-        if len(matches) > 1:  # never guess whose job is meant
+        # job ids are per project: never guess whose job is meant
+        if len(matches) > 1 or (current is not None and not own):
             projects = "; ".join(str(e.get("workspace_path")) for e in matches)
             raise CliError(
                 "cli.explore.orphan_ambiguous",
-                f"several projects have an interrupted job {jid}: {projects}",
+                f"it is not clear whose interrupted job {jid} is meant: {projects}",
                 details={"id": jid, "projects": projects},
             )
         entry = matches[0]

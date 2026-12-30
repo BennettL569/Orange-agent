@@ -4,6 +4,7 @@ against the real server app (requests are forwarded to it in process)."""
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -93,7 +94,9 @@ def test_a_command_in_a_copy_is_refused(
     copy = Path(shutil.copytree(original, tmp_path / "copy")).resolve()
     if restart:
         start()
-    expected = t("errors.workspace.duplicate_id", lang, open_path=str(original), requested_path=str(copy))
+    ws_id = list_registered_workspaces()[0].id
+    paths = {"open_path": str(original), "requested_path": str(copy)}
+    expected = t("errors.workspace.duplicate_id", lang, **paths, workspace_id=ws_id)
     assert str(original) in expected and str(copy) in expected
     monkeypatch.chdir(copy)
     for args in (
@@ -114,14 +117,15 @@ def test_a_command_in_a_copy_is_refused(
     # the way out the message names; afterwards both are projects of their own
     refused = run_cli(["workspace", "new-id", str(original), "--yes"])
     assert (
-        refused.exit_code == 1 and t("errors.workspace.id_listed", lang, path=str(original)) in refused.output
+        refused.exit_code == 1
+        and t("errors.workspace.id_listed", lang, path=str(original), workspace_id=ws_id) in refused.output
     )
     declined = run_cli(["workspace", "new-id", str(copy)], input="n\n")
     assert declined.exit_code == 1 and t("cli.workspace.new_id.aborted", lang) in declined.output
     assert str(original) in declined.output  # the question says who keeps the id
     done = run_cli(["workspace", "new-id", str(copy), "--yes"])
     assert done.exit_code == 0, done.output
-    assert t("cli.workspace.new_id.same_name", lang, name="Orig") in done.output
+    assert t("cli.workspace.new_id.same_name", lang, name="Orig", path=str(copy)) in done.output
     monkeypatch.chdir(copy)
     assert run_cli(["point", "add", "in the copy", "--no-draft"]).exit_code == 0
     monkeypatch.chdir(original)
@@ -155,6 +159,112 @@ def test_a_project_named_by_id_or_name_is_not_the_one_that_took_its_folder(
     assert run_cli(["-w", str(moved), "point", "add", "after the move", "--no-draft"]).exit_code == 0
     assert run_cli(["-w", "Alpha", "point", "add", "by name", "--no-draft"]).exit_code == 0
     assert ideas(moved) == ["after the move", "by name"] and ideas(alpha) == []
+
+
+def test_the_commands_the_messages_name_work(
+    tmp_path: Path, start: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also when another project was in the folder before (its old entry has the same path)."""
+
+    def command(text: str, start: str) -> list[str]:
+        line = next(part for part in text.split("orange ") if part.startswith(start))
+        return shlex.split(line.splitlines()[0].split(". To keep")[0])
+
+    monkeypatch.chdir(tmp_path)
+    start()
+    alpha = make(tmp_path / "slot", "Alpha")
+    shutil.move(alpha, tmp_path / "alpha-moved")
+    beta = make(tmp_path / "slot", "Beta")
+    copy = Path(shutil.copytree(beta, tmp_path / "copy")).resolve()
+    refused = run_cli(["-w", str(copy), "point", "add", "x", "--no-draft"])
+    done = run_cli([*command(refused.output, "workspace new-id"), "--yes"])
+    assert done.exit_code == 0, done.output
+    rename = command(done.output, "--workspace")
+    assert rename[-1] == "NAME"
+    assert run_cli([*rename[:-1], "Beta 2"]).exit_code == 0
+    assert run_cli(["-w", "Beta 2", "point", "add", "in the copy", "--no-draft"]).exit_code == 0
+    assert run_cli(["-w", "Beta", "point", "add", "in the original", "--no-draft"]).exit_code == 0
+    assert ideas(copy) == ["in the copy"] and ideas(beta) == ["in the original"]
+
+    # keep a copy instead of the folder on the list
+    second = Path(shutil.copytree(beta, tmp_path / "second")).resolve()
+    refused = run_cli(["-w", str(second), "point", "list"])
+    remove = command(refused.output, "workspace remove")
+    remove[-1] = remove[-1].rstrip(".")
+    assert run_cli([*remove, "--yes"]).exit_code == 0
+    assert run_cli(["-w", str(second), "point", "add", "kept", "--no-draft"]).exit_code == 0
+    assert ideas(second) == ["in the original", "kept"] and ideas(beta) == ["in the original"]
+
+
+def test_a_folder_replaced_while_the_command_starts_is_not_written_to(
+    tmp_path: Path, start: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    start()
+    monkeypatch.chdir(tmp_path)
+    alpha = make(tmp_path / "a", "Alpha")
+    beta = make(tmp_path / "b", "Beta")
+    ask = sdk.OrangeClient.open_workspace
+
+    def swapped(self: Any, path: Any, **kwargs: Any) -> Any:
+        shutil.move(alpha, tmp_path / "a-moved")
+        shutil.move(beta, alpha)
+        return ask(self, path, **kwargs)
+
+    monkeypatch.setattr(sdk.OrangeClient, "open_workspace", swapped)
+    result = run_cli(["-w", "Alpha", "point", "add", "for Alpha", "--no-draft"])
+    taken = t("errors.workspace.folder_replaced", "en", name="Alpha", path=str(alpha), other_name="Beta")
+    assert result.exit_code == 1 and taken in result.output
+    assert ideas(alpha) == ideas(tmp_path / "a-moved") == []
+
+
+def test_an_orphaned_job_is_decided_only_for_the_project_that_is_meant(
+    tmp_path: Path, start: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    start()
+    original = make(tmp_path / "orig", "Orig")
+    copy = Path(shutil.copytree(original, tmp_path / "copy")).resolve()
+    other = make(tmp_path / "other", "Other")
+    slot = make(tmp_path / "slot", "Before")
+    shutil.move(slot, tmp_path / "slot-moved")
+    now = make(tmp_path / "slot", "Now")
+    ids = {w.name: w.id for w in list_registered_workspaces()}
+    decided: list[tuple[str, str]] = []
+
+    def orphans(*names: str) -> None:
+        entries = [
+            {
+                "workspace_id": ids[n],
+                "job_id": "J0001",
+                "workspace_path": n,
+                "kind": "explore",
+                "decision": None,
+            }
+            for n in names
+        ]
+        monkeypatch.setattr(sdk.OrangeClient, "list_orphaned_jobs", lambda self: entries)
+
+    def decide(self: Any, ws: str, job: str, decision: str) -> Any:
+        decided.append((ws, job))
+        return {"decision": decision}
+
+    monkeypatch.setattr(sdk.OrangeClient, "decide_orphaned_job", decide)
+    args = ["explore", "orphaned", "--abandon", "J0001"]
+    orphans("Orig")
+    monkeypatch.chdir(copy)  # the job is one of the original
+    assert "orange workspace new-id" in run_cli(args).output
+    monkeypatch.chdir(other)  # another project has no such job
+    unclear = run_cli(args)
+    assert t("errors.cli.explore.orphan_ambiguous", "en", id="J0001", projects="Orig") in unclear.output
+    assert decided == []
+    monkeypatch.chdir(tmp_path)  # outside a project the number is enough while only one has it
+    assert run_cli(args).exit_code == 0 and decided.pop() == (ids["Orig"], "J0001")
+    orphans("Before", "Now")  # a folder means the project that is in it, a name the project of that name
+    assert run_cli(["-w", str(now), *args]).exit_code == 0 and decided.pop() == (ids["Now"], "J0001")
+    assert run_cli(["-w", "Before", *args]).exit_code == 0 and decided.pop() == (ids["Before"], "J0001")
+    assert run_cli(["-w", str(tmp_path / "nowhere"), *args]).exit_code == 1 and decided == []
+    shutil.rmtree(original)  # where an orphaned job usually is: its folder cannot be reached
+    orphans("Orig", "Now")
+    assert run_cli(["-w", str(original), *args]).exit_code == 0 and decided.pop() == (ids["Orig"], "J0001")
 
 
 def test_a_moved_project_open_in_the_server_is_followed(

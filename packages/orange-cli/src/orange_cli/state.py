@@ -329,12 +329,24 @@ class AppState:
 
         The id in ``orange.toml`` alone does not say which folder is meant: a copy has the id of its original,
         and a request with that id would work on the original. The server refuses the copy when it is asked to
-        open its folder (``workspace.duplicate_id``), so no command gets as far as using the id."""
+        open its folder (``workspace.duplicate_id``), so no command gets as far as using the id. When the
+        folder holds another project by then, that is not the one the command was given for."""
         if self._remote_id is None:
+            from orange_core.workspace import WorkspaceFolderReplaced
+
             handle = self.require_workspace()
             ref = self.client().open_workspace(handle.root, init=False)
-            rid = ref.get("id") if isinstance(ref, dict) else None
-            self._remote_id = rid if isinstance(rid, str) and rid else handle.id
+            if ref.get("id") != handle.id:
+                raise WorkspaceFolderReplaced(
+                    f"the folder of workspace {handle.id!r} holds another project",
+                    details={
+                        "workspace_id": handle.id,
+                        "name": handle.name,
+                        "path": str(handle.root),
+                        "other_name": str(ref.get("name") or handle.root.name),
+                    },
+                )
+            self._remote_id = handle.id
         return self._remote_id
 
     def ws_call(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:

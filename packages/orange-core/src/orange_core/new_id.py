@@ -10,7 +10,8 @@ and the CLI all find a project by its id. :func:`give_new_id` makes the copy a p
   import): their runs belong to the original;
 * the log gets ``workspace.id_changed``, and ``orange.toml`` the new id, in this order: when Orange is
   interrupted in between, the folder still has the old id, is still refused, and the command can be repeated;
-* the new project is put on the list. The original is not opened, read or changed, and a cache it keeps
+* the new project is put on the list, which stays locked from the check to this entry: a server that opens the
+  copy at the same moment either lists it first (and the new id is refused) or finds the new id. The original is not opened, read or changed, and a cache it keeps
   under ``~/.orange/workspaces/<id>/`` stays with it, also while its folder is not there.
 
 Versions saved before the change carry the old id, so they cannot be rolled back to
@@ -30,12 +31,7 @@ from orange_core.archive import mark_active_jobs
 from orange_core.config import set_project_workspace_id
 from orange_core.errors import ConflictError
 from orange_core.events import Actor, NewEvent
-from orange_core.workspace import (
-    list_registered_workspaces,
-    open_workspace,
-    register_workspace,
-    same_folder,
-)
+from orange_core.workspace import folder_workspace_id, is_listed_at, open_workspace, relisting
 
 __all__ = ["NewIdResult", "WorkspaceIdListed", "ensure_id_not_listed", "give_new_id"]
 
@@ -61,23 +57,24 @@ class NewIdResult:
 
 def ensure_id_not_listed(root: Path, workspace_id: str) -> None:
     """Raise :class:`WorkspaceIdListed` when the list has ``workspace_id`` at this very folder."""
-    for entry in list_registered_workspaces():
-        if entry.id == workspace_id and same_folder(entry.path, root):
-            raise WorkspaceIdListed(
-                f"{root} is the folder on Orange's list for this workspace id",
-                details={"workspace_id": workspace_id, "path": str(root)},
-            )
+    if is_listed_at(workspace_id, root):
+        raise WorkspaceIdListed(
+            f"{root} is the folder on Orange's list for this workspace id",
+            details={"workspace_id": workspace_id, "path": str(root)},
+        )
 
 
 def give_new_id(folder: str | os.PathLike[str], *, actor: Actor | None = None) -> NewIdResult:
     """Give the workspace in ``folder`` a new id and register it (see the module docstring)."""
     root = Path(folder).expanduser().resolve()
+    listed = folder_workspace_id(root)
+    if listed is not None:  # before anything is created in the folder
+        ensure_id_not_listed(root, listed)
     ws = open_workspace(root, register=False, home_cache=False)
     try:
-        old = ws.id
-        ensure_id_not_listed(root, old)
-        new = str(uuid.uuid4())
-        with ws.transaction():
+        old, name, new = ws.id, ws.name, str(uuid.uuid4())
+        with ws.transaction(), relisting(new, root, name):
+            ensure_id_not_listed(root, old)
             marked = mark_active_jobs(ws, actor=Actor.system("new_id"))
             ws.commit(
                 NewEvent(
@@ -93,8 +90,6 @@ def give_new_id(folder: str | os.PathLike[str], *, actor: Actor | None = None) -
                 )
             )
             set_project_workspace_id(ws.paths.orange_toml, new)
-        name = ws.name
     finally:
         ws.close()
-    register_workspace(new, root, name)
     return NewIdResult(str(root), name, new, old, marked)

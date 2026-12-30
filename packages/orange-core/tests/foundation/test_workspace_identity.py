@@ -18,6 +18,7 @@ from orange_core.new_id import WorkspaceIdListed, give_new_id
 from orange_core.points import PointService
 from orange_core.workspace import (
     DuplicateWorkspaceId,
+    Workspace,
     WorkspaceAmbiguous,
     WorkspaceFolderMissing,
     WorkspaceFolderReplaced,
@@ -28,6 +29,7 @@ from orange_core.workspace import (
     open_workspace,
     register_workspace,
     resolve_workspace,
+    unregister_workspace,
 )
 
 USER = Actor.user("cli")
@@ -128,6 +130,47 @@ def test_a_broken_orange_toml_keeps_the_identity_it_had(tmp_path: Path) -> None:
     assert not folder_holds_workspace(root, str(uuid.uuid4()))
 
 
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs folder permissions")
+@pytest.mark.parametrize("trouble", ["unreadable", "broken"])
+def test_a_copy_does_not_take_the_relocated_cache_of_an_original_that_cannot_be_read(
+    pair, trouble: str
+) -> None:
+    root, copy, wid = pair
+    move_cache(root, wid, "home")
+    toml = root / "orange.toml"
+    text = toml.read_text()
+    if trouble == "unreadable":
+        root.chmod(0)
+    else:
+        toml.write_text(text + "\n[broken")
+    try:
+        assert cache_location(copy, wid).kind == "workspace"
+        open_workspace(copy, register=False).close()
+    finally:
+        root.chmod(0o755)
+        toml.write_text(text)
+    assert cache_location(root, wid).kind == "home"
+
+
+def test_looking_at_a_copy_leaves_the_cache_with_an_original_that_is_not_there(pair, tmp_path: Path) -> None:
+    root, copy, wid = pair
+    move_cache(root, wid, "home")
+    away = tmp_path / "drive-unplugged"
+    shutil.move(root, away)
+    cache_location(copy, wid)  # orange doctor
+    Workspace(copy, load_project_config(copy / "orange.toml"), read_only=True).close()  # orange export
+    shutil.move(away, root)
+    assert cache_location(root, wid).kind == "home"
+
+
+def test_a_folder_is_never_listed_under_an_id_it_does_not_have(tmp_path: Path) -> None:
+    root, wid = make(tmp_path / "a", "Alpha")
+    other = str(uuid.uuid4())
+    with pytest.raises(WorkspaceNotFound):
+        register_workspace(other, root, "Beta")
+    assert listed() == {wid: str(root)}
+
+
 # --- names on the command line --------------------------------------------------------------------
 
 
@@ -159,6 +202,25 @@ def test_an_ambiguous_name_is_not_a_guess(tmp_path: Path) -> None:
     assert str(tmp_path.resolve() / "one") in caught.value.details["candidates"]
     with pytest.raises(WorkspaceNotFound):
         resolve_workspace("Nobody")
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_a_renamed_project_is_found_by_its_new_name(tmp_path: Path, by_hand: bool) -> None:
+    root, _ = make(tmp_path / "one", "Same")
+    other, _ = make(tmp_path / "two", "Same")
+    ws = open_workspace(root)  # as in the server: open all the time
+    try:
+        if by_hand:
+            toml = root / "orange.toml"
+            toml.write_text(toml.read_text().replace('"Same"', '"New"'))
+            ws.reload_config()
+        else:
+            config = ws.config.model_copy(deep=True)
+            config.project.name = "New"
+            ws.save_config(config, actor=USER)
+        assert resolve_workspace("New") == root and resolve_workspace("Same") == other
+    finally:
+        ws.close()
 
 
 # --- an id of its own -----------------------------------------------------------------------------
@@ -196,13 +258,50 @@ def test_new_id_makes_the_copy_a_project_of_its_own(tmp_path: Path, caplog: pyte
 
 def test_new_id_is_refused_for_the_folder_on_the_list(pair) -> None:
     root, _, wid = pair
-    before = (root / "orange.toml").read_bytes()
+    move_cache(root, wid, "home")
+    shutil.rmtree(root / "papers")
+    before = tree(root)
     with pytest.raises(WorkspaceIdListed) as caught:
         give_new_id(root)
     assert caught.value.details == {"workspace_id": wid, "path": str(root)}
-    assert (root / "orange.toml").read_bytes() == before
+    assert tree(root) == before, "nothing is created in it: no cache, no folders"
     with pytest.raises(WorkspaceNotFound):
         give_new_id(root.parent)
+
+
+def test_a_copy_opened_while_it_gets_its_new_id_is_listed_once(
+    pair, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The original is off the list, so that the server may open the copy, at the worst moments."""
+    _, copy, wid = pair
+    unregister_workspace(wid)
+    shutil.copytree(copy, tmp_path / "copy2")
+
+    def opened_before_the_check(*args: object, **kwargs: object) -> Workspace:
+        ws = open_workspace(*args, **kwargs)  # type: ignore[arg-type]
+        register_workspace(wid, copy, "Orig")  # another process: the copy is the project now
+        return ws
+
+    with monkeypatch.context() as m:
+        m.setattr("orange_core.new_id.open_workspace", opened_before_the_check)
+        with pytest.raises(WorkspaceIdListed):
+            give_new_id(copy)
+    own = open_workspace(copy)
+    own.close()
+    assert own.id == wid == own.state.workspace.workspace_id and listed() == {wid: str(copy)}
+
+    copy2 = (tmp_path / "copy2").resolve()
+    unregister_workspace(wid)
+    server = open_workspace(copy2, register=False)  # opened with the old id, not listed yet
+    try:
+        new = give_new_id(copy2).workspace_id
+        with pytest.raises(WorkspaceNotFound):
+            register_workspace(server.id, server.root, server.name)
+        with pytest.raises(WorkspaceNotFound):
+            PointService(server).add_user_point("with the old id", actor=USER)
+    finally:
+        server.close()
+    assert listed() == {new: str(copy2)}
 
 
 def test_new_id_leaves_the_relocated_cache_with_an_original_that_is_not_there(pair, tmp_path: Path) -> None:

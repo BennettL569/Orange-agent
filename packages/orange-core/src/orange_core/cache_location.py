@@ -140,17 +140,11 @@ def _write_marker(folder: Path, workspace_id: str, root: Path) -> None:
 
 
 def _holds_workspace(root: Path, workspace_id: str) -> bool:
-    """Whether ``root`` still holds an ``orange.toml`` with ``workspace_id`` (best effort)."""
-    from orange_core.config import read_toml
+    """Whether ``root`` still holds ``workspace_id``, by the rule that also decides whom the id belongs to
+    (:func:`orange_core.workspace.still_holds`): a folder that cannot be read keeps its cache."""
+    from orange_core.workspace import still_holds
 
-    toml = root / "orange.toml"
-    try:
-        if not toml.is_file():
-            return False
-        project = read_toml(toml).get("project")
-    except (ValueError, OSError, OrangeError):
-        return False
-    return isinstance(project, dict) and project.get("workspace_id") == workspace_id
+    return still_holds(root, workspace_id)
 
 
 def _same_path(a: str | Path, b: Path) -> bool:
@@ -162,10 +156,11 @@ def _same_path(a: str | Path, b: Path) -> bool:
         return False
 
 
-def resolve_cache_dir(root: Path, workspace_id: str | None) -> Path | None:
+def resolve_cache_dir(root: Path, workspace_id: str | None, *, adopt: bool = True) -> Path | None:
     """The relocated cache folder of the workspace at ``root``, or ``None`` for ``<root>/.orange-cache``.
 
     See the module docstring for the rules. Never raises (an unreadable marker means "not relocated").
+    ``adopt=False`` (only looking) leaves the marker of a moved workspace as it is.
     """
     if not workspace_id:
         return None
@@ -183,6 +178,8 @@ def resolve_cache_dir(root: Path, workspace_id: str | None) -> Path | None:
         return folder
     if _holds_workspace(Path(recorded), workspace_id):
         return None  # another live folder (a copy) owns the relocated cache
+    if not adopt:
+        return folder
     try:  # the workspace moved (e.g. the drive was mounted under another name): adopt the cache
         _write_marker(folder, workspace_id, root.resolve())
         log.info("workspace %s moved from %s to %s; its cache follows", workspace_id, recorded, root)
@@ -209,7 +206,7 @@ def workspace_paths_for(root: str | os.PathLike[str]) -> WorkspacePaths:
 
 
 def cache_location(root: Path, workspace_id: str | None) -> CacheLocation:
-    folder = resolve_cache_dir(root, workspace_id)
+    folder = resolve_cache_dir(root, workspace_id, adopt=False)
     if folder is not None:
         return CacheLocation("home", folder)
     return CacheLocation("workspace", root / CACHE_DIR_NAME)

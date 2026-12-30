@@ -577,7 +577,6 @@ def test_match_registered_workspace_case_and_unicode(tmp_path, orange_home):
     from orange_core.workspace import (
         WorkspaceAmbiguous,
         match_registered_workspace,
-        register_workspace,
     )
 
     # Unicode NFC vs NFD on workspace names (filesystem-independent)
@@ -611,7 +610,12 @@ def test_match_registered_workspace_case_and_unicode(tmp_path, orange_home):
     # Several existing entries pointing to the same folder (different spellings) are ambiguous
     both = init_workspace(tmp_path / "BothCase", name="Both1", git=False)
     both.close()
-    register_workspace("aaaa1111-1111-4000-8000-000000000001", tmp_path / "BOTHCASE", "Both2")
+    # (the older entry is of a project that was replaced: register_workspace() would refuse to write it now)
+    registry = orange_home / "workspaces.json"
+    entries = json.loads(registry.read_text(encoding="utf-8"))
+    older = {**entries[both.id], "path": str(tmp_path / "BOTHCASE"), "name": "Both2"}
+    entries["aaaa1111-1111-4000-8000-000000000001"] = older
+    registry.write_text(json.dumps(entries), encoding="utf-8")
     with pytest.raises(WorkspaceAmbiguous) as exc:
         match_registered_workspace(str(tmp_path / "bothcase"))
     assert {m["id"] for m in exc.value.details["matches"]} == {

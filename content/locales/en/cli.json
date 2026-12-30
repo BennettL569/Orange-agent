@@ -535,7 +535,7 @@
   "cli.workspace.new_id.aborted": "The ID was not changed.",
   "cli.workspace.new_id.done": "“{name}” in {path} is now a project of its own (ID {id}).",
   "cli.workspace.new_id.jobs_marked": "{count, plural, one {# job was unfinished when the folder was copied and is marked as failed: {ids}. Start it again if you need it here.} other {# jobs were unfinished when the folder was copied and are marked as failed: {ids}. Start them again if you need them here.}}",
-  "cli.workspace.new_id.same_name": "Another project on the list is also called “{name}”. With --workspace, use the folder or the ID, or rename this one: orange config set project.name NAME",
+  "cli.workspace.new_id.same_name": "Another project on the list is also called “{name}”. With --workspace, use the folder or the ID, or rename this one: orange --workspace \"{path}\" config set project.name NAME",
   "cli.doctor.check.cache": "Cache location",
   "cli.doctor.msg.schema_older": "Format {version} is older than this Orange's format {supported}. Run “orange migrate” (it backs the workspace up first).",
   "cli.doctor.msg.events_newer": "The event log was written by a newer Orange (event format {version}; this version supports {supported}). The workspace is read-only until you upgrade Orange.",

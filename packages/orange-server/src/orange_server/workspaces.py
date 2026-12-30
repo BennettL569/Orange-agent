@@ -599,7 +599,7 @@ class WorkspaceManager:
     def _find_open_by_root(self, root: Path) -> OpenWorkspace | None:
         with self._lock:
             for ws_id, busy_root in self._maintenance.items():
-                if busy_root == root:
+                if same_folder(busy_root, root):
                     raise self._busy(ws_id)
             matches = [ow for ow in self._open.values() if same_folder(ow.root, root)]
         for ow in matches:
@@ -618,19 +618,19 @@ class WorkspaceManager:
             details={"workspace_id": ws_id},
         )
 
-    def _drop_moved(self, workspace: Workspace) -> None:
-        """A moved project: close the object open under this id when its folder is gone and no chat or
-        job uses it, so that the new folder can be opened. Nothing is written to the old place."""
+    def _drop_moved(self, ws_id: str, root: Path) -> None:
+        """A project moved to ``root``: close the object open under this id when its folder is gone and no
+        chat or job uses it, so that the new folder can be opened. Nothing is written to the old place."""
         with self._lock:
-            ow = self._open.get(workspace.id)
-        if ow is None or same_folder(ow.root, workspace.root) or folder_holds_workspace(ow.root, ow.id):
+            ow = self._open.get(ws_id)
+        if ow is None or same_folder(ow.root, root) or folder_holds_workspace(ow.root, ow.id):
             return
-        if self.host_active_jobs(workspace.id):
+        if self.host_active_jobs(ws_id):
             return
         with self._lock:
-            if self._open.get(workspace.id) is not ow or ow.active_chats or workspace.id in self._maintenance:
+            if self._open.get(ws_id) is not ow or ow.active_chats or ws_id in self._maintenance:
                 return
-            del self._open[workspace.id]
+            del self._open[ws_id]
         for callback in list(self.on_close):
             try:
                 callback(ow)
@@ -639,12 +639,28 @@ class WorkspaceManager:
         ow.close()
         self._stop_indexing(ow)
 
+    def _refuse_other_folder(self, ws_id: str, root: Path) -> None:
+        """Raise when the id is open at another folder than ``root``: ``root`` is a copy, or a chat or job
+        still uses the folder the project was moved from."""
+        with self._lock:
+            existing = self._open.get(ws_id)
+        if existing is None or same_folder(existing.root, root):
+            return
+        details = {"workspace_id": ws_id, "open_path": str(existing.root), "requested_path": str(root)}
+        if not folder_holds_workspace(existing.root, ws_id):
+            raise WorkspaceMovedBusy(
+                f"this project was moved from {existing.root} while a job or chat answer "
+                "of it is still active in the server",
+                details=details,
+            )
+        raise DuplicateWorkspaceId(f"two folders have the workspace id {ws_id}", details=details)
+
     def _register(
         self, workspace: Workspace, *, reopen: bool = False, for_job: bool = False, listed: bool = False
     ) -> OpenWorkspace:
         """Keep ``workspace`` open. ``listed``: also put it on the registry list. ``for_job`` (a
         workflow's gate): refuse a project this process removed from the list."""
-        self._drop_moved(workspace)
+        self._drop_moved(workspace.id, workspace.root)
         with self._lock:  # a removal marks the id under this lock: it cannot slip in before the listing
             if workspace.id in self._maintenance and not reopen:
                 workspace.close()
@@ -658,22 +674,7 @@ class WorkspaceManager:
             existing = self._open.get(workspace.id)
             if existing is not None and existing.workspace is not workspace:
                 workspace.close()
-                if not same_folder(existing.root, workspace.root):
-                    details = {
-                        "workspace_id": workspace.id,
-                        "open_path": str(existing.root),
-                        "requested_path": str(workspace.root),
-                    }
-                    if not folder_holds_workspace(existing.root, existing.id):
-                        raise WorkspaceMovedBusy(
-                            f"this project was moved from {existing.root} while a job or chat answer "
-                            "of it is still active in the server",
-                            details=details,
-                        )
-                    raise DuplicateWorkspaceId(
-                        f"two folders have the workspace id {workspace.id}",
-                        details=details,
-                    )
+                self._refuse_other_folder(workspace.id, workspace.root)
             if not for_job and not reopen:
                 self._removed.discard(workspace.id)
             if listed:
@@ -802,8 +803,13 @@ class WorkspaceManager:
                 ws = init_workspace(root, name=name, locale=locale, strict_reducers=self._strict)
                 return self._register(ws)
             found_id = folder_workspace_id(root)
-            if found_id is not None:  # before anything is created in the folder
+            if found_id is not None:  # before anything is created in the folder or its cache is used
                 ensure_not_a_copy(found_id, root)
+                with self._lock:
+                    if found_id in self._maintenance:
+                        raise self._busy(found_id)
+                self._drop_moved(found_id, root)
+                self._refuse_other_folder(found_id, root)
             ws = open_workspace(root, strict_reducers=self._strict, register=False)
             # listed only after a copy of an open workspace (or a removed one, for a job) was refused
             return self._register(ws, for_job=for_job, listed=True)
@@ -1002,7 +1008,7 @@ class WorkspaceManager:
                 raise WorkspaceNotFound(
                     f"no registered workspace {ws_id!r}", details={"workspace_id": ws_id}
                 )
-            if expected_path is not None and entry.path != expected_path:
+            if expected_path is not None and not same_folder(entry.path, expected_path):
                 raise WorkspacePathChanged(
                     f"workspace {ws_id!r} is now registered at {entry.path}; nothing was removed",
                     details={"workspace_id": ws_id, "expected_path": expected_path, "path": entry.path},
@@ -1014,7 +1020,7 @@ class WorkspaceManager:
                 if (
                     expected_path is not None
                     and ow is not None
-                    and str(ow.root) != expected_path
+                    and not same_folder(ow.root, expected_path)
                     and folder_holds_workspace(ow.root, ow.id)
                 ):
                     raise WorkspacePathChanged(

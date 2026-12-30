@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import httpx
+from orange_core.workspace import folder_workspace_id
 from typer.testing import CliRunner
 
 from orange_cli.sdk import API_VERSION
@@ -104,7 +105,7 @@ class FakeServer:
     """A respx-mocked Orange server at :data:`BASE_URL` plus a matching ``server.json``.
 
     ``GET /api/version`` answers ``api_version`` 1 and ``POST /api/workspaces`` (the CLI opens the project's
-    folder before it uses the id) answers ``ws`` for any folder by default. Register more routes with
+    folder before it uses the id) answers with the id in the folder's ``orange.toml`` by default. Register more routes with
     :meth:`json` / :meth:`route` (the same method and path replaces a default); unmatched requests fail the
     test (respx raises).
     """
@@ -132,7 +133,8 @@ class FakeServer:
         return self
 
     def _open(self, request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"id": self.ws, "path": json.loads(request.content)["path"]})
+        path = json.loads(request.content)["path"]
+        return httpx.Response(200, json={"id": folder_workspace_id(path) or self.ws, "path": path})
 
     def __exit__(self, *exc: Any) -> None:
         self.router.__exit__(*exc)

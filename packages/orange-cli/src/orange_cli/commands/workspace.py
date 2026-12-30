@@ -175,6 +175,8 @@ def workspace_new_id(
                 style="yellow",
             )
         if any(w.name == result.name and w.id != result.workspace_id for w in list_registered_workspaces()):
-            state.text(msg("cli.workspace.new_id.same_name", name=result.name), style="dim")
+            state.text(
+                msg("cli.workspace.new_id.same_name", name=result.name, path=result.path), style="dim"
+            )
 
     state.result(result.as_json(), show)

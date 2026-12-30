@@ -970,7 +970,8 @@ calls are not repeated. If the workspace folder cannot be found when a job is re
 an external disk is not mounted), the job becomes "orphaned". Once the folder is back, resume it with
 `orange explore resume` or cancel it. While the folder is still missing, `orange explore orphaned`
 lists such jobs (it needs no workspace) and `orange explore orphaned --abandon JOB` gives one up; the
-web Workspaces page shows them too.
+web Workspaces page shows them too. Every project numbers its own jobs: inside a project, JOB is a job of that
+project, and `--workspace` (folder, name or ID) names another one.
 
 **Who started a job, and did it do its job?** Every job records how it was started — by you, by the
 chat agent, by automatic verification, by the fine assessment that follows a selection, after one of

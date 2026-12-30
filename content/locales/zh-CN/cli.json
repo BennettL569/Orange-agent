@@ -535,7 +535,7 @@
   "cli.workspace.new_id.aborted": "ID 没有改变。",
   "cli.workspace.new_id.done": "{path} 中的“{name}”现在是独立的项目（ID {id}）。",
   "cli.workspace.new_id.jobs_marked": "复制文件夹时有 {count} 个作业未完成，已标记为失败：{ids}。如果这里仍需要它们，请重新启动。",
-  "cli.workspace.new_id.same_name": "列表中还有一个项目也叫“{name}”。使用 --workspace 时请给出文件夹或 ID，或者给这个项目改名：orange config set project.name 名称",
+  "cli.workspace.new_id.same_name": "列表中还有一个项目也叫“{name}”。使用 --workspace 时请给出文件夹或 ID，或者给这个项目改名：orange --workspace \"{path}\" config set project.name 名称",
   "cli.doctor.check.cache": "缓存位置",
   "cli.doctor.msg.schema_older": "格式 {version} 比当前 Orange 使用的格式 {supported} 旧。请运行“orange migrate”（会先备份工作空间）。",
   "cli.doctor.msg.events_newer": "事件日志由更新版本的 Orange 写入（事件格式 {version}，当前版本支持 {supported}）。升级 Orange 之前只能只读打开。",
