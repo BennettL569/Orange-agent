@@ -561,6 +561,89 @@ def test_empty_disclosure_table_does_not_change_sources_fingerprint(
     )
 
 
+def test_inline_disclosure_table_does_not_change_sources_fingerprint(
+    svc: PaperService, workspace: Workspace
+) -> None:
+    """Inline ``disclosure = {...}`` forms (empty, date-only, or alongside ``statement`` in any
+    key order) match the file without them; files without these forms keep their exact manifest
+    bytes unchanged."""
+    from orange_core.papers.build import _source_manifest
+
+    paper = svc.create(title="T", authors=["Ada Lovelace"])
+    path = workspace.root / paper.dir / "paper.toml"
+    base = path.read_text(encoding="utf-8")
+    assert "[disclosure]" not in base
+
+    def fp(text: str) -> str:
+        path.write_text(text, encoding="utf-8")
+        toml = svc.read_toml(paper.id, sync=False)
+        return svc._prepare(svc.get(paper.id), toml).sources_sha256
+
+    base_fp = fp(base)
+    # bytes without inline/empty disclosure stay identical
+    assert _source_manifest(base.encode("utf-8"), svc.read_toml(paper.id, sync=False)) == base.encode("utf-8")
+
+    # 1. empty inline table at top level (directly after a key, with blank line, with comment)
+    assert fp(base.replace('title = "T"\n', 'title = "T"\ndisclosure = {}\n', 1)) == base_fp
+    assert fp(base.replace('title = "T"\n', 'title = "T"\ndisclosure = { } # note\n', 1)) == base_fp
+    assert fp(base.replace("\n[review]\n", "\ndisclosure = {}\n\n[review]\n", 1)) == base_fp
+
+    # 2. date-only inline table
+    assert (
+        fp(base.replace('title = "T"\n', 'title = "T"\ndisclosure = { ai_text_rewritten_on = 2026-12-29 }\n', 1))
+        == base_fp
+    )
+    assert (
+        fp(base.replace("\n[review]\n", "\ndisclosure = { ai_text_rewritten_on = 2026-12-29 }\n\n[review]\n", 1))
+        == base_fp
+    )
+
+    # 3. inline table with statement: adding ai_text_rewritten_on (either side) matches without it
+    inline_stmt = base.replace('title = "T"\n', 'title = "T"\ndisclosure = { statement = "x" }\n', 1)
+    inline_stmt_fp = fp(inline_stmt)
+    assert inline_stmt_fp != base_fp
+    # file with only statement in inline table keeps exact manifest bytes
+    assert _source_manifest(inline_stmt.encode("utf-8"), svc.read_toml(paper.id, sync=False)) == inline_stmt.encode("utf-8")
+    assert (
+        fp(
+            base.replace(
+                'title = "T"\n',
+                'title = "T"\ndisclosure = { statement = "x", ai_text_rewritten_on = 2026-12-29 }\n',
+                1,
+            )
+        )
+        == inline_stmt_fp
+    )
+    assert (
+        fp(
+            base.replace(
+                'title = "T"\n',
+                'title = "T"\ndisclosure = { ai_text_rewritten_on = 2026-12-29, statement = "x" }\n',
+                1,
+            )
+        )
+        == inline_stmt_fp
+    )
+
+    # 4. compact spacing and statement containing commas, quotes, braces, and the key name
+    tricky = base.replace(
+        'title = "T"\n',
+        'title = "T"\ndisclosure = {statement = "a, \\"b\\", } ai_text_rewritten_on = 2026-01-01"}\n',
+        1,
+    )
+    tricky_fp = fp(tricky)
+    assert (
+        fp(
+            base.replace(
+                'title = "T"\n',
+                'title = "T"\ndisclosure = {statement = "a, \\"b\\", } ai_text_rewritten_on = 2026-01-01", ai_text_rewritten_on = 2026-12-29}\n',
+                1,
+            )
+        )
+        == tricky_fp
+    )
+
+
 def test_detail_and_list_reflect_hand_edited_paper_toml_without_recording(
     svc: PaperService, workspace: Workspace
 ) -> None:

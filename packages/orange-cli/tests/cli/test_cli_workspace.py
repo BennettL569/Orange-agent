@@ -149,3 +149,116 @@ def test_workspace_remove_unknown_reference(tmp_path: Path, orange_home: Path, l
     as_json = run_cli(["--json", "workspace", "remove", "nosuch", "--yes"])
     assert as_json.exit_code == 1
     assert json.loads(as_json.stdout)["error"]["code"] == "cli.workspace.not_listed"
+
+
+def test_workspace_remove_refuses_empty_and_blank_keeps_dot(
+    tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F1: empty or blank REF inside a workspace must not remove the current folder; '.' still works."""
+    ws = init_workspace(tmp_path / "curr", name="Curr", git=False)
+    ws.close()
+    monkeypatch.chdir(ws.root)
+
+    with FakeServer(orange_home) as server:
+        del_ws = server.json(
+            "DELETE",
+            f"/workspaces/{ws.id}",
+            {"id": ws.id, "name": "Curr", "path": str(ws.root), "missing": False, "home_cache": None, "cancelled_jobs": []},
+        )
+        for blank in ("", "   "):
+            res = run_cli(["--json", "workspace", "remove", blank, "--yes"])
+            assert res.exit_code == 1, res.output
+            assert json.loads(res.stdout)["error"]["code"] == "cli.workspace.not_listed"
+        assert del_ws.call_count == 0
+
+        dot = run_cli(["workspace", "remove", ".", "--yes", "--lang", "en"])
+        assert dot.exit_code == 0, dot.output
+        assert del_ws.call_count == 1
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_workspace_remove_missing_confirm_mentions_cancelling_jobs_and_prints_cancelled_and_sends_path(
+    tmp_path: Path, orange_home: Path, lang: str
+) -> None:
+    """F3 + F4: missing-entry confirm text warns jobs will be cancelled; CLI sends ?path= and prints cancelled_jobs."""
+    ws = init_workspace(tmp_path / "gone-cli", name="GoneCli", git=False)
+    ws_path = str(ws.root)
+    ws.close()
+    shutil.rmtree(ws.root)
+
+    with FakeServer(orange_home) as server:
+        del_ws = server.json(
+            "DELETE",
+            f"/workspaces/{ws.id}",
+            {
+                "id": ws.id,
+                "name": "GoneCli",
+                "path": ws_path,
+                "missing": True,
+                "home_cache": None,
+                "cancelled_jobs": ["J0001", "J0002"],
+            },
+        )
+        # Interactive confirmation on missing entry mentions cancelling jobs
+        res = run_cli(["workspace", "remove", ws.id, "--lang", lang], input="y\n")
+        assert res.exit_code == 0, res.output
+        assert del_ws.call_count == 1
+        assert del_ws.calls[0].request.url.params.get("path") == ws_path
+        expected_confirm = t("cli.workspace.remove.confirm_missing", lang, name="GoneCli", path=ws_path)
+        assert expected_confirm != "cli.workspace.remove.confirm_missing"
+        assert " ".join(expected_confirm.split()) in " ".join(res.output.split())
+        assert "J0001" in res.output and "J0002" in res.output
+
+
+def test_workspace_list_shows_last_opened_in_local_time_and_json_keeps_offset(
+    tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F7: human table converts UTC last_opened to local time; --json keeps ISO with offset."""
+    import time
+
+    ws = init_workspace(tmp_path / "tz-proj", name="TzProj", git=False)
+    ws.close()
+    reg_file = orange_home / "workspaces.json"
+    data = json.loads(reg_file.read_text(encoding="utf-8"))
+    data[ws.id]["last_opened"] = "2026-12-29T10:30:00+00:00"
+    reg_file.write_text(json.dumps(data), encoding="utf-8")
+
+    monkeypatch.setenv("TZ", "UTC-8")  # POSIX TZ: UTC+8 (8 hours ahead of UTC)
+    if hasattr(time, "tzset"):
+        time.tzset()
+    try:
+        listed = run_cli(["workspace", "list", "--lang", "en"], env={"COLUMNS": "300"})
+        assert listed.exit_code == 0, listed.output
+        assert "2026-12-29 18:30" in listed.output
+        assert "2026-12-29 10:30" not in listed.output
+
+        as_json = run_cli(["--json", "workspace", "list"])
+        assert as_json.exit_code == 0, as_json.output
+        payload = json.loads(as_json.stdout)
+        assert payload["items"][0]["last_opened"] == "2026-12-29T10:30:00+00:00"
+    finally:
+        monkeypatch.undo()
+        if hasattr(time, "tzset"):
+            time.tzset()
+
+
+def test_workspace_remove_ambiguous_prints_candidates_once_in_english(
+    tmp_path: Path, orange_home: Path
+) -> None:
+    """F8: ambiguous workspace error prints each candidate path once in English and keeps --json shape."""
+    a = init_workspace(tmp_path / "dup-one", name="Ambig", git=False)
+    b = init_workspace(tmp_path / "dup-two", name="Ambig", git=False)
+    a.close()
+    b.close()
+
+    res = run_cli(["workspace", "remove", "Ambig", "--yes", "--lang", "en"], env={"COLUMNS": "400"})
+    assert res.exit_code == 1
+    assert res.output.count(str(a.root)) == 1, res.output
+    assert res.output.count(str(b.root)) == 1, res.output
+
+    as_json = run_cli(["--json", "workspace", "remove", "Ambig", "--yes"])
+    assert as_json.exit_code == 1
+    err = json.loads(as_json.stdout)["error"]
+    assert err["code"] == "workspace.ambiguous"
+    assert err["details"]["query"] == "Ambig"
+    assert {m["id"] for m in err["details"]["matches"]} == {a.id, b.id}

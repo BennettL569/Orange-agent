@@ -4,6 +4,7 @@
   "errors.workspace.busy": "Orange 正在移动或恢复此工作空间，请稍后重试。",
   "errors.workspace.jobs_active": "请先停止正在进行的作业，或等它们完成（{ids}）。",
   "errors.workspace.remove_jobs_active": "有作业正在运行或等待回答，无法从列表中移除此工作空间（{ids}）。请先停止或等它们完成。",
+  "errors.workspace.path_changed": "此项目的文件夹现在位于 {path}，因此没有移除任何项目。请重新查看列表。",
   "errors.workspace.ambiguous": "有多个工作空间匹配“{query}”：{candidates}。请改用工作空间 ID 或完整文件夹路径。",
   "errors.workspace.chat_active": "此工作空间中还有一条对话回复正在生成，请等它完成后再试。",
   "errors.workspace.kb_busy": "Orange 仍在停止此工作空间知识库的索引，请稍后再试。",

@@ -1456,6 +1456,8 @@ class PaperService:
 
     def review_rounds(self, paper_id: str) -> list[dict[str, Any]]:
         """Summaries of the paper's review rounds (``reviews/round-<N>/review.json``), newest first."""
+        import json
+
         from orange_core.papers import review as rv
 
         paper = self.get(paper_id)
@@ -1466,6 +1468,19 @@ class PaperService:
             if rnd is None:
                 continue
             counts = rv.severity_counts(rnd.items)
+            raw_resp = rv.read_round_text(folder, rnd.round, rv.RESPONSE_FILE)
+            has_response = raw_resp is not None
+            revised = False
+            if raw_resp:
+                try:
+                    parsed_resp = json.loads(raw_resp)
+                except ValueError:
+                    parsed_resp = None
+                if isinstance(parsed_resp, dict):
+                    revised = any(
+                        isinstance(sec, dict) and sec.get("status") == "revised"
+                        for sec in (parsed_resp.get("sections") or [])
+                    )
             out.append(
                 {
                     "round": rnd.round,
@@ -1480,7 +1495,8 @@ class PaperService:
                     # pieces of the hidden_text blocker (text a trimmed figure cuts off is apart)
                     "hidden_pieces": blocking_pieces(rnd.hidden_text.get("pieces")),
                     "dir": f"{paper.dir}/{rv.REVIEWS_DIR}/round-{rnd.round}",
-                    "response": rv.round_has(folder, rnd.round, rv.RESPONSE_FILE),
+                    "response": has_response,
+                    "revised": revised,
                     "panel": rnd.panel,
                     "disputed": [i.id for i in rnd.items if i.ac == "disputed"],
                     "set_aside": len(rnd.set_aside),

@@ -8,14 +8,13 @@ are answered in the web chat (the terminal transcript says so).
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Annotated, Any
 
 import typer
 from rich.table import Table
 
 from orange_cli import render
-from orange_cli.commands.common import confirm
+from orange_cli.commands.common import confirm, format_local_time
 from orange_cli.state import (
     LocalizedCommand,
     LocalizedGroup,
@@ -38,18 +37,6 @@ def _text_of(content: Any) -> str:
     if isinstance(content, list):
         return "".join(str(p.get("text", "")) for p in content if isinstance(p, dict) and p.get("text"))
     return ""
-
-
-def _when(value: Any) -> str:
-    """An ISO timestamp (trailing ``Z`` accepted) in local time, ``%Y-%m-%d %H:%M``."""
-    text = str(value or "")
-    if not text:
-        return ""
-    try:
-        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        return text[:16].replace("T", " ")
-    return moment.astimezone().strftime("%Y-%m-%d %H:%M")
 
 
 @chat_app.command("list", cls=LocalizedCommand)
@@ -77,7 +64,7 @@ def chat_list(
             table.add_row(
                 render.cell(item.get("id")),
                 render.cell(title),
-                render.cell(_when(item.get("updated_at"))),
+                render.cell(format_local_time(item.get("updated_at"))),
                 pending,
             )
         state.print(table)

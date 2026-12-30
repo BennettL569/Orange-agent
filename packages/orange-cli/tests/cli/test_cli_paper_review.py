@@ -240,3 +240,34 @@ def test_review_submittable_advises_reopen_without_raw_reason(server: FakeServer
     assert res.exit_code == 1
     assert "orange paper mark W0001 reopen" in res.output
     assert "reason:" not in res.output and "not_allowed" not in res.output and "原因：" not in res.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_reviews_shows_revised_no_when_response_has_no_revised_section(server: FakeServer, lang: str) -> None:
+    """F11: a round with response.json where venue policy stopped every section must show revised: no."""
+    rounds = {
+        "items": [
+            {
+                "round": 1,
+                "kind": "pre_submission_self_check",
+                "job_id": "J0005",
+                "blockers": 0,
+                "majors": 1,
+                "minors": 0,
+                "open_blockers": [],
+                "dropped": 0,
+                "hidden_pieces": 0,
+                "dir": "papers/W0001/reviews/round-1",
+                "response": True,
+                "revised": False,
+            },
+        ],
+        "last_review": {"round": 1, "open_blockers": [], "accepted": [], "blockers": 0},
+        "review_waived": None,
+    }
+    server.json("GET", server.wpath("/papers/W0001/reviews"), rounds)
+    result = run_cli(["paper", "reviews", "W1", "--lang", lang], env={"COLUMNS": "300"})
+    assert result.exit_code == 0, result.output
+    row_line = next(line for line in result.output.splitlines() if "round-1" in line)
+    assert t("cli.paper.reviews.revised.no", lang) in row_line
+    assert t("cli.paper.reviews.revised.yes", lang) not in row_line

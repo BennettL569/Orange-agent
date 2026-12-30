@@ -503,3 +503,142 @@ def test_dbos_cloud_environment_is_ignored(tmp_path: Path) -> None:
         "conductor": False,
     }
     assert not (tmp_path / "elsewhere.sqlite").exists()
+
+
+# --- 8. removed workspaces across restart & missing-folder removal with active / orphaned jobs ---
+
+
+async def test_removed_workspace_stays_unregistered_after_restart_and_reconciles_on_reopen(
+    server_factory: Any,
+) -> None:
+    """F2: removing a workspace with a paused (non-SUCCESS) job must not let startup reconciliation
+    re-open or re-register it; opening it later shows the job as before."""
+    from orange_core.workspace import list_registered_workspaces
+
+    set_pipeline_override("explore", scope_pipeline)
+    async with server_factory.serve() as server:
+        ws = await server.new_workspace("rm-restart")
+        root = Path(server.ows(ws).workspace.root)
+        jid = (await start(server, ws))["id"]
+        await server.wait_state(ws, jid, "waiting_input")
+        r = await control(server, ws, jid, "pause")
+        assert r.status_code == 200 and r.json()["state"] == "paused"
+        await wait_until(lambda: not get_host().live_workflow_ids_for(ws, jid), what="live run to stop")
+        removed = await server.client.delete(f"/api/workspaces/{ws}")
+        assert removed.status_code == 200, removed.text
+        assert ws not in {w.id for w in list_registered_workspaces()}
+
+    async with server_factory.serve() as server2:
+        # Wait until startup reconciliation has finished
+        host2 = get_host()
+        assert host2 is not None
+        await wait_until(
+            lambda: not any(t.get_name() == "orange-jobs-reconcile" for t in host2.background),
+            what="startup reconciliation to finish",
+        )
+        assert ws not in {w.id for w in list_registered_workspaces()}
+        assert ws not in {w["id"] for w in (await server2.client.get("/api/workspaces")).json()["items"]}
+        assert ws not in {ow.id for ow in server2.state.workspaces.opened()}
+
+        # Reopening the folder brings it back and lists its paused job as before
+        opened = await server2.client.post("/api/workspaces", json={"path": str(root), "init": False})
+        assert opened.status_code == 200 and opened.json()["id"] == ws
+        jobs = (await server2.client.get(f"/api/workspaces/{ws}/jobs")).json()["items"]
+        assert any(j["id"] == jid and j["state"] == "paused" for j in jobs), jobs
+
+
+async def test_delete_missing_workspace_abandons_waiting_job_and_settles_on_reopen(
+    server_factory: Any,
+) -> None:
+    """F3 (live open workspace): deleting the project folder while a job waits for an answer allows
+    DELETE to abandon the job without recreating the folder; restart does not bring it back; later
+    restoring and reopening settles the abandon entry (job cancelled, open questions released)."""
+    from orange_core.workspace import list_registered_workspaces
+
+    set_pipeline_override("explore", scope_pipeline)
+    async with server_factory.serve() as server:
+        ws = await server.new_workspace("gone-live")
+        root = Path(server.ows(ws).workspace.root)
+        jid = (await start(server, ws))["id"]
+        await server.wait_state(ws, jid, "waiting_input")
+        q = await server.wait_question(ws, jid)
+        assert q["status"] == "open"
+
+        # Move the folder away (simulating deletion, while keeping a copy to test later restoration)
+        backup = server_factory.tmp_path / "gone-live-backup"
+        shutil.move(str(root), str(backup))
+        assert not await asyncio.to_thread(root.exists)
+
+        removed = await server.client.delete(f"/api/workspaces/{ws}")
+        assert removed.status_code == 200, removed.text
+        body = removed.json()
+        assert body["id"] == ws
+        assert body["missing"] is True
+        assert body["cancelled_jobs"] == [jid]
+        assert not await asyncio.to_thread(root.exists), "must not create any file at the deleted path"
+        assert ws not in {w.id for w in list_registered_workspaces()}
+        assert not get_host().live_workflow_ids_for(ws, jid)
+        runs = await runs_of(ws, jid)
+        assert runs and all(status != "PENDING" for _, status in runs), runs
+        entry = OrphanRegistry(server_factory.home).get(ws, jid)
+        assert entry is not None and entry.decision == "abandon"
+
+    # Server restart does not bring the removed project back
+    async with server_factory.serve() as server2:
+        host2 = get_host()
+        assert host2 is not None
+        await wait_until(
+            lambda: not any(t.get_name() == "orange-jobs-reconcile" for t in host2.background),
+            what="startup reconciliation to finish",
+        )
+        assert ws not in {w.id for w in list_registered_workspaces()}
+        assert not await asyncio.to_thread(root.exists)
+
+        # Restoring and opening the folder settles the abandon entry: job cancelled, open question released
+        shutil.move(str(backup), str(root))
+        opened = await server2.client.post("/api/workspaces", json={"path": str(root), "init": False})
+        assert opened.status_code == 200 and opened.json()["id"] == ws
+        settled = await server2.wait_state(ws, jid, "cancelled", limit_s=10)
+        assert settled["reason"] == "jobs.orphan_abandoned"
+        open_qs = (
+            await server2.client.get(f"/api/workspaces/{ws}/questions", params={"status": "open"})
+        ).json()["items"]
+        assert open_qs == []
+        assert OrphanRegistry(server_factory.home).get(ws, jid) is None
+
+
+async def test_delete_missing_workspace_after_restart_abandons_orphaned_job(
+    server_factory: Any,
+) -> None:
+    """F3 (after restart, project not open in server, job orphaned): DELETE succeeds, abandons the
+    orphaned job, stops its workflow, leaves nothing at the missing path, and a restart keeps it gone."""
+    from orange_core.workspace import list_registered_workspaces
+
+    ws, jid, root, _away = await _orphan(server_factory, scope_pipeline, "waiting_input")
+    async with server_factory.serve() as server:
+        await wait_orphaned_entry(server.client, ws, jid)
+        assert ws not in {ow.id for ow in server.state.workspaces.opened()}
+        assert not await asyncio.to_thread(root.exists)
+
+        removed = await server.client.delete(f"/api/workspaces/{ws}")
+        assert removed.status_code == 200, removed.text
+        body = removed.json()
+        assert body["id"] == ws
+        assert body["missing"] is True
+        assert body["cancelled_jobs"] == [jid]
+        assert not await asyncio.to_thread(root.exists)
+        assert ws not in {w.id for w in list_registered_workspaces()}
+        runs = await runs_of(ws, jid)
+        assert runs and all(status != "PENDING" for _, status in runs), runs
+        entry = OrphanRegistry(server_factory.home).get(ws, jid)
+        assert entry is not None and entry.decision == "abandon"
+
+    async with server_factory.serve():
+        host2 = get_host()
+        assert host2 is not None
+        await wait_until(
+            lambda: not any(t.get_name() == "orange-jobs-reconcile" for t in host2.background),
+            what="startup reconciliation to finish",
+        )
+        assert ws not in {w.id for w in list_registered_workspaces()}
+        assert not await asyncio.to_thread(root.exists)

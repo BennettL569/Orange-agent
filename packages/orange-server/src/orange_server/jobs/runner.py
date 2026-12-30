@@ -46,7 +46,12 @@ from starlette.concurrency import run_in_threadpool
 
 from orange_server.jobs import dbos_setup
 from orange_server.jobs.dbos_setup import ORANGE_WF_VERSION
-from orange_server.jobs.errors import BudgetStillExhausted, OrphanNotFound, WorkspaceUnreachable
+from orange_server.jobs.errors import (
+    BudgetStillExhausted,
+    JobsUnavailable,
+    OrphanNotFound,
+    WorkspaceUnreachable,
+)
 from orange_server.jobs.host import (
     SYSTEM_ACTOR,
     TERMINAL_STATES,
@@ -78,6 +83,7 @@ __all__ = [
     "REASON_START_FAILED",
     "REASON_SUPERSEDED",
     "REASON_UPGRADED",
+    "abandon_workspace_jobs",
     "check_job_models",
     "control_job",
     "decide_orphan",
@@ -137,6 +143,8 @@ async def jobs_lifespan(app_state: Any, *, reminders: bool = True) -> AsyncItera
     manager = app_state.workspaces
     if hasattr(manager, "host_active_jobs"):
         manager.host_active_jobs = host.maintenance_jobs  # maintenance waits for jobs being started
+    if hasattr(manager, "host_abandon_jobs"):
+        manager.host_abandon_jobs = lambda ws_id: _abandon_jobs_sync(host, ws_id)
     close_hooks = getattr(manager, "on_close", None)
 
     def on_close(ows: Any) -> None:
@@ -214,6 +222,62 @@ def _unhook(hooks: Any, callback: Any) -> None:
 def _no_host_jobs(manager: Any) -> None:
     if hasattr(manager, "host_active_jobs"):
         manager.host_active_jobs = lambda _ws: []
+    if hasattr(manager, "host_abandon_jobs"):
+        manager.host_abandon_jobs = lambda _ws: []
+
+
+def _abandon_jobs_sync(host: JobHost, ws_id: str) -> list[str]:
+    """Sync bridge called from :meth:`WorkspaceManager.unregister` on a worker thread."""
+    if host.shutting_down or not dbos_setup.is_launched():
+        raise JobsUnavailable("durable jobs are not running in this server")
+    return asyncio.run_coroutine_threadsafe(abandon_workspace_jobs(host, ws_id), host.loop).result(
+        timeout=30.0
+    )
+
+
+async def abandon_workspace_jobs(host: JobHost, ws_id: str) -> list[str]:
+    """End the jobs of a workspace whose folder is missing, as "abandon" does for an orphaned job, and
+    return their ids. Nothing is read or written in the folder: the decision is recorded in the orphan
+    registry, the live runs are stopped, and opening the folder again settles the jobs (cancelled, open
+    questions released)."""
+    from orange_core.workspace import list_registered_workspaces
+
+    from orange_server.workspaces import WorkspaceRemoveJobsActive
+
+    registry = OrphanRegistry(host.home)
+    kinds = {name: kind for kind, name in WORKFLOW_NAMES.items()}
+    async with host.start_lock(ws_id):
+        live = await DBOS.list_workflows_async(
+            workflow_id_prefix=f"{ws_id}:", status=_LIVE, load_input=False, load_output=False
+        )
+        runs: dict[str, list[Any]] = {}
+        for wf in live:
+            if parsed := parse_workflow_id(wf.workflow_id):
+                runs.setdefault(parsed[1], []).append(wf)
+        known = {e.job_id: e for e in registry.for_workspace(ws_id)}
+        ended = sorted(set(runs) | {job_id for job_id, e in known.items() if e.decision is None})
+        path = next((w.path for w in list_registered_workspaces() if w.id == ws_id), "")
+        for job_id in ended:
+            if job_id not in known:
+                wf = max(runs[job_id], key=lambda w: parse_workflow_id(w.workflow_id)[2])  # type: ignore[index]
+                registry.mark(
+                    workspace_id=ws_id,
+                    job_id=job_id,
+                    workspace_path=path,
+                    workflow_id=wf.workflow_id,
+                    kind=kinds[wf.name],
+                )
+            registry.decide(ws_id, job_id, "abandon")
+            for wf in runs.get(job_id, []):
+                await host.stop_workflow(wf.workflow_id)
+            host.signal_orphan(ws_id, job_id)
+            if await _live_runs(ws_id, job_id):
+                raise WorkspaceRemoveJobsActive(
+                    f"could not stop the running jobs ({job_id})",
+                    details={"jobs": [job_id], "ids": job_id},
+                )
+        host.reconciled.discard(ws_id)
+    return ended
 
 
 def _spawn(host: JobHost, coro: Any, name: str) -> None:
@@ -826,10 +890,13 @@ async def reconcile_jobs(host: JobHost) -> None:
     for entry in OrphanRegistry(host.home).list():
         paths.setdefault(entry.workspace_id, entry.workspace_path)
         attention.add(entry.workspace_id)
+    from orange_core.workspace import list_registered_workspaces
+
+    registered_ids = {w.id for w in await run_in_threadpool(list_registered_workspaces)}
     for ws_id, path in paths.items():
         if host.shutting_down:
             return
-        if ws_id not in attention:
+        if ws_id not in attention or ws_id not in registered_ids:
             continue
         try:
             ows = await run_in_threadpool(try_open_workspace, host, ws_id, path)

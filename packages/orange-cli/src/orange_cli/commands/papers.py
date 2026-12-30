@@ -987,7 +987,7 @@ def paper_reviews(
                 render.cell(r.get("minors")),
                 render.cell(r.get("dropped")),
                 render.cell(r.get("hidden_pieces")),
-                render.cell(msg("cli.paper.reviews.revised.yes") if r.get("response") else msg("cli.paper.reviews.revised.no")),
+                render.cell(msg("cli.paper.reviews.revised.yes") if r.get("revised") else msg("cli.paper.reviews.revised.no")),
                 render.cell(r.get("dir")),
             )
         state.print(table)

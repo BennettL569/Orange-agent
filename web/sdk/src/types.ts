@@ -85,6 +85,7 @@ export interface RemoveWorkspaceResult {
   path: string;
   missing: boolean;
   home_cache: string | null;
+  cancelled_jobs: string[];
 }
 
 /** GET /workspaces/{ws} */
@@ -3312,6 +3313,8 @@ export interface ReviewRoundSummary {
   hidden_pieces: number;
   dir: string;
   response: boolean;
+  /** True when at least one section in the response was actually revised (not stopped by venue policy). */
+  revised?: boolean;
   /** Number of panel reviewers (`0`: no review panel). */
   panel?: number;
   disputed?: string[];

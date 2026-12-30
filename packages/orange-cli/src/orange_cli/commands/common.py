@@ -8,6 +8,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ __all__ = [
     "confirm",
     "currency_info",
     "edit_text",
+    "format_local_time",
     "human_bytes",
     "is_interactive",
     "latest_job",
@@ -157,6 +159,18 @@ def edit_text(initial: str, *, suffix: str = ".md") -> str | None:
     finally:
         path.unlink(missing_ok=True)
     return None if text == initial else text
+
+
+def format_local_time(value: Any, *, empty: str = "") -> str:
+    """Format an ISO timestamp (trailing ``Z`` accepted) in local time, ``%Y-%m-%d %H:%M``."""
+    text = str(value or "")
+    if not text:
+        return empty
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text[:16].replace("T", " ")
+    return moment.astimezone().strftime("%Y-%m-%d %H:%M")
 
 
 def human_bytes(size: int) -> str:

@@ -226,6 +226,24 @@
               "type": "string",
               "title": "Ws"
             }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Registered path shown to the user; refuses if the entry moved meanwhile",
+              "title": "Path"
+            },
+            "description": "Registered path shown to the user; refuses if the entry moved meanwhile"
           }
         ],
         "responses": {

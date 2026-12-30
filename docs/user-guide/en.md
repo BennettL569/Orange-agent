@@ -2927,8 +2927,8 @@ a project folder was moved or deleted — or you simply want to tidy the list �
 up the list without touching any files:
 
 ```sh
-orange workspace list                  # name, folder, ID, state (ok / folder missing), last opened
-orange workspace list --json           # machine-readable list (local; no server needed)
+orange workspace list                  # name, folder, ID, state (ok / folder missing), last opened (local time)
+orange workspace list --json           # machine-readable list (local; no server needed; ISO timestamps with offset)
 orange workspace remove REF            # REF: ID, unique ID prefix (4+ chars), unique name, or folder path
 orange workspace remove REF --yes      # skip confirmation (required with --json)
 ```
@@ -2937,14 +2937,19 @@ orange workspace remove REF --yes      # skip confirmation (required with --json
   folder is deleted or changed, and a deleted folder is never recreated. If you moved the project's cache
   to this computer (`orange cache move`, 16.2), that folder under `~/.orange/workspaces/<id>/` is left in
   place and its path is printed.
-- **Safety checks.** Removal goes through the local server so an open project is closed cleanly. It is
-  refused while a chat answer is being written or while a job of the project is running or waiting for an
-  answer (including an interrupted job waiting for resume/abandon). Paused or finished jobs do not block
-  removal.
+- **Safety checks.** Removal goes through the local server so an open project is closed cleanly. While a
+  project folder exists on disk, removal is refused if a chat answer is being written or a job of the
+  project is running or waiting for an answer (including an interrupted job waiting for resume/abandon);
+  paused or finished jobs do not block removal. When the folder is **missing** (deleted or unreachable),
+  removal cancels any jobs of that project that are still running, waiting for an answer, or orphaned and
+  prints their IDs (a chat answer in progress still refuses, and if stopping a job fails, removal is
+  refused and the entry stays on the list). If the folder was moved and reopened at a new path after you
+  loaded the list, a stale removal for the old path is refused so the reopened entry is not dropped.
 - **Bringing a project back.** Open its folder again with `orange web --workspace <folder>` or the form
-  on the **Workspaces** page (when a missing folder is back, or from its new path). A project command run
-  inside the folder (for example `orange inbox`) puts it back on the list too, because the CLI works on
-  the folder you are in.
+  on the **Workspaces** page (when a missing folder is back, or from its new path — even if the server
+  still had the moved project open, as long as no job or chat is active). A project command run inside the
+  folder (for example `orange inbox`) puts it back on the list too, because the CLI works on the folder
+  you are in. Removed projects do not reappear after a server restart.
 
 ## 17. FAQ
 

@@ -6,7 +6,7 @@ import logging
 from collections import Counter
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Body, Response
+from fastapi import APIRouter, Body, Query, Response
 from orange_core.jobs import JobInfo
 from pydantic import BaseModel, Field
 
@@ -116,6 +116,13 @@ def get_workspace_summary(ow: WorkspaceDep) -> dict[str, Any]:
 
 
 @router.delete("/workspaces/{ws}")
-def remove_workspace(ws: str, state: StateDep) -> dict[str, Any]:
+def remove_workspace(
+    ws: str,
+    state: StateDep,
+    path: Annotated[
+        str | None,
+        Query(description="Registered path shown to the user; refuses if the entry moved meanwhile"),
+    ] = None,
+) -> dict[str, Any]:
     """Remove a workspace from the local registry without touching any file in its folder."""
-    return state.workspaces.unregister(ws)
+    return state.workspaces.unregister(ws, expected_path=path)

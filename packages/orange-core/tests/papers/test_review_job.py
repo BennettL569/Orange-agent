@@ -1034,6 +1034,25 @@ async def test_review_ban_or_missing_profile_after_record_skips_revision(
     assert not [e for e in PaperService(workspace).ai_use(pid) if e.prompt_id == "section_writer.revise"]
     resp = json.loads((folder / REVIEWS_DIR / "round-1" / "response.json").read_text(encoding="utf-8"))
     assert [s["status"] for s in resp["sections"]] == ["venue_policy"]
+    rounds = PaperService(workspace, venues=services.venues).review_rounds(pid)
+    assert rounds[0]["response"] is True
+    assert rounds[0]["revised"] is False
+    # when at least one section was revised, review_rounds reports revised=True
+    (folder / REVIEWS_DIR / "round-1" / "response.json").write_text(
+        json.dumps(
+            {
+                "paper_id": pid,
+                "round": 1,
+                "sections": [
+                    {"section": "experiments", "heading": "Experiments", "status": "venue_policy", "responses": []},
+                    {"section": "introduction", "heading": "Introduction", "status": "revised", "responses": []},
+                ],
+                "unassigned": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert PaperService(workspace, venues=services.venues).review_rounds(pid)[0]["revised"] is True
     resp_md = (folder / REVIEWS_DIR / "round-1" / "response.md").read_text(encoding="utf-8")
     assert "no longer allows Orange to write text" in resp_md
     # _r_revised_before must not reuse a venue_policy partial result (like failed)
@@ -1080,6 +1099,25 @@ async def test_review_ban_during_reviser_call_writes_nothing(
     assert not [e for e in PaperService(workspace).ai_use(pid) if e.prompt_id == "section_writer.revise"]
     resp = json.loads((folder / REVIEWS_DIR / "round-1" / "response.json").read_text(encoding="utf-8"))
     assert [s["status"] for s in resp["sections"]] == ["venue_policy"]
+    rounds = PaperService(workspace, venues=services.venues).review_rounds(pid)
+    assert rounds[0]["response"] is True
+    assert rounds[0]["revised"] is False
+    # when at least one section was revised, review_rounds reports revised=True
+    (folder / REVIEWS_DIR / "round-1" / "response.json").write_text(
+        json.dumps(
+            {
+                "paper_id": pid,
+                "round": 1,
+                "sections": [
+                    {"section": "experiments", "heading": "Experiments", "status": "venue_policy", "responses": []},
+                    {"section": "introduction", "heading": "Introduction", "status": "revised", "responses": []},
+                ],
+                "unassigned": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert PaperService(workspace, venues=services.venues).review_rounds(pid)[0]["revised"] is True
 
 
 @pytest.mark.parametrize("kind", ["banned", "missing"])

@@ -366,11 +366,25 @@ def _source_manifest(raw: bytes, toml: PaperToml) -> bytes:
     if toml.disclosure.ai_text_rewritten_on is not None:
         # Keep every other line, including comments.
         without = re.sub(rb"(?m)^[ \t]*(?:disclosure\.)?ai_text_rewritten_on[ \t]*=[^\n]*(?:\n|$)", b"", without)
+        # Inline form, ``disclosure = { ... }``: the date goes with the comma that joins it to other keys.
+        date = rb"ai_text_rewritten_on[ \t]*=[ \t]*[\"']?\d{4}-\d{2}-\d{2}[\"']?"
+        without = re.sub(
+            rb"(?m)^([ \t]*disclosure[ \t]*=[ \t]*\{[^\n]*?)(?:[ \t]*,[ \t]*" + date + rb"(?=[ \t]*[,}])"
+            rb"|(?<=\{)[ \t]*" + date + rb"(?:[ \t]*,|(?=[ \t]*\})))",
+            rb"\1",
+            without,
+        )
     if toml.disclosure.statement is None:
         # A [disclosure] table that holds no key once the date is left out does not count,
         # whether or not the date is set (with the blank separator before it and any trailing comment).
         without = re.sub(
             rb"(?m)(?:^\r?\n)?^[ \t]*\[[ \t]*disclosure[ \t]*\][ \t]*(?:#[^\r\n]*)?(?:\r?\n|$)", b"", without
+        )
+        # the empty inline table, with the blank line before it when another blank line follows
+        without = re.sub(
+            rb"(?m)(?:^\r?\n(?=[^\n]*\n(?:\r?\n|\Z)))?^[ \t]*disclosure[ \t]*=[ \t]*\{[ \t]*\}[ \t]*(?:#[^\r\n]*)?(?:\r?\n|$)",
+            b"",
+            without,
         )
     return without
 

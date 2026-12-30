@@ -156,7 +156,7 @@ the same paper.
 | `[review] max_rounds` | review rounds of one review job: the revise → re-review loop stops after this many (default 2; `orange paper review --rounds` overrides it per job; part 3) |
 | `[review] panel` | `true`: self-check rounds use the review panel and area chair (default `false`; `--panel` / `--no-panel` override it per job; part 3 §5a) |
 | `[disclosure] statement` | the authors' own AI-use statement (plain text, typeset as written; §7) |
-| `[disclosure] ai_text_rewritten_on` | optional date (`YYYY-MM-DD`) on which the authors confirm they had rewritten all model-written text (clears `ai_text_prohibited` when not in the future and no section entry is dated after it; a date later than today in both local time and UTC fails `ai_text_rewrite_future` without making `paper.toml` invalid; never set by Orange; stripped from `paper.toml` when computing `sources_sha256` so recording it does not make a finished review outdated — an empty `[disclosure]` table that holds no other key once the date is left out, with or without a trailing comment, does not count either; §8) |
+| `[disclosure] ai_text_rewritten_on` | optional date (`YYYY-MM-DD`) on which the authors confirm they had rewritten all model-written text (clears `ai_text_prohibited` when not in the future and no section entry is dated after it; a date later than today in both local time and UTC fails `ai_text_rewrite_future` without making `paper.toml` invalid; never set by Orange; stripped from `paper.toml` when computing `sources_sha256` so recording it does not make a finished review outdated — including the dotted key, an empty `[disclosure]` table with or without a trailing comment, and the inline table form `disclosure = { ... }` whether empty, date-only, or alongside `statement`, while leaving the hashed bytes of files without these forms unchanged; §8) |
 
 `read_toml` validates on every operation (`papers.config_invalid` with `details.errors`); when the
 file's SHA-256 differs from the last recorded one, a `paper.updated` event records the changed keys
@@ -1971,7 +1971,7 @@ DEMO has both configured and an area-chair stand-in.
 |---|---|---|
 | POST `…/papers/{pid}/review` `{rounds?, revise?, engine?, timeout_s?, budget?}` | `orange paper review W1 [--rounds N] [--no-revise] [--engine] [--timeout] [--budget] [--follow]` | start the job (202) |
 | GET `…/jobs/{jid}` + SSE | `orange paper progress W1 [--follow]` | progress (the newest writing or review job of the paper) |
-| GET `…/papers/{pid}/reviews` | `orange paper reviews W1` | rounds, `last_review`, `review_waived` |
+| GET `…/papers/{pid}/reviews` | `orange paper reviews W1` | rounds (each summary includes `response: bool` and `revised: bool`, true only when at least one section in `response.json` has status `revised`, used for the CLI's "Revised" column), `last_review`, `review_waived` |
 | GET `…/papers/{pid}/reviews/{round\|latest}` | `orange paper reviews W1 --round latest` | one round with its Markdown and response; `round` is 1–6 ASCII digits (anything else, e.g. `²` or `١`, → 404 `papers.review_not_found`); a linked file of the round is not shown |
 | POST `…/papers/{pid}/review/accept` `{reason, items?}` | `orange paper accept-review W1 --reason "…" [-i K1]` | accept open blockers / waive the self-check → detail + `gates` |
 | POST `…/papers:review-external` `{path, out?, confirm_remote?}` | `orange paper review-external FILE.pdf [--out DIR] [--confirm-remote]` | review someone else's manuscript |

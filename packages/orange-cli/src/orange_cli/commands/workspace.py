@@ -8,6 +8,7 @@ from typing import Annotated, Any
 
 import typer
 from orange_core.workspace import (
+    WorkspaceAmbiguous,
     WorkspaceNotFound,
     list_registered_workspaces,
     match_registered_workspace,
@@ -18,7 +19,7 @@ from rich.table import Table
 from rich.text import Text
 
 from orange_cli import render
-from orange_cli.commands.common import confirm
+from orange_cli.commands.common import confirm, format_local_time
 from orange_cli.state import CliError, LocalizedCommand, LocalizedGroup, cli_command, get_state, msg
 
 __all__ = ["workspace_app"]
@@ -27,9 +28,7 @@ workspace_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
 
 
 def _format_last_opened(value: str | None) -> str:
-    if not value:
-        return "—"
-    return value[:16].replace("T", " ")
+    return format_local_time(value, empty="—")
 
 
 @workspace_app.command("list", cls=LocalizedCommand)
@@ -91,19 +90,28 @@ def workspace_remove(
         entry = match_registered_workspace(ref)
     except WorkspaceNotFound:  # “no workspace there” is about a folder; REF was looked up in the list
         raise CliError("cli.workspace.not_listed", details={"ref": ref}) from None
+    except WorkspaceAmbiguous as exc:  # localized text already holds the candidate list
+        raise CliError(exc.code, exc.message, details=exc.details) from None
     name = entry.name or Path(entry.path).name
+    confirm_key = "cli.workspace.remove.confirm" if entry.exists else "cli.workspace.remove.confirm_missing"
     confirm(
         state,
-        msg("cli.workspace.remove.confirm", name=name, path=entry.path),
+        msg(confirm_key, name=name, path=entry.path),
         yes=yes,
         aborted_key="cli.workspace.remove.aborted",
     )
-    result = state.client().remove_workspace(entry.id)
+    result = state.client().remove_workspace(entry.id, path=entry.path)
 
     def show() -> None:
         shown_name = str(result.get("name") or name)
         shown_path = str(result.get("path") or entry.path)
         state.text(msg("cli.workspace.remove.done", name=shown_name, path=shown_path), style="green")
+        cancelled = [str(jid) for jid in (result.get("cancelled_jobs") or []) if jid]
+        if cancelled:
+            state.text(
+                msg("cli.workspace.remove.cancelled_jobs", count=len(cancelled), ids=", ".join(cancelled)),
+                style="yellow",
+            )
         state.text(msg("cli.workspace.remove.files_kept"))
         reopen_key = (
             "cli.workspace.remove.reopen_missing" if result.get("missing") else "cli.workspace.remove.reopen"

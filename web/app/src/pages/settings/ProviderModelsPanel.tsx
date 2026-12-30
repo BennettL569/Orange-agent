@@ -1,6 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
-import type { ConnectionTestResult, ModelPrice, ProviderInfo, ProviderModel } from '@orange/sdk';
-import { useEditProvider, useProviderModels, useRefreshProviderModels, useTestProvider } from '../../api/hooks';
+import type { ConnectionTestResult, ModelPrice, ProviderInfo } from '@orange/sdk';
+import {
+  useEditProvider,
+  useProviderModels,
+  useRefreshProviderModels,
+  useTestProvider,
+  type CachedProviderModel,
+} from '../../api/hooks';
 import { useToast } from '../../components/Toasts';
 import { Badge, Dialog, ErrorState, Field, Loading, useErrorText } from '../../components/ui';
 import { useT, type Translator } from '../../i18n/useT';
@@ -9,7 +15,7 @@ import { formatMultiplierValue, isChatModel, testErrorValues } from './providerU
 const FILTER_THRESHOLD = 15;
 const PAGE_SIZE = 50;
 
-type ModelRow = ProviderModel & {
+type ModelRow = CachedProviderModel & {
   /** True when the entry exists only in `provider.model_prices`, not in the fetched model list. */
   unlisted?: boolean;
 };
@@ -247,7 +253,11 @@ export function ProviderModelsPanel({ provider }: { provider: ProviderInfo }) {
             <ul className="divide-y divide-stone-200/80 dark:divide-stone-800" data-testid={`provider-models-list-${provider.id}`}>
               {visible.map((m) => {
                 const userEntry = modelPrices[m.model];
-                const unknown = !userEntry && (m.price.source === 'unknown' || m.price.input === null || m.price.output === null);
+                const pricePending = !userEntry && Boolean(m.price_pending);
+                const unknown =
+                  !userEntry &&
+                  !pricePending &&
+                  (m.price.source === 'unknown' || m.price.input === null || m.price.output === null);
                 const displayCurrency: 'USD' | 'CNY' = userEntry ? (userEntry.currency ?? 'USD') : 'USD';
                 const displayInput = userEntry ? userEntry.input : m.price.input;
                 const displayOutput = userEntry ? userEntry.output : m.price.output;
@@ -268,7 +278,11 @@ export function ProviderModelsPanel({ provider }: { provider: ProviderInfo }) {
                         {m.type === 'embedding' && <Badge>{t('web.settings.providers.model_type_embedding')}</Badge>}
                         {m.type === 'reranking' && <Badge>{t('web.settings.providers.model_type_reranking')}</Badge>}
                       </div>
-                      {unknown ? (
+                      {pricePending ? (
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                          <span className="muted">{t('web.settings.providers.price_updating')}</span>
+                        </div>
+                      ) : unknown ? (
                         <div className="mt-1 flex flex-wrap items-center gap-1.5">
                           <Badge tone="warning">{t('web.settings.providers.price_source_unknown')}</Badge>
                           <span className="text-xs text-amber-800 dark:text-amber-200">

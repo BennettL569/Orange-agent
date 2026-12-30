@@ -10,6 +10,7 @@ import type {
   AddProviderRequest,
   EditProviderRequest,
   ProviderInfo,
+  ProviderModel,
   ProviderModels,
   TestProviderRequest,
   AddReferenceRequest,
@@ -334,18 +335,30 @@ export const useModels = () => {
   return useQuery({ queryKey: qk.models(), queryFn: () => client.listModels(), staleTime: 10 * 60_000 });
 };
 
+/** Client-side model row in the provider-models cache: `price_pending` marks a model whose custom
+ * price was just cleared until the follow-up GET replaces it with the server's fallback price. */
+export type CachedProviderModel = ProviderModel & { price_pending?: boolean };
+export type CachedProviderModels = Omit<ProviderModels, 'items'> & { items: CachedProviderModel[] };
+
 export const useProviders = () => {
   const client = useClient();
-  return useQuery({ queryKey: qk.providers(), queryFn: () => client.listProviders() });
+  return useQuery({
+    queryKey: qk.providers(),
+    queryFn: () => client.listProviders(),
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: 'always',
+  });
 };
 
 /** Cached models of a configured provider (`refresh=false`: never touches the network). */
 export const useProviderModels = (pid: string, enabled = true) => {
   const client = useClient();
-  return useQuery({
+  return useQuery<CachedProviderModels>({
     queryKey: qk.providerModels(pid),
     queryFn: () => client.getProviderModels(pid, false),
     enabled: enabled && Boolean(pid),
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: 'always',
   });
 };
 
@@ -404,18 +417,34 @@ export const useRuns = (ws: WorkspaceId, point?: string) => {
 
 export const usePapers = (ws: WorkspaceId, all = false) => {
   const client = useClient();
-  return useQuery({ queryKey: qk.paperList(ws, all), queryFn: () => client.listPapers(ws, all) });
+  return useQuery({
+    queryKey: qk.paperList(ws, all),
+    queryFn: () => client.listPapers(ws, all),
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: 'always',
+  });
 };
 
 export const usePaper = (ws: WorkspaceId, pid: string) => {
   const client = useClient();
-  return useQuery({ queryKey: qk.paper(ws, pid), queryFn: () => client.getPaper(ws, pid) });
+  return useQuery({
+    queryKey: qk.paper(ws, pid),
+    queryFn: () => client.getPaper(ws, pid),
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: 'always',
+  });
 };
 
 /** Failing gates of the submittable state (the server runs the checks; read-only). */
 export const usePaperGates = (ws: WorkspaceId, pid: string, enabled = true) => {
   const client = useClient();
-  return useQuery({ queryKey: qk.paperPart(ws, pid, 'gates'), queryFn: () => client.getPaperGates(ws, pid), enabled });
+  return useQuery({
+    queryKey: qk.paperPart(ws, pid, 'gates'),
+    queryFn: () => client.getPaperGates(ws, pid),
+    enabled,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: 'always',
+  });
 };
 
 export const usePaperOutline = (ws: WorkspaceId, pid: string) => {
@@ -1139,9 +1168,17 @@ export const useEditProvider = () => {
       qc.setQueryData<ProviderInfo[]>(qk.providers(), (list) =>
         list?.map((p) => (p.id === updated.id ? updated : p)),
       );
-      qc.setQueryData<ProviderModels>(qk.providerModels(v.id), (prev) =>
-        prev ? { ...prev, model_prices: updated.model_prices ?? {} } : prev,
-      );
+      qc.setQueryData<CachedProviderModels>(qk.providerModels(v.id), (prev) => {
+        if (!prev) return prev;
+        const prices = updated.model_prices ?? {};
+        // a cleared model still carries the old amount until the list is loaded again
+        const cleared = new Set(Object.keys(prev.model_prices ?? {}).filter((mid) => !(mid in prices)));
+        return {
+          ...prev,
+          model_prices: prices,
+          items: prev.items.map((m) => (cleared.has(m.model) ? { ...m, price_pending: true } : m)),
+        };
+      });
     },
     onSettled: (_data, _err, v) => {
       void qc.invalidateQueries({ queryKey: qk.providers() });

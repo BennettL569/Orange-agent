@@ -816,4 +816,129 @@ describe('third-party relays in Settings → Model providers', () => {
       },
     });
   });
+
+  it('shows "Updating price…" instead of the old amount or "Your price" while follow-up GET /models is held back after clearing', async () => {
+    const backend = createMockBackend();
+    backend.state.providers.push({
+      id: 'alpha',
+      label: 'Alpha Relay',
+      kind: 'openai-compatible',
+      base_url: 'https://alpha.example.com/v1',
+      configured: true,
+      key_present: true,
+      enabled: true,
+      region: null,
+      preset: null,
+      custom: true,
+      price_multiplier: null,
+      model_prices: { 'pre-cached': { input: 12.5, output: 25, currency: 'USD' } },
+      locality: 'remote',
+      local: false,
+    });
+    backend.state.providerModels.alpha = {
+      base_url: 'https://alpha.example.com/v1',
+      fetched_at: '2026-12-27T18:00:00Z',
+      ids: ['pre-cached'],
+    };
+
+    let holdModels = false;
+    const pendingReleases: (() => void)[] = [];
+    const origFetch = backend.fetch;
+    backend.fetch = (input, init) => {
+      const method = (init.method ?? 'GET').toUpperCase();
+      if (holdModels && method === 'GET' && /\/api\/providers\/alpha\/models/.test(input)) {
+        return new Promise<Response>((resolve) => {
+          pendingReleases.push(() => {
+            void origFetch(input, init).then(resolve);
+          });
+        });
+      }
+      return origFetch(input, init);
+    };
+
+    const { user } = renderApp(wsPath('/settings'), { backend });
+    const card = await screen.findByTestId('provider-alpha');
+    await user.click(within(card).getByRole('button', { name: 'Models and prices for Alpha Relay' }));
+    const panel = await within(card).findByTestId('provider-models-alpha');
+    expect(within(panel).getByTestId('provider-model-pre-cached').textContent).toContain('$12.50');
+    expect(within(panel).getByTestId('provider-model-pre-cached').textContent).toContain('Your price');
+
+    // Hold back follow-up GET /providers/alpha/models after clearing custom price
+    holdModels = true;
+    await user.click(within(within(panel).getByTestId('provider-model-pre-cached')).getByRole('button', { name: 'Edit price' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Price for pre-cached' });
+    await user.click(within(dialog).getByRole('button', { name: 'Clear custom price' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    await waitFor(() => {
+      const row = within(panel).getByTestId('provider-model-pre-cached');
+      expect(row.textContent).toContain('Updating price…');
+      expect(row.textContent).not.toContain('$12.50');
+      expect(row.textContent).not.toContain('Your price');
+      expect(row.textContent).not.toContain('Price unknown');
+    });
+
+    // Release the held GET -> real unknown/catalog price replaces the updating text
+    holdModels = false;
+    for (const release of pendingReleases.splice(0)) release();
+    await waitFor(() => {
+      const row = within(panel).getByTestId('provider-model-pre-cached');
+      expect(row.textContent).not.toContain('Updating price…');
+      expect(row.textContent).toContain('Price unknown');
+    });
+  });
+
+  it('refetches providers and models on in-app navigation and window focus within staleTime', async () => {
+    const backend = createMockBackend();
+    backend.state.providers.push({
+      id: 'alpha',
+      label: 'Alpha Relay',
+      kind: 'openai-compatible',
+      base_url: 'https://alpha.example.com/v1',
+      configured: true,
+      key_present: true,
+      enabled: true,
+      region: null,
+      preset: null,
+      custom: true,
+      price_multiplier: null,
+      model_prices: { 'custom-foo-1': { input: 1, output: 2, currency: 'USD' } },
+      locality: 'remote',
+      local: false,
+    });
+    backend.state.providerModels.alpha = {
+      base_url: 'https://alpha.example.com/v1',
+      fetched_at: '2026-12-27T18:00:00Z',
+      ids: ['custom-foo-1'],
+    };
+
+    const { user, router } = renderApp(wsPath('/settings'), { backend });
+    const card = await screen.findByTestId('provider-alpha');
+    await user.click(within(card).getByRole('button', { name: 'Models and prices for Alpha Relay' }));
+    const panel = await within(card).findByTestId('provider-models-alpha');
+    expect(within(panel).getByTestId('provider-model-custom-foo-1').textContent).toContain('$1.00');
+
+    // Navigate away and edit price outside the app (e.g. CLI `orange provider price`)
+    await router.navigate(wsPath('/papers'));
+    await screen.findByRole('heading', { level: 1, name: 'Papers' });
+    const alpha = backend.state.providers.find((p) => p.id === 'alpha')!;
+    alpha.model_prices = { 'custom-foo-1': { input: 4.5, output: 9, currency: 'USD' } };
+
+    // Return to Settings within < 15 s -> refetches immediately on mount
+    await router.navigate(wsPath('/settings'));
+    const card2 = await screen.findByTestId('provider-alpha');
+    await user.click(within(card2).getByRole('button', { name: 'Models and prices for Alpha Relay' }));
+    await waitFor(() => {
+      const row = within(card2).getByTestId('provider-model-custom-foo-1');
+      expect(row.textContent).toContain('$4.50');
+    });
+
+    // Change price again and trigger window focus (visibilitychange in TanStack Query v5) -> refetches
+    alpha.model_prices = { 'custom-foo-1': { input: 7.25, output: 14.5, currency: 'USD' } };
+    window.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => {
+      const row = within(card2).getByTestId('provider-model-custom-foo-1');
+      expect(row.textContent).toContain('$7.25');
+    });
+  });
 });

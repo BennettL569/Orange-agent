@@ -5076,7 +5076,10 @@ export interface operations {
     };
     remove_workspace_api_workspaces__ws__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Registered path shown to the user; refuses if the entry moved meanwhile */
+                path?: string | null;
+            };
             header?: never;
             path: {
                 ws: string;

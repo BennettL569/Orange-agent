@@ -578,6 +578,7 @@ export function roundSummaries(p: MockPaper): ReviewRoundSummary[] {
     hidden_pieces: Object.values(r.hidden_text.pieces ?? {}).reduce((a, b) => a + b, 0),
     dir: r.dir,
     response: Boolean(r.response),
+    revised: Boolean(r.response?.sections?.some((s) => s.status === 'revised')),
   }));
 }
 

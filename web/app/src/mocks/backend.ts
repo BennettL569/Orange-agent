@@ -1609,7 +1609,28 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       const idx = state.workspaces.findIndex((w) => w.id === id);
       if (idx === -1) return error(404, 'workspace.not_found', 'No Orange workspace was found there.', { workspace_id: id });
       const target = state.workspaces[idx]!;
-      if (id === fx.WS_ID && state.history.activeJobs.length > 0) {
+      const expectedPath = query.get('path');
+      if (expectedPath !== null && expectedPath !== target.path) {
+        return error(409, 'workspace.path_changed', `This project's folder is now ${target.path}.`, {
+          workspace_id: id,
+          expected_path: expectedPath,
+          path: target.path,
+        });
+      }
+      const cancelledJobs: string[] = [];
+      if (target.missing) {
+        if (id === fx.WS_ID && state.history.activeJobs.length > 0) {
+          cancelledJobs.push(...state.history.activeJobs);
+          state.history.activeJobs = [];
+        }
+        for (const o of orphans) {
+          if (o.workspace_id === id && !o.decision) {
+            o.decision = 'abandon';
+            if (!cancelledJobs.includes(o.job_id)) cancelledJobs.push(o.job_id);
+          }
+        }
+        cancelledJobs.sort();
+      } else if (id === fx.WS_ID && state.history.activeJobs.length > 0) {
         return error(409, 'workspace.remove_jobs_active', 'Stop or finish the running jobs first.', {
           jobs: [...state.history.activeJobs],
           ids: state.history.activeJobs.join(', '),
@@ -1629,6 +1650,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         path: target.path,
         missing: Boolean(target.missing),
         home_cache: homeCache,
+        cancelled_jobs: cancelledJobs,
       });
     }
     if (path === '/config' && method === 'GET') return json(state.appConfig);

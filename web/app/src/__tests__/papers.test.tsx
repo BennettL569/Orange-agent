@@ -1053,3 +1053,38 @@ describe('paper page: the review panel', () => {
     expect(m1Zh.textContent).not.toContain('第 3 节已说明在你决定之前');
   });
 });
+
+describe('paper pages: fresh data on navigation and window focus', () => {
+  it('refetches papers, paper detail, and gates on in-app navigation and window focus within staleTime', async () => {
+    const backend = createMockBackend();
+    const { router } = renderApp(wsPath('/papers/W0001'), { backend });
+    await screen.findByRole('heading', { level: 1, name: 'Physics-consistent neural operators for fatigue crack growth' });
+    const paper = backend.state.papers[0]!;
+
+    // Navigate to Papers list and back after a hand edit of paper.toml (venue + gates)
+    await router.navigate(wsPath('/papers'));
+    await screen.findByTestId('paper-row-W0001');
+    paper.detail.title = 'Updated title from hand edit';
+    paper.detail.venue = 'venue/iclr';
+    paper.gates = [...paper.gates, { gate: 'ai_text_prohibited', items: ['method'] }];
+
+    await router.navigate(wsPath('/papers/W0001'));
+    await screen.findByRole('heading', { level: 1, name: 'Updated title from hand edit' });
+    await waitFor(() => {
+      expect(screen.getByTestId('gate-policy').dataset.ok).toBe('false');
+    });
+
+    // Navigate back to Papers list within < 15 s -> shows updated title
+    await router.navigate(wsPath('/papers'));
+    await waitFor(() => {
+      expect(screen.getByTestId('paper-row-W0001').textContent).toContain('Updated title from hand edit');
+    });
+
+    // Edit again and focus window (visibilitychange in TanStack Query v5) -> refetches on focus
+    paper.detail.title = 'Updated title on focus';
+    window.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => {
+      expect(screen.getByTestId('paper-row-W0001').textContent).toContain('Updated title on focus');
+    });
+  });
+});

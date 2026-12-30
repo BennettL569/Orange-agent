@@ -24,7 +24,7 @@ export function WorkspacesPage() {
   const [removedNotice, setRemovedNotice] = useState<RemoveWorkspaceResult | null>(null);
 
   const remove = useMutation({
-    mutationFn: (id: string) => client.removeWorkspace(id),
+    mutationFn: ({ id, path }: { id: string; path: string }) => client.removeWorkspace(id, path),
     onSuccess: (res) => {
       setRemoving(null);
       setRemovedNotice(res);
@@ -32,12 +32,14 @@ export function WorkspacesPage() {
       void qc.invalidateQueries({ queryKey: qk.workspaces() });
       void qc.invalidateQueries({ queryKey: ['jobs-orphaned'] });
     },
-    onError: (err, id) => {
+    onError: (err, { id }) => {
       if (isApiError(err) && err.status === 404) {
         setRemoving(null);
         qc.removeQueries({ queryKey: qk.ws(id) });
         void qc.invalidateQueries({ queryKey: qk.workspaces() });
         void qc.invalidateQueries({ queryKey: ['jobs-orphaned'] });
+      } else if (isApiError(err) && err.code === 'workspace.path_changed') {
+        void qc.invalidateQueries({ queryKey: qk.workspaces() });
       }
     },
   });
@@ -67,6 +69,14 @@ export function WorkspacesPage() {
                 { name: removedNotice.name, path: removedNotice.path },
               )}
             </p>
+            {removedNotice.cancelled_jobs.length > 0 && (
+              <p className="mt-1 text-xs text-amber-800 dark:text-amber-200">
+                {t('web.workspaces.remove_notice.cancelled_jobs', {
+                  count: removedNotice.cancelled_jobs.length,
+                  ids: removedNotice.cancelled_jobs.join(', '),
+                })}
+              </p>
+            )}
             {removedNotice.home_cache && (
               <p className="muted mt-1 font-mono text-xs">
                 {t('web.workspaces.remove_notice.home_cache', { path: removedNotice.home_cache })}
@@ -128,7 +138,7 @@ export function WorkspacesPage() {
               className="btn btn-sm btn-danger"
               disabled={remove.isPending || !removing}
               onClick={() => {
-                if (removing) remove.mutate(removing.id);
+                if (removing) remove.mutate({ id: removing.id, path: removing.path });
               }}
             >
               {t('web.workspaces.remove_dialog.confirm')}

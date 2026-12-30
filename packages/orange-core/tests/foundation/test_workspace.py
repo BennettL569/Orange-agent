@@ -555,6 +555,71 @@ def test_match_registered_workspace_and_home_cache(tmp_path, orange_home, monkey
     assert workspace_home_cache(a.id) == cache
 
 
+def test_match_registered_workspace_rejects_empty_and_blank_keeps_dot(
+    tmp_path, orange_home, monkeypatch
+):
+    from orange_core.workspace import match_registered_workspace
+
+    ws = init_workspace(tmp_path / "curr", name="Curr", git=False)
+    ws.close()
+    monkeypatch.chdir(ws.root)
+
+    for blank in ("", " ", "   ", "\t\n"):
+        with pytest.raises(WorkspaceNotFound):
+            match_registered_workspace(blank)
+
+    assert match_registered_workspace(".").id == ws.id
+
+
+def test_match_registered_workspace_case_and_unicode(tmp_path, orange_home):
+    import unicodedata
+
+    from orange_core.workspace import (
+        WorkspaceAmbiguous,
+        match_registered_workspace,
+        register_workspace,
+    )
+
+    # Unicode NFC vs NFD on workspace names (filesystem-independent)
+    nfc_name = unicodedata.normalize("NFC", "Café Study")
+    nfd_name = unicodedata.normalize("NFD", "Café Study")
+    assert nfc_name != nfd_name
+    u_ws = init_workspace(tmp_path / "unicode-proj", name=nfc_name, git=False)
+    u_ws.close()
+    assert match_registered_workspace(nfd_name).id == u_ws.id
+    assert match_registered_workspace(nfc_name).id == u_ws.id
+
+    # Case-insensitive filesystem path matching via samefile (skip on case-sensitive FS)
+    probe = tmp_path / "CaseProbeDir"
+    probe.mkdir()
+    case_insensitive = (tmp_path / "caseprobedir").exists()
+    if not case_insensitive:
+        pytest.skip("case-sensitive filesystem")
+
+    proj = init_workspace(tmp_path / "MyProj", name="MyProj", git=False)
+    proj.close()
+    lower_path = tmp_path / "myproj"
+    assert match_registered_workspace(str(lower_path)).id == proj.id
+
+    # Missing folder keeps plain path comparison (different case does not match once deleted)
+    gone = init_workspace(tmp_path / "GoneProj", name="GoneProj", git=False)
+    gone.close()
+    shutil.rmtree(gone.root)
+    with pytest.raises(WorkspaceNotFound):
+        match_registered_workspace(str(tmp_path / "goneproj"))
+
+    # Several existing entries pointing to the same folder (different spellings) are ambiguous
+    both = init_workspace(tmp_path / "BothCase", name="Both1", git=False)
+    both.close()
+    register_workspace("aaaa1111-1111-4000-8000-000000000001", tmp_path / "BOTHCASE", "Both2")
+    with pytest.raises(WorkspaceAmbiguous) as exc:
+        match_registered_workspace(str(tmp_path / "bothcase"))
+    assert {m["id"] for m in exc.value.details["matches"]} == {
+        both.id,
+        "aaaa1111-1111-4000-8000-000000000001",
+    }
+
+
 # --- storage warnings -------------------------------------------------------------------------
 
 

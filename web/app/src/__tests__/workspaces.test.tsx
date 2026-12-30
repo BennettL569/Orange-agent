@@ -77,6 +77,66 @@ describe('WorkspacesPage removal and missing hint', () => {
     });
     expect(screen.queryByRole('alert')).toBeNull();
   });
+
+  it('warns in the missing-folder dialog that running/waiting jobs are cancelled, shows cancelled_jobs in the notice, and sends path', async () => {
+    const backend = createMockBackend();
+    const missingWs = backend.state.workspaces.find((w) => w.missing)!;
+    backend.addOrphan({
+      workspace_id: missingWs.id,
+      job_id: 'J0003',
+      workspace_path: missingWs.path,
+      workflow_id: `${missingWs.id}:J0003:1`,
+      kind: 'explore',
+      since: '2026-12-29T10:00:00Z',
+    });
+    const { user } = renderApp('/', { backend });
+
+    const removeBtn = await screen.findByRole('button', { name: new RegExp(`Remove .*${missingWs.name}`, 'i') });
+    await user.click(removeBtn);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toMatch(/jobs?.*running or waiting.*cancelled/i);
+
+    await user.click(within(dialog).getByRole('button', { name: /Remove from list/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    const delReqs = requestsTo(backend, 'DELETE', new RegExp(`/workspaces/${missingWs.id}$`));
+    expect(delReqs).toHaveLength(1);
+    expect(delReqs[0]!.query.get('path')).toBe(missingWs.path);
+
+    const status = await screen.findByRole('status');
+    expect(status.textContent).toContain('J0003');
+  });
+
+  it('refuses stale path removal with workspace.path_changed and refreshes the workspace list', async () => {
+    const backend = createMockBackend();
+    const missingWs = backend.state.workspaces.find((w) => w.missing)!;
+    const oldPath = missingWs.path;
+    const { user } = renderApp('/', { backend });
+
+    const removeBtn = await screen.findByRole('button', { name: new RegExp(`Remove .*${missingWs.name}`, 'i') });
+    // Simulate the moved folder being reopened elsewhere while the page is stale
+    missingWs.path = '~/research/moved-thesis';
+    missingWs.missing = false;
+
+    await user.click(removeBtn);
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: /Remove from list/i }));
+
+    const alert = await within(dialog).findByRole('alert');
+    expect(alert.textContent).toContain('~/research/moved-thesis');
+    expect(alert.textContent).toMatch(/nothing was removed/i);
+
+    const delReqs = requestsTo(backend, 'DELETE', new RegExp(`/workspaces/${missingWs.id}$`));
+    expect(delReqs[0]!.query.get('path')).toBe(oldPath);
+
+    // List refreshed automatically so the moved path is now visible
+    await waitFor(() => {
+      expect(screen.getByText('~/research/moved-thesis')).toBeTruthy();
+    });
+  });
 });
 
 describe('WorkspaceLayout other-tab removal panel', () => {

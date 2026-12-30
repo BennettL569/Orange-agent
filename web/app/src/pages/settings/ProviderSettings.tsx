@@ -336,7 +336,10 @@ function CustomProviderCard({
   const extraCount = Object.keys(modelPrices).filter((mid) => !discoveredIds.has(mid)).length;
   const knownCount = discovered.length + extraCount;
   const unknownCount = discovered.filter(
-    (m) => !modelPrices[m.model] && (m.price.source === 'unknown' || m.price.input === null || m.price.output === null),
+    (m) =>
+      !modelPrices[m.model] &&
+      !m.price_pending &&
+      (m.price.source === 'unknown' || m.price.input === null || m.price.output === null),
   ).length;
 
   const multiplierText =

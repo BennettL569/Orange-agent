@@ -46,6 +46,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import unicodedata
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
@@ -581,11 +582,24 @@ def _ambiguous_workspace(query: str, matches: Sequence[RegisteredWorkspace]) -> 
     )
 
 
+def _is_same_existing_path(target: Path, candidate: str) -> bool:
+    """True when ``candidate`` exists on disk and refers to the same inode as ``target``."""
+    resolved = _safe_resolve_path(candidate)
+    if resolved is None:
+        return False
+    try:
+        return resolved.exists() and os.path.samefile(target, resolved)
+    except OSError:
+        return False
+
+
 def match_registered_workspace(id_or_path: str | os.PathLike[str]) -> RegisteredWorkspace:
     """Registered workspace matching ``id_or_path``: exact id, resolved path (even when the folder no
     longer exists), unique name, or unique id prefix (>= 4 chars). Raises :class:`WorkspaceAmbiguous`
     when path, name or prefix matches several entries, and :class:`WorkspaceNotFound` otherwise."""
     text = os.fspath(id_or_path)
+    if not text.strip():
+        raise WorkspaceNotFound(f"no workspace matches {text!r}", details={"query": text})
     registered = list_registered_workspaces()
     for w in registered:
         if w.id == text:
@@ -593,11 +607,23 @@ def match_registered_workspace(id_or_path: str | os.PathLike[str]) -> Registered
     target_path = _safe_resolve_path(text)
     if target_path is not None:
         by_path = [w for w in registered if _safe_resolve_path(w.path) == target_path]
+        if not by_path:
+            try:
+                target_exists = target_path.exists()
+            except OSError:
+                target_exists = False
+            if target_exists:
+                by_path = [w for w in registered if _is_same_existing_path(target_path, w.path)]
         if len(by_path) == 1:
             return by_path[0]
         if len(by_path) > 1:
             raise _ambiguous_workspace(text, by_path)
-    by_name = [w for w in registered if (w.name or Path(w.path).name) == text]
+    norm_text = unicodedata.normalize("NFC", text)
+    by_name = [
+        w
+        for w in registered
+        if unicodedata.normalize("NFC", w.name or Path(w.path).name) == norm_text
+    ]
     if len(by_name) == 1:
         return by_name[0]
     if len(by_name) > 1:
