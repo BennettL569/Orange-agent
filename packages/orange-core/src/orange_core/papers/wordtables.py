@@ -34,7 +34,7 @@ from orange_core.papers.wordscan import (
 if TYPE_CHECKING:
     from orange_core.papers.wordtex import Paper
 
-__all__ = ["LONGTABLES", "TABLES", "TABLE_COMMANDS", "column_count", "tables"]
+__all__ = ["LONGTABLES", "TABLES", "TABLE_COMMANDS", "column_count", "formula_cells", "tables"]
 
 LONGTABLES = frozenset({"longtable", "longtable*"})
 TABLES = frozenset({"tabular", "tabular*", "tabularx", "array"}) | LONGTABLES
@@ -181,6 +181,31 @@ def _columns(spec: str) -> list[_Column]:
 
 def column_count(spec: str) -> int:
     return max(1, len(_columns(spec)))
+
+
+def formula_cells(text: str) -> list[tuple[int, int]]:
+    """The cells of columns such as ``>{$}l<{$}`` that bring no dollars of their own."""
+    out: list[tuple[int, int]] = []
+    for env in environments(text, TABLES - {"array"}):
+        found = read_arguments(text, env.body_start, "mom" if env.name in _SIZED else "om")
+        if found is None:
+            continue
+        opened = [_opens_math(c.before) for c in _columns(found[0][-1].text)]  # type: ignore[union-attr]
+        body = text[found[1] : env.body_end]
+        for row in _rows(body):
+            column = 0
+            for start, end, _ in row:
+                span = read_arguments(body, start + len("\\multicolumn"), "amm") if body.startswith("\\multicolumn", start) else None
+                if span is not None:
+                    count = span[0][0].text.strip()  # type: ignore[union-attr]
+                    formula = any(_opens_math(c.before) for c in _columns(span[0][1].text)[:1])  # type: ignore[union-attr]
+                    start, end = span[0][2].start, span[0][2].end  # type: ignore[union-attr]
+                else:
+                    count, formula = "1", column < len(opened) and opened[column]
+                column += int(count) if count.isdecimal() else 1
+                if formula and "$" not in body[start:end]:
+                    out.append((found[1] + start, found[1] + end))
+    return out
 
 
 # ---- the text of a cell
@@ -496,9 +521,12 @@ class _Table:
         return True
 
     def move_up(self, rows: list[list[_Cell]], ri: int, cell: _Cell, number: str, edits: list[Edit]) -> bool:
-        r"""``\multirow{-2}``: the text stands in the last row of its cell; pandoc wants it in the first."""
+        r"""``\multirow{-2}``: the text stands in the last row of its cell; pandoc wants it in the first. A filled cell stays."""
         content = cell.args[-1]  # type: ignore[index]
-        first = ri + 1 - int(number) if number.isdecimal() else -1
+        first = max(0, ri + 1 - int(number)) if number.isdecimal() else ri
+        filled = (n for n in range(first, ri) if any(not c.empty for c in rows[n] if c.column <= cell.column < c.column + c.span))
+        first = max(filled, default=first - 1) + 1
+        number = str(ri + 1 - first)
         target = next((c for c in rows[first] if c.column == cell.column), None) if 0 <= first < ri else None
         if target is None or target.start < target.end:
             edits.append((cell.start, content.start, ""))

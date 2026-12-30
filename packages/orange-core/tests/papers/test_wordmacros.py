@@ -33,8 +33,8 @@ def expanded(text: str) -> tuple[str, list[int | None], list[str]]:
         ("\\newif\\ifan\\antrue\\newcommand{\\an}[2]{\\ifan #1\\else #2\\fi}\\an{link}{author}", "link"),
         ("\\newif\\ifd\\dfalse\\newcommand{\\dn}[1]{\\ifd (DRAFT #1)\\fi}a\\dn{private} b", "a b"),
         ("\\newif\\ifl\\lfalse\\ifl a \\\\else & b \\\\fi c\\else short\\fi.", "short."),
-        # \\xspace, and letters outside of ASCII after a name
-        ("\\newcommand{\\o}{R\\xspace}\\o is, \\o, \\o{} \\o在", "R\\ is, R, R{} R\\ 在"),
+        # \\xspace where it is a space (none in a formula, which is known later), and letters outside of ASCII after a name
+        ("\\newcommand{\\o}{R\\xspace}\\o is, \\o, \\o{} \\o在", "R\\xspace is, R, R{} R\\xspace 在"),
         ("\\newcommand{\\o}{\\textsc{R}}看\\o 在大", "看\\textsc{R}在大"),
         ("\\newcommand{\\k}{\\bf}\\k évaluation", "\\bf évaluation"),
         ("\\newcommand{\\z}{在大\n  多数 a\n b}\\z", "在大多数 a b"),

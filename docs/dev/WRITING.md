@@ -1122,11 +1122,13 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
 * **Macros.** All of them are expanded and their definitions removed: macros, own environments,
   `\newcolumntype` (also inside `*{n}{…}`), `\DeclareMathOperator`, `\DeclarePairedDelimiter`, and `\NewDocumentCommand` and its kin
   with plain arguments (`m`, and one `O{…}` in front). None is left to pandoc, so no pass has to know what a
-  macro may hide. Only the forms of numbers (`\thetable`, `\labelenumi`) stay, for the passes that count. A
-  definition holds to the end of its group, environment or cell. `\newif` switches, `\iftrue`, `\iffalse`,
+  macro may hide. Only the forms of numbers (`\thetable`, `\labelenumi`) stay, for the passes that count, and a second
+  private character stands where their group ends (`Definition.ended`). A
+  definition holds to the end of its group, environment or cell. The space of `\xspace` is a private character too, until the
+  formulas are known: in one it is nothing. `\newif` switches, `\iftrue`, `\iffalse`,
   `\ifdefined` and `\ifx` of two known macros are decided where they stand or, inside a macro, where it is
   used; the branch that does not print goes. `\ifdefined` with a name the paper does not define and Orange
-  does not know counts as false and is reported. Every other condition, a missing argument,
+  does not know, also one of a class (`\IEEEPARstart`), counts as false and is reported. Every other condition, a missing argument,
   other argument kinds of `\NewDocumentCommand` and endless macros are reported as `macro_not_expanded` and stay
   in the text: both branches of an `\ifnum` print and an endless macro shows its name, but pandoc drops a macro
   with arguments of another kind (`s m`, `o m`) and `\ifthenelse{…}{…}{…}` with their words (`command_skipped`). `\def`, `\let` and names with `@` do not occur: the sanitizer refuses them. A macro that is the
@@ -1159,7 +1161,7 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   would take what follows for an argument and drop it. The same keeps the words of `\ce{…}`, `\smash{…}` and the
   like, set plainly and reported. Colours go: the first `\textcolor` and the first `\color` of a paper are
   reported as `colour_lost`, for all of them.
-* **Formulas.** `\ensuremath` becomes `$…$` first, so that the passes see the formula. Old font switches and names
+* **Formulas.** `\ensuremath` becomes `$…$` first (a group in a formula or in a cell of a column `>{$}c<{$}`), so that the passes see the formula. Old font switches and names
   pandoc does not know are rewritten; lengths, layout commands and the position of `aligned`, `alignedat`, `gathered`
   and `array` (`[t]`) go. `split` has no such option: LaTeX prints it, and so does Word. Text in a formula (`\text{…}`) can only be plain in pandoc:
   a `\textbf` or `\emph` in it is reported as `command_skipped`, its words stay.
@@ -1167,12 +1169,12 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   `start`, `resume` and `\setcounter`; other labels (`label=RQ\arabic*`, `[Step 1:]`, `\chinese*`, an own
   `\item[…]` everywhere) become the first words of bulleted items. An own label in a numbered list becomes a
   paragraph of the item before, for LaTeX does not count it. `\ref` prints what enumitem prints: the label,
-  or `ref=`. Lists in the line become text.
+  or `ref=`; at an `\item[…]` the item counted before it. `label*=` starts with the label of the item around it. Lists in the line become text.
 * **Tables.** Stacked text (`\makecell`, `\thead`, `\shortstack`, …, also outside of tables), boxes and one-column tables in a cell become
   lines; a nested table with more columns becomes text, with `nested_table_as_text`. `\multirow`
   that fills its cell (or the `\multicolumn` it stands in) is cut to the empty cells below it, and a negative
-  one moves up; any other becomes plain text in its row, reported as `command_skipped`. A `\noalign` that is no
-  plain rule or space goes, with one entry per table. Printed text of the column specification
+  one moves up as far as the cells are empty; any other becomes plain text in its row, reported as `command_skipped`. A `\noalign` that is no
+  plain rule or space goes, with one entry per table. After `\centering` or `\raggedright` in a cell of a table with `\tabularnewline`, `\\` ends a line of the cell. Printed text of the column specification
   goes into the cells; `@{text}` joins its two columns (`r@{.}l` prints `3.14`) unless a cell spans the seam,
   and an unknown command there is reported once. Rules other than the `booktabs` ones and `\hline` go; colours
   go with one `command_skipped` per table.
@@ -1181,17 +1183,19 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   even without a caption (`longtable*` takes none), and further captions become rows.
 * **Floats.** Starred, wrapped and rotated floats become plain ones; `minipage`s in them stand one below
   the other. A float with several captions or tables is split, because pandoc keeps one. `\captionof` turns its
-  box into a float. Labels move into the caption: beside it they would halve the picture. A float without
+  box into a float, with all its captions of that kind; a `\caption` after `\captionsetup{type=table}` is one. Labels move into the caption: beside it they would halve the picture. A float without
   picture or table is its text and its caption, and a table without rows its title. The caption of a table
   with sub-tables stands above or below all of them. A `minipage` with a `\subcaption` is a sub-figure.
+  A float with captions only in its parts takes a number, as in LaTeX, and `\caption*` of a part no letter.
 * **Theorems.** Environments of `\newtheorem` get their title and number. The usual names (`theorem`, `lemma`,
   `definition`, …) without a `\newtheorem` in the text belong to the venue class, which Orange does not read:
   they get Orange's own title and a counter each, with one `theorem_of_template` per name.
 * **Numbers.** Orange numbers sections, figures, tables, equations, theorems, items and algorithms itself.
   `_Numbers` reads headings, `\appendix`, `\setcounter`, `\addtocounter`, `\stepcounter`, `\refstepcounter`,
   `\numberwithin`, `\counterwithin` and `\renewcommand{\thetable}{…}` in the order of the document: each holds from
-  its place on. A row of a formula is counted at its end; `\theequation` in a `\tag` is the number at that place
-  (`\addtocounter{equation}{1}\tag{\theequation}`), and `subequations` have a counter of their own as in amsmath. pandoc counts
+  its place on, a form until its group ends. `\appendix` gives sections their letters whatever `\thesection` was before. Theorems that
+  share the counter of the equations are counted with them. A row of a formula is counted at its end, also an empty one after a last `\\`; `\theequation` in a `\tag` is the number at that place
+  (`\addtocounter{equation}{1}\tag{\theequation}`), as `\thetable` and `\thefigure` are anywhere, and `subequations` have a counter of their own as in amsmath. pandoc counts
   the headings; one whose LaTeX number differs (appendix, `\setcounter{section}`, `\renewcommand{\thesection}`)
   gets its number as text. A sub-figure is `1a` in a reference and `a` for `\subref`, or `(a)` with
   `\subfloat`. Lines of an algorithm have no numbers in Word, so a reference to one is unresolved. Rows of a formula end in `\qquad\text{(n)}`; `\intertext` divides the formula in two, with the
@@ -1200,7 +1204,7 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   is the number, name or title; in a formula, text without a link. A number or title that holds a reference itself
   (`\tag{\ref{a}$'$}`, `label=(\ref{t}.\arabic*)`, a heading) is resolved before it is printed; one that leads back
   to itself shows `??`. Page forms show `??` (`page_reference`), as do
-  labels without a number (`reference_unresolved`). The names are Orange's, not those of `\crefname`; so are those of captions: a `\renewcommand{\figurename}`
+  labels without a number and `\nameref` to something without a title (`reference_unresolved`). The names are Orange's, not those of `\crefname`; so are those of captions: a `\renewcommand{\figurename}`
   is reported.
 * **Footnotes.** A `\footnotemark` and the `\footnotetext` with its number, given or counted as LaTeX counts, become one
   `\footnote` (without numbers, and as many of the one as of the other: in their order). Word numbers the notes, so a second mark of a note
@@ -1270,7 +1274,9 @@ git-ignored in new workspaces and added on paper creation/export in existing one
 Known limits: no Word-to-LaTeX path, tracked changes, comments, automatic Word fields, table of
 contents or page references; algorithms and `tikzpicture` are source listings, inline `\tikz` is left out; items with a label Word cannot count
 show a bullet before it; text and cell colours are lost, with report entries; SVG is not used;
-first-line indent is not reproduced;
+first-line indent is not reproduced; without an entry: a caption after `\captionsetup{type=algorithm}` in a figure counts as a figure, a title shown by
+`\nameref` has the macros as they were at the title, a
+`\label` behind `\end{equation}` gets the number of the equation (LaTeX: of the section), and a note in a `minipage` can take the mark of a `\footnotemark[n]`;
 in LibreOffice aligned equations can show their `&` marks. The output is checked by unpacking the DOCX and, where available,
 converting it with LibreOffice, not with Microsoft Word or WPS. No venue Word templates are
 shipped, and Word numbers can differ from the venue class.

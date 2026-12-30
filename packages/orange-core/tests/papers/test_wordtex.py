@@ -651,3 +651,16 @@ def test_column_text_of_a_merged_cell_is_printed(tmp_path: Path) -> None:
     body = tabular("\\multicolumn{2}{>{[}c}{Values}\\\\a&b", "ll")
     result = flatten(make_prepared(tmp_path, body, language="en"))
     assert "\\multicolumn{2}{c}{[Values}" in result.tex
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "\\newtheorem{claim}{Claim}[claim]\\begin{claim}A.\\end{claim}",
+        "\\numberwithin{equation}{equation}\\begin{equation}a\\end{equation}",
+        "\\renewcommand{\\thetable}{\\thefigure}\\renewcommand{\\thefigure}{\\thetable}Table \\thetable.",
+    ],
+    ids=["a theorem", "an equation", "two forms"],
+)
+def test_counters_that_name_each_other_end(tmp_path: Path, body: str) -> None:
+    assert "\\the" not in flatten(make_prepared(tmp_path, body)).tex

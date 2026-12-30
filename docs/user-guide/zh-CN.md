@@ -1816,7 +1816,8 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   显示出来；用了 `\ifthenelse` 的宏，以及 `\NewDocumentCommand` 中带星号参数或以可选参数开头（`o m`）的宏，**连同其中的
   文字都不会出现在 Word 里**：请把这些地方直接写出来，或对照 PDF 检查。
 - **编号和引用。** 图、表、公式、定理、章节、列表项、子图和算法的编号与 LaTeX 一致，包括 `\setcounter`、
-  `\renewcommand{\thetable}{S\arabic{table}}`、`\numberwithin`、`subequations`、`\tag` 和附录。引用显示这个编号并链接到
+  `\renewcommand{\thetable}{S\arabic{table}}`、`\numberwithin`、`subequations`、`\tag` 和附录。在组或环境里写的
+  `\renewcommand{\thetable}` 只在其中有效。自己定义的计数器（`\newcounter`）和 `secnumdepth` 不起作用，会列在报告里。引用显示这个编号并链接到
   目标；公式里的引用没有链接。只由投稿模板的文档类定义的定理、引理、定义等环境使用 Orange 给出的标题和编号，并在报告里
   提示：请与 PDF 对照。`\cref` 使用 Orange 自己的名称（“图 1”），不使用 `\crefname` 设置的名称；
   改过的“图”“表”题注名称也不会使用，并在报告里提示。
@@ -1828,7 +1829,8 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   `\textcolor` 和 `\color` 的文字颜色也不会保留，全文各提示一次。
 - **单位。** siunitx 的单位写成符号和幂的形式（W m⁻¹ K⁻¹），不受 `per-mode` 影响。siunitx 没有定义的单位会显示它的
   名称，并在报告里提示：请用 `\DeclareSIUnit` 声明。
-- **版式。** 并排的 `minipage` 在 Word 里上下排列；有多个题注的浮动体会拆成几个；`\intertext` 会把公式分成两段。
+- **版式。** 并排的 `minipage` 在 Word 里上下排列；有多个题注的浮动体会拆成几个，`\captionof` 和
+  `\captionsetup{type=table}` 按其类型编号；`\intertext` 会把公式分成两段。
   字号和间距以 Word 模板为准。Word 无法使用的图片尺寸（`\newlength`、计算出的长度、相对页面高度的高度）、裁剪和旋转
   会列在报告里。
 - **行内代码**按原样保留。由 `\lstMakeShortInline` 或 `\MakeShortVerb` 启用的简写形式无法识别。

@@ -37,7 +37,7 @@ HEAD = (
     "\\section{Start}\\label{s}\n\\newcommand{\\ours}{Orange}\\newcommand{\\both}[2]{\\textbf{#1}\\quad #2}\n"
     "\\newcommand{\\net}{\\textsc{Net}\\xspace}\\newif\\ifanon\\anontrue\\newcommand{\\anon}[2]{\\ifanon #1\\else #2\\fi}\n"
     "\\newcommand{\\pair}[2]{#1 & #2}\\newcolumntype{R}{>{\\small}r}\\newcommand{\\see}[1]{\\ref{#1}}\\newcommand{\\two}[2]{\\begin{tabular}{@{}c@{}}#1\\\\#2\\end{tabular}}\n"
-    "\\newcommand{\\add}[1]{\\color{red}{#1}}\\newcommand{\\vx}{\\mathbf{x}}\\newcommand{\\rate}{\\giga\\byte\\per\\second}\n\n"
+    "\\newcommand{\\add}[1]{\\color{red}{#1}}\\newcommand{\\vx}{\\mathbf{x}}\\newcommand{\\dm}{\\ensuremath{d_{0}}\\xspace}\\newcommand{\\nr}{\\#1}\\newcommand{\\rate}{\\giga\\byte\\per\\second}\n\n"
 )
 LOSSES = {"text_missing", "command_skipped", "macro_not_expanded", "math_as_tex", "figure_missing", "reference_unresolved", "unit_unknown", "group_not_closed"}
 
@@ -74,6 +74,7 @@ class Writer:
             (f"\\add{{{a}}}", a), (f"{{\\color{{blue}} {a}}}", a), ("$\\hat\\vx$", "x"), (f"\\textbf\\ours{{}} {a}", f"Orange {a}"), ("\\SI{16}{\\rate}", "16 GB s−1"),
             ("\\qty{3}{\\watt\\per\\metre\\per\\kelvin}", "3 W m−1 K−1"), (f"\\shortstack{{{a}\\\\{b}}}", f"{a}/{b}"),
             (f"\\text{{{a}}}", a), (f"\\begin{{math}}\\begin{{aligned}}[t]{'k' if self.zh else a}\\end{{aligned}}\\end{{math}}", "k" if self.zh else a),
+            (f"\\dm {a}", f"d0 {a}"), ("$\\dm+\\dm$", "d0+d0"), ("\\nr{}", "#1"),
         ]  # fmt: skip
         if not cell:
             c, d = self.word(), self.word()
@@ -140,6 +141,10 @@ class Writer:
         return f"\\caption{{{tex}}}\\label{{{kind}{self.floats[kind]}}}", f"{name} {self.floats[kind]}{'　' if self.zh else ': '}{shown}"
 
 
+def in_group(tex: str) -> str:
+    return f"{{\\renewcommand{{\\thetable}}{{S\\arabic{{table}}}}\n{tex}\n}}"
+
+
 def paper(seed: int) -> tuple[Writer, str, list[str], list[list[list[str]]]]:
     w = Writer(seed)
     body, paragraphs, grids = [HEAD], [], []
@@ -160,6 +165,9 @@ def paper(seed: int) -> tuple[Writer, str, list[str], list[list[list[str]]]]:
             inner, grid = w.table()
             caption, shown = w.caption("table")
             tex = f"\\begin{{table}}[t]\n\\centering\n{caption}\n{inner}\n\\end{{table}}"
+            if w.r.random() < 0.3:  # its form holds for this one only
+                tex = in_group(tex)
+                shown = re.sub(r"(\d+)", r"S\1", shown, count=1)
             paragraphs.append(shown)
             grids.append(grid)
         elif kind == "parts":

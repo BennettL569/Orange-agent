@@ -2226,7 +2226,8 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   optional argument first (`o m`), is **left out with its text**: write such a place out, or check it in the PDF.
 - **Numbers and references.** Figures, tables, equations, theorems, sections, items, sub-figures and
   algorithms are numbered as in LaTeX, including `\setcounter`, `\renewcommand{\thetable}{S\arabic{table}}`,
-  `\numberwithin`, `subequations`, `\tag` and the appendix. References show that number and link to the
+  `\numberwithin`, `subequations`, `\tag` and the appendix. A `\renewcommand{\thetable}` inside a group or environment ends with
+  it. Counters of your own (`\newcounter`) and `secnumdepth` are not followed; the report lists them. References show that number and link to the
   target; inside a formula there is no link. A theorem, lemma or definition that only your venue's class
   defines gets Orange's title and number, with a report entry: compare them with the PDF. `\cref` uses Orange's own names (“Figure 1”), not yours from `\crefname`;
   captions also say “Figure” and “Table” when you renamed them, with a report entry.
@@ -2240,7 +2241,7 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
 - **Units.** Units of siunitx are written with symbols and powers (W m⁻¹ K⁻¹), whatever `per-mode` says. A
   unit that siunitx does not define shows its name, with a report entry: declare it with `\DeclareSIUnit`.
 - **Layout.** Side-by-side `minipage`s come one below the other; a float with several captions becomes
-  several; `\intertext` divides its formula in two. Font sizes and spacing follow the Word template.
+  several, and `\captionof` and `\captionsetup{type=table}` are followed; `\intertext` divides its formula in two. Font sizes and spacing follow the Word template.
   A picture size Word cannot take (a `\newlength`, a computed length, a share of the page height), cropping
   and rotation are reported.
 - **Inline code** keeps its text as it is. Shorthands from `\lstMakeShortInline` or `\MakeShortVerb` are not

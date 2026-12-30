@@ -1741,6 +1741,71 @@ SHOWN = {
         "\\eqref{n}, \\cref{q}, \\eqref{r}",
         ["z (1)", "one", "ac (2)e (3)", "two", "q (3′)", "by", "r (4a)", "and", "s (4b)", "so", "t (5)", "(2), Equation (3′), (4a)"],
     ),
+    "forms of numbers in a group": (
+        "\\newtheorem{thm}{Theorem}\\newtheorem{lem}[thm]{Lemma}\\newenvironment{bis}[1]{\\renewcommand{\\thethm}{\\ref{#1}$'$}\\addtocounter{thm}{-1}\\begin{thm}}{\\end{thm}}"
+        "\\begin{thm}\\label{t}A.\\end{thm}{\\renewcommand{\\thethm}{\\ref{t}$'$}\\begin{thm}\\label{u}B.\\end{thm}}\\begin{lem}\\label{v}C.\\end{lem}"
+        "\\begin{bis}{t}\\label{b}D.\\end{bis}\\begin{thm}\\label{w}E.\\end{thm}\\ref{u}, \\ref{v}, \\ref{b}, \\ref{w}",
+        ["Theorem 1 A.", "Theorem 1′ B.", "Lemma 3 C.", "Theorem 1′ D.", "Theorem 4 E.", "1′, 3, 1′, 4"],
+    ),
+    "forms of equation, table and item numbers in a group": (
+        "\\renewcommand{\\theequation}{S\\arabic{equation}}\\begin{equation}a\\end{equation}one"
+        "\\begingroup\\renewcommand{\\theequation}{P}\\renewcommand{\\theequation}{Q}\\begin{equation}b\\end{equation}\\endgroup two\\begin{equation}c\\end{equation}by"
+        "\\begin{equation}\\renewcommand{\\theequation}{R}d\\end{equation}so\\begin{equation}e\\end{equation}"
+        "\\begin{table}\\renewcommand{\\thetable}{S1}\\caption{F}\\begin{tabular}{l}x\\end{tabular}\\end{table}\\begin{table}\\caption{G}\\begin{tabular}{l}y\\end{tabular}\\end{table}"
+        "{\\renewcommand{\\labelenumi}{Q\\arabic{enumi}:}\\begin{enumerate}\\item h\\end{enumerate}}\\begin{enumerate}\\item i\\end{enumerate}",
+        ["a (S1)", "one", "b (Q)", "two", "c (S3)", "by", "d (R)", "so", "e (S5)", "Table S1: F", "x", "Table 2: G", "y", "*Q1: h", "*i"],
+    ),
+    "the form of section numbers before the appendix": (
+        "\\section{A}\\renewcommand{\\thesection}{\\Roman{section}}\\section{B}\\appendix\\section{C}\\label{c}\\ref{c}", ["1A", "II B", "A C", "A"],
+    ),
+    "titles of tables in one box of a figure": (
+        "\\begin{figure}\\begin{minipage}{.4\\linewidth}\\begin{tabular}{l}x\\end{tabular}\\captionof{table}{A}\\label{a}\\begin{tabular}{l}y\\end{tabular}\\captionof{table}{B}\\label{b}"
+        "\\end{minipage}\\begin{minipage}{.5\\linewidth}" + IMG + "\\caption{C}\\label{c}\\end{minipage}\\end{figure}"
+        "\\begin{figure}\\begin{minipage}{.5\\linewidth}\\captionsetup{type=table}\\caption{D}\\label{d}\\begin{tabular}{l}z\\end{tabular}\\end{minipage}" + IMG + "\\caption{E}\\label{e}\\end{figure}"
+        "\\ref{a}, \\ref{b}, \\ref{c}, \\ref{d}, \\ref{e}",
+        ["Table 1: A", "x", "Table 2: B", "y", "Figure 1: C", "Table 3: D", "z", "Figure 2: E", "1, 2, 1, 3, 2"],
+    ),
+    "a space of xspace in a formula": (
+        "\\newcommand{\\loss}{\\ensuremath{\\mathcal{L}}\\xspace}\\begin{align}a&=b+\\loss\\\\c&=\\loss\\end{align}The \\loss is $\\loss x$ or $y_{\\text{\\loss a}}$."
+        "\\begin{equation}d=\\loss\\end{equation}\\begin{gather}e\\ \\\\f\\ \\label{f}\\end{gather}",
+        ["a&=b+L (1)c&=L (2)", "The L is Lx or yL a.", "d=L (3)", "e (4)f (5)"],
+    ),
+    "a number sign in a macro": ("\\newcommand{\\best}{\\textbf{\\#1}}\\newcommand{\\two}[1]{a\\\\#1}\\best{} \\two{b}", ["#1 a/b"]),
+    "macros for formulas in a column of formulas": (
+        "\\newcommand{\\vx}{\\ensuremath{\\mathbf{x}}}\\begin{tabular}{l>{$}c<{$}}\\vx & \\vx_i+\\vx_j\\\\\\multicolumn{1}{>{$}l<{$}}{\\vx_k} & \\frac{\\vx}{2}\\end{tabular}",
+        ["x | xi+xj", "xk | x2"],
+    ),
+    "labels inside an item": (
+        "\\newtheorem{claim}{Claim}\\begin{enumerate}\\item A\\item \\begin{claim}\\label{c}B\\end{claim}\\label{i}\\item[Own] C\\label{o}\\begin{enumerate}[label*=\\arabic*]\\item D\\label{d}\\end{enumerate}\\end{enumerate}"
+        "\\begin{enumerate}[label=\\arabic*.]\\item E\\begin{enumerate}[label*=\\arabic*.]\\item F\\label{f}\\end{enumerate}\\end{enumerate}\\ref{c}, \\ref{i}, \\ref{o}, \\ref{f}",
+        ["*A", "*Claim 1 B", "*Own C", "*Own1 D", "*E", "*1.1. F", "1, 2, 2, 1.1."],
+    ),
+    "titles of parts": (
+        "\\begin{figure}\\begin{subfigure}{.4\\linewidth}" + IMG + "\\caption*{Over}\\end{subfigure}\\begin{subfigure}{.4\\linewidth}" + IMG + "\\caption{Res}\\label{r}\\end{subfigure}\\end{figure}"
+        "\\begin{figure}" + IMG + "\\caption[Short]{Long}\\label{l}\\end{figure}\\ref{r}, \\ref{l}, \\nameref{l}",
+        ["Over | (a) Res", "Figure 2: Long", "1a, 2, Short"],
+    ),
+    "merged cells upwards below a filled one": (
+        "\\begin{tabular}{lr}&1\\\\\\dag&2\\\\\\multirow{-3}{*}{A}&3\\end{tabular}\\begin{tabular}{lr}\\dag&1\\\\&2\\\\\\multirow{-3}{*}{B}&3\\end{tabular}",
+        [" | 1", "† | 2", "A | 3", "† | 1", "B | 2", " | 3"],
+    ),
+    "theorems that count with the equations": (
+        "\\numberwithin{equation}{section}\\newtheorem{claim}[equation]{Claim}\\section{A}\\begin{equation}a\\end{equation}\\begin{claim}\\label{c}B\\begin{equation}d\\label{d}\\end{equation}\\end{claim}"
+        "\\begin{claim}\\label{e}F\\end{claim}\\ref{c}, \\ref{d}, \\ref{e}",
+        ["1A", "a (1.1)", "Claim 1.2 B", "d (1.3)", "Claim 1.4 F", "1.2, 1.3, 1.4"],
+    ),
+    "a row end before the end of a formula": (
+        "\\begin{align}a\\\\ \\end{align}\\begin{gather}b\\\\ \\nonumber\\end{gather}\\begin{equation}c\\label{c}\\end{equation}\\ref{c}", ["a (1) (2)b (3)", "c (4)", "4"],
+    ),
+    "tags with a counter": (
+        "\\begin{align}a\\tag{\\theequation a}\\\\b\\tag{\\theequation}\\addtocounter{equation}{1}\\label{b}\\end{align}"
+        "\\begin{table}\\caption{C}\\begin{tabular}{l}x\\end{tabular}\\end{table}\\begin{equation}d\\tag{T\\thetable}\\label{d}\\end{equation}\\ref{b}, \\ref{d}",
+        ["a (0a)b (1)", "Table 1: C", "x", "d (T1)", "1, T1"],
+    ),
+    "labels with a space": ("\\section{A}\\label{sec:my first}\\ref{sec:my first}, \\nameref{sec:my\nfirst}", ["1A", "1, A"]),
+    "lines in a cell with a tabularnewline": (
+        "\\begin{tabular}{lp{3cm}l}A & \\raggedright b\\\\c & {\\centering d}\\\\E & \\centering f\\\\g\\tabularnewline H\\end{tabular}", ["A | b/c | d", "E | f/g | ", "H |  | "],
+    ),
     "accents on a letter without its dot": ("Mart\\'{\\i}nez, na\\\"{\\i}ve, \\^\\i le, \\v{\\j}, a\\\\'{\\i}.", ["Martínez, naïve, île, ǰ, a/’ı."]),
     "the end of a proof": ("\\begin{proof}[Proof of it]Easy.\\qedhere\\end{proof}", ["Proof of it. Easy.", "□"]),
 }
@@ -1781,6 +1846,7 @@ def test_word_shows_what_latex_prints(tmp_path: Path, name: str) -> None:
     ("body", "token"),
     [
         ("\\rowcolors{2}{white}{gray}\\begin{tabular}{l}a\\\\b\\end{tabular}", "\\rowcolors"),
+        ("\\ifdefined\\IEEEPARstart Alice.\\else Anonymous.\\fi", "\\ifdefined\\IEEEPARstart"),
         ("Aa\\footnotemark{} bb\\footnotemark{} cc.\\footnotetext{Note words.}", "\\footnotemark"),
     ],
 )

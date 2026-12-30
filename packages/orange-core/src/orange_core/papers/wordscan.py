@@ -167,7 +167,7 @@ class Source:
 
 @dataclass
 class _Item:
-    kind: str  # "code", "url", "verbatim", "definition", "source"
+    kind: str  # "code", "url", "verbatim", "definition", "source", and marks for the passes: "ended", "xspace"
     source: Source  # as it was written
     words: str = ""  # of inline code
 
@@ -184,7 +184,12 @@ class Store:
 
     def written(self, text: str) -> str:
         """``text`` as the author wrote it (for messages and for what is shown as source)."""
-        return _PRIVATE.sub(lambda m: self.written(self.items[ord(m[0]) - _FIRST_PRIVATE].source.text), text)
+
+        def shown(found: re.Match[str]) -> str:
+            item = self.items[ord(found[0]) - _FIRST_PRIVATE]
+            return "" if item.kind == "ended" else self.written(item.source.text)
+
+        return _PRIVATE.sub(shown, text)
 
     def opened(self, text: str) -> str:
         """The body ``text`` of a macro, with inline code and addresses that hold an argument as text again."""
@@ -300,11 +305,11 @@ def normalised(text: str, file: str | None, store: Store, *, origins: list[Origi
 # ---- reading
 
 
-def private_items(source: Source, kind: str) -> Iterator[tuple[int, Source]]:
-    """``(offset, what it stands for)`` of the private characters of ``kind`` in ``source``."""
+def private_items(source: Source, *kinds: str) -> Iterator[tuple[int, Source]]:
+    """``(offset, what it stands for)`` of the private characters of ``kinds`` in ``source``."""
     for found in _PRIVATE.finditer(source.text):
         item = source.store.items[ord(found[0]) - _FIRST_PRIVATE]
-        if item.kind == kind:
+        if item.kind in kinds:
             yield found.start(), item.source
 
 

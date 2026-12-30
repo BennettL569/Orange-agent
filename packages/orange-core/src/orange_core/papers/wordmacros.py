@@ -5,7 +5,8 @@ to see, and which one does cannot be told from its body alone. The pass reads th
 replacement of a macro is put in front of the rest and read again, definitions hold until their group
 ends, a condition that is known drops the branch not taken. Scopes, definitions inside arguments and
 bodies, and macros that open or close environments then work without rules of their own. Only what sets the
-form of a number (``\\thetable``) stays in the text, as one private character (``Store``), for the passes.
+form of a number (``\\thetable``) stays in the text, as one private character (``Store``), for the passes; another
+one stands where its group ends (:attr:`Definition.ended`).
 
 Not TeX, on purpose: what cannot be expanded (missing arguments, endless macros, conditions on numbers) is
 reported and left visible. ``\def``, ``\let``, ``\global`` and names with ``@`` are not known here: the
@@ -71,6 +72,11 @@ class Definition:
     body: str = ""
     end_body: str = ""  # of an environment
     foreign: bool = False  # arguments of a kind not read here
+
+    @property
+    def ended(self) -> int:
+        """So many definitions of ``name`` end here. A ``\\providecommand`` is never kept, so it can stand for that."""
+        return int(self.body) if self.command == "providecommand" and self.body.isdecimal() else 0
 
 
 def definition_at(text: str, i: int) -> Definition | None:
@@ -148,6 +154,7 @@ class _Group:
     place: Origin = (None, None)
     end_body: str | None = None  # of an own environment
     saved: dict[tuple[str, str], object] = field(default_factory=dict)  # what stood there before
+    kept: list[str] = field(default_factory=list)  # the names of the definitions in it that stay in the text
 
 
 @dataclass
@@ -177,6 +184,7 @@ class _Expansion:
         self.conditions: list[_Condition] = []
         # in force: "macro", "env", "switch", "type"
         self.known: dict[tuple[str, str], object] = {}
+        self.ended: list[str] = []  # the kept definitions of the groups that just ended
         self.open: list[int] = []  # characters behind each replacement that is being read
         self.budget = _MAX_INSERTED
         self.endless: dict[str, bool] = {}
@@ -263,6 +271,7 @@ class _Expansion:
             return None
         while True:
             group = self.groups.pop()
+            self.ended += group.kept
             for key, value in group.saved.items():
                 if value is None:
                     self.known.pop(key, None)
@@ -272,10 +281,23 @@ class _Expansion:
             if group.kind == kind:
                 return group
 
+    def marked(self, start: int, end: int) -> int:
+        r"""Reading goes on at ``end``, behind what ended a group at ``start``. Before that stands which forms of numbers ended with it."""
+        names, self.ended = self.ended, []
+        if not names:
+            return end
+        marks = ""
+        for name in dict.fromkeys(names):
+            text = "\\providecommand{\\" + name + "}{" + str(names.count(name)) + "}"
+            marks += self.source.store.put("ended", Source(text, [self.place(start)], self.source.store))
+        return self.put(start, start, marks) + len(marks) + end - start
+
     def define(self, d: Definition) -> str:
         """``d`` holds from here on: ``"gone"``, or ``"kept"`` when a pass or the reader needs it."""
         known = ("macro", d.name) in self.known
         if d.command == "renewcommand" and not known and _NUMBER_FORMS.fullmatch(d.name):
+            if self.groups:
+                self.groups[-1].kept.append(d.name)
             return "kept"
         if d.command != "providecommand" or not (known or d.name in self.defined):
             self.set("env" if d.command in _ENVIRONMENTS else "macro", d.name, d)
@@ -312,9 +334,11 @@ class _Expansion:
                 self.groups.append(_Group("{", self.place(start)))
             elif found[0] == "}":
                 self.leave("{")
+                return self.marked(start, end)
             elif found[0] == _LEAVE:
                 self.leave("env end")
-                return self.drop(start, end)
+                end = self.marked(start, end)
+                return self.drop(end - 1, end)
             elif found[0] == _STOP:
                 self.write(start)
                 self.text = ("{}" if grows(self.tail, "a") else "") + self.text[end:]
@@ -323,12 +347,13 @@ class _Expansion:
             elif found[0] in ("&", "\\\\", "\\tabularnewline") and self.groups and self.groups[-1].kind == "cell":
                 self.leave("cell")
                 self.groups.append(_Group("cell"))
+                return self.marked(start, end)
             return end
         if name in _GROUP_WORDS:
             brace = _GROUP_WORDS[name]
             self.groups.append(_Group("{", self.place(start))) if brace == "{" else self.leave("{")
             i = self.put(start, _AFTER_WORD.match(self.text, end).end(), brace)  # type: ignore[union-attr]
-            return i + 1
+            return self.marked(i, i + 1)
         if name in DEFINERS and (d := definition_at(self.text, start)) is not None:
             if d.name in ("figurename", "tablename"):  # the captions have Orange's names
                 self.report("\\" + name + "{\\" + d.name + "}", start, "command_skipped")
@@ -351,7 +376,8 @@ class _Expansion:
         d = self.known.get(("macro", name))
         if name == "xspace" and d is None:
             follows = _AFTER_WORD.match(self.text, end).end()  # type: ignore[union-attr]
-            return self.put(start, follows, "" if self.text.startswith(_NO_XSPACE, follows) else "\\ ")
+            space = Source("\\xspace", [self.place(start)], self.source.store)  # none in a formula: what is one is not known yet
+            return self.put(start, follows, "" if self.text.startswith(_NO_XSPACE, follows) else self.source.store.put("xspace", space))
         if not isinstance(d, Definition):
             return self.unit(start, end, name) if name in UNIT_COMMANDS else self.braced(end, name) if name in _TAKES else end
         if d.foreign:
@@ -412,10 +438,10 @@ class _Expansion:
     def filled(self, body: str, args: list[str]) -> str:
         body = re.sub(rf"(?<={_WIDE})\n[ \t]*(?={_WIDE})", "", self.source.store.opened(body))
         body = re.sub(r"\n[ \t]*", " ", re.sub(r"\n[ \t]*\n\s*", r"\\par ", body))
-        pieces = re.split(r"(##|#[1-9])", body)
+        pieces = re.split(r"((?<!\\)(?:\\\\)*(?:##|#[1-9]))", body)  # not \#1, but \\#1
         for n in range(1, len(pieces), 2):
-            number = pieces[n][1:]
-            pieces[n] = "#" if number == "#" else args[int(number) - 1] if int(number) <= len(args) else ""
+            before, number = pieces[n][:-2], pieces[n][-1]
+            pieces[n] = before + ("#" if number == "#" else args[int(number) - 1] if int(number) <= len(args) else "")
         return _joined(pieces)
 
     def environment(self, start: int, end: int, word: str) -> int:
@@ -429,7 +455,7 @@ class _Expansion:
             own = next((g for g in reversed(self.groups) if g.kind == name), None)
             if own is None or own.end_body is None:
                 self.leave(name)
-                return end
+                return self.marked(start, end)
             own.kind = "env end"  # the group ends behind the end part
             return self.put(start, end, self.filled(own.end_body, []) + _LEAVE)
         d = self.known.get(("env", name))
