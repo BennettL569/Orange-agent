@@ -89,33 +89,39 @@ _SUBFLOAT_COMMANDS = {"subfloat": "oom", "subcaptionbox": "moom", "subfigure": "
 _LAYOUT = {
     "vspace": "*m", "captionsetup": "om", "rule": "omm", "phantom": "m", "hphantom": "m", "vphantom": "m", "linebreak": "o",
     "nolinebreak": "o", "pagebreak": "o", "nopagebreak": "o", "hrulefill": "", "dotfill": "",
-    "addcontentsline": "mmm", "phantomsection": "", "markboth": "mm", "index": "m",
+    "addcontentsline": "mmm", "phantomsection": "", "markboth": "mm", "index": "m", "definecolor": "ommm", "colorlet": "omom",
 } | dict.fromkeys(
     "smallskip medskip bigskip smallbreak medbreak bigbreak strut centering noindent indent raggedright raggedleft newpage clearpage "
     "cleardoublepage vfill hfill relax ignorespaces unskip".split(), ""
 )  # fmt: skip
 _LAYOUT_TAILS = {
     **dict.fromkeys(("itemsep", "parskip", "topsep", "parsep", "tabcolsep", "partopsep", "labelsep", "labelwidth", "parindent"), re.compile(rf"\s*=?\s*{GLUE}")),
-    **dict.fromkeys(("vskip", "kern", "mkern"), re.compile(rf"\s*{GLUE}")),
+    **dict.fromkeys(("kern", "mkern"), re.compile(rf"\s*{GLUE}[ \t]?")),
+    "vskip": re.compile(rf"\s*{GLUE}"),
     **dict.fromkeys(("setlength", "addtolength"), re.compile(r"\s*(?:\{\s*\\[A-Za-z]+\s*\}|\\[A-Za-z]+)\s*\{[^{}]*\}")),
     **dict.fromkeys(
         ("setcounter", "addtocounter"), re.compile(r"\s*\{(?:page|tocdepth|(?:dbl)?topnumber|bottomnumber|totalnumber)\}\s*\{[^{}]*\}")
     ),
     "looseness": re.compile(r"\s*=?\s*[+-]?\d+"),
+    "color": re.compile(r"\s*(?:\[[^][]*\])?\s*\{[^{}]*\}[ \t]*"),
 }
 _SPACES = {"quad": "", "qquad": "", "enspace": "", "thinspace": "", "hspace": "*m"}
 _THIN_SPACES = {";": "\\,", ":": "\\,", ">": "\\,", "!": ""}
-# commands without arguments that pandoc does not know: it takes a star, an option, a number or a group behind them for theirs
+# commands pandoc does not know: it takes a star, an option, a number or a group behind them for theirs, and drops it. What is
+# no switch prints its argument, plainly
 _BARE = frozenset(_SIZES) | frozenset(
     "par bf it sl sc rm sf tt em bfseries mdseries itshape slshape scshape upshape rmfamily sffamily ttfamily normalfont normalcolor "
-    "boldmath unboldmath selectfont protect leavevmode sloppy fussy allowbreak nobreak singlespacing onehalfspacing doublespacing".split()
+    "boldmath unboldmath selectfont protect leavevmode sloppy fussy allowbreak nobreak singlespacing onehalfspacing doublespacing "
+    "ce smash leftline rightline textquote".split()
 )
 _HSKIP = re.compile(rf"[ \t]*(?P<amount>{DIMEN})(?P<stretch>(?:\s*(?:plus|minus)\s*{DIMEN})*)[ \t]?")
 _SYMBOLS = {
     "checkmark": "✓", "Checkmark": "✓", "XSolidBrush": "✗", "dag": "†", "ddag": "‡", "textdaggerdbl": "‡", "qed": "□", "textperiodcentered": "·",
     "nobreakspace": "~", "textemdash": "—", "textendash": "–", "textbar": "|", "textpm": "±", "texttimes": "×", "textrightarrow": "→",
     "textleftarrow": "←", "textuparrow": "↑", "textdownarrow": "↓", "textasteriskcentered": "*", "textellipsis": "…", "texteuro": "€",
-    "textperthousand": "‰", "texttrademark": "™", "textdegree": "°", "degree": "°",
+    "textperthousand": "‰", "texttrademark": "™", "textdegree": "°", "degree": "°", "textcelsius": "°C", "textohm": "Ω", "textdiv": "÷", "textlnot": "¬",
+    "textminus": "−", "textasciigrave": "\\`{}", "textunderscore": "\\_", "textlangle": "⟨", "textrangle": "⟩", "textnumero": "№", "textordmasculine": "º",
+    "textordfeminine": "ª", "th": "þ", "TH": "Þ", "dh": "ð", "DH": "Ð", "dj": "đ", "DJ": "Đ", "ng": "ŋ", "NG": "Ŋ", "SS": "SS", "BibTeX": "BibTeX",
     "S": "§", "P": "¶", "copyright": "©", "pm": "±",  # \\pm: outside of a formula it stands in a column of numbers (S)
 }  # fmt: skip
 _DINGS = {"51": "✓", "52": "✓", "55": "✗", "56": "✗"} | {str(172 + n): ch for n, ch in enumerate("①②③④⑤⑥⑦⑧⑨⑩❶❷❸❹❺❻❼❽❾❿➀➁➂➃➄➅➆➇➈➉➊➋➌➍➎➏➐➑➒➓")}
@@ -124,7 +130,7 @@ _MATH_FONTS = {"rm": "mathrm", "bf": "mathbf", "it": "mathit", "cal": "mathcal",
 _MATH_NAMES = {
     "mathbbm": "\\mathbb", "nicefrac": "\\frac", "cfrac": "\\frac", "dbinom": "\\binom", "tbinom": "\\binom", "textsc": "\\text", "textnormal": "\\text",
     "hbox": "\\text", "hphantom": "\\phantom", "thinspace": "\\,", "negthinspace": "\\!", "thickspace": "\\;", "degree": "{}^{\\circ}", "textdegree": "{}^{\\circ}",
-    "S": "\\text{§}", "P": "\\text{¶}", "copyright": "\\text{©}",
+    "S": "\\text{§}", "P": "\\text{¶}", "copyright": "\\text{©}", "operatornamewithlimits": "\\operatorname*", "vcentcolon": ":",
 } | dict.fromkeys(("mathrlap", "mathllap", "mathclap", "mathnormal", "smash", "mathstrut", "strut", "allowbreak", "nobreak"), "")  # fmt: skip
 _SECTIONS = {"section": "*om", "subsection": "*om", "subsubsection": "*om"}
 _COUNTING = _SECTIONS | {"appendix": "", "setcounter": "mm", "addtocounter": "mm", "numberwithin": "*mm", "counterwithin": "*mm"}
@@ -348,6 +354,19 @@ def _whole(call: Call) -> int | None:
 # ---- the passes, in the order they run
 
 
+def _ensured_formulas(paper: Paper) -> None:
+    r"""``\ensuremath{..}`` as ``$..$``, or as a group inside of a formula: no pass after this one knows it."""
+    while found := list(calls(paper.text, {"ensuremath": "m"})):
+        modes, edits, done = _modes(paper.text), [], 0
+        for call in found:
+            if call.start < done:  # inside of another one
+                continue
+            content, done = call.args[0], call.end
+            mark = ("{", "}") if modes[call.start] == _MATH else ("$", "$")
+            edits += [(call.start, content.start + 1, mark[0]), (content.end - 1, content.end, mark[1])]
+        paper.edit(edits)
+
+
 def _values_and_citations(paper: Paper) -> None:
     values = paper.prepared.values.by_key()
     disclosure = next(
@@ -437,17 +456,19 @@ def _layout(paper: Paper) -> None:
     math = math_mask(text)
     in_table = [(e.body_start, e.body_end) for e in environments(text, TABLES)]
     between_rows = [(call.start, call.end) for call in calls(text, {"noalign": "m"})]
+    for offset, _ in itertools.islice(commands(text, {"color"}), 1):  # once for the paper
+        paper.issue(offset, "colour_lost", token="\\color")
     edits: list[Edit] = [(e.start, e.end, "") for e in environments(text, {"comment"})]
 
     def left_out(offset: int) -> bool:
-        return bool(math[offset]) or any(a < offset < b for a, b in between_rows)
+        return any(a < offset < b for a, b in between_rows)
 
     for offset, name in commands(text, _LAYOUT_TAILS):
         found = _LAYOUT_TAILS[name].match(text, offset + 1 + len(name))
-        if found is not None and (name in ("kern", "mkern") or not left_out(offset)):
+        if found is not None and not left_out(offset):
             edits.append((offset, found.end(), ""))
     for call in calls(text, _LAYOUT):
-        if left_out(call.start) and call.name != "vphantom":
+        if left_out(call.start) or (math[call.start] and call.name in ("phantom", "hphantom")):
             continue
         new = ""
         if call.name == "rule" and all(re.match(r"\s*[+-]?\s*[0.]*[1-9\\]", length.text) for length in call.args[1:]):
@@ -468,15 +489,37 @@ def _layout(paper: Paper) -> None:
 
 
 def _notes(paper: Paper) -> None:
-    r"""``\footnotemark`` .. ``\footnotetext{..}`` as one ``\footnote``, when they come in pairs. pandoc knows those with a number."""
-    marks, texts = ([c for c in calls(paper.text, shapes) if c.args[0] is None] for shapes in ({"footnotemark": "o"}, {"footnotetext": "om"}))
+    r"""``\footnotemark`` and its ``\footnotetext{..}`` as one ``\footnote``: those with the same number belong together, as LaTeX
+    counts them; without numbers, and as many of the one as of the other, in their order."""
+    every = list(calls(paper.text, {"footnote": "om", "tablefootnote": "om", "footnotemark": "o", "footnotetext": "om"}))
+    numbers: dict[int, str] = {}
+    count = 0
+    for call in every:
+        given = call.args[0].text.strip() if call.args[0] else None
+        count += given is None and call.name != "footnotetext"
+        numbers[call.start] = str(count) if given in (None, "\\value{footnote}") else given  # type: ignore[assignment]
+    marks, texts = ([c for c in every if c.name == name and c.args[0] is None] for name in ("footnotemark", "footnotetext"))
     if len(marks) == len(texts):
-        paper.edit(edit for mark, note in zip(marks, texts, strict=True) for edit in (
-            (mark.start, mark.end, "\\footnote{" + note.args[1].text + "}"), (note.start, note.end, "")
-        ))  # fmt: skip
-        return
-    for mark in marks:
-        paper.issue(mark.start, "command_skipped", token="\\footnotemark")
+        numbers.update((note.start, numbers[mark.start]) for mark, note in zip(marks, texts, strict=True))
+    edits: list[Edit] = []
+    lonely = {c.start: c for c in every if c.name == "footnotetext"}
+    for call in every:
+        if call.name in ("footnote", "tablefootnote"):
+            edits.append((call.start, call.args[1].start, "\\footnote"))
+        elif call.name == "footnotemark":
+            same = [c for c in every if c.name != "footnotemark" and numbers[c.start] == numbers[call.start]]
+            own = [c for c in same if c.name == "footnotetext"] or same  # or a second mark of a \footnote: Word shows it again
+            note = next((c for c in own if c.start > call.start), own[-1] if own else None)
+            if note is None:
+                paper.issue(call.start, "command_skipped", token="\\footnotemark")
+            else:
+                edits += [(call.start, call.end, "\\footnote{" + note.args[1].text + "}")]
+                lonely.pop(note.start, None)
+                edits += [(note.start, note.end, "")] if note.name == "footnotetext" else []
+    for call in lonely.values():  # a note without a mark: Word gives it one
+        paper.issue(call.start, "command_skipped", token="\\footnotetext")
+        edits.append((call.start, call.args[1].start, "\\footnote"))
+    paper.edit(edits)
 
 
 _OUTSIDE, _MATH, _MATH_TEXT = range(3)  # text, a formula, and text in a formula
@@ -539,7 +582,7 @@ def _shifts(text: str) -> list[tuple[int, int]]:
 
 
 def _subfloat_commands(paper: Paper) -> None:
-    r"""``\subfloat[..]{..}`` and its kin as the environments ``subfigure`` and ``subtable``."""
+    r"""``\subfloat[..]{..}`` and its kin, and a ``minipage`` with a ``\subcaption``, as the environments ``subfigure`` and ``subtable``."""
     floats = environments(paper.text, _FLOATS)
     edits: list[Edit] = []
     for call in calls(paper.text, _SUBFLOAT_COMMANDS):
@@ -552,6 +595,14 @@ def _subfloat_commands(paper: Paper) -> None:
         kind = "subtable" if call.name == "subtable" or _FLOATS[parent.name] == "table" else "subfigure"
         edits.append((call.start, content.start + 1, f"\\begin{{{kind}}}{{0pt}}"))
         edits.append((content.end - 1, call.end, f"\\caption{{{caption.text if caption else ''}}}\\end{{{kind}}}"))
+    boxes = environments(paper.text, _SUBFLOATS | {"minipage"})
+    for env in boxes:
+        alone = env.name == "minipage" and not any(box.holds(env.start) or env.holds(box.start) for box in boxes)
+        parent = next((e for e in floats if alone and e.holds(env.start)), None)
+        given = read_arguments(paper.text, env.body_start, "ooom")
+        if parent and given and next(commands(paper.text, {"subcaption"}, env.body_start, env.body_end), None):
+            kind = "sub" + _FLOATS[parent.name]
+            edits += [(env.start, given[1], f"\\begin{{{kind}}}{{0pt}}"), (env.body_end, env.end, f"\\end{{{kind}}}")]
     paper.edit(edits)
 
 
@@ -585,7 +636,9 @@ def _lists(paper: Paper) -> None:
             edits.append((env.start, options[1], "") if inline else (env.body_start, options[1], ""))
             for item in items[env.start]:
                 label = item.args[0].text.strip() if item.args[0] else None
-                if inline:
+                if kind == "description" and label is None and not inline:  # pandoc wants a label
+                    edits.append((item.start, item.end, "\\item[] "))
+                elif inline:
                     edits.append((item.start, item.end, ("" if kind == "description" else "• ") if label is None else label + " "))
                 elif label is not None and kind == "itemize":
                     plain = not label or label.strip("{}").replace(" ", "") in _BULLETS
@@ -762,6 +815,7 @@ def _captions(paper: Paper) -> None:
     main: dict[int, _Target] = {}  # float or longtable -> its number
     captions: list[tuple[Call, Env]] = []
     subs: list[tuple[Call, Env]] = []
+    parts = {e.start: [p.start for p in envs if p.name.startswith("subtable") and e.holds(p.start)] for e in envs if e.name == "table"}
     # a longtable takes a number where it starts, with a caption or without
     events: list[tuple[int, Call | Env]] = [(env.start, env) for env in envs if env.name == "longtable"]
     shapes = _CAPTIONS | {"captionof": "*mom"}  # one that has no box of its own
@@ -780,7 +834,6 @@ def _captions(paper: Paper) -> None:
             subs.append((event, owner))
             continue
         long, again = owner.name in LONGTABLES, any(o.start == owner.start for _, o in captions)
-        captions.append((event, owner))
         prefix = ""
         if star is None and owner.name != "longtable*":
             target = _Target(kind, main[owner.start].number if long else numbers.step(kind, offset), title.text)
@@ -788,6 +841,13 @@ def _captions(paper: Paper) -> None:
             paper.counts[kind + "s"] += not (long and again)
             paper.register(_labels(text, title.start, title.end) + _label_after(text, title.end), target)
             prefix = t(f"papers.word.caption.{kind}", paper.language, n=target.number)
+        if parts.get(owner.start):  # pandoc would give it to one of the parts: it stands above or below all of them
+            words, end = paper.source.part(title.start, title.end), (_label_after(text, title.end) or [title])[0].end
+            words.edit(_one_paragraph(title.text))
+            at = owner.start if offset < parts[owner.start][0] else owner.end
+            edits += [(offset, end, ""), (at, at, "\\begin{orangecaption}" + prefix + words.text + text[title.end : end] + "\\end{orangecaption}")]
+            continue
+        captions.append((event, owner))
         if long and again:  # pandoc knows one title: a further one is a row
             spec = read_arguments(text, owner.body_start, "om")
             edits.append((offset, title.start + 1, f"\\multicolumn{{{column_count(spec[0][1].text) if spec else 1}}}{{c}}{{" + prefix))
@@ -956,8 +1016,11 @@ def _formula_fonts(paper: Paper) -> None:
                 groups.append(0)
             elif (found[0] == "}" or name in ("end", "right")) and len(groups) > 1:
                 groups.pop()
-            elif name in _SIZES:
+            elif name in _SIZES or (modes[at] == _MATH_TEXT and name in _BARE):
                 edits.append((at, found.end(), ""))
+            elif modes[at] == _MATH_TEXT and (name in _TEXT or name in ("emph", "textsc")):  # pandoc reads only plain words there
+                edits.append((at, found.end(), ""))
+                paper.issue(at, "command_skipped", token="\\" + name)
             elif name in _MATH_NAMES:
                 option = read_arguments(text, found.end(), "o" if name in ("smash", "cfrac") else "")
                 edits.append((at, option[1], _MATH_NAMES[name]))  # type: ignore[index]
@@ -1193,7 +1256,7 @@ def _anchors(paper: Paper) -> None:
 
 
 _PASSES = (
-    _values_and_citations, _shown_as_source, _pictures, _layout, _notes, _boxes, _subfloat_commands, _lists, _captionof, tables, _spaces, _symbols,
+    _ensured_formulas, _values_and_citations, _shown_as_source, _pictures, _layout, _notes, _boxes, _subfloat_commands, _lists, _captionof, tables, _spaces, _symbols,
     _formula_fonts, _environments, _captions, _empty_floats, lambda paper: _Equations(paper).run(), _theorems, _sections, _references, _anchors, _bare_commands,
 )  # fmt: skip
 
@@ -1228,7 +1291,7 @@ def flatten(prepared: Prepared) -> WordSource:
     source = normalised(main, None, store)
     _join_inputs(prepared, source, ())
     paper = Paper(prepared, source)
-    source = expand(source, _HANDLED, lambda token, origin: paper.report(origin, "macro_not_expanded", token=token))
+    source = expand(source, _HANDLED, lambda token, origin, code: paper.report(origin, code, token=token))
     paper.source = normalised(source.text, None, store, origins=source.lines)  # what the macros brought
     for run in _PASSES:
         run(paper)

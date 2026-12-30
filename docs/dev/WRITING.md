@@ -1106,12 +1106,13 @@ in the event, report or DOCX: those record `csl: custom` and `reference_doc: cus
 ### Rewrites before pandoc
 
 pandoc drops much of what it does not know without a word. Orange therefore makes the structure
-explicit itself, in four modules:
+explicit itself, in five modules:
 
 | Module | Task |
 |---|---|
-| `wordscan` | One text with the origin of every line. Comments go; verbatim text, inline code, addresses and kept definitions become one private character each, so no rewrite can see into them. `Source.edit` is the only way to change the text: it keeps neighbours apart (`\bf` + `words` or `在`, `\\` + `[95\% CI]`), makes no blank line and keeps the lines right. All reading (arguments, calls, environments, formulas, cell and row ends) is here too. |
+| `wordscan` | One text with the origin of every line. Comments go; verbatim text, inline code, addresses and kept definitions become one private character each, so no rewrite can see into them. `Source.edit` is the only way to change the text: it keeps neighbours apart (`\bf` + `words` or `在`, `\\` or `\item` + `[95\% CI]`), makes no blank line and keeps the lines right. All reading (arguments, calls, environments, formulas, cell and row ends) is here too. |
 | `wordmacros` | One pass from left to right over the macros, as TeX reads them, with groups, table cells and conditions. |
+| `wordunits` | The units of siunitx as symbols. |
 | `wordtables` | Each outermost table is taken out, worked on alone and put back. |
 | `wordtex` | The passes (`_PASSES`, in the order they run), each of which makes one kind of construct explicit, and the numbers. |
 
@@ -1119,7 +1120,7 @@ A pass describes its changes as edits and never pads them. **A rare construct ge
 case of its own**: what no pass knows stays as it is, and pandoc's log or the coverage check names it.
 
 * **Macros.** All of them are expanded and their definitions removed: macros, own environments,
-  `\newcolumntype` (also inside `*{n}{…}`), `\DeclareMathOperator`, and `\NewDocumentCommand` and its kin
+  `\newcolumntype` (also inside `*{n}{…}`), `\DeclareMathOperator`, `\DeclarePairedDelimiter`, and `\NewDocumentCommand` and its kin
   with plain arguments (`m`, and one `O{…}` in front). None is left to pandoc, so no pass has to know what a
   macro may hide. Only the forms of numbers (`\thetable`, `\labelenumi`) stay, for the passes that count. A
   definition holds to the end of its group, environment or cell. `\newif` switches, `\iftrue`, `\iffalse`,
@@ -1127,7 +1128,14 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   used; the branch that does not print goes. `\ifdefined` with a name the paper does not define and Orange
   does not know counts as false and is reported. Every other condition, a missing argument,
   other argument kinds of `\NewDocumentCommand` and endless macros are reported as `macro_not_expanded` and stay
-  visible. `\def`, `\let` and names with `@` do not occur: the sanitizer refuses them.
+  visible. `\def`, `\let` and names with `@` do not occur: the sanitizer refuses them. A macro that is the
+  argument of an accent, a font or a fraction without braces (`\hat\vx`, `\frac\cD2`, `\textbf\ours`) gets
+  them (`_TAKES`). An entry about a place in a long argument (`\revise{…}`) has the line of that place. A `{`
+  still open at the end of the paper is closed there, as LaTeX does; it and an environment without its end are
+  reported as `group_not_closed` with their place.
+* **Units.** pandoc knows only some units of siunitx, so the unit of `\SI`, `\qty`, `\si`, `\unit` and the range
+  and list forms is written in symbols (`W~m^{-1}~K^{-1}`, always with powers, whatever `per-mode` says), with
+  the paper's `\DeclareSIUnit` and macros. A unit nobody knows shows its name, with `unit_unknown`.
 * **Orange's own commands.** `\ov`, `\ovn`, `\orangeraw` and the disclosure use the checked texts; `\todo` is
   bold; `[@key]` becomes `\citep`. Only cited, citable entries reach `references.json`, with `id = citekey`,
   no `abstract`, `note` or `custom`, and a language inferred from the title when absent (Han → `zh-CN`,
@@ -1145,15 +1153,19 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   formula; a `minipage` outside of a float becomes paragraphs. Horizontal space outside formulas becomes a
   real space; zero and negative space joins. Common symbols pandoc drops become characters. After a command
   without arguments (`\ttfamily 81.3`, `\small [a]`, `\selectfont{…}`) the last pass writes `\/`: pandoc
-  would take what follows for an argument and drop it. The first `\textcolor` of a paper is reported as
-  `colour_lost`, for all of them.
+  would take what follows for an argument and drop it. The same keeps the words of `\ce{…}`, `\smash{…}` and the
+  like, set plainly and reported. Colours go: the first `\textcolor` and the first `\color` of a paper are
+  reported as `colour_lost`, for all of them.
+* **Formulas.** `\ensuremath` becomes `$…$` first, so that the passes see the formula. Old font switches and names
+  pandoc does not know are rewritten; lengths and layout commands go. Text in a formula (`\text{…}`) can only be plain in pandoc:
+  a `\textbf` or `\emph` in it is reported as `command_skipped`, its words stay.
 * **Lists.** `enumerate` keeps Word's own numbers for the labels Word can count (`1.`, `(a)`, `i)`, …), with
   `start`, `resume` and `\setcounter`; other labels (`label=RQ\arabic*`, `[Step 1:]`, `\chinese*`, an own
   `\item[…]` everywhere) become the first words of bulleted items. An own label in a numbered list becomes a
   paragraph of the item before, for LaTeX does not count it. `\ref` prints what enumitem prints: the label,
   or `ref=`. Lists in the line become text.
-* **Tables.** Stacked cells (`\makecell`, `\thead`, `\shortstack`, …), boxes and one-column tables in a cell become
-  lines of the cell; a nested table with more columns becomes text, with `nested_table_as_text`. `\multirow`
+* **Tables.** Stacked text (`\makecell`, `\thead`, `\shortstack`, …, also outside of tables), boxes and one-column tables in a cell become
+  lines; a nested table with more columns becomes text, with `nested_table_as_text`. `\multirow`
   that fills its cell (or the `\multicolumn` it stands in) is cut to the empty cells below it, and a negative
   one moves up; any other becomes plain text in its row, reported as `command_skipped`. A `\noalign` that is no
   plain rule or space goes, with one entry per table. Printed text of the column specification
@@ -1166,7 +1178,8 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
 * **Floats.** Starred, wrapped and rotated floats become plain ones; `minipage`s in them stand one below
   the other. A float with several captions or tables is split, because pandoc keeps one. `\captionof` turns its
   box into a float. Labels move into the caption: beside it they would halve the picture. A float without
-  picture or table is its text and its caption, and a table without rows its title.
+  picture or table is its text and its caption, and a table without rows its title. The caption of a table
+  with sub-tables stands above or below all of them. A `minipage` with a `\subcaption` is a sub-figure.
 * **Theorems.** Environments of `\newtheorem` get their title and number. The usual names (`theorem`, `lemma`,
   `definition`, …) without a `\newtheorem` in the text belong to the venue class, which Orange does not read:
   they get Orange's own title and a counter each, with one `theorem_of_template` per name.
@@ -1179,9 +1192,11 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   words as a paragraph between them.
 * **References** (`\ref`, `\eqref`, `\autoref`, `\cref`, `\subref`, `\nameref`, …) become links whose text
   is the number, name or title; in a formula, text without a link. Page forms show `??` (`page_reference`), as do
-  labels without a number (`reference_unresolved`). The names are Orange's, not those of `\crefname`.
-* **Footnotes.** `\footnotemark` and `\footnotetext` without numbers become `\footnote` when there are
-  as many of the one as of the other; otherwise the marks are reported.
+  labels without a number (`reference_unresolved`). The names are Orange's, not those of `\crefname`; so are those of captions: a `\renewcommand{\figurename}`
+  is reported.
+* **Footnotes.** A `\footnotemark` and the `\footnotetext` with its number, given or counted as LaTeX counts, become one
+  `\footnote` (without numbers, and as many of the one as of the other: in their order). Word numbers the notes, so a second mark of a note
+  shows it again under a number of its own. A mark without a text and a text without a mark are reported; the text gets a mark.
 
 The Lua filter also moves the reference list to `orange-refs` (therefore before the appendix),
 makes “et al.” / “等” follow the author's script for the two bundled GB/T styles, joins Chinese
@@ -1237,6 +1252,8 @@ git-ignored in new workspaces and added on paper creation/export in existing one
 | `nested_table_as_text` | a nested table is text in its cell, with columns joined by spaces and rows by line breaks; make it a separate table if the columns matter |
 | `command_skipped` | pandoc skipped a non-layout command; check and simplify that construct |
 | `macro_not_expanded` | a user macro or environment with structure was not expanded; write it out at that place |
+| `unit_unknown` | a unit is none of siunitx and shows its name; check the number, or declare it with `\DeclareSIUnit` in the text |
+| `group_not_closed` | a `{` or `\begin` is never closed; close it where it should end (an open environment stops the export) |
 | `reference_unresolved` | a label has no number Orange can print; reference a numbered target instead |
 | `page_reference` | Word has no fixed PDF page number; use a normal cross-reference |
 | `text_missing` / `text_missing_more` | a printed source passage is absent; inspect it and simplify its LaTeX |
@@ -1244,14 +1261,14 @@ git-ignored in new workspaces and added on paper creation/export in existing one
 
 Known limits: no Word-to-LaTeX path, tracked changes, comments, automatic Word fields, table of
 contents or page references; algorithms and TikZ are source listings; items with a label Word cannot count
-show a bullet before it; text and cell colours are lost (cell colours with a report entry); SVG is not used;
+show a bullet before it; text and cell colours are lost, with report entries; SVG is not used;
 first-line indent is not reproduced;
 in LibreOffice aligned equations can show their `&` marks. The output is checked by unpacking the DOCX and, where available,
 converting it with LibreOffice, not with Microsoft Word or WPS. No venue Word templates are
 shipped, and Word numbers can differ from the venue class.
 
 Tests: `test_wordmacros.py` (what TeX would leave of the text), `test_wordtex.py` (rewrites and line map),
-`test_word_random.py` (random papers with known words, numbers and cells), `test_worddoc.py` (synthetic DOCX styles,
+`test_wordunits.py` (units), `test_word_random.py` (random papers with known words, numbers and cells), `test_worddoc.py` (synthetic DOCX styles,
 package checks and coverage), `test_word.py` (fake programs, options, logs, figures and process
 failures), `test_word_service.py` (gates, event, idempotency, links and ignore rules),
 `test_word_pandoc.py` (`needs_pandoc`: real unpacked DOCX content, styles, links, media, both GB/T

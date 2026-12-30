@@ -13,7 +13,7 @@ says; no scanner needs to know about comments or verbatim text.
 
 * a control word never grows by a letter (``\bf`` + ``words``);
 * two ``$`` never become ``$$``;
-* a ``[`` or ``*`` never becomes the option of a row end, a rule or ``\newline`` before it (``\\`` + ``[95\% CI]``);
+* a ``[`` or ``*`` never becomes the option of a row end, a rule, ``\item`` or ``\newline`` before it (``\\`` + ``[95\% CI]``);
 * a line that an edit empties goes away: it would end the paragraph.
 
 So a pass writes what it means and never pads its replacements.
@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from orange_core.papers.texscan import URL_COMMANDS, VERBATIM_ENVS, read_group, skip_space
 
 __all__ = [
-    "DIMEN", "GLUE", "Argument", "Call", "Edit", "Env", "Origin", "Source", "Store", "calls", "commands", "environments", "grows", "math_mask", "math_spans",
+    "DIMEN", "GLUE", "Argument", "Call", "Edit", "Env", "Origin", "Source", "Store", "between", "calls", "commands", "environments", "grows", "math_mask", "math_spans",
     "normalised", "private_items", "read_arguments", "row_end", "separators",
 ]  # fmt: skip
 
@@ -44,7 +44,7 @@ _PRIVATE = re.compile("[\U000f0000-\U0010ffff]")
 _TOKEN = re.compile(r"\\(?:([A-Za-z]+)|.)|%", re.S)
 _COMMAND = re.compile(r"\\(?:([A-Za-z]+)|.)", re.S)
 _LAST_WORD = re.compile(r"\\[A-Za-z@]+$")
-_ROW_END = re.compile(r"\\(?:\\\*?(?:\[[^][]*\])?|newline|hline|(?:top|mid|bottom)rule)\s*$")
+_ROW_END = re.compile(r"\\(?:\\\*?(?:\[[^][]*\])?|newline|item|hline|(?:top|mid|bottom)rule)\s*$")
 _EMPTY_END = re.compile(r"(?:^|\n)[ \t]*$")
 _EMPTY_START = re.compile(r"[ \t]*\n")
 _MATH_ENVS = frozenset({"equation", "align", "gather", "multline", "flalign", "alignat", "eqnarray", "math", "displaymath"})
@@ -77,7 +77,7 @@ def grows(left: str, right: str) -> bool:
     return (right[:1].isalpha() or right[:1] == "@") and _ends_with(_LAST_WORD, left[-200:])
 
 
-def _between(left: str, right: str) -> str:
+def between(left: str, right: str) -> str:
     """What has to stand between an edit and its neighbour so that both are still read as they were."""
     if grows(left, right):
         return " "
@@ -152,13 +152,13 @@ class Source:
             if not comments:
                 if piece and _EMPTY_END.search(tail) and (blank := _EMPTY_START.match(piece)) is not None:
                     piece, origins = piece[blank.end() :], origins[1:]
-                add(_between(tail, piece) if piece else "", here[:1])
+                add(between(tail, piece) if piece else "", here[:1])
             add(piece, origins)
             if not comments and end > start and _EMPTY_END.search(tail):
                 blank = _EMPTY_START.match(text, cursor)
                 if blank is not None and not (n + 1 < len(ordered) and ordered[n + 1][0] <= blank.end()):
                     cursor, line = blank.end(), line + 1
-            seam = _between(tail, text[cursor : cursor + 200])
+            seam = between(tail, text[cursor : cursor + 200])
             if seam and (not comments or seam == " "):
                 add(seam, here[-1:])
         copy(len(text))

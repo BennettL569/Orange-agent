@@ -380,7 +380,7 @@ _LAYOUT = re.compile(
     r"\\(?:tiny|scriptsize|footnotesize|small|normalsize|[lL]arge|LARGE|[hH]uge|normalfont|selectfont|mdseries|upshape|(?:rm|sf|tt)family|s[cf]|normalcolor|"
     r"boldmath|unboldmath|(?:top|mid|bottom)rule|hline|vrule|maketitle|sloppy|fussy|(?:flush|ragged)bottom|frenchspacing|(?:single|onehalf|double)spacing|"
     r"allowbreak|nobreak|leavevmode|null|protect|hfil|hss|vss|balance|FloatBarrier|onecolumn|twocolumn|justifying|"
-    r"(?:this)?pagestyle\s*\{[^{}]*\}|linespread\s*\{[^{}]*\}|fontsize\s*\{[^{}]*\}\s*\{[^{}]*\}|(?:begin|end)\s*\{flush(?:left|right)\})|\\[,;:!\\]"
+    r"(?:this)?pagestyle\s*\{[^{}]*\}|linespread\s*\{[^{}]*\}|fontsize\s*\{[^{}]*\}\s*\{[^{}]*\}|(?:begin|end)\s*\{(?:flush(?:left|right)|orangecaption)\})|\\[,;:!\\]"
 )
 
 

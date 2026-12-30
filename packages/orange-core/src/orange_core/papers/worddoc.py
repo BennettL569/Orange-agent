@@ -14,6 +14,7 @@ from orange_core.papers.texscan import printed_text
 from orange_core.papers.wordmacros import DEFINERS, definition_at
 from orange_core.papers.wordscan import calls, commands, math_spans, read_arguments
 from orange_core.papers.wordtex import WordSource
+from orange_core.papers.wordunits import UNIT_COMMANDS
 
 __all__ = [
     "build_reference_docx",
@@ -339,8 +340,8 @@ _LAST_PRINTED = {
 }  # fmt: skip
 _UNPRINTED = {
     "color": "om", "setcounter": "mm", "addtocounter": "mm", "documentclass": "om", "fontsize": "mm", "ding": "m", "footnotemark": "o",
-    "num": "om", "ang": "om", "numlist": "om", "numrange": "omm", "si": "om", "unit": "om", "SI": "omom", "qty": "omm", "SIlist": "omm", "qtylist": "omm", "SIrange": "ommm", "qtyrange": "ommm",
-}  # fmt: skip
+    "num": "om", "ang": "om", "numlist": "om", "numrange": "omm",
+} | UNIT_COMMANDS  # fmt: skip
 _ENVIRONMENTS = {
     "tabular": "om", "tabular*": "mom", "tabularx": "mom", "longtable": "om", "array": "om", "minipage": "ooom",
     "subfigure": "ooom", "subfigure*": "ooom",

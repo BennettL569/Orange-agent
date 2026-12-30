@@ -14,7 +14,7 @@ HANDLED = frozenset("ref label caption begin end includegraphics hspace multicol
 def expanded(text: str) -> tuple[str, list[int | None], list[str]]:
     store = Store()
     reported: list[str] = []
-    out = expand(normalised(text, "f", store), HANDLED, lambda token, _place: reported.append(token))
+    out = expand(normalised(text, "f", store), HANDLED, lambda token, _place, _code: reported.append(token))
     assert len(out.lines) == out.text.count("\n") + 1
     return store.restored(out).text, [line for _, line in out.lines], reported
 
@@ -99,6 +99,14 @@ def expanded(text: str) -> tuple[str, list[int | None], list[str]]:
             "\\begin{tabular}{l>{\\bf}p{2cm}c@{Z}}\\multicolumn{2}{>{\\bf}p{2cm}c}{a}\\end{tabular}{\\begin{tabular*}{1cm}{r}\\end{tabular*}}",
         ),
         ("\\newcommand{\\w}{2cm}{\\renewcommand{\\w}{3cm}\\includegraphics[width=\\w]{a}}", "{\\includegraphics[width=3cm]{a}}"),
+        # a macro is the whole argument of the command before it
+        ("\\newcommand{\\v}{\\mathbf{x}}$\\hat\\v\\frac1\\v\\frac12 x_\\v+\\hat{\\v}$", "$\\hat{\\mathbf{x}}\\frac{1}{\\mathbf{x}}\\frac12 x_\\mathbf{x}+\\hat{\\mathbf{x}}$"),
+        ("\\newcommand{\\i}{^{-1}}$K^\\i+K\\i$", "$K^{^{-1}}+K^{-1}$"),
+        # units: the paper's own macros and declarations, but siunitx's meaning of a name
+        ("\\newcommand{\\u}{\\kilo\\metre}\\newcommand{\\second}{2nd}\\DeclareSIUnit\\q{Q}\\SI{3}{\\u\\per\\second} \\si{\\mega\\q}", "\\SI{3}{km~s^{-1}} \\si{MQ}"),
+        ("\\newcommand{\\len}[1]{\\SI{#1}{\\metre}}\\len{\\SI{2}{\\gram}}", "\\SI{\\SI{2}{g}}{m}"),
+        # nothing in front of a bracket that would take it
+        ("\\newcommand{\\n}[1]{}\\item \\n{x} [a] \\\\\\n{x} [b]", "\\item {} [a] \\\\{} [b]"),
         # inline code with an argument inside
         ("\\newcommand{\\c}[1]{\\verb|#1|\\ref{a}}\\c{x}", "\\verb|x|\\ref{a}"),
     ],
@@ -131,7 +139,7 @@ def test_every_line_keeps_its_place() -> None:
     text = "one\n\\newcommand{\\long}[1]{%\n  \\ref{#1}\n  tail\n}\nA \\long{x\ny} B\n% gone\nC\n"
     found, lines, _ = expanded(text)
     assert found.split("\n")[0] == "one" and found.split("\n")[-2] == "C"
-    assert lines == [1, 6, 6, 9, 10]
+    assert lines == [1, 6, 7, 9, 10]
 
 
 def test_endless_and_deep_macros_end_soon() -> None:

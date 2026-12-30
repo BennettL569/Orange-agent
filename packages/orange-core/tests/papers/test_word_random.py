@@ -36,9 +36,10 @@ PNG = base64.b64decode(
 HEAD = (
     "\\section{Start}\\label{s}\n\\newcommand{\\ours}{Orange}\\newcommand{\\both}[2]{\\textbf{#1}\\quad #2}\n"
     "\\newcommand{\\net}{\\textsc{Net}\\xspace}\\newif\\ifanon\\anontrue\\newcommand{\\anon}[2]{\\ifanon #1\\else #2\\fi}\n"
-    "\\newcommand{\\pair}[2]{#1 & #2}\\newcolumntype{R}{>{\\small}r}\\newcommand{\\see}[1]{\\ref{#1}}\\newcommand{\\two}[2]{\\begin{tabular}{@{}c@{}}#1\\\\#2\\end{tabular}}\n\n"
+    "\\newcommand{\\pair}[2]{#1 & #2}\\newcolumntype{R}{>{\\small}r}\\newcommand{\\see}[1]{\\ref{#1}}\\newcommand{\\two}[2]{\\begin{tabular}{@{}c@{}}#1\\\\#2\\end{tabular}}\n"
+    "\\newcommand{\\add}[1]{\\color{red}{#1}}\\newcommand{\\vx}{\\mathbf{x}}\\newcommand{\\rate}{\\giga\\byte\\per\\second}\n\n"
 )
-LOSSES = {"text_missing", "command_skipped", "macro_not_expanded", "math_as_tex", "figure_missing", "reference_unresolved"}
+LOSSES = {"text_missing", "command_skipped", "macro_not_expanded", "math_as_tex", "figure_missing", "reference_unresolved", "unit_unknown", "group_not_closed"}
 
 
 class Writer:
@@ -70,6 +71,8 @@ class Writer:
             ("\\ours{}", "Orange"), (f"\\both{{{a}}}{{{b}}}", f"{a} {b}"), ("\\see{s}", "1"), (f"\\mbox{{{a}}}", a),
             (f"{a}\\label{{l{len(self.used)}}}", a), ("50\\%", "50%"), (f"\\net {a}", f"Net {a}"), (f"\\anon{{{a}}}{{{b}}}", a), (f"{{\\small%\n{a}}}", a),
             (f"{{\\ttfamily {self.number()[:2]}7}}", None), (f"9\\;[{a}]", f"9 [{a}]"), (f"\\textcolor{{red}}{{{a}}}", a),
+            (f"\\add{{{a}}}", a), (f"{{\\color{{blue}} {a}}}", a), ("$\\hat\\vx$", "x"), (f"\\textbf\\ours{{}} {a}", f"Orange {a}"), ("\\SI{16}{\\rate}", "16 GB s−1"),
+            ("\\qty{3}{\\watt\\per\\metre\\per\\kelvin}", "3 W m−1 K−1"), (f"\\shortstack{{{a}\\\\{b}}}", f"{a}/{b}"),
         ]  # fmt: skip
         if not cell:
             c, d = self.word(), self.word()
@@ -140,7 +143,7 @@ def paper(seed: int) -> tuple[Writer, str, list[str], list[list[list[str]]]]:
     w = Writer(seed)
     body, paragraphs, grids = [HEAD], [], []
     for _ in range(5):
-        kind = w.r.choice(["text", "text", "box", "list", "table", "table", "figure", "sub"])
+        kind = w.r.choice(["text", "text", "box", "list", "table", "table", "figure", "sub", "parts"])
         if kind == "text":
             tex, shown = w.text(w.r.randint(3, 8))
             paragraphs.append(shown)
@@ -158,6 +161,16 @@ def paper(seed: int) -> tuple[Writer, str, list[str], list[list[list[str]]]]:
             tex = f"\\begin{{table}}[t]\n\\centering\n{caption}\n{inner}\n\\end{{table}}"
             paragraphs.append(shown)
             grids.append(grid)
+        elif kind == "parts":
+            tex = ""
+            for letter in "ab":
+                (inner, grid), title = w.table(), w.word()
+                grids.append(grid)
+                paragraphs.append(f"({letter}) {title}")
+                tex += f"\\begin{{subtable}}{{0.5\\linewidth}}\n\\caption{{{title}}}\n{inner}\n\\end{{subtable}}\\hfill\n"
+            caption, shown = w.caption("table")
+            tex = f"\\begin{{table}}\n{caption}\n{tex}\\end{{table}}" if w.r.random() < 0.5 else f"\\begin{{table}}\n{tex}{caption}\n\\end{{table}}"
+            paragraphs.append(shown)
         else:
             picture = "\\includegraphics[width=\\linewidth]{a.png}"
             sub = w.word()

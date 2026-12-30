@@ -1499,7 +1499,11 @@ def test_plain_output_for_options_boxes_intertext_and_glue(tmp_path: Path, body:
     assert not warned(warnings, "text_missing")
 
 
-ALL_LOST = (*LOST, "nested_table_as_text", "figure_option_ignored", "pandoc_message")
+ALL_LOST = (*LOST, "nested_table_as_text", "figure_option_ignored", "pandoc_message", "unit_unknown", "group_not_closed")
+PARTS = (
+    "\\begin{subtable}{.5\\linewidth}\\caption{One}\\label{a}\\begin{tabular}{l}x\\end{tabular}\\end{subtable}\\hfill"
+    "\\begin{subtable}{.5\\linewidth}\\caption{Two}\\label{b}\\begin{tabular}{l}y\\end{tabular}\\end{subtable}"
+)
 # what stands in the source, and the lines Word shows for it ("*": counted by Word)
 SHOWN = {
     "numbers within a subsection": (
@@ -1653,6 +1657,56 @@ SHOWN = {
     "paragraphs in a caption": ("\\begin{figure}" + IMG + "\\caption{A\\par B}\\end{figure}", ["Figure 1: A/B"]),
     "inline code with a number sign": ("\\verb|Issue #1 is 100% fixed|, \\verb|a   %   `b`|.", ["Issue #1 is 100% fixed, a % `b`."]),
     "inline code without its end": ("\\lstinline{ab\n\n\\section{Next} cc", ["ab", "1Next", "cc"]),
+    "units of siunitx": (
+        "\\DeclareSIUnit{\\flop}{FLOP}\\newcommand{\\second}{2nd}\\newcommand{\\rate}{\\giga\\byte\\per\\second}"
+        "\\SI{1}{\\watt\\per\\meter\\per\\kelvin}, \\si{\\joule\\per\\kilo\\gram\\per\\kelvin}, \\SI{12}{\\decibel}, \\SI{20}{\\per\\second}, \\qty{8}{\\gibi\\byte}, "
+        "\\SI{3}{\\rate}, \\SI{4}{\\tera\\flop\\per\\second}, \\SI{25}{^\\circ C}, \\qtyrange{1}{5}{\\giga\\hertz}, \\unit[7]{m/s}, $\\SI{5}{\\kilo\\gram\\per\\metre\\cubed}$, \\second.",
+        ["1 W m−1 K−1, J kg−1 K−1, 12 dB, 20 s−1, 8 GiB, 3 GB s−1, 4 TFLOP s−1, 25 °C, 1 GHz–5 GHz, 7 m/s, 5 kg m−3, 2nd."],
+    ),
+    "a table of parts, its caption above": (
+        "\\begin{table}{\\caption{Main.}\\label{m}}" + PARTS + "\\end{table}\\ref{m}, \\ref{a}, \\ref{b}",
+        ["Table 1: Main.", "(a) One", "x", "(b) Two", "y", "1, 1a, 1b"],
+    ),
+    "a table of parts, its caption below": (
+        "\\begin{table}\\centering" + PARTS + "\\caption{Main\\par words.}\\label{m}\\end{table}\\ref{m}, \\ref{a}, \\ref{b}",
+        ["(a) One", "x", "(b) Two", "y", "Table 1: Main/words.", "1, 1a, 1b"],
+    ),
+    "parts of a figure in minipages": (
+        "\\begin{figure}\\begin{minipage}{.4\\linewidth}" + IMG + "\\subcaption{Left}\\label{l}\\end{minipage}\\hfill\\begin{minipage}{.4\\linewidth}" + IMG
+        + "\\subcaption{Right}\\end{minipage}\\caption{Both.}\\end{figure}\\ref{l}",
+        ["(a) Left | (b) Right", "Figure 1: Both.", "1a"],
+    ),
+    "a colour with a group behind it": (
+        "\\newcommand{\\add}[1]{\\color{red}{#1}}We \\add{have added this}. {\\color[rgb]{1,0,0} More} \\textbf{\\color{red}{bold}} $\\color{red}{x}+1$\n\n"
+        "\\begin{tabular}{ll}{\\color{red}{5.1}}&\\color{blue}7.2\\end{tabular}",
+        ["We have added this. More bold x+1", "5.1 | 7.2"],
+    ),
+    "a macro as an argument without braces": (
+        "\\newcommand{\\vx}{\\mathbf{x}}\\newcommand{\\cD}{\\mathcal{D}}\\newcommand{\\inv}{^{-1}}\\newcommand{\\ours}{Our Model}"
+        "$\\hat\\vx$, $\\bar \\vx$, $\\frac\\cD2$, $\\frac{1}\\cD$, $\\sqrt[3]\\cD$, $x_\\cD$, $K\\inv$, $L^\\inv$, \\textbf\\ours.",
+        ["x, x, D2, 1D, 3D, xD, K−1, L\u200b−1, Our Model."],
+    ),
+    "stacked text outside of a table": (
+        "\\begin{figure}\\shortstack{" + IMG + "\\\\(a) left}\\shortstack{" + IMG + "\\\\(b) right}\\caption{C}\\end{figure}Text \\shortstack{s\\\\t} end.",
+        ["/(a) left/(b) right", "Figure 1: C", "Text s/t end."],
+    ),
+    "delimiters of mathtools": (
+        "\\DeclarePairedDelimiter{\\norm}{\\lVert}{\\rVert}\\DeclarePairedDelimiter\\abs{|}{|}$\\norm{x}+\\norm*{y}+\\abs[\\big]{z}$", ["x+y+z"],
+    ),
+    "formulas of ensuremath": (
+        "\\newcommand{\\Dt}{\\ensuremath{\\mathcal{D}_{\\rm train}}}\\newcommand{\\ind}{\\ensuremath{\\mathbbm{1}}}Use \\Dt{} and \\ind, $\\Dt+\\ind$.",
+        ["Use Dtrain and 1, Dtrain+1."],
+    ),
+    "lengths in a formula": ("\\begin{equation}a\\vspace{2pt}\\setlength{\\arraycolsep}{2pt}\\end{equation}$b\\noindent$", ["a (1)", "b"]),
+    "an item without a label in a description": ("\\begin{description}\\item[Hits] one\\item two\\end{description}", ["Hits", "one", "two"]),
+    "a bracket behind a note that is off": (
+        "\\newcommand{\\jd}[1]{}\\begin{itemize}\\item \\jd{note} [We] do.\\item \\vspace{2pt}[They] do.\\end{itemize}", ["*[We] do.", "*[They] do."],
+    ),
+    "symbols of textcomp": ("25\\textcelsius, \\textohm, a\\textunderscore b, \\textasciigrave, \\textnumero 5, \\BibTeX.", ["25°C, Ω, a_b, `, №5, BibTeX."]),
+    "notes with numbers of their own": (
+        "A\\footnote[2]{Aa.} \\begin{tabular}{l}x\\footnotemark\\end{tabular}\\footnotetext[1]{Bb.} C\\tablefootnote{Cc.} D\\footnotemark[1] E\\footnotemark[\\value{footnote}]",
+        ["A", "x", "C D E", "Aa.", "Bb.", "Cc.", "Bb.", "Cc."],
+    ),
     "the end of a proof": ("\\begin{proof}[Proof of it]Easy.\\qedhere\\end{proof}", ["Proof of it. Easy.", "□"]),
 }
 
@@ -1720,6 +1774,19 @@ def test_what_goes_missing_is_named(tmp_path: Path, body: str, token: str) -> No
             [("command_skipped", None, "\\noalign{\\hbox to 3cm{x}}")],
         ),
         (
+            "Aa\\footnotetext{Note without a mark.}.", ["Aa.", "Note without a mark."], [("command_skipped", None, "\\footnotetext")],
+        ),
+        (
+            "\\SI{9}{\\foo\\second} and {\\color{red} red} and \\color{blue}{blue}.",
+            ["9 foo s and red and blue."],
+            [("unit_unknown", None, "\\foo"), ("colour_lost", None, "\\color")],
+        ),
+        (
+            "$\\text{a \\textbf{b} \\small c}$ \\ce{CO2} \\smash{low} \\renewcommand{\\figurename}{Fig.}.",
+            ["a b c CO2 low ."],
+            [("command_skipped", None, x) for x in ("\\textbf", "\\ce", "\\smash", "\\renewcommand{\\figurename}")],
+        ),
+        (
             "\\begin{algorithm}\\caption*{Plain}\\begin{algorithmic}\\State a\\label{x}\\end{algorithmic}\\end{algorithm}"
             "\\begin{algorithm}\\caption{Next}\\label{n}\\end{algorithm}\\ref{x}, \\ref{n}",
             None,
@@ -1749,3 +1816,29 @@ def test_a_table_without_rows_leaves_only_its_title(tmp_path: Path) -> None:
     body = "\\begin{table}\\caption{Cap}\\begin{tabular}{l}\\toprule\\bottomrule\\end{tabular}\\end{table}\\begin{tabular}{l}\\hline\\end{tabular}\n"
     _, text, document, _ = exported(tmp_path, body)
     assert "Table 1: Cap" in text and "<w:tbl>" not in document
+
+
+def test_a_group_open_at_the_end_does_not_stop_the_export(tmp_path: Path) -> None:
+    body = "ZZZ\n\n\\section{One}\nWords.\n\n{\\small Small text.\n\n\\section{Two}\\label{t} More [@en] \\ref{t}.\n\nZZZ\n"
+    warnings, _, _, data = exported(tmp_path, body)
+    assert lines(data) == ["1One", "Words.", "Small text.", "2Two", "More (Smith et al. 2024) 2."]
+    found = [(w.code, w.token, w.file, w.line) for w in warnings if w.code in ALL_LOST]
+    assert found == [("group_not_closed", "{", "papers/W0001/sections/introduction.tex", 6)]
+
+
+def test_an_environment_without_its_end_is_named_with_its_place(tmp_path: Path) -> None:
+    result, data = export(sample(tmp_path, language="en", style_body="Words.\n\n\\begin{itemize}\n\\item a\n"), timeout_s=60)
+    assert data is None and [issue.code for issue in result.errors] == ["pandoc_failed"]
+    assert [(w.token, w.line) for w in result.warnings if w.code == "group_not_closed"] == [("\\begin{itemize}", 3)]
+
+
+def test_entries_in_a_long_argument_have_their_own_lines(tmp_path: Path) -> None:
+    body = "\\newcommand{\\rev}[1]{\\textbf{#1}}\n\\rev{One\ntwo \\foo\nthree\nfour \\baz\nfive} six \\qux\nseven \\quux\n"
+    warnings, _, _, _ = exported(tmp_path, body)
+    assert [(w.token.strip(), w.line) for w in warnings if w.code == "command_skipped"] == [("\\foo", 3), ("\\baz", 5), ("\\qux", 6), ("\\quux", 7)]
+
+
+def test_the_caption_above_the_parts_of_a_table_keeps_its_style(tmp_path: Path) -> None:
+    _, _, document, _ = exported(tmp_path, "\\begin{table}\\caption{Main.}" + PARTS + "\\end{table}\n")
+    paragraph = next(p for p in re.findall(r"<w:p>.*?</w:p>", document, re.S) if "Main." in p)
+    assert '<w:pStyle w:val="TableCaption"' in paragraph and document.count("Main.") == 1

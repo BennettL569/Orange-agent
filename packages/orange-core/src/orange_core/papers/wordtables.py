@@ -88,6 +88,8 @@ _CONTINUED_FILL = re.compile(
 
 
 def tables(paper: Paper) -> None:
+    while stacks := _stacks(paper.text):
+        paper.edit(stacks)
     envs = environments(paper.text, TABLES)
     outer = [e for n, e in enumerate(envs) if not any(o.end >= e.end for o in envs[:n])]
     parts: list[Edit] = []
@@ -190,6 +192,27 @@ def _stacked(text: str, *, groups: bool = False) -> str:
     return source.text
 
 
+def _stacks(text: str) -> list[Edit]:
+    r"""``\makecell``, ``\shortstack`` and the like, in a table or outside: their lines, one below the other."""
+    edits: list[Edit] = []
+    math = math_mask(text)
+    for call in calls(text, _STACKED | _SPLIT_HEADS):
+        if math[call.start]:
+            continue
+        content, end = call.args[-1].text, call.end
+        if call.name in _SPLIT_HEADS:
+            heads = [call.args[-2].text, content]
+            if call.name == "diagbox" and (third := read_arguments(text, end, "m")) is not None:
+                heads, end = [*heads, third[0][0].text], third[1]  # type: ignore[union-attr]
+            shown = "{" + (" / " if call.name == "slashbox" else " \\textbackslash{} ").join(heads) + "}"
+        else:
+            shown = "{" + _stacked(_unspanned(content)) + "}"
+            if call.name.startswith("multirow"):
+                shown = "\\multirow{" + call.args[0].text + "}{*}" + shown
+        edits.append((call.start, end, shown))
+    return edits
+
+
 def _unspanned(text: str) -> str:
     source = Source.of(text, None, Store())
     source.edit((call.start, call.args[-1].start, "") for call in calls(text, _SPANS))
@@ -254,7 +277,7 @@ class _Table:
 
     def run(self) -> int:
         """Rewrite the table; the result is how much of its layout was left out."""
-        for step in (self.stacked, self.nested, self.boxes):
+        for step in (self.nested, self.boxes):
             while edits := step():
                 self.source.edit(edits)
         self.grid()
@@ -266,25 +289,6 @@ class _Table:
         self.cells()
 
     # ---- inside the cells
-
-    def stacked(self) -> list[Edit]:
-        text, edits = self.text, []
-        math = math_mask(text)
-        for call in calls(text, _STACKED | _SPLIT_HEADS):
-            if math[call.start]:
-                continue
-            content, end = call.args[-1].text, call.end
-            if call.name in _SPLIT_HEADS:
-                heads = [call.args[-2].text, content]
-                if call.name == "diagbox" and (third := read_arguments(text, end, "m")) is not None:
-                    heads, end = [*heads, third[0][0].text], third[1]  # type: ignore[union-attr]
-                shown = "{" + (" / " if call.name == "slashbox" else " \\textbackslash{} ").join(heads) + "}"
-            else:
-                shown = "{" + _stacked(_unspanned(content)) + "}"
-                if call.name.startswith("multirow"):
-                    shown = "\\multirow{" + call.args[0].text + "}{*}" + shown
-            edits.append((call.start, end, shown))
-        return edits
 
     def nested(self) -> list[Edit]:
         """The innermost tables inside the cells as lines of text."""

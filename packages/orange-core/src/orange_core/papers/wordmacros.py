@@ -20,13 +20,16 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from orange_core.papers.texscan import read_group, skip_space
-from orange_core.papers.wordscan import Argument, Origin, Source, grows, read_arguments
+from orange_core.papers.wordscan import Argument, Origin, Source, between, grows, read_arguments
+from orange_core.papers.wordunits import UNIT_COMMANDS, UNIT_NAMES, written_unit
 
 __all__ = ["DEFINERS", "Definition", "definition_at", "expand"]
 
 _ENVIRONMENTS = frozenset({"newenvironment", "renewenvironment"})
 _XPARSE = frozenset({"NewDocumentCommand", "RenewDocumentCommand", "ProvideDocumentCommand", "DeclareDocumentCommand"})
-DEFINERS = frozenset({"newcommand", "renewcommand", "providecommand", "DeclareRobustCommand", "DeclareMathOperator"}) | _ENVIRONMENTS | _XPARSE
+DEFINERS = _ENVIRONMENTS | _XPARSE | {
+    "newcommand", "renewcommand", "providecommand", "DeclareRobustCommand", "DeclareMathOperator", "DeclarePairedDelimiter", "DeclareSIUnit",
+}  # fmt: skip
 # how LaTeX prints a counter: redefined it is no macro of the text, the passes read it
 _NUMBER_FORMS = re.compile(r"the[A-Za-z]+|labelenumi{1,3}v?")
 _COMMON = frozenset(
@@ -38,6 +41,12 @@ _CONDITIONS = frozenset(
     "ifcsname iffontchar".split()
 )
 _GROUP_WORDS = {"bgroup": "{", "begingroup": "{", "egroup": "}", "endgroup": "}"}
+# how many arguments a command takes that may stand there without braces
+_TAKES = dict.fromkeys(
+    "hat bar tilde dot ddot vec check breve acute grave mathring widehat widetilde overline underline overrightarrow overleftarrow overbrace underbrace "
+    "mathbb mathbf mathcal mathrm mathit mathsf mathtt mathfrak mathscr bm boldsymbol pmb operatorname sqrt text textbf textit emph texttt textsc "
+    "textrm textsf textnormal mbox textsuperscript textsubscript".split(), 1
+) | dict.fromkeys("frac dfrac tfrac cfrac nicefrac binom dbinom tbinom overset underset stackrel".split(), 2)  # fmt: skip
 _TABLES = frozenset({"tabular", "tabular*", "tabularx", "longtable", "longtable*", "array"})
 _LEAVE = "\U0010fffd"  # stands behind the end part of an environment: its group ends there
 _STOP = "\U0010fffc"  # between a control word that ends a body and a space of the text: that space prints
@@ -71,7 +80,7 @@ def definition_at(text: str, i: int) -> Definition | None:
         return None
     command, at = word[1], skip_space(text, word.end())
     star = "*" if text.startswith("*", at) else ""
-    at = skip_space(text, at + 1) if star else at
+    at = skip_space(text, read_arguments(text, at, "*o")[1])  # type: ignore[index]
     group, bare = read_group(text, at), _WORD.match(text, at)
     if group is None and bare is None:
         return None
@@ -95,7 +104,7 @@ def definition_at(text: str, i: int) -> Definition | None:
             if default is not None:
                 found.default, at = default
     bodies: list[str] = []
-    for _ in range(2 if command in _ENVIRONMENTS else 1):
+    for _ in range(2 if command in _ENVIRONMENTS or command == "DeclarePairedDelimiter" else 1):
         body = read_group(text, skip_space(text, at))
         if body is None:
             return None
@@ -104,6 +113,8 @@ def definition_at(text: str, i: int) -> Definition | None:
     found.body, found.end_body, found.end = bodies[0], bodies[-1] if len(bodies) > 1 else "", at
     if command == "DeclareMathOperator":
         found.body = "\\operatorname" + star + "{" + found.body + "}"
+    elif command == "DeclarePairedDelimiter":  # in Word they grow with what they enclose
+        found.body, found.args = "\\left" + bodies[0] + " #1\\right" + bodies[1], 1
     return found
 
 
@@ -134,6 +145,7 @@ def _joined(pieces: list[str]) -> str:
 @dataclass
 class _Group:
     kind: str  # "{", "cell" or the name of an environment
+    place: Origin = (None, None)
     end_body: str | None = None  # of an own environment
     saved: dict[tuple[str, str], object] = field(default_factory=dict)  # what stood there before
 
@@ -143,21 +155,21 @@ class _Condition:
     known: bool
 
 
-def expand(source: Source, handled: frozenset[str], report: Callable[[str, Origin], None]) -> Source:
+def expand(source: Source, handled: frozenset[str], report: Callable[[str, Origin, str], None]) -> Source:
     """``source`` with its macros expanded. ``handled``: the commands Orange rewrites itself, which are known to be
-    defined; ``report``: called with a token that could not be expanded and its place."""
+    defined; ``report``: called with a token that could not be read as TeX does, its place and the code of the entry."""
     return _Expansion(source, handled, report).run()
 
 
 class _Expansion:
-    def __init__(self, source: Source, handled: frozenset[str], report: Callable[[str, Origin], None]) -> None:
+    def __init__(self, source: Source, handled: frozenset[str], report: Callable[[str, Origin, str], None]) -> None:
         self.source, self.defined = source, handled | _COMMON
         self.own = {d.name for d in _definitions(source.text)}
         self.text = source.text
         self.at = 0  # everything before it is written
         self.original = len(source.text)  # so many characters at the end of ``text`` are the paper's own
         self.starts = [0, *(m.end() for m in re.finditer("\n", source.text))]
-        self.here: Origin = source.lines[0]  # the place of the use whose replacement is being read
+        self.here = (0, 0)  # the first and the last line of the use whose replacement is being read
         self.out: list[str] = []
         self.tail = ""
         self.lines: list[Origin] = [source.lines[0]]
@@ -174,19 +186,22 @@ class _Expansion:
 
     # ---- the text
 
-    def place(self, at: int) -> Origin:
+    def line(self, at: int) -> int:
+        """The line of the paper ``at`` comes from. The line ends of a replacement are those of the arguments."""
         rest = len(self.text) - at
         if rest > self.original:
-            return self.here
-        return self.source.lines[bisect_right(self.starts, len(self.source.text) - rest) - 1]
+            return min(self.here[0] + self.text.count("\n", 0, at), self.here[1])
+        return bisect_right(self.starts, len(self.source.text) - rest) - 1
+
+    def place(self, at: int) -> Origin:
+        return self.source.lines[self.line(at)]
 
     def write(self, end: int) -> None:
         """Everything up to ``end`` is done."""
         piece = self.text[self.at : end]
         if not piece:
             return
-        if grows(self.tail, piece):
-            piece = " " + piece
+        piece = between(self.tail, piece) + piece
         if _LINE_START.search(self.tail):
             self.lines[-1] = self.place(self.at)
         shift = end - len(piece)
@@ -211,7 +226,8 @@ class _Expansion:
         """Read ``new`` in place of ``text[start:end]``."""
         self.write(start)
         rest = len(self.text) - end
-        self.here = self.place(start)
+        inserted = len(self.text) - start > self.original
+        self.here = self.line(start), max(self.line(end), self.here[1] if inserted else 0)
         self.original = min(self.original, rest)
         while self.open and self.open[-1] > rest:
             self.open.pop()
@@ -226,11 +242,11 @@ class _Expansion:
             self.drop(0, len(new) if _LEAVE not in new else 0)
         return self.at
 
-    def report(self, token: str, at: int) -> None:
+    def report(self, token: str, at: int, code: str = "macro_not_expanded") -> None:
         key = (self.place(at), token, max(len(self.text) - at, self.original))
         if key not in self.reported:
             self.reported.add(key)
-            self._report(token, key[0])
+            self._report(token, key[0], code)
 
     # ---- what is in force
 
@@ -293,7 +309,7 @@ class _Expansion:
             self.open.pop()
         if name is None or name == "tabularnewline":
             if found[0] == "{":
-                self.groups.append(_Group("{"))
+                self.groups.append(_Group("{", self.place(start)))
             elif found[0] == "}":
                 self.leave("{")
             elif found[0] == _LEAVE:
@@ -310,10 +326,12 @@ class _Expansion:
             return end
         if name in _GROUP_WORDS:
             brace = _GROUP_WORDS[name]
-            self.groups.append(_Group("{")) if brace == "{" else self.leave("{")
+            self.groups.append(_Group("{", self.place(start))) if brace == "{" else self.leave("{")
             i = self.put(start, _AFTER_WORD.match(self.text, end).end(), brace)  # type: ignore[union-attr]
             return i + 1
         if name in DEFINERS and (d := definition_at(self.text, start)) is not None:
+            if d.name in ("figurename", "tablename"):  # the captions have Orange's names
+                self.report("\\" + name + "{\\" + d.name + "}", start, "command_skipped")
             if self.define(d) == "gone":
                 return self.drop(start, d.end)
             lines = [self.place(start)] * (self.text.count("\n", start, d.end) + 1)
@@ -335,7 +353,7 @@ class _Expansion:
             follows = _AFTER_WORD.match(self.text, end).end()  # type: ignore[union-attr]
             return self.put(start, follows, "" if self.text.startswith(_NO_XSPACE, follows) else "\\ ")
         if not isinstance(d, Definition):
-            return end
+            return self.unit(start, end, name) if name in UNIT_COMMANDS else self.braced(end, name) if name in _TAKES else end
         if d.foreign:
             self.report("\\" + name, start)
             return end
@@ -344,13 +362,37 @@ class _Expansion:
             self.report("\\" + name, start)
             shown = "\\texttt{\\textbackslash{}" + name + "}"
             return self.put(start, end, shown) + len(shown)
-        return self.put(start, arguments[1], self.filled(d.body, arguments[0]))
+        body = self.filled(d.body, arguments[0])
+        if body[:1] in ("^", "_") and (self.tail + self.text[self.at : start]).rstrip()[-1:] in ("^", "_"):  # K^\inv
+            body = "{" + body + "}"
+        return self.put(start, arguments[1], body)
+
+    def braced(self, end: int, name: str) -> int:
+        r"""``\hat\vx``, ``\textbf\ours``: the macro is the whole argument, not the first token of its body."""
+        i = read_arguments(self.text, end, "*o")[1]  # type: ignore[index]
+        found = self.arguments(Definition(name, name, end, end, args=_TAKES[name]), i)
+        if found is None or not any(isinstance(d := self.known.get(("macro", arg[1:])), Definition) and not d.args for arg in found[0]):
+            return end
+        whole = "".join("{" + arg + "}" for arg in found[0])
+        return end if self.text[i : found[1]] == whole else self.put(i, found[1], whole)
+
+    def unit(self, start: int, end: int, name: str) -> int:
+        found = read_arguments(self.text, end, UNIT_COMMANDS[name])
+        if found is None:
+            return end
+        unit: Argument = found[0][-1]  # type: ignore[assignment]
+        text = written_unit(self.plain(unit.text, UNIT_NAMES), lambda token: self.report(token, start, "unit_unknown"))
+        if name == "unit" and (number := found[0][0]) is not None and "=" not in number.text:  # that of the package units
+            return self.put(start, found[1], "\\SI{" + number.text + "}{" + text + "}")
+        return self.put(end, found[1], self.text[end : unit.start] + "{" + text + "}")
 
     def arguments(self, d: Definition, i: int) -> tuple[list[str], int] | None:
         """The arguments at ``i`` and their end; TeX skips the space after the name of a macro."""
         out: list[str] = []
         if d.command not in _ENVIRONMENTS:
             i = _AFTER_WORD.match(self.text, i).end()  # type: ignore[union-attr]
+        if d.command == "DeclarePairedDelimiter":  # the size of the delimiters
+            i = read_arguments(self.text, i, "*o")[1]  # type: ignore[index]
         if d.args and d.default is not None:
             at = skip_space(self.text, i)
             given = None if self.text.count("\n", i, at) > 1 else read_group(self.text, at, "[")
@@ -382,7 +424,7 @@ class _Expansion:
             return end
         name, end = group[0].strip(), group[1]
         if name == "document":
-            return end
+            return self.close(start) if word == "end" and self.groups else end
         if word == "end":
             own = next((g for g in reversed(self.groups) if g.kind == name), None)
             if own is None or own.end_body is None:
@@ -395,16 +437,25 @@ class _Expansion:
             arguments = self.arguments(d, end)
             again = re.search(r"\\begin\s*\{" + re.escape(name) + r"\}", d.body) is not None
             if arguments is not None and not again and len(self.open) < _MAX_NESTING and self.budget > 0:
-                self.groups.append(_Group(name, d.end_body))
+                self.groups.append(_Group(name, self.place(start), d.end_body))
                 return self.put(start, arguments[1], self.filled(d.body, arguments[0]))
             self.report(name, start)
-        self.groups.append(_Group(name))
+        self.groups.append(_Group(name, self.place(start)))
         if name in _TABLES:
             spec = read_arguments(self.text, end, "mom" if name in ("tabular*", "tabularx") else "om")
             self.groups.append(_Group("cell"))
             if spec is not None:
                 return self.column_spec(spec[0][-1])  # type: ignore[arg-type]
         return end
+
+    def close(self, start: int) -> int:
+        r"""The groups still open at ``\end{document}``: LaTeX prints such a paper, pandoc refuses it."""
+        for group in self.groups:
+            if group.kind != "cell":
+                self._report("{" if group.kind == "{" else "\\begin{" + group.kind + "}", group.place, "group_not_closed")
+        braces = "}" * sum(group.kind == "{" for group in self.groups)
+        self.groups.clear()
+        return self.put(start, start, braces) + len(braces)
 
     # ---- column types and pictures
 
@@ -447,15 +498,16 @@ class _Expansion:
                 return self.put(option.start, option.end, "[" + text + "]") + len(text) + 2
         return end
 
-    def plain(self, text: str) -> str:
-        """``text`` with its macros without arguments."""
-
-        def body(word: re.Match[str]) -> str:
-            d = self.known.get(("macro", word[1]))
-            return d.body if isinstance(d, Definition) and not d.args and not d.foreign else word[0]
-
+    def plain(self, text: str, units: frozenset[str] = frozenset()) -> str:
+        """``text`` with its macros without arguments. ``units``: names that mean something else there, unless the paper declares them."""
         for _ in range(3):
-            text = _TOKEN.sub(body, text)
+            pieces, last = [], 0
+            for word in _TOKEN.finditer(text):
+                d = self.known.get(("macro", word[1]))
+                if isinstance(d, Definition) and not d.args and not d.foreign and (word[1] not in units or d.command == "DeclareSIUnit"):
+                    pieces += [text[last : word.start()], d.body]
+                    last = word.end()
+            text = _joined([*pieces, text[last:]])
         return text
 
     # ---- conditions

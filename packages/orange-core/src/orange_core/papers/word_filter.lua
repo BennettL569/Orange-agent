@@ -68,6 +68,11 @@ local function figure_with_content(f)
   if not shown then return f.caption.long end
 end
 
+-- a caption that is a paragraph of its own (wordtex.py)
+local function caption(div)
+  if div.classes:includes("orangecaption") then return pandoc.Div(div.content, {["custom-style"]="Table Caption"}) end
+end
+
 function Pandoc(doc)
   fix_etal = doc.meta["orange-etal"] ~= nil
   chinese = stringify(doc.meta.lang or ""):match("^zh") ~= nil
@@ -85,5 +90,5 @@ function Pandoc(doc)
   -- These metadata values can contain local style and bibliography paths; do not put them in docProps.
   for _, k in ipairs{"orange-etal","csl","bibliography","link-citations","reference-section-title","nocite"} do doc.meta[k] = nil end
   local d = pandoc.Pandoc(blocks, doc.meta):walk{Inlines=join_lines}
-  return d:walk{Table=table_with_rows, Figure=figure_with_content, Image=image, Cite=function(c) if fix_etal then return pandoc.walk_inline(c, {Inlines=function(x) return etal(x, false) end}) end end}
+  return d:walk{Table=table_with_rows, Figure=figure_with_content, Div=caption, Image=image, Cite=function(c) if fix_etal then return pandoc.walk_inline(c, {Inlines=function(x) return etal(x, false) end}) end end}
 end

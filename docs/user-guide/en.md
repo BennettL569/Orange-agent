@@ -2227,14 +2227,17 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   algorithms are numbered as in LaTeX, including `\setcounter`, `\renewcommand{\thetable}{S\arabic{table}}`,
   `\numberwithin`, `subequations`, `\tag` and the appendix. References show that number and link to the
   target; inside a formula there is no link. A theorem, lemma or definition that only your venue's class
-  defines gets Orange's title and number, with a report entry: compare them with the PDF. `\cref` uses Orange's own names (“Figure 1”), not yours from `\crefname`.
+  defines gets Orange's title and number, with a report entry: compare them with the PDF. `\cref` uses Orange's own names (“Figure 1”), not yours from `\crefname`;
+  captions also say “Figure” and “Table” when you renamed them, with a report entry.
 - **Lists.** Word counts the usual numbers (1., (a), i), also with `start` and `resume`). A label of your own
   (RQ1, “Step 1:”, 一、) is written at the start of the item, behind a bullet.
 - **Tables.** Line breaks in cells (`\makecell`, `\shortstack`, `\parbox`, `minipage`, a nested one-column
   table), merged cells, table notes and text in the column format are kept; `r@{.}l` becomes one column with
   `3.14`. A nested table with more columns becomes text, with a report entry. A `longtable` shows its first
   head and last foot once; a note that stands only in a repeated foot is reported. Row and cell colours are
-  lost, with one entry per table; the colours of `\textcolor` are lost, with one entry for the paper.
+  lost, with one entry per table; the colours of `\textcolor` and `\color` are lost, with one entry each for the paper.
+- **Units.** Units of siunitx are written with symbols and powers (W m⁻¹ K⁻¹), whatever `per-mode` says. A
+  unit that siunitx does not define shows its name, with a report entry: declare it with `\DeclareSIUnit`.
 - **Layout.** Side-by-side `minipage`s come one below the other; a float with several captions becomes
   several; `\intertext` divides its formula in two. Font sizes and spacing follow the Word template.
   A picture size Word cannot take (a `\newlength`, a computed length, a share of the page height), cropping
