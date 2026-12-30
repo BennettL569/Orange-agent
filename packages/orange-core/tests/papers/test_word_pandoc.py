@@ -497,8 +497,8 @@ def test_pictures_in_subfigures_stay(tmp_path: Path, placement: str, before: str
     ],
 )
 def test_a_label_does_not_narrow_its_figure(tmp_path: Path, figure: str) -> None:
-    plain = exported(tmp_path / "plain", "\\begin{figure}\\centering " + IMG + "\\caption{One}\\end{figure}\n")[2]
-    document = exported(tmp_path / "labelled", figure + "\nSee \\ref{fig:a}.\n")[2]
+    plain = exported(tmp_path / "plain", "\\section{A}\\begin{figure}\\centering " + IMG + "\\caption{One}\\end{figure}\n")[2]
+    document = exported(tmp_path / "labelled", "\\section{A}" + figure + "\nSee \\ref{fig:a}.\n")[2]
     assert shape(document) == shape(plain)
     assert bookmarked(document, "fig:a")
 
@@ -1778,7 +1778,7 @@ SHOWN = {
     "labels inside an item": (
         "\\newtheorem{claim}{Claim}\\begin{enumerate}\\item A\\item \\begin{claim}\\label{c}B\\end{claim}\\label{i}\\item[Own] C\\label{o}\\begin{enumerate}[label*=\\arabic*]\\item D\\label{d}\\end{enumerate}\\end{enumerate}"
         "\\begin{enumerate}[label=\\arabic*.]\\item E\\begin{enumerate}[label*=\\arabic*.]\\item F\\label{f}\\end{enumerate}\\end{enumerate}\\ref{c}, \\ref{i}, \\ref{o}, \\ref{f}",
-        ["*A", "*Claim 1 B", "*Own C", "*Own1 D", "*E", "*1.1. F", "1, 2, 2, 1.1."],
+        ["*A", "*Claim 1 B", "*Own C", "*2.1 D", "*E", "*1.1. F", "1, 2, 2, 1.1."],
     ),
     "titles of parts": (
         "\\begin{figure}\\begin{subfigure}{.4\\linewidth}" + IMG + "\\caption*{Over}\\end{subfigure}\\begin{subfigure}{.4\\linewidth}" + IMG + "\\caption{Res}\\label{r}\\end{subfigure}\\end{figure}"

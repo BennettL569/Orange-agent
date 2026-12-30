@@ -1,8 +1,9 @@
 r"""Prepare the checked LaTeX sources for the one-way Word export.
 
 :func:`flatten` joins the sources into one text without comments (:mod:`~orange_core.papers.wordscan`), expands
-its macros (:mod:`~orange_core.papers.wordmacros`) and runs the passes below. Each pass
-makes one kind of construct explicit that pandoc would lose or leave without a number; tables have their own
+its macros (:mod:`~orange_core.papers.wordmacros`) and runs the passes below. One of the first counts everything
+and gives the labels their numbers (:mod:`~orange_core.papers.wordnumbers`); each of the others
+makes one kind of construct explicit that pandoc would lose or leave without a number. Tables have their own
 module (:mod:`~orange_core.papers.wordtables`). A pass describes its changes as edits and never pads them:
 ``Source.edit`` keeps neighbours apart and the lines right. What a pass does not know stays as it is, and
 pandoc's log or the comparison of the words reports it.
@@ -12,8 +13,7 @@ from __future__ import annotations
 
 import itertools
 import re
-from collections import deque
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 
 from orange_core.i18n import t
@@ -21,6 +21,24 @@ from orange_core.papers.build import BuildIssue, Prepared, render_main
 from orange_core.papers.cite import convert_citations, find_citations
 from orange_core.papers.texscan import _RANGE_REF_COMMANDS, _SINGLE_REF_COMMANDS, skip_space
 from orange_core.papers.wordmacros import Definition, definition_at, expand
+from orange_core.papers.wordnumbers import (
+    ALGORITHMS,
+    COUNTING,
+    FLOATS,
+    LISTS,
+    NUMBERED_MATH,
+    SECTIONS,
+    STYLE,
+    SUBFLOAT_COMMANDS,
+    SUBFLOATS,
+    Counted,
+    Label,
+    formula_rows,
+    label_name,
+    numbers,
+    read_options,
+    subfloat_title,
+)  # fmt: skip
 from orange_core.papers.wordscan import (
     DIMEN,
     GLUE,
@@ -67,18 +85,10 @@ WORD_TEMPLATE = r"""\documentclass{article}
 \end{document}
 """
 
-_FLOATS = {
-    "figure": "figure", "figure*": "figure", "wrapfigure": "figure", "table": "table", "table*": "table", "wraptable": "table",
-    "sidewaysfigure": "figure", "sidewaysfigure*": "figure", "sidewaystable": "table", "sidewaystable*": "table",
-}  # fmt: skip
-_SUBFLOATS = frozenset({"subfigure", "subfigure*", "subtable", "subtable*"})
-_ALGORITHMS = frozenset({"algorithm", "algorithm*"})
-_NUMBERED_MATH = frozenset({"equation", "align", "gather", "multline", "flalign", "alignat", "eqnarray"})
-_AS_SOURCE = _ALGORITHMS | {
+_AS_SOURCE = ALGORITHMS | {
     "algorithmic", "algorithmic*", "tikzpicture", "tikzpicture*", "lstlisting", "lstlisting*", "minted", "minted*", "picture", "picture*",
     "pspicture", "pspicture*", "pgfpicture", "axis", "semilogxaxis", "semilogyaxis", "loglogaxis", "circuitikz", "forest",
 }  # fmt: skip
-_LISTS = frozenset({"itemize", "itemize*", "enumerate", "enumerate*", "description", "description*", "tablenotes"})
 _TEXT = {name: "m" for name in ("text", "textrm", "textbf", "textit", "textsf", "texttt", "textnormal", "mbox", "intertext", "shortintertext")}
 _SIZES = ("tiny", "scriptsize", "footnotesize", "small", "normalsize", "large", "Large", "LARGE", "huge", "Huge")
 # environments that only set the page -> their arguments
@@ -91,7 +101,6 @@ _BOXES = {
     "resizebox": "*mmm", "scalebox": "mom", "fbox": "m", "mbox": "m", "framebox": "oom", "makebox": "oom", "raisebox": "moom",
     "rotatebox": "omm", "textls": "om", "rlap": "m", "llap": "m", "parbox": "ooomm", "colorbox": "omm", "fcolorbox": "ommm", "adjustbox": "mm",
 }  # fmt: skip
-_SUBFLOAT_COMMANDS = {"subfloat": "oom", "subcaptionbox": "moom", "subfigure": "om", "subtable": "om"}
 # what only sets the page: with arguments, or followed by what a pattern reads
 _LAYOUT = {
     "vspace": "*m", "captionsetup": "om", "rule": "omm", "phantom": "m", "hphantom": "m", "vphantom": "m", "linebreak": "o",
@@ -142,25 +151,17 @@ _MATH_NAMES = {
     "hbox": "\\text", "hphantom": "\\phantom", "thinspace": "\\,", "negthinspace": "\\!", "thickspace": "\\;", "degree": "{}^{\\circ}", "textdegree": "{}^{\\circ}",
     "S": "\\text{§}", "P": "\\text{¶}", "copyright": "\\text{©}", "operatornamewithlimits": "\\operatorname*", "vcentcolon": ":",
 } | dict.fromkeys(("mathrlap", "mathllap", "mathclap", "mathnormal", "smash", "mathstrut", "strut", "allowbreak", "nobreak"), "")  # fmt: skip
-_SECTIONS = {"section": "*om", "subsection": "*om", "subsubsection": "*om"}
-_COUNTING = _SECTIONS | {"appendix": "", "setcounter": "mm", "addtocounter": "mm", "stepcounter": "m", "refstepcounter": "m", "numberwithin": "*mm", "counterwithin": "*mm"}
-# a venue class may define them: without a \newtheorem in the text Orange gives them a title and a counter
-_THEOREMS = frozenset(
-    "theorem lemma corollary proposition definition remark example assumption conjecture claim observation fact hypothesis problem notation".split()
-)
 _REFERENCES = {name: "*m" for name in _SINGLE_REF_COMMANDS} | {name: "*mm" for name in _RANGE_REF_COMMANDS} | {"vpageref": "*oom", "subref": "*m"}
 _CAPTIONS = {"caption": "*om", "subcaption": "*om"}
 _ORANGE = {"ov": "m", "ovn": "m", "orangeraw": "m", "orangedisclosure": "", "orangedisclosuretext": ""}
 _SPACE = re.compile(r"(?:\\[ \\]|\\par(?![A-Za-z])|[ \t\u2003])*")
-_LABEL = re.compile(r"[^{}\\%#\s]+")
 _LABEL_CALL = re.compile(r"\\label\s*\{[^{}]*\}")
 _RELATIVE_WIDTH = re.compile(r"(\d+(?:\.\d*)?|\.\d+)?\s*\\(linewidth|textwidth|columnwidth|hsize)")
 _FIXED_LENGTH = re.compile(r"(\d+(?:\.\d*)?|\.\d+)\s*(cm|mm|in|pt|bp|pc|em|px)?")
 # commands that are defined, for \ifdefined and \providecommand; not those of a class (\IEEEPARstart)
 _HANDLED = frozenset().union(
-    TABLE_COMMANDS, _BOXES, _SUBFLOAT_COMMANDS, _LAYOUT, _LAYOUT_TAILS, _SPACES, _SYMBOLS, _MATH_NAMES, _COUNTING, _REFERENCES, _CAPTIONS, _ORANGE,
-    {"begin", "end", "label", "captionof", "item", "includegraphics", "paragraph", "subparagraph", "tag", "nonumber", "notag", "intertext",
-     "shortintertext", "newtheorem", "todo", "ding", "hskip", "texorpdfstring", "footnotemark", "footnotetext"},
+    TABLE_COMMANDS, _BOXES, _LAYOUT, _LAYOUT_TAILS, _SPACES, _SYMBOLS, _MATH_NAMES, COUNTING, _REFERENCES, _CAPTIONS, _ORANGE,
+    {"begin", "end", "includegraphics", "tag", "nonumber", "notag", "intertext", "shortintertext", "todo", "ding", "hskip", "texorpdfstring", "footnotemark", "footnotetext"},
 )  # fmt: skip
 
 
@@ -183,18 +184,6 @@ class WordSource:
 
 
 @dataclass
-class _Target:
-    """What a label stands for."""
-
-    kind: str
-    number: str
-    title: str
-    name: str = ""  # of a theorem
-    part: str = ""  # of a sub-figure: what \\subref prints
-    missing: dict[str, list[tuple[str, str]]] = field(default_factory=dict)  # "number", "title": the entries for references in it, once resolved
-
-
-@dataclass
 class Paper:
     """The text on its way through the passes, and what they found out."""
 
@@ -202,10 +191,10 @@ class Paper:
     source: Source
     issues: list[BuildIssue] = field(default_factory=list)
     figures: list[WordFigure] = field(default_factory=list)
-    targets: dict[str, _Target] = field(default_factory=dict)
+    labels: dict[str, Label] = field(default_factory=dict)
+    marks: dict[str, Counted] = field(default_factory=dict)  # private character -> what is counted there
+    theorems: set[str] = field(default_factory=set)  # the environments
     counts: dict[str, int] = field(default_factory=lambda: {"equations": 0, "figures": 0, "tables": 0, "layout_ignored": 0})
-    counters: set[str] = field(default_factory=lambda: {"figure", "table", "equation", "algorithm", *_SECTIONS})  # those Orange counts
-    shared: deque[str] = field(default_factory=deque)  # the numbers of the theorems that count with the equations
     subfig: bool = False  # \\subfloat of that package: \\subref prints (a), otherwise a
 
     @property
@@ -233,27 +222,17 @@ class Paper:
     def issue(self, offset: int, code: str, **about: str) -> None:
         self.report(self.source.place(offset), code, **about)
 
-    def register(self, labels: Iterable[Call], target: _Target) -> None:
-        target.title = _LABEL_CALL.sub("", target.title)
-        for call in labels:
-            if _LABEL.fullmatch(_key(call)):
-                self.targets[_key(call)] = target
+    def mark(self, thing: Counted) -> str:
+        """The private character that stands for ``thing`` in the text."""
+        char = self.source.store.mark("counted")
+        self.marks[char] = thing
+        return char
 
-    def definitions(self) -> Iterator[tuple[int, Definition]]:
-        """The definitions that are still in the text, and where they end, each as the one character at that offset."""
-        for offset, source in private_items(self.source, "definition", "ended"):
-            found = definition_at(source.text, 0)
-            if found is not None:
-                yield offset, found
+    def marked(self, offset: int) -> Counted | None:
+        return self.marks.get(self.text[offset : offset + 1])
 
-
-def _key(label: Call) -> str:
-    return _name(label.args[0].text)
-
-
-def _name(label: str) -> str:
-    """A label without the spaces LaTeX allows in it: Word knows none in the name of a link target."""
-    return re.sub(r"\s+", "_", label.strip())
+    def words(self, title: Argument) -> str:
+        return "".join(ch for ch in _LABEL_CALL.sub("", title.text) if ch not in self.marks)
 
 
 def _labels(text: str, start: int = 0, end: int | None = None) -> list[Call]:
@@ -267,124 +246,7 @@ def _label_after(text: str, i: int) -> list[Call]:
 
 
 def _anchor(label: Call) -> str:
-    return "\\hypertarget{" + _key(label) + "}{}"
-
-
-def _options(text: str) -> dict[str, str]:
-    """``key=value`` options; the commas and signs in braces are not theirs."""
-    out: dict[str, str] = {}
-    start = depth = 0
-    for i, ch in enumerate(text + ","):
-        depth += {"{": 1, "}": -1}.get(ch, 0)
-        if ch == "," and depth <= 0:
-            key, _, value = text[start:i].partition("=")
-            value = value.strip()
-            if key.strip():
-                out[key.strip()] = value[1:-1] if value.startswith("{") and value.endswith("}") else value
-            start = i + 1
-    return out
-
-
-def _counted(style: str, n: int) -> str:
-    """The number ``n`` in the style ``arabic``, ``roman``, ``alph``, ``Alph`` .. of LaTeX."""
-    if style in ("alph", "Alph") and 0 < n <= 26:
-        return chr((96 if style == "alph" else 64) + n)
-    if style in ("roman", "Roman") and n > 0:
-        out = ""
-        for mark, value in (("c", 100), ("xc", 90), ("l", 50), ("xl", 40), ("x", 10), ("ix", 9), ("v", 5), ("iv", 4), ("i", 1)):
-            out += mark * (n // value)
-            n %= value
-        return out if style == "roman" else out.upper()
-    if style == "chinese" and 0 < n < 20:
-        return ("十" if n >= 10 else "") + ("", *"一二三四五六七八九")[n % 10]
-    return str(n)
-
-
-class _Numbers:
-    """The counters of LaTeX, read again from the text in the order of the document: headings, ``\\appendix``,
-    ``\\setcounter``, ``\\renewcommand{\\thefigure}``, until its group ends, and ``\\numberwithin``. Offsets must not go back."""
-
-    def __init__(self, paper: Paper, within: Mapping[str, str] = {}) -> None:
-        self.values: dict[str, int] = {}
-        self.formats: dict[str, str] = {}
-        self.before: dict[str, list[str | None]] = {}  # the formats that each definition replaced
-        self.appendix = False
-        self.within = {"subsection": "section", "subsubsection": "subsection", **within}
-        events: list[tuple[int, Call | Definition]] = [(at, d) for at, d in paper.definitions() if d.name.startswith("the")]
-        events += [(call.start, call) for call in calls(paper.text, _COUNTING)]
-        self.events = deque(sorted(events, key=lambda e: e[0]))
-
-    def step(self, counter: str, offset: int) -> str:
-        self.at(counter, offset)
-        self._step(counter)
-        return self.shown(counter)
-
-    def at(self, counter: str, offset: int) -> str:
-        while self.events and self.events[0][0] <= offset:
-            _, event = self.events.popleft()
-            if isinstance(event, Definition):
-                self._define(event.name.removeprefix("the"), event)
-            elif event.name == "appendix":
-                self.appendix = True
-                self.formats.pop("section", None)
-                self.values["section"] = 0
-                self._reset("section")
-            elif event.name in _SECTIONS:
-                if event.args[0] is None:
-                    self._step(event.name)
-            elif event.name in ("stepcounter", "refstepcounter"):
-                self._step(event.args[0].text.strip())
-            elif event.name in ("numberwithin", "counterwithin"):
-                child, parent = (x.text.strip() for x in event.args[1:])
-                self.within[child] = parent
-                if event.args[0] is None:
-                    self.formats.pop(child, None)
-                else:  # it only starts again
-                    self.formats.setdefault(child, "\\arabic{" + child + "}")
-            elif (value := _whole(event)) is not None:
-                name = event.args[0].text.strip()
-                self.values[name] = value + (self.values.get(name, 0) if event.name == "addtocounter" else 0)
-        return self.shown(counter)
-
-    def _define(self, counter: str, d: Definition) -> None:
-        before = self.before.setdefault(counter, [])
-        if not d.ended:
-            before.append(self.formats.get(counter))
-            self.formats[counter] = d.body
-            return
-        for _ in range(min(d.ended, len(before))):
-            if (old := before.pop()) is None:
-                self.formats.pop(counter, None)
-            else:
-                self.formats[counter] = old
-
-    def _step(self, counter: str) -> None:
-        self.values[counter] = self.values.get(counter, 0) + 1
-        self._reset(counter)
-
-    def _reset(self, parent: str, seen: tuple[str, ...] = ()) -> None:
-        for child in [c for c, p in self.within.items() if p == parent and c not in (parent, *seen)]:
-            self.values[child] = 0
-            self._reset(child, (parent, *seen))
-
-    def shown(self, counter: str, seen: tuple[str, ...] = ()) -> str:
-        if counter in seen:  # counters that name each other; LaTeX has no answer either
-            return ""
-        seen = (*seen, counter)
-        value = self.values.get(counter, 0)
-        if counter in self.formats:
-            text = re.sub(r"\\the([A-Za-z]+)\s*", lambda m: self.shown(m[1], seen), self.formats[counter])
-            return re.sub(r"\\(arabic|roman|Roman|alph|Alph)\s*\{([A-Za-z]+)\}", lambda m: _counted(m[1], self.values.get(m[2], 0)), text)
-        if counter == "section" and self.appendix:
-            return _counted("Alph", max(value, 1))
-        parent = self.within.get(counter)
-        return (self.shown(parent, seen) + "." if parent and parent not in seen else "") + str(value)
-
-
-def _whole(call: Call) -> int | None:
-    r"""The number of ``\setcounter{..}{number}``, or of ``\stepcounter{..}``."""
-    value = call.args[1].text.strip() if len(call.args) > 1 else "1"
-    return int(value) if re.fullmatch(r"-?\d+", value) else None
+    return "\\hypertarget{" + label.args[0].text + "}{}"
 
 
 # ---- the passes, in the order they run
@@ -417,7 +279,7 @@ def _values_and_citations(paper: Paper) -> None:
             edits.append((call.start, call.end, disclosure))
         elif call.name == "orangeraw":
             edits.append((call.start, call.end, call.args[0].text))
-        elif (value := values.get(_key(call))) is not None:
+        elif (value := values.get(call.args[0].text.strip())) is not None:
             edits.append((call.start, call.end, value.number + (value.unit if call.name == "ov" else "")))
     paper.edit(edits)
     text = paper.text
@@ -435,26 +297,24 @@ def _definitions_of(text: str) -> Iterator[tuple[int, Definition]]:
 
 def _shown_as_source(paper: Paper) -> None:
     """Algorithms and drawings: the caption with its number, then the LaTeX source, which no later pass can see."""
-    text, edits, numbers = paper.text, [], _Numbers(paper)
+    text, edits = paper.text, []
     done = 0
     for env in environments(text, _AS_SOURCE):
         if env.start < done:
             continue
         done = env.end
         inside = text[env.start : env.end]
-        titles = list(calls(inside, _CAPTIONS))
-        captions = [_LABEL_CALL.sub("", call.args[2].text) for call in titles]
         steps = environments(inside, {"algorithmic", "algorithmic*"})  # a label in there names a line, which Word does not number
-        labels = [x for x in _labels(inside) if not any(e.holds(x.start) for e in steps)]
-        if titles and titles[0].args[0] is None and env.name in _ALGORITHMS:
-            number = numbers.step("algorithm", env.start + titles[0].start)
-            paper.register(labels, _Target("algorithm", number, captions[0]))
-            captions[0] = t("papers.word.caption.algorithm", paper.language, n=number) + captions[0]
-        anchors = "".join(_anchor(label) for label in labels if _key(label) in paper.targets)
-        above = "".join(f"\\par {caption}\n" for caption in captions)
+        above = "".join(_anchor(label) for label in _labels(inside) if not any(e.holds(label.start) for e in steps))
+        for call in calls(inside, _CAPTIONS):
+            title, algorithm = paper.words(call.args[2]), paper.marked(env.start + call.args[2].start + 1)
+            if algorithm is not None:
+                algorithm.title = title
+                title = t("papers.word.caption.algorithm", paper.language, n=algorithm.number) + title
+            above += f"\\par {title}\n"
         paper.issue(env.start, "environment_as_source", detail=env.name)
         stored = paper.source.store.put("source", paper.source.part(env.start, env.end))
-        edits.append((env.start, env.end, anchors + above + "\n\\begin{verbatim}\n" + stored + "\n\\end{verbatim}\n"))
+        edits.append((env.start, env.end, above + "\n\\begin{verbatim}\n" + stored + "\n\\end{verbatim}\n"))
     paper.edit(edits)
 
 
@@ -465,7 +325,7 @@ def _pictures(paper: Paper) -> None:
         n = len(paper.figures) + 1
         paper.figures.append(WordFigure(n, path, f"fig-{n}", *paper.source.place(call.start)))
         kept, ignored = [], []
-        for key, value in _options(",".join(x.text for x in call.args[1:3] if x)).items():
+        for key, value in read_options(",".join(x.text for x in call.args[1:3] if x)).items():
             written = f"{key}={value}" if value else key
             size = _picture_size(key, value) if key in ("width", "height") else value
             if key in ("width", "height", "scale", "keepaspectratio") and size is not None:
@@ -500,10 +360,10 @@ def _layout(paper: Paper) -> None:
     edits: list[Edit] = [(e.start, e.end, "") for e in envs if e.name == "comment"]
     kinds: dict[int, tuple[Call, str]] = {}  # the captions after a \\captionsetup{type=table}: each is a \\captionof{table}
     for call in calls(text, {"captionsetup": "om"}):
-        kind = _options(call.args[1].text).get("type", "") if call.args[0] is None else ""
+        kind = read_options(call.args[1].text).get("type", "") if call.args[0] is None else ""
         holder = next((e for e in reversed(envs) if e.holds(call.start)), None)
         owner = _caption_owner(envs, call.start)
-        if kind in ("figure", "table") and (owner is None or owner.name in _FLOATS):
+        if kind in ("figure", "table") and (owner is None or owner.name in FLOATS):
             later = calls(text, {"caption": "*"}, call.end, holder.body_end if holder else len(text))
             kinds.update((c.start, (c, kind)) for c in later if _caption_owner(envs, c.start) == owner)
     for call in calls(text, dict.fromkeys(("centering", "raggedright", "raggedleft"), "")):
@@ -647,53 +507,50 @@ def _shifts(text: str) -> list[tuple[int, int]]:
 
 def _subfloat_commands(paper: Paper) -> None:
     r"""``\subfloat[..]{..}`` and its kin, and a ``minipage`` with a ``\subcaption``, as the environments ``subfigure`` and ``subtable``."""
-    floats = environments(paper.text, _FLOATS)
+    floats = environments(paper.text, FLOATS)
     edits: list[Edit] = []
-    for call in calls(paper.text, _SUBFLOAT_COMMANDS):
+    for call in calls(paper.text, SUBFLOAT_COMMANDS):
         parent = next((e for e in floats if e.holds(call.start)), None)
         if parent is None:
             continue
         content = call.args[-1]
         paper.subfig |= call.name == "subfloat"
-        caption = call.args[1] if call.name == "subfloat" and call.args[1] else call.args[0]
-        kind = "subtable" if call.name == "subtable" or _FLOATS[parent.name] == "table" else "subfigure"
+        caption = subfloat_title(call.name, call.args)
+        kind = "subtable" if call.name == "subtable" or FLOATS[parent.name] == "table" else "subfigure"
         edits.append((call.start, content.start + 1, f"\\begin{{{kind}}}{{0pt}}"))
         edits.append((content.end - 1, call.end, f"\\caption{{{caption.text if caption else ''}}}\\end{{{kind}}}"))
-    boxes = environments(paper.text, _SUBFLOATS | {"minipage"})
+    boxes = environments(paper.text, SUBFLOATS | {"minipage"})
     for env in boxes:
         alone = env.name == "minipage" and not any(box.holds(env.start) or env.holds(box.start) for box in boxes)
         parent = next((e for e in floats if alone and e.holds(env.start)), None)
         given = read_arguments(paper.text, env.body_start, "ooom")
         if parent and given and next(commands(paper.text, {"subcaption"}, env.body_start, env.body_end), None):
-            kind = "sub" + _FLOATS[parent.name]
+            kind = "sub" + FLOATS[parent.name]
             edits += [(env.start, given[1], f"\\begin{{{kind}}}{{0pt}}"), (env.body_end, env.end, f"\\end{{{kind}}}")]
     paper.edit(edits)
 
 
 # ---- lists
 
-_COUNTER_STYLE = r"\\(arabic|roman|Roman|alph|Alph|chinese)"
-_WORD_LABEL = re.compile(rf"(\(?){_COUNTER_STYLE}\*([.)])")
-_SHORT_LABEL = re.compile(r"\{[^{}]*\}|(?<![A-Za-z])[AaIi](?![A-Za-z])|1")  # [(i)], [Step 1:], but not [nosep]
-_LEVELS = ("arabic", "alph", "roman", "Alph")
+_WORD_LABEL = re.compile(rf"(\(?){STYLE}\*([.)])")
 
 
 def _lists(paper: Paper) -> None:
     text, edits = paper.text, []
-    lists = environments(text, _LISTS)
+    lists = environments(text, LISTS)
     items: dict[int, list[Call]] = {env.start: [] for env in lists}
     for call in calls(text, {"item": "o"}):
         around = [env for env in lists if env.holds(call.start)]
         if around:
-            end = skip_space(text, call.end, newlines=False) if call.args[0] else call.end
+            end = skip_space(text, call.end, newlines=False) if call.args[0] else call.end + (paper.marked(call.end) is not None)
             items[around[-1].start].append(Call(call.start, "item", call.args, end))
-    numbered = _Enumerations(paper, lists, items)
     for env in lists:
         options = read_arguments(text, env.body_start, "o")
         assert options is not None
         kind, inline = env.name.removesuffix("*"), env.name.endswith("*")
         if kind == "enumerate":
-            edits += numbered.rewrite(env, options[0][0], options[1])
+            level = sum(e.name.startswith("enumerate") and e.start <= env.start < e.end for e in lists)
+            edits += _enumeration(paper, env, items[env.start], level, options[1])
         elif kind == "tablenotes":
             edits += [(i.start, i.end, "\\par " + (f"\\textsuperscript{{{i.args[0].text}}} " if i.args[0] else "")) for i in items[env.start]]
         else:
@@ -709,103 +566,42 @@ def _lists(paper: Paper) -> None:
                     edits.append((item.start + 5, item.end, "{}" if plain else " {" + label + "} "))
         if inline:
             edits.append((env.body_end, env.end, ""))
-    edits += [(at, at + 1, "") for at, _ in numbered.definitions]
     paper.edit(edits)
 
 
-class _Enumerations:
-    """``enumerate``: the labels Word can count itself stay; others become text. ``\\ref`` prints what LaTeX does."""
-
-    def __init__(self, paper: Paper, lists: list[Env], items: dict[int, list[Call]]) -> None:
-        self.paper, self.items = paper, items
-        self.lists = [env for env in lists if env.name == "enumerate" or env.name == "enumerate*"]
-        own = _THEOREMS | _theorem_kinds(paper.text)[0].keys()
-        self.inner = environments(paper.text, _LISTS | _NUMBERED_MATH | _SUBFLOATS | {n + "*" for n in _NUMBERED_MATH} | own | _FLOATS.keys() | LONGTABLES)
-        self.labels = _labels(paper.text)
-        self.definitions = [(at, d) for at, d in paper.definitions() if re.fullmatch(r"(?:the|label)enum(i{1,3}v?)", d.name)]
-        self.starts = [c for c in calls(paper.text, {"setcounter": "mm"}) if re.fullmatch(r"enumi{1,3}v?", c.args[0].text) and _whole(c) is not None]
-        self.references: dict[int, list[tuple[int, str, str]]] = {}  # list -> for each item what \ref prints, and its label
-        self.last: dict[str, int] = {}  # level or series -> the last number, for resume
-        self.styles: dict[str, tuple[str, str]] = {}  # the same -> label and reference, for resume*
-
-    def formats(self, env: Env, level: int, options: dict[str, str]) -> tuple[str, str]:
-        """The label and what a reference prints, with ``\\arabic*`` or another style for the number."""
-        counter = "enum" + ("i", "ii", "iii", "iv")[min(level, 4) - 1]
-        first = next((item.start for item in self.items[env.start]), env.body_end)
-        held: dict[str, list[str]] = {}
-        for _, d in itertools.takewhile(lambda found: found[0] < first, self.definitions):
-            bodies = held.setdefault(d.name, [])
-            held[d.name] = bodies[: len(bodies) - d.ended] if d.ended else [*bodies, d.body]
-        now = {name: bodies[-1] for name, bodies in held.items() if bodies}
-        number = "\\" + _LEVELS[min(level, 4) - 1] + "*"
-        the = re.sub(r"\{" + counter + r"\}", "*", now.get("the" + counter, number))
-        label = now.get("label" + counter, "(\\the" + counter + ")" if level == 2 else "\\the" + counter + ".")
-        label = re.sub(r"\\the" + counter + r"(?![A-Za-z])", lambda _: the, re.sub(r"\{" + counter + r"\}", "*", label))
-        outer = [e for e in self.lists if e.holds(env.start)]
-        items = self.references.get(outer[-1].start, []) if outer else []
-        above, printed = next(((shown, label) for at, shown, label in reversed(items) if at < env.start), ("", ""))
-        reference = (above if level < 3 else re.sub(r"([a-z]+)$", r"(\1)", above) if level == 3 else above) + the
-        own = printed + options["label*"] if "label*" in options else options.get("label")
-        short = next(iter(options), "")
-        if own is None and not options.get(short):
-            styles = {"A": "Alph", "a": "alph", "I": "Roman", "i": "roman", "1": "arabic"}
-            found = next((m for m in _SHORT_LABEL.finditer(short) if m[0] in styles), None)
-            own = None if found is None else short[: found.start()] + "\\" + styles[found[0]] + "*" + short[found.end() :]
-        if own is not None:
-            label = reference = re.sub(r"\{" + counter + r"\}", "*", own)
-        return label, options.get("ref", reference)
-
-    def rewrite(self, env: Env, given: Argument | None, begin_end: int) -> list[Edit]:
-        items, options = self.items[env.start], _options(given.text if given else "")
-        level = 1 + sum(e.holds(env.start) for e in self.lists)
-        label, reference = self.formats(env, level, options)
-        series = options.get("resume") or options.get("resume*") or str(level)
-        label, reference = self.styles.get(series, (label, reference)) if "resume*" in options else (label, reference)
-        first = items[0].start if items else env.body_end
-        counter = next((c for c in self.starts if env.body_start <= c.start < first), None)
-        start = _whole(counter) + 1 if counter else int(options["start"]) if options.get("start", "").isdecimal() else 1  # type: ignore[operator]
-        start = self.last.get(series, 0) + 1 if "resume" in options or "resume*" in options else start
-        edits: list[Edit] = [(counter.start, counter.end, "")] if counter else []
-
-        own = [item.args[0].text.strip() if item.args[0] else None for item in items]
-        style = _WORD_LABEL.fullmatch(label)
-        inline = env.name.endswith("*")
-        as_text = inline or style is None or style[2] == "chinese" or (bool(items) and None not in own)
-        begin = ""
-        if not as_text:
-            sample = style[1] + {"arabic": "1", "roman": "i", "Roman": "I", "alph": "a", "Alph": "A"}[style[2]] + style[3]
-            begin = "" if label == "\\arabic*." or (level == 2 and label == "(\\alph*)") else f"[{sample}]"
-            begin += f"\\setcounter{{enum{('i', 'ii', 'iii', 'iv')[min(level, 4) - 1]}}}{{{start - 1}}}" if start != 1 else ""
-        elif not inline:
-            edits += _renamed(self.paper.text, env, "itemize")
-        shown = self.references[env.start] = []
-        number, counted, referred = start - 1, False, ""
-        for n, item in enumerate(items):
-            if own[n] is None:
-                number += 1
-                printed, referred = (re.sub(_COUNTER_STYLE + r"\*", lambda m, n=number: _counted(m[1], n), x) for x in (label, reference))
-            else:
-                printed = own[n]
-                referred = referred if counted else printed  # LaTeX prints the last one it counted
-            if inline:
-                edits.append((item.start, item.end, printed + " "))
-            elif as_text:
-                edits.append((item.start + 5, item.end, " {" + printed + "} "))
-            elif own[n] is not None:  # LaTeX does not count it: a paragraph of the item before
-                edits.append((item.start, item.end, "\\par {" + printed + "} " if printed else "\\par "))
-            elif n and not counted:
+def _enumeration(paper: Paper, env: Env, items: list[Call], level: int, begin_end: int) -> list[Edit]:
+    """``enumerate``: the labels Word can count itself stay; others become text."""
+    found = [None if item.args[0] else paper.marked(item.end - 1) for item in items]
+    numbered = [item for item in found if item is not None]
+    first = numbered[0] if numbered else Counted("item", form="", n=1)
+    style, inline = _WORD_LABEL.fullmatch(first.form), env.name.endswith("*")
+    goes_on = all(item.form == first.form and item.n == first.n + n for n, item in enumerate(numbered))
+    as_text = inline or style is None or style[2] in ("fnsymbol", "chinese") or not goes_on
+    edits: list[Edit] = []
+    begin = ""
+    if not as_text:
+        sample = style[1] + {"arabic": "1", "roman": "i", "Roman": "I", "alph": "a", "Alph": "A"}[style[2]] + style[3]  # type: ignore[index]
+        begin = "" if first.form == "\\arabic*." or (level == 2 and first.form == "(\\alph*)") else f"[{sample}]"
+        begin += f"\\setcounter{{enum{('i', 'ii', 'iii', 'iv')[min(level, 4) - 1]}}}{{{first.n - 1}}}" if first.n != 1 else ""
+    elif not inline:
+        edits += _renamed(paper.text, env, "itemize")
+    begun = False
+    for item, number in zip(items, found, strict=True):
+        printed = number.shown if number else item.args[0].text.strip() if item.args[0] else ""
+        if inline:
+            edits.append((item.start, item.end, printed + " "))
+        elif as_text:
+            edits.append((item.start + 5, item.end, " {" + printed + "} "))
+        elif number is None:  # LaTeX does not count it: a paragraph of the item before
+            edits.append((item.start, item.end, "\\par {" + printed + "} " if printed else "\\par "))
+        else:
+            edits.append((item.end - 1, item.end, ""))
+            if item is not items[0] and not begun:
                 edits.append((item.start, item.start, "\\begin{enumerate}" + begin))
-            counted = counted or own[n] is None
-            shown.append((item.start, referred, printed))
-            stop = items[n + 1].start if n + 1 < len(items) else env.body_end
-            inner = [e for e in self.inner if item.end <= e.start < stop]
-            labels = [x for x in self.labels if item.end <= x.start and x.end <= stop and not any(e.holds(x.start) for e in inner)]
-            self.paper.register(labels, _Target("item", referred, own[n] or ""))
-        moved = not as_text and bool(own) and own[0] is not None
-        edits.append((env.start, begin_end, "") if inline or moved else (env.body_start, begin_end, begin))
-        for key in {series, str(level), options.get("series", series)}:
-            self.last[key], self.styles[key] = number, (label, reference)
-        return edits
+        begun = begun or number is not None
+    moved = not as_text and found[0] is None
+    edits.append((env.start, begin_end, "") if inline or moved else (env.body_start, begin_end, begin))
+    return edits
 
 
 def _renamed(text: str, env: Env, name: str) -> list[Edit]:
@@ -830,14 +626,14 @@ def _captionof(paper: Paper) -> None:
         star, (_, kind, _, caption) = "*" if call.args[0] else "", call.args
         name = kind.text.strip()
         around = [e for e in reversed(envs) if e.holds(call.start)]
-        if name not in ("figure", "table") or any(e.name in TABLES | _SUBFLOATS | _ALGORITHMS for e in around):
+        if name not in ("figure", "table") or any(e.name in TABLES | SUBFLOATS | ALGORITHMS for e in around):
             continue
-        box = next((e for e in around if e.name in _CAPTIONED_BOXES or e.name in _FLOATS), None)
-        outer = next((e for e in around if e.name in _FLOATS), None)
+        box = next((e for e in around if e.name in _CAPTIONED_BOXES or e.name in FLOATS), None)
+        outer = next((e for e in around if e.name in FLOATS), None)
         if box is None:
             end = next((label.end for label in _label_after(text, call.end)), call.end)
             edits.append((call.start, end, f"\\begin{{{name}}}\\caption{star}{text[caption.start : end]}\\end{{{name}}}"))
-        elif outer is not None and _FLOATS[outer.name] == name:
+        elif outer is not None and FLOATS[outer.name] == name:
             edits.append((call.start, kind.end, "\\caption" + star))
         elif box is not outer and (outer is None or (around[around.index(box) + 1] is outer and not _own_caption(text, box))):
             captions = boxes.setdefault(box.start, (name, box, outer, []))
@@ -861,19 +657,19 @@ def _captionof(paper: Paper) -> None:
 def _environments(paper: Paper) -> None:
     text = paper.text
     envs = environments(text)
-    floats = [e for e in envs if e.name in _FLOATS]
+    floats = [e for e in envs if e.name in FLOATS]
     edits: list[Edit] = []
     for env in envs:
         shape, begin, end = _WRAPPERS.get(env.name), "", ""
-        if env.name in _FLOATS:
-            edits += _renamed(text, env, _FLOATS[env.name])
+        if env.name in FLOATS:
+            edits += _renamed(text, env, FLOATS[env.name])
             if env.name.startswith("wrap") and (found := read_arguments(text, env.body_start, "omom")) is not None:
                 edits.append((env.body_start, found[1], ""))
         elif env.name in ("threeparttable", "tablenotes"):
             end = "\\par "
         elif env.name == "minipage":
             shape, begin, end = "ooom", "" if any(e.holds(env.start) for e in floats) else "\\par ", "\\par "
-        elif env.name in _SUBFLOATS and (found := read_arguments(text, env.body_start, "ooom")) is not None:
+        elif env.name in SUBFLOATS and (found := read_arguments(text, env.body_start, "ooom")) is not None:
             edits.append((env.body_start, found[1], "{0pt}" if env.name.startswith("subfigure") else ""))
             if env.name.startswith("subfigure"):  # a space between two of them would be a column of its own
                 edits.append((env.end, _SPACE.match(text, env.end).end(), ""))
@@ -883,77 +679,58 @@ def _environments(paper: Paper) -> None:
 
 
 def _caption_owner(envs: list[Env], offset: int) -> Env | None:
-    return next((e for e in reversed(envs) if e.holds(offset) and (e.name in _FLOATS or e.name in _SUBFLOATS | LONGTABLES)), None)
+    return next((e for e in reversed(envs) if e.holds(offset) and (e.name in FLOATS or e.name in SUBFLOATS | LONGTABLES)), None)
 
 
 def _captions(paper: Paper) -> None:
     text = paper.text
     envs = environments(text)
-    numbers = _Numbers(paper)
     edits: list[Edit] = []
-    main: dict[int, _Target] = {}  # float or longtable -> its number
     captions: list[tuple[Call, Env]] = []
     subs: list[tuple[Call, Env]] = []
     parts = {e.start: [p.start for p in envs if p.name.startswith("subtable") and e.holds(p.start)] for e in envs if e.name == "table"}
-    # a longtable takes a number where it starts, with a caption or without
-    events: list[tuple[int, Call | Env]] = [(env.start, env) for env in envs if env.name == "longtable"]
-    shapes = _CAPTIONS | {"captionof": "*mom"}  # one that has no box of its own
-    events += [(call.start, call) for call in calls(text, shapes)]
-    owners = [(call, _caption_owner(envs, offset)) for offset, call in events if isinstance(call, Call)]
-    for env in envs:  # LaTeX counts a float without a number of its own when its parts have captions
-        inside = [(call, owner) for call, owner in owners if owner and env.start <= owner.start < env.end] if env.name in ("figure", "table") else []
-        titles = [call for call, owner in inside if owner.name not in _SUBFLOATS and call.name != "subcaption"]
-        if len(titles) < len(inside) and all(call.args[0] for call in titles):
-            events.append((inside[-1][0].start, env))
-            if env.name == "figure" and not titles:  # pandoc would repeat that of the last part
-                edits.append((env.body_end, env.body_end, "\\caption*{}"))
-    events += [(call.start, call) for call in calls(text, {"thefigure": "", "thetable": ""})]
-    for offset, event in sorted(events, key=lambda e: e[0]):
-        if event.name in ("thefigure", "thetable"):  # in the text, or in a \\tag; before the title of its own float it is not known
-            if not any(env.holds(offset) and env.name in ("figure", "table") and env.start not in main for env in envs):
-                edits.append((offset, skip_space(text, event.end, newlines=False), numbers.at(event.name.removeprefix("the"), offset)))
+    for call in calls(text, _CAPTIONS | {"captionof": "*mom"}):  # the last: one that has no box of its own
+        owner, kind = _caption_owner(envs, call.start), call.args[1].text.strip() if call.name == "captionof" else ""
+        title, thing = call.args[-1], paper.marked(call.args[-1].start + 1)
+        start = title.start + 1 + (thing is not None)
+        if thing is not None and thing.kind == "algorithm" and (owner is None or kind):  # it is a line of its own, not that of a picture
+            thing.title = paper.words(call.args[-2] or title)
+            edits += [(call.start, start, "\\par " + t("papers.word.caption.algorithm", paper.language, n=thing.number)), (title.end - 1, title.end, "\\par ")]
             continue
-        if isinstance(event, Env):
-            kind = _FLOATS.get(event.name, "table")
-            main[event.start] = _Target(kind, numbers.step(kind, offset), "")
+        if owner is None or (kind and (kind not in ("figure", "table") or owner.name not in FLOATS)):
             continue
-        owner, kind = _caption_owner(envs, offset), event.args[1].text.strip() if event.name == "captionof" else ""
-        if owner is None or (kind and (kind not in ("figure", "table") or owner.name not in _FLOATS)):
-            continue
-        star, title = event.args[0], event.args[-1]
-        kind = kind or _FLOATS.get(owner.name, "table")
-        edits += [(title.start + a, title.start + b, new) for a, b, new in _one_paragraph(title.text)]
-        if owner.name in _SUBFLOATS or event.name == "subcaption":
-            subs.append((event, owner))
+        edits += [(start + a, start + b, new) for a, b, new in _one_paragraph(text[start : title.end - 1])]
+        if thing is not None:
+            thing.title = paper.words(call.args[-2] or title)
+        if owner.name in SUBFLOATS or call.name == "subcaption" or (thing is not None and thing.part):
+            subs.append((call, owner))
             continue
         long, again = owner.name in LONGTABLES, any(o.start == owner.start for _, o in captions)
         prefix = ""
-        if star is None and owner.name != "longtable*":
-            target = _Target(kind, main[owner.start].number if long else numbers.step(kind, offset), (event.args[-2] or title).text)
-            main[owner.start] = target if long else main.get(owner.start, target)
-            paper.counts[kind + "s"] += not (long and again)
-            paper.register(_labels(text, title.start, title.end) + _label_after(text, title.end), target)
-            prefix = t(f"papers.word.caption.{kind}", paper.language, n=target.number)
+        if thing is not None:
+            if thing.kind + "s" in paper.counts:
+                paper.counts[thing.kind + "s"] += not (long and again)
+            prefix = t(f"papers.word.caption.{thing.kind}", paper.language, n=thing.number)
         if parts.get(owner.start):  # pandoc would give it to one of the parts: it stands above or below all of them
-            words, end = paper.source.part(title.start, title.end), (_label_after(text, title.end) or [title])[0].end
-            words.edit(_one_paragraph(title.text))
-            at = owner.start if offset < parts[owner.start][0] else owner.end
-            edits += [(offset, end, ""), (at, at, "\\begin{orangecaption}" + prefix + words.text + text[title.end : end] + "\\end{orangecaption}")]
+            words, end = paper.source.part(start, title.end - 1), (_label_after(text, title.end) or [title])[0].end
+            words.edit(_one_paragraph(words.text))
+            at = owner.start if call.start < parts[owner.start][0] else owner.end
+            edits += [(call.start, end, ""), (at, at, "\\begin{orangecaption}" + prefix + "{" + words.text + "}" + text[title.end : end] + "\\end{orangecaption}")]
             continue
-        captions.append((event, owner))
+        captions.append((call, owner))
         if long and again:  # pandoc knows one title: a further one is a row
             spec = read_arguments(text, owner.body_start, "om")
-            edits.append((offset, title.start + 1, f"\\multicolumn{{{column_count(spec[0][1].text) if spec else 1}}}{{c}}{{" + prefix))
+            edits.append((call.start, start, f"\\multicolumn{{{column_count(spec[0][1].text) if spec else 1}}}{{c}}{{" + prefix))
         else:
-            edits += [(offset, title.start, "\\caption" + ("*" if star and not long else "")), (title.start + 1, title.start + 1, prefix)]
-    edits += _sub_captions(paper, envs, subs, main)
+            edits += [(call.start, title.start, "\\caption" + ("*" if call.args[0] and not long else "")), (title.start + 1, start, prefix)]
+    edits += _sub_captions(paper, envs, subs)
     for env in envs:
+        if env.name == "figure" and any(env.start <= o.start < env.end for _, o in subs) and not any(env.start <= o.start < env.end for _, o in captions):
+            edits.append((env.body_end, env.body_end, "\\caption*{}"))  # pandoc would repeat that of the last part
         if env.name.startswith("subtable"):
             edits += [(env.start, env.body_start, ""), (env.body_end, env.end, "\\par ")]
         if env.name == "longtable*":
             edits += _renamed(text, env, "longtable")
-        if env.start in main:
-            paper.register([x for x in _labels(text, env.body_start, env.body_end) if _key(x) not in paper.targets], main[env.start])
     paper.edit(edits + _split_floats(text, envs, captions))
 
 
@@ -962,29 +739,22 @@ def _one_paragraph(title: str) -> list[Edit]:
     edits: list[Edit] = []
     for found in re.finditer(r"\s*(?:\n[ \t]*\n|\\par(?![A-Za-z]))\s*", title):
         inside = title[: found.start()].strip() and title[found.end() :].strip()
-        edits.append((found.start() + 1, found.end() + 1, "\\newline " if inside else ""))
+        edits.append((found.start(), found.end(), "\\newline " if inside else ""))
     return edits
 
 
-def _sub_captions(paper: Paper, envs: list[Env], subs: list[tuple[Call, Env]], main: dict[int, _Target]) -> list[Edit]:
+def _sub_captions(paper: Paper, envs: list[Env], subs: list[tuple[Call, Env]]) -> list[Edit]:
     edits: list[Edit] = []
-    count: dict[int, int] = {}
     for call, owner in subs:
-        parent = next((e for e in envs if e.name in _FLOATS and e.start <= owner.start and owner.end <= e.end), None)
+        parent = next((e for e in envs if e.name in FLOATS and e.start <= owner.start and owner.end <= e.end), None)
         if parent is None:
             continue
-        numbered, title = call.args[0] is None, call.args[2]
-        count[parent.start] = count.get(parent.start, 0) + numbered
-        letter = _counted("alph", count[parent.start])
-        mark = f"({letter}) " if numbered else ""
+        title, part = call.args[-1], paper.marked(call.args[-1].start + 1)
+        mark, start = f"{part.shown} " if part else "", title.start + 1 + (part is not None)
         if parent is owner or owner.name.startswith("subtable"):
-            edits += [(call.start, title.start + 1, f"\\par {mark}"), (title.end - 1, title.end, "\\par ")]
+            edits += [(call.start, start, f"\\par {mark}"), (title.end - 1, title.end, "\\par ")]
         else:
-            edits += [(call.start, title.start, "\\caption"), (title.start + 1, title.start + 1, mark)]
-        if parent.start in main and numbered:
-            around = title if parent is owner else owner
-            labels = _label_after(paper.text, title.end) + _labels(paper.text, around.start, around.end)
-            paper.register(labels, _Target(main[parent.start].kind, main[parent.start].number + letter, title.text, part=letter))
+            edits += [(call.start, title.start, "\\caption"), (title.start + 1, start, mark)]
     return edits
 
 
@@ -993,7 +763,7 @@ def _split_floats(text: str, envs: list[Env], captions: list[tuple[Call, Env]]) 
     edits: list[Edit] = []
     for env in envs:
         own = [call for call, owner in captions if owner is env]
-        if not own or env.name not in _FLOATS:
+        if not own or env.name not in FLOATS:
             continue
         tabulars = [e for e in envs if e.name in TABLES and env.holds(e.start)]
         kinds = [call.args[1].text.strip() if call.name == "captionof" else env.name for call in own]
@@ -1082,7 +852,7 @@ def _symbols(paper: Paper) -> None:
     text, edits = paper.text, []
     modes = _modes(text)
     for call in calls(text, dict.fromkeys(_SYMBOLS, "") | {"ding": "m"}):
-        symbol = _DINGS.get(_key(call)) if call.name == "ding" else _SYMBOLS[call.name]
+        symbol = _DINGS.get(call.args[0].text.strip()) if call.name == "ding" else _SYMBOLS[call.name]
         if symbol is not None and modes[call.start] != _MATH:
             edits.append((call.start, call.end if call.name in ("ding", "pm") else skip_space(text, call.end, newlines=False), symbol))
     edits += [(at, at + len("\\path"), "\\nolinkurl") for at, _ in commands(text, {"path"})]
@@ -1132,193 +902,107 @@ def _formula_fonts(paper: Paper) -> None:
     paper.edit(edits)
 
 
-class _Equations:
+def _equations(paper: Paper) -> None:
     """Each numbered row gets its number as text at its end, and an anchor before the formula."""
-
-    def __init__(self, paper: Paper) -> None:
-        self.paper = paper
-        self.numbers = _Numbers(paper)
-        self.edits: list[Edit] = []
-
-    def run(self) -> None:
-        text = self.paper.text
-        envs = environments(text)
-        found = [(e.start, e.body_start, e.body_end, e.end) for e in envs if e.name.removesuffix("*") in _NUMBERED_MATH or e.name == "displaymath"]
-        found += [span for span in math_spans(text) if text.startswith(("\\[", "$$"), span[0])]
-        events: list[tuple[int, Env | tuple[int, int, int, int]]] = [(e.start, e) for e in envs if e.name == "subequations"]
-        events += [(span[0], span) for span in found]
-        counts_here = {name for name, (_, counter) in _theorem_kinds(text)[0].items() if counter == "equation"}
-        events += [(e.start, e) for e in envs if e.name in counts_here]
-        current: Env | None = None
-        numbers, before = self.numbers, ({}, {})  # the counters outside of the subequations
-        for offset, event in sorted(events, key=lambda e: e[0]):
-            if current is not None and offset >= current.end:
-                numbers.at("equation", current.end - 1)
-                numbers.values["equation"], numbers.formats = before
-                current = None
-            if isinstance(event, Env) and event.name in counts_here:
-                self.paper.shared.append(numbers.step("equation", offset))
-            elif isinstance(event, Env):
-                number = numbers.step("equation", offset)
-                before = numbers.values["equation"], numbers.formats
-                numbers.values["equation"] = 0
-                numbers.formats = {**numbers.formats, "parentequation": number, "equation": number + "\\alph{equation}"}
-                current = event
-                own = [x for x in _labels(text, event.body_start, event.body_end) if not any(a < x.start < b for a, _, _, b in found)]
-                self.paper.register(own, _Target("equation", number, ""))
-                self.edits += [(x.start, x.end, "") for x in own]
-                self.edits += [(event.start, event.body_start, "".join(map(_anchor, own))), (event.body_end, event.end, "")]
-            else:
-                self.formula(*event, outside=current is None)
-        self.paper.edit(self.edits)
-
-    def formula(self, start: int, body_start: int, body_end: int, end: int, *, outside: bool) -> None:
-        text = self.paper.text
+    text, edits = paper.text, []
+    envs = environments(text)
+    found = [(e.start, e.body_start, e.body_end, e.end) for e in envs if e.name.removesuffix("*") in NUMBERED_MATH or e.name == "displaymath"]
+    for start, body_start, body_end, end in found + [span for span in math_spans(text) if text.startswith(("\\[", "$$"), span[0])]:
         opening, body, closing = text[start:body_start], text[body_start:body_end], text[body_end:end]
-        starred = opening.startswith(("\\[", "$$", "\\begin{displaymath")) or "*}" in opening
-        if starred and next(commands(body, {"tag", "label", "nonumber", "notag"}), None) is None:
-            return
-        single = (starred and not opening.startswith("\\begin")) or opening.startswith(("\\begin{equation", "\\begin{multline", "\\begin{displaymath"))
-        after = _label_after(text, end) if outside else []
+        plain = opening.startswith(("\\[", "$$", "\\begin{displaymath"))
+        if (plain or "*}" in opening) and next(commands(body, {"tag", "label", "nonumber", "notag"}), None) is None:
+            continue
         out = anchors = ""
-        cursor = 0
-        for words in [*calls(body, {"intertext": "m", "shortintertext": "m"}), None]:
-            piece = body[cursor : words.start if words else len(body)]
-            last = 0
-            for a, b, mark in [*separators(piece), (len(piece), len(piece), "")]:
-                if (single or mark == "&") and a < len(piece):
-                    continue
-                goes_on = a < len(piece) or (words is None and last > 0)  # after a last \\\\ LaTeX counts an empty row
-                anchor, row = self.row(piece[last:a], body_start + cursor + last, starred, after, counted=goes_on)
-                anchors, out, last = anchors + anchor, out + row + piece[a:b], b
-            if words is not None:  # the formula stops for a line of text
+        for a, b, following, _, words in formula_rows(body, single=plain or opening.startswith(("\\begin{equation", "\\begin{multline"))):
+            row = Source.of(body[a:b], None, paper.source.store)
+            number = paper.marked(body_start + a)
+            anchors += "".join(map(_anchor, _labels(row.text)))
+            row.edit([(0, 1, "")] if number else [])
+            row.edit((x.start, x.end, "") for x in calls(row.text, {"label": "m", "tag": "*m", "nonumber": "", "notag": ""}))
+            if number is not None:
+                stripped = re.sub(r"(?<!\\)((?:\\\\)*)\s+$", r"\1", row.text)  # `\\ ` is a space
+                out += stripped + "\\qquad\\text{" + number.shown + "}" + row.text[len(stripped) :]
+            else:
+                out += row.text
+            if words is None:
+                out += body[b:following]
+            else:  # the formula stops for a line of text
                 out = re.sub(r"\\\\\s*$", "", out) + closing + "\n\\par " + words.args[0].text + "\n" + opening
-                cursor = words.end
-        self.edits.append((start, end, anchors + opening + out + closing))
-
-    def row(self, row: str, offset: int, starred: bool, after: list[Call], *, counted: bool = False) -> tuple[str, str]:
-        labels = _labels(row)
-        tags = list(calls(row, {"tag": "*m"}))
-        silent = list(calls(row, {"nonumber": "", "notag": ""}))
-        inside = itertools.takewhile(lambda e: e[0] <= offset + len(row), self.numbers.events)
-        end = next((at - 1 for at, e in inside if at >= offset and isinstance(e, Definition) and e.ended), offset + len(row))  # there it is counted
-        local = Source.of(row, None, self.paper.source.store)
-        local.edit((x.start, x.end, "") for x in [*labels, *tags, *silent])
-        row = local.text
-        number = None
-        if tags:  # \\tag{\\theequation}: counted by hand
-            known = {"equation", "parentequation", *_SECTIONS}
-            number = re.sub(r"\\the([A-Za-z]+)\s*", lambda m: self.numbers.at(m[1], end) if m[1] in known else m[0], tags[-1].args[1].text)
-        elif not starred and not silent and (counted or row.strip()):
-            number = self.numbers.step("equation", end)
-        if number is not None:
-            self.paper.counts["equations"] += 1
-            self.paper.register(labels + after, _Target("equation", number, ""))
-            stripped = re.sub(r"(?<!\\)((?:\\\\)*)\s+$", r"\1", row)  # `\\ ` is a space
-            shown = number if tags and tags[-1].args[0] else f"({number})"
-            row = stripped + "\\qquad\\text{" + shown + "}" + row[len(stripped) :]
-        return "".join(map(_anchor, labels)), row
+        edits.append((start, end, anchors + opening + out + closing))
+    for env in envs:
+        if env.name == "subequations":
+            edits += [(env.start, env.body_start, ""), (env.body_end, env.end, "")]
+    paper.edit(edits)
 
 
 # ---- theorems, headings, references
 
 
-def _theorem_kinds(text: str) -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
-    r"""What ``\newtheorem`` defines: environment -> title and counter ("" without a number), and counter -> the one it starts again with."""
-    kinds: dict[str, tuple[str, str]] = {}
-    within: dict[str, str] = {}
-    for call in calls(text, {"newtheorem": "*momo"}):
-        star, name, shared, title, parent = call.args
-        env = name.text.strip()
-        counter = "" if star else kinds.get(shared.text.strip(), ("", shared.text.strip()))[1] if shared else env
-        kinds[env] = title.text, counter
-        if parent and counter:
-            outer = parent.text.strip()
-            within[counter] = kinds.get(outer, ("", outer))[1]
-    return kinds, within
-
-
 def _theorems(paper: Paper) -> None:
-    kinds, within = _theorem_kinds(paper.text)
-    paper.edit((call.start, call.end, "") for call in calls(paper.text, {"newtheorem": "*momo"}))
-    for env in environments(paper.text, _THEOREMS - kinds.keys()):
-        if env.name not in kinds:
-            kinds[env.name] = t(f"papers.word.theorem.{env.name}", paper.language), env.name
-            paper.issue(env.start, "theorem_of_template", token=env.name)
-    paper.counters |= {counter for _, counter in kinds.values() if counter}
-    text, numbers = paper.text, _Numbers(paper, within)
-    edits: list[Edit] = []
-    counted = [e for e in environments(text, kinds.keys()) if kinds[e.name][1]]
-    for env in environments(text, kinds.keys() | {"proof"}):
+    text, edits = paper.text, []
+    for env in environments(text, paper.theorems | {"proof"}):
         found = read_arguments(text, env.body_start, "o")
         assert found is not None
-        note, closing = found[0][0].text if found[0][0] else "", "\\par "
-        if env.name in kinds:
-            title, counter = kinds[env.name]
-            number = paper.shared.popleft() if counter == "equation" else numbers.step(counter, env.start) if counter else ""
-            heading = title + (" " + number if number else "") + (" (" + note + ")" if note else "")
-            if number:
-                own = [x for x in _labels(text, env.body_start, env.body_end) if _key(x) not in paper.targets and next(e for e in reversed(counted) if e.holds(x.start)) == env]
-                paper.register(own, _Target("theorem", number, note or title, title))
+        note, start, closing = found[0][0].text if found[0][0] else "", found[1], "\\par "
+        if (theorem := paper.marked(start)) is not None:
+            start += 1
+            theorem.title = note or theorem.name
+            heading = theorem.name + (" " + theorem.number if theorem.number else "") + (" (" + note + ")" if note else "")
         else:
             heading, closing = note or t("papers.word.proof", paper.language), "\\par □\\par "
             heading += "" if heading.endswith((".", "。")) else "。 " if paper.zh else "."
-        edits += [(env.start, found[1], "\\par \\textbf{" + heading + "} "), (env.body_end, env.end, closing)]
+        edits += [(env.start, start, "\\par \\textbf{" + heading + "} "), (env.body_end, env.end, closing)]
     edits += [(call.start, call.end, "") for call in calls(text, {"qedhere": ""})]
     paper.edit(edits)
 
 
 def _sections(paper: Paper) -> None:
-    text, numbers = paper.text, _Numbers(paper)
+    text = paper.text
     edits: list[Edit] = []
     plain = [0, 0, 0]  # the numbers pandoc gives
-    for call in calls(text, _COUNTING):
-        if call.name not in _SECTIONS:
-            counted = call.name in ("appendix", "numberwithin", "counterwithin") or (call.args[0].text in paper.counters and _whole(call) is not None)
-            edits += [(call.start, call.end, "")] if counted else []
+    for call in calls(text, dict.fromkeys(SECTIONS, "*om")):
+        title, heading = call.args[2], paper.marked(call.args[2].start + 1)
+        if heading is None:
             continue
-        if call.args[0] is not None:
-            continue
-        number, title = numbers.at(call.name, call.start), call.args[2]
-        level = list(_SECTIONS).index(call.name)
-        following = [*plain[:level], plain[level] + 1, *[0] * (2 - level)]
-        if number == ".".join(map(str, following[: level + 1])):
-            plain, star, before = following, "", ""
-        else:  # after \appendix, \setcounter, \renewcommand{\thesection}
-            star, before = "*", number + " "
-        edits += [(call.start + 1 + len(call.name), title.start, star), (title.start + 1, title.start + 1, before)]
-        labels = _labels(text, title.start, title.end) + _label_after(text, title.end)
-        paper.register(labels, _Target("appendix" if numbers.appendix else "section", number, (call.args[1] or title).text))
-    for call in calls(text, {"paragraph": "*", "subparagraph": "*"}):
-        edits += [] if call.args[0] else [(call.end, call.end, "*")]
-    edits += [(at, at + 1, "") for at, d in paper.definitions() if d.ended or d.name.removeprefix("the") in paper.counters]
+        heading.title = paper.words(call.args[1] or title)
+        level = SECTIONS[call.name] - 1
+        following = [*plain[:level], plain[level] + 1, *[0] * (2 - level)] if level < 3 else plain
+        star, before = "*", ""
+        if heading.number and level < 3 and heading.number == ".".join(map(str, following[: level + 1])):
+            plain, star = following, ""
+        elif heading.number:  # after \appendix, \setcounter, \renewcommand{\thesection}
+            before = heading.number + " "
+        edits += [(call.start + 1 + len(call.name), title.start, star), (title.start + 1, title.start + 2, before)]
     paper.edit(edits)
 
 
-def _named(paper: Paper, target: _Target, number: str) -> str:
-    if target.kind == "theorem":
-        return target.name + " " + number
-    return t(f"papers.word.reference.{target.kind}", paper.language, n=number)
+def _named(paper: Paper, thing: Counted, number: str) -> str:
+    if thing.kind == "theorem":
+        return thing.name + " " + number
+    return t(f"papers.word.reference.{thing.kind}", paper.language, n=number) if thing.kind else number
 
 
-def _reference(paper: Paper, command: str, target: _Target) -> str:
-    """What ``\\command{label}`` prints for ``target``."""
-    if command == "eqref" or (command == "labelcref" and target.kind == "equation"):
-        return "(" + target.number + ")"
+def _reference(paper: Paper, command: str, thing: Counted) -> str:
+    """What ``\\command{label}`` prints for ``thing``."""
+    if command == "eqref" or (command == "labelcref" and thing.kind == "equation"):
+        return "(" + thing.number + ")"
     if command == "subref":
-        return (f"({target.part})" if paper.subfig else target.part) or target.number
+        return (f"({thing.part})" if paper.subfig else thing.part) or thing.number
     if command == "nameref":
-        return target.title or "??"
+        return thing.title
     if command in ("autoref", "cref", "Cref"):
-        return _named(paper, target, target.number)
+        return _named(paper, thing, thing.number)
     if "namecref" in command.lower():
-        name = re.sub(r"[（(]\s*[)）]", "", _named(paper, target, "")).strip()
+        name = re.sub(r"[（(]\s*[)）]", "", _named(paper, thing, "")).strip()
         return name if paper.zh else (name if "nameC" in command else name.lower()) + ("s" if command.endswith("s") else "")
-    return target.number
+    return thing.number
 
 
 def _references(paper: Paper) -> None:
     text, edits = paper.text, []
+    for n, call in enumerate(calls(text, {"footnote": "om"}), start=1):  # Word counts them, whatever \thefootnote says
+        if (note := paper.marked(call.args[1].start + 1)) is not None:
+            note.number = note.number or str(n)
     modes = _modes(text)
     for call in calls(text, _REFERENCES):
         words, missing = _referred(paper, call, linked=modes[call.start] == _OUTSIDE)
@@ -1335,40 +1019,38 @@ def _referred(paper: Paper, call: Call, *, linked: bool) -> tuple[str, list[tupl
     keys = [key.strip() for key in (given[0].split(",") if ("cref" in call.name.lower() and not span) or call.name == "autoref" else given)]
     if "page" in call.name.lower():
         return "??", [("page_reference", ", ".join(keys))]
-    shown, missing = [], []
+    part = "title" if call.name == "nameref" else "number"
+    shown, missing, first = [], [], None
     for key in keys:
-        target = paper.targets.get(_name(key))
-        if target is None:
+        label = paper.labels.get(label_name(key))
+        thing = None if label is None else label.named if part == "title" else label.thing
+        if thing is None or not getattr(thing, part):
             missing.append(("reference_unresolved", key))
             shown.append("??")
             continue
-        missing += _resolved(paper, _name(key), "title" if call.name == "nameref" else "number")
-        missing += [("reference_unresolved", key)] if call.name == "nameref" and not target.title else []
-        words = target.number if span else _reference(paper, call.name, target)
-        shown.append("\\hyperref[" + _name(key) + "]{" + words + "}" if linked else words)
-    if not span:
-        return ("、" if paper.zh else ", ").join(shown), missing
-    first = paper.targets.get(_name(keys[0]))
-    return "–".join(shown) if first is None else _named(paper, first, "–".join(shown)), missing
+        first = first or thing
+        missing += _resolved(paper, key, thing, part)
+        words = thing.number if span else _reference(paper, call.name, thing)
+        shown.append("\\hyperref[" + label.anchor + "]{" + words + "}" if linked else words)
+    return ("、" if paper.zh else ", ").join(shown) if not span else "–".join(shown) if first is None else _named(paper, first, "–".join(shown)), missing
 
 
-def _resolved(paper: Paper, key: str, part: str) -> list[tuple[str, str]]:
-    r"""Put into ``part`` of the target ``key``, its number or its title, what the references in it print (``\tag{\ref{a}$'$}``):
+def _resolved(paper: Paper, key: str, thing: Counted, part: str) -> list[tuple[str, str]]:
+    r"""Put into ``part`` of ``thing``, its number or its title, what the references in it print (``\tag{\ref{a}$'$}``):
     no pass reads it again. The result: the entries for what those cannot print."""
-    target = paper.targets[key]
-    if part not in target.missing:
-        text, edits, found = getattr(target, part), [], []
-        setattr(target, part, "??")  # what a reference in it finds that leads back to it
-        target.missing[part] = [("reference_unresolved", key)]
+    if part not in thing.missing:
+        text, edits, found = getattr(thing, part), [], []
+        setattr(thing, part, "??")  # what a reference in it finds that leads back to it
+        thing.missing[part] = [("reference_unresolved", key)]
         for call in calls(text, _REFERENCES):
             words, missing = _referred(paper, call, linked=False)
             edits.append((call.start, call.end, words))
             found += missing
         source = Source.of(text, None, paper.source.store)
         source.edit(edits)
-        setattr(target, part, source.text)
-        target.missing[part] = found
-    return target.missing[part]
+        setattr(thing, part, source.text)
+        thing.missing[part] = found
+    return thing.missing[part]
 
 
 def _bare_commands(paper: Paper) -> None:
@@ -1388,7 +1070,7 @@ def _anchors(paper: Paper) -> None:
         if owner is not None:
             captions.setdefault(owner.start, []).append(call)
     titles = [call.args[2] for found in captions.values() for call in found]
-    floats = [e for e in envs if e.name in _FLOATS or e.name in _SUBFLOATS or e.start in captions]
+    floats = [e for e in envs if e.name in FLOATS or e.name in SUBFLOATS or e.start in captions]
     for label in _labels(text):
         around = [e for e in reversed(floats) if e.holds(label.start)]
         if not around or any(a.start < label.start < a.end for a in titles):
@@ -1401,8 +1083,8 @@ def _anchors(paper: Paper) -> None:
 
 
 _PASSES = (
-    _ensured_formulas, _values_and_citations, _shown_as_source, _pictures, _layout, _notes, _boxes, _subfloat_commands, _lists, _captionof, tables, _spaces, _symbols,
-    _formula_fonts, _environments, _captions, _empty_floats, lambda paper: _Equations(paper).run(), _theorems, _sections, _references, _anchors, _bare_commands,
+    _ensured_formulas, _values_and_citations, numbers, _shown_as_source, _pictures, _layout, _notes, _boxes, _subfloat_commands, _lists, _captionof, tables, _spaces, _symbols,
+    _formula_fonts, _environments, _captions, _empty_floats, _equations, _theorems, _sections, _references, _anchors, _bare_commands,
 )  # fmt: skip
 
 

@@ -1,0 +1,459 @@
+r"""Counting and labels (``papers/wordnumbers.py``): Word matches the numbers pdflatex prints."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+from orange_core.papers.build import MAIN_FILE
+from orange_core.papers.wordtex import flatten
+
+from .test_wordtex import make_prepared
+
+SETUP = "\\setcounter{section}{6}\\section{Setup}\n\n"
+PIC = "\\includegraphics[width=2cm]{figures/result.png}"
+ZERO = SETUP + f"\\begin{{figure}}{PIC}\\caption{{Zero}}\\end{{figure}}\n\n"
+WITHOUT_CAPTION = frozenset({"a label before caption keeps the section without the caption package"})
+
+# a body -> the number pdflatex (TeX Live 2026) wrote for each label; "??": it has none for it
+NUMBERS: dict[str, tuple[str, str]] = {
+    # ---- the 17 reported samples
+    "sample 1: labels after a heading": (
+        "\\setcounter{section}{6}\\section{Setup}\\label{a}\\label{b} Intro.\\label{c}\n\n\\subsection{Sub}\n\\label{d}\n\\label{e}\nWords.\n\nA new paragraph.\\label{f}",
+        "a 7, b 7, c 7, d 7.1, e 7.1, f 7.1",
+    ),
+    "sample 2: label in a row with nonumber": (
+        SETUP + "\\begin{equation}z\\end{equation}\n\\begin{align}\\label{a} x&=1 \\nonumber\\\\ &=2\\end{align}\n\\begin{align} x&=1\\label{b}\\\\ y&=2\\notag\\label{c}\\\\ &=3\\nonumber\\\\ &=4\\end{align}\n\\begin{gather}\\label{d} x=1 \\nonumber\\\\ y=2\\\\ z=3\\label{e}\\end{gather}",
+        "a 2, b 3, c 4, d 7, e 6",
+    ),
+    "sample 3a: label after paragraph": (
+        SETUP + "\\subsection{Sub}\n\n\\paragraph{Run in.}\\label{a} Words.\n\n\\subparagraph{Deeper.}\\label{b} Words.\n\n\\paragraph*{Star.}\\label{c} Words.",
+        "a 7.1, b 7.1, c 7.1",
+    ),
+    "sample 3b: label in a later sentence": (
+        SETUP + "Words. More words here.\\label{a}\n\nNext paragraph.\n\n\\begin{equation}x\\end{equation}\nAfter it.\\label{b}\n\n\\subsection*{No number}\\label{c}\nWords.",
+        "a 7, b 7, c 7",
+    ),
+    "sample 3c: label in itemize and description": (
+        SETUP + "\\begin{itemize}\\item\\label{a} One \\item Two \\label{b}\\end{itemize}\n\\begin{description}\\item[Word]\\label{c} Text\\end{description}\n\\begin{enumerate}\\item One\\label{d} \\begin{itemize}\\item\\label{e} inner\\end{itemize}\\end{enumerate}\nBehind.\\label{f}",
+        "a 7, b 7, c 7, d 1, e 1, f 7",
+    ),
+    "sample 4a: refstepcounter by hand": (
+        SETUP + f"\\refstepcounter{{algorithm}}\\label{{a}}\\textbf{{Algorithm \\thealgorithm}}\n\nWords.\n\n\\noindent\\refstepcounter{{algorithm}} Words \\label{{b}}.\n\n\\begin{{minipage}}{{5cm}}\\refstepcounter{{algorithm}}\\label{{c}} In a box.\\end{{minipage}} Behind the box.\\label{{d}}\n\n\\refstepcounter{{figure}}\\label{{e}}\n\n\\begin{{figure}}{PIC}\\caption{{C}}\\label{{f}}\\end{{figure}}",
+        "a 1, b 2, c 3, d 2, e 1, f 2",
+    ),
+    "sample 4b: phantomsection": (
+        SETUP + "\\phantomsection\\label{a} Words.\n\n\\begin{equation}x\\end{equation}\n\\phantomsection\\label{b} Words.",
+        "a 7, b 7",
+    ),
+    "sample 5a: theorem in a theorem": (
+        SETUP + "\\newtheorem{theorem}{Theorem}\\newtheorem{lemma}[theorem]{Lemma}\n\\begin{theorem}\\label{a} Text. \\begin{lemma}\\label{b} Inner. \\end{lemma} More.\\label{c} \\end{theorem}\nBehind.\\label{d}",
+        "a 1, b 2, c 1, d 7",
+    ),
+    "sample 5b: theorem in a figure": (
+        SETUP + "\\newtheorem{theorem}{Theorem}\\newtheorem{lemma}[theorem]{Lemma}\n\\begin{theorem} Zero.\\end{theorem}\n\\begin{figure}\\begin{theorem}\\label{a} Text. \\end{theorem}\\caption{C}\\label{b}\\end{figure}\n\\begin{table}\\caption{D}\\label{c}\\begin{lemma}\\label{d} Text. \\end{lemma}\\end{table}",
+        "a 2, b 1, c 1, d 3",
+    ),
+    "sample 6: label at an item with own label": (
+        SETUP + "\\begin{enumerate}\\item[Control]\\label{a} First. \\item\\label{b} Counted. \\item[Other]\\label{c} Not. \\item\\label{d} Counted.\\end{enumerate}\n\\begin{enumerate}[label=(\\alph*)]\\item[Control] First. \\label{e}\\item\\label{f} Counted.\\end{enumerate}",
+        "a 7, b 1, c 1, d 2, e 7, f (a)",
+    ),
+    "sample 7: theorem sharing equation counter in subequations": (
+        SETUP + "\\newtheorem{theorem}[equation]{Theorem}\\newtheorem{lemma}[equation]{Lemma}\n\\begin{equation}z\\end{equation}\n\\begin{subequations}\\label{a}\\begin{lemma}\\label{b} Text. \\end{lemma}\\begin{equation}x\\label{c}\\end{equation}\\end{subequations}\n\\begin{lemma}\\label{d} Text. \\end{lemma}",
+        "a 2, b 2a, c 2b, d 3",
+    ),
+    "sample 8: label behind the end of a formula or float": (
+        SETUP + f"\\begin{{equation}}x\\end{{equation}}\\label{{a}}\n\n\\begin{{equation}}x\\end{{equation}}\n\\label{{b}}\nWords.\n\n\\begin{{align}}x&=1\\\\y&=2\\end{{align}}\\label{{c}}\n\n\\[z\\]\\label{{d}}\n\n\\begin{{enumerate}}\\item Item \\begin{{equation}}x\\end{{equation}}\\label{{e}}\\end{{enumerate}}\n\n\\begin{{figure}}{PIC}\\caption{{C}}\\end{{figure}}\\label{{f}}",
+        "a 7, b 7, c 7, d 7, e 1, f 7",
+    ),
+    "sample 9: label names with spaces and underscores": (
+        "\\section{One}\\label{sec:base model}\n\n\\section{Two}\\label{sec:base_model}\n\n\\section{Three}\\label{sec:base  models}\n\nSee \\ref{sec:base model} and \\ref{sec:base_model}.",
+        "sec:base model 1, sec:base_model 2, sec:base models 3",
+    ),
+    "sample 10a: equations within theorems": (
+        SETUP + "\\newtheorem{theorem}{Theorem}\n\\numberwithin{equation}{theorem}\n\\begin{theorem} T. \\begin{equation}x\\label{a}\\end{equation}\\end{theorem}\n\\begin{theorem} T. \\begin{equation}x\\label{b}\\end{equation}\\end{theorem}\n\\begin{equation}x\\label{c}\\end{equation}",
+        "a 1.1, b 2.1, c 2.2",
+    ),
+    "sample 10b: after appendix before the first section": (
+        SETUP + f"\\numberwithin{{equation}}{{section}}\\numberwithin{{figure}}{{section}}\n\\begin{{equation}}x\\label{{a}}\\end{{equation}}\n\n\\appendix\n\\begin{{equation}}x\\label{{b}}\\end{{equation}}\n\\begin{{figure}}{PIC}\\caption{{C}}\\label{{c}}\\end{{figure}}\n\\section{{App}}\\label{{d}}\n\\begin{{equation}}x\\label{{e}}\\end{{equation}}",
+        "a 7.1, b .2, c .1, d A, e A.1",
+    ),
+    "sample 11a: theorem in restatable": (
+        SETUP + "\\newtheorem{theorem}{Theorem}\\newtheorem{lemma}[theorem]{Lemma}\n\\begin{theorem} Zero.\\end{theorem}\n\\begin{restatable}{theorem}{mine}\\label{a} Text. \\end{restatable}\n\\begin{lemma}\\label{b} Text. \\end{lemma}",
+        "a 2, b 3",
+    ),
+    "sample 11b: theorem in a user environment": (
+        SETUP + "\\newtheorem{theorem}{Theorem}\\newtheorem{lemma}[theorem]{Lemma}\n\\newenvironment{mythm}{\\small\\begin{theorem}}{\\end{theorem}}\n\\newenvironment{named}[1]{\\begin{lemma}[#1]}{\\end{lemma}}\n\\begin{mythm}\\label{a} Text. \\end{mythm}\n\\begin{named}{Zorn}\\label{b} Text. \\end{named}\nBehind.\\label{c}",
+        "a 1, b 2, c 7",
+    ),
+    # ---- formulas, waiting labels, eqnarray, \tag, subequations
+    "eqnarray keeps row numbers on nonumber and starred rows": (
+        SETUP + "\\begin{eqnarray}a&=&b\\label{a}\\nonumber\\\\ c&=&d\\label{b}\\\\ e&=&f\\nonumber\\label{c}\\\\ g&=&h\\nonumber\\label{d}\\end{eqnarray}Behind\\label{e} \\begin{eqnarray*}x\\label{f}\\end{eqnarray*}",
+        "a 1, b 1, c 2, d 2, e 7, f 2",
+    ),
+    "a label on the last nonumber row of align waits for the next align": (
+        SETUP + "\\begin{align}a&=b\\\\ e&=f\\label{b}\\nonumber\\end{align} \\begin{align}a&=b\\\\c&=d\\label{c}\\end{align}",
+        "b 2, c 3",
+    ),
+    "a waiting label from align is dropped by a following equation": (
+        SETUP + "\\begin{align}a&=b\\\\ e&=f\\label{b}\\nonumber\\end{align} \\begin{equation}a=b\\end{equation}\\begin{align}a&=b\\\\c&=d\\end{align}",
+        "b ??",
+    ),
+    "gather does not keep waiting labels and tag works in gather*": (
+        SETUP + "\\begin{gather}a=b\\label{a}\\nonumber\\\\ c=d\\tag{X}\\\\ e=f\\label{b}\\\\ g\\nonumber\\label{c}\\end{gather}\\begin{gather*}a=b\\label{d}\\\\ c=d\\tag{X}\\label{e}\\end{gather*}",
+        "a 7, b 1, c 7, d 7, e X",
+    ),
+    "equation*, brackets, tag in brackets, and equation with nonumber": (
+        SETUP + "\\begin{equation*}a\\label{a}\\end{equation*}\\[b\\label{b}\\]\\[b\\label{c}\\tag{Z}\\]\\begin{equation}a\\nonumber\\label{d}\\end{equation}\\begin{equation}a\\notag\\end{equation}\\begin{equation}a\\label{e}\\end{equation}",
+        "a 7, b 7, c Z, d 1, e 1",
+    ),
+    "displaymath, double dollars, and inline math keep the outer number": (
+        SETUP + "\\begin{displaymath}a\\label{a}\\end{displaymath}$$a\\label{b}$$ $a\\label{c}$",
+        "a 7, b 7, c 7",
+    ),
+    "alignat and flalign keep a waiting label for the next row": (
+        SETUP + "\\begin{alignat}{2}a&=b\\label{a}\\nonumber\\\\ c&=d&\\quad e&=f\\end{alignat}\\begin{flalign}a&=b\\label{b}\\nonumber\\\\ c&=d\\end{flalign}",
+        "a 1, b 2",
+    ),
+    "a waiting label in align takes the tag of the next row": (
+        SETUP + "\\begin{align}a&=b\\label{a}\\nonumber\\\\ c&=d\\tag{X}\\\\ e&=f\\end{align}",
+        "a X",
+    ),
+    "refstepcounter with tag in equation* and addtocounter in align": (
+        SETUP + "\\begin{equation*}a\\refstepcounter{equation}\\tag{\\theequation}\\label{a}\\end{equation*}\\begin{align}a\\\\b\\addtocounter{equation}{5}\\label{b}\\\\c\\label{c}\\end{align}",
+        "a 1, b 8, c 9",
+    ),
+    "subequations parent, inner equations, and redefined theequation": (
+        SETUP + "\\begin{subequations}\\label{a}\\begin{equation}x\\label{b}\\end{equation}\\label{c}\\begin{align}x\\label{d}\\\\y\\label{e}\\end{align}\\label{f}\\end{subequations}\\label{g}\\begin{equation}x\\label{h}\\end{equation}\\begin{subequations}\\renewcommand{\\theequation}{\\theparentequation.\\arabic{equation}}\\begin{equation}x\\label{i}\\end{equation}\\end{subequations}",
+        "a 1, b 1a, c 1, d 1b, e 1c, f 1, g 7, h 2, i 3.1",
+    ),
+    "tag using theequation, tag*, and local renewcommand in display math": (
+        SETUP + "\\begin{equation}x\\end{equation}\\begin{equation}x\\tag{\\theequation'}\\label{a}\\end{equation}\\begin{equation}\\renewcommand{\\theequation}{A\\arabic{equation}}x\\label{b}\\end{equation}\\begin{align}\\renewcommand{\\theequation}{A\\arabic{equation}}x\\label{c}\\\\ y\\label{d}\\end{align}\\begin{equation}x\\tag*{Q}\\label{e}\\end{equation}\\begin{equation}x\\label{f}\\end{equation}\\begin{subequations}\\begin{equation}x\\tag{\\theequation x}\\label{g}\\end{equation}\\end{subequations}",
+        "a 1', b 2, c 3, d 4, e Q, f 5, g 6x",
+    ),
+    "nested inline aligned inside text does not split an align row": (
+        SETUP + "\\begin{align}\\label{a}x&=\\text{$\\begin{aligned}a\\\\b\\end{aligned}$}\\nonumber\\\\&=2\\end{align}",
+        "a 1",
+    ),
+    "a waiting label from align* skips eqnarray to the next align": (
+        SETUP + "\\begin{align*}x\\label{a}\\end{align*}\\begin{eqnarray}a&=&b\\label{b}\\\\c&=&d\\nonumber\\label{c}\\end{eqnarray}\\begin{align}y\\end{align}",
+        "a 2, b 1, c 2",
+    ),
+    "a waiting label from align* takes the outer number in gather*": (
+        SETUP + "\\begin{align*}x\\label{a}\\end{align*}\\begin{gather*}x\\\\y\\tag{T}\\end{gather*}\\begin{align}y\\end{align}",
+        "a 7",
+    ),
+    "a waiting label from align* skips double dollars to the next align": (
+        SETUP + "\\begin{align*}x\\label{a}\\end{align*}$$x$$\\begin{align}y\\end{align}",
+        "a 1",
+    ),
+    "a waiting label from multline with nonumber waits for align": (
+        SETUP + "\\begin{multline}x\\label{a}\\nonumber\\end{multline}\\begin{align}y\\end{align}",
+        "a 1",
+    ),
+    "nested subequations add a letter and restore parentequation": (
+        SETUP + "\\begin{subequations}\\begin{equation}p\\label{a}\\end{equation}\\begin{subequations}\\begin{equation}p\\label{b}\\end{equation}\\end{subequations}\\begin{equation}p\\label{c}\\end{equation}\\end{subequations}\\begin{equation}p\\label{d}\\end{equation}",
+        "a 1a, b 1ba, c 1c, d 3",
+    ),
+    "intertext at the end leaves a counted empty row": (
+        SETUP + "\\begin{align}a&=b\\\\\\intertext{Done}\\end{align}\\begin{equation}a\\label{a}\\end{equation}\\begin{align}\\intertext{Done}a\\label{b}\\end{align}\\begin{align*}x\\\\\\intertext{Done}\\end{align*}\\begin{equation}a\\label{c}\\end{equation}",
+        "a 3, b 4, c 5",
+    ),
+    # ---- floats, parts, captionof, captionsetup, ContinuedFloat, phantomsubcaption, longtable
+    "a label before caption has no number with the caption package": (
+        ZERO + f"\\begin{{figure}}\\label{{a}}{PIC}\\caption{{C}}\\label{{b}}\\end{{figure}}",
+        "a ??, b 2",
+    ),
+    "a label before caption keeps the section without the caption package": (
+        ZERO + f"\\begin{{figure}}\\label{{a}}{PIC}\\caption{{C}}\\label{{b}}\\end{{figure}}",
+        "a 7, b 2",
+    ),
+    "captionsetup type=table in a minipage counts a table and scopes labels": (
+        ZERO + "\\begin{minipage}{5cm}\\captionsetup{type=table}\\label{a}\\caption{C}\\label{b}\\end{minipage}\\label{c}",
+        "a ??, b 1, c 7",
+    ),
+    "captionof in center counts a table without clearing earlier labels": (
+        ZERO + "\\begin{center}\\label{a}\\captionof{table}{C}\\label{b}\\end{center}\\label{c}",
+        "a 7, b 1, c 7",
+    ),
+    "subfigures before and after a caption and starred subcaptions": (
+        ZERO + "\\begin{figure}\\begin{subfigure}{.3\\linewidth}\\label{a}\\caption{s}\\label{b}\\end{subfigure}\\label{c}\\begin{subfigure}{.3\\linewidth}\\label{d}\\end{subfigure}\\begin{subfigure}{.3\\linewidth}\\caption*{s}\\label{e}\\end{subfigure}\\begin{subfigure}{.3\\linewidth}\\caption{s}\\label{f}\\end{subfigure}\\label{g}\\caption{C}\\label{h}\\begin{subfigure}{.3\\linewidth}\\caption{s}\\label{i}\\end{subfigure}\\label{j}\\end{figure}",
+        "a ??, b 2a, c ??, d ??, e ??, f 2b, g ??, h 2, i 3a, j 2",
+    ),
+    "two main captions with subfigures in one figure count separate figures": (
+        ZERO + "\\begin{figure}\\begin{subfigure}{.3\\linewidth}\\caption{s}\\label{a}\\end{subfigure}\\caption{C}\\label{b}\\begin{subfigure}{.3\\linewidth}\\caption{s}\\label{c}\\end{subfigure}\\caption{D}\\label{d}\\begin{subfigure}{.3\\linewidth}\\caption{s}\\label{e}\\end{subfigure}\\end{figure}",
+        "a 2a, b 2, c 3a, d 3, e 4a",
+    ),
+    "ungrouped phantomsubcaption keeps part mode for the main caption": (
+        ZERO + "\\begin{figure}\\phantomsubcaption\\label{a}\\phantomsubcaption\\label{b}\\caption{C}\\label{c}\\end{figure}",
+        "a 2a, b 2b, c 2c",
+    ),
+    "grouped phantomsubcaption leaves the main caption as the whole figure": (
+        ZERO + "\\begin{figure}{\\phantomsubcaption\\label{a}}{\\phantomsubcaption\\label{b}}\\caption{C}\\label{c}\\end{figure}",
+        "a 2a, b 2b, c 2",
+    ),
+    "phantomcaption counts a figure without a printed title": (
+        ZERO + "\\begin{figure}\\phantomcaption\\label{a}\\end{figure}",
+        "a 2",
+    ),
+    "subcaption in minipages labels both inside and after the caption": (
+        ZERO + "\\begin{figure}\\begin{minipage}{5cm}\\subcaption{x}\\label{a}\\end{minipage}\\begin{minipage}{5cm}\\subcaption{x\\label{b}}\\end{minipage}\\caption{C}\\label{c}\\end{figure}",
+        "a 2a, b 2b, c 2",
+    ),
+    "subcaptionbox numbers parts while starred subcaptionbox does not": (
+        ZERO + f"\\begin{{figure}}\\subcaptionbox{{x\\label{{a}}}}{{{PIC}}}\\subcaptionbox{{x\\label{{b}}}}{{{PIC}}}\\subcaptionbox*{{x\\label{{e}}}}{{{PIC}}}\\caption{{C}}\\label{{c}}\\end{{figure}}",
+        "a 2a, b 2b, e ??, c 2",
+    ),
+    "ContinuedFloat keeps the figure number and continues subfigure letters": (
+        ZERO + "\\begin{figure}\\begin{subfigure}{.3\\linewidth}\\caption{s}\\label{x}\\end{subfigure}\\caption{C}\\label{y}\\end{figure}\\begin{figure}\\ContinuedFloat\\begin{subfigure}{.3\\linewidth}\\caption{s}\\label{a}\\end{subfigure}\\caption{C}\\label{b}\\end{figure}",
+        "x 2a, y 2, a 2b, b 2",
+    ),
+    "longtable counts at begin even without a caption or with caption*": (
+        SETUP + "\\begin{longtable}{ll}\\label{x}a&b\\\\\\caption{Long}\\label{a}\\\\ a&b\\label{b}\\\\\\end{longtable}\\label{c}\\begin{longtable}{l}a\\\\\\end{longtable}\\begin{longtable}{l}a\\\\\\caption*{S}\\label{d}\\\\\\end{longtable}\\begin{longtable}{l}\\caption{E}\\\\\\caption{E2}\\label{e}\\\\\\end{longtable}",
+        "x 1, a 1, b 1, c 7, d 3, e 4",
+    ),
+    "captionsetup type=table with subtable in a minipage inside a figure": (
+        ZERO + f"\\begin{{figure}}\\begin{{minipage}}{{5cm}}\\captionsetup{{type=table}}\\begin{{subtable}}{{2cm}}\\caption{{t}}\\label{{y}}\\end{{subtable}}\\caption{{T}}\\label{{a}}\\end{{minipage}}\\label{{x}}\\begin{{minipage}}{{5cm}}{PIC}\\caption{{C}}\\label{{b}}\\end{{minipage}}\\end{{figure}}",
+        "y 1a, a 1, x ??, b 2",
+    ),
+    "subcaptionbox with a short title and a width, and one without a letter": (
+        ZERO + "\\begin{figure}\\subcaptionbox[Short]{Long\\label{a}}{X}\\subcaptionbox*{Q}{X}\\subcaptionbox[S]{L\\label{b}}[2cm][c]{X}\\caption{C}\\label{c}\\end{figure}",
+        "a 2a, b 2b, c 2",
+    ),
+    "captions of algorithms in boxes and figures": (
+        SETUP + "\\begin{minipage}{\\linewidth}\\captionof{algorithm}{A}\\label{a}\\end{minipage}\\begin{minipage}{\\linewidth}\\captionsetup{type=algorithm}\\caption{B}\\label{b}"
+        "\\end{minipage}\\begin{figure}\\captionof{algorithm}{C}\\label{c}\\end{figure}",
+        "a 1, b 2, c 3",
+    ),
+    # ---- secnumdepth, part, appendix, counters, theorems, aliascnt
+    "secnumdepth hides and enables section, paragraph, and subparagraph numbers": (
+        SETUP + "\\setcounter{secnumdepth}{0}\\section{B}\\label{a}\\setcounter{secnumdepth}{4}\\subsection{x}\\label{b}\\paragraph{P}\\label{c}\\subparagraph{q}\\label{d}\\setcounter{secnumdepth}{5}\\subparagraph{q}\\label{e}\\setcounter{secnumdepth}{1}\\subsection{x}\\label{f}",
+        "a 7, b 7.1, c 7.1.0.1, d 7.1.0.1, e 7.1.0.1.1, f 7.1.0.1.1",
+    ),
+    "appendix and numberwithin escape groups while renewcommand stays local": (
+        SETUP + "{\\appendix\\section{X}\\label{a}}\\section{Y}\\label{b}{\\numberwithin{equation}{section}}\\begin{equation}x\\label{c}\\end{equation}{\\renewcommand{\\theequation}{Z}\\begin{equation}x\\label{d}\\end{equation}}\\begin{equation}x\\label{e}\\end{equation}",
+        "a A, b B, c B.1, d Z, e B.3",
+    ),
+    "starred theorem, proof, and inner lists or equations inside a theorem": (
+        SETUP + "\\newtheorem{theorem}{Theorem}\\newtheorem{lemma}[theorem]{Lemma}\n\\newtheorem*{rem}{Rem}\\begin{rem}\\label{a}\\end{rem}\\begin{theorem}\\label{b}\\begin{proof}\\label{c}\\end{proof}\\begin{enumerate}\\item x\\label{d}\\end{enumerate}\\label{e}\\begin{equation}x\\label{f}\\end{equation}\\label{g}\\end{theorem}\\begin{proof}\\label{h}\\end{proof}",
+        "a 7, b 1, c 1, d 1, e 1, f 1, g 1, h 7",
+    ),
+    "newcounter, stepcounter, value, counterwithin, and counterwithout": (
+        SETUP + "\\newcounter{c}[section]\\refstepcounter{c}\\label{a}\\stepcounter{c}\\label{b}\\setcounter{c}{4}\\refstepcounter{c}\\label{c}\\section{x}\\refstepcounter{c}\\label{d}\\setcounter{c}{\\value{section}}\\refstepcounter{c}\\label{e}\\renewcommand{\\thec}{C\\arabic{c}}\\refstepcounter{c}\\label{f}\\newcounter{e}\\counterwithin{e}{c}\\refstepcounter{e}\\label{g}\\counterwithout{e}{c}\\refstepcounter{e}\\label{h}\\counterwithin*{e}{section}\\section{q}\\refstepcounter{e}\\label{i}\\numberwithin[\\alph]{e}{section}\\refstepcounter{e}\\label{j}",
+        "a 1, b 1, c 5, d 1, e 9, f C10, g C10.1, h 2, i 1, j 9.b",
+    ),
+    "newaliascnt shares count with theorem and supports its own format": (
+        SETUP + "\\newtheorem{theorem}{Theorem}[section]\\newaliascnt{lemma}{theorem}\\newtheorem{lemma}[lemma]{Lemma}\\aliascntresetthe{lemma}\\begin{theorem}\\label{a}\\end{theorem}\\begin{lemma}\\label{b}\\end{lemma}\\setcounter{lemma}{5}\\begin{theorem}\\label{c}\\end{theorem}\\renewcommand{\\thelemma}{L\\arabic{lemma}}\\begin{lemma}\\label{d}\\end{lemma}\\begin{theorem}\\label{e}\\end{theorem}",
+        "a 7.1, b 7.2, c 7.6, d L7, e 7.8",
+    ),
+    "theorems within section, claim within theorem, and numberwithin subsection": (
+        SETUP + "\\newtheorem{theorem}{Theorem}[section]\\newtheorem{claim}{Claim}[theorem]\\begin{theorem}\\label{a}\\end{theorem}\\begin{claim}\\label{b}\\end{claim}\\numberwithin{theorem}{subsection}\\subsection{x}\\begin{theorem}\\label{c}\\end{theorem}",
+        "a 7.1, b 7.1.1, c 7.1.1",
+    ),
+    "part uses Roman numerals without resetting section": (
+        SETUP + "\\part{x}\\label{a}\\section{y}\\label{b}",
+        "a I, b 8",
+    ),
+    "appendix resets subsection before the first appendix section": (
+        "\\section{x}\\subsection{y}\\appendix\\subsection{y}\\label{a}\\begin{equation}x\\label{b}\\end{equation}\\section{z}\\subsection{y}\\label{c}",
+        "a .1, b 1, c A.1",
+    ),
+    "negative equation counter and Alph format at twenty-six": (
+        SETUP + "\\setcounter{equation}{-3}\\begin{equation}x\\label{a}\\end{equation}\\setcounter{table}{27}\\renewcommand{\\thetable}{\\Alph{table}}\\setcounter{table}{25}\\refstepcounter{table}\\label{b}",
+        "a -2, b Z",
+    ),
+    "setcounter to sums and to other numbers": (
+        SETUP + "\\setcounter{equation}{\\numexpr\\value{section}+2\\relax}\\begin{equation}a\\label{a}\\end{equation}\\setcounter{equation}{\\thesection}\\begin{equation}a\\label{b}\\end{equation}"
+        "\\addtocounter{equation}{-\\value{section}}\\begin{equation}a\\label{c}\\end{equation}",
+        "a 10, b 8, c 2",
+    ),
+    # ---- enumitem and four levels
+    "enumerate starts at a signed number": (
+        SETUP + "\\begin{enumerate}[start=+3]\\item\\label{a}\\end{enumerate}\\begin{enumerate}[start=-1]\\item\\label{b}\\item\\label{c}\\end{enumerate}\\begin{enumerate}[start=0]\\item\\label{d}\\end{enumerate}",
+        "a 3, b -1, c 0, d 0",
+    ),
+    "four nested enumerate levels and custom item labels": (
+        SETUP + "\\begin{enumerate}\\label{z}\\item\\label{a}\\begin{enumerate}\\item\\label{b}\\begin{enumerate}\\item\\label{c}\\begin{enumerate}\\item\\label{d}\\end{enumerate}\\end{enumerate}\\item[x]\\label{e}\\end{enumerate}\\label{f}\\item[y]\\label{g}\\end{enumerate}",
+        "z 7, a 1, b 1a, c 1(a)i, d 1(a)iA, e 1a, f 1, g 1",
+    ),
+    "enumitem label, ref, and label* options across levels": (
+        SETUP + "\\begin{enumerate}[label=(\\alph*)]\\item\\label{a}\\begin{enumerate}[label=\\roman*)]\\item\\label{b}\\begin{enumerate}[label=\\Alph*.]\\item\\label{c}\\end{enumerate}\\end{enumerate}\\end{enumerate}\\begin{enumerate}[label=(\\alph*),ref=\\alph*]\\item\\label{d}\\begin{enumerate}\\item\\label{e}\\begin{enumerate}\\item\\label{f}\\end{enumerate}\\end{enumerate}\\end{enumerate}\\begin{enumerate}[label=\\arabic*.]\\item\\begin{enumerate}[label*=\\arabic*.]\\item\\label{g}\\begin{enumerate}[label*=\\arabic*]\\item\\label{h}\\end{enumerate}\\end{enumerate}\\end{enumerate}",
+        "a (a), b i), c A., d a, e aa, f a(a)i, g 1.1., h 1.1.1",
+    ),
+    "nested enumerate prefixes inherit custom outer label formats": (
+        SETUP + "\\begin{enumerate}\\item a \\begin{enumerate}[label=(\\alph*)]\\item b\\begin{enumerate}\\item\\label{z}\\end{enumerate}\\end{enumerate}\\end{enumerate}\\begin{enumerate}[label=(\\alph*)]\\item a \\begin{enumerate}\\item b\\label{y}\\begin{enumerate}\\item\\label{x}\\begin{enumerate}\\item\\label{w}\\end{enumerate}\\end{enumerate}\\end{enumerate}\\end{enumerate}",
+        "z 1((a))i, y (a)a, x (a)(a)i, w (a)(a)iA",
+    ),
+    "redefined theenumi, setcounter, addtocounter, start, resume, and resume*": (
+        SETUP + "{\\renewcommand{\\theenumi}{\\Roman{enumi}}\\begin{enumerate}\\item\\label{a}\\begin{enumerate}\\item\\label{b}\\renewcommand{\\theenumii}{\\arabic{enumii}}\\item\\label{c}\\begin{enumerate}\\item\\label{c3}\\end{enumerate}\\end{enumerate}\\end{enumerate}}\\begin{enumerate}\\renewcommand{\\labelenumi}{[\\theenumi]}\\item\\label{d}\\setcounter{enumi}{7}\\item\\label{e}\\addtocounter{enumi}{1}\\item\\label{f}\\end{enumerate}\\begin{enumerate}[resume]\\item\\label{g}\\end{enumerate}\\begin{enumerate}[start=4]\\item\\label{h}\\end{enumerate}\\begin{enumerate}[resume*]\\item\\label{i}\\end{enumerate}",
+        "a I, b Ia, c I2, c3 I(2)i, d 1, e 8, f 10, g 11, h 4, i 5",
+    ),
+    "redefining theenumi inside or before enumerate with label option": (
+        SETUP + "\\begin{enumerate}\\renewcommand{\\theenumi}{\\Alph{enumi}}\\item\\label{a}\\begin{enumerate}\\item\\label{b}\\end{enumerate}\\end{enumerate}\\begin{enumerate}[label=\\arabic*)]\\renewcommand{\\theenumi}{\\Alph{enumi}}\\item\\label{c}\\end{enumerate}{\\renewcommand{\\theenumi}{\\Alph{enumi}}\\begin{enumerate}[label=\\arabic*)]\\item\\label{d}\\end{enumerate}\\begin{enumerate}[label=(\\theenumi)]\\item\\label{e}\\end{enumerate}}",
+        "a A, b Aa, c A, d 1), e (A)",
+    ),
+    "enumitem series with resume* and plain resume": (
+        SETUP + "\\begin{enumerate}[series=s,label=Q\\arabic*]\\item\\label{a}\\end{enumerate}\\begin{enumerate}\\item\\label{b}\\end{enumerate}\\begin{enumerate}[resume*=s]\\item\\label{c}\\end{enumerate}\\begin{enumerate}[resume=s]\\item\\label{d}\\end{enumerate}\\begin{enumerate}[resume]\\item\\label{e}\\end{enumerate}",
+        "a Q1, b 1, c Q2, d 3, e 4",
+    ),
+    "short label and mid-list labelenumi or theenumi redefinitions": (
+        SETUP + "\\begin{enumerate}[(i)]\\item\\label{a}\\renewcommand{\\labelenumi}{()}\\item\\label{b}\\end{enumerate}\\begin{enumerate}[label=\\arabic*),ref=\\arabic*]\\item\\label{c}\\renewcommand{\\labelenumi}{()}\\item\\label{d}\\renewcommand{\\theenumi}{X}\\item\\label{e}\\end{enumerate}",
+        "a (i), b (), c 1, d 2, e X",
+    ),
+    "inline enumerate* standalone and nested inside enumerate": (
+        SETUP + "\\begin{enumerate*}\\item\\label{a}\\end{enumerate*}\\begin{enumerate*}[label=(\\roman*)]\\item\\label{b}\\item\\label{c}\\end{enumerate*}\\begin{enumerate}\\item\\label{d}\\begin{enumerate*}\\item\\label{e}\\end{enumerate*}\\end{enumerate}",
+        "a 1, b (i), c (ii), d 1, e 1a",
+    ),
+    "braced enumitem options, item label box scoping, and description labels": (
+        SETUP + "\\begin{enumerate}[{(a)}]\\item\\label{e}\\end{enumerate}\\begin{enumerate}[{label=(\\roman*)}]\\item\\label{f}\\item[\\refstepcounter{figure}\\label{g}]\\label{h}\\item[\\label{i}]\\end{enumerate}\\begin{description}\\item[A\\label{j}] x\\label{k}\\end{description}",
+        "e (a), f (i), g 1, h (i), i (i), j 7, k 7",
+    ),
+    # ---- groups, cells, algorithms, listings
+    "algorithm caption, bare captionof, longtable, and itemize": (
+        "\\section{One}\\begin{algorithm}\\caption{Al}\\label{a}\\end{algorithm}\\captionof{table}{Of}\\label{b}\\begin{longtable}{l}\\caption{Lo}\\label{c}\\\\ a\\\\\\end{longtable}\\label{d}\\begin{itemize}\\item[It]\\label{e}\\end{itemize}",
+        "a 1, b 1, c 2, d 1, e 1",
+    ),
+    "newenvironment scopes refstepcounter while newcommand does not": (
+        SETUP + "\\newenvironment{box1}{\\refstepcounter{figure}}{}\\begin{box1}\\label{a}\\end{box1}\\label{b}\\newcommand{\\mk}[1]{\\refstepcounter{figure}#1}\\mk{\\label{c}}\\label{d}",
+        "a 1, b 7, c 2, d 2",
+    ),
+    "multicolumn cell and tabular row boundary scope refstepcounter": (
+        SETUP + "\\begin{tabular}{ll}\\multicolumn{1}{l}{\\refstepcounter{figure}\\label{a}}\\label{b}&c\\\\\\refstepcounter{figure} x\\label{c}\\end{tabular}\\label{d}",
+        "a 1, b 7, c 2, d 7",
+    ),
+    "lstlisting with and without caption option": (
+        SETUP + "\\begin{lstlisting}[caption={A b},label=a]\nx\n\\end{lstlisting}\\label{b}\\begin{lstlisting}\nx\n\\end{lstlisting}\\begin{lstlisting}[label={c}]\nx\n\\end{lstlisting}\\begin{lstlisting}[label={d},caption=u]\nx\n\\end{lstlisting}",
+        "a 1, b 7, c 7, d 2",
+    ),
+}  # fmt: skip
+
+
+def _unwrap_ref(text: str) -> str:
+    found = re.fullmatch(r"\\hyperref\[[^\]]*\]\{(.*)\}", text)
+    return found[1] if found else text
+
+
+@pytest.mark.parametrize("name", list(NUMBERS))
+def test_reference_numbers(tmp_path: Path, name: str) -> None:
+    body, expected = NUMBERS[name]
+    pairs = [item.rsplit(" ", 1) for item in expected.split(", ")]
+    probes = "".join(f"\n\nQ{i}: \\ref{{{label}}}." for i, (label, _) in enumerate(pairs))
+    prepared = make_prepared(tmp_path, body + probes)
+    if name not in WITHOUT_CAPTION:
+        prepared.generated = {MAIN_FILE: "\\usepackage{caption}"}
+    result = flatten(prepared)
+    assert not any(ord(ch) >= 0xF0000 for ch in result.tex)
+    got = []
+    for i, (label, _) in enumerate(pairs):
+        match = re.search(rf"(?m)^Q{i}: (.*)\.$", result.tex)
+        assert match is not None, f"missing probe Q{i} for {label}"
+        got.append(f"{label} {_unwrap_ref(match[1])}")
+    assert ", ".join(got) == expected
+
+
+def test_headings_printed_at_the_section(tmp_path: Path) -> None:
+    body = (
+        "\\section{One}\n\\setcounter{secnumdepth}{0}\\section{Hidden}\n\\section*{Starred}\n"
+        "\\setcounter{secnumdepth}{3}\\appendix\\section{Proofs}\\subsection{Details}\n"
+        "\\setcounter{secnumdepth}{4}\\paragraph{Run-in}\n"
+    )
+    tex = flatten(make_prepared(tmp_path, body)).tex
+    for expected in (
+        "\\section{One}", "\\section*{Hidden}", "\\section*{Starred}",
+        "\\section*{A Proofs}", "\\subsection*{A.1 Details}", "\\paragraph*{A.1.0.1 Run-in}",
+    ):  # fmt: skip
+        assert expected in tex
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("\\begin{enumerate}\\item One\\item Two\\end{enumerate}", "\\begin{enumerate}\\item One\\item Two\\end{enumerate}"),
+        ("\\begin{enumerate}[label=(\\alph*),start=3]\\item One\\item Two\\end{enumerate}", "\\begin{enumerate}[(a)]\\setcounter{enumi}{2}\\item One\\item Two\\end{enumerate}"),
+        ("\\begin{enumerate}\\item One\\setcounter{enumi}{5}\\item Two\\end{enumerate}", "\\begin{itemize}\\item {1.}  One\\item {6.}  Two\\end{itemize}"),
+        ("\\begin{enumerate}\\item One\\renewcommand{\\labelenumi}{(\\theenumi)}\\item Two\\end{enumerate}", "\\begin{itemize}\\item {1.}  One\\item {(2)}  Two\\end{itemize}"),
+        ("\\begin{enumerate}[label=\\fnsymbol*]\\item One\\item Two\\end{enumerate}", "\\begin{itemize}\\item {∗}  One\\item {†}  Two\\end{itemize}"),
+        ("\\begin{enumerate}[label=\\fnsymbol*.]\\item One\\item Two\\end{enumerate}", "\\begin{itemize}\\item {∗.}  One\\item {†.}  Two\\end{itemize}"),
+    ],
+    ids=["plain", "start and style", "setcounter in middle", "renewcommand in middle", "fnsymbol", "fnsymbol with dot"],
+)  # fmt: skip
+def test_enumerate_items_keep_word_numbering_or_become_text(tmp_path: Path, source: str, expected: str) -> None:
+    assert expected in flatten(make_prepared(tmp_path, source + "\n")).tex
+
+
+@pytest.mark.parametrize(
+    ("language", "title", "caption", "cref"),
+    [("en", "Quick sort", "Listing~1: Quick sort", "Listing 1"), ("zh-CN", "快速排序", "代码~1~~快速排序", "代码 1")],
+)
+def test_listing_caption_and_label(tmp_path: Path, language: str, title: str, caption: str, cref: str) -> None:
+    body = f"\\begin{{lstlisting}}[caption={{{title}}},label=lst:q]\nx = 1\n\\end{{lstlisting}}\nSee \\ref{{lst:q}}, \\cref{{lst:q}}.\n"
+    result = flatten(make_prepared(tmp_path, body, language=language))
+    assert f"\\hypertarget{{lst:q}}{{}}\\par {caption}\n" in result.tex
+    assert f"See \\hyperref[lst:q]{{1}}, \\hyperref[lst:q]{{{cref}}}." in result.tex
+    assert any(i.code == "environment_as_source" and i.detail == "lstlisting" for i in result.issues)
+
+
+def test_captions_of_algorithms_outside_of_their_environment(tmp_path: Path) -> None:
+    body = "\\begin{minipage}{\\linewidth}\\captionof{algorithm}{One}\\label{a}\\end{minipage}\n\\begin{figure}\\captionof{algorithm}{Two}\\end{figure}\nSee \\cref{a}.\n"
+    tex = flatten(make_prepared(tmp_path, body)).tex
+    assert "\\par Algorithm~1: One\\par " in tex and "\\par Algorithm~2: Two\\par " in tex and "See \\hyperref[a]{Algorithm 1}." in tex
+
+
+def test_footnote_labels_follow_word_order(tmp_path: Path) -> None:
+    body = (
+        "\\renewcommand{\\thefootnote}{\\fnsymbol{footnote}}"
+        "A\\footnote{First\\label{f1}} B\\footnotemark\\ "
+        "\\setcounter{footnote}{0}C\\footnote{Third\\label{f3}}\\footnotetext{Second\\label{f2}}\n"
+        "Refs: \\ref{f1}, \\ref{f2}, \\ref{f3}.\n"
+    )
+    result = flatten(make_prepared(tmp_path, body))
+    assert "A\\footnote{First\\hypertarget{f1}{}} B\\footnote{Second\\hypertarget{f2}{}}\\ C\\footnote{Third\\hypertarget{f3}{}}" in result.tex
+    assert "Refs: \\hyperref[f1]{1}, \\hyperref[f2]{2}, \\hyperref[f3]{3}." in result.tex
+    assert "\\thefootnote" not in result.tex and "\\setcounter{footnote}" not in result.tex
+    assert not result.issues
+
+
+def test_named_references_for_every_kind(tmp_path: Path) -> None:
+    expected = {
+        "cnt": ("1", "1", "??"), "star": ("??", "??", "Preface"), "sec": ("Section 1", "Section 1", "Intro"),
+        "tn": ("Theorem 1", "Theorem 1", "Main"), "t0": ("Theorem 2", "Theorem 2", "Theorem"),
+        "fig": ("Figure 1", "Figure 1", "Short"), "lst": ("Listing 1", "Listing 1", "Code"),
+        "fn": ("Footnote 1", "Footnote 1", "??"),
+    }  # fmt: skip
+    probes = "\n\n".join(f"R_{k}: \\cref{{{k}}} | \\autoref{{{k}}} | \\nameref{{{k}}}." for k in expected)
+    body = (
+        "{\\newcounter{c}\\refstepcounter{c}\\label{cnt}}\n\\section*{Preface}\\label{star}\n\\section{Intro}\\label{sec}\n"
+        "\\newtheorem{theorem}{Theorem}\n\\begin{theorem}[Main]\\label{tn}A\\end{theorem}\n\\begin{theorem}\\label{t0}B\\end{theorem}\n"
+        f"\\begin{{figure}}{PIC}\\caption[Short]{{Long title}}\\label{{fig}}\\end{{figure}}\n"
+        "\\begin{lstlisting}[caption={Code},label=lst]\nx\n\\end{lstlisting}\nText\\footnote{Note\\label{fn}}.\n\n" + probes
+    )
+    tex = flatten(make_prepared(tmp_path, body)).tex
+    for key, triple in expected.items():
+        rendered = " | ".join(val if val == "??" else f"\\hyperref[{key}]{{{val}}}" for val in triple)
+        assert f"R_{key}: {rendered}." in tex
+
+
+def test_setcounter_removes_only_known_numeric_counters(tmp_path: Path) -> None:
+    body = "\\setcounter{section}{4}\\setcounter{unknown}{3}\\setcounter{section}{abc}\\section{X}\n"
+    tex = flatten(make_prepared(tmp_path, body)).tex
+    assert "\\setcounter{section}{4}" not in tex and "\\section*{5 X}" in tex
+    assert "\\setcounter{unknown}{3}" in tex and "\\setcounter{section}{abc}" in tex
+
+
+def test_algorithm_line_label_is_unresolved(tmp_path: Path) -> None:
+    body = (
+        "\\begin{algorithm}\\caption{Sort}\\label{alg:s}"
+        "\\begin{algorithmic}[1]\\State x\\label{line:x}\\end{algorithmic}\\end{algorithm}\n"
+        "See \\ref{alg:s} and \\ref{line:x}.\n"
+    )
+    result = flatten(make_prepared(tmp_path, body))
+    assert "See \\hyperref[alg:s]{1} and ??." in result.tex
+    assert [(i.code, i.key) for i in result.issues if i.code == "reference_unresolved"] == [("reference_unresolved", "line:x")]
+
+
+def test_labels_differing_by_a_space_get_distinct_targets(tmp_path: Path) -> None:
+    body = "\\section{One}\\label{sec:a b}\n\\section{Two}\\label{sec:a_b}\n\\section{Three}\\label{sec:ab}\nSee \\ref{sec:a b}, \\ref{sec:a_b}, \\ref{sec:ab}.\n"
+    tex = flatten(make_prepared(tmp_path, body)).tex
+    assert "\\hypertarget{sec:a_b}{}" in tex and "\\hypertarget{sec:a_b_}{}" in tex and "\\hypertarget{sec:ab}{}" in tex
+    assert "See \\hyperref[sec:a_b]{1}, \\hyperref[sec:a_b_]{2}, \\hyperref[sec:ab]{3}." in tex

@@ -5,8 +5,8 @@ to see, and which one does cannot be told from its body alone. The pass reads th
 replacement of a macro is put in front of the rest and read again, definitions hold until their group
 ends, a condition that is known drops the branch not taken. Scopes, definitions inside arguments and
 bodies, and macros that open or close environments then work without rules of their own. Only what sets the
-form of a number (``\\thetable``) stays in the text, as one private character (``Store``), for the passes; another
-one stands where its group ends (:attr:`Definition.ended`).
+form of a number (``\\thetable``) stays in the text, as one private character (``Store``), for the passes; two others
+stand where the group of an environment of the author's own begins and ends, for nothing else shows it any more.
 
 Not TeX, on purpose: what cannot be expanded (missing arguments, endless macros, conditions on numbers) is
 reported and left visible. ``\def``, ``\let``, ``\global`` and names with ``@`` are not known here: the
@@ -72,11 +72,6 @@ class Definition:
     body: str = ""
     end_body: str = ""  # of an environment
     foreign: bool = False  # arguments of a kind not read here
-
-    @property
-    def ended(self) -> int:
-        """So many definitions of ``name`` end here. A ``\\providecommand`` is never kept, so it can stand for that."""
-        return int(self.body) if self.command == "providecommand" and self.body.isdecimal() else 0
 
 
 def definition_at(text: str, i: int) -> Definition | None:
@@ -154,7 +149,6 @@ class _Group:
     place: Origin = (None, None)
     end_body: str | None = None  # of an own environment
     saved: dict[tuple[str, str], object] = field(default_factory=dict)  # what stood there before
-    kept: list[str] = field(default_factory=list)  # the names of the definitions in it that stay in the text
 
 
 @dataclass
@@ -184,7 +178,6 @@ class _Expansion:
         self.conditions: list[_Condition] = []
         # in force: "macro", "env", "switch", "type"
         self.known: dict[tuple[str, str], object] = {}
-        self.ended: list[str] = []  # the kept definitions of the groups that just ended
         self.open: list[int] = []  # characters behind each replacement that is being read
         self.budget = _MAX_INSERTED
         self.endless: dict[str, bool] = {}
@@ -271,7 +264,6 @@ class _Expansion:
             return None
         while True:
             group = self.groups.pop()
-            self.ended += group.kept
             for key, value in group.saved.items():
                 if value is None:
                     self.known.pop(key, None)
@@ -281,23 +273,10 @@ class _Expansion:
             if group.kind == kind:
                 return group
 
-    def marked(self, start: int, end: int) -> int:
-        r"""Reading goes on at ``end``, behind what ended a group at ``start``. Before that stands which forms of numbers ended with it."""
-        names, self.ended = self.ended, []
-        if not names:
-            return end
-        marks = ""
-        for name in dict.fromkeys(names):
-            text = "\\providecommand{\\" + name + "}{" + str(names.count(name)) + "}"
-            marks += self.source.store.put("ended", Source(text, [self.place(start)], self.source.store))
-        return self.put(start, start, marks) + len(marks) + end - start
-
     def define(self, d: Definition) -> str:
         """``d`` holds from here on: ``"gone"``, or ``"kept"`` when a pass or the reader needs it."""
         known = ("macro", d.name) in self.known
         if d.command == "renewcommand" and not known and _NUMBER_FORMS.fullmatch(d.name):
-            if self.groups:
-                self.groups[-1].kept.append(d.name)
             return "kept"
         if d.command != "providecommand" or not (known or d.name in self.defined):
             self.set("env" if d.command in _ENVIRONMENTS else "macro", d.name, d)
@@ -334,11 +313,9 @@ class _Expansion:
                 self.groups.append(_Group("{", self.place(start)))
             elif found[0] == "}":
                 self.leave("{")
-                return self.marked(start, end)
             elif found[0] == _LEAVE:
                 self.leave("env end")
-                end = self.marked(start, end)
-                return self.drop(end - 1, end)
+                return self.put(start, end, self.source.store.mark("group", "end")) + 1
             elif found[0] == _STOP:
                 self.write(start)
                 self.text = ("{}" if grows(self.tail, "a") else "") + self.text[end:]
@@ -347,13 +324,11 @@ class _Expansion:
             elif found[0] in ("&", "\\\\", "\\tabularnewline") and self.groups and self.groups[-1].kind == "cell":
                 self.leave("cell")
                 self.groups.append(_Group("cell"))
-                return self.marked(start, end)
             return end
         if name in _GROUP_WORDS:
             brace = _GROUP_WORDS[name]
             self.groups.append(_Group("{", self.place(start))) if brace == "{" else self.leave("{")
-            i = self.put(start, _AFTER_WORD.match(self.text, end).end(), brace)  # type: ignore[union-attr]
-            return self.marked(i, i + 1)
+            return self.put(start, _AFTER_WORD.match(self.text, end).end(), brace) + 1  # type: ignore[union-attr]
         if name in DEFINERS and (d := definition_at(self.text, start)) is not None:
             if d.name in ("figurename", "tablename"):  # the captions have Orange's names
                 self.report("\\" + name + "{\\" + d.name + "}", start, "command_skipped")
@@ -455,7 +430,7 @@ class _Expansion:
             own = next((g for g in reversed(self.groups) if g.kind == name), None)
             if own is None or own.end_body is None:
                 self.leave(name)
-                return self.marked(start, end)
+                return end
             own.kind = "env end"  # the group ends behind the end part
             return self.put(start, end, self.filled(own.end_body, []) + _LEAVE)
         d = self.known.get(("env", name))
@@ -464,7 +439,7 @@ class _Expansion:
             again = re.search(r"\\begin\s*\{" + re.escape(name) + r"\}", d.body) is not None
             if arguments is not None and not again and len(self.open) < _MAX_NESTING and self.budget > 0:
                 self.groups.append(_Group(name, self.place(start), d.end_body))
-                return self.put(start, arguments[1], self.filled(d.body, arguments[0]))
+                return self.put(start, arguments[1], self.source.store.mark("group", "begin") + self.filled(d.body, arguments[0]))
             self.report(name, start)
         self.groups.append(_Group(name, self.place(start)))
         if name in _TABLES:

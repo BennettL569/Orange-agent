@@ -167,9 +167,9 @@ class Source:
 
 @dataclass
 class _Item:
-    kind: str  # "code", "url", "verbatim", "definition", "source", and marks for the passes: "ended", "xspace"
+    kind: str  # "code", "url", "verbatim", "definition", "source", and marks for the passes: "group", "counted", "xspace"
     source: Source  # as it was written
-    words: str = ""  # of inline code
+    words: str = ""  # of inline code; "begin" or "end" of a group
 
 
 @dataclass
@@ -182,20 +182,23 @@ class Store:
         self.items.append(_Item(kind, source, words))
         return chr(_FIRST_PRIVATE + len(self.items) - 1)
 
+    def mark(self, kind: str, words: str = "") -> str:
+        """A character that stands for nothing the author wrote."""
+        return self.put(kind, Source("", [(None, None)], self), words)
+
+    def item(self, char: str) -> _Item:
+        return self.items[ord(char) - _FIRST_PRIVATE]
+
     def written(self, text: str) -> str:
         """``text`` as the author wrote it (for messages and for what is shown as source)."""
 
-        def shown(found: re.Match[str]) -> str:
-            item = self.items[ord(found[0]) - _FIRST_PRIVATE]
-            return "" if item.kind == "ended" else self.written(item.source.text)
-
-        return _PRIVATE.sub(shown, text)
+        return _PRIVATE.sub(lambda found: self.written(self.item(found[0]).source.text), text)
 
     def opened(self, text: str) -> str:
         """The body ``text`` of a macro, with inline code and addresses that hold an argument as text again."""
 
         def shown(found: re.Match[str]) -> str:
-            item = self.items[ord(found[0]) - _FIRST_PRIVATE]
+            item = self.item(found[0])
             return item.source.text if item.kind in ("code", "url") and re.search("#[1-9]", item.source.text) else found[0]
 
         return _PRIVATE.sub(shown, text)
@@ -205,7 +208,7 @@ class Store:
         out = Source(source.text, source.lines, self)
         edits: list[Edit] = []
         for found in _PRIVATE.finditer(source.text):
-            item = self.items[ord(found[0]) - _FIRST_PRIVATE]
+            item = self.item(found[0])
             if item.kind == "code":
                 edits.append((found.start(), found.end(), _code(item.words)))
             elif item.kind == "url":  # a bare % in a table cell would end the table
@@ -308,7 +311,7 @@ def normalised(text: str, file: str | None, store: Store, *, origins: list[Origi
 def private_items(source: Source, *kinds: str) -> Iterator[tuple[int, Source]]:
     """``(offset, what it stands for)`` of the private characters of ``kinds`` in ``source``."""
     for found in _PRIVATE.finditer(source.text):
-        item = source.store.items[ord(found[0]) - _FIRST_PRIVATE]
+        item = source.store.item(found[0])
         if item.kind in kinds:
             yield found.start(), item.source
 

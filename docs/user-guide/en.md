@@ -2269,11 +2269,11 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   out is listed in the report. A macro that calls itself shows its name, and a condition on a number (`\ifnum`)
   shows both of its texts. A macro with `\ifthenelse`, or one of `\NewDocumentCommand` with a star or with an
   optional argument first (`o m`), is **left out with its text**: write such a place out, or check it in the PDF.
-- **Numbers and references.** Figures, tables, equations, theorems, sections, items, sub-figures and
-  algorithms are numbered as in LaTeX, including `\setcounter`, `\renewcommand{\thetable}{S\arabic{table}}`,
+- **Numbers and references.** Figures, tables, equations, theorems, sections, items, sub-figures,
+  algorithms and listings are numbered as in LaTeX, including `\setcounter`, `\renewcommand{\thetable}{S\arabic{table}}`,
   `\numberwithin`, `subequations`, `\tag` and the appendix. A `\renewcommand{\thetable}` inside a group or environment ends with
-  it. Counters of your own (`\newcounter`) and `secnumdepth` are not followed; the report lists them. References show that number and link to the
-  target; inside a formula there is no link. A theorem, lemma or definition that only your venue's class
+  it. Counters of your own (`\newcounter`) and `secnumdepth` count too. A reference shows the number LaTeX prints for that label, wherever the label stands, and links to the
+  target; one to a page or to a line of an algorithm shows `??`, and one to a footnote the number Word gives the note; inside a formula there is no link. A theorem, lemma or definition that only your venue's class
   defines gets Orange's title and number, with a report entry: compare them with the PDF. `\cref` uses Orange's own names (“Figure 1”), not yours from `\crefname`;
   captions also say “Figure” and “Table” when you renamed them, with a report entry.
 - **Lists.** Word counts the usual numbers (1., (a), i), also with `start` and `resume`). A label of your own
