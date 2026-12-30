@@ -35,7 +35,8 @@ PNG = base64.b64decode(
 )
 HEAD = (
     "\\section{Start}\\label{s}\n\\newcommand{\\ours}{Orange}\\newcommand{\\both}[2]{\\textbf{#1}\\quad #2}\n"
-    "\\newcommand{\\see}[1]{\\ref{#1}}\\newcommand{\\two}[2]{\\begin{tabular}{@{}c@{}}#1\\\\#2\\end{tabular}}\n\n"
+    "\\newcommand{\\net}{\\textsc{Net}\\xspace}\\newif\\ifanon\\anontrue\\newcommand{\\anon}[2]{\\ifanon #1\\else #2\\fi}\n"
+    "\\newcommand{\\pair}[2]{#1 & #2}\\newcolumntype{R}{>{\\small}r}\\newcommand{\\see}[1]{\\ref{#1}}\\newcommand{\\two}[2]{\\begin{tabular}{@{}c@{}}#1\\\\#2\\end{tabular}}\n\n"
 )
 LOSSES = {"text_missing", "command_skipped", "macro_not_expanded", "math_as_tex", "figure_missing", "reference_unresolved"}
 
@@ -67,7 +68,8 @@ class Writer:
             (a, a), (a, a), (a, a), (f"\\textbf{{{a}}}", a), (f"{{\\bf {a}}}", a), (f"\\verb|%{a}|", f"%{a}"),
             (f"\\lstinline|{a} % {b}|", f"{a} % {b}"), (f"$x_{{\\mathrm{{{'k' if self.zh else a}}}}}$", "x" + ("k" if self.zh else a)),
             ("\\ours{}", "Orange"), (f"\\both{{{a}}}{{{b}}}", f"{a} {b}"), ("\\see{s}", "1"), (f"\\mbox{{{a}}}", a),
-            (f"{a}\\label{{l{len(self.used)}}}", a), ("50\\%", "50%"),
+            (f"{a}\\label{{l{len(self.used)}}}", a), ("50\\%", "50%"), (f"\\net {a}", f"Net {a}"), (f"\\anon{{{a}}}{{{b}}}", a), (f"{{\\small%\n{a}}}", a),
+            (f"{{\\ttfamily {self.number()[:2]}7}}", None), (f"9\\;[{a}]", f"9 [{a}]"), (f"\\textcolor{{red}}{{{a}}}", a),
         ]  # fmt: skip
         if not cell:
             c, d = self.word(), self.word()
@@ -76,6 +78,7 @@ class Writer:
                 (f"{a}\\footnote{{{b}\n  % {c}\n{d}}}", a),
             ]  # fmt: skip
         found = self.r.choice(plain)
+        found = found[0], found[1] or found[0][11:14]
         if "\\footnote" in found[0]:
             self.notes.append(self.joined(b, d))
         return found
@@ -121,9 +124,10 @@ class Writer:
                 rows.append(f"{before}\\multicolumn{{4}}{{l}}{{{tex}}}{after}")
                 grid.append([shown])
                 continue
-            rows.append(f"{before}{tex} & {styled} {joint} {small} & {last}{after}")
+            middle = f"{styled} {joint} {small}" if r.random() < 0.8 else f"\\pair{{{styled}}}{{{small}}}"
+            rows.append(f"{before}{tex} & {middle} & {last}{after}")
             grid.append([shown, value + shown_joint + small + end, last])
-        return f"\\begin{{tabular}}{{l{spec}c}}\n\\toprule\n{''.join(rows)}\\bottomrule\n\\end{{tabular}}", grid
+        return f"\\begin{{tabular}}{{l{spec}{r.choice(['c', 'R', '*{1}{R}'])}}}\n\\toprule\n{''.join(rows)}\\bottomrule\n\\end{{tabular}}", grid
 
     def caption(self, kind: str) -> tuple[str, str]:
         self.floats[kind] += 1
@@ -136,10 +140,14 @@ def paper(seed: int) -> tuple[Writer, str, list[str], list[list[list[str]]]]:
     w = Writer(seed)
     body, paragraphs, grids = [HEAD], [], []
     for _ in range(5):
-        kind = w.r.choice(["text", "text", "list", "table", "table", "figure", "sub"])
+        kind = w.r.choice(["text", "text", "box", "list", "table", "table", "figure", "sub"])
         if kind == "text":
             tex, shown = w.text(w.r.randint(3, 8))
             paragraphs.append(shown)
+        elif kind == "box":
+            tex, shown = w.text(3)
+            tex = f"\\begin{{minipage}}{{0.8\\linewidth}}\n{{\\bfseries {w.word()}}} {tex}\n\\end{{minipage}}"
+            paragraphs.append(re.search(r"bfseries (\w+)", tex)[1] + " " + shown)
         elif kind == "list":
             items = [w.text(3) for _ in range(3)]
             tex = f"\\begin{{itemize}}{w.r.choice(['', '[leftmargin=*]'])}\n" + "\n".join(f"\\item {x}" for x, _ in items) + "\n\\end{itemize}"

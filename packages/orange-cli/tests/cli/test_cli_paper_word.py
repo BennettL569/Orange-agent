@@ -81,6 +81,13 @@ def test_export_word(server: FakeServer, ws: Path, lang: str) -> None:
     assert "papers/W0001/sections/main.tex:7" in result.output
 
 
+def test_export_word_names_the_file_with_the_full_list(server: FakeServer) -> None:
+    server.json("POST", server.wpath("/papers/W0001/word"), {**RESULT, "warnings": RESULT["warnings"][:1] * 16})
+    assert "papers/W0001/export/word-report.json" in run_cli(["paper", "export-word", "W0001"]).output
+    server.json("POST", server.wpath("/papers/W0001/word"), RESULT)
+    assert "word-report.json" not in run_cli(["paper", "export-word", "W0001"]).output
+
+
 def test_export_word_json_and_failure(server: FakeServer) -> None:
     server.json("POST", server.wpath("/papers/W0001/word"), RESULT)
     result = run_cli(["paper", "export-word", "W0001", "--csl", "chicago-author-date", "--json"])

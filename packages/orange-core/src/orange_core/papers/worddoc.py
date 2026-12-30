@@ -28,7 +28,8 @@ MAX_REFERENCE_PACKED = 20 * 1024 * 1024
 MAX_REFERENCE_UNPACKED = 100 * 1024 * 1024
 _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
-_TOKEN = re.compile(r"[A-Za-z]+|\d+(?:\.\d+)*|[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")
+# Latin, Chinese and Japanese (each character), Greek, Cyrillic and Korean
+_TOKEN = re.compile(r"[A-Za-z]+|\d+(?:\.\d+)*|[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]|[\u0370-\u052f\u1100-\u11ff\uac00-\ud7af]+")
 _DOCTYPE = re.compile(br"<!\s*DOCTYPE", re.IGNORECASE)
 _PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture"
 _RELATIONSHIP = re.compile(r"<(?:\w+:)?Relationship\b[^>]*?(?:/>|>\s*</(?:\w+:)?Relationship>)")
@@ -344,7 +345,8 @@ _ENVIRONMENTS = {
     "tabular": "om", "tabular*": "mom", "tabularx": "mom", "longtable": "om", "array": "om", "minipage": "ooom",
     "subfigure": "ooom", "subfigure*": "ooom",
 }  # fmt: skip
-_HEADINGS = dict.fromkeys(("section", "subsection", "subsubsection", "paragraph", "subparagraph"), "*om")
+# their text stands in a paragraph of its own
+_APART = dict.fromkeys(("section", "subsection", "subsubsection", "paragraph", "subparagraph", "caption", "footnote"), "*om")
 
 
 def _join_words(raw: str) -> str:
@@ -388,12 +390,12 @@ def _segments(tex: str) -> list[list[_Token]]:
         definition = definition_at(raw, offset)
         if definition is not None:
             _mask(text, offset, definition.end)
-    headings = [call.end - 1 for call in calls(raw, _HEADINGS)]  # their closing brace ends a word
+    apart = [call.end - 1 for call in calls(raw, _APART)]  # their closing brace ends a word
     raw = re.sub(r"\\\\(?:\[[^\]]*\])?|\\(?:[A-Za-z]+\*?[ \t]*|/)", lambda m: "|" * len(m[0]), "".join(text))
     # ``{\bfseries bold}ly``: braces between two letters do not end the word; ``}{`` ends it only between two arguments of one command
     text, opened, argument = list(raw), [], False
-    for at in headings:
-        text[at] = "&"
+    for at in apart:
+        text[at] = "]"
     for i, ch in enumerate(raw):
         if ch == "{":
             before = raw[i - 1 : i]
@@ -452,12 +454,13 @@ def _is_there(passage: list[_Token], text: str) -> bool:
     return re.search(edge(first[0], first[2], "?<!") + words + edge(last[0], last[3], "?!"), text) is not None
 
 
-def missing_passages(source: WordSource, paragraphs: Iterable[str]) -> list[tuple[int, str]]:
-    """Source token passages absent from every DOCX paragraph, as ``(flat_line, text)`` pairs."""
+def missing_passages(source: WordSource, paragraphs: Iterable[str], skipped: Iterable[tuple[int, str]] = ()) -> list[tuple[int, str]]:
+    """Source token passages absent from every DOCX paragraph, as ``(flat_line, text)`` pairs. ``skipped``: the
+    commands pandoc named as skipped, with their line; what stands in them is known to be missing."""
     paragraphs = list(paragraphs)
     grams = _doc_ngrams(paragraphs)
     text = unicodedata.normalize("NFKC", _fold("\n".join(paragraphs))).casefold()
-    tex = source.tex
+    tex = _without(unicodedata.normalize("NFC", source.tex), skipped)
     missing: list[tuple[int, str]] = []
     for segment in _segments(tex):
         if not segment:
@@ -480,6 +483,18 @@ def missing_passages(source: WordSource, paragraphs: Iterable[str]) -> list[tupl
         groups.append((start, previous))
         for first, last in groups:
             line = tex.count("\n", 0, segment[first][1])
-            text = " ".join(words[first : last + n])
-            missing.append((line, text))
+            missing.append((line, " ".join(words[first : last + n])))
     return missing
+
+
+def _without(tex: str, skipped: Iterable[tuple[int, str]]) -> str:
+    """``tex`` with ``|`` in place of the ``skipped`` commands, as far as they are found where they are said to stand."""
+    lines = [0, *(m.end() for m in re.finditer("\n", tex))]
+    text = list(tex)
+    for line, words in skipped:
+        words = unicodedata.normalize("NFC", words)
+        if words.strip() and 0 < line <= len(lines):
+            at = tex.find(words, lines[line - 1])
+            if 0 <= at < (lines[line] if line < len(lines) else len(tex) + 1):
+                _mask(text, at, at + len(words))
+    return "".join(text)

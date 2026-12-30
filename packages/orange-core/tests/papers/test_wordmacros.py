@@ -22,8 +22,27 @@ def expanded(text: str) -> tuple[str, list[int | None], list[str]]:
 @pytest.mark.parametrize(
     ("text", "result"),
     [
-        # what pandoc can expand stays; what hides structure does not
-        ("\\newcommand{\\R}{\\mathbb{R}}$\\R$", "\\newcommand{\\R}{\\mathbb{R}}$\\R$"),
+        # every macro, also those pandoc could expand
+        ("\\newcommand{\\R}{\\mathbb{R}}$\\R$", "$\\mathbb{R}$"),
+        ("\\DeclareMathOperator*{\\am}{arg\\,max}$\\am_x$", "$\\operatorname*{arg\\,max}_x$"),
+        ("\\newcommand{\\massfraction}{0.42}It is \\massfraction.", "It is 0.42."),
+        ("\\newcommand{\\res}[2]{#1 & #2}\\begin{tabular}{cc}\\res{1}{2}\\end{tabular}", "\\begin{tabular}{cc}1 & 2\\end{tabular}"),
+        ("\\newcommand{\\note}[1]{}a \\note{private} b", "a  b"),
+        ("\\newcommand{\\once}{first\\renewcommand{\\once}{later}}\\once, \\once", "first, later"),
+        # a condition in a macro is decided where the macro is used
+        ("\\newif\\ifan\\antrue\\newcommand{\\an}[2]{\\ifan #1\\else #2\\fi}\\an{link}{author}", "link"),
+        ("\\newif\\ifd\\dfalse\\newcommand{\\dn}[1]{\\ifd (DRAFT #1)\\fi}a\\dn{private} b", "a b"),
+        ("\\newif\\ifl\\lfalse\\ifl a \\\\else & b \\\\fi c\\else short\\fi.", "short."),
+        # \\xspace, and letters outside of ASCII after a name
+        ("\\newcommand{\\o}{R\\xspace}\\o is, \\o, \\o{} \\o在", "R\\ is, R, R{} R\\ 在"),
+        ("\\newcommand{\\o}{\\textsc{R}}看\\o 在大", "看\\textsc{R}在大"),
+        ("\\newcommand{\\k}{\\bf}\\k évaluation", "\\bf évaluation"),
+        ("\\newcommand{\\z}{在大\n  多数 a\n b}\\z", "在大多数 a b"),
+        # an own column type in a repeated one, a macro in the text of a column
+        ("\\newcolumntype{C}{>{\\$}r}\\begin{tabular}{l*{2}{C}}\\end{tabular}", "\\begin{tabular}{l*{2}{>{\\$}r}}\\end{tabular}"),
+        ("\\newcommand{\\u}{ kg}\\begin{tabular}{r<{\\u}}\\end{tabular}", "\\begin{tabular}{r<{ kg}}\\end{tabular}"),
+        # inline code in the text is protected whatever stands in it
+        ("\\verb|Issue #1 is 100% fixed| b", "\\texttt{Issue\\ \\#1\\ is\\ 100\\%\\ fixed} b"),
         ("\\newcommand{\\see}[1]{\\ref{#1}}\\newcommand{\\both}[2]{\\see{#1}--\\see{#2}}\\both{a}{b}", "\\ref{a}--\\ref{b}"),
         ("\\newcommand{\\n}[2][d]{(#1,#2)\\ref{x}}\\n{a} \\n[b]{c} \\n x", "(d,a)\\ref{x} (b,c)\\ref{x} (d,x)\\ref{x}"),
         # what pandoc does not know: a macro defined twice, and the definitions of xparse
@@ -95,6 +114,7 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
 @pytest.mark.parametrize(
     ("text", "result", "tokens"),
     [
+        ("\\ifdefined\\foreignname y\\else n\\fi", "n", ["\\ifdefined\\foreignname"]),
         ("\\newcommand{\\n}[1]{\\ref{#1}}a \\n\n\nb", "a \\texttt{\\textbackslash{}n}\n\nb", ["\\n"]),
         ("\\NewDocumentCommand{\\j}{s m}{\\ref{#2}}\\j{b}.", "\\NewDocumentCommand{\\j}{s m}{\\ref{#2}}\\j{b}.", ["\\j"]),
         ("\\newcommand{\\x}{\\label{a}\\x\\x\\x}\\x", "\\texttt{\\textbackslash{}x}", ["\\x"]),
@@ -124,3 +144,15 @@ def test_endless_and_deep_macros_end_soon() -> None:
     text, _, reported = expanded(doubled + "\\newcommand{\\o}{\\ref{a}}\\a")
     assert reported and len(text) < 2_000_000
     assert time.perf_counter() - start < 5
+
+
+def test_lines_after_a_comment_or_a_definition_keep_their_origin() -> None:
+    text, lines, _ = expanded("One.\n  % a\n  % b\n  Four \\ref{x}\n  \\newcommand{\\q}{Q}\nSix\n\nEight \\q")
+    assert text == "One.\n  Four \\ref{x}\n  Six\n\nEight Q"
+    assert lines == [1, 4, 6, 7, 8]
+
+
+def test_a_column_type_that_contains_itself_ends() -> None:
+    before = time.perf_counter()
+    expanded("\\newcolumntype{A}[1]{A{#1#1}}\\begin{tabular}{A{x}}y\\end{tabular}")
+    assert time.perf_counter() - before < 5

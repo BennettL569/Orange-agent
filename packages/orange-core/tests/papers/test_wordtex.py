@@ -310,7 +310,7 @@ def test_appendix_letters_subfigures_two_captions_and_reference_lists(tmp_path: 
     )
     result = flatten(make_prepared(tmp_path, body))
     assert (
-        "S \\hyperref[fig:a]{1(a)} \\hyperref[fig:both]{1} \\hyperref[fig:one]{2} \\hyperref[图:二]{3} "
+        "S \\hyperref[fig:a]{1a} \\hyperref[fig:both]{1} \\hyperref[fig:one]{2} \\hyperref[图:二]{3} "
         "\\hyperref[fig:one]{Figure 2}, \\hyperref[图:二]{Figure 3}, ??" in result.tex
     )
     assert "R \\hyperref[app:b]{B} \\hyperref[app:deep]{B.1}" in result.tex
@@ -353,7 +353,7 @@ def test_macros_that_hide_structure_are_expanded(tmp_path: Path) -> None:
     assert "\\hyperref[eq:z]{(1)}" in result.tex
     assert result.tex.count("Fig.~\\hyperref[fig:x]{1}") == 1
     assert "Figure~\\hyperref[fig:x]{1}" in result.tex
-    assert "\\verb|\\be|" in result.tex and "\\newcommand{\\R}" in result.tex
+    assert "\\verb|\\be| stays. $\\mathbb{R}$" in result.tex
     assert "figref" not in result.tex and "\\newcommand{\\be}" not in result.tex
     assert not result.issues
     line = next(n for n, text in enumerate(result.tex.splitlines()) if text.startswith("Then "))
@@ -443,7 +443,7 @@ def printed_body(result) -> str:
         ),
         (
             "\\begin{enumerate}\\item One.\\item[(b)] Two.\\end{enumerate}",
-            "\\begin{enumerate}\\item One.\\par {(b)} Two.\\end{enumerate}",
+            "\\begin{enumerate}\\item One.\\par\\/{(b)} Two.\\end{enumerate}",
         ),
         (
             "\\begin{itemize}\\item[] a\\item[--] b\\item[$\\bullet$] c\\item[{[1]}] d\\item[\\textbf{RQ1:}] e\\end{itemize}",

@@ -1,11 +1,11 @@
 r"""The macros of a paper, expanded the way TeX does it: one pass from left to right.
 
-pandoc expands simple macros itself. It cannot see a table, a label or a caption that a macro hides, and
-Orange numbers and rewrites those, so macros with such *structure* are expanded here first. The pass reads
-the text like TeX: the replacement of a macro is put in front of the rest and read again, definitions
-hold until their group ends, a condition that is known drops the branch not taken. Scopes, definitions
-inside arguments and bodies, and macros that open or close environments then work without rules of their
-own. The definitions that pandoc can use stay in the text as one private character each (``Store``).
+No macro is left to pandoc: a macro can hide a table, a label, a condition or a formula that the passes have
+to see, and which one does cannot be told from its body alone. The pass reads the text like TeX: the
+replacement of a macro is put in front of the rest and read again, definitions hold until their group
+ends, a condition that is known drops the branch not taken. Scopes, definitions inside arguments and
+bodies, and macros that open or close environments then work without rules of their own. Only what sets the
+form of a number (``\\thetable``) stays in the text, as one private character (``Store``), for the passes.
 
 Not TeX, on purpose: what cannot be expanded (missing arguments, endless macros, conditions on numbers) is
 reported and left visible. ``\def``, ``\let``, ``\global`` and names with ``@`` are not known here: the
@@ -20,25 +20,19 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from orange_core.papers.texscan import read_group, skip_space
-from orange_core.papers.wordscan import Origin, Source, grows, read_arguments
+from orange_core.papers.wordscan import Argument, Origin, Source, grows, read_arguments
 
 __all__ = ["DEFINERS", "Definition", "definition_at", "expand"]
 
 _ENVIRONMENTS = frozenset({"newenvironment", "renewenvironment"})
 _XPARSE = frozenset({"NewDocumentCommand", "RenewDocumentCommand", "ProvideDocumentCommand", "DeclareDocumentCommand"})
-_KEPT = frozenset({"DeclareMathOperator"})
-DEFINERS = frozenset({"newcommand", "renewcommand", "providecommand", "DeclareRobustCommand"}) | _ENVIRONMENTS | _XPARSE | _KEPT
-# what LaTeX itself reads: no macros of the text. The passes look at some of them, the others set the page
-_PARAMETERS = re.compile(
-    r"the(?:figure|table|equation|(?:sub){0,2}section|enumi{1,3}v?)|label(?:enum|item)i{1,3}v?|arraystretch|baselinestretch|"
-    r"(?:dbl)?(?:top|text|bottom|float(?:page)?)fraction"
+DEFINERS = frozenset({"newcommand", "renewcommand", "providecommand", "DeclareRobustCommand", "DeclareMathOperator"}) | _ENVIRONMENTS | _XPARSE
+# how LaTeX prints a counter: redefined it is no macro of the text, the passes read it
+_NUMBER_FORMS = re.compile(r"the[A-Za-z]+|labelenumi{1,3}v?")
+_COMMON = frozenset(
+    "textbf textit emph texttt textrm textsc textsuperscript footnote title author maketitle documentclass par cite citep citet url href ensuremath "
+    "mathbb mathbf mathcal mathrm bm boldsymbol frac sqrt sum".split()
 )
-# \providecommand leaves what LaTeX itself defines
-_KERNEL = frozenset(
-    "ref pageref begin end label caption item section subsection subsubsection paragraph subparagraph quad qquad enspace hspace "
-    "hskip thinspace hphantom dag ddag shortstack noalign cline hline multicolumn tabularnewline".split()
-)
-_COMMON = _KERNEL | frozenset("textbf textit emph texttt textrm textsc title author maketitle documentclass includegraphics par".split())
 _CONDITIONS = frozenset(
     "if ifcat ifnum ifdim ifodd ifvmode ifhmode ifmmode ifinner ifvoid ifhbox ifvbox ifx ifeof iftrue iffalse ifcase ifdefined "
     "ifcsname iffontchar".split()
@@ -47,11 +41,14 @@ _GROUP_WORDS = {"bgroup": "{", "begingroup": "{", "egroup": "}", "endgroup": "}"
 _TABLES = frozenset({"tabular", "tabular*", "tabularx", "longtable", "longtable*", "array"})
 _LEAVE = "\U0010fffd"  # stands behind the end part of an environment: its group ends there
 _STOP = "\U0010fffc"  # between a control word that ends a body and a space of the text: that space prints
+_LINE_START = re.compile(r"(?:^|\n)[ \t]*$")
+_WIDE = "[\u2e80-\u9fff\uff00-\uff60—…]"
 _TOKEN = re.compile(r"\\([A-Za-z]+)|\\.|[{}&]|" + _LEAVE + "|" + _STOP, re.S)
 _WORD = re.compile(r"\\([A-Za-z]+)")
 _AFTER_WORD = re.compile(r"[ \t]*(?:\n(?![ \t]*\n)[ \t]*)?")  # what TeX skips after a control word
 _MAX_NESTING = 60
-_MAX_INSERTED = 400_000
+_MAX_INSERTED = 1_000_000
+_NO_XSPACE = (*"{}~.!,:;?/')-\n", _STOP, "\\/", "\\ ", "\\@", "\\footnote")
 
 
 @dataclass
@@ -73,7 +70,8 @@ def definition_at(text: str, i: int) -> Definition | None:
     if word is None or word[1] not in DEFINERS:
         return None
     command, at = word[1], skip_space(text, word.end())
-    at = skip_space(text, at + 1) if text.startswith("*", at) else at
+    star = "*" if text.startswith("*", at) else ""
+    at = skip_space(text, at + 1) if star else at
     group, bare = read_group(text, at), _WORD.match(text, at)
     if group is None and bare is None:
         return None
@@ -104,6 +102,8 @@ def definition_at(text: str, i: int) -> Definition | None:
         bodies.append(body[0])
         at = body[1]
     found.body, found.end_body, found.end = bodies[0], bodies[-1] if len(bodies) > 1 else "", at
+    if command == "DeclareMathOperator":
+        found.body = "\\operatorname" + star + "{" + found.body + "}"
     return found
 
 
@@ -120,7 +120,8 @@ def _definitions(text: str) -> list[Definition]:
 
 
 def _words(d: Definition) -> set[str]:
-    return set(_WORD.findall(d.body + " " + d.end_body))
+    """The control words of ``d``, but not those it defines itself."""
+    return {word[1] for word in _TOKEN.finditer(d.body) if word[1]} - {inner.name for inner in _definitions(d.body)}
 
 
 def _joined(pieces: list[str]) -> str:
@@ -143,14 +144,15 @@ class _Condition:
 
 
 def expand(source: Source, handled: frozenset[str], report: Callable[[str, Origin], None]) -> Source:
-    """``source`` with its structural macros expanded. ``handled``: the commands Orange rewrites itself;
-    ``report``: called with a token that could not be expanded and its place."""
+    """``source`` with its macros expanded. ``handled``: the commands Orange rewrites itself, which are known to be
+    defined; ``report``: called with a token that could not be expanded and its place."""
     return _Expansion(source, handled, report).run()
 
 
 class _Expansion:
     def __init__(self, source: Source, handled: frozenset[str], report: Callable[[str, Origin], None]) -> None:
-        self.source, self.handled = source, handled | frozenset(_GROUP_WORDS) | {"newif", "newcolumntype"}
+        self.source, self.defined = source, handled | _COMMON
+        self.own = {d.name for d in _definitions(source.text)}
         self.text = source.text
         self.at = 0  # everything before it is written
         self.original = len(source.text)  # so many characters at the end of ``text`` are the paper's own
@@ -168,28 +170,7 @@ class _Expansion:
         self.endless: dict[str, bool] = {}
         self.reported: set[tuple[Origin, str, int]] = set()
         self._report = report
-        found = _definitions(source.text)
-        self.structural = self._structural(found)
         self.switches = _CONDITIONS | set(re.findall(r"\\newif\s*\{?\s*\\(if[A-Za-z]+)", source.text))
-
-    def _structural(self, found: list[Definition]) -> set[str]:
-        """Names whose replacement has structure, directly or through another macro."""
-        # a macro with two definitions is expanded here: pandoc does not know all the groups they end with;
-        # and it knows no xparse
-        names = {d.name for d in found if d.name in self.handled or d.command in _XPARSE}
-        seen, inner = set[str](), [d for d in found if d.command not in _KEPT]
-        while inner:
-            d = inner.pop()
-            if d.command not in _ENVIRONMENTS:
-                (names if d.name in seen else seen).add(d.name)
-            inner += [*_definitions(d.body), *_definitions(d.end_body)]
-        while more := {d.name for d in found if d.name not in names and self._has_structure(d, names)}:
-            names |= more
-        return names
-
-    def _has_structure(self, d: Definition, names: set[str]) -> bool:
-        words = _words(d)
-        return bool(words & (self.handled | names)) or "\\[" in d.body or "$$" in d.body or any(map(_PARAMETERS.fullmatch, words))
 
     # ---- the text
 
@@ -206,7 +187,7 @@ class _Expansion:
             return
         if grows(self.tail, piece):
             piece = " " + piece
-        if not self.tail or self.tail[-1] == "\n":
+        if _LINE_START.search(self.tail):
             self.lines[-1] = self.place(self.at)
         shift = end - len(piece)
         self.lines.extend(self.place(shift + m.end()) for m in re.finditer("\n", piece))
@@ -217,7 +198,7 @@ class _Expansion:
     def drop(self, start: int, end: int) -> int:
         """``text[start:end]`` prints nothing; a line it leaves empty goes with it."""
         self.write(start)
-        if re.search(r"(?:^|\n)[ \t]*$", self.tail) and (blank := re.compile(r"[ \t]*\n").match(self.text, end)) is not None:
+        if _LINE_START.search(self.tail) and (blank := re.compile(r"[ \t]*\n").match(self.text, end)) is not None:
             end = blank.end()
         self.at = end
         return end
@@ -276,18 +257,13 @@ class _Expansion:
                 return group
 
     def define(self, d: Definition) -> str:
-        """``d`` holds from here on: ``"gone"``, or ``"kept"`` when pandoc or a pass needs it."""
-        if d.command in _KEPT or _PARAMETERS.fullmatch(d.name):
+        """``d`` holds from here on: ``"gone"``, or ``"kept"`` when a pass or the reader needs it."""
+        known = ("macro", d.name) in self.known
+        if d.command == "renewcommand" and not known and _NUMBER_FORMS.fullmatch(d.name):
             return "kept"
-        if d.command in _ENVIRONMENTS:
-            self.set("env", d.name, d)
-            return "gone"
-        if d.command == "providecommand" and (("macro", d.name) in self.known or d.name in _KERNEL):
-            return "gone"
-        if self._has_structure(d, self.structural):
-            self.structural.add(d.name)
-        self.set("macro", d.name, d)
-        return "gone" if d.name in self.structural and not d.foreign else "kept"
+        if d.command != "providecommand" or not (known or d.name in self.defined):
+            self.set("env" if d.command in _ENVIRONMENTS else "macro", d.name, d)
+        return "kept" if d.foreign else "gone"
 
     def is_endless(self, name: str) -> bool:
         if name not in self.endless:
@@ -341,7 +317,8 @@ class _Expansion:
             if self.define(d) == "gone":
                 return self.drop(start, d.end)
             lines = [self.place(start)] * (self.text.count("\n", start, d.end) + 1)
-            kept = self.source.store.put("definition", Source(self.text[start : d.end], lines, self.source.store))
+            text = self.text[start : d.end]
+            kept = self.source.store.put("definition", Source(text if d.foreign else self.plain(text), lines, self.source.store))
             return self.put(start, d.end, kept) + 1
         if name == "newcolumntype":
             return self.column_type(start, end)
@@ -350,11 +327,14 @@ class _Expansion:
         if name in ("begin", "end"):
             return self.environment(start, end, name)
         if name == "multicolumn" and (arguments := read_arguments(self.text, end, "mm")) is not None:
-            return self.column_spec(end, arguments[0][1])
+            return self.column_spec(arguments[0][1])
         if name == "includegraphics":
             return self.picture_options(end)
         d = self.known.get(("macro", name))
-        if not isinstance(d, Definition) or d.name not in self.structural:
+        if name == "xspace" and d is None:
+            follows = _AFTER_WORD.match(self.text, end).end()  # type: ignore[union-attr]
+            return self.put(start, follows, "" if self.text.startswith(_NO_XSPACE, follows) else "\\ ")
+        if not isinstance(d, Definition):
             return end
         if d.foreign:
             self.report("\\" + name, start)
@@ -367,10 +347,13 @@ class _Expansion:
         return self.put(start, arguments[1], self.filled(d.body, arguments[0]))
 
     def arguments(self, d: Definition, i: int) -> tuple[list[str], int] | None:
-        """The arguments at ``i`` and their end; without any, the space TeX skips after the name."""
+        """The arguments at ``i`` and their end; TeX skips the space after the name of a macro."""
         out: list[str] = []
+        if d.command not in _ENVIRONMENTS:
+            i = _AFTER_WORD.match(self.text, i).end()  # type: ignore[union-attr]
         if d.args and d.default is not None:
-            given = read_group(self.text, skip_space(self.text, i), "[")
+            at = skip_space(self.text, i)
+            given = None if self.text.count("\n", i, at) > 1 else read_group(self.text, at, "[")
             out.append(d.default if given is None else given[0])
             i = i if given is None else given[1]
         while len(out) < d.args:
@@ -382,11 +365,11 @@ class _Expansion:
                 return None
             out.append(token[0] if group is None else group[0])  # type: ignore[index]
             i = token.end() if group is None else group[1]  # type: ignore[union-attr]
-        return out, i if d.args or d.command in _ENVIRONMENTS else _AFTER_WORD.match(self.text, i).end()  # type: ignore[union-attr]
+        return out, i
 
-    @staticmethod
-    def filled(body: str, args: list[str]) -> str:
-        body = re.sub(r"\n[ \t]*\n\s*", r"\\par ", body).replace("\n", " ")
+    def filled(self, body: str, args: list[str]) -> str:
+        body = re.sub(rf"(?<={_WIDE})\n[ \t]*(?={_WIDE})", "", self.source.store.opened(body))
+        body = re.sub(r"\n[ \t]*", " ", re.sub(r"\n[ \t]*\n\s*", r"\\par ", body))
         pieces = re.split(r"(##|#[1-9])", body)
         for n in range(1, len(pieces), 2):
             number = pieces[n][1:]
@@ -418,9 +401,9 @@ class _Expansion:
         self.groups.append(_Group(name))
         if name in _TABLES:
             spec = read_arguments(self.text, end, "mom" if name in ("tabular*", "tabularx") else "om")
-            if spec is not None:
-                end = self.column_spec(end, spec[0][-1])
             self.groups.append(_Group("cell"))
+            if spec is not None:
+                return self.column_spec(spec[0][-1])  # type: ignore[arg-type]
         return end
 
     # ---- column types and pictures
@@ -434,15 +417,17 @@ class _Expansion:
         self.set("type", letter.text.strip(), (args, spec.text))  # type: ignore[union-attr]
         return self.drop(start, found[1])
 
-    def column_spec(self, end: int, spec) -> int:
-        """Put the own column types into the specification ``spec``, an argument behind ``end``."""
-        text, i, left = spec.text, 0, 200
+    def column_spec(self, spec: Argument) -> int:
+        """Put the own column types into the specification ``spec``; reading goes on in it, for its texts have macros too."""
+        text, i, left = self.plain(spec.text), 0, 200
         while i < len(text):
             own = self.known.get(("type", text[i]))
-            if text[i] == "{":
+            if text[i] == "*" and (count := read_group(text, skip_space(text, i + 1))) is not None:
+                i = skip_space(text, count[1]) + 1  # what is repeated is a specification again
+            elif text[i] == "{":
                 group = read_group(text, i)
                 i = len(text) if group is None else group[1]
-            elif own is not None and left > 0:
+            elif own is not None and left > 0 and len(text) < 20_000:
                 args, body = own  # type: ignore[misc]
                 given, after = [], i + 1
                 for _ in range(args):
@@ -453,23 +438,25 @@ class _Expansion:
                 text, left = text[:i] + self.filled(body, given) + text[after:], left - 1
             else:
                 i += 1
-        if text == spec.text:
-            return spec.end
-        return self.put(spec.start, spec.end, "{" + text + "}") + len(text) + 2
+        return spec.start if text == spec.text else self.put(spec.start, spec.end, "{" + text + "}")
 
     def picture_options(self, end: int) -> int:
         r"""``width=\plotwidth``: pandoc reads no macro there."""
         for option in (read_arguments(self.text, end, "*oo") or ([], end))[0][1:]:
-            text = "" if option is None else option.text
-            for _ in range(3):
-                text = _WORD.sub(self._plain, text)
-            if option is not None and text != option.text:
+            if option is not None and (text := self.plain(option.text)) != option.text:
                 return self.put(option.start, option.end, "[" + text + "]") + len(text) + 2
         return end
 
-    def _plain(self, word: re.Match[str]) -> str:
-        d = self.known.get(("macro", word[1]))
-        return d.body if isinstance(d, Definition) and not d.args else word[0]
+    def plain(self, text: str) -> str:
+        """``text`` with its macros without arguments."""
+
+        def body(word: re.Match[str]) -> str:
+            d = self.known.get(("macro", word[1]))
+            return d.body if isinstance(d, Definition) and not d.args and not d.foreign else word[0]
+
+        for _ in range(3):
+            text = _TOKEN.sub(body, text)
+        return text
 
     # ---- conditions
 
@@ -520,7 +507,10 @@ class _Expansion:
             return self.known[("switch", name)][0], end  # type: ignore[index]
         words = re.compile(r"\s*\\([A-Za-z]+)(?:\s*\\([A-Za-z]+))?").match(self.text, end)
         if words is not None and name == "ifdefined":
-            return ("macro", words[1]) in self.known or words[1] in self.handled | _COMMON, words.end(1)
+            known = ("macro", words[1]) in self.known or words[1] in self.defined
+            if not known and words[1] not in self.own:  # nobody's name, or one of LaTeX or a package that is not known here
+                self.report("\\ifdefined\\" + words[1], end)
+            return known, words.end(1)
         if words is not None and name == "ifx" and words[2]:
             one, two = (self.known.get(("macro", words[n])) for n in (1, 2))
             if isinstance(one, Definition) and isinstance(two, Definition):
@@ -530,7 +520,7 @@ class _Expansion:
     def branch_end(self, i: int, *, stop_at_else: bool) -> tuple[str, int, int] | None:
         r"""``(word, start, end)`` of the ``\fi`` (or ``\else``) of the condition whose branch starts at ``i``."""
         depth = 0
-        while (word := _WORD.search(self.text, i)) is not None:
+        while (word := _TOKEN.search(self.text, i)) is not None:
             i = word.end()
             if word[1] == "newif":
                 i = (re.compile(r"\s*\{?\s*\\if[A-Za-z]+").match(self.text, i) or word).end()

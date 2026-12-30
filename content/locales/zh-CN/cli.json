@@ -1032,6 +1032,7 @@
   "cli.paper.word.ok": "已生成 {path}（{bytes} 字节）。",
   "cli.paper.word.failed": "Word 导出在这一步停止：{stage}。",
   "cli.paper.word.style": "样式：{csl}；图：{figures}；表：{tables}；公式：{equations}。",
+  "cli.paper.word.report": "完整列表见 {path}",
   "cli.paper.word.one_way": "LaTeX 仍是唯一来源。在 Word 中所做的编辑不会传回 Orange。",
   "cli.paper.template_issue": "模板：{text}",
   "cli.paper.gates.title": "{id} 还不能标为可投稿：",

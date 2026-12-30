@@ -60,6 +60,7 @@ __all__ = [
 MIN_PANDOC = (3, 1)
 MIN_PANDOC_TEXT = "3.1"
 _MAX_CSL_BYTES = 1024 * 1024
+_TOKEN_LENGTH = 200  # of a skipped command in the report
 _FILTER = Path(__file__).with_name("word_filter.lua")
 _CSL_NS = "http://purl.org/net/xbiblio/csl"
 _BUNDLED_CSL = frozenset({"gb7714-2015-numeric", "gb7714-2015-author-date"})
@@ -451,13 +452,22 @@ def read_log(text: str, source: WordSource | None = None) -> tuple[list[BuildIss
         if kind == "CouldNotConvertTeXMath":
             issues.append(BuildIssue(**base, code="math_as_tex", detail=str(contents or "")[:120]))
         elif kind == "SkippedContent":
-            issues.append(BuildIssue(**base, code="command_skipped", token=str(contents or "")[:200]))
+            issues.append(BuildIssue(**base, code="command_skipped", token=str(contents or "")[:_TOKEN_LENGTH]))
         elif kind == "CouldNotFetchResource":
             issues.append(BuildIssue(**base, code="figure_not_converted", token=str(item.get("path") or contents or "")[:300], detail=str(item.get("message") or "")[:300]))
         elif kind:
             message = str(item.get("pretty") or item.get("message") or contents or kind)[:500]
             issues.append(BuildIssue(**base, code="pandoc_message", message=message))
     return issues, layout
+
+
+def _named_in_log(text: str) -> list[tuple[int, str]]:
+    """The skipped commands of pandoc's log as far as the report shows them: ``(line, what was skipped)``."""
+    try:
+        items = [item for item in json.loads(text or "[]") if isinstance(item, dict) and item.get("type") == "SkippedContent"]
+    except (TypeError, ValueError):
+        return []
+    return [(item["line"], str(item.get("contents") or "")[:_TOKEN_LENGTH]) for item in items if isinstance(item.get("line"), int)]
 
 
 def _kill_process(process: subprocess.Popen[bytes]) -> None:
@@ -486,7 +496,7 @@ def run_pandoc(
     language: str,
 ) -> PandocRun:
     """Run one sandboxed pandoc process in an already prepared private folder."""
-    argv = [info.path, "--sandbox", "-f", "latex", "-t", "docx"]
+    argv = [info.path, "--sandbox", "-f", "latex-auto_identifiers", "-t", "docx"]
     if cited:
         argv.append("--citeproc")
     argv += ["-L", "word.lua", "--number-sections"]
@@ -633,7 +643,7 @@ def export(
             name = next((n for n in (f"{figure.file}.png", f"{figure.file}.jpg") if "{" + n + "}" in source.tex), None)
             if name is not None and name not in pictures:
                 result.warnings.append(_figure_issue(figure, "figure_missing", None))
-        missing = missing_passages(source, paragraphs)
+        missing = missing_passages(source, paragraphs, _named_in_log(log_text))
         for flat_line, passage in missing[:50]:
             file, line = source.line_map[flat_line] if flat_line < len(source.line_map) else (None, None)
             result.warnings.append(BuildIssue(severity="warning", stage="word", code="text_missing", file=file, line=line, detail=passage[:120]))
@@ -646,4 +656,5 @@ def export(
         result.bytes = len(data)
         return result, data
     finally:
+        result.warnings.sort(key=lambda issue: issue.stage != "word")  # lists of warnings are cut: what Word lost comes first
         shutil.rmtree(folder, ignore_errors=True)

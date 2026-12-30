@@ -2226,22 +2226,23 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
 - **Numbers and references.** Figures, tables, equations, theorems, sections, items, sub-figures and
   algorithms are numbered as in LaTeX, including `\setcounter`, `\renewcommand{\thetable}{S\arabic{table}}`,
   `\numberwithin`, `subequations`, `\tag` and the appendix. References show that number and link to the
-  target; inside a formula there is no link. `\setcounter` for a section has no effect and is reported.
-  `\cref` uses Orange's own names (“Figure 1”), not yours from `\crefname`.
+  target; inside a formula there is no link. A theorem, lemma or definition that only your venue's class
+  defines gets Orange's title and number, with a report entry: compare them with the PDF. `\cref` uses Orange's own names (“Figure 1”), not yours from `\crefname`.
 - **Lists.** Word counts the usual numbers (1., (a), i), also with `start` and `resume`). A label of your own
   (RQ1, “Step 1:”, 一、) is written at the start of the item, behind a bullet.
 - **Tables.** Line breaks in cells (`\makecell`, `\shortstack`, `\parbox`, `minipage`, a nested one-column
   table), merged cells, table notes and text in the column format are kept; `r@{.}l` becomes one column with
   `3.14`. A nested table with more columns becomes text, with a report entry. A `longtable` shows its first
   head and last foot once; a note that stands only in a repeated foot is reported. Row and cell colours are
-  lost, with one entry per table; text colours are lost without one.
+  lost, with one entry per table; the colours of `\textcolor` are lost, with one entry for the paper.
 - **Layout.** Side-by-side `minipage`s come one below the other; a float with several captions becomes
   several; `\intertext` divides its formula in two. Font sizes and spacing follow the Word template.
   A picture size Word cannot take (a `\newlength`, a computed length, a share of the page height), cropping
   and rotation are reported.
 - **Inline code** keeps its text as it is. Shorthands from `\lstMakeShortInline` or `\MakeShortVerb` are not
   recognized.
-- **Read the report.** Whatever Word shows differently or not at all is listed with file and line: a
+- **Read the report.** What Word lost or shows differently comes first, before the warnings of the paper
+  checks; the command prints 15 entries and names the file with all of them. Whatever Word shows differently or not at all is listed with file and line: a
   figure that could not be converted or did not arrive in the file, a formula or an algorithm shown as LaTeX source, a command pandoc
   skipped, a reference shown as `??`, or a passage not found in the Word file. The report is also in
   `export/word-report.json`.

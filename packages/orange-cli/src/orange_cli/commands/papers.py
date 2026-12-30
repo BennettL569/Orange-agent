@@ -624,6 +624,9 @@ def paper_export_word(
         )
         _print_issues(state, errors, "red")
         _print_issues(state, warnings, "yellow", limit=15)
+        if len(warnings) > 15 and result.get("file"):
+            report = str(result["file"]).rpartition("/")[0] + "/word-report.json"
+            state.text(msg("cli.paper.word.report", path=render.s(report)), style="dim")
         state.text(msg("cli.paper.word.one_way"), style="dim")
 
     state.result(result, show)

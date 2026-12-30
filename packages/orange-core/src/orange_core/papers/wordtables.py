@@ -53,8 +53,8 @@ _RULES = {"hline": "", "toprule": "o", "midrule": "o", "bottomrule": "o", "Xhlin
 _COLOURS = {"rowcolor": "omoo", "columncolor": "omoo", "cellcolor": "om", "rowcolors": "*ommm"}
 _PARTS = {"endfirsthead": "", "endhead": "", "endfoot": "", "endlastfoot": ""}
 _SPANS = {"multicolumn": "amm", "multirow": "oaoaom"}
-#: what a macro may hide and this module looks at
-TABLE_COMMANDS = frozenset().union(_STACKED, _SPLIT_HEADS, _LAYOUT, _RULES, _COLOURS, _PARTS, _SPANS, {"tnote", "tabularnewline"})
+#: what this module looks at
+TABLE_COMMANDS = frozenset().union(_STACKED, _SPLIT_HEADS, _LAYOUT, _RULES, _COLOURS, _PARTS, _SPANS, {"tabularnewline"})
 
 _NOALIGN = re.compile(
     r"(?:\s|\\(?:(?:small|med|big)(?:skip|break)(?![A-Za-z])|(?:nobreak|allowbreak|break|relax)(?![A-Za-z])|"
@@ -228,6 +228,11 @@ class _Cell:
     span: int = 1
     command: str = ""  # multicolumn or multirow
     args: list[Argument] | None = None
+    rows: Argument | None = None  # the number of the ``\\multirow`` that is the whole cell, or all of its ``\\multicolumn``
+
+    @property
+    def empty(self) -> bool:
+        return self.start == self.end or (self.args is not None and not self.args[-1].text.strip())
 
 
 class _Table:
@@ -265,13 +270,11 @@ class _Table:
     def stacked(self) -> list[Edit]:
         text, edits = self.text, []
         math = math_mask(text)
-        for call in calls(text, _STACKED | _SPLIT_HEADS | {"tnote": "m"}):
+        for call in calls(text, _STACKED | _SPLIT_HEADS):
             if math[call.start]:
                 continue
             content, end = call.args[-1].text, call.end
-            if call.name == "tnote":
-                shown = "\\textsuperscript{" + content + "}"
-            elif call.name in _SPLIT_HEADS:
+            if call.name in _SPLIT_HEADS:
                 heads = [call.args[-2].text, content]
                 if call.name == "diagbox" and (third := read_arguments(text, end, "m")) is not None:
                     heads, end = [*heads, third[0][0].text], third[1]  # type: ignore[union-attr]
@@ -333,7 +336,7 @@ class _Table:
         text, env = self.text, self.env
         math = math_mask(text)
         edits: list[Edit] = []
-        coloured = False
+        coloured = other = False
         for call in calls(text, _LAYOUT | _RULES | _COLOURS):
             if not env.holds(call.start) or math[call.start]:
                 continue
@@ -345,7 +348,9 @@ class _Table:
                     self.issue(call.start, "command_skipped", token="\\" + call.name)
                 coloured = True
             elif call.name == "noalign" and _NOALIGN.fullmatch(call.args[0].text) is None:
-                continue
+                if not other:  # as it stands it would be a cell
+                    self.issue(call.start, "command_skipped", token=text[call.start : call.end])
+                other = True
             else:
                 new = "\\hline" if call.name == "noalign" and "\\hrule" in call.args[0].text else ""
                 self.ignored += call.name not in ("cline", "cmidrule")
@@ -375,8 +380,9 @@ class _Table:
             for a, b, stop in row:
                 whole = read_group(body, a)
                 if whole is not None and whole[1] == b and re.match(r"\s*\\(?:multirow|multicolumn)", whole[0]):
-                    edits += [(start + a, start + a + 1, ""), (start + b - 1, start + b, "")]  # the braces of an S column
-                    a, b = a + 1, b - 1
+                    first, last = skip_space(body, a + 1), a + 1 + len(whole[0].rstrip())
+                    edits += [(start + a, start + first, ""), (start + last, start + b, "")]  # the braces of an S column
+                    a, b = first, last
                 cell = _Cell(start + a, start + b, start + stop, column)
                 call = next(calls(body[a:b], _SPANS), None)
                 if call is not None and call.start == 0 and call.end == b - a:
@@ -384,6 +390,14 @@ class _Table:
                     cell.args = [None if x is None else Argument(x.start + cell.start, x.end + cell.start, x.text) for x in call.args]  # type: ignore[misc]
                     if call.name == "multicolumn" and call.args[0].text.strip().isdecimal():
                         cell.span = max(1, int(call.args[0].text))
+                inner = cell.args[-1] if cell.args else Argument(cell.start, cell.end, "")
+                for call in calls(self.text, {"multirow": _SPANS["multirow"]}, cell.start, cell.end):
+                    around = self.text[inner.start : call.start] + self.text[call.end : inner.end]
+                    if call.start == cell.start or (cell.command == "multicolumn" and not around.strip("{} \n") and not call.args[1].text.strip().startswith("-")):
+                        cell.rows = call.args[1]
+                    else:  # pandoc would drop its text, or cover the cells below
+                        edits.append((call.start, call.args[-1].start, ""))
+                        self.issue(call.start, "command_skipped", token="\\multirow")
                 column += cell.span
                 cells.append(cell)
             out.append(cells)
@@ -456,7 +470,14 @@ class _Table:
         """The one form of a merged cell pandoc reads. ``joined``: how many of its columns went into others."""
         assert cell.args is not None
         content = cell.args[-1]
+        number = cell.rows.text.strip() if cell.rows else ""
+        if number.isdecimal():  # pandoc drops the text of a cell that a longer one covers
+            below = [[c for c in row if c.column < cell.column + cell.span and cell.column < c.column + c.span] for row in rows[ri + 1 :]]
+            free = next((n for n, covered in enumerate(below) if not all(c.empty for c in covered)), len(below))
+            number = str(min(int(number), 1 + free))
         if cell.command == "multicolumn":
+            if cell.rows:
+                edits.append((cell.rows.start, cell.rows.end, "{" + number + "}"))
             own = _columns(cell.args[1].text)
             if own and content.text.strip():
                 before, after = self.column_texts(cell.start, own[0].before, own[0].after + own[0].gap)
@@ -465,13 +486,8 @@ class _Table:
             align = next((c.kind for c in own if c.kind in ("l", "c", "r")), "l")
             edits.append((cell.start, content.start, "\\multicolumn{" + str(cell.span - joined) + "}{" + align + "}"))
             return True
-        number = cell.args[1].text.strip()
         if number.startswith("-"):
             return self.move_up(rows, ri, cell, number[1:], edits)
-        if number.isdecimal():  # pandoc drops the text of a cell that a longer one covers
-            below = [next((c for c in row if c.column <= cell.column < c.column + c.span), None) for row in rows[ri + 1 :]]
-            free = next((n for n, c in enumerate(below) if c is not None and c.start < c.end), len(below))
-            number = str(min(int(number), 1 + free))
         edits.append((cell.start, content.start, "\\multirow{" + number + "}{*}"))
         return True
 

@@ -2,7 +2,8 @@ r"""The LaTeX text the Word passes work on, and the one place that changes it.
 
 :func:`normalised` reads a source file once, as TeX's eyes do. A comment goes with its line end and the
 indentation of the next line, so a line that holds only a comment leaves nothing behind (a blank line
-after it still ends the paragraph). Verbatim text, inline code and URL arguments become one private
+after it still ends the paragraph). A control word ends before a letter outside of ASCII (``\ours在``),
+which pandoc would take into its name. Verbatim text, inline code and URL arguments become one private
 character each (:class:`Store`): no pass can read, split or change them, and :meth:`Store.restored`
 puts them back at the very end. After that every ``\``, ``{``, ``$``, ``&`` in the text means what it
 says; no scanner needs to know about comments or verbatim text.
@@ -13,7 +14,6 @@ says; no scanner needs to know about comments or verbatim text.
 * a control word never grows by a letter (``\bf`` + ``words``);
 * two ``$`` never become ``$$``;
 * a ``[`` or ``*`` never becomes the option of a row end, a rule or ``\newline`` before it (``\\`` + ``[95\% CI]``);
-* a group never becomes the argument of a layout command (pandoc reads ``\centering {..}`` so);
 * a line that an edit empties goes away: it would end the paragraph.
 
 So a pass writes what it means and never pads its replacements.
@@ -22,6 +22,7 @@ So a pass writes what it means and never pads its replacements.
 from __future__ import annotations
 
 import re
+import sys
 from bisect import bisect_left
 from collections.abc import Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -46,10 +47,6 @@ _LAST_WORD = re.compile(r"\\[A-Za-z@]+$")
 _ROW_END = re.compile(r"\\(?:\\\*?(?:\[[^][]*\])?|newline|hline|(?:top|mid|bottom)rule)\s*$")
 _EMPTY_END = re.compile(r"(?:^|\n)[ \t]*$")
 _EMPTY_START = re.compile(r"[ \t]*\n")
-# pandoc takes a group after them for an argument and drops it
-_LAYOUT_WORD = re.compile(
-    r"\\(?:centering|raggedright|raggedleft|noindent|indent|(?:small|med|big)skip|newpage|clearpage|[hv]fill|protect)[ \t]*$"
-)
 _MATH_ENVS = frozenset({"equation", "align", "gather", "multline", "flalign", "alignat", "eqnarray", "math", "displaymath"})
 _MATH_MARK = re.compile(r"\$\$?|\\.", re.S)
 _SEPARATOR = re.compile(r"\\(begin|end)(?![A-Za-z])|\\\\|\\tabularnewline(?![A-Za-z])|\\.|[{}&]", re.S)
@@ -58,7 +55,7 @@ _INLINE_CODE = frozenset({"verb", "lstinline", "mintinline", "Verb"})
 _CODE_ESCAPES = {
     "\\": "\\textbackslash{}", "{": "\\{", "}": "\\}", "$": "\\$", "&": "\\&", "#": "\\#", "_": "\\_", "%": "\\%",
     "~": "\\textasciitilde{}", "^": "\\textasciicircum{}", "'": "\\textquotesingle{}",
-    "-": "-{}", "<": "<{}", ">": ">{}", '"': "\\textquotedbl{}",
+    "-": "-{}", "<": "<{}", ">": ">{}", '"': "\\textquotedbl{}", "`": "\\`{}", " ": "\\ ",
 }  # fmt: skip
 
 
@@ -76,8 +73,8 @@ def _ends_with(pattern: re.Pattern[str], left: str) -> bool:
 
 
 def grows(left: str, right: str) -> bool:
-    """Whether the control word at the end of ``left`` would take letters of ``right``."""
-    return ((right[:1].isascii() and right[:1].isalpha()) or right[:1] == "@") and _ends_with(_LAST_WORD, left[-200:])
+    """Whether the control word at the end of ``left`` would take letters of ``right``: for pandoc those of every script."""
+    return (right[:1].isalpha() or right[:1] == "@") and _ends_with(_LAST_WORD, left[-200:])
 
 
 def _between(left: str, right: str) -> str:
@@ -89,8 +86,6 @@ def _between(left: str, right: str) -> str:
     following = right.lstrip()[:1]
     if following in ("[", "*") and following and _ends_with(_ROW_END, left):
         return "{}"
-    if right[:1] == "{" and _ends_with(_LAYOUT_WORD, left):
-        return "\\/"
     return ""
 
 
@@ -130,7 +125,7 @@ class Source:
             nonlocal tail
             if not piece:
                 return
-            if not tail or tail[-1] == "\n":
+            if _EMPTY_END.search(tail):  # a line comes from where its first word does
                 lines[-1] = origins[0]
             out.append(piece)
             tail = (tail + piece)[-200:]
@@ -191,6 +186,15 @@ class Store:
         """``text`` as the author wrote it (for messages and for what is shown as source)."""
         return _PRIVATE.sub(lambda m: self.written(self.items[ord(m[0]) - _FIRST_PRIVATE].source.text), text)
 
+    def opened(self, text: str) -> str:
+        """The body ``text`` of a macro, with inline code and addresses that hold an argument as text again."""
+
+        def shown(found: re.Match[str]) -> str:
+            item = self.items[ord(found[0]) - _FIRST_PRIVATE]
+            return item.source.text if item.kind in ("code", "url") and re.search("#[1-9]", item.source.text) else found[0]
+
+        return _PRIVATE.sub(shown, text)
+
     def restored(self, source: Source) -> Source:
         """``source`` with everything put back in the form pandoc reads."""
         out = Source(source.text, source.lines, self)
@@ -232,10 +236,11 @@ def _inline_code(text: str, name: str, i: int) -> tuple[str, int] | None:
         group = read_group(text, i)
         if group is not None:
             return None if "\n" in group[0] else group
-    if i >= len(text) or text[i].isspace():
+    if i >= len(text) or text[i].isspace() or text[i] == "}":
         return None
-    close, line_end = text.find(text[i], i + 1), text.find("\n", i)
-    return None if close < 0 or 0 <= line_end < close else (text[i + 1 : close], close + 1)
+    line = text[i + 1 : text.find("\n", i) if "\n" in text[i:] else len(text)]
+    words, close, _ = line.partition(text[i])  # without its end it stops with the line, as in LaTeX
+    return words, i + 1 + len(words) + len(close)
 
 
 def normalised(text: str, file: str | None, store: Store, *, origins: list[Origin] | None = None) -> Source:
@@ -252,6 +257,8 @@ def normalised(text: str, file: str | None, store: Store, *, origins: list[Origi
     while (found := _TOKEN.search(text, i)) is not None:
         i = found.end()
         name = found[1]
+        if name and name not in _INLINE_CODE and text[i : i + 1].isalpha():
+            edits.append((i, i, " "))
         if found[0] == "%":
             line_end = text.find("\n", i)
             line_end = len(text) if line_end < 0 else line_end
@@ -262,8 +269,7 @@ def normalised(text: str, file: str | None, store: Store, *, origins: list[Origi
             comments.append((found.start(), i, ""))
         elif name in _INLINE_CODE:
             code = _inline_code(text, name, i)
-            # in the body of a macro the words may be its argument: read again after the expansion
-            if code is not None and (re.search(r"#[1-9]", code[0]) is None or origins is not None):
+            if code is not None:
                 edits.append((found.start(), code[1], store.put("code", source.part(found.start(), code[1]), code[0])))
                 i = code[1]
         elif name in URL_COMMANDS:
@@ -274,7 +280,9 @@ def normalised(text: str, file: str | None, store: Store, *, origins: list[Origi
             if url is None and name in ("url", "nolinkurl", "path") and text[at : at + 1] in tuple("|!+=/\"'"):
                 close = text.find(text[at], at + 1)
                 url = None if close < 0 else (text[at + 1 : close], close + 1)
-            if url is not None and url[0] and re.search(r"#[1-9]|^" + _PRIVATE.pattern + "$", url[0]) is None:
+            # a macro in an address without a %: read again after the expansion
+            later = r"|\\[A-Za-z]" if origins is None and url is not None and "%" not in url[0] else ""
+            if url is not None and url[0] and re.search("^" + _PRIVATE.pattern + "$" + later, url[0]) is None:
                 edits.append((at, url[1], "{" + store.put("url", source.part(at + 1, url[1] - 1)) + "}"))
                 i = url[1]
         elif name == "begin":
@@ -300,11 +308,12 @@ def private_items(source: Source, kind: str) -> Iterator[tuple[int, Source]]:
             yield found.start(), item.source
 
 
-def commands(text: str, names: Container[str]) -> Iterator[tuple[int, str]]:
-    r"""``(offset, name)`` of every control word of ``names``."""
-    for found in _COMMAND.finditer(text):
-        if found[1] in names:
-            yield found.start(), found[1]
+def commands(text: str, names: Container[str], start: int = 0, end: int = sys.maxsize) -> Iterator[tuple[int, str]]:
+    r"""``(offset, name)`` of every command of ``names``, words (``hspace``) and symbols (``;``)."""
+    for found in _COMMAND.finditer(text, start, end):
+        name = found[1] or found[0][1]
+        if name in names:
+            yield found.start(), name
 
 
 @dataclass(frozen=True)
@@ -347,9 +356,9 @@ class Call:
     end: int
 
 
-def calls(text: str, shapes: Mapping[str, str]) -> Iterator[Call]:
+def calls(text: str, shapes: Mapping[str, str], start: int = 0, end: int = sys.maxsize) -> Iterator[Call]:
     r"""The commands of ``shapes`` (name -> shape of :func:`read_arguments`) that have all their arguments."""
-    for offset, name in commands(text, shapes):
+    for offset, name in commands(text, shapes, start, end):
         found = read_arguments(text, offset + 1 + len(name), shapes[name])
         if found is not None:
             yield Call(offset, name, *found)

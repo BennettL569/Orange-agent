@@ -1032,6 +1032,7 @@
   "cli.paper.word.ok": "Wrote {path} ({bytes} bytes).",
   "cli.paper.word.failed": "The Word export stopped at: {stage}.",
   "cli.paper.word.style": "Style: {csl}; figures: {figures}; tables: {tables}; equations: {equations}.",
+  "cli.paper.word.report": "The full list is in {path}",
   "cli.paper.word.one_way": "LaTeX remains the only source. Edits made in Word do not come back into Orange.",
   "cli.paper.template_issue": "template: {text}",
   "cli.paper.gates.title": "{id} cannot be marked ready to submit yet:",

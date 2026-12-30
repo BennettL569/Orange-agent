@@ -1059,8 +1059,8 @@ source. Edits made in Word do not come back into Orange.** The export changes ne
 status nor the submittable gates, and does not touch `build/`.
 
 Pandoc is an external program the user installs (GPL; no binary, Python package or GPL-derived
-reference DOCX is bundled). Orange requires **pandoc 3.1 or newer with Lua support** and has tried
-3.1.3 and 3.9.0.2. `papers.pandoc_not_found` (424, `details.reason`: `missing`, `too_old`, `no_lua`)
+reference DOCX is bundled). Orange requires **pandoc 3.1 or newer with Lua support**; the export as it
+is described here has run with 3.9.0.2 only. `papers.pandoc_not_found` (424, `details.reason`: `missing`, `too_old`, `no_lua`)
 carries install commands for macOS, Debian/Ubuntu and Windows. `orange doctor` reports the same
 states (`pandoc`; missing is informational because the feature is optional). Orange otherwise works
 without pandoc.
@@ -1088,8 +1088,9 @@ without pandoc.
 5. `check_reference_docx` requires a ZIP with `word/document.xml` and `word/styles.xml`, at most
    20 MiB packed / 100 MiB unpacked and no macro part. `missing_passages` then compares the source's
    printed token n-grams with `document.xml` and `footnotes.xml`: dropped sentences, cells and
-   captions become `text_missing` warnings (at most 50, then `text_missing_more`). A clean document
-   has none. Two exports of unchanged sources with the same pandoc produce the same DOCX bytes.
+   captions become `text_missing` warnings (at most 50, then `text_missing_more`). Words inside a command
+   that pandoc's log already names as skipped get no second entry. The warnings of stage `word` come first
+   in the report and the event, before those of the paper checks. Two exports of unchanged sources with the same pandoc produce the same DOCX bytes.
 6. The service writes the DOCX and report atomically without following links, then appends
    `paper.word_exported` under the same lock. A failed export leaves an older DOCX in place, but the
    new report and event describe the failure. `word_bytes` serves only bytes whose SHA-256 equals
@@ -1109,7 +1110,7 @@ explicit itself, in four modules:
 
 | Module | Task |
 |---|---|
-| `wordscan` | One text with the origin of every line. Comments go; verbatim text, inline code, addresses and kept definitions become one private character each, so no rewrite can see into them. `Source.edit` is the only way to change the text: it keeps neighbours apart (`\bf` + `words`, `\\` + `[95\% CI]`, `\centering` + `{…}`), makes no blank line and keeps the lines right. All reading (arguments, calls, environments, formulas, cell and row ends) is here too. |
+| `wordscan` | One text with the origin of every line. Comments go; verbatim text, inline code, addresses and kept definitions become one private character each, so no rewrite can see into them. `Source.edit` is the only way to change the text: it keeps neighbours apart (`\bf` + `words` or `在`, `\\` + `[95\% CI]`), makes no blank line and keeps the lines right. All reading (arguments, calls, environments, formulas, cell and row ends) is here too. |
 | `wordmacros` | One pass from left to right over the macros, as TeX reads them, with groups, table cells and conditions. |
 | `wordtables` | Each outermost table is taken out, worked on alone and put back. |
 | `wordtex` | The passes (`_PASSES`, in the order they run), each of which makes one kind of construct explicit, and the numbers. |
@@ -1117,13 +1118,14 @@ explicit itself, in four modules:
 A pass describes its changes as edits and never pads them. **A rare construct gets a report entry, not a
 case of its own**: what no pass knows stays as it is, and pandoc's log or the coverage check names it.
 
-* **Macros.** Those with structure in them (an environment, a label or reference, a caption, a heading,
-  `\item`, a table command, horizontal space; directly or through another macro) are expanded and their
-  definitions removed, as are macros with two definitions, all own environments, `\newcolumntype`,
-  `\NewDocumentCommand` and its kin with plain arguments (`m`, and one `O{…}` in front), and argument-free
-  macros in picture options. Other macros are left to pandoc. A definition holds to the end of its group,
-  environment or cell. `\newif` switches, `\iftrue`, `\iffalse`, `\ifdefined` and `\ifx` of two known macros
-  are decided where they stand; the branch that does not print goes. Every other condition, a missing argument,
+* **Macros.** All of them are expanded and their definitions removed: macros, own environments,
+  `\newcolumntype` (also inside `*{n}{…}`), `\DeclareMathOperator`, and `\NewDocumentCommand` and its kin
+  with plain arguments (`m`, and one `O{…}` in front). None is left to pandoc, so no pass has to know what a
+  macro may hide. Only the forms of numbers (`\thetable`, `\labelenumi`) stay, for the passes that count. A
+  definition holds to the end of its group, environment or cell. `\newif` switches, `\iftrue`, `\iffalse`,
+  `\ifdefined` and `\ifx` of two known macros are decided where they stand or, inside a macro, where it is
+  used; the branch that does not print goes. `\ifdefined` with a name the paper does not define and Orange
+  does not know counts as false and is reported. Every other condition, a missing argument,
   other argument kinds of `\NewDocumentCommand` and endless macros are reported as `macro_not_expanded` and stay
   visible. `\def`, `\let` and names with `@` do not occur: the sanitizer refuses them.
 * **Orange's own commands.** `\ov`, `\ovn`, `\orangeraw` and the disclosure use the checked texts; `\todo` is
@@ -1140,8 +1142,11 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   placeholder and `figure_not_converted`. The Lua filter admits only `fig-N.<ext>` into pandoc's media bag.
 * **Layout and boxes.** Lengths, vertical space, page breaks and the like go and are counted in
   `layout_ignored`. Boxes (`\resizebox`, `\fbox`, `\parbox`, `\colorbox`, …) become their content, `\text{…}` in a
-  formula. Horizontal space outside formulas becomes a real space; zero and negative space joins. Common
-  symbols pandoc drops become characters.
+  formula; a `minipage` outside of a float becomes paragraphs. Horizontal space outside formulas becomes a
+  real space; zero and negative space joins. Common symbols pandoc drops become characters. After a command
+  without arguments (`\ttfamily 81.3`, `\small [a]`, `\selectfont{…}`) the last pass writes `\/`: pandoc
+  would take what follows for an argument and drop it. The first `\textcolor` of a paper is reported as
+  `colour_lost`, for all of them.
 * **Lists.** `enumerate` keeps Word's own numbers for the labels Word can count (`1.`, `(a)`, `i)`, …), with
   `start`, `resume` and `\setcounter`; other labels (`label=RQ\arabic*`, `[Step 1:]`, `\chinese*`, an own
   `\item[…]` everywhere) become the first words of bulleted items. An own label in a numbered list becomes a
@@ -1149,7 +1154,9 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   or `ref=`. Lists in the line become text.
 * **Tables.** Stacked cells (`\makecell`, `\thead`, `\shortstack`, …), boxes and one-column tables in a cell become
   lines of the cell; a nested table with more columns becomes text, with `nested_table_as_text`. `\multirow`
-  is cut to the empty cells below it, and a negative one moves up. Printed text of the column specification
+  that fills its cell (or the `\multicolumn` it stands in) is cut to the empty cells below it, and a negative
+  one moves up; any other becomes plain text in its row, reported as `command_skipped`. A `\noalign` that is no
+  plain rule or space goes, with one entry per table. Printed text of the column specification
   goes into the cells; `@{text}` joins its two columns (`r@{.}l` prints `3.14`) unless a cell spans the seam,
   and an unknown command there is reported once. Rules other than the `booktabs` ones and `\hline` go; colours
   go with one `command_skipped` per table.
@@ -1159,11 +1166,16 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
 * **Floats.** Starred, wrapped and rotated floats become plain ones; `minipage`s in them stand one below
   the other. A float with several captions or tables is split, because pandoc keeps one. `\captionof` turns its
   box into a float. Labels move into the caption: beside it they would halve the picture. A float without
-  picture or table is its caption, and a table without rows its title.
+  picture or table is its text and its caption, and a table without rows its title.
+* **Theorems.** Environments of `\newtheorem` get their title and number. The usual names (`theorem`, `lemma`,
+  `definition`, …) without a `\newtheorem` in the text belong to the venue class, which Orange does not read:
+  they get Orange's own title and a counter each, with one `theorem_of_template` per name.
 * **Numbers.** Orange numbers sections, figures, tables, equations, theorems, items and algorithms itself.
   `_Numbers` reads headings, `\appendix`, `\setcounter`, `\addtocounter`, `\numberwithin`, `\counterwithin`
-  and `\renewcommand{\thetable}{…}` in the order of the document. Setting a section counter has no effect and
-  is reported. Rows of a formula end in `\qquad\text{(n)}`; `\intertext` divides the formula in two, with the
+  and `\renewcommand{\thetable}{…}` in the order of the document: each holds from its place on. pandoc counts
+  the headings; one whose LaTeX number differs (appendix, `\setcounter{section}`, `\renewcommand{\thesection}`)
+  gets its number as text. A sub-figure is `1a` in a reference and `a` for `\subref`, or `(a)` with
+  `\subfloat`. Lines of an algorithm have no numbers in Word, so a reference to one is unresolved. Rows of a formula end in `\qquad\text{(n)}`; `\intertext` divides the formula in two, with the
   words as a paragraph between them.
 * **References** (`\ref`, `\eqref`, `\autoref`, `\cref`, `\subref`, `\nameref`, …) become links whose text
   is the number, name or title; in a formula, text without a link. Page forms show `??` (`page_reference`), as do
@@ -1173,7 +1185,7 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
 
 The Lua filter also moves the reference list to `orange-refs` (therefore before the appendix),
 makes “et al.” / “等” follow the author's script for the two bundled GB/T styles, joins Chinese
-source lines without inserting a space, and removes citeproc metadata so no local style/library
+source lines (also after —— and …… in a Chinese paper) without inserting a space, and removes citeproc metadata so no local style/library
 path ends in the DOCX properties. What pandoc itself drops or cannot read is
 reported from its JSON log and from the coverage check. The check compares words outside formulas: it
 does not see a change inside a formula or a missing single letter or two. Purely presentational skips are

@@ -256,7 +256,7 @@ def test_report_covers_dropped_content_math_algorithm_references_and_trim(tmp_pa
     assert result.ok, [issue.model_dump() for issue in result.errors]
     assert data is not None
     codes = {issue.code for issue in result.warnings}
-    assert {"command_skipped", "text_missing", "math_as_tex", "environment_as_source", "reference_unresolved", "page_reference", "figure_option_ignored"} <= codes
+    assert {"command_skipped", "math_as_tex", "environment_as_source", "reference_unresolved", "page_reference", "figure_option_ignored"} <= codes
     for code in ("command_skipped", "math_as_tex", "environment_as_source", "reference_unresolved", "page_reference", "figure_option_ignored"):
         issue = next(issue for issue in result.warnings if issue.code == code)
         assert issue.file == "papers/W0001/sections/introduction.tex"
@@ -289,7 +289,7 @@ def test_structures_arrive_in_word_with_their_numbers(tmp_path: Path) -> None:
     assert result.ok, [issue.model_dump() for issue in result.errors]
     document, _, paragraphs, _ = unpacked(data)
     text = "\n".join(paragraphs).replace("\xa0", " ")
-    assert "编号 1(a)；2；3；附录 A。" in text
+    assert "编号 1a；2；3；附录 A。" in text
     for expected in ("First plot", "Second plot", "left part", "Alpha", "Beta", "(Q)"):
         assert expected in text
     assert "1-2" not in text and "(2)" not in text and "??" not in text
@@ -385,7 +385,7 @@ def test_subequations_and_side_by_side_captions(tmp_path: Path) -> None:
     )
     warnings, text, _ = converted(tmp_path, body)
     assert not warned(warnings, "math_as_tex", "text_missing", "reference_unresolved"), text
-    for expected in ("Figure 1: Left mini", "Figure 2: Right mini", "(a) sub one", "(b) sub two", "(1a)", "See 1(a)."):
+    for expected in ("Figure 1: Left mini", "Figure 2: Right mini", "(a) sub one", "(b) sub two", "(1a)", "See 1a."):
         assert expected in text
     assert text.count("Table 1: Two tables") == 1, text
 
@@ -402,7 +402,7 @@ def test_ordinary_latex_raises_no_missing_text(tmp_path: Path) -> None:
     warnings, text, _ = converted(tmp_path / "clean", body)
     assert not warned(warnings, "text_missing"), text
     warnings, _, _ = converted(tmp_path / "lost", body + "\n\\unknownbox{very distinctive vanished words}\n")
-    assert [detail for _, detail, _ in warned(warnings, "text_missing")] == ["very distinctive vanished words"]
+    assert [token for _, _, token in warned(warnings, "command_skipped", "text_missing")][-1:] == ["\\unknownbox{very distinctive vanished words}"]
 
 
 def test_display_formula_shown_as_tex_has_file_and_line(tmp_path: Path) -> None:
@@ -485,7 +485,7 @@ def test_pictures_in_subfigures_stay(tmp_path: Path, placement: str, before: str
     assert document.count("<w:drawing") == 2
     assert not warned(warnings, "command_skipped", "text_missing", "figure_missing")
     if label:
-        assert "See 1(a)." in text and bookmarked(document, "fig:sub")
+        assert "See 1a." in text and bookmarked(document, "fig:sub")
 
 
 @pytest.mark.parametrize(
@@ -568,7 +568,7 @@ def test_layout_accents_and_numbers_raise_no_missing_text(tmp_path: Path) -> Non
     warnings = exported(tmp_path / "clean", body)[0]
     assert not warned(warnings, "text_missing")
     warnings = exported(tmp_path / "lost", body + "\n\\unknownbox{very distinctive vanished words}\n")[0]
-    assert [detail for _, detail, _ in warned(warnings, "text_missing")] == ["very distinctive vanished words"]
+    assert [token for _, _, token in warned(warnings, "command_skipped", "text_missing")][-1:] == ["\\unknownbox{very distinctive vanished words}"]
 
 
 def test_an_exported_file_as_template_brings_no_pictures_along(tmp_path: Path) -> None:
@@ -1457,7 +1457,7 @@ def test_subfloat_keeps_its_picture_and_reference(tmp_path: Path) -> None:
     body = "\\begin{figure}\\subfloat[Left\\label{fig:sub}]{" + IMG + "}\\caption{Both}\\end{figure}See \\ref{fig:sub}."
     warnings, text, document, _ = exported(tmp_path, body)
     assert document.count("<w:drawing") == 1
-    assert "See 1(a)." in text
+    assert "See 1a." in text
     assert not warned(warnings, "figure_missing", "reference_unresolved")
 
 
@@ -1545,7 +1545,7 @@ SHOWN = {
     "parts of a figure in its caption": (
         "\\begin{figure}\\begin{subfigure}{.4\\linewidth}" + IMG + "\\caption{Left}\\label{l}\\end{subfigure}\\hfill\\begin{subfigure}{.4\\linewidth}" + IMG
         + "\\caption{Right}\\end{subfigure}\\caption{Main: \\subref{l} left.}\\end{figure}\\ref{l}, \\subref{l}",
-        ["(a) Left | (b) Right", "Figure 1: Main: (a) left.", "1(a), (a)"],
+        ["(a) Left | (b) Right", "Figure 1: Main: a left.", "1a, a"],
     ),
     "layout in a float and around the text": (
         "\\begin{table}\\renewcommand{\\arraystretch}{1.3}\\setlength{\\tabcolsep}{2pt}\\caption{Cap}\\begin{tabular}{l}cell\\end{tabular}\\end{table}"
@@ -1561,6 +1561,98 @@ SHOWN = {
     ),
     "an address with a percent sign in a cell": ("\\begin{tabular}{l}\\url{ex.org/a%20b}\\\\ \\path|c%d|\\end{tabular}", ["ex.org/a%20b", "c%d"]),
     "words between the rows of a formula": ("\\begin{align}a&=b\\\\\\intertext{so that}c&=d\\label{d}\\end{align}\\eqref{d}", ["a&=b (1)", "so that", "c&=d (2)", "(2)"]),
+    "a condition in a macro": (
+        "\\newif\\ifanon\\anontrue\\newcommand{\\anon}[2]{\\ifanon #1\\else #2\\fi}\\newif\\ifdraft\\draftfalse\\newcommand{\\dnote}[1]{\\ifdraft (DRAFT: #1)\\fi}"
+        "See \\anon{our page}{github.com/author}\\dnote{private}.",
+        ["See our page."],
+    ),
+    "a box of text": (
+        "Aa.\n\\begin{minipage}{0.8\\linewidth}\n{\\bfseries Note:} seed 42.\n\\end{minipage}\n\nBb.\\fbox{\\begin{minipage}{3cm}[Hint] cc\\end{minipage}}",
+        ["Aa.", "Note: seed 42.", "Bb.", "[Hint] cc"],
+    ),
+    "numbers that change in the appendix": (
+        "\\section{Main}\\begin{table}\\caption{A}\\label{a}\\begin{tabular}{l}x\\end{tabular}\\end{table}\n\\appendix\\numberwithin{table}{section}\\section{More}"
+        "\\begin{table}\\caption{B}\\label{b}\\begin{tabular}{l}y\\end{tabular}\\end{table}\\ref{a}, \\ref{b}",
+        ["1Main", "Table 1: A", "x", "A More", "Table A.1: B", "y", "1, A.1"],
+    ),
+    "a counter that only starts again": (
+        "\\counterwithin*{equation}{section}\\section{A}\\begin{equation}a\\end{equation}\\section{B}\\begin{equation}b\\label{b}\\end{equation}\\eqref{b}",
+        ["1A", "a (1)", "2B", "b (1)", "(1)"],
+    ),
+    "own column types that are repeated": (
+        "\\newcolumntype{C}{>{\\$}r}\\newcolumntype{M}{r@{$\\pm$}l}\\begin{tabular}{l*{2}{C}}a&10&20\\end{tabular}\n\n\\begin{tabular}{l*{2}{M}}b&1&2&3&4\\end{tabular}",
+        ["a | $10 | $20", "b | 1±2 | 3±4"],
+    ),
+    "letters outside of ASCII after a macro": (
+        "\\newcommand{\\ours}{\\textsc{Net}\\xspace}看出，\\ours 在多数上最优，\\ours。{\\small%\n注：甲}\\newcommand{\\kr}{\\bfseries}{\\kr évaluation}",
+        ["看出，Net 在多数上最优，Net 。注：甲évaluation"],
+    ),
+    "a float of words between two sentences": (
+        "We show it here\n\\begin{figure}\\textbf{User:} hi\\caption{Talk.}\\end{figure}\nand go on.", ["We show it here", "User: hi", "Figure 1: Talk.", "and go on."],
+    ),
+    "a table that is a picture": ("\\begin{table}\\caption{As picture.}" + IMG + "\\end{table}Aa.", ["Table 1: As picture.", "Aa."]),
+    "references to the parts of a figure": (
+        "\\begin{figure}\\subfloat[Left\\label{l}]{" + IMG + "}\\subfloat[Right\\label{r}]{" + IMG + "}\\caption{Main}\\end{figure}\\ref{l}, \\subref{r}",
+        ["(a) Left | (b) Right", "Figure 1: Main", "1a, (b)"],
+    ),
+    "a subcaption with its label inside": (
+        "\\begin{figure}\\begin{subfigure}{3cm}" + IMG + "\\subcaption{Left\\label{l}}\\end{subfigure}\\caption{Main}\\end{figure}\\ref{l}",
+        ["(a) Left", "Figure 1: Main", "1a"],
+    ),
+    "paragraphs at a line break": ("It ends.\\\\\n\n\\noindent\\textbf{Next}: words.", ["It ends.", "Next: words."]),
+    "items": (
+        "\\begin{enumerate}\\item One\\label{i}\\end{enumerate}\\autoref{i}\\begin{enumerate}[nolistsep]\\item Two\\end{enumerate}"
+        "Aa\\begin{enumerate}[label=\\textbf{RQ\\arabic*:}]\\item Three\\end{enumerate}Bb\\begin{enumerate}[resume*]\\item Four\\end{enumerate}",
+        ["*One", "Item 1", "*Two", "Aa", "*RQ1: Three", "Bb", "*RQ2: Four"],
+    ),
+    "a label form set in the list": (
+        "\\begin{enumerate}\\renewcommand{\\labelenumi}{(C\\arabic{enumi})}\\item One\\end{enumerate}Aa\\begin{enumerate}\\item Two\\end{enumerate}",
+        ["*(C1) One", "Aa", "*Two"],
+    ),
+    "headings with a form of their own": (
+        "\\renewcommand{\\thesection}{S\\arabic{section}}\\section{A}\\label{a}\\subsection{B}\\label{b}\\ref{a}, \\ref{b}\\setcounter{section}{4}\\section{C}\\label{c}\\ref{c}",
+        ["S1 A", "S1.1 B", "S1, S1.1", "S5 C", "S5"],
+    ),
+    "a theorem number redefined twice": (
+        "\\newtheorem{theorem}{Theorem}\\renewcommand{\\thetheorem}{\\arabic{theorem}}\\begin{theorem}a\\end{theorem}"
+        "\\renewcommand{\\thetheorem}{A.\\arabic{theorem}}\\begin{theorem}b\\label{b}\\end{theorem}\\ref{b}",
+        ["Theorem 1 a", "Theorem A.2 b", "A.2"],
+    ),
+    "titles of captionof": (
+        "\\captionof{table}[Short]{Long one.}\\label{t}\n\nAa \\ref{t}\\begin{figure}" + IMG + "\\captionof{figure}{F}\\captionof{table}{T}\\label{u}"
+        "\\begin{tabular}{l}x\\end{tabular}\\end{figure}\\ref{u}",
+        ["Table 1: Long one.", "Aa 1", "Figure 1: F", "Table 2: T", "x", "2"],
+    ),
+    "a mark in a caption": (
+        "\\begin{table}\\begin{threeparttable}\\caption{Cap\\tnote{a}}\\begin{tabular}{l}x\\end{tabular}\\begin{tablenotes}\\item[a] note\\end{tablenotes}"
+        "\\end{threeparttable}\\end{table}",
+        ["Table 1: Capa", "x", "a note"],
+    ),
+    "fonts without braces in formulas": (
+        "\\newcommand{\\Erel}{E_{\\rm rel}}\\newcommand{\\bx}{{\\bf x}}$\\Erel=\\bx$, $\\bf X$, $\\rm const$, $\\smash[b]{z}\\cfrac[l]{1}{2}$, $5\\text{\\textdegree}$, A$^\\S$, B$^{\\P}$",
+        ["Erel=x, X, const, z12, 5°, A​§, B​¶"],
+    ),
+    "tags without parentheses": ("\\begin{equation}a\\tag*{(*)}\\label{a}\\end{equation}", ["a (*)"]),
+    "small spaces": ("10\\:000, Fig.\\;3, 0.38\\;[0.2, 0.5], a\\![b]", ["10 000, Fig. 3, 0.38 [0.2, 0.5], a[b]"]),
+    "what stands behind a command without arguments": (
+        "{\\ttfamily 81.3} {\\normalfont 8} {\\footnotesize * $p$} \\leavevmode{aa} \\protect{bb} {\\sffamily\n[cc]}", ["81.3 8 * p aa bb [cc]"],
+    ),
+    "a table behind a command without arguments": (
+        "\\begin{table}\\caption{X}\\fontsize{8}{9}\\selectfont{\\begin{tabular}{l}cell\\end{tabular}}\\end{table}", ["Table 1: X", "cell"],
+    ),
+    "row macros": (
+        "\\newcommand{\\res}[2]{#1 & #2}\\begin{tabular}{lr@{$\\pm$}l}Ours&\\res{81.3}{0.4}\\\\B&\\res{1}{2}\\end{tabular}", ["Ours | 81.3±0.4", "B | 1±2"],
+    ),
+    "deviations in a column of numbers": (
+        "\\begin{tabular}{lS}a&66.2 \\pm 1.8\\\\b&5.0\\,\\pm\\,1.0\\\\c&$3 \\pm 1$\\end{tabular}", ["a | 66.2 ± 1.8", "b | 5.0 ± 1.0", "c | 3±1"],
+    ),
+    "cells over too many rows": (
+        "\\begin{tabular}{lll}\\multicolumn{2}{c}{\\multirow{5}{*}{Long}}&r1\\\\X&Y&r2\\end{tabular}\n\n\\begin{tabular}{ll}{ \\multirow[t]{3}{*}{Sp} }&1\\\\&2\\\\X&3\\end{tabular}",
+        ["Long | r1", "X | Y | r2", "Sp | 1", " | 2", "X | 3"],
+    ),
+    "paragraphs in a caption": ("\\begin{figure}" + IMG + "\\caption{A\\par B}\\end{figure}", ["Figure 1: A/B"]),
+    "inline code with a number sign": ("\\verb|Issue #1 is 100% fixed|, \\verb|a   %   `b`|.", ["Issue #1 is 100% fixed, a % `b`."]),
+    "inline code without its end": ("\\lstinline{ab\n\n\\section{Next} cc", ["ab", "1Next", "cc"]),
     "the end of a proof": ("\\begin{proof}[Proof of it]Easy.\\qedhere\\end{proof}", ["Proof of it. Easy.", "□"]),
 }
 
@@ -1607,6 +1699,50 @@ def test_what_goes_missing_is_named(tmp_path: Path, body: str, token: str) -> No
     warnings, _, _, _ = exported(tmp_path, body + "\n")
     found = warned(warnings, *ALL_LOST)
     assert found and all(entry[2] == token for entry in found)
+
+
+@pytest.mark.parametrize(
+    ("body", "expected", "entries"),
+    [
+        (
+            "\\begin{lemma}[Name]\\label{l}Aa.\\end{lemma}\\begin{lemma}Bb.\\end{lemma}By Lemma~\\ref{l}.",
+            ["Lemma 1 (Name) Aa.", "Lemma 2 Bb.", "By Lemma 1."],
+            [("theorem_of_template", None, "lemma")],
+        ),
+        (
+            "\\begin{figure}\\caption{Best in \\textcolor{red}{red}.}" + IMG + "\\end{figure}\\textcolor{red}{91.0}",
+            ["Figure 1: Best in red.", "91.0"],
+            [("colour_lost", None, "\\textcolor")],
+        ),
+        (
+            "\\begin{tabular}{ll}\\multirow{2}{*}{A}&1\\\\ \\noalign{\\hbox to 3cm{x}}&2\\\\ \\noalign{\\hbox to 3cm{x}}B&3\\end{tabular}",
+            ["A | 1", " | 2", "B | 3"],
+            [("command_skipped", None, "\\noalign{\\hbox to 3cm{x}}")],
+        ),
+        (
+            "\\begin{algorithm}\\caption*{Plain}\\begin{algorithmic}\\State a\\label{x}\\end{algorithmic}\\end{algorithm}"
+            "\\begin{algorithm}\\caption{Next}\\label{n}\\end{algorithm}\\ref{x}, \\ref{n}",
+            None,
+            [("environment_as_source", "algorithm", None), ("environment_as_source", "algorithm", None), ("reference_unresolved", None, None)],
+        ),
+    ],
+)
+def test_what_word_cannot_show_has_one_entry(tmp_path: Path, body: str, expected: list[str] | None, entries: list) -> None:
+    warnings, _, _, data = exported(tmp_path, "ZZZ\n\n" + body + "\n\nZZZ\n")
+    shown = lines(data)
+    if expected is None:
+        assert [shown[0], shown[2], shown[-1]] == ["Plain", "Algorithm 1: Next", "??, 1"]
+    else:
+        assert shown == expected
+    assert sorted(map(str, warned(warnings, *ALL_LOST, "colour_lost", "theorem_of_template", "environment_as_source"))) == sorted(map(str, entries))
+
+
+def test_chinese_lines_join_without_a_space(tmp_path: Path) -> None:
+    body = "ZZZ\n\n中文——\n破折号……\n省略，\\begin{lemma}甲\\label{l}\\end{lemma}见\\cref{l}。\\begin{enumerate}\\item 乙\\label{i}\\end{enumerate}见\\cref{i}。\n\nZZZ\n"
+    prepared = sample(tmp_path, language="zh-CN", style_body=body)
+    _, data = export(prepared, timeout_s=60)
+    assert data is not None
+    assert lines(data) == ["中文——破折号……省略，", "引理 1 甲", "见引理 1。", "*乙", "见第 1 项。"]
 
 
 def test_a_table_without_rows_leaves_only_its_title(tmp_path: Path) -> None:

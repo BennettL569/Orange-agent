@@ -1,14 +1,15 @@
 -- Orange's Word filter, run after citeproc by pandoc -L word_filter.lua.
 local MIME = {png="image/png", jpg="image/jpeg", jpeg="image/jpeg"}
 local stringify = pandoc.utils.stringify
-local fix_etal = false
+local fix_etal, chinese = false, false
 
 local function latin(s) return s:match("[A-Za-z][%.,]?$") ~= nil end
 local function first_cp(s) return s ~= "" and utf8.codepoint(s, 1) or 0 end
 local function last_cp(s) local o = s ~= "" and utf8.offset(s, -1); return o and utf8.codepoint(s, o) or 0 end
 local function wide(cp)
   return (cp >= 0x2E80 and cp <= 0x9FFF) or (cp >= 0xF900 and cp <= 0xFAFF) or (cp >= 0xFF00 and cp <= 0xFF60)
-    or (cp >= 0x20000 and cp <= 0x3FFFF) or cp == 0x201C or cp == 0x201D
+    or (cp >= 0x20000 and cp <= 0x3FFFF)
+    or (chinese and (cp == 0x2014 or cp == 0x2026 or (cp >= 0x2018 and cp <= 0x201D))) -- — … ‘ ’ “ ” of both scripts
 end
 
 -- A source line break between wide characters is not a word-separating space.
@@ -69,6 +70,7 @@ end
 
 function Pandoc(doc)
   fix_etal = doc.meta["orange-etal"] ~= nil
+  chinese = stringify(doc.meta.lang or ""):match("^zh") ~= nil
   local refs, rest, blocks = nil, pandoc.List(), pandoc.List()
   for _, b in ipairs(doc.blocks) do
     if b.t == "Div" and b.identifier == "refs" then refs = fix_etal and pandoc.walk_block(b, {Inlines=function(x) return etal(x, true) end}) or b
