@@ -173,9 +173,10 @@ idempotency keys — no new event payload fields, so older logs continue the sam
     and brackets around the key do not matter, and the quote is compared before unlisted keys are
     removed from the texts. Unsupported claims go on the to-do list. A worked
     premise objection still goes to a checker after removal of an invalid source. Every counterexample
-    marked `defeats` that says something, short or long, becomes a premise objection of its own unless a claim that is going to be checked
-    contains the case word for word. In other words it is sent twice, which only costs lines in the
-    same call. A `narrows` case can add a wording fix.
+    marked `defeats` that says something, short or long, becomes a premise objection of its own unless a
+    claim that is going to be checked is that case or contains it word for word and the case is written out
+    (the length of a written proof): a few words can stand in a claim that says something else. Otherwise
+    it is sent twice, which only costs lines in the same call. A `narrows` case can add a wording fix.
     A case labelled harmless remains visible but can slip through. Only the first 400 characters
     of each abstract are available.
   * Identical normalised statements merge, whichever comes first, when one of the two adds nothing but a

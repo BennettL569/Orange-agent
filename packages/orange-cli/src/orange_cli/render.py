@@ -144,7 +144,7 @@ def status_label(status: Any) -> str:
 
 def point_status(point: Mapping[str, Any], *, short: bool = False) -> str:
     """Status in words; ``short`` is for lists, which show the number of open items as a flag."""
-    if point.get("status") == "verified" and point.get("evidence_type") != "experiment":
+    if point.get("status") == "verified" and point.get("evidence_type") == "reasoning":
         if point.get("check_outdated"):
             return msg("points.status_label.verified_revision_unchecked")
         if isinstance(point.get("reasoning_check"), Mapping) or num(point.get("open_fixes")) is not None:
@@ -293,7 +293,7 @@ def point_table(rows: list[dict[str, Any]], currency_info: Mapping[str, Any] | N
     table.add_column(msg("cli.col.best_target"), no_wrap=True)
     table.add_column(msg("cli.col.cost"), justify="right", no_wrap=True)
     table.add_column(msg("cli.col.flags"), no_wrap=True)
-    for row in rows:
+    for row in map(_printable, rows):
         conclusion = _conclusion_value(row)
         score = row.get("primary_score", row.get("composite"))
         best_target = row.get("best_target")

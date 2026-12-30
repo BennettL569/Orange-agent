@@ -218,7 +218,7 @@ def test_point_check_show_list_and_finished_verification(server: FakeServer, lan
     assert t("points.review.earlier_rule", lang) not in out
     assert json.loads(run_cli(["--json", *args]).stdout) == point
 
-    rows = [{**POINT, "status": "verified", "open_fixes": 1, "earlier_review_rule": False},
+    rows = [{**POINT, "status": "verified", "evidence_type": "reasoning", "open_fixes": 1, "earlier_review_rule": False},
             {**POINT, "id": "P0007", "status": "verified", "evidence_type": "reasoning", "open_fixes": 0}]
     server.json("GET", server.wpath("/points"), {"items": rows})
     listing = run_cli(["point", "list", "--lang", lang], env={"COLUMNS": "160"}).output
@@ -287,6 +287,25 @@ def test_revised_unchecked_point_promises_nothing(server: FakeServer, lang: str)
     _point(server, **{**point, "status": "queued", "check_outdated": False})
     out = run_cli(["point", "show", "6", "--lang", lang], env={"COLUMNS": "200"}).output
     assert t("points.review.waiting", lang) in out and t("points.review.outdated", lang) not in out
+
+
+@pytest.mark.parametrize("outcome", ["failed", "undecided"])
+def test_a_check_that_did_not_pass_is_not_called_passed_after_the_runs_are_voided(server: FakeServer, outcome: str) -> None:
+    """Verified by experiment, then a run was voided: no evidence is left, and the check never passed."""
+    point = dict(status="verified", evidence_type=None, open_fixes=0,
+                 reasoning_check={"rule": "defects-1", "outcome": outcome, "defects": []})
+    _point(server, **point)
+    server.json("GET", server.wpath("/points"), {"items": [{**POINT, **point}]})
+    shown = run_cli(["point", "show", "6"], env={"COLUMNS": "200"}).output
+    listing = run_cli(["point", "list"], env={"COLUMNS": "200"}).output
+    assert t("points.status_label.verified_reasoning_checked", "en", n=0) not in shown
+    assert t("cli.point.status_checked", "en") not in listing and t("points.status.verified", "en") in listing
+
+
+def test_point_list_shows_control_characters_as_escapes(server: FakeServer) -> None:
+    server.json("GET", server.wpath("/points"), {"items": [{**POINT, "title": "Clear\x1b[2J \x07 screen"}]})
+    out = run_cli(["point", "list"], env={"COLUMNS": "200"}).output
+    assert "\x1b[2J" not in out and "\x07" not in out and "screen" in out
 
 
 @pytest.mark.parametrize("lang", LOCALES)

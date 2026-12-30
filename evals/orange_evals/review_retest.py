@@ -1122,10 +1122,13 @@ def _run_manifest(
     }
 
 
-def _resume_manifest(out: Path, current: dict[str, Any]) -> dict[str, Any]:
+def _resume_manifest(out: Path, current: dict[str, Any], *, write: bool = True) -> dict[str, Any]:
+    """Refuse what differs from the run in this folder. A plan alone (``write=False``) records nothing, so
+    that it never binds a later run to its points or its cap."""
     path = out / "run.json"
     if not path.exists():
-        _write_json(path, current)
+        if write:
+            _write_json(path, current)
         return current
     try:
         previous = json.loads(path.read_text(encoding="utf-8"))
@@ -1168,7 +1171,8 @@ def _resume_manifest(out: Path, current: dict[str, Any]) -> dict[str, Any]:
         "models_by_item": {**previous.get("models_by_item", {}), **current["models_by_item"]},
         "prompt_refs_by_item": {**previous.get("prompt_refs_by_item", {}), **current["prompt_refs_by_item"]},
     }
-    _write_json(path, merged)
+    if write:
+        _write_json(path, merged)
     return merged
 
 
@@ -1471,10 +1475,11 @@ async def _amain(args: argparse.Namespace, redactor: Redactor) -> int:
             max_cost=args.max_cost,
             demo=args.demo,
         )
-        _resume_manifest(out, manifest)
+        plan_only = not args.yes and not args.demo
+        _resume_manifest(out, manifest, write=not plan_only)
         for item in prepared:
             await _verify_saved_answers(item, out, args.depth)
-        for item in prepared:
+        for item in prepared if not plan_only else ():
             payload = {
                 "item": item.key,
                 "lang": item.lang,
@@ -1508,7 +1513,7 @@ async def _amain(args: argparse.Namespace, redactor: Redactor) -> int:
                     f"works taken from: {item.works_source}",
                     file=sys.stderr,
                 )
-        if not args.yes and not args.demo:
+        if plan_only:
             return 0
         rows = _load_results(out)
         by_key = {row.get("item"): row for row in rows}

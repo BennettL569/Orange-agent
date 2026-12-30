@@ -946,7 +946,8 @@ briefing/skills context, variables, model, output type, and rule; writes use a t
 rename as soon as a paid answer returns. A resume pays only for missing answers. A point for which a
 call failed is listed as `incomplete` with the missing steps, never as right or wrong, and a resume asks
 only those steps again; the second opinions wait until every reviewer has answered. `run.json` rejects
-changed inputs, prompts, models, or settings; only a higher cap and appending points are allowed.
+changed inputs, prompts, models, or settings; only a higher cap and appending points are allowed. A plan
+without `--yes` compares with `run.json` but writes neither it nor `inputs/`.
 The output folder contains `run.json`, `inputs/`, `answers/`, `ledger.jsonl`, and `results.json`.
 **Keep it private: answers and results contain the text of the research points.** `answers/` holds the
 models' answers unchanged, because a resume reads them back. In `inputs/`, `results.json` and error

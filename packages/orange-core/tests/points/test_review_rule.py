@@ -280,7 +280,13 @@ SECOND = "On the two-point sample {0, 1} both arms score 0.5 for every seed, so 
         # a claim that was not accepted sends nothing to the checker, so it covers nothing
         ({"kind": "already_done"}, PROOF, True),
         ({"proof": "Compare n=10 items per arm in a full factorial design of both arms."}, "n=1", True),
-        ({"proof": "令两个输入都为空，此时两侧输出均为零，差值不可能严格大于零。"}, "此时两侧输出均为零。", False),
+        ({"proof": f"{PROOF} 令两个输入都为空，此时两侧输出均为零，差值不可能严格大于零，所以该主张不成立。"},
+         "令两个输入都为空，此时两侧输出均为零，差值不可能严格大于零。", False),
+        # a few words can stand in a claim that says something else, so they are sent
+        ({"proof": "令两个输入都为空，此时两侧输出均为零，差值不可能严格大于零。"}, "此时两侧输出均为零。", True),
+        ({"statement": "On a non-empty graph the planned test cannot tell."}, "empty graph", True),
+        ({"statement": "对所有非空输入，这个检验都分不出两种情况。"}, "空输入", True),
+        ({"statement": "The gain is lost at n=1,000."}, "n=1", True),
         ({"proof": "n = 1: gain is zero."}, "n = 1: gain is zero.", False),
     ],
 )
@@ -452,6 +458,9 @@ def test_a_case_that_says_nothing_or_does_not_defeat_is_no_proof():
         ("本文提出“稀疏注意力”并验证其效果。", "本文提出稀疏注意力并验证其效果", True),
         ("本文提出稀疏注意力并验证其效果。", "本文提出「稀疏注意力」并验证其效果", True),
         ("We call this “scoped attention” and test it.", "We call this scoped memory and test it", False),
+        ("We call this scoped attention and test it.", '"""" "it" """"', False),
+        ("Then for x < n and k > 0 the error bound holds.", "for x < n and k > 0", True),
+        ("Then for x < n and k > 0 the error bound holds.", "Then for x 0 the error bound holds", False),
     ],
 )
 def test_quotation_marks_inside_a_quote_do_not_matter(source, quote, found):

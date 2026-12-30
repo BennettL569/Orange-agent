@@ -277,7 +277,8 @@ def test_estimate_only_without_yes_makes_no_runtime_call_and_leaks_no_config(
     ])
     assert code == 0
     assert runtime.calls == []
-    assert (out / "run.json").is_file() and not (out / "results.json").exists()
+    # A plan records nothing: it must not bind the paid run to its points or its cap.
+    assert not (out / "run.json").exists() and not (out / "results.json").exists()
     text = _output_text(out)
     assert "provider.invalid" not in text and "planted-secret" not in text and "alice/private" not in text
 
@@ -873,8 +874,8 @@ def test_duplicate_points_refused_and_two_items_with_same_step_names_resume_clea
     assert code1 == 3
     assert len(runtime.calls) == 4
     assert (out / "answers" / "p1-P0001" / "check-0.json").is_file()
-    assert (out / "answers" / "p2-P0001" / "reason-0.json").is_file()
-    assert not (out / "answers" / "p2-P0001" / "reason-1.json").exists()
+    # The two reviewers run in parallel, so either of them can be the one that was paid.
+    assert len(list((out / "answers" / "p2-P0001").glob("reason-*.json"))) == 1
 
     # Resume with higher cap: only p2's remaining 2 calls (reason:1, check:0) execute -> total 6!
     code2 = main([
@@ -946,7 +947,8 @@ def test_key_ref_named_like_the_provider_never_reaches_answers_or_resume(
     }
     monkeypatch.setattr(CappedRuntime, "run", original)
     assert main([*base, "--max-cost", "100"]) == 0
-    assert [call.model.ref for call in runtime.calls] == ["custom:gpt-test", "custom:claude-test", "custom:claude-test"]
+    assert sorted(call.model.ref for call in runtime.calls[:2]) == ["custom:claude-test", "custom:gpt-test"]
+    assert [call.model.ref for call in runtime.calls[2:]] == ["custom:claude-test"]
     [row] = json.loads((out / "results.json").read_text(encoding="utf-8"))
     assert [review["model"] for review in row["reviews"]] == ["custom:gpt-test", "custom:claude-test"]
     assert row["check"]["defects"][0]["check"]["family"] == "claude"
@@ -1336,3 +1338,18 @@ def test_sigterm_books_the_open_call_and_removes_the_copy(tmp_path: Path) -> Non
     assert not (out / ".scratch").exists()
     [row] = [json.loads(line) for line in (out / "ledger.jsonl").read_text(encoding="utf-8").splitlines()]
     assert row["status"] == "error" and row["cost_cny"] == row["worst_case_cny"] > 0
+
+
+def test_a_plan_binds_no_later_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runtime = _ScriptedStructuredRuntime(raise_fatal=True)
+    env = EvalEnv(kind="real", app_config=_priced_app_config(), runtime=runtime)
+    monkeypatch.setattr("orange_evals.runtime.make_env", lambda _kind, **_kw: env)
+    out = tmp_path / "out"
+    base = ["--set", "review-rule", "--out", str(out), "--max-output-tokens", "200"]
+    paid = [*base, "--items", "rr-fix-en-1", "--max-cost", "100", "--yes"]
+    plan = [*base, "--items", "rr-fix-en-1", "rr-fix-en-2", "--max-cost", "500"]
+    assert main(plan) == 0 and runtime.calls == [] and not (out / "inputs").exists()
+    assert main(paid) == 0
+    recorded, calls = (out / "run.json").read_text(encoding="utf-8"), len(runtime.calls)
+    assert main(plan) == 0 and (out / "run.json").read_text(encoding="utf-8") == recorded
+    assert main(paid) == 0 and len(runtime.calls) == calls

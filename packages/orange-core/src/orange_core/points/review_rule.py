@@ -24,7 +24,7 @@ FIXABLE_KINDS = frozenset(
 )
 
 _SIGNS = str.maketrans(dict.fromkeys("“”‘’'「」『』«»`", '"') | dict.fromkeys("‐‑‒–—―−", "-"))
-_MARKUP = re.compile(r"[<‹]\s*/?\s*[A-Za-z_][^<>‹›]*[>›]")
+_MARKUP = re.compile(r"[<‹]/?[A-Za-z_][^<>‹›]*[>›]")  # not "x < n and k > 0"
 
 
 def defect_kind(severity: str, kind: str) -> str:
@@ -53,13 +53,13 @@ def quoted(quote: str, work: Mapping[str, Any]) -> bool:
     source = html.unescape(f"{work.get('title') or ''} {work.get('abstract') or ''}")
     quote = html.unescape(quote)
     pairs = [
-        (_normal(read(quote)).lstrip('". ').rstrip('".,;:!?。、 '), _normal(read(source)))
+        (" ".join(_normal(read(quote)).replace('"', "").split()).strip(".,;:!?。、 "), _normal(read(source)))
         for read in (lambda text: _MARKUP.sub("", text), fence)
     ]
-    words = pairs[0][0]
+    words = pairs[0][0]  # markup and quotation marks prove nothing, so they do not count
     if len(words) < (6 if mainly_cjk(words, share=0.5) else 12):
         return False
-    return any(re.sub('[ "]', "", text) in re.sub('[ "]', "", there) for text, there in pairs)
+    return any(text.replace(" ", "") in re.sub('[ "]', "", there) for text, there in pairs)
 
 
 def _written_out(proof: str) -> bool:
@@ -105,11 +105,20 @@ def _defect(
 
 
 def _carries(claim: Mapping[str, Any], case: str) -> bool:
-    """Whether the claim contains the whole case. When in doubt it does not: a repeated case costs a
-    few lines in the same call, a hidden one passes unseen."""
+    """Whether the words of the case stand in the claim."""
     text = re.escape(_normal(case).strip('".,;。 '))
     whole = re.compile(rf"(?<![0-9a-z.]){text}(?!\.?[0-9a-z])")
     return any(whole.search(_normal(claim.get(field) or "")) for field in ("statement", "proof"))
+
+
+def _covers(claim: Mapping[str, Any], case: str) -> bool:
+    """Whether checking the claim checks the case: it is the case, or it contains one that is written
+    out. A few words prove nothing ("empty graph" stands in "non-empty graph"), and when in doubt the
+    case is sent: a repeated one costs a few lines in the same call, a hidden one passes unseen."""
+    same = _normal(case).strip('".,;。 ')
+    if any(_normal(claim.get(field) or "").strip('".,;。 ') == same for field in ("statement", "proof")):
+        return True
+    return _written_out(case.strip()) and _carries(claim, case)
 
 
 def _absorbs(kept: ReviewDefect, other: ReviewDefect) -> bool:
@@ -141,7 +150,7 @@ def _review(family: str, answer: Mapping, works: Mapping[str, Mapping]) -> list[
     scoped = any(d.kind in {"premise_contradicted", "wording", "definition"} for d in defects)
     for example in examples:
         case = example["case"]
-        if example["effect"] == "defeats" and case in defeats and not any(_carries(claim, case) for claim in claims):
+        if example["effect"] == "defeats" and case in defeats and not any(_covers(claim, case) for claim in claims):
             row = {"severity": "fatal", "kind": "premise_contradicted", "statement": case, "proof": case}
         elif example["effect"] == "narrows" and not scoped:
             row = {"kind": "wording", "statement": case}
