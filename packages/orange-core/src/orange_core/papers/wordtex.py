@@ -720,7 +720,7 @@ class _Enumerations:
         self.paper, self.items = paper, items
         self.lists = [env for env in lists if env.name == "enumerate" or env.name == "enumerate*"]
         own = _THEOREMS | _theorem_kinds(paper.text)[0].keys()
-        self.inner = environments(paper.text, _LISTS | _NUMBERED_MATH | _SUBFLOATS | {n + "*" for n in _NUMBERED_MATH} | own)
+        self.inner = environments(paper.text, _LISTS | _NUMBERED_MATH | _SUBFLOATS | {n + "*" for n in _NUMBERED_MATH} | own | _FLOATS.keys() | LONGTABLES)
         self.labels = _labels(paper.text)
         self.definitions = [(at, d) for at, d in paper.definitions() if re.fullmatch(r"(?:the|label)enum(i{1,3}v?)", d.name)]
         self.starts = [c for c in calls(paper.text, {"setcounter": "mm"}) if re.fullmatch(r"enumi{1,3}v?", c.args[0].text) and _whole(c) is not None]
@@ -904,7 +904,7 @@ def _captions(paper: Paper) -> None:
         inside = [(call, owner) for call, owner in owners if owner and env.start <= owner.start < env.end] if env.name in ("figure", "table") else []
         titles = [call for call, owner in inside if owner.name not in _SUBFLOATS and call.name != "subcaption"]
         if len(titles) < len(inside) and all(call.args[0] for call in titles):
-            events.append((env.body_end, env))
+            events.append((inside[-1][0].start, env))
             if env.name == "figure" and not titles:  # pandoc would repeat that of the last part
                 edits.append((env.body_end, env.body_end, "\\caption*{}"))
     events += [(call.start, call) for call in calls(text, {"thefigure": "", "thetable": ""})]
@@ -1153,7 +1153,7 @@ class _Equations:
         numbers, before = self.numbers, ({}, {})  # the counters outside of the subequations
         for offset, event in sorted(events, key=lambda e: e[0]):
             if current is not None and offset >= current.end:
-                numbers.at("equation", current.end)
+                numbers.at("equation", current.end - 1)
                 numbers.values["equation"], numbers.formats = before
                 current = None
             if isinstance(event, Env) and event.name in counts_here:
@@ -1248,6 +1248,7 @@ def _theorems(paper: Paper) -> None:
     paper.counters |= {counter for _, counter in kinds.values() if counter}
     text, numbers = paper.text, _Numbers(paper, within)
     edits: list[Edit] = []
+    counted = [e for e in environments(text, kinds.keys()) if kinds[e.name][1]]
     for env in environments(text, kinds.keys() | {"proof"}):
         found = read_arguments(text, env.body_start, "o")
         assert found is not None
@@ -1257,7 +1258,7 @@ def _theorems(paper: Paper) -> None:
             number = paper.shared.popleft() if counter == "equation" else numbers.step(counter, env.start) if counter else ""
             heading = title + (" " + number if number else "") + (" (" + note + ")" if note else "")
             if number:
-                own = [x for x in _labels(text, env.body_start, env.body_end) if _key(x) not in paper.targets]
+                own = [x for x in _labels(text, env.body_start, env.body_end) if _key(x) not in paper.targets and next(e for e in reversed(counted) if e.holds(x.start)) == env]
                 paper.register(own, _Target("theorem", number, note or title, title))
         else:
             heading, closing = note or t("papers.word.proof", paper.language), "\\par □\\par "

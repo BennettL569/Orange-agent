@@ -1807,6 +1807,31 @@ SHOWN = {
         "\\begin{tabular}{lp{3cm}l}A & \\raggedright b\\\\c & {\\centering d}\\\\E & \\centering f\\\\g\\tabularnewline H\\end{tabular}", ["A | b/c | d", "E | f/g | ", "H |  | "],
     ),
     "accents on a letter without its dot": ("Mart\\'{\\i}nez, na\\\"{\\i}ve, \\^\\i le, \\v{\\j}, a\\\\'{\\i}.", ["Martínez, naïve, île, ǰ, a/’ı."]),
+    "a number form in a group that ends with its subequations": (
+        "{\\renewcommand{\\theequation}{P\\arabic{equation}}\\begin{subequations}\\begin{align}a\\label{a}\\\\b\\end{align}\\end{subequations}}"
+        "\\begin{equation}c\\label{c}\\end{equation}\\ref{a}, \\ref{c}",
+        ["a (P1a)b (P1b)", "c (2)", "P1a, 2"],
+    ),
+    "a counter set directly behind subequations": (
+        "\\begin{subequations}\\begin{align}a\\end{align}\\end{subequations}\\setcounter{equation}{5}\\begin{equation}c\\label{c}\\end{equation}\\ref{c}",
+        ["a (1a)", "c (6)", "6"],
+    ),
+    "a late label of a table in a list": (
+        "\\begin{enumerate}\\item First.\\item Second:\\begin{table}[h]\\caption{Summary}\\begin{tabular}{l}x\\end{tabular}\\label{t}\\end{table}\\end{enumerate}See \\ref{t}.",
+        ["*First.", "*Second:", "Table 1: Summary", "x", "See 1."],
+    ),
+    "the title of a long table with a formula column": (
+        "\\newcommand{\\ours}{Orange\\xspace}\\begin{longtable}{>{$}c<{$}l}\\caption{Results of \\ours for all}\\label{lt}\\\\d_0 & val \\\\\\end{longtable}\\ref{lt}",
+        ["Table 1: Results of Orange for all", "d0 | val", "1"],
+    ),
+    "a theorem in a theorem": (
+        "\\newtheorem{thm}{Theorem}\\newtheorem{clm}[thm]{Claim}\\begin{thm}\\label{o}A.\\begin{clm}\\label{i}B.\\end{clm}\\end{thm}\\ref{o}, \\ref{i}",
+        ["Theorem 1 A.", "Claim 2 B.", "1, 2"],
+    ),
+    "a figure of parts with its own number form": (
+        "\\begin{figure}\\renewcommand{\\thefigure}{S1}\\begin{subfigure}{.4\\linewidth}\\includegraphics{figures/result.png}\\caption{A}\\label{fa}\\end{subfigure}\\end{figure}\\ref{fa}",
+        ["(a) A", "S1a"],
+    ),
     "the end of a proof": ("\\begin{proof}[Proof of it]Easy.\\qedhere\\end{proof}", ["Proof of it. Easy.", "□"]),
 }
 

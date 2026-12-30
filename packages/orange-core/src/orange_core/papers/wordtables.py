@@ -203,7 +203,7 @@ def formula_cells(text: str) -> list[tuple[int, int]]:
                 else:
                     count, formula = "1", column < len(opened) and opened[column]
                 column += int(count) if count.isdecimal() else 1
-                if formula and "$" not in body[start:end]:
+                if formula and "$" not in body[start:end] and "\\caption" not in body[start:end]:
                     out.append((found[1] + start, found[1] + end))
     return out
 
