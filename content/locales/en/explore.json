@@ -83,7 +83,7 @@
   "explore.finding.hallucinated_keys": "{count, plural, one {# cited work} other {# cited works}} for \"{title}\" did not come from the literature search and {count, plural, one {was} other {were}} discarded.",
   "explore.finding.aged_out": "{pid} \"{title}\" was not selected for several rounds and was retired.",
   "explore.finding.needs_input": "{pid} needs your answer ({question}) before it can be verified.",
-  "explore.finding.verified": "{pid} \"{title}\" was verified by reasoning.",
+  "explore.finding.verified": "{pid} \"{title}\": the reasoning check found no fatal flaw.",
   "explore.finding.inconclusive": "{pid} \"{title}\": verification inconclusive ({reasons}).",
   "explore.finding.rejected": "{pid} \"{title}\" was rejected ({reasons}).",
   "explore.finding.below_bar": "{pid} \"{title}\" does not reach any target venue ({reasons}).",

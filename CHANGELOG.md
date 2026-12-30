@@ -1235,6 +1235,14 @@ All notable changes to Orange are listed here. The format follows
   goes on to the venue assessment, and the remaining defects become its to-do list. A point that passes says "No fatal
   flaw found by reasoning; still to fix: n", not "Verified (reasoning)". This adds at most two short model calls per
   pass (three at `deep`). Open items alone never trigger the automatic revision.
+  Known limits: a pass means only that no fatal flaw was found. In a retest of 8 real points against blind ratings by
+  another strong model, all 4 points rated worthwhile passed (none did before), but of the 4 rated not worthwhile only
+  1 was stopped, 2 passed because the reviewers missed the flaw or could not prove it, and 1 stayed open. The sample is
+  small and no person rated it. The same defect in other words is listed twice; prior work can be quoted only from the
+  title and the first 400 characters of the abstract; with a panel of two families, the family that wrote the card may
+  have to give the second opinion. A prompt `judge.reasoning_verify` that a project overrides is no longer used.
+- **Reviewers and second opinions get ten minutes** instead of five: long answers were cut off and lost, and may have
+  been charged all the same.
 - **A check counts only for the text it judged.** If the problem, hypothesis, method, claimed contribution, datasets
   or validation plan changes afterwards, by you or by a revision and at whatever moment, the point is marked "Card
   changed, not checked again yet", can be verified again, and is not packed as verified for a paper, even after you

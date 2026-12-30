@@ -83,7 +83,7 @@
   "explore.finding.hallucinated_keys": "“{title}”引用的 {count} 篇文献不在文献检索结果里，已被丢弃。",
   "explore.finding.aged_out": "{pid}“{title}”连续几轮都没有被选中，已退役。",
   "explore.finding.needs_input": "{pid} 需要你先回答问题（{question}）才能验证。",
-  "explore.finding.verified": "{pid}“{title}”已通过推理验证。",
+  "explore.finding.verified": "{pid}“{title}”：推理检查没有发现致命缺陷。",
   "explore.finding.inconclusive": "{pid}“{title}”验证结果不确定（{reasons}）。",
   "explore.finding.rejected": "{pid}“{title}”已被否决（{reasons}）。",
   "explore.finding.below_bar": "{pid}“{title}”没有达到任何目标期刊/会议的要求（{reasons}）。",
