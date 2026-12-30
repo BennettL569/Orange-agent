@@ -25,6 +25,7 @@ import {
   NeedsReviewBadge,
   OriginBadge,
   StatusBadge,
+  revisedUnchecked,
 } from '../components/domain';
 import { PaperStatusBadge } from '../components/domain';
 import { AssessVenuesDialog } from '../components/AssessVenuesDialog';
@@ -76,7 +77,7 @@ export function PointDetailPage() {
       <header className="grid grid-cols-1 gap-3">
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <span className="muted font-mono">{p.id}</span>
-          <StatusBadge status={p.status} checked={p.evidence_type === 'reasoning' && (p.reasoning_check != null || p.open_fixes != null)} />
+          <StatusBadge status={p.status} checked={p.evidence_type === 'reasoning' && (p.reasoning_check != null || p.open_fixes != null)} revised={revisedUnchecked(p)} />
           <EvidenceBadge point={p} />
           {p.stage && <Badge tone="accent">{label(`points.stage.${p.stage}`)}</Badge>}
           <OriginBadge origin={p.origin} />

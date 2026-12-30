@@ -51,7 +51,7 @@
   ``not_scored`` / ``legacy_scores`` / ``not_flagged``).
 * ``POST …/points/{pid}/fixes/{defect_id}`` ``{done: bool, revision?}`` → point detail. Tick or reopen a
   to-do item. Stale revision → 409 ``conflict``; refused → 409 ``point.fix_refused`` (``details.reason``
-  = ``no_check`` / ``no_such_item`` / ``not_a_fix``).
+  = ``no_check`` / ``no_such_item`` / ``not_a_fix`` / ``busy``: queued or being verified).
 * ``POST …/points/{pid}/evidence`` ``{metric, split?, better, method, baseline, ablation?, rigor?,
   rigor_notes?, revision?, dry_run?}`` — record experiment evidence from imported runs (design §8.1).
   ``dry_run``: 200 ``{dry_run, evidence, passes, status: {from, to}, conclusion, assessment}``, writes

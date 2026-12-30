@@ -83,6 +83,7 @@ __all__ = [
     "earlier_review_rule",
     "open_fixes",
     "revision_pending",
+    "revision_unchecked",
 ]
 
 
@@ -217,6 +218,21 @@ class ReasoningCheck(BaseModel):
 def open_fixes(check: ReasoningCheck | None) -> list[ReviewDefect]:
     """To-do items the user has not ticked off."""
     return [d for d in check.defects if d.state == "todo" and not d.done] if check else []
+
+
+REVERIFIABLE = (PointStatus.VERIFIED, PointStatus.BELOW_BAR, PointStatus.REJECTED, PointStatus.INCONCLUSIVE)
+"""Concluded statuses from which a point can be verified again."""
+
+
+def dispute_key(severity: str, verdict: str) -> str | None:
+    """Message key when the second family did not confirm a claim the first one called fatal; every
+    surface uses it, so web, CLI and files say the same (the web has a copy in PointReview.tsx)."""
+    if severity != "fatal":
+        return None
+    return {
+        "does_not_hold": "points.review.disputed",
+        "repairable": "points.review.disputed_repairable",
+    }.get(verdict)
 
 
 class ReasoningReview(BaseModel):
@@ -683,6 +699,12 @@ def revision_pending(point: ResearchPoint) -> bool:
         return False
     last_finish = max((h.seq or 0 for h in point.history if h.action == "finish_verify"), default=0)
     return latest > last_finish
+
+
+def revision_unchecked(point: ResearchPoint) -> bool:
+    """A pending revision that the present verdict does not cover, e.g. after a cancelled second pass.
+    A verdict from recorded experiments does not come from the check and is left alone."""
+    return revision_pending(point) and point.evidence_type is not EvidenceType.EXPERIMENT
 
 
 class PointSummary(BaseModel):

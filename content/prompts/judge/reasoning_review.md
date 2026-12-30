@@ -50,7 +50,8 @@ argument that is only plausible, a weak baseline, a missing control, unclear wor
 `fatal`, ask: could a better experiment, control, definition, threshold, sample, wording or citation repair
 this while the claim stays the same? If yes, it is `fixable`.
 
-A counterexample you marked `defeats` must also appear as a fatal defect.
+A counterexample you marked `defeats` must also appear as a fatal defect, with the case copied word for word
+into its `proof`.
 
 ## Fixable
 

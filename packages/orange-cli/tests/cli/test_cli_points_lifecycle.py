@@ -218,11 +218,12 @@ def test_point_check_show_list_and_finished_verification(server: FakeServer, lan
     assert json.loads(run_cli(["--json", *args]).stdout) == point
 
     rows = [{**POINT, "status": "verified", "open_fixes": 1, "earlier_review_rule": False},
-            {**POINT, "id": "P0007", "open_fixes": 0, "earlier_review_rule": False}]
+            {**POINT, "id": "P0007", "status": "verified", "evidence_type": "reasoning", "open_fixes": 0}]
     server.json("GET", server.wpath("/points"), {"items": rows})
     listing = run_cli(["point", "list", "--lang", lang], env={"COLUMNS": "160"}).output
     assert t("cli.point.flag.to_fix", lang, n=1) in listing and t("cli.point.flag.to_fix", lang, n=0) not in listing
-    assert t("points.status.verified", lang) in listing and sentence not in listing
+    assert t("cli.point.status_checked", lang) in listing and sentence not in listing
+    assert t("points.status.verified", lang) not in listing
     assert json.loads(run_cli(["--json", "point", "list"]).stdout) == {"items": rows}
 
     job = dict(id="J0001", kind="verify", state="completed", params={"point_ids": ["P0006"]})
@@ -236,7 +237,11 @@ def test_point_show_earlier_rule_and_unsettled_claims(server: FakeServer, lang: 
     _point(server, status="verified", evidence_type="reasoning", earlier_review_rule=True, open_fixes=None)
     args = ["point", "show", "6", "--lang", lang]
     old = run_cli(args, env={"COLUMNS": "160"}).output
-    assert t("points.review.earlier_rule", lang) in old
+    assert t("points.review.earlier_rule", lang) in old and t("points.review.earlier_rule_verify", lang) in old
+    _point(server, status="selected", evidence_type="reasoning", earlier_review_rule=True, open_fixes=None)
+    selected = run_cli(args, env={"COLUMNS": "160"}).output
+    assert t("points.review.earlier_rule", lang) in selected
+    assert t("points.review.earlier_rule_verify", lang) not in selected
     assert t("points.status.verified", lang) in old and t("points.review.limit", lang) not in old
 
     defects = [
@@ -254,19 +259,47 @@ def test_point_show_earlier_rule_and_unsettled_claims(server: FakeServer, lang: 
 
 
 @pytest.mark.parametrize("lang", LOCALES)
+def test_revised_unchecked_point_promises_nothing(server: FakeServer, lang: str) -> None:
+    check = {"rule": "defects-1", "outcome": "passed", "defects": [
+        dict(id="D1", state="todo", severity="fatal", kind="other", statement="Old fault", raised_by=["a"],
+             check=dict(family="b", model="b:1", verdict="repairable", reasoning="Fixable", repair="Do it")),
+    ]}
+    point = dict(status="verified", evidence_type="reasoning", reasoning_check=check, open_fixes=1, revision_pending=True)
+    _point(server, **point)
+    out = run_cli(["point", "show", "6", "--lang", lang], env={"COLUMNS": "200"}).output
+    promise = t("points.status_label.verified_reasoning_checked", lang, n=1)
+    unchecked = t("points.status_label.verified_revision_unchecked", lang)
+    assert unchecked in out and t("points.review.revision_unchecked", lang) in out and promise not in out
+    assert t("points.review.disputed_repairable", lang) in out and t("points.review.disputed", lang) not in out
+    server.json("GET", server.wpath("/points"), {"items": [{**POINT, **point}]})
+    listing = run_cli(["point", "list", "--lang", lang], env={"COLUMNS": "200"}).output
+    assert unchecked in listing and t("cli.point.status_checked", lang) not in listing
+
+    _point(server, **{**point, "status": "inconclusive", "reasoning_check": {**check, "outcome": "undecided"}})
+    out = run_cli(["point", "show", "6", "--lang", lang], env={"COLUMNS": "200"}).output
+    assert t("points.review.revision_unchecked", lang) in out and t("points.review.outcome.undecided", lang) in out
+    _point(server, **{**point, "status": "verifying"})
+    out = run_cli(["point", "show", "6", "--lang", lang], env={"COLUMNS": "200"}).output
+    assert t("points.review.revision_unchecked", lang) not in out
+
+
+@pytest.mark.parametrize("lang", LOCALES)
 @pytest.mark.parametrize("undo", [False, True])
 def test_point_fix(server: FakeServer, lang: str, undo: bool) -> None:
     _point(server, status="verified")
-    after = {**POINT, "status": "verified", "revision": 8, "open_fixes": int(undo)}
+    defects = [dict(id="D3", state="todo", statement="Add a matched [control] arm. " * 9)]
+    after = {**POINT, "status": "verified", "revision": 8, "open_fixes": int(undo),
+             "reasoning_check": {"outcome": "passed", "defects": defects}}
     route = server.json("POST", server.wpath("/points/P0006/fixes/D3"), after)
     args = ["point", "fix", "6", "d3", "--lang", lang]
     if undo:
         args.append("--undo")
-    result = run_cli(args)
+    result = run_cli(args, env={"COLUMNS": "400"})
     assert result.exit_code == 0, result.output
     assert body(route) == {"revision": 7, "done": not undo}
     key = "cli.point.fix_undone" if undo else "cli.point.fix_done"
-    assert t(key, lang, id="P0006", item="D3", n=int(undo)) in result.output
+    text = ("Add a matched [control] arm. " * 9)[:119] + "…"
+    assert t(key, lang, id="P0006", item="D3", n=int(undo), text=text) in result.output
     assert json.loads(run_cli(["--json", *args]).stdout) == after
 
 

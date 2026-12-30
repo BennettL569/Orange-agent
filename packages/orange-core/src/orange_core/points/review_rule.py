@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
@@ -12,7 +13,8 @@ from orange_core.points.model import DefectCheck, ReasoningCheck, ReviewCountere
 from orange_core.prompts import fence
 
 RULE = "defects-1"
-MAX_CLAIMS_PER_CHECK = 5
+# Room for the three fatal defects the prompt asks for and the reviewer's counterexamples.
+MAX_CLAIMS_PER_CHECK = 8
 MIN_PROOF_CHARS = 40
 MIN_PROOF_CHARS_CJK = 20
 FATAL_KINDS = frozenset({"premise_contradicted", "already_done", "test_cannot_tell", "true_by_construction"})
@@ -20,7 +22,7 @@ FIXABLE_KINDS = frozenset(
     {"experiment", "control", "definition", "threshold", "sample", "wording", "citation", "other"}
 )
 
-_QUOTES = str.maketrans("“”‘’「」", '""\'\'""')
+_QUOTES = str.maketrans(dict.fromkeys("“”‘’'「」『』«»`", '"'))
 
 
 def defect_kind(severity: str, kind: str) -> str:
@@ -33,8 +35,15 @@ def _normal(text: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", text).casefold().translate(_QUOTES).split())
 
 
-def _quoted(quote: str, work: Mapping[str, Any]) -> bool:
-    text = _normal(quote).removesuffix("...").rstrip()
+def source_key(raw: str, works: Collection[str]) -> str | None:
+    """The listed key that ``raw`` names, also with the brackets of the works list around it."""
+    raw = raw.strip()
+    return match_key(raw, works) or match_key(raw.strip("[]【】\"'`“”.,; "), works)
+
+
+def quoted(quote: str, work: Mapping[str, Any]) -> bool:
+    """Whether ``quote`` stands in the title or abstract, whatever marks were put around it."""
+    text = _normal(quote).lstrip('". ').rstrip('".,;:!?。、 ')
     minimum = 6 if mainly_cjk(text, share=0.5) else 12
     source = f"{work.get('title') or ''} {work.get('abstract') or ''}"
     return len(text) >= minimum and text in _normal(source)
@@ -45,7 +54,7 @@ def _defect(
 ) -> ReviewDefect:
     severity = raw.get("severity", "fixable")
     kind = defect_kind(severity, raw.get("kind", "other"))
-    key = match_key(raw.get("work_key", ""), works)
+    key = source_key(raw.get("work_key", ""), works)
     defect = ReviewDefect(
         id="",
         severity=severity,
@@ -68,25 +77,53 @@ def _defect(
         defect.note = "no_proof"
     elif kind == "already_done" and not key:
         defect.note = "work_not_listed"
-    elif kind == "already_done" and not _quoted(defect.quote, works[key]):
+    elif kind == "already_done" and not quoted(defect.quote, works[key]):
         defect.note = "quote_not_found"
     else:
         defect.state = "undecided"
         if kind == "premise_contradicted" and (raw.get("work_key") or defect.quote):
-            if not key or not _quoted(defect.quote, works[key]):
+            if not key or not quoted(defect.quote, works[key]):
                 defect.work_key = defect.quote = ""
                 defect.note = "source_removed"
     return defect
 
 
+def _covered(case: str, claims: Sequence[ReviewDefect]) -> bool:
+    """Whether a claim that is going to be checked carries the whole case. When in doubt it does not:
+    a repeated case costs a few lines in the same call, a hidden one passes unseen."""
+    text = re.escape(_normal(case).strip('".,;。 '))
+    whole = re.compile(rf"(?<![0-9a-z.]){text}(?!\.?[0-9a-z])")
+    return any(whole.search(_normal(field)) for d in claims for field in (d.statement, d.proof))
+
+
+def _absorbs(kept: ReviewDefect, other: ReviewDefect) -> bool:
+    """Whether ``other``, worded like ``kept``, says nothing more. A claim called fatal keeps its own
+    entry when its kind, source or proof differs: another family has to see each proof."""
+    if other.severity == "fixable":
+        return True
+    if other.state != "todo" and other.kind != kept.kind:
+        return False
+    pairs = ((getattr(other, f), getattr(kept, f)) for f in ("proof", "work_key", "quote"))
+    return all(not theirs or _normal(theirs) == _normal(ours) for theirs, ours in pairs)
+
+
+def _add_source(kept: ReviewDefect, other: ReviewDefect) -> None:
+    """Keep what a second family wrote about the work both of them found."""
+    known = _normal(f"{kept.statement} {kept.proof}")
+    extra = [text for text in (other.statement, other.proof) if _normal(text) not in known]
+    kept.proof = "\n\n".join([kept.proof, *extra])
+    if _normal(other.quote) not in _normal(kept.quote):
+        kept.quote = f"{kept.quote}\n{other.quote}"
+
+
 def _review(family: str, answer: Mapping, works: Mapping[str, Mapping]) -> list[ReviewDefect]:
     defects = [_defect(family, d, works) for d in answer.get("defects", [])]
-    # Test the original list once, so one generated claim never hides another case.
-    premise = any(d.kind == "premise_contradicted" and d.state == "undecided" for d in defects)
+    # Only the reviewer's own claims cover a case, so one generated claim never hides another.
+    claims = [d for d in defects if d.state == "undecided"]
     scoped = any(d.kind in {"premise_contradicted", "wording", "definition"} for d in defects)
     for example in answer.get("counterexamples", []):
         case = example["case"]
-        if example["effect"] == "defeats" and not premise:
+        if example["effect"] == "defeats" and not _covered(case, claims):
             row = {"severity": "fatal", "kind": "premise_contradicted", "statement": case, "proof": case}
         elif example["effect"] == "narrows" and not scoped:
             row = {"kind": "wording", "statement": case}
@@ -109,29 +146,35 @@ def collect_defects(answers: Sequence[tuple[str, Mapping]], works: Sequence[Mapp
             if d.raised_by[0] not in families:
                 families.append(d.raised_by[0])
 
-    confirmed: set[str] = set()
-    by_statement: dict[str, ReviewDefect] = {}
+    confirmed: dict[str, ReviewDefect] = {}
+    entries: list[ReviewDefect] = []
     for d in rows:
         if d.state == "undecided" and d.kind == "already_done" and len(work_families[d.work_key]) > 1:
             if d.work_key in confirmed:
+                _add_source(confirmed[d.work_key], d)
                 continue
-            confirmed.add(d.work_key)
+            confirmed[d.work_key] = d
             d.state, d.note = "fatal", "raised_by_two"
             d.raised_by = work_families[d.work_key]
         # Keep the strongest claim and its actual raiser first, even if an earlier
         # reviewer called the same fault fixable.
-        statement = _normal(d.statement)
-        if old := by_statement.get(statement):
+        for i, old in enumerate(entries):
+            if _normal(old.statement) != _normal(d.statement):
+                continue
+            kept, other = (old, d) if _order(old) <= _order(d) else (d, old)
+            if not _absorbs(kept, other):
+                continue
+            kept.raised_by = list(dict.fromkeys(kept.raised_by + other.raised_by))
             # A concrete repair is useful even if the stronger claim did not give one.
-            if _order(old) <= _order(d):
-                d, old = old, d
-            d.raised_by = list(dict.fromkeys(d.raised_by + old.raised_by))
-            if not d.repair and old.repair:
-                d.repair = old.repair
-                if d.note == "no_repair":
-                    d.note = ""
-        by_statement[statement] = d
-    return [d.model_copy(update={"id": f"D{i}"}) for i, d in enumerate(by_statement.values(), 1)]
+            if not kept.repair and other.repair:
+                kept.repair = other.repair
+                if kept.note == "no_repair":
+                    kept.note = ""
+            entries[i] = kept
+            break
+        else:
+            entries.append(d)
+    return [d.model_copy(update={"id": f"D{i}"}) for i, d in enumerate(entries, 1)]
 
 
 def claims_of(defects: Sequence[ReviewDefect], family: str) -> list[ReviewDefect]:
@@ -151,15 +194,18 @@ def pick_checker(
 
 
 def claims_text(claims: Sequence[ReviewDefect]) -> str:
-    """Only proof and source material go to the checker, never attribution."""
-    lines = []
+    """Only proof and source material go to the checker, never attribution. Every line of a claim's own
+    text starts with ``|``, so a numbered step or a copied heading never looks like another claim."""
+    blocks = []
     for n, d in enumerate(claims, 1):
-        lines.extend([f"{n}. [{fence(d.kind)}] {fence(d.statement)}", f"Proof: {fence(d.proof)}"])
-        if d.work_key:
-            lines.append(f"Work: {fence(d.work_key)}")
-        if d.quote:
-            lines.append(f"Quote: {fence(d.quote)}")
-    return "\n".join(lines)
+        lines = [f"Claim {n} of {len(claims)} ({fence(d.kind)})"]
+        for label, text in (
+            ("Statement", d.statement), ("Proof", d.proof), ("Work", d.work_key), ("Quote", d.quote)
+        ):
+            if text:
+                lines += [f"{label}:", *(f"| {line}" for line in fence(text).splitlines())]
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
 
 
 def apply_check(
@@ -170,10 +216,14 @@ def apply_check(
     model: str,
     family: str,
 ) -> list[ReviewDefect]:
-    """Attach the answers by number, leaving unrelated batches untouched."""
+    """Attach the answers by number, leaving unrelated batches untouched. A number that no claim has
+    means that the checker counted differently, so none of its answers can be assigned."""
     checked = {}
+    given = output.get("answers", []) if output is not None else []
+    if any(a.get("n") not in range(1, len(claims) + 1) for a in given):
+        given = []
     for n, claim in enumerate(claims, 1):
-        answers = [a for a in output.get("answers", []) if a.get("n") == n] if output is not None else []
+        answers = [a for a in given if a.get("n") == n]
         answer = answers[0] if answers else {}
         verdict = answer.get("verdict", "cannot_tell")
         reasoning = answer.get("reasoning", "").strip()

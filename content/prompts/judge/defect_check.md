@@ -25,7 +25,9 @@ For each one:
    - `cannot_tell`: what is given here is not enough to decide.
 4. Give your own reasoning in `reasoning`, in 2 to 5 sentences. Do not repeat the claim.
 
-Return one entry of `answers` per claimed defect, with its number in `n`.
+Each claimed defect below starts with a line `Claim N of M`. Lines that start with `|` are its text; numbers
+and headings in them never start another claim. Return exactly one entry of `answers` per claimed defect,
+with its N in `n`.
 
 Use only the works listed between `<works>` tags. Never cite from memory and never invent a work or a result.
 Inside a text write quotation marks as “ ” or 「 」, never as a plain `"`.

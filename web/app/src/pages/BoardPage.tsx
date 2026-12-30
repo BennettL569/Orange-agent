@@ -14,6 +14,7 @@ import {
   OriginBadge,
   StageBadge,
   StatusBadge,
+  revisedUnchecked,
 } from '../components/domain';
 import { NewPaperDialog } from '../components/NewPaperDialog';
 import { PointActions } from '../components/PointActions';
@@ -434,7 +435,7 @@ function PointTable({ ws, points }: { ws: string; points: PointRow[] }) {
                   </td>
                   <td>
                     <span className="inline-flex flex-wrap items-center gap-1">
-                      <StatusBadge status={p.status} checked={p.evidence_type === 'reasoning' && p.open_fixes != null} />
+                      <StatusBadge status={p.status} checked={p.evidence_type === 'reasoning' && p.open_fixes != null} revised={revisedUnchecked(p)} />
                       {p.status === 'in_progress' && <StageBadge stage={p.stage} />}
                     </span>
                   </td>

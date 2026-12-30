@@ -129,6 +129,7 @@ def _transition_error_reasons() -> frozenset[str]:
         "archived_from": [None],
         "needs_input": [False, True],
         "paused": [False, True],
+        "revision_unchecked": [False, True],
     }
     keys = list(options)
     for status, action in itertools.product(PointStatus, Action):
@@ -210,7 +211,7 @@ def test_review_codes_are_translated(locale: str) -> None:
         for value in values:
             assert cat[f"points.review.{group}.{value}"].strip()
     assert cat["points.review.no_repair"].strip()
-    for reason in ("no_check", "not_a_fix", "no_such_item"):
+    for reason in ("no_check", "not_a_fix", "no_such_item", "busy"):
         assert cat[f"points.fix_error.{reason}"].strip()
 
 

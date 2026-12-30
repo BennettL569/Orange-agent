@@ -35,8 +35,9 @@ export const STATUS_TONE: Record<PointStatus, Tone> = {
   archived: 'neutral',
 };
 
-export function StatusBadge({ status, checked = false }: { status: PointStatus; checked?: boolean }) {
+export function StatusBadge({ status, checked = false, revised = false }: { status: PointStatus; checked?: boolean; revised?: boolean }) {
   const { t, label } = useT();
+  if (revised) return <Badge tone="warning">{t('web.points.status_recheck')}</Badge>;
   return <Badge tone={STATUS_TONE[status]}>{status === 'verified' && checked ? t('web.points.status_checked') : label(`points.status.${status}`)}</Badge>;
 }
 
@@ -64,12 +65,19 @@ type EvidencePoint = {
   experiment_evidence?: ExperimentEvidence | null;
   reasoning_check?: ReasoningCheck | null;
   open_fixes?: number | null;
+  revision_pending?: boolean | null;
 };
+
+/** A point checked by reasoning whose card was revised since: the old result says nothing about the new text. */
+export function revisedUnchecked(p: EvidencePoint): boolean {
+  return p.status === 'verified' && p.evidence_type === 'reasoning' && Boolean(p.revision_pending);
+}
 
 /** "Verified (reasoning)" vs "Verified (experiment)" (plan §5.3). */
 export function EvidenceBadge({ point }: { point: EvidencePoint }) {
   const { label } = useT();
   if (!point.evidence_type || !VERIFIED_STATUSES.includes(point.status)) return null;
+  if (revisedUnchecked(point)) return <Badge tone="warning">{label('points.status_label.verified_revision_unchecked')}</Badge>;
   const reasoning = point.evidence_type === 'reasoning';
   const checked = reasoning && (point.reasoning_check != null || point.open_fixes != null);
   const openFixes =
@@ -88,14 +96,12 @@ export function EvidenceBadge({ point }: { point: EvidencePoint }) {
 export function EvidenceNote({ point }: { point: EvidencePoint }) {
   const { t } = useT();
   if (!point.evidence_type || !VERIFIED_STATUSES.includes(point.status)) return null;
-  const key =
-    point.evidence_type === 'experiment'
-      ? 'web.point.evidence_hint.experiment'
-      : point.reasoning_check != null || point.open_fixes != null
-        ? 'web.point.evidence_hint.reasoning_checked'
-        : point.experiment_evidence
-        ? 'web.point.evidence_hint.reasoning_with_experiment'
-        : 'web.point.evidence_hint.reasoning';
+  let key = 'web.point.evidence_hint.experiment';
+  if (revisedUnchecked(point)) key = 'web.point.evidence_hint.revision_unchecked';
+  else if (point.evidence_type !== 'experiment') {
+    const checked = point.reasoning_check != null || point.open_fixes != null;
+    key = `web.point.evidence_hint.reasoning${checked ? '_checked' : ''}${point.experiment_evidence ? '_with_experiment' : ''}`;
+  }
   return (
     <p className="muted text-xs" data-testid="evidence-note">
       {t(key)}

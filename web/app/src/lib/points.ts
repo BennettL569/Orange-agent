@@ -1,6 +1,7 @@
 import {
   POINT_STATUSES,
   RIGOR_ITEMS,
+  type EvidenceType,
   type PointAction,
   type PointFlags,
   type PointOrigin,
@@ -33,7 +34,11 @@ type ActionInput = {
   flags?: Partial<PointFlags> | null;
   revision_pending?: boolean | null;
   earlier_review_rule?: boolean | null;
+  evidence_type?: EvidenceType | null;
 };
+
+/** Same rule as core `revision_unchecked` (orange_core/points/model.py). */
+const revisionUnchecked = (p: ActionInput): boolean => Boolean(p.revision_pending) && p.evidence_type !== 'experiment';
 
 /**
  * Why `verify` / `select` cannot run right now although the status allows them (core guards
@@ -51,7 +56,8 @@ export function allowedActions(p: ActionInput): PointAction[] {
   const out: PointAction[] = [];
   const blocked = blockedReason(p) !== null;
   if (canVerify(p) && !blocked) out.push('verify');
-  if (p.status === 'verified' && !blocked) out.push('select');
+  // a card revised after its last check is verified again first
+  if (p.status === 'verified' && !blocked && !revisionUnchecked(p)) out.push('select');
   // the work stages after `selected` (plan §5.2): start → change stage → complete
   if (p.status === 'selected') out.push('start_work');
   if (p.status === 'in_progress') out.push('advance_stage', 'complete');

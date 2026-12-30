@@ -43,6 +43,7 @@ from orange_core.points.model import (
     earlier_review_rule,
     open_fixes,
     revision_pending,
+    revision_unchecked,
 )
 from orange_core.points.scoring import RUBRIC_VERSION
 from orange_core.points.service import (
@@ -124,4 +125,5 @@ __all__ = [
     "plan_transition",
     "revise_refusal_reason",
     "revision_pending",
+    "revision_unchecked",
 ]

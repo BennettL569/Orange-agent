@@ -22,9 +22,9 @@ Run `pnpm --dir web test` — `i18n.test.tsx` also checks that every static `web
 | `points.dimension.<X>` | N, S, F, V, C, E | ✓ | Score bar names (N S F V C E) |
 | `points.view.heading.rigor` | rigor | ✓ | Name of the 7th dimension (R, rigor checklist) |
 | `points.rigor.<item>` | preregistered_metric, fair_baseline, no_leakage, sealed_evaluator, no_post_hoc_metric_swap | ✓ | Rigor checklist items |
-| `points.status_label.verified_<evidence_type>` | verified_reasoning, verified_experiment, verified_reasoning_checked | ✓ | Evidence badge; checked points show the open-fix count |
-| `points.review.*` | heading, outcome.<outcome>, limit, group.<state>, proof, source, repair, no_repair, raised_by, second_opinion, verdict.<verdict>, note.<code>, disputed, kind.<kind>, arguments, counterexamples, effect.<effect>, earlier_rule | ✓ | Reasoning-check result, fatal / unsettled claims, to-do list and old-rule note |
-| `points.fix_error.<reason>` | no_check, no_such_item, not_a_fix | ✓ | Refused reasoning to-do tick |
+| `points.status_label.verified_<evidence_type>` | verified_reasoning, verified_experiment, verified_reasoning_checked, verified_revision_unchecked | ✓ | Evidence badge; checked points show the open-fix count, revised and unchecked ones say so |
+| `points.review.*` | heading, outcome.<outcome>, limit, group.<state>, proof, source, repair, no_repair, raised_by, second_opinion, verdict.<verdict>, note.<code>, disputed, disputed_repairable, kind.<kind>, arguments, counterexamples, effect.<effect>, earlier_rule, earlier_rule_verify, revision_unchecked | ✓ | Reasoning-check result, fatal / unsettled claims, to-do list and old-rule note |
+| `points.fix_error.<reason>` | no_check, no_such_item, not_a_fix, busy | ✓ | Refused reasoning to-do tick |
 | `points.evidence.reason.<code>`, `points.evidence.note.<code>`, `points.evidence.run_reason.<code>`, `points.evidence.arm.<arm>`, `points.evidence.better.<dir>` | codes of `ExperimentEvidence` | ✓ | Experiment evidence section and dialog on the point page |
 | `points.evidence.{title,none,statement,recorded_by,rigor_open,void,lowers_verdict}`, `venues.gap.evidence_hint` | fixed keys | ✓ | Experiment evidence section; hint in the venue matrix |
 | `points.validation_kind.<kind>` | experiment, reasoning, undecided | ✓ | Validation plan badge |

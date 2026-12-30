@@ -57,6 +57,7 @@ from orange_core.points.model import (
     earlier_review_rule,
     open_fixes,
     revision_pending,
+    revision_unchecked,
 )
 from orange_core.points.scoring import (
     RUBRIC_VERSION,
@@ -1029,6 +1030,7 @@ class PointService:
                 stale=point.flags.stale or earlier_review_rule(point),
                 revise=revise,
                 revision_pending=revision_pending(point),
+                revision_unchecked=revision_unchecked(point),
                 queued_from=queued_from,
                 direction_confirmed=direction_confirmed,
                 primary_venue=primary_venue,
@@ -1647,7 +1649,8 @@ class PointService:
         actor: Actor | None = None,
         idem: str | None = None,
     ) -> ResearchPoint:
-        """Tick or reopen one fix without changing the verification outcome."""
+        """Tick or reopen one fix without changing the verification outcome. Refused while a
+        verification is waiting or running: it was started from the present list and replaces it."""
         with self.ws.transaction():
             if self._replayed(idem) is not None:
                 return self.get(pid)
@@ -1655,8 +1658,14 @@ class PointService:
             self._check_revision(point, expected_revision)
             check = point.reasoning_check
             item = next((d for d in check.defects if d.id == defect_id), None) if check else None
-            if item is None or item.state != "todo":
-                reason = "no_check" if check is None else "no_such_item" if item is None else "not_a_fix"
+            busy = check is not None and point.status in (PointStatus.QUEUED, PointStatus.VERIFYING)
+            if busy or item is None or item.state != "todo":
+                reason = (
+                    "busy" if busy
+                    else "no_check" if check is None
+                    else "no_such_item" if item is None
+                    else "not_a_fix"
+                )
                 raise FixRefused(
                     f"cannot mark {defect_id} on {pid} ({reason})",
                     details={"point_id": pid, "defect_id": defect_id, "reason": reason},

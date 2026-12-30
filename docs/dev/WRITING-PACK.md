@@ -116,8 +116,9 @@ single top folder named after the file.
 * **Outline.** The 11-step structure of `content/skills/paper-drafting` (title, abstract,
   introduction with a claim-to-evidence table, related work with the citable keys, method,
   experiments or analysis, conclusion with limitations, AI-use disclosure, checklist). The points'
-  own text is placed where it belongs. Each open fix adds a line with its point id under limitations.
-  Completed items remain on the card. Other missing material is a visible TODO. The manifest records the
+  own text is placed where it belongs. What the reasoning check left open stands first, under "To fix
+  before writing": id, whether it is fatal, unsettled or disputed, and the repair. These are objections,
+  never limitations of the paper. Completed items remain on the card. Other missing material is a visible TODO. The manifest records the
   skill's version and tree hash (`content/skills/SHA256SUMS.json`).
 * **Language.** README, outline, cards and venue requirements use the project's `agent_language`
   (catalog `papers`, plus the `points` labels). Text written by the user or an agent is copied as is.

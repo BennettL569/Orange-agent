@@ -279,22 +279,40 @@ def test_reasoning_check_in_writing_pack(workspace: Workspace, project: dict[str
     check = dict(rule="defects-1", outcome="passed", defects=[
         dict(base, id="D1", severity="fatal", statement="Unfair comparison", check=opinion),
         dict(base, id="D2", statement="Missing baseline", done=True),
+        dict(base, id="D3", severity="fatal", kind="already_done", statement="Done before", note="work_not_listed"),
+        dict(base, id="D4", severity="fatal", statement="Gain is false", state="undecided",
+             check=dict(opinion, verdict="cannot_tell", repair="")),
     ])
     svc.update_fields(pid, {"reasoning_check": check})
     files = files_of(build_writing_pack(workspace, [pid], now=T0))
     card, readme, outline = (files[name].decode() for name in (md, "README.md", "outline.md"))
     assert json.loads(files[data])["reasoning_check"] == svc.get(pid).reasoning_check.model_dump(exclude_none=True)
-    assert t("points.review.outcome.passed", locale, n=1) in card
+    assert t("points.review.outcome.passed", locale, n=2) in card
     assert "Budgets are unequal" in card and "Equalize compute" in card and "[x] D2" in card
     assert "argument holds" in card and f"(openai): {t('points.view.rigor_pass', locale)}" not in card
     critique = card.split(t("papers.card.heading.critique", locale), 1)[1]
     assert "D1 Unfair comparison" in critique and "Missing baseline" not in critique
-    assert t("papers.outline.from_point", locale, point=pid, text="Unfair comparison") in outline
-    assert "Missing baseline" not in outline
-    assert t("points.status_label.verified_reasoning_checked", locale, n=1) in readme
+    heading, limits = (f"## {t(k, locale)}" for k in ("papers.outline.objections", "papers.outline.section.conclusion"))
+    block, rest = outline.split(heading, 1)[1].split("\n## ", 1)
+    assert t("papers.outline.objections_hint", locale) in block
+    assert f"{pid} D1 — Unfair comparison" in block and "Equalize compute" in block
+    assert t("points.review.disputed_repairable", locale) in block
+    assert f"{pid} D3 — Done before" in block and t("points.review.note.work_not_listed", locale) in block
+    unsettled = t("points.review.group.undecided", locale)
+    assert t("papers.outline.objection_state", locale, point=pid, id="D4", state=unsettled, text="Gain is false") in block
+    # no objection reads as a limitation the paper admits, and a ticked item is gone
+    assert not any(text in rest for text in ("Unfair comparison", "Done before", "Gain is false"))
+    assert "Missing baseline" not in outline and limits in "\n## " + rest
+    assert t("points.status_label.verified_reasoning_checked", locale, n=2) in readme
     assert votes not in readme and t("papers.readme.runs", locale, count=1) in readme
 
-    svc.mark_fix(pid, "D1", True)
+    for item in ("D1", "D3"):
+        svc.mark_fix(pid, item, True)
+    svc.update_fields(pid, {"reasoning_check": {
+        **svc.get(pid).reasoning_check.model_dump(), "defects": [
+            d.model_dump() for d in svc.get(pid).reasoning_check.defects if d.id != "D4"
+        ],
+    }})
     done = files_of(build_writing_pack(workspace, [pid], now=T0))
     assert done["outline.md"] == old["outline.md"]
     assert "[x] D1" in done[md].decode()

@@ -1141,7 +1141,9 @@ def point_fix(
 
     def show() -> None:
         key = "cli.point.fix_undone" if undo else "cli.point.fix_done"
-        state.text(msg(key, id=real_id, item=item, n=result["open_fixes"]), style="green")
+        # ids are given anew by each verification, so say which item this was
+        text = render.fix_statement(result, item)
+        state.text(msg(key, id=real_id, item=item, text=text, n=result["open_fixes"]), style="green")
 
     state.result(result, show)
 

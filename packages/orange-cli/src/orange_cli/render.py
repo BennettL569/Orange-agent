@@ -12,6 +12,7 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from orange_core.points.model import REVERIFIABLE, dispute_key
 from orange_core.venues.record_text import own_profile_line
 from rich.console import Group, RenderableType
 from rich.panel import Panel
@@ -141,10 +142,14 @@ def status_label(status: Any) -> str:
     return label(f"points.status.{status}", s(status))
 
 
-def point_status(point: Mapping[str, Any]) -> str:
-    """Keep short labels for lists and older verdicts."""
+def point_status(point: Mapping[str, Any], *, short: bool = False) -> str:
+    """Status in words; ``short`` is for lists, which show the number of open items as a flag."""
     if point.get("status") == "verified" and point.get("evidence_type") != "experiment":
+        if point.get("revision_pending"):
+            return msg("points.status_label.verified_revision_unchecked")
         if isinstance(point.get("reasoning_check"), Mapping) or num(point.get("open_fixes")) is not None:
+            if short:
+                return msg("cli.point.status_checked")
             return msg("points.status_label.verified_reasoning_checked", n=_open_fixes(point))
     return status_label(point.get("status"))
 
@@ -302,7 +307,7 @@ def point_table(rows: list[dict[str, Any]], currency_info: Mapping[str, Any] | N
             Text(s(row.get("id")), style="bold"),
             Text(s(row.get("title"))),
             cell(origin_label(row.get("origin"))),
-            styled_status(row.get("status")),
+            Text(point_status(row, short=True), style=STATUS_STYLE.get(str(row.get("status")), "")),
             Text(conclusion_label(conclusion), style=CONCLUSION_STYLE.get(str(conclusion), "dim"))
             if conclusion
             else Text("—", style="dim"),
@@ -661,8 +666,8 @@ def _defect_text(defect: Mapping[str, Any]) -> Text:
     opinion = _dict(defect.get("check"))
     if opinion:
         verdict = s(opinion.get("verdict"))
-        if verdict == "does_not_hold":
-            detail(msg("points.review.disputed"))
+        if dispute := dispute_key(s(defect.get("severity")), verdict):
+            detail(msg(dispute))
         by = msg("points.review.second_opinion", family=s(opinion.get("family")))
         detail(f"{by} — {label(f'points.review.verdict.{verdict}', verdict)}")
         if opinion.get("reasoning"):
@@ -674,17 +679,32 @@ def _defect_text(defect: Mapping[str, Any]) -> Text:
     return text
 
 
+def fix_statement(point: Mapping[str, Any], item: str) -> str:
+    """What an item of the reasoning check says, cut to one short line."""
+    defects = _items(_dict(point.get("reasoning_check")).get("defects"))
+    text = next((s(d.get("statement")) for d in defects if isinstance(d, Mapping) and d.get("id") == item), "—")
+    text = " ".join(text.split())
+    return text if len(text) <= 120 else text[:119] + "…"
+
+
 def _review_block(point: Mapping[str, Any]) -> list[Text]:
     check = _dict(point.get("reasoning_check"))
+    status = point.get("status")
     if not check:
-        return [Text(""), Text(msg("points.review.earlier_rule"))] if point.get("earlier_review_rule") else []
+        if not point.get("earlier_review_rule"):
+            return []
+        line = msg("points.review.earlier_rule")
+        if status in REVERIFIABLE:
+            line += " " + msg("points.review.earlier_rule_verify")
+        return [Text(""), Text(line)]
     outcome = s(check.get("outcome"))
-    parts = [
-        Text(""),
-        Text(msg("points.review.heading"), style="bold underline"),
-        Text(label(f"points.review.outcome.{outcome}", outcome, n=_open_fixes(point))),
-        Text(msg("points.review.limit"), style="dim"),
-    ]
+    parts = [Text(""), Text(msg("points.review.heading"), style="bold underline")]
+    revised = bool(point.get("revision_pending")) and point.get("evidence_type") != "experiment"
+    if revised and status not in ("queued", "verifying"):
+        parts.append(Text(msg("points.review.revision_unchecked"), style="yellow"))
+    if not (revised and status == "verified"):  # "no fatal flaw" was said of the earlier text
+        parts.append(Text(label(f"points.review.outcome.{outcome}", outcome, n=_open_fixes(point))))
+    parts.append(Text(msg("points.review.limit"), style="dim"))
     defects = [d for d in _items(check.get("defects")) if isinstance(d, Mapping)]
     for state in ("fatal", "undecided", "todo"):
         group = [d for d in defects if d.get("state") == state]

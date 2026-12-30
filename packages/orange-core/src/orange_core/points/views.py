@@ -44,14 +44,19 @@ from pydantic import BaseModel, Field
 from orange_core.errors import NotFoundError, ValidationFailed
 from orange_core.i18n import t
 from orange_core.points.model import (
+    REVERIFIABLE,
     DimensionScore,
     ExperimentEvidence,
+    PointSummary,
     ReasoningCheck,
     ResearchPoint,
     ReviewDefect,
     ValidationKind,
+    dispute_key,
     earlier_review_rule,
     open_fixes,
+    revision_pending,
+    revision_unchecked,
 )
 from orange_core.points.scoring import is_legacy
 from orange_core.points.states import PointStatus
@@ -223,10 +228,18 @@ class _R:
     def __call__(self, key: str, **args: Any) -> str:
         return t(key, self.locale, **args)
 
-    def status(self, point: ResearchPoint) -> str:
+    def status(self, point: ResearchPoint | PointSummary) -> str:
         if point.status is PointStatus.VERIFIED and point.evidence_type is not None:
-            if point.evidence_type is EvidenceType.REASONING and point.reasoning_check is not None:
-                return self("points.status_label.verified_reasoning_checked", n=len(open_fixes(point.reasoning_check)))
+            if isinstance(point, ResearchPoint):
+                check = point.reasoning_check
+                fixes, revised = len(open_fixes(check)) if check else None, revision_pending(point)
+            else:
+                fixes, revised = point.open_fixes, point.revision_pending
+            if point.evidence_type is EvidenceType.REASONING:
+                if revised:
+                    return self("points.status_label.verified_revision_unchecked")
+                if fixes is not None:
+                    return self("points.status_label.verified_reasoning_checked", n=fixes)
             return self(f"points.status_label.verified_{point.evidence_type.value}")
         return self(f"points.status.{point.status.value}")
 
@@ -277,7 +290,7 @@ def _conclusion_line(r: _R, point: ResearchPoint) -> str | None:
     return text
 
 
-def status_text(point: ResearchPoint, locale: str) -> str:
+def status_text(point: ResearchPoint | PointSummary, locale: str) -> str:
     """Localized status of ``point`` (verified points name their evidence type)."""
     return _R(locale).status(point)
 
@@ -494,8 +507,8 @@ def _defect_lines(r: _R, defect: ReviewDefect) -> list[str]:
         out.append("  - " + r.optional(f"points.review.note.{defect.note}", _cell(defect.note)))
     opinion = defect.check
     if opinion:
-        if opinion.verdict == "does_not_hold":
-            out.append("  - " + r("points.review.disputed"))
+        if dispute := dispute_key(defect.severity, opinion.verdict):
+            out.append("  - " + r(dispute))
         label = r("points.review.second_opinion", family=_cell(opinion.family) or "—")
         verdict = r.optional(f"points.review.verdict.{opinion.verdict}", opinion.verdict)
         value = " — ".join(s for s in (verdict, _cell(opinion.reasoning)) if s)
@@ -530,11 +543,14 @@ def review_lines(r: _R | str, point: ResearchPoint, *, level: int = 2) -> list[s
     if isinstance(r, str):
         r = _R(r)
     heading = "#" * level
-    out = [
-        f"{heading} {r('points.review.heading')}", "",
-        r(f"points.review.outcome.{check.outcome}", n=len(open_fixes(check))), "",
-        r("points.review.limit"), "",
-    ]
+    out = [f"{heading} {r('points.review.heading')}", ""]
+    waiting = point.status in (PointStatus.QUEUED, PointStatus.VERIFYING)
+    revised = revision_unchecked(point) and not waiting
+    if revised:
+        out += [r("points.review.revision_unchecked"), ""]
+    if not (revised and point.status is PointStatus.VERIFIED):  # "no fatal flaw" was said of the earlier text
+        out += [r(f"points.review.outcome.{check.outcome}", n=len(open_fixes(check))), ""]
+    out += [r("points.review.limit"), ""]
     heading += "#"
     out += _defect_groups(r, check, heading)
     if point.reasoning_reviews:
@@ -624,7 +640,10 @@ def _render_evidence_md(r: _R, point: ResearchPoint) -> str:
         else:
             out += [f"## {r('points.view.heading.reasoning_reviews')}", ""]
             if earlier_review_rule(point):
-                out += [r("points.review.earlier_rule"), ""]
+                line = r("points.review.earlier_rule")
+                if point.status in REVERIFIABLE:
+                    line += " " + r("points.review.earlier_rule_verify")
+                out += [line, ""]
             if not point.reasoning_reviews:
                 out.append(f"- {r('points.view.none')}")
             for review in point.reasoning_reviews:

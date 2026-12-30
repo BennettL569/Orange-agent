@@ -6,11 +6,15 @@ import asyncio
 import hashlib
 import json
 import math
+import signal
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 from orange_core.config import ProviderConfig
+from orange_core.errors import OrangeError
 from orange_core.explore.demo import build_demo_runtime, demo_app_config
 from orange_core.models.catalog import ModelCost
 from orange_core.points.service import PointService
@@ -18,9 +22,11 @@ from orange_core.runtime_api import AgentCall, AgentResult, CallAttribution, Mod
 from orange_evals.review_retest import (
     CappedRuntime,
     CapReached,
+    Redactor,
     RetestUsage,
     _resume_manifest,
     copy_project,
+    input_bound,
     main,
 )
 from orange_evals.runtime import EvalEnv, new_workspace
@@ -205,7 +211,7 @@ def test_demo_project_is_source_readonly_and_marks_card_works(
     text = _output_text(out)
     assert str(source) not in text and "alice-private-project" not in text
 
-    async def fail(_item: Any, _out: Path, _depth: str, _redactor: Any) -> dict[str, Any]:
+    async def fail(_item: Any, _out: Path, _depth: str) -> dict[str, Any]:
         raise RuntimeError(f"planted-secret at {source} https://provider.invalid/private")
 
     monkeypatch.setattr("orange_evals.review_retest._run_item", fail)
@@ -255,7 +261,7 @@ def test_estimate_only_without_yes_makes_no_runtime_call_and_leaks_no_config(
         kind="local", base_url="https://provider.invalid/alice/private", key_ref="planted-secret"
     )
     env = EvalEnv(kind="real", app_config=app, runtime=runtime)
-    monkeypatch.setattr("orange_evals.runtime.make_env", lambda _kind: env)
+    monkeypatch.setattr("orange_evals.runtime.make_env", lambda _kind, **_kw: env)
     monkeypatch.setattr("orange_core.models.ModelCatalog.require_prices", lambda *_a, **_kw: None)
     out = tmp_path / "plan"
     code = main([
@@ -409,7 +415,7 @@ def test_cap_holds_across_two_projects_in_one_run_and_later_run(
         }
     )
     runtime = _ScriptedStructuredRuntime()
-    monkeypatch.setattr("orange_evals.runtime.make_env", lambda _kind: EvalEnv(kind="real", app_config=app, runtime=runtime))
+    monkeypatch.setattr("orange_evals.runtime.make_env", lambda _kind, **_kw: EvalEnv(kind="real", app_config=app, runtime=runtime))
 
     # Measure one call's actual worst case by letting a generous cap run on a probe dir, or compute a tight cap:
     # With max_output_tokens=200 and input/output rates 500/1000 USD per 1M tokens at FX 7.2:
@@ -439,7 +445,7 @@ def test_cap_holds_across_two_projects_in_one_run_and_later_run(
         }
     )
     runtime2 = _ScriptedStructuredRuntime()
-    monkeypatch.setattr("orange_evals.runtime.make_env", lambda _kind: EvalEnv(kind="real", app_config=app2, runtime=runtime2))
+    monkeypatch.setattr("orange_evals.runtime.make_env", lambda _kind, **_kw: EvalEnv(kind="real", app_config=app2, runtime=runtime2))
     out2 = tmp_path / "multi-cap-2"
     # First get worst_call_cny by running without --yes and parsing stdout? Or compute directly:
     # Even simpler: run with cap = 200 (allows 1st call: 0 + ~170 <= 200 -> spent 10.8; 2nd call: 10.8 + ~170 <= 200 -> spent 21.6;
@@ -516,7 +522,7 @@ def test_cny_model_price_uses_project_fx_rate_in_capped_runtime(
         }
     )
     runtime = _ScriptedStructuredRuntime()
-    monkeypatch.setattr("orange_evals.runtime.make_env", lambda _kind: EvalEnv(kind="real", app_config=app, runtime=runtime))
+    monkeypatch.setattr("orange_evals.runtime.make_env", lambda _kind, **_kw: EvalEnv(kind="real", app_config=app, runtime=runtime))
     out = tmp_path / "cny-out"
     assert main(["--project", str(proj), pid, "--out", str(out), "--max-cost", "1000", "--max-output-tokens", "100", "--yes"]) == 0
     # 200 input tokens at 1000 CNY/1M = 0.2 CNY; 100 output tokens at 2000 CNY/1M = 0.2 CNY -> exact 0.4 CNY!
@@ -545,7 +551,7 @@ def test_price_preflight_covers_every_project_and_set_before_first_call(
     )
     app = _priced_app_config()
     runtime = _ScriptedStructuredRuntime()
-    monkeypatch.setattr("orange_evals.runtime.make_env", lambda _kind: EvalEnv(kind="real", app_config=app, runtime=runtime))
+    monkeypatch.setattr("orange_evals.runtime.make_env", lambda _kind, **_kw: EvalEnv(kind="real", app_config=app, runtime=runtime))
 
     out1 = tmp_path / "preflight-projects"
     code1 = main([
@@ -567,7 +573,7 @@ def test_price_preflight_covers_every_project_and_set_before_first_call(
     )
     monkeypatch.setattr(
         "orange_evals.runtime.make_env",
-        lambda _kind: EvalEnv(kind="real", app_config=app_unpriced_set, runtime=runtime),
+        lambda _kind, **_kw: EvalEnv(kind="real", app_config=app_unpriced_set, runtime=runtime),
     )
     out2 = tmp_path / "preflight-set"
     code2 = main([
@@ -609,7 +615,7 @@ def test_usage_and_config_errors_exit_2_without_leaking_secrets(
     missing_routing = secret_dir / "missing.toml"
     monkeypatch.setattr(
         "orange_evals.runtime.make_env",
-        lambda _kind: EvalEnv(kind="real", app_config=_priced_app_config(), runtime=_ScriptedStructuredRuntime()),
+        lambda _kind, **_kw: EvalEnv(kind="real", app_config=_priced_app_config(), runtime=_ScriptedStructuredRuntime()),
     )
     code = main([
         "--set", "review-rule", "--items", "rr-fix-en-1",
@@ -659,7 +665,7 @@ def test_usage_and_config_errors_exit_2_without_leaking_secrets(
     # 4. No runtime configured (RuntimeUnavailable with raw path/key/URL) -> exit 2, never leaked.
     from orange_evals.runtime import RuntimeUnavailable
 
-    def no_runtime(_kind: str) -> Any:
+    def no_runtime(_kind: str, **_kw: Any) -> Any:
         raise RuntimeUnavailable(
             "no provider at /Users/alice/secret/config.toml https://provider.invalid/private sk-1234567890abcdef"
         )
@@ -729,7 +735,7 @@ def test_crash_after_paid_call_before_metered_settle_does_not_pay_twice(
 
     app = _priced_app_config()
     runtime = _ScriptedStructuredRuntime()
-    monkeypatch.setattr("orange_evals.runtime.make_env", lambda _kind: EvalEnv(kind="real", app_config=app, runtime=runtime))
+    monkeypatch.setattr("orange_evals.runtime.make_env", lambda _kind, **_kw: EvalEnv(kind="real", app_config=app, runtime=runtime))
 
     original_settle = MeteredRuntime._settle
     fail_once = {"armed": True}
@@ -835,7 +841,7 @@ def test_duplicate_points_refused_and_two_items_with_same_step_names_resume_clea
         }
     )
     runtime = _ScriptedStructuredRuntime(raise_fatal=True)
-    monkeypatch.setattr("orange_evals.runtime.make_env", lambda _kind: EvalEnv(kind="real", app_config=app, runtime=runtime))
+    monkeypatch.setattr("orange_evals.runtime.make_env", lambda _kind, **_kw: EvalEnv(kind="real", app_config=app, runtime=runtime))
 
     probe_out = tmp_path / "step-probe"
     assert main(["--project", str(p1), pid1, "--out", str(probe_out), "--max-cost", "5000", "--max-output-tokens", "100", "--yes"]) == 0
@@ -899,3 +905,262 @@ def test_changed_briefing_refused_on_resume_and_symlink_cache_skipped(tmp_path: 
     copied = tmp_path / "copied-proj"
     copy_project(source, copied)
     assert not (copied / ".orange-cache" / "http" / "secret.txt").exists()
+
+
+def _families(out: Path) -> dict[str, tuple[str, str]]:
+    return {
+        path.stem: (saved["model"], saved["family"])
+        for path in sorted((out / "answers").rglob("*.json"))
+        for saved in [json.loads(path.read_text(encoding="utf-8"))["result"]]
+    }
+
+
+def test_key_ref_named_like_the_provider_never_reaches_answers_or_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _priced_app_config(key_ref="custom")
+    runtime = _ScriptedStructuredRuntime(raise_fatal=True)
+    monkeypatch.setattr("orange_evals.runtime.make_env", lambda _kind, **_kw: EvalEnv(kind="real", app_config=app, runtime=runtime))
+    out = tmp_path / "out"
+    base = ["--set", "review-rule", "--items", "rr-fix-en-1", "--out", str(out), "--yes", "--max-output-tokens", "200"]
+    # Stop after the reviewers: only the check is left for the resume.
+    original = CappedRuntime.run
+
+    async def stop_before_check(self: Any, call: Any) -> Any:
+        if call.prompt_ref.startswith("judge.defect_check"):
+            raise CapReached("stopped")
+        return await original(self, call)
+
+    monkeypatch.setattr(CappedRuntime, "run", stop_before_check)
+    assert main([*base, "--max-cost", "100"]) == 3
+    assert _families(out) == {
+        "reason-0": ("custom:gpt-test", "gpt"), "reason-1": ("custom:claude-test", "claude"),
+    }
+    monkeypatch.setattr(CappedRuntime, "run", original)
+    assert main([*base, "--max-cost", "100"]) == 0
+    assert [call.model.ref for call in runtime.calls] == ["custom:gpt-test", "custom:claude-test", "custom:claude-test"]
+    [row] = json.loads((out / "results.json").read_text(encoding="utf-8"))
+    assert [review["model"] for review in row["reviews"]] == ["custom:gpt-test", "custom:claude-test"]
+    assert row["check"]["defects"][0]["check"]["family"] == "claude"
+
+
+def test_relative_out_named_like_a_word_of_the_answers_resumes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    args = ["--demo", "--set", "review-rule", "--items", "rr-fix-en-1", "--out", "point"]
+    assert main(args) == 0
+    answer = tmp_path / "point" / "answers" / "rr-fix-en-1" / "reason-0.json"
+    assert "<out>" not in _output_text(tmp_path / "point")
+    assert "point" in answer.read_text(encoding="utf-8")
+    (tmp_path / "point" / "results.json").unlink()
+    assert main(args) == 0
+
+
+def test_redactor_replaces_whole_absolute_paths_only(tmp_path: Path) -> None:
+    redactor = Redactor()
+    redactor.add_path("/data/me", "~")
+    redactor.add_url("https://relay.invalid/v1", "<provider-url>")
+    redactor.add_url("relay", "<provider-url>")
+    text = "/data/me /data/me/x (/data/me). /data/meow /srv/data/me me relay https://relay.invalid/v1/chat"
+    assert redactor.text(text) == "~ ~/x (~). /data/meow /srv/data/me me relay <provider-url>/chat"
+    row = {"model": "/data/me:x", "raised_by": ["/data/me"], "statement": "in /data/me", "check": {"family": "/data/me"}}
+    assert redactor.data(row) == row | {"statement": "in ~"}
+
+
+class _FailingCheck(_ScriptedStructuredRuntime):
+    def __init__(self, *, failures: int, target: str = "judge.defect_check", model: str = "") -> None:
+        super().__init__(raise_fatal=True)
+        self.failures, self.target, self.model = failures, target, model
+
+    async def run(self, call: AgentCall[Any]) -> AgentResult[Any]:
+        if self.failures and call.prompt_ref.startswith(self.target) and self.model in call.model.ref:
+            self.failures -= 1
+            raise RuntimeFailure("temporary")
+        return await super().run(call)
+
+
+def test_failed_check_is_incomplete_and_only_that_call_is_repeated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runtime = _FailingCheck(failures=2)
+    app = _priced_app_config()
+    monkeypatch.setattr("orange_evals.runtime.make_env", lambda _kind, **_kw: EvalEnv(kind="real", app_config=app, runtime=runtime))
+    out = tmp_path / "out"
+    args = ["--set", "review-rule", "--items", "rr-fix-en-1", "--out", str(out), "--max-cost", "100", "--yes"]
+    assert main(args) == 4
+    printed = capsys.readouterr().out
+    assert "| incomplete |" in printed and "check:0" in printed
+    assert "right" not in printed and "wrong" not in printed
+    [row] = json.loads((out / "results.json").read_text(encoding="utf-8"))
+    assert row["missing"] == ["check:0"] and row["right"] is None
+    assert len(runtime.calls) == 2
+
+    # A row of the earlier version of the tool has no list of missing steps.
+    del row["missing"]
+    (out / "results.json").write_text(json.dumps([row]), encoding="utf-8")
+    assert main(args) == 0
+    assert len(runtime.calls) == 3 and runtime.calls[-1].prompt_ref.startswith("judge.defect_check")
+    [row] = json.loads((out / "results.json").read_text(encoding="utf-8"))
+    assert row["outcome"] == "passed" and row["missing"] == [] and row["right"] is True
+    assert "group=fixable_only: right" in capsys.readouterr().out
+    assert main(args) == 0 and len(runtime.calls) == 3
+
+
+def test_missing_third_reviewer_delays_the_checks_and_is_asked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = _FailingCheck(failures=2, target="judge.reasoning_review", model="gemini")
+    app = _priced_app_config()
+    monkeypatch.setattr("orange_evals.runtime.make_env", lambda _kind, **_kw: EvalEnv(kind="real", app_config=app, runtime=runtime))
+    out = tmp_path / "out"
+    args = ["--set", "review-rule", "--items", "rr-fix-en-1", "--out", str(out), "--max-cost", "100", "--depth", "deep", "--yes"]
+    assert main(args) == 4
+    [row] = json.loads((out / "results.json").read_text(encoding="utf-8"))
+    assert row["missing"] == ["check:0", "reason:2"]
+    assert len(runtime.calls) == 2
+    assert main(args) == 0
+    assert [c.prompt_ref.split("@")[0].removeprefix("judge.") for c in runtime.calls[2:]] == ["reasoning_review", "defect_check"]
+
+
+@pytest.mark.parametrize("protocol", ["openai-chat", "anthropic-messages"])
+def test_every_http_request_is_a_counted_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protocol: str) -> None:
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from orange_core.config import AppConfig
+    from orange_core.models.providers import ResolvedProvider
+    from orange_evals.runtime import make_env
+
+    hits: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            hits.append(self.path)
+            self.send_response(504)
+            self.send_header("content-length", "0")
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        provider = ResolvedProvider(
+            id="relay", protocol=protocol, base_url=f"http://127.0.0.1:{server.server_port}/v1", api_key="x"
+        )
+        app = AppConfig(providers={"relay": ProviderConfig(kind="openai-compatible", base_url=provider.base_url)})
+        monkeypatch.setattr("orange_core.config.load_app_config", lambda: app)
+        monkeypatch.setattr("orange_core.models.ProviderResolverImpl.resolve", lambda _self, _id: provider)
+        call = _call("relay:m").model_copy(update={"fallback_models": [], "max_requests": 2})
+        with pytest.raises(OrangeError):
+            asyncio.run(make_env("real", sdk_retries=False).runtime.run(call))
+        assert len(hits) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_retest_switches_the_sdk_retries_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[dict[str, Any]] = []
+
+    def fake(_kind: str, **kwargs: Any) -> EvalEnv:
+        asked.append(kwargs)
+        return EvalEnv(kind="real", app_config=_priced_app_config(), runtime=_ScriptedStructuredRuntime())
+
+    monkeypatch.setattr("orange_evals.runtime.make_env", fake)
+    assert main(["--set", "review-rule", "--items", "rr-fix-en-1", "--out", str(tmp_path / "o"), "--max-cost", "9"]) == 0
+    assert asked == [{"sdk_retries": False}]
+
+
+def test_worst_case_covers_input_that_is_all_written_to_the_cache(tmp_path: Path) -> None:
+    from orange_core.budget.metered import price_usage
+
+    catalog = _Catalog()
+    catalog.cost = ModelCost(input=1.0, output=2.0, cache_write=1.25)
+    runtime = CappedRuntime(_Inner(), catalog, math.inf, 7.0, tmp_path / "ledger.jsonl", 100)
+    tokens = 2 * input_bound(_call()) + 100
+    spent = Usage(requests=2, input_tokens=tokens, cache_write_tokens=tokens, output_tokens=200)
+    assert runtime.worst_case_usd(_call()) >= price_usage(_call().model, spent, catalog)[0]
+    catalog.cost = ModelCost(input=1.0, output=2.0, cache_write=0.5)
+    assert runtime.worst_case_usd(_call()) == pytest.approx((tokens + 400) / 1e6)
+
+
+def test_out_around_a_project_is_refused_and_the_lock_file_stays(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    around = tmp_path / "around"
+    source = around / "answers"
+    pid = _project(source)
+    before = _snapshot(around)
+    assert main(["--demo", "--project", str(source), pid, "--out", str(around)]) == 2
+    assert _snapshot(around) == before and "p1" in capsys.readouterr().err
+
+    out = tmp_path / "out"
+    args = ["--demo", "--project", str(source), pid, "--out", str(out)]
+    assert main(args) == 0
+    lock = out / ".retest.lock"
+    inode = lock.stat().st_ino
+    assert main(args) == 0 and lock.stat().st_ino == inode
+
+
+def test_copies_stay_in_the_private_folder_and_leftovers_are_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "source"
+    pid = _project(source)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("x", encoding="utf-8")
+    system_temp = tmp_path / "system-temp"
+    system_temp.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(system_temp))
+    out = tmp_path / "out"
+    left = out / ".scratch" / "p1"
+    left.mkdir(parents=True)
+    (left / "orange.toml").write_text("left behind", encoding="utf-8")
+    (left / "link").symlink_to(outside)
+    args = ["--demo", "--project", str(source), pid, "--out", str(out)]
+    assert main(args) == 0
+    assert not (out / ".scratch").exists() and list(system_temp.iterdir()) == []
+    (out / ".scratch").symlink_to(outside)
+    assert main(args) == 0
+    assert (outside / "keep").is_file() and not (out / ".scratch").is_symlink()
+
+
+def test_sigterm_books_the_open_call_and_removes_the_copy(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    pid = _project(source)
+    out = tmp_path / "out"
+    script = tmp_path / "slow.py"
+    script.write_text(
+        "import asyncio, sys\n"
+        f"sys.path.insert(0, {str(Path(__file__).resolve().parent.parent)!r})\n"
+        "import orange_core.explore.demo as demo\n"
+        "class Slow:\n"
+        "    def describe(self): return {}\n"
+        "    async def run(self, call):\n"
+        "        print('CALL', flush=True)\n"
+        "        await asyncio.sleep(60)\n"
+        "demo.build_demo_runtime = lambda **_kw: Slow()\n"
+        "from orange_evals.review_retest import main\n"
+        "raise SystemExit(main())\n",
+        encoding="utf-8",
+    )
+    process = subprocess.Popen(
+        [sys.executable, str(script), "--demo", "--project", str(source), pid, "--out", str(out)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        assert process.stdout is not None
+        while (line := process.stdout.readline()) and "CALL" not in line:
+            pass
+        assert (out / ".scratch" / "p1" / "orange.toml").is_file()
+        process.send_signal(signal.SIGTERM)
+        _stdout, stderr = process.communicate(timeout=30)
+    finally:
+        process.kill()
+    assert process.returncode == 143 and "resume" in stderr
+    assert not (out / ".scratch").exists()
+    [row] = [json.loads(line) for line in (out / "ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert row["status"] == "error" and row["cost_cny"] == row["worst_case_cny"] > 0

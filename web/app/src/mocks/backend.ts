@@ -650,6 +650,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       }
       case 'select':
         if (from !== 'verified') break;
+        if (isRevisionPending(p) && p.evidence_type !== 'experiment') return invalid('revision_pending');
         if (!body.direction_confirmed) return invalid('direction_not_confirmed');
         if (!body.primary_venue) return invalid('primary_venue_missing');
         p.primary_venue = body.primary_venue;
@@ -2814,6 +2815,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         });
       }
       const refused = (reason: string) => error(409, 'point.fix_refused', `cannot mark this item (${reason})`, { reason });
+      if (p.status === 'queued' || p.status === 'verifying') return refused('busy');
       if (!p.reasoning_check) return refused('no_check');
       const defect = p.reasoning_check.defects.find((d) => d.id === decodeURIComponent(m![2]!));
       if (!defect) return refused('no_such_item');

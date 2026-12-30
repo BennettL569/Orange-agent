@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from orange_evals.datasets import load_set
 from orange_evals.runners.base import RunContext
-from orange_evals.runners.review_rule import run
+from orange_evals.runners.review_rule import defects_lost, run
 
 
 def _ctx(tmp_path: Path, runtime: str = "demo") -> RunContext:
@@ -65,6 +65,35 @@ def test_review_rule_gate_is_perfect_and_loses_no_defect(tmp_path: Path) -> None
     assert {gate["status"] for gate in result.gates} == {"pass"}
     assert result.llm_calls == 0
     assert "no model" in result.notes[0]
+
+
+def test_lost_proofs_and_cases_are_counted_although_the_statement_survives() -> None:
+    claim = {"severity": "fatal", "statement": "The claim is false.", "proof": "First derivation."}
+    answers = [
+        {"defects": [claim], "counterexamples": []},
+        {
+            "defects": [{**claim, "proof": "Second derivation."}, {"statement": "No control.", "proof": "x"}],
+            "counterexamples": [
+                {"case": "Empty input.", "effect": "defeats"},
+                {"case": "Another domain.", "effect": "harmless"},
+            ],
+        },
+    ]
+    kept = [{"statement": claim["statement"], "proof": "First derivation."}, {"statement": "no  control.", "proof": ""}]
+    assert defects_lost(answers, kept) == 2
+    kept += [{"statement": "Empty input.", "proof": ""}, {"statement": "Other", "proof": "A. SECOND derivation. B."}]
+    assert defects_lost(answers, kept) == 0
+
+
+def test_same_words_with_two_proofs_lose_nothing(tmp_path: Path) -> None:
+    dataset = load_set("review-rule")
+    item = next(item for item in dataset if item.id == "rr-cex-zh-2")
+    first, second = (reviewer.answer["defects"] for reviewer in item.scripted.reviewers)
+    claims = [next(d for d in defects if d["severity"] == "fatal") for defects in (first, second)]
+    claims[1]["statement"] = claims[0]["statement"]
+    claims[1]["proof"] = "真值为 0，两个预测为 0 和 2，平均为 1，误差为 1，而第一个预测的误差为 0，小于平均。"
+    result = asyncio.run(run(dataset, _ctx(tmp_path)))
+    assert result.metrics["defects_lost"] == 0 and result.metrics["rule_accuracy"] == 1.0
 
 
 def test_disagreeing_checker_lowers_rule_accuracy(tmp_path: Path) -> None:

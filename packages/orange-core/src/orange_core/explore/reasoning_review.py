@@ -9,7 +9,6 @@ from typing import Any
 from pydantic import BaseModel
 
 from orange_core.explore.schemas import DefectChecks, ReasoningDefects
-from orange_core.literature.identifiers import match_key
 from orange_core.points import review_rule
 from orange_core.points.model import ReviewCounterexample, ReviewDefect
 from orange_core.prompts import fence
@@ -46,22 +45,32 @@ class ReviewResult:
 Scrub = Callable[[str], tuple[str, list[str]]]
 
 
-def _clean(answer: Mapping, allowed: set[str], scrub: Scrub) -> tuple[dict, int]:
+def _clean(answer: Mapping, sources: Mapping[str, Mapping], scrub: Scrub) -> tuple[dict, int]:
     linked = {link["key"] for link in answer["literature_chain"]}
     linked.update(d["work_key"] for d in answer["defects"] if d.get("work_key"))
-    invented = {k for k in linked if not match_key(k, allowed)}
+    invented = {k for k in linked if not review_rule.source_key(k, sources)}
 
     def clean(text: str) -> str:
         value, removed = scrub(text)
         invented.update(removed)
         return value
 
+    def clean_quote(defect: Mapping) -> str:
+        """A sentence that stands in the named work may itself name a paper that is not listed."""
+        quote = defect.get("quote", "")
+        key = review_rule.source_key(defect.get("work_key", ""), sources)
+        return quote if key and review_rule.quoted(quote, sources[key]) else clean(quote)
+
     return {
         "argument": clean(answer["argument"]),
         "upgrade_experiment": clean(answer.get("upgrade_experiment", "")).strip(),
         "counterexamples": [{**e, "case": clean(e["case"])} for e in answer["counterexamples"]],
         "defects": [
-            {**d, **{k: clean(d.get(k, "")) for k in ("statement", "proof", "quote", "repair")}}
+            {
+                **d,
+                **{k: clean(d.get(k, "")) for k in ("statement", "proof", "repair")},
+                "quote": clean_quote(d),
+            }
             for d in answer["defects"]
         ],
     }, len(invented)
@@ -106,13 +115,13 @@ async def review_by_reasoning(
     if len(indices) < 2:
         return None
 
-    allowed = {w["key"] for w in inputs.works}
+    sources = {w["key"]: w for w in inputs.works}
     answers: list[tuple[str, dict]] = []
     reviews: list[dict] = []
     invented = []
     examples = []
     for model, family, output in accepted:
-        answer, count = _clean(output, allowed, scrub)
+        answer, count = _clean(output, sources, scrub)
         answers.append((family, answer))
         reviews.append({"model": model, "family": family, "rationale": answer["argument"]})
         invented.append(count)

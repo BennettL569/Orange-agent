@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   isApiError,
   type DefectCheck,
+  type PointStatus,
   type ReasoningCheck,
   type ReasoningReview,
   type ResearchPoint,
@@ -13,12 +14,18 @@ import { useReadOnly } from '../api/useReadOnly';
 import { useT, type Translator } from '../i18n/useT';
 import { Badge, Section, TONE_CLASSES } from './ui';
 
+/** Concluded statuses from which a point can be verified again. */
+const REVERIFIABLE: readonly PointStatus[] = ['verified', 'below_bar', 'rejected', 'inconclusive'];
+
 function codeText(code: string, prefix: string, tryT: Translator['tryT']): string {
   return tryT(`${prefix}.${code}`) ?? code;
 }
 
-function disputed(defect: ReviewDefect): boolean {
-  return defect.severity === 'fatal' && (defect.check?.verdict === 'does_not_hold' || defect.check?.verdict === 'repairable');
+/** Same rule as core `dispute_key` (orange_core/points/model.py). */
+function disputeKey(defect: ReviewDefect): string | null {
+  if (defect.severity !== 'fatal') return null;
+  if (defect.check?.verdict === 'does_not_hold') return 'points.review.disputed';
+  return defect.check?.verdict === 'repairable' ? 'points.review.disputed_repairable' : null;
 }
 
 function SecondOpinion({ check }: { check: DefectCheck }) {
@@ -40,6 +47,7 @@ function SecondOpinion({ check }: { check: DefectCheck }) {
 
 function DefectDetails({ defect }: { defect: ReviewDefect }) {
   const { t, tryT } = useT();
+  const dispute = disputeKey(defect);
   return (
     <>
       <div className="muted mt-1 flex flex-wrap gap-x-2 gap-y-1 text-xs">
@@ -47,10 +55,11 @@ function DefectDetails({ defect }: { defect: ReviewDefect }) {
         <span>{codeText(defect.kind, 'points.review.kind', tryT)}</span>
         <span>{t('points.review.raised_by', { families: defect.raised_by.join(t('points.view.list_separator')) })}</span>
       </div>
-      {defect.note && <p className="muted mt-1 text-xs">{codeText(defect.note, 'points.review.note', tryT)}</p>}
-      {disputed(defect) && (
+      {/* `no_repair` is said by the repair line below */}
+      {defect.note && defect.note !== 'no_repair' && <p className="muted mt-1 text-xs">{codeText(defect.note, 'points.review.note', tryT)}</p>}
+      {dispute && (
         <p className={`mt-2 rounded-md border px-3 py-2 text-xs ${TONE_CLASSES.warning}`} data-testid={`disputed-${defect.id}`}>
-          {t('points.review.disputed')}
+          {t(dispute)}
         </p>
       )}
       {defect.proof && (
@@ -201,8 +210,11 @@ export function PointReview({ ws, point }: { ws: WorkspaceId; point: ResearchPoi
   if (!check && !point.earlier_review_rule) return null;
 
   const openFixes = point.open_fixes ?? check?.defects.filter((d) => d.state === 'todo' && !d.done).length ?? 0;
+  // a verification under way makes a new list, so the server refuses ticks until it is done
+  const busy = point.status === 'queued' || point.status === 'verifying';
+  const revised = Boolean(point.revision_pending) && point.evidence_type !== 'experiment' && !busy;
   const mark = (defect: ReviewDefect, done: boolean) => {
-    if (readOnly) return;
+    if (readOnly || busy) return;
     setFailure(null);
     markFix.mutate(
       { point, defectId: defect.id, done },
@@ -226,16 +238,24 @@ export function PointReview({ ws, point }: { ws: WorkspaceId; point: ResearchPoi
       {check ? (
         <div className="grid gap-4">
           <div>
+            {revised && point.status !== 'verified' && (
+              <p className="mb-1 text-sm" data-testid="review-revised">
+                {t('points.review.revision_unchecked')}
+              </p>
+            )}
             <p className="text-sm font-medium" data-testid="review-outcome">
-              {tryT(`points.review.outcome.${check.outcome}`, { n: openFixes }) ?? check.outcome}
+              {/* "no fatal flaw" was said of the text before the revision */}
+              {revised && point.status === 'verified'
+                ? t('points.review.revision_unchecked')
+                : (tryT(`points.review.outcome.${check.outcome}`, { n: openFixes }) ?? check.outcome)}
             </p>
             <p className="muted mt-1 text-xs">{t('points.review.limit')}</p>
           </div>
           <ReviewDefectList
             check={check}
             onMark={mark}
-            readOnly={readOnly}
-            readOnlyHint={hint}
+            readOnly={readOnly || busy}
+            readOnlyHint={readOnly ? hint : t('points.fix_error.busy')}
             pendingId={markFix.isPending ? markFix.variables?.defectId : null}
           />
           <ReviewFolded check={check} reviews={reviews} />
@@ -244,6 +264,7 @@ export function PointReview({ ws, point }: { ws: WorkspaceId; point: ResearchPoi
         <div className="grid gap-3">
           <p className={`rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`} data-testid="earlier-review-rule">
             {t('points.review.earlier_rule')}
+            {REVERIFIABLE.includes(point.status) && ` ${t('points.review.earlier_rule_verify')}`}
           </p>
           <EarlierReviews reviews={reviews} />
         </div>

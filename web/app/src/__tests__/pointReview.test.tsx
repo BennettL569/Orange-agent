@@ -5,6 +5,15 @@ import { renderApp, requestsTo, wsPath } from '../test/renderApp';
 
 const HINT = 'Read-only: this workspace was written by a newer version of Orange. Upgrade Orange to make changes.';
 
+/** P0011 as it stands after a revision that no verification has covered yet. */
+function revisedBackend() {
+  const backend = createMockBackend();
+  const p = backend.state.points.find((point) => point.id === 'P0011')!;
+  p.revisions = [{ previous: {}, check: null, reviews: [], changes: [], model: 'deepseek:deepseek-v3.2', ts: '2026-12-29T12:00:00Z' }];
+  p.revision_pending = true;
+  return { backend, p };
+}
+
 describe('reasoning check', () => {
   it('shows the checked result, disputed claim, to-do items, arguments and counterexamples', async () => {
     renderApp(wsPath('/points/P0011'));
@@ -28,6 +37,8 @@ describe('reasoning check', () => {
     expect(within(section).getByTestId('defect-D2').textContent).toMatch(/Repeat the same held-out layouts/);
     expect(within(section).getByTestId('defect-D3').textContent).toMatch(/The reviewer named no repair/);
     expect(d1.textContent).not.toMatch(/The reviewer named no repair/);
+    // a code the interface has a sentence for never shows as a code
+    expect(section.textContent).not.toMatch(/no_repair/);
 
     const args = within(section).getByTestId('review-arguments') as HTMLDetailsElement;
     const counterexamples = within(section).getByTestId('review-counterexamples') as HTMLDetailsElement;
@@ -115,21 +126,99 @@ describe('reasoning check', () => {
     expect(document.body.textContent).not.toMatch(/proven|已证明|guaranteed/i);
   });
 
+  it('says who disagreed and who only sees a repair', async () => {
+    const backend = createMockBackend();
+    const d1 = backend.state.points.find((p) => p.id === 'P0011')!.reasoning_check!.defects[0]!;
+    d1.check = { ...d1.check!, verdict: 'repairable', repair: 'Add a gauge off the line.' };
+    renderApp(wsPath('/points/P0011'), { backend });
+    expect((await screen.findByTestId('disputed-D1')).textContent).toBe(
+      'One reviewer called this fatal; a second model family says it can be repaired.',
+    );
+  });
+
+  it('does not promise anything for a revised card that was not checked again', async () => {
+    const { backend } = revisedBackend();
+    renderApp(wsPath('/points/P0011'), { backend });
+    const section = await screen.findByRole('region', { name: 'Reasoning check' });
+    expect(within(section).getByTestId('review-outcome').textContent).toBe(
+      'This check belongs to the card before its last revision. Verify the point again.',
+    );
+    expect(screen.getAllByText('Revised card, not checked yet')).toHaveLength(1);
+    expect(screen.getByTestId('evidence-note').textContent).toMatch(/^The card was revised after its last check/);
+    expect(document.body.textContent).not.toMatch(/No fatal flaw found|Reasoning check done|none that is fatal/);
+    expect(within(section).getByTestId('defect-D2')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Verify P0011/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Select P0011/ })).toBeNull();
+  });
+
+  it('marks a revised, unchecked card on the board too', async () => {
+    const { backend } = revisedBackend();
+    renderApp(wsPath('/points'), { backend });
+    const card = await screen.findByTestId('card-P0011');
+    expect(within(card).getByText('Revised card, not checked yet')).toBeTruthy();
+    expect(card.textContent).not.toMatch(/No fatal flaw found/);
+  });
+
+  it('keeps the outcome of a point that did not pass, with the note about the revision', async () => {
+    const backend = createMockBackend();
+    const p = backend.state.points.find((point) => point.id === 'P0012')!;
+    p.revision_pending = true;
+    renderApp(wsPath('/points/P0012'), { backend });
+    const outcome = await screen.findByTestId('review-outcome');
+    expect(outcome.textContent).toBe('A fatal flaw was found by reasoning and confirmed by a second model family.');
+    expect(screen.getByTestId('review-revised').textContent).toMatch(/before its last revision/);
+  });
+
+  it.each(['queued', 'verifying'] as const)('does not let items be ticked while the point is %s', async (status) => {
+    const backend = createMockBackend();
+    backend.state.points.find((point) => point.id === 'P0011')!.status = status;
+    renderApp(wsPath('/points/P0011'), { backend });
+    const section = await screen.findByRole('region', { name: 'Reasoning check' });
+    for (const box of within(section).getAllByRole('checkbox') as HTMLInputElement[]) {
+      expect(box.disabled).toBe(true);
+      expect(box.title).toMatch(/makes a new list/);
+    }
+  });
+
+  it('does not say that there is no experiment when one is recorded', async () => {
+    const backend = createMockBackend();
+    const p = backend.state.points.find((point) => point.id === 'P0011')!;
+    const arm = { seeds: [1, 2], n: 2, mean: 0.5, std: 0.1 };
+    p.experiment_evidence = {
+      metric: 'rel_l2', better: 'lower', runs: [], values: [], method: arm, baseline: arm, difference: 0, paired: false,
+      stable: false, p_value: null, seeds: 2, e_score: 2, reason: 'within_noise', notes: [], rule_version: 'evidence-1', rigor: {},
+      valid: true, passes: false,
+    };
+    renderApp(wsPath('/points/P0011'), { backend });
+    const note = await screen.findByTestId('evidence-note');
+    expect(note.textContent).toMatch(/recorded experiment does not count as an experiment verification yet/);
+    expect(note.textContent).not.toMatch(/no experiment yet/);
+  });
+
+  it('asks to verify an old-rule point only where that is possible', async () => {
+    const backend = createMockBackend();
+    backend.state.points.find((point) => point.id === 'P0001')!.status = 'selected';
+    renderApp(wsPath('/points/P0001'), { backend });
+    const note = await screen.findByTestId('earlier-review-rule');
+    expect(note.textContent).toMatch(/Checked under the earlier rule/);
+    expect(note.textContent).not.toMatch(/Verify the point again/);
+  });
+
   it('keeps the old-rule badge, adds its note and allows verification again', async () => {
     renderApp(wsPath('/points/P0001'));
     const section = await screen.findByRole('region', { name: 'Reasoning check' });
     expect(screen.getAllByText('Verified (reasoning)').length).toBeGreaterThan(0);
-    expect(within(section).getByTestId('earlier-review-rule').textContent).toMatch(/Checked under the earlier rule/);
+    expect(within(section).getByTestId('earlier-review-rule').textContent).toMatch(/Checked under the earlier rule.*Verify the point again/);
     expect(within(section).getByTestId('earlier-reviews').textContent).toMatch(/Paris-law residual/);
     expect(within(section).getAllByText('Passed')).toHaveLength(2);
     expect(screen.getByRole('button', { name: /^Verify P0001/ })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /Revise by the reviews/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Revise by the objections/ })).toBeNull();
   });
 
   it('offers revision on a verified point with open fixes', async () => {
     renderApp(wsPath('/points/P0011'));
     await screen.findByRole('region', { name: 'Reasoning check' });
-    expect(screen.getByRole('button', { name: /Revise by the reviews/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Revise by the objections/ })).toBeTruthy();
   });
 
   it('lists defects instead of old pass/fail reviews in a revision with a check', async () => {

@@ -167,23 +167,34 @@ idempotency keys — no new event payload fields, so older logs continue the sam
   Fewer than two responding families abort the pass and return the point to the queue.
   * `points.review_rule` requires a written proof for a fatal claim (40 characters, 20 for mainly
     CJK text). A claim of earlier work also needs a matching key and quote from the supplied title
-    or abstract (12 characters, 6 for CJK). Unsupported claims go on the to-do list. A worked
-    premise objection still goes to a checker after removal of an invalid source. A counterexample
-    marked `defeats` can supply a missing premise objection. A `narrows` case can add a wording fix.
+    or abstract (12 characters, 6 for CJK). Quotation marks around the quote, its final punctuation
+    and brackets around the key do not matter, and the quote is compared before unlisted keys are
+    removed from the texts. Unsupported claims go on the to-do list. A worked
+    premise objection still goes to a checker after removal of an invalid source. Every counterexample
+    marked `defeats` becomes a premise objection of its own unless a claim that is going to be checked
+    contains the case word for word. In other words it is sent twice, which only costs lines in the
+    same call. A `narrows` case can add a wording fix.
     A case labelled harmless remains visible but can slip through. Only the first 400 characters
     of each abstract are available.
-  * Identical normalised statements merge. Different wording for the same fault can count twice.
+  * Identical normalised statements merge, except that a claim called fatal keeps its own entry when
+    its kind, source or proof differs, so that each proof is checked by another family. Different
+    wording for the same fault can count twice.
     Two families independently identifying the same earlier work with proof and matching quotes
     confirm it without an extra call. Otherwise, when there are claims, `<tag>:check:cancel` checks
     cancellation before `<tag>:check:<k>` (`judge.defect_check`). One short, blinded call per raising
     family goes to another panel family, preferring a non-author and avoiding co-raisers if possible.
-    A two-family panel may need a card author to check. Each call checks up to five claims.
-    Excess claims stay unresolved. Quick and standard add at most two calls per pass, deep three.
+    A two-family panel may need a card author to check. Each call checks up to eight claims
+    (`Claim n of m`, their own text behind `|`). Excess claims stay unresolved. An answer with a number
+    outside the batch makes the whole answer unusable. Quick and standard add at most two calls per pass, deep three.
   * A confirmed fatal defect takes priority. A disputed or repairable claim becomes a to-do item
     with both reasons. A missing, conflicting, insufficient or failed answer leaves the claim
     unresolved. Budget exhaustion interrupts the pass before any partial verdict is stored.
     A retry repeats the pass. Each actual provider attempt is metered, including a retry of an
-    unfinished step. `point.fix_marked` changes the open count only, never ranking or outcome.
+    unfinished step. `point.fix_marked` changes the open count only, never ranking or outcome. It is
+    refused (`busy`) while the point is queued or being verified.
+  * A revised card that was not checked again (`revision_unchecked`: cancelled after the revision)
+    returns to its earlier status with the revision kept. A verified point then loses the "no fatal
+    flaw" label and cannot be selected (`revision_pending`) until a verification covers the new text.
   * Verify and explore record `review_rule = "defects-1"` in settings. Earlier recordings without
     this key use `judge.reasoning_verify`, its original schema and steps, and the old unanimity rule
     (a split is inconclusive). Earlier verdicts stay in place without a stale flag. The user can

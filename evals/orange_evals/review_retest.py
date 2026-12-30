@@ -2,18 +2,21 @@
 
 The real runtime is used only after ``--yes``. ``--demo`` uses Orange's scripted runtime, an isolated
 home and memory secrets. Project copies and model answers live under the chosen private output folder;
-answer files contain the text of the points and must be kept private.
+answer files contain the models' text unchanged and must be kept private.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import hashlib
 import json
 import math
 import os
+import re
 import shutil
+import signal
 import sys
 import tempfile
 import threading
@@ -98,20 +101,36 @@ class CapReached(BudgetExceeded):
     code = "budget.retest_cap"
 
 
-class Redactor:
-    def __init__(self) -> None:
-        self._replacements: list[tuple[str, str]] = []
+#: Fields that name a model, a family or an item: a resume and the report read them back.
+_VERBATIM_KEYS = frozenset(
+    {"item", "group", "outcome", "verdict", "model", "family", "raised_by", "missing", "digest", "works_source"}
+)
 
-    def add(self, value: str | Path | None, replacement: str) -> None:
-        if value is None:
-            return
-        text = str(value)
-        if text and text not in {".", "/"}:
-            self._replacements.append((text, replacement))
+
+class Redactor:
+    """Replaces absolute paths and provider URLs in texts for people. Files that are read back
+    (answers, run.json, the ledger) are never passed through it."""
+
+    def __init__(self) -> None:
+        self._replacements: list[tuple[str, re.Pattern[str], str]] = []
+
+    def add_path(self, value: str | Path, replacement: str) -> None:
+        path = Path(value).expanduser()
+        for form in dict.fromkeys((str(path.absolute()), str(path.resolve()))):
+            if form != "/":
+                self._add(form, rf"(?<![\w.\-]){re.escape(form)}(?![\w\-])", replacement)
+
+    def add_url(self, value: str | None, replacement: str) -> None:
+        if value and "://" in value:
+            self._add(value, re.escape(value), replacement)
+
+    def _add(self, text: str, pattern: str, replacement: str) -> None:
+        self._replacements.append((text, re.compile(pattern), replacement))
+        self._replacements.sort(key=lambda entry: len(entry[0]), reverse=True)
 
     def text(self, value: str) -> str:
-        for old, new in sorted(self._replacements, key=lambda pair: len(pair[0]), reverse=True):
-            value = value.replace(old, new)
+        for _text, pattern, new in self._replacements:
+            value = pattern.sub(lambda _m, new=new: new, value)
         return value
 
     def error_text(self, value: str) -> str:
@@ -122,12 +141,10 @@ class Redactor:
     def data(self, value: Any) -> Any:
         if isinstance(value, str):
             return self.text(value)
-        if isinstance(value, list):
-            return [self.data(item) for item in value]
-        if isinstance(value, tuple):
+        if isinstance(value, (list, tuple)):
             return [self.data(item) for item in value]
         if isinstance(value, dict):
-            return {str(key): self.data(item) for key, item in value.items()}
+            return {str(k): item if k in _VERBATIM_KEYS else self.data(item) for k, item in value.items()}
         return value
 
 
@@ -219,12 +236,16 @@ def _worst_case_usd(call: AgentCall[Any], catalog: Any, max_output_tokens: int) 
         return _demo_price(usage)
     if catalog is None:
         raise RetestUsage(f"no price is available for {call.model.ref}")
+    from orange_core.budget.metered import price_usage
+
     estimate = catalog.estimate_usd(
         call.model, input_tokens=usage.input_tokens, output_tokens=usage.output_tokens
     )
     if estimate is None or not math.isfinite(estimate) or estimate < 0:
         raise RetestUsage(f"no price is available for {call.model.ref}")
-    return float(estimate)
+    # Some providers charge more for input they write to their cache than for plain input.
+    written = usage.model_copy(update={"cache_write_tokens": usage.input_tokens})
+    return max(float(estimate), price_usage(call.model, written, catalog)[0] or 0.0)
 
 
 def _validate_cost(value: Any, source: str) -> float:
@@ -821,7 +842,16 @@ async def _verify_saved_answers(item: PreparedItem, out: Path, depth: str) -> No
     )
 
 
-async def _run_item(item: PreparedItem, out: Path, depth: str, redactor: Redactor) -> dict[str, Any]:
+def _row_complete(row: Mapping[str, Any] | None) -> bool:
+    """Whether every call the item needed was answered. A failed second opinion leaves a claim
+    undecided, which is a fault of the run and not a result of the rule."""
+    if not row or not row.get("outcome") or row.get("missing"):
+        return False
+    defects = (row.get("check") or {}).get("defects") or []
+    return not any((defect.get("check") or {}).get("verdict") == "failed" for defect in defects)
+
+
+async def _run_item(item: PreparedItem, out: Path, depth: str) -> dict[str, Any]:
     from orange_core.explore.pipelines import LlmSpec, _gather, _llm_step, _result_payload, scrub_keys
     from orange_core.explore.reasoning_review import ReviewCall, review_by_reasoning
     from orange_core.i18n import t
@@ -831,8 +861,13 @@ async def _run_item(item: PreparedItem, out: Path, depth: str, redactor: Redacto
     verifiers = _verifiers(panel, depth)
     allowed = {work["key"] for work in item.inputs.works}
     marker = t("explore.scrubbed_reference", item.lang)
+    missing: list[str] = []
 
     async def ask(call: ReviewCall) -> dict[str, Any]:
+        if call.step.startswith("check:") and any(step.startswith("reason:") for step in missing):
+            # The missing list can change the claims, and the check would be paid twice.
+            missing.append(call.step)
+            return {"error": {"code": "retest.reviewer_missing"}}
         idem = f"review-retest:{item.key}:{call.step}"
         agent_call = _make_agent_call(services, call, item, idem)
         digest = _call_digest(services, call, agent_call, item)
@@ -848,7 +883,7 @@ async def _run_item(item: PreparedItem, out: Path, depth: str, redactor: Redacto
                 if served is None or served in call.avoid_families:
                     return
             payload = _result_payload(services, result)
-            _write_json(path, {"digest": digest, "result": payload}, redactor)
+            _write_json(path, {"digest": digest, "result": payload})
 
         spec = LlmSpec(
             role="judge",
@@ -867,10 +902,16 @@ async def _run_item(item: PreparedItem, out: Path, depth: str, redactor: Redacto
             result = await _llm_step(services, spec)
         finally:
             item.answer_savers.pop(idem, None)
-        if result.get("error") or not result.get("output"):
+        # An answer of a family that must not answer is as good as none: do not keep it.
+        if (
+            result.get("error")
+            or not result.get("output")
+            or result.get("family") in (call.avoid_families or ())
+        ):
+            missing.append(call.step)
             return result
         if not path.exists():
-            _write_json(path, {"digest": digest, "result": result}, redactor)
+            _write_json(path, {"digest": digest, "result": result})
         return result
 
     reviewed = await review_by_reasoning(
@@ -882,8 +923,9 @@ async def _run_item(item: PreparedItem, out: Path, depth: str, redactor: Redacto
         scrub=lambda text: scrub_keys(text, allowed, marker),
         gather=_gather,
     )
+    missing.sort()
     if reviewed is None:
-        raise RuntimeError("fewer than two reviewer families answered")
+        return _failed_row(item, "too_few_reviews") | {"missing": missing}
     defects = reviewed.check["defects"]
     outcome = reviewed.check["outcome"]
     return {
@@ -893,7 +935,8 @@ async def _run_item(item: PreparedItem, out: Path, depth: str, redactor: Redacto
         "expected": item.expected,
         "expected_kind": item.expected_kind,
         "outcome": outcome,
-        "right": outcome == item.expected if item.expected is not None else None,
+        "right": outcome == item.expected if item.expected is not None and not missing else None,
+        "missing": missing,
         "fatal_raised": sum(defect["severity"] == "fatal" for defect in defects),
         "standing": sum(defect["state"] == "fatal" for defect in defects),
         "unsettled": sum(defect["state"] == "undecided" for defect in defects),
@@ -902,6 +945,18 @@ async def _run_item(item: PreparedItem, out: Path, depth: str, redactor: Redacto
         "reviews": reviewed.reviews,
         "check": reviewed.check,
         "upgrade_experiment": reviewed.upgrade,
+    }
+
+
+def _failed_row(item: PreparedItem, error: str) -> dict[str, Any]:
+    return {
+        "item": item.key,
+        "old_verdict": item.old_verdict,
+        "group": item.group,
+        "expected": item.expected,
+        "outcome": None,
+        "right": None,
+        "error": error,
     }
 
 
@@ -945,12 +1000,22 @@ def _price_guess(item: PreparedItem, call: AgentCall[Any], output_tokens: int) -
 
 
 def estimate_items(items: Sequence[PreparedItem], depth: str, max_output_tokens: int) -> dict[str, float]:
-    from orange_core.points.review_rule import pick_checker
+    from orange_core.points.model import ReviewDefect
+    from orange_core.points.review_rule import claims_text, pick_checker
 
     low = checks = worst = 0.0
-    claim_guess = (
-        "1. [other] A representative fatal claim whose length is a guess\n"
-        "Proof: " + "A representative derivation used only for the estimate. " * 12
+    claim_guess = claims_text(
+        [
+            ReviewDefect(
+                id="D1",
+                severity="fatal",
+                kind="other",
+                statement="A representative fatal claim whose length is a guess",
+                proof="A representative derivation used only for the estimate. " * 12,
+                raised_by=[""],
+                state="undecided",
+            )
+        ]
     )
     for item in items:
         rate = item.services.workspace.config.budget.usd_to_cny
@@ -1067,12 +1132,16 @@ def _load_results(out: Path) -> list[dict[str, Any]]:
 def _print_table(rows: Sequence[Mapping[str, Any]]) -> None:
     print("item | old | new | fatal raised/standing/unsettled | to fix | cost CNY")
     for row in rows:
+        complete = _row_complete(row)
+        outcome = row["outcome"] if complete else "incomplete" if row.get("outcome") else "error"
         print(
-            f"{row['item']} | {row.get('old_verdict') or '-'} | {row.get('outcome') or 'error'} | "
+            f"{row['item']} | {row.get('old_verdict') or '-'} | {outcome} | "
             f"{row.get('fatal_raised', '-')}/{row.get('standing', '-')}/{row.get('unsettled', '-')} | "
             f"{row.get('to_fix', '-')} | {row.get('cost_cny', 0.0):.6f}"
         )
-        if row.get("group"):
+        if not complete:
+            print(f"  no usable answer: {', '.join(row.get('missing') or ['a call failed'])}; resume to ask again")
+        elif row.get("group"):
             verdict = "right" if row.get("right") else "wrong"
             print(f"  group={row['group']}: {verdict}")
 
@@ -1098,8 +1167,16 @@ def _preflight_services(services: Any, *, depth: str, demo: bool) -> None:
         raise RetestUsage(f"no price is available for {model}") from None
 
 
+def _clear_scratch(root: Path) -> None:
+    """Remove copies that a killed run left behind. A link is removed, never followed."""
+    if root.is_symlink():
+        root.unlink()
+    elif root.exists():
+        shutil.rmtree(root)
+
+
 async def _prepare(
-    args: argparse.Namespace, out: Path, redactor: Redactor, cleanups: list[Any]
+    args: argparse.Namespace, out: Path, scratch_root: Path, redactor: Redactor, cleanups: list[Any]
 ) -> tuple[list[PreparedItem], list[Any], Any]:
     from orange_core.explore.demo import build_demo_runtime, demo_app_config
     from orange_core.explore.services import build_services
@@ -1115,15 +1192,14 @@ async def _prepare(
         env.secrets = None
     else:
         try:
-            env = make_env("real")
+            env = make_env("real", sdk_retries=False)
         except RuntimeUnavailable:
             raise RetestUsage("no model runtime is configured; configure providers and routing or use --demo") from None
         except (OrangeError, OSError, ValidationError, ValueError) as exc:
             code = getattr(exc, "code", "config_error")
             raise RetestUsage(f"Orange app configuration cannot be read ({code})") from None
     for _provider, provider_cfg in env.app_config.providers.items():
-        redactor.add(provider_cfg.base_url, "<provider-url>")
-        redactor.add(provider_cfg.key_ref, "<key>")
+        redactor.add_url(provider_cfg.base_url, "<provider-url>")
     if args.routing:
         from orange_core.config import ModelsSection, read_toml
 
@@ -1182,8 +1258,6 @@ async def _prepare(
     for project_index, group in enumerate(args.project or [], start=1):
         alias = f"p{project_index}"
         source = _resolved_path(group[0])
-        redactor.add(group[0], alias)
-        redactor.add(source, alias)
         if len(group) < 2:
             raise RetestUsage(f"--project {alias} needs at least one point id")
         seen_pids: set[str] = set()
@@ -1191,10 +1265,7 @@ async def _prepare(
             if pid in seen_pids:
                 raise RetestUsage(f"duplicate point {pid} in {alias}")
             seen_pids.add(pid)
-        scratch = Path(tempfile.mkdtemp(prefix=f"orange-review-retest-{alias}-")) / "project"
-        redactor.add(scratch.parent, "<scratch>")
-        redactor.add(scratch.parent.resolve(), "<scratch>")
-        cleanups.append(scratch.parent)
+        scratch = scratch_root / alias
         copy_project(source, scratch, label=alias)
         try:
             ws = open_workspace(scratch, register=False)
@@ -1235,10 +1306,7 @@ async def _prepare(
         unknown = selected - {item.id for item in dataset}
         if unknown:
             raise RetestUsage(f"unknown set item(s): {', '.join(sorted(unknown))}")
-        scratch = Path(tempfile.mkdtemp(prefix="orange-review-retest-set-")) / "workspace"
-        redactor.add(scratch.parent, "<scratch>")
-        redactor.add(scratch.parent.resolve(), "<scratch>")
-        cleanups.append(scratch.parent)
+        scratch = scratch_root / "set"
         ws = new_workspace(scratch, name="review-rule-retest")
         services, answer_savers = configure(ws)
         for item in dataset:
@@ -1283,9 +1351,6 @@ async def _prepare(
 
 async def _close(cleanups: Sequence[Any]) -> None:
     for entry in reversed(cleanups):
-        if isinstance(entry, Path):
-            shutil.rmtree(entry, ignore_errors=True)
-            continue
         try:
             await entry.literature.aclose()
         finally:
@@ -1296,8 +1361,8 @@ async def _amain(args: argparse.Namespace, redactor: Redactor) -> int:
     out = _resolved_path(args.out)
     for project_index, group in enumerate(args.project or [], start=1):
         source = _resolved_path(group[0])
-        if out == source or source in out.parents:
-            raise RetestUsage(f"--out must be outside project p{project_index}")
+        if out == source or source in out.parents or out in source.parents:
+            raise RetestUsage(f"--out must be neither inside nor around project p{project_index}")
     try:
         out.mkdir(parents=True, exist_ok=True)
         os.chmod(out, 0o700)
@@ -1314,12 +1379,29 @@ async def _amain(args: argparse.Namespace, redactor: Redactor) -> int:
         raise RetestUsage("output directory cannot be locked") from None
 
     cleanups: list[Any] = []
+    scratch_root = out / ".scratch"
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
     try:
+        # Like Ctrl-C: the open call is booked and the copies are removed on the way out.
+        if task is not None:
+            with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
+                loop.add_signal_handler(signal.SIGTERM, task.cancel)
+        try:
+            _clear_scratch(scratch_root)
+            scratch_root.mkdir(mode=0o700)
+        except OSError:
+            raise RetestUsage("the scratch folder in the output directory cannot be prepared") from None
+        if args.demo:
+            demo_home = scratch_root / "home"
+            demo_home.mkdir()
+            os.environ["ORANGE_HOME"] = str(demo_home)
+            os.environ["ORANGE_SECRETS_BACKEND"] = "memory"
         ledger_path = out / "ledger.jsonl"
         if _pending_path(ledger_path).exists():
             with filelock.FileLock(str(_ledger_lock_path(ledger_path)), thread_local=False):
                 _reconcile_ledger_pending(ledger_path)
-        prepared, cleanups, _env = await _prepare(args, out, redactor, cleanups)
+        prepared, cleanups, _env = await _prepare(args, out, scratch_root, redactor, cleanups)
         estimate = estimate_items(prepared, args.depth, args.max_output_tokens)
         manifest = _run_manifest(
             prepared,
@@ -1362,23 +1444,15 @@ async def _amain(args: argparse.Namespace, redactor: Redactor) -> int:
         by_key = {row.get("item"): row for row in rows}
         try:
             for item in prepared:
-                if item.key in by_key and by_key[item.key].get("outcome"):
+                if _row_complete(by_key.get(item.key)):
                     await _verify_saved_answers(item, out, args.depth)
                     continue
                 try:
-                    row = await _run_item(item, out, args.depth, redactor)
+                    row = await _run_item(item, out, args.depth)
                 except (CapReached, RetestUsage):
                     raise
                 except Exception as exc:
-                    row = {
-                        "item": item.key,
-                        "old_verdict": item.old_verdict,
-                        "group": item.group,
-                        "expected": item.expected,
-                        "outcome": None,
-                        "right": False if item.expected is not None else None,
-                        "error": getattr(exc, "code", type(exc).__name__),
-                    }
+                    row = _failed_row(item, getattr(exc, "code", type(exc).__name__))
                 row["cost_cny"] = round(_item_ledger_spent(out / "ledger.jsonl", item.key), 8)
                 by_key[item.key] = row
                 rows = [by_key[key] for key in manifest["points"] if key in by_key]
@@ -1388,11 +1462,16 @@ async def _amain(args: argparse.Namespace, redactor: Redactor) -> int:
             print("cap reached before a call; resume this directory with a higher --max-cost", file=sys.stderr)
             return 3
         _print_table(rows)
-        return 4 if any(not row.get("outcome") for row in rows) else 0
+        return 4 if any(not _row_complete(row) for row in rows) else 0
     finally:
-        await _close(cleanups)
-        run_lock.release()
-        run_lock_path.unlink(missing_ok=True)
+        try:
+            await _close(cleanups)
+        finally:
+            shutil.rmtree(scratch_root, ignore_errors=True)
+            with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
+                loop.remove_signal_handler(signal.SIGTERM)
+            # The lock file stays: without it two later runs could lock two different files.
+            run_lock.release()
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -1415,22 +1494,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     args = _parser().parse_args(argv)
     redactor = Redactor()
-    redactor.add(Path.home(), "~")
-    redactor.add(Path.home().resolve(), "~")
-    current_home = orange_home(create=False)
-    redactor.add(current_home, "<orange-home>")
-    redactor.add(current_home.resolve(), "<orange-home>")
-    redactor.add(args.out, "<out>")
-    redactor.add(_resolved_path(args.out), "<out>")
+    redactor.add_path(Path.home(), "~")
+    redactor.add_path(orange_home(create=False), "<orange-home>")
+    redactor.add_path(args.out, "<out>")
     if args.routing:
-        redactor.add(args.routing, "<routing>")
-        redactor.add(_resolved_path(args.routing), "<routing>")
+        redactor.add_path(args.routing, "<routing>")
     for project_index, group in enumerate(args.project or [], start=1):
-        alias = f"p{project_index}"
-        redactor.add(group[0], alias)
-        redactor.add(_resolved_path(group[0]), alias)
+        redactor.add_path(group[0], f"p{project_index}")
 
-    demo_home: tempfile.TemporaryDirectory[str] | None = None
     prev_orange_home = os.environ.get("ORANGE_HOME")
     prev_secrets_backend = os.environ.get("ORANGE_SECRETS_BACKEND")
     try:
@@ -1452,21 +1523,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.demo and args.routing:
             print("--demo uses its own routing; drop --routing", file=sys.stderr)
             return 2
-        if args.demo:
-            demo_home = tempfile.TemporaryDirectory(prefix="orange-review-retest-home-")
-            redactor.add(demo_home.name, "<orange-home>")
-            redactor.add(_resolved_path(demo_home.name), "<orange-home>")
-            os.environ["ORANGE_HOME"] = demo_home.name
-            os.environ["ORANGE_SECRETS_BACKEND"] = "memory"
         return asyncio.run(_amain(args, redactor))
     except RetestUsage as exc:
         print(f"configuration error: {redactor.error_text(str(exc))}", file=sys.stderr)
         return 2
+    except asyncio.CancelledError:
+        print("terminated; resume the same output directory", file=sys.stderr)
+        return 143
     except Exception as exc:
         print(f"retest failed: {getattr(exc, 'code', type(exc).__name__)}", file=sys.stderr)
         return 4
     finally:
-        if demo_home is not None:
+        if args.demo:
             if prev_orange_home is None:
                 os.environ.pop("ORANGE_HOME", None)
             else:
@@ -1475,7 +1543,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 os.environ.pop("ORANGE_SECRETS_BACKEND", None)
             else:
                 os.environ["ORANGE_SECRETS_BACKEND"] = prev_secrets_backend
-            demo_home.cleanup()
 
 
 if __name__ == "__main__":

@@ -946,7 +946,8 @@ With the other gates met, a confirmed fatal flaw leads to `rejected`. If none is
 remains unsettled, the result is `inconclusive`. Otherwise the point proceeds to venue assessment.
 “No fatal flaw found by reasoning; still to fix: 3” means three items remain open. **This is a check by reasoning only. It does not show that the hypothesis is true.**
 The two reviewers may describe one fault differently, so the count can include it twice. Open items do
-not affect ranking. If a second family disputes a fatal claim, read both reasons on the to-do list.
+not affect ranking. If a second family disputes a fatal claim or sees a repair for it, the to-do list
+says so and shows both reasons. Lists show a point like this as “Reasoning check done”.
 
 At any depth, if the point has valid experiment evidence with E ≥ 3 and every rigor item passed (see 8.3),
 Orange skips all reasoning verification calls. If the other checks pass, the result is "verified (experiment)".
@@ -1077,7 +1078,9 @@ orange point restore P0009
   the initial pass. **The new verdict replaces the current one and can be lower.**
   It uses your earlier edits as the starting point. If you edit the card during review or revision,
   Orange skips the rewrite and records why. If an explicit revision fails or the explorer gives up,
-  the previous verdict and reasons stand. Resuming a verification job skips points it already finished,
+  the previous verdict and reasons stand. If you cancel after the card was rewritten but before it was
+  checked, the new text stays and is marked “Revised card, not checked yet”. You cannot select such a
+  point until you verify it again. Resuming a verification job skips points it already finished,
   even if their verdict was inconclusive.
 - Agent points that fail a gate are archived as negative memory with the reason, so they are never
   proposed again.
@@ -1135,7 +1138,9 @@ orange point fix P0007 D3 --undo   # reopen D3
 ```
 
 Only items under **To fix** can be ticked. A tick updates the box and remaining count. The score,
-status and verdict stay the same. A fresh reasoning check replaces the list and its ticks. The boxes
+status and verdict stay the same. A fresh reasoning check replaces the list and its ticks, and gives
+the items new ids, so the command prints the text of the item it changed. While a point waits for a
+verification or is being verified, its items cannot be ticked. The boxes
 in `evidence.md` are read-only.
 
 **Disputed scores.** When the judges' scores for one dimension are more than 1 point apart, the
@@ -2054,7 +2059,7 @@ target. Inside:
 |---|---|
 | `README.md` | what is inside and how to use it, and honest notes: which claims are verified, which are inconclusive or not verified, the open questions and the warnings. Written in the agent language (`locale.agent_language`) |
 | `manifest.json` | format version, Orange version, creation time, the points and the revisions they were taken at, what was left out and why, the SHA-256 of every file |
-| `outline.md` | an outline for the paper type (empirical, or theoretical when nothing is experimental), following the built-in paper-drafting skill; open items stay as visible TODOs |
+| `outline.md` | an outline for the paper type (empirical, or theoretical when nothing is experimental), following the built-in paper-drafting skill; open items stay as visible TODOs. Open objections of the reasoning check stand first, under “To fix before writing” |
 | `points/P0007/card.md`, `card.json` | the card: problem, hypothesis, method, datasets, claimed contribution, scores with the judges' reasons, conclusion, venue verdicts and gaps, critique, verification reviews, open questions |
 | `references/references.bib`, `references.json` | only verified entries of the project library that are not known to be retracted, each with its verification record. Entries whose retraction status nobody could tell (for example preprints without a DOI) or that carry an expression of concern are included but listed in the README's warnings, in `manifest.json` and on the cards: check them before citing |
 | `references/excluded.json` | works that must not be cited: retracted, not verified, or not in the library yet |

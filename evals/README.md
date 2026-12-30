@@ -877,7 +877,8 @@ uv run python evals/run.py cite-support --runtime demo --offline
 or two explicitly constructed works per card. The five groups are `fixable_only`, `counterexample`,
 `already_done`, `cannot_tell`, and `doubt_only`. All cards and works are invented for this evaluation and
 say nothing about real papers. The offline command enforces `rule_accuracy >= 1.0` and
-`defects_lost <= 0`; it never calls a model, including with `--runtime real`:
+`defects_lost <= 0` (every statement, every proof of a fatal claim and every counterexample said to defeat
+the claim must be found in the list); it never calls a model, including with `--runtime real`:
 
 ```bash
 uv run python evals/run.py review-rule
@@ -886,8 +887,10 @@ uv run python evals/run.py review-rule
 The maintainer retest runs the same `review_by_reasoning` function with configured models on selected
 points of real projects, or on the constructed set. It does no search, judging, venue assessment, or
 revision. A project is only read: its configuration, event state, local prompt/skill overrides, and HTTP
-cache are copied to a scratch workspace with `external_search=off`, and that copy is opened with
-`register=False` and removed afterward. The original novelty rationale is not stored on a point, so the
+cache are copied to a scratch workspace (`.scratch/` in the output folder) with `external_search=off`,
+and that copy is opened with `register=False` and removed afterward, also after SIGINT and SIGTERM. What
+a killed run leaves there is removed by the next run. The output folder must be neither inside a
+selected project nor around one. The original novelty rationale is not stored on a point, so the
 retest uses `n_score` / `refuted_by` from the card; works reconstructed from the cache and closest-work
 entries can differ from the original verification. A point without a usable literature cache is marked
 `works_source: card` and uses its closest works (titles, with abstracts when stored).
@@ -910,24 +913,31 @@ Routing comes from `ORANGE_HOME/config.toml` plus project routing, or the `[mode
 `standard` (two reviewer families) or `deep` (three). The estimate uses the real prompt lengths and
 **guessed** answer lengths (2500 tokens for a reviewer, 900 for a check): low includes reviewers only,
 high includes a check for every reviewer. The displayed worst case of one call uses two requests, the
-input bound, `--max-output-tokens` (default 8000), catalog prices, and the project's USD-to-CNY rate.
+input bound, `--max-output-tokens` (default 8000), catalog prices (for the input the higher of the plain
+and the cache-write price), and the project's USD-to-CNY rate.
 
 The cap is enforced **before every runtime call**, serially across all instances sharing one output
 folder, and includes spend already recorded in that folder (including an in-flight reservation if an
 earlier process crashed mid-call). A failed call without complete usage is booked at its worst case. A
 model without an input or output price stops the run before its first call across every selected project
 and set. **The cap is the only guarantee**, and its worst case rests on the provider honouring the
-output-token limit. Exit codes are 0 for a completed run or plan, 2 for usage/configuration, 3 when the
-cap stops a call (resume with a higher `--max-cost`), and 4 when a point has no result after errors.
+output-token limit. The SDK clients' own HTTP retries are switched off here, so each HTTP request is one
+of the counted requests. A provider may still bill a request that timed out; that call is booked at its
+worst case. Exit codes are 0 for a completed run or plan, 2 for usage/configuration, 3 when the
+cap stops a call (resume with a higher `--max-cost`), 4 when a point has no result or an incomplete one
+after errors, and 143 after SIGTERM.
 
 Answers are saved per item and step with a digest of the prompt ref, output language, project
 briefing/skills context, variables, model, output type, and rule; writes use a temporary file and atomic
-rename as soon as a paid answer returns. A resume pays only for missing answers. `run.json` rejects
+rename as soon as a paid answer returns. A resume pays only for missing answers. A point for which a
+call failed is listed as `incomplete` with the missing steps, never as right or wrong, and a resume asks
+only those steps again; the second opinions wait until every reviewer has answered. `run.json` rejects
 changed inputs, prompts, models, or settings; only a higher cap and appending points are allowed.
 The output folder contains `run.json`, `inputs/`, `answers/`, `ledger.jsonl`, and `results.json`.
-**Keep it private: answers and results contain the text of the research points.** Project paths and the
-home folder are redacted from artifacts and errors; provider URLs and raw provider error messages are
-not written. For the constructed set the table reports right/wrong by group, but 12 points are too few
+**Keep it private: answers and results contain the text of the research points.** `answers/` holds the
+models' answers unchanged, because a resume reads them back. In `inputs/`, `results.json` and error
+messages the absolute paths of projects and the home folder and the provider URLs are replaced; raw
+provider error messages are not written. For the constructed set the table reports right/wrong by group, but 12 points are too few
 for a real-model accuracy gate; the deterministic offline gate above is the only enforced gate.
 
 

@@ -8,7 +8,13 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from orange_core.errors import OrangeError
-from orange_core.points.model import PointFlags, PointRevision, ResearchPoint
+from orange_core.points.model import (
+    PointFlags,
+    PointRevision,
+    ReasoningReview,
+    ResearchPoint,
+    revision_unchecked,
+)
 from orange_core.points.states import (
     QUEUEABLE_STATUSES,
     STAGE_ORDER,
@@ -145,6 +151,26 @@ def test_allowed_actions_permits_recheck_when_revision_is_pending() -> None:
         assert A.RECHECK not in allowed_actions(plain)
         with_rev = _point(status, revisions=[rev])
         assert A.RECHECK in allowed_actions(with_rev)
+
+
+def test_allowed_actions_offer_the_recheck_of_the_earlier_review_rule() -> None:
+    reviews = [ReasoningReview(model=f"x:{f}", family=f, passed=True) for f in "ab"]
+    for status in (S.REJECTED, S.BELOW_BAR, S.VERIFIED):
+        assert A.RECHECK in allowed_actions(_point(status, reasoning_reviews=reviews))
+
+
+@pytest.mark.parametrize(("evidence", "allowed"), [("reasoning", False), (None, False), ("experiment", True)])
+def test_select_waits_for_the_check_of_a_revised_card(evidence: str | None, allowed: bool) -> None:
+    from datetime import UTC, datetime
+
+    rev = PointRevision(ts=datetime(2026, 12, 28, tzinfo=UTC), seq=5)
+    point = _point(S.VERIFIED, revisions=[rev], evidence_type=evidence)
+    assert (A.SELECT in allowed_actions(point)) == allowed
+    assert revision_unchecked(point) != allowed
+    context = {"direction_confirmed": True, "primary_venue": "v"}
+    with pytest.raises(InvalidTransition) as info:
+        plan_transition(S.VERIFIED, A.SELECT, revision_unchecked=True, **context)
+    assert info.value.reason == "revision_pending"
 
 
 def test_invalid_transition_error_contract() -> None:

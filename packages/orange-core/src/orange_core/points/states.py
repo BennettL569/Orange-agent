@@ -157,7 +157,8 @@ class InvalidTransition(OrangeError):
     ``missing_outcome``, ``invalid_outcome``, ``direction_not_confirmed``, ``primary_venue_missing``,
     ``missing_origin``, ``stage_not_in_progress``, ``stage_missing``, ``stage_unchanged``,
     ``stage_backward_needs_reason``, ``restore_target_unknown``, ``invalid_stage``, ``invalid_origin``,
-    ``not_stale`` (re-checking a concluded point that nothing has invalidated).
+    ``not_stale`` (re-checking a concluded point that nothing has invalidated), ``revision_pending``
+    (selecting a point whose card was revised after its last check).
     """
 
     code = "point.invalid_transition"
@@ -230,6 +231,7 @@ def plan_transition(
     stale: bool = False,
     revise: bool = False,
     revision_pending: bool = False,
+    revision_unchecked: bool = False,
     queued_from: PointStatus | str | None = None,
 ) -> TransitionResult:
     """Pure transition function (plan §5.2). Raises :class:`InvalidTransition`.
@@ -248,7 +250,8 @@ def plan_transition(
     * ``archived_from`` — status before archiving (``restore``);
     * ``needs_input`` / ``paused`` — flags; ``start_verify`` is refused while either is set;
     * ``stale`` — true for a stale point or one checked under the earlier reasoning rule.
-      A pending revision or eligible on-demand ``revise`` also allows ``recheck``.
+      A pending revision or eligible on-demand ``revise`` also allows ``recheck``;
+    * ``revision_unchecked`` — the verdict is older than the card's last revision: refuses ``select``.
     """
     try:
         status = PointStatus(status)
@@ -341,6 +344,8 @@ def plan_transition(
 
     if status is S.VERIFIED:
         if action is A.SELECT:
+            if revision_unchecked:
+                raise InvalidTransition(status, action, "revision_pending")
             if not direction_confirmed:
                 raise InvalidTransition(status, action, "direction_not_confirmed")
             if not primary_venue:
@@ -415,7 +420,7 @@ def allowed_actions(
     ``primary_venue=""`` is passed. ``advance_stage`` is listed when some target stage is reachable
     (backward moves count only while ``reason_available``).
     """
-    from orange_core.points.model import revision_pending
+    from orange_core.points.model import earlier_review_rule, revision_pending, revision_unchecked
 
     actions: list[Action] = []
     base: dict[str, Any] = {
@@ -424,8 +429,9 @@ def allowed_actions(
         "archived_from": point.archived_from,
         "needs_input": point.flags.needs_input,
         "paused": point.flags.paused,
-        "stale": point.flags.stale,
+        "stale": point.flags.stale or earlier_review_rule(point),
         "revision_pending": revision_pending(point),
+        "revision_unchecked": revision_unchecked(point),
         "direction_confirmed": True if direction_confirmed is None else direction_confirmed,
         "primary_venue": "?" if primary_venue is None else primary_venue,
     }

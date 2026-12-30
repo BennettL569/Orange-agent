@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import unicodedata
-from collections.abc import Awaitable, Sequence
+from collections.abc import Awaitable, Mapping, Sequence
 from typing import Any
 
 from orange_evals.datasets import Dataset, ReviewRuleItem
@@ -20,6 +20,22 @@ SET = "review-rule"
 
 def _normal(text: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def defects_lost(answers: Sequence[Mapping[str, Any]], defects: Sequence[Mapping[str, Any]]) -> int:
+    """Scripted texts without an entry in the check: every statement, every proof of a defect called
+    fatal, and every counterexample said to defeat the claim. A merged entry may carry several."""
+    kept = [_normal(f"{defect['statement']}\n{defect['proof']}") for defect in defects]
+    texts = [
+        text
+        for answer in answers
+        for text in (
+            *(defect["statement"] for defect in answer["defects"]),
+            *(defect.get("proof") or "" for defect in answer["defects"] if defect.get("severity") == "fatal"),
+            *(case["case"] for case in answer["counterexamples"] if case["effect"] == "defeats"),
+        )
+    ]
+    return sum(not any(_normal(text) in entry for entry in kept) for text in texts)
 
 
 async def _eval_one(item: ReviewRuleItem) -> dict[str, Any]:
@@ -77,12 +93,7 @@ async def _eval_one(item: ReviewRuleItem) -> dict[str, Any]:
     if reviewed is None:
         return {"id": item.id, "outcome": "aborted", "defects": [], "defects_lost": 1}
     check = reviewed.check
-    final_statements = {_normal(defect["statement"]) for defect in check["defects"]}
-    lost = sum(
-        _normal(defect["statement"]) not in final_statements
-        for reviewer in item.scripted.reviewers
-        for defect in reviewer.answer["defects"]
-    )
+    lost = defects_lost([reviewer.answer for reviewer in item.scripted.reviewers], check["defects"])
     standing = [defect["kind"] for defect in check["defects"] if defect["state"] == "fatal"]
     correct = check["outcome"] == item.expected and (
         item.expected != "failed" or item.expected_kind in standing

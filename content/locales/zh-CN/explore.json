@@ -153,7 +153,7 @@
   "explore.reason.passed": "所有检查都通过了",
   "explore.reason.upgrade_experiment_missing": "没有给出升级为实验验证所需的实验",
   "explore.reason.venue_assessment_failed": "期刊/会议适配评估失败",
-  "explore.reason.mve_fallback_reasoning": "按推理验证（Orange 不运行实验；如需实验验证，请导入你自己跑出的结果并记录证据）",
+  "explore.reason.mve_fallback_reasoning": "只按推理检查（Orange 不运行实验；如需实验验证，请导入你自己跑出的结果并记录证据）",
   "explore.reason.evidence_run_void": "验证期间，用作证据的运行被作废",
   "explore.reason.evidence_card_changed": "验证期间假设或方法被修改，原来的证据不再适用",
   "explore.reason.reasoning_fatal": "致命缺陷经另一个模型家族核对成立",

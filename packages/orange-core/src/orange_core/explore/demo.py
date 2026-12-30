@@ -445,7 +445,7 @@ def _defect_check(call: AgentCall[Any]) -> dict[str, Any]:
         "repairable": "A test on a constant input alone cannot measure the average gain.",
         "cannot_tell": "The input domain is not specified well enough to settle this case.",
     }[verdict]
-    numbers = re.findall(r"^(\d+)\. \[", _section(call.instructions, "claimed_defects"), re.MULTILINE)
+    numbers = re.findall(r"^Claim (\d+) of ", _section(call.instructions, "claimed_defects"), re.MULTILINE)
     return {"answers": [
         {"n": int(n), "verdict": verdict, "reasoning": f"{DEMO_TAG} {reason}",
          "repair": f"{DEMO_TAG} Evaluate the average on a representative sample." if verdict == "repairable" else ""}

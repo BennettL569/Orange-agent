@@ -1338,6 +1338,7 @@ points.push(
           id: 'D3',
           kind: 'wording',
           statement: 'The claimed gain does not say whether it is relative to the mean of the three seeds.',
+          note: 'no_repair',
           raised_by: ['claude', 'deepseek'],
           done: true,
         }),

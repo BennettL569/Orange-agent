@@ -974,7 +974,13 @@ def test_fix_lifecycle_and_legacy_recheck(manual: PointService, workspace: Works
     assert manual.mark_fix(pid, "D1", True, idem="tick") == reopened
     assert [e.data["done"] for e in events_of(workspace, "point.fix_marked")] == [True, False]
     assert manual.request_verification(pid, revise=True).status == PointStatus.QUEUED
+    with pytest.raises(FixRefused) as exc:  # queued: the list is about to be replaced
+        manual.mark_fix(pid, "D1", True)
+    assert exc.value.details["reason"] == "busy"
     to_verifying(manual, pid)
+    with pytest.raises(FixRefused) as exc:
+        manual.mark_fix(pid, "D1", True)
+    assert exc.value.details["reason"] == "busy"
     older = manual.finish_verification(pid, "verified", evidence_type="reasoning", reasoning_reviews=reviews)
     assert older.reasoning_check is None
     assert manual.summary(older).open_fixes is None and manual.summary(older).earlier_review_rule
