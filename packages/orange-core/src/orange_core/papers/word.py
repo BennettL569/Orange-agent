@@ -27,7 +27,6 @@ from orange_core.literature.library import LibraryEntry
 from orange_core.papers import engine
 from orange_core.papers.build import BuildIssue, Prepared, Stage
 from orange_core.papers.errors import PandocNotFound, WordOptionInvalid
-from orange_core.papers.texscan import code_view, control_words, read_group, skip_space
 from orange_core.papers.worddoc import (
     build_reference_docx,
     check_reference_docx,
@@ -36,6 +35,7 @@ from orange_core.papers.worddoc import (
     missing_passages,
     strip_reference_media,
 )
+from orange_core.papers.wordscan import calls
 from orange_core.papers.wordtex import WordFigure, WordSource, flatten
 from orange_core.resources import content_root
 
@@ -207,23 +207,10 @@ def figure_converter(which: Callable[[str], str | None] = shutil.which) -> Figur
 
 
 def _image_command(text: str, file: str, replacement: str, *, whole_command: bool) -> str:
-    code = code_view(text)
-    for offset, name in control_words(code):
-        if name != "includegraphics" or code[offset] != "\\":
-            continue
-        i = skip_space(code, offset + 1 + len(name))
-        while i < len(code) and code[i] == "[":
-            group = read_group(code, i, "[")
-            if group is None:
-                break
-            i = skip_space(code, group[1])
-        group = read_group(code, i)
-        if group is None or not group[0].startswith(file + "."):
-            continue
-        if whole_command:
-            return text[:offset] + replacement + text[group[1] :]
-        start = i + 1
-        return text[:start] + replacement + text[group[1] - 1 :]
+    for call in calls(text, {"includegraphics": "om"}):
+        if call.args[1].text.startswith(file + "."):
+            start, end = (call.start, call.end) if whole_command else (call.args[1].start + 1, call.args[1].end - 1)
+            return text[:start] + replacement + text[end:]
     return text
 
 
@@ -387,38 +374,13 @@ def read_reference_doc(value: str | None) -> bytes | None:
         raise _option_error("reference_doc", "not_docx") from exc
 
 
-_LAYOUT_COMMANDS = frozenset(
-    {
-        "small", "footnotesize", "scriptsize", "tiny", "normalsize", "large", "Large", "LARGE", "huge", "Huge",
-        "vspace", "vspace*", "hspace", "hspace*", "kern", "hskip", "vskip", "quad", "qquad",
-        "hline", "centering", "hfill", "vfill", "hrule", "vrule", "rule", "toprule", "midrule", "bottomrule", "specialrule",
-        "newpage", "clearpage", "cleardoublepage", "pagebreak", "nopagebreak", "linebreak", "nolinebreak",
-        "noindent", "indent", "par", "maketitle", "setlength", "arraystretch", "arrayrulecolor",
-    }
+# what pandoc skips and Word needs not say: sizes and fonts, rules, and what only sets the page
+_LAYOUT = re.compile(
+    r"\\(?:tiny|scriptsize|footnotesize|small|normalsize|[lL]arge|LARGE|[hH]uge|normalfont|selectfont|mdseries|upshape|(?:rm|sf|tt)family|s[cf]|normalcolor|"
+    r"boldmath|unboldmath|(?:top|mid|bottom)rule|hline|vrule|maketitle|sloppy|fussy|(?:flush|ragged)bottom|frenchspacing|(?:single|onehalf|double)spacing|"
+    r"allowbreak|nobreak|leavevmode|null|protect|hfil|hss|vss|balance|FloatBarrier|onecolumn|twocolumn|justifying|"
+    r"(?:this)?pagestyle\s*\{[^{}]*\}|linespread\s*\{[^{}]*\}|fontsize\s*\{[^{}]*\}\s*\{[^{}]*\}|(?:begin|end)\s*\{flush(?:left|right)\})|\\[,;:!\\]"
 )
-_LAYOUT_EXACT = frozenset({"\\,", "\\!", "\\;", "\\:", "\\\\", "\\[", "\\]"})
-# layout commands whose braces hold lengths or colour names; the others print what is in theirs
-_LENGTH_COMMANDS = frozenset(
-    {
-        "vspace", "vspace*", "hspace", "hspace*", "kern", "hskip", "vskip", "hrule", "vrule", "rule", "specialrule",
-        "pagebreak", "nopagebreak", "linebreak", "nolinebreak", "setlength", "arraystretch", "arrayrulecolor",
-    }
-)
-_CONTENT = re.compile(r"\\includegraphics|\\begin\s*\{|\{[^{}]*[^{}\s]")
-_LAYOUT_ENVS = frozenset({"figure", "figure*", "table", "table*", "center", "flushleft", "flushright", "minipage"})
-
-
-def _layout(contents: str) -> bool:
-    text = contents.strip()
-    if text in _LAYOUT_EXACT:
-        return True
-    env = re.match(r"\\(?:begin|end)\s*\{([A-Za-z*]+)\}", text)
-    if env and env.group(1) in _LAYOUT_ENVS:
-        return True
-    command = re.match(r"\\([A-Za-z]+\*?)", text)
-    if command is None or command.group(1) not in _LAYOUT_COMMANDS:
-        return False
-    return command.group(1) in _LENGTH_COMMANDS or not _CONTENT.search(text, command.end())
 
 
 def _find_contents(tex: str, contents: str, after: int) -> int:
@@ -477,7 +439,7 @@ def read_log(text: str, source: WordSource | None = None) -> tuple[list[BuildIss
         verbosity = str(item.get("verbosity") or "WARNING")
         if kind == "SkippedContent":
             shown = str(contents or "")
-            if _layout(shown):
+            if _LAYOUT.fullmatch(shown.strip()):
                 layout += 1
                 continue
         elif kind not in ("CouldNotConvertTeXMath", "CouldNotFetchResource") and verbosity != "WARNING":
@@ -571,8 +533,10 @@ def run_pandoc(
 
 
 def _default_reference(info: PandocInfo, folder: Path, language: str) -> bytes:
+    # the result takes over the file times of this one: a fixed time (the first a zip can hold), not the clock
+    env = engine._base_env() | {"SOURCE_DATE_EPOCH": "315532800"}
     result = subprocess.run(
-        [info.path, "--print-default-data-file", "reference.docx"], cwd=folder, env=engine._base_env(),
+        [info.path, "--print-default-data-file", "reference.docx"], cwd=folder, env=env,
         stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
     )
     if result.returncode != 0 or not result.stdout:
@@ -648,7 +612,11 @@ def export(
             return result, None
         if outcome.returncode != 0:
             message = outcome.stderr.replace(str(folder), "")[-500:]
-            result.errors.append(BuildIssue(severity="error", stage="word", code="pandoc_failed", message=message, detail=str(outcome.returncode)))
+            place = re.search(r"\(line (\d+), column \d+\)", message)
+            file, line = (None, None)
+            if place is not None and 1 <= int(place[1]) <= len(source.line_map):
+                file, line = source.line_map[int(place[1]) - 1]
+            result.errors.append(BuildIssue(severity="error", stage="word", code="pandoc_failed", file=file, line=line, message=message, detail=str(outcome.returncode)))
             return result, None
         try:
             data = (folder / "out.docx").read_bytes()

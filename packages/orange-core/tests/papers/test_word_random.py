@@ -1,0 +1,202 @@
+r"""Small random papers whose Word text is known: the net for faults that come from neighbours.
+
+A fixed number of papers is put together from pieces that ordinary papers have, with the joints between
+the pieces chosen at random (a space, a line end, a comment, a line of comment, ``%`` at the line end, a
+definition). Every word is used once, so a lost, doubled, moved or fused word shows. When a paper fails,
+the assertion prints its LaTeX: cut it down and add the case to ``test_word_pandoc.py``.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import random
+import re
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+from xml.etree import ElementTree
+
+import pytest
+from orange_core.papers.aiuse import Disclosure
+from orange_core.papers.build import Prepared
+from orange_core.papers.cite import CiteReport
+from orange_core.papers.model import PaperToml
+from orange_core.papers.templates import BibConfig
+from orange_core.papers.values import ValuesResult
+from orange_core.papers.word import export
+
+pytestmark = pytest.mark.needs_pandoc
+PAPERS = 40
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
+HEAD = (
+    "\\section{Start}\\label{s}\n\\newcommand{\\ours}{Orange}\\newcommand{\\both}[2]{\\textbf{#1}\\quad #2}\n"
+    "\\newcommand{\\see}[1]{\\ref{#1}}\\newcommand{\\two}[2]{\\begin{tabular}{@{}c@{}}#1\\\\#2\\end{tabular}}\n\n"
+)
+LOSSES = {"text_missing", "command_skipped", "macro_not_expanded", "math_as_tex", "figure_missing", "reference_unresolved"}
+
+
+class Writer:
+    """Pieces as ``(LaTeX, what Word shows)``."""
+
+    def __init__(self, seed: int) -> None:
+        self.r = random.Random(seed)
+        self.zh = seed % 3 == 0
+        self.used: set[str] = set()
+        self.notes: list[str] = []
+        self.floats = {"figure": 0, "table": 0}
+
+    def word(self) -> str:
+        letters = ("天地玄黄宇宙洪荒日月盈昃", "辰宿列张寒来暑往秋收冬藏") if self.zh else ("bdgkpt", "aeiou")
+        while True:
+            word = "".join(self.r.choice(letters[n % 2]) for n in range(4 if self.zh else 6))
+            if word not in self.used:
+                self.used.add(word)
+                return word
+
+    def number(self) -> str:
+        return f"{self.r.randint(10, 99)}.{self.r.randint(10, 99)}"
+
+    def piece(self, *, cell: bool = False) -> tuple[str, str]:
+        a, b = self.word(), self.word()
+        plain = [
+            (a, a), (a, a), (a, a), (f"\\textbf{{{a}}}", a), (f"{{\\bf {a}}}", a), (f"\\verb|%{a}|", f"%{a}"),
+            (f"\\lstinline|{a} % {b}|", f"{a} % {b}"), (f"$x_{{\\mathrm{{{'k' if self.zh else a}}}}}$", "x" + ("k" if self.zh else a)),
+            ("\\ours{}", "Orange"), (f"\\both{{{a}}}{{{b}}}", f"{a} {b}"), ("\\see{s}", "1"), (f"\\mbox{{{a}}}", a),
+            (f"{a}\\label{{l{len(self.used)}}}", a), ("50\\%", "50%"),
+        ]  # fmt: skip
+        if not cell:
+            c, d = self.word(), self.word()
+            plain += [
+                (f"\\textbf{{{a}\n% {c} {{\n{b}}}", self.joined(a, b)), (f"\\url{{https://ex.org/{b[:3]}%20x}}", f"https://ex.org/{b[:3]}%20x"),
+                (f"{a}\\footnote{{{b}\n  % {c}\n{d}}}", a),
+            ]  # fmt: skip
+        found = self.r.choice(plain)
+        if "\\footnote" in found[0]:
+            self.notes.append(self.joined(b, d))
+        return found
+
+    def joined(self, left: str, right: str) -> str:
+        return left + ("" if self.zh and left[-1] > "\u3400" and right[0] > "\u3400" else " ") + right
+
+    def text(self, n: int, *, cell: bool = False) -> tuple[str, str]:
+        tex, shown = self.piece(cell=cell)
+        for _ in range(n - 1):
+            more, seen = self.piece(cell=cell)
+            hidden = self.word()
+            joint = self.r.choice([" ", " ", "\n", f" % {hidden}\n", f"\n% {hidden} \\begin{{x}}\n", f"\n  % {hidden}\n  ", "%\n", "def"])
+            if joint == "%\n":
+                shown += seen
+            elif joint == " ":
+                shown += " " + seen
+            else:
+                shown = self.joined(shown, seen)
+            tex += (f"\n\\newcommand{{\\new{'abcdefgh'[len(tex) % 8]}{hidden if not self.zh else 'x'}}}{{\\ref{{s}}}}\n" if joint == "def" else joint) + more
+        return tex, shown
+
+    def table(self) -> tuple[str, list[list[str]]]:
+        r = self.r
+        spec, joint, shown_joint = r.choice([
+            ("r@{$\\pm$}l", "&", "±"), ("r@{ (}l<{)}", "&", " ("), ("r@{.}l", "&", "."), ("r@{[}l<{]}", "&", "["),
+        ])  # fmt: skip
+        end = {" (": ")", "[": "]"}.get(shown_joint, "")
+        rows, grid = [], []
+        for _ in range(r.randint(2, 5)):
+            tex, shown = self.text(1, cell=True)
+            if r.random() < 0.3:
+                a, b = self.word(), self.word()
+                tex, shown = r.choice([f"\\makecell{{{a}\\\\{b}}}", f"\\two{{{a}}}{{{b}}}", f"\\shortstack[l]{{{a}\\\\ {b}}}"]), f"{a}/{b}"
+            value, small = self.number(), self.number()
+            styled = r.choice([value, value, f"${value}$", f"\\textbf{{{value}}}", f"\\bf {value}", f"$\\mathbf{{{value}}}$"])
+            last = self.word()
+            before = r.choice(["", "", "", "\\rowcolor{gray} ", "\\midrule\n", "\\cmidrule(lr){1-2}", "\\addlinespace[2pt]\n", f"% {self.word()} & x \\\\\n"])
+            after = r.choice([" \\\\\n", "\\\\", " \\\\[2pt]\n", f" \\\\ % {self.word()}\n", " \\\\ \\hline\n"])
+            if r.random() < 0.2:
+                last = f"[{last}]"
+            if r.random() < 0.15:
+                rows.append(f"{before}\\multicolumn{{4}}{{l}}{{{tex}}}{after}")
+                grid.append([shown])
+                continue
+            rows.append(f"{before}{tex} & {styled} {joint} {small} & {last}{after}")
+            grid.append([shown, value + shown_joint + small + end, last])
+        return f"\\begin{{tabular}}{{l{spec}c}}\n\\toprule\n{''.join(rows)}\\bottomrule\n\\end{{tabular}}", grid
+
+    def caption(self, kind: str) -> tuple[str, str]:
+        self.floats[kind] += 1
+        name = {"figure": "图", "table": "表"}[kind] if self.zh else kind.capitalize()
+        tex, shown = self.text(2, cell=True)
+        return f"\\caption{{{tex}}}\\label{{{kind}{self.floats[kind]}}}", f"{name} {self.floats[kind]}{'　' if self.zh else ': '}{shown}"
+
+
+def paper(seed: int) -> tuple[Writer, str, list[str], list[list[list[str]]]]:
+    w = Writer(seed)
+    body, paragraphs, grids = [HEAD], [], []
+    for _ in range(5):
+        kind = w.r.choice(["text", "text", "list", "table", "table", "figure", "sub"])
+        if kind == "text":
+            tex, shown = w.text(w.r.randint(3, 8))
+            paragraphs.append(shown)
+        elif kind == "list":
+            items = [w.text(3) for _ in range(3)]
+            tex = f"\\begin{{itemize}}{w.r.choice(['', '[leftmargin=*]'])}\n" + "\n".join(f"\\item {x}" for x, _ in items) + "\n\\end{itemize}"
+            paragraphs += [shown for _, shown in items]
+        elif kind == "table":
+            inner, grid = w.table()
+            caption, shown = w.caption("table")
+            tex = f"\\begin{{table}}[t]\n\\centering\n{caption}\n{inner}\n\\end{{table}}"
+            paragraphs.append(shown)
+            grids.append(grid)
+        else:
+            picture = "\\includegraphics[width=\\linewidth]{a.png}"
+            sub = w.word()
+            inner = picture if kind == "figure" else f"\\subfloat[{sub}\\label{{sub{seed}}}]{{{picture}}}"
+            paragraphs += [] if kind == "figure" else [f"(a) {sub}"]
+            caption, shown = w.caption("figure")
+            tex = f"\\begin{{figure}}\n\\centering\n{inner}\n{caption}\n\\end{{figure}}"
+            paragraphs.append(shown)
+        body.append(tex + "\n\n")
+    return w, "".join(body), paragraphs, grids
+
+
+def shown_text(node: ElementTree.Element) -> str:
+    return "".join("/" if n.tag == W + "br" else n.text or "" for n in node.iter() if n.tag in (W + "t", M + "t", W + "br"))
+
+
+def squeezed(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+@pytest.mark.parametrize("seed", range(PAPERS))
+def test_a_random_paper_arrives_whole(tmp_path: Path, seed: int) -> None:
+    writer, body, paragraphs, grids = paper(seed)
+    language = "zh-CN" if writer.zh else "en"
+    prepared = Prepared(
+        paper_id="W0001", paper_dir=tmp_path, rel_dir="papers/W0001",
+        toml=PaperToml(id="W0001", title="T", paper_language=language, authors=[{"name": "A"}], keywords=[], sections=["main"]),
+        template=SimpleNamespace(id="article-test"),
+        bib=BibConfig(backend="bibtex", package="natbib", style="plainnat", cite_command="\\citep"), bib_fallback=False,
+        values=ValuesResult(), cite=CiteReport(cited=[], bib_keys=[]), sanitize=SimpleNamespace(),
+        disclosure=Disclosure(include=False, required=None), sources={"sections/main.tex": body},
+        figure_data={"a.png": PNG}, sources_sha256="abc123",
+    )  # fmt: skip
+    result, data = export(prepared, timeout_s=60)
+    assert result.ok and data is not None, (result.errors, body)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        root = ElementTree.fromstring(archive.read("word/document.xml"))
+        notes = ElementTree.fromstring(archive.read("word/footnotes.xml"))
+    # pandoc lays sub-figures out in a table without rules of its own: its text counts as paragraphs
+    own = [table for table in root.iter(W + "tbl") if next(table.iter(W + "drawing"), None) is None]
+    tables = [[[squeezed(shown_text(c)) for c in row.findall(W + "tc")] for row in table.findall(W + "tr")] for table in own]
+    assert tables == [[[squeezed(c) for c in row] for row in grid] for grid in grids], body
+    inside = {id(p) for table in own for p in table.iter(W + "p")}
+    found = [squeezed(shown_text(p)) for p in root.iter(W + "p") if id(p) not in inside]
+    found = [text for text in found if text]
+    found = found[next(n for n, text in enumerate(found) if text.endswith("Start")) + 1 :]
+    assert sorted(found) == sorted(squeezed(text) for text in paragraphs), body
+    assert [squeezed(shown_text(p)) for p in notes.iter(W + "p") if shown_text(p).strip()] == [squeezed(x) for x in writer.notes], body
+    reported = [(w.code, w.token, w.detail) for w in result.warnings if w.code in LOSSES]
+    assert [x for x in reported if "rowcolor" not in (x[1] or "")] == [], body

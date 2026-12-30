@@ -15,8 +15,12 @@ end
 local function join_lines(inlines)
   local out = pandoc.List()
   for i, x in ipairs(inlines) do
-    if x.t == "SoftBreak" and inlines[i-1] and inlines[i+1]
-       and wide(last_cp(stringify(inlines[i-1]))) and wide(first_cp(stringify(inlines[i+1]))) then
+    local before = i - 1
+    while inlines[before] and (inlines[before].t == "Note" or inlines[before].t == "Span") and stringify(inlines[before]) == "" do
+      before = before - 1 -- a footnote mark or the target of a link
+    end
+    if x.t == "SoftBreak" and inlines[before] and inlines[i+1]
+       and wide(last_cp(stringify(inlines[before]))) and wide(first_cp(stringify(inlines[i+1]))) then
     else out:insert(x) end
   end
   return out
@@ -50,6 +54,19 @@ local function image(img)
   if f then pandoc.mediabag.insert(img.src, MIME[ext], f:read("a")); f:close() end
 end
 
+-- Word repairs a file that holds a table without rows: only its title stays.
+local function table_with_rows(t)
+  local rows = #t.head.rows + #t.foot.rows
+  for _, body in ipairs(t.bodies) do rows = rows + #body.head + #body.body end
+  if rows == 0 then return t.caption.long end
+end
+
+local function figure_with_content(f)
+  local shown = stringify(f.content):match("%S") ~= nil
+  pandoc.Div(f.content):walk{Image=function() shown = true end, Table=function() shown = true end}
+  if not shown then return f.caption.long end
+end
+
 function Pandoc(doc)
   fix_etal = doc.meta["orange-etal"] ~= nil
   local refs, rest, blocks = nil, pandoc.List(), pandoc.List()
@@ -66,5 +83,5 @@ function Pandoc(doc)
   -- These metadata values can contain local style and bibliography paths; do not put them in docProps.
   for _, k in ipairs{"orange-etal","csl","bibliography","link-citations","reference-section-title","nocite"} do doc.meta[k] = nil end
   local d = pandoc.Pandoc(blocks, doc.meta):walk{Inlines=join_lines}
-  return d:walk{Image=image, Cite=function(c) if fix_etal then return pandoc.walk_inline(c, {Inlines=function(x) return etal(x, false) end}) end end}
+  return d:walk{Table=table_with_rows, Figure=figure_with_content, Image=image, Cite=function(c) if fix_etal then return pandoc.walk_inline(c, {Inlines=function(x) return etal(x, false) end}) end end}
 end

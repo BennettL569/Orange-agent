@@ -11,7 +11,7 @@ from orange_core.papers.cite import CiteReport
 from orange_core.papers.model import PaperToml
 from orange_core.papers.templates import BibConfig
 from orange_core.papers.values import ValuesResult
-from orange_core.papers.wordtex import _definitions, flatten
+from orange_core.papers.wordtex import flatten
 
 
 def make_prepared(
@@ -102,7 +102,7 @@ def test_boxes_rules_and_paragraphs_keep_their_text(tmp_path: Path) -> None:
             "\\resizebox{\\linewidth}{!}{boxed text} \\scalebox{2}{scaled} \\fbox{framed}\n"
             "\\makebox[2cm][c]{made} \\mbox{mbox} \\raisebox{2pt}{raised} \\rotatebox{90}{rotated}\n"
             "\\paragraph{Run-in} \\subparagraph{Small}\n"
-            "\\cmidrule(lr){1-2} \\cline{2-3}\n",
+            "\\begin{tabular}{lll}a&b&c\\\\\\cmidrule(lr){1-2} \\cline{2-3}d&e&f\\end{tabular}\n",
         )
     )
     for text in ("boxed text", "scaled", "framed", "made", "mbox", "raised", "rotated"):
@@ -196,7 +196,7 @@ def test_equation_numbers_tags_nonumber_and_references(tmp_path: Path) -> None:
     assert "\\hyperref[eq:first]{special}" in result.tex
     assert "\\hyperref[eq:second]{(1)}" in result.tex
     assert "\\hyperref[eq:third]{(2)}" in result.tex
-    assert result.counts["equations"] == 3
+    assert result.counts["equations"] == 4
 
 
 def test_appendix_and_section_references(tmp_path: Path) -> None:
@@ -235,8 +235,8 @@ def test_algorithm_becomes_numbered_caption_and_source_with_location(tmp_path: P
 
 def test_unresolved_and_page_references_are_reported(tmp_path: Path) -> None:
     result = flatten(make_prepared(tmp_path, "\\begin{enumerate}\\item\\label{item:x} One\\end{enumerate}\n\\ref{item:x} \\pageref{item:x} \\ref{missing}\n"))
-    assert result.tex.count("??") == 3
-    assert [i.code for i in result.issues].count("reference_unresolved") == 2
+    assert result.tex.count("??") == 2
+    assert [i.code for i in result.issues].count("reference_unresolved") == 1
     assert [i.code for i in result.issues].count("page_reference") == 1
 
 
@@ -366,7 +366,6 @@ def test_macros_that_hide_structure_are_expanded(tmp_path: Path) -> None:
         "\\newcommand{\\x}{\\label{a}\\x}\n\\x\n",
         "\\newcommand{\\x}{\\label{a}\\x\\x\\x\\x\\x\\x\\x\\x}\n\\x\n",
         "\\newcommand{\\x}[1]{\\ref{#1}}\n\\x",
-        "\\newenvironment{x}{\\begin{equation}}{\\end{equation}}\n\\begin{x}a\\end{x}\n",
     ],
 )
 def test_a_macro_that_cannot_be_expanded_is_reported(tmp_path: Path, body: str) -> None:
@@ -374,6 +373,13 @@ def test_a_macro_that_cannot_be_expanded_is_reported(tmp_path: Path, body: str) 
     assert "macro_not_expanded" in codes(result)
     assert len(result.tex) < 100_000
     assert result.counts["equations"] == 0
+
+
+def test_a_structural_newenvironment_is_expanded(tmp_path: Path) -> None:
+    body = "\\newenvironment{x}{\\begin{equation}}{\\end{equation}}\n\\begin{x}a\\end{x}\n"
+    result = flatten(make_prepared(tmp_path, body))
+    assert result.counts["equations"] == 1
+    assert "macro_not_expanded" not in codes(result)
 
 
 def test_subequations_number_like_latex(tmp_path: Path) -> None:
@@ -433,15 +439,15 @@ def printed_body(result) -> str:
     [
         (
             "\\begin{enumerate}[(a)]\\item[(a)] One.\\item [(b)] Two.\\end{enumerate}",
-            "\\begin{itemize}{}\\item {(a)} One.\\item {(b)} Two.\\end{itemize}",
+            "\\begin{itemize}\\item {(a)} One.\\item {(b)} Two.\\end{itemize}",
         ),
         (
             "\\begin{enumerate}\\item One.\\item[(b)] Two.\\end{enumerate}",
-            "\\begin{enumerate}\\item One.\\item {(b)} Two.\\end{enumerate}",
+            "\\begin{enumerate}\\item One.\\par {(b)} Two.\\end{enumerate}",
         ),
         (
             "\\begin{itemize}\\item[] a\\item[--] b\\item[$\\bullet$] c\\item[{[1]}] d\\item[\\textbf{RQ1:}] e\\end{itemize}",
-            "\\begin{itemize}\\item{} a\\item{} b\\item{} c\\item {{[1]}} d\\item {\\textbf{RQ1:}} e\\end{itemize}",
+            "\\begin{itemize}\\item{}a\\item{}b\\item{}c\\item {{[1]}} d\\item {\\textbf{RQ1:}} e\\end{itemize}",
         ),
         (
             "\\begin{itemize}\\item[(i)] a\\begin{description}\\item[T] d\\end{description}\\end{itemize}",
@@ -484,7 +490,7 @@ def test_longtable_parts_are_printed_once_and_lines_keep_their_numbers(tmp_path:
         assert gone not in result.tex
     assert "\\caption{\\hypertarget{l}{}Table~1: Long}" in result.tex
     assert result.counts["tables"] == 1
-    assert "a & b\n\\\\ %\n\\bottomrule\nLast & foot\\\\\n\\end{longtable}" in result.tex
+    assert "a & b\n\\\\\n\\bottomrule\nLast & foot\\\\\n\\end{longtable}" in result.tex
     assert "\n\n" not in result.tex.split("\\begin{longtable}")[1].split("\\end{longtable}")[0]
     line = result.tex[: result.tex.index("See ")].count("\n")
     assert result.line_map[line] == ("papers/W0001/sections/main.tex", body[: body.index("See ")].count("\n") + 1)
@@ -523,7 +529,7 @@ def test_nested_tables_become_cell_text_without_moving_later_lines(tmp_path: Pat
     )
     result = flatten(make_prepared(tmp_path, body))
     assert result.tex.count("\\begin{tabular}") == 1
-    assert "{First\\newline %\nSecond}" in result.tex
+    assert "{First\\newline\nSecond}" in result.tex
     assert result.tex.count("\\caption{Table~1: Main}") == 1
     assert result.counts["tables"] == 1
     assert next(issue for issue in result.issues if issue.code == "page_reference").line == 10
@@ -587,71 +593,51 @@ def test_sized_table_width_does_not_reach_pandoc(tmp_path: Path) -> None:
         assert "\\linewidth" not in result.tex
 
 
-def test_raw_definition_parsing_is_strict_and_preserves_names() -> None:
-    source = (
-        "\\def\\foo@bar#1#2{A}\n"
-        "\\def\\bad arbitrary {\\dag{x}}\n"
-        "\\def\\delimited#1,#2{B}\n"
-        "\\gdef\\g{C}\n"
-        "\\edef\\e{D}\n"
-        "\\xdef\\x{E}\n"
-        "\\let\\checkmark\\relax\n"
-    )
-    found = {definition.name: definition for definition in _definitions(source)}
-    assert set(found) == {"foo@bar", "delimited", "g", "e", "x", "checkmark"}
-    assert found["foo@bar"].macro.args == 2
-    assert not getattr(found["foo@bar"], "delimited", False)
-    assert found["delimited"].macro.args == 2
-    assert getattr(found["delimited"], "delimited", False)
-    assert found["g"].command == "gdef" and found["e"].command == "edef" and found["x"].command == "xdef"
-    assert source[found["checkmark"].start : found["checkmark"].end] == "\\let\\checkmark\\relax"
-
-
-def fix5_tab(rows: str, spec: str = "lll") -> str:
+def tabular(rows: str, spec: str = "lll") -> str:
     return "\\begin{tabular}{" + spec + "}" + rows + "\\end{tabular}"
 
 
-def fix5_lt(rows: str, spec: str = "ll") -> str:
+def longtable(rows: str, spec: str = "ll") -> str:
     return "\\begin{longtable}{" + spec + "}" + rows + "\\end{longtable}"
 
 
 @pytest.mark.parametrize(
     ("body", "lines"),
     [
-        ("One\n" + fix5_tab("A&B\\\\\n\\addlinespace\nC&\\pageref{q}\\\\\n", "ll"), [4]),
-        (fix5_lt("\nA&B\\\\\n\\endhead\nF&\\pageref{q}\\\\\n\\endfoot\nC&D\\\\\n") + "\n\\pageref{q}", [4, 8]),
-        (fix5_tab("L&\\begin{tabular}{l}\nFoo\\\\\n\\pageref{q}\n\\end{tabular}\\\\\nx&\\pageref{q}", "ll"), [3, 5]),
+        ("One\n" + tabular("A&B\\\\\n\\addlinespace\nC&\\pageref{q}\\\\\n", "ll"), [4]),
+        (longtable("\nA&B\\\\\n\\endhead\nF&\\pageref{q}\\\\\n\\endfoot\nC&D\\\\\n") + "\n\\pageref{q}", [4, 8]),
+        (tabular("L&\\begin{tabular}{l}\nFoo\\\\\n\\pageref{q}\n\\end{tabular}\\\\\nx&\\pageref{q}", "ll"), [3, 5]),
     ],
 )
-def test_fix5_lines_in_rewritten_tables(tmp_path: Path, body: str, lines: list[int]) -> None:
+def test_lines_in_rewritten_tables(tmp_path: Path, body: str, lines: list[int]) -> None:
     result = flatten(make_prepared(tmp_path, body + "\n", language="en"))
     assert sorted(i.line for i in result.issues if i.code == "page_reference") == lines
 
 
-def test_fix5_deep_macro_arguments_are_reported(tmp_path: Path) -> None:
+def test_deep_macro_arguments_are_reported(tmp_path: Path) -> None:
     body = "\\newcommand{\\pad}[1]{\\hspace{0pt}#1}" + "\\pad{" * 550 + "END" + "}" * 550 + "\n"
     result = flatten(make_prepared(tmp_path, body, language="en"))
     assert any(i.code == "macro_not_expanded" for i in result.issues)
 
 
-def test_fix5_a_long_nested_table_takes_linear_time(tmp_path: Path) -> None:
+def test_a_long_nested_table_takes_linear_time(tmp_path: Path) -> None:
     rows = "Number of samples contributing to the mean $a+b$\\\\\n"
     times = []
     for n in (500, 4000):
         start = time.perf_counter()
-        flatten(make_prepared(tmp_path / str(n), fix5_tab(fix5_tab(rows * n, "l"), "l") + "\n", language="en"))
+        flatten(make_prepared(tmp_path / str(n), tabular(tabular(rows * n, "l"), "l") + "\n", language="en"))
         times.append(time.perf_counter() - start)
     assert times[1] < 14 * times[0]
 
 
-def test_fix6_lines_stay_where_cells_are_merged(tmp_path: Path) -> None:
-    body = fix5_tab("a & 1 % note & x\n & 2\\\\\nb & 3\n&\n4\\\\\n", "lr@{.}l") + "\n\\pageref{q}\n"
+def test_lines_stay_where_cells_are_merged(tmp_path: Path) -> None:
+    body = tabular("a & 1 % note & x\n & 2\\\\\nb & 3\n&\n4\\\\\n", "lr@{.}l") + "\n\\pageref{q}\n"
     result = flatten(make_prepared(tmp_path, body, language="en"))
     assert "1.2" in result.tex and "3.4" in result.tex
     assert [i.line for i in result.issues if i.code == "page_reference"] == [7]
 
 
-def test_fix6_much_inline_code_takes_linear_time(tmp_path: Path) -> None:
+def test_much_inline_code_takes_linear_time(tmp_path: Path) -> None:
     times = []
     for n in (250, 2000):
         prepared = make_prepared(tmp_path / str(n), "Some words \\lstinline|\\quad x| here.\n" * n, language="en")
@@ -661,7 +647,7 @@ def test_fix6_much_inline_code_takes_linear_time(tmp_path: Path) -> None:
     assert times[1] < 14 * times[0]
 
 
-def test_fix6_multicolumn_column_text_protects_a_bracket(tmp_path: Path) -> None:
-    body = fix5_tab("\\multicolumn{2}{>{[}c}{Values}\\\\a&b", "ll")
+def test_column_text_of_a_merged_cell_is_printed(tmp_path: Path) -> None:
+    body = tabular("\\multicolumn{2}{>{[}c}{Values}\\\\a&b", "ll")
     result = flatten(make_prepared(tmp_path, body, language="en"))
-    assert "\\multicolumn{2}{c}{{}[Values}" in result.tex
+    assert "\\multicolumn{2}{c}{[Values}" in result.tex

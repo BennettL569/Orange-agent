@@ -10,7 +10,9 @@ import zipfile
 from collections.abc import Iterable
 from xml.etree import ElementTree
 
-from orange_core.papers.texscan import control_words, printed_text, read_group, skip_space
+from orange_core.papers.texscan import printed_text
+from orange_core.papers.wordmacros import DEFINERS, definition_at
+from orange_core.papers.wordscan import calls, commands, math_spans, read_arguments
 from orange_core.papers.wordtex import WordSource
 
 __all__ = [
@@ -318,59 +320,6 @@ def _mask(text: str, start: int, end: int) -> None:
             text[i] = "|"
 
 
-def _closer(raw: str, i: int, marker: str) -> int:
-    """End of the formula closed by ``marker`` at or after ``i`` (control symbols are pairs)."""
-    while i < len(raw):
-        if raw.startswith(marker, i):
-            return i + len(marker)
-        i += 2 if raw[i] == "\\" else 1
-    return len(raw)
-
-
-def _mask_math(text: list[str]) -> None:
-    raw = "".join(text)
-    stack: list[tuple[str, int]] = []
-    spans: list[tuple[int, int]] = []
-    for offset, name in control_words(raw):
-        if name not in ("begin", "end"):
-            continue
-        i = skip_space(raw, offset + 1 + len(name))
-        group = read_group(raw, i)
-        if group is None:
-            continue
-        env = group[0].strip()
-        base = env.removesuffix("*")
-        if base not in ("equation", "align", "gather", "multline", "flalign", "alignat", "eqnarray", "math", "displaymath"):
-            continue
-        if name == "begin":
-            stack.append((env, offset))
-        else:
-            found = next((n for n in range(len(stack) - 1, -1, -1) if stack[n][0] == env), None)
-            if found is not None:
-                _, start = stack.pop(found)
-                spans.append((start, group[1]))
-    for start, end in spans:
-        _mask(text, start, end)
-    raw = "".join(text)
-    i = 0
-    while i < len(raw):
-        if raw[i] == "\\":
-            marker = {"[": "\\]", "(": "\\)"}.get(raw[i + 1 : i + 2])
-            if marker is None:
-                i += 2  # \\, \$, \% ...: never the start of a formula
-                continue
-            start = i + 2
-        elif raw[i] == "$":
-            marker = "$$" if raw.startswith("$$", i) else "$"
-            start = i + len(marker)
-        else:
-            i += 1
-            continue
-        end = _closer(raw, start, marker)
-        _mask(text, i, end)
-        i = end
-
-
 # what keeps a word together in LaTeX: filled with NUL, which a token may contain and then loses
 _ACCENTS = re.compile(
     r"(?<!\\)(?:\\[\"'`^~=.]\s*\{?\s*|\\[cvuHrkdtb](?:\s*\{|\s+))(?:\\(?=[ij]))?([A-Za-z])\}?"
@@ -383,61 +332,19 @@ _FORMATS = re.compile(
     r"textcolor(?:\[[^]]*\])?\{[^{}]*\})(?=\{)|"
     r"(?<=\{)\\(?:bfseries|mdseries|itshape|slshape|scshape|upshape|rmfamily|sffamily|ttfamily|normalfont|bf|it|sl|sc|rm|sf|tt|em)(?![A-Za-z])[ \t]*"
 )
-_GLUE_LENGTH = re.compile(
-    r"[+-]?\s*[\d.]+\s*[a-z]{2}(?![A-Za-z])(?:\s*(?:plus|minus)\s*[\d.]+\s*(?:fil{1,3}|[a-z]{2})(?![A-Za-z]))*"
-)
-# layout commands and how many brace arguments of theirs print nothing
-_LAYOUT_ARGUMENTS = {
-    "specialrule": 3,
-    "addlinespace": 0,
-    "rowcolor": 1,
-    "cellcolor": 1,
-    "columncolor": 1,
-    "arrayrulecolor": 1,
-    "rowcolors": 3,
-    "color": 1,
-}
-# commands whose arguments are lengths, definitions or numbers that Word shows differently
+# commands Word shows only the last argument of, and commands with nothing in them that could be compared
+_LAST_PRINTED = {
+    "multicolumn": "mmm", "multirow": "omoom", "textcolor": "omm", "hypertarget": "mm", "href": "omm", "hyperref": "om", "footnotetext": "om",
+}  # fmt: skip
 _UNPRINTED = {
-    "setlength": 2,
-    "addtolength": 2,
-    "newlength": 1,
-    "vspace": 1,
-    "hspace": 1,
-    "DeclareMathOperator": 2,
-    "newcommand": 2,
-    "renewcommand": 2,
-    "providecommand": 2,
-    "DeclareRobustCommand": 2,
-    "parbox": 1,
-    "num": 1,
-    "ang": 1,
-    "numlist": 1,
-    "numrange": 2,
-    "si": 1,
-    "unit": 1,
-    "SI": 2,
-    "qty": 2,
-    "SIlist": 2,
-    "qtylist": 2,
-    "SIrange": 3,
-    "qtyrange": 3,
-}
-
-
-def _arguments_end(raw: str, i: int, count: int) -> int:
-    """The end of ``count`` arguments (braces or a command name) and the optional ones among them."""
-    end = i + 1 if raw.startswith("*", i) else i
-    for _ in range(count):
-        at = skip_space(raw, end)
-        while (optional := read_group(raw, at, "[") if raw.startswith("[", at) else None) is not None:
-            at = skip_space(raw, optional[1])
-        group = read_group(raw, at)
-        command = re.compile(r"\\[A-Za-z]+").match(raw, at)
-        if group is None and command is None:
-            break
-        end = group[1] if group is not None else command.end()
-    return end
+    "color": "om", "setcounter": "mm", "addtocounter": "mm", "documentclass": "om", "fontsize": "mm", "ding": "m", "footnotemark": "o",
+    "num": "om", "ang": "om", "numlist": "om", "numrange": "omm", "si": "om", "unit": "om", "SI": "omom", "qty": "omm", "SIlist": "omm", "qtylist": "omm", "SIrange": "ommm", "qtyrange": "ommm",
+}  # fmt: skip
+_ENVIRONMENTS = {
+    "tabular": "om", "tabular*": "mom", "tabularx": "mom", "longtable": "om", "array": "om", "minipage": "ooom",
+    "subfigure": "ooom", "subfigure*": "ooom",
+}  # fmt: skip
+_HEADINGS = dict.fromkeys(("section", "subsection", "subsubsection", "paragraph", "subparagraph"), "*om")
 
 
 def _join_words(raw: str) -> str:
@@ -460,80 +367,29 @@ def _fold(text: str) -> str:
     return "".join(map(base, unicodedata.normalize("NFC", text.translate(_LETTERS))))
 
 
-def _segments(tex: str) -> list[list[tuple[str, int]]]:
+_Token = tuple[str, int, bool, bool]  # the word, where it starts, whether something printed touches it on either side
+
+
+def _segments(tex: str) -> list[list[_Token]]:
     folded = _fold(tex)
     text = list(printed_text(folded if len(folded) == len(tex) else tex))
-    _mask_math(text)
+    for start, _, _, end in math_spans("".join(text)):
+        _mask(text, start, end)
     raw = _join_words("".join(text))
     text = list(raw)
-    ops: list[tuple[int, int]] = []
-    headings: list[int] = []  # their closing brace ends a word
-    for offset, name in control_words(raw):
-        i = skip_space(raw, offset + 1 + len(name))
-        if name in ("begin", "end"):
-            group = read_group(raw, i)
-            if group is not None:
-                end = group[1]
-                env = group[0].strip()
-                if name == "begin" and env in ("tabular", "tabular*", "tabularx", "longtable", "array"):
-                    j = skip_space(raw, end)
-                    if env in ("tabular*", "tabularx"):
-                        width = read_group(raw, j)
-                        j = skip_space(raw, width[1]) if width else j
-                    optional = read_group(raw, j, "[") if j < len(raw) and raw[j] == "[" else None
-                    j = skip_space(raw, optional[1]) if optional else j
-                    spec = read_group(raw, j)
-                    end = spec[1] if spec else end
-                optional = read_group(raw, end, "[") if end < len(raw) and raw[end] == "[" else None
-                if optional is not None:
-                    end = optional[1]
-                if name == "begin" and env in ("minipage", "subfigure", "subfigure*", "subtable", "subtable*"):
-                    end = _arguments_end(raw, end, 1)  # the width
-                ops.append((offset, end))
-        elif name in ("multicolumn", "multirow"):
-            end = i
-            for _ in range(2):
-                group = read_group(raw, end)
-                if group is None:
-                    break
-                end = skip_space(raw, group[1])
-            ops.append((offset, end))
-        elif name in ("textcolor", "hypertarget"):
-            group = read_group(raw, i)
-            if group is not None:
-                ops.append((offset, group[1]))
-        elif name == "hyperref":
-            optional = read_group(raw, i, "[")
-            if optional is not None:
-                ops.append((offset, optional[1]))
-        elif name in _UNPRINTED:
-            ops.append((offset, _arguments_end(raw, i, _UNPRINTED[name])))
-        elif name in _LAYOUT_ARGUMENTS:
-            optional = read_group(raw, i, "[")
-            end = skip_space(raw, optional[1]) if optional else i
-            for _ in range(_LAYOUT_ARGUMENTS[name]):
-                group = read_group(raw, skip_space(raw, end))
-                if group is None:
-                    break
-                end = group[1]
-            ops.append((offset, end))
-        elif name in ("section", "subsection", "subsubsection", "paragraph", "subparagraph"):
-            group = read_group(raw, skip_space(raw, i + 1) if raw.startswith("*", i) else i)
-            if group is not None:
-                headings.append(group[1] - 1)
-        elif name in ("kern", "hskip", "vskip"):
-            length = _GLUE_LENGTH.match(raw, i)
-            if length is not None:
-                ops.append((offset, length.end()))
-        elif name == "documentclass":
-            group = read_group(raw, i)
-            if group is not None:
-                ops.append((offset, group[1]))
-    for start, end in ops:
-        _mask(text, start, end)
-    raw = "".join(text)
-    raw = re.sub(r"\\([A-Za-z]+)\*?", lambda m: "|" * len(m.group(0)), raw)
-    raw = re.sub(r"\\\\(?:\[[^\]]*\])?", lambda m: "|" * len(m.group(0)), raw)
+    for call in calls(raw, _LAST_PRINTED | _UNPRINTED | {"begin": "m", "end": "m"}):
+        end = call.args[-1].start if call.name in _LAST_PRINTED else call.end
+        if call.name == "begin":
+            shape = _ENVIRONMENTS.get(call.args[0].text.strip(), "o" if raw.startswith("[", end) else "")
+            found = read_arguments(raw, end, shape)
+            end = found[1] if found else end
+        _mask(text, call.start, end)
+    for offset, _ in commands(raw, DEFINERS):
+        definition = definition_at(raw, offset)
+        if definition is not None:
+            _mask(text, offset, definition.end)
+    headings = [call.end - 1 for call in calls(raw, _HEADINGS)]  # their closing brace ends a word
+    raw = re.sub(r"\\\\(?:\[[^\]]*\])?|\\(?:[A-Za-z]+\*?[ \t]*|/)", lambda m: "|" * len(m[0]), "".join(text))
     # ``{\bfseries bold}ly``: braces between two letters do not end the word; ``}{`` ends it only between two arguments of one command
     text, opened, argument = list(raw), [], False
     for at in headings:
@@ -543,13 +399,14 @@ def _segments(tex: str) -> list[list[tuple[str, int]]]:
             before = raw[i - 1 : i]
             opened.append(before in ("|", "]") or (before == "}" and argument))
             if before == "}" and argument:
-                text[i] = "&"
+                text[i] = "]"
         elif ch == "}" and opened:
             argument = opened.pop()
     raw = "".join(text)
     raw = re.sub(r"(?<=[A-Za-z\0])[{}\0]+(?=[A-Za-z])", lambda m: "\0" * len(m[0]), raw)
-    out: list[list[tuple[str, int]]] = []
-    current: list[tuple[str, int]] = []
+    out: list[list[_Token]] = []
+    current: list[_Token] = []
+    braces = re.compile(r"[{}\0]*(.)", re.S)
     pattern = _TOKEN.pattern.replace("[A-Za-z]+", "[A-Za-z][A-Za-z\0]*") + r"|[|&{}\]]|\n"
     for match in re.finditer(pattern, raw):
         token = match.group(0)
@@ -564,7 +421,9 @@ def _segments(tex: str) -> list[list[tuple[str, int]]]:
                 out.append(current)
                 current = []
             continue
-        current.append((normalized, match.start()))
+        ends = braces.match(raw[max(0, match.start() - 50) : match.start()][::-1]), braces.match(raw, match.end())
+        touched = [end is not None and (end[1] in "|]\\" or end[1].isalnum()) for end in ends]
+        current.append((normalized, match.start(), *touched))
     if current:
         out.append(current)
     return out
@@ -580,17 +439,35 @@ def _doc_ngrams(paragraphs: Iterable[str]) -> set[tuple[str, ...]]:
     return grams
 
 
+def _is_there(passage: list[_Token], text: str) -> bool:
+    """Whether the words stand in ``text`` one after the other. ``$k$NN`` is one word in Word: at an end that
+    touches a formula or a command the word may go on."""
+
+    def edge(word: str, touched: bool, look: str) -> str:
+        kind = "0-9" if word[0].isdigit() else "a-z" if word.isascii() else ""
+        return f"({look}[{kind}])" if kind and not touched else ""
+
+    first, last = passage[0], passage[-1]
+    words = r"(?:[^\w\n]|_)*".join(re.escape(token[0]) for token in passage)
+    return re.search(edge(first[0], first[2], "?<!") + words + edge(last[0], last[3], "?!"), text) is not None
+
+
 def missing_passages(source: WordSource, paragraphs: Iterable[str]) -> list[tuple[int, str]]:
     """Source token passages absent from every DOCX paragraph, as ``(flat_line, text)`` pairs."""
+    paragraphs = list(paragraphs)
     grams = _doc_ngrams(paragraphs)
+    text = unicodedata.normalize("NFKC", _fold("\n".join(paragraphs))).casefold()
     tex = source.tex
     missing: list[tuple[int, str]] = []
     for segment in _segments(tex):
         if not segment:
             continue
         n = min(3, len(segment))
-        words = [word for word, _ in segment]
-        absent = [i for i in range(len(words) - n + 1) if tuple(words[i : i + n]) not in grams]
+        words = [token[0] for token in segment]
+        absent = [
+            i for i in range(len(words) - n + 1)
+            if tuple(words[i : i + n]) not in grams and not _is_there(segment[i : i + n], text)
+        ]
         if not absent:
             continue
         groups: list[tuple[int, int]] = []

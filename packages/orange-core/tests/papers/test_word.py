@@ -181,7 +181,7 @@ def test_timeout_kills_the_children_of_pandoc(tmp_path: Path) -> None:
 def test_read_log_codes_deduplication_layout_and_line_map() -> None:
     source = WordSource("First line\n\\badcmd{x}\n\\unknownmath{x}\n", [("papers/W0001/sections/main.tex", 1), ("papers/W0001/sections/main.tex", 2), ("papers/W0001/sections/main.tex", 3)], [], [], {})
     messages = [
-        {"type": "SkippedContent", "verbosity": "INFO", "contents": "\\centering", "line": 1, "column": 2},
+        {"type": "SkippedContent", "verbosity": "INFO", "contents": "\\small", "line": 1, "column": 2},
         {"type": "SkippedContent", "verbosity": "INFO", "contents": "\\hline", "line": 1, "column": 3},
         {"type": "SkippedContent", "verbosity": "INFO", "contents": "\\badcmd{x}", "line": 2, "column": 1},
         {"type": "SkippedContent", "verbosity": "INFO", "contents": "\\badcmd{x}", "line": 2, "column": 1},
@@ -349,12 +349,11 @@ def test_a_picture_missing_from_the_document_is_reported_with_its_place(
 @pytest.mark.parametrize(
     ("contents", "content"),
     [
-        ("\\noindent{Kept words}", True),
-        ("\\centering{\\includegraphics{fig-1.png}}", True),
-        ("\\medskip\\begin{tabular}{l}a\\end{tabular}", True),
-        ("\\vspace{2pt}", False),
-        ("\\setlength{\\tabcolsep}{3pt}", False),
-        ("\\noindent", False),
+        ("\\small{Kept words}", True),
+        ("\\hline\\begin{tabular}{l}a\\end{tabular}", True),
+        ("\\small ", False),
+        ("\\fontsize{8}{9}", False),
+        ("\\begin{flushleft}", False),
     ],
 )
 def test_a_skipped_layout_command_with_content_is_reported(contents: str, content: bool) -> None:

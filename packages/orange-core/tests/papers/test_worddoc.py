@@ -114,6 +114,11 @@ def test_coverage_finds_a_dropped_sentence_table_cell_and_caption() -> None:
     assert all(line >= 1 for line, _ in missing)
 
 
+def test_coverage_joins_superscript_digits() -> None:
+    source = source_of("98\\textsuperscript{1}")
+    assert missing_passages(source, ["981"]) == []
+
+
 @pytest.mark.parametrize("before", ["\\begin{tabular}{ll} aa & bbb\\\\[2pt] ccc & ddd\\end{tabular}", "line\\\\$x$"])
 def test_coverage_stays_on_after_a_row_break(before: str) -> None:
     source = source_of("\\begin{document}\n" + before + "\n\nA whole sentence that vanished entirely.\n\\end{document}")
