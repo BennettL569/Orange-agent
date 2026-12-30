@@ -2,7 +2,7 @@
 id: judge.reasoning_verify
 version: 1
 role: judge
-description: Independent reasoning verification of a research point by one model family (plan §5.3 "推理验证").
+description: Independent reasoning verification of a research point by one model family (plan §5.3 "推理验证") (jobs started before the defect rule).
 rubric_version: 1
 variables: [card, works, scores, novelty, mve_limits]
 ---

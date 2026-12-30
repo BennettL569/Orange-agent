@@ -3,9 +3,6 @@ import { useT, type Translator } from '../i18n/useT';
 import { useClient } from '../services';
 import { TONE_CLASSES } from './ui';
 
-/** Statuses of points that passed verification (same set as `orange_core.papers.VERIFIED_STATUSES`). */
-export const PACK_VERIFIED_STATUSES = new Set(['verified', 'selected', 'in_progress', 'completed']);
-
 /** At most this many points per writing package (`orange_core.papers.MAX_POINTS`). */
 export const PACK_MAX_POINTS = 20;
 

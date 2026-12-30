@@ -39,6 +39,8 @@ from orange_core.testing import FakeRuntime
 from orange_core.venues.similarity import clear_vector_cache
 from orange_core.workspace import Workspace
 
+from .review_answers import review_answer
+
 PANEL = (("openai:gpt-5", "openai"), ("anthropic:claude", "anthropic"), ("deepseek:v3", "deepseek"))
 GOOD = {
     d: {
@@ -232,8 +234,8 @@ def _verifying_runtime(calls: list[str]) -> FakeRuntime:
     def handler(call: AgentCall[Any]) -> Any:
         produced = demo_handler(call)
         prompt = call.prompt_ref.split("@", 1)[0]
-        if prompt == "judge.reasoning_verify":
-            produced = {**produced, "passes": True}
+        if prompt == "judge.reasoning_review":
+            produced = review_answer(produced, True)
         elif prompt == "novelty_critic.screen":
             produced = {**produced, "n_score": 3, "refuted_by": None}
         elif prompt.startswith("judge.score_v"):

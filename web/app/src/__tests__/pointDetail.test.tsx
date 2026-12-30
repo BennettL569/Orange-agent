@@ -247,8 +247,8 @@ describe('point detail: revise by the reviews', () => {
     await screen.findByRole('heading', { level: 1 });
     const actions = screen.getByRole('group', { name: 'Actions for P0007' });
     const verify = within(actions).getByRole('button', { name: /^Verify P0007/ });
-    const revise = within(actions).getByRole('button', { name: /Revise by the reviews/ });
-    expect(revise.textContent).toBe('Revise by the reviews');
+    const revise = within(actions).getByRole('button', { name: /^Revise by the objections/ });
+    expect(revise.textContent).toBe('Revise by the objections');
     expect(revise.className).toContain('btn');
     expect(revise.className).not.toContain('btn-primary');
     expect(revise.className).not.toContain('btn-danger');
@@ -256,14 +256,14 @@ describe('point detail: revise by the reviews', () => {
     expect(verify.compareDocumentPosition(revise) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('shows the button on a rejected eligible agent point even when Verify is absent', async () => {
+  it('shows the button on a rejected eligible agent point alongside earlier-rule Verify', async () => {
     const backend = createMockBackend();
     const p7 = backend.state.points.find((p) => p.id === 'P0007')!;
     p7.status = 'rejected';
     renderApp(wsPath('/points/P0007'), { backend });
     await screen.findByRole('heading', { level: 1 });
-    expect(screen.queryByRole('button', { name: /^Verify P0007/ })).toBeNull();
-    expect(screen.getByRole('button', { name: /Revise by the reviews/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Verify P0007/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Revise by the objections/ })).toBeTruthy();
   });
 
   it.each([
@@ -275,7 +275,7 @@ describe('point detail: revise by the reviews', () => {
   ])('does not show the button on %s (%s)', async (pid) => {
     renderApp(wsPath(`/points/${pid}`));
     await screen.findByRole('heading', { level: 1 });
-    expect(screen.queryByRole('button', { name: /Revise by the reviews/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Revise by the objections/ })).toBeNull();
   });
 
   it('hides the button while an active verify job targets the point', async () => {
@@ -290,7 +290,7 @@ describe('point detail: revise by the reviews', () => {
     });
     renderApp(wsPath('/points/P0007'), { backend });
     await screen.findByRole('heading', { level: 1 });
-    expect(screen.queryByRole('button', { name: /Revise by the reviews/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Revise by the objections/ })).toBeNull();
   });
 
   it('disables the button with the read-only tooltip when the workspace is read-only, like Verify', async () => {
@@ -298,7 +298,7 @@ describe('point detail: revise by the reviews', () => {
     renderApp(wsPath('/points/P0007'), { backend });
     await screen.findByTestId('read-only-banner');
     const verify = (await screen.findByRole('button', { name: /^Verify P0007/ })) as HTMLButtonElement;
-    const revise = screen.getByRole('button', { name: /Revise by the reviews/ }) as HTMLButtonElement;
+    const revise = screen.getByRole('button', { name: /^Revise by the objections/ }) as HTMLButtonElement;
     expect(revise.disabled).toBe(true);
     expect(revise.getAttribute('title')).toBe(verify.getAttribute('title'));
     expect(revise.getAttribute('title')).toMatch(/Read-only/);
@@ -307,17 +307,17 @@ describe('point detail: revise by the reviews', () => {
   it('does not show the button on board cards', async () => {
     renderApp(wsPath('/points'));
     const card = await screen.findByTestId('card-P0007');
-    expect(within(card).queryByRole('button', { name: /Revise by the reviews/ })).toBeNull();
+    expect(within(card).queryByRole('button', { name: /^Revise by the objections/ })).toBeNull();
   });
 
   it('opens a confirmation dialog (no window.confirm), defaults to standard, omits quick, and posts revise job', async () => {
     const confirmSpy = vi.spyOn(window, 'confirm');
     const { user, backend } = renderApp(wsPath('/points/P0007'));
     await screen.findByRole('heading', { level: 1 });
-    await user.click(screen.getByRole('button', { name: /Revise by the reviews/ }));
+    await user.click(screen.getByRole('button', { name: /^Revise by the objections/ }));
     expect(confirmSpy).not.toHaveBeenCalled();
 
-    const dialog = await screen.findByRole('dialog', { name: 'Revise P0007 by the reviews' });
+    const dialog = await screen.findByRole('dialog', { name: 'Revise P0007 by the objections' });
     expect(within(dialog).getByText(/rewrites the card once/i)).toBeTruthy();
     expect(within(dialog).getByText(/revision history/i)).toBeTruthy();
     expect(within(dialog).getByText(/model calls/i)).toBeTruthy();
@@ -341,7 +341,7 @@ describe('point detail: revise by the reviews', () => {
     // point is now shown as verifying and the revise button is gone
     const header = screen.getByRole('article').querySelector('header')!;
     expect(await within(header).findByText('Verifying')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /Revise by the reviews/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Revise by the objections/ })).toBeNull();
     confirmSpy.mockRestore();
   });
 
@@ -372,8 +372,8 @@ describe('point detail: revise by the reviews', () => {
     });
     const { user } = renderApp(wsPath('/points/P0007'), { backend });
     await screen.findByRole('heading', { level: 1 });
-    await user.click(screen.getByRole('button', { name: /Revise by the reviews/ }));
-    const dialog = await screen.findByRole('dialog', { name: 'Revise P0007 by the reviews' });
+    await user.click(screen.getByRole('button', { name: /^Revise by the objections/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Revise P0007 by the objections' });
     await user.click(within(dialog).getByRole('button', { name: 'Start revision' }));
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toMatch(/failed a hard requirement/i);
@@ -383,22 +383,22 @@ describe('point detail: revise by the reviews', () => {
   it('shows mock backend refusal when reviews disappeared before submit', async () => {
     const { user, backend } = renderApp(wsPath('/points/P0007'));
     await screen.findByRole('heading', { level: 1 });
-    await user.click(screen.getByRole('button', { name: /Revise by the reviews/ }));
-    const dialog = await screen.findByRole('dialog', { name: 'Revise P0007 by the reviews' });
+    await user.click(screen.getByRole('button', { name: /^Revise by the objections/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Revise P0007 by the objections' });
     backend.state.points.find((p) => p.id === 'P0007')!.reasoning_reviews = [];
     await user.click(within(dialog).getByRole('button', { name: 'Start revision' }));
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toMatch(/no failed reasoning review to revise from/i);
+    expect(alert.textContent).toMatch(/no failed reasoning review and no open item to revise from/i);
   });
 
   it('manages keyboard focus in the dialog: moves in, wraps Tab/Shift+Tab, and Escape restores trigger focus', async () => {
     const { user, backend } = renderApp(wsPath('/points/P0007'));
     await screen.findByRole('heading', { level: 1 });
-    const trigger = screen.getByRole('button', { name: /Revise by the reviews/ });
+    const trigger = screen.getByRole('button', { name: /^Revise by the objections/ });
     trigger.focus();
     await user.click(trigger);
 
-    const dialog = await screen.findByRole('dialog', { name: 'Revise P0007 by the reviews' });
+    const dialog = await screen.findByRole('dialog', { name: 'Revise P0007 by the objections' });
     const standard = within(dialog).getByRole('radio', { name: /^Standard/ });
     const submit = within(dialog).getByRole('button', { name: 'Start revision' });
     expect(dialog.contains(document.activeElement)).toBe(true);
@@ -422,7 +422,7 @@ describe('point detail: revise by the reviews', () => {
   it('hides and restores the revise button automatically on verify job lifecycle events, without refreshing on progress', async () => {
     const { backend } = renderApp(wsPath('/points/P0007'));
     await screen.findByRole('heading', { level: 1 });
-    expect(screen.getByRole('button', { name: /Revise by the reviews/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Revise by the objections/ })).toBeTruthy();
     await waitFor(() => expect(backend.sources.size).toBe(1));
 
     // Another tab or CLI starts a verify job for P0007 -> button disappears on its own
@@ -436,7 +436,7 @@ describe('point detail: revise by the reviews', () => {
     };
     backend.state.jobs.unshift(verifyJob);
     backend.emit('job.created', verifyJob.id, { display_id: verifyJob.id, kind: 'verify' });
-    await waitFor(() => expect(screen.queryByRole('button', { name: /Revise by the reviews/ })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Revise by the objections/ })).toBeNull());
 
     // Progress updates do not trigger point detail refetches
     const fetchesBeforeProgress = requestsTo(backend, 'GET', /\/points\/P0007$/).length;
@@ -447,7 +447,7 @@ describe('point detail: revise by the reviews', () => {
     // Job is cancelled -> button reappears on its own
     verifyJob.state = 'cancelled';
     backend.emit('job.state_changed', verifyJob.id, { from: 'running', to: 'cancelled' });
-    expect(await screen.findByRole('button', { name: /Revise by the reviews/ })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /^Revise by the objections/ })).toBeTruthy();
   });
 
   it('disables the open revise dialog with a reason and blocks submission when can_revise turns false', async () => {
@@ -456,8 +456,8 @@ describe('point detail: revise by the reviews', () => {
     await waitFor(() => expect(backend.sources.size).toBe(1));
 
     const actions = screen.getByRole('group', { name: 'Actions for P0007' });
-    await user.click(within(actions).getByRole('button', { name: /Revise by the reviews/ }));
-    const dialog = await screen.findByRole('dialog', { name: 'Revise P0007 by the reviews' });
+    await user.click(within(actions).getByRole('button', { name: /^Revise by the objections/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Revise P0007 by the objections' });
     const startBtn = within(dialog).getByTestId('revise-start') as HTMLButtonElement;
     expect(startBtn.disabled).toBe(false);
 
@@ -494,16 +494,16 @@ describe('point detail: revise by the reviews', () => {
     const { user } = renderApp(wsPath('/points/P0007'));
     await screen.findByRole('heading', { level: 1 });
     const actions = screen.getByRole('group', { name: 'Actions for P0007' });
-    const trigger = within(actions).getByRole('button', { name: /Revise by the reviews/ });
+    const trigger = within(actions).getByRole('button', { name: /^Revise by the objections/ });
     trigger.focus();
     await user.click(trigger);
 
-    const dialog = await screen.findByRole('dialog', { name: 'Revise P0007 by the reviews' });
+    const dialog = await screen.findByRole('dialog', { name: 'Revise P0007 by the objections' });
     const focusSpy = vi.spyOn(actions, 'focus');
     await user.click(within(dialog).getByRole('button', { name: 'Start revision' }));
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    await waitFor(() => expect(screen.queryByRole('button', { name: /Revise by the reviews/ })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Revise by the objections/ })).toBeNull());
     expect(document.activeElement).toBe(actions);
     expect(document.activeElement).not.toBe(document.body);
     expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });

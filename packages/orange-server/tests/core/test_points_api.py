@@ -474,11 +474,12 @@ def test_list_and_detail_expose_revision_pending_and_verify_allows_recheck(
         actor=Actor.agent("explorer"),
     )
     detail2 = api.get(f"/api/workspaces/{manual}/points/{pid}").json()
-    assert detail2["revision_pending"] is True
+    assert detail2["revision_pending"] is True and detail2["check_outdated"] is True
     assert detail2["can_revise"] is False
     assert detail2["flags"]["stale"] is False
     rows2 = api.get(f"/api/workspaces/{manual}/points").json()["items"]
-    assert next(r for r in rows2 if r["id"] == pid)["revision_pending"] is True
+    row2 = next(r for r in rows2 if r["id"] == pid)
+    assert row2["revision_pending"] is True and row2["check_outdated"] is True
 
     queued = api.post(f"/api/workspaces/{manual}/points/{pid}/verify", {"revision": detail2["revision"]})
     assert queued.status_code == 200, queued.text

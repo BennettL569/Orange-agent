@@ -41,6 +41,8 @@ from orange_core.shared_types import Dimension
 from orange_core.testing import FakeRuntime
 from orange_core.workspace import Workspace
 
+from .review_answers import ReviewScript, check_answer, review_answer
+
 DIRECTION = (
     "Problem: accelerate sparse transformer inference for long-context QA; "
     "data: HotpotQA; metric: exact match; compute: one GPU."
@@ -91,7 +93,7 @@ def _make_runtime(
     captured: list[AgentCall[Any]] | None = None,
     on_call: Any = None,
 ) -> FakeRuntime:
-    remaining = list(reason_sequence if reason_sequence is not None else [True, True])
+    script = ReviewScript(reason_sequence or [])
     revised = False
 
     def handler(call: AgentCall[Any]) -> Any:
@@ -125,12 +127,12 @@ def _make_runtime(
         if prompt.startswith("judge.score_v"):
             val = pass2_judge_value if revised else 3
             return {**produced, **{d: {**produced[d], "value": val} for d in ("N", "S", "F", "V", "C")}}
-        if prompt == "judge.reasoning_verify":
-            passes = remaining.pop(0) if remaining else True
+        if prompt == "judge.defect_check":
+            return check_answer("cannot_tell" if script.split() else "holds")
+        if prompt == "judge.reasoning_review":
+            passes = script.next(call.model.ref)[1]
             return {
-                **produced,
-                "passes": passes,
-                "argument": "Solid reasoning." if passes else "Unaddressed flaw.",
+                **review_answer(produced, passes, "Solid reasoning." if passes else "Unaddressed flaw."),
                 "upgrade_experiment": "Run 3-seed HotpotQA benchmark.",
             }
         return produced
@@ -357,6 +359,9 @@ async def test_budget_pause_then_cancel_restores_every_prior_status_and_stale(
     assert after.evidence_type == before.evidence_type
     assert after.flags.stale is before.flags.stale
     assert after.flags.stale_reasons == before.flags.stale_reasons
+    if revise:  # the rewritten card is kept: what is left to do is to check it
+        assert after.conclusion.next_step_key == "points.next_step.verify_again"
+        after.conclusion.next_step_key = before.conclusion.next_step_key
     assert after.conclusion == before.conclusion
     assert after.history[-1].action == "dequeue" and after.history[-1].reason == "verify_cancelled"
 

@@ -19,6 +19,7 @@ from orange_core.points.model import (
     ExperimentEvidenceData,
     PointRevision,
     Provenance,
+    ReasoningCheck,
     ReasoningReview,
     Resources,
     UserInputs,
@@ -34,6 +35,7 @@ __all__ = [
     "PointConcludedData",
     "PointCreatedData",
     "PointEvidenceRecordedData",
+    "PointFixMarkedData",
     "PointFlaggedData",
     "PointLiteratureCheckedData",
     "PointPinnedData",
@@ -75,6 +77,7 @@ class PointCardData(BaseModel):
     venue_fit: list[VenueVerdict] = Field(default_factory=list)
     primary_venue: str | None = None
     evidence_type: EvidenceType | None = None
+    reasoning_check: ReasoningCheck | None = None
     reasoning_reviews: list[ReasoningReview] = Field(default_factory=list)
     revisions: list[PointRevision] = Field(default_factory=list)
     refuted_by: WorkRef | None = None
@@ -226,6 +229,13 @@ class PointAgedData(_PointEventData):
     """Rounds the candidate went unselected."""
 
 
+class PointFixMarkedData(_PointEventData):
+    """Action on one to-do item (point.fix_marked)."""
+
+    defect_id: str
+    done: bool
+
+
 class PointScoreReviewedData(_PointEventData):
     """``data`` of ``point.score_reviewed``."""
 
@@ -274,6 +284,7 @@ def register_payloads() -> None:
     register_payload(ev.PURGED, PointPurgedData)
     register_payload(ev.CONCLUDED, PointConcludedData)
     register_payload(ev.AGED, PointAgedData)
+    register_payload(ev.FIX_MARKED, PointFixMarkedData)
     register_payload(ev.SCORE_REVIEWED, PointScoreReviewedData)
     register_payload(ev.EVIDENCE_RECORDED, PointEvidenceRecordedData)
     register_payload(ev.LITERATURE_CHECKED, PointLiteratureCheckedData)

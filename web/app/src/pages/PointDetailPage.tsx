@@ -25,16 +25,19 @@ import {
   NeedsReviewBadge,
   OriginBadge,
   StatusBadge,
+  changedUnchecked,
+  packVerified,
 } from '../components/domain';
 import { PaperStatusBadge } from '../components/domain';
 import { AssessVenuesDialog } from '../components/AssessVenuesDialog';
 import { evidenceExplanation, EvidenceSection } from '../components/EvidenceSection';
 import { NewPaperDialog } from '../components/NewPaperDialog';
 import { PointActions } from '../components/PointActions';
+import { PointReview, ReviewDefectList } from '../components/PointReview';
 import { CardEditButtons, DraftPanel } from '../components/PointDrafts';
 import { RaiseBudgetDialog } from '../components/RaiseBudgetDialog';
 import { RescoreDialog } from '../components/RescoreDialog';
-import { PACK_VERIFIED_STATUSES, PackResultView } from '../components/WritingPack';
+import { PackResultView } from '../components/WritingPack';
 import { Badge, Dialog, EmptyState, ErrorState, isStaleConflict, Loading, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useVenueName } from '../components/venueNames';
 import { useT, type Translator } from '../i18n/useT';
@@ -75,7 +78,7 @@ export function PointDetailPage() {
       <header className="grid grid-cols-1 gap-3">
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <span className="muted font-mono">{p.id}</span>
-          <StatusBadge status={p.status} />
+          <StatusBadge status={p.status} checked={p.evidence_type === 'reasoning' && (p.reasoning_check != null || p.open_fixes != null)} revised={changedUnchecked(p)} />
           <EvidenceBadge point={p} />
           {p.stage && <Badge tone="accent">{label(`points.stage.${p.stage}`)}</Badge>}
           <OriginBadge origin={p.origin} />
@@ -115,6 +118,7 @@ export function PointDetailPage() {
           {p.status === 'draft' && <DraftPanel ws={ws} point={p} />}
           <Overview ws={ws} point={p} />
           <Scores ws={ws} point={p} primaryTarget={primaryTarget} />
+          <PointReview ws={ws} point={p} />
           <EvidenceSection ws={ws} point={p} />
           <VenueMatrix ws={ws} point={p} primaryTarget={primaryTarget} />
           <ClosestWork point={p} />
@@ -965,7 +969,9 @@ function Revisions({ point: p }: { point: ResearchPoint }) {
                     </dl>
                   </div>
                 )}
-                {rev.reviews.length > 0 && (
+                {rev.check ? (
+                  <ReviewDefectList check={rev.check} />
+                ) : rev.reviews.length > 0 && (
                   <div>
                     <p className="label">{t('web.point.revisions.first_reviews')}</p>
                     <ul className="mt-1 grid gap-1">
@@ -1002,7 +1008,7 @@ function WritingPack({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }
   const { readOnly, hint } = useReadOnly(ws);
   const [result, setResult] = useState<PackResult | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const verified = PACK_VERIFIED_STATUSES.has(p.status);
+  const verified = packVerified(p);
   const run = () => {
     if (readOnly) return;
     setFailure(null);
@@ -1059,7 +1065,7 @@ function PointPapers({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }
           ))}
         </ul>
       )}
-      {!PACK_VERIFIED_STATUSES.has(p.status) && (
+      {!packVerified(p) && (
         <p className={`mt-2 rounded-md border px-3 py-2 text-xs ${TONE_CLASSES.warning}`}>{t('web.point.papers.unverified')}</p>
       )}
       <button type="button" className="btn btn-sm btn-primary mt-3" onClick={() => setCreating(true)} disabled={readOnly} title={readOnly ? hint : undefined}>

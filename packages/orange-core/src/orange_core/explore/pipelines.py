@@ -54,6 +54,7 @@ from orange_core.explore.contracts import (
 )
 from orange_core.explore.direction import CHECKLIST_ITEMS, sha256_text
 from orange_core.explore.jobs import ACTIVE_STATES, allowed_transition
+from orange_core.explore.reasoning_review import ReviewCall, ReviewInputs, review_by_reasoning
 from orange_core.explore.references import (
     PdfCache,
     ResolvedReferences,
@@ -98,15 +99,24 @@ from orange_core.literature.rerank import query_vocabulary
 from orange_core.points import (
     Action,
     InvalidTransition,
+    PointFlag,
     PointReviseRefused,
     PointRevision,
     PointStatus,
+    ReasoningCheck,
     ReasoningReview,
+    ResearchPoint,
     RevisionChange,
+    card_digest,
+    check_outdated,
+    edit_undone,
+    open_fixes,
+    review_rule,
     revision_pending,
 )
 from orange_core.points.events import project_point
 from orange_core.points.evidence import assessment_evidence
+from orange_core.points.model import EDITED_AFTER_VERIFICATION, REVERIFIABLE
 from orange_core.points.scoring import (
     ANCHORS,
     RUBRIC_VERSION,
@@ -118,6 +128,7 @@ from orange_core.points.scoring import (
 )
 from orange_core.points.service import single_line
 from orange_core.points.states import QUEUEABLE_STATUSES
+from orange_core.prompts import fence
 from orange_core.runtime_api import (
     AgentCall,
     AgentResult,
@@ -228,6 +239,11 @@ ACTIVITY_KEYS: tuple[str, ...] = (
 DEDUPE_THRESHOLD = 85.0
 MAX_ROUNDS_CAP = 50
 LLM_ATTEMPTS = 2
+LONG_CALLS = frozenset({"judge.reasoning_review", "judge.defect_check"})
+MAX_CALL_S = 600.0
+"""Time for a call whose answer is a long argument, and the most any call gets. In the retest of
+2026-12-30 several answers took just over five minutes: cut off at the usual limit they are lost, and may
+be charged all the same. Beyond ten minutes the providers' HTTP clients give up and send the request again."""
 SCAN_WORKS = 20
 CARD_WORKS = 10
 VERIFY_WORKS = 15
@@ -808,6 +824,8 @@ async def _llm_step(s: ExploreServices, spec: LlmSpec) -> dict[str, Any]:
             language=spec.language,
             retrieval_language=spec.retrieval_language,
         )
+        if spec.prompt_id in LONG_CALLS:
+            call = call.model_copy(update={"timeout_s": max(call.timeout_s, MAX_CALL_S)})
         if spec.avoid_families is not None:
             call = _within_family_rule(s, call, spec.avoid_families)
         if isinstance(last, AgentTimeout):
@@ -838,8 +856,9 @@ async def _llm_step(s: ExploreServices, spec: LlmSpec) -> dict[str, Any]:
 
 
 def _after_timeout(call: AgentCall[Any]) -> AgentCall[Any]:
-    """The retry of a call that timed out: twice the time, the next fallback model first."""
-    update: dict[str, Any] = {"timeout_s": call.timeout_s * 2}
+    """The retry of a call that timed out: twice the time (at most ``MAX_CALL_S``), the next fallback
+    model first."""
+    update: dict[str, Any] = {"timeout_s": max(call.timeout_s, min(call.timeout_s * 2, MAX_CALL_S))}
     if call.fallback_models:
         update |= {"model": call.fallback_models[0], "fallback_models": call.fallback_models[1:]}
     return call.model_copy(update=update)
@@ -1172,6 +1191,8 @@ def _verification_settings(
             and _idem_attempt(e.idem, resume_job_id) is not None
         }
     revise_after = bool(getattr(s.workspace.config.points, "revise_after_review", True))
+    # Pin the prompt, output type and steps. Recordings without this key keep the previous rule.
+    settings["review_rule"] = review_rule.RULE
     settings["revise_after_review"] = revise_after
     # Between the paid stages of a verification: honour cancel requests instead of paying the rest
     # (absent in runs recorded before this existed, so replays keep their recorded step sequence).
@@ -1762,6 +1783,8 @@ def _load_point(s: ExploreServices, pid: str) -> dict[str, Any] | None:
         "experiment_evidence": _evidence_snapshot(p),
         # stored reasoning reviews / upgrade experiment / pending-revision state (revise-point);
         # absent in snapshots recorded before they existed, so replays keep their step sequence
+        "card_digest": card_digest(p),
+        "reasoning_check": p.reasoning_check.model_dump(mode="json") if p.reasoning_check else None,
         "reasoning_reviews": [r.model_dump(mode="json") for r in p.reasoning_reviews],
         "upgrade_experiment": p.validation.upgrade_experiment,
         "revision_pending": rev_pending,
@@ -2219,6 +2242,7 @@ def _finish_point_locked(s: ExploreServices, pid: str, payload: dict[str, Any]) 
             outcome,
             evidence_type=evidence_type,
             scores=payload.get("scores") or None,
+            reasoning_check=payload.get("check"),
             reasoning_reviews=payload.get("reviews") or None,
             refuted_by=payload.get("refuted_by"),
             # verdicts made with evidence that has changed since are not worth keeping
@@ -2229,7 +2253,8 @@ def _finish_point_locked(s: ExploreServices, pid: str, payload: dict[str, Any]) 
             idem=idem,
         )
         _outdate_changed_profiles(s, pid)
-    return {"outcome": outcome, "reason": reason}
+    outdated = kind == "reasoning" and check_outdated(s.points.get(pid))
+    return {"outcome": outcome, "reason": reason, "outdated": outdated}
 
 
 def _write_report(s: ExploreServices, job_id: str, payload: dict[str, Any], idem: str) -> str:
@@ -2421,6 +2446,19 @@ def _cancel_dequeue_source(
     return last_queue.seq, prior
 
 
+def _stale_before(events: Iterable[Event], point: ResearchPoint, seq: int) -> tuple[bool, list[str]]:
+    """The ``stale`` flag and its reasons just before event ``seq``: queuing the point cleared them.
+    Without an edit that ``point`` has undone since."""
+    prior = project_point(events, point.id, before_seq=seq)
+    if prior is None or not prior.flags.stale:
+        return False, []
+    reasons = list(prior.flags.stale_reasons)
+    if edit_undone(point) and EDITED_AFTER_VERIFICATION in reasons:
+        reasons.remove(EDITED_AFTER_VERIFICATION)
+        return bool(reasons), reasons
+    return True, reasons
+
+
 def _release_verify_queue(s: ExploreServices, job_id: str) -> list[str]:
     """Return every queued, unfinished point of cancelled verify job ``job_id`` back to the status
     (and ``stale`` flag / reasons) it had before being queued, when (a) ``job_id`` queued it itself
@@ -2547,9 +2585,7 @@ def _release_verify_queue(s: ExploreServices, job_id: str) -> list[str]:
                 if run_void_events
                 else pid_events
             )
-            prior_point = project_point(replay_events, pid, before_seq=queued_seq)
-            restore_stale = bool(prior_point is not None and prior_point.flags.stale)
-            stale_reasons = list(prior_point.flags.stale_reasons) if restore_stale and prior_point else []
+            restore_stale, stale_reasons = _stale_before(replay_events, point, queued_seq)
             s.points.transition(
                 pid,
                 Action.DEQUEUE,
@@ -2722,6 +2758,8 @@ class _Run:
             await self.step(name, _record_findings, self.s, self.job_id, rnd, items, self.idem(name))
 
     async def llm(self, name: str, spec: LlmSpec) -> dict[str, Any]:
+        if spec.prompt_id == "judge.defect_check":
+            return await self.step(name, _optional_verification_call, self.s, spec)
         return await self.step(name, _llm_step, self.s, spec)
 
     def spec(
@@ -3266,6 +3304,31 @@ async def _stop_point_for_budget(run: _Run, pid: str, tag: str, exc: BudgetExcee
     return "paused_budget"
 
 
+def _defects_text(check: Mapping[str, Any]) -> str:  # i18n: allow — prompt input for the model
+    """Give the reviser the open objections and both reasons without attribution."""
+    blocks = []
+    for state, heading in (
+        ("fatal", "Fatal, confirmed by a second opinion"),
+        ("undecided", "Possibly fatal, not settled"),
+        ("todo", "To fix"),
+    ):
+        lines = []
+        for d in check["defects"]:
+            if d["state"] != state or d.get("done"):
+                continue
+            lines.append(f"- {fence(d['statement'])}")
+            for key, label in (("proof", "Proof"), ("work_key", "Work"), ("quote", "Quote"), ("repair", "Repair")):
+                if d.get(key):
+                    lines.append(f"  {label}: {fence(d[key])}")
+            if opinion := d.get("check"):
+                lines.append(f"  Second opinion ({opinion['verdict']}): {fence(opinion.get('reasoning'))}")
+                if opinion.get("repair"):
+                    lines.append(f"  Repair: {fence(opinion['repair'])}")
+        if lines:
+            blocks.append("\n".join([heading, *lines]))
+    return "\n\n".join(blocks) or "None."
+
+
 def _reviews_text(reviews: Sequence[Mapping[str, Any]]) -> str:  # i18n: allow — prompt input for the model
     """The ``reviews`` prompt input of ``explorer.revise_card``: blinded (no model or family names)."""
     if not reviews:
@@ -3373,6 +3436,7 @@ def _apply_revision(s: ExploreServices, pid: str, payload: dict[str, Any], idem:
             patch["provenance"] = prov
             rev_entry = PointRevision(
                 previous=previous,
+                check=payload.get("check"),
                 reviews=[ReasoningReview.model_validate(r) for r in payload.get("reviews") or []],
                 changes=[RevisionChange.model_validate(c) for c in out.get("changes") or []],
                 model=str(payload.get("model") or ""),
@@ -3651,7 +3715,37 @@ async def _verify_pass(
     )
     reviews: list[dict[str, Any]] = []
     upgrade = ""
-    if not passes:
+    check = None
+    if not passes and st.get("review_rule") == review_rule.RULE:
+        async def ask(call: ReviewCall) -> dict[str, Any]:
+            name = f"{pass_tag}:{call.step}"
+            return await run.llm(
+                name,
+                run.spec(
+                    name, "judge", call.prompt_id, call.vars, call.output_type, "verify",
+                    point_id=pid, model_override=call.model, avoid_families=call.avoid_families,
+                ),
+            )
+
+        result = await review_by_reasoning(
+            ask,
+            ReviewInputs(
+                card=card, works=works, works_text=works_text(works),
+                scores=", ".join(f"{d}={scores_now[d]:.1f}" for d in _DIMS if d in scores_now) or "none",
+                novelty=novelty_text, limits=st["constraints"],
+            ),
+            verifiers=verifiers, panel=panel, author_families=_families(s, snap["models"]),
+            scrub=lambda text: scrub_keys(text, allowed, marker),
+            gather=_gather,
+            before_checks=lambda: run.stop_verify_if_cancelled(f"{pass_tag}:check:cancel"),
+        )
+        if result is not None:
+            reviews, upgrade = result.reviews, result.upgrade
+            check = {**result.check, "card_digest": snap["card_digest"]}
+            for count in result.invented:
+                if count:
+                    findings.append(_finding("hallucinated_keys", point_id=pid, count=count, title=snap["title"]))
+    elif not passes:
         reason_calls = []
         for k, member in enumerate(verifiers):
             name = f"{pass_tag}:reason:{k}"
@@ -3703,16 +3797,17 @@ async def _verify_pass(
             if upgrade_text:
                 upgrades.append((0 if out["passes"] else 1, upgrade_text))
         upgrade = min(upgrades, key=lambda u: u[0])[1] if upgrades else ""
-        if len({r["family"] for r in reviews}) < 2:
-            await run.step(
-                f"{pass_tag}:abort",
-                _abort_verification,
-                s,
-                pid,
-                "verification_error",
-                run.idem(pass_tag, "abort"),
-            )
-            return {"error": True}
+
+    if not passes and len({r["family"] for r in reviews}) < 2:
+        await run.step(
+            f"{pass_tag}:abort",
+            _abort_verification,
+            s,
+            pid,
+            "verification_error",
+            run.idem(pass_tag, "abort"),
+        )
+        return {"error": True}
 
     return {
         "error": False,
@@ -3724,6 +3819,7 @@ async def _verify_pass(
         "ev_snap": ev_snap,
         "passes": passes,
         "compared": compared,
+        "check": check,
         "reviews": reviews,
         "upgrade": upgrade,
         "expanded": expanded,
@@ -3731,7 +3827,7 @@ async def _verify_pass(
     }
 
 
-async def _revision_call(s: ExploreServices, spec: LlmSpec) -> dict[str, Any]:
+async def _optional_verification_call(s: ExploreServices, spec: LlmSpec) -> dict[str, Any]:
     # Record preparation errors as failed calls. Replaying an older raised error still aborts as before.
     try:
         return await _llm_step(s, spec)
@@ -3751,6 +3847,7 @@ async def _revise_step(
     st: dict[str, Any],
     tag: str,
     *,
+    check: Mapping[str, Any] | None,
     reviews: Sequence[Mapping[str, Any]],
     upgrade: str,
     works: Sequence[dict[str, Any]],
@@ -3764,7 +3861,7 @@ async def _revise_step(
     )
     res = await run.step(
         f"{tag}:revise",
-        _revision_call,
+        _optional_verification_call,
         run.s,
         run.spec(
             f"{tag}:revise",
@@ -3772,7 +3869,7 @@ async def _revise_step(
             "explorer.revise_card",
             {
                 "card": card_text(snap),
-                "reviews": _reviews_text(reviews),
+                "reviews": _defects_text(check) if check is not None else _reviews_text(reviews),
                 "upgrade_experiment": upgrade.strip() or "none",
                 "works": works_text(works),
                 "limits": st["constraints"],
@@ -3812,6 +3909,7 @@ async def _revise_step(
             "snapshot": snap,
             "check_edits_since": snap.get("snapshot_seq", 0) if on_demand else 0,
             "output": clean,
+            "check": check,
             "reviews": list(reviews),
             "model": res.get("model") or "",
             "prompt_ref": res.get("prompt_ref") or "",
@@ -3827,13 +3925,41 @@ async def _revise_step(
 
 
 def _keep_verdict(s: ExploreServices, pid: str, idem: str) -> dict[str, Any]:
-    """An unsuccessful --revise restores the last decision, including its original reasons."""
+    """An unsuccessful --revise restores the last decision with its original reasons, and what had made
+    it stale before the point was queued."""
     with s.workspace.transaction():
         p = s.points.get(pid)
         last = next(h for h in reversed(p.history) if h.action == Action.FINISH_VERIFY.value)
         if p.status is PointStatus.VERIFYING:
+            queued = next(h for h in reversed(p.history) if h.to is PointStatus.QUEUED and h.from_ in REVERIFIABLE)
+            stale, reasons = _stale_before(s.workspace.events.effective_events(0), p, queued.seq or 0)
+            for reason in reasons or [None] * stale:
+                s.points.set_flag(pid, PointFlag.STALE, True, reason, actor=Actor.system("verify"))
             s.points.finish_verification(pid, last.to, reason=last.reason, archive_below_bar=False, idem=idem)
-        return {"outcome": last.to.value, "reason": last.reason}
+        return {"outcome": last.to.value, "reason": last.reason, "outdated": check_outdated(p)}
+
+
+def _verification_finding(
+    outcome: PointStatus,
+    pid: str,
+    title: str,
+    reasons: list[str],
+    check: ReasoningCheck | None,
+    finished: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    if outcome is PointStatus.VERIFIED and finished.get("outdated"):
+        return []  # said of a text the card no longer has: not a result for the point
+    if outcome is PointStatus.VERIFIED and check is not None:
+        return [_finding("no_fatal_flaw", point_id=pid, pid=pid, title=title, fixes=len(open_fixes(check)))]
+    return [_finding(outcome.value, point_id=pid, pid=pid, title=title, reasons=", ".join(reasons))]
+
+
+def _objection_judged(check: Mapping[str, Any] | None) -> bool:
+    """Whether an open claim is more than a second opinion that failed for technical reasons: a card is
+    not rewritten because of an outage. Without a check (earlier rule) the reviewers judged themselves."""
+    return check is None or any(
+        d["state"] != "todo" and (d.get("check") or {}).get("verdict") != "failed" for d in check["defects"]
+    )
 
 
 async def _verify_body(
@@ -3859,6 +3985,7 @@ async def _verify_body(
         stored_works = [_kept_work_summary(w) for w in snap.get("closest") or [] if isinstance(w, Mapping) and w.get("key")]
         revised, rev_findings = await _revise_step(
             run, pid, snap, st, tag,
+            check=snap.get("reasoning_check"),
             reviews=stored_reviews, upgrade=stored_upgrade, works=stored_works, on_demand=True,
         )
         findings.extend(rev_findings)
@@ -3867,9 +3994,9 @@ async def _verify_body(
             finished = await run.step(f"{tag}:finish", _keep_verdict, s, pid, run.idem(tag, "finish"))
             outcome = PointStatus(finished["outcome"])
             reasons = (finished.get("reason") or "").split(",")
-            findings.append(
-                _finding(outcome.value, point_id=pid, pid=pid, title=snap["title"], reasons=", ".join(reasons))
-            )
+            previous = snap.get("reasoning_check")
+            check = ReasoningCheck.model_validate(previous) if previous else None
+            findings += _verification_finding(outcome, pid, snap["title"], reasons, check, finished)
             await run.findings(f"{tag}:findings", run.round or None, findings)
             return outcome.value
         snap = revised
@@ -3892,6 +4019,7 @@ async def _verify_body(
             and not pass1["passes"]
             and pass1["ev_snap"] is None
             and any(not r["passed"] for r in pass1["reviews"])
+            and _objection_judged(pass1["check"])
             and passes_pre_gates(
                 {Dimension(k): v for k, v in pass1["scores_now"].items()},
                 refuted=pass1["screen"]["refuted_by"] is not None,
@@ -3905,6 +4033,7 @@ async def _verify_body(
                 snap,
                 st,
                 tag,
+                check=pass1["check"],
                 reviews=pass1["reviews"],
                 upgrade=pass1["upgrade"],
                 works=pass1["works"],
@@ -3932,6 +4061,7 @@ async def _verify_body(
     expanded = active["expanded"]
 
     refuted_ref = _work_ref(by_key[screen["refuted_by"]]) if screen["refuted_by"] else None
+    check = ReasoningCheck.model_validate(active["check"]) if active["check"] else None
     review_models = [ReasoningReview.model_validate(r) for r in reviews]
     dims = {Dimension(k): v for k, v in scores_now.items()}
     ethics = bool(snap.get("ethics_block"))
@@ -3941,6 +4071,7 @@ async def _verify_body(
         dims,
         evidence_type=evidence_kind,
         meets_save_rule=True,
+        reasoning_check=check,
         reasoning_reviews=review_models,
         rigor=evidence_rigor,
         refuted=refuted_ref is not None,
@@ -4051,6 +4182,7 @@ async def _verify_body(
         dims,
         evidence_type=evidence_kind,
         meets_save_rule=meets,
+        reasoning_check=check,
         reasoning_reviews=review_models,
         rigor=evidence_rigor,
         refuted=refuted_ref is not None,
@@ -4072,6 +4204,7 @@ async def _verify_body(
         {
             "outcome": outcome.value,
             "scores": score_update,
+            "check": active["check"],
             "reviews": reviews,
             "refuted_by": refuted_ref,
             "verdicts": verdicts,
@@ -4103,9 +4236,7 @@ async def _verify_body(
                 work=refuted_ref["title"],
             )
         )
-    findings.append(
-        _finding(outcome.value, point_id=pid, pid=pid, title=snap["title"], reasons=", ".join(reasons))
-    )
+    findings += _verification_finding(outcome, pid, snap["title"], reasons, check, finished)
     await run.findings(f"{tag}:findings", run.round or None, findings)
     return outcome.value
 

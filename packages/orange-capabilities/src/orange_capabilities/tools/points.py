@@ -25,7 +25,14 @@ from orange_core.i18n import t
 from orange_core.literature.errors import LookupUnsupported
 from orange_core.literature.identifiers import KeyScheme, parse_key
 from orange_core.points import PointService, PointStatus, PointSummary, ResearchPoint
-from orange_core.points.model import ValidationKind
+from orange_core.points.model import (
+    ValidationKind,
+    check_outdated,
+    earlier_review_rule,
+    open_fixes,
+    revision_pending,
+)
+from orange_core.points.views import status_text
 from orange_core.runtime_api import ToolContext
 from orange_core.shared_types import Origin, WorkRef
 from pydantic import BaseModel, ConfigDict, Field
@@ -65,10 +72,16 @@ __all__ = [
 
 MAX_LIST = 50
 MAX_CLOSEST_WORK = 10
+MAX_CHECK_ITEMS = 20
 _CARD_LOCALE = "en"  # tool results are read by the model; it answers in the agent language itself
 
 
 # --- views --------------------------------------------------------------------------------------
+
+
+def _verified_text(point: PointSummary | ResearchPoint) -> str | None:
+    """What "verified" stands for on this point, in the words the user sees: a reasoning check proves nothing."""
+    return status_text(point, _CARD_LOCALE) if point.status is PointStatus.VERIFIED else None
 
 
 def summary_row(row: PointSummary) -> dict[str, Any]:
@@ -79,6 +92,7 @@ def summary_row(row: PointSummary) -> dict[str, Any]:
             "title": clip(row.title, TITLE_CHARS),
             "origin": enum_value(row.origin),
             "status": enum_value(row.status),
+            "status_text": _verified_text(row),
             "stage": enum_value(row.stage),
             "conclusion": enum_value(row.conclusion),
             "primary_target": row.primary_target,
@@ -87,6 +101,10 @@ def summary_row(row: PointSummary) -> dict[str, Any]:
             "best_target": row.best_target,
             "best_level": enum_value(row.best_level),
             "evidence_type": enum_value(row.evidence_type),
+            "open_fixes": row.open_fixes,
+            "earlier_review_rule": row.earlier_review_rule or None,
+            "revision_pending": row.revision_pending or None,
+            "check_outdated": row.check_outdated or None,
             "pinned": row.pinned or None,
             "needs_input": row.needs_input or None,
             "paused": row.paused or None,
@@ -129,6 +147,30 @@ def _conclusion(point: ResearchPoint) -> dict[str, Any] | None:
             "note": clip(c.note, SHORT_CHARS),
         }
     )
+
+
+def _reasoning_check(point: ResearchPoint) -> dict[str, Any] | None:
+    check = point.reasoning_check
+    if check is None:
+        return None
+    return {
+        "outcome": check.outcome,
+        "open_fixes": len(open_fixes(check)),
+        "items": [
+            prune(
+                {
+                    "id": d.id,
+                    "state": d.state,
+                    "kind": d.kind,
+                    "statement": clip(d.statement, SHORT_CHARS),
+                    "repair": clip(d.repair or (d.check.repair if d.check else ""), SHORT_CHARS),
+                    "done": d.done or None,
+                }
+            )
+            for d in check.defects[:MAX_CHECK_ITEMS]
+        ],
+        "items_total": len(check.defects),
+    }
 
 
 def _experiment_evidence(point: ResearchPoint) -> dict[str, Any] | None:
@@ -183,8 +225,13 @@ def point_card(
         "title": clip(point.title, TITLE_CHARS),
         "origin": enum_value(point.origin),
         "status": enum_value(point.status),
+        "status_text": _verified_text(point),
         "stage": enum_value(point.stage),
         "evidence_type": enum_value(point.evidence_type),
+        "revision_pending": revision_pending(point) or None,
+        "check_outdated": check_outdated(point) or None,
+        "earlier_review_rule": earlier_review_rule(point) or None,
+        "reasoning_check": _reasoning_check(point),
         "problem": clip(point.problem, TEXT_CHARS),
         "hypothesis": clip(point.hypothesis, TEXT_CHARS),
         "motivation": clip(point.motivation, TEXT_CHARS),

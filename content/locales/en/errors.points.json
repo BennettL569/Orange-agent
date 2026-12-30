@@ -15,6 +15,7 @@
   "errors.point.evidence_runs_refused": "Some runs cannot be used as evidence for this research point.",
   "errors.point.evidence_split_ambiguous": "The metric has values for several data splits. Choose one.",
   "errors.point.evidence_metric_unknown": "None of these runs has this metric.",
+  "errors.point.fix_refused": "This item cannot be ticked off.",
   "errors.points.nothing_to_rescore": "There is no research point to re-score: only scored points that are not archived or being verified can be re-scored.",
   "errors.points.nothing_to_assess": "There is no research point to assess: a point is assessed once it is verified (not while it is being verified, archived or rejected), and old-rubric scores must be re-scored first.",
   "errors.points.pdf_rejected": "A PDF was refused. Add PDF files only, at most 5 per research point and at most 10 MiB each (50 MiB when the CLI reads a local file).",

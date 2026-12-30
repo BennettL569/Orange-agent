@@ -12,7 +12,7 @@ import pytest
 from orange_core.events import Actor, NewEvent
 from orange_core.explore import events as xev
 from orange_core.explore.direction import DirectionService, sha256_text
-from orange_core.points import PointService, PointStatus
+from orange_core.points import PointService, PointStatus, card_digest
 from orange_core.points.views import render_views
 from orange_core.questions import QuestionService
 from orange_core.snapshots import snapshot, snapshot_reason, subscribe_snapshots
@@ -106,6 +106,36 @@ def test_clarification_answer_is_written_to_clarifications_md(workspace: Workspa
 
 
 # --- report counts from the event log ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("locale", ["en", "zh-CN"])
+def test_report_distinguishes_reasoning_rules_and_counts_only_open_items(workspace: Workspace, locale: str) -> None:
+    from orange_core.explore.report import render_explore_report
+    from orange_core.explore.testing import make_demo_services
+    from orange_core.i18n import t
+
+    services = make_demo_services(workspace)
+    points = services.points
+    job = services.jobs.create("explore", {}, actor=Actor.user())
+    reviews = [dict(model=f"{f}:1", family=f, passed=True) for f in ("a", "b")]
+    defect = dict(severity="fixable", kind="control", statement="Missing control", raised_by=["a"], state="todo")
+    check = dict(rule="defects-1", outcome="passed", defects=[dict(defect, id="D1")])
+    for title, result in (("Earlier", None), ("Current", check)):
+        pid = points.create_candidate({"title": title}, idem=f"{job.id}:create:{title}").id
+        points.transition(pid, "enqueue")
+        points.transition(pid, "start_verify")
+        points.finish_verification(
+            pid, "verified", evidence_type="reasoning", reasoning_reviews=reviews,
+            reasoning_check=result and {**result, "card_digest": card_digest(points.get(pid))}, upgrade_experiment="Run with three seeds",
+        )
+    for count in (1, 0):
+        if not count:
+            points.mark_fix(pid, "D1", True)
+        report = render_explore_report(
+            services, job.id, outcome="done", reason=None, rounds=1, dropped=[], locale=locale
+        )
+        assert f"| Earlier | {t('points.status_label.verified_reasoning', locale)} |" in report
+        assert f"| Current | {t('points.status_label.verified_reasoning_checked', locale, n=count)} |" in report
 
 
 def test_report_counts_cover_every_attempt_and_late_archives(workspace: Workspace) -> None:

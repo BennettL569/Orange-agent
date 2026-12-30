@@ -43,7 +43,21 @@ from pydantic import BaseModel, Field
 
 from orange_core.errors import NotFoundError, ValidationFailed
 from orange_core.i18n import t
-from orange_core.points.model import DimensionScore, ExperimentEvidence, ResearchPoint, ValidationKind
+from orange_core.points.model import (
+    REVERIFIABLE,
+    DimensionScore,
+    ExperimentEvidence,
+    PointSummary,
+    ReasoningCheck,
+    ResearchPoint,
+    ReviewDefect,
+    ValidationKind,
+    check_outdated,
+    dispute_key,
+    earlier_review_rule,
+    open_fixes,
+    review_note,
+)
 from orange_core.points.scoring import is_legacy
 from orange_core.points.states import PointStatus
 from orange_core.shared_types import PRE_DIMENSIONS, Dimension, EvidenceType, RigorItem
@@ -66,6 +80,7 @@ __all__ = [
     "parse_point_md",
     "remove_views",
     "render_views",
+    "review_lines",
     "set_composites_resolver",
     "slugify",
     "status_text",
@@ -213,8 +228,18 @@ class _R:
     def __call__(self, key: str, **args: Any) -> str:
         return t(key, self.locale, **args)
 
-    def status(self, point: ResearchPoint) -> str:
+    def status(self, point: ResearchPoint | PointSummary) -> str:
         if point.status is PointStatus.VERIFIED and point.evidence_type is not None:
+            if isinstance(point, ResearchPoint):
+                check = point.reasoning_check
+                fixes, outdated = len(open_fixes(check)) if check else None, check_outdated(point)
+            else:
+                fixes, outdated = point.open_fixes, point.check_outdated
+            if point.evidence_type is EvidenceType.REASONING:
+                if outdated:
+                    return self("points.status_label.verified_revision_unchecked")
+                if fixes is not None:
+                    return self("points.status_label.verified_reasoning_checked", n=fixes)
             return self(f"points.status_label.verified_{point.evidence_type.value}")
         return self(f"points.status.{point.status.value}")
 
@@ -265,7 +290,7 @@ def _conclusion_line(r: _R, point: ResearchPoint) -> str | None:
     return text
 
 
-def status_text(point: ResearchPoint, locale: str) -> str:
+def status_text(point: ResearchPoint | PointSummary, locale: str) -> str:
     """Localized status of ``point`` (verified points name their evidence type)."""
     return _R(locale).status(point)
 
@@ -465,6 +490,82 @@ def evidence_lines(evidence: ExperimentEvidence, locale: str) -> list[str]:
     return out
 
 
+def _defect_lines(r: _R, defect: ReviewDefect) -> list[str]:
+    box = ("[x] " if defect.done else "[ ] ") if defect.state == "todo" else ""
+    kind = r.optional(f"points.review.kind.{defect.kind}", defect.kind)
+    out = [f"- {box}{_cell(defect.id)} ({_cell(kind)}) {_cell(defect.statement)}"]
+    families = r("points.view.list_separator").join(_cell(f) for f in defect.raised_by)
+    out.append(f"  - {r('points.review.raised_by', families=families)}")
+    if defect.proof:
+        out.append("  " + r.meta("points.review.proof", _cell(defect.proof)))
+    if defect.work_key or defect.quote:
+        source = " — ".join(_cell(s) for s in (defect.work_key, defect.quote) if s)
+        out.append("  " + r.meta("points.review.source", source))
+    if defect.repair:
+        out.append("  " + r.meta("points.review.repair", _cell(defect.repair)))
+    if defect.note and defect.note != "no_repair":
+        out.append("  - " + r.optional(f"points.review.note.{defect.note}", _cell(defect.note)))
+    opinion = defect.check
+    if opinion:
+        if dispute := dispute_key(defect.severity, opinion.verdict):
+            out.append("  - " + r(dispute))
+        label = r("points.review.second_opinion", family=_cell(opinion.family) or "—")
+        verdict = r.optional(f"points.review.verdict.{opinion.verdict}", opinion.verdict)
+        value = " — ".join(s for s in (verdict, _cell(opinion.reasoning)) if s)
+        out.append("  " + r("points.view.meta_line", label=label, value=value))
+        if opinion.repair:
+            out.append("  " + r.meta("points.review.repair", _cell(opinion.repair)))
+    if defect.state == "todo" and not defect.repair and not (opinion and opinion.repair):
+        out.append("  - " + r("points.review.no_repair"))
+    return out
+
+
+def _defect_groups(r: _R, check: ReasoningCheck, heading: str) -> list[str]:
+    out = []
+    for state in ("fatal", "undecided", "todo"):
+        defects = [d for d in check.defects if d.state == state]
+        if not defects and state != "todo":
+            continue
+        out += [f"{heading} {r(f'points.review.group.{state}')}", ""]
+        for defect in defects:
+            out += _defect_lines(r, defect)
+        if not defects:
+            out.append(r("points.review.none_to_fix"))
+        out.append("")
+    return out
+
+
+def review_lines(r: _R | str, point: ResearchPoint, *, level: int = 2) -> list[str]:
+    """Reasoning check shared by the evidence view and the writing package's verification section."""
+    check = point.reasoning_check
+    if check is None:
+        return []
+    if isinstance(r, str):
+        r = _R(r)
+    heading = "#" * level
+    out = [f"{heading} {r('points.review.heading')}", ""]
+    outdated = check_outdated(point)
+    if note := review_note(outdated, point.status, point.evidence_type):
+        out += [r(note), ""]
+    if not (outdated and check.outcome == "passed"):  # "no fatal flaw" was said of the earlier text
+        out += [r(f"points.review.outcome.{check.outcome}", n=len(open_fixes(check))), ""]
+    out += [r("points.review.limit"), ""]
+    heading += "#"
+    out += _defect_groups(r, check, heading)
+    if point.reasoning_reviews:
+        out += [f"{heading} {r('points.review.arguments')}", ""]
+        for review in point.reasoning_reviews:
+            out.append(f"- `{_cell(review.model)}` ({_cell(review.family)}) — {_cell(review.rationale)}")
+        out.append("")
+    if check.counterexamples:
+        out += [f"{heading} {r('points.review.counterexamples')}", ""]
+        for example in check.counterexamples:
+            effect = r.optional(f"points.review.effect.{example.effect}", example.effect)
+            out.append(f"- {_cell(example.family)} ({effect}) — {_cell(example.case)}")
+        out.append("")
+    return out
+
+
 def _render_evidence_md(r: _R, point: ResearchPoint) -> str:
     out = [_header(point, "evidence.md"), _notice(r, point, editable=False), ""]
     out += [f"# {r('points.view.title.evidence', id=point.id, title=_cell(point.title))}", ""]
@@ -532,13 +633,19 @@ def _render_evidence_md(r: _R, point: ResearchPoint) -> str:
     reasoning = (
         point.evidence_type is EvidenceType.REASONING or point.validation.kind is ValidationKind.REASONING
     )
-    if reasoning or point.reasoning_reviews:
-        out += [f"## {r('points.view.heading.reasoning_reviews')}", ""]
-        if not point.reasoning_reviews:
-            out.append(f"- {r('points.view.none')}")
-        for review in point.reasoning_reviews:
-            verdict = r("points.view.rigor_pass") if review.passed else r("points.view.rigor_fail")
-            out.append(f"- `{review.model}` ({review.family}): {verdict} — {_cell(review.rationale)}")
+    if point.reasoning_check or reasoning or point.reasoning_reviews:
+        if point.reasoning_check:
+            out += review_lines(r, point)
+        else:
+            out += [f"## {r('points.view.heading.reasoning_reviews')}", ""]
+            if earlier_review_rule(point):
+                again = "_verify" if point.status in REVERIFIABLE else ""
+                out += [r(f"points.review.earlier_rule{again}"), ""]
+            if not point.reasoning_reviews:
+                out.append(f"- {r('points.view.none')}")
+            for review in point.reasoning_reviews:
+                verdict = r("points.view.rigor_pass") if review.passed else r("points.view.rigor_fail")
+                out.append(f"- `{review.model}` ({review.family}): {verdict} — {_cell(review.rationale)}")
         if point.validation.upgrade_experiment:
             out.append(
                 r.meta("points.view.label.upgrade_experiment", _cell(point.validation.upgrade_experiment))
@@ -613,6 +720,8 @@ def _render_critique_md(r: _R, point: ResearchPoint) -> str:
                 out += [f"### {r('points.view.revision_item', index=idx, date=when, model=model)}", ""]
             else:
                 out += [r("points.view.revision_meta", date=when, model=model), ""]
+            if rev.check is not None:
+                out += _defect_groups(r, rev.check, "####" if len(point.revisions) > 1 else "###")
             if rev.changes:
                 for change in rev.changes:
                     out.append(

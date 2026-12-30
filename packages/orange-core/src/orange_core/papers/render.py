@@ -13,8 +13,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from orange_core.i18n import t
-from orange_core.points.model import ResearchPoint
-from orange_core.points.views import conclusion_text, status_text
+from orange_core.points.model import ResearchPoint, dispute_key
+from orange_core.points.views import conclusion_text, review_lines, status_text
 from orange_core.questions.model import Assumption, Question
 from orange_core.shared_types import PRE_DIMENSIONS, Dimension, RigorItem
 from orange_core.venues.schema import LocalizedText, VenueProfile
@@ -239,7 +239,9 @@ def _verification(r: _T, point: ResearchPoint) -> list[str]:
     out = [f"## {r('papers.card.heading.verification')}", ""]
     if point.evidence_type is not None:
         out.append(r.meta(r("papers.card.label.evidence_type"), r(f"points.evidence_type.{point.evidence_type.value}")))
-    if point.reasoning_reviews:
+    if point.reasoning_check is not None:
+        out += ["", *review_lines(r.locale, point, level=3)]
+    elif point.reasoning_reviews:
         for review in point.reasoning_reviews:
             verdict = r("points.view.rigor_pass") if review.passed else r("points.view.rigor_fail")
             out.append(
@@ -308,6 +310,11 @@ def _critique(r: _T, point: ResearchPoint) -> list[str]:
         reasons = r.sep().join(_stale_reason(r, code) for code in point.flags.stale_reasons)
         items.append(r("points.view.stale", reasons=reasons or "—"))
     items += [_cell(risk) for risk in point.risks]
+    if point.reasoning_check:
+        for defect in point.reasoning_check.defects:
+            if defect.state != "todo" or not defect.done:
+                group = r(f"points.review.group.{defect.state}")
+                items.append(f"{group} — {_cell(defect.id)} {_cell(defect.statement)}")
     for dim in (*PRE_DIMENSIONS, Dimension.E):
         score = point.scores.get(dim)
         if score is not None and score.needs_human_review:
@@ -404,8 +411,10 @@ def render_readme(
     ]
     for p in points:
         n = notes.get(p.id, PointNotes())
-        passed = sum(1 for rv in p.reasoning_reviews if rv.passed)
-        evidence = [r("papers.readme.reviews", passed=passed, total=len(p.reasoning_reviews))]
+        evidence = []
+        if p.reasoning_check is None:
+            passed = sum(1 for rv in p.reasoning_reviews if rv.passed)
+            evidence.append(r("papers.readme.reviews", passed=passed, total=len(p.reasoning_reviews)))
         evidence.append(r("papers.readme.runs", count=len(n.runs)))
         claim = _clean(p.claimed_delta) or _clean(p.hypothesis) or r("points.view.none")
         status = status_text(p, locale)
@@ -451,6 +460,29 @@ def warning_text(warning: Mapping[str, Any], locale: str) -> str:
 # ============================================================================================
 
 
+def _objections(r: _T, point: ResearchPoint) -> list[str]:
+    """What the reasoning check left open on a point, each with how far it was settled and its repair."""
+    out = []
+    for item in point.reasoning_check.defects if point.reasoning_check else []:
+        if item.done:
+            continue
+        args = {"point": point.id, "id": _cell(item.id), "text": _cell(item.statement)}
+        if item.state == "todo":
+            out.append(f"- [ ] {r('papers.outline.objection', **args)}")
+        else:
+            out.append(f"- [ ] {r('papers.outline.objection_state', state=r(f'points.review.group.{item.state}'), **args)}")
+        opinion = item.check
+        if opinion and (dispute := dispute_key(item.severity, opinion.verdict)):
+            out.append(f"  - {r(dispute)}")
+        if item.note and item.note != "no_repair":
+            key = f"points.review.note.{item.note}"
+            text = r(key)
+            out.append(f"  - {_cell(item.note) if text == key else text}")
+        if repair := item.repair or (opinion.repair if opinion else ""):
+            out.append(f"  {r.meta(r('points.review.repair'), _cell(repair))}")
+    return out
+
+
 def render_outline(
     *,
     locale: str,
@@ -472,6 +504,8 @@ def render_outline(
         if venue.length is not None and (venue.length.pages or venue.length.words):
             out.append(r.meta(r("papers.venue.label.length"), _length(r, venue)))
     out.append("")
+    if objections := [line for p in points for line in _objections(r, p)]:
+        out += [f"## {r('papers.outline.objections')}", "", r("papers.outline.objections_hint"), "", *objections, ""]
 
     def section(key: str, step: str, body: list[str], *, rule: bool = False) -> None:
         where = r("papers.outline.rule", rule=step) if rule else r("papers.outline.steps", steps=step)

@@ -218,6 +218,48 @@ describe('client', () => {
     expect(q.history[0]!.actor).toEqual({ kind: 'user', id: 'web' });
   });
 
+  it('marks a reasoning to-do item and normalises the new review fields', async () => {
+    const { calls, fetch } = recorder(() =>
+      json({
+        id: 'P0011',
+        title: 'T',
+        origin: 'agent',
+        status: 'verified',
+        evidence_type: 'reasoning',
+        open_fixes: 1,
+        earlier_review_rule: false,
+        reasoning_check: {
+          rule: 'defects-1',
+          outcome: 'passed',
+          defects: [
+            {
+              id: 'D2',
+              severity: 'fixable',
+              kind: 'control',
+              statement: 'Add a control.',
+              proof: '',
+              work_key: '',
+              quote: '',
+              repair: 'Repeat the comparison.',
+              raised_by: ['claude'],
+              note: '',
+              check: null,
+              state: 'todo',
+              done: true,
+            },
+          ],
+          counterexamples: [],
+        },
+      }),
+    );
+    const point = await createClient({ fetch }).markFix('w1', 'P0011', 'D2', { done: true, revision: 3 });
+    expect(calls[0]!.url).toBe('/api/workspaces/w1/points/P0011/fixes/D2');
+    expect(JSON.parse(calls[0]!.init.body as string)).toEqual({ done: true, revision: 3 });
+    expect(point.open_fixes).toBe(1);
+    expect(point.earlier_review_rule).toBe(false);
+    expect(point.reasoning_check?.defects[0]).toMatchObject({ id: 'D2', state: 'todo', done: true });
+  });
+
   it('sets a provider key with PUT /providers/{id}/key and the client header', async () => {
     const { calls, fetch } = recorder(() => json({ id: 'qwen', key_present: true }));
     await createClient({ fetch }).setProviderKey('qwen', { api_key: 'sk-1' });

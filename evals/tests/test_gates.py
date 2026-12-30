@@ -10,6 +10,8 @@ from orange_evals.gates import BASELINE_ONLY_SETS, GATES, compare_to_baseline, e
 def test_gates_match_plan_table() -> None:
     table = {(g.set, g.metric): (g.op, g.threshold) for g in GATES}
     assert table == {
+        ("review-rule", "rule_accuracy"): (">=", 1.0),
+        ("review-rule", "defects_lost"): ("<=", 0.0),
         ("novelty-prior", "recall_at_10"): (">=", 0.8),
         ("novelty-fresh", "false_refutation_rate"): ("<=", 0.2),
         ("citation-fake", "detection_rate"): (">=", 1.0),
@@ -230,6 +232,15 @@ def test_a_rerecorded_fixture_is_compared_unless_its_header_acknowledges_it() ->
     live_a = {"sets": [_set("novelty-prior", {"recall_at_10": 0.9}, literature_mode="live")]}
     live_b = {"sets": [_set("novelty-prior", {"recall_at_10": 0.8}, literature_mode="live")]}
     assert [r["metric"] for r in compare_to_baseline(live_b, live_a)["regressions"]] == ["recall_at_10"]
+
+
+def test_review_rule_gates_are_offline_and_enforced_under_real() -> None:
+    gates = evaluate_gates("review-rule", {"rule_accuracy": 1.0, "defects_lost": 0}, runtime="real")
+    assert [(gate.gate.metric, gate.status, gate.enforced) for gate in gates] == [
+        ("rule_accuracy", "pass", True),
+        ("defects_lost", "pass", True),
+    ]
+    assert not any(gate.gate.needs_llm for gate in gates)
 
 
 def test_cite_support_is_baseline_only_with_no_gate() -> None:

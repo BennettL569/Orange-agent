@@ -156,6 +156,7 @@ REAL_POINT_FIELDS = [
     ("ethics_block", C.ETHICS),
     ("provenance", C.OTHER),
     ("evidence_type", C.OTHER),
+    ("reasoning_check", C.OTHER),
     ("reasoning_reviews", C.OTHER),
     ("revisions", C.OTHER),
     ("rigor", C.OTHER),

@@ -162,17 +162,73 @@ idempotency keys — no new event payload fields, so older logs continue the sam
   (decided in the `verify:settings` step, so older runs replay without the step; the finish step stores
   them as the point's `provenance.search_queries`) — extra queries from the card,
   closest works' titles, then `novelty_lookup` as in the screen; `docs/dev/NOVELTY-RETRIEVAL.md`) +
-  novelty re-check + **reasoning verification** by ≥2 model families
-  (`judge/reasoning_verify`): `{passes, literature_chain, argument, counterexamples_considered[],
-  failure_modes[], upgrade_experiment}`. All families pass ⇒ reasoning-verified
-  (`evidence_type=reasoning`, `validation.upgrade_experiment` recorded); split ⇒ `inconclusive`.
+  novelty re-check and **reasoning verification**. Two model families independently list defects,
+  arguments, counterexamples and an upgrade experiment in `<tag>:reason:<k>` (`judge.reasoning_review`).
+  Fewer than two responding families abort the pass and return the point to the queue. These calls and
+  the second opinions get ten minutes instead of five (`MAX_CALL_S`), since the answers are long.
+  * `points.review_rule` requires a proof for a fatal claim: a quote found in the title or abstract of a
+    listed work (12 characters, 6 for CJK), or a counterexample marked `defeats` that the claim contains,
+    however short the rest is; without either, a written proof (40 characters, 20 for mainly CJK text).
+    A claim of earlier work always needs the key and the quote. Quotation marks around and inside the
+    quote, its final punctuation
+    and brackets around the key do not matter, and the quote is compared before unlisted keys are
+    removed from the texts. Unsupported claims go on the to-do list. A worked
+    premise objection still goes to a checker after removal of an invalid source. Every counterexample
+    marked `defeats` that says something, short or long, becomes a premise objection of its own unless a
+    claim that is going to be checked is that case or contains it word for word and the case is written out
+    (the length of a written proof): a few words can stand in a claim that says something else. Otherwise
+    it is sent twice, which only costs lines in the same call. A `narrows` case can add a wording fix.
+    A case labelled harmless remains visible but can slip through. Only the first 400 characters
+    of each abstract are available.
+  * Identical normalised statements merge, whichever comes first, when one of the two adds nothing but a
+    repair. Another proof or source, or another kind at the same severity, keeps its own entry, so that
+    no proof is lost and another family checks each fatal one. Different
+    wording for the same fault can count twice.
+    Two families independently identifying the same earlier work with matching quotes
+    confirm it without an extra call. Otherwise, when there are claims, `<tag>:check:cancel` checks
+    cancellation before `<tag>:check:<k>` (`judge.defect_check`). One short, blinded call per raising
+    family goes to another panel family, preferring a non-author and avoiding co-raisers if possible.
+    A two-family panel may need a card author to check. Each call checks up to eight claims
+    (`Claim n of m`, their own text behind `|`). Excess claims stay unresolved. An answer with a number
+    outside the batch makes the whole answer unusable. Quick and standard add at most two calls per pass, deep three.
+  * A confirmed fatal defect takes priority. A disputed or repairable claim becomes a to-do item
+    with both reasons. A missing, conflicting, insufficient or failed answer leaves the claim
+    unresolved. Budget exhaustion interrupts the pass before any partial verdict is stored.
+    A retry repeats the pass. Each actual provider attempt is metered, including a retry of an
+    unfinished step. `point.fix_marked` changes the open count only, never ranking or outcome. It is
+    refused (`busy`) while the point is queued or being verified.
+  * A revised card that was not checked again (`revision_unchecked`: cancelled after the revision)
+    returns to its earlier status with the revision kept. A verified point then loses the "no fatal
+    flaw" label and cannot be selected (`revision_pending`) until a verification covers the new text.
+  * A check stores the digest of the card text it judged (`reasoning_check.card_digest`, from the snapshot
+    the reviewers were shown): problem, hypothesis, method, claimed contribution, the plan of the
+    minimal experiment, its success and stop criteria, and the datasets. Title, motivation and risks are
+    left out, spaces do not count. `check_outdated(point)` compares it with the card, so it does not
+    matter how or when the text changed (a revision, an edit while the point was queued or being
+    verified, a synced point.md), and going back to the judged text makes the check current again and
+    takes back the stale reason `edited_after_verification` (`edit_undone`; other reasons stay). A
+    verification by experiment writes no reasoning check, so the stored one stays as old as it was. Stale
+    flags play no part, except for checks under the earlier rule, which have no digest.
+  * With an outdated check every surface then says that the check belongs to an earlier text, leaves out "no fatal flaw", and the
+    conclusion's next step is `verify_again` (a verdict by experiment stands and is not concerned).
+    After an edit by the user the point can still be selected. A job whose card changed while the
+    reviewers worked records no "no fatal flaw" finding.
+    A queued or running point with a stored check says that this is the last finished one.
+  * `severity` and `effect` are required in a reviewer's answer, so an answer without them is asked for
+    again. A defect without a statement is named by its proof, repair or quote.
+  * A quote is compared with the title and abstract as shown to the reviewer (`fence`) and without markup,
+    ignoring the kind of dash, quotation marks, spaces and invisible characters.
+  * Verify and explore record `review_rule = "defects-1"` in settings. Earlier recordings without
+    this key use `judge.reasoning_verify`, its original schema and steps, and the old unanimity rule
+    (a split is inconclusive). Earlier verdicts stay in place without a stale flag. The user can
+    request a recheck. A resumed job reads current settings for remaining points.
+
   The **retrieval language** (plan §5.13, `orange_core.literature.language`) is recorded in the settings
   step (`retrieval_language`, derived from the language settings + enabled sources; `"en"` for the
   built-in international sources). The scout call writes its queries in it; `verify_queries` /
   `build_queries` leave CJK terms out when it is `"en"`, so a Chinese-only idea still gets English
   keyword queries. The direction scan (`_scan`) likewise asks the scout when the direction text yields
-  no retrieval-language term; otherwise `build_queries` falls back to all terms. An English workspace's
-  instructions are byte-identical to before.
+  no retrieval-language term. Otherwise `build_queries` falls back to all terms.
 * **standard**: the same as quick for now (there is no experiment runner, so standard verifies by
   reasoning and records the reason `mve_fallback_reasoning`), plus **post-review revision** below when
   `[points] revise_after_review = true`. It does not run seeds or ablations.
@@ -182,14 +238,15 @@ idempotency keys — no new event payload fields, so older logs continue the sam
 * **Post-review revision** (never of a card whose text the user edited, `_user_edited`;
   `[points] revise_after_review = true`, read in `_verification_settings`;
   absent in older recordings ⇒ off): when reasoning verification runs at `standard` or `deep` depth
-  and at least one family fails an **agent-proposed** point that passed every hard gate (novelty not
+  and the result is failed or undecided for an **agent-proposed** point that passed every hard gate (novelty not
   refuted, `N >= 2`, `F >= 2`, no ethics block) and has no valid recorded experiment evidence, Orange
-  revises the card **once** (`<tag>:revise`, role `explorer`, prompt `explorer.revise_card`, budget
-  stage `verify`, blinded reviews as `Reviewer 1/2` with no family names, retrieved works, upgrade
+  revises the card **once** (not when every open claim is open only because its second-opinion call
+  failed: an outage rewrites nothing) (`<tag>:revise`, role `explorer`, prompt `explorer.revise_card`, budget
+  stage `verify`, blinded fatal and unsettled claims, open fixes, both reasons and repairs, retrieved works, upgrade
   experiment, project limits). A `give_up`, LLM error, or empty/unchanged (`problem` / `hypothesis` /
   `method`) answer leaves the first verdict standing unchanged. Otherwise `<tag>:revise:apply` stores
   the changed fields, updated provenance and a `PointRevision` audit entry (`previous`, first
-  `reviews`, `changes`, `model`, `ts`, reducer-filled `seq`) through `PointService.update_fields`
+  `reviews`, `check`, `changes`, `model`, `ts`, reducer-filled `seq`) through `PointService.update_fields`
   while refreshing `evidence_stamp`, and runs a fresh second pass (`<tag>:rev1:lit`, `:critic`,
   `:screen`, fresh judge panel `:judge:0..2`, and `:reason:0..k` by the same families with neither the
   first reviews nor any mention of a revision). The second pass is final and goes through normal
@@ -198,11 +255,16 @@ idempotency keys — no new event payload fields, so older logs continue the sam
   attempt verifies the revised card with a fresh judge panel and does not revise a second time.
   **On demand**: `orange point verify <pid> --revise` (`POST …/points:verify {revise: true}`,
   `VerifyParams.revise`) starts directly with `<tag>:revise` from stored reviews for an eligible
-  `rejected` / `inconclusive` / `below_bar` agent point (no first pass paid); user points, hard-gate
-  failures, valid experiment evidence, wrong statuses and points without a failed review are refused
-  with 409 `point.revise_refused` before any call is paid.
-* Gates & outcome: `points.scoring.classify_verification` (refuted / N=0 / F<2 / ethics ⇒ rejected;
-  split ⇒ inconclusive; else venue assessment ⇒ `venues.save_decision` ⇒ verified | below_bar).
+  `rejected` / `inconclusive` / `below_bar` agent point with a failed review or open fix, or a
+  `verified` agent point with an open fix. User points, hard-gate failures and valid experiment
+  evidence still preclude revision. Completed items are omitted. An unusable revision restores
+  the prior verdict and the `stale` reasons that queuing had cleared; if the check is outdated, no "no
+  fatal flaw" finding is added. A usable one gets a fresh check and may finish lower.
+* Gates and outcome follow `points.scoring.classify_verification`. Hard gates and experiment evidence
+  retain priority. A confirmed fatal claim means `rejected` (`reasoning_fatal`). Otherwise an unresolved
+  claim means `inconclusive` (`reasoning_undecided`). With neither, the venue step runs without the
+  defects and the save rule gives `below_bar` or `verified` (`reasoning_no_fatal`). The latter means
+  “No fatal flaw found by reasoning” with the open fix count. The upgrade experiment is recorded.
   Two more rules in code: verified but every venue assessment failed ⇒ `inconclusive`
   (`venue_assessment_failed`); verified without an `upgrade_experiment` ⇒ `inconclusive`
   (`upgrade_experiment_missing`). Non-quick depths add the reason `mve_fallback_reasoning`.
@@ -276,10 +338,12 @@ idempotency keys — no new event payload fields, so older logs continue the sam
   the answer, whose text is added to its context). A verify job does not wait for such a question:
   when it is answered after the asking job ended and no exploration is active, the answer route
   starts a new `verify` job for the point.
-* **Re-checks**: a concluded point (verified, below_bar, rejected) is verified again only while it
-  is flagged `stale` (direction changed, point.md edited and synced, target ids changed, a
-  verification setting changed — `points/staleness.py` — or the literature watch found a collision): the `verify`
-  action maps to `recheck` (→ `queued`); without the flag it is refused with reason `not_stale`.
+* **Re-checks**. A concluded point (verified, below_bar, rejected) may return to the queue when
+  flagged `stale` (direction changed, point.md edited and synced, target ids changed, a verification
+  setting changed or the literature watch found a collision). The `recheck` action also accepts a
+  verdict under the earlier rule, an outdated reasoning check that decides the point (no valid
+  experiment), a pending revision or an eligible explicit revision request.
+  Otherwise it is refused with reason `not_stale`.
   Queuing a point for a verification clears `stale`; an edit while it is verified sets it again.
 
 * **`verify_mode = "auto"`**: `PointService.add_user_point` queues a new user point with the

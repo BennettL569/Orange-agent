@@ -11,10 +11,12 @@ import type {
   PointOrigin,
   PointStage,
   PointStatus,
+  ReasoningCheck,
   VenueLevel,
   WorkspaceId,
 } from '@orange/sdk';
 import { useT } from '../i18n/useT';
+import { reviewNote } from '../lib/points';
 import { Badge, TONE_CLASSES, type Tone } from './ui';
 import { useVenueName } from './venueNames';
 
@@ -34,9 +36,10 @@ export const STATUS_TONE: Record<PointStatus, Tone> = {
   archived: 'neutral',
 };
 
-export function StatusBadge({ status }: { status: PointStatus }) {
-  const { label } = useT();
-  return <Badge tone={STATUS_TONE[status]}>{label(`points.status.${status}`)}</Badge>;
+export function StatusBadge({ status, checked = false, revised = false }: { status: PointStatus; checked?: boolean; revised?: boolean }) {
+  const { t, label } = useT();
+  if (revised && status === 'verified') return <Badge tone="warning">{t('web.points.status_recheck')}</Badge>;
+  return <Badge tone={STATUS_TONE[status]}>{status === 'verified' && checked ? t('web.points.status_checked') : label(`points.status.${status}`)}</Badge>;
 }
 
 /** Work stage of a point in progress (plan §5.2: planning → … → reviewing); nothing without one. */
@@ -57,34 +60,57 @@ export function OriginBadge({ origin }: { origin: PointOrigin }) {
 
 const VERIFIED_STATUSES: readonly PointStatus[] = ['verified', 'selected', 'in_progress', 'completed'];
 
-type EvidencePoint = { status: PointStatus; evidence_type: EvidenceType | null; experiment_evidence?: ExperimentEvidence | null };
+type EvidencePoint = {
+  status: PointStatus;
+  evidence_type: EvidenceType | null;
+  experiment_evidence?: ExperimentEvidence | null;
+  reasoning_check?: ReasoningCheck | null;
+  open_fixes?: number | null;
+  check_outdated?: boolean | null;
+};
+
+/** A point checked by reasoning whose text was changed since, by a revision or by the user: the old result says nothing about the new text. */
+export function changedUnchecked(p: EvidencePoint): boolean {
+  return VERIFIED_STATUSES.includes(p.status) && p.evidence_type === 'reasoning' && Boolean(p.check_outdated);
+}
+
+/** Whether a paper may treat the point as verified (same rule as `build_writing_pack`, orange_core/papers/pack.py). */
+export function packVerified(p: EvidencePoint): boolean {
+  return VERIFIED_STATUSES.includes(p.status) && !changedUnchecked(p);
+}
 
 /** "Verified (reasoning)" vs "Verified (experiment)" (plan §5.3). */
 export function EvidenceBadge({ point }: { point: EvidencePoint }) {
   const { label } = useT();
   if (!point.evidence_type || !VERIFIED_STATUSES.includes(point.status)) return null;
+  if (changedUnchecked(point)) return <Badge tone="warning">{label('points.status_label.verified_revision_unchecked')}</Badge>;
   const reasoning = point.evidence_type === 'reasoning';
+  const checked = reasoning && (point.reasoning_check != null || point.open_fixes != null);
+  const openFixes =
+    point.open_fixes ?? point.reasoning_check?.defects.filter((d) => d.state === 'todo' && !d.done).length ?? 0;
   return (
     <Badge tone={reasoning ? 'info' : 'success'}>
       <span aria-hidden="true">{reasoning ? '∴' : '⚗'}</span>
-      {label(`points.status_label.verified_${point.evidence_type}`)}
+      {checked
+        ? label('points.status_label.verified_reasoning_checked', { n: openFixes })
+        : label(`points.status_label.verified_${point.evidence_type}`)}
     </Badge>
   );
 }
 
-/** Visible explanation of the evidence kind (no tooltip-only information). */
+/** Checked points use the open-item count; older reasoning points keep their original evidence label. */
 export function EvidenceNote({ point }: { point: EvidencePoint }) {
   const { t } = useT();
   if (!point.evidence_type || !VERIFIED_STATUSES.includes(point.status)) return null;
-  const key =
-    point.evidence_type === 'experiment'
-      ? 'web.point.evidence_hint.experiment'
-      : point.experiment_evidence
-        ? 'web.point.evidence_hint.reasoning_with_experiment'
-        : 'web.point.evidence_hint.reasoning';
+  let key: string | null = 'web.point.evidence_hint.experiment';
+  if (changedUnchecked(point)) key = reviewNote(point);
+  else if (point.evidence_type !== 'experiment') {
+    const checked = point.reasoning_check != null || point.open_fixes != null;
+    key = `web.point.evidence_hint.reasoning${checked ? '_checked' : ''}${point.experiment_evidence ? '_with_experiment' : ''}`;
+  }
   return (
     <p className="muted text-xs" data-testid="evidence-note">
-      {t(key)}
+      {key && t(key)}
     </p>
   );
 }

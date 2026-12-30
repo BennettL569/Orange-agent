@@ -24,6 +24,9 @@ download sources, compute servers), so the report cannot drift from the code:
 | `updates` | the release-list check (`orange self check`, the web "Check now"; about once a day only with `[updates] auto_check = true`; a local feed file contacts nothing: status `local`) and the download of an update (`orange self update`): the release files (the default feed: github.com and its file storage, `GITHUB_ASSET_HOSTS`; a custom feed: its host; a local feed: not listed) plus what the release's `install.sh` downloads — the package index (pypi.org and files.pythonhosted.org, or the mirror remembered in `install.toml`), uv and, when needed, a Python build (GitHub or the remembered mirrors) |
 | `telemetry` | usage statistics: never; crash reports: kept locally (§4) |
 
+A claimed fatal defect goes with the card and the supplied works to another model family on the
+configured judge panel for a second opinion, adding no new recipient.
+
 With the review panel on (`[review] panel`, `--panel`; off by default) a self-check round sends the
 paper's visible text (hidden text stripped, author personal data redacted) and the values, runs and
 claims the methods reviewer would get to **every** model of the `review_panel` panel, and the reviewers'

@@ -612,6 +612,34 @@ async def test_needs_input_with_tools_still_works() -> None:
     assert result.needs_input is not None and result.needs_input.options == ["F1", "AUROC"]
 
 
+# --- size of later requests --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("size", [100, 5000])
+@pytest.mark.parametrize("kind", ["tool", "correction"])
+async def test_a_later_request_over_the_feedback_limit_is_not_sent(kind: str, size: int) -> None:
+    turns: list[int] = []
+
+    def script(turn: Turn) -> Any:
+        turns.append(turn.index)
+        if turn.index:
+            return final({"label": "ok", "score": 1})
+        return call_tool("echo", text="x" * size) if kind == "tool" else final({"label": "ok", "score": "y" * size})
+
+    call = make_call(tools=[ToolSpec(name="echo", description="Echo.", func=_echo)], instructions="long " * 2000)
+    # neither the prompt nor the model's own answer counts, only what is added to it
+    if size == 100:
+        await function_model_runtime(script, max_feedback_bytes=1500).run(call)
+        assert turns == [0, 1]
+        return
+    with pytest.raises(RuntimeFailure) as exc:
+        await function_model_runtime(script, max_feedback_bytes=1500).run(call)
+    assert exc.value.details["reason"] == "feedback_limit" and turns == [0]
+    turns.clear()
+    await function_model_runtime(script).run(call)  # no limit unless one is asked for
+    assert turns == [0, 1]
+
+
 # --- helpers -----------------------------------------------------------------------------------------
 
 

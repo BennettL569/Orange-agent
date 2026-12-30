@@ -8,6 +8,14 @@ All notable changes to Orange are listed here. The format follows
 
 ### Added
 
+- **The reasoning check lists what to fix.** The card, `orange point show`, `evidence.md` and the writing package show
+  each defect with its proof, the second opinion and the suggested repair, plus the reviewers' arguments and
+  counterexamples. Items can be ticked off on the web page or with `orange point fix P0007 D3 [--undo]`; a tick
+  changes only the number of open items, never the status or the score. "Revise by the objections" is now also offered
+  for a verified point with open items, and skips what you ticked off.
+- **Retest tool for maintainers** (`evals/retest_review.py`): runs the new reasoning check on copies of real points or
+  on 12 constructed ones, with an estimate, a hard cost cap and resume. Reviewers get no `load_skill` tool there, so
+  that every call has a known worst case; the plan names the skills that are left out.
 - **Take a project off the list.** `orange workspace list` and `orange workspace remove <ref>`, `DELETE
   /workspaces/{ws}` and "Remove from list" on the web Workspaces page remove the entry from Orange's list only: no
   file in the project folder is deleted or changed, and a relocated cache folder is kept (its path is printed).
@@ -1220,6 +1228,20 @@ All notable changes to Orange are listed here. The format follows
 
 ### Changed
 
+- **Reasoning checks no longer need every reviewer to say yes.** Reviewers of different model families list defects as
+  fatal or fixable, and Orange decides from the list. A flaw is fatal only if it cannot be repaired without changing
+  the claim, and it needs a proof: a counterexample, a derivation, or a sentence found word for word in a listed work.
+  Another model family then checks it. Confirmed means rejected; not settled means inconclusive; otherwise the point
+  goes on to the venue assessment, and the remaining defects become its to-do list. A point that passes says "No fatal
+  flaw found by reasoning; still to fix: n", not "Verified (reasoning)". This adds at most two short model calls per
+  pass (three at `deep`). Open items alone never trigger the automatic revision.
+- **A check counts only for the text it judged.** If the problem, hypothesis, method, claimed contribution, datasets
+  or validation plan changes afterwards, by you or by a revision and at whatever moment, the point is marked "Card
+  changed, not checked again yet", can be verified again, and is not packed as verified for a paper, even after you
+  selected it. Going back to the checked text makes the result count again and removes the mark.
+- Points checked under the earlier rule keep their verdict and label, with the note "Checked under the earlier rule";
+  they can be verified again on request and are never rechecked automatically.
+- `orange point show` names the reasons why a point needs re-checking (`~`).
 - When the venue starts to forbid AI text during a self-check, the check goes on reviewing but revises and fixes
   nothing more; the writing job also re-checks the rule before it saves a compile fix.
 - The paper page and list show the settings of `paper.toml` as it is now, without recording them. Paper and provider
@@ -1463,6 +1485,10 @@ All notable changes to Orange are listed here. The format follows
 
 ### Fixed
 
+- `orange point show` shows terminal control characters in model or web text as escapes instead of sending them to the
+  terminal.
+- The writing package's warning about a point marked for re-checking no longer names a wrong cause; the card lists the
+  reasons.
 - **Moved, replaced and unreadable project folders.** A project moved while the server held it open is no longer
   written to at its old path (with a job or chat answer still active, opening the new folder is refused and says what
   to do). When another project now sits at that path, it is no longer served as the old one and no longer receives its

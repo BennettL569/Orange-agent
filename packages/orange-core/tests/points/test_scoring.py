@@ -16,8 +16,10 @@ from orange_core.points.model import (
     EvidenceRun,
     ExperimentEvidence,
     JudgeScore,
+    ReasoningCheck,
     ReasoningReview,
     ResearchPoint,
+    card_digest,
 )
 from orange_core.points.scoring import (
     ANCHORS,
@@ -37,6 +39,8 @@ from orange_core.points.scoring import (
     passes_pre_gates,
     pre_gate_failures,
     ranking_scores,
+    reasoning_outcome,
+    reasoning_refuted,
     reasoning_verified,
     validate_panel,
     weights_for_profile,
@@ -739,3 +743,46 @@ def test_every_conclusion_key_is_translated(locale: str) -> None:
         assert f"points.next_step.{step}" in catalog
     for step in ("restore", "none"):  # archived points
         assert f"points.next_step.{step}" in catalog
+
+
+@pytest.mark.parametrize(("flags", "expected"), [
+    ([], "insufficient"), ([False], "insufficient"), ([True, False], "split"),
+    ([False, False], "failed"), ([True, True], "passed"),
+])
+def test_unanimity_without_check(flags, expected):
+    reviews = [ReasoningReview(model=f"x:{i}", family=str(i), passed=b) for i, b in enumerate(flags)]
+    assert reasoning_outcome(reviews) == expected
+    assert reasoning_refuted(reviews) == (expected == "failed")
+    assert reasoning_verified(reviews) == (expected == "passed")
+
+
+@pytest.mark.parametrize(("outcome", "expected", "reason"), [
+    ("failed", PointStatus.REJECTED, "reasoning_fatal"),
+    ("undecided", PointStatus.INCONCLUSIVE, "reasoning_undecided"),
+    ("passed", PointStatus.VERIFIED, "reasoning_no_fatal"),
+])
+def test_stored_check_has_priority_over_compatibility_flags(outcome, expected, reason):
+    from orange_core.points.evidence import evidence_outcome
+
+    check = ReasoningCheck(rule="defects-1", outcome=outcome)
+    reviews = [ReasoningReview(model=f"x:{f}", family=f, passed=outcome != "passed") for f in "ab"]
+    assert reasoning_outcome(reviews, check) == outcome
+    assert reasoning_refuted(reviews, check) == (outcome == "failed")
+    assert reasoning_verified(reviews, check) == (outcome == "passed")
+    p = point(expected, scores=scores(**GOOD), evidence_type=REA, reasoning_reviews=reviews, reasoning_check=check)
+    check.card_digest = card_digest(p)
+    result = classify_point(p, meets_save_rule=True)
+    assert result.outcome == expected and result.reasons == [reason]
+    if outcome != "passed":
+        conclusion = build_conclusion(p, 80)
+        assert conclusion.reason_key == f"points.reason.{reason}"
+        assert conclusion.next_step_key == ("points.next_step.archive" if outcome == "failed" else "points.next_step.settle_defect")
+    else:
+        assert classify_point(p, meets_save_rule=False).reasons == ["save_rule_failed"]
+    p.status = PointStatus.VERIFIED
+    p.scores = scores(**GOOD, E=2)
+    assert evidence_outcome(p, None) == expected
+    p.scores = scores(**GOOD, E=0)
+    assert classify_point(p, meets_save_rule=True).reasons == (
+        ["evidence_refuted", "reasoning_fatal"] if outcome == "failed" else ["evidence_refuted"]
+    )

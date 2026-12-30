@@ -18,6 +18,7 @@ Event types owned here (``subject`` is always the point id ``P0007``)::
     point.purged           {}                                       (removes the point)
     point.concluded        {"conclusion": CardConclusion | null}
     point.aged             {"rounds_unselected": int}
+    point.fix_marked       {"defect_id", "done"}
     point.score_reviewed   {"dimension", "value", "previous_value", "note"}  (the user's review of a
                            disputed score: sets the value, clears needs_human_review)
     point.evidence_recorded {"evidence": ExperimentEvidence (without recorded_* / void_runs)}
@@ -59,6 +60,7 @@ from pydantic import ValidationError
 from orange_core.events.envelope import Actor, Event, NewEvent
 from orange_core.events.slices import EntityRow, register_slice
 from orange_core.points.model import (
+    EDITED_AFTER_VERIFICATION,
     PATCHABLE_FIELDS,
     SLUG_MAX,
     SLUG_PATTERN,
@@ -69,6 +71,8 @@ from orange_core.points.model import (
     ResearchPoint,
     ScoreReview,
     Transition,
+    check_outdated,
+    edit_undone,
 )
 from orange_core.points.scoring import reasoning_verified
 from orange_core.points.states import PRE_VERIFICATION_STATUSES, PointStatus, Stage
@@ -81,6 +85,7 @@ __all__ = [
     "CREATED",
     "EVENT_TYPES",
     "EVIDENCE_RECORDED",
+    "FIX_MARKED",
     "FLAGGED",
     "LITERATURE_CHECKED",
     "PINNED",
@@ -120,6 +125,7 @@ RESTORED = "point.restored"
 PURGED = "point.purged"
 CONCLUDED = "point.concluded"
 AGED = "point.aged"
+FIX_MARKED = "point.fix_marked"
 SCORE_REVIEWED = "point.score_reviewed"
 EVIDENCE_RECORDED = "point.evidence_recorded"
 LITERATURE_CHECKED = "point.literature_checked"
@@ -140,6 +146,7 @@ EVENT_TYPES: tuple[str, ...] = (
     PURGED,
     CONCLUDED,
     AGED,
+    FIX_MARKED,
     SCORE_REVIEWED,
     EVIDENCE_RECORDED,
     LITERATURE_CHECKED,
@@ -276,10 +283,9 @@ def _status(value: Any, default: PointStatus | None = None) -> PointStatus | Non
 
 
 def _evidence_fallback(point: ResearchPoint) -> None:
-    """Only an EXPERIMENT evidence kind falls back: to REASONING when the reasoning reviews verified the
-    point (two or more model families, all passed), else None."""
+    """Only an EXPERIMENT evidence kind falls back: to REASONING when reasoning verification passed, else None."""
     if point.evidence_type is EvidenceType.EXPERIMENT:
-        verified = reasoning_verified(point.reasoning_reviews)
+        verified = reasoning_verified(point.reasoning_reviews, point.reasoning_check)
         point.evidence_type = EvidenceType.REASONING if verified else None
 
 
@@ -327,6 +333,14 @@ def _invalidate_evidence(point: ResearchPoint, reason: str) -> None:
         point.flags.stale = True
         if reason not in point.flags.stale_reasons:
             point.flags.stale_reasons.append(reason)
+
+
+def _clear_stale_reasons(point: ResearchPoint, *gone: str) -> None:
+    reasons = [r for r in point.flags.stale_reasons if r not in gone]
+    if len(reasons) != len(point.flags.stale_reasons):
+        point.flags.stale_reasons = reasons
+        if not reasons:
+            point.flags.stale = False
 
 
 #: Fields that state the claim the experiment tested: another text means another claim.
@@ -396,7 +410,7 @@ def _on_updated(state: PointsState, event: Event) -> None:
     if not isinstance(patch, dict):
         _skip(event, "patch is not an object")
         return
-    claim = _claim(point)
+    claim, was_outdated = _claim(point), check_outdated(point)
     prev_rev_seqs = [rev.seq for rev in point.revisions]
     for name, value in patch.items():
         if name not in PATCHABLE_FIELDS:
@@ -416,6 +430,9 @@ def _on_updated(state: PointsState, event: Event) -> None:
         _invalidate_evidence(point, "evidence_card_changed")
     else:
         _apply_evidence(point)
+    # While the point is verified, the stored check is not the one an edit has to be compared with.
+    if was_outdated and point.status is not PointStatus.VERIFYING and edit_undone(point):
+        _clear_stale_reasons(point, EDITED_AFTER_VERIFICATION)
     _bump(state, point, event)
 
 
@@ -624,6 +641,23 @@ def _on_aged(state: PointsState, event: Event) -> None:
     _bump(state, point, event)
 
 
+def _on_fix_marked(state: PointsState, event: Event) -> None:
+    point = _target(state, event)
+    if point is None:
+        return
+    check = point.reasoning_check
+    done = event.data.get("done")
+    if check is None or not isinstance(done, bool):
+        _skip(event, "missing reasoning check or invalid done value")
+        return
+    for defect in check.defects:
+        if defect.id == event.data.get("defect_id") and defect.state == "todo":
+            defect.done = done
+            _bump(state, point, event)
+            return
+    _skip(event, "unknown defect or not a to-do item")
+
+
 def _on_score_reviewed(state: PointsState, event: Event) -> None:
     point = _target(state, event)
     if point is None:
@@ -677,11 +711,7 @@ def _on_evidence_recorded(state: PointsState, event: Event) -> None:
     point.experiment_evidence = evidence.model_copy(
         update={"recorded_by": event.actor, "recorded_at": event.ts, "recorded_seq": event.seq}
     )
-    reasons = [r for r in point.flags.stale_reasons if r not in ("evidence_run_void", "evidence_card_changed")]
-    if len(reasons) != len(point.flags.stale_reasons):
-        point.flags.stale_reasons = reasons
-        if not reasons:
-            point.flags.stale = False
+    _clear_stale_reasons(point, "evidence_run_void", "evidence_card_changed")
     _apply_evidence(point)
     _outdate_verdicts(point)
     _bump(state, point, event)
@@ -824,6 +854,7 @@ _REDUCERS = {
     PURGED: _on_purged,
     CONCLUDED: _on_concluded,
     AGED: _on_aged,
+    FIX_MARKED: _on_fix_marked,
     SCORE_REVIEWED: _on_score_reviewed,
     EVIDENCE_RECORDED: _on_evidence_recorded,
     LITERATURE_CHECKED: _on_literature_checked,

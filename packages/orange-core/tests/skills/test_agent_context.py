@@ -205,6 +205,15 @@ async def test_an_explorer_call_offers_the_explore_skills(workspace: Workspace) 
         assert f"- {name}:" in sent.instructions
 
 
+async def test_without_offers_the_inlined_skills_stay(workspace: Workspace) -> None:
+    _skill(workspace.root / ".orange" / "skills", "lab-checks", "verify", "Always compare with BM25.")
+    inner = FakeRuntime(default=lambda call: _Out())
+    await AgentContextRuntime(inner, workspace, offer_skills=False).run(_call("verify"))
+    sent = inner.calls[-1]
+    assert "Always compare with BM25." in sent.instructions and "load_skill" not in sent.instructions
+    assert not sent.tools and [s["mode"] for s in sent.metadata["skills"]] == ["inline"]
+
+
 async def test_background_calls_get_briefing_skills_and_load_skill(workspace: Workspace) -> None:
     workspace.paths.orange_md.write_text("Our cluster: 4 A100.", encoding="utf-8")
     inner = FakeRuntime(default=lambda call: _Out())

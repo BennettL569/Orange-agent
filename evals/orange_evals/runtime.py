@@ -111,8 +111,17 @@ class EvalEnv:
                 ) from None
 
 
-def make_env(kind: RuntimeKind, *, llm_dir: Path | None = None) -> EvalEnv:
-    """The environment of ``kind``; ``llm_dir`` is the recording directory ``replay`` reads."""
+def make_env(
+    kind: RuntimeKind,
+    *,
+    llm_dir: Path | None = None,
+    sdk_retries: bool = True,
+    max_feedback_bytes: int | None = None,
+) -> EvalEnv:
+    """The environment of ``kind``; ``llm_dir`` is the recording directory ``replay`` reads.
+    ``sdk_retries=False`` (real): the providers' SDK clients never repeat a request on their own, so
+    every HTTP request is one the runtime counts. ``max_feedback_bytes`` (real): see
+    :class:`~orange_runtime.runtime.PydanticAIRuntime`."""
     if kind == "demo":
         from orange_core.explore.demo import build_demo_runtime, demo_app_config
 
@@ -131,6 +140,7 @@ def make_env(kind: RuntimeKind, *, llm_dir: Path | None = None) -> EvalEnv:
     try:
         from orange_core.models import ProviderResolverImpl
         from orange_core.secrets import SecretStore
+        from orange_runtime.models import build_model, build_probe_model
         from orange_runtime.runtime import PydanticAIRuntime
     except ImportError as exc:  # orange-runtime not installed in this environment
         raise RuntimeUnavailable(
@@ -140,7 +150,11 @@ def make_env(kind: RuntimeKind, *, llm_dir: Path | None = None) -> EvalEnv:
     return EvalEnv(
         kind="real",
         app_config=app,
-        runtime=PydanticAIRuntime(ProviderResolverImpl(app, secrets)),
+        runtime=PydanticAIRuntime(
+            ProviderResolverImpl(app, secrets),
+            model_factory=build_model if sdk_retries else build_probe_model,
+            max_feedback_bytes=max_feedback_bytes,
+        ),
         secrets=secrets,
     )
 

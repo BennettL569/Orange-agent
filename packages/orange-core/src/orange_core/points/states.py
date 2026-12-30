@@ -16,7 +16,7 @@ Main statuses and transitions (``ctx`` = keyword arguments of :func:`plan_transi
     verifying   --finish_verify-->  verified | inconclusive | below_bar | rejected   (ctx outcome)
     verifying   --abort-->          queued
     inconclusive--retry-->          queued
-    verified | below_bar | rejected --recheck--> queued   (only while flags.stale is set)
+    verified | below_bar | rejected --recheck--> queued   (only when stale or outdated)
     verified    --select-->         selected           (ctx direction_confirmed and primary_venue)
     selected    --start_work-->     in_progress        (ctx stage, default planning)
     in_progress --advance_stage-->  in_progress        (forward only; backward needs a reason)
@@ -157,7 +157,8 @@ class InvalidTransition(OrangeError):
     ``missing_outcome``, ``invalid_outcome``, ``direction_not_confirmed``, ``primary_venue_missing``,
     ``missing_origin``, ``stage_not_in_progress``, ``stage_missing``, ``stage_unchanged``,
     ``stage_backward_needs_reason``, ``restore_target_unknown``, ``invalid_stage``, ``invalid_origin``,
-    ``not_stale`` (re-checking a concluded point that nothing has invalidated).
+    ``not_stale`` (re-checking a concluded point that nothing has invalidated), ``revision_pending``
+    (selecting a point whose card was revised after its last check).
     """
 
     code = "point.invalid_transition"
@@ -230,6 +231,7 @@ def plan_transition(
     stale: bool = False,
     revise: bool = False,
     revision_pending: bool = False,
+    revision_unchecked: bool = False,
     queued_from: PointStatus | str | None = None,
 ) -> TransitionResult:
     """Pure transition function (plan §5.2). Raises :class:`InvalidTransition`.
@@ -247,9 +249,10 @@ def plan_transition(
     * ``reason`` — makes a backward ``advance_stage`` legal;
     * ``archived_from`` — status before archiving (``restore``);
     * ``needs_input`` / ``paused`` — flags; ``start_verify`` is refused while either is set;
-    * ``stale`` — flag; ``recheck`` (a concluded point back to the queue) needs it (or a pending
-      revision / on-demand ``revise`` for ``below_bar`` / ``rejected``): a verification result is
-      only re-checked after something invalidated it (direction change, edit, targets).
+    * ``stale`` — true for a stale point, one checked under the earlier reasoning rule, or one whose
+      card is not the text its reasoning check judged.
+      A pending revision or eligible on-demand ``revise`` also allows ``recheck``;
+    * ``revision_unchecked`` — the verdict is older than the card's last revision: refuses ``select``.
     """
     try:
         status = PointStatus(status)
@@ -336,12 +339,14 @@ def plan_transition(
             return TransitionResult(S.QUEUED)
 
     if action is A.RECHECK and status in (S.VERIFIED, S.BELOW_BAR, S.REJECTED):
-        if not stale and not revision_pending and not (revise and status in (S.BELOW_BAR, S.REJECTED)):
+        if not stale and not revision_pending and not revise:
             raise InvalidTransition(status, action, "not_stale")
         return TransitionResult(S.QUEUED)
 
     if status is S.VERIFIED:
         if action is A.SELECT:
+            if revision_unchecked:
+                raise InvalidTransition(status, action, "revision_pending")
             if not direction_confirmed:
                 raise InvalidTransition(status, action, "direction_not_confirmed")
             if not primary_venue:
@@ -416,7 +421,7 @@ def allowed_actions(
     ``primary_venue=""`` is passed. ``advance_stage`` is listed when some target stage is reachable
     (backward moves count only while ``reason_available``).
     """
-    from orange_core.points.model import revision_pending
+    from orange_core.points.model import revision_pending, revision_unchecked, verdict_outdated
 
     actions: list[Action] = []
     base: dict[str, Any] = {
@@ -425,8 +430,9 @@ def allowed_actions(
         "archived_from": point.archived_from,
         "needs_input": point.flags.needs_input,
         "paused": point.flags.paused,
-        "stale": point.flags.stale,
+        "stale": verdict_outdated(point),
         "revision_pending": revision_pending(point),
+        "revision_unchecked": revision_unchecked(point),
         "direction_confirmed": True if direction_confirmed is None else direction_confirmed,
         "primary_venue": "?" if primary_venue is None else primary_venue,
     }

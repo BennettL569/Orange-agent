@@ -698,6 +698,11 @@ class PaperService:
                 model = getattr(review, "model", None)
                 if model and model not in models:
                     models.append(model)
+            for check in (point.reasoning_check, *(rev.check for rev in point.revisions)):
+                if check:
+                    for defect in check.defects:
+                        if defect.check and (model := defect.check.model) and model not in models:
+                            models.append(model)
         return models
 
     def figure_inputs(self) -> FigureInputs:

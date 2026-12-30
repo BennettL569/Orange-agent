@@ -929,15 +929,26 @@ point, and then writes a report.
 
 Verification depth:
 
-- `quick`: a wider literature search and a novelty re-check, then reasoning verification by two
-  model families. If all families pass, the point is "verified (reasoning)"; if they disagree, it is
-  "inconclusive". Venue assessment goes through the targets by priority and stops as soon as one
-  target satisfies the save rule.
-- `standard`: the same as `quick`. Orange does not run experiments, so it also verifies by reasoning and
-  records the reason `mve_fallback_reasoning`. For an experiment verification, run the experiment yourself,
+- `quick` widens the literature search, rechecks novelty and asks two model families to look for defects
+  independently. Venue assessment follows target priority and stops when one target meets the save rule.
+- `standard` uses the same checks and allows one automatic revision (section 8). Orange does not run
+  experiments, so it records the reason `mve_fallback_reasoning`. For an experiment verification, run the experiment yourself,
   import the results (section 14.2) and record them as evidence (section 8.3).
-- `deep`: reasoning verification by three families; venue assessment for **every** target, with
-  extra judge models.
+- `deep` uses up to three reviewer families and assesses **every** target with extra judge models.
+
+**Reading the reasoning check.** Reviewers list defects and counterexamples. A flaw is fatal only if
+fixing it would change the claim itself. Orange requires a proof (a counterexample, a derivation, or a
+sentence quoted word for word from a listed paper) and asks another model family to check
+it. If two families independently identify the same prior work with a matching quote, that can settle
+the objection without a separate call. Each pass adds at most two such calls at `quick` or `standard`
+depth and three at `deep`. A revision starts a fresh pass.
+
+With the other gates met, a confirmed fatal flaw leads to `rejected`. If none is confirmed but one
+remains unsettled, the result is `inconclusive`. Otherwise the point proceeds to venue assessment.
+“No fatal flaw found by reasoning; still to fix: 3” means three items remain open. **This is a check by reasoning only. It does not show that the hypothesis is true.**
+The two reviewers may describe one fault differently, so the count can include it twice. Open items do
+not affect ranking. If a second family disputes a fatal claim or sees a repair for it, the to-do list
+says so and shows both reasons. Lists show a point like this as “Reasoning check done”.
 
 At any depth, if the point has valid experiment evidence with E ≥ 3 and every rigor item passed (see 8.3),
 Orange skips all reasoning verification calls. If the other checks pass, the result is "verified (experiment)".
@@ -1014,7 +1025,7 @@ Flags in the last column: ★ pinned · ? needs your input · ‖ paused · ! fa
 orange point add "one-sentence idea" --hypothesis "a falsifiable hypothesis" --dataset MIRACL --paper arXiv:2401.01234
 orange point verify P0007 P0008            # several at once
 orange point verify P0007 --depth deep     # deep: a third model family re-checks it, every target is assessed
-orange point verify P0007 --revise         # revise an agent point from its stored failed reviews and verify again
+orange point verify P0007 --revise         # revise an agent point from stored objections and verify again
 orange point pin P0007                     # pinned points are verified first
 orange point select P0007 --venue tier/ccf-b-ai-ml-conf --yes   # choose a point; confirms direction and primary target
 orange point assess P0007 --venue jcp     # fine assessment by the whole judge panel (section 5)
@@ -1048,23 +1059,39 @@ orange point restore P0009
   datasets or risks. If a search returns papers but the reviewer names no valid closest work,
   Orange clears its earlier suggestions on an agent point. A search with no results leaves the list
   alone. Orange preserves a list you edited, even if you cleared it.
-- A point with a conclusion (verified, below the bar, rejected) that is flagged "~ needs re-checking"
-  (the direction changed, or you edited point.md and ran `point sync`) can be verified again with
-  `orange point verify`; a conclusion nothing has invalidated is not re-verified.
-- **Revising a failed agent point once.** At `standard` or `deep` depth (when `points.revise_after_review = true`,
+- **Checking a point again.** Use `orange point verify P0007` for a verified, below-the-bar or rejected
+  point flagged “~ needs re-checking” after a direction change or a card edit. You can also recheck
+  these points without editing them if the card says “Checked under the earlier rule”. That rule
+  required every reviewer to answer yes. Those points keep their original verdict and label, including
+  “Verified (reasoning)”, until you request a new check. Orange does not recheck them automatically.
+  If you change the problem, hypothesis, method, claimed contribution, datasets or validation plan of a point
+  verified by reasoning, it is marked “Card changed, not checked again yet”: the last check says nothing about
+  the new text. It does not matter when you made the change, for example while the point was queued. You can
+  still select the point, but a writing package lists it with ⚠, also after you selected it. If you go back to
+  the text that was checked, the result counts again and the mark is gone. A revision by Orange can also rewrite
+  the validation plan; edit that on the web page, because `orange point edit` and `point.md` do not
+  cover it. A new title, motivation or risk does not affect the check. `orange point show` names the reasons
+  for “~”.
+- **Automatic revision.** At `standard` or `deep` depth (when `points.revise_after_review = true`,
   the default), if an agent-proposed point passes the hard gates (novelty not refuted, N ≥ 2, F ≥ 2, no
-  ethics block) and has no recorded experiment evidence, yet at least one reasoning reviewer rejects it,
+  ethics block) and has no valid recorded experiment evidence, a confirmed or unsettled fatal flaw
+  triggers one revision. A list of fixes alone never triggers it, and neither does a claim that is
+  unsettled only because the call for the second opinion failed; verify such a point again.
   Orange revises the card once from the blinded reviewer objections (`explorer.revise_card`) and verifies
   the revised card from scratch (new literature lookup, fresh judge panel scores, fresh blinded reasoning
   reviews). Points you added, and cards whose text you edited, are never rewritten on their own. Each revision's earlier fields, objections and responses
-  are recorded in `critique.md`, `orange point show` and the Revisions section on the web point page. For
-  an agent point that already ended `rejected`, `inconclusive` or `below_bar` with stored failed reviews,
-  `orange point verify P0007 --revise` (or the **Revise by the reviews** button among the point's actions
-  on the web point page, where you confirm and choose `standard` or `deep` depth) starts directly with that
-  revision without paying the first pass again.
+  are recorded in `critique.md`, `orange point show` and the Revisions section on the web point page.
+- **Revision on request.** Run `orange point verify P0007 --revise` or choose **Revise by the objections**
+  on the web point page. This is available for eligible agent points that ended `rejected`, `inconclusive`
+  or `below_bar` with a failed review or open items, and for **verified points with open items**.
+  Orange skips items you ticked off. You pay for the rewrite and a fresh verification, without repeating
+  the initial pass. **The new verdict replaces the current one and can be lower.**
   It uses your earlier edits as the starting point. If you edit the card during review or revision,
   Orange skips the rewrite and records why. If an explicit revision fails or the explorer gives up,
-  the previous verdict and reasons stand. Resuming a verification job skips points it already finished,
+  the previous verdict and reasons stand. They still belong to the text that was checked, so a card
+  you edited before keeps its mark. If you cancel after the card was rewritten but before it was
+  checked, the new text stays and is marked “Card changed, not checked again yet”. You cannot select such a
+  point until you verify it again. Resuming a verification job skips points it already finished,
   even if their verdict was inconclusive.
 - Agent points that fail a gate are archived as negative memory with the reason, so they are never
   proposed again.
@@ -1113,6 +1140,19 @@ on each card in progress, and the point page has the same buttons (**Mark comple
 the CLI does: a completed point can be archived but never returns to a work stage). `purge` deletes an archived point
 for good: its folder and its row disappear, but the event log keeps its history. It cannot be
 undone, so it always asks (`--yes` skips the question).
+
+**Items to fix.** Find the current item ids with `orange point show P0007`. Tick items on the web card or run
+
+```sh
+orange point fix P0007 D3          # mark D3 done
+orange point fix P0007 D3 --undo   # reopen D3
+```
+
+Only items under **To fix** can be ticked. A tick updates the box and remaining count. The score,
+status and verdict stay the same. A fresh reasoning check replaces the list and its ticks, and gives
+the items new ids, so the command prints the text of the item it changed. While a point waits for a
+verification or is being verified, its items cannot be ticked. The boxes
+in `evidence.md` are read-only.
 
 **Disputed scores.** When the judges' scores for one dimension are more than 1 point apart, the
 dimension is marked "± judges disagree" and the point cannot be recommended until you settle it
@@ -1470,7 +1510,7 @@ A value can be a number, `true`/`false`, `null` (back to the default), a JSON li
 | `points.verify_mode` | `auto` or `manual` |
 | `points.verify_depth` | `quick` / `standard` / `deep` |
 | `points.ask_policy` | `balanced` or `strict` |
-| `points.revise_after_review` | `true` (default) / `false`: revise an agent point once after a failed reasoning review at `standard` or `deep` depth and verify it again |
+| `points.revise_after_review` | `true` (default) / `false` — at `standard` or `deep` depth, revise an eligible agent point once and verify it again if a fatal flaw is confirmed or remains unsettled. Open fixes alone never trigger revision. |
 | `explore.max_rounds`, `explore.top_k`, `explore.idle_rounds_stop`, `explore.max_hours` | exploration limits |
 | `budget.currency`, `budget.usd_to_cny`, `budget.project_limit`, `budget.explore_window` | budget |
 | `budget.verify_cost_target` | target for the median cost of verifying one point, checked by `orange budget report` (10.1) |
@@ -2035,7 +2075,7 @@ target. Inside:
 |---|---|
 | `README.md` | what is inside and how to use it, and honest notes: which claims are verified, which are inconclusive or not verified, the open questions and the warnings. Written in the agent language (`locale.agent_language`) |
 | `manifest.json` | format version, Orange version, creation time, the points and the revisions they were taken at, what was left out and why, the SHA-256 of every file |
-| `outline.md` | an outline for the paper type (empirical, or theoretical when nothing is experimental), following the built-in paper-drafting skill; open items stay as visible TODOs |
+| `outline.md` | an outline for the paper type (empirical, or theoretical when nothing is experimental), following the built-in paper-drafting skill; open items stay as visible TODOs. Open objections of the reasoning check stand first, under “To fix before writing” |
 | `points/P0007/card.md`, `card.json` | the card: problem, hypothesis, method, datasets, claimed contribution, scores with the judges' reasons, conclusion, venue verdicts and gaps, critique, verification reviews, open questions |
 | `references/references.bib`, `references.json` | only verified entries of the project library that are not known to be retracted, each with its verification record. Entries whose retraction status nobody could tell (for example preprints without a DOI) or that carry an expression of concern are included but listed in the README's warnings, in `manifest.json` and on the cards: check them before citing |
 | `references/excluded.json` | works that must not be cited: retracted, not verified, or not in the library yet |

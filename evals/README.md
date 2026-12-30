@@ -8,6 +8,7 @@ traffic that lets the literature-dependent sets run offline in CI.
 evals/
 ├─ run.py                     entry point (puts evals/ on sys.path, calls orange_evals.cli)
 ├─ blind_review.py            entry point of the monthly human blind review (orange_evals.blind_review)
+├─ retest_review.py           capped, resumable retest of the reasoning-defect prompts (demo or configured models)
 ├─ build_venue_tier.py        dev tool: fetch the venue-tier gold set from OpenReview / dblp / OpenAlex (network)
 ├─ diagnose_novelty.py        novelty retrieval diagnosis (raw recordings outside the repository)
 ├─ replay_equivalence.py      does a sanitised fixture replay the live ranking? (raw recordings)
@@ -17,6 +18,7 @@ evals/
 │  ├─ metrics.py              recall@k, false refutation, citation gate, ask P/R, score std, Spearman, unsourced numbers
 │  ├─ gates.py                §5.14 thresholds + regression comparison against a baseline
 │  ├─ blind_review.py         monthly blind packet (pack) and its metrics (score)
+│  ├─ review_retest.py        project copying, offline inputs, estimates, cap ledger and answer resume
 │  ├─ httpfixtures.py         record / record-missing / replay transports (sanitised JSONL fixtures)
 │  ├─ literature.py           LiteratureService for live / record / record-missing / replay
 │  ├─ runtime.py              demo / real AgentRuntime, scratch workspaces
@@ -39,7 +41,8 @@ abstract profiles of card terms, checked against the fixture's vocabulary), that
 recording replays its ranking (`tests/test_replay_check.py`), that
 the public pipeline helpers the evals reuse still exist (`tests/test_adapters.py`), the runner end
 to end (demo runtime, offline; and a runtime whose every call fails must give `error`, not `pass`),
-and runs the **offline citation-fake gate** with orange_core's `verify_reference`.
+and runs the **offline citation-fake gate** with orange_core's `verify_reference` and the **review-rule
+gate** with scripted answers through the real reasoning-review function (no model under any runtime).
 
 Items of that gate which fail because of an orange_core behaviour that is already reported are
 listed in `KNOWN_ORANGE_CORE_FINDINGS` (`tests/test_citation_fake_offline.py`): while exactly those
@@ -211,6 +214,7 @@ every dblp keyword search timed out after ~2 min of retries). Pause between reco
 | `provenance` | 8 papers written by the writing job (types × languages; 2 with a hostile section writer) | **unsourced_numbers** = numbers in the printed text (PDF) that are no ledger value + lint-numbers findings; papers, sections, values used, citations, to-do markers, constructs neutralized, sections replaced, PDFs built | 0 | no (rule-based: the job's checks decide what is saved) |
 | `provenance-review` (v0, 2026-12-04) | 4 papers written by the writing job, then reviewed and revised by the review job (en + zh-CN; 2 with a hostile reviser) | **unsourced_numbers** after the revisions (same two detectors, on the PDF built after the last revision); sections revised / rejected, papers not revised (a failed unit), review rounds | 0 | no (rule-based: revisions pass the writing gates) |
 | `venue-tier` | 18 CCF (6 per tier A/B/C) **built from OpenAlex 2026-12-11**; 24 OpenReview (12 accept / 12 reject) still pending (needs a logged-in OpenReview session). CCF-only v0: OpenReview metrics `null` (n=0) | decision accuracy / balanced accuracy, Spearman with human ratings, tier accuracy / within-one, out-of-scope rate | **baseline only** (先只记录基线) | yes |
+| `review-rule` | 12 constructed points (6 en + 6 zh-CN) with scripted reviewers and checkers | **rule_accuracy**, **defects_lost**; counts per group | 100 % correct outcomes and standing fatal kinds; 0 lost defects | no (enforced under every runtime) |
 
 The thresholds live in `orange_evals/gates.py` and are the plan's **initial** gates
 ("M0 之后校准"); recalibrate them after the M0 decision meeting in one reviewed change to `GATES`
@@ -266,6 +270,11 @@ information.
 * **venue-tier** — each item's card is assessed against its target profiles with the real venue flow
   (`assess_point_detailed`); the metrics use the judges' aggregated level **before** the deterministic
   caps (see the venue-tier section below). Baseline only, no gate.
+* **review-rule** — each constructed card and its scripted answers go through
+  `orange_core.explore.reasoning_review.review_by_reasoning`. `rule_accuracy` requires both the expected
+  outcome and, for a failure, the expected kind of standing fatal defect; `defects_lost` checks every
+  scripted defect still has an entry. The runner never calls `ctx.env()`, so even `--runtime real` makes
+  no model environment or model call. It tests deterministic code, not prompt quality.
 
 ### venue-tier (baseline only, 先只记录基线)
 
@@ -862,6 +871,90 @@ venue, DOI or name of any real or invented paper appears anywhere in the set.
 uv run python evals/run.py cite-support --runtime demo --offline
 ```
 
+### `review-rule` (constructed, offline gate and capped retest)
+
+`review-rule.v0.jsonl` contains 12 fully constructed cards (six English, six Simplified Chinese) and one
+or two explicitly constructed works per card. The five groups are `fixable_only`, `counterexample`,
+`already_done`, `cannot_tell`, and `doubt_only`. All cards and works are invented for this evaluation and
+say nothing about real papers. The offline command enforces `rule_accuracy >= 1.0` and
+`defects_lost <= 0` (every statement, every proof of a fatal claim and every counterexample said to defeat
+the claim must be found in the list); it never calls a model, including with `--runtime real`:
+
+```bash
+uv run python evals/run.py review-rule
+```
+
+The maintainer retest runs the same `review_by_reasoning` function with configured models on selected
+points of real projects, or on the constructed set. It does no search, judging, venue assessment, or
+revision. A project is only read: its configuration, event state, local prompt/skill overrides, and HTTP
+cache are copied to a scratch workspace (`.scratch/` in the output folder) with `external_search=off`,
+and that copy is opened with `register=False` and removed afterward, also after SIGINT and SIGTERM. What
+a killed run leaves there is removed by the next run. The output folder must be neither inside a
+selected project nor around one, also when the paths differ only in upper and lower case. The original novelty rationale is not stored on a point, so the
+retest uses `n_score` / `refuted_by` from the card; works reconstructed from the cache and closest-work
+entries can differ from the original verification. A point without a usable literature cache is marked
+`works_source: card` and uses its closest works (titles, with abstracts when stored). One line per point
+says how many searches the cache does not hold.
+
+```bash
+# Real project points: print the estimate and stop without --yes; add --yes to make metered calls.
+uv run python evals/retest_review.py --out /private/orange-retest --max-cost 20 \
+  --project /path/to/project P0001 P0002 --yes
+
+# Constructed points, with optional --items ID ... to select a subset.
+uv run python evals/retest_review.py --out /private/orange-retest-set --max-cost 20 \
+  --set review-rule --yes
+
+# Configuration-free scripted check (no provider, key, network, --yes, or --max-cost needed).
+uv run python evals/retest_review.py --demo --set review-rule --out /private/orange-retest-demo
+```
+
+Routing comes from `ORANGE_HOME/config.toml` plus project routing, or the `[models]` table of
+`--routing FILE.toml`; fallbacks are removed so each answer has one named model and price. `--depth` is
+`standard` (two reviewer families) or `deep` (three). The estimate uses the real prompt lengths, with
+the project briefing and the inlined skills, and **guessed** answer lengths (2500 tokens for a reviewer, 900 for a check): low includes reviewers only,
+high includes a check for every reviewer. The displayed worst case of one call is the dearest reviewer
+call or full check (eight claims of the greatest length); it uses two requests, the input bound, `--max-output-tokens` (default 8000), catalog prices (for the input the higher of the plain
+and the cache-write price), and the project's USD-to-CNY rate. The second request is
+the correction of an invalid answer and also carries the errors of the first. The bound counts 32 KB for
+them (`FEEDBACK_BYTES`, two bytes a token); a second request with more is not sent, and that call then
+counts as failed.
+
+**Two differences from Orange.** Reviewers get no tools here: Orange offers them built-in skills
+(such as `claim-appraisal`) and project skills too long to inline through `load_skill`, and
+reading them takes requests of its own, each of which would raise the worst case of every call and stop
+the run that much earlier. The prompt does not name these skills, the plan prints which ones are left out,
+and inlined project and user skills stay. The retest therefore says nothing about what a skill changes.
+And an invalid answer is corrected once per call, not twice as in Orange; a call that fails is repeated
+once in both.
+
+The cap is enforced **before every runtime call**, serially across all instances sharing one output
+folder, and includes spend already recorded in that folder (including an in-flight reservation if an
+earlier process crashed mid-call). A failed call is booked at its worst case, except one that the
+runtime stopped before a further request (too many invalid answers): there the reported usage is complete
+and is booked. A
+model without an input or output price stops the run before its first call across every selected project
+and set. **The cap is the only guarantee**. It holds whatever the model asks for, but its worst case
+rests on the provider honouring the output-token limit and on texts of at least two bytes a token. The SDK clients' own HTTP retries are switched off here, so each HTTP request is one
+of the counted requests. A provider may still bill a request that timed out; that call is booked at its
+worst case. Exit codes are 0 for a completed run or plan, 2 for usage/configuration, 3 when the
+cap stops a call (resume with a higher `--max-cost`), 4 when a point has no result or an incomplete one
+after errors, and 143 after SIGTERM.
+
+Answers are saved per item and step with a digest of the prompt ref, output language, project
+briefing/skills context, variables, model, output type, and rule; writes use a temporary file and atomic
+rename as soon as a paid answer returns. A resume pays only for missing answers. A point for which a
+call failed is listed as `incomplete` with the missing steps, never as right or wrong, and a resume asks
+only those steps again; the second opinions wait until every reviewer has answered. `run.json` rejects
+changed inputs, prompts, models, or settings; only a higher cap and appending points are allowed. A plan
+without `--yes` compares with `run.json` but writes neither it nor `inputs/`.
+The output folder contains `run.json`, `inputs/`, `answers/`, `ledger.jsonl`, and `results.json`.
+**Keep it private: answers and results contain the text of the research points.** `answers/` holds the
+models' answers unchanged, because a resume reads them back. In `inputs/`, `results.json` and error
+messages the absolute paths of projects and the home folder and the provider URLs are replaced; raw
+provider error messages are not written. For the constructed set the table reports right/wrong by group, but 12 points are too few
+for a real-model accuracy gate; the deterministic offline gate above is the only enforced gate.
+
 
 ## Provenance and licences
 
@@ -882,6 +975,9 @@ uv run python evals/run.py cite-support --runtime demo --offline
 * **cite-support** (`cite-support.v0.jsonl`): all 24 items are synthetic text constructed for Orange
   under **CC0-1.0** (`constructed: true`); no real or invented paper titles, authors, venues or DOIs
   appear, and results say nothing about quality on real papers.
+* **review-rule** (`review-rule.v0.jsonl`): all 12 cards, works, abstracts, and scripted answers are
+  constructed for Orange under **CC0-1.0** (`constructed: true`). Work titles carry an explicit
+  constructed-source prefix and keys use `dblp:eval/<item id>`; they say nothing about real papers.
 * Fabricated references (`label: fake`) are invented and must never be cited. Some of them carry
   **real researchers' names**, because they imitate a mis-citation of a real paper:
   `doi_wrong_title` / `arxiv_wrong_title` (cf-fake-018 to -024: an invented title on the real

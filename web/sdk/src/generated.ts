@@ -338,6 +338,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{ws}/points/{pid}/fixes/{defect_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark Fix
+         * @description Tick or reopen a reasoning check item without changing the verdict.
+         */
+        post: operations["mark_fix_api_workspaces__ws__points__pid__fixes__defect_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{ws}/points/{pid}/scores/{dimension}/review": {
         parameters: {
             query?: never;
@@ -3469,7 +3489,7 @@ export interface components {
             depth?: ("quick" | "standard" | "deep") | null;
             /**
              * Revise
-             * @description Start directly with a revision from stored failed reasoning reviews (agent points that ended rejected, inconclusive or below the bar; refused before any call is paid if ineligible)
+             * @description Revise an eligible agent point from stored objections, including a verified point with open fixes, then verify it again. Ineligible requests are refused before any call is paid.
              * @default false
              */
             revise?: boolean;
@@ -4047,6 +4067,16 @@ export interface components {
             /** Workspace */
             workspace?: string | null;
         };
+        /** MarkFixRequest */
+        MarkFixRequest: {
+            /** Done */
+            done: boolean;
+            /**
+             * Revision
+             * @description Revision the client last saw (stale → 409)
+             */
+            revision?: number | null;
+        };
         /** MarkPaperRequest */
         MarkPaperRequest: {
             /** Action */
@@ -4261,7 +4291,7 @@ export interface components {
             confirm?: boolean;
             /**
              * Revise
-             * @description verify: re-queue an eligible rejected / inconclusive / below_bar point for revision
+             * @description verify: re-queue an eligible point for revision, including verified points with open fixes
              * @default false
              */
             revise?: boolean;
@@ -5629,6 +5659,46 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": components["schemas"]["ConfirmPointRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mark_fix_api_workspaces__ws__points__pid__fixes__defect_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pid: string;
+                defect_id: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MarkFixRequest"];
             };
         };
         responses: {

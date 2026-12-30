@@ -43,6 +43,8 @@ from orange_core.shared_types import Dimension, RigorItem
 from orange_core.testing import FakeRuntime
 from orange_core.workspace import Workspace, init_workspace
 
+from .review_answers import ReviewScript, check_answer, review_answer
+
 PANEL = (
     ("demo:gpt-demo-1", "gpt"),
     ("demo:claude-demo-1", "claude"),
@@ -176,6 +178,7 @@ def _scripted_revision(
 def _make_runtime(
     *,
     reason_sequence: list[bool],
+    reviewers: int = 2,
     revision_response: dict[str, Any] | Exception | None = None,
     pass2_judge_value: int = 4,
     screen_n: int = 3,
@@ -186,12 +189,12 @@ def _make_runtime(
     on_call: Any = None,
     usd_per_1k_tokens: float = 0.002,
 ) -> FakeRuntime:
-    """Scripted runtime whose ``judge.reasoning_verify`` consumes ``reason_sequence`` in order."""
-    reason_idx = 0
+    """Scripted runtime whose ``judge.reasoning_review`` follows ``reason_sequence`` (:class:`ReviewScript`)."""
+    script = ReviewScript(reason_sequence, reviewers=reviewers)
     judge_calls = 0
 
     def handler(call: AgentCall[Any]) -> Any:
-        nonlocal reason_idx, judge_calls
+        nonlocal judge_calls
         if captured is not None:
             captured.append(call)
         if on_call is not None:
@@ -222,8 +225,10 @@ def _make_runtime(
             if pass1_f_override is not None and judge_calls <= 3:
                 out["F"] = {**out["F"], "value": pass1_f_override}
             produced = out
-        elif prompt == "judge.reasoning_verify":
-            passes = reason_sequence[reason_idx] if reason_idx < len(reason_sequence) else True
+        elif prompt == "judge.defect_check":
+            return check_answer("cannot_tell" if script.split() else "holds")
+        elif prompt == "judge.reasoning_review":
+            reason_idx, passes = script.next(call.model.ref)
             arg = (
                 OBJECTION_1
                 if (reason_idx == 0 and not passes)
@@ -231,11 +236,8 @@ def _make_runtime(
                 if (reason_idx == 1 and not passes)
                 else ("Reasoning checks out cleanly on the current formulation." if passes else "Still fails reasoning verification.")
             )
-            reason_idx += 1
             produced = {
-                **produced,
-                "passes": passes,
-                "argument": arg,
+                **review_answer(produced, passes, arg),
                 "upgrade_experiment": "Run 3-seed MVE on Advection-Diffusion benchmark.",
             }
         return produced
@@ -278,14 +280,15 @@ async def test_reject_revise_pass_records_audit_fresh_scores_and_blinded_prompts
     assert f"v0:{pid}:rev1:judge:0" in rec.steps
     assert f"v0:{pid}:rev1:reason:0" in rec.steps
 
-    # Verify revise_card prompt is blinded (Reviewer 1/2, no family/model names)
+    # Verify revise_card prompt is blinded (no reviewer numbers or family/model names)
     revise_calls = [c for c in captured if c.prompt_ref.startswith("explorer.revise_card")]
     assert len(revise_calls) == 1
     rc = revise_calls[0]
     assert rc.attribution.stage == "verify"
     assert rc.attribution.point_id == pid
-    assert "Reviewer 1 (FAILED)" in rc.instructions
-    assert "Reviewer 2 (FAILED)" in rc.instructions
+    assert "Fatal, confirmed by a second opinion" in rc.instructions
+    assert rc.instructions.count("Second opinion (holds)") == 2
+    assert "Reviewer 1" not in rc.instructions and "Reviewer 2" not in rc.instructions
     assert OBJECTION_1 in rc.instructions and OBJECTION_2 in rc.instructions
     # real cards said "the reviewer pointed out", which told the second reviewers of the revision
     assert "do not mention reviewers, objections, an earlier card" in " ".join(rc.instructions.split())
@@ -293,7 +296,7 @@ async def test_reject_revise_pass_records_audit_fresh_scores_and_blinded_prompts
         assert leaked not in rc.instructions.lower()
 
     # Second reviewers' prompts contain NEITHER the first reviews NOR the word "revision"/"revised"
-    reason_calls = [c for c in captured if c.prompt_ref.startswith("judge.reasoning_verify")]
+    reason_calls = [c for c in captured if c.prompt_ref.startswith("judge.reasoning_review")]
     assert len(reason_calls) == 4
     pass2_reason = reason_calls[2:]
     for c in pass2_reason:
@@ -335,7 +338,7 @@ async def test_reject_revise_reject_is_final_no_third_pass(workspace: Workspace)
 
     assert res.outcomes[pid] == "rejected"
     assert len([c for c in captured if c.prompt_ref.startswith("explorer.revise_card")]) == 1
-    assert len([c for c in captured if c.prompt_ref.startswith("judge.reasoning_verify")]) == 4
+    assert len([c for c in captured if c.prompt_ref.startswith("judge.reasoning_review")]) == 4
     point = s.points.get(pid)
     assert point.status is PointStatus.REJECTED
     assert len(point.revisions) == 1
@@ -360,8 +363,8 @@ async def test_split_review_triggers_revision_and_can_pass(
     assert res.outcomes[pid] == "verified"
     assert len([c for c in captured if c.prompt_ref.startswith("explorer.revise_card")]) == 1
     rev_call = next(c for c in captured if c.prompt_ref.startswith("explorer.revise_card"))
-    assert "Reviewer 1 (PASSED)" in rev_call.instructions
-    assert "Reviewer 2 (FAILED)" in rev_call.instructions
+    assert "Possibly fatal, not settled" in rev_call.instructions
+    assert OBJECTION_2 in rev_call.instructions and "Second opinion (cannot_tell)" in rev_call.instructions
     assert len(s.points.get(pid).revisions) == 1
 
 
@@ -441,7 +444,7 @@ async def test_reviewers_get_the_works_the_card_cites(workspace: Workspace) -> N
     job = s.jobs.create("verify", {"ids": [pid]}, actor=Actor.user())
     await verify_pipeline(AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid]))
 
-    prompts = [c.instructions for c in captured if c.prompt_ref.startswith("judge.reasoning_verify")]
+    prompts = [c.instructions for c in captured if c.prompt_ref.startswith("judge.reasoning_review")]
     assert prompts
     for text in prompts:
         listed = text.rsplit("<works>", 1)[1]
@@ -498,7 +501,7 @@ async def test_revision_keeps_cited_first_pass_openreview_work(workspace: Worksp
     job = s.jobs.create("verify", {"ids": [pid]}, actor=Actor.user())
     result = await verify_pipeline(AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid]))
     assert result.outcomes[pid] == "rejected"
-    prompts = [c.instructions for c in captured if c.prompt_ref.startswith("judge.reasoning_verify")]
+    prompts = [c.instructions for c in captured if c.prompt_ref.startswith("judge.reasoning_review")]
     assert len(prompts) == 4
     for prompt in prompts:
         listed = prompt.rsplit("<works>", 1)[1]
@@ -515,7 +518,7 @@ async def test_revision_keeps_cited_first_pass_openreview_work(workspace: Worksp
 ])
 async def test_revision_skips_edits_since_the_snapshot(workspace: Workspace, revise: bool, edit: str) -> None:
     def edit_card(call: AgentCall[Any]) -> None:
-        prompt = "judge.reasoning_verify" if edit == "reviewer" else "explorer.revise_card"
+        prompt = "judge.reasoning_review" if edit == "reviewer" else "explorer.revise_card"
         if not call.prompt_ref.startswith(prompt):
             return
         p = s.points.get(pid)
@@ -593,7 +596,7 @@ async def test_give_up_keeps_first_verdict_and_card_unchanged(workspace: Workspa
     res = await verify_pipeline(AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid]))
 
     assert res.outcomes[pid] == "rejected"
-    assert len([c for c in captured if c.prompt_ref.startswith("judge.reasoning_verify")]) == 2
+    assert len([c for c in captured if c.prompt_ref.startswith("judge.reasoning_review")]) == 2
     p = s.points.get(pid)
     assert p.hypothesis == orig_hyp
     assert p.revisions == []
@@ -639,6 +642,20 @@ def test_a_revision_with_lost_fields_is_asked_for_again() -> None:
     assert RevisedCard.model_validate({"give_up": True, "give_up_reason": "already done"}).give_up
 
 
+async def test_a_reviewer_gets_the_time_a_long_argument_takes(workspace: Workspace) -> None:
+    captured: list[AgentCall[Any]] = []
+    s = _setup(workspace, runtime=_make_runtime(reason_sequence=[False, False], captured=captured), depth="standard")
+    pid = _agent_point(s)
+    job = s.jobs.create("verify", {"ids": [pid]}, actor=Actor.user())
+    await verify_pipeline(AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid]))
+
+    limits = {c.prompt_ref.split("@")[0]: c.timeout_s for c in captured}
+    assert limits["judge.reasoning_review"] == limits["judge.defect_check"] == pipelines.MAX_CALL_S
+    assert limits["explorer.revise_card"] < pipelines.MAX_CALL_S
+    long = next(c for c in captured if c.prompt_ref.startswith("judge.reasoning_review"))
+    assert pipelines._after_timeout(long).timeout_s == pipelines.MAX_CALL_S
+
+
 async def test_llm_error_in_revision_keeps_first_verdict(workspace: Workspace) -> None:
     captured: list[AgentCall[Any]] = []
     runtime = _make_runtime(
@@ -654,7 +671,7 @@ async def test_llm_error_in_revision_keeps_first_verdict(workspace: Workspace) -
     res = await verify_pipeline(AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid]))
 
     assert res.outcomes[pid] == "rejected"
-    assert len([c for c in captured if c.prompt_ref.startswith("judge.reasoning_verify")]) == 2
+    assert len([c for c in captured if c.prompt_ref.startswith("judge.reasoning_review")]) == 2
     p = s.points.get(pid)
     assert p.hypothesis == orig_hyp
     assert p.revisions == []
@@ -682,7 +699,7 @@ async def test_unchanged_or_empty_revised_card_keeps_first_verdict(workspace: Wo
     res = await verify_pipeline(AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid]))
 
     assert res.outcomes[pid] == "rejected"
-    assert len([c for c in captured if c.prompt_ref.startswith("judge.reasoning_verify")]) == 2
+    assert len([c for c in captured if c.prompt_ref.startswith("judge.reasoning_review")]) == 2
     p = s.points.get(pid)
     assert p.title == orig.title and p.hypothesis == orig.hypothesis
     assert p.revisions == []
@@ -928,12 +945,12 @@ async def test_crash_replay_and_double_execution_of_revision(
                     return {**produced, "n_score": 4, "refuted_by": None}
                 if prompt.startswith("judge.score_v"):
                     return {**produced, **{d: {**produced[d], "value": 4} for d in ("N", "S", "F", "V", "C")}}
-                if prompt == "judge.reasoning_verify":
+                if prompt == "judge.defect_check":
+                    return check_answer()
+                if prompt == "judge.reasoning_review":
                     passes = "Arnoldi" in call.instructions
                     return {
-                        **produced,
-                        "passes": passes,
-                        "argument": "Looks good." if passes else OBJECTION_1,
+                        **review_answer(produced, passes, "Looks good." if passes else OBJECTION_1),
                         "upgrade_experiment": "3-seed AdvDiff MVE.",
                     }
                 return produced
@@ -1206,7 +1223,7 @@ async def test_on_demand_revise_skips_first_pass_and_verifies_revised_card(
     assert prompt_order.count("explorer.revise_card") == 1
     assert prompt_order.count("novelty_critic.screen") == 1
     assert sum(1 for p in prompt_order if p.startswith("judge.score_v")) == 3
-    assert prompt_order.count("judge.reasoning_verify") == 2
+    assert prompt_order.count("judge.reasoning_review") == 2
     assert len(s.points.get(pid).revisions) == 1
 
 
@@ -1371,7 +1388,7 @@ async def test_deep_depth_revises_once_with_three_families(
     monkeypatch.setattr(pipelines, "_assess_venue", _meets_assessor())
     captured: list[AgentCall[Any]] = []
     # Deep depth uses 3 reasoning families per pass: 3 fails -> revise -> 3 passes
-    runtime = _make_runtime(reason_sequence=[False, False, False, True, True, True], captured=captured)
+    runtime = _make_runtime(reason_sequence=[False, False, False, True, True, True], reviewers=3, captured=captured)
     s = _setup(workspace, runtime=runtime, depth="deep")
     pid = _agent_point(s)
 
@@ -1381,7 +1398,7 @@ async def test_deep_depth_revises_once_with_three_families(
     )
     assert res.outcomes[pid] == "verified"
     assert len([c for c in captured if c.prompt_ref.startswith("explorer.revise_card")]) == 1
-    assert len([c for c in captured if c.prompt_ref.startswith("judge.reasoning_verify")]) == 6
+    assert len([c for c in captured if c.prompt_ref.startswith("judge.reasoning_review")]) == 6
     assert len(s.points.get(pid).revisions) == 1
     assert len(s.points.get(pid).revisions[0].reviews) == 3
 

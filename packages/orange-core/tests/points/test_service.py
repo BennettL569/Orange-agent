@@ -14,9 +14,11 @@ from orange_core.events import Actor, NewEvent
 from orange_core.points import (
     Action,
     FieldNotEditable,
+    FixRefused,
     InvalidFlag,
     InvalidTransition,
     PointNotFound,
+    PointReviseRefused,
     PointService,
     PointStatus,
     Stage,
@@ -933,3 +935,99 @@ def test_point_summary_exposes_revision_pending(manual: PointService) -> None:
         upgrade_experiment="3-seed run",
     )
     assert manual.summary(manual.get(p.id)).revision_pending is False
+
+
+def test_fix_lifecycle_and_legacy_recheck(manual: PointService, workspace: Workspace) -> None:
+    pid = candidate(manual).id
+    with pytest.raises(FixRefused) as exc:
+        manual.mark_fix(pid, "D1", True)
+    assert exc.value.details["reason"] == "no_check" and exc.value.http_status == 409
+    reviews = [{"model": f"x:{f}", "family": f, "passed": True} for f in "ab"]
+    fix = {"id": "D1", "severity": "fixable", "kind": "control", "statement": "Add control",
+           "raised_by": ["a"], "state": "todo"}
+    to_verifying(manual, pid)
+    p = manual.finish_verification(
+        pid, "verified", evidence_type="reasoning", reasoning_reviews=reviews,
+        reasoning_check={"rule": "defects-1", "outcome": "passed", "defects": [fix]},
+        upgrade_experiment="Test the matched control",
+    )
+    patch = events_of(workspace, "point.updated")[-1].data["patch"]
+    assert {"reasoning_check", "reasoning_reviews"} <= patch.keys()
+    assert manual.summary(p).open_fixes == 1 and not manual.summary(p).earlier_review_rule
+    assert manual.check_revisable(pid).id == pid
+    with pytest.raises(FixRefused) as exc:
+        manual.mark_fix(pid, "D2", True)
+    assert exc.value.details["reason"] == "no_such_item"
+    with pytest.raises(ConflictError):
+        manual.mark_fix(pid, "D1", True, expected_revision=p.revision - 1)
+    ticked = manual.mark_fix(pid, "D1", True, expected_revision=p.revision, idem="tick")
+    seq = workspace.events.last_seq
+    assert ticked.revision == p.revision + 1 and ticked.status == p.status
+    assert ticked.scores == p.scores and ticked.conclusion == p.conclusion
+    assert manual.summary(ticked).open_fixes == 0
+    assert manual.mark_fix(pid, "D1", True) == ticked
+    assert workspace.events.last_seq == seq
+    with pytest.raises(PointReviseRefused) as exc:
+        manual.request_verification(pid, revise=True)
+    assert exc.value.reason == "wrong_status"
+    reopened = manual.mark_fix(pid, "D1", False, actor=Actor.user("test"))
+    assert manual.mark_fix(pid, "D1", True, idem="tick") == reopened
+    assert [e.data["done"] for e in events_of(workspace, "point.fix_marked")] == [True, False]
+    assert manual.request_verification(pid, revise=True).status == PointStatus.QUEUED
+    with pytest.raises(FixRefused) as exc:  # queued: the list is about to be replaced
+        manual.mark_fix(pid, "D1", True)
+    assert exc.value.details["reason"] == "busy"
+    to_verifying(manual, pid)
+    with pytest.raises(FixRefused) as exc:
+        manual.mark_fix(pid, "D1", True)
+    assert exc.value.details["reason"] == "busy"
+    older = manual.finish_verification(pid, "verified", evidence_type="reasoning", reasoning_reviews=reviews)
+    assert older.reasoning_check is None
+    assert manual.summary(older).open_fixes is None and manual.summary(older).earlier_review_rule
+    assert not older.flags.stale
+    assert manual.request_verification(pid).status == PointStatus.QUEUED
+
+
+def test_edits_after_a_check_under_the_earlier_rule(manual: PointService) -> None:
+    """Without the text of the check only the flags tell, as before."""
+    pid = candidate(manual).id
+    to_verifying(manual, pid)
+    p = manual.finish_verification(
+        pid, "verified", evidence_type="reasoning", upgrade_experiment="Plan",
+        reasoning_reviews=[{"model": f"x:{f}", "family": f, "passed": True} for f in "ab"],
+    )
+    before = p.hypothesis
+    for patch, outdated in (({"claimed_delta": "Another contribution"}, False), ({"hypothesis": "Another"}, True),
+                            ({"hypothesis": before}, True)):
+        p = manual.edit(pid, patch, expected_revision=p.revision)
+        assert manual.summary(p).check_outdated == outdated and manual.summary(p).earlier_review_rule
+
+
+@pytest.mark.parametrize("state", ["fatal", "undecided"])
+def test_open_claims_cannot_be_ticked(manual: PointService, state: str) -> None:
+    pid = candidate(manual).id
+    manual.update_fields(pid, {"reasoning_check": {
+        "rule": "defects-1", "outcome": "failed" if state == "fatal" else "undecided",
+        "defects": [{"id": "D1", "kind": "other", "severity": "fatal", "statement": "Fault",
+                     "state": state, "raised_by": ["a"]}],
+    }})
+    with pytest.raises(FixRefused) as exc:
+        manual.mark_fix(pid, "D1", True)
+    assert exc.value.details["reason"] == "not_a_fix"
+
+
+@pytest.mark.parametrize("status", ["verified", "below_bar", "rejected"])
+def test_legacy_recheck_without_edit(manual: PointService, workspace: Workspace, status: str) -> None:
+    pid = candidate(manual).id
+    to_verifying(manual, pid)
+    point = manual.finish_verification(
+        pid, status, evidence_type="reasoning", upgrade_experiment="Plan",
+        reasoning_reviews=[{"model": f"x:{f}", "family": f, "passed": status != "rejected"} for f in "ab"],
+        archive_below_bar=False,
+    )
+    assert "reasoning_check" not in events_of(workspace, "point.updated")[-1].data["patch"]
+    assert manual.summary(point).earlier_review_rule and not point.flags.stale
+    for archived in (PointStatus.ARCHIVED, PointStatus.QUEUED, PointStatus.VERIFYING):
+        assert not manual.summary(point.model_copy(update={"status": archived})).earlier_review_rule
+    assert not manual.summary(point.model_copy(update={"evidence_type": EvidenceType.EXPERIMENT})).earlier_review_rule
+    assert manual.request_verification(pid).status == PointStatus.QUEUED

@@ -64,8 +64,18 @@ single top folder named after the file.
 * **Points.** 1 to 20 ids (`7`, `p7`, `P0007` are the same point; duplicates are dropped, order is
   kept). An unknown id refuses the whole package (`point.not_found`, 404). A point whose status is not
   verified, selected, in progress or completed is packed with the warning `point_not_verified`; the
-  README marks it with ⚠ and tells the writer to present its claims as open hypotheses. `stale` and
-  `needs_input` flags add `point_stale` / `point_needs_input`.
+  README marks it with ⚠ and tells the writer to present its claims as open hypotheses. The same goes for a
+  point verified by reasoning whose card was changed since (`check_outdated`), selected or not, with the warning
+  `point_changed_unchecked`. `stale` and
+  `needs_input` flags add `point_stale` / `point_needs_input`; the reasons stand in `card.md`.
+* **Reasoning checks.** When present, `card.json` includes `reasoning_check` with the rule, outcome,
+  defects (including second opinions and `done` flags) and counterexamples. A revision can keep its
+  previous check in `revisions[].check`. The verification section of `card.md` shows the result,
+  the limits of reasoning, the grouped defects, arguments and counterexamples. Its critique repeats
+  confirmed and unsettled fatal claims and each open fix. The README shows the open count in the
+  status of a point verified by reasoning and omits the reviewer vote count for checked points.
+  Earlier cards without a check keep their original review lines and vote counts. The paper's
+  AI-use disclosure includes checker models recorded in the current check and in revisions.
 * **References.** `references.json` / `.bib` hold every library entry that is `citable` (verified and
   not known to be retracted, `LibraryEntry.citable`, the citation gate of the literature layer), each
   CSL item with its `custom.orange` record (verification method, matched key, issues, time). Retracted
@@ -108,7 +118,9 @@ single top folder named after the file.
 * **Outline.** The 11-step structure of `content/skills/paper-drafting` (title, abstract,
   introduction with a claim-to-evidence table, related work with the citable keys, method,
   experiments or analysis, conclusion with limitations, AI-use disclosure, checklist). The points'
-  own text is placed where it belongs; everything else is a visible TODO. The manifest records the
+  own text is placed where it belongs. What the reasoning check left open stands first, under "To fix
+  before writing": id, whether it is fatal, unsettled or disputed, and the repair. These are objections,
+  never limitations of the paper. Completed items remain on the card. Other missing material is a visible TODO. The manifest records the
   skill's version and tree hash (`content/skills/SHA256SUMS.json`).
 * **Language.** README, outline, cards and venue requirements use the project's `agent_language`
   (catalog `papers`, plus the `points` labels). Text written by the user or an agent is copied as is.

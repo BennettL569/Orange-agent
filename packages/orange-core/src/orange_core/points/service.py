@@ -39,6 +39,7 @@ from orange_core.points.events import PointsState, simulate
 from orange_core.points.evidence import evidence_outcome
 from orange_core.points.model import (
     EDITABLE_FIELDS,
+    EDITED_AFTER_VERIFICATION,
     PATCHABLE_FIELDS,
     CardConclusion,
     DimensionScore,
@@ -47,13 +48,20 @@ from orange_core.points.model import (
     PointFlag,
     PointSummary,
     Provenance,
+    ReasoningCheck,
     ReasoningReview,
     ReferencePdf,
     ResearchPoint,
     Resources,
     UserInputs,
     ValidationPlan,
+    check_outdated,
+    earlier_review_rule,
+    edit_undone,
+    open_fixes,
     revision_pending,
+    revision_unchecked,
+    verdict_outdated,
 )
 from orange_core.points.scoring import (
     RUBRIC_VERSION,
@@ -99,6 +107,7 @@ __all__ = [
     "EvidenceRunsRefused",
     "EvidenceSplitAmbiguous",
     "FieldNotEditable",
+    "FixRefused",
     "InvalidFlag",
     "InvalidScore",
     "NegativeMemoryItem",
@@ -185,6 +194,12 @@ class UpgradeExperimentMissing(ValidationFailed):
     code = "point.upgrade_experiment_missing"
 
 
+class FixRefused(ConflictError):
+    """Only to-do items from the current check can be marked done or reopened."""
+
+    code = "point.fix_refused"
+
+
 class ScoreReviewRefused(ConflictError):
     """:meth:`PointService.review_score` refused. ``details["reason"]``: ``not_scored`` (the dimension
     has no score), ``legacy_scores`` (scored under an older rubric: re-score first) or ``not_flagged``
@@ -217,8 +232,8 @@ _REVISABLE_STATUSES = frozenset({PointStatus.REJECTED, PointStatus.INCONCLUSIVE,
 def revise_refusal_reason(point: ResearchPoint, *, allow_queued: bool = False) -> str | None:
     """Why ``point`` cannot be revised on demand (``None`` = eligible).
 
-    Eligible: agent-origin point in ``rejected``, ``inconclusive`` or ``below_bar`` (or already
-    ``queued`` when ``allow_queued`` is True) with at least one failed stored reasoning review, no
+    Eligible: agent-origin point in ``rejected``, ``inconclusive`` or ``below_bar`` with a failed review or
+    open fix, or ``verified`` with an open fix (also ``queued`` when ``allow_queued`` is True), no
     failed hard gate (novelty refuted, N < 2, F < 2, ethics block) and no valid recorded experiment
     evidence. A queued point whose revision is already pending verification (e.g. budget pause between
     revision and the second pass) is allowed when ``allow_queued`` is True so the job resumes verifying
@@ -228,7 +243,8 @@ def revise_refusal_reason(point: ResearchPoint, *, allow_queued: bool = False) -
     if allow_queued and point.status is PointStatus.QUEUED and revision_pending(point):
         return None
     allowed = _REVISABLE_STATUSES | ({PointStatus.QUEUED} if allow_queued else frozenset())
-    if point.status not in allowed:
+    fixes = open_fixes(point.reasoning_check)
+    if point.status not in allowed and not (point.status is PointStatus.VERIFIED and fixes):
         return "wrong_status"
     n = point.score_value(Dimension.N)
     f = point.score_value(Dimension.F)
@@ -243,7 +259,7 @@ def revise_refusal_reason(point: ResearchPoint, *, allow_queued: bool = False) -
     ev_rec = point.experiment_evidence
     if (ev_rec is not None and ev_rec.valid) or (point.evidence_type is EvidenceType.EXPERIMENT and e == 0):
         return "experiment_evidence"
-    if not any(not r.passed for r in point.reasoning_reviews):
+    if not fixes and not any(not r.passed for r in point.reasoning_reviews):
         return "no_failed_review"
     return None
 
@@ -541,8 +557,11 @@ class PointService:
             needs_input=point.flags.needs_input,
             paused=point.flags.paused,
             failed=point.flags.failed,
+            open_fixes=len(open_fixes(point.reasoning_check)) if point.reasoning_check else None,
+            earlier_review_rule=earlier_review_rule(point),
             stale=point.flags.stale,
             revision_pending=revision_pending(point),
+            check_outdated=check_outdated(point),
             negative_memory=point.negative_memory,
             revision=point.revision,
             created_at=point.created_at,
@@ -671,6 +690,11 @@ class PointService:
         for n, event in enumerate(events):
             event.idem = idem if n == 0 else f"{idem}:{n}"
 
+    def _after(self, events: Iterable[NewEvent]) -> PointsState:
+        """The state after ``events``, numbered as the log will number them: whether a revision was
+        checked is told from the order of the numbers."""
+        return simulate(self._state, events, ts=utcnow(), first_seq=self.ws.events.last_seq + 1)
+
     def _commit(self, events: builtins.list[NewEvent], idem: str | None = None) -> builtins.list[Event]:
         """Attach idempotency keys and the post-change card conclusions, then commit (one batch)."""
         if not events:
@@ -681,7 +705,7 @@ class PointService:
         for event in events:
             if event.type.startswith("point.") and event.subject and event.subject not in purged:
                 last[event.subject] = event
-        after = simulate(self._state, events, ts=utcnow())
+        after = self._after(events)
         for pid, event in last.items():
             point = after.get(pid)
             if point is None:
@@ -1013,9 +1037,10 @@ class PointService:
                 archived_from=point.archived_from,
                 needs_input=point.flags.needs_input,
                 paused=point.flags.paused,
-                stale=point.flags.stale,
+                stale=verdict_outdated(point),
                 revise=revise,
                 revision_pending=revision_pending(point),
+                revision_unchecked=revision_unchecked(point),
                 queued_from=queued_from,
                 direction_confirmed=direction_confirmed,
                 primary_venue=primary_venue,
@@ -1077,8 +1102,8 @@ class PointService:
         revise: bool = False,
     ) -> ResearchPoint:
         """The "verify" button: ``enqueue`` (candidate), ``request_verify`` (unverified), ``retry``
-        (inconclusive) or ``recheck`` (verified / below_bar / rejected, only while flagged ``stale``,
-        or with ``revise=True`` for an eligible rejected / below_bar point). A point already queued /
+        (inconclusive) or ``recheck`` (verified / below_bar / rejected, when stale or under the earlier rule,
+        or with ``revise=True`` for an eligible concluded point). A point already queued /
         verifying is returned unchanged."""
         point = self._require(pid)
         if revise:
@@ -1103,6 +1128,7 @@ class PointService:
         rigor: Mapping[RigorItem | str, bool | None] | None = None,
         verdicts: Sequence[VenueVerdict | Mapping[str, Any]] | None = None,
         reasoning_reviews: Sequence[ReasoningReview | Mapping[str, Any]] | None = None,
+        reasoning_check: ReasoningCheck | Mapping[str, Any] | None = None,
         refuted_by: WorkRef | Mapping[str, Any] | None = None,
         ethics_block: str | None = None,
         upgrade_experiment: str | None = None,
@@ -1115,7 +1141,7 @@ class PointService:
         """Record the verification results and move ``verifying`` → ``outcome`` in one batch.
 
         Optional results recorded first: ``scores`` (typically E) + ``rigor``, ``verdicts``,
-        ``reasoning_reviews``, ``refuted_by``, ``ethics_block``, ``upgrade_experiment`` (stored in
+        ``reasoning_reviews`` with their ``reasoning_check``, ``refuted_by``, ``ethics_block``, ``upgrade_experiment`` (stored in
         ``validation.upgrade_experiment``). ``verified`` with evidence type ``reasoning`` (given here or
         already on the point) requires an upgrade experiment, given here or already in the plan
         (:class:`UpgradeExperimentMissing`). An agent-generated point that ends ``below_bar`` is
@@ -1150,6 +1176,8 @@ class PointService:
             patch: dict[str, Any] = {}
             if reasoning_reviews is not None:
                 patch["reasoning_reviews"] = reasoning_reviews
+                if reasoning_check is not None or point.reasoning_check is not None:
+                    patch["reasoning_check"] = reasoning_check
             if refuted_by is not None:
                 patch["refuted_by"] = refuted_by
             if ethics_block is not None:
@@ -1354,7 +1382,8 @@ class PointService:
         current revision and :class:`FieldNotEditable` for other fields. Editing the problem,
         hypothesis, method or validation plan of a point that is being verified or already has a
         verification result — also while it is archived — flags it ``stale`` (reason
-        ``edited_after_verification``).
+        ``edited_after_verification``), unless the card still has the text its reasoning check judged.
+        Going back to that text takes the reason away again.
         """
         actor = actor or Actor.user()
         with self.ws.transaction():
@@ -1371,8 +1400,10 @@ class PointService:
                     point.status, Action.RESTORE, archived_from=point.archived_from, origin=point.origin
                 ).status
             at_stake = effective not in _NO_VERIFICATION_AT_STAKE
-            if at_stake and set(clean) & _SUBSTANTIVE_FIELDS:
-                if "edited_after_verification" not in point.flags.stale_reasons:
+            # still, or again, the text that was judged; a running verification judges another one
+            as_judged = effective is not PointStatus.VERIFYING and edit_undone(self._after(events).points[pid])
+            if at_stake and set(clean) & _SUBSTANTIVE_FIELDS and not as_judged:
+                if EDITED_AFTER_VERIFICATION not in point.flags.stale_reasons:
                     events.append(
                         self._event(
                             ev.FLAGGED,
@@ -1381,7 +1412,7 @@ class PointService:
                             {
                                 "flag": PointFlag.STALE.value,
                                 "value": True,
-                                "reason": "edited_after_verification",
+                                "reason": EDITED_AFTER_VERIFICATION,
                             },
                         )
                     )
@@ -1621,6 +1652,43 @@ class PointService:
             self._commit(events)
         return [str(e.subject) for e in events]
 
+    def mark_fix(
+        self,
+        pid: str,
+        defect_id: str,
+        done: bool,
+        *,
+        expected_revision: int | None = None,
+        actor: Actor | None = None,
+        idem: str | None = None,
+    ) -> ResearchPoint:
+        """Tick or reopen one fix without changing the verification outcome. Refused while a
+        verification is waiting or running: it was started from the present list and replaces it."""
+        with self.ws.transaction():
+            if self._replayed(idem) is not None:
+                return self.get(pid)
+            point = self._require(pid)
+            self._check_revision(point, expected_revision)
+            check = point.reasoning_check
+            item = next((d for d in check.defects if d.id == defect_id), None) if check else None
+            busy = check is not None and point.status in (PointStatus.QUEUED, PointStatus.VERIFYING)
+            if busy or item is None or item.state != "todo":
+                reason = (
+                    "busy" if busy
+                    else "no_check" if check is None
+                    else "no_such_item" if item is None
+                    else "not_a_fix"
+                )
+                raise FixRefused(
+                    f"cannot mark {defect_id} on {pid} ({reason})",
+                    details={"point_id": pid, "defect_id": defect_id, "reason": reason},
+                )
+            if item.done == done:
+                return point
+            data = {"defect_id": defect_id, "done": done}
+            self._commit([self._event(ev.FIX_MARKED, pid, actor or Actor.user(), data)], idem)
+        return self.get(pid)
+
     def review_score(
         self,
         pid: str,
@@ -1739,7 +1807,7 @@ class PointService:
             exclude={"recorded_by", "recorded_at", "recorded_seq", "void_runs", "card_changed"},
         )
         events = [self._event(ev.EVIDENCE_RECORDED, pid, actor, {"evidence": data})]
-        point_after = simulate(self._state, events, ts=utcnow()).get(pid)
+        point_after = self._after(events).get(pid)
         new_status = evidence_outcome(point_after, point.experiment_evidence)
         if new_status != point.status:
             events.append(
@@ -1750,7 +1818,7 @@ class PointService:
                     self._transition_data(point, Action.APPLY_EVIDENCE, new_status, "experiment_evidence"),
                 )
             )
-        final_point = simulate(self._state, events, ts=utcnow()).get(pid)
+        final_point = self._after(events).get(pid)
         return events, evidence, point.status, new_status, final_point
 
     def preview_evidence(self, pid: str, request: EvidenceRequest) -> EvidencePreview:

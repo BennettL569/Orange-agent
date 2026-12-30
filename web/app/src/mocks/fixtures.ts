@@ -20,6 +20,7 @@ import type {
   Question,
   RankList,
   ReasoningReview,
+  ReviewDefect,
   ResearchPoint,
   RollbackChangedFile,
   RunSummary,
@@ -99,7 +100,7 @@ const DEEPONET = {
 };
 
 export type MockPoint = ResearchPoint & {
-  /** Stored reasoning reviews (server-side; drives `can_revise` and `--revise` checks in the mock). */
+  /** Stored old-rule answers and new-rule arguments (drives `can_revise` and the review section). */
   reasoning_reviews?: ReasoningReview[];
   refuted_by?: { key: string; title: string; verified: boolean } | null;
   ethics_block?: string | null;
@@ -137,6 +138,23 @@ function point(p: Partial<MockPoint> & Pick<ResearchPoint, 'id' | 'title' | 'sta
     updated_at: '2026-11-26T10:00:00Z',
     revision: 1,
     ...p,
+  };
+}
+
+function reviewDefect(d: Partial<ReviewDefect> & Pick<ReviewDefect, 'id' | 'statement'>): ReviewDefect {
+  return {
+    severity: 'fixable',
+    kind: 'other',
+    proof: '',
+    work_key: '',
+    quote: '',
+    repair: '',
+    raised_by: ['claude'],
+    note: '',
+    check: null,
+    state: 'todo',
+    done: false,
+    ...d,
   };
 }
 
@@ -289,6 +307,20 @@ export const points: MockPoint[] = [
     created_at: '2026-11-25T21:14:00Z',
     updated_at: '2026-11-26T08:02:00Z',
     revision: 5,
+    reasoning_reviews: [
+      {
+        model: 'anthropic:claude-sonnet-4-5-20250929',
+        family: 'claude',
+        passed: true,
+        rationale: 'The Paris-law residual gives the surrogate a concrete mechanism that can offset sparse strain observations.',
+      },
+      {
+        model: 'deepseek:deepseek-v3.2',
+        family: 'deepseek',
+        passed: true,
+        rationale: 'The proposed comparison is bounded to a measurable sensor-sparsity regime and a standard FNO baseline.',
+      },
+    ],
     assumptions: [
       {
         id: 'A0001',
@@ -1248,3 +1280,173 @@ export const permissionTools: PermissionToolRow[] = [
   { name: 'start_exploration', group: 'jobs', action: 'run', side_effects: true, requires_approval: true, resource: 'explore', decision: 'ask', decisions: { default: 'ask', accept_edits: 'ask', read_only: 'deny', bypass: 'allow' } },
   { name: 'budget_summary', group: 'budget', action: 'read', side_effects: false, requires_approval: false, resource: '*', decision: 'allow', decisions: { default: 'allow', accept_edits: 'allow', read_only: 'allow', bypass: 'allow' } },
 ];
+
+
+points.push(
+  point({
+    id: 'P0011',
+    origin: 'agent',
+    title: 'Sensor-dropout robust operator learning for fatigue crack growth',
+    status: 'verified',
+    evidence_type: 'reasoning',
+    composite: 68,
+    cost_usd: 1.46,
+    hypothesis: 'A sensor-dropout curriculum preserves the accuracy gain of a physics-constrained FNO when only four strain gauges remain.',
+    revision: 3,
+    reasoning_reviews: [
+      {
+        model: 'anthropic:claude-sonnet-4-5-20250929',
+        family: 'claude',
+        passed: true,
+        rationale: 'The comparison isolates sensor dropout from the physics residual and keeps the baseline architecture fixed.',
+      },
+      {
+        model: 'deepseek:deepseek-v3.2',
+        family: 'deepseek',
+        passed: true,
+        rationale: 'The failure modes are actionable without changing the central hypothesis.',
+      },
+    ],
+    reasoning_check: {
+      rule: 'defects-1',
+      outcome: 'passed',
+      defects: [
+        reviewDefect({
+          id: 'D1',
+          severity: 'fatal',
+          kind: 'premise_contradicted',
+          statement: 'Four collinear gauges cannot identify the crack-length field claimed by the hypothesis.',
+          proof: 'With all four gauges on one straight line, two mirrored crack paths produce the same strain readings but different lengths.',
+          repair: 'Report the result only for the gauge layouts used in the evaluation.',
+          raised_by: ['claude'],
+          check: {
+            model: 'deepseek:deepseek-v3.2',
+            family: 'deepseek',
+            verdict: 'does_not_hold',
+            reasoning: 'The mirrored paths do not share every residual term in the stated observation model, so the derivation does not establish identical readings.',
+            repair: '',
+          },
+        }),
+        reviewDefect({
+          id: 'D2',
+          kind: 'control',
+          statement: 'The dropout ablation does not separate curriculum effects from random sensor selection.',
+          repair: 'Repeat the same held-out layouts with and without the dropout curriculum over three seeds.',
+          raised_by: ['deepseek'],
+        }),
+        reviewDefect({
+          id: 'D3',
+          kind: 'wording',
+          statement: 'The claimed gain does not say whether it is relative to the mean of the three seeds.',
+          note: 'no_repair',
+          raised_by: ['claude', 'deepseek'],
+          done: true,
+        }),
+      ],
+      counterexamples: [
+        {
+          family: 'claude',
+          case: 'A crack passes directly between two gauges while the measured strain stays below the noise floor.',
+          effect: 'narrows',
+        },
+      ],
+    },
+  }),
+  point({
+    id: 'P0012',
+    origin: 'agent',
+    title: 'Fourier operator surrogate for the standard elasticity benchmark',
+    status: 'rejected',
+    evidence_type: 'reasoning',
+    composite: 31,
+    cost_usd: 1.04,
+    hypothesis: 'The standard FNO architecture solves the existing 2D linear-elasticity benchmark without modification.',
+    reasoning_reviews: [
+      {
+        model: 'anthropic:claude-sonnet-4-5-20250929',
+        family: 'claude',
+        passed: false,
+        rationale: 'The named prior work already reports this exact operator and benchmark pairing.',
+      },
+      {
+        model: 'deepseek:deepseek-v3.2',
+        family: 'deepseek',
+        passed: false,
+        rationale: 'The contribution is indistinguishable from the cited result.',
+      },
+    ],
+    reasoning_check: {
+      rule: 'defects-1',
+      outcome: 'failed',
+      defects: [
+        reviewDefect({
+          id: 'D1',
+          severity: 'fatal',
+          kind: 'already_done',
+          statement: 'The proposed contribution is already reported by the Fourier Neural Operator work.',
+          proof: 'The cited work introduces the same FNO surrogate and evaluates it on the same 2D elasticity problem named in the card.',
+          work_key: 'arxiv:2010.08895',
+          quote: 'We propose the Fourier neural operator and show its effectiveness on a two-dimensional linear elasticity problem.',
+          raised_by: ['claude', 'deepseek'],
+          note: 'raised_by_two',
+          check: {
+            model: 'qwen:qwen3-max-2025-09-23',
+            family: 'qwen',
+            verdict: 'holds',
+            reasoning: 'The quotation and the benchmark description match the contribution without leaving a distinct research delta.',
+            repair: '',
+          },
+          state: 'fatal',
+        }),
+      ],
+      counterexamples: [],
+    },
+  }),
+  point({
+    id: 'P0013',
+    origin: 'agent',
+    title: 'Adaptive resolution scheduling for nonlinear fracture operators',
+    status: 'inconclusive',
+    evidence_type: 'reasoning',
+    composite: 44,
+    cost_usd: 1.19,
+    hypothesis: 'Adaptive mesh scheduling lowers nonlinear fracture simulation cost while preserving the accuracy of a fixed fine mesh.',
+    reasoning_reviews: [
+      {
+        model: 'anthropic:claude-sonnet-4-5-20250929',
+        family: 'claude',
+        passed: false,
+        rationale: 'The comparison may be unable to distinguish scheduler gains from a changed physical solution.',
+      },
+      {
+        model: 'deepseek:deepseek-v3.2',
+        family: 'deepseek',
+        passed: false,
+        rationale: 'The available derivation does not settle whether the scheduled mesh solves the same equations.',
+      },
+    ],
+    reasoning_check: {
+      rule: 'defects-1',
+      outcome: 'undecided',
+      defects: [
+        reviewDefect({
+          id: 'D1',
+          severity: 'fatal',
+          kind: 'test_cannot_tell',
+          statement: 'The planned comparison cannot distinguish a faster solver from a solver that changes the physical problem.',
+          proof: 'Both an accurate fixed-mesh solution and an arbitrarily coarse solution can be cheaper than the baseline, so cost alone gives the same outcome under either hypothesis.',
+          raised_by: ['claude'],
+          check: {
+            model: 'deepseek:deepseek-v3.2',
+            family: 'deepseek',
+            verdict: 'cannot_tell',
+            reasoning: 'The card does not include the proposed residual comparison, so the available text is insufficient to settle this claim.',
+            repair: '',
+          },
+          state: 'undecided',
+        }),
+      ],
+      counterexamples: [],
+    },
+  }),
+);

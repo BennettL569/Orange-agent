@@ -448,7 +448,7 @@ class Drill:
         if spec.key == "H":
             return (
                 job == jobs.get("explore")
-                and prompt in ("judge.reasoning_verify", "novelty_critic.screen")
+                and prompt in ("judge.reasoning_review", "novelty_critic.screen")
                 and (rnd is not None and rnd.group(1) in ("2", "3") and ":v" in idem)
             )
         return True  # literature requests carry no job id: the stage decides

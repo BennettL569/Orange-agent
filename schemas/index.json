@@ -393,6 +393,13 @@
       "event_type": "point.evidence_recorded"
     },
     {
+      "path": "events/point.fix_marked.schema.json",
+      "title": "Orange event point.fix_marked",
+      "model": "orange_core.points.event_payloads.PointFixMarkedData",
+      "version": "envelope v1",
+      "event_type": "point.fix_marked"
+    },
+    {
       "path": "events/point.flagged.schema.json",
       "title": "Orange event point.flagged",
       "model": "orange_core.points.event_payloads.PointFlaggedData",

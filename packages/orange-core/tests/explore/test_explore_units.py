@@ -46,6 +46,8 @@ PROMPTS = (
     "judge.score_v2",
     "judge.score_v3",
     "judge.reasoning_verify",
+    "judge.reasoning_review",
+    "judge.defect_check",
 )
 
 # --------------------------------------------------------------------------------------------
@@ -199,6 +201,7 @@ def test_prompts_load_and_forbid_invented_citations() -> None:
         "explorer.revise_card",
         "novelty_critic.screen",
         "judge.reasoning_verify",
+        "judge.reasoning_review",
         "judge.score_v1",
         "judge.score_v2",
         "judge.score_v3",

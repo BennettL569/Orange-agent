@@ -405,6 +405,7 @@ _DETAIL_CODES = frozenset({"validation_failed", "config.invalid", "config.parse_
 #: Error codes whose ``details.reason`` is a stable code, worded by ``<prefix>.<reason>``.
 _REASON_TEXTS: dict[str, str] = {
     "point.evidence_refused": "points.status",
+    "point.fix_refused": "points.fix_error",
     "point.invalid_transition": "points.transition_error",
     "point.revise_refused": "points.revise_error",
     "point.score_review_refused": "points.score_review_error",

@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from orange_core.events import Actor
+from orange_core.points import card_digest
 from orange_core.points.views import views_dir
 
 PANEL = (("openai:gpt-5", "openai"), ("anthropic:claude", "anthropic"), ("deepseek:v3", "deepseek"))
@@ -422,8 +423,16 @@ def _rejected_agent_point(ow: Any, *, reviews: list[dict[str, Any]] | None = Non
 def test_point_verify_revise_action_refusals_and_revisions_in_response(
     api: Any, manual: str, ow: Any, err: Any
 ) -> None:
-    # Eligible rejected agent point (not stale): verify without revise fails not_stale, with revise=True re-queues!
+    # An earlier verdict can be checked again without editing the card.
+    legacy = _rejected_agent_point(ow)
+    old = api.get(f"/api/workspaces/{manual}/points/{legacy}").json()
+    assert _act(api, manual, old, "verify").json()["status"] == "queued"
+
+    # A current rejection still needs a stale flag or an explicit revision.
     pid = _rejected_agent_point(ow)
+    ow.points.update_fields(pid, {"reasoning_check": {
+        "rule": "defects-1", "outcome": "failed", "card_digest": card_digest(ow.points.get(pid)),
+    }})
     point = api.get(f"/api/workspaces/{manual}/points/{pid}").json()
     assert point["status"] == "rejected" and point["revisions"] == []
     e = err(_act(api, manual, point, "verify"), 409, "point.invalid_transition")
@@ -508,6 +517,72 @@ def _agent_point_with_outcome(
         archive_below_bar=archive_below_bar,
     )
     return pid
+
+
+def test_fixes_detail_list_and_revise(api: Any, manual: str, ow: Any, err: Any) -> None:
+    base = f"/api/workspaces/{manual}/points"
+    reviews = [{"model": f"{f}:1", "family": f, "passed": True} for f in ("a", "b")]
+    pid = _agent_point_with_outcome(ow, "verified", reviews=reviews)
+    url = f"{base}/{pid}"
+
+    def fields(count: int | None, earlier: bool) -> dict[str, Any]:
+        point = api.get(url).json()
+        row = next(r for r in api.get(base).json()["items"] if r["id"] == pid)
+        for data in (point, row):
+            assert data["open_fixes"] == count and data["earlier_review_rule"] is earlier
+        return point
+
+    old = fields(None, True)
+    assert old["reasoning_check"] is None and old["reasoning_reviews"][0]["passed"]
+    item = f"{url}/fixes/D1"
+    e = err(api.post(item, {"done": True}), 409, "point.fix_refused")
+    assert e["details"]["reason"] == "no_check"
+    defect = dict(id="D1", severity="fixable", kind="control", statement="Add a control", raised_by=["a"], state="todo")
+    check = {"rule": "defects-1", "outcome": "passed", "defects": [defect],
+             "card_digest": card_digest(ow.points.get(pid))}
+    ow.points.update_fields(pid, {"reasoning_check": check})
+    before = fields(1, False)
+    assert before["can_revise"] is True
+    revision = before["revision"]
+    err(api.post(item, {}), 422, "validation_failed")
+    err(api.post(item, {"done": "false"}), 422, "validation_failed")
+    ow.workspace.read_only = True
+    try:
+        assert api.post(item, {"done": True}).status_code == 423
+    finally:
+        ow.workspace.read_only = False
+    assert fields(1, False) == before
+
+    after = api.post(item, {"done": True, "revision": revision}).json()
+    assert after == fields(0, False)
+    assert after["revision"] == revision + 1 and after["can_revise"] is False
+    assert after["reasoning_check"]["defects"][0]["done"] is True
+    for key in ("status", "history", "scores", "composite", "conclusion", "reasoning_reviews", "flags"):
+        assert after[key] == before[key]
+    assert after["reasoning_check"]["outcome"] == "passed"
+    err(api.post(item, {"done": False, "revision": revision}), 409, "conflict")
+    err(_act(api, manual, after, "verify", revise=True), 409, "point.revise_refused")
+    assert fields(0, False) == after
+
+    reopened = api.post(item, {"done": False}).json()
+    assert reopened == fields(1, False)
+    assert reopened["reasoning_check"] == before["reasoning_check"] and reopened["can_revise"]
+    assert _act(api, manual, reopened, "verify", revise=True).json()["status"] == "queued"
+
+
+@pytest.mark.parametrize("disposition", ["fatal", "undecided"])
+def test_only_todo_defects_can_be_marked(api: Any, manual: str, ow: Any, err: Any, disposition: str) -> None:
+    fatal = disposition == "fatal"
+    pid = _agent_point_with_outcome(ow, "rejected" if fatal else "inconclusive")
+    defect = dict(id="D1", severity="fatal", kind="already_done", statement="Prior work", raised_by=["a"], state=disposition)
+    check = {"rule": "defects-1", "outcome": "failed" if fatal else "undecided", "defects": [defect]}
+    ow.points.update_fields(pid, {"reasoning_check": check})
+    url = f"/api/workspaces/{manual}/points/{pid}"
+    before = api.get(url).json()
+    for item, reason in (("D1", "not_a_fix"), ("D2", "no_such_item")):
+        error = err(api.post(f"{url}/fixes/{item}", {"done": True}), 409, "point.fix_refused")
+        assert error["details"]["reason"] == reason
+    assert api.get(url).json() == before
 
 
 def test_point_detail_can_revise_eligibility(api: Any, manual: str, ow: Any) -> None:

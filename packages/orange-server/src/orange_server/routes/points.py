@@ -3,8 +3,8 @@
 * ``GET …/points?status=&origin=&archived=&sort=`` → ``{items: [PointSummary + needs_human_review]}``
 * ``GET …/points/{pid}`` → the core ``ResearchPoint`` plus computed ``composite``, ``composites``,
   ``primary_target``, ``legacy_scores``, ``passes_gates``, ``needs_human_review``, ``revision_pending``,
-  ``highest_target``,
-  ``can_revise``
+  ``check_outdated`` (the last check judged another text), ``highest_target``, ``can_revise``, ``open_fixes``
+  (null without a check), ``earlier_review_rule``
 * ``POST …/points`` ``{idea, title?, hypothesis?, method?, dataset?, datasets?, papers?, pdfs?, venue?, draft?}``
   → 201 point (+ ``draft_job``). ``papers``: DOIs, arXiv ids, OpenAlex / DBLP keys or titles; ``pdfs``: at most 5,
   each one of ``{name, content_base64}`` (≤ 10 MiB), ``{path}`` (an absolute local path, ≤ 50 MiB) or
@@ -25,11 +25,12 @@
   ``point.invalid_transition``. ``verify`` of a draft is refused (``details.reason = not_confirmed``).
 * ``PATCH …/points/{pid}`` ``{revision, patch: {...}}`` (or the fields flat next to ``revision``)
 * ``POST …/points/{pid}/{verify|select|archive|restore|pin|unpin|pause|resume}``
-  ``{revision?, reason?, direction_confirmed?, primary_venue?, negative_memory?}``. A stale
+  ``{revision?, reason?, direction_confirmed?, primary_venue?, negative_memory?, revise?}``. A stale
   ``revision`` is 409 ``conflict``; refusals are 409 ``point.invalid_transition`` with
   ``details.reason``. ``verify`` is ``enqueue`` (candidate) / ``request_verify`` (unverified) /
-  ``retry`` (inconclusive) / ``recheck`` (verified, below_bar, rejected - only while flagged
-  ``stale`` or with ``revision_pending``, else ``details.reason = not_stale``); a point already queued or verifying is returned
+  ``retry`` (inconclusive) / ``recheck`` (verified, below_bar, rejected - requires ``stale``,
+  ``earlier_review_rule``, ``check_outdated``, ``revision_pending`` or an eligible ``revise`` request, else
+  ``details.reason = not_stale``); a point already queued or verifying is returned
   unchanged. The action only queues the point: ``POST …/points:verify`` starts a verification job.
   ``select`` also answers ``fine_assessment: {target, planned, reason}`` (plan D11a option C): ``planned``
   → the job host starts an ``assess`` job against the primary venue's profile in the background; else
@@ -49,6 +50,9 @@
   a score the judges disagreed on (``needs_human_review``): keeps the mean, or sets ``value`` (0–5);
   the note is required. Refusals: 409 ``point.score_review_refused`` (``details.reason`` =
   ``not_scored`` / ``legacy_scores`` / ``not_flagged``).
+* ``POST …/points/{pid}/fixes/{defect_id}`` ``{done: bool, revision?}`` → point detail. Tick or reopen a
+  to-do item. Stale revision → 409 ``conflict``; refused → 409 ``point.fix_refused`` (``details.reason``
+  = ``no_check`` / ``no_such_item`` / ``not_a_fix`` / ``busy``: queued or being verified).
 * ``POST …/points/{pid}/evidence`` ``{metric, split?, better, method, baseline, ablation?, rigor?,
   rigor_notes?, revision?, dry_run?}`` — record experiment evidence from imported runs (design §8.1).
   ``dry_run``: 200 ``{dry_run, evidence, passes, status: {from, to}, conclusion, assessment}``, writes
@@ -184,8 +188,13 @@ class PointActionRequest(BaseModel):
     confirm: bool = Field(default=False, description="purge: must be true (deleting cannot be undone)")
     revise: bool = Field(
         default=False,
-        description="verify: re-queue an eligible rejected / inconclusive / below_bar point for revision",
+        description="verify: re-queue an eligible point for revision, including verified points with open fixes",
     )
+
+
+class MarkFixRequest(BaseModel):
+    done: bool = Field(strict=True)
+    revision: int | None = Field(default=None, ge=0, description="Revision the client last saw (stale → 409)")
 
 
 class ScoreReviewRequest(BaseModel):
@@ -229,7 +238,7 @@ def _has_active_verify_job(ow: OpenWorkspace, pid: str) -> bool:
 
 
 def _can_revise(ow: OpenWorkspace, point: ResearchPoint) -> bool:
-    """Whether the point may be revised from its stored failed reasoning reviews right now.
+    """Whether the point may be revised from its stored objections right now.
 
     Not while its latest revision still waits for a verification: a job would score that card without
     revising it again, which is what Verify offers."""
@@ -252,7 +261,10 @@ def point_detail(ow: OpenWorkspace, point: ResearchPoint) -> dict[str, Any]:
     data["passes_gates"] = passes_ranking_gates(point)
     data["needs_human_review"] = _needs_review(point)
     data["can_revise"] = _can_revise(ow, point)
+    data["open_fixes"] = summary.open_fixes
+    data["earlier_review_rule"] = summary.earlier_review_rule
     data["revision_pending"] = revision_pending(point)
+    data["check_outdated"] = summary.check_outdated
     data["highest_target"] = (
         {"target_id": summary.best_target, "level": summary.best_level.value if summary.best_level else None}
         if summary.best_target
@@ -553,6 +565,15 @@ def _verify(ow: OpenWorkspace, pid: str, body: PointActionRequest, actor: Any) -
         )
         assert result is not None
         return result
+
+
+@router.post("/workspaces/{ws}/points/{pid}/fixes/{defect_id}")
+def mark_fix(
+    ow: WorkspaceDep, actor: ActorDep, pid: str, defect_id: str, body: Annotated[MarkFixRequest, Body()]
+) -> dict[str, Any]:
+    """Tick or reopen a reasoning check item without changing the verdict."""
+    point = ow.points.mark_fix(pid, defect_id, body.done, expected_revision=body.revision, actor=actor)
+    return point_detail(ow, point)
 
 
 @router.post("/workspaces/{ws}/points/{pid}/scores/{dimension}/review")

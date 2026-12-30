@@ -20,15 +20,19 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Literal
 
 from orange_core.errors import ValidationFailed
 from orange_core.points.model import (
+    REVERIFIABLE,
     CardConclusion,
     DimensionScore,
     ExperimentEvidence,
     JudgeScore,
+    ReasoningCheck,
     ReasoningReview,
     ResearchPoint,
+    check_outdated,
 )
 from orange_core.points.states import PointStatus
 from orange_core.shared_types import (
@@ -64,6 +68,7 @@ __all__ = [
     "passes_ranking_gates",
     "pre_gate_failures",
     "ranking_scores",
+    "reasoning_outcome",
     "reasoning_refuted",
     "reasoning_verified",
     "validate_panel",
@@ -352,14 +357,25 @@ def _two_or_more_families(reviews: Sequence[ReasoningReview]) -> bool:
     return len({r.family.strip().lower() for r in reviews if r.family.strip()}) >= 2
 
 
-def reasoning_verified(reviews: Sequence[ReasoningReview]) -> bool:
-    """At least 2 model families reviewed independently and every review passed."""
-    return _two_or_more_families(reviews) and all(r.passed for r in reviews)
+def reasoning_outcome(
+    reviews: Sequence[ReasoningReview], check: ReasoningCheck | None = None
+) -> Literal["insufficient", "passed", "failed", "undecided", "split"]:
+    """Use the recorded check when present, preserving unanimity for earlier reviews."""
+    if check is not None:
+        return check.outcome
+    if not _two_or_more_families(reviews):
+        return "insufficient"
+    if all(r.passed for r in reviews):
+        return "passed"
+    return "split" if any(r.passed for r in reviews) else "failed"
 
 
-def reasoning_refuted(reviews: Sequence[ReasoningReview]) -> bool:
-    """At least 2 model families reviewed independently and every review failed."""
-    return _two_or_more_families(reviews) and not any(r.passed for r in reviews)
+def reasoning_verified(reviews: Sequence[ReasoningReview], check: ReasoningCheck | None = None) -> bool:
+    return reasoning_outcome(reviews, check) == "passed"
+
+
+def reasoning_refuted(reviews: Sequence[ReasoningReview], check: ReasoningCheck | None = None) -> bool:
+    return reasoning_outcome(reviews, check) == "failed"
 
 
 def meets_save_rule(
@@ -384,6 +400,7 @@ def classify_verification(
     evidence_type: EvidenceType | str | None,
     meets_save_rule: bool,
     rigor: Mapping[RigorItem, bool | None] | None = None,
+    reasoning_check: ReasoningCheck | None = None,
     reasoning_reviews: Sequence[ReasoningReview] = (),
     refuted: bool = False,
     ethics_blocked: bool = False,
@@ -391,10 +408,9 @@ def classify_verification(
     """Outcome of a finished verification (plan §5.2 "conclusion states").
 
     * ``rejected`` — a hard gate failed: novelty refuted / N = 0 or N < 2, F < 2, ethics block,
-      the hypothesis refuted (E = 0, for every evidence kind), or every reasoning review (≥2 families)
-      failed;
+      the hypothesis refuted (E = 0, for every evidence kind), or reasoning verification failed;
     * ``inconclusive`` — E in (0, 3) (could not run / weak signal), E ≥ 3 but the R checklist did not
-      pass, reasoning reviews split or fewer than 2 families, missing evidence or N / F scores;
+      pass, reasoning undecided, reviews split or fewer than 2 families, missing evidence or N / F scores;
     * ``below_bar`` — every gate passed but no target meets the save rule (``meets_save_rule`` False);
     * ``verified`` — otherwise.
     """
@@ -405,11 +421,13 @@ def classify_verification(
 
     kind = EvidenceType(evidence_type) if evidence_type not in (None, "", "undecided") else None
     e = _value(scores.get(Dimension.E))
+    reasoning = reasoning_outcome(reasoning_reviews, reasoning_check)
+    failure_reason = "reasoning_fatal" if reasoning_check else "reasoning_refuted"
     if e == 0:
         # a refuted hypothesis rejects for every evidence kind (design §6)
         rejected.append("evidence_refuted")
-        if reasoning_refuted(reasoning_reviews):
-            rejected.append("reasoning_refuted")  # stands on its own when the evidence is voided
+        if reasoning == "failed":
+            rejected.append(failure_reason)  # stands on its own when the evidence is voided
     elif kind is EvidenceType.EXPERIMENT:
         if e is None:
             inconclusive.append("missing_evidence")
@@ -418,12 +436,10 @@ def classify_verification(
         elif not experiment_verified(scores, rigor or {}):
             inconclusive.append("rigor_failed")
     elif kind is EvidenceType.REASONING:
-        if not _two_or_more_families(reasoning_reviews):
-            inconclusive.append("reasoning_insufficient")
-        elif reasoning_refuted(reasoning_reviews):
-            rejected.append("reasoning_refuted")
-        elif not all(r.passed for r in reasoning_reviews):
-            inconclusive.append("reasoning_split")
+        if reasoning == "failed":
+            rejected.append(failure_reason)
+        elif reasoning != "passed":
+            inconclusive.append(f"reasoning_{reasoning}")
     else:
         inconclusive.append("missing_evidence")
 
@@ -433,7 +449,8 @@ def classify_verification(
         return Classification(PointStatus.INCONCLUSIVE, inconclusive)
     if not meets_save_rule:
         return Classification(PointStatus.BELOW_BAR, ["save_rule_failed"])
-    return Classification(PointStatus.VERIFIED, ["passed"])
+    reason = "reasoning_no_fatal" if reasoning_check and kind is EvidenceType.REASONING else "passed"
+    return Classification(PointStatus.VERIFIED, [reason])
 
 
 def classify_point(point: ResearchPoint, *, meets_save_rule: bool) -> Classification:
@@ -444,6 +461,7 @@ def classify_point(point: ResearchPoint, *, meets_save_rule: bool) -> Classifica
         meets_save_rule=meets_save_rule,
         rigor=point.rigor,
         reasoning_reviews=point.reasoning_reviews,
+        reasoning_check=point.reasoning_check,
         refuted=point.refuted_by is not None,
         ethics_blocked=bool(point.ethics_block),
     )
@@ -527,11 +545,14 @@ def build_conclusion(
     next step is ``restore`` — or ``none`` for negative memory and points not recommended — because
     nothing else can be done to an archived point. Rules, first match wins:
 
+    A card checked by reasoning whose text was changed since keeps value and reason but goes back to a
+    verification (``verify_again``) while its status allows one and no experiment evidence is recorded.
+
     1. novelty refuted (refuted_by or N = 0), ethics block, status ``rejected``, N < 2 or F < 2
        → not recommended (next: archive / rethink); within ``rejected``, a refuted experiment
        (E = 0, or valid recorded evidence with E = 0) gives ``evidence_refuted``. Invalid evidence
-       gives the reason of rule 3b unless every review from at least two model families failed, which
-       gives ``reasoning_refuted``;
+       gives the reason of rule 3b unless reasoning verification failed, which gives
+       ``reasoning_fatal`` (previous rule: ``reasoning_refuted``);
     2. status ``below_bar`` → not recommended (next: retarget);
     2b. valid recorded evidence with E = 0 → not recommended, ``experiment_refutes`` (next:
        review_evidence);
@@ -543,7 +564,7 @@ def build_conclusion(
        (next: strengthen_experiment); valid with E ≥ 3 but the rigor checklist not all true →
        ``rigor_incomplete`` (next: complete_rigor);
     4. status ``inconclusive`` → doable with gaps (next: retry, or switch to reasoning verification;
-       after a reasoning verification: retry or archive);
+       for an unsettled claim: settle_defect, otherwise retry or archive);
     5. with venue verdicts: the best target ``meets`` → recommend if the composite ≥ 60 and no
        dimension needs human review (else doable with gaps); best ``borderline`` → doable with gaps
        (next: close the first gap for that target); otherwise not recommended (next: retarget).
@@ -557,6 +578,13 @@ def build_conclusion(
     if point.status is PointStatus.ARCHIVED:
         step = "none" if point.negative_memory or result.value is Conclusion.NOT_RECOMMENDED else "restore"
         result = result.model_copy(update={"next_step_key": f"points.next_step.{step}"})
+    elif (
+        point.status in REVERIFIABLE
+        and point.evidence_type is EvidenceType.REASONING
+        and point.experiment_evidence is None
+        and check_outdated(point)
+    ):
+        result = result.model_copy(update={"next_step_key": "points.next_step.verify_again"})
     return result
 
 
@@ -599,9 +627,12 @@ def _judge(
             ev is not None and ev.valid and ev.e_score == 0
         ):
             return _conclusion(not_rec, "evidence_refuted", "archive", {})
-        if ev is not None and not ev.valid and not reasoning_refuted(point.reasoning_reviews):
+        failed = reasoning_refuted(point.reasoning_reviews, point.reasoning_check)
+        if ev is not None and not ev.valid and not failed:
             return _invalid_evidence(not_rec, ev)
-        if point.evidence_type is EvidenceType.REASONING or reasoning_refuted(point.reasoning_reviews):
+        if failed and point.reasoning_check:
+            return _conclusion(not_rec, "reasoning_fatal", "archive", {})
+        if point.evidence_type is EvidenceType.REASONING or failed:
             return _conclusion(not_rec, "reasoning_refuted", "archive", {})
         return _conclusion(not_rec, "rejected", "archive", {})
     if n is not None and n < _MIN_N:
@@ -646,6 +677,8 @@ def _judge(
 
     # 4. inconclusive verification (a reasoning verification cannot "switch to reasoning")
     if status is PointStatus.INCONCLUSIVE:
+        if reasoning_outcome(point.reasoning_reviews, point.reasoning_check) == "undecided":
+            return _conclusion(gaps, "reasoning_undecided", "settle_defect", {})
         step = "retry_or_archive" if point.evidence_type is EvidenceType.REASONING else "retry_or_reasoning"
         return _conclusion(gaps, "inconclusive", step, {})
 

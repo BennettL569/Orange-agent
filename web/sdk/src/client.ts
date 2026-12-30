@@ -504,6 +504,9 @@ export function createClient(options: ClientOptions = {}) {
       normalizePoint(
         await request<RawPoint>('POST', `${ws(id)}/points/${seg(pid)}/scores/${seg(dimension)}/review`, { body }),
       ),
+    /** Tick or untick one to-do item of the reasoning check; returns the updated point. */
+    markFix: async (id: WorkspaceId, pid: string, defectId: string, body: { done: boolean; revision?: number }) =>
+      normalizePoint(await request<RawPoint>('POST', `${ws(id)}/points/${seg(pid)}/fixes/${seg(defectId)}`, { body })),
     /** What recording this evidence would do (`dry_run`): writes nothing. */
     previewEvidence: (id: WorkspaceId, pid: string, body: EvidenceRequest) =>
       request<EvidencePreview>('POST', `${ws(id)}/points/${seg(pid)}/evidence`, { body: { ...body, dry_run: true } }),

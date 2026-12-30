@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from orange_core.config import patch_config
 from orange_core.events import Actor, NewEvent
+from orange_core.i18n import t
 from orange_core.points import PointNotFound, PointService
 from orange_core.points.model import (
     DimensionScore,
@@ -17,6 +18,7 @@ from orange_core.points.model import (
     EvidenceValue,
     ExperimentEvidence,
     ResearchPoint,
+    card_digest,
 )
 from orange_core.points.states import Action, PointStatus
 from orange_core.points.views import (
@@ -27,6 +29,7 @@ from orange_core.points.views import (
     remove_views,
     render_views,
     slugify,
+    status_text,
     subscribe_views,
     sync_from_markdown,
     views_dir,
@@ -150,6 +153,140 @@ def _rich_point(svc: PointService) -> str:
     )
     svc.set_flag(p.id, "stale", True, "new_literature")
     return p.id
+
+
+@pytest.mark.parametrize("locale", ["en", "zh-CN"])
+def test_reasoning_check_and_earlier_rule(locale: str) -> None:
+    reviews = [dict(model=f"{f}:1", family=f, passed=True, rationale=f"argument {f}") for f in ("a", "b")]
+    point = ResearchPoint(
+        id="P0001", title="Transfer", origin="agent", status="verified", evidence_type="reasoning",
+        reasoning_reviews=reviews, validation={"upgrade_experiment": "Run with three seeds"},
+    )
+    old = render_views(point, locale)
+    assert t("points.status_label.verified_reasoning", locale) in old["point.md"]
+    assert t("points.review.earlier_rule", locale) in old["evidence.md"]
+    assert t("points.review.earlier_rule_verify", locale) in old["evidence.md"]
+    selected = render_views(point.model_copy(update={"status": PointStatus.SELECTED}), locale)["evidence.md"]
+    assert t("points.review.earlier_rule", locale) in selected
+    assert t("points.review.earlier_rule_verify", locale) not in selected
+    passed = t("points.view.rigor_pass", locale)
+    assert f"`a:1` (a): {passed} — argument a" in old["evidence.md"]
+    assert t("points.review.earlier_rule", locale) not in render_views(
+        point.model_copy(update={"evidence_type": EvidenceType.EXPERIMENT}), locale
+    )["evidence.md"]
+
+    check = {
+        "rule": "defects-1", "outcome": "passed",
+        "defects": [
+            dict(id="D1", state="todo", severity="fatal", kind="test_cannot_tell", statement="Same arms",
+                 proof="Arms share inputs", work_key="doi:10.1/test", quote="The inputs match",
+                 raised_by=["a"], check=dict(model="b:1", family="b", verdict="does_not_hold",
+                                             reasoning="Their operations differ")),
+            dict(id="D2", state="todo", severity="fixable", kind="control", statement="Missing control",
+                 raised_by=["b"], done=True, repair="Match budgets", note="future_note"),
+        ],
+        "counterexamples": [dict(family="b", effect="harmless", case="Empty graph")],
+    }
+    check["card_digest"] = card_digest(point)
+    point = ResearchPoint.model_validate({**point.as_json(), "reasoning_check": check})
+    files = render_views(point, locale)
+    assert t("points.status_label.verified_reasoning_checked", locale, n=1) in files["point.md"]
+    evidence = files["evidence.md"]
+    assert t("points.review.earlier_rule", locale) not in evidence
+    section = evidence.split("## " + t("points.review.heading", locale), 1)[1]
+    assert t("points.review.outcome.passed", locale, n=1) in section
+    assert t("points.review.limit", locale) in section and t("points.review.disputed", locale) in section
+    assert t("points.review.raised_by", locale, families="a") in section
+    assert t("points.review.second_opinion", locale, family="b") in section
+    assert t("points.review.verdict.does_not_hold", locale) in section
+    assert "- [ ] D1" in section and f"- [x] D2 ({t('points.review.kind.control', locale)}) Missing control" in section
+    assert "future_note" in section and "points.review.note." not in section
+    for text in ("Arms share inputs", "doi:10.1/test", "The inputs match", "Their operations differ",
+                 "Match budgets", "argument a", "argument b", "Empty graph", "Run with three seeds"):
+        assert text in section
+    assert t("points.review.effect.harmless", locale) in section
+    assert section.index("Same arms") < section.index("argument a") < section.index("Empty graph")
+    assert f"(a): {passed}" not in section
+
+    point.reasoning_check.defects[0].check.verdict = "repairable"
+    evidence = render_views(point, locale)["evidence.md"]
+    assert t("points.review.disputed_repairable", locale) in evidence
+    assert t("points.review.disputed", locale) not in evidence
+
+    # revised after this check and not checked again: the old result promises nothing about the new text
+    revised = ResearchPoint.model_validate({
+        **point.as_json(), "hypothesis": "Revised", "revisions": [dict(ts="2026-12-30T00:00:00Z", seq=9)],
+    })
+    files = render_views(revised, locale)
+    promise = t("points.status_label.verified_reasoning_checked", locale, n=1)
+    assert status_text(revised, locale) == t("points.status_label.verified_revision_unchecked", locale)
+    assert not any(promise in text for text in files.values())
+    assert t("points.review.outcome.passed", locale, n=1) not in files["evidence.md"]
+    again = t("points.review.outdated_verify", locale)
+    assert again in files["evidence.md"]
+    failed = revised.reasoning_check.model_copy(update={"outcome": "failed"})
+    rejected = revised.model_copy(update={"status": PointStatus.REJECTED, "reasoning_check": failed})
+    evidence = render_views(rejected, locale)["evidence.md"]
+    assert again in evidence and t("points.review.outcome.failed", locale) in evidence
+    # queued again, for example paused by the budget between the revision and its check
+    waiting = rejected.model_copy(update={"status": PointStatus.QUEUED})
+    evidence = render_views(waiting, locale)["evidence.md"]
+    assert t("points.review.outdated", locale) in evidence and again not in evidence
+    waiting.hypothesis = point.hypothesis
+    assert t("points.review.waiting", locale) in render_views(waiting, locale)["evidence.md"]
+
+    # the same for an edit by the user, also when the point is already selected; the flags do not matter
+    edited = point.model_copy(deep=True)
+    edited.claimed_delta = "First to transfer"
+    files = render_views(edited, locale)
+    assert status_text(edited, locale) == t("points.status_label.verified_revision_unchecked", locale)
+    assert not any(promise in text for text in files.values()) and again in files["evidence.md"]
+    edited.status = PointStatus.SELECTED
+    evidence = render_views(edited, locale)["evidence.md"]
+    assert t("points.review.outdated", locale) in evidence and again not in evidence and promise not in evidence
+    edited.claimed_delta = f" {point.claimed_delta} "  # back to the text that was judged
+    edited.flags.stale, edited.flags.stale_reasons = True, ["edited_after_verification"]
+    assert promise in render_views(edited, locale)["evidence.md"]
+    point.evidence_type = EvidenceType.EXPERIMENT
+    assert t("points.status_label.verified_experiment", locale) in render_views(point, locale)["point.md"]
+
+
+@pytest.mark.parametrize("name", ["outdated", "earlier_rule"])
+def test_note_on_a_check_is_one_text_in_every_language(name: str) -> None:
+    """No surface puts two sentences together: Chinese has no space between them."""
+    for locale in ("en", "zh-CN"):
+        whole, first = (t(f"points.review.{name}{again}", locale) for again in ("_verify", ""))
+        assert whole.startswith(first) and len(whole) > len(first)
+        assert whole[len(first)].isspace() == (locale == "en")
+
+
+@pytest.mark.parametrize(("locale", "text"), [("en", "checked by reasoning only"), ("zh-CN", "只按推理检查")])
+def test_reason_of_a_reasoning_check_does_not_say_verified(locale: str, text: str) -> None:
+    assert t("explore.reason.mve_fallback_reasoning", locale).startswith(text)
+
+
+@pytest.mark.parametrize("locale", ["en", "zh-CN"])
+def test_unresolved_defects_and_revision_history(locale: str) -> None:
+    first = dict(id="D1", severity="fatal", kind="already_done", state="fatal", statement="Already published",
+                 raised_by=["a", "b"], note="raised_by_two")
+    second = dict(id="D2", severity="fatal", kind="other", state="undecided", statement="Ambiguous threshold",
+                  raised_by=["a"], check=dict(model="b:1", family="b", verdict="failed"))
+    prior = dict(rule="defects-1", outcome="failed", defects=[first, second])
+    point = ResearchPoint(
+        id="P0002", origin="agent", title="Test", status="inconclusive",
+        reasoning_check=dict(rule="defects-1", outcome="undecided", defects=[second]),
+        revisions=[dict(check=prior, ts=datetime(2026, 12, 1, tzinfo=UTC))],
+    )
+    files = render_views(point, locale)
+    evidence, critique = files["evidence.md"], files["critique.md"]
+    assert t("points.review.outcome.undecided", locale) in evidence
+    assert t("points.review.group.undecided", locale) in evidence
+    assert t("points.review.verdict.failed", locale) in evidence
+    assert t("points.review.none_to_fix", locale) in evidence
+    assert "- D2" in evidence and "[ ] D2" not in evidence and "Already published" not in evidence
+    assert "- D1" in critique and "[ ] D1" not in critique
+    assert t("points.review.note.raised_by_two", locale) in critique
+    assert critique.index("Already published") < critique.index("Ambiguous threshold")
 
 
 def test_render_views_en(svc: PointService, workspace: Workspace) -> None:

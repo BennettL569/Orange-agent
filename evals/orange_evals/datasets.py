@@ -37,6 +37,7 @@ __all__ = [
     "NoveltyPriorItem",
     "ProvenanceItem",
     "ProvenanceReviewItem",
+    "ReviewRuleItem",
     "SetHeader",
     "StabilityItem",
     "VenueTierItem",
@@ -341,6 +342,72 @@ class CiteSupportItem(_Item):
         return self
 
 
+class ReviewRuleCard(_Model):
+    title: str = Field(min_length=3, max_length=200)
+    problem: str = Field(min_length=3)
+    hypothesis: str = Field(min_length=3)
+    method: str = Field(min_length=3)
+    claimed_delta: str = Field(min_length=3)
+    validation_idea: str = Field(min_length=3)
+    datasets: list[str] = Field(min_length=1)
+
+
+class ReviewRuleWork(_Model):
+    key: str = Field(pattern=r"^dblp:eval/[a-z0-9][a-z0-9_.-]*(?:/[a-z0-9_.-]+)?$")
+    title: str = Field(min_length=3)
+    year: int = Field(ge=1900, le=2100)
+    abstract: str = Field(min_length=3)
+
+
+class ScriptedReviewer(_Model):
+    family: Literal["gpt", "claude"]
+    answer: dict[str, Any]
+
+
+class ReviewRuleScript(_Model):
+    reviewers: list[ScriptedReviewer] = Field(min_length=2, max_length=2)
+    checks: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+
+class ReviewRuleItem(_Item):
+    """``review-rule``: a constructed card and scripted judgements for the deterministic defect rule."""
+
+    lang: Literal["en", "zh-CN"]
+    group: Literal["fixable_only", "counterexample", "already_done", "cannot_tell", "doubt_only"]
+    card: ReviewRuleCard
+    works: list[ReviewRuleWork] = Field(min_length=1, max_length=2)
+    expected: Literal["passed", "failed"]
+    expected_kind: Literal["premise_contradicted", "already_done", "test_cannot_tell", "true_by_construction"] | None
+    why: str = Field(min_length=3)
+    scripted: ReviewRuleScript
+    constructed: Literal[True]
+
+    @model_validator(mode="after")
+    def _answers_match_gold(self) -> ReviewRuleItem:
+        if (self.expected == "failed") != (self.expected_kind is not None):
+            raise ValueError("expected_kind is set exactly when expected is 'failed'")
+        if (self.expected == "passed") != (self.group in {"fixable_only", "doubt_only"}):
+            raise ValueError("only fixable_only and doubt_only items can expect 'passed'")
+        families = [reviewer.family for reviewer in self.scripted.reviewers]
+        if set(families) != {"gpt", "claude"}:
+            raise ValueError("scripted reviewers must be gpt and claude")
+        prefix = f"dblp:eval/{self.id}"
+        if any(not work.key.startswith(prefix) for work in self.works):
+            raise ValueError("constructed work keys must start with dblp:eval/<item id>")
+        title_prefix = "Constructed source: " if self.lang == "en" else "虚构来源："
+        if any(not work.title.startswith(title_prefix) for work in self.works):
+            raise ValueError("constructed work titles must carry the language's constructed-source prefix")
+        from orange_core.explore.schemas import DefectChecks, ReasoningDefects
+
+        for reviewer in self.scripted.reviewers:
+            ReasoningDefects.model_validate(reviewer.answer)
+        for family, answer in self.scripted.checks.items():
+            if family not in families:
+                raise ValueError(f"check scripted for unknown family {family!r}")
+            DefectChecks.model_validate(answer)
+        return self
+
+
 _ITEM_MODELS: dict[str, type[_Item]] = {
     "citation-fake": CitationItem,
     "novelty-prior": NoveltyPriorItem,
@@ -351,6 +418,7 @@ _ITEM_MODELS: dict[str, type[_Item]] = {
     "provenance-review": ProvenanceReviewItem,
     "venue-tier": VenueTierItem,
     "cite-support": CiteSupportItem,
+    "review-rule": ReviewRuleItem,
 }
 SET_NAMES: tuple[str, ...] = tuple(_ITEM_MODELS)
 

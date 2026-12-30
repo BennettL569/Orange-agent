@@ -14,6 +14,12 @@ written only when set), so the report can count that work per card.
 Since the crash drill (`docs/dev/M0-CRASH-DRILL.md`) an execution that never returned is charged too
 (`interrupted`, estimated from the next execution), so the report matches the provider's bill.
 
+**Reasoning checks.** Under `defects-1`, each reviewer family with fatal claims requiring a second
+opinion adds one `judge.defect_check` call (role `judge`, stage `verify`, charged to the point).
+One call covers up to eight claims. A pass adds 0–2 calls at `quick` or `standard` depth and 0–3
+at `deep`, on top of the reviewer calls. A fresh pass after revision has the same bounds.
+These are call limits. The additional token usage and cost have not been measured.
+
 **Chat model requests** each contribute a charge through `orange_core.budget.RequestMeter`, with role
 `orchestrator`, stage `chat` and the thread's `conversation_id`. They have no job or point. The
 `stages[]` row for `chat` has unit `job` and groups all such requests across conversations into a
@@ -115,6 +121,7 @@ panel in `~/.orange/config.toml`. Before creating the scratch workspace it check
 exploration roles, their fallback chains and judge panel members, including implicit presets.
 An unknown remote price refuses the run with `budget.price_unknown` (exit 2). Set the actual
 rates with `orange provider price` before retrying. The cap must be finite and positive.
+For the separate capped reasoning-review retest (0–2 extra checks per standard pass, 0–3 at deep), see `evals/README.md#review-rule-constructed-offline-gate-and-capped-retest`.
 
 Cost cap: `--max-cost <CNY>` sets the scratch workspace's `[budget] project_limit` (and
 `[budget] currency = "CNY"`). It defaults to 30 CNY with `--runtime real` and to no cap with the demo

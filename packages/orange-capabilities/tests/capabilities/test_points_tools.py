@@ -23,7 +23,7 @@ from orange_core.errors import ConflictError, ValidationFailed
 from orange_core.events import Actor
 from orange_core.experiments import ExperimentService
 from orange_core.literature import InvalidIdentifier
-from orange_core.points import Action, InvalidTransition, PointNotFound, PointStatus
+from orange_core.points import Action, InvalidTransition, PointNotFound, PointStatus, card_digest
 from orange_core.points.experiment_evidence import EvidenceRequest
 from orange_core.points.model import ValidationKind
 from orange_core.runtime_api import ToolContext
@@ -130,6 +130,44 @@ def test_get_point_is_compact_and_complete(
     assert "provenance" not in card and "history" not in card
     with pytest.raises(PointNotFound):
         tools.get_point(ctx, "P9999")
+
+
+def test_chat_sees_what_the_reasoning_check_covers(ctx: ToolContext, services: ToolServices, scores: Scores) -> None:
+    points = services.points
+    pid = points.create_candidate(title="Reasoned point", scores=scores(4)).id
+    points.transition(pid, Action.ENQUEUE)
+    points.transition(pid, Action.START_VERIFY)
+    base = {"kind": "control", "severity": "fixable", "raised_by": ["a"], "state": "todo"}
+    defects = [
+        {**base, "id": "D1", "statement": "No control arm. " * 100, "repair": "Add one."},
+        {**base, "id": "D2", "statement": "Seeds missing.", "done": True},
+    ]
+    points.finish_verification(
+        pid, PointStatus.VERIFIED, evidence_type="reasoning", upgrade_experiment="Run it",
+        reasoning_reviews=[{"model": f"{f}:1", "family": f, "passed": True} for f in "ab"],
+        reasoning_check={
+            "rule": "defects-1", "outcome": "passed", "defects": defects,
+            "card_digest": card_digest(points.get(pid)),
+        },
+    )
+    sentence = "No fatal flaw found by reasoning; still to fix: 1"
+    [row] = tools.list_points(ctx)["items"]
+    assert row["status_text"] == sentence and row["open_fixes"] == 1
+    card = tools.get_point(ctx, pid)
+    assert card["status_text"] == sentence
+    check = card["reasoning_check"]
+    assert check["outcome"] == "passed" and check["open_fixes"] == 1
+    assert [(i["id"], i["state"], i.get("done")) for i in check["items"]] == [("D1", "todo", None), ("D2", "todo", True)]
+    assert len(check["items"][0]["statement"]) <= 400 and check["items"][0]["repair"] == "Add one."
+
+    points.update_fields(pid, {
+        "hypothesis": "A revised claim", "revisions": [{"ts": "2026-12-30T00:00:00Z", "seq": 10**6}],
+    })
+    revised = "Card changed, not checked again yet"
+    [row] = tools.list_points(ctx)["items"]
+    assert row["status_text"] == revised and row["revision_pending"] is True
+    card = tools.get_point(ctx, pid)
+    assert card["status_text"] == revised and card["revision_pending"] is True
 
 
 # --- adding --------------------------------------------------------------------------------------------

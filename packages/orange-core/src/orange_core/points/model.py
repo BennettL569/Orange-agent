@@ -13,7 +13,7 @@ Field groups:
   ``resources``, ``risks``;
 * assessment — ``scores`` (0–5 per :class:`~orange_core.shared_types.Dimension`, each with evidence
   and judges), ``rigor`` (R checklist), ``rubric_version``, ``venue_fit``, ``evidence_type``,
-  ``experiment_evidence``, ``reasoning_reviews``, ``refuted_by``, ``ethics_block``, ``conclusion``;
+  ``experiment_evidence``, ``reasoning_reviews``, ``reasoning_check``, ``refuted_by``, ``ethics_block``, ``conclusion``;
 * lifecycle — ``status`` (``draft`` until the user confirms the card of a point they added), ``stage``,
   ``flags``, ``history``, archive bookkeeping, ``pinned``, ``draft`` (the card draft),
   ``rounds_unselected``, ``revision`` (+1 per ``point.*`` event), ``created_at``/``updated_at``
@@ -23,6 +23,8 @@ Field groups:
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, Literal
@@ -49,6 +51,7 @@ __all__ = [
     "SLUG_PATTERN",
     "SYSTEM_FIELDS",
     "CardConclusion",
+    "DefectCheck",
     "DimensionScore",
     "DraftInfo",
     "EvidenceArm",
@@ -63,6 +66,7 @@ __all__ = [
     "PointRevision",
     "PointSummary",
     "Provenance",
+    "ReasoningCheck",
     "ReasoningReview",
     "ReferenceKind",
     "ReferencePdf",
@@ -70,13 +74,23 @@ __all__ = [
     "ReferenceStatus",
     "ResearchPoint",
     "Resources",
+    "ReviewCounterexample",
+    "ReviewDefect",
     "RevisionChange",
     "ScoreReview",
     "Transition",
     "UserInputs",
     "ValidationKind",
     "ValidationPlan",
+    "card_digest",
+    "check_outdated",
+    "earlier_review_rule",
+    "edit_undone",
+    "open_fixes",
+    "review_note",
     "revision_pending",
+    "revision_unchecked",
+    "verdict_outdated",
 ]
 
 
@@ -163,12 +177,80 @@ class DimensionScore(BaseModel):
     """The user's review of a disputed score (``None`` = not reviewed)."""
 
 
+class DefectCheck(BaseModel):
+    """The other family's second opinion on one claimed fatal defect."""
+
+    model: str
+    family: str
+    verdict: Literal["holds", "does_not_hold", "repairable", "cannot_tell", "failed"]
+    reasoning: str = ""
+    repair: str = ""
+
+
+class ReviewDefect(BaseModel):
+    """A claim and its disposition. Severity is the original claim, even after a downgrade."""
+
+    id: str
+    severity: Literal["fatal", "fixable"]
+    kind: str
+    statement: str
+    proof: str = ""
+    work_key: str = ""
+    quote: str = ""
+    repair: str = ""
+    raised_by: list[str]
+    note: str = ""
+    check: DefectCheck | None = None
+    state: Literal["fatal", "undecided", "todo"]
+    done: bool = False
+
+
+class ReviewCounterexample(BaseModel):
+    """A case considered by one family, including cases it found harmless."""
+
+    family: str
+    case: str
+    effect: Literal["defeats", "narrows", "harmless"]
+
+
+class ReasoningCheck(BaseModel):
+    """The code's decision for a single pass, with the claims and second opinions behind it."""
+
+    rule: str
+    card_digest: str = ""
+    """:func:`card_digest` of the text the reviewers were shown (see :func:`check_outdated`)."""
+    outcome: Literal["passed", "failed", "undecided"]
+    defects: list[ReviewDefect] = Field(default_factory=list)
+    counterexamples: list[ReviewCounterexample] = Field(default_factory=list)
+
+
+def open_fixes(check: ReasoningCheck | None) -> list[ReviewDefect]:
+    """To-do items the user has not ticked off."""
+    return [d for d in check.defects if d.state == "todo" and not d.done] if check else []
+
+
+REVERIFIABLE = (PointStatus.VERIFIED, PointStatus.BELOW_BAR, PointStatus.REJECTED, PointStatus.INCONCLUSIVE)
+"""Concluded statuses from which a point can be verified again."""
+
+
+def dispute_key(severity: str, verdict: str) -> str | None:
+    """Message key when the second family did not confirm a claim the first one called fatal; every
+    surface uses it, so web, CLI and files say the same (the web has a copy in PointReview.tsx)."""
+    if severity != "fatal":
+        return None
+    return {
+        "does_not_hold": "points.review.disputed",
+        "repairable": "points.review.disputed_repairable",
+    }.get(verdict)
+
+
 class ReasoningReview(BaseModel):
     """One model family's independent review of a reasoning verification (plan §5.3)."""
 
     model: str
     family: str
     passed: bool
+    """With a reasoning_check, no fatal claim of this family stands or is unsettled."""
     rationale: str = ""
 
 
@@ -180,12 +262,14 @@ class RevisionChange(BaseModel):
 
 
 class PointRevision(BaseModel):
-    """Audit entry of one card revision made after failed reasoning reviews."""
+    """Audit entry of one card revision made after reasoning reviews."""
 
     previous: dict[str, Any] = Field(default_factory=dict)
     """Old values of the card fields changed by this revision."""
     reviews: list[ReasoningReview] = Field(default_factory=list)
     """The reasoning reviews that prompted this revision."""
+    check: ReasoningCheck | None = None
+    """The check that prompted the revision, including completed fixes."""
     changes: list[RevisionChange] = Field(default_factory=list)
     """Objections from the reviews paired with what changed or why the objection does not hold."""
     model: str = ""
@@ -490,6 +574,7 @@ SYSTEM_FIELDS: frozenset[str] = frozenset(
         "ethics_block",
         "provenance",
         "evidence_type",
+        "reasoning_check",
         "reasoning_reviews",
         "revisions",
         "rigor",
@@ -540,9 +625,10 @@ class ResearchPoint(BaseModel):
     experiment_evidence: ExperimentEvidence | None = None
     """The recorded experiment evidence (``point.evidence_recorded``); the reducer derives E, rigor
     and ``evidence_type`` from it after every event that could overwrite them."""
+    reasoning_check: ReasoningCheck | None = None
     reasoning_reviews: list[ReasoningReview] = Field(default_factory=list)
     revisions: list[PointRevision] = Field(default_factory=list)
-    """Audit trail of card revisions made after failed reasoning reviews."""
+    """Audit trail of card revisions made after reasoning reviews."""
     refuted_by: WorkRef | None = None
     """A specific paper that refutes the novelty claim (N = 0)."""
     ethics_block: str | None = None
@@ -599,6 +685,19 @@ class ResearchPoint(BaseModel):
         return self.model_dump(mode="json")
 
 
+def earlier_review_rule(point: ResearchPoint) -> bool:
+    """An earlier reasoning verdict the user can revisit, without marking the point stale."""
+    return (
+        bool(point.reasoning_reviews)
+        and point.reasoning_check is None
+        and point.evidence_type is not EvidenceType.EXPERIMENT
+        and point.status in (
+            PointStatus.VERIFIED, PointStatus.BELOW_BAR, PointStatus.REJECTED, PointStatus.INCONCLUSIVE,
+            PointStatus.SELECTED, PointStatus.IN_PROGRESS, PointStatus.COMPLETED,
+        )
+    )
+
+
 def revision_pending(point: ResearchPoint) -> bool:
     """True when the point's latest revision was recorded after its last finished verification
     (e.g. budget ran out between the revision and the second pass)."""
@@ -609,6 +708,65 @@ def revision_pending(point: ResearchPoint) -> bool:
         return False
     last_finish = max((h.seq or 0 for h in point.history if h.action == "finish_verify"), default=0)
     return latest > last_finish
+
+
+EDITED_AFTER_VERIFICATION = "edited_after_verification"
+"""Stale reason of a point whose problem, hypothesis, method or validation plan the user changed."""
+
+
+def card_digest(point: ResearchPoint) -> str:
+    """Digest of the card text a reasoning check judges: the claim and the plan to test it. The title,
+    the motivation and the risks do not change what is claimed. ``validation.kind`` and
+    ``upgrade_experiment`` are written by the verification itself. Spaces do not count."""
+    plan = point.validation
+    texts = [
+        point.problem, point.hypothesis, point.method, point.claimed_delta,
+        plan.mve_plan, plan.success_threshold, plan.kill_criteria, *point.resources.datasets,
+    ]
+    return hashlib.sha256(json.dumps([" ".join(t.split()) for t in texts]).encode()).hexdigest()
+
+
+def check_outdated(point: ResearchPoint) -> bool:
+    """The last check judged another text than the card has now, so its result says nothing about the
+    present one. A check under the earlier rule did not record its text: there the flags tell."""
+    if point.reasoning_check is not None:
+        return point.reasoning_check.card_digest != card_digest(point)
+    return revision_pending(point) or EDITED_AFTER_VERIFICATION in point.flags.stale_reasons
+
+
+def edit_undone(point: ResearchPoint) -> bool:
+    """The card has the text its deciding check judged, so an edit in between leaves nothing to re-check.
+    The digest leaves out how the point is to be verified; a choice made since then still counts."""
+    return (
+        point.reasoning_check is not None
+        and not check_outdated(point)
+        and _check_decides(point)
+        and point.validation.kind is ValidationKind.REASONING
+    )
+
+
+def _check_decides(point: ResearchPoint) -> bool:
+    """A verdict from recorded experiments does not come from the reasoning check."""
+    return point.evidence_type is not EvidenceType.EXPERIMENT
+
+
+def revision_unchecked(point: ResearchPoint) -> bool:
+    """A pending revision that the present verdict does not cover, e.g. after a cancelled second pass."""
+    return revision_pending(point) and check_outdated(point) and _check_decides(point)
+
+
+def verdict_outdated(point: ResearchPoint) -> bool:
+    """Something has changed since the verdict, so a concluded point may be verified again."""
+    return point.flags.stale or earlier_review_rule(point) or (check_outdated(point) and _check_decides(point))
+
+
+def review_note(outdated: bool, status: str, evidence_type: str | None) -> str | None:
+    """Message key saying which text a stored check belongs to; web, CLI and files use the same one
+    (the web has a copy in lib/points.ts)."""
+    if outdated:
+        again = status in REVERIFIABLE and evidence_type != EvidenceType.EXPERIMENT
+        return "points.review.outdated_verify" if again else "points.review.outdated"
+    return "points.review.waiting" if status in (PointStatus.QUEUED, PointStatus.VERIFYING) else None
 
 
 class PointSummary(BaseModel):
@@ -640,8 +798,12 @@ class PointSummary(BaseModel):
     paused: bool = False
     failed: bool = False
     stale: bool = False
+    open_fixes: int | None = None
+    earlier_review_rule: bool = False
     revision_pending: bool = False
     """Latest card revision waits for its verification."""
+    check_outdated: bool = False
+    """The card's text was changed after its last check, by a revision or by the user."""
     negative_memory: bool = False
     revision: int = 0
     created_at: datetime | None = None

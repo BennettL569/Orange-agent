@@ -14,6 +14,8 @@ import {
   OriginBadge,
   StageBadge,
   StatusBadge,
+  changedUnchecked,
+  packVerified,
 } from '../components/domain';
 import { NewPaperDialog } from '../components/NewPaperDialog';
 import { PointActions } from '../components/PointActions';
@@ -21,7 +23,7 @@ import { ImportPointsDialog } from '../components/PointDrafts';
 import { useToast } from '../components/Toasts';
 import { Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useVenueName } from '../components/venueNames';
-import { PACK_MAX_POINTS, PACK_VERIFIED_STATUSES, PackResultView } from '../components/WritingPack';
+import { PACK_MAX_POINTS, PackResultView } from '../components/WritingPack';
 import { useT } from '../i18n/useT';
 import { MAX_POINT_PDFS, pointPdfProblem } from '../lib/files';
 import { batchVerifiable, BOARD_COLUMNS, confirmableDraft, filterPoints, needsRescore, sortPoints, type PointFilter, type SortKey } from '../lib/points';
@@ -434,7 +436,7 @@ function PointTable({ ws, points }: { ws: string; points: PointRow[] }) {
                   </td>
                   <td>
                     <span className="inline-flex flex-wrap items-center gap-1">
-                      <StatusBadge status={p.status} />
+                      <StatusBadge status={p.status} checked={p.evidence_type === 'reasoning' && p.open_fixes != null} revised={changedUnchecked(p)} />
                       {p.status === 'in_progress' && <StageBadge stage={p.stage} />}
                     </span>
                   </td>
@@ -547,7 +549,7 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
   };
   if (points.length === 0 && !result && !failure) return null;
   const tooMany = points.length > PACK_MAX_POINTS;
-  const unverified = points.filter((p) => !PACK_VERIFIED_STATUSES.has(p.status)).length;
+  const unverified = points.filter((p) => !packVerified(p)).length;
   const run = () => {
     if (readOnly) return;
     setFailure(null);

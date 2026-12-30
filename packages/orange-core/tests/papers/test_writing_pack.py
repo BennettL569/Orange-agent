@@ -41,7 +41,9 @@ from orange_core.papers import (
     packs_dir,
     resolve_destination,
 )
-from orange_core.points import PointNotFound, PointService, PointStatus
+from orange_core.papers.model import PaperToml
+from orange_core.papers.service import PaperService
+from orange_core.points import PointNotFound, PointService, PointStatus, card_digest
 from orange_core.points.states import Action
 from orange_core.questions import QuestionService
 from orange_core.shared_types import EvidenceType
@@ -256,6 +258,113 @@ def test_contents_and_manifest(workspace: Workspace, project: dict[str, Any]) ->
     assert venue.startswith("# Requirements of ") and "## AI-use policy" in venue
     profile = json.loads(files["venue/profile.json"])
     assert profile["id"] == VENUE and "weights" not in profile and "field_provenance" not in profile
+
+
+@pytest.mark.parametrize("locale", ["en", "zh-CN"])
+def test_reasoning_check_in_writing_pack(workspace: Workspace, project: dict[str, Any], locale: str) -> None:
+    workspace.save_config(patch_config(workspace.config, {"locale": {"agent_language": locale}}))
+    pid = project["verified"].id
+    svc = PointService(workspace)
+    md, data = f"points/{pid}/card.md", f"points/{pid}/card.json"
+    old = files_of(build_writing_pack(workspace, [pid], now=T0))
+    votes = t("papers.readme.reviews", locale, passed=2, total=2)
+    assert votes in old["README.md"].decode()
+    assert t("points.status_label.verified_reasoning", locale) in old[md].decode()
+    assert t("points.review.earlier_rule", locale) not in old[md].decode()
+    assert "reasoning_check" not in json.loads(old[data])
+
+    base = dict(kind="control", severity="fixable", raised_by=["openai"], state="todo")
+    opinion = dict(model="third:checker", family="third", verdict="repairable",
+                   reasoning="Budgets are unequal", repair="Equalize compute")
+    check = dict(rule="defects-1", outcome="passed", card_digest=card_digest(svc.get(pid)), defects=[
+        dict(base, id="D1", severity="fatal", statement="Unfair comparison", check=opinion),
+        dict(base, id="D2", statement="Missing baseline", done=True),
+        dict(base, id="D3", severity="fatal", kind="already_done", statement="Done before", note="work_not_listed"),
+        dict(base, id="D4", severity="fatal", statement="Gain is false", state="undecided",
+             check=dict(opinion, verdict="cannot_tell", repair="")),
+    ])
+    svc.update_fields(pid, {"reasoning_check": check})
+    files = files_of(build_writing_pack(workspace, [pid], now=T0))
+    card, readme, outline = (files[name].decode() for name in (md, "README.md", "outline.md"))
+    assert json.loads(files[data])["reasoning_check"] == svc.get(pid).reasoning_check.model_dump(exclude_none=True)
+    assert t("points.review.outcome.passed", locale, n=2) in card
+    assert "Budgets are unequal" in card and "Equalize compute" in card and "[x] D2" in card
+    assert "argument holds" in card and f"(openai): {t('points.view.rigor_pass', locale)}" not in card
+    critique = card.split(t("papers.card.heading.critique", locale), 1)[1]
+    assert "D1 Unfair comparison" in critique and "Missing baseline" not in critique
+    heading, limits = (f"## {t(k, locale)}" for k in ("papers.outline.objections", "papers.outline.section.conclusion"))
+    block, rest = outline.split(heading, 1)[1].split("\n## ", 1)
+    assert t("papers.outline.objections_hint", locale) in block
+    assert f"{pid} D1 — Unfair comparison" in block and "Equalize compute" in block
+    assert t("points.review.disputed_repairable", locale) in block
+    assert f"{pid} D3 — Done before" in block and t("points.review.note.work_not_listed", locale) in block
+    unsettled = t("points.review.group.undecided", locale)
+    assert t("papers.outline.objection_state", locale, point=pid, id="D4", state=unsettled, text="Gain is false") in block
+    # no objection reads as a limitation the paper admits, and a ticked item is gone
+    assert not any(text in rest for text in ("Unfair comparison", "Done before", "Gain is false"))
+    assert "Missing baseline" not in outline and limits in "\n## " + rest
+    assert t("points.status_label.verified_reasoning_checked", locale, n=2) in readme
+    assert votes not in readme and t("papers.readme.runs", locale, count=1) in readme
+
+    for item in ("D1", "D3"):
+        svc.mark_fix(pid, item, True)
+    svc.update_fields(pid, {"reasoning_check": {
+        **svc.get(pid).reasoning_check.model_dump(), "defects": [
+            d.model_dump() for d in svc.get(pid).reasoning_check.defects if d.id != "D4"
+        ],
+    }})
+    done = files_of(build_writing_pack(workspace, [pid], now=T0))
+    assert done["outline.md"] == old["outline.md"]
+    assert "[x] D1" in done[md].decode()
+    assert t("points.status_label.verified_reasoning_checked", locale, n=0) in done["README.md"].decode()
+
+
+@pytest.mark.parametrize("change", ["revision", "edit"])
+def test_card_changed_after_its_check_is_not_packed_as_verified(
+    workspace: Workspace, project: dict[str, Any], change: str
+) -> None:
+    svc = PointService(workspace)
+    point = svc.get(project["verified"].id)
+    if change == "edit":
+        point = svc.edit(point.id, {"hypothesis": "A different claim."}, expected_revision=point.revision)
+        for locale, wrong in (("en", ("direction", "literature")), ("zh-CN", ("方向", "文献"))):
+            text = t("papers.warning.point_stale", locale, point_id=point.id)
+            assert not any(word in text for word in wrong)  # the card names the real reason
+        card = files_of(build_writing_pack(workspace, [point.id], now=T0))[f"points/{point.id}/card.md"].decode()
+        assert t("points.stale_reason.edited_after_verification", "en") in card
+    else:
+        svc.update_fields(point.id, {"revisions": [dict(ts=T0.isoformat())]})
+    pack = build_writing_pack(workspace, [point.id], now=T0)
+    assert "point_changed_unchecked" in [w.code for w in pack.manifest.warnings]
+    assert pack.manifest.points[0].verified is False
+    readme = files_of(pack)["README.md"].decode()
+    assert f"{t('points.status_label.verified_revision_unchecked', 'en')} ⚠" in readme
+    assert t("papers.warning.point_changed_unchecked", "en", point_id=point.id) in readme
+
+
+def test_critique_and_ideation_models_include_checkers(workspace: Workspace) -> None:
+    svc = PointService(workspace)
+    pid = svc.create_candidate(title="Test", provenance={"models": ["author:1"]}).id
+    svc.transition(pid, "enqueue")
+    svc.transition(pid, "start_verify")
+    defect = dict(kind="test_cannot_tell", severity="fatal", raised_by=["a"])
+    checker = dict(model="b:checker", family="b")
+    check = dict(rule="defects-1", outcome="failed", defects=[
+        dict(defect, id="D1", statement="Identical arms", state="fatal", check=dict(checker, verdict="holds")),
+        dict(defect, id="D2", statement="No variation", state="undecided", check=dict(checker, verdict="cannot_tell")),
+    ])
+    svc.finish_verification(
+        pid, "rejected", evidence_type="reasoning", reasoning_check=check,
+        reasoning_reviews=[dict(model="a:1", family="a", passed=False)],
+    )
+    card = files_of(build_writing_pack(workspace, [pid], now=T0))[f"points/{pid}/card.md"].decode()
+    assert t("points.review.outcome.failed", "en") in card
+    critique = card.split(t("papers.card.heading.critique", "en"), 1)[1]
+    assert "Fatal — D1 Identical arms" in critique and "Possibly fatal, not settled — D2 No variation" in critique
+    historical = dict(check, defects=[dict(check["defects"][0], check=dict(model="c:old", family="c", verdict="holds"))])
+    svc.update_fields(pid, {"revisions": [dict(ts=T0.isoformat(), check=historical)]})
+    toml = PaperToml(id="W0001", title="Test", points=[pid])
+    assert PaperService(workspace)._ideation_models(toml) == ["author:1", "a:1", "b:checker", "c:old"]
 
 
 def test_reference_and_run_exclusion(workspace: Workspace, project: dict[str, Any]) -> None:
@@ -566,6 +675,7 @@ def test_export_date_only_changes_outdated_venue_data(workspace: Workspace, proj
 def test_every_warning_is_localized() -> None:
     codes = (
         "point_not_verified",
+        "point_changed_unchecked",
         "point_stale",
         "point_needs_input",
         "no_venue",

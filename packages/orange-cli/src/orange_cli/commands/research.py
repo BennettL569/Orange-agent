@@ -459,7 +459,7 @@ def _verify_outcomes(state: AppState, view: JobView) -> None:
                 reason=label(f"points.archive_reason.{reason}", reason or "-"),
             )
         else:
-            text = msg("cli.explore.verify_outcome", id=pid, title=title, status=render.status_label(status))
+            text = msg("cli.explore.verify_outcome", id=pid, title=title, status=render.point_status(point))
         state.text(text)
 
 
@@ -847,9 +847,9 @@ def point_verify(
     """Queue the points (``POST …/points/{pid}/verify``: the server refuses a point that cannot be
     verified, with its reason). A running exploration verifies queued points itself (at its own
     depth); otherwise a verification job is started for them (``POST …/points:verify``, ``--depth``
-    quick | standard | deep), so one point is verified too. With ``--revise``, eligible rejected /
-    inconclusive / below_bar agent points start a verification job directly with a revision from
-    their stored reasoning reviews (no first pass is paid again; refused before any call is paid if
+    quick | standard | deep), so one point is verified too. With ``--revise``, eligible agent points
+    (including verified points with open fixes) start a verification job directly with a revision from
+    their stored objections (no first pass is paid again; refused before any call is paid if
     ineligible). Points another job is verifying already are left alone. ``--model ROLE=PROVIDER:MODEL``
     routes roles of that verification job (a running exploration keeps its own models)."""
     state = get_state(ctx)
@@ -1120,6 +1120,32 @@ def point_purge(
         {"id": real_id, "purged": True},
         lambda: state.text(msg("cli.point.purge_done", id=real_id), style="green"),
     )
+
+
+@point_app.command("fix", cls=LocalizedCommand)
+@cli_command
+def point_fix(
+    ctx: typer.Context,
+    pid: Annotated[str, typer.Argument()],
+    item: Annotated[str, typer.Argument()],
+    undo: Annotated[bool, typer.Option("--undo")] = False,
+) -> None:
+    state = get_state(ctx)
+    client = state.client()
+    point = _get_point(state, client, pid)
+    real_id = str(point.get("id") or normalize_id(pid, "P"))
+    item = item.strip().upper()
+    result = state.ws_call(
+        client.mark_fix, real_id, item, done=not undo, revision=int(point.get("revision") or 0)
+    )
+
+    def show() -> None:
+        key = "cli.point.fix_undone" if undo else "cli.point.fix_done"
+        # ids are given anew by each verification, so say which item this was
+        text = render.fix_statement(result, item)
+        state.text(msg(key, id=real_id, item=item, text=text, n=result["open_fixes"]), style="green")
+
+    state.result(result, show)
 
 
 @point_app.command("review-score", cls=LocalizedCommand)

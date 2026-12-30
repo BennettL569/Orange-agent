@@ -394,8 +394,8 @@ def evidence_outcome(point_after: ResearchPoint, previous_evidence: ExperimentEv
     """The status after recording evidence (design §5), pure. ``point_after`` is the point with the
     new evidence applied. The save rule is not applied here (only a verification applies it), so the
     classification always assumes it met. Raises :class:`EvidenceRefused` in ``verifying`` / ``draft``
-    / ``archived``. A point whose reasoning reviews all pass (two or more model families) keeps its
-    verification; one whose reviews all failed is ``rejected`` once its experiment no longer passes.
+    / ``archived``. A point that passed reasoning verification keeps its
+    verification. One that failed is ``rejected`` once its experiment no longer passes.
     """
     status = point_after.status
     if status in _REFUSED_STATUSES:
@@ -412,11 +412,14 @@ def evidence_outcome(point_after: ResearchPoint, previous_evidence: ExperimentEv
         scores,
         evidence_type=EvidenceType.EXPERIMENT,
         meets_save_rule=True,
+        reasoning_reviews=point_after.reasoning_reviews,
+        reasoning_check=point_after.reasoning_check,
         rigor=point_after.rigor,
         refuted=point_after.refuted_by is not None,
         ethics_blocked=bool(point_after.ethics_block),
     )
     outcome = classification.outcome
+    reviews, check = point_after.reasoning_reviews, point_after.reasoning_check
     if status in (PointStatus.INCONCLUSIVE, PointStatus.BELOW_BAR):
         return outcome if outcome in (PointStatus.VERIFIED, PointStatus.REJECTED) else status
     if status is PointStatus.REJECTED:
@@ -426,14 +429,14 @@ def evidence_outcome(point_after: ResearchPoint, previous_evidence: ExperimentEv
             outcome is PointStatus.INCONCLUSIVE
             and previous_evidence is not None
             and previous_evidence.e_score == 0
-            and not reasoning_refuted(point_after.reasoning_reviews)
+            and not reasoning_refuted(reviews, check)
         ):
             return PointStatus.INCONCLUSIVE
         return status
     if status is PointStatus.VERIFIED:
-        if outcome is PointStatus.VERIFIED or reasoning_verified(point_after.reasoning_reviews):
+        if outcome is PointStatus.VERIFIED or reasoning_verified(reviews, check):
             return status
-        return PointStatus.REJECTED if reasoning_refuted(point_after.reasoning_reviews) else outcome
+        return PointStatus.REJECTED if reasoning_refuted(reviews, check) else outcome
     return status
 
 

@@ -71,6 +71,7 @@ const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   pointAction: (c) => c.pointAction('w1', 'P0001', 'verify', { revision: 1 }),
   batchVerify: (c) => c.batchVerify('w1', ['P0001'], 'deep'),
   reviewScore: (c) => c.reviewScore('w1', 'P0001', 'N', { revision: 1, note: 'checked the closest work' }),
+  markFix: (c) => c.markFix('w1', 'P0001', 'D1', { done: true, revision: 1 }),
   previewEvidence: (c) => c.previewEvidence('w1', 'P0001', { metric: 'acc', better: 'higher', method: ['R0001'], baseline: ['R0002'] }),
   recordEvidence: (c) => c.recordEvidence('w1', 'P0001', { metric: 'acc', better: 'higher', method: ['R0001'], baseline: ['R0002'], revision: 1 }),
   assessPlan: (c) => c.assessPlan('w1', ['P0001'], ['venue/jcp']),

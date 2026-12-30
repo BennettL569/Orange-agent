@@ -60,6 +60,8 @@ class Gate:
 
 
 GATES: tuple[Gate, ...] = (
+    Gate("review-rule", "rule_accuracy", ">=", 1.0, "推理复核规则 100%", needs_llm=False),
+    Gate("review-rule", "defects_lost", "<=", 0.0, "缺陷条目丢失 = 0", needs_llm=False),
     Gate("novelty-prior", "recall_at_10", ">=", 0.8, "recall@10 ≥ 0.8", needs_llm=False),
     Gate("novelty-fresh", "false_refutation_rate", "<=", 0.2, "误否定率 ≤ 0.2", needs_llm=True),
     Gate("citation-fake", "detection_rate", ">=", 1.0, "检出 100%", needs_llm=False),
