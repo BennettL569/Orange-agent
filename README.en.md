@@ -262,14 +262,16 @@ Global options: `-w/--workspace PATH|ID`, `--json` (machine-readable output), `-
 | `orange point sync P0007` | import your edits of `points/P0007-*/point.md` |
 | `orange inbox [--all]` / `orange answer Q0003 [TEXT] [--option N]` | see and answer questions |
 | `orange venue list [--kind tier\|venue] [--search]` / `show ID` | venue and tier profiles |
+| `orange venue profile new` / `edit` / `check` / `copy` / `delete` / `export` / `import` | your own venue profiles |
 | `orange venue import LIST.csv --system … --edition …` / `rank QUERY` / `download ccf\|doaj` / `facts QUERY` / `data` | import ranking lists (kept on this computer), offline rank lookup, open lists on request, OpenAlex facts |
 | `orange venue target add ID [--priority primary\|secondary\|fallback]` / `remove ID` / `list` | the project's target venues |
-| `orange ref list` / `show` / `add` / `from-point` / `confirm` / `remove` / `check-retractions` / `fetch` / `text` | the reference library: add with verification, confirm by hand, retraction re-checks, open-access full texts |
+| `orange ref list` / `show` / `add` / `import FILE` / `verify` / `from-point` / `confirm` / `remove` / `check-retractions` / `fetch` / `text` | the reference library: add with verification, import reference lists, confirm by hand, retraction re-checks, open-access full texts |
 | `orange kb add PATH [--scope project\|user]` / `list` / `status` / `refresh` | knowledge packs and files, index status, index changed files now |
 | `orange skill add PATH [--scope project\|user]` / `list` / `override` / `diff` / `keep` / `check` / `confirm` | skills: install, override built-ins, diff, confirm scripts |
 | `orange paper new` / `list` / `show` / `values` / `lint-numbers` / `cite-check` / `build` / `mark` | paper projects: ledger values, number check, citation gate, safe build, status |
 | `orange paper write` / `outline` / `refs` / `accept-ref` / `dismiss-ref` / `progress` / `report` | the writing job: outline confirmation, sections, proposed references, progress and report |
-| `orange paper review` / `reviews` / `accept-review` / `review-external` / `pack` | pre-submission self-check, review someone else's manuscript, export a writing package |
+| `orange paper cite-support W1 [--estimate \| --show]` | citation support check: see the number of model calls first, then start |
+| `orange paper review [--panel]` / `reviews` / `accept-review` / `review-external` / `pack` | pre-submission self-check, review someone else's manuscript, export a writing package |
 | `orange lint-numbers W1` | same as `orange paper lint-numbers`: numbers not from the evidence ledger |
 | `orange run import RESULTS-FOLDER` / `list` / `show` / `mark` | import results computed elsewhere, show them, mark for_paper / void |
 | `orange data import` / `register` / `list` / `show` / `edit` / `rehash` / `remove` / `manifest` | dataset registry (source, licence, version) and the SHA-256 manifest |
@@ -287,6 +289,7 @@ Global options: `-w/--workspace PATH|ID`, `--json` (machine-readable output), `-
 | `orange history [-n N]` / `orange rollback VERSION [--yes]` | version history and rollback (the current state is saved first) |
 | `orange export [-o PATH] [--include-git]` / `orange import ARCHIVE [FOLDER] [--new-id] [--no-git]` | export the workspace as a zip (no caches, PDFs or experiment code) / restore it from the archive |
 | `orange cache show` / `move [--back]` | show / move the workspace cache (keep it on this machine for sync or external drives) |
+| `orange workspace list` / `remove REF [--yes]` | the project list; take a project off it (no project file is deleted or changed) |
 | `orange web [--no-open]` | open the web board (single-use login link) |
 | `orange server start` / `stop [--force]` / `status` | the local server |
 | `orange doctor [--rebuild]` | check installation, workspace and server; `--rebuild` rebuilds state from the event log |

@@ -8,6 +8,11 @@ All notable changes to Orange are listed here. The format follows
 
 ### Added
 
+- **Take a project off the list.** `orange workspace list` and `orange workspace remove <ref>`, `DELETE
+  /workspaces/{ws}` and "Remove from list" on the web Workspaces page remove the entry from Orange's list only: no
+  file in the project folder is deleted or changed, and a relocated cache folder is kept (its path is printed).
+  Removal is refused while a chat answer is being written or a job runs or waits for an answer. When the folder is
+  missing, unfinished jobs are cancelled only after you confirmed that. Other open tabs of the removed project say so.
 - **Check that cited works support what your paper says about them** (M2-05). `orange paper cite-support <paper>` and
   the "Citation support" panel on the paper page check each citing sentence against the stored full text of the cited
   work, or its abstract when there is no full text: supported, partly supported, contradicted, not found or cannot
@@ -1215,6 +1220,10 @@ All notable changes to Orange are listed here. The format follows
 
 ### Changed
 
+- When the venue starts to forbid AI text during a self-check, the check goes on reviewing but revises and fixes
+  nothing more; the writing job also re-checks the rule before it saves a compile fix.
+- The paper page and list show the settings of `paper.toml` as it is now, without recording them. Paper and provider
+  data are loaded again on navigation and when the window gets focus.
 - **Long automatic citekeys are shorter.** The family name and the title word of a citekey are cut to 40 characters
   each, so a very long title can no longer produce a key that verification and removal refuse. Existing keys are kept.
 - **`orange provider price` without `--currency` keeps the currency of the stored price** (before, it went back to USD).
@@ -1454,6 +1463,24 @@ All notable changes to Orange are listed here. The format follows
 
 ### Fixed
 
+- **Moved, replaced and unreadable project folders.** A project moved while the server held it open is no longer
+  written to at its old path (with a job or chat answer still active, opening the new folder is refused and says what
+  to do). When another project now sits at that path, it is no longer served as the old one and no longer receives its
+  events: the old entry shows "folder missing" and the project there opens as itself. A folder that cannot be read is
+  listed as missing instead of breaking the list. Neither an open web page nor knowledge indexing re-creates a deleted
+  or moved folder.
+- **Old data is no longer shown as current.** A failed background reload no longer replaces the paper page, paper
+  list, provider list or model list when the server did not answer or failed (5xx): the data stays, marked as not
+  current, and typed outline text is kept. When the request is refused (for example the paper no longer exists, or
+  `paper.toml` is invalid), the error or "not checked" is shown instead, and a paper cannot be marked ready to submit
+  from old checks.
+- An outline change request for a venue that forbids AI text, or whose profile cannot be read, is refused at once
+  instead of failing the job.
+- An empty `[disclosure]` table, or an inline one, no longer makes recording `ai_text_rewritten_on` outdate a
+  self-check.
+- The list of self-check rounds says "revised" only when a section was revised.
+- A changed model price shows as soon as the model list answers, without waiting for the provider list; a cleared
+  price shows "Updating price…" instead of the old amount.
 - **A venue's ban on AI-written text is no longer lost or passed over.** It used to vanish when the venue's profile file
   was missing. A paper is not ready to submit while the venue forbids AI-written text and Orange's ledger shows
   model-written sections; after rewriting them yourself, record the date as `[disclosure] ai_text_rewritten_on` in
