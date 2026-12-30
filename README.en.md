@@ -297,6 +297,7 @@ Global options: `-w/--workspace PATH|ID`, `--json` (machine-readable output), `-
 | `orange export [-o PATH] [--include-git]` / `orange import ARCHIVE [FOLDER] [--new-id] [--no-git]` | export the workspace as a zip (no caches, PDFs or experiment code) / restore it from the archive |
 | `orange cache show` / `move [--back]` | show / move the workspace cache (keep it on this machine for sync or external drives) |
 | `orange workspace list` / `remove REF [--yes]` | the project list; take a project off it (no project file is deleted or changed) |
+| `orange workspace new-id [FOLDER] [--yes]` | give a copied project folder an ID of its own, so that it becomes a separate project |
 | `orange web [--no-open]` | open the web board (single-use login link) |
 | `orange server start` / `stop [--force]` / `status` | the local server |
 | `orange doctor [--rebuild]` | check installation, workspace and server; `--rebuild` rebuilds state from the event log |

@@ -79,6 +79,7 @@ describe('applyEvent: dependencies core defines', () => {
     ['workspace.rolled_back', [qk.ws('w'), qk.workspaces()]],
     ['workspace.imported', [qk.ws('w'), qk.workspaces()]],
     ['workspace.migrated', [qk.ws('w'), qk.workspaces()]],
+    ['workspace.id_changed', [qk.ws('w'), qk.workspaces()]],
   ] as const)('%s invalidates its dependants', (type, keys) => {
     const qc = new QueryClient();
     const spy = vi.spyOn(qc, 'invalidateQueries');

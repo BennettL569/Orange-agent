@@ -1196,14 +1196,15 @@ def test_answer_with_text_and_missing(server: FakeServer) -> None:
     assert t("errors.cli.answer.missing", "en") in result.output
 
 
-def test_workspace_opened_on_server_when_unknown(server: FakeServer, ws: Path) -> None:
+def test_the_folder_is_opened_on_the_server_before_its_id_is_used(server: FakeServer, ws: Path) -> None:
     other = "99999999-2222-4333-8444-555555555555"
-    server.error("GET", server.wpath("/questions"), "workspace.not_found", 404)
+    by_id = server.json("GET", server.wpath("/questions"), {"items": []})
     opened = server.json("POST", "/workspaces", {"id": other, "name": "Demo", "path": str(ws)})
     server.json("GET", f"/workspaces/{other}/questions", {"items": QUESTIONS[:1]})
     result = run_cli(["inbox"])
     assert result.exit_code == 0, result.output
     assert body(opened) == {"path": str(ws), "init": False}
+    assert opened.call_count == 1 and not by_id.called  # the id of orange.toml alone is never trusted
     assert "Q0003" in result.output
 
 

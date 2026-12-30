@@ -103,8 +103,10 @@ def sse_frames(events: Sequence[dict[str, Any]], *, pings: bool = True) -> bytes
 class FakeServer:
     """A respx-mocked Orange server at :data:`BASE_URL` plus a matching ``server.json``.
 
-    ``GET /api/version`` answers ``api_version`` 1 by default. Register more routes with
-    :meth:`json` / :meth:`route`; unmatched requests fail the test (respx raises).
+    ``GET /api/version`` answers ``api_version`` 1 and ``POST /api/workspaces`` (the CLI opens the project's
+    folder before it uses the id) answers ``ws`` for any folder by default. Register more routes with
+    :meth:`json` / :meth:`route` (the same method and path replaces a default); unmatched requests fail the
+    test (respx raises).
     """
 
     def __init__(self, home: Path, *, ws: str = WORKSPACE_ID, version: dict[str, Any] | None = None) -> None:
@@ -126,7 +128,11 @@ class FakeServer:
         self.version_route = self.router.get("/version").mock(
             return_value=httpx.Response(200, json=self._version)
         )
+        self.open_route = self.route("POST", "/workspaces").mock(side_effect=self._open)
         return self
+
+    def _open(self, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"id": self.ws, "path": json.loads(request.content)["path"]})
 
     def __exit__(self, *exc: Any) -> None:
         self.router.__exit__(*exc)

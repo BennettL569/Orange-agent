@@ -12,6 +12,9 @@ Event types owned here (ARCHITECTURE.md §4):
     ``data = {workspace_id, from_workspace_id?, archive, exported_at, export_orange_version, orange_version,
     schema_version, migrated_from?, jobs_marked}``; written once by ``orange import``
     (:func:`orange_core.archive.import_workspace`). A changed id replaces the initialised one.
+``workspace.id_changed``
+    ``data = {workspace_id, from_workspace_id, jobs_marked, orange_version}``; written by ``orange workspace
+    new-id`` in a copied folder (:func:`orange_core.new_id.give_new_id`). Replaces the initialised id.
 ``workspace.migrated``
     ``data = {from, to, steps, backup, orange_version}``; written by ``orange migrate``
     (:func:`orange_core.migrations.migrate_workspace`).
@@ -89,9 +92,13 @@ def _with_stamp(event: Event, *, drop: tuple[str, ...] = ()) -> dict:
 
 def _on_imported(state: WorkspaceMeta, event: Event) -> None:
     state.imported = _with_stamp(event)
+    _on_id_changed(state, event)  # the import may have given the copy a new id
+
+
+def _on_id_changed(state: WorkspaceMeta, event: Event) -> None:
     new_id = event.data.get("workspace_id")
     if isinstance(new_id, str) and new_id:
-        state.workspace_id = new_id  # the import gave the copy a new id (orange.toml carries it)
+        state.workspace_id = new_id  # orange.toml carries it
 
 
 def _on_migrated(state: WorkspaceMeta, event: Event) -> None:
@@ -142,6 +149,7 @@ register_slice(
         "workspace.initialized": _on_initialized,
         "config.changed": _on_config_changed,
         "workspace.imported": _on_imported,
+        "workspace.id_changed": _on_id_changed,
         "workspace.migrated": _on_migrated,
         "workspace.rolled_back": _on_rolled_back,
     },

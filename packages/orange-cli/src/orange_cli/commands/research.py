@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import typer
+from orange_core.workspace import WorkspaceNotFound, match_registered_workspace
 from rich.live import Live
 from rich.markdown import Markdown
 from rich.panel import Panel
@@ -591,6 +592,17 @@ def explore_status(
     state.result(target, show)
 
 
+def _named_workspace_id(state: AppState) -> str | None:
+    """Id of the workspace given with ``--workspace`` (also when its folder is gone, as it is for an
+    orphaned job), else of the folder the command runs in, once the server took it for that project."""
+    if state.workspace_option:
+        try:
+            return match_registered_workspace(state.workspace_option).id
+        except WorkspaceNotFound:
+            pass
+    return state.ws_id() if state.workspace(required=False) is not None else None
+
+
 @explore_app.command("orphaned", cls=LocalizedCommand)
 @cli_command
 def explore_orphaned(
@@ -611,11 +623,19 @@ def explore_orphaned(
         decision = "resume" if resume else "abandon"
         jid = normalize_id(chosen, "J")
         matches = [e for e in entries if e.get("job_id") == jid and not e.get("decision")]
-        if len(matches) > 1:  # job ids are per workspace: prefer the current one
-            handle = state.workspace(required=False)
-            matches = [e for e in matches if handle is not None and e.get("workspace_id") == handle.id] or matches
+        if state.workspace_option or len(matches) > 1:  # job ids are per workspace
+            current = _named_workspace_id(state)
+            own = [e for e in matches if e.get("workspace_id") == current]
+            matches = own if own or state.workspace_option else matches
         if not matches:
             raise CliError("cli.explore.no_orphan", f"no interrupted job {jid}", details={"id": jid})
+        if len(matches) > 1:  # never guess whose job is meant
+            projects = "; ".join(str(e.get("workspace_path")) for e in matches)
+            raise CliError(
+                "cli.explore.orphan_ambiguous",
+                f"several projects have an interrupted job {jid}: {projects}",
+                details={"id": jid, "projects": projects},
+            )
         entry = matches[0]
         result = client.decide_orphaned_job(str(entry.get("workspace_id")), jid, decision)
         state.result(

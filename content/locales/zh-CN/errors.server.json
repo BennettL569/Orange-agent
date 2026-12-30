@@ -25,7 +25,7 @@
   "errors.apis.test_unsupported": "Orange 无法测试这个 API。",
   "errors.config.secret_not_allowed": "密钥不能保存在设置文件里。请在模型服务商或 API 设置页中添加 API 密钥。",
   "errors.config.read_only_key": "这项设置在别处管理：请在模型服务商或 API 设置页中保存 API 密钥。",
-  "errors.workspace.duplicate_id": "此文件夹与已打开的工作空间 {open_path} 具有相同的工作空间 ID，可能是它的副本。工作空间与其副本不能同时打开。",
+  "errors.workspace.duplicate_id": "{requested_path} 与 {open_path} 的工作空间 ID 相同：其中一个是另一个的副本。这个 ID 属于后一个文件夹（它在 Orange 列表中），因此 Orange 没有执行任何操作。要让前一个成为独立的项目，请运行：orange workspace new-id \"{requested_path}\"。如果要保留的是前一个，请把后一个移出列表：orange workspace remove \"{open_path}\"。",
   "errors.doctor.server": "Orange 服务 {version}（API {api_version}），运行模式：{runtime_mode}。",
   "errors.doctor.keyring_error": "无法使用安全密钥存储（{error}）。",
   "errors.doctor.keyring_unavailable": "没有可用的安全密钥存储。请通过 ORANGE_SECRET_* 环境变量设置密钥，或安装 keyring 后端。",

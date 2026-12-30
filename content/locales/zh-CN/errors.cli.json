@@ -45,6 +45,7 @@
   "errors.cli.web.no_port": "服务没有网页地址。",
   "errors.cli.web.no_code": "服务没有返回登录码。",
   "errors.cli.explore.no_orphan": "没有等待处理的中断作业 {id}。",
+  "errors.cli.explore.orphan_ambiguous": "有多个项目存在中断的作业 {id}：{projects}。请用 --workspace 指明项目（文件夹、名称或 ID）。",
   "errors.cli.explore.orphan_one_decision": "--resume 和 --abandon 只能选一个。",
   "errors.cli.run.bad_label": "标签的格式是 KEY=VALUE（收到的是“{label}”）。",
   "errors.cli.budget.invalid_since": "“{value}”不是日期。请用 YYYY-MM-DD 格式，例如 2026-11-01。",

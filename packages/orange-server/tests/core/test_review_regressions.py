@@ -9,20 +9,22 @@ import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 from orange_core.config import load_app_config, patch_config, save_app_config
-from orange_core.errors import ValidationFailed
+from orange_core.errors import OrangeError, ValidationFailed
 from orange_core.i18n import t
 from orange_core.jobs import JobState
 from orange_core.testing import FakeRuntime
-from orange_core.workspace import list_registered_workspaces
+from orange_core.workspace import init_workspace, list_registered_workspaces, register_workspace
 from orange_server.app import MAX_BODY_BYTES, create_app
 from orange_server.auth import COOKIE_NAME
 from orange_server.errors import error_body
+from orange_server.jobs.workflows import try_open_workspace
 from orange_server.lifecycle import GRACEFUL_SHUTDOWN_S, ServerThread, read_server_json, server_status
 from orange_server.settings import ServerSettings
 from orange_server.workspaces import ServiceFactories, WorkspaceManager
@@ -164,7 +166,7 @@ def test_invalidation_during_a_build_is_not_lost(state: Any, ws_id: str) -> None
     assert ow.services is second
 
 
-# --- one copied workspace cannot shadow the open original ------------------------------------
+# --- one copied workspace cannot shadow the original ------------------------------------------
 def test_opening_a_copy_of_an_open_workspace_is_refused(api: Any, tmp_path: Path, err: Any) -> None:
     original = tmp_path / "projA"
     ws_id = api.post("/api/workspaces", {"path": str(original), "init": True}).json()["id"]
@@ -180,8 +182,72 @@ def test_opening_a_copy_of_an_open_workspace_is_refused(api: Any, tmp_path: Path
     assert summary["path"] == str(original.resolve())
     # the original itself still opens
     assert api.post("/api/workspaces", {"path": str(original)}).json()["id"] == ws_id
-    msg = t("errors.workspace.duplicate_id", "zh-CN", open_path="X")
-    assert "X" in msg and msg != "errors.workspace.duplicate_id"
+    for lang in ("en", "zh-CN"):  # the message names both folders and the way out
+        msg = t("errors.workspace.duplicate_id", lang, open_path="/X", requested_path="/Y")
+        assert 'orange workspace new-id "/Y"' in msg and 'orange workspace remove "/X"' in msg
+
+
+def test_a_copy_does_not_take_over_the_id_while_the_original_is_closed(
+    api: Any, state: Any, tmp_path: Path, err: Any
+) -> None:
+    """After a server restart no project is open: opening the copy moved the id to it, and every request
+    with the id (an open web tab, a script) then wrote into the copy."""
+    original = init_workspace(tmp_path / "projA", name="A", git=False)
+    original.close()
+    copy = tmp_path / "projB"
+    shutil.copytree(original.root, copy)
+
+    def files() -> dict[str, bytes]:
+        return {str(p): p.read_bytes() for p in copy.rglob("*") if p.is_file()}
+
+    before = files()
+    error = err(api.post("/api/workspaces", {"path": str(copy)}), 409, "workspace.duplicate_id")
+    assert error["details"]["open_path"] == str(original.root)
+    assert error["details"]["requested_path"] == str(copy.resolve())
+    assert state.workspaces.opened() == []
+
+    added = api.post(f"/api/workspaces/{original.id}/points", {"idea": "meant for A"})
+    assert added.status_code == 201, added.text
+    assert state.workspaces.get(original.id).root == original.root
+    assert files() == before
+    # a job of the original that was started when it lived where the copy is now
+    assert try_open_workspace(SimpleNamespace(state=state), original.id, str(copy)).root == original.root
+
+
+def test_a_job_is_not_continued_in_a_copy(state: Any, tmp_path: Path) -> None:
+    """The listed folder cannot be opened and the folder recorded with the job is a copy: the job waits."""
+    original = init_workspace(tmp_path / "projA", name="A", git=False)
+    original.close()
+    copy = tmp_path / "projB"
+    shutil.copytree(original.root, copy)
+    (original.root / "orange.toml").write_text("[project\n")
+    assert try_open_workspace(SimpleNamespace(state=state), original.id, str(copy)) is None
+    assert state.workspaces.opened() == []
+
+
+def test_the_same_folder_spelled_differently_is_no_copy(api: Any, state: Any, tmp_path: Path) -> None:
+    root = tmp_path / "Proj"
+    ws_id = api.post("/api/workspaces", {"path": str(root), "init": True}).json()["id"]
+    if not (tmp_path / "pROJ").exists():
+        pytest.skip("this file system tells upper and lower case apart")
+    again = api.post("/api/workspaces", {"path": str(tmp_path / "pROJ")})
+    assert again.status_code == 200 and again.json()["id"] == ws_id
+    assert len(state.workspaces.opened()) == 1
+
+
+def test_an_id_is_not_answered_by_the_project_open_in_its_folder(state: Any, tmp_path: Path) -> None:
+    """A's folder now holds B (open), and B's orange.toml is being edited by hand (not readable): the id of A
+    must not lead to B."""
+    a = init_workspace(tmp_path / "proj", name="A", git=False)
+    a.close()
+    shutil.move(a.root, tmp_path / "moved")
+    b = state.workspaces.open_or_init(a.root, init=True, name="B")
+    register_workspace(a.id, a.root, "A")
+    toml = a.root / "orange.toml"
+    toml.write_text(toml.read_text() + "\n[broken")
+    with pytest.raises(OrangeError):
+        state.workspaces.get(a.id)
+    assert state.workspaces.get(b.id) is b
 
 
 # --- cookies set by other apps on localhost must not hide the session ------------------------

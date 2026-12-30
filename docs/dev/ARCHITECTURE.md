@@ -148,7 +148,8 @@ GitHub release; a human publishes it. Updates: `orange_core.updates` + `orange s
 
 Orange home (`ORANGE_HOME`, default `~/.orange`): `config.toml` (app defaults: providers, model
 routing, locale), `durable.sqlite` (DBOS), `server.json` (0600: pid, port, token, version),
-`server.sock`, `server.lock` (held by the running server), `workspaces.json` (registry id → path),
+`server.sock`, `server.lock` (held by the running server), `workspaces.json` (registry id → path: the folder
+an id belongs to; another folder with the id is a copy and refused, `docs/dev/WORKSPACE.md` §6),
 `jobs_orphaned.json` (jobs whose workspace was unreachable at recovery), `skills/`, `knowledge/`,
 `memory/`, `venues/imports/`, `cache/` (incl. `server-start.log` of a CLI-spawned server and
 `update-check.json`, the last update check and the reminder bookkeeping), `backups/` (one folder per
@@ -451,7 +452,7 @@ inside `data` survive (the payload schemas accept both).
 | POST `/auth/code` | bearer only: mint a one-time code (120 s, single use) for `orange web` |
 | POST / DELETE `/auth/session` | exchange one-time code for cookie / sign out |
 | GET/PATCH `/config` | app settings (`~/.orange/config.toml`, `AppConfig`) as JSON, never secrets; PATCH is a deep merge (`null` resets), saved with `save_app_config`, then the server refreshes its state and provider resolver. Refuses `key_ref`, secret-looking keys and keys that are not `AppConfig` settings (`config.unknown_key`). Includes `[notifications] os` (desktop notifications when a question is waiting; off by default). Used by `orange config set --app` and web Settings |
-| GET/POST `/workspaces` | list / open-or-init `{path, init: bool, name?, locale?}`; `path` must be absolute or start with `~` (else 422 `workspace.path_not_absolute`) |
+| GET/POST `/workspaces` | list / open-or-init `{path, init: bool, name?, locale?}`; `path` must be absolute or start with `~` (else 422 `workspace.path_not_absolute`); a copy of a listed project → 409 `workspace.duplicate_id` |
 | GET `/workspaces/{ws}` | summary: counts by status, open questions, budget, running jobs, `last_seq` |
 | GET/PATCH `/workspaces/{ws}/config`, POST `…/config/reload` | project config (orange.toml); target venues are `venues.targets: [{id, priority}]` patched here (`orange venue target …`, web Settings); a new target id that names no profile → 422 `venues.not_found`. A PATCH or reload that changes a verification input (`venues.targets` ids, `venues.save_threshold`, `venues.systems`, `budget.per_point_verify`, `mve.*`) flags the dependent points `stale` (`points/staleness.py`); reload answers `{changed, config, stale_points}`. Hand edits are taken in without a reload: `get_workspace` compares the file signature (inode, mtime, size) on every request and reloads under a lock (`OpenWorkspace.check_config_file`; a broken file keeps the last valid config and is logged once) |
 | GET/PUT `/workspaces/{ws}/direction` | direction view; PUT `{text, revision}` (stale → 409) starts an `analyze` job when the text changed and returns the updated view (the checklist arrives with SSE `direction.analyzed`) |

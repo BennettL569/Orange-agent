@@ -155,7 +155,9 @@ def _holds_workspace(root: Path, workspace_id: str) -> bool:
 
 def _same_path(a: str | Path, b: Path) -> bool:
     try:
-        return Path(a).expanduser().resolve() == b.resolve()
+        left, right = Path(a).expanduser().resolve(), b.resolve()
+        # one folder can have two spellings: a file system that ignores case, a second mount point
+        return left == right or os.path.samefile(left, right)
     except (OSError, RuntimeError, ValueError):
         return False
 

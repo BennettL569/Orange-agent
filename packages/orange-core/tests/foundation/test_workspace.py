@@ -924,16 +924,22 @@ def test_folder_holds_workspace_helper_cache_broken_toml_and_unreadable(tmp_path
     assert folder_holds_workspace(a_root, b_id) is True
     assert loads == 2
 
-    # Broken TOML (mid-edit) or TOML without workspace_id still counts as the same project
+    # Broken TOML (mid-edit) still counts as the same project: the one that was there, B, not A again
     toml_path.write_text("[project\nbroken = ", encoding="utf-8")
+    assert folder_holds_workspace(a_root, b_id) is True
+    assert folder_replaced_by_other(a_root, b_id) is False
+    assert folder_holds_workspace(a_root, a_id) is False
+    assert loads == 3
+    # ... and any project as long as nobody has read an id there; so does TOML without workspace_id
+    _workspace_id_cache.clear()
     assert folder_holds_workspace(a_root, a_id) is True
     assert folder_replaced_by_other(a_root, a_id) is False
-    assert loads == 3
+    assert loads == 4
 
     toml_path.write_text('schema_version = 1\n[project]\nname = "NoId"\n', encoding="utf-8")
     assert folder_holds_workspace(a_root, a_id) is True
     assert folder_replaced_by_other(a_root, a_id) is False
-    assert loads == 4
+    assert loads == 5
 
     # Missing file or directory named orange.toml -> False / False
     toml_path.unlink()

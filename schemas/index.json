@@ -624,6 +624,13 @@
       "event_type": "venue.targets_changed"
     },
     {
+      "path": "events/workspace.id_changed.schema.json",
+      "title": "Orange event workspace.id_changed",
+      "model": "orange_core.events.foundation_payloads.WorkspaceIdChangedData",
+      "version": "envelope v1",
+      "event_type": "workspace.id_changed"
+    },
+    {
       "path": "events/workspace.imported.schema.json",
       "title": "Orange event workspace.imported",
       "model": "orange_core.events.foundation_payloads.WorkspaceImportedData",

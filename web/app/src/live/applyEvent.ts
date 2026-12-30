@@ -201,7 +201,8 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
       if (
         event.type === 'workspace.rolled_back' ||
         event.type === 'workspace.imported' ||
-        event.type === 'workspace.migrated'
+        event.type === 'workspace.migrated' ||
+        event.type === 'workspace.id_changed'
       ) {
         // Whole research state may have changed: invalidate every query of this workspace.
         invalidate(qk.ws(ws));

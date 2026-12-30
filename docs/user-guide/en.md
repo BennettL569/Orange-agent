@@ -2807,6 +2807,7 @@ orange ref remove hopper1987handbook
 orange doctor                # health check
 orange workspace list        # registered projects on this computer (16.6)
 orange workspace remove REF  # take a project off the list without touching its files (16.6)
+orange workspace new-id [FOLDER]  # give a copied project folder an ID of its own (16.6)
 orange server stop
 orange doctor --rebuild      # rebuild the state cache from the event log (server stopped)
 orange migrate --dry-run     # check the workspace format version
@@ -3045,6 +3046,7 @@ orange workspace list                  # name, folder, ID, state (ok / folder mi
 orange workspace list --json           # machine-readable list (local; no server needed; ISO timestamps with offset)
 orange workspace remove REF            # REF: ID, unique ID prefix (4+ chars), unique name, or folder path
 orange workspace remove REF --yes      # skip confirmation (required with --json)
+orange workspace new-id [FOLDER]       # give a copied project an ID of its own (default: the project you are in; --yes as above)
 ```
 
 - **No project files are touched.** Removing only takes the entry off the list; nothing in the project
@@ -3073,6 +3075,35 @@ orange workspace remove REF --yes      # skip confirmation (required with --json
   works on the folder you are in. If another project now lives at a moved project's old path, opening that
   path opens the project that is actually there as itself, and removing the old entry writes nothing into it.
   Removed projects do not reappear after a server restart.
+
+**Copies of a project folder.** Every project has an ID in its `orange.toml`, and a copy of the folder made
+in Finder or with `cp` has the same one. The ID belongs to the folder on the list. While that folder is
+there, Orange opens no other folder with the same ID: a command in the copy, or opening it on the
+**Workspaces** page, is refused with a message that names both folders, and nothing is written in either of
+them. Then:
+
+- **To work on the copy as a separate project**, run `orange workspace new-id <copy>`. After you confirm,
+  the copy gets an ID of its own and goes on the list; the original is not touched. In the copy, jobs that
+  were unfinished when you copied the folder are marked as failed (they belong to the original), and versions
+  saved before the change stay in the history but can no longer be rolled back to. Orange does not save a
+  version first. Both projects still have the same name: use the folder or the ID with `--workspace`, or
+  rename one with `orange config set project.name NAME`. The copy keeps its settings, its research data and
+  what was spent so far.
+- **To keep the copy instead of the original**, take the original off the list with
+  `orange workspace remove <original>` and open the copy.
+- To move or copy a project to another computer, `orange export` and `orange import --new-id` (16.1) avoid
+  the question.
+
+**Moved and replaced folders.** A project you moved needs no new ID: run a command in the new folder (or
+open it once), and the list follows. `--workspace` with an ID or a name works only while the project is in
+the folder on the list. When the folder is gone, or another project is in its place, Orange says so and does
+nothing; it does not work on the other project. A folder given with `--workspace` always means the project
+that is in it.
+
+**A limit.** When the folder on the list cannot be found, for example because its drive is not connected,
+Orange cannot tell a copy from a project that was moved. A copy opened then takes over the place on the list,
+and later the original is the one that is refused. Its files are not changed; the same two commands sort it
+out.
 
 ## 17. FAQ
 

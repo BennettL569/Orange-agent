@@ -45,6 +45,7 @@
   "errors.cli.web.no_port": "The server has no web address.",
   "errors.cli.web.no_code": "The server did not issue a login code.",
   "errors.cli.explore.no_orphan": "No interrupted job {id} is waiting for a decision.",
+  "errors.cli.explore.orphan_ambiguous": "Several projects have an interrupted job {id}: {projects}. Say which project you mean with --workspace (folder, name or ID).",
   "errors.cli.explore.orphan_one_decision": "Give either --resume or --abandon, not both.",
   "errors.cli.run.bad_label": "Labels are written KEY=VALUE (got “{label}”).",
   "errors.cli.budget.invalid_since": "“{value}” is not a date. Use YYYY-MM-DD, for example 2026-11-01.",

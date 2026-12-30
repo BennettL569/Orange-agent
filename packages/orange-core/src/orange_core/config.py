@@ -976,7 +976,8 @@ def set_schema_version(path: Path, version: int) -> None:
 
 def set_project_workspace_id(path: Path, workspace_id: str) -> None:
     """Set ``[project] workspace_id`` of ``orange.toml`` in place (comments and layout kept). Only an
-    import gives a workspace a new id (a copy next to the original); nothing else may change it."""
+    import and ``orange workspace new-id`` give a workspace a new id (a copy next to the original); nothing
+    else may change it."""
     uuid.UUID(workspace_id)
 
     def edit(lines: list[str]) -> list[str]:

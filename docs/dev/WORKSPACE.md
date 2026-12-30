@@ -248,8 +248,9 @@ entries are reconciled lazily if the folder is opened again). Presence checks ev
 `folder_holds_workspace(root, id)` (cached by `orange.toml`'s `(st_dev, st_ino, st_size, st_mtime_ns,
 st_ctime_ns)` signature — one `stat` when unchanged; exposed as `Workspace.folder_present()` and
 `RegisteredWorkspace.exists`): a folder counts as **present** only when `orange.toml` is a regular file
-that does not name a different `project.workspace_id` (an unparseable file or one without an id still
-counts as the same project so hand edits do not make an open project "missing"). A deleted folder, an
+that does not name a different `project.workspace_id` (an unparseable file keeps the id it had when the
+process last read it, and one without any id counts as the same project, so hand edits do not make an open
+project "missing"). A deleted folder, an
 unreadable folder (any `OSError` from `stat`, e.g. `chmod 000`, which returns `False` instead of raising
 `PermissionError`), or a folder now holding another project all count as **missing**: `Workspace.transaction`
 refuses a replaced folder with `workspace.not_found` (`missing: true`) before taking the event-log lock,
@@ -267,6 +268,39 @@ the web, `WorkspaceLive`'s `onFatalClose` refetches the summary so another tab o
 receives 404 `workspace.not_found` and `WorkspaceLayout` replaces the page content with a removed /
 missing-folder panel instead of showing stale data.
 
+### Which folder an id means
+
+`project.workspace_id` is copied with the folder, so the id alone does not name a project; the entry in
+`workspaces.json` does. One rule, in `orange_core.workspace` (`ensure_not_a_copy`):
+
+* the id belongs to the folder on the list as long as that folder holds a project with this id
+  (`folder_holds_workspace`; a folder that is there but cannot be read counts as well: nobody can tell that
+  it was moved). Another folder with the id is a copy: 409 `workspace.duplicate_id` (`workspace_id`,
+  `open_path` = the folder on the list, `requested_path`), before anything is created in it. Two spellings of
+  one folder are the same folder (`same_folder`: `samefile`);
+* only when the listed folder is gone or holds another project is the folder a moved project, and the list
+  follows. A copy opened while the original's drive is not connected is taken for the moved project: the two
+  cannot be told apart, and the user guide says so (16.6).
+
+It is checked in `register_workspace` (under the registry lock, so whoever writes the list cannot forget it),
+in `open_workspace(register=True)` and in `WorkspaceManager.open_or_init` before the folder is opened, open
+original or not. `WorkspaceManager.get(id)` opens the listed folder only as the project asked for, never as
+the one that is in its place.
+
+The CLI turns the folder it works on into an id in one place, `AppState.ws_id()`: the first use opens the
+folder on the server (`POST /workspaces`), which answers with its id or refuses. It never takes the id out of
+`orange.toml` and asks the server for that: this wrote into the original from within a copy. `-w` goes through
+`resolve_workspace`: a path means the folder; an id, name or prefix means the listed project and is refused
+when its folder is missing (`workspace.folder_missing`), holds another project (`workspace.folder_replaced`)
+or several match (`workspace.ambiguous`). A job number that several projects have is not guessed either
+(`cli.explore.orphan_ambiguous`).
+
+`orange workspace new-id` (`orange_core.new_id.give_new_id`, local, without the server: it would refuse the
+copy) is the way out: active jobs become `failed` (`jobs.needs_restart`), `workspace.id_changed` is logged,
+`orange.toml` gets the new id last, the copy goes on the list. It is refused for the listed folder
+(`workspace.id_listed`). The copy is opened with `home_cache=False`, so it cannot take over a relocated cache
+of an original whose folder is not there. No id is ever changed without this command (or `orange import`).
+
 ## 7. API
 
 | Method & path | Purpose |
@@ -278,16 +312,17 @@ missing-folder panel instead of showing stale data.
 | GET `/workspaces/{ws}/history/{version}` | rollback preview: `changed_files` (max 500), `changed_total`, `jobs_active`, `blockers`, `can_rollback`; changes nothing |
 | POST `/workspaces/{ws}/history/{version}/rollback` | `{confirm: true}` (required) → `{to_commit, before_commit, after_commit, jobs_marked, changed_total, last_seq, …}`; 409 `workspace.jobs_active` / `workspace.chat_active` / `workspace.kb_busy`, 503 `workspace.busy` |
 
-Events: `workspace.imported`, `workspace.migrated`, `workspace.rolled_back`. The web invalidates every
-query of the workspace on each of them.
+Events: `workspace.imported`, `workspace.id_changed`, `workspace.migrated`, `workspace.rolled_back`. The web
+invalidates every query of the workspace on each of them.
 
 ## 8. Tests
 
 * core: `tests/foundation/test_workspace.py`, `test_archive.py`, `test_migrations.py`, `test_sample_workspaces.py`,
   `test_cache_location.py`, `test_storage_external.py`, `test_history.py`, `test_rollback_projection.py`,
-  `test_rollback_idempotency.py`;
+  `test_rollback_idempotency.py`, `test_workspace_identity.py` (copies, moves, new ids);
 * server: `orange-server/tests/core/test_workspaces_api.py`, `test_maintenance_api.py`,
   `orange-server/tests/jobs/test_explore_demo.py`, `test_chat.py` (chat runs block maintenance);
-* CLI: `orange-cli/tests/cli/test_cli_workspace.py`, `test_cli_maintenance.py`;
+* CLI: `orange-cli/tests/cli/test_cli_workspace.py`, `test_cli_maintenance.py`,
+  `test_cli_workspace_identity.py` (against the real server app);
 * web: `web/app/src/__tests__/workspaces.test.tsx`, `history.test.tsx`, `storage.test.tsx`, `live.test.ts`,
   `errors.test.tsx` (reason labels), `web/sdk/test/sse.test.ts` (reconnect after the server ends a stream).

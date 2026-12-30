@@ -26,8 +26,11 @@ Target score weights use the engine's mapping (:func:`orange_core.explore.servic
 so REST, jobs and conclusions always rank points the same way.
 
 Workspaces are found through the machine registry ``~/.orange/workspaces.json`` (opening / creating
-one registers it). One id is open at most once: opening a *copy* of an open workspace (same
-``workspace_id`` in another folder) is refused with ``workspace.duplicate_id`` (409).
+one registers it). An id belongs to one folder, the one on that list: opening a *copy* (same ``workspace_id``
+in another folder) is refused with ``workspace.duplicate_id`` (409), whether or not the original is open, as
+long as the listed folder still holds the project (:func:`orange_core.workspace.ensure_not_a_copy`). A request
+that names an id therefore never reaches a copy. When the listed folder is gone, the project was moved and
+the list follows it.
 
 Maintenance (:meth:`WorkspaceManager.maintenance`: rolling back to an earlier version, moving the cache)
 needs the workspace closed in this process: it is refused while a job is active
@@ -67,14 +70,18 @@ from orange_core.secrets import redact
 from orange_core.snapshots import hold_snapshots, subscribe_snapshots
 from orange_core.venues.loader import VenueRegistry
 from orange_core.workspace import (
+    DuplicateWorkspaceId,
     Workspace,
     WorkspaceJobsActive,
     WorkspaceNotFound,
+    ensure_not_a_copy,
     folder_holds_workspace,
+    folder_workspace_id,
     init_workspace,
     list_registered_workspaces,
     open_workspace,
     register_workspace,
+    same_folder,
     unregister_workspace,
     workspace_home_cache,
 )
@@ -115,12 +122,6 @@ log = logging.getLogger(__name__)
 _CONCLUSION_SECTIONS = ("venues.", "budget.")
 
 _UNSET: Any = object()
-
-
-class DuplicateWorkspaceId(ConflictError):
-    """Another folder with the same ``workspace_id`` (a copied workspace) is already open."""
-
-    code = "workspace.duplicate_id"
 
 
 class WorkspaceBusy(OrangeError):
@@ -600,7 +601,7 @@ class WorkspaceManager:
             for ws_id, busy_root in self._maintenance.items():
                 if busy_root == root:
                     raise self._busy(ws_id)
-            matches = [ow for ow in self._open.values() if ow.root == root]
+            matches = [ow for ow in self._open.values() if same_folder(ow.root, root)]
         for ow in matches:
             if folder_holds_workspace(root, ow.id):
                 return ow
@@ -622,7 +623,7 @@ class WorkspaceManager:
         job uses it, so that the new folder can be opened. Nothing is written to the old place."""
         with self._lock:
             ow = self._open.get(workspace.id)
-        if ow is None or ow.root == workspace.root or folder_holds_workspace(ow.root, ow.id):
+        if ow is None or same_folder(ow.root, workspace.root) or folder_holds_workspace(ow.root, ow.id):
             return
         if self.host_active_jobs(workspace.id):
             return
@@ -657,7 +658,7 @@ class WorkspaceManager:
             existing = self._open.get(workspace.id)
             if existing is not None and existing.workspace is not workspace:
                 workspace.close()
-                if existing.root != workspace.root:
+                if not same_folder(existing.root, workspace.root):
                     details = {
                         "workspace_id": workspace.id,
                         "open_path": str(existing.root),
@@ -670,13 +671,18 @@ class WorkspaceManager:
                             details=details,
                         )
                     raise DuplicateWorkspaceId(
-                        "another folder with the same workspace id is already open (a copied workspace?)",
+                        f"two folders have the workspace id {workspace.id}",
                         details=details,
                     )
             if not for_job and not reopen:
                 self._removed.discard(workspace.id)
             if listed:
-                register_workspace(workspace.id, workspace.root, workspace.name)
+                try:
+                    register_workspace(workspace.id, workspace.root, workspace.name)
+                except BaseException:
+                    if existing is None:
+                        workspace.close()
+                    raise
             if existing is not None:
                 return existing
             ow = OpenWorkspace(workspace, self)
@@ -738,10 +744,16 @@ class WorkspaceManager:
                 )
             root = Path(fresh.path).expanduser().resolve()
             ow = self._find_open_by_root(root)
-            if ow is not None:
+            if ow is not None and ow.id == ws_id:
                 return self._require_present(ow)
-            ws = open_workspace(root, strict_reducers=self._strict)
-            return self._register(ws)
+            ws = open_workspace(root, strict_reducers=self._strict, register=False)
+            if ws.id != ws_id:  # the folder was replaced since it was looked at
+                ws.close()
+                raise WorkspaceNotFound(
+                    f"workspace {ws_id!r} is registered but its folder is missing",
+                    details={"workspace_id": ws_id, "path": fresh.path, "missing": True},
+                )
+            return self._register(ws, listed=True)
 
     def open_or_init(
         self,
@@ -789,6 +801,9 @@ class WorkspaceManager:
                     locale = self._default_locale()
                 ws = init_workspace(root, name=name, locale=locale, strict_reducers=self._strict)
                 return self._register(ws)
+            found_id = folder_workspace_id(root)
+            if found_id is not None:  # before anything is created in the folder
+                ensure_not_a_copy(found_id, root)
             ws = open_workspace(root, strict_reducers=self._strict, register=False)
             # listed only after a copy of an open workspace (or a removed one, for a job) was refused
             return self._register(ws, for_job=for_job, listed=True)

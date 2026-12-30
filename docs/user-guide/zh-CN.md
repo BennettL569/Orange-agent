@@ -2243,6 +2243,7 @@ orange ref remove hopper1987handbook
 orange doctor                # 体检
 orange workspace list        # 本机已登记的项目（16.6）
 orange workspace remove REF  # 从列表中移除项目，不改动任何文件（16.6）
+orange workspace new-id [文件夹]  # 给复制出来的项目文件夹换一个自己的 ID（16.6）
 orange server stop
 orange doctor --rebuild      # 从事件日志重建状态缓存（需要先停止服务）
 orange migrate --dry-run     # 检查工作空间格式版本
@@ -2441,6 +2442,7 @@ orange workspace list                  # 名称、文件夹、ID、状态（正�
 orange workspace list --json           # 机器可读输出（本地读取，无需启动服务；带时区偏移的 ISO 时间）
 orange workspace remove REF            # REF：ID、唯一 ID 前缀（至少 4 位）、唯一名称或文件夹路径
 orange workspace remove REF --yes      # 跳过确认（配合 --json 时必填）
+orange workspace new-id [文件夹]       # 给复制出来的项目换一个自己的 ID（默认：当前所在的项目；--yes 同上）
 ```
 
 - **不会改动任何项目文件。** 移除只删除列表中的登记项，不会删除或修改项目文件夹里的任何文件，也不会重新创建已删除
@@ -2460,6 +2462,24 @@ orange workspace remove REF --yes      # 跳过确认（配合 --json 时必填�
   命令（例如 `orange inbox` 或 `orange direction set`）也会把它重新列入列表，或在移动文件夹后自动切换到新路径而不
   会写回旧位置，因为 CLI 使用你当前所在的文件夹。如果原路径上现在放的是另一个项目，打开该路径会按实际所在的新项
   目打开，移除旧列表项也不会改动其中的任何文件。重启服务后，已移除的项目不会自动回到列表。
+
+**项目文件夹的副本。** 每个项目在 `orange.toml` 里都有一个 ID；用访达或 `cp` 复制出来的文件夹，ID 与原来的相同。
+这个 ID 属于列表中的那个文件夹。只要那个文件夹还在，Orange 就不会打开 ID 相同的其他文件夹：在副本中运行命令，或在
+“工作空间”页面打开副本，都会被拒绝，提示中会写明这两个文件夹，并且不会向任何一边写入内容。接下来：
+
+- **想把副本作为独立的项目使用**，运行 `orange workspace new-id <副本>`。确认后，副本会得到自己的 ID 并加入列表，
+  原项目不会被改动。复制时尚未完成的作业在副本中会标记为失败（它们属于原项目）；此前保存的版本仍留在历史中，但不能再
+  回滚。Orange 不会事先保存版本。两个项目的名称仍然相同：使用 `--workspace` 时请给出文件夹或 ID，或者用
+  `orange config set project.name 名称` 给其中一个改名。副本保留自己的设置、研究数据和已有的花费记录。
+- **想保留的是副本而不是原项目**，先运行 `orange workspace remove <原项目>` 把原项目移出列表，再打开副本。
+- 要把项目移动或复制到另一台电脑，用 `orange export` 和 `orange import --new-id`（16.1）就不会遇到这个问题。
+
+**移动过或被替换的文件夹。** 移动过的项目不需要新的 ID：在新文件夹中运行一次命令（或打开一次），列表就会跟着更新。
+用 `--workspace` 给出 ID 或名称时，只有项目仍在列表中的文件夹里才有效。如果文件夹不见了，或者那里现在是另一个项目，
+Orange 会说明情况，不执行任何操作，也不会改用另一个项目。用 `--workspace` 给出文件夹时，指的始终是该文件夹里的项目。
+
+**局限。** 当列表中的文件夹找不到时（例如硬盘没有连接），Orange 无法区分副本和移动过的项目。这时打开的副本会取代它在
+列表中的位置，之后被拒绝的就是原项目。原项目的文件不会改变，用上面两个命令即可处理。
 
 ## 17. 常见问题
 

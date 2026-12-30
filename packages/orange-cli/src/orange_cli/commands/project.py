@@ -194,7 +194,7 @@ def web_cmd(ctx: typer.Context, no_open: Annotated[bool, typer.Option("--no-open
         raise CliError("cli.web.no_port", "the server has no TCP port")
     path = "/"
     if state.workspace(required=False) is not None:
-        path = f"/w/{quote(state.open_on_server(), safe='')}"
+        path = f"/w/{quote(state.ws_id(), safe='')}"
     minted = client.create_auth_code()
     code = minted.get("code") if isinstance(minted, dict) else None
     if not isinstance(code, str) or not code:
@@ -809,7 +809,7 @@ def _server_checks(state: AppState, checks: list[dict[str, Any]]) -> None:
     workspace: str | None = None
     if handle is not None:
         try:
-            workspace = state.open_on_server()
+            workspace = state.ws_id()
         except (ServerUnavailable, ServerIncompatible):
             raise
         except OrangeApiError as exc:

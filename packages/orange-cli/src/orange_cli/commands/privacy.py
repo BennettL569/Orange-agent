@@ -111,7 +111,7 @@ def privacy_dataflow(
     show_off: Annotated[bool, typer.Option("--all")] = False,
 ) -> None:
     state = get_state(ctx)
-    workspace = None if app_only or state.workspace(required=False) is None else state.open_on_server()
+    workspace = None if app_only or state.workspace(required=False) is None else state.ws_id()
     report = state.client().privacy_dataflow(workspace=workspace)
     state.result(report, lambda: _render(state, report, show_off))
 

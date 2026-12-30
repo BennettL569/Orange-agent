@@ -1696,6 +1696,19 @@ export interface VenueTargetsChangedData {
   [key: string]: unknown;
 }
 
+/** ``data`` of ``workspace.id_changed`` (written by ``orange workspace new-id`` in a copied folder). */
+export interface WorkspaceIdChangedData {
+  /** The new id of the copy. */
+  workspace_id: string;
+  /** The id it was copied with (the original keeps it). */
+  from_workspace_id: string;
+  /** Ids of active jobs marked ``failed`` with ``jobs.needs_restart``. */
+  jobs_marked: string[];
+  /** Orange version that gave the new id. */
+  orange_version: string;
+  [key: string]: unknown;
+}
+
 /** ``data`` of ``workspace.imported`` (written once by ``orange import``). */
 export interface WorkspaceImportedData {
   /** Id of the imported copy (a new one when this machine knew the archived id). */
@@ -1849,6 +1862,7 @@ export interface EventDataByType {
   'venue.imported': VenueImportedData;
   'venue.profile_changed': VenueProfileChangedData;
   'venue.targets_changed': VenueTargetsChangedData;
+  'workspace.id_changed': WorkspaceIdChangedData;
   'workspace.imported': WorkspaceImportedData;
   'workspace.initialized': WorkspaceInitializedData;
   'workspace.migrated': WorkspaceMigratedData;
@@ -1941,6 +1955,7 @@ export const EVENT_TYPES = [
   'venue.imported',
   'venue.profile_changed',
   'venue.targets_changed',
+  'workspace.id_changed',
   'workspace.imported',
   'workspace.initialized',
   'workspace.migrated',

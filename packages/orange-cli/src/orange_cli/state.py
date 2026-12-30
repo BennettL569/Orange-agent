@@ -153,11 +153,11 @@ def read_workspace_handle(root: Path) -> WorkspaceHandle:
 
 def _resolve_root(option: str | None) -> Path | None:
     if option:
-        from orange_core.workspace import resolve_workspace
+        from orange_core.workspace import WorkspaceNotFound, resolve_workspace
 
         try:
             return resolve_workspace(option)
-        except OrangeError:
+        except WorkspaceNotFound:  # not on the list (an entry whose folder is gone or replaced is refused)
             path = Path(option).expanduser()
             found = discover_workspace(path) if path.exists() else None
             if found is None:
@@ -325,25 +325,21 @@ class AppState:
         return self._client
 
     def ws_id(self) -> str:
-        """Server-side id of the current workspace."""
-        return self._remote_id or self.require_workspace().id
+        """Server-side id of the current workspace, once the server has opened the current FOLDER.
 
-    def open_on_server(self) -> str:
-        """Make the server open (register) the current workspace; returns its id."""
-        handle = self.require_workspace()
-        ref = self.client().open_workspace(handle.root, init=False)
-        rid = ref.get("id") if isinstance(ref, dict) else None
-        self._remote_id = rid if isinstance(rid, str) and rid else handle.id
+        The id in ``orange.toml`` alone does not say which folder is meant: a copy has the id of its original,
+        and a request with that id would work on the original. The server refuses the copy when it is asked to
+        open its folder (``workspace.duplicate_id``), so no command gets as far as using the id."""
+        if self._remote_id is None:
+            handle = self.require_workspace()
+            ref = self.client().open_workspace(handle.root, init=False)
+            rid = ref.get("id") if isinstance(ref, dict) else None
+            self._remote_id = rid if isinstance(rid, str) and rid else handle.id
         return self._remote_id
 
     def ws_call(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-        """Call ``fn(ws_id, *args)``; when the server does not know the workspace yet, open it and retry."""
-        try:
-            return fn(self.ws_id(), *args, **kwargs)
-        except OrangeApiError as exc:
-            if exc.code != "workspace.not_found" or self._remote_id is not None:
-                raise
-        return fn(self.open_on_server(), *args, **kwargs)
+        """Call ``fn(ws_id, *args)`` for the current workspace (:meth:`ws_id`)."""
+        return fn(self.ws_id(), *args, **kwargs)
 
     def close(self) -> None:
         if self._client is not None:
