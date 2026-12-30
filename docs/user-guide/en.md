@@ -2267,7 +2267,9 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
 - **Your own macros.** Macros and environments of your paper are carried out as LaTeX would: definitions
   end with their group or table cell, and `\newif` switches count where they stand. What Orange cannot carry
   out is listed in the report. A macro that calls itself shows its name, and a condition on a number (`\ifnum`)
-  shows both of its texts. A macro with `\ifthenelse`, or one of `\NewDocumentCommand` with a star or with an
+  shows both of its texts. **Conditions on your template** need a look: Orange does not read its class, so for
+  `\ifdefined` with a command of a package it assumes an answer, and for a switch of the template (`\ifanonymous`)
+  it shows both texts (or neither, when they stand in braces), each with a report entry. In a blind paper, check that no name is left. A macro with `\ifthenelse`, or one of `\NewDocumentCommand` with a star or with an
   optional argument first (`o m`), is **left out with its text**: write such a place out, or check it in the PDF.
 - **Numbers and references.** Figures, tables, equations, theorems, sections, items, sub-figures and
   algorithms are numbered as in LaTeX, including `\setcounter`, `\renewcommand{\thetable}{S\arabic{table}}`,
@@ -2275,11 +2277,11 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   it. Counters of your own (`\newcounter`) and `secnumdepth` are not followed; the report lists them. References show that number and link to the
   target; inside a formula there is no link. A theorem, lemma or definition that only your venue's class
   defines gets Orange's title and number, with a report entry: compare them with the PDF. `\cref` uses Orange's own names (“Figure 1”), not yours from `\crefname`;
-  captions also say “Figure” and “Table” when you renamed them, with a report entry.
+  captions also say “Figure” and “Table” when you renamed them or hid the label (`labelformat=empty`), with a report entry.
 - **Lists.** Word counts the usual numbers (1., (a), i), also with `start` and `resume`). A label of your own
   (RQ1, “Step 1:”, 一、) is written at the start of the item, behind a bullet.
 - **Tables.** Line breaks in cells (`\makecell`, `\shortstack`, `\parbox`, `minipage`, a nested one-column
-  table), merged cells, table notes and text in the column format are kept; `r@{.}l` becomes one column with
+  table, `\\` after `\centering`), merged cells, table notes and text in the column format are kept; `r@{.}l` becomes one column with
   `3.14`. A nested table with more columns becomes text, with a report entry. A `longtable` shows its first
   head and last foot once; a note that stands only in a repeated foot is reported. Row and cell colours are
   lost, with one entry per table; the colours of `\textcolor` and `\color` are lost, with one entry each for the paper.

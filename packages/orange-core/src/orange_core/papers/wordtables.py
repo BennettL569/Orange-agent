@@ -24,6 +24,7 @@ from orange_core.papers.wordscan import (
     Env,
     Source,
     Store,
+    between,
     calls,
     environments,
     math_mask,
@@ -63,8 +64,12 @@ _ROW_END_MEANS = re.compile(rf"\\(?:({_ALIGNED})|arraybackslash)(?![A-Za-z])")
 _CELL_TOKEN = re.compile(
     rf"\\(?:(?P<env>begin|end)|(?P<aligned>{_ALIGNED})|(?P<other>arraybackslash|multicolumn|caption)|tabularnewline)(?![A-Za-z])|\\.|[{{}}&]", re.S
 )
+# environments that are no more than a group
+_GROUP_ENV = re.compile(r"\s*\{(?:tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|sloppypar|samepage)\}")
 # what only follows the end of a row
-_NEW_ROW = re.compile(rf"\s*(?:\Z|\\(?:{'|'.join([*_LAYOUT, *_RULES, *_PARTS, 'rowcolor', 'multicolumn'])})(?![A-Za-z]))")
+_NEW_ROW = re.compile(
+    rf"\s*(?:\Z|\\(?:{'|'.join([*(_LAYOUT.keys() - {'pagebreak', 'nopagebreak'}), *_RULES, *_PARTS, 'rowcolor', 'multicolumn'])})(?![A-Za-z]))"
+)
 _NOALIGN = re.compile(
     r"(?:\s|\\(?:(?:small|med|big)(?:skip|break)(?![A-Za-z])|(?:nobreak|allowbreak|break|relax)(?![A-Za-z])|"
     r"penalty\s*-?\d+|vspace\*?\s*\{[^{}]*\}|"
@@ -142,7 +147,7 @@ def _columns(spec: str) -> list[_Column]:
 
     def column(kind: str) -> None:
         nonlocal pending, lead, opened
-        meant = [found[1] for found in _ROW_END_MEANS.finditer(opened)]
+        meant = [found[1] for found in _ROW_END_MEANS.finditer(re.sub(r"\{[^{}]*\}", "", opened))]
         out.append(_Column(kind, lead + pending, lines=bool(meant and meant[-1])))
         pending = lead = opened = ""
 
@@ -235,25 +240,28 @@ def line_ends(text: str) -> list[Edit]:
 
 def _line_ends(body: str, columns: list[_Column]) -> Iterator[Edit]:
     math = math_mask(body)
-    column = inside = 0  # ``inside``: of so many environments
+    column = inside = past = 0  # ``inside``: of so many environments
     lines, groups = columns[0].lines, []  # whether ``\\`` ends a line here, and in the groups around
     open_: list[tuple[int, int, int]] = []  # the line ends of this row outside of groups: start, end, column
 
     def line(start: int, end: int) -> Edit:
         after = skip_space(body, end)
-        return start, end, " " if body[after : after + 1] in ("}", "&", "") else "\\newline "
+        return start, end, " " if after == len(body) or body.startswith(("}", "&", "\\end{"), after) else "\\newline "
 
     for found in _CELL_TOKEN.finditer(body):
         start, end = found.span()
-        if math[start]:
+        if math[start] or start < past:
             continue
-        if found["env"]:
+        opens = found[0] == "{" or found["env"] == "begin"
+        if found["env"] and not (inside == 0 and _GROUP_ENV.match(body, end)):
             inside = max(0, inside + (1 if found["env"] == "begin" else -1))
         elif inside:
             continue
-        elif found[0] == "{":
+        elif found[0] == "{" and body.endswith("\\substack", 0, start):  # a formula, in a column of them
+            past = (read_group(body, start) or ("", start))[1]
+        elif opens:
             groups.append(lines)
-        elif found[0] == "}":
+        elif found[0] == "}" or found["env"]:
             lines = groups.pop() if groups else lines
         elif found["aligned"] or found[0] == "\\arraybackslash":
             lines = found["aligned"] is not None
@@ -280,6 +288,13 @@ def _line_ends(body: str, columns: list[_Column]) -> Iterator[Edit]:
 
 
 # ---- the text of a cell
+
+
+def _joined(*pieces: str) -> str:
+    out = ""
+    for piece in pieces:
+        out += between(out, piece) + piece
+    return out
 
 
 def _stacked(text: str, *, groups: bool = False) -> str:
@@ -507,23 +522,36 @@ class _Table:
         r"""What stands beside a ``\multicolumn`` or a ``\multirow`` in its cell (``\multirow{2}{*}{Ours}$^\dagger$``) goes into it: pandoc drops it."""
         spec = self.spec()
         text, edits = self.text, []
-        for start, end, _ in (cell for row in _rows(text[spec.end : self.env.body_end]) for cell in row) if spec else ():
-            start, end = start + spec.end, end + spec.end  # type: ignore[union-attr]
-            if "\\caption" in text[start:end]:
-                continue
-            first, last = start, end  # of what the merged rows hold
-            whole = next(calls(text, {"multicolumn": _SPANS["multicolumn"]}, start, end), None)
-            if whole is not None and whole.start == start:
-                content = whole.args[-1]
-                first, last = skip_space(text, content.start + 1), content.end - 1
-                if whole.end < end:
-                    edits += [(content.end - 1, content.end, ""), (end, end, "}")]
-                    last = end
-            inner = [call for call in calls(text, {"multirow": _SPANS["multirow"]}, first, last)]
-            if inner and (inner[0].start > first or text[inner[0].end : last].strip()):
-                edits.append((first, first, "\\multirow{" + inner[0].args[1].text + "}{*}{"))
-                edits += [(call.start, call.args[-1].start, "") for call in inner]
-                edits.append((last, last, "}"))
+        if spec is None:
+            return []
+        formulas = [_opens_math(c.before) for c in _columns(spec.text)]
+        for row in _rows(text[spec.end : self.env.body_end]):
+            column = -1
+            for start, end in ((a + spec.end, b + spec.end) for a, b, _ in row):
+                column += 1
+                if "\\caption" in text[start:end]:
+                    continue
+                first, last = start, end  # of what the merged rows hold
+                formula = column < len(formulas) and formulas[column]
+                own: list[Edit] = []  # what the format of a \multicolumn prints stands before the text beside it
+                whole = next(calls(text, {"multicolumn": _SPANS["multicolumn"]}, start, end), None)
+                if whole is not None and whole.start == start:
+                    count, kind, content = whole.args
+                    column += max(1, int(count.text)) - 1 if count.text.strip().isdecimal() else 0
+                    first, last, formula = skip_space(text, content.start + 1), content.end - 1, False
+                    if whole.end < end:
+                        before, after, align = self.own_texts(start, kind.text, content.text)
+                        own = [(kind.start, kind.end, "{" + align + "}"), (first, first, before), (content.end - 1, content.end, after), (end, end, "}")]
+                        last = end
+                inner = list(calls(text, {"multirow": _SPANS["multirow"]}, first, last))
+                if inner and (inner[0].start > first or text[inner[0].end : last].strip()):
+                    edits.append((first, first, "\\multirow{" + inner[0].args[1].text + "}{*}{"))
+                    edits += [(call.start, call.args[-1].start, "") for call in inner]
+                    if formula and "$" in inner[0].args[-1].text:  # the cell then has its own dollars
+                        for a, b in ((first, inner[0].start), (inner[-1].end, last)):
+                            edits += [(a, a, "$"), (b, b, "$")] if text[a:b].strip() and "$" not in text[a:b] else []
+                    edits.append((last, last, "}"))
+                edits += own
         return edits
 
     def column_texts(self, offset: int, *texts: str) -> list[str]:
@@ -537,6 +565,16 @@ class _Table:
                 text = ""
             out.append(text)
         return out
+
+    def own_texts(self, offset: int, spec: str, content: str) -> tuple[str, str, str]:
+        """What the format ``spec`` of a ``\\multicolumn`` prints before and after ``content``, and its alignment."""
+        own = _columns(spec)
+        before = after = ""
+        if own and content.strip():
+            before, after = self.column_texts(offset, own[0].before, _joined(own[0].after, own[0].gap))
+            if _opens_math(before) and "$" in content:
+                before = after = ""
+        return before, after, next((c.kind for c in own if c.kind in ("l", "c", "r")), "l")
 
     def cells(self) -> None:
         self.source.edit(self.beside())
@@ -559,7 +597,7 @@ class _Table:
             before, after = column.before, column.after
             if _opens_math(before) and "$" in self.text[cell.start : cell.end]:
                 before = after = ""  # the cell brings its own dollars
-            return before, after + ("" if cell.column in merged else column.gap)
+            return before, after if cell.column in merged else _joined(after, column.gap)
 
         for ri, row in enumerate(rows):
             for n, cell in enumerate(row):
@@ -577,7 +615,7 @@ class _Table:
                     previous = columns[cell.column - 1]
                     gap = " " if left.command == "multicolumn" else previous.gap + (" " if previous.space_after else "")
                     gap = "" if left.start == left.end and cell.start == cell.end else gap
-                    edits.append((left.end, cell.start, around(left)[1] + gap + before))
+                    edits.append((left.end, cell.start, _joined(around(left)[1], gap, before)))
                 elif before:
                     edits.append((start, start, before))
                 if (left is not None or right) and _FONT_SWITCH.search(self.text[cell.start : cell.end]):
@@ -603,12 +641,8 @@ class _Table:
         if cell.command == "multicolumn":
             if cell.rows:
                 edits.append((cell.rows.start, cell.rows.end, "{" + number + "}"))
-            own = _columns(cell.args[1].text)
-            if own and content.text.strip():
-                before, after = self.column_texts(cell.start, own[0].before, own[0].after + own[0].gap)
-                if not _opens_math(before) or "$" not in content.text:
-                    edits += [(content.start + 1, content.start + 1, before), (content.end - 1, content.end - 1, after)]
-            align = next((c.kind for c in own if c.kind in ("l", "c", "r")), "l")
+            before, after, align = self.own_texts(cell.start, cell.args[1].text, content.text)
+            edits += [(content.start + 1, content.start + 1, before), (content.end - 1, content.end - 1, after)]
             edits.append((cell.start, content.start, "\\multicolumn{" + str(cell.span - joined) + "}{" + align + "}"))
             return True
         if number.startswith("-"):
@@ -627,7 +661,7 @@ class _Table:
         if target is None or target.start < target.end:
             edits.append((cell.start, content.start, ""))
             return True
-        shown = "\\multirow{" + number + "}{*}{" + before + content.text + after + "}"
+        shown = "\\multirow{" + number + "}{*}{" + _joined(before, content.text, after) + "}"
         edits += [(target.start, target.end, shown), (cell.start, cell.end, "")]
         return False
 

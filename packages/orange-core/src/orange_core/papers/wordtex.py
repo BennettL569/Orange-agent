@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from orange_core.i18n import t
 from orange_core.papers.build import BuildIssue, Prepared, render_main
 from orange_core.papers.cite import convert_citations, find_citations
-from orange_core.papers.texscan import _RANGE_REF_COMMANDS, _SINGLE_REF_COMMANDS, skip_space
+from orange_core.papers.texscan import _RANGE_REF_COMMANDS, _SINGLE_REF_COMMANDS, read_group, skip_space
 from orange_core.papers.wordmacros import Definition, definition_at, expand
 from orange_core.papers.wordscan import (
     DIMEN,
@@ -100,7 +100,8 @@ _LAYOUT = {
     "nolinebreak": "o", "pagebreak": "o", "nopagebreak": "o", "hrulefill": "", "dotfill": "",
     "addcontentsline": "mmm", "phantomsection": "", "markboth": "mm", "index": "m", "definecolor": "ommm", "colorlet": "omom",
 } | dict.fromkeys(
-    "smallskip medskip bigskip smallbreak medbreak bigbreak strut centering arraybackslash noindent indent raggedright raggedleft newpage clearpage "
+    "smallskip medskip bigskip smallbreak medbreak bigbreak strut centering arraybackslash noindent indent raggedright raggedleft Centering RaggedRight "
+    "RaggedLeft newpage clearpage "
     "cleardoublepage vfill hfill relax ignorespaces unskip".split(), ""
 )  # fmt: skip
 _LAYOUT_TAILS = {
@@ -500,12 +501,12 @@ def _layout(paper: Paper) -> None:
     for offset, _ in itertools.islice(commands(text, {"color"}), 1):  # once for the paper
         paper.issue(offset, "colour_lost", token="\\color")
     edits: list[Edit] = [(e.start, e.end, "") for e in envs if e.name == "comment"]
-    kinds: dict[int, tuple[Call, str]] = {}  # the captions after a \\captionsetup{type=table}: each is a \\captionof{table}
-    for call in calls(text, {"captionsetup": "om"}):
-        options = _options(call.args[1].text)
+    kinds: dict[int, tuple[Call, str]] = {}  # the captions after a \\captionsetup{type=table} or a \\captionof{table}: each is one
+    for call in calls(text, {"captionsetup": "om", "captionof": "*mom"}):
+        options = _options(call.args[1].text) if call.name == "captionsetup" else {"type": call.args[1].text.strip()}
         if options.get("labelformat") == "empty" or not options.keys().isdisjoint(("name", "figurename", "tablename")):  # Word shows the label Orange counts
             paper.issue(call.start, "command_skipped", token=text[call.start : call.end])
-        kind = options.get("type", "") if call.args[0] is None else ""
+        kind = options.get("type", options.get("type*", "")) if call.name == "captionof" or call.args[0] is None else ""
         holder = next((e for e in reversed(envs) if e.holds(call.start)), None)
         owner = _caption_owner(envs, call.start)
         if kind in ("figure", "table") and (owner is None or owner.name in _FLOATS):
@@ -642,7 +643,8 @@ def _subfloat_commands(paper: Paper) -> None:
     r"""``\subfloat[..]{..}`` and its kin, and a ``minipage`` with a ``\subcaption``, as the environments ``subfigure`` and ``subtable``."""
     floats = environments(paper.text, _FLOATS)
     edits: list[Edit] = []
-    for call in calls(paper.text, _SUBFLOAT_COMMANDS):
+    titled: set[int] = set()  # the floats with a captioned part further on
+    for call in reversed(list(calls(paper.text, _SUBFLOAT_COMMANDS))):
         parent = next((e for e in floats if e.holds(call.start)), None)
         if parent is None:
             continue
@@ -650,6 +652,10 @@ def _subfloat_commands(paper: Paper) -> None:
         paper.subfig |= call.name == "subfloat"
         caption = before[2] if call.name == "subcaptionbox" else next((x for x in reversed(before) if x), None)
         star = "*" if call.name == "subcaptionbox" and before[0] else ""
+        if caption is None and parent.start not in titled:  # LaTeX counts it, and prints no letter
+            star = "*"
+        elif not star:
+            titled.add(parent.start)
         kind = "subtable" if call.name == "subtable" or _FLOATS[parent.name] == "table" else "subfigure"
         edits.append((call.start, content.start + 1, f"\\begin{{{kind}}}{{0pt}}"))
         edits.append((content.end - 1, call.end, f"\\caption{star}{{{caption.text if caption else ''}}}\\end{{{kind}}}"))
@@ -810,8 +816,21 @@ def _renamed(text: str, env: Env, name: str) -> list[Edit]:
 # ---- floats
 
 
-def _own_caption(text: str, box: Env) -> bool:
-    return next(commands(text, {"caption"}, box.body_start, box.body_end), None) is not None
+def _own_caption(text: str, envs: list[Env], box: Env) -> bool:
+    parts = [e for e in envs if e.name in _SUBFLOATS]
+    return any(not any(e.holds(at) for e in parts) for at, _ in commands(text, {"caption"}, box.body_start, box.body_end))
+
+
+def _groups(text: str, start: int, at: int) -> list[Env]:
+    """The groups in braces around ``at`` that open behind ``start`` and are no argument of a command."""
+    open_: list[int] = []
+    for found in re.compile(r"\\.|[{}]", re.S).finditer(text, start, at):
+        if found[0] == "{":
+            open_.append(found.start())
+        elif found[0] == "}" and open_:
+            open_.pop()
+    ends = ((i, read_group(text, i)) for i in open_ if re.search(r"\\[A-Za-z]+\s*$", text[max(start, i - 40) : i]) is None)
+    return [Env("{", i, i + 1, found[1] - 1, found[1]) for i, found in ends if found is not None]
 
 
 def _captionof(paper: Paper) -> None:
@@ -820,6 +839,7 @@ def _captionof(paper: Paper) -> None:
     text, edits = paper.text, []
     envs = environments(text)
     boxes: dict[int, tuple[str, Env, Env | None, list[Edit]]] = {}  # a box -> its kind, the float around it, its captions
+    bare: list[tuple[str, int, Env]] = []  # those that stay in a float: kind, place, float
     for call in calls(text, {"captionof": "*mom"}):
         star, (_, kind, _, caption) = "*" if call.args[0] else "", call.args
         name = kind.text.strip()
@@ -828,22 +848,31 @@ def _captionof(paper: Paper) -> None:
             continue
         outer = next((e for e in around if e.name in _FLOATS), None)
         inner = [e for e in around[: around.index(outer) if outer else None] if e.name in _CAPTIONED_BOXES]
+        if outer is not None:  # a group is a box too
+            inner = sorted([*inner, *_groups(text, outer.body_start, call.start)], key=lambda e: -e.start)
         box = next(iter(inner), None)
-        if outer is not None:  # the largest box around it that holds nothing of the float, or else the smallest
-            theirs = r"\\includegraphics|\\begin\s*\{verbatim\}" if name == "table" else r"\\begin\s*\{(?:tabular|longtable)"
-            free = [e for e in inner if not _own_caption(text, e)]
-            box = next((e for e in reversed(free) if re.search(theirs, text[e.body_start : e.body_end]) is None), free[0] if free else outer)
+        if outer is not None:  # the smallest box with what the caption stands for, and the minipage around it when nothing else there is the float's
+            pictures, tabulars = r"\\includegraphics|\\begin\s*\{verbatim\}", r"\\begin\s*\{(?:tabular|longtable)"
+            ours, theirs = (tabulars, pictures) if name == "table" else (pictures, tabulars)
+            free = [e for e in inner if not _own_caption(text, envs, e)]
+            box = next((e for e in free if re.search(ours, text[e.body_start : e.body_end])), free[0] if free else outer)
+            for e in free:
+                beside = text[e.body_start : box.start] + text[box.end : e.body_end] if e.start < box.start else "-"
+                if not beside.strip() or (e.start < box.start and e.name == "minipage" != box.name and re.search(theirs, beside) is None):
+                    box = e
         if box is None:
             end = next((label.end for label in _label_after(text, call.end)), call.end)
             edits.append((call.start, end, f"\\begin{{{name}}}\\caption{star}{text[caption.start : end]}\\end{{{name}}}"))
         elif outer is not None and _FLOATS[outer.name] == name:
             edits.append((call.start, kind.end, "\\caption" + star))
-        elif box is not outer:
+        elif box is outer:
+            bare.append((name, call.start, outer))  # type: ignore[arg-type]
+        else:
             captions = boxes.setdefault(box.start, (name, box, outer, []))
             if captions[0] == name:  # one of the other kind stays what it is
                 captions[3].append((call.start, kind.end, "\\caption" + star))
     for name, box, outer, captions in boxes.values():
-        width = read_arguments(text, box.body_start, _CAPTIONED_BOXES[box.name])
+        width = read_arguments(text, box.body_start, _CAPTIONED_BOXES.get(box.name, ""))
         inside = paper.source.part(box.start, box.end)
         inside.edit((a - box.start, b - box.start, new) for a, b, new in [
             (box.start, width[1] if width else box.body_start, f"\\begin{{{name}}}"), *captions, (box.body_end, box.end, f"\\end{{{name}}}"),
@@ -851,8 +880,12 @@ def _captionof(paper: Paper) -> None:
         if outer is None:
             edits.append((box.start, box.end, inside))
         else:
-            first = re.search(r"\\caption|\\includegraphics|\\begin\s*\{subfigure", text[outer.body_start : box.start]) is None
-            at = outer.start if first else outer.end
+            stay = [place for kind, place, owner in bare if kind == name and owner is outer]  # the numbers go by the order
+            left = text[outer.body_start : box.start]
+            for _, other, owner, _ in boxes.values():
+                left = left.replace(text[other.start : other.end], "") if owner is outer else left
+            first = re.search(r"\\(?:sub)?caption|\\includegraphics|\\subfloat|\\begin\s*\{subfigure", left) is None
+            at = outer.start if (stay[0] > box.start if stay else first) else outer.end
             edits += [(box.start, box.end, ""), (at, at, inside)]
     paper.edit(edits)
 
@@ -1400,7 +1433,7 @@ def _anchors(paper: Paper) -> None:
 
 
 _PASSES = (
-    _ensured_formulas, _values_and_citations, _shown_as_source, _pictures, _layout, _notes, _boxes, _subfloat_commands, _lists, _captionof, tables, _spaces, _symbols,
+    _ensured_formulas, _values_and_citations, _shown_as_source, _pictures, _layout, _notes, _boxes, _captionof, _subfloat_commands, _lists, tables, _spaces, _symbols,
     _formula_fonts, _environments, _captions, _empty_floats, lambda paper: _Equations(paper).run(), _theorems, _sections, _references, _anchors, _bare_commands,
 )  # fmt: skip
 

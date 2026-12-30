@@ -61,7 +61,7 @@ _WIDE = "[\u2e80-\u9fff\uff00-\uff60—…]"
 _TOKEN = re.compile(r"\\([A-Za-z]+)|\\.|[{}&]|" + _LEAVE + "|" + _STOP, re.S)
 _WORD = re.compile(r"\\([A-Za-z]+)")
 # not followed by an argument: a condition; and what is none all the same
-_IF_WORD = re.compile(r"(?<!\\)\\(if[A-Za-z]+)(?![A-Za-z]|\s*\{)")
+_IF_WORD = re.compile(r"(?<!\\)\\(if[A-Za-z]+)(?![A-Za-z]|\s*\{(?!(?:[^{}]|\{[^{}]*\})*\}\s*\\(?:else|fi)(?![A-Za-z])))")
 _NO_CONDITIONS = frozenset({"iff", "ifdef", "ifundef"})
 _AFTER_WORD = re.compile(r"[ \t]*(?:\n(?![ \t]*\n)[ \t]*)?")  # what TeX skips after a control word
 _MAX_NESTING = 60
@@ -182,7 +182,6 @@ class _Expansion:
     def __init__(self, source: Source, handled: frozenset[str], report: Callable[[str, Origin, str], None]) -> None:
         self.source, self.defined = source, handled | _COMMON
         definitions = _definitions(source.text)
-        self.new = {d.name for d in definitions if d.command in _NEW}
         self.text = source.text
         self.at = 0  # everything before it is written
         self.original = len(source.text)  # so many characters at the end of ``text`` are the paper's own
@@ -203,6 +202,14 @@ class _Expansion:
         self._report = report
         self.switches = _CONDITIONS | set(re.findall(r"\\newif\s*\{?\s*\\(if[A-Za-z]+)", source.text))
         self.switches |= set(_IF_WORD.findall(source.text)) - _NO_CONDITIONS - {d.name for d in definitions}  # those of the template
+        self.new: set[str] = set()
+        depth = at = 0
+        for d in definitions:  # one in a condition tells nothing about the text before it
+            for word in _TOKEN.finditer(source.text, at, d.start):
+                depth += (word[1] in self.switches) - (word[1] in ("fi", "newif"))  # \newif is followed by the switch
+            if not depth and d.command in _NEW:
+                self.new.add(d.name)
+            at = d.end
 
     # ---- the text
 
@@ -591,6 +598,7 @@ class _Expansion:
 
     def decide(self, name: str, end: int) -> tuple[bool | None, int]:
         """Whether the condition ``name`` holds (``None``: unknown) and where its test ends."""
+        end = _AFTER_WORD.match(self.text, end).end()  # type: ignore[union-attr]
         if name in ("iftrue", "iffalse"):
             return name == "iftrue", end
         if ("switch", name) in self.known:
@@ -606,6 +614,8 @@ class _Expansion:
         if "\\undefined" in (one[0], two[0]):
             other = one[0] if two[0] == "\\undefined" else two[0]
             return _WORD.match(other) is not None and not self.is_defined(other, end, name), two[1]
+        if any(x[0] != "\\" or x == "\\\\" for x in (one[0], two[0])) and {one[0], two[0]}.isdisjoint(("\\bgroup", "\\egroup")):
+            return False, two[1]  # a character and \\ are like nothing else
         meanings = self.meaning(one[0]), self.meaning(two[0])
         return None if None in meanings else meanings[0] == meanings[1], two[1]
 
@@ -632,10 +642,11 @@ class _Expansion:
         if token == "\\empty":
             return False, 0, ""
         if not isinstance(d, Definition):
-            return (token,) if token[0] != "\\" or token in ("\\\\", "\\relax") else None
+            return (token,) if token == "\\relax" else None
         if d.default is not None or d.command not in ("newcommand", "renewcommand", "providecommand"):
             return (token,)
-        return d.long, d.args, re.sub(r"\s+", " ", re.sub(r"(\\[A-Za-z]+)\s*", r"\1 ", d.body))
+        body = re.sub(r"\n[ \t]*(?=\n)", r"\n\\par ", d.body)  # an empty line
+        return d.long, d.args, re.sub(r"[ \t\n]+", " ", re.sub(r"(\\[A-Za-z]+)[ \t\n]*", r"\1 ", body))
 
     def branch_end(self, i: int, *, stop_at_else: bool) -> tuple[str, int, int] | None:
         r"""``(word, start, end)`` of the ``\fi`` (or ``\else``) of the condition whose branch starts at ``i``."""

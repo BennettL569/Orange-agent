@@ -664,3 +664,12 @@ def test_column_text_of_a_merged_cell_is_printed(tmp_path: Path) -> None:
 )
 def test_counters_that_name_each_other_end(tmp_path: Path, body: str) -> None:
     assert "\\the" not in flatten(make_prepared(tmp_path, body)).tex
+
+
+def test_a_long_table_of_ragged_cells_takes_no_time(tmp_path: Path) -> None:
+    rows = "".join(f"Item {n} & \\raggedright one {n}\\\\two & {n}\\tabularnewline\n\\multirow{{2}}{{*}}{{M{n}}}$^a$ & x & y\\\\ & z & {n}\\\\\n" for n in range(1500))
+    prepared = make_prepared(tmp_path, "\\begin{longtable}{lp{4cm}l}\n" + rows + "\\end{longtable}\n")
+    start = time.perf_counter()
+    result = flatten(prepared)
+    assert time.perf_counter() - start < 5
+    assert result.tex.count("\\newline two & ") == 1500 and result.tex.count("\\multirow{2}{*}{{M") == 1500

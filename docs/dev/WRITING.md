@@ -1131,9 +1131,13 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   private character stands where their group ends (`Definition.ended`). A
   definition holds to the end of its group, environment or cell. The space of `\xspace` is a private character too, until the
   formulas are known: in one it is nothing. `\newif` switches, `\iftrue`, `\iffalse`,
-  `\ifdefined` and `\ifx` of two known macros are decided where they stand or, inside a macro, where it is
-  used; the branch that does not print goes. `\ifdefined` with a name the paper does not define and Orange
-  does not know, also one of a class (`\IEEEPARstart`), counts as false and is reported. Every other condition, a missing argument,
+  `\ifdefined` and `\ifx` are decided where they stand or, inside a macro, where it is
+  used; the branch that does not print goes. `\ifdefined` is certain for what the paper defines (undefined before a `\newcommand` that stands in no condition), for LaTeX's own
+  commands (`_LATEX`) and Orange's. Any other name belongs to the template or a package, which Orange does not read: one Orange knows counts as defined, another
+  (`\IEEEPARstart`) not, and either is reported, for the other branch may hold what the author hides. `\ifx` compares two tokens by what TeX stores:
+  number of arguments, `\long` and the text of a macro; a macro with an optional argument, a robust one and one of
+  `\NewDocumentCommand` are like no other; `\undefined` asks as `\ifdefined` does. With a token Orange cannot know, and for a switch of the template
+  (`\ifanonymous` without its `\newif`), both branches stay, with an entry; pandoc drops a branch in braces, which that entry names. Every other condition, a missing argument,
   other argument kinds of `\NewDocumentCommand` and endless macros are reported as `macro_not_expanded` and stay
   in the text: both branches of an `\ifnum` print and an endless macro shows its name, but pandoc drops a macro
   with arguments of another kind (`s m`, `o m`) and `\ifthenelse{…}{…}{…}` with their words (`command_skipped`). `\def`, `\let` and names with `@` do not occur: the sanitizer refuses them. A macro that is the
@@ -1169,17 +1173,19 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
 * **Formulas.** `\ensuremath` becomes `$…$` first (a group in a formula or in a cell of a column `>{$}c<{$}`), so that the passes see the formula. Old font switches and names
   pandoc does not know are rewritten; lengths, layout commands and the position of `aligned`, `alignedat`, `gathered`
   and `array` (`[t]`) go. `split` has no such option: LaTeX prints it, and so does Word. Text in a formula (`\text{…}`) can only be plain in pandoc:
-  a `\textbf` or `\emph` in it is reported as `command_skipped`, its words stay.
+  a `\textbf` or `\emph` in it, or in a `\tag`, is reported as `command_skipped`, its words stay. A `\mbox` in a column of formulas is not opened: the cell is `math_as_tex`.
 * **Lists.** `enumerate` keeps Word's own numbers for the labels Word can count (`1.`, `(a)`, `i)`, …), with
   `start`, `resume` and `\setcounter`; other labels (`label=RQ\arabic*`, `[Step 1:]`, `\chinese*`, an own
   `\item[…]` everywhere) become the first words of bulleted items. An own label in a numbered list becomes a
   paragraph of the item before, for LaTeX does not count it. `\ref` prints what enumitem prints: the label,
   or `ref=`; at an `\item[…]` the item counted before it. `label*=` starts with the label of the item around it. Lists in the line become text.
 * **Tables.** Stacked text (`\makecell`, `\thead`, `\shortstack`, …, also outside of tables), boxes and one-column tables in a cell become
-  lines; a nested table with more columns becomes text, with `nested_table_as_text`. `\multirow`
-  that fills its cell (or the `\multicolumn` it stands in) is cut to the empty cells below it, and a negative
-  one moves up as far as the cells are empty; any other becomes plain text in its row, reported as `command_skipped`. A `\noalign` that is no
-  plain rule or space goes, with one entry per table. After `\centering` or `\raggedright` in a cell of a table with `\tabularnewline`, `\\` ends a line of the cell. Printed text of the column specification
+  lines; a nested table with more columns becomes text, with `nested_table_as_text`. A cell that begins with a `\multirow` (also in the
+  `\multicolumn` it stands in) is a merged one with all its text, also what stands beside the command (`_Table.beside`). It is cut to the empty cells below it, and a negative
+  one moves up as far as the cells are empty; a `\multirow` behind other text becomes plain text in its row, reported as `command_skipped`. A `\noalign` that is no
+  plain rule or space goes, with one entry per table. After `\centering`, `\raggedright` or `\raggedleft` in a cell or in the `>{…}` of its column, `\\` ends a line and no row, until the cell or
+  the group ends or `\arraybackslash` comes; so does each `\\` in braces. `line_ends` settles that in one pass per table, before `_layout` takes these commands away. In a last cell without
+  `\arraybackslash` LaTeX stops at the next `&` or rule; there the `\\` before it ends the row, as it was meant. Printed text of the column specification
   goes into the cells; `@{text}` joins its two columns (`r@{.}l` prints `3.14`) unless a cell spans the seam,
   and an unknown command there is reported once. Rules other than the `booktabs` ones and `\hline` go; colours
   go with one `command_skipped` per table.
@@ -1187,8 +1193,9 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   with words of its own that is not just a continuation mark is reported as `text_missing`. It takes one number
   even without a caption (`longtable*` takes none), and further captions become rows.
 * **Floats.** Starred, wrapped and rotated floats become plain ones; `minipage`s in them stand one below
-  the other. A float with several captions or tables is split, because pandoc keeps one. `\captionof` turns its
-  box into a float, with all its captions of that kind; a `\caption` after `\captionsetup{type=table}` is one. Labels move into the caption: beside it they would halve the picture. A float without
+  the other. A float with several captions or tables is split, because pandoc keeps one. `\captionof` turns the largest box around it that holds nothing of the float itself
+  into a float, with all its captions of that kind; a `\caption` after `\captionsetup{type=table}` is one, until the group or the environment ends. A `\captionsetup` that hides or renames the label
+  (`labelformat=empty`, `name=`) is not followed and reported as `command_skipped`. `\subcaptionbox` takes its short title and its star. Labels move into the caption: beside it they would halve the picture. A float without
   picture or table is its text and its caption, and a table without rows its title. The caption of a table
   with sub-tables stands above or below all of them. A `minipage` with a `\subcaption` is a sub-figure.
   A float with captions only in its parts takes a number, as in LaTeX, and `\caption*` of a part no letter.

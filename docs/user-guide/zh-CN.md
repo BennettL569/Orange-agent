@@ -1850,17 +1850,18 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   `sips` 是最后的办法，分辨率较低。这些都没有时，Word 文件里会显示一行醒目的占位文字。
 - **自定义宏。** 论文里自己定义的宏和环境按 LaTeX 的方式展开：定义只在所在的组或单元格内有效，`\newif` 开关按出现的
   位置判断。Orange 无法展开的内容都会列在报告里：调用自身的宏显示宏名；对数字的条件判断（`\ifnum`）会把两个分支的文字都
-  显示出来；用了 `\ifthenelse` 的宏，以及 `\NewDocumentCommand` 中带星号参数或以可选参数开头（`o m`）的宏，**连同其中的
+  显示出来。**取决于模板的条件请留意**：Orange 不读取模板的文档类，因此 `\ifdefined` 后面是宏包命令时按假定判断，模板自带的
+  开关（`\ifanonymous`）则两个分支的文字都显示（写在花括号里时都不显示），每处都列在报告里；匿名稿请检查是否还留有姓名。用了 `\ifthenelse` 的宏，以及 `\NewDocumentCommand` 中带星号参数或以可选参数开头（`o m`）的宏，**连同其中的
   文字都不会出现在 Word 里**：请把这些地方直接写出来，或对照 PDF 检查。
 - **编号和引用。** 图、表、公式、定理、章节、列表项、子图和算法的编号与 LaTeX 一致，包括 `\setcounter`、
   `\renewcommand{\thetable}{S\arabic{table}}`、`\numberwithin`、`subequations`、`\tag` 和附录。在组或环境里写的
   `\renewcommand{\thetable}` 只在其中有效。自己定义的计数器（`\newcounter`）和 `secnumdepth` 不起作用，会列在报告里。引用显示这个编号并链接到
   目标；公式里的引用没有链接。只由投稿模板的文档类定义的定理、引理、定义等环境使用 Orange 给出的标题和编号，并在报告里
   提示：请与 PDF 对照。`\cref` 使用 Orange 自己的名称（“图 1”），不使用 `\crefname` 设置的名称；
-  改过的“图”“表”题注名称也不会使用，并在报告里提示。
+  改过的“图”“表”题注名称不会使用，隐藏的题注标签（`labelformat=empty`）仍会显示，都在报告里提示。
 - **列表。** 常见编号（1.、(a)、i)，包括 `start` 和 `resume`）由 Word 计数。你自己的标签（RQ1、“Step 1:”、一、）
   写在该项开头，前面有一个项目符号。
-- **表格。** 单元格里的换行（`\makecell`、`\shortstack`、`\parbox`、`minipage`、单栏嵌套表格）、合并单元格、表注和
+- **表格。** 单元格里的换行（`\makecell`、`\shortstack`、`\parbox`、`minipage`、单栏嵌套表格、`\centering` 后的 `\\`）、合并单元格、表注和
   列格式里的文字都会保留；`r@{.}l` 会合成一列，显示 `3.14`。多栏嵌套表格会变成文字，并在报告里提示。`longtable` 的
   首个表头和最后一个表尾各出现一次；只写在重复表尾里的注释会列在报告里。行和单元格的颜色不会保留，每张表提示一次；
   `\textcolor` 和 `\color` 的文字颜色也不会保留，全文各提示一次。

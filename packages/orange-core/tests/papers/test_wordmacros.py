@@ -92,6 +92,25 @@ def expanded(text: str) -> tuple[str, list[int | None], list[str]]:
         ("\\newif\\ifa\\iffalse x \\ifa q\\else r\\fi \\newcommand{\\z}{\\ref{1}}\\fi\\z", "\\z"),
         ("\\iftrue\\newcommand{\\z}{\\ref{1}}\\else\\newcommand{\\z}{\\ref{2}}\\fi\\z", "\\ref{1}"),
         ("\\ifdefined\\foo y\\else n\\fi\\newcommand{\\foo}{\\ref{a}}\\ifdefined\\foo y\\else n\\fi", "ny"),
+        # \\ifx compares what TeX stores: a macro with an optional argument and a robust one hold their own names
+        ("\\newcommand{\\a}[1][x]{v#1}\\newcommand{\\b}[1][x]{v#1}\\ifx\\a\\b y\\else n\\fi\\ifx\\a\\a y\\else n\\fi", "ny"),
+        ("\\DeclareRobustCommand{\\a}{v}\\DeclareRobustCommand{\\b}{v}\\ifx\\a\\b y\\else n\\fi", "n"),
+        ("\\NewDocumentCommand\\a{m}{v}\\NewDocumentCommand\\b{m}{v}\\ifx\\a\\b y\\else n\\fi", "n"),
+        ("\\newcommand{\\a}[1]{v#1}\\newcommand{\\b}[1]{v#1}\\newcommand*{\\c}[1]{v#1}\\ifx\\a\\b y\\else n\\fi\\ifx\\a\\c y\\else n\\fi", "yn"),
+        ("\\newcommand{\\a}{\\it {v}  w}\\newcommand*{\\b}{\\it{v} w}\\newcommand{\\c}{\\it{v}w}\\ifx\\a\\b y\\else n\\fi\\ifx\\a\\c y\\else n\\fi", "yn"),
+        ("\\newcommand{\\a}{v\n\nw}\\newcommand{\\b}{v w}\\newcommand{\\c}{v \\par w}\\ifx\\a\\b y\\else n\\fi\\ifx\\a\\c y\\else n\\fi", "ny"),
+        # and it compares tokens; the space after a control word is none
+        ("\\newcommand{\\a}{v}\\newcommand{\\b}{v}\\ifx \\a \\b y\\else n\\fi\\ifx a a y\\else n\\fi\\ifdefined \\a y\\else n\\fi", "yny"),
+        ("\\newcommand{\\o}[1]{\\ifx\\\\#1\\\\none\\else (#1)\\fi}\\o{} \\o{x} \\o{\\textbf{x}}", "none (x) (\\textbf{x})"),
+        ("\\newcommand{\\a}{}\\newcommand{\\b}{v}\\ifx\\a\\empty y\\else n\\fi\\ifx\\b\\empty y\\else n\\fi\\ifx\\a\\relax y\\else n\\fi\\ifx\\b v y\\else n\\fi", "ynnn"),
+        ("\\ifx\\a\\undefined y\\else n\\fi\\newcommand{\\a}{}\\ifx\\a\\undefined y\\else n\\fi\\ifx\\undefined\\a y\\else n\\fi", "ynn"),
+        # defined: by the paper, by LaTeX, by Orange
+        ("\\ifdefined\\textbf y\\else n\\fi\\ifdefined\\todo y\\else n\\fi", "yy"),
+        ("\\newif\\ifa\\ifdefined\\atrue y\\else n\\fi\\ifdefined\\ifa y\\else n\\fi\\newenvironment{e}{}{}\\ifdefined\\e y\\else n\\fi", "yyy"),
+        # a condition of the template in a branch that does not print brings its own ends; an arrow is none
+        ("\\newif\\ifa\\ifa x\\ifanon y\\else z\\fi x\\else n\\fi", "n"),
+        ("\\newif\\ifa\\ifa x\\ifanon{y {z}}\\else{z}\\fi x\\else n\\fi", "n"),
+        ("\\newif\\ifa\\ifa $p\\iff q$\\else n\\fi $p\\iff q$", "n$p\\iff q$"),
         # column types and picture widths, those in force at the place
         (
             "\\newcolumntype{Y}[1]{>{\\bf}p{#1}}\\newcolumntype{Z}{Y{2cm}c}\\begin{tabular}{lZ@{Z}}\\multicolumn{2}{Z}{a}\\end{tabular}"
@@ -123,6 +142,12 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
     ("text", "result", "tokens"),
     [
         ("\\ifdefined\\foreignname y\\else n\\fi", "n", ["\\ifdefined\\foreignname"]),
+        ("\\ifdefined\\includegraphics y\\else n\\fi", "y", ["\\ifdefined\\includegraphics"]),  # Orange knows it, but does the template?
+        ("\\ifdefined\\foo y\\else n\\fi\\renewcommand{\\foo}{}", "n", ["\\ifdefined\\foo"]),  # there was one before
+        ("\\ifdefined\\foo y\\else\\newcommand{\\foo}{n}\\foo\\fi", "n", ["\\ifdefined\\foo"]),  # perhaps there was one
+        ("\\ifx\\foo\\undefined y\\else n\\fi", "y", ["\\ifx\\foo"]),
+        ("\\ifx\\foo\\bar y\\else n\\fi", "y\\else n\\fi", ["\\ifx"]),
+        ("\\ifanon x\\else y\\fi", "\\ifanon x\\else y\\fi", ["\\ifanon"]),
         ("\\newcommand{\\n}[1]{\\ref{#1}}a \\n\n\nb", "a \\texttt{\\textbackslash{}n}\n\nb", ["\\n"]),
         ("\\NewDocumentCommand{\\j}{s m}{\\ref{#2}}\\j{b}.", "\\NewDocumentCommand{\\j}{s m}{\\ref{#2}}\\j{b}.", ["\\j"]),
         ("\\newcommand{\\x}{\\label{a}\\x\\x\\x}\\x", "\\texttt{\\textbackslash{}x}", ["\\x"]),
