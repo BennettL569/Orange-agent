@@ -47,12 +47,15 @@ from orange_core.points.model import (
     PointFlag,
     PointSummary,
     Provenance,
+    ReasoningCheck,
     ReasoningReview,
     ReferencePdf,
     ResearchPoint,
     Resources,
     UserInputs,
     ValidationPlan,
+    earlier_review_rule,
+    open_fixes,
     revision_pending,
 )
 from orange_core.points.scoring import (
@@ -99,6 +102,7 @@ __all__ = [
     "EvidenceRunsRefused",
     "EvidenceSplitAmbiguous",
     "FieldNotEditable",
+    "FixRefused",
     "InvalidFlag",
     "InvalidScore",
     "NegativeMemoryItem",
@@ -185,6 +189,12 @@ class UpgradeExperimentMissing(ValidationFailed):
     code = "point.upgrade_experiment_missing"
 
 
+class FixRefused(ConflictError):
+    """Only to-do items from the current check can be marked done or reopened."""
+
+    code = "point.fix_refused"
+
+
 class ScoreReviewRefused(ConflictError):
     """:meth:`PointService.review_score` refused. ``details["reason"]``: ``not_scored`` (the dimension
     has no score), ``legacy_scores`` (scored under an older rubric: re-score first) or ``not_flagged``
@@ -217,8 +227,8 @@ _REVISABLE_STATUSES = frozenset({PointStatus.REJECTED, PointStatus.INCONCLUSIVE,
 def revise_refusal_reason(point: ResearchPoint, *, allow_queued: bool = False) -> str | None:
     """Why ``point`` cannot be revised on demand (``None`` = eligible).
 
-    Eligible: agent-origin point in ``rejected``, ``inconclusive`` or ``below_bar`` (or already
-    ``queued`` when ``allow_queued`` is True) with at least one failed stored reasoning review, no
+    Eligible: agent-origin point in ``rejected``, ``inconclusive`` or ``below_bar`` with a failed review or
+    open fix, or ``verified`` with an open fix (also ``queued`` when ``allow_queued`` is True), no
     failed hard gate (novelty refuted, N < 2, F < 2, ethics block) and no valid recorded experiment
     evidence. A queued point whose revision is already pending verification (e.g. budget pause between
     revision and the second pass) is allowed when ``allow_queued`` is True so the job resumes verifying
@@ -228,7 +238,8 @@ def revise_refusal_reason(point: ResearchPoint, *, allow_queued: bool = False) -
     if allow_queued and point.status is PointStatus.QUEUED and revision_pending(point):
         return None
     allowed = _REVISABLE_STATUSES | ({PointStatus.QUEUED} if allow_queued else frozenset())
-    if point.status not in allowed:
+    fixes = open_fixes(point.reasoning_check)
+    if point.status not in allowed and not (point.status is PointStatus.VERIFIED and fixes):
         return "wrong_status"
     n = point.score_value(Dimension.N)
     f = point.score_value(Dimension.F)
@@ -243,7 +254,7 @@ def revise_refusal_reason(point: ResearchPoint, *, allow_queued: bool = False) -
     ev_rec = point.experiment_evidence
     if (ev_rec is not None and ev_rec.valid) or (point.evidence_type is EvidenceType.EXPERIMENT and e == 0):
         return "experiment_evidence"
-    if not any(not r.passed for r in point.reasoning_reviews):
+    if not fixes and not any(not r.passed for r in point.reasoning_reviews):
         return "no_failed_review"
     return None
 
@@ -541,6 +552,8 @@ class PointService:
             needs_input=point.flags.needs_input,
             paused=point.flags.paused,
             failed=point.flags.failed,
+            open_fixes=len(open_fixes(point.reasoning_check)) if point.reasoning_check else None,
+            earlier_review_rule=earlier_review_rule(point),
             stale=point.flags.stale,
             revision_pending=revision_pending(point),
             negative_memory=point.negative_memory,
@@ -1013,7 +1026,7 @@ class PointService:
                 archived_from=point.archived_from,
                 needs_input=point.flags.needs_input,
                 paused=point.flags.paused,
-                stale=point.flags.stale,
+                stale=point.flags.stale or earlier_review_rule(point),
                 revise=revise,
                 revision_pending=revision_pending(point),
                 queued_from=queued_from,
@@ -1077,8 +1090,8 @@ class PointService:
         revise: bool = False,
     ) -> ResearchPoint:
         """The "verify" button: ``enqueue`` (candidate), ``request_verify`` (unverified), ``retry``
-        (inconclusive) or ``recheck`` (verified / below_bar / rejected, only while flagged ``stale``,
-        or with ``revise=True`` for an eligible rejected / below_bar point). A point already queued /
+        (inconclusive) or ``recheck`` (verified / below_bar / rejected, when stale or under the earlier rule,
+        or with ``revise=True`` for an eligible concluded point). A point already queued /
         verifying is returned unchanged."""
         point = self._require(pid)
         if revise:
@@ -1103,6 +1116,7 @@ class PointService:
         rigor: Mapping[RigorItem | str, bool | None] | None = None,
         verdicts: Sequence[VenueVerdict | Mapping[str, Any]] | None = None,
         reasoning_reviews: Sequence[ReasoningReview | Mapping[str, Any]] | None = None,
+        reasoning_check: ReasoningCheck | Mapping[str, Any] | None = None,
         refuted_by: WorkRef | Mapping[str, Any] | None = None,
         ethics_block: str | None = None,
         upgrade_experiment: str | None = None,
@@ -1115,7 +1129,7 @@ class PointService:
         """Record the verification results and move ``verifying`` → ``outcome`` in one batch.
 
         Optional results recorded first: ``scores`` (typically E) + ``rigor``, ``verdicts``,
-        ``reasoning_reviews``, ``refuted_by``, ``ethics_block``, ``upgrade_experiment`` (stored in
+        ``reasoning_reviews`` with their ``reasoning_check``, ``refuted_by``, ``ethics_block``, ``upgrade_experiment`` (stored in
         ``validation.upgrade_experiment``). ``verified`` with evidence type ``reasoning`` (given here or
         already on the point) requires an upgrade experiment, given here or already in the plan
         (:class:`UpgradeExperimentMissing`). An agent-generated point that ends ``below_bar`` is
@@ -1150,6 +1164,8 @@ class PointService:
             patch: dict[str, Any] = {}
             if reasoning_reviews is not None:
                 patch["reasoning_reviews"] = reasoning_reviews
+                if reasoning_check is not None or point.reasoning_check is not None:
+                    patch["reasoning_check"] = reasoning_check
             if refuted_by is not None:
                 patch["refuted_by"] = refuted_by
             if ethics_block is not None:
@@ -1620,6 +1636,36 @@ class PointService:
                     events.append(self._event(ev.VERDICTS_OUTDATED, pid, actor, data))
             self._commit(events)
         return [str(e.subject) for e in events]
+
+    def mark_fix(
+        self,
+        pid: str,
+        defect_id: str,
+        done: bool,
+        *,
+        expected_revision: int | None = None,
+        actor: Actor | None = None,
+        idem: str | None = None,
+    ) -> ResearchPoint:
+        """Tick or reopen one fix without changing the verification outcome."""
+        with self.ws.transaction():
+            if self._replayed(idem) is not None:
+                return self.get(pid)
+            point = self._require(pid)
+            self._check_revision(point, expected_revision)
+            check = point.reasoning_check
+            item = next((d for d in check.defects if d.id == defect_id), None) if check else None
+            if item is None or item.state != "todo":
+                reason = "no_check" if check is None else "no_such_item" if item is None else "not_a_fix"
+                raise FixRefused(
+                    f"cannot mark {defect_id} on {pid} ({reason})",
+                    details={"point_id": pid, "defect_id": defect_id, "reason": reason},
+                )
+            if item.done == done:
+                return point
+            data = {"defect_id": defect_id, "done": done}
+            self._commit([self._event(ev.FIX_MARKED, pid, actor or Actor.user(), data)], idem)
+        return self.get(pid)
 
     def review_score(
         self,

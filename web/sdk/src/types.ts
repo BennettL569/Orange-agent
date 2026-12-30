@@ -621,6 +621,47 @@ export interface EvidencePreview {
   assessment: EvidenceAssessment;
 }
 
+export interface DefectCheck {
+  model: string;
+  family: string;
+  verdict: 'holds' | 'does_not_hold' | 'repairable' | 'cannot_tell' | 'failed';
+  reasoning: string;
+  repair: string;
+}
+
+export interface ReviewDefect {
+  /** `D1`, `D2`, … in display order. */
+  id: string;
+  /** Severity claimed by the reviewer; `state` is what Orange decided from it. */
+  severity: 'fatal' | 'fixable';
+  kind: string;
+  statement: string;
+  proof: string;
+  work_key: string;
+  quote: string;
+  repair: string;
+  /** Model families that raised the defect independently. */
+  raised_by: string[];
+  /** Deterministic review-rule note code; may be empty. */
+  note: string;
+  check: DefectCheck | null;
+  state: 'fatal' | 'undecided' | 'todo';
+  done: boolean;
+}
+
+export interface ReviewCounterexample {
+  family: string;
+  case: string;
+  effect: 'defeats' | 'narrows' | 'harmless';
+}
+
+export interface ReasoningCheck {
+  rule: string;
+  outcome: 'passed' | 'failed' | 'undecided';
+  defects: ReviewDefect[];
+  counterexamples: ReviewCounterexample[];
+}
+
 export interface ReasoningReview {
   model: string;
   family: string;
@@ -634,6 +675,8 @@ export interface RevisionChange {
 }
 
 export interface PointRevision {
+  /** Reasoning defects that prompted this revision (new review rule). */
+  check?: ReasoningCheck | null;
   previous: Record<string, unknown>;
   reviews: ReasoningReview[];
   changes: RevisionChange[];
@@ -672,6 +715,8 @@ export interface ResearchPoint {
   stage: PointStage | null;
   flags: PointFlags;
   evidence_type: EvidenceType | null;
+  reasoning_reviews?: ReasoningReview[];
+  reasoning_check?: ReasoningCheck | null;
   conclusion: CardConclusion | null;
   /** Running total in USD (sum of `budget.charged` with this point_id); shown in the project currency. */
   cost_usd: number;
@@ -704,8 +749,12 @@ export interface ResearchPoint {
   assumptions?: PointAssumption[];
   /** Audit trail of card revisions made after failed reasoning reviews. */
   revisions?: PointRevision[];
-  /** Whether the server allows on-demand revision from stored failed reasoning reviews right now. */
+  /** Whether the server allows on-demand revision from stored reasoning defects right now. */
   can_revise?: boolean;
+  /** Open to-do items (`state: todo`, not done); null when there is no reasoning check. */
+  open_fixes?: number | null;
+  /** Reasoning reviews exist but predate the defect-list review rule. */
+  earlier_review_rule?: boolean;
   /** Latest card revision waits for its verification (computed by the server). */
   revision_pending?: boolean;
 }
@@ -752,6 +801,10 @@ export interface PointSummary {
   status: PointStatus;
   stage?: PointStage | null;
   evidence_type?: EvidenceType | null;
+  /** Open to-do items; null when there is no reasoning check. */
+  open_fixes?: number | null;
+  /** Reasoning reviews exist but predate the defect-list review rule. */
+  earlier_review_rule?: boolean;
   conclusion?: ConclusionValue | null;
   primary_target?: string | null;
   primary_score?: number | null;

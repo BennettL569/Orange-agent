@@ -19,15 +19,21 @@ export const BOARD_COLUMNS: readonly PointStatus[] = POINT_STATUSES;
  * verify starts a verification job when no exploration will pick it up).
  */
 const VERIFIABLE: readonly PointStatus[] = ['candidate', 'unverified', 'inconclusive', 'queued'];
-/** Concluded statuses that can be verified again (core `recheck`) when flagged "needs re-checking" or awaiting a pending revision's verification. */
+/** Recheck when stale, awaiting a pending revision, or checked under the earlier rule. */
 const RECHECKABLE: readonly PointStatus[] = ['verified', 'below_bar', 'rejected'];
 
 const canVerify = (p: ActionInput): boolean =>
   VERIFIABLE.includes(p.status) ||
-  (RECHECKABLE.includes(p.status) && (Boolean(p.flags?.stale) || Boolean(p.revision_pending)));
+  (RECHECKABLE.includes(p.status) && (Boolean(p.flags?.stale) || Boolean(p.revision_pending) || Boolean(p.earlier_review_rule)));
 const PAUSABLE: readonly PointStatus[] = ['queued', 'verifying', 'in_progress'];
 
-type ActionInput = { status: PointStatus; pinned: boolean; flags?: Partial<PointFlags> | null; revision_pending?: boolean | null };
+type ActionInput = {
+  status: PointStatus;
+  pinned: boolean;
+  flags?: Partial<PointFlags> | null;
+  revision_pending?: boolean | null;
+  earlier_review_rule?: boolean | null;
+};
 
 /**
  * Why `verify` / `select` cannot run right now although the status allows them (core guards

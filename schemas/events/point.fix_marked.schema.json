@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/point.fix_marked.schema.json",
+  "$comment": "Generated from orange_core.points.event_payloads.PointFixMarkedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event point.fix_marked",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "point.fix_marked"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "Action on one to-do item (point.fix_marked).",
+      "properties": {
+        "conclusion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CardConclusion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``."
+        },
+        "defect_id": {
+          "title": "Defect Id",
+          "type": "string"
+        },
+        "done": {
+          "title": "Done",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "defect_id",
+        "done"
+      ],
+      "title": "PointFixMarkedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ],
+  "$defs": {
+    "CardConclusion": {
+      "description": "The one-line card conclusion of plan §5.3.1: verdict + reason + suggested next step.\n\n``reason_key`` / ``next_step_key`` are i18n keys (``points.reason.*`` / ``points.next_step.*``)\nformatted with ``args``; ``note`` is optional free text from an agent.",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/Conclusion"
+        },
+        "reason_key": {
+          "title": "Reason Key",
+          "type": "string"
+        },
+        "next_step_key": {
+          "title": "Next Step Key",
+          "type": "string"
+        },
+        "args": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "title": "Args",
+          "type": "object"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        }
+      },
+      "required": [
+        "value",
+        "reason_key",
+        "next_step_key"
+      ],
+      "title": "CardConclusion",
+      "type": "object"
+    },
+    "Conclusion": {
+      "description": "One-line card conclusion (plan §5.3.1).",
+      "enum": [
+        "recommend",
+        "doable_with_gaps",
+        "not_recommended",
+        "not_assessed"
+      ],
+      "title": "Conclusion",
+      "type": "string"
+    }
+  }
+}

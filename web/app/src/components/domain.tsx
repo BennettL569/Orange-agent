@@ -11,6 +11,7 @@ import type {
   PointOrigin,
   PointStage,
   PointStatus,
+  ReasoningCheck,
   VenueLevel,
   WorkspaceId,
 } from '@orange/sdk';
@@ -34,9 +35,9 @@ export const STATUS_TONE: Record<PointStatus, Tone> = {
   archived: 'neutral',
 };
 
-export function StatusBadge({ status }: { status: PointStatus }) {
-  const { label } = useT();
-  return <Badge tone={STATUS_TONE[status]}>{label(`points.status.${status}`)}</Badge>;
+export function StatusBadge({ status, checked = false }: { status: PointStatus; checked?: boolean }) {
+  const { t, label } = useT();
+  return <Badge tone={STATUS_TONE[status]}>{status === 'verified' && checked ? t('web.points.status_checked') : label(`points.status.${status}`)}</Badge>;
 }
 
 /** Work stage of a point in progress (plan §5.2: planning → … → reviewing); nothing without one. */
@@ -57,29 +58,42 @@ export function OriginBadge({ origin }: { origin: PointOrigin }) {
 
 const VERIFIED_STATUSES: readonly PointStatus[] = ['verified', 'selected', 'in_progress', 'completed'];
 
-type EvidencePoint = { status: PointStatus; evidence_type: EvidenceType | null; experiment_evidence?: ExperimentEvidence | null };
+type EvidencePoint = {
+  status: PointStatus;
+  evidence_type: EvidenceType | null;
+  experiment_evidence?: ExperimentEvidence | null;
+  reasoning_check?: ReasoningCheck | null;
+  open_fixes?: number | null;
+};
 
 /** "Verified (reasoning)" vs "Verified (experiment)" (plan §5.3). */
 export function EvidenceBadge({ point }: { point: EvidencePoint }) {
   const { label } = useT();
   if (!point.evidence_type || !VERIFIED_STATUSES.includes(point.status)) return null;
   const reasoning = point.evidence_type === 'reasoning';
+  const checked = reasoning && (point.reasoning_check != null || point.open_fixes != null);
+  const openFixes =
+    point.open_fixes ?? point.reasoning_check?.defects.filter((d) => d.state === 'todo' && !d.done).length ?? 0;
   return (
     <Badge tone={reasoning ? 'info' : 'success'}>
       <span aria-hidden="true">{reasoning ? '∴' : '⚗'}</span>
-      {label(`points.status_label.verified_${point.evidence_type}`)}
+      {checked
+        ? label('points.status_label.verified_reasoning_checked', { n: openFixes })
+        : label(`points.status_label.verified_${point.evidence_type}`)}
     </Badge>
   );
 }
 
-/** Visible explanation of the evidence kind (no tooltip-only information). */
+/** Checked points use the open-item count; older reasoning points keep their original evidence label. */
 export function EvidenceNote({ point }: { point: EvidencePoint }) {
   const { t } = useT();
   if (!point.evidence_type || !VERIFIED_STATUSES.includes(point.status)) return null;
   const key =
     point.evidence_type === 'experiment'
       ? 'web.point.evidence_hint.experiment'
-      : point.experiment_evidence
+      : point.reasoning_check != null || point.open_fixes != null
+        ? 'web.point.evidence_hint.reasoning_checked'
+        : point.experiment_evidence
         ? 'web.point.evidence_hint.reasoning_with_experiment'
         : 'web.point.evidence_hint.reasoning';
   return (

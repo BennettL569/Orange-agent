@@ -30,6 +30,7 @@ __all__ = [
     "money",
     "option_text",
     "point_detail",
+    "point_status",
     "point_table",
     "questions_view",
     "role_label",
@@ -138,6 +139,22 @@ def usd_in(currency_info: Mapping[str, Any] | None, usd: Any) -> str:
 
 def status_label(status: Any) -> str:
     return label(f"points.status.{status}", s(status))
+
+
+def point_status(point: Mapping[str, Any]) -> str:
+    """Keep short labels for lists and older verdicts."""
+    if point.get("status") == "verified" and point.get("evidence_type") != "experiment":
+        if isinstance(point.get("reasoning_check"), Mapping) or num(point.get("open_fixes")) is not None:
+            return msg("points.status_label.verified_reasoning_checked", n=_open_fixes(point))
+    return status_label(point.get("status"))
+
+
+def _open_fixes(point: Mapping[str, Any]) -> int:
+    count = point.get("open_fixes")
+    if isinstance(count, int) and not isinstance(count, bool):
+        return count
+    defects = _items(_dict(point.get("reasoning_check")).get("defects"))
+    return sum(1 for d in defects if isinstance(d, Mapping) and d.get("state") == "todo" and not d.get("done"))
 
 
 def styled_status(status: Any) -> Text:
@@ -276,6 +293,11 @@ def point_table(rows: list[dict[str, Any]], currency_info: Mapping[str, Any] | N
         score_text = Text(fmt_num(score, 0))
         if row.get("legacy_scores"):
             score_text.append("*", style="dim")
+        flags = _flags_text(row)
+        if (count := _open_fixes(row)) > 0:
+            if flags.plain:
+                flags.append(" ")
+            flags.append(msg("cli.point.flag.to_fix", n=count), style="yellow")
         table.add_row(
             Text(s(row.get("id")), style="bold"),
             Text(s(row.get("title"))),
@@ -287,7 +309,7 @@ def point_table(rows: list[dict[str, Any]], currency_info: Mapping[str, Any] | N
             score_text,
             best,
             usd_in(currency_info, row.get("cost_usd")),
-            _flags_text(row),
+            flags,
         )
     return table
 
@@ -613,6 +635,79 @@ def _closest_table(point: Mapping[str, Any]) -> Table | None:
     return table
 
 
+def _defect_text(defect: Mapping[str, Any]) -> Text:
+    todo = defect.get("state") == "todo"
+    box = ("[x] " if defect.get("done") else "[ ] ") if todo else ""
+    kind = s(defect.get("kind"))
+    text = Text(f"  {box}{s(defect.get('id'))} ({label(f'points.review.kind.{kind}', kind)}) ", style="bold")
+    text.append(s(defect.get("statement")), style="normal")
+
+    def detail(value: str) -> None:
+        text.append(f"\n    {value}", style="normal")
+
+    families = msg("points.view.list_separator").join(map(str, _items(defect.get("raised_by"))))
+    if families:
+        detail(msg("points.review.raised_by", families=families))
+    if defect.get("proof"):
+        detail(f"{msg('points.review.proof')} — {defect['proof']}")
+    source = " — ".join(str(defect[k]) for k in ("work_key", "quote") if defect.get(k))
+    if source:
+        detail(f"{msg('points.review.source')} — {source}")
+    if defect.get("repair"):
+        detail(f"{msg('points.review.repair')} — {defect['repair']}")
+    note = defect.get("note")
+    if note and note != "no_repair":
+        detail(label(f"points.review.note.{note}", str(note)))
+    opinion = _dict(defect.get("check"))
+    if opinion:
+        verdict = s(opinion.get("verdict"))
+        if verdict == "does_not_hold":
+            detail(msg("points.review.disputed"))
+        by = msg("points.review.second_opinion", family=s(opinion.get("family")))
+        detail(f"{by} — {label(f'points.review.verdict.{verdict}', verdict)}")
+        if opinion.get("reasoning"):
+            detail(str(opinion["reasoning"]))
+        if opinion.get("repair"):
+            detail(f"{msg('points.review.repair')} — {opinion['repair']}")
+    if todo and not defect.get("repair") and not opinion.get("repair"):
+        detail(msg("points.review.no_repair"))
+    return text
+
+
+def _review_block(point: Mapping[str, Any]) -> list[Text]:
+    check = _dict(point.get("reasoning_check"))
+    if not check:
+        return [Text(""), Text(msg("points.review.earlier_rule"))] if point.get("earlier_review_rule") else []
+    outcome = s(check.get("outcome"))
+    parts = [
+        Text(""),
+        Text(msg("points.review.heading"), style="bold underline"),
+        Text(label(f"points.review.outcome.{outcome}", outcome, n=_open_fixes(point))),
+        Text(msg("points.review.limit"), style="dim"),
+    ]
+    defects = [d for d in _items(check.get("defects")) if isinstance(d, Mapping)]
+    for state in ("fatal", "undecided", "todo"):
+        group = [d for d in defects if d.get("state") == state]
+        if group or state == "todo":
+            parts.append(Text(msg(f"points.review.group.{state}"), style="bold"))
+            parts.extend(_defect_text(d) for d in group)
+            if not group:
+                parts.append(Text(msg("points.review.none_to_fix"), style="dim"))
+    reviews = [rv for rv in _items(point.get("reasoning_reviews")) if isinstance(rv, Mapping)]
+    if reviews:
+        parts.append(Text(msg("points.review.arguments"), style="bold"))
+        for rv in reviews:
+            parts.append(Text(f"  {s(rv.get('model'))} ({s(rv.get('family'))}) — {s(rv.get('rationale'))}"))
+    examples = [e for e in _items(check.get("counterexamples")) if isinstance(e, Mapping)]
+    if examples:
+        parts.append(Text(msg("points.review.counterexamples"), style="bold"))
+        for example in examples:
+            effect = s(example.get("effect"))
+            meaning = label(f"points.review.effect.{effect}", effect)
+            parts.append(Text(f"  {s(example.get('family'))} ({meaning}) — {s(example.get('case'))}"))
+    return parts
+
+
 def point_detail(
     point: Mapping[str, Any],
     currency_info: Mapping[str, Any] | None = None,
@@ -626,7 +721,7 @@ def point_detail(
     parts.append(head)
 
     meta = Text()
-    meta.append_text(styled_status(point.get("status")))
+    meta.append(point_status(point), style=STATUS_STYLE.get(str(point.get("status")), ""))
     meta.append(" · " + origin_label(point.get("origin")))
     if point.get("stage"):
         meta.append(" · " + label(f"points.stage.{point['stage']}", str(point["stage"])))
@@ -696,6 +791,8 @@ def point_detail(
         parts.append(Text(""))
         parts.append(Text(msg("cli.point.closest"), style="bold underline"))
         parts.append(closest)
+
+    parts.extend(_review_block(point))
 
     assumptions = [a for a in _items(point.get("assumptions")) if isinstance(a, Mapping)]
     if assumptions:  # non-blocking assumptions Orange made, each with its basis (plan §5.6)

@@ -248,7 +248,7 @@ describe('point detail: revise by the reviews', () => {
     const actions = screen.getByRole('group', { name: 'Actions for P0007' });
     const verify = within(actions).getByRole('button', { name: /^Verify P0007/ });
     const revise = within(actions).getByRole('button', { name: /Revise by the reviews/ });
-    expect(revise.textContent).toBe('Revise by the reviews');
+    expect(revise.textContent).toBe('Revise by the objections');
     expect(revise.className).toContain('btn');
     expect(revise.className).not.toContain('btn-primary');
     expect(revise.className).not.toContain('btn-danger');
@@ -256,13 +256,13 @@ describe('point detail: revise by the reviews', () => {
     expect(verify.compareDocumentPosition(revise) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('shows the button on a rejected eligible agent point even when Verify is absent', async () => {
+  it('shows the button on a rejected eligible agent point alongside earlier-rule Verify', async () => {
     const backend = createMockBackend();
     const p7 = backend.state.points.find((p) => p.id === 'P0007')!;
     p7.status = 'rejected';
     renderApp(wsPath('/points/P0007'), { backend });
     await screen.findByRole('heading', { level: 1 });
-    expect(screen.queryByRole('button', { name: /^Verify P0007/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /^Verify P0007/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /Revise by the reviews/ })).toBeTruthy();
   });
 
@@ -388,7 +388,7 @@ describe('point detail: revise by the reviews', () => {
     backend.state.points.find((p) => p.id === 'P0007')!.reasoning_reviews = [];
     await user.click(within(dialog).getByRole('button', { name: 'Start revision' }));
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toMatch(/no failed reasoning review to revise from/i);
+    expect(alert.textContent).toMatch(/no failed reasoning review and no open item to revise from/i);
   });
 
   it('manages keyboard focus in the dialog: moves in, wraps Tab/Shift+Tab, and Escape restores trigger focus', async () => {

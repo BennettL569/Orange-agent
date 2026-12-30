@@ -143,8 +143,8 @@ def test_no_abstracts_in_gold_sets() -> None:
     for name in SET_NAMES:
         if not dataset_path(name).is_file():
             continue  # venue-tier is not built yet (its synthetic fixture is checked below)
-        if name == "cite-support":
-            # cite-support carries only constructed synthetic abstracts, never copied from real papers
+        if name in {"cite-support", "review-rule"}:
+            # These sets carry only constructed synthetic abstracts, never copied from real papers.
             ds = load_set(name)
             assert all(it.constructed is True for it in ds)
             continue
@@ -210,6 +210,45 @@ def test_cite_support_composition_and_validation(tmp_path: Path) -> None:
     bad_supported_no_text = {**bad_constructed, "constructed": True, "label": "supported"}
     with pytest.raises(DatasetError, match="cannot_check"):
         load_dataset(_write(tmp_path, [hdr, bad_supported_no_text]))
+
+
+def test_review_rule_composition_and_validation(tmp_path: Path) -> None:
+    ds = load_set("review-rule")
+    assert len(ds) == 12
+    assert sum(item.lang == "en" for item in ds) == 6
+    assert sum(item.lang == "zh-CN" for item in ds) == 6
+    for group in ("fixable_only", "counterexample", "already_done", "cannot_tell", "doubt_only"):
+        assert {item.lang for item in ds if item.group == group} == {"en", "zh-CN"}
+    assert ds.header.license == "CC0-1.0"
+    assert "constructed" in ds.header.description and "real papers" in ds.header.description
+    raw = ds.path.read_text(encoding="utf-8")
+    assert '"doi:' not in raw and '"arxiv:' not in raw
+    for item in ds:
+        assert item.constructed is True
+        assert 1 <= len(item.works) <= 2
+        assert {reviewer.family for reviewer in item.scripted.reviewers} == {"gpt", "claude"}
+        assert (item.expected == "failed") == (item.expected_kind is not None)
+        for work in item.works:
+            assert work.key.startswith(f"dblp:eval/{item.id}")
+            prefix = "Constructed source: " if item.lang == "en" else "虚构来源："
+            assert work.title.startswith(prefix)
+
+    item = next(item for item in ds if item.id == "rr-fix-en-1")
+    valid = item.model_dump(mode="json")
+    header = ds.header.model_dump(mode="json")
+    for patch in (
+        {"expected": "failed"},
+        {"expected_kind": "premise_contradicted"},
+        {"group": "counterexample"},
+        {"constructed": False},
+    ):
+        bad = {**valid, **patch}
+        with pytest.raises(DatasetError):
+            load_dataset(_write(tmp_path, [header, bad]))
+    bad_answer = json.loads(json.dumps(valid))
+    bad_answer["scripted"]["reviewers"][0]["answer"]["argument"] = "x"
+    with pytest.raises(DatasetError):
+        load_dataset(_write(tmp_path, [header, bad_answer]))
 
 
 # --- loader errors ------------------------------------------------------------------------

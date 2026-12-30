@@ -18,6 +18,8 @@ from orange_core.runtime_api import AgentCall
 from orange_core.testing import FakeRuntime
 from orange_core.workspace import Workspace
 
+from .review_answers import check_answer, review_answer
+
 
 class ScriptedOutcomes:
     """DEMO outputs, except: the 2nd point that reaches reasoning verification fails it in every
@@ -35,9 +37,11 @@ class ScriptedOutcomes:
     def __call__(self, call: AgentCall[Any]) -> Any:
         produced = demo_handler(call)
         prompt = call.prompt_ref.split("@", 1)[0]
-        if prompt == "judge.reasoning_verify":
+        if prompt == "judge.reasoning_review":
             rank = self._rank(call)
-            produced = {**produced, "passes": rank != 1}
+            produced = review_answer(produced, rank != 1)
+        elif prompt == "judge.defect_check":
+            produced = check_answer()
         elif prompt == "venue_assessor.simulated_review":
             pid = call.attribution.point_id or ""
             if pid in self.order and self.order.index(pid) == 2:

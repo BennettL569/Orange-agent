@@ -15,6 +15,7 @@
   "errors.point.evidence_runs_refused": "有些运行不能作为这个研究点的证据。",
   "errors.point.evidence_split_ambiguous": "这个指标在多个数据划分上都有值，请选择一个。",
   "errors.point.evidence_metric_unknown": "这些运行都没有这个指标。",
+  "errors.point.fix_refused": "这一项无法勾选。",
   "errors.points.nothing_to_rescore": "没有可以重新评分的研究点：只有已评分、未归档、也不在验证中的研究点才能重新评分。",
   "errors.points.nothing_to_assess": "没有可评估的研究点：研究点须先完成验证（验证中、已归档或已否决的不行），旧评分标准下的评分须先重新评分。",
   "errors.points.pdf_rejected": "有 PDF 被拒绝。只能添加 PDF 文件，每个研究点最多 5 个，每个最多 10 MiB（CLI 读取本地文件时最多 50 MiB）。",

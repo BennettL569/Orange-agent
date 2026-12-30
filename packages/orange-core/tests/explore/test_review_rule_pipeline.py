@@ -1,0 +1,505 @@
+"""Reasoning decisions through the real verify pipeline, with offline scripted calls."""
+
+from collections import Counter
+
+import pytest
+from orange_core.errors import OrangeError, PriceUnknown
+from orange_core.events import Actor
+from orange_core.explore import pipelines
+from orange_core.explore.contracts import VerifyParams
+from orange_core.explore.demo import DEMO_TAG, demo_handler
+from orange_core.explore.pipelines import verify_pipeline
+from orange_core.explore.schemas import DefectChecks, ReasoningDefects, ReasoningVerdict
+from orange_core.explore.testing import (
+    DoubleExecJobContext,
+    RecordingJobContext,
+    ReplayJobContext,
+    make_demo_services,
+)
+from orange_core.jobs import Control
+from orange_core.literature.testing import FakeLiteratureService
+from orange_core.points import PointStatus, open_fixes
+from orange_core.runtime_api import AgentCall, CallAttribution, ModelRef, RuntimeFailure
+from orange_core.testing import FakeRuntime
+
+from .test_revise_point import _agent_point, _scripted_revision, _setup
+
+PROOF = "Identical inputs produce the same result in both arms, so the gap is zero."
+REASON = "Recomputing the difference gives zero on the proposed example."
+REPAIR = "Evaluate on distinct samples under the original protocol."
+FIX = {
+    "kind": "threshold",
+    "statement": "Declare the clipping threshold.",
+    "repair": "Set it before sampling.",
+}
+OTHER = {"kind": "control", "statement": "No matched arm.", "repair": "Add the matched control."}
+CLAIM = {"severity": "fatal", "kind": "test_cannot_tell", "statement": "No power.", "proof": PROOF}
+
+
+class Scenario:
+    """Script by model and card, so a replayed step can safely run twice."""
+
+    def __init__(self, workspace, monkeypatch, *, auto=False):
+        self.by_model = {"gpt": [CLAIM], "claude": [FIX]}
+        self.verdict = "holds"
+        self.give_up = False
+        self.fail_review = False
+        self.calls = []
+        self.venues = []
+        self.level = "meets"
+        self.upgrades = {"gpt": "First experiment", "claude": "Second experiment", "qwen": "Third experiment"}
+        self.stop = None
+        self.s = _setup(
+            workspace,
+            runtime=FakeRuntime(default=self.respond, usd_per_1k_tokens=0.002),
+            revise_after_review=auto,
+        )
+        self.pid = _agent_point(self.s)
+        monkeypatch.setattr(pipelines, "_assess_venue", self.venue)
+
+    async def venue(self, services, payload):
+        self.venues.append(payload["point"])
+        return {
+            "verdict": {
+                "target_id": payload["target"],
+                "level": self.level,
+                "profile_version": services.venues.get(payload["target"]).profile_version,
+            }
+        }
+
+    def prompts(self, prompt):
+        return [c for c in self.calls if c.prompt_ref.split("@")[0] == prompt]
+
+    def respond(self, call):
+        self.calls.append(call)
+        prompt = call.prompt_ref.split("@")[0]
+        if prompt == "explorer.revise_card":
+            return _scripted_revision(give_up=self.give_up, give_up_reason="No viable change.")
+        if prompt == "judge.defect_check":
+            if isinstance(self.verdict, Exception):
+                raise self.verdict
+            return {
+                "answers": [
+                    {
+                        "n": i,
+                        "verdict": self.verdict,
+                        "reasoning": REASON,
+                        "repair": REPAIR if self.verdict == "repairable" else "",
+                    }
+                    for i in range(1, 6)
+                    if f"{i}. [" in call.instructions
+                ]
+            }
+        if prompt == "judge.reasoning_verify":
+            return {**demo_handler(call), "passes": True}
+        if prompt == "judge.reasoning_review":
+            family = self.s.family_of(call.model)
+            if self.fail_review and family == "claude":
+                raise RuntimeFailure("review failed")
+            if self.stop and len(self.prompts(prompt)) == 2:
+                if self.stop == "budget":
+                    self.s.budget.set_limit("point", self.pid, 0.0, actor=Actor.user())
+                else:
+                    self.s.jobs.request_control(self.job.id, Control.CANCEL, actor=Actor.user())
+            revised = "Arnoldi" in call.instructions
+            return {
+                "literature_chain": [],
+                "argument": "The input assumptions need testing.",
+                "counterexamples": [{"case": "An unrelated boundary case", "effect": "harmless"}],
+                "defects": [] if revised else self.by_model[family],
+                "upgrade_experiment": self.upgrades[family],
+            }
+        result = demo_handler(call)
+        if prompt == "novelty_critic.screen":
+            return {**result, "n_score": 4, "refuted_by": None}
+        if prompt.startswith("judge.score_v"):
+            return {**result, **{d: {**result[d], "value": 4} for d in "NSFVC"}}
+        return result
+
+    async def run(self, *, depth="standard", revise=False, context=RecordingJobContext):
+        self.job = self.s.jobs.create("verify", {"ids": [self.pid], "revise": revise}, actor=Actor.user())
+        self.params = VerifyParams(job_id=self.job.id, point_ids=[self.pid], depth=depth, revise=revise)
+        self.ctx = context(self.s, self.job.id)
+        self.result = await verify_pipeline(self.ctx, self.s, self.params)
+        return self.s.points.get(self.pid)
+
+
+def test_review_outputs_keep_long_lists_clip_text_and_ignore_votes():
+    long = "x" * 2500
+    data = ReasoningDefects.model_validate(
+        {
+            "passes": False,
+            "argument": long,
+            "upgrade_experiment": long,
+            "literature_chain": [],
+            "counterexamples": [{"case": " "}, {"case": long}],
+            "defects": [
+                {"statement": ""},
+                {**CLAIM, "kind": "control", "statement": long, "proof": long, "repair": long, "quote": long},
+                *[{"statement": str(i), "kind": "unknown"} for i in range(12)],
+            ],
+        }
+    )
+    assert "passes" not in data.model_dump()
+    assert len(data.defects) == 13 and all(d.kind == "other" for d in data.defects)
+    assert len(data.counterexamples) == 1 and data.counterexamples[0].effect == "harmless"
+    answer = DefectChecks.model_validate(
+        {
+            "answers": [
+                {"n": 1, "verdict": "repairable", "reasoning": long, "repair": long},
+            ]
+        }
+    ).answers[0]
+    d = data.defects[0]
+    for text, length in [
+        (data.argument, 2000),
+        (data.upgrade_experiment, 600),
+        (data.counterexamples[0].case, 600),
+        (d.statement, 400),
+        (d.proof, 1200),
+        (d.quote, 400),
+        (d.repair, 300),
+        (answer.reasoning, 1200),
+        (answer.repair, 300),
+    ]:
+        assert len(text) == length and text.endswith(" …")
+
+
+@pytest.mark.parametrize("level", ["meets", "below"])
+async def test_fixes_leave_venue_and_ranking_alone(workspace, monkeypatch, level):
+    scenario = Scenario(workspace, monkeypatch, auto=True)
+    scenario.by_model["gpt"] = [OTHER]
+    scenario.level = level
+    point = await scenario.run()
+    assert point.reasoning_check.outcome == "passed"
+    assert len(point.reasoning_check.counterexamples) == 2
+    assert {d.statement for d in open_fixes(point.reasoning_check)} == {FIX["statement"], OTHER["statement"]}
+    assert not any(":check:" in step for step in scenario.ctx.steps)
+    assert not scenario.prompts("judge.defect_check") and not scenario.prompts("explorer.revise_card")
+    assert len(scenario.venues) == 1 and FIX["statement"] not in str(scenario.venues)
+    finish = next(h for h in point.history if h.action == "finish_verify")
+    if level == "below":
+        assert finish.to == PointStatus.BELOW_BAR and "save_rule_failed" in finish.reason
+    else:
+        assert finish.to == PointStatus.VERIFIED and "reasoning_no_fatal" in finish.reason
+        (finding,) = [f for f in workspace.state.memory.findings if f.kind == "no_fatal_flaw"]
+        assert finding.data == {"pid": point.id, "title": point.title, "fixes": 2}
+        assert "no fatal flaw found by reasoning" in finding.text
+        assert not any(f.kind == "verified" for f in workspace.state.memory.findings)
+
+
+@pytest.mark.parametrize(
+    ("verdict", "status", "reason"),
+    [
+        ("holds", "rejected", "reasoning_fatal"),
+        ("does_not_hold", "verified", "reasoning_no_fatal"),
+        ("repairable", "verified", "reasoning_no_fatal"),
+        ("cannot_tell", "inconclusive", "reasoning_undecided"),
+    ],
+)
+async def test_opinion_controls_only_the_claim(workspace, monkeypatch, verdict, status, reason):
+    scenario = Scenario(workspace, monkeypatch)
+    scenario.verdict = verdict
+    point = await scenario.run()
+    assert point.status.value == status and reason in point.history[-1].reason
+    expected_upgrade = "First experiment" if status == "verified" else "Second experiment"
+    assert point.validation.upgrade_experiment == expected_upgrade
+    assert len(scenario.venues) == int(status == "verified")
+    if status != "verified":
+        assert point.conclusion.reason_key == f"points.reason.{reason}"
+    first, other = point.reasoning_check.defects
+    assert first.proof == PROOF and first.check.reasoning == REASON and first.check.verdict == verdict
+    assert first.check.family != first.raised_by[0]
+    assert other.statement == FIX["statement"] and other.check is None
+    assert (first in open_fixes(point.reasoning_check)) == (status == "verified")
+    assert all(r.passed for r in point.reasoning_reviews) == (status == "verified")
+    if verdict == "repairable":
+        assert first.check.repair == REPAIR
+
+
+@pytest.mark.parametrize(("depth", "count"), [("quick", 2), ("standard", 2), ("deep", 3)])
+async def test_one_blinded_batch_per_raiser(workspace, monkeypatch, depth, count):
+    scenario = Scenario(workspace, monkeypatch)
+    scenario.by_model = {
+        f: [{**CLAIM, "statement": f"Case {n} variant {i}"} for i in range(2)]
+        for n, f in enumerate(("gpt", "claude", "qwen"))
+    }
+    point = await scenario.run(depth=depth)
+    assert len(scenario.prompts("judge.reasoning_review")) == count
+    checks = scenario.prompts("judge.defect_check")
+    assert len(checks) == count
+    assert len(point.reasoning_check.defects) == 2 * count
+    assert all(d.state == "fatal" for d in point.reasoning_check.defects)
+    assert [s.split(":check:")[-1] for s in scenario.ctx.steps if ":check:" in s] == [
+        "cancel",
+        *map(str, range(count)),
+    ]
+    for n, call in enumerate(checks):
+        assert call.attribution.stage == "verify" and call.attribution.point_id == point.id
+        assert f"Case {n} variant 0" in call.instructions and f"Case {n} variant 1" in call.instructions
+        assert all(f not in call.instructions.lower() for f in ("demo:", "gpt", "claude", "qwen", "deepseek"))
+        assert scenario.s.family_of(call.model) == ("claude" if n == 0 else "gpt")
+        assert all(scenario.s.family_of(m) != point.reasoning_reviews[n].family for m in call.fallback_models)
+
+
+async def test_duplicate_goes_to_third_family_and_bad_keys_are_scrubbed(workspace, monkeypatch):
+    scenario = Scenario(workspace, monkeypatch)
+    fake = "arxiv:9999.99999"
+    claim = {
+        **CLAIM,
+        "statement": f"Problem in {fake}",
+        "proof": f"{PROOF} {fake}",
+        "quote": fake,
+        "work_key": fake,
+        "repair": f"See {fake}",
+        "kind": "premise_contradicted",
+    }
+    scenario.by_model = {"gpt": [claim], "claude": [claim]}
+    point = await scenario.run()
+    (call,) = scenario.prompts("judge.defect_check")
+    assert scenario.s.family_of(call.model) == "qwen"
+    assert fake not in call.instructions and fake not in point.model_dump_json()
+    (defect,) = point.reasoning_check.defects
+    assert defect.note == "source_removed" and defect.raised_by == ["gpt", "claude"]
+    assert [f.data["count"] for f in workspace.state.memory.findings if f.kind == "hallucinated_keys"] == [
+        1,
+        1,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("failure", "attempts"), [(RuntimeFailure("unavailable"), 2), (OrangeError("route"), 1)]
+)
+async def test_exhausted_check_preserves_reviewers(workspace, monkeypatch, failure, attempts):
+    scenario = Scenario(workspace, monkeypatch)
+    scenario.verdict = failure
+    point = await scenario.run()
+    assert len(scenario.prompts("judge.defect_check")) == attempts
+    assert len(scenario.prompts("judge.reasoning_review")) == 2
+    assert (
+        point.status == PointStatus.INCONCLUSIVE
+        and point.reasoning_check.defects[0].check.verdict == "failed"
+    )
+    assert not scenario.s.points.verification_queue()
+
+
+@pytest.mark.parametrize("stop", ["budget", "cancel", "insufficient"])
+async def test_interrupted_pass_has_no_partial_verdict(workspace, monkeypatch, stop):
+    scenario = Scenario(workspace, monkeypatch)
+    scenario.stop = stop if stop != "insufficient" else None
+    scenario.fail_review = stop == "insufficient"
+    point = await scenario.run()
+    assert point.reasoning_check is None and not point.reasoning_reviews
+    assert not scenario.prompts("judge.defect_check")
+    if stop == "cancel":
+        assert scenario.result.outcome == "cancelled"
+        assert any(step.endswith(":check:cancel") for step in scenario.ctx.steps)
+    else:
+        assert point.status == PointStatus.QUEUED
+        if stop == "budget":
+            assert point.flags.paused and point.flags.paused_reason == "budget"
+            assert scenario.result.outcomes[point.id] == "paused_budget"
+        else:
+            assert point.history[-1].reason == "verification_error"
+
+
+@pytest.mark.parametrize("verdict", ["holds", "cannot_tell", "repairable"])
+async def test_auto_revision_only_when_a_claim_stands_or_is_unresolved(workspace, monkeypatch, verdict):
+    scenario = Scenario(workspace, monkeypatch, auto=True)
+    scenario.verdict = verdict
+    point = await scenario.run()
+    assert point.status == PointStatus.VERIFIED
+    if verdict == "repairable":
+        assert not scenario.prompts("explorer.revise_card") and not point.revisions
+    else:
+        (revision,) = point.revisions
+        assert revision.check.outcome == ("failed" if verdict == "holds" else "undecided")
+        assert revision.check.defects[0].check.reasoning == REASON and not point.reasoning_check.defects
+        assert len(scenario.prompts("judge.reasoning_review")) == 4
+
+
+@pytest.mark.parametrize("give_up", [False, True])
+async def test_verified_revision_blinds_history_and_excludes_completed_fixes(workspace, monkeypatch, give_up):
+    scenario = Scenario(workspace, monkeypatch)
+    scenario.verdict = "repairable"
+    first = await scenario.run()
+    assert first.status == PointStatus.VERIFIED
+    before = scenario.s.points.mark_fix(first.id, "D2", True)
+    scenario.give_up = give_up
+    point = await scenario.run(revise=True)
+    (call,) = scenario.prompts("explorer.revise_card")
+    assert all(t in call.instructions for t in (PROOF, REASON, REPAIR, "To fix"))
+    assert not any(t in call.instructions for t in (FIX["statement"], "Reviewer 2", "demo:", "claude", "gpt"))
+    assert point.status == PointStatus.VERIFIED
+    if give_up:
+        assert point.reasoning_check == before.reasoning_check and not point.revisions
+        assert point.history[-1].reason == before.history[-1].reason
+        assert workspace.state.memory.findings[-1].data["fixes"] == 1
+    else:
+        assert point.revisions[0].check == before.reasoning_check and not point.reasoning_check.defects
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_recorded_rule_controls_replay_with_a_dead_runtime(workspace, monkeypatch, legacy):
+    scenario = Scenario(workspace, monkeypatch)
+    settings = pipelines._verification_settings
+
+    def previous(*args, **kwargs):
+        data = settings(*args, **kwargs)
+        del data["review_rule"]
+        return data
+
+    with monkeypatch.context() as patch:
+        if legacy:
+            patch.setattr(pipelines, "_verification_settings", previous)
+        point = await scenario.run()
+    assert (point.reasoning_check is None) == legacy
+    assert len(scenario.prompts("judge.reasoning_verify" if legacy else "judge.reasoning_review")) == 2
+    assert point.status == (PointStatus.VERIFIED if legacy else PointStatus.REJECTED)
+    assert any(":check:" in s for s in scenario.ctx.steps) != legacy
+    if legacy:
+        for kind, step, data in scenario.ctx.records:
+            if kind == "step" and step.endswith(":load"):
+                data.pop("reasoning_check", None)
+    dead = make_demo_services(workspace, runtime=FakeRuntime(), literature=FakeLiteratureService([]))
+    replay = ReplayJobContext(scenario.ctx.records, scenario.job.id, workspace.id)
+    seq = workspace.events.last_seq
+    assert await verify_pipeline(replay, dead, scenario.params) == scenario.result
+    assert replay.exhausted and replay.steps == scenario.ctx.steps and workspace.events.last_seq == seq
+
+
+async def test_double_execution_writes_one_decision_and_meters_every_attempt(workspace, monkeypatch):
+    scenario = Scenario(workspace, monkeypatch)
+    point = await scenario.run(context=DoubleExecJobContext)
+    assert len(point.reasoning_reviews) == 2 and len(point.reasoning_check.defects) == 2
+    events = list(workspace.events.iter_events(0))
+    assert sum("reasoning_check" in e.data.get("patch", {}) for e in events) == 1
+    assert sum(e.data.get("action") == "finish_verify" for e in events) == 1
+    assert sum(e.data.get("kind") == "rejected" for e in events) == 1
+    assert max(Counter(e.idem for e in events if e.idem).values()) == 1
+    # DoubleExec repeats every provider call. Each real attempt must have its own ledger line.
+    charges = [e.idem for e in events if e.type == "budget.charged"]
+    first = [key for key in charges if not key.endswith("#attempt1")]
+    assert len(first) == 4 and sum(":check:" in key for key in first) == 1
+    assert sorted(charges) == sorted(first + [f"{key}#attempt1" for key in first])
+
+
+@pytest.mark.parametrize("failure", ["missing_upgrade", "venue_failed"])
+async def test_other_verification_gates_remain_in_force(workspace, monkeypatch, failure):
+    scenario = Scenario(workspace, monkeypatch)
+    scenario.by_model["gpt"] = []
+    if failure == "missing_upgrade":
+        scenario.upgrades = {"gpt": "", "claude": ""}
+        expected = "upgrade_experiment_missing"
+    else:
+
+        async def failed_venue(*args):
+            return {"error": "no assessor"}
+
+        monkeypatch.setattr(pipelines, "_assess_venue", failed_venue)
+        expected = "venue_assessment_failed"
+    point = await scenario.run()
+    assert point.reasoning_check.outcome == "passed" and point.status == PointStatus.INCONCLUSIVE
+    assert expected in point.history[-1].reason
+    assert not any(f.kind == "no_fatal_flaw" for f in workspace.state.memory.findings)
+
+
+async def test_lost_price_during_check_pauses_before_a_decision(workspace, monkeypatch):
+    scenario = Scenario(workspace, monkeypatch)
+    scenario.verdict = PriceUnknown("checker route changed")
+    point = await scenario.run()
+    assert scenario.result.outcome == "paused" and scenario.result.reason == "budget"
+    assert point.status == PointStatus.QUEUED and point.reasoning_check is None
+    assert not point.reasoning_reviews
+
+
+@pytest.mark.parametrize("reroute", ["checker", "both_reviews", "unknown"])
+async def test_actual_family_controls_independence(workspace, monkeypatch, reroute):
+    scenario = Scenario(workspace, monkeypatch)
+    original_run = FakeRuntime.run
+
+    async def fallback(runtime, call):
+        result = await original_run(runtime, call)
+        if reroute == "checker" and call.prompt_ref.startswith("judge.defect_check"):
+            return result.model_copy(update={"model": ModelRef.parse("demo:gpt-demo-1")})
+        if (
+            reroute != "checker"
+            and call.prompt_ref.startswith("judge.reasoning_review")
+            and "claude" in call.model.ref
+        ):
+            model = "demo:custom-unmapped-1" if reroute == "unknown" else "demo:gpt-demo-1"
+            return result.model_copy(update={"model": ModelRef.parse(model)})
+        return result
+
+    monkeypatch.setattr(FakeRuntime, "run", fallback)
+    point = await scenario.run()
+    if reroute == "checker":
+        assert point.status == PointStatus.INCONCLUSIVE
+        assert point.reasoning_check.defects[0].check.verdict == "failed"
+    else:
+        assert point.status == PointStatus.QUEUED and point.reasoning_check is None
+        assert not scenario.prompts("judge.defect_check")
+
+
+async def test_all_claims_stored_beyond_the_call_limit(workspace, monkeypatch):
+    scenario = Scenario(workspace, monkeypatch)
+    claims = [{**CLAIM, "statement": f"Objection {n}"} for n in range(7)]
+    scenario.by_model["gpt"] = claims
+    scenario.verdict = "does_not_hold"
+    point = await scenario.run()
+    assert point.status == PointStatus.INCONCLUSIVE
+    (call,) = scenario.prompts("judge.defect_check")
+    assert "Objection 4" in call.instructions and "Objection 5" not in call.instructions
+    assert {d.statement for d in point.reasoning_check.defects} == {d["statement"] for d in [*claims, FIX]}
+    assert [d.statement for d in point.reasoning_check.defects if d.note == "over_limit"] == [
+        "Objection 5",
+        "Objection 6",
+    ]
+
+
+def test_demo_review_variation_and_tagged_second_opinions():
+    def ask(prompt, output_type, model, title):
+        return demo_handler(
+            AgentCall[output_type](
+                role="judge",
+                prompt_ref=f"judge.{prompt}@1#abc",
+                model=ModelRef.parse(model),
+                instructions=(
+                    f"<research_point>\nTitle: {title}\n</research_point>\n"
+                    "<claimed_defects>\n1. [other] One\n2. [other] Two\n</claimed_defects>"
+                ),
+                user_prompt="",
+                output_type=output_type,
+                attribution=CallAttribution(role="judge", stage="verify"),
+            )
+        )
+
+    pairs = set()
+    outcomes = Counter()
+    for i in range(60):
+        flags = []
+        for model in ("demo:gpt-demo-1", "demo:claude-demo-1", "demo:qwen-demo-1"):
+            old = ask("reasoning_verify", ReasoningVerdict, model, f"Case {i}")
+            answer = ReasoningDefects.model_validate(
+                ask("reasoning_review", ReasoningDefects, model, f"Case {i}")
+            )
+            flags.append(old["passes"])
+            if old["passes"]:
+                assert {d.kind for d in answer.defects} == {"control", "threshold"}
+                assert all(d.severity == "fixable" and d.repair.startswith(DEMO_TAG) for d in answer.defects)
+            else:
+                (claim,) = answer.defects
+                assert claim.kind == "premise_contradicted" and claim.severity == "fatal"
+                assert claim.proof.startswith(DEMO_TAG) and len(claim.proof) >= 40
+        pairs.add(tuple(flags))
+        checks = DefectChecks.model_validate(
+            ask("defect_check", DefectChecks, "demo:gpt-demo-1", f"Case {i}")
+        )
+        assert [a.n for a in checks.answers] == [1, 2]
+        for a in checks.answers:
+            outcomes[a.verdict] += 1
+            assert a.reasoning.startswith(DEMO_TAG)
+            if a.verdict == "repairable":
+                assert a.repair.startswith(DEMO_TAG)
+    assert (True, True, True) in pairs and (False, False, False) in pairs
+    assert outcomes["holds"] > outcomes["repairable"] > 0 and outcomes["cannot_tell"] > 0

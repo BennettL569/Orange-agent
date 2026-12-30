@@ -434,7 +434,7 @@ function PointTable({ ws, points }: { ws: string; points: PointRow[] }) {
                   </td>
                   <td>
                     <span className="inline-flex flex-wrap items-center gap-1">
-                      <StatusBadge status={p.status} />
+                      <StatusBadge status={p.status} checked={p.evidence_type === 'reasoning' && p.open_fixes != null} />
                       {p.status === 'in_progress' && <StageBadge stage={p.stage} />}
                     </span>
                   </td>

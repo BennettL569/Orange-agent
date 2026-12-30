@@ -192,7 +192,7 @@ async def test_replay_of_resumed_attempt_keeps_the_step_sequence(workspace: Work
     holder: dict[str, Any] = {"paused": False}
 
     def pause_on_verify(call: Any) -> Any:
-        if call.prompt_ref.split("@", 1)[0] == "judge.reasoning_verify" and not holder["paused"]:
+        if call.prompt_ref.split("@", 1)[0] == "judge.reasoning_review" and not holder["paused"]:
             holder["paused"] = True
             holder["s"].jobs.request_control(holder["job"], Control.PAUSE, actor=Actor.user())
         return demo_handler(call)

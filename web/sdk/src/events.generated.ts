@@ -53,6 +53,16 @@ export type Conclusion = 'recommend' | 'doable_with_gaps' | 'not_recommended' | 
 
 export type Confidence = 'low' | 'medium' | 'high';
 
+/** The other family's second opinion on one claimed fatal defect. */
+export interface DefectCheck {
+  model: string;
+  family: string;
+  verdict: 'holds' | 'does_not_hold' | 'repairable' | 'cannot_tell' | 'failed';
+  reasoning?: string;
+  repair?: string;
+  [key: string]: unknown;
+}
+
 /** Scoring dimensions (plan §5.3). N,S,F,V,C are scored before verification, E after. */
 export type Dimension = 'N' | 'S' | 'F' | 'V' | 'C' | 'E';
 
@@ -291,6 +301,7 @@ export interface PointCardData {
   venue_fit?: VenueVerdict[];
   primary_venue?: string | null;
   evidence_type?: EvidenceType | null;
+  reasoning_check?: ReasoningCheck | null;
   reasoning_reviews?: ReasoningReview[];
   revisions?: PointRevision[];
   refuted_by?: WorkRef | null;
@@ -309,10 +320,11 @@ export interface PointCardData {
   [key: string]: unknown;
 }
 
-/** Audit entry of one card revision made after failed reasoning reviews. */
+/** Audit entry of one card revision made after reasoning reviews. */
 export interface PointRevision {
   previous?: Record<string, unknown>;
   reviews?: ReasoningReview[];
+  check?: ReasoningCheck | null;
   changes?: RevisionChange[];
   model?: string;
   ts: string;
@@ -329,6 +341,15 @@ export interface Provenance {
   prompts?: string[];
   search_queries?: string[];
   traces?: string[];
+  [key: string]: unknown;
+}
+
+/** The code's decision for a single pass, with the claims and second opinions behind it. */
+export interface ReasoningCheck {
+  rule: string;
+  outcome: 'passed' | 'failed' | 'undecided';
+  defects?: ReviewDefect[];
+  counterexamples?: ReviewCounterexample[];
   [key: string]: unknown;
 }
 
@@ -410,6 +431,32 @@ export interface Resources {
   datasets?: string[];
   compute?: string;
   est_cost_cny?: number | null;
+  [key: string]: unknown;
+}
+
+/** A case considered by one family, including cases it found harmless. */
+export interface ReviewCounterexample {
+  family: string;
+  case: string;
+  effect: 'defeats' | 'narrows' | 'harmless';
+  [key: string]: unknown;
+}
+
+/** A claim and its disposition. Severity is the original claim, even after a downgrade. */
+export interface ReviewDefect {
+  id: string;
+  severity: 'fatal' | 'fixable';
+  kind: string;
+  statement: string;
+  proof?: string;
+  work_key?: string;
+  quote?: string;
+  repair?: string;
+  raised_by: string[];
+  note?: string;
+  check?: DefectCheck | null;
+  state: 'fatal' | 'undecided' | 'todo';
+  done?: boolean;
   [key: string]: unknown;
 }
 
@@ -1240,6 +1287,15 @@ export interface PointEvidenceRecordedData {
   [key: string]: unknown;
 }
 
+/** Action on one to-do item (point.fix_marked). */
+export interface PointFixMarkedData {
+  /** Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``. */
+  conclusion?: CardConclusion | null;
+  defect_id: string;
+  done: boolean;
+  [key: string]: unknown;
+}
+
 /** ``data`` of ``point.flagged``. */
 export interface PointFlaggedData {
   /** Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``. */
@@ -1734,6 +1790,7 @@ export interface EventDataByType {
   'point.concluded': PointConcludedData;
   'point.created': PointCreatedData;
   'point.evidence_recorded': PointEvidenceRecordedData;
+  'point.fix_marked': PointFixMarkedData;
   'point.flagged': PointFlaggedData;
   'point.literature_checked': PointLiteratureCheckedData;
   'point.pinned': PointPinnedData;
@@ -1824,6 +1881,7 @@ export const EVENT_TYPES = [
   'point.concluded',
   'point.created',
   'point.evidence_recorded',
+  'point.fix_marked',
   'point.flagged',
   'point.literature_checked',
   'point.pinned',

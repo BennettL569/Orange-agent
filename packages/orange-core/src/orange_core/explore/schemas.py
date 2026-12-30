@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from orange_core.points.review_rule import defect_kind
 from orange_core.runtime_api import SourcedAssumption
 
 __all__ = [
@@ -20,6 +21,10 @@ __all__ = [
     "ChecklistItemOut",
     "ClosestWorkOut",
     "CompletedCard",
+    "CounterexampleOut",
+    "DefectAnswer",
+    "DefectChecks",
+    "DefectOut",
     "DimensionJudgement",
     "DirectionAnalysis",
     "ExplorerCard",
@@ -29,6 +34,7 @@ __all__ = [
     "JudgeScores",
     "LiteratureLink",
     "NoveltyScreen",
+    "ReasoningDefects",
     "ReasoningVerdict",
     "RevisedCard",
     "RevisionChangeOut",
@@ -416,3 +422,68 @@ class ReasoningVerdict(_Out):
     @classmethod
     def _lists(cls, v: list[str]) -> list[str]:
         return _short_list(v, 300)
+
+
+_REVIEW_LIMITS = {
+    "statement": 400, "proof": 1200, "quote": 400, "repair": 300, "case": 600,
+    "reasoning": 1200, "argument": 2000, "upgrade_experiment": 600,
+}
+
+
+class _ReviewOut(_Out):
+    @field_validator("*", mode="before")
+    @classmethod
+    def _cut(cls, value: Any, info: Any) -> Any:
+        limit = _REVIEW_LIMITS.get(info.field_name)
+        if limit and isinstance(value, str) and len(value.strip()) > limit:
+            return value.strip()[: limit - 2].rstrip() + " …"
+        return value
+
+
+class CounterexampleOut(_ReviewOut):
+    case: str
+    effect: Literal["defeats", "narrows", "harmless"] = "harmless"
+
+
+class DefectOut(_ReviewOut):
+    severity: Literal["fatal", "fixable"] = "fixable"
+    kind: str = "other"
+    statement: str
+    proof: str = ""
+    work_key: str = ""
+    quote: str = ""
+    repair: str = ""
+
+    @field_validator("kind")
+    @classmethod
+    def _kind(cls, value: str, info: Any) -> str:
+        return defect_kind(info.data.get("severity", "fixable"), value)
+
+
+class ReasoningDefects(_ReviewOut):
+    """Independent review. The reviewer supplies no verdict."""
+
+    literature_chain: list[LiteratureLink]
+    argument: str = Field(min_length=10)
+    counterexamples: list[CounterexampleOut]
+    defects: list[DefectOut]
+    upgrade_experiment: str = ""
+
+    @field_validator("counterexamples", "defects", mode="before")
+    @classmethod
+    def _nonempty(cls, rows: Any, info: Any) -> Any:
+        if not isinstance(rows, list):
+            return rows
+        field = "case" if info.field_name == "counterexamples" else "statement"
+        return [r for r in rows if not isinstance(r, dict) or str(r.get(field) or "").strip()]
+
+
+class DefectAnswer(_ReviewOut):
+    n: int
+    verdict: Literal["holds", "does_not_hold", "repairable", "cannot_tell"]
+    reasoning: str = ""
+    repair: str = ""
+
+
+class DefectChecks(_Out):
+    answers: list[DefectAnswer]

@@ -27,6 +27,8 @@ import {
   type PointRevision,
   type PointStage,
   type PointStatus,
+  type ReasoningCheck,
+  type ReasoningReview,
   type ResearchPoint,
   type Resources,
   type Rigor,
@@ -64,6 +66,8 @@ export interface PointRow {
   status: PointStatus;
   stage: PointStage | null;
   evidence_type: EvidenceType | null;
+  open_fixes: number | null | undefined;
+  earlier_review_rule: boolean | undefined;
   conclusion: ConclusionValue | null;
   /** 0–100 composite for the primary target (`primary_score`). */
   composite: number | null;
@@ -135,6 +139,8 @@ export function toPointRow(input: unknown): PointRow {
     status: str(raw.status, 'candidate') as PointStatus,
     stage: (strOrNull(raw.stage) as PointStage | null) ?? null,
     evidence_type: (strOrNull(raw.evidence_type) as EvidenceType | null) ?? null,
+    open_fixes: raw.open_fixes === null ? null : num(raw.open_fixes),
+    earlier_review_rule: raw.earlier_review_rule === undefined ? undefined : bool(raw.earlier_review_rule),
     conclusion: conclusionValue(raw.conclusion),
     composite: num(raw.primary_score) ?? num(raw.composite),
     primary_target: strOrNull(raw.primary_target) ?? strOrNull(raw.primary_venue),
@@ -224,6 +230,68 @@ function normalizeScoreReview(v: unknown): ScoreReview | null {
     note: str(v.note),
     actor: normalizeActor(v.actor),
     ts: str(v.ts),
+  };
+}
+
+function normalizeReasoningReviews(input: unknown): ReasoningReview[] {
+  return arr(input)
+    .filter(isObj)
+    .map((r) => ({
+      model: str(r.model),
+      family: str(r.family),
+      passed: bool(r.passed),
+      rationale: str(r.rationale),
+    }));
+}
+
+function normalizeReasoningCheck(input: unknown): ReasoningCheck | null {
+  if (!isObj(input)) return null;
+  const outcome = input.outcome === 'passed' || input.outcome === 'failed' ? input.outcome : 'undecided';
+  return {
+    rule: str(input.rule, 'defects-1'),
+    outcome,
+    defects: arr(input.defects)
+      .filter(isObj)
+      .map((d) => {
+        const rawCheck = isObj(d.check) ? d.check : null;
+        const verdict =
+          rawCheck?.verdict === 'holds' ||
+          rawCheck?.verdict === 'does_not_hold' ||
+          rawCheck?.verdict === 'repairable' ||
+          rawCheck?.verdict === 'failed'
+            ? rawCheck.verdict
+            : 'cannot_tell';
+        return {
+          id: str(d.id),
+          severity: d.severity === 'fatal' ? ('fatal' as const) : ('fixable' as const),
+          kind: str(d.kind, 'other'),
+          statement: str(d.statement),
+          proof: str(d.proof),
+          work_key: str(d.work_key),
+          quote: str(d.quote),
+          repair: str(d.repair),
+          raised_by: strings(d.raised_by),
+          note: str(d.note),
+          check: rawCheck
+            ? {
+                model: str(rawCheck.model),
+                family: str(rawCheck.family),
+                verdict,
+                reasoning: str(rawCheck.reasoning),
+                repair: str(rawCheck.repair),
+              }
+            : null,
+          state: d.state === 'fatal' || d.state === 'undecided' ? d.state : ('todo' as const),
+          done: bool(d.done),
+        };
+      }),
+    counterexamples: arr(input.counterexamples)
+      .filter(isObj)
+      .map((c) => ({
+        family: str(c.family),
+        case: str(c.case),
+        effect: c.effect === 'defeats' || c.effect === 'narrows' ? c.effect : ('harmless' as const),
+      })),
   };
 }
 
@@ -326,6 +394,8 @@ export function normalizePoint(input: unknown): ResearchPoint {
     stage: strOrNull(raw.stage) as PointStage | null,
     flags: normalizeFlags(raw),
     evidence_type: strOrNull(raw.evidence_type) as EvidenceType | null,
+    reasoning_reviews: normalizeReasoningReviews(raw.reasoning_reviews),
+    reasoning_check: normalizeReasoningCheck(raw.reasoning_check),
     conclusion: normalizeConclusion(raw.conclusion),
     cost_usd: num(raw.cost_usd) ?? 0,
     pinned: bool(raw.pinned),
@@ -352,6 +422,8 @@ export function normalizePoint(input: unknown): ResearchPoint {
         }
       : {}),
     assumptions: normalizeAssumptions(raw.assumptions),
+    open_fixes: raw.open_fixes === null ? null : num(raw.open_fixes),
+    earlier_review_rule: raw.earlier_review_rule === undefined ? undefined : bool(raw.earlier_review_rule),
     revisions: normalizeRevisions(raw.revisions),
     can_revise: bool(raw.can_revise),
     revision_pending: bool(raw.revision_pending),
@@ -364,14 +436,8 @@ function normalizeRevisions(input: unknown): PointRevision[] {
     .filter(isObj)
     .map((rv) => ({
       previous: isObj(rv.previous) ? { ...rv.previous } : {},
-      reviews: arr(rv.reviews)
-        .filter(isObj)
-        .map((r) => ({
-          model: str(r.model),
-          family: str(r.family),
-          passed: bool(r.passed),
-          rationale: str(r.rationale),
-        })),
+      check: normalizeReasoningCheck(rv.check),
+      reviews: normalizeReasoningReviews(rv.reviews),
       changes: arr(rv.changes)
         .filter(isObj)
         .map((c) => ({

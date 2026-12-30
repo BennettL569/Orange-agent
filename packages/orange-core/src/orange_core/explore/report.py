@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from orange_core.i18n import t
 from orange_core.points import PointStatus, ResearchPoint
+from orange_core.points.views import status_text
 
 if TYPE_CHECKING:
     from orange_core.explore.services import ExploreServices
@@ -230,11 +231,8 @@ def render_explore_report(
         names = _venue_namer(services, locale)
         for p in ranked:
             score = points_svc.primary_score(p)
-            status_text = t(f"points.status.{p.status.value}", locale)
-            if p.status is PointStatus.VERIFIED and p.evidence_type is not None:
-                status_text = t(f"points.status_label.verified_{p.evidence_type.value}", locale)
             lines.append(
-                f"| {p.id} | {_cell(p.title)} | {status_text} | "
+                f"| {p.id} | {_cell(p.title)} | {status_text(p, locale)} | "
                 f"{'' if score is None else f'{score:.0f}'} | {_cell(conclusion_text(p, locale, names))} |"
             )
         lines.append("")

@@ -248,7 +248,7 @@ const REVISE_DEPTHS = ['standard', 'deep'] as const satisfies readonly ExploreDe
 export type ReviseDepth = (typeof REVISE_DEPTHS)[number];
 
 /**
- * On-demand revision of an eligible agent point from its stored failed reasoning reviews
+ * On-demand revision of an eligible agent point from its stored reasoning defects
  * (`orange point verify <pid> --revise`): explains what happens, notes the model-call cost,
  * and lets the user choose `standard` (default) or `deep` depth (not `quick`).
  */

@@ -529,6 +529,14 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     return latest > lastFinish;
   };
 
+  const openFixes = (p: ResearchPoint): number | null =>
+    p.reasoning_check ? p.reasoning_check.defects.filter((d) => d.state === 'todo' && !d.done).length : null;
+  const hasEarlierReviewRule = (p: ResearchPoint): boolean =>
+    (p.reasoning_reviews?.length ?? 0) > 0 &&
+    !p.reasoning_check &&
+    p.evidence_type !== 'experiment' &&
+    ['verified', 'below_bar', 'rejected', 'inconclusive', 'selected', 'in_progress', 'completed'].includes(p.status);
+
   /** Core `PointService.summary()` (orange_core/points/service.py), as the real list endpoint returns it. */
   const summaryRow = (p: ResearchPoint): PointSummary => {
     const threshold = LEVEL_RANK[state.config.venues?.save_threshold ?? 'borderline'];
@@ -547,6 +555,8 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       status: p.status,
       stage: p.stage,
       evidence_type: p.evidence_type,
+      open_fixes: openFixes(p),
+      earlier_review_rule: hasEarlierReviewRule(p),
       conclusion: p.conclusion?.value ?? null,
       primary_target: primaryTarget(p),
       primary_score: p.composite ?? null,
@@ -577,8 +587,10 @@ export function createMockBackend(options: MockBackendOptions = {}) {
   };
   const reviseRefusalReason = (p: fx.MockPoint, allowQueued = false): string | null => {
     if (p.origin !== 'agent') return 'user_origin';
-    const allowed = allowQueued ? [...REVISABLE_STATUSES, 'queued'] : REVISABLE_STATUSES;
-    if (!allowed.includes(p.status)) return 'wrong_status';
+    const open = openFixes(p) ?? 0;
+    const revisable = REVISABLE_STATUSES.includes(p.status) || (p.status === 'verified' && open > 0);
+    const allowed = revisable || (allowQueued && p.status === 'queued');
+    if (!allowed) return 'wrong_status';
     const n = p.scores.N?.value ?? null;
     const f = p.scores.F?.value ?? null;
     const e = p.scores.E?.value ?? null;
@@ -587,14 +599,21 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     if ((ev && ev.valid !== false && !ev.card_changed && (ev.void_runs?.length ?? 0) === 0) || (p.evidence_type === 'experiment' && e === 0)) {
       return 'experiment_evidence';
     }
-    if (!(p.reasoning_reviews ?? []).some((r) => !r.passed)) return 'no_failed_review';
+    if (open === 0 && !(p.reasoning_reviews ?? []).some((r) => !r.passed)) return 'no_failed_review';
     return null;
   };
   const hasActiveVerifyJob = (pid: string): boolean =>
     state.jobs.some((j) => j.kind === 'verify' && ACTIVE_JOB_STATES.includes(j.state) && verifyJobTargets(j).includes(pid));
   const canRevise = (p: fx.MockPoint): boolean =>
     reviseRefusalReason(p, false) === null && !isRevisionPending(p) && !p.flags.needs_input && !p.flags.paused && !hasActiveVerifyJob(p.id);
-  const detail = (p: fx.MockPoint) => ({ ...p, primary_target: primaryTarget(p), can_revise: canRevise(p), revision_pending: isRevisionPending(p) });
+  const detail = (p: fx.MockPoint) => ({
+    ...p,
+    primary_target: primaryTarget(p),
+    open_fixes: openFixes(p),
+    earlier_review_rule: hasEarlierReviewRule(p),
+    can_revise: canRevise(p),
+    revision_pending: isRevisionPending(p),
+  });
 
   /** UI action → core state-machine action, per status (plan §5.2). */
   const VERIFY_ACTION: Partial<Record<PointStatus, string>> = { candidate: 'enqueue', unverified: 'request_verify', inconclusive: 'retry' };
@@ -621,7 +640,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         if (from === 'queued' || from === 'verifying') return null; // returned unchanged
         const recheck =
           (from === 'verified' || from === 'below_bar' || from === 'rejected') &&
-          (p.flags.stale || isRevisionPending(p) || (Boolean(body.revise) && (from === 'below_bar' || from === 'rejected')));
+          (p.flags.stale || isRevisionPending(p) || hasEarlierReviewRule(p) || Boolean(body.revise));
         const core = recheck ? 'recheck' : VERIFY_ACTION[from];
         if (!core) return ['verified', 'below_bar', 'rejected'].includes(from) ? invalid('not_stale') : invalid('not_allowed');
         if (p.flags.needs_input) return invalid('needs_input');
@@ -2781,6 +2800,27 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       };
       touch(p);
       emit('point.score_reviewed', p.id, { dimension: dim, value, previous_value: score.value, note: b.note.trim() }, WEB_USER);
+      return json(detail(p));
+    }
+    if ((m = sub.match(/^\/points\/([^/]+)\/fixes\/([^/]+)$/)) && method === 'POST') {
+      const p = state.points.find((x) => x.id === decodeURIComponent(m![1]!));
+      if (!p) return error(404, 'point.not_found', 'Research point not found.');
+      if (state.workspaces[0]!.read_only) return error(423, 'workspace.read_only', 'This workspace is read-only.');
+      const b = (body ?? {}) as { done: boolean; revision?: number };
+      if (b.revision !== undefined && b.revision !== p.revision) {
+        return error(409, 'conflict', `${p.id} was changed elsewhere (revision ${p.revision}, request had ${b.revision}).`, {
+          expected: b.revision,
+          actual: p.revision,
+        });
+      }
+      const refused = (reason: string) => error(409, 'point.fix_refused', `cannot mark this item (${reason})`, { reason });
+      if (!p.reasoning_check) return refused('no_check');
+      const defect = p.reasoning_check.defects.find((d) => d.id === decodeURIComponent(m![2]!));
+      if (!defect) return refused('no_such_item');
+      if (defect.state !== 'todo') return refused('not_a_fix');
+      defect.done = b.done === true;
+      touch(p);
+      emit('point.fix_marked', p.id, { defect_id: defect.id, done: defect.done }, WEB_USER);
       return json(detail(p));
     }
     if (sub === '/points:assess' && method === 'POST') {

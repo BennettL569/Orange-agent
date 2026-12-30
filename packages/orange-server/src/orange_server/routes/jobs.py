@@ -87,8 +87,8 @@ class BatchVerifyRequest(BaseModel):
     revise: bool = Field(
         default=False,
         description=(
-            "Start directly with a revision from stored failed reasoning reviews (agent points that ended "
-            "rejected, inconclusive or below the bar; refused before any call is paid if ineligible)"
+            "Revise an eligible agent point from stored objections, including a verified point with open "
+            "fixes, then verify it again. Ineligible requests are refused before any call is paid."
         ),
     )
     models: dict[str, str | list[str]] | None = Field(

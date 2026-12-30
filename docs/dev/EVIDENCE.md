@@ -75,8 +75,10 @@ Ablation runs are not judged by value; they only have to be usable runs of the p
 8. The seed count given to venue profiles is the smaller arm's number of distinct known seeds.
 
 `passes` means E >= 3 and all five R items true. Only then is the point's evidence type `experiment`. Without passing
-evidence it falls back to `reasoning` only if the reasoning reviews verified the point (two or more model families, all
-passed), else to none. Venue profiles see `experiment` only when at least one method run and one baseline run were used.
+evidence it falls back to `reasoning` only if the reasoning verification passed, else to none.
+Under `defects-1` a confirmed fatal flaw fails verification and an unresolved one prevents a pass,
+while earlier checks required all families to pass and failed only if all rejected (at least two families).
+Venue profiles see `experiment` only when at least one method run and one baseline run were used.
 The E score cites the used runs, or the named runs when none was usable.
 
 A venue bar one or more points above E is a major gap, so E = 3 is `below` for a tier that wants E >= 4, and weak
@@ -88,11 +90,11 @@ Recording is refused while `verifying`, for drafts and archived points. `candida
 status (the next verification uses the evidence); `selected`, `in_progress`, `completed` never change; a point without
 current N and F scores never changes. `inconclusive` and `below_bar` become `verified` or `rejected` when the
 classification says so. A rejected point can become `verified` with passing evidence. It can become `inconclusive`
-only if the new classification is inconclusive and the previous evidence had E = 0. If at least two model families
-reviewed the point and every review failed, inconclusive evidence leaves it `rejected`.
-A `verified` point whose reasoning reviews all passed is never downgraded, but refuting evidence shows in the
-conclusion. Any other `verified` point follows the new classification, and becomes `rejected` when every reasoning
-review (two or more families) had failed. The save rule is applied by verification only.
+only if the new classification is inconclusive and the previous evidence had E = 0.
+If reasoning verification failed, inconclusive evidence leaves it `rejected`.
+A `verified` point whose reasoning verification passed is never downgraded, but refuting evidence shows in the
+conclusion. Any other `verified` point follows the new classification, and becomes `rejected` when reasoning
+verification failed. The save rule is applied by verification only.
 
 Recording again replaces the evidence (the event log keeps the old one).
 
@@ -122,6 +124,6 @@ reason). The point is not flagged `stale`. See `docs/dev/VENUES.md` §1.
 A verification takes its evidence in the step that moves the point to `verifying`, where recording is refused. If the
 evidence changes before it finishes, the verdicts it made are not stored. If it needed the experiment, or those verdicts
 decided its outcome (`verified` or `below_bar`), it ends `inconclusive` (`evidence_run_void` or
-`evidence_card_changed`). A failed reasoning review keeps its own rejection. An
+`evidence_card_changed`). A failed reasoning verification keeps its own rejection. An
 assessment that started with other evidence stores nothing (`skipped:evidence_changed`). Both compare and write in one
 transaction. A re-score never carries E over; the reducer derives it from the evidence.

@@ -41,6 +41,8 @@ from orange_core.shared_types import Dimension
 from orange_core.testing import FakeRuntime
 from orange_core.workspace import Workspace
 
+from .review_answers import check_answer, review_answer
+
 DIRECTION = (
     "Problem: accelerate sparse transformer inference for long-context QA; "
     "data: HotpotQA; metric: exact match; compute: one GPU."
@@ -125,12 +127,12 @@ def _make_runtime(
         if prompt.startswith("judge.score_v"):
             val = pass2_judge_value if revised else 3
             return {**produced, **{d: {**produced[d], "value": val} for d in ("N", "S", "F", "V", "C")}}
-        if prompt == "judge.reasoning_verify":
+        if prompt == "judge.defect_check":
+            return check_answer("cannot_tell" if reason_sequence == [True, False] else "holds")
+        if prompt == "judge.reasoning_review":
             passes = remaining.pop(0) if remaining else True
             return {
-                **produced,
-                "passes": passes,
-                "argument": "Solid reasoning." if passes else "Unaddressed flaw.",
+                **review_answer(produced, passes, "Solid reasoning." if passes else "Unaddressed flaw."),
                 "upgrade_experiment": "Run 3-seed HotpotQA benchmark.",
             }
         return produced

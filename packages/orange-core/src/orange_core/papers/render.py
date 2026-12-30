@@ -13,8 +13,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from orange_core.i18n import t
-from orange_core.points.model import ResearchPoint
-from orange_core.points.views import conclusion_text, status_text
+from orange_core.points.model import ResearchPoint, open_fixes
+from orange_core.points.views import conclusion_text, review_lines, status_text
 from orange_core.questions.model import Assumption, Question
 from orange_core.shared_types import PRE_DIMENSIONS, Dimension, RigorItem
 from orange_core.venues.schema import LocalizedText, VenueProfile
@@ -239,7 +239,9 @@ def _verification(r: _T, point: ResearchPoint) -> list[str]:
     out = [f"## {r('papers.card.heading.verification')}", ""]
     if point.evidence_type is not None:
         out.append(r.meta(r("papers.card.label.evidence_type"), r(f"points.evidence_type.{point.evidence_type.value}")))
-    if point.reasoning_reviews:
+    if point.reasoning_check is not None:
+        out += ["", *review_lines(r.locale, point, level=3)]
+    elif point.reasoning_reviews:
         for review in point.reasoning_reviews:
             verdict = r("points.view.rigor_pass") if review.passed else r("points.view.rigor_fail")
             out.append(
@@ -308,6 +310,11 @@ def _critique(r: _T, point: ResearchPoint) -> list[str]:
         reasons = r.sep().join(_stale_reason(r, code) for code in point.flags.stale_reasons)
         items.append(r("points.view.stale", reasons=reasons or "—"))
     items += [_cell(risk) for risk in point.risks]
+    if point.reasoning_check:
+        for defect in point.reasoning_check.defects:
+            if defect.state != "todo" or not defect.done:
+                group = r(f"points.review.group.{defect.state}")
+                items.append(f"{group} — {_cell(defect.id)} {_cell(defect.statement)}")
     for dim in (*PRE_DIMENSIONS, Dimension.E):
         score = point.scores.get(dim)
         if score is not None and score.needs_human_review:
@@ -404,8 +411,10 @@ def render_readme(
     ]
     for p in points:
         n = notes.get(p.id, PointNotes())
-        passed = sum(1 for rv in p.reasoning_reviews if rv.passed)
-        evidence = [r("papers.readme.reviews", passed=passed, total=len(p.reasoning_reviews))]
+        evidence = []
+        if p.reasoning_check is None:
+            passed = sum(1 for rv in p.reasoning_reviews if rv.passed)
+            evidence.append(r("papers.readme.reviews", passed=passed, total=len(p.reasoning_reviews)))
         evidence.append(r("papers.readme.runs", count=len(n.runs)))
         claim = _clean(p.claimed_delta) or _clean(p.hypothesis) or r("points.view.none")
         status = status_text(p, locale)
@@ -539,6 +548,10 @@ def render_outline(
             + [f"- {todo}"],
         )
     risks = [f"- {r('papers.outline.from_point', point=p.id, text=_cell(risk))}" for p in points for risk in p.risks]
+    risks += [
+        f"- {r('papers.outline.from_point', point=p.id, text=_cell(item.statement))}"
+        for p in points for item in open_fixes(p.reasoning_check)
+    ]
     section("conclusion", "9", [f"- {r('papers.outline.conclusion.limits')}", *risks, f"- {todo}"])
     disclosure = [f"- {r('papers.outline.disclosure.rule')}"]
     if venue is not None and venue.ai_policy is not None:

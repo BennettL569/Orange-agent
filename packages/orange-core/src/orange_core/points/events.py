@@ -18,6 +18,7 @@ Event types owned here (``subject`` is always the point id ``P0007``)::
     point.purged           {}                                       (removes the point)
     point.concluded        {"conclusion": CardConclusion | null}
     point.aged             {"rounds_unselected": int}
+    point.fix_marked       {"defect_id", "done"}
     point.score_reviewed   {"dimension", "value", "previous_value", "note"}  (the user's review of a
                            disputed score: sets the value, clears needs_human_review)
     point.evidence_recorded {"evidence": ExperimentEvidence (without recorded_* / void_runs)}
@@ -81,6 +82,7 @@ __all__ = [
     "CREATED",
     "EVENT_TYPES",
     "EVIDENCE_RECORDED",
+    "FIX_MARKED",
     "FLAGGED",
     "LITERATURE_CHECKED",
     "PINNED",
@@ -120,6 +122,7 @@ RESTORED = "point.restored"
 PURGED = "point.purged"
 CONCLUDED = "point.concluded"
 AGED = "point.aged"
+FIX_MARKED = "point.fix_marked"
 SCORE_REVIEWED = "point.score_reviewed"
 EVIDENCE_RECORDED = "point.evidence_recorded"
 LITERATURE_CHECKED = "point.literature_checked"
@@ -140,6 +143,7 @@ EVENT_TYPES: tuple[str, ...] = (
     PURGED,
     CONCLUDED,
     AGED,
+    FIX_MARKED,
     SCORE_REVIEWED,
     EVIDENCE_RECORDED,
     LITERATURE_CHECKED,
@@ -276,10 +280,9 @@ def _status(value: Any, default: PointStatus | None = None) -> PointStatus | Non
 
 
 def _evidence_fallback(point: ResearchPoint) -> None:
-    """Only an EXPERIMENT evidence kind falls back: to REASONING when the reasoning reviews verified the
-    point (two or more model families, all passed), else None."""
+    """Only an EXPERIMENT evidence kind falls back: to REASONING when reasoning verification passed, else None."""
     if point.evidence_type is EvidenceType.EXPERIMENT:
-        verified = reasoning_verified(point.reasoning_reviews)
+        verified = reasoning_verified(point.reasoning_reviews, point.reasoning_check)
         point.evidence_type = EvidenceType.REASONING if verified else None
 
 
@@ -624,6 +627,23 @@ def _on_aged(state: PointsState, event: Event) -> None:
     _bump(state, point, event)
 
 
+def _on_fix_marked(state: PointsState, event: Event) -> None:
+    point = _target(state, event)
+    if point is None:
+        return
+    check = point.reasoning_check
+    done = event.data.get("done")
+    if check is None or not isinstance(done, bool):
+        _skip(event, "missing reasoning check or invalid done value")
+        return
+    for defect in check.defects:
+        if defect.id == event.data.get("defect_id") and defect.state == "todo":
+            defect.done = done
+            _bump(state, point, event)
+            return
+    _skip(event, "unknown defect or not a to-do item")
+
+
 def _on_score_reviewed(state: PointsState, event: Event) -> None:
     point = _target(state, event)
     if point is None:
@@ -824,6 +844,7 @@ _REDUCERS = {
     PURGED: _on_purged,
     CONCLUDED: _on_concluded,
     AGED: _on_aged,
+    FIX_MARKED: _on_fix_marked,
     SCORE_REVIEWED: _on_score_reviewed,
     EVIDENCE_RECORDED: _on_evidence_recorded,
     LITERATURE_CHECKED: _on_literature_checked,

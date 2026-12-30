@@ -24,6 +24,8 @@ from orange_core.shared_types import Dimension, EvidenceType, RigorItem
 from orange_core.testing import FakeRuntime
 from orange_core.workspace import Workspace
 
+from .review_answers import review_answer
+
 
 def _services(workspace: Workspace, runtime: Any = None):  # type: ignore[no-untyped-def]
     cfg = workspace.config.model_copy(deep=True)
@@ -195,8 +197,8 @@ def _evidence_runtime(calls: list[str], *, novelty: int = 3) -> FakeRuntime:
         produced = demo_handler(call)
         prompt = call.prompt_ref.split("@", 1)[0]
         calls.append(prompt)
-        if prompt == "judge.reasoning_verify":
-            produced = {**produced, "passes": True}
+        if prompt == "judge.reasoning_review":
+            produced = review_answer(produced, True)
         elif prompt == "novelty_critic.screen":
             produced = {**produced, "n_score": novelty, "refuted_by": None}
         elif prompt.startswith("judge.score_v"):
@@ -240,7 +242,7 @@ async def test_passing_evidence_verifies_without_reasoning_calls(
         AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid], depth="quick")
     )
     assert result.outcomes[pid] == "verified", result
-    assert "judge.reasoning_verify" not in calls
+    assert "judge.reasoning_review" not in calls
     done = s.points.get(pid)
     assert done.status is PointStatus.VERIFIED
     assert done.evidence_type is EvidenceType.EXPERIMENT
@@ -266,7 +268,7 @@ async def test_weak_evidence_takes_the_reasoning_path(
         AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid], depth="quick")
     )
     assert result.outcomes[pid] == "verified", result
-    assert "judge.reasoning_verify" in calls
+    assert "judge.reasoning_review" in calls
     done = s.points.get(pid)
     assert done.evidence_type is EvidenceType.REASONING
     assert len(done.reasoning_reviews) >= 2
@@ -321,7 +323,7 @@ async def test_a_void_before_finish_gives_inconclusive(
         AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid], depth="quick")
     )
     assert result.outcomes[pid] == "inconclusive", result
-    assert "judge.reasoning_verify" not in calls
+    assert "judge.reasoning_review" not in calls
     done = s.points.get(pid)
     assert done.status is PointStatus.INCONCLUSIVE
     assert done.experiment_evidence is None  # the new verification replaces the invalid evidence
@@ -460,7 +462,7 @@ async def test_a_begin_step_recorded_without_the_snapshot_uses_the_loaded_one(
     monkeypatch.setattr(pipelines, "_begin_verification", lambda *args: {"status": begin(*args)["status"]})
     monkeypatch.setattr(pipelines, "_assess_venue", _meets_assessor())
     assert (await _verify(s, pid)).outcomes[pid] == "verified"
-    assert "judge.reasoning_verify" not in calls
+    assert "judge.reasoning_review" not in calls
     assert [v.level.value for v in s.points.get(pid).venue_fit] == ["meets"]
 
 
@@ -503,7 +505,7 @@ async def test_invalid_evidence_is_not_used_and_new_verdicts_are_kept(
     s.points.update_fields(pid, {"method": "Use one long prompt instead."})
     monkeypatch.setattr(pipelines, "_assess_venue", _meets_assessor())
     assert (await _verify(s, pid)).outcomes[pid] == "verified"
-    assert "judge.reasoning_verify" in calls  # the old experiment tested another method
+    assert "judge.reasoning_review" in calls  # the old experiment tested another method
     done = s.points.get(pid)
     assert done.evidence_type is EvidenceType.REASONING and Dimension.E not in done.scores
     assert [v.level.value for v in done.venue_fit] == ["meets"] and done.outdated_verdicts == []

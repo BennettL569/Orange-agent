@@ -7,18 +7,23 @@ import itertools
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import get_args
 
 import pytest
 from orange_core.errors import OrangeError
 from orange_core.events import Actor
 from orange_core.i18n import t
-from orange_core.points import scoring, service, states, views
+from orange_core.points import review_rule, scoring, service, states, views
 from orange_core.points.model import (
     EDITABLE_FIELDS,
     PATCHABLE_FIELDS,
+    DefectCheck,
     PointFlag,
     PointFlags,
+    ReasoningCheck,
     ResearchPoint,
+    ReviewCounterexample,
+    ReviewDefect,
     Transition,
     ValidationKind,
 )
@@ -175,11 +180,38 @@ def test_every_enum_value_is_translated(locale: str) -> None:
             for p in ("too_few_judges", "too_few_families", "too_few_prompt_variants")
         ),
         *(f"points.archive_reason.{r}" for r in ("below_bar", "aged_out")),
+        "points.reason.reasoning_fatal",
+        "points.reason.reasoning_undecided",
+        "points.next_step.settle_defect",
+        "points.status_label.verified_reasoning_checked",
+        "points.revise_error.wrong_status",
+        "points.revise_error.no_failed_review",
         "points.stale_reason.edited_after_verification",
     ]
     missing = [key for key in required if key not in cat]
     assert missing == []
     assert all(v.strip() for v in cat.values())
+
+
+@pytest.mark.parametrize("locale", ["en", "zh-CN"])
+def test_review_codes_are_translated(locale: str) -> None:
+    cat = _catalog(locale)
+    codes = {
+        "kind": review_rule.FATAL_KINDS | review_rule.FIXABLE_KINDS,
+        "verdict": get_args(DefectCheck.model_fields["verdict"].annotation),
+        "effect": get_args(ReviewCounterexample.model_fields["effect"].annotation),
+        "group": get_args(ReviewDefect.model_fields["state"].annotation),
+        "outcome": get_args(ReasoningCheck.model_fields["outcome"].annotation),
+        "note": ("no_proof", "work_not_listed", "quote_not_found", "source_removed",
+                 "from_counterexample", "raised_by_two", "over_limit"),
+    }
+    for group, values in codes.items():
+        assert values
+        for value in values:
+            assert cat[f"points.review.{group}.{value}"].strip()
+    assert cat["points.review.no_repair"].strip()
+    for reason in ("no_check", "not_a_fix", "no_such_item"):
+        assert cat[f"points.fix_error.{reason}"].strip()
 
 
 def test_every_transition_error_reason_is_documented() -> None:
@@ -220,6 +252,7 @@ def test_error_codes_have_messages(locale: str) -> None:
         "point.unverified_reference",
         "point.invalid_score",
         "point.upgrade_experiment_missing",
+        "point.fix_refused",
         "point.score_review_refused",
         "point.purge_not_confirmed",
         "point.evidence_runs_refused",

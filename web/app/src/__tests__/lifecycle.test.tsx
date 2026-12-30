@@ -158,6 +158,7 @@ describe('batch actions on the list', () => {
     await user.click(screen.getByRole('checkbox', { name: /P0007/ }));
     // P0007 was concluded elsewhere meanwhile: the server refuses to queue it
     backend.state.points.find((p) => p.id === 'P0007')!.status = 'rejected';
+    backend.state.points.find((p) => p.id === 'P0007')!.reasoning_reviews = [];
     await user.click(within(screen.getByTestId('pack-selection')).getByTestId('batch-verify'));
     const refused = await screen.findByTestId('batch-refused');
     expect(within(refused).getByText('P0007')).toBeTruthy();

@@ -60,7 +60,8 @@ def _no_strict_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_slice_is_registered_and_listed() -> None:
     assert "points" in registered_slices()
     assert "orange_core.points.events" in SLICE_MODULES
-    assert len(EVENT_TYPES) == len(set(EVENT_TYPES)) == 17
+    assert len(EVENT_TYPES) == len(set(EVENT_TYPES)) == 18
+    assert "point.fix_marked" in EVENT_TYPES
 
 
 def test_created(workspace: Workspace) -> None:
@@ -650,6 +651,7 @@ def test_v010_fixture_loads_without_evidence(tmp_path: Path, orange_home: Path) 
         assert len(ws.state.points) > 0
         for point in ws.state.points.values():
             assert point.experiment_evidence is None
+            assert point.reasoning_check is None
             assert point.revisions == []
     finally:
         ws.close()
@@ -709,3 +711,29 @@ def test_revisions_seq_tracks_event_and_old_points_default_empty(workspace: Work
     assert p2.revisions[1].seq == workspace.events.last_seq
     assert p2.revisions[1].seq > first_seq
 
+
+
+def test_fix_marked_only_changes_the_named_todo(workspace: Workspace) -> None:
+    base = {"severity": "fatal", "kind": "other", "statement": "example", "raised_by": ["a"]}
+    create(workspace, reasoning_check={
+        "rule": "defects-1", "outcome": "failed",
+        "defects": [{**base, "id": "D1", "state": "fatal"}, {**base, "id": "D2", "state": "todo"}],
+    })
+    for name in ("D1", "D99"):
+        emit(workspace, "point.fix_marked", "P0001", {"defect_id": name, "done": True})
+    assert workspace.state.points.get("P0001").revision == 1
+    emit(workspace, "point.fix_marked", "P0001", {"defect_id": "D2", "done": True})
+    p = workspace.state.points.get("P0001")
+    assert p.revision == 2 and [d.done for d in p.reasoning_check.defects] == [False, True]
+    assert p.reasoning_check.outcome == "failed"
+
+
+@pytest.mark.parametrize(("check", "fallback"), [("passed", EvidenceType.REASONING), ("failed", None), ("undecided", None)])
+def test_evidence_fallback_uses_the_stored_decision(workspace, check, fallback):
+    create(
+        workspace, status="verified", evidence_type="experiment", scores={"N": {"value": 3}},
+        reasoning_check={"rule": "defects-1", "outcome": check},
+        reasoning_reviews=[{"model": f"x:{f}", "family": f, "passed": check != "passed"} for f in "ab"],
+    )
+    emit(workspace, "point.evidence_recorded", "P0001", {"evidence": evidence_payload(e_score=2)}, USER)
+    assert workspace.state.points.get("P0001").evidence_type is fallback

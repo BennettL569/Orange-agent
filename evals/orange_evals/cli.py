@@ -43,6 +43,7 @@ def _runners() -> dict[str, Callable[[Any, RunContext], Awaitable[SetResult]]]:
         novelty,
         provenance,
         provenance_review,
+        review_rule,
         score_stability,
         venue_tier,
     )
@@ -57,6 +58,7 @@ def _runners() -> dict[str, Callable[[Any, RunContext], Awaitable[SetResult]]]:
         "provenance-review": provenance_review.run,
         "venue-tier": venue_tier.run,
         "cite-support": cite_support.run,
+        "review-rule": review_rule.run,
     }
 
 

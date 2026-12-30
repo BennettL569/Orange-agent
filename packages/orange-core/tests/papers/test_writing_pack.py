@@ -41,6 +41,8 @@ from orange_core.papers import (
     packs_dir,
     resolve_destination,
 )
+from orange_core.papers.model import PaperToml
+from orange_core.papers.service import PaperService
 from orange_core.points import PointNotFound, PointService, PointStatus
 from orange_core.points.states import Action
 from orange_core.questions import QuestionService
@@ -256,6 +258,72 @@ def test_contents_and_manifest(workspace: Workspace, project: dict[str, Any]) ->
     assert venue.startswith("# Requirements of ") and "## AI-use policy" in venue
     profile = json.loads(files["venue/profile.json"])
     assert profile["id"] == VENUE and "weights" not in profile and "field_provenance" not in profile
+
+
+@pytest.mark.parametrize("locale", ["en", "zh-CN"])
+def test_reasoning_check_in_writing_pack(workspace: Workspace, project: dict[str, Any], locale: str) -> None:
+    workspace.save_config(patch_config(workspace.config, {"locale": {"agent_language": locale}}))
+    pid = project["verified"].id
+    svc = PointService(workspace)
+    md, data = f"points/{pid}/card.md", f"points/{pid}/card.json"
+    old = files_of(build_writing_pack(workspace, [pid], now=T0))
+    votes = t("papers.readme.reviews", locale, passed=2, total=2)
+    assert votes in old["README.md"].decode()
+    assert t("points.status_label.verified_reasoning", locale) in old[md].decode()
+    assert t("points.review.earlier_rule", locale) not in old[md].decode()
+    assert "reasoning_check" not in json.loads(old[data])
+
+    base = dict(kind="control", severity="fixable", raised_by=["openai"], state="todo")
+    opinion = dict(model="third:checker", family="third", verdict="repairable",
+                   reasoning="Budgets are unequal", repair="Equalize compute")
+    check = dict(rule="defects-1", outcome="passed", defects=[
+        dict(base, id="D1", severity="fatal", statement="Unfair comparison", check=opinion),
+        dict(base, id="D2", statement="Missing baseline", done=True),
+    ])
+    svc.update_fields(pid, {"reasoning_check": check})
+    files = files_of(build_writing_pack(workspace, [pid], now=T0))
+    card, readme, outline = (files[name].decode() for name in (md, "README.md", "outline.md"))
+    assert json.loads(files[data])["reasoning_check"] == svc.get(pid).reasoning_check.model_dump(exclude_none=True)
+    assert t("points.review.outcome.passed", locale, n=1) in card
+    assert "Budgets are unequal" in card and "Equalize compute" in card and "[x] D2" in card
+    assert "argument holds" in card and f"(openai): {t('points.view.rigor_pass', locale)}" not in card
+    critique = card.split(t("papers.card.heading.critique", locale), 1)[1]
+    assert "D1 Unfair comparison" in critique and "Missing baseline" not in critique
+    assert t("papers.outline.from_point", locale, point=pid, text="Unfair comparison") in outline
+    assert "Missing baseline" not in outline
+    assert t("points.status_label.verified_reasoning_checked", locale, n=1) in readme
+    assert votes not in readme and t("papers.readme.runs", locale, count=1) in readme
+
+    svc.mark_fix(pid, "D1", True)
+    done = files_of(build_writing_pack(workspace, [pid], now=T0))
+    assert done["outline.md"] == old["outline.md"]
+    assert "[x] D1" in done[md].decode()
+    assert t("points.status_label.verified_reasoning_checked", locale, n=0) in done["README.md"].decode()
+
+
+def test_critique_and_ideation_models_include_checkers(workspace: Workspace) -> None:
+    svc = PointService(workspace)
+    pid = svc.create_candidate(title="Test", provenance={"models": ["author:1"]}).id
+    svc.transition(pid, "enqueue")
+    svc.transition(pid, "start_verify")
+    defect = dict(kind="test_cannot_tell", severity="fatal", raised_by=["a"])
+    checker = dict(model="b:checker", family="b")
+    check = dict(rule="defects-1", outcome="failed", defects=[
+        dict(defect, id="D1", statement="Identical arms", state="fatal", check=dict(checker, verdict="holds")),
+        dict(defect, id="D2", statement="No variation", state="undecided", check=dict(checker, verdict="cannot_tell")),
+    ])
+    svc.finish_verification(
+        pid, "rejected", evidence_type="reasoning", reasoning_check=check,
+        reasoning_reviews=[dict(model="a:1", family="a", passed=False)],
+    )
+    card = files_of(build_writing_pack(workspace, [pid], now=T0))[f"points/{pid}/card.md"].decode()
+    assert t("points.review.outcome.failed", "en") in card
+    critique = card.split(t("papers.card.heading.critique", "en"), 1)[1]
+    assert "Fatal — D1 Identical arms" in critique and "Possibly fatal, not settled — D2 No variation" in critique
+    historical = dict(check, defects=[dict(check["defects"][0], check=dict(model="c:old", family="c", verdict="holds"))])
+    svc.update_fields(pid, {"revisions": [dict(ts=T0.isoformat(), check=historical)]})
+    toml = PaperToml(id="W0001", title="Test", points=[pid])
+    assert PaperService(workspace)._ideation_models(toml) == ["author:1", "a:1", "b:checker", "c:old"]
 
 
 def test_reference_and_run_exclusion(workspace: Workspace, project: dict[str, Any]) -> None:

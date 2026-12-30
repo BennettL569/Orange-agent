@@ -21,7 +21,7 @@ describe('card drafts (plan §5.2.1)', () => {
     await user.type(within(dialog).getByLabelText('Related papers (optional)'), 'arXiv:1706.03762');
     await user.upload(within(dialog).getByLabelText('PDFs of related papers (optional)'), pdf('notes.pdf'));
     await user.click(within(dialog).getByRole('button', { name: 'Add' }));
-    await waitFor(() => expect(router.state.location.pathname).toBe(wsPath('/points/P0011')));
+    await waitFor(() => expect(router.state.location.pathname).toBe(wsPath('/points/P0014')));
 
     // the PDF goes in its own request first; the point names the stored file
     const [upload] = requestsTo(backend, 'POST', /\/points:pdf$/);
@@ -43,9 +43,9 @@ describe('card drafts (plan §5.2.1)', () => {
 
     await user.click(within(panel).getByRole('button', { name: 'Confirm draft' }));
     await waitFor(() => expect(screen.queryByTestId('draft-panel')).toBeNull());
-    const [confirm] = requestsTo(backend, 'POST', /\/points\/P0011\/confirm$/);
+    const [confirm] = requestsTo(backend, 'POST', /\/points\/P0014\/confirm$/);
     expect(confirm?.body).toEqual({ revision: 1 });
-    expect(backend.state.points.find((p) => p.id === 'P0011')?.status).toBe('unverified');
+    expect(backend.state.points.find((p) => p.id === 'P0014')?.status).toBe('unverified');
   });
 
   it('uploads each PDF in its own request and adds the point once, also when submitted twice', async () => {

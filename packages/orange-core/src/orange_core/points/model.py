@@ -13,7 +13,7 @@ Field groups:
   ``resources``, ``risks``;
 * assessment — ``scores`` (0–5 per :class:`~orange_core.shared_types.Dimension`, each with evidence
   and judges), ``rigor`` (R checklist), ``rubric_version``, ``venue_fit``, ``evidence_type``,
-  ``experiment_evidence``, ``reasoning_reviews``, ``refuted_by``, ``ethics_block``, ``conclusion``;
+  ``experiment_evidence``, ``reasoning_reviews``, ``reasoning_check``, ``refuted_by``, ``ethics_block``, ``conclusion``;
 * lifecycle — ``status`` (``draft`` until the user confirms the card of a point they added), ``stage``,
   ``flags``, ``history``, archive bookkeeping, ``pinned``, ``draft`` (the card draft),
   ``rounds_unselected``, ``revision`` (+1 per ``point.*`` event), ``created_at``/``updated_at``
@@ -49,6 +49,7 @@ __all__ = [
     "SLUG_PATTERN",
     "SYSTEM_FIELDS",
     "CardConclusion",
+    "DefectCheck",
     "DimensionScore",
     "DraftInfo",
     "EvidenceArm",
@@ -63,6 +64,7 @@ __all__ = [
     "PointRevision",
     "PointSummary",
     "Provenance",
+    "ReasoningCheck",
     "ReasoningReview",
     "ReferenceKind",
     "ReferencePdf",
@@ -70,12 +72,16 @@ __all__ = [
     "ReferenceStatus",
     "ResearchPoint",
     "Resources",
+    "ReviewCounterexample",
+    "ReviewDefect",
     "RevisionChange",
     "ScoreReview",
     "Transition",
     "UserInputs",
     "ValidationKind",
     "ValidationPlan",
+    "earlier_review_rule",
+    "open_fixes",
     "revision_pending",
 ]
 
@@ -163,12 +169,63 @@ class DimensionScore(BaseModel):
     """The user's review of a disputed score (``None`` = not reviewed)."""
 
 
+class DefectCheck(BaseModel):
+    """The other family's second opinion on one claimed fatal defect."""
+
+    model: str
+    family: str
+    verdict: Literal["holds", "does_not_hold", "repairable", "cannot_tell", "failed"]
+    reasoning: str = ""
+    repair: str = ""
+
+
+class ReviewDefect(BaseModel):
+    """A claim and its disposition. Severity is the original claim, even after a downgrade."""
+
+    id: str
+    severity: Literal["fatal", "fixable"]
+    kind: str
+    statement: str
+    proof: str = ""
+    work_key: str = ""
+    quote: str = ""
+    repair: str = ""
+    raised_by: list[str]
+    note: str = ""
+    check: DefectCheck | None = None
+    state: Literal["fatal", "undecided", "todo"]
+    done: bool = False
+
+
+class ReviewCounterexample(BaseModel):
+    """A case considered by one family, including cases it found harmless."""
+
+    family: str
+    case: str
+    effect: Literal["defeats", "narrows", "harmless"]
+
+
+class ReasoningCheck(BaseModel):
+    """The code's decision for a single pass, with the claims and second opinions behind it."""
+
+    rule: str
+    outcome: Literal["passed", "failed", "undecided"]
+    defects: list[ReviewDefect] = Field(default_factory=list)
+    counterexamples: list[ReviewCounterexample] = Field(default_factory=list)
+
+
+def open_fixes(check: ReasoningCheck | None) -> list[ReviewDefect]:
+    """To-do items the user has not ticked off."""
+    return [d for d in check.defects if d.state == "todo" and not d.done] if check else []
+
+
 class ReasoningReview(BaseModel):
     """One model family's independent review of a reasoning verification (plan §5.3)."""
 
     model: str
     family: str
     passed: bool
+    """With a reasoning_check, no fatal claim of this family stands or is unsettled."""
     rationale: str = ""
 
 
@@ -180,12 +237,14 @@ class RevisionChange(BaseModel):
 
 
 class PointRevision(BaseModel):
-    """Audit entry of one card revision made after failed reasoning reviews."""
+    """Audit entry of one card revision made after reasoning reviews."""
 
     previous: dict[str, Any] = Field(default_factory=dict)
     """Old values of the card fields changed by this revision."""
     reviews: list[ReasoningReview] = Field(default_factory=list)
     """The reasoning reviews that prompted this revision."""
+    check: ReasoningCheck | None = None
+    """The check that prompted the revision, including completed fixes."""
     changes: list[RevisionChange] = Field(default_factory=list)
     """Objections from the reviews paired with what changed or why the objection does not hold."""
     model: str = ""
@@ -490,6 +549,7 @@ SYSTEM_FIELDS: frozenset[str] = frozenset(
         "ethics_block",
         "provenance",
         "evidence_type",
+        "reasoning_check",
         "reasoning_reviews",
         "revisions",
         "rigor",
@@ -540,9 +600,10 @@ class ResearchPoint(BaseModel):
     experiment_evidence: ExperimentEvidence | None = None
     """The recorded experiment evidence (``point.evidence_recorded``); the reducer derives E, rigor
     and ``evidence_type`` from it after every event that could overwrite them."""
+    reasoning_check: ReasoningCheck | None = None
     reasoning_reviews: list[ReasoningReview] = Field(default_factory=list)
     revisions: list[PointRevision] = Field(default_factory=list)
-    """Audit trail of card revisions made after failed reasoning reviews."""
+    """Audit trail of card revisions made after reasoning reviews."""
     refuted_by: WorkRef | None = None
     """A specific paper that refutes the novelty claim (N = 0)."""
     ethics_block: str | None = None
@@ -599,6 +660,19 @@ class ResearchPoint(BaseModel):
         return self.model_dump(mode="json")
 
 
+def earlier_review_rule(point: ResearchPoint) -> bool:
+    """An earlier reasoning verdict the user can revisit, without marking the point stale."""
+    return (
+        bool(point.reasoning_reviews)
+        and point.reasoning_check is None
+        and point.evidence_type is not EvidenceType.EXPERIMENT
+        and point.status in (
+            PointStatus.VERIFIED, PointStatus.BELOW_BAR, PointStatus.REJECTED, PointStatus.INCONCLUSIVE,
+            PointStatus.SELECTED, PointStatus.IN_PROGRESS, PointStatus.COMPLETED,
+        )
+    )
+
+
 def revision_pending(point: ResearchPoint) -> bool:
     """True when the point's latest revision was recorded after its last finished verification
     (e.g. budget ran out between the revision and the second pass)."""
@@ -640,6 +714,8 @@ class PointSummary(BaseModel):
     paused: bool = False
     failed: bool = False
     stale: bool = False
+    open_fixes: int | None = None
+    earlier_review_rule: bool = False
     revision_pending: bool = False
     """Latest card revision waits for its verification."""
     negative_memory: bool = False

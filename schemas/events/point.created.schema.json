@@ -124,6 +124,47 @@
       "title": "Confidence",
       "type": "string"
     },
+    "DefectCheck": {
+      "description": "The other family's second opinion on one claimed fatal defect.",
+      "properties": {
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "family": {
+          "title": "Family",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "holds",
+            "does_not_hold",
+            "repairable",
+            "cannot_tell",
+            "failed"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        },
+        "reasoning": {
+          "default": "",
+          "title": "Reasoning",
+          "type": "string"
+        },
+        "repair": {
+          "default": "",
+          "title": "Repair",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model",
+        "family",
+        "verdict"
+      ],
+      "title": "DefectCheck",
+      "type": "object"
+    },
     "Dimension": {
       "description": "Scoring dimensions (plan §5.3). N,S,F,V,C are scored before verification, E after.",
       "enum": [
@@ -533,6 +574,17 @@
           ],
           "default": null
         },
+        "reasoning_check": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReasoningCheck"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "reasoning_reviews": {
           "items": {
             "$ref": "#/$defs/ReasoningReview"
@@ -670,7 +722,7 @@
       "type": "object"
     },
     "PointRevision": {
-      "description": "Audit entry of one card revision made after failed reasoning reviews.",
+      "description": "Audit entry of one card revision made after reasoning reviews.",
       "properties": {
         "previous": {
           "additionalProperties": true,
@@ -683,6 +735,17 @@
           },
           "title": "Reviews",
           "type": "array"
+        },
+        "check": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReasoningCheck"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "changes": {
           "items": {
@@ -773,6 +836,44 @@
         }
       },
       "title": "Provenance",
+      "type": "object"
+    },
+    "ReasoningCheck": {
+      "description": "The code's decision for a single pass, with the claims and second opinions behind it.",
+      "properties": {
+        "rule": {
+          "title": "Rule",
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "passed",
+            "failed",
+            "undecided"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "defects": {
+          "items": {
+            "$ref": "#/$defs/ReviewDefect"
+          },
+          "title": "Defects",
+          "type": "array"
+        },
+        "counterexamples": {
+          "items": {
+            "$ref": "#/$defs/ReviewCounterexample"
+          },
+          "title": "Counterexamples",
+          "type": "array"
+        }
+      },
+      "required": [
+        "rule",
+        "outcome"
+      ],
+      "title": "ReasoningCheck",
       "type": "object"
     },
     "ReasoningReview": {
@@ -967,6 +1068,127 @@
         }
       },
       "title": "Resources",
+      "type": "object"
+    },
+    "ReviewCounterexample": {
+      "description": "A case considered by one family, including cases it found harmless.",
+      "properties": {
+        "family": {
+          "title": "Family",
+          "type": "string"
+        },
+        "case": {
+          "title": "Case",
+          "type": "string"
+        },
+        "effect": {
+          "enum": [
+            "defeats",
+            "narrows",
+            "harmless"
+          ],
+          "title": "Effect",
+          "type": "string"
+        }
+      },
+      "required": [
+        "family",
+        "case",
+        "effect"
+      ],
+      "title": "ReviewCounterexample",
+      "type": "object"
+    },
+    "ReviewDefect": {
+      "description": "A claim and its disposition. Severity is the original claim, even after a downgrade.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "fatal",
+            "fixable"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "statement": {
+          "title": "Statement",
+          "type": "string"
+        },
+        "proof": {
+          "default": "",
+          "title": "Proof",
+          "type": "string"
+        },
+        "work_key": {
+          "default": "",
+          "title": "Work Key",
+          "type": "string"
+        },
+        "quote": {
+          "default": "",
+          "title": "Quote",
+          "type": "string"
+        },
+        "repair": {
+          "default": "",
+          "title": "Repair",
+          "type": "string"
+        },
+        "raised_by": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Raised By",
+          "type": "array"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        },
+        "check": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DefectCheck"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "state": {
+          "enum": [
+            "fatal",
+            "undecided",
+            "todo"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "done": {
+          "default": false,
+          "title": "Done",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "severity",
+        "kind",
+        "statement",
+        "raised_by",
+        "state"
+      ],
+      "title": "ReviewDefect",
       "type": "object"
     },
     "RevisionChange": {

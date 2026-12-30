@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from orange_core.config import patch_config
 from orange_core.events import Actor, NewEvent
+from orange_core.i18n import t
 from orange_core.points import PointNotFound, PointService
 from orange_core.points.model import (
     DimensionScore,
@@ -150,6 +151,81 @@ def _rich_point(svc: PointService) -> str:
     )
     svc.set_flag(p.id, "stale", True, "new_literature")
     return p.id
+
+
+@pytest.mark.parametrize("locale", ["en", "zh-CN"])
+def test_reasoning_check_and_earlier_rule(locale: str) -> None:
+    reviews = [dict(model=f"{f}:1", family=f, passed=True, rationale=f"argument {f}") for f in ("a", "b")]
+    point = ResearchPoint(
+        id="P0001", title="Transfer", origin="agent", status="verified", evidence_type="reasoning",
+        reasoning_reviews=reviews, validation={"upgrade_experiment": "Run with three seeds"},
+    )
+    old = render_views(point, locale)
+    assert t("points.status_label.verified_reasoning", locale) in old["point.md"]
+    assert t("points.review.earlier_rule", locale) in old["evidence.md"]
+    passed = t("points.view.rigor_pass", locale)
+    assert f"`a:1` (a): {passed} — argument a" in old["evidence.md"]
+    assert t("points.review.earlier_rule", locale) not in render_views(
+        point.model_copy(update={"evidence_type": EvidenceType.EXPERIMENT}), locale
+    )["evidence.md"]
+
+    check = {
+        "rule": "defects-1", "outcome": "passed",
+        "defects": [
+            dict(id="D1", state="todo", severity="fatal", kind="test_cannot_tell", statement="Same arms",
+                 proof="Arms share inputs", work_key="doi:10.1/test", quote="The inputs match",
+                 raised_by=["a"], check=dict(model="b:1", family="b", verdict="does_not_hold",
+                                             reasoning="Their operations differ")),
+            dict(id="D2", state="todo", severity="fixable", kind="control", statement="Missing control",
+                 raised_by=["b"], done=True, repair="Match budgets", note="future_note"),
+        ],
+        "counterexamples": [dict(family="b", effect="harmless", case="Empty graph")],
+    }
+    point = ResearchPoint.model_validate({**point.as_json(), "reasoning_check": check})
+    files = render_views(point, locale)
+    assert t("points.status_label.verified_reasoning_checked", locale, n=1) in files["point.md"]
+    evidence = files["evidence.md"]
+    assert t("points.review.earlier_rule", locale) not in evidence
+    section = evidence.split("## " + t("points.review.heading", locale), 1)[1]
+    assert t("points.review.outcome.passed", locale, n=1) in section
+    assert t("points.review.limit", locale) in section and t("points.review.disputed", locale) in section
+    assert t("points.review.raised_by", locale, families="a") in section
+    assert t("points.review.second_opinion", locale, family="b") in section
+    assert t("points.review.verdict.does_not_hold", locale) in section
+    assert "- [ ] D1" in section and f"- [x] D2 ({t('points.review.kind.control', locale)}) Missing control" in section
+    assert "future_note" in section and "points.review.note." not in section
+    for text in ("Arms share inputs", "doi:10.1/test", "The inputs match", "Their operations differ",
+                 "Match budgets", "argument a", "argument b", "Empty graph", "Run with three seeds"):
+        assert text in section
+    assert t("points.review.effect.harmless", locale) in section
+    assert section.index("Same arms") < section.index("argument a") < section.index("Empty graph")
+    assert f"(a): {passed}" not in section
+    point.evidence_type = EvidenceType.EXPERIMENT
+    assert t("points.status_label.verified_experiment", locale) in render_views(point, locale)["point.md"]
+
+
+@pytest.mark.parametrize("locale", ["en", "zh-CN"])
+def test_unresolved_defects_and_revision_history(locale: str) -> None:
+    first = dict(id="D1", severity="fatal", kind="already_done", state="fatal", statement="Already published",
+                 raised_by=["a", "b"], note="raised_by_two")
+    second = dict(id="D2", severity="fatal", kind="other", state="undecided", statement="Ambiguous threshold",
+                  raised_by=["a"], check=dict(model="b:1", family="b", verdict="failed"))
+    prior = dict(rule="defects-1", outcome="failed", defects=[first, second])
+    point = ResearchPoint(
+        id="P0002", origin="agent", title="Test", status="inconclusive",
+        reasoning_check=dict(rule="defects-1", outcome="undecided", defects=[second]),
+        revisions=[dict(check=prior, ts=datetime(2026, 12, 1, tzinfo=UTC))],
+    )
+    files = render_views(point, locale)
+    evidence, critique = files["evidence.md"], files["critique.md"]
+    assert t("points.review.outcome.undecided", locale) in evidence
+    assert t("points.review.group.undecided", locale) in evidence
+    assert t("points.review.verdict.failed", locale) in evidence
+    assert t("points.review.none_to_fix", locale) in evidence
+    assert "- D2" in evidence and "[ ] D2" not in evidence and "Already published" not in evidence
+    assert "- D1" in critique and "[ ] D1" not in critique
+    assert t("points.review.note.raised_by_two", locale) in critique
+    assert critique.index("Already published") < critique.index("Ambiguous threshold")
 
 
 def test_render_views_en(svc: PointService, workspace: Workspace) -> None:

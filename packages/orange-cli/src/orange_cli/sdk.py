@@ -814,6 +814,13 @@ class OrangeClient:
         )
         return self._post(f"/workspaces/{_seg(ws)}/points/{_seg(pid)}/{_seg(action)}", body)
 
+    def mark_fix(
+        self, ws: str, pid: str, defect_id: str, *, done: bool, revision: int | None = None
+    ) -> dict[str, Any]:
+        """Tick or reopen a to-do item and return the updated point."""
+        body = _drop_none({"done": done, "revision": revision})
+        return self._post(f"/workspaces/{_seg(ws)}/points/{_seg(pid)}/fixes/{_seg(defect_id)}", body)
+
     def review_score(
         self, ws: str, pid: str, dimension: str, *, note: str, value: float | None = None, revision: int | None = None
     ) -> dict[str, Any]:

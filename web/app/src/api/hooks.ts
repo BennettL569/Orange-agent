@@ -655,7 +655,7 @@ async function startVerification(client: OrangeClient, ws: WorkspaceId, pid: str
 }
 
 /**
- * Revise an eligible agent point once from its stored failed reasoning reviews and verify the revised
+ * Revise an eligible agent point once from its stored reasoning defects and verify the revised
  * card again (`POST …/points:verify {ids, depth, revise: true}` — the same job as
  * `orange point verify <pid> --revise`).
  */
@@ -769,6 +769,17 @@ export const useReviewScore = (ws: WorkspaceId) => {
         note: v.note,
         ...(v.value === undefined ? {} : { value: v.value }),
       }),
+    onSuccess: (updated) => qc.setQueryData(qk.point(ws, updated.id), updated),
+    onSettled: () => void qc.invalidateQueries({ queryKey: qk.points(ws) }),
+  });
+};
+
+export const useMarkFix = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { point: Pick<ResearchPoint, 'id' | 'revision'>; defectId: string; done: boolean }) =>
+      client.markFix(ws, v.point.id, v.defectId, { done: v.done, revision: v.point.revision }),
     onSuccess: (updated) => qc.setQueryData(qk.point(ws, updated.id), updated),
     onSettled: () => void qc.invalidateQueries({ queryKey: qk.points(ws) }),
   });

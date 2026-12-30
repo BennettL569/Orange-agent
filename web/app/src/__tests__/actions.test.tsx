@@ -115,7 +115,7 @@ describe('adding a research point (plan §5.2.1)', () => {
     await user.type(within(dialog).getByLabelText('Your idea'), 'Neural operators for rolling-contact fatigue in rails');
     await user.type(within(dialog).getByLabelText('Related papers (optional)'), '10.1016/j.jcp.2018.10.045, arXiv:2010.08895');
     await user.click(within(dialog).getByRole('button', { name: 'Add' }));
-    await waitFor(() => expect(router.state.location.pathname).toBe(wsPath('/points/P0011')));
+    await waitFor(() => expect(router.state.location.pathname).toBe(wsPath('/points/P0014')));
     const [req] = requestsTo(backend, 'POST', /\/points$/);
     expect(req?.body).toEqual({
       idea: 'Neural operators for rolling-contact fatigue in rails',

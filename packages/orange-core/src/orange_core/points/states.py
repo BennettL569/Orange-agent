@@ -247,9 +247,8 @@ def plan_transition(
     * ``reason`` — makes a backward ``advance_stage`` legal;
     * ``archived_from`` — status before archiving (``restore``);
     * ``needs_input`` / ``paused`` — flags; ``start_verify`` is refused while either is set;
-    * ``stale`` — flag; ``recheck`` (a concluded point back to the queue) needs it (or a pending
-      revision / on-demand ``revise`` for ``below_bar`` / ``rejected``): a verification result is
-      only re-checked after something invalidated it (direction change, edit, targets).
+    * ``stale`` — true for a stale point or one checked under the earlier reasoning rule.
+      A pending revision or eligible on-demand ``revise`` also allows ``recheck``.
     """
     try:
         status = PointStatus(status)
@@ -336,7 +335,7 @@ def plan_transition(
             return TransitionResult(S.QUEUED)
 
     if action is A.RECHECK and status in (S.VERIFIED, S.BELOW_BAR, S.REJECTED):
-        if not stale and not revision_pending and not (revise and status in (S.BELOW_BAR, S.REJECTED)):
+        if not stale and not revision_pending and not revise:
             raise InvalidTransition(status, action, "not_stale")
         return TransitionResult(S.QUEUED)
 

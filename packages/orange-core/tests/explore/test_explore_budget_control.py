@@ -244,7 +244,7 @@ async def test_budget_pause_during_verification_resumes_without_rerunning_round(
     def handler(call: AgentCall[Any]) -> Any:
         prompt = call.prompt_ref.split("@", 1)[0]
         pid = call.attribution.point_id if call.attribution else None
-        if prompt == "judge.reasoning_verify" and pid:
+        if prompt == "judge.reasoning_review" and pid:
             seen: list[str] = holder["seen_verify_pids"]
             if pid not in seen:
                 seen.append(pid)
@@ -314,7 +314,7 @@ async def test_user_pause_during_verification_resumes_without_rerunning_round(
 
     def handler(call: AgentCall[Any]) -> Any:
         prompt = call.prompt_ref.split("@", 1)[0]
-        if prompt == "judge.reasoning_verify" and not holder["paused"]:
+        if prompt == "judge.reasoning_review" and not holder["paused"]:
             holder["paused"] = True
             holder["s"].jobs.request_control(holder["job"], Control.PAUSE, actor=Actor.user("web"))
         return demo_handler(call)
@@ -447,7 +447,7 @@ async def test_resumed_round_1_then_runs_round_2_and_counts_as_productive(
     def handler(call: AgentCall[Any]) -> Any:
         prompt = call.prompt_ref.split("@", 1)[0]
         pid = call.attribution.point_id if call.attribution else None
-        if prompt == "judge.reasoning_verify" and pid:
+        if prompt == "judge.reasoning_review" and pid:
             if pid not in holder["seen"]:
                 holder["seen"].append(pid)
             if len(holder["seen"]) == 2 and not holder["exhausted"]:
@@ -609,7 +609,7 @@ async def test_resumed_round_does_not_repeat_literature_watch(workspace: Workspa
     holder: dict[str, Any] = {"paused": False}
 
     def handler(call: AgentCall[Any]) -> Any:
-        if call.prompt_ref.split("@", 1)[0] == "judge.reasoning_verify" and not holder["paused"]:
+        if call.prompt_ref.split("@", 1)[0] == "judge.reasoning_review" and not holder["paused"]:
             holder["paused"] = True
             holder["s"].jobs.request_control(holder["job"], Control.PAUSE, actor=Actor.user())
         return demo_handler(call)
@@ -657,7 +657,7 @@ async def test_multiple_pauses_in_same_round_keep_verifying_without_rerunning_ge
     def handler(call: AgentCall[Any]) -> Any:
         prompt = call.prompt_ref.split("@", 1)[0]
         pid = call.attribution.point_id if call.attribution else None
-        if prompt == "judge.reasoning_verify" and pid and pid not in holder["seen"]:
+        if prompt == "judge.reasoning_review" and pid and pid not in holder["seen"]:
             holder["seen"].append(pid)
             if len(holder["seen"]) in (1, 2):
                 holder["pauses"] += 1
@@ -713,7 +713,7 @@ async def test_resumed_round_with_zero_live_candidates_still_counts_as_idle(
         if prompt == "novelty_critic.screen" and pid is None:
             # force n_score=0 via judge cap (pre-gate N < 1 archives as negative memory)
             return {**out, "n_score": 0, "refuted_by": None}
-        if prompt == "judge.reasoning_verify" and pid and not holder["paused"]:
+        if prompt == "judge.reasoning_review" and pid and not holder["paused"]:
             holder["paused"] = True
             holder["s"].budget.set_limit("job", holder["job"], 0.0, actor=Actor.user())
         return out

@@ -105,7 +105,7 @@ Orange's ("the evaluator and splits are read-only; only analysis code writes the
 | `paper_review` field | Orange source | Notes |
 |---|---|---|
 | whole object | output of the `adversarial-self-review` skill; plan §5.12 review JSON | reviewer never edits the manuscript |
-| `status` | — / `ReasoningReview.passed` | for a reasoning-verification review: `passed` → `pass`, otherwise `revise` |
+| `status` | — / `ReasoningReview.passed` | `passed` → `pass`, otherwise `revise`. With a reasoning check this flag means the family has no confirmed or unsettled fatal claim. Orange computes it. |
 | `summary` | `ReasoningReview.rationale` | |
 | `major_comments[]` / `minor_comments[]` | findings with location, evidence, requested change | major comments need evidence (both upstream and Orange) |
 | `score.value` / `label` | — | reviewer rating; never converted to a probability. `VenueVerdict` (meets / borderline / below / out_of_scope + gaps) is a different, venue-relative judgement and is not mapped onto the score |

@@ -40,6 +40,8 @@ from orange_core.runtime_api import AgentCall, AgentResult
 from orange_core.testing import FakeRuntime
 from orange_core.workspace import Workspace
 
+from .review_answers import review_answer
+
 COARSE = "Retrieval-augmented generation"
 DETAILED = (
     "Improve retrieval-augmented generation with a transformer model on the HotpotQA dataset using one GPU."
@@ -306,7 +308,7 @@ class NestedVerifyRuntime:
     async def run(self, call: AgentCall[Any]) -> AgentResult[Any]:
         prompt = call.prompt_ref.split("@", 1)[0]
         self.calls.append((prompt, call.attribution.point_id, call.attribution.job_id))
-        if prompt == "judge.reasoning_verify" and self.nested is None and self.services is not None:
+        if prompt == "judge.reasoning_review" and self.nested is None and self.services is not None:
             s = self.services
             pid = call.attribution.point_id
             other = s.jobs.create("verify", {}, actor=Actor.user())
@@ -328,7 +330,7 @@ async def test_point_being_verified_by_a_live_job_is_not_verified_twice(workspac
 
     assert runtime.nested is not None and runtime.nested.outcomes == {pid: "skipped"}
     assert result.outcomes[pid] in ("verified", "inconclusive", "below_bar", "rejected")
-    by_job = Counter(j for prompt, p, j in runtime.calls if prompt == "judge.reasoning_verify" and p == pid)
+    by_job = Counter(j for prompt, p, j in runtime.calls if prompt == "judge.reasoning_review" and p == pid)
     assert set(by_job) == {job.id}
     history = [h.action for h in s.points.get(pid).history]
     assert history.count(Action.START_VERIFY.value) == 1 and Action.ABORT.value not in history
@@ -361,7 +363,7 @@ class PromptBroken(OrangeError):
 
 async def test_any_error_during_verification_returns_the_point_to_the_queue(workspace: Workspace) -> None:
     def handler(call: AgentCall[Any]) -> Any:
-        if call.prompt_ref.startswith("judge.reasoning_verify"):
+        if call.prompt_ref.startswith("judge.reasoning_review"):
             raise PromptBroken("variable missing")
         return demo_handler(call)
 
@@ -383,8 +385,8 @@ def _venue_runtime(levels: dict[str, str], calls: list[str]) -> FakeRuntime:
     def handler(call: AgentCall[Any]) -> Any:
         produced = demo_handler(call)
         prompt = call.prompt_ref.split("@", 1)[0]
-        if prompt == "judge.reasoning_verify":
-            produced = {**produced, "passes": True}
+        if prompt == "judge.reasoning_review":
+            produced = review_answer(produced, True)
         elif prompt == "novelty_critic.screen":
             produced = {**produced, "n_score": 3, "refuted_by": None}
         elif prompt.startswith("judge.score_v"):
@@ -504,7 +506,7 @@ async def test_invented_keys_in_free_text_are_scrubbed(workspace: Workspace) -> 
     def handler(call: AgentCall[Any]) -> Any:
         produced = demo_handler(call)
         prompt = call.prompt_ref.split("@", 1)[0]
-        if prompt == "judge.reasoning_verify":
+        if prompt == "judge.reasoning_review":
             produced = {
                 **produced,
                 "argument": f"As shown by [{FAKE_KEY}], the effect is known; the idea still holds.",

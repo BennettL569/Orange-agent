@@ -416,6 +416,43 @@ def _reason(call: AgentCall[Any]) -> dict[str, Any]:
     }
 
 
+def _reasoning_review(call: AgentCall[Any]) -> dict[str, Any]:
+    previous = _reason(call)
+    if previous["passes"]:
+        defects = [
+            {"severity": "fixable", "kind": "control", "statement": f"{DEMO_TAG} Missing control.",
+             "repair": f"{DEMO_TAG} Compare with a tuned baseline at matched compute."},
+            {"severity": "fixable", "kind": "threshold", "statement": f"{DEMO_TAG} Seed noise may mask the gain.",
+             "repair": f"{DEMO_TAG} Set a minimum gain above the seed variation."},
+        ]
+    else:
+        defects = [{
+            "severity": "fatal", "kind": "premise_contradicted",
+            "statement": f"{DEMO_TAG} Equal inputs contradict the claimed strict gain.",
+            "proof": f"{DEMO_TAG} On identical constant inputs both methods return the same value, so the gain is zero.",
+        }]
+    return {
+        **{k: previous[k] for k in ("literature_chain", "argument", "upgrade_experiment")},
+        "counterexamples": [], "defects": defects,
+    }
+
+
+def _defect_check(call: AgentCall[Any]) -> dict[str, Any]:
+    title = _field(_section(call.instructions, "research_point"), "Title")
+    verdict = {0: "cannot_tell", 1: "repairable"}.get(_h("check", title) % 5, "holds")
+    reason = {
+        "holds": "Both outputs coincide, so a strict gain is impossible.",
+        "repairable": "A test on a constant input alone cannot measure the average gain.",
+        "cannot_tell": "The input domain is not specified well enough to settle this case.",
+    }[verdict]
+    numbers = re.findall(r"^(\d+)\. \[", _section(call.instructions, "claimed_defects"), re.MULTILINE)
+    return {"answers": [
+        {"n": int(n), "verdict": verdict, "reasoning": f"{DEMO_TAG} {reason}",
+         "repair": f"{DEMO_TAG} Evaluate the average on a representative sample." if verdict == "repairable" else ""}
+        for n in numbers
+    ]}
+
+
 def _complete(call: AgentCall[Any]) -> Any:
     idea = _section(call.instructions, "idea")
     answers = _section(call.instructions, "earlier_answers")
@@ -587,6 +624,8 @@ _HANDLERS: dict[str, Callable[[AgentCall[Any]], Any]] = {
     "judge.score_v1": lambda c: _score(c, 1),
     "judge.score_v2": lambda c: _score(c, 2),
     "judge.score_v3": lambda c: _score(c, 3),
+    "judge.reasoning_review": _reasoning_review,
+    "judge.defect_check": _defect_check,
     "judge.reasoning_verify": _reason,
     "venue_assessor.scope_match": _scope_match,
     "venue_assessor.simulated_review": _review,

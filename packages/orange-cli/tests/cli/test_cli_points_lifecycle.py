@@ -177,6 +177,113 @@ def test_point_purge_needs_confirmation(server: FakeServer, lang: str) -> None:
     assert data == {"id": "P0006", "purged": True}
 
 
+# --- reasoning checks -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_point_check_show_list_and_finished_verification(server: FakeServer, lang: str) -> None:
+    check = {
+        "rule": "defects-1", "outcome": "passed",
+        "defects": [
+            dict(id="D1", state="todo", severity="fatal", kind="already_done", statement="Same method?",
+                 proof="Both use [bold] vectors", work_key="key-1", quote="The methods overlap",
+                 raised_by=["a"], check=dict(family="b", model="b:1", verdict="does_not_hold",
+                                             reasoning="The methods differ")),
+            dict(id="D2", state="todo", severity="fixable", kind="control", statement="Missing control",
+                 repair="Match budgets", raised_by=["b"], done=True, note="future_note"),
+        ],
+        "counterexamples": [dict(family="b", case="Empty graph", effect="harmless")],
+    }
+    point = _point(
+        server, status="verified", evidence_type="reasoning", reasoning_check=check, open_fixes=1,
+        earlier_review_rule=False, closest_work=[{"title": "Closest paper"}],
+        reasoning_reviews=[dict(model="a:1", family="a", passed=True, rationale="Independent argument")],
+    )
+    args = ["point", "show", "6", "--lang", lang]
+    result = run_cli(args, env={"COLUMNS": "160"})
+    assert result.exit_code == 0, result.output
+    out = result.output
+    sentence = t("points.status_label.verified_reasoning_checked", lang, n=1)
+    assert out.index("Closest paper") < out.index(t("points.review.heading", lang))
+    assert out.count(sentence) == 2  # status and check result
+    for text in (
+        t("points.review.limit", lang), t("points.review.disputed", lang),
+        t("points.review.second_opinion", lang, family="b"), t("points.review.raised_by", lang, families="a"),
+        t("points.review.verdict.does_not_hold", lang), t("points.review.effect.harmless", lang),
+        "[ ] D1", "[x] D2", "Both use [bold] vectors", "key-1", "The methods overlap", "The methods differ",
+        "future_note", "Match budgets", "Independent argument", "Empty graph",
+    ):
+        assert text in out
+    assert t("points.review.earlier_rule", lang) not in out
+    assert json.loads(run_cli(["--json", *args]).stdout) == point
+
+    rows = [{**POINT, "status": "verified", "open_fixes": 1, "earlier_review_rule": False},
+            {**POINT, "id": "P0007", "open_fixes": 0, "earlier_review_rule": False}]
+    server.json("GET", server.wpath("/points"), {"items": rows})
+    listing = run_cli(["point", "list", "--lang", lang], env={"COLUMNS": "160"}).output
+    assert t("cli.point.flag.to_fix", lang, n=1) in listing and t("cli.point.flag.to_fix", lang, n=0) not in listing
+    assert t("points.status.verified", lang) in listing and sentence not in listing
+    assert json.loads(run_cli(["--json", "point", "list"]).stdout) == {"items": rows}
+
+    job = dict(id="J0001", kind="verify", state="completed", params={"point_ids": ["P0006"]})
+    server.json("GET", server.wpath("/jobs/J0001"), job)
+    finished = run_cli(["explore", "status", "--job", "1", "--lang", lang], env={"COLUMNS": "160"})
+    assert t("cli.explore.verify_outcome", lang, id="P0006", title=point["title"], status=sentence) in finished.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_point_show_earlier_rule_and_unsettled_claims(server: FakeServer, lang: str) -> None:
+    _point(server, status="verified", evidence_type="reasoning", earlier_review_rule=True, open_fixes=None)
+    args = ["point", "show", "6", "--lang", lang]
+    old = run_cli(args, env={"COLUMNS": "160"}).output
+    assert t("points.review.earlier_rule", lang) in old
+    assert t("points.status.verified", lang) in old and t("points.review.limit", lang) not in old
+
+    defects = [
+        dict(id="D1", state="fatal", kind="other", raised_by=["a", "b"], statement="Prior work", note="raised_by_two"),
+        dict(id="D2", state="undecided", kind="other", raised_by=["b"], statement="No test", note="over_limit"),
+        dict(id="D3", state="todo", kind="other", raised_by=["a"], statement="Clarify", note="no_repair"),
+    ]
+    _point(server, status="rejected", reasoning_check=dict(outcome="failed", defects=defects), open_fixes=1)
+    out = run_cli(args, env={"COLUMNS": "160"}).output
+    assert t("points.review.outcome.failed", lang) in out
+    assert t("points.review.group.fatal", lang) in out and t("points.review.group.undecided", lang) in out
+    assert "D1" in out and "D2" in out and "[ ] D1" not in out and "[ ] D2" not in out
+    assert "[ ] D3" in out and out.count(t("points.review.no_repair", lang)) == 1
+    assert t("points.review.note.over_limit", lang) in out
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+@pytest.mark.parametrize("undo", [False, True])
+def test_point_fix(server: FakeServer, lang: str, undo: bool) -> None:
+    _point(server, status="verified")
+    after = {**POINT, "status": "verified", "revision": 8, "open_fixes": int(undo)}
+    route = server.json("POST", server.wpath("/points/P0006/fixes/D3"), after)
+    args = ["point", "fix", "6", "d3", "--lang", lang]
+    if undo:
+        args.append("--undo")
+    result = run_cli(args)
+    assert result.exit_code == 0, result.output
+    assert body(route) == {"revision": 7, "done": not undo}
+    key = "cli.point.fix_undone" if undo else "cli.point.fix_done"
+    assert t(key, lang, id="P0006", item="D3", n=int(undo)) in result.output
+    assert json.loads(run_cli(["--json", *args]).stdout) == after
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_point_fix_refused(server: FakeServer, lang: str) -> None:
+    _point(server)
+    server.error("POST", server.wpath("/points/P0006/fixes/D1"), "point.fix_refused", 409,
+                 "cannot mark D1", reason="not_a_fix")
+    args = ["point", "fix", "6", "D1", "--lang", lang]
+    result = run_cli(args)
+    assert result.exit_code == 1 and t("errors.point.fix_refused", lang) in result.output
+    assert t("points.fix_error.not_a_fix", lang) in result.output
+    assert "not_a_fix" not in result.output
+    error = json.loads(run_cli(["--json", *args]).stdout)["error"]
+    assert error["code"] == "point.fix_refused" and error["details"] == {"reason": "not_a_fix"}
+
+
 # --- score review ----------------------------------------------------------------------------------------
 
 

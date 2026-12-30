@@ -1063,6 +1063,81 @@
         }
       }
     },
+    "/api/workspaces/{ws}/points/{pid}/fixes/{defect_id}": {
+      "post": {
+        "tags": [
+          "points"
+        ],
+        "summary": "Mark Fix",
+        "description": "Tick or reopen a reasoning check item without changing the verdict.",
+        "operationId": "mark_fix_api_workspaces__ws__points__pid__fixes__defect_id__post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "defect_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Defect Id"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarkFixRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Mark Fix Api Workspaces  Ws  Points  Pid  Fixes  Defect Id  Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{ws}/points/{pid}/scores/{dimension}/review": {
       "post": {
         "tags": [
@@ -12389,7 +12464,7 @@
           "revise": {
             "type": "boolean",
             "title": "Revise",
-            "description": "Start directly with a revision from stored failed reasoning reviews (agent points that ended rejected, inconclusive or below the bar; refused before any call is paid if ineligible)",
+            "description": "Revise an eligible agent point from stored objections, including a verified point with open fixes, then verify it again. Ineligible requests are refused before any call is paid.",
             "default": false
           },
           "models": {
@@ -13912,6 +13987,32 @@
         "type": "object",
         "title": "KeepSkillRequest"
       },
+      "MarkFixRequest": {
+        "properties": {
+          "done": {
+            "type": "boolean",
+            "title": "Done"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision",
+            "description": "Revision the client last saw (stale → 409)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "done"
+        ],
+        "title": "MarkFixRequest"
+      },
       "MarkPaperRequest": {
         "properties": {
           "action": {
@@ -14389,7 +14490,7 @@
           "revise": {
             "type": "boolean",
             "title": "Revise",
-            "description": "verify: re-queue an eligible rejected / inconclusive / below_bar point for revision",
+            "description": "verify: re-queue an eligible point for revision, including verified points with open fixes",
             "default": false
           }
         },

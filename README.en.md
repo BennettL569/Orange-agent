@@ -46,8 +46,9 @@ your inbox instead of guessing.
 ## Status (v0.1.0)
 
 The code of M0, M1a nodes 1 and 2, and M1b's writing, citations and review is built, and demo mode runs the whole
-flow. **It has not been run with a real model yet**: the quality of the research points, the cost per point, and
-how well writing and review work have not been measured (plan M0, P0-1 and P1-4). Treat results as drafts.
+flow. **A small real-model trial used the earlier reasoning rule.** On 2026-12-27, three directions
+yielded 23 research points. Eleven reached reasoning review and none passed. The new reasoning rule,
+writing and review still await real-model evaluation. Treat results as drafts.
 
 **Orange does not run experiments** — this is a decision, not a gap: you run them on your own computer or servers and import the
 results with `orange run import` into the evidence ledger that the paper's numbers and figures come from.
@@ -58,7 +59,7 @@ The step-by-step tutorial is the [user guide](docs/user-guide/en.md).
 - Each exploration first re-checks selected points against newly published work (a collision marks the point stale); jobs record acceptance criteria and a receipt, and a machine-wide limit caps concurrent jobs.
 
 **Research points and verification**
-- Adding a point drafts a card first (with papers, PDFs, or ideas imported from notes); it is verified only after you confirm it. Quick / standard / deep depths; standard equals quick (it verifies by reasoning and records that it did).
+- Adding a point drafts a card first (with papers, PDFs, or ideas imported from notes). Verification starts after you confirm it. Quick, standard and deep all support reasoning checks. Standard and deep can automatically revise an eligible agent point once if a fatal flaw is confirmed or remains unsettled.
 - Experimental evidence comes from runs you import: you choose the metric, the method runs and the baseline runs, code computes the evidence score E by fixed rules (seeds, stability, significance), and you confirm the rigor checklist.
 - The full state machine: work stages after selection, completion, archive, permanent deletion; re-scoring under the current rubric, settling disputed scores, two-way `point.md` sync; a question inbox (optional system notifications).
 
@@ -104,7 +105,7 @@ The step-by-step tutorial is the [user guide](docs/user-guide/en.md).
 
 **Known open items**:
 
-- No real-model run is recorded yet: research-point quality, the cost baseline, the ledger against a provider's bill, and writing and review quality are still to be measured.
+- The new reasoning rule, the cost baseline, the ledger against a provider's bill, and writing and review quality still need evaluation.
 - The venue-tier gold set has only its CCF half (18 items); the OpenReview half (24 items) needs a logged-in OpenReview session.
 - The fields of the 3 venue profiles have not been checked by a person yet; the evidence bars of the tier profiles are Orange's estimates.
 - The OpenAlex source ids of NeurIPS and ICLR await confirmation.

@@ -31,6 +31,7 @@ import { AssessVenuesDialog } from '../components/AssessVenuesDialog';
 import { evidenceExplanation, EvidenceSection } from '../components/EvidenceSection';
 import { NewPaperDialog } from '../components/NewPaperDialog';
 import { PointActions } from '../components/PointActions';
+import { PointReview, ReviewDefectList } from '../components/PointReview';
 import { CardEditButtons, DraftPanel } from '../components/PointDrafts';
 import { RaiseBudgetDialog } from '../components/RaiseBudgetDialog';
 import { RescoreDialog } from '../components/RescoreDialog';
@@ -75,7 +76,7 @@ export function PointDetailPage() {
       <header className="grid grid-cols-1 gap-3">
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <span className="muted font-mono">{p.id}</span>
-          <StatusBadge status={p.status} />
+          <StatusBadge status={p.status} checked={p.evidence_type === 'reasoning' && (p.reasoning_check != null || p.open_fixes != null)} />
           <EvidenceBadge point={p} />
           {p.stage && <Badge tone="accent">{label(`points.stage.${p.stage}`)}</Badge>}
           <OriginBadge origin={p.origin} />
@@ -115,6 +116,7 @@ export function PointDetailPage() {
           {p.status === 'draft' && <DraftPanel ws={ws} point={p} />}
           <Overview ws={ws} point={p} />
           <Scores ws={ws} point={p} primaryTarget={primaryTarget} />
+          <PointReview ws={ws} point={p} />
           <EvidenceSection ws={ws} point={p} />
           <VenueMatrix ws={ws} point={p} primaryTarget={primaryTarget} />
           <ClosestWork point={p} />
@@ -965,7 +967,9 @@ function Revisions({ point: p }: { point: ResearchPoint }) {
                     </dl>
                   </div>
                 )}
-                {rev.reviews.length > 0 && (
+                {rev.check ? (
+                  <ReviewDefectList check={rev.check} />
+                ) : rev.reviews.length > 0 && (
                   <div>
                     <p className="label">{t('web.point.revisions.first_reviews')}</p>
                     <ul className="mt-1 grid gap-1">

@@ -421,6 +421,7 @@ def _point_card_json(
         "primary_venue",
         "evidence_type",
         "experiment_evidence",
+        "reasoning_check",
         "reasoning_reviews",
         "revisions",
         "refuted_by",
