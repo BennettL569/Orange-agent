@@ -293,6 +293,10 @@ NUMBERS: dict[str, tuple[str, str]] = {
         SETUP + "\\begin{enumerate}\\renewcommand{\\theenumi}{\\Alph{enumi}}\\item\\label{a}\\begin{enumerate}\\item\\label{b}\\end{enumerate}\\end{enumerate}\\begin{enumerate}[label=\\arabic*)]\\renewcommand{\\theenumi}{\\Alph{enumi}}\\item\\label{c}\\end{enumerate}{\\renewcommand{\\theenumi}{\\Alph{enumi}}\\begin{enumerate}[label=\\arabic*)]\\item\\label{d}\\end{enumerate}\\begin{enumerate}[label=(\\theenumi)]\\item\\label{e}\\end{enumerate}}",
         "a A, b Aa, c A, d 1), e (A)",
     ),
+    "with enumitem a theenumi defined in the list changes the reference and not the label": (
+        SETUP + "\\begin{enumerate}\\renewcommand{\\theenumi}{\\Alph{enumi}}\\item\\label{a} x\\begin{enumerate}[label*=.\\arabic*]\\item\\label{b}\\end{enumerate}\\end{enumerate}",
+        "a A, b 1..1",
+    ),
     "enumitem series with resume* and plain resume": (
         SETUP + "\\begin{enumerate}[series=s,label=Q\\arabic*]\\item\\label{a}\\end{enumerate}\\begin{enumerate}\\item\\label{b}\\end{enumerate}\\begin{enumerate}[resume*=s]\\item\\label{c}\\end{enumerate}\\begin{enumerate}[resume=s]\\item\\label{d}\\end{enumerate}\\begin{enumerate}[resume]\\item\\label{e}\\end{enumerate}",
         "a Q1, b 1, c Q2, d 3, e 4",
@@ -408,9 +412,9 @@ def test_footnote_labels_follow_word_order(tmp_path: Path) -> None:
         "Refs: \\ref{f1}, \\ref{f2}, \\ref{f3}.\n"
     )
     result = flatten(make_prepared(tmp_path, body))
-    assert "A\\footnote{First\\hypertarget{f1}{}} B\\footnote{Second\\hypertarget{f2}{}}\\ C\\footnote{Third\\hypertarget{f3}{}}" in result.tex
+    assert "A\\footnote{First\\hypertarget{f1}{}} B\\footnote{Second\\hypertarget{f2}{}}\\ \\setcounter{footnote}{0}C\\footnote{Third\\hypertarget{f3}{}}" in result.tex
     assert "Refs: \\hyperref[f1]{1}, \\hyperref[f2]{2}, \\hyperref[f3]{3}." in result.tex
-    assert "\\thefootnote" not in result.tex and "\\setcounter{footnote}" not in result.tex
+    assert "\\thefootnote" not in result.tex
     assert not result.issues
 
 

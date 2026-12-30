@@ -81,6 +81,7 @@ _CAPTION_PACKAGE = re.compile(  # it is loaded, also by a package that needs it,
     r"\\usepackage\s*(?:\[[^\]]*\]\s*)?\{[^{}]*(?:caption|subfig|floatrow)"
     r"|\\(?:captionof|captionsetup|ContinuedFloat|subfloat|subcaption|subcaptionbox|phantomcaption|phantomsubcaption)(?![A-Za-z])|\\caption\*|\\begin\{sub(?:figure|table)"
 )
+_ENUMITEM = re.compile(r"\\usepackage\s*(?:\[[^\]]*\]\s*)?\{[^{}]*enumitem|\\begin\{enumerate\*?\}\s*\[[^\]]*=|\\setlist(?![A-Za-z])")
 _LINE_COMMANDS = {"intertext": "m", "shortintertext": "m"}
 
 
@@ -207,7 +208,8 @@ class _Walk:
         self.closed = -1  # where the ``$$`` stands that ends a formula
         self.notes: dict[int, Counted] = {}  # the group of a footnote -> the note
         self.waiting: list[Label] = []  # the labels of the row that is being read
-        self.no_early_labels = any(map(_CAPTION_PACKAGE.search, (self.text, paper.prepared.generated.get(MAIN_FILE, ""))))
+        texts = self.text, paper.prepared.generated.get(MAIN_FILE, "")
+        self.no_early_labels, self.enumitem = (any(map(package.search, texts)) for package in (_CAPTION_PACKAGE, _ENUMITEM))
         self.captions: set[str] = set()  # of the float that is being read: "title", "above" and "below" for parts before and behind it
         self.last: dict[str, int] = {}  # a level of enumerations or a series -> its last number, for resume
         self.styles: dict[str, dict[str, str]] = {}  # the same -> its forms, for resume*
@@ -340,7 +342,8 @@ class _Walk:
         counter, value = name.text.strip(), self.whole(number.text)
         if counter in self.values and value is not None:
             self.values[self.real(counter)] = value + (self.values[self.real(counter)] if command == "addtocounter" else 0)
-            self.gone(at, end)
+            if counter != "footnote":  # Word counts the notes itself, so this one stays and is reported
+                self.gone(at, end)
 
     def step_counter(self, at: int, end: int, command: str, name: Argument) -> None:
         counter = name.text.strip()
@@ -639,6 +642,8 @@ class _Walk:
         if own is not None:
             own = re.sub(r"\\" + the + r"(?![A-Za-z])", lambda _: self.unfolded("\\" + the), form(own))
             forms |= {label: own, the: "\\" + label, prefix: ""}
+        elif self.enumitem:  # a \theenumi defined in the list comes too late for its label, and only for that
+            forms[label] = self.unfolded("\\" + label)
         series = options.get("resume") or options.get("resume*") or counter
         if "resume*" in options:
             forms |= self.styles.get(series, {})

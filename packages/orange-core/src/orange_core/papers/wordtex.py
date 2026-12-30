@@ -914,10 +914,9 @@ def _equations(paper: Paper) -> None:
             continue
         out = anchors = ""
         for a, b, following, _, words in formula_rows(body, single=plain or opening.startswith(("\\begin{equation", "\\begin{multline"))):
-            row = Source.of(body[a:b], None, paper.source.store)
             number = paper.marked(body_start + a)
+            row = Source.of(body[a + (number is not None) : b], None, paper.source.store)
             anchors += "".join(map(_anchor, _labels(row.text)))
-            row.edit([(0, 1, "")] if number else [])
             row.edit((x.start, x.end, "") for x in calls(row.text, {"label": "m", "tag": "*m", "nonumber": "", "notag": ""}))
             if number is not None:
                 stripped = re.sub(r"(?<!\\)((?:\\\\)*)\s+$", r"\1", row.text)  # `\\ ` is a space
