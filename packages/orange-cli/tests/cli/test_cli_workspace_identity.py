@@ -265,6 +265,12 @@ def test_an_orphaned_job_is_decided_only_for_the_project_that_is_meant(
     shutil.rmtree(original)  # where an orphaned job usually is: its folder cannot be reached
     orphans("Orig", "Now")
     assert run_cli(["-w", str(original), *args]).exit_code == 0 and decided.pop() == (ids["Orig"], "J0001")
+    (other / "orange.toml").write_text("[project\n")  # it cannot be opened: named, it is still the one meant
+    orphans("Other", "Now")
+    assert run_cli(["-w", ids["Other"], *args]).exit_code == 0 and decided.pop() == (ids["Other"], "J0001")
+    (slot / "orange.toml").write_text('schema_version = 1\n[project]\nname = "New"\n')
+    orphans("Before", "Now")  # a folder with a project that cannot be told is neither of them
+    assert run_cli(["-w", str(slot), *args]).exit_code == 1 and decided == []
 
 
 def test_a_moved_project_open_in_the_server_is_followed(

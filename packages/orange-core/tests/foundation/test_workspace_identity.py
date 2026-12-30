@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from orange_core.cache_location import cache_location, move_cache
-from orange_core.config import load_project_config
+from orange_core.config import ConfigError, load_project_config
 from orange_core.events import Actor
 from orange_core.explore.jobs import JobService
 from orange_core.new_id import WorkspaceIdListed, give_new_id
@@ -161,6 +161,18 @@ def test_looking_at_a_copy_leaves_the_cache_with_an_original_that_is_not_there(p
     Workspace(copy, load_project_config(copy / "orange.toml"), read_only=True).close()  # orange export
     shutil.move(away, root)
     assert cache_location(root, wid).kind == "home"
+
+
+@pytest.mark.parametrize("line", ["", 'workspace_id = "  "'])
+def test_a_project_without_an_id_gets_none_by_chance(tmp_path: Path, line: str) -> None:
+    root, wid = make(tmp_path / "a", "Alpha")
+    toml = root / "orange.toml"
+    toml.write_text(toml.read_text().replace(f'workspace_id = "{wid}"', line))
+    before = tree(root)
+    with pytest.raises(ConfigError) as caught:
+        open_workspace(root)
+    assert "workspace_id" in str(caught.value.details)
+    assert listed() == {wid: str(root)} and tree(root) == before
 
 
 def test_a_folder_is_never_listed_under_an_id_it_does_not_have(tmp_path: Path) -> None:

@@ -618,6 +618,12 @@ class WorkspaceManager:
             details={"workspace_id": ws_id},
         )
 
+    @staticmethod
+    def _was_removed(ws_id: str) -> WorkspaceNotFound:
+        return WorkspaceNotFound(
+            f"workspace {ws_id!r} was removed from the list", details={"workspace_id": ws_id}
+        )
+
     def _drop_moved(self, ws_id: str, root: Path) -> None:
         """A project moved to ``root``: close the object open under this id when its folder is gone and no
         chat or job uses it, so that the new folder can be opened. Nothing is written to the old place."""
@@ -667,10 +673,7 @@ class WorkspaceManager:
                 raise self._busy(workspace.id)
             if for_job and workspace.id in self._removed:
                 workspace.close()
-                raise WorkspaceNotFound(
-                    f"workspace {workspace.id!r} was removed from the list",
-                    details={"workspace_id": workspace.id},
-                )
+                raise self._was_removed(workspace.id)
             existing = self._open.get(workspace.id)
             if existing is not None and existing.workspace is not workspace:
                 workspace.close()
@@ -808,6 +811,8 @@ class WorkspaceManager:
                 with self._lock:
                     if found_id in self._maintenance:
                         raise self._busy(found_id)
+                    if for_job and found_id in self._removed:
+                        raise self._was_removed(found_id)
                 self._drop_moved(found_id, root)
                 self._refuse_other_folder(found_id, root)
             ws = open_workspace(root, strict_reducers=self._strict, register=False)

@@ -1471,6 +1471,12 @@ def open_workspace(
         reason = "events"
     try:
         config = validate_project_config(raw, paths.orange_toml)
+        if "workspace_id" not in raw.get("project", {}):  # the default is a new random id at every opening
+            error = {"loc": "project.workspace_id", "msg": "missing"}
+            raise ConfigError(
+                f"{paths.orange_toml}: project.workspace_id: missing",
+                details={"path": str(paths.orange_toml), "errors": [error]},
+            )
     except ConfigError as exc:
         if read_only and reason == "schema":
             raise ReadOnlyWorkspace(

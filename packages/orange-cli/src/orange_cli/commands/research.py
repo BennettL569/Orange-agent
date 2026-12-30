@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
+import os
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
-from orange_core.workspace import (
-    WorkspaceFolderMissing,
-    WorkspaceFolderReplaced,
-    match_registered_workspace,
-)
+from orange_core.workspace import WorkspaceNotFound, match_registered_workspace
 from rich.live import Live
 from rich.markdown import Markdown
 from rich.panel import Panel
@@ -597,18 +594,18 @@ def explore_status(
 
 
 def _named_workspace_id(state: AppState) -> str | None:
-    """Id of the project the command runs in or was given with ``--workspace``, once the server took the
-    folder for that project (a copy is refused). For an orphaned job the folder is often gone: then the
-    project is looked up on the list. ``None`` outside a project."""
-    try:
-        handle = state.workspace(required=False)
-    except (WorkspaceFolderMissing, WorkspaceFolderReplaced) as exc:  # named by id or name
-        return str(exc.details["workspace_id"])
-    except CliError:  # a folder that is not there
-        if not state.workspace_option:
-            raise
-        return match_registered_workspace(state.workspace_option).id
-    return state.ws_id() if handle is not None else None
+    """Id of the project the command runs in or was given with ``--workspace``; ``None`` outside a project.
+
+    A folder with a project counts once the server took it for that project (a copy is refused). An id, a
+    name or a folder that is gone means the entry of the list, whose folder need not be there or open: for an
+    orphaned job it often cannot."""
+    option = state.workspace_option
+    if option and not os.path.exists(Path(option).expanduser() / "orange.toml"):
+        try:
+            return match_registered_workspace(option).id
+        except WorkspaceNotFound:  # a folder inside a project
+            pass
+    return state.ws_id() if state.workspace(required=False) is not None else None
 
 
 @explore_app.command("orphaned", cls=LocalizedCommand)

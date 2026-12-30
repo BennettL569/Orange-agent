@@ -135,7 +135,7 @@ def read_workspace_handle(root: Path) -> WorkspaceHandle:
     project = data.get("project") if isinstance(data.get("project"), dict) else {}
     locale = data.get("locale") if isinstance(data.get("locale"), dict) else {}
     ws_id = project.get("workspace_id")
-    if not isinstance(ws_id, str) or not ws_id:
+    if not isinstance(ws_id, str) or not ws_id.strip():
         raise CliError(
             "cli.workspace_invalid",
             f"{root}/orange.toml has no project.workspace_id",

@@ -294,8 +294,8 @@ The CLI turns the folder it works on into an id in one place, `AppState.ws_id()`
 folder on the server (`POST /workspaces`), which answers with its id or refuses. It never takes the id out of
 `orange.toml` and asks the server for that: this wrote into the original from within a copy. When the server
 finds another id in the folder than the CLI did, the folder was replaced meanwhile and the command stops.
-`-w` goes through `resolve_workspace`: a path means the folder; an id, name or prefix means the listed project and is refused
-when its folder is missing (`workspace.folder_missing`), holds another project (`workspace.folder_replaced`)
+`-w` goes through `resolve_workspace`: a path means the folder; an id, name or prefix means the listed project
+and is refused when its folder is missing (`workspace.folder_missing`), holds another project (`workspace.folder_replaced`)
 or several match (`workspace.ambiguous`). `orange explore orphaned --resume/--abandon` lists the jobs of all
 projects, but decides only a job of the project it runs in or was given; outside a project the number is enough
 while one project has it (`cli.explore.orphan_ambiguous` otherwise).
@@ -306,7 +306,8 @@ copy) is the way out: active jobs become `failed` (`jobs.needs_restart`), `works
 entry (`relisting`; lock order: event log, then registry), so a server that opens the copy meanwhile either
 lists it first, and the new id is refused, or is refused itself. It is refused for the listed folder
 (`workspace.id_listed`), before anything is created in it. The copy is opened with `home_cache=False`, so it
-cannot take over a relocated cache of an original whose folder is not there. No id is ever changed without this command (or `orange import`).
+cannot take over a relocated cache of an original whose folder is not there. No id is ever changed without this
+command (or `orange import`), and none is made up: an `orange.toml` without one is refused (`config.invalid`).
 
 ## 7. API
 

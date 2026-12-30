@@ -22,7 +22,12 @@ from orange_core.i18n import t
 from orange_core.jobs import JobState
 from orange_core.paths import home_paths
 from orange_core.testing import FakeRuntime
-from orange_core.workspace import init_workspace, list_registered_workspaces, open_workspace
+from orange_core.workspace import (
+    WorkspaceNotFound,
+    init_workspace,
+    list_registered_workspaces,
+    open_workspace,
+)
 from orange_server.app import MAX_BODY_BYTES, create_app
 from orange_server.auth import COOKIE_NAME
 from orange_server.errors import error_body
@@ -214,6 +219,16 @@ def test_a_copy_does_not_take_over_the_id_while_the_original_is_closed(
     assert files() == before
     # a job of the original that was started when it lived where the copy is now
     assert try_open_workspace(SimpleNamespace(state=state), original.id, str(copy)).root == original.root
+
+
+def test_a_job_of_a_removed_project_leaves_its_folder_alone(api: Any, state: Any, tmp_path: Path) -> None:
+    root = tmp_path / "proj"
+    ws_id = api.post("/api/workspaces", {"path": str(root), "init": True}).json()["id"]
+    assert api.delete(f"/api/workspaces/{ws_id}").status_code == 200
+    shutil.rmtree(root / "papers")
+    with pytest.raises(WorkspaceNotFound):
+        state.workspaces.open_or_init(root, init=False, for_job=True)
+    assert not (root / "papers").exists() and list_registered_workspaces() == []
 
 
 def test_a_job_is_not_continued_in_a_copy(state: Any, tmp_path: Path) -> None:
