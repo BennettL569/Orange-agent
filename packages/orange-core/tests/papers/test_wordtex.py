@@ -503,7 +503,7 @@ def test_longtable_parts_are_printed_once_and_lines_keep_their_numbers(tmp_path:
 def test_stacked_cell_commands_become_newlines(tmp_path: Path, command: str) -> None:
     body = "\\begin{tabular}{c}\\" + command + "{A\\\\B\\\\*[2pt]{C\\\\D}}\\end{tabular}\n"
     result = flatten(make_prepared(tmp_path, body))
-    assert "\\begin{tabular}{c}{A\\newline B\\newline {C\\\\D}}\\end{tabular}" in result.tex
+    assert "\\begin{tabular}{c}{A\\newline B\\newline {C\\newline D}}\\end{tabular}" in result.tex
     assert "\\" + command.split("*")[0].split("[")[0] not in result.tex
 
 

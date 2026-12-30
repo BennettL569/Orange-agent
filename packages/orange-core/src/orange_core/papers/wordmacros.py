@@ -33,10 +33,15 @@ DEFINERS = _ENVIRONMENTS | _XPARSE | {
 }  # fmt: skip
 # how LaTeX prints a counter: redefined it is no macro of the text, the passes read it
 _NUMBER_FORMS = re.compile(r"the[A-Za-z]+|labelenumi{1,3}v?")
-_COMMON = frozenset(
-    "textbf textit emph texttt textrm textsc textsuperscript footnote title author maketitle documentclass par cite citep citet url href ensuremath "
-    "mathbb mathbf mathcal mathrm bm boldsymbol frac sqrt sum".split()
+# defined in every paper: by LaTeX itself, or by Orange in the preamble
+_LATEX = frozenset(
+    "textbf textit emph texttt textrm textsc textsuperscript footnote footnotemark title author maketitle documentclass par cite ensuremath mathbf mathcal "
+    "mathrm frac sqrt sum begin end section subsection subsubsection paragraph appendix label ref pageref caption item centering hspace vspace newpage "
+    "clearpage mbox parbox relax empty ov ovn orangeraw orangedisclosure orangedisclosuretext todo".split()
 )
+_COMMON = _LATEX | frozenset("citep citet url href mathbb bm boldsymbol".split())
+# these fail when the name is taken: before them it was free
+_NEW = frozenset({"newcommand", "NewDocumentCommand", "newenvironment", "DeclareMathOperator"})
 _CONDITIONS = frozenset(
     "if ifcat ifnum ifdim ifodd ifvmode ifhmode ifmmode ifinner ifvoid ifhbox ifvbox ifx ifeof iftrue iffalse ifcase ifdefined "
     "ifcsname iffontchar".split()
@@ -55,6 +60,9 @@ _LINE_START = re.compile(r"(?:^|\n)[ \t]*$")
 _WIDE = "[\u2e80-\u9fff\uff00-\uff60—…]"
 _TOKEN = re.compile(r"\\([A-Za-z]+)|\\.|[{}&]|" + _LEAVE + "|" + _STOP, re.S)
 _WORD = re.compile(r"\\([A-Za-z]+)")
+# not followed by an argument: a condition; and what is none all the same
+_IF_WORD = re.compile(r"(?<!\\)\\(if[A-Za-z]+)(?![A-Za-z]|\s*\{)")
+_NO_CONDITIONS = frozenset({"iff", "ifdef", "ifundef"})
 _AFTER_WORD = re.compile(r"[ \t]*(?:\n(?![ \t]*\n)[ \t]*)?")  # what TeX skips after a control word
 _MAX_NESTING = 60
 _MAX_INSERTED = 1_000_000
@@ -72,6 +80,7 @@ class Definition:
     body: str = ""
     end_body: str = ""  # of an environment
     foreign: bool = False  # arguments of a kind not read here
+    long: bool = False  # as TeX says it: an argument may hold a paragraph end
 
     @property
     def ended(self) -> int:
@@ -109,6 +118,7 @@ def definition_at(text: str, i: int) -> Definition | None:
             default = read_group(text, skip_space(text, at), "[")
             if default is not None:
                 found.default, at = default
+        found.long = found.args > 0 and not star
     bodies: list[str] = []
     for _ in range(2 if command in _ENVIRONMENTS or command == "DeclarePairedDelimiter" else 1):
         body = read_group(text, skip_space(text, at))
@@ -171,7 +181,8 @@ def expand(source: Source, handled: frozenset[str], report: Callable[[str, Origi
 class _Expansion:
     def __init__(self, source: Source, handled: frozenset[str], report: Callable[[str, Origin, str], None]) -> None:
         self.source, self.defined = source, handled | _COMMON
-        self.own = {d.name for d in _definitions(source.text)}
+        definitions = _definitions(source.text)
+        self.new = {d.name for d in definitions if d.command in _NEW}
         self.text = source.text
         self.at = 0  # everything before it is written
         self.original = len(source.text)  # so many characters at the end of ``text`` are the paper's own
@@ -191,6 +202,7 @@ class _Expansion:
         self.reported: set[tuple[Origin, str, int]] = set()
         self._report = report
         self.switches = _CONDITIONS | set(re.findall(r"\\newif\s*\{?\s*\\(if[A-Za-z]+)", source.text))
+        self.switches |= set(_IF_WORD.findall(source.text)) - _NO_CONDITIONS - {d.name for d in definitions}  # those of the template
 
     # ---- the text
 
@@ -569,10 +581,10 @@ class _Expansion:
         if value is None or other is None:
             self.report("\\" + name, start)
             self.conditions.append(_Condition(False))
-            return end
+            return self.drop(start, end) if name == "ifx" else end
         if value:
             self.conditions.append(_Condition(True))
-            return self.drop_word(start, end)
+            return self.drop(start, end) if name == "ifx" else self.drop_word(start, end)
         if other[0] == "else":
             self.conditions.append(_Condition(True))
         return self.drop_word(start, other[2])
@@ -583,17 +595,47 @@ class _Expansion:
             return name == "iftrue", end
         if ("switch", name) in self.known:
             return self.known[("switch", name)][0], end  # type: ignore[index]
-        words = re.compile(r"\s*\\([A-Za-z]+)(?:\s*\\([A-Za-z]+))?").match(self.text, end)
-        if words is not None and name == "ifdefined":
-            known = ("macro", words[1]) in self.known or words[1] in self.defined
-            if not known and words[1] not in self.own:  # nobody's name, or one of LaTeX or a package that is not known here
-                self.report("\\ifdefined\\" + words[1], end)
-            return known, words.end(1)
-        if words is not None and name == "ifx" and words[2]:
-            one, two = (self.known.get(("macro", words[n])) for n in (1, 2))
-            if isinstance(one, Definition) and isinstance(two, Definition):
-                return (one.args, one.default, one.body) == (two.args, two.default, two.body), words.end()
-        return None, end
+        if name not in ("ifdefined", "ifx") or (one := self.compared(end)) is None:
+            return None, end
+        if name == "ifdefined":
+            return (self.is_defined(one[0], end, name), one[1]) if _WORD.match(one[0]) else (None, end)
+        if (two := self.compared(one[1])) is None:
+            return None, end
+        if one[0] == two[0]:
+            return True, two[1]
+        if "\\undefined" in (one[0], two[0]):
+            other = one[0] if two[0] == "\\undefined" else two[0]
+            return _WORD.match(other) is not None and not self.is_defined(other, end, name), two[1]
+        meanings = self.meaning(one[0]), self.meaning(two[0])
+        return None if None in meanings else meanings[0] == meanings[1], two[1]
+
+    def compared(self, at: int) -> tuple[str, int] | None:
+        """The token at ``at``, and where the next one starts."""
+        token = re.compile(rf"{_STOP}*(\\(?:[A-Za-z]+|.)|\s+|[^\s\\])", re.S).match(self.text, at)
+        if token is None:
+            return None
+        return token[1], _AFTER_WORD.match(self.text, token.end()).end() if _WORD.match(token[1]) else token.end()  # type: ignore[union-attr]
+
+    def is_defined(self, token: str, at: int, condition: str) -> bool:
+        """Whether the control word ``token`` is defined here. What only the template and its packages can tell is assumed, and reported."""
+        name = token[1:]
+        if name in _LATEX or not {("macro", name), ("env", name), ("switch", name)}.isdisjoint(self.known) or self.switch(name):
+            return True
+        if name in self.new:
+            return False
+        self.report("\\" + condition + token, at)
+        return name in self.defined
+
+    def meaning(self, token: str) -> tuple | None:
+        r"""What ``\ifx`` compares of ``token``; ``None``: not known. A macro that TeX stores with its own name equals no other."""
+        d = self.known.get(("macro", token[1:])) if token[0] == "\\" else None
+        if token == "\\empty":
+            return False, 0, ""
+        if not isinstance(d, Definition):
+            return (token,) if token[0] != "\\" or token in ("\\\\", "\\relax") else None
+        if d.default is not None or d.command not in ("newcommand", "renewcommand", "providecommand"):
+            return (token,)
+        return d.long, d.args, re.sub(r"\s+", " ", re.sub(r"(\\[A-Za-z]+)\s*", r"\1 ", d.body))
 
     def branch_end(self, i: int, *, stop_at_else: bool) -> tuple[str, int, int] | None:
         r"""``(word, start, end)`` of the ``\fi`` (or ``\else``) of the condition whose branch starts at ``i``."""

@@ -4,13 +4,14 @@ pandoc drops a table, or cells of it, without a word when a cell holds a ``\make
 when a ``\multirow`` is too long, or when it does not know a rule. Each outermost table is taken out of the
 text, worked on alone and put back (:func:`tables`): first what stands inside the cells, then rules and row
 ends, then the cells themselves (merged cells, and the text of the column specification, which pandoc
-ignores), last the parts of a ``longtable``.
+ignores), last the parts of a ``longtable``. Which ``\\`` ends a row and which a line of its cell is settled
+before (:func:`line_ends`), while ``\centering`` still stands in the text.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -34,7 +35,7 @@ from orange_core.papers.wordscan import (
 if TYPE_CHECKING:
     from orange_core.papers.wordtex import Paper
 
-__all__ = ["LONGTABLES", "TABLES", "TABLE_COMMANDS", "column_count", "formula_cells", "tables"]
+__all__ = ["LONGTABLES", "TABLES", "TABLE_COMMANDS", "column_count", "formula_cells", "line_ends", "tables"]
 
 LONGTABLES = frozenset({"longtable", "longtable*"})
 TABLES = frozenset({"tabular", "tabular*", "tabularx", "array"}) | LONGTABLES
@@ -56,6 +57,14 @@ _SPANS = {"multicolumn": "amm", "multirow": "oaoaom"}
 #: what this module looks at
 TABLE_COMMANDS = frozenset().union(_STACKED, _SPLIT_HEADS, _LAYOUT, _RULES, _COLOURS, _PARTS, _SPANS, {"tabularnewline"})
 
+# after these ``\\`` ends a line of the cell, and after ``\arraybackslash`` the row again
+_ALIGNED = "centering|raggedright|raggedleft|Centering|RaggedRight|RaggedLeft"
+_ROW_END_MEANS = re.compile(rf"\\(?:({_ALIGNED})|arraybackslash)(?![A-Za-z])")
+_CELL_TOKEN = re.compile(
+    rf"\\(?:(?P<env>begin|end)|(?P<aligned>{_ALIGNED})|(?P<other>arraybackslash|multicolumn|caption)|tabularnewline)(?![A-Za-z])|\\.|[{{}}&]", re.S
+)
+# what only follows the end of a row
+_NEW_ROW = re.compile(rf"\s*(?:\Z|\\(?:{'|'.join([*_LAYOUT, *_RULES, *_PARTS, 'rowcolor', 'multicolumn'])})(?![A-Za-z]))")
 _NOALIGN = re.compile(
     r"(?:\s|\\(?:(?:small|med|big)(?:skip|break)(?![A-Za-z])|(?:nobreak|allowbreak|break|relax)(?![A-Za-z])|"
     r"penalty\s*-?\d+|vspace\*?\s*\{[^{}]*\}|"
@@ -111,6 +120,7 @@ class _Column:
     gap: str = ""
     tight: bool = False  # nothing keeps it apart from the next column
     space_after: bool = False
+    lines: bool = False  # ``\\`` ends a line of its cells, not the row
 
 
 def _printed(part: str) -> str:
@@ -121,7 +131,7 @@ def _printed(part: str) -> str:
 
 def _columns(spec: str) -> list[_Column]:
     out: list[_Column] = []
-    pending = lead = ""
+    pending = lead = opened = ""
     i, expansions = 0, 0
 
     def take(opener: str = "{") -> str | None:
@@ -131,9 +141,10 @@ def _columns(spec: str) -> list[_Column]:
         return None if group is None else group[0]
 
     def column(kind: str) -> None:
-        nonlocal pending, lead
-        out.append(_Column(kind, lead + pending))
-        pending = lead = ""
+        nonlocal pending, lead, opened
+        meant = [found[1] for found in _ROW_END_MEANS.finditer(opened)]
+        out.append(_Column(kind, lead + pending, lines=bool(meant and meant[-1])))
+        pending = lead = opened = ""
 
     while i < len(spec) and expansions < 200:
         ch = spec[i]
@@ -154,7 +165,8 @@ def _columns(spec: str) -> list[_Column]:
             take()
             column(align if align in ("l", "c", "r") else "l")
         elif ch == ">":
-            pending = _printed(take() or "") + pending
+            text = take() or ""
+            pending, opened = _printed(text) + pending, text + opened
         elif ch == "<":
             text = _printed(take() or "")
             if out:
@@ -206,6 +218,65 @@ def formula_cells(text: str) -> list[tuple[int, int]]:
                 if formula and "$" not in body[start:end] and "\\caption" not in body[start:end]:
                     out.append((found[1] + start, found[1] + end))
     return out
+
+
+def line_ends(text: str) -> list[Edit]:
+    r"""The ``\\`` that end a line of their cell and not the row, as ``\newline``: those in a group, and those after
+    ``\centering`` and its kin, in the cell or in the ``>{..}`` of its column, until the cell or the group ends. What LaTeX
+    refuses is read as it was meant: before a rule the row ends, and when a row has too many cells, it ended at the last ``\\``."""
+    edits: list[Edit] = []
+    for env in environments(text, TABLES - {"array"}):
+        found = read_arguments(text, env.body_start, "mom" if env.name in _SIZED else "om")
+        columns = [] if found is None else _columns(found[0][-1].text)  # type: ignore[union-attr]
+        if found is not None and columns:
+            edits += [(start + found[1], end + found[1], new) for start, end, new in _line_ends(text[found[1] : env.body_end], columns)]
+    return edits
+
+
+def _line_ends(body: str, columns: list[_Column]) -> Iterator[Edit]:
+    math = math_mask(body)
+    column = inside = 0  # ``inside``: of so many environments
+    lines, groups = columns[0].lines, []  # whether ``\\`` ends a line here, and in the groups around
+    open_: list[tuple[int, int, int]] = []  # the line ends of this row outside of groups: start, end, column
+
+    def line(start: int, end: int) -> Edit:
+        after = skip_space(body, end)
+        return start, end, " " if body[after : after + 1] in ("}", "&", "") else "\\newline "
+
+    for found in _CELL_TOKEN.finditer(body):
+        start, end = found.span()
+        if math[start]:
+            continue
+        if found["env"]:
+            inside = max(0, inside + (1 if found["env"] == "begin" else -1))
+        elif inside:
+            continue
+        elif found[0] == "{":
+            groups.append(lines)
+        elif found[0] == "}":
+            lines = groups.pop() if groups else lines
+        elif found["aligned"] or found[0] == "\\arraybackslash":
+            lines = found["aligned"] is not None
+        elif found["other"] and not groups:  # both leave out what the column brings
+            lines = False
+            span = read_arguments(body, end, "a") if found["other"] == "multicolumn" else None
+            count = span[0][0].text.strip() if span else ""  # type: ignore[union-attr]
+            column += max(1, int(count)) - 1 if count.isdecimal() else 0
+        elif found[0] in ("\\\\", "\\tabularnewline") and groups:
+            yield line(start, row_end(body, end))
+        elif found[0] == "\\\\" and lines and not _NEW_ROW.match(body, row_end(body, end)):
+            open_.append((start, row_end(body, end), column))
+        elif found[0] in ("\\\\", "\\tabularnewline"):
+            yield from (line(a, b) for a, b, _ in open_)
+            open_, column, lines = [], 0, columns[0].lines
+        elif found[0] == "&" and not groups:
+            column += 1
+            while open_ and column >= len(columns):
+                last = open_[-1][2]
+                open_ = [mark for mark in open_ if mark[2] != last]
+                column -= last
+            lines = column < len(columns) and columns[column].lines
+    yield from (line(a, b) for a, b, _ in open_)
 
 
 # ---- the text of a cell
@@ -432,6 +503,29 @@ class _Table:
             out.append(cells)
         return out
 
+    def beside(self) -> list[Edit]:
+        r"""What stands beside a ``\multicolumn`` or a ``\multirow`` in its cell (``\multirow{2}{*}{Ours}$^\dagger$``) goes into it: pandoc drops it."""
+        spec = self.spec()
+        text, edits = self.text, []
+        for start, end, _ in (cell for row in _rows(text[spec.end : self.env.body_end]) for cell in row) if spec else ():
+            start, end = start + spec.end, end + spec.end  # type: ignore[union-attr]
+            if "\\caption" in text[start:end]:
+                continue
+            first, last = start, end  # of what the merged rows hold
+            whole = next(calls(text, {"multicolumn": _SPANS["multicolumn"]}, start, end), None)
+            if whole is not None and whole.start == start:
+                content = whole.args[-1]
+                first, last = skip_space(text, content.start + 1), content.end - 1
+                if whole.end < end:
+                    edits += [(content.end - 1, content.end, ""), (end, end, "}")]
+                    last = end
+            inner = [call for call in calls(text, {"multirow": _SPANS["multirow"]}, first, last)]
+            if inner and (inner[0].start > first or text[inner[0].end : last].strip()):
+                edits.append((first, first, "\\multirow{" + inner[0].args[1].text + "}{*}{"))
+                edits += [(call.start, call.args[-1].start, "") for call in inner]
+                edits.append((last, last, "}"))
+        return edits
+
     def column_texts(self, offset: int, *texts: str) -> list[str]:
         """``texts`` without those that hold a command whose meaning in a cell is not known."""
         out = []
@@ -445,6 +539,7 @@ class _Table:
         return out
 
     def cells(self) -> None:
+        self.source.edit(self.beside())
         env, spec = self.env, self.spec()
         if spec is None:
             return
@@ -475,7 +570,7 @@ class _Table:
                 if cell.args is not None:
                     if left is not None or right:
                         edits.append((cell.start, cell.args[-1].start, ""))
-                    elif not self.span(rows, ri, cell, sum(cell.column <= b < cell.column + cell.span - 1 for b in merged), edits):
+                    elif not self.span(rows, ri, cell, sum(cell.column <= b < cell.column + cell.span - 1 for b in merged), edits, before, after):
                         continue
                     start, end = cell.args[-1].start + 1, cell.end - 1
                 if left is not None:
@@ -495,13 +590,14 @@ class _Table:
             edits.append((env.body_start, width[1], "{0pt}"))
         self.source.edit(edits)
 
-    def span(self, rows: list[list[_Cell]], ri: int, cell: _Cell, joined: int, edits: list[Edit]) -> bool:
-        """The one form of a merged cell pandoc reads. ``joined``: how many of its columns went into others."""
+    def span(self, rows: list[list[_Cell]], ri: int, cell: _Cell, joined: int, edits: list[Edit], before: str, after: str) -> bool:
+        """The one form of a merged cell pandoc reads, and whether it stays where it is. ``joined``: how many of its columns
+        went into others; ``before``, ``after``: what its column adds."""
         assert cell.args is not None
         content = cell.args[-1]
         number = cell.rows.text.strip() if cell.rows else ""
         if number.isdecimal():  # pandoc drops the text of a cell that a longer one covers
-            below = [[c for c in row if c.column < cell.column + cell.span and cell.column < c.column + c.span] for row in rows[ri + 1 :]]
+            below = [[c for c in row if c.column < cell.column + cell.span and cell.column < c.column + c.span] for row in rows[ri + 1 : ri + int(number)]]
             free = next((n for n, covered in enumerate(below) if not all(c.empty for c in covered)), len(below))
             number = str(min(int(number), 1 + free))
         if cell.command == "multicolumn":
@@ -516,11 +612,11 @@ class _Table:
             edits.append((cell.start, content.start, "\\multicolumn{" + str(cell.span - joined) + "}{" + align + "}"))
             return True
         if number.startswith("-"):
-            return self.move_up(rows, ri, cell, number[1:], edits)
+            return self.move_up(rows, ri, cell, number[1:], edits, before, after)
         edits.append((cell.start, content.start, "\\multirow{" + number + "}{*}"))
         return True
 
-    def move_up(self, rows: list[list[_Cell]], ri: int, cell: _Cell, number: str, edits: list[Edit]) -> bool:
+    def move_up(self, rows: list[list[_Cell]], ri: int, cell: _Cell, number: str, edits: list[Edit], before: str, after: str) -> bool:
         r"""``\multirow{-2}``: the text stands in the last row of its cell; pandoc wants it in the first. A filled cell stays."""
         content = cell.args[-1]  # type: ignore[index]
         first = max(0, ri + 1 - int(number)) if number.isdecimal() else ri
@@ -530,9 +626,9 @@ class _Table:
         target = next((c for c in rows[first] if c.column == cell.column), None) if 0 <= first < ri else None
         if target is None or target.start < target.end:
             edits.append((cell.start, content.start, ""))
-        else:
-            shown = "\\multirow{" + number + "}{*}{" + content.text + "}"
-            edits += [(target.start, target.end, shown), (cell.start, cell.end, "")]
+            return True
+        shown = "\\multirow{" + number + "}{*}{" + before + content.text + after + "}"
+        edits += [(target.start, target.end, shown), (cell.start, cell.end, "")]
         return False
 
     # ---- the parts of a longtable

@@ -34,6 +34,7 @@ from orange_core.papers.wordscan import (
     calls,
     commands,
     environments,
+    group_end,
     math_mask,
     math_spans,
     normalised,
@@ -48,6 +49,7 @@ from orange_core.papers.wordtables import (
     TABLES,
     column_count,
     formula_cells,
+    line_ends,
     tables,
 )
 
@@ -91,14 +93,14 @@ _BOXES = {
     "resizebox": "*mmm", "scalebox": "mom", "fbox": "m", "mbox": "m", "framebox": "oom", "makebox": "oom", "raisebox": "moom",
     "rotatebox": "omm", "textls": "om", "rlap": "m", "llap": "m", "parbox": "ooomm", "colorbox": "omm", "fcolorbox": "ommm", "adjustbox": "mm",
 }  # fmt: skip
-_SUBFLOAT_COMMANDS = {"subfloat": "oom", "subcaptionbox": "moom", "subfigure": "om", "subtable": "om"}
+_SUBFLOAT_COMMANDS = {"subfloat": "oom", "subcaptionbox": "*omoom", "subfigure": "om", "subtable": "om"}
 # what only sets the page: with arguments, or followed by what a pattern reads
 _LAYOUT = {
     "vspace": "*m", "captionsetup": "om", "rule": "omm", "phantom": "m", "hphantom": "m", "vphantom": "m", "linebreak": "o",
     "nolinebreak": "o", "pagebreak": "o", "nopagebreak": "o", "hrulefill": "", "dotfill": "",
     "addcontentsline": "mmm", "phantomsection": "", "markboth": "mm", "index": "m", "definecolor": "ommm", "colorlet": "omom",
 } | dict.fromkeys(
-    "smallskip medskip bigskip smallbreak medbreak bigbreak strut centering noindent indent raggedright raggedleft newpage clearpage "
+    "smallskip medskip bigskip smallbreak medbreak bigbreak strut centering arraybackslash noindent indent raggedright raggedleft newpage clearpage "
     "cleardoublepage vfill hfill relax ignorespaces unskip".split(), ""
 )  # fmt: skip
 _LAYOUT_TAILS = {
@@ -500,16 +502,16 @@ def _layout(paper: Paper) -> None:
     edits: list[Edit] = [(e.start, e.end, "") for e in envs if e.name == "comment"]
     kinds: dict[int, tuple[Call, str]] = {}  # the captions after a \\captionsetup{type=table}: each is a \\captionof{table}
     for call in calls(text, {"captionsetup": "om"}):
-        kind = _options(call.args[1].text).get("type", "") if call.args[0] is None else ""
+        options = _options(call.args[1].text)
+        if options.get("labelformat") == "empty" or not options.keys().isdisjoint(("name", "figurename", "tablename")):  # Word shows the label Orange counts
+            paper.issue(call.start, "command_skipped", token=text[call.start : call.end])
+        kind = options.get("type", "") if call.args[0] is None else ""
         holder = next((e for e in reversed(envs) if e.holds(call.start)), None)
         owner = _caption_owner(envs, call.start)
         if kind in ("figure", "table") and (owner is None or owner.name in _FLOATS):
-            later = calls(text, {"caption": "*"}, call.end, holder.body_end if holder else len(text))
+            later = calls(text, {"caption": "*"}, call.end, group_end(text, call.end, holder.body_end if holder else len(text)))
             kinds.update((c.start, (c, kind)) for c in later if _caption_owner(envs, c.start) == owner)
-    for call in calls(text, dict.fromkeys(("centering", "raggedright", "raggedleft"), "")):
-        holder = next((e for e in reversed(envs) if e.holds(call.start)), None)
-        if holder and holder.name in TABLES:
-            edits += [(call.end + a, call.end + b, "\\newline ") for a, b in _cell_lines(text[call.end : holder.body_end])]
+    edits += line_ends(text)
     edits += [(c.start, c.end, "\\captionof" + ("*" if c.args[0] else "") + "{" + kind + "}") for c, kind in kinds.values()]
 
     def left_out(offset: int) -> bool:
@@ -539,15 +541,6 @@ def _layout(paper: Paper) -> None:
     for call in colours[:1]:
         paper.issue(call.start, "command_skipped", token="\\rowcolors")
     paper.edit([(call.start, call.end, "") for call in colours])
-
-
-def _cell_lines(rest: str) -> Iterator[tuple[int, int]]:
-    r"""After ``\centering`` or ``\raggedright`` in a cell ``\\`` ends a line of it, and ``\tabularnewline`` the row: the first ones in ``rest``."""
-    if "\\tabularnewline" in rest and not rest.lstrip().startswith("\\arraybackslash"):
-        for start, end, _ in separators(rest):
-            if not rest.startswith("\\\\", start) or rest.count("}", 0, start) > rest.count("{", 0, start):
-                return
-            yield start, end
 
 
 def _notes(paper: Paper) -> None:
@@ -653,12 +646,13 @@ def _subfloat_commands(paper: Paper) -> None:
         parent = next((e for e in floats if e.holds(call.start)), None)
         if parent is None:
             continue
-        content = call.args[-1]
+        *before, content = call.args
         paper.subfig |= call.name == "subfloat"
-        caption = call.args[1] if call.name == "subfloat" and call.args[1] else call.args[0]
+        caption = before[2] if call.name == "subcaptionbox" else next((x for x in reversed(before) if x), None)
+        star = "*" if call.name == "subcaptionbox" and before[0] else ""
         kind = "subtable" if call.name == "subtable" or _FLOATS[parent.name] == "table" else "subfigure"
         edits.append((call.start, content.start + 1, f"\\begin{{{kind}}}{{0pt}}"))
-        edits.append((content.end - 1, call.end, f"\\caption{{{caption.text if caption else ''}}}\\end{{{kind}}}"))
+        edits.append((content.end - 1, call.end, f"\\caption{star}{{{caption.text if caption else ''}}}\\end{{{kind}}}"))
     boxes = environments(paper.text, _SUBFLOATS | {"minipage"})
     for env in boxes:
         alone = env.name == "minipage" and not any(box.holds(env.start) or env.holds(box.start) for box in boxes)
@@ -832,14 +826,19 @@ def _captionof(paper: Paper) -> None:
         around = [e for e in reversed(envs) if e.holds(call.start)]
         if name not in ("figure", "table") or any(e.name in TABLES | _SUBFLOATS | _ALGORITHMS for e in around):
             continue
-        box = next((e for e in around if e.name in _CAPTIONED_BOXES or e.name in _FLOATS), None)
         outer = next((e for e in around if e.name in _FLOATS), None)
+        inner = [e for e in around[: around.index(outer) if outer else None] if e.name in _CAPTIONED_BOXES]
+        box = next(iter(inner), None)
+        if outer is not None:  # the largest box around it that holds nothing of the float, or else the smallest
+            theirs = r"\\includegraphics|\\begin\s*\{verbatim\}" if name == "table" else r"\\begin\s*\{(?:tabular|longtable)"
+            free = [e for e in inner if not _own_caption(text, e)]
+            box = next((e for e in reversed(free) if re.search(theirs, text[e.body_start : e.body_end]) is None), free[0] if free else outer)
         if box is None:
             end = next((label.end for label in _label_after(text, call.end)), call.end)
             edits.append((call.start, end, f"\\begin{{{name}}}\\caption{star}{text[caption.start : end]}\\end{{{name}}}"))
         elif outer is not None and _FLOATS[outer.name] == name:
             edits.append((call.start, kind.end, "\\caption" + star))
-        elif box is not outer and (outer is None or (around[around.index(box) + 1] is outer and not _own_caption(text, box))):
+        elif box is not outer:
             captions = boxes.setdefault(box.start, (name, box, outer, []))
             if captions[0] == name:  # one of the other kind stays what it is
                 captions[3].append((call.start, kind.end, "\\caption" + star))
@@ -1097,7 +1096,7 @@ def _symbols(paper: Paper) -> None:
 def _formula_fonts(paper: Paper) -> None:
     r"""``\rm x`` as ``\mathrm{x}`` up to the end of its group or cell, and names pandoc does not know in a formula."""
     text = paper.text
-    modes, math = _modes(text), math_mask(text)
+    modes, math = _modes(text, [call.args[1] for call in calls(text, {"tag": "*m"})]), math_mask(text)
     edits = [edit for env in environments(text, {"dcases"}) for edit in _renamed(text, env, "cases")]
     edits += [(call.start, call.args[2].start, "") for call in calls(text, {"textcolor": "omm"}) if math[call.start]]
     for env in environments(text, {"aligned", "alignedat", "gathered", "array"}):  # [t]: how it stands beside the rest

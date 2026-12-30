@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from orange_core.papers.texscan import URL_COMMANDS, VERBATIM_ENVS, read_group, skip_space
 
 __all__ = [
-    "DIMEN", "GLUE", "Argument", "Call", "Edit", "Env", "Origin", "Source", "Store", "between", "calls", "commands", "environments", "grows", "math_mask", "math_spans",
+    "DIMEN", "GLUE", "Argument", "Call", "Edit", "Env", "Origin", "Source", "Store", "between", "calls", "commands", "environments", "group_end", "grows", "math_mask", "math_spans",
     "normalised", "private_items", "read_arguments", "row_end", "separators",
 ]  # fmt: skip
 
@@ -367,6 +367,16 @@ def calls(text: str, shapes: Mapping[str, str], start: int = 0, end: int = sys.m
         found = read_arguments(text, offset + 1 + len(name), shapes[name])
         if found is not None:
             yield Call(offset, name, *found)
+
+
+def group_end(text: str, i: int, end: int) -> int:
+    """Where the group around ``i`` ends: at its ``}``, or at ``end`` when it has none before that."""
+    depth = 0
+    for found in re.compile(r"\\.|[{}]", re.S).finditer(text, i, end):
+        depth += {"{": 1, "}": -1}.get(found[0], 0)
+        if depth < 0:
+            return found.start()
+    return end
 
 
 @dataclass(frozen=True)
