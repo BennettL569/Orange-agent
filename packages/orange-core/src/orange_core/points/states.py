@@ -16,7 +16,7 @@ Main statuses and transitions (``ctx`` = keyword arguments of :func:`plan_transi
     verifying   --finish_verify-->  verified | inconclusive | below_bar | rejected   (ctx outcome)
     verifying   --abort-->          queued
     inconclusive--retry-->          queued
-    verified | below_bar | rejected --recheck--> queued   (only while flags.stale is set)
+    verified | below_bar | rejected --recheck--> queued   (only when stale or outdated)
     verified    --select-->         selected           (ctx direction_confirmed and primary_venue)
     selected    --start_work-->     in_progress        (ctx stage, default planning)
     in_progress --advance_stage-->  in_progress        (forward only; backward needs a reason)
@@ -249,7 +249,8 @@ def plan_transition(
     * ``reason`` — makes a backward ``advance_stage`` legal;
     * ``archived_from`` — status before archiving (``restore``);
     * ``needs_input`` / ``paused`` — flags; ``start_verify`` is refused while either is set;
-    * ``stale`` — true for a stale point or one checked under the earlier reasoning rule.
+    * ``stale`` — true for a stale point, one checked under the earlier reasoning rule, or one whose
+      card is not the text its reasoning check judged.
       A pending revision or eligible on-demand ``revise`` also allows ``recheck``;
     * ``revision_unchecked`` — the verdict is older than the card's last revision: refuses ``select``.
     """
@@ -420,7 +421,7 @@ def allowed_actions(
     ``primary_venue=""`` is passed. ``advance_stage`` is listed when some target stage is reachable
     (backward moves count only while ``reason_available``).
     """
-    from orange_core.points.model import earlier_review_rule, revision_pending, revision_unchecked
+    from orange_core.points.model import revision_pending, revision_unchecked, verdict_outdated
 
     actions: list[Action] = []
     base: dict[str, Any] = {
@@ -429,7 +430,7 @@ def allowed_actions(
         "archived_from": point.archived_from,
         "needs_input": point.flags.needs_input,
         "paused": point.flags.paused,
-        "stale": point.flags.stale or earlier_review_rule(point),
+        "stale": verdict_outdated(point),
         "revision_pending": revision_pending(point),
         "revision_unchecked": revision_unchecked(point),
         "direction_confirmed": True if direction_confirmed is None else direction_confirmed,

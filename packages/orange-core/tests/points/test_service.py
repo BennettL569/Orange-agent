@@ -988,6 +988,21 @@ def test_fix_lifecycle_and_legacy_recheck(manual: PointService, workspace: Works
     assert manual.request_verification(pid).status == PointStatus.QUEUED
 
 
+def test_edits_after_a_check_under_the_earlier_rule(manual: PointService) -> None:
+    """Without the text of the check only the flags tell, as before."""
+    pid = candidate(manual).id
+    to_verifying(manual, pid)
+    p = manual.finish_verification(
+        pid, "verified", evidence_type="reasoning", upgrade_experiment="Plan",
+        reasoning_reviews=[{"model": f"x:{f}", "family": f, "passed": True} for f in "ab"],
+    )
+    before = p.hypothesis
+    for patch, outdated in (({"claimed_delta": "Another contribution"}, False), ({"hypothesis": "Another"}, True),
+                            ({"hypothesis": before}, True)):
+        p = manual.edit(pid, patch, expected_revision=p.revision)
+        assert manual.summary(p).check_outdated == outdated and manual.summary(p).earlier_review_rule
+
+
 @pytest.mark.parametrize("state", ["fatal", "undecided"])
 def test_open_claims_cannot_be_ticked(manual: PointService, state: str) -> None:
     pid = candidate(manual).id

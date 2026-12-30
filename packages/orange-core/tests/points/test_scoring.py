@@ -19,6 +19,7 @@ from orange_core.points.model import (
     ReasoningCheck,
     ReasoningReview,
     ResearchPoint,
+    card_digest,
 )
 from orange_core.points.scoring import (
     ANCHORS,
@@ -769,6 +770,7 @@ def test_stored_check_has_priority_over_compatibility_flags(outcome, expected, r
     assert reasoning_refuted(reviews, check) == (outcome == "failed")
     assert reasoning_verified(reviews, check) == (outcome == "passed")
     p = point(expected, scores=scores(**GOOD), evidence_type=REA, reasoning_reviews=reviews, reasoning_check=check)
+    check.card_digest = card_digest(p)
     result = classify_point(p, meets_save_rule=True)
     assert result.outcome == expected and result.reasons == [reason]
     if outcome != "passed":

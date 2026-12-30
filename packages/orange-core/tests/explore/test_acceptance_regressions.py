@@ -12,7 +12,7 @@ import pytest
 from orange_core.events import Actor, NewEvent
 from orange_core.explore import events as xev
 from orange_core.explore.direction import DirectionService, sha256_text
-from orange_core.points import PointService, PointStatus
+from orange_core.points import PointService, PointStatus, card_digest
 from orange_core.points.views import render_views
 from orange_core.questions import QuestionService
 from orange_core.snapshots import snapshot, snapshot_reason, subscribe_snapshots
@@ -126,7 +126,7 @@ def test_report_distinguishes_reasoning_rules_and_counts_only_open_items(workspa
         points.transition(pid, "start_verify")
         points.finish_verification(
             pid, "verified", evidence_type="reasoning", reasoning_reviews=reviews,
-            reasoning_check=result, upgrade_experiment="Run with three seeds",
+            reasoning_check=result and {**result, "card_digest": card_digest(points.get(pid))}, upgrade_experiment="Run with three seeds",
         )
     for count in (1, 0):
         if not count:

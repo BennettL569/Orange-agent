@@ -529,7 +529,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     return latest > lastFinish;
   };
 
-  /** Matches core `check_outdated(point)` (orange_core/points/model.py). */
+  /** Core `check_outdated(point)` compares digests; here a revision or an edit of the text stands for another digest. */
   const isCheckOutdated = (p: ResearchPoint): boolean =>
     isRevisionPending(p) || (p.flags.stale_reasons ?? []).includes('edited_after_verification');
 
@@ -646,7 +646,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         if (from === 'queued' || from === 'verifying') return null; // returned unchanged
         const recheck =
           (from === 'verified' || from === 'below_bar' || from === 'rejected') &&
-          (p.flags.stale || isRevisionPending(p) || hasEarlierReviewRule(p) || Boolean(body.revise));
+          (p.flags.stale || isRevisionPending(p) || isCheckOutdated(p) || hasEarlierReviewRule(p) || Boolean(body.revise));
         const core = recheck ? 'recheck' : VERIFY_ACTION[from];
         if (!core) return ['verified', 'below_bar', 'rejected'].includes(from) ? invalid('not_stale') : invalid('not_allowed');
         if (p.flags.needs_input) return invalid('needs_input');

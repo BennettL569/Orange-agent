@@ -56,7 +56,7 @@ from orange_core.points.model import (
     dispute_key,
     earlier_review_rule,
     open_fixes,
-    review_notes,
+    review_note,
 )
 from orange_core.points.scoring import is_legacy
 from orange_core.points.states import PointStatus
@@ -545,8 +545,8 @@ def review_lines(r: _R | str, point: ResearchPoint, *, level: int = 2) -> list[s
     heading = "#" * level
     out = [f"{heading} {r('points.review.heading')}", ""]
     outdated = check_outdated(point)
-    if notes := review_notes(outdated, point.status):
-        out += [" ".join(r(key) for key in notes), ""]
+    if note := review_note(outdated, point.status, point.evidence_type):
+        out += [r(note), ""]
     if not (outdated and check.outcome == "passed"):  # "no fatal flaw" was said of the earlier text
         out += [r(f"points.review.outcome.{check.outcome}", n=len(open_fixes(check))), ""]
     out += [r("points.review.limit"), ""]
@@ -639,10 +639,8 @@ def _render_evidence_md(r: _R, point: ResearchPoint) -> str:
         else:
             out += [f"## {r('points.view.heading.reasoning_reviews')}", ""]
             if earlier_review_rule(point):
-                line = r("points.review.earlier_rule")
-                if point.status in REVERIFIABLE:
-                    line += " " + r("points.review.earlier_rule_verify")
-                out += [line, ""]
+                again = "_verify" if point.status in REVERIFIABLE else ""
+                out += [r(f"points.review.earlier_rule{again}"), ""]
             if not point.reasoning_reviews:
                 out.append(f"- {r('points.view.none')}")
             for review in point.reasoning_reviews:

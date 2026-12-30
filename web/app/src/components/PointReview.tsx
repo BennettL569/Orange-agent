@@ -11,7 +11,7 @@ import {
 import { useMarkFix } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { useT, type Translator } from '../i18n/useT';
-import { REVERIFIABLE, reviewNotes } from '../lib/points';
+import { REVERIFIABLE, reviewNote } from '../lib/points';
 import { Badge, Section, TONE_CLASSES } from './ui';
 
 function codeText(code: string, prefix: string, tryT: Translator['tryT']): string {
@@ -210,7 +210,7 @@ export function PointReview({ ws, point }: { ws: WorkspaceId; point: ResearchPoi
   // a verification under way makes a new list, so the server refuses ticks until it is done
   const busy = point.status === 'queued' || point.status === 'verifying';
   const outdated = Boolean(point.check_outdated);
-  const notes = reviewNotes(outdated, point.status);
+  const note = reviewNote(point);
   const mark = (defect: ReviewDefect, done: boolean) => {
     if (readOnly || busy) return;
     setFailure(null);
@@ -236,9 +236,9 @@ export function PointReview({ ws, point }: { ws: WorkspaceId; point: ResearchPoi
       {check ? (
         <div className="grid gap-4">
           <div>
-            {notes.length > 0 && (
+            {note && (
               <p className="mb-1 text-sm" data-testid="review-note">
-                {notes.map((key) => t(key)).join(' ')}
+                {t(note)}
               </p>
             )}
             {/* "no fatal flaw" was said of the text before the change */}
@@ -261,8 +261,7 @@ export function PointReview({ ws, point }: { ws: WorkspaceId; point: ResearchPoi
       ) : (
         <div className="grid gap-3">
           <p className={`rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`} data-testid="earlier-review-rule">
-            {t('points.review.earlier_rule')}
-            {REVERIFIABLE.includes(point.status) && ` ${t('points.review.earlier_rule_verify')}`}
+            {t(REVERIFIABLE.includes(point.status) ? 'points.review.earlier_rule_verify' : 'points.review.earlier_rule')}
           </p>
           <EarlierReviews reviews={reviews} />
         </div>

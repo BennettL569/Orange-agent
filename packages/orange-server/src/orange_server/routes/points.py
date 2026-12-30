@@ -3,7 +3,7 @@
 * ``GET …/points?status=&origin=&archived=&sort=`` → ``{items: [PointSummary + needs_human_review]}``
 * ``GET …/points/{pid}`` → the core ``ResearchPoint`` plus computed ``composite``, ``composites``,
   ``primary_target``, ``legacy_scores``, ``passes_gates``, ``needs_human_review``, ``revision_pending``,
-  ``check_outdated`` (text changed after the last check), ``highest_target``, ``can_revise``, ``open_fixes``
+  ``check_outdated`` (the last check judged another text), ``highest_target``, ``can_revise``, ``open_fixes``
   (null without a check), ``earlier_review_rule``
 * ``POST …/points`` ``{idea, title?, hypothesis?, method?, dataset?, datasets?, papers?, pdfs?, venue?, draft?}``
   → 201 point (+ ``draft_job``). ``papers``: DOIs, arXiv ids, OpenAlex / DBLP keys or titles; ``pdfs``: at most 5,
@@ -29,7 +29,7 @@
   ``revision`` is 409 ``conflict``; refusals are 409 ``point.invalid_transition`` with
   ``details.reason``. ``verify`` is ``enqueue`` (candidate) / ``request_verify`` (unverified) /
   ``retry`` (inconclusive) / ``recheck`` (verified, below_bar, rejected - requires ``stale``,
-  ``earlier_review_rule``, ``revision_pending`` or an eligible ``revise`` request, else
+  ``earlier_review_rule``, ``check_outdated``, ``revision_pending`` or an eligible ``revise`` request, else
   ``details.reason = not_stale``); a point already queued or verifying is returned
   unchanged. The action only queues the point: ``POST …/points:verify`` starts a verification job.
   ``select`` also answers ``fine_assessment: {target, planned, reason}`` (plan D11a option C): ``planned``

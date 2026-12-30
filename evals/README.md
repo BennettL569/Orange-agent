@@ -915,14 +915,17 @@ Routing comes from `ORANGE_HOME/config.toml` plus project routing, or the `[mode
 the project briefing and the skills, and **guessed** answer lengths (2500 tokens for a reviewer, 900 for a check): low includes reviewers only,
 high includes a check for every reviewer. The displayed worst case of one call is the dearest reviewer
 call or full check (eight claims of the greatest length); it uses two requests, the input bound, `--max-output-tokens` (default 8000), catalog prices (for the input the higher of the plain
-and the cache-write price), and the project's USD-to-CNY rate.
+and the cache-write price), and the project's USD-to-CNY rate. The second request also carries what
+Orange answers to the first: the skills a reviewer loads, as in the product, or the errors of an
+invalid answer. The bound counts 32 KB for that (`FEEDBACK_BYTES`, two bytes a token). Skill texts are cut
+after 24 KB in all, and a second request with more than 32 KB is not sent; that call then counts as failed.
 
 The cap is enforced **before every runtime call**, serially across all instances sharing one output
 folder, and includes spend already recorded in that folder (including an in-flight reservation if an
 earlier process crashed mid-call). A failed call without complete usage is booked at its worst case. A
 model without an input or output price stops the run before its first call across every selected project
-and set. **The cap is the only guarantee**, and its worst case rests on the provider honouring the
-output-token limit. The SDK clients' own HTTP retries are switched off here, so each HTTP request is one
+and set. **The cap is the only guarantee**. It holds whatever the model asks for, but its worst case
+rests on the provider honouring the output-token limit and on texts of at least two bytes a token. The SDK clients' own HTTP retries are switched off here, so each HTTP request is one
 of the counted requests. A provider may still bill a request that timed out; that call is booked at its
 worst case. Exit codes are 0 for a completed run or plan, 2 for usage/configuration, 3 when the
 cap stops a call (resume with a higher `--max-cost`), 4 when a point has no result or an incomplete one

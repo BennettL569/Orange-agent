@@ -347,6 +347,7 @@ export interface Provenance {
 /** The code's decision for a single pass, with the claims and second opinions behind it. */
 export interface ReasoningCheck {
   rule: string;
+  card_digest?: string;
   outcome: 'passed' | 'failed' | 'undecided';
   defects?: ReviewDefect[];
   counterexamples?: ReviewCounterexample[];

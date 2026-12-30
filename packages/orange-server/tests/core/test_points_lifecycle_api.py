@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from orange_core.events import Actor
+from orange_core.points import card_digest
 from orange_core.points.views import views_dir
 
 PANEL = (("openai:gpt-5", "openai"), ("anthropic:claude", "anthropic"), ("deepseek:v3", "deepseek"))
@@ -429,7 +430,9 @@ def test_point_verify_revise_action_refusals_and_revisions_in_response(
 
     # A current rejection still needs a stale flag or an explicit revision.
     pid = _rejected_agent_point(ow)
-    ow.points.update_fields(pid, {"reasoning_check": {"rule": "defects-1", "outcome": "failed"}})
+    ow.points.update_fields(pid, {"reasoning_check": {
+        "rule": "defects-1", "outcome": "failed", "card_digest": card_digest(ow.points.get(pid)),
+    }})
     point = api.get(f"/api/workspaces/{manual}/points/{pid}").json()
     assert point["status"] == "rejected" and point["revisions"] == []
     e = err(_act(api, manual, point, "verify"), 409, "point.invalid_transition")
@@ -535,7 +538,8 @@ def test_fixes_detail_list_and_revise(api: Any, manual: str, ow: Any, err: Any) 
     e = err(api.post(item, {"done": True}), 409, "point.fix_refused")
     assert e["details"]["reason"] == "no_check"
     defect = dict(id="D1", severity="fixable", kind="control", statement="Add a control", raised_by=["a"], state="todo")
-    check = {"rule": "defects-1", "outcome": "passed", "defects": [defect]}
+    check = {"rule": "defects-1", "outcome": "passed", "defects": [defect],
+             "card_digest": card_digest(ow.points.get(pid))}
     ow.points.update_fields(pid, {"reasoning_check": check})
     before = fields(1, False)
     assert before["can_revise"] is True

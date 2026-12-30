@@ -498,11 +498,12 @@ def build_writing_pack(
     profile, venue_source = _pick_venue(ws, registry, points, venue)
 
     warnings: list[PackWarning] = []
-    # "verified" was said of the text before a revision or an edit, not of the card packed here
+    # "verified" was said of the text before a revision or an edit, not of the card packed here; a point
+    # that was selected since is no different
     unchecked = {
         p.id
         for p in points
-        if p.status is PointStatus.VERIFIED and p.evidence_type is EvidenceType.REASONING and check_outdated(p)
+        if p.status in VERIFIED_STATUSES and p.evidence_type is EvidenceType.REASONING and check_outdated(p)
     }
     verified = {p.id: p.status in VERIFIED_STATUSES and p.id not in unchecked for p in points}
     for p in points:

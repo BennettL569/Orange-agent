@@ -10,6 +10,7 @@ from orange_core.points.review_rule import (
     collect_defects,
     finish_check,
     pick_checker,
+    quoted,
     review_passed,
 )
 
@@ -55,7 +56,7 @@ def test_proof_boundaries(proof, enough):
         ({"quote": "两个模型输出完全不同。"}, "quote_not_found"),
         ({"quote": "两个模型输…"}, "quote_not_found"),
         ({"quote": "claims"}, "quote_not_found"),
-        ({"proof": "short", "work_key": ""}, "no_proof"),
+        ({"proof": "short", "work_key": "", "quote": ""}, "work_not_listed"),
     ],
 )
 def test_unsupported_prior_work_is_only_a_fix(change, note):
@@ -89,17 +90,16 @@ def test_counterexamples_after_downgrading_and_before_merging():
         {"case": "irrelevant", "effect": "harmless"},
     )
     rows = collect(cases=cases)
-    assert [r.proof for r in claims_of(rows, "a")] == [c["case"] for c in cases[:2]]
-    assert rows[0].note == rows[-1].note == "from_counterexample"
-    assert rows[2].note == "no_proof"
+    assert [r.proof for r in claims_of(rows, "a")] == [c["case"] for c in cases[:3]]
+    assert all(r.note == "from_counterexample" for r in rows)
     assert rows[3].kind == "wording" and rows[3].repair == ""
     check = finish_check(rows, [ReviewCounterexample(family="a", **c) for c in cases])
     assert len(check.defects) == 4 and check.counterexamples[-1].effect == "harmless"
-    assert len(claims_of(collect({**FATAL, "proof": ""}, cases=cases), "a")) == 2
+    assert len(claims_of(collect({**FATAL, "proof": ""}, cases=cases), "a")) == 3
     # only the case that the premise claim already carries is covered by it
     rows = collect(FATAL, cases=cases)
-    assert [r.proof for r in claims_of(rows, "a")] == [PROOF, cases[1]["case"]]
-    assert [r.note for r in rows] == ["", "from_counterexample", "no_proof"]
+    assert [r.proof for r in claims_of(rows, "a")] == [PROOF, cases[1]["case"], cases[2]["case"]]
+    assert [r.note for r in rows] == ["", "from_counterexample", "from_counterexample"]
     for kind in ("wording", "definition"):
         assert len(collect({**FIX, "kind": kind}, cases=cases[3:])) == 1
 
@@ -174,10 +174,9 @@ def test_work_requires_two_independent_proofs_and_statements_merge_by_strength()
     first = check.defects[0]
     assert first.note == "raised_by_two" and first.raised_by == ["a", "b"] and first.check is None
     assert not any(review_passed(check, f) for f in "ab")
-    unsupported = collect_defects(
-        [("a", {"defects": [DONE]}), ("b", {"defects": [{**DONE, "proof": ""}]})], [WORK]
-    )
-    assert len(claims_of(unsupported, "a")) == 1
+    # the sentence of the work is the proof, so two families that found it agree without another word
+    (row,) = collect_defects([(f, {"defects": [{**DONE, "proof": ""}]}) for f in "ab"], [WORK])
+    assert row.state == "fatal" and row.raised_by == ["a", "b"] and row.proof == ""
 
 
 def test_stable_order_and_per_family_result():
@@ -282,6 +281,7 @@ SECOND = "On the two-point sample {0, 1} both arms score 0.5 for every seed, so 
         ({"kind": "already_done"}, PROOF, True),
         ({"proof": "Compare n=10 items per arm in a full factorial design of both arms."}, "n=1", True),
         ({"proof": "令两个输入都为空，此时两侧输出均为零，差值不可能严格大于零。"}, "此时两侧输出均为零。", False),
+        ({"proof": "n = 1: gain is zero."}, "n = 1: gain is zero.", False),
     ],
 )
 def test_every_defeating_case_reaches_the_list_unless_a_claim_carries_it(claim, case, sent):
@@ -411,3 +411,72 @@ def test_two_repairs_of_one_fault_are_both_kept():
     assert row.repair == "Add a tuned baseline. / Match the compute." and row.raised_by == ["a", "b"]
     (row,) = collect_defects([("a", {"defects": [first]}), ("b", {"defects": [first]})], [])
     assert row.repair == first["repair"]
+
+
+@pytest.mark.parametrize("proof", ["", "See the quoted sentence.", PROOF])
+@pytest.mark.parametrize("kind", ["already_done", "premise_contradicted", "test_cannot_tell"])
+def test_a_sentence_found_in_the_work_is_the_proof(kind, proof):
+    rows = collect({**DONE, "kind": kind, "proof": proof})
+    (claim,) = claims_of(rows, "a")
+    assert claim.note == "" and claim.quote == DONE["quote"] and claim.work_key == WORK["key"]
+    assert f"Quote:\n| {DONE['quote']}" in claims_text([claim])
+    assert finish_check(checked(rows, [HOLDS]), []).outcome == "failed"
+    # an invented sentence proves nothing
+    (row,) = collect({**DONE, "kind": kind, "proof": "short", "quote": "It stands nowhere in the source."})
+    assert row.state == "todo" and row.note == ("quote_not_found" if kind == "already_done" else "no_proof")
+
+
+@pytest.mark.parametrize("case", ["n = 1: both sums are 0, gain is zero.", "n=1", "空集"])
+def test_a_short_defeating_case_is_checked(case):
+    rows = collect(cases=({"case": case, "effect": "defeats"},))
+    (claim,) = claims_of(rows, "a")
+    assert claim.proof == case and claim.note == "from_counterexample"
+    assert finish_check(checked(rows, [HOLDS]), []).outcome == "failed"
+    # the reviewer's own claim that carries the case is checked in its place, short as it is
+    (own,) = collect({**FATAL, "proof": case}, cases=({"case": case, "effect": "defeats"},))
+    assert own.state == "undecided" and own.statement == FATAL["statement"]
+
+
+def test_a_case_that_says_nothing_or_does_not_defeat_is_no_proof():
+    assert collect(cases=({"case": " - ", "effect": "defeats"},)) == []
+    (row,) = collect({**FATAL, "proof": "n=1"}, cases=({"case": "n=1", "effect": "narrows"},))
+    assert row.note == "no_proof"
+
+
+@pytest.mark.parametrize(
+    ("source", "quote", "found"),
+    [
+        ("We call this “scoped attention” and test it.", "We call this scoped attention and test it", True),
+        ("We call this scoped attention and test it.", 'We call this "scoped attention" and test it', True),
+        ("We call this 'scoped' attention.", "We call this “scoped” attention", True),
+        ("本文提出“稀疏注意力”并验证其效果。", "本文提出稀疏注意力并验证其效果", True),
+        ("本文提出稀疏注意力并验证其效果。", "本文提出「稀疏注意力」并验证其效果", True),
+        ("We call this “scoped attention” and test it.", "We call this scoped memory and test it", False),
+    ],
+)
+def test_quotation_marks_inside_a_quote_do_not_matter(source, quote, found):
+    assert quoted(quote, {"title": "T", "abstract": source}) == found
+
+
+@pytest.mark.parametrize("first", [{**FIX, "proof": SECOND}, {**FATAL, "statement": FIX["statement"]}])
+@pytest.mark.parametrize(
+    "change", [{"proof": "Table 2 lists no baseline."}, {"work_key": WORK["key"], "quote": "claims"}]
+)
+def test_a_fix_with_another_proof_or_source_keeps_its_entry(first, change):
+    second = {**FIX, "statement": "missing BASELINE", "repair": "Add one.", **change}
+    rows = collect_defects([("a", {"defects": [first]}), ("b", {"defects": [second]})], [WORK])
+    assert [d.raised_by for d in rows] == [["a"], ["b"]]
+    for name, text in change.items():
+        assert getattr(rows[1], name) == text
+    # the one that says more takes a plain one in, whoever wrote first
+    for order in (1, -1):
+        (row,) = collect_defects([("a", {"defects": [FIX]}), ("b", {"defects": [second]})][::order], [WORK])
+        assert set(row.raised_by) == {"a", "b"} and row.repair == "Add one."
+        assert all(getattr(row, name) == text for name, text in change.items())
+
+
+def test_fixes_of_two_kinds_stay_apart_but_a_fatal_claim_takes_a_plain_fix_in():
+    other = {**FIX, "kind": "threshold"}
+    assert [d.kind for d in collect(FIX, other)] == ["control", "threshold"]
+    (row,) = collect({**FATAL, "statement": FIX["statement"]}, {**FIX, "repair": "Add one."})
+    assert row.severity == "fatal" and row.repair == "Add one."

@@ -43,7 +43,7 @@ from orange_core.shared_types import Dimension, RigorItem
 from orange_core.testing import FakeRuntime
 from orange_core.workspace import Workspace, init_workspace
 
-from .review_answers import check_answer, review_answer
+from .review_answers import ReviewScript, check_answer, review_answer
 
 PANEL = (
     ("demo:gpt-demo-1", "gpt"),
@@ -178,6 +178,7 @@ def _scripted_revision(
 def _make_runtime(
     *,
     reason_sequence: list[bool],
+    reviewers: int = 2,
     revision_response: dict[str, Any] | Exception | None = None,
     pass2_judge_value: int = 4,
     screen_n: int = 3,
@@ -188,12 +189,12 @@ def _make_runtime(
     on_call: Any = None,
     usd_per_1k_tokens: float = 0.002,
 ) -> FakeRuntime:
-    """Scripted runtime whose ``judge.reasoning_review`` consumes ``reason_sequence`` in order."""
-    reason_idx = 0
+    """Scripted runtime whose ``judge.reasoning_review`` follows ``reason_sequence`` (:class:`ReviewScript`)."""
+    script = ReviewScript(reason_sequence, reviewers=reviewers)
     judge_calls = 0
 
     def handler(call: AgentCall[Any]) -> Any:
-        nonlocal reason_idx, judge_calls
+        nonlocal judge_calls
         if captured is not None:
             captured.append(call)
         if on_call is not None:
@@ -225,10 +226,9 @@ def _make_runtime(
                 out["F"] = {**out["F"], "value": pass1_f_override}
             produced = out
         elif prompt == "judge.defect_check":
-            split = reason_sequence[reason_idx - 2:reason_idx] in ([True, False], [False, True])
-            return check_answer("cannot_tell" if split else "holds")
+            return check_answer("cannot_tell" if script.split() else "holds")
         elif prompt == "judge.reasoning_review":
-            passes = reason_sequence[reason_idx] if reason_idx < len(reason_sequence) else True
+            reason_idx, passes = script.next(call.model.ref)
             arg = (
                 OBJECTION_1
                 if (reason_idx == 0 and not passes)
@@ -236,7 +236,6 @@ def _make_runtime(
                 if (reason_idx == 1 and not passes)
                 else ("Reasoning checks out cleanly on the current formulation." if passes else "Still fails reasoning verification.")
             )
-            reason_idx += 1
             produced = {
                 **review_answer(produced, passes, arg),
                 "upgrade_experiment": "Run 3-seed MVE on Advection-Diffusion benchmark.",
@@ -1375,7 +1374,7 @@ async def test_deep_depth_revises_once_with_three_families(
     monkeypatch.setattr(pipelines, "_assess_venue", _meets_assessor())
     captured: list[AgentCall[Any]] = []
     # Deep depth uses 3 reasoning families per pass: 3 fails -> revise -> 3 passes
-    runtime = _make_runtime(reason_sequence=[False, False, False, True, True, True], captured=captured)
+    runtime = _make_runtime(reason_sequence=[False, False, False, True, True, True], reviewers=3, captured=captured)
     s = _setup(workspace, runtime=runtime, depth="deep")
     pid = _agent_point(s)
 

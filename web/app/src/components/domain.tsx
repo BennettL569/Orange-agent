@@ -16,7 +16,7 @@ import type {
   WorkspaceId,
 } from '@orange/sdk';
 import { useT } from '../i18n/useT';
-import { reviewNotes } from '../lib/points';
+import { reviewNote } from '../lib/points';
 import { Badge, TONE_CLASSES, type Tone } from './ui';
 import { useVenueName } from './venueNames';
 
@@ -76,7 +76,7 @@ export function changedUnchecked(p: EvidencePoint): boolean {
 
 /** Whether a paper may treat the point as verified (same rule as `build_writing_pack`, orange_core/papers/pack.py). */
 export function packVerified(p: EvidencePoint): boolean {
-  return VERIFIED_STATUSES.includes(p.status) && !(p.status === 'verified' && changedUnchecked(p));
+  return VERIFIED_STATUSES.includes(p.status) && !changedUnchecked(p);
 }
 
 /** "Verified (reasoning)" vs "Verified (experiment)" (plan §5.3). */
@@ -102,15 +102,15 @@ export function EvidenceBadge({ point }: { point: EvidencePoint }) {
 export function EvidenceNote({ point }: { point: EvidencePoint }) {
   const { t } = useT();
   if (!point.evidence_type || !VERIFIED_STATUSES.includes(point.status)) return null;
-  let keys = ['web.point.evidence_hint.experiment'];
-  if (changedUnchecked(point)) keys = reviewNotes(true, point.status);
+  let key: string | null = 'web.point.evidence_hint.experiment';
+  if (changedUnchecked(point)) key = reviewNote(point);
   else if (point.evidence_type !== 'experiment') {
     const checked = point.reasoning_check != null || point.open_fixes != null;
-    keys = [`web.point.evidence_hint.reasoning${checked ? '_checked' : ''}${point.experiment_evidence ? '_with_experiment' : ''}`];
+    key = `web.point.evidence_hint.reasoning${checked ? '_checked' : ''}${point.experiment_evidence ? '_with_experiment' : ''}`;
   }
   return (
     <p className="muted text-xs" data-testid="evidence-note">
-      {keys.map((key) => t(key)).join(' ')}
+      {key && t(key)}
     </p>
   );
 }

@@ -12,14 +12,14 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from orange_core.points.model import REVERIFIABLE, dispute_key, review_notes
+from orange_core.points.model import REVERIFIABLE, dispute_key, review_note
 from orange_core.venues.record_text import own_profile_line
 from rich.console import Group, RenderableType
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from orange_cli.state import label, msg
+from orange_cli.state import _escape_controls, label, msg
 
 __all__ = [
     "DIMENSIONS",
@@ -230,6 +230,15 @@ def _items(value: Any) -> list[Any]:
 
 def _dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
+
+
+def _printable(value: Any) -> Any:
+    """``value`` with the terminal control characters of every text in it shown as escapes."""
+    if isinstance(value, str):
+        return _escape_controls(value)
+    if isinstance(value, Mapping):
+        return {key: _printable(item) for key, item in value.items()}
+    return [_printable(item) for item in value] if isinstance(value, list) else value
 
 
 def kv_table(rows: Iterable[tuple[str, Any]]) -> Table:
@@ -693,15 +702,13 @@ def _review_block(point: Mapping[str, Any]) -> list[Text]:
     if not check:
         if not point.get("earlier_review_rule"):
             return []
-        line = msg("points.review.earlier_rule")
-        if status in REVERIFIABLE:
-            line += " " + msg("points.review.earlier_rule_verify")
-        return [Text(""), Text(line)]
+        again = "_verify" if status in REVERIFIABLE else ""
+        return [Text(""), Text(msg(f"points.review.earlier_rule{again}"))]
     outcome = s(check.get("outcome"))
     parts = [Text(""), Text(msg("points.review.heading"), style="bold underline")]
     outdated = bool(point.get("check_outdated"))
-    if notes := review_notes(outdated, s(status)):
-        parts.append(Text(" ".join(msg(key) for key in notes), style="yellow"))
+    if note := review_note(outdated, s(status), point.get("evidence_type")):
+        parts.append(Text(msg(note), style="yellow"))
     if not (outdated and outcome == "passed"):  # "no fatal flaw" was said of the earlier text
         parts.append(Text(label(f"points.review.outcome.{outcome}", outcome, n=_open_fixes(point))))
     parts.append(Text(msg("points.review.limit"), style="dim"))
@@ -734,7 +741,9 @@ def point_detail(
     *,
     targets: Mapping[str, Any] | None = None,
 ) -> RenderableType:
-    """Card view: header, conclusion line, 7 dimension bars with ±, venue matrix, closest work."""
+    """Card view: header, conclusion line, 7 dimension bars with ±, venue matrix, closest work.
+    Models and the web wrote most of it, so no text may steer the terminal."""
+    point, targets = _printable(point), _printable(targets)
     parts: list[RenderableType] = []
     head = Text(f"{s(point.get('id'))}  ", style="bold")
     head.append(s(point.get("title")), style="bold")

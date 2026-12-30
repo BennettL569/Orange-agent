@@ -111,10 +111,17 @@ class EvalEnv:
                 ) from None
 
 
-def make_env(kind: RuntimeKind, *, llm_dir: Path | None = None, sdk_retries: bool = True) -> EvalEnv:
+def make_env(
+    kind: RuntimeKind,
+    *,
+    llm_dir: Path | None = None,
+    sdk_retries: bool = True,
+    max_feedback_bytes: int | None = None,
+) -> EvalEnv:
     """The environment of ``kind``; ``llm_dir`` is the recording directory ``replay`` reads.
     ``sdk_retries=False`` (real): the providers' SDK clients never repeat a request on their own, so
-    every HTTP request is one the runtime counts."""
+    every HTTP request is one the runtime counts. ``max_feedback_bytes`` (real): see
+    :class:`~orange_runtime.runtime.PydanticAIRuntime`."""
     if kind == "demo":
         from orange_core.explore.demo import build_demo_runtime, demo_app_config
 
@@ -144,7 +151,9 @@ def make_env(kind: RuntimeKind, *, llm_dir: Path | None = None, sdk_retries: boo
         kind="real",
         app_config=app,
         runtime=PydanticAIRuntime(
-            ProviderResolverImpl(app, secrets), model_factory=build_model if sdk_retries else build_probe_model
+            ProviderResolverImpl(app, secrets),
+            model_factory=build_model if sdk_retries else build_probe_model,
+            max_feedback_bytes=max_feedback_bytes,
         ),
         secrets=secrets,
     )

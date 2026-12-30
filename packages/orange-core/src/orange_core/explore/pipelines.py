@@ -99,18 +99,22 @@ from orange_core.literature.rerank import query_vocabulary
 from orange_core.points import (
     Action,
     InvalidTransition,
+    PointFlag,
     PointReviseRefused,
     PointRevision,
     PointStatus,
     ReasoningCheck,
     ReasoningReview,
     RevisionChange,
+    card_digest,
+    check_outdated,
     open_fixes,
     review_rule,
     revision_pending,
 )
 from orange_core.points.events import project_point
 from orange_core.points.evidence import assessment_evidence
+from orange_core.points.model import REVERIFIABLE
 from orange_core.points.scoring import (
     ANCHORS,
     RUBRIC_VERSION,
@@ -1769,6 +1773,7 @@ def _load_point(s: ExploreServices, pid: str) -> dict[str, Any] | None:
         "experiment_evidence": _evidence_snapshot(p),
         # stored reasoning reviews / upgrade experiment / pending-revision state (revise-point);
         # absent in snapshots recorded before they existed, so replays keep their step sequence
+        "card_digest": card_digest(p),
         "reasoning_check": p.reasoning_check.model_dump(mode="json") if p.reasoning_check else None,
         "reasoning_reviews": [r.model_dump(mode="json") for r in p.reasoning_reviews],
         "upgrade_experiment": p.validation.upgrade_experiment,
@@ -2430,6 +2435,12 @@ def _cancel_dequeue_source(
     return last_queue.seq, prior
 
 
+def _stale_before(events: Iterable[Event], pid: str, seq: int) -> tuple[bool, list[str]]:
+    """The ``stale`` flag and its reasons just before event ``seq``: queuing the point cleared them."""
+    prior = project_point(events, pid, before_seq=seq)
+    return (True, list(prior.flags.stale_reasons)) if prior is not None and prior.flags.stale else (False, [])
+
+
 def _release_verify_queue(s: ExploreServices, job_id: str) -> list[str]:
     """Return every queued, unfinished point of cancelled verify job ``job_id`` back to the status
     (and ``stale`` flag / reasons) it had before being queued, when (a) ``job_id`` queued it itself
@@ -2556,9 +2567,7 @@ def _release_verify_queue(s: ExploreServices, job_id: str) -> list[str]:
                 if run_void_events
                 else pid_events
             )
-            prior_point = project_point(replay_events, pid, before_seq=queued_seq)
-            restore_stale = bool(prior_point is not None and prior_point.flags.stale)
-            stale_reasons = list(prior_point.flags.stale_reasons) if restore_stale and prior_point else []
+            restore_stale, stale_reasons = _stale_before(replay_events, pid, queued_seq)
             s.points.transition(
                 pid,
                 Action.DEQUEUE,
@@ -3713,7 +3722,8 @@ async def _verify_pass(
             before_checks=lambda: run.stop_verify_if_cancelled(f"{pass_tag}:check:cancel"),
         )
         if result is not None:
-            reviews, check, upgrade = result.reviews, result.check, result.upgrade
+            reviews, upgrade = result.reviews, result.upgrade
+            check = {**result.check, "card_digest": snap["card_digest"]}
             for count in result.invented:
                 if count:
                     findings.append(_finding("hallucinated_keys", point_id=pid, count=count, title=snap["title"]))
@@ -3897,13 +3907,18 @@ async def _revise_step(
 
 
 def _keep_verdict(s: ExploreServices, pid: str, idem: str) -> dict[str, Any]:
-    """An unsuccessful --revise restores the last decision, including its original reasons."""
+    """An unsuccessful --revise restores the last decision with its original reasons, and what had made
+    it stale before the point was queued."""
     with s.workspace.transaction():
         p = s.points.get(pid)
         last = next(h for h in reversed(p.history) if h.action == Action.FINISH_VERIFY.value)
         if p.status is PointStatus.VERIFYING:
+            queued = next(h for h in reversed(p.history) if h.to is PointStatus.QUEUED and h.from_ in REVERIFIABLE)
+            stale, reasons = _stale_before(s.workspace.events.effective_events(0), pid, queued.seq or 0)
+            for reason in reasons or [None] * stale:
+                s.points.set_flag(pid, PointFlag.STALE, True, reason, actor=Actor.system("verify"))
             s.points.finish_verification(pid, last.to, reason=last.reason, archive_below_bar=False, idem=idem)
-        return {"outcome": last.to.value, "reason": last.reason}
+        return {"outcome": last.to.value, "reason": last.reason, "outdated": check_outdated(p)}
 
 
 def _verification_finding(
@@ -3956,7 +3971,9 @@ async def _verify_body(
             reasons = (finished.get("reason") or "").split(",")
             previous = snap.get("reasoning_check")
             check = ReasoningCheck.model_validate(previous) if previous else None
-            findings.append(_verification_finding(outcome, pid, snap["title"], reasons, check))
+            # a verdict on an earlier text is not reported as the result for this one
+            if not (outcome is PointStatus.VERIFIED and finished.get("outdated")):
+                findings.append(_verification_finding(outcome, pid, snap["title"], reasons, check))
             await run.findings(f"{tag}:findings", run.round or None, findings)
             return outcome.value
         snap = revised

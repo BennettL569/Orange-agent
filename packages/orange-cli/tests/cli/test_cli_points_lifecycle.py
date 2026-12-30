@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -269,7 +270,7 @@ def test_revised_unchecked_point_promises_nothing(server: FakeServer, lang: str)
     out = run_cli(["point", "show", "6", "--lang", lang], env={"COLUMNS": "200"}).output
     promise = t("points.status_label.verified_reasoning_checked", lang, n=1)
     unchecked = t("points.status_label.verified_revision_unchecked", lang)
-    again = f"{t('points.review.outdated', lang)} {t('points.review.outdated_verify', lang)}"
+    again = t("points.review.outdated_verify", lang)
     assert unchecked in out and again in out and promise not in out
     assert t("points.review.disputed_repairable", lang) in out and t("points.review.disputed", lang) not in out
     server.json("GET", server.wpath("/points"), {"items": [{**POINT, **point}]})
@@ -286,6 +287,24 @@ def test_revised_unchecked_point_promises_nothing(server: FakeServer, lang: str)
     _point(server, **{**point, "status": "queued", "check_outdated": False})
     out = run_cli(["point", "show", "6", "--lang", lang], env={"COLUMNS": "200"}).output
     assert t("points.review.waiting", lang) in out and t("points.review.outdated", lang) not in out
+
+
+def test_point_show_never_sends_control_characters_of_a_text(server: FakeServer) -> None:
+    evil = "\x1b[2J\x1b]0;x\x07\x9b1mtext"
+    defect = dict(id="D1", state="todo", severity="fatal", kind="control", statement=evil, proof=evil, repair=evil,
+                  work_key=evil, quote=evil, raised_by=[evil],
+                  check=dict(family=evil, model=evil, verdict="does_not_hold", reasoning=evil))
+    check = dict(rule="defects-1", outcome="passed", defects=[defect],
+                 counterexamples=[dict(family=evil, case=evil, effect="harmless")])
+    point = _point(
+        server, title=evil, problem=evil, hypothesis=evil, method=evil, status="verified", evidence_type="reasoning",
+        reasoning_check=check, reasoning_reviews=[dict(model=evil, family=evil, passed=True, rationale=evil)],
+        closest_work=[dict(title=evil)], refuted_by=evil, validation=dict(mve_plan=evil),
+    )
+    out = run_cli(["point", "show", "6"], env={"COLUMNS": "200"}).output
+    assert not re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", out)
+    assert out.count("\\x1b[2J") >= 10 and "text" in out
+    assert json.loads(run_cli(["--json", "point", "show", "6"]).stdout) == point
 
 
 @pytest.mark.parametrize("lang", LOCALES)

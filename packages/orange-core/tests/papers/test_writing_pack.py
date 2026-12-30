@@ -43,7 +43,7 @@ from orange_core.papers import (
 )
 from orange_core.papers.model import PaperToml
 from orange_core.papers.service import PaperService
-from orange_core.points import PointNotFound, PointService, PointStatus
+from orange_core.points import PointNotFound, PointService, PointStatus, card_digest
 from orange_core.points.states import Action
 from orange_core.questions import QuestionService
 from orange_core.shared_types import EvidenceType
@@ -276,7 +276,7 @@ def test_reasoning_check_in_writing_pack(workspace: Workspace, project: dict[str
     base = dict(kind="control", severity="fixable", raised_by=["openai"], state="todo")
     opinion = dict(model="third:checker", family="third", verdict="repairable",
                    reasoning="Budgets are unequal", repair="Equalize compute")
-    check = dict(rule="defects-1", outcome="passed", defects=[
+    check = dict(rule="defects-1", outcome="passed", card_digest=card_digest(svc.get(pid)), defects=[
         dict(base, id="D1", severity="fatal", statement="Unfair comparison", check=opinion),
         dict(base, id="D2", statement="Missing baseline", done=True),
         dict(base, id="D3", severity="fatal", kind="already_done", statement="Done before", note="work_not_listed"),
@@ -326,7 +326,12 @@ def test_card_changed_after_its_check_is_not_packed_as_verified(
     svc = PointService(workspace)
     point = svc.get(project["verified"].id)
     if change == "edit":
-        svc.edit(point.id, {"hypothesis": "A different claim."}, expected_revision=point.revision)
+        point = svc.edit(point.id, {"hypothesis": "A different claim."}, expected_revision=point.revision)
+        for locale, wrong in (("en", ("direction", "literature")), ("zh-CN", ("方向", "文献"))):
+            text = t("papers.warning.point_stale", locale, point_id=point.id)
+            assert not any(word in text for word in wrong)  # the card names the real reason
+        card = files_of(build_writing_pack(workspace, [point.id], now=T0))[f"points/{point.id}/card.md"].decode()
+        assert t("points.stale_reason.edited_after_verification", "en") in card
     else:
         svc.update_fields(point.id, {"revisions": [dict(ts=T0.isoformat())]})
     pack = build_writing_pack(workspace, [point.id], now=T0)

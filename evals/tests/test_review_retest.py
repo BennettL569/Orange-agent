@@ -18,8 +18,18 @@ from orange_core.errors import OrangeError
 from orange_core.explore.demo import build_demo_runtime, demo_app_config
 from orange_core.models.catalog import ModelCost
 from orange_core.points.service import PointService
-from orange_core.runtime_api import AgentCall, AgentResult, CallAttribution, ModelRef, RuntimeFailure, Usage
+from orange_core.runtime_api import (
+    AgentCall,
+    AgentResult,
+    CallAttribution,
+    ModelRef,
+    RuntimeFailure,
+    ToolSpec,
+    Usage,
+)
 from orange_evals.review_retest import (
+    FEEDBACK_BYTES,
+    TOOL_TEXT_BYTES,
     CappedRuntime,
     CapReached,
     Redactor,
@@ -1070,7 +1080,7 @@ def test_retest_switches_the_sdk_retries_off(tmp_path: Path, monkeypatch: pytest
 
     monkeypatch.setattr("orange_evals.runtime.make_env", fake)
     assert main(["--set", "review-rule", "--items", "rr-fix-en-1", "--out", str(tmp_path / "o"), "--max-cost", "9"]) == 0
-    assert asked == [{"sdk_retries": False}]
+    assert asked == [{"sdk_retries": False, "max_feedback_bytes": FEEDBACK_BYTES}]
 
 
 def test_worst_case_covers_input_that_is_all_written_to_the_cache(tmp_path: Path) -> None:
@@ -1079,11 +1089,47 @@ def test_worst_case_covers_input_that_is_all_written_to_the_cache(tmp_path: Path
     catalog = _Catalog()
     catalog.cost = ModelCost(input=1.0, output=2.0, cache_write=1.25)
     runtime = CappedRuntime(_Inner(), catalog, math.inf, 7.0, tmp_path / "ledger.jsonl", 100)
-    tokens = 2 * input_bound(_call()) + 100
+    tokens = 2 * input_bound(_call()) + 100 + FEEDBACK_BYTES // 2
     spent = Usage(requests=2, input_tokens=tokens, cache_write_tokens=tokens, output_tokens=200)
     assert runtime.worst_case_usd(_call()) >= price_usage(_call().model, spent, catalog)[0]
     catalog.cost = ModelCost(input=1.0, output=2.0, cache_write=0.5)
     assert runtime.worst_case_usd(_call()) == pytest.approx((tokens + 400) / 1e6)
+
+
+@pytest.mark.parametrize("skills", [1, 6, 200])
+@pytest.mark.parametrize("fill", ["a", "复"])
+def test_worst_case_covers_the_skills_a_reviewer_loads(tmp_path: Path, skills: int, fill: str) -> None:
+    """The bound holds whatever the model asks for, and one skill of the usual size arrives whole."""
+    from orange_runtime.testing import CallTools, final, function_model_runtime
+
+    skill = fill * (12_000 // len(fill.encode()))
+    texts: list[list[str]] = []
+
+    def load_skill(name: str) -> str:
+        return skill
+
+    def script(turn: Any) -> Any:
+        if turn.index == 0:
+            return CallTools([("load_skill", {"name": str(i)}) for i in range(skills)])
+        texts.append([str(r.content) for r in turn.tool_results])
+        return final({"text": "done"})
+
+    inner = function_model_runtime(script, max_feedback_bytes=FEEDBACK_BYTES)
+    runtime = CappedRuntime(inner, _Catalog(), math.inf, 7.0, tmp_path / "ledger.jsonl", 100)
+    call = _call().model_copy(update={"tools": [ToolSpec(name="load_skill", description="Load.", func=load_skill)]})
+    if skills == 200:  # the frame of so many results is too large by itself: the request is not sent
+        with pytest.raises(RuntimeFailure) as exc:
+            asyncio.run(runtime.run(call))
+        assert exc.value.details["reason"] == "feedback_limit" and not texts
+        return
+    asyncio.run(runtime.run(call))
+    ((first, *rest),) = texts
+    assert first == skill and all("[… cut]" in text for text in rest[2:])
+    sent = sum(len(text.replace("\n[… cut]", "").encode()) for text in [first, *rest])
+    assert sent <= TOOL_TEXT_BYTES < FEEDBACK_BYTES
+    # what was sent fits the difference between the two requests at two bytes a token
+    worst = runtime.worst_case_usd(call) * 1e6 - 2 * 200  # output tokens cost 2 per million
+    assert worst - 2 * input_bound(call) - 100 >= sent // 2
 
 
 def test_out_around_a_project_is_refused_and_the_lock_file_stays(

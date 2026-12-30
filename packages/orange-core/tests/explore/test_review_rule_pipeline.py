@@ -5,6 +5,7 @@ from collections import Counter
 import pytest
 from orange_core.errors import OrangeError, PriceUnknown
 from orange_core.events import Actor
+from orange_core.experiments import ExperimentService
 from orange_core.explore import pipelines
 from orange_core.explore.contracts import VerifyParams
 from orange_core.explore.demo import DEMO_TAG, demo_handler
@@ -17,8 +18,10 @@ from orange_core.explore.testing import (
     ReplayJobContext,
     make_demo_services,
 )
+from orange_core.i18n import t
 from orange_core.jobs import Control
 from orange_core.literature.testing import FakeLiteratureService
+from orange_core.papers.pack import build_writing_pack
 from orange_core.points import (
     InvalidTransition,
     PointStatus,
@@ -27,11 +30,12 @@ from orange_core.points import (
     open_fixes,
     revision_unchecked,
 )
-from orange_core.points.views import status_text
+from orange_core.points.views import review_lines, status_text
 from orange_core.runtime_api import AgentCall, CallAttribution, ModelRef, RuntimeFailure
 from orange_core.testing import FakeRuntime
 from pydantic import ValidationError
 
+from .test_assess_pipeline import _evidence_request
 from .test_revise_point import _agent_point, _scripted_revision, _setup
 
 PROOF = "Identical inputs produce the same result in both arms, so the gap is zero."
@@ -57,6 +61,8 @@ class Scenario:
         self.cases = {}
         self.verdict = "holds"
         self.give_up = False
+        self.revision = None
+        self.on_review = None
         self.fail_review = False
         self.calls = []
         self.venues = []
@@ -88,7 +94,9 @@ class Scenario:
         self.calls.append(call)
         prompt = call.prompt_ref.split("@")[0]
         if prompt == "explorer.revise_card":
-            return _scripted_revision(give_up=self.give_up, give_up_reason="No viable change.")
+            if isinstance(self.revision, Exception):
+                raise self.revision
+            return self.revision or _scripted_revision(give_up=self.give_up, give_up_reason="No viable change.")
         if prompt == "judge.defect_check":
             if isinstance(self.verdict, Exception):
                 raise self.verdict
@@ -115,6 +123,8 @@ class Scenario:
             return {**demo_handler(call), "passes": True}
         if prompt == "judge.reasoning_review":
             family = self.s.family_of(call.model)
+            if self.on_review and family == "gpt":
+                self.on_review()
             if self.fail_review and family == "claude":
                 raise RuntimeFailure("review failed")
             if self.stop in ("budget", "cancel") and len(self.prompts(prompt)) == 2:
@@ -139,6 +149,13 @@ class Scenario:
         if prompt.startswith("judge.score_v"):
             return {**result, **{d: {**result[d], "value": 4} for d in "NSFVC"}}
         return result
+
+    def edit(self, **patch):
+        return self.s.points.edit(self.pid, patch, expected_revision=self.s.points.get(self.pid).revision)
+
+    def packed(self):
+        """Whether the writing package calls the point verified."""
+        return build_writing_pack(self.s.workspace, [self.pid]).manifest.points[0].verified
 
     async def run(self, *, depth="standard", revise=False, context=RecordingJobContext):
         self.job = self.s.jobs.create("verify", {"ids": [self.pid], "revise": revise}, actor=Actor.user())
@@ -602,9 +619,8 @@ async def test_cancelled_revision_of_a_verified_point_promises_nothing(workspace
     assert scenario.result.outcome == "cancelled"
     assert point.status == PointStatus.VERIFIED and point.hypothesis != first.hypothesis
     assert revision_unchecked(point) and point.conclusion.next_step_key == "points.next_step.verify_again"
-    select = {"direction_confirmed": True, "primary_venue": "tier/ccf-c-ai-ml-conf", "actor": Actor.user()}
     with pytest.raises(InvalidTransition) as exc:
-        scenario.s.points.transition(point.id, "select", **select)
+        scenario.s.points.transition(point.id, "select", **SELECT)
     assert exc.value.details["reason"] == "revision_pending"
     assert "select" not in allowed_actions(point) and "recheck" in allowed_actions(point)
     # the paid revision is kept: checking it is all that is left, then the point can be selected
@@ -618,7 +634,114 @@ async def test_cancelled_revision_of_a_verified_point_promises_nothing(workspace
     assert check_outdated(point) and scenario.s.points.summary(point).check_outdated
     assert point.conclusion.next_step_key == "points.next_step.verify_again"
     assert "No fatal flaw" not in status_text(point, "en") + status_text(scenario.s.points.summary(point), "en")
-    assert scenario.s.points.transition(point.id, "select", **select).status == PointStatus.SELECTED
+    assert scenario.s.points.transition(point.id, "select", **SELECT).status == PointStatus.SELECTED
+
+
+OTHER_CLAIM = "Restarted projections lower the memory needed, not the latency."
+SELECT = {"direction_confirmed": True, "primary_venue": "tier/ccf-c-ai-ml-conf", "actor": Actor.user()}
+
+
+async def checked_point(workspace, monkeypatch):
+    """A point that its reasoning check let pass with one thing to fix."""
+    scenario = Scenario(workspace, monkeypatch)
+    scenario.by_model = {"gpt": [FIX], "claude": []}
+    point = await scenario.run()
+    assert point.status == PointStatus.VERIFIED and "No fatal flaw" in status_text(point, "en")
+    assert not check_outdated(point) and scenario.packed()
+    return scenario, point
+
+
+@pytest.mark.parametrize("failure", ["give_up", "fails", "unusable"])
+async def test_failed_revision_does_not_vouch_for_a_card_edited_before(workspace, monkeypatch, failure):
+    scenario, point = await checked_point(workspace, monkeypatch)
+    scenario.edit(hypothesis=OTHER_CLAIM)
+    scenario.s.points.set_flag(point.id, "stale", True, "new_literature")
+    findings = len(workspace.state.memory.findings)
+    scenario.revision = {
+        "give_up": _scripted_revision(give_up=True, give_up_reason="No viable change."),
+        "fails": RuntimeFailure("temporary"),
+        "unusable": _scripted_revision(hypothesis=" "),
+    }[failure]
+    after = await scenario.run(revise=True)
+    assert after.status == PointStatus.VERIFIED and after.hypothesis == OTHER_CLAIM and not after.revisions
+    assert check_outdated(after) and "No fatal flaw" not in status_text(after, "en")
+    assert after.flags.stale_reasons == ["edited_after_verification", "new_literature"]
+    assert after.conclusion.next_step_key == "points.next_step.verify_again" and not scenario.packed()
+    added = [f.kind for f in workspace.state.memory.findings[findings:]]
+    assert added and "no_fatal_flaw" not in added
+    # the card can be checked as it is now
+    assert "recheck" in allowed_actions(after)
+    after = await scenario.run()
+    assert not check_outdated(after) and not after.flags.stale and scenario.packed()
+
+
+@pytest.mark.parametrize("when", ["queued", "verifying"])
+async def test_edit_between_queue_and_verdict_is_not_forgotten(workspace, monkeypatch, when):
+    scenario, point = await checked_point(workspace, monkeypatch)
+    if when == "queued":
+        scenario.s.points.request_verification(point.id, revise=True)
+        scenario.edit(hypothesis=OTHER_CLAIM)
+        scenario.stop = "screen"
+    else:
+        scenario.on_review = lambda: scenario.edit(hypothesis=OTHER_CLAIM)
+        scenario.edit(method="Use restarted projections with twenty vectors.")
+    after = await scenario.run()
+    assert scenario.result.outcome == ("cancelled" if when == "queued" else "done")
+    assert after.status == PointStatus.VERIFIED and after.hypothesis == OTHER_CLAIM
+    assert check_outdated(after) and "No fatal flaw" not in status_text(after, "en") and not scenario.packed()
+    assert "recheck" in allowed_actions(after)
+
+
+@pytest.mark.parametrize("field", ["problem", "hypothesis", "method", "claimed_delta", "mve_plan", "kill_criteria"])
+async def test_check_belongs_to_the_text_it_judged(workspace, monkeypatch, field):
+    scenario, point = await checked_point(workspace, monkeypatch)
+    plan = field in ("mve_plan", "kill_criteria")
+
+    def patch(text):
+        return {"validation": {**point.validation.model_dump(mode="json"), field: text}} if plan else {field: text}
+
+    before = getattr(point.validation if plan else point, field)
+    for text, outdated in ((OTHER_CLAIM, True), (f" {before}\n", False)):  # back to the judged text
+        point = scenario.edit(**patch(text))
+        assert check_outdated(point) == scenario.s.points.summary(point).check_outdated == outdated
+        assert ("No fatal flaw" in status_text(point, "en")) != outdated
+        assert scenario.packed() != outdated
+    # what the card is called and why it matters are no part of the claim
+    point = scenario.edit(title="Another name", motivation="Shorter waiting times.")
+    assert not check_outdated(point) and scenario.packed()
+
+
+async def test_selected_point_edited_after_its_check_is_not_packed_as_verified(workspace, monkeypatch):
+    scenario, point = await checked_point(workspace, monkeypatch)
+    scenario.s.points.transition(point.id, "select", **SELECT)
+    assert scenario.packed()
+    point = scenario.edit(claimed_delta=OTHER_CLAIM)
+    assert point.status == PointStatus.SELECTED and check_outdated(point) and not scenario.packed()
+    scenario.s.points.transition(point.id, "start_work", actor=Actor.user())
+    assert not scenario.packed()
+
+
+async def test_verdict_by_experiment_does_not_renew_the_reasoning_check(workspace, monkeypatch, tmp_path):
+    scenario, point = await checked_point(workspace, monkeypatch)
+    points = scenario.s.points
+    scenario.edit(hypothesis=OTHER_CLAIM)
+    request = _evidence_request(scenario.s, tmp_path, point.id, "ok")
+    points.record_evidence(point.id, request)
+    points.request_verification(point.id)
+    reviews = len(scenario.prompts("judge.reasoning_review"))
+    point = await scenario.run()
+    assert point.status == PointStatus.VERIFIED and point.evidence_type == "experiment"
+    assert len(scenario.prompts("judge.reasoning_review")) == reviews and not point.flags.stale
+    # the experiment decides and is up to date: nothing to verify again, but the check is an old one
+    assert check_outdated(point) and "recheck" not in allowed_actions(point) and scenario.packed()
+    lines = review_lines("en", point)
+    assert t("points.review.outdated", "en") in lines and t("points.review.outdated_verify", "en") not in lines
+    for run in request.method:
+        ExperimentService(workspace).mark_run(run, "void", reason="wrong data")
+    point = points.get(point.id)
+    assert point.evidence_type == "reasoning" and check_outdated(point)
+    assert "No fatal flaw" not in status_text(point, "en") and not scenario.packed()
+    assert "recheck" in allowed_actions(point)
 
 
 def test_demo_review_variation_and_tagged_second_opinions():

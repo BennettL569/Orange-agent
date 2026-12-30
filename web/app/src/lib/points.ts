@@ -20,12 +20,13 @@ export const BOARD_COLUMNS: readonly PointStatus[] = POINT_STATUSES;
  * verify starts a verification job when no exploration will pick it up).
  */
 const VERIFIABLE: readonly PointStatus[] = ['candidate', 'unverified', 'inconclusive', 'queued'];
-/** Recheck when stale, awaiting a pending revision, or checked under the earlier rule. */
+/** Recheck when stale, awaiting a pending revision, checked under the earlier rule, or when the check judged another text. */
 const RECHECKABLE: readonly PointStatus[] = ['verified', 'below_bar', 'rejected'];
 
 const canVerify = (p: ActionInput): boolean =>
   VERIFIABLE.includes(p.status) ||
-  (RECHECKABLE.includes(p.status) && (Boolean(p.flags?.stale) || Boolean(p.revision_pending) || Boolean(p.earlier_review_rule)));
+  (RECHECKABLE.includes(p.status) &&
+    (Boolean(p.flags?.stale) || Boolean(p.revision_pending) || Boolean(p.earlier_review_rule) || checkOutdated(p)));
 const PAUSABLE: readonly PointStatus[] = ['queued', 'verifying', 'in_progress'];
 
 type ActionInput = {
@@ -34,19 +35,25 @@ type ActionInput = {
   flags?: Partial<PointFlags> | null;
   revision_pending?: boolean | null;
   earlier_review_rule?: boolean | null;
+  check_outdated?: boolean | null;
   evidence_type?: EvidenceType | null;
 };
 
+/** The reasoning check judged another text and decides the point (no recorded experiment does). */
+const checkOutdated = (p: ActionInput): boolean => Boolean(p.check_outdated) && p.evidence_type !== 'experiment';
 /** Same rule as core `revision_unchecked` (orange_core/points/model.py). */
-const revisionUnchecked = (p: ActionInput): boolean => Boolean(p.revision_pending) && p.evidence_type !== 'experiment';
+const revisionUnchecked = (p: ActionInput): boolean => Boolean(p.revision_pending) && checkOutdated(p);
 
 /** Concluded statuses from which a point can be verified again. */
 export const REVERIFIABLE: readonly PointStatus[] = ['verified', 'below_bar', 'rejected', 'inconclusive'];
 
-/** Which text a stored reasoning check belongs to: same rule as core `review_notes` (orange_core/points/model.py). */
-export function reviewNotes(outdated: boolean, status: PointStatus): string[] {
-  if (outdated) return ['points.review.outdated', ...(REVERIFIABLE.includes(status) ? ['points.review.outdated_verify'] : [])];
-  return status === 'queued' || status === 'verifying' ? ['points.review.waiting'] : [];
+/** Which text a stored reasoning check belongs to: same rule as core `review_note` (orange_core/points/model.py). */
+export function reviewNote(p: Pick<ActionInput, 'status' | 'check_outdated' | 'evidence_type'>): string | null {
+  if (p.check_outdated) {
+    const again = REVERIFIABLE.includes(p.status) && p.evidence_type !== 'experiment';
+    return again ? 'points.review.outdated_verify' : 'points.review.outdated';
+  }
+  return p.status === 'queued' || p.status === 'verifying' ? 'points.review.waiting' : null;
 }
 
 /**

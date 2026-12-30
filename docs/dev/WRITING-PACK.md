@@ -65,9 +65,9 @@ single top folder named after the file.
   kept). An unknown id refuses the whole package (`point.not_found`, 404). A point whose status is not
   verified, selected, in progress or completed is packed with the warning `point_not_verified`; the
   README marks it with ⚠ and tells the writer to present its claims as open hypotheses. The same goes for a
-  point verified by reasoning whose card was changed since (`check_outdated`), with the warning
+  point verified by reasoning whose card was changed since (`check_outdated`), selected or not, with the warning
   `point_changed_unchecked`. `stale` and
-  `needs_input` flags add `point_stale` / `point_needs_input`.
+  `needs_input` flags add `point_stale` / `point_needs_input`; the reasons stand in `card.md`.
 * **Reasoning checks.** When present, `card.json` includes `reasoning_check` with the rule, outcome,
   defects (including second opinions and `done` flags) and counterexamples. A revision can keep its
   previous check in `revisions[].check`. The verification section of `card.md` shows the result,

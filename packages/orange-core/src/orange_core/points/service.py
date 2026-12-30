@@ -60,6 +60,7 @@ from orange_core.points.model import (
     open_fixes,
     revision_pending,
     revision_unchecked,
+    verdict_outdated,
 )
 from orange_core.points.scoring import (
     RUBRIC_VERSION,
@@ -1035,7 +1036,7 @@ class PointService:
                 archived_from=point.archived_from,
                 needs_input=point.flags.needs_input,
                 paused=point.flags.paused,
-                stale=point.flags.stale or earlier_review_rule(point),
+                stale=verdict_outdated(point),
                 revise=revise,
                 revision_pending=revision_pending(point),
                 revision_unchecked=revision_unchecked(point),

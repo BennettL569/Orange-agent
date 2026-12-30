@@ -18,6 +18,7 @@ from orange_core.points.model import (
     EvidenceValue,
     ExperimentEvidence,
     ResearchPoint,
+    card_digest,
 )
 from orange_core.points.states import Action, PointStatus
 from orange_core.points.views import (
@@ -186,6 +187,7 @@ def test_reasoning_check_and_earlier_rule(locale: str) -> None:
         ],
         "counterexamples": [dict(family="b", effect="harmless", case="Empty graph")],
     }
+    check["card_digest"] = card_digest(point)
     point = ResearchPoint.model_validate({**point.as_json(), "reasoning_check": check})
     files = render_views(point, locale)
     assert t("points.status_label.verified_reasoning_checked", locale, n=1) in files["point.md"]
@@ -212,13 +214,15 @@ def test_reasoning_check_and_earlier_rule(locale: str) -> None:
     assert t("points.review.disputed", locale) not in evidence
 
     # revised after this check and not checked again: the old result promises nothing about the new text
-    revised = ResearchPoint.model_validate({**point.as_json(), "revisions": [dict(ts="2026-12-30T00:00:00Z", seq=9)]})
+    revised = ResearchPoint.model_validate({
+        **point.as_json(), "hypothesis": "Revised", "revisions": [dict(ts="2026-12-30T00:00:00Z", seq=9)],
+    })
     files = render_views(revised, locale)
     promise = t("points.status_label.verified_reasoning_checked", locale, n=1)
     assert status_text(revised, locale) == t("points.status_label.verified_revision_unchecked", locale)
     assert not any(promise in text for text in files.values())
     assert t("points.review.outcome.passed", locale, n=1) not in files["evidence.md"]
-    again = f"{t('points.review.outdated', locale)} {t('points.review.outdated_verify', locale)}"
+    again = t("points.review.outdated_verify", locale)
     assert again in files["evidence.md"]
     failed = revised.reasoning_check.model_copy(update={"outcome": "failed"})
     rejected = revised.model_copy(update={"status": PointStatus.REJECTED, "reasoning_check": failed})
@@ -228,22 +232,32 @@ def test_reasoning_check_and_earlier_rule(locale: str) -> None:
     waiting = rejected.model_copy(update={"status": PointStatus.QUEUED})
     evidence = render_views(waiting, locale)["evidence.md"]
     assert t("points.review.outdated", locale) in evidence and again not in evidence
-    waiting.revisions = []
+    waiting.hypothesis = point.hypothesis
     assert t("points.review.waiting", locale) in render_views(waiting, locale)["evidence.md"]
 
-    # the same for an edit by the user, also when the point is already selected
+    # the same for an edit by the user, also when the point is already selected; the flags do not matter
     edited = point.model_copy(deep=True)
-    edited.flags.stale, edited.flags.stale_reasons = True, ["edited_after_verification"]
+    edited.claimed_delta = "First to transfer"
     files = render_views(edited, locale)
     assert status_text(edited, locale) == t("points.status_label.verified_revision_unchecked", locale)
     assert not any(promise in text for text in files.values()) and again in files["evidence.md"]
     edited.status = PointStatus.SELECTED
     evidence = render_views(edited, locale)["evidence.md"]
     assert t("points.review.outdated", locale) in evidence and again not in evidence and promise not in evidence
-    edited.flags.stale_reasons = ["new_literature"]
+    edited.claimed_delta = f" {point.claimed_delta} "  # back to the text that was judged
+    edited.flags.stale, edited.flags.stale_reasons = True, ["edited_after_verification"]
     assert promise in render_views(edited, locale)["evidence.md"]
     point.evidence_type = EvidenceType.EXPERIMENT
     assert t("points.status_label.verified_experiment", locale) in render_views(point, locale)["point.md"]
+
+
+@pytest.mark.parametrize("name", ["outdated", "earlier_rule"])
+def test_note_on_a_check_is_one_text_in_every_language(name: str) -> None:
+    """No surface puts two sentences together: Chinese has no space between them."""
+    for locale in ("en", "zh-CN"):
+        whole, first = (t(f"points.review.{name}{again}", locale) for again in ("_verify", ""))
+        assert whole.startswith(first) and len(whole) > len(first)
+        assert whole[len(first)].isspace() == (locale == "en")
 
 
 @pytest.mark.parametrize(("locale", "text"), [("en", "checked by reasoning only"), ("zh-CN", "只按推理检查")])

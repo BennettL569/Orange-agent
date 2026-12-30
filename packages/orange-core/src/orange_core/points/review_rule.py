@@ -48,7 +48,8 @@ def source_key(raw: str, works: Collection[str]) -> str | None:
 def quoted(quote: str, work: Mapping[str, Any]) -> bool:
     """Whether ``quote`` stands in the title or abstract, whatever marks were put around it. The reviewer
     saw the source through ``fence`` and may leave its markup out, so both readings are compared, without
-    spaces: ``<p>`` and a dash are written with or without one."""
+    spaces and quotation marks: ``<p>`` and a dash are written with or without a space, a quotation
+    inside the sentence with or without its marks."""
     source = html.unescape(f"{work.get('title') or ''} {work.get('abstract') or ''}")
     quote = html.unescape(quote)
     pairs = [
@@ -58,12 +59,18 @@ def quoted(quote: str, work: Mapping[str, Any]) -> bool:
     words = pairs[0][0]
     if len(words) < (6 if mainly_cjk(words, share=0.5) else 12):
         return False
-    return any(text.replace(" ", "") in there.replace(" ", "") for text, there in pairs)
+    return any(re.sub('[ "]', "", text) in re.sub('[ "]', "", there) for text, there in pairs)
+
+
+def _written_out(proof: str) -> bool:
+    return len(proof) >= (MIN_PROOF_CHARS_CJK if mainly_cjk(proof, share=0.5) else MIN_PROOF_CHARS)
 
 
 def _defect(
-    family: str, raw: Mapping[str, Any], works: Mapping[str, Mapping], *, note: str = ""
+    family: str, raw: Mapping[str, Any], works: Mapping[str, Mapping], *, note: str = "", example: bool = False
 ) -> ReviewDefect:
+    """One claim of a reviewer. A sentence found in a listed work is a proof, and so is a counterexample
+    (``example``), however short; any other claim called fatal has to be written out."""
     severity = raw.get("severity", "fixable")
     kind = defect_kind(severity, raw.get("kind", "other"))
     key = source_key(raw.get("work_key", ""), works)
@@ -84,36 +91,31 @@ def _defect(
         if not defect.repair and not note:
             defect.note = "no_repair"
         return defect
-    minimum = MIN_PROOF_CHARS_CJK if mainly_cjk(defect.proof, share=0.5) else MIN_PROOF_CHARS
-    if len(defect.proof) < minimum:
+    sourced = bool(key) and quoted(defect.quote, works[key])
+    if kind == "already_done" and not sourced:
+        defect.note = "quote_not_found" if key else "work_not_listed"
+    elif not (sourced or example or _written_out(defect.proof)):
         defect.note = "no_proof"
-    elif kind == "already_done" and not key:
-        defect.note = "work_not_listed"
-    elif kind == "already_done" and not quoted(defect.quote, works[key]):
-        defect.note = "quote_not_found"
     else:
         defect.state = "undecided"
-        if kind == "premise_contradicted" and (raw.get("work_key") or defect.quote):
-            if not key or not quoted(defect.quote, works[key]):
-                defect.work_key = defect.quote = ""
-                defect.note = "source_removed"
+        if kind == "premise_contradicted" and not sourced and (raw.get("work_key") or defect.quote):
+            defect.work_key = defect.quote = ""
+            defect.note = "source_removed"
     return defect
 
 
-def _covered(case: str, claims: Sequence[ReviewDefect]) -> bool:
-    """Whether a claim that is going to be checked carries the whole case. When in doubt it does not:
-    a repeated case costs a few lines in the same call, a hidden one passes unseen."""
+def _carries(claim: Mapping[str, Any], case: str) -> bool:
+    """Whether the claim contains the whole case. When in doubt it does not: a repeated case costs a
+    few lines in the same call, a hidden one passes unseen."""
     text = re.escape(_normal(case).strip('".,;。 '))
     whole = re.compile(rf"(?<![0-9a-z.]){text}(?!\.?[0-9a-z])")
-    return any(whole.search(_normal(field)) for d in claims for field in (d.statement, d.proof))
+    return any(whole.search(_normal(claim.get(field) or "")) for field in ("statement", "proof"))
 
 
 def _absorbs(kept: ReviewDefect, other: ReviewDefect) -> bool:
-    """Whether ``other``, worded like ``kept``, says nothing more. A claim called fatal keeps its own
-    entry when its kind, source or proof differs: another family has to see each proof."""
-    if other.severity == "fixable":
-        return True
-    if other.state != "todo" and other.kind != kept.kind:
+    """Whether ``other``, worded like ``kept``, says nothing more than its repair. With another source,
+    proof or kind it keeps its own entry; the kind of a fix says nothing against a fatal claim."""
+    if other.kind != kept.kind and other.severity == kept.severity:
         return False
     pairs = ((getattr(other, f), getattr(kept, f)) for f in ("proof", "work_key", "quote"))
     return all(not theirs or _normal(theirs) == _normal(ours) for theirs, ours in pairs)
@@ -123,25 +125,29 @@ def _add_source(kept: ReviewDefect, other: ReviewDefect) -> None:
     """Keep what a second family wrote about the work both of them found."""
     known = _normal(f"{kept.statement} {kept.proof}")
     extra = [text for text in (other.statement, other.proof) if _normal(text) not in known]
-    kept.proof = "\n\n".join([kept.proof, *extra])
+    kept.proof = "\n\n".join(filter(None, [kept.proof, *extra]))
     if _normal(other.quote) not in _normal(kept.quote):
         kept.quote = f"{kept.quote}\n{other.quote}"
 
 
 def _review(family: str, answer: Mapping, works: Mapping[str, Mapping]) -> list[ReviewDefect]:
-    defects = [_defect(family, d, works) for d in answer.get("defects", [])]
+    examples = answer.get("counterexamples", [])
+    # A case has to say something: a lone dash or bracket is none.
+    defeats = [e["case"] for e in examples if e["effect"] == "defeats" and any(map(str.isalnum, e["case"]))]
+    raw = answer.get("defects", [])
+    defects = [_defect(family, d, works, example=any(_carries(d, case) for case in defeats)) for d in raw]
     # Only the reviewer's own claims cover a case, so one generated claim never hides another.
-    claims = [d for d in defects if d.state == "undecided"]
+    claims = [d.model_dump() for d in defects if d.state == "undecided"]
     scoped = any(d.kind in {"premise_contradicted", "wording", "definition"} for d in defects)
-    for example in answer.get("counterexamples", []):
+    for example in examples:
         case = example["case"]
-        if example["effect"] == "defeats" and not _covered(case, claims):
+        if example["effect"] == "defeats" and case in defeats and not any(_carries(claim, case) for claim in claims):
             row = {"severity": "fatal", "kind": "premise_contradicted", "statement": case, "proof": case}
         elif example["effect"] == "narrows" and not scoped:
             row = {"kind": "wording", "statement": case}
         else:
             continue
-        defects.append(_defect(family, row, works, note="from_counterexample"))
+        defects.append(_defect(family, row, works, note="from_counterexample", example=True))
     return defects
 
 
@@ -173,8 +179,9 @@ def collect_defects(answers: Sequence[tuple[str, Mapping]], works: Sequence[Mapp
         for i, old in enumerate(entries):
             if _normal(old.statement) != _normal(d.statement):
                 continue
-            kept, other = (old, d) if _order(old) <= _order(d) else (d, old)
-            if not _absorbs(kept, other):
+            pairs = ((k, o) for k, o in ((old, d), (d, old)) if _order(k) <= _order(o) and _absorbs(k, o))
+            kept, other = next(pairs, (None, None))
+            if kept is None or other is None:
                 continue
             kept.raised_by = list(dict.fromkeys(kept.raised_by + other.raised_by))
             # A concrete repair is useful even if the stronger claim gave none or another one.

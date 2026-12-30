@@ -61,6 +61,7 @@ import threading
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from importlib import metadata as importlib_metadata
 from typing import Any, TypeVar
 
@@ -97,7 +98,7 @@ from pydantic_ai import (
     UserError,
     capture_run_messages,
 )
-from pydantic_ai.messages import ModelMessage, ModelResponse
+from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest, ModelResponse
 from pydantic_ai.models import Model, ModelRequestParameters
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.wrapper import WrapperModel
@@ -211,18 +212,28 @@ def _is_model_error(exc: BaseException) -> bool:
     return bool(getattr(exc, _MODEL_ERROR_FLAG, False))
 
 
+def _feedback_bytes(messages: Sequence[ModelMessage]) -> int:
+    """Size of what later requests add besides the model's own answers: tool results and corrections."""
+    added = [replace(m, instructions=None) for m in messages[1:] if isinstance(m, ModelRequest)]
+    return len(ModelMessagesTypeAdapter.dump_json(added)) if added else 0
+
+
 class _TaggedModel(WrapperModel):
     """Delegates to a cached model and records its :class:`ModelRef` after every successful request.
 
     A ``UserError`` raised by the model itself (preparing or making a request: unsupported setting,
     missing credentials...) is flagged so that :meth:`PydanticAIRuntime._map_error` reports it as
     :class:`ModelUnavailable`; ``UserError``s from the agent graph are call errors instead.
+    ``max_feedback_bytes``: see :class:`PydanticAIRuntime`.
     """
 
-    def __init__(self, wrapped: Model, ref: ModelRef, served: _ServedBy) -> None:
+    def __init__(
+        self, wrapped: Model, ref: ModelRef, served: _ServedBy, max_feedback_bytes: int | None = None
+    ) -> None:
         super().__init__(wrapped)
         self.orange_ref = ref
         self.orange_served = served
+        self.orange_max_feedback = max_feedback_bytes
 
     async def request(
         self,
@@ -230,6 +241,12 @@ class _TaggedModel(WrapperModel):
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
     ) -> ModelResponse:
+        limit = self.orange_max_feedback
+        if limit is not None and _feedback_bytes(messages) > limit:
+            raise RuntimeFailure(
+                f"tool results and corrections exceed {limit} bytes; the next request was not sent",
+                details={"reason": "feedback_limit"},
+            )
         try:
             response = await self.wrapped.request(messages, model_settings, model_request_parameters)
         except UserError as exc:
@@ -283,6 +300,9 @@ class PydanticAIRuntime:
         limiters: per-provider request limiters; default the process-wide registry
             (:func:`orange_runtime.limits.global_provider_limiters`), so every runtime of the process
             shares one quota per provider.
+        max_feedback_bytes: the most that tool results and corrections of invalid answers may add to a
+            call's later requests; a larger request is not sent and the call fails. For runs with a hard
+            cost cap, which have to know the size of every request beforehand. Default: no limit.
     """
 
     name = "pydantic-ai"
@@ -296,8 +316,10 @@ class PydanticAIRuntime:
         tool_retries: int = DEFAULT_TOOL_RETRIES,
         cache_size: int = 64,
         limiters: ProviderLimiterRegistry | None = None,
+        max_feedback_bytes: int | None = None,
     ) -> None:
         self.resolver = resolver
+        self.max_feedback_bytes = max_feedback_bytes
         self.models = ModelCache(model_factory or build_model, max_size=cache_size)
         self.limiters = limiters
         self.output_retries = output_retries
@@ -417,7 +439,7 @@ class PydanticAIRuntime:
             try:
                 provider = self.resolver.resolve(ref.provider)
                 # Inside the limiter: a call stopped while it waits for a slot has sent nothing.
-                tagged = _TaggedModel(self.models.get(ref, provider), ref, served)
+                tagged = _TaggedModel(self.models.get(ref, provider), ref, served, self.max_feedback_bytes)
                 base = rate_limited(tagged, provider, self.limiters)
             except ModelUnavailable as exc:
                 problems.append({"model": ref.ref, "code": exc.code, "message": redact(exc.message)})

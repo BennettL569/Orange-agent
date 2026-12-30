@@ -937,7 +937,8 @@ Verification depth:
 - `deep` uses up to three reviewer families and assesses **every** target with extra judge models.
 
 **Reading the reasoning check.** Reviewers list defects and counterexamples. A flaw is fatal only if
-fixing it would change the claim itself. Orange requires a proof and asks another model family to check
+fixing it would change the claim itself. Orange requires a proof (a counterexample, a derivation, or a
+sentence quoted word for word from a listed paper) and asks another model family to check
 it. If two families independently identify the same prior work with a matching quote, that can settle
 the objection without a separate call. Each pass adds at most two such calls at `quick` or `standard`
 depth and three at `deep`. A revision starts a fresh pass.
@@ -1063,9 +1064,11 @@ orange point restore P0009
   these points without editing them if the card says “Checked under the earlier rule”. That rule
   required every reviewer to answer yes. Those points keep their original verdict and label, including
   “Verified (reasoning)”, until you request a new check. Orange does not recheck them automatically.
-  If you change the problem, hypothesis, method or validation plan of a point verified by reasoning, it is
-  marked “Card changed, not checked again yet”: the last check says nothing about the new text. You can still
-  select it, but a writing package lists it with ⚠.
+  If you change the problem, hypothesis, method, claimed contribution, datasets or validation plan of a point
+  verified by reasoning, it is marked “Card changed, not checked again yet”: the last check says nothing about
+  the new text. It does not matter when you made the change, for example while the point was queued. You can
+  still select the point, but a writing package lists it with ⚠, also after you selected it. If you go back to
+  the text that was checked, the result counts again. A new title, motivation or risk does not affect it.
 - **Automatic revision.** At `standard` or `deep` depth (when `points.revise_after_review = true`,
   the default), if an agent-proposed point passes the hard gates (novelty not refuted, N ≥ 2, F ≥ 2, no
   ethics block) and has no valid recorded experiment evidence, a confirmed or unsettled fatal flaw
@@ -1082,7 +1085,8 @@ orange point restore P0009
   the initial pass. **The new verdict replaces the current one and can be lower.**
   It uses your earlier edits as the starting point. If you edit the card during review or revision,
   Orange skips the rewrite and records why. If an explicit revision fails or the explorer gives up,
-  the previous verdict and reasons stand. If you cancel after the card was rewritten but before it was
+  the previous verdict and reasons stand. They still belong to the text that was checked, so a card
+  you edited before keeps its mark. If you cancel after the card was rewritten but before it was
   checked, the new text stays and is marked “Card changed, not checked again yet”. You cannot select such a
   point until you verify it again. Resuming a verification job skips points it already finished,
   even if their verdict was inconclusive.

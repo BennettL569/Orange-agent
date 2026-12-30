@@ -845,6 +845,11 @@
           "title": "Rule",
           "type": "string"
         },
+        "card_digest": {
+          "default": "",
+          "title": "Card Digest",
+          "type": "string"
+        },
         "outcome": {
           "enum": [
             "passed",

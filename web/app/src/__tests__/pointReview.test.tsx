@@ -1,5 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import { packVerified } from '../components/domain';
+import { allowedActions, reviewNote } from '../lib/points';
 import { createMockBackend } from '../mocks/backend';
 import { renderApp, requestsTo, wsPath } from '../test/renderApp';
 
@@ -164,6 +166,30 @@ describe('reasoning check', () => {
     );
     expect(document.body.textContent).not.toMatch(/No fatal flaw found|Reasoning check done|none that is fatal/);
     expect(screen.queryAllByRole('button', { name: /^Select P0011/ })).toHaveLength(status === 'verified' ? 1 : 0);
+  });
+
+  it('knows from the check alone that it judged another text', () => {
+    // no stale flag: a changed claimed contribution sets none
+    const row = { status: 'verified', evidence_type: 'reasoning', pinned: false, flags: {}, check_outdated: true } as const;
+    expect(allowedActions(row)).toContain('verify');
+    expect(allowedActions({ ...row, check_outdated: false })).not.toContain('verify');
+    for (const status of ['verified', 'selected', 'in_progress', 'completed'] as const) {
+      expect(packVerified({ ...row, status })).toBe(false);
+      expect(packVerified({ ...row, status, check_outdated: false })).toBe(true);
+    }
+    // a verdict by experiment stands, whatever text the old reasoning check judged
+    const byExperiment = { ...row, evidence_type: 'experiment' } as const;
+    expect(allowedActions(byExperiment)).not.toContain('verify');
+    expect(packVerified(byExperiment)).toBe(true);
+    expect(reviewNote(byExperiment)).toBe('points.review.outdated');
+  });
+
+  it('puts no space between Chinese sentences', async () => {
+    const { backend } = revisedBackend();
+    backend.state.config.locale.ui_locale = 'zh-CN';
+    backend.state.workspaces[0]!.ui_locale = 'zh-CN';
+    renderApp(wsPath('/points/P0011'), { backend, locale: 'zh-CN' });
+    expect((await screen.findByTestId('review-note')).textContent).toBe('这份检查针对的是改动前的卡片。请重新验证。');
   });
 
   it('says that a waiting point shows its last finished check', async () => {

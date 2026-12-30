@@ -10,7 +10,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import functools
 import hashlib
+import inspect
 import json
 import logging
 import math
@@ -31,7 +33,7 @@ from typing import Any
 
 import filelock
 from orange_core.errors import BudgetExceeded, OrangeError, PriceUnknown
-from orange_core.runtime_api import AgentCall, AgentResult, AgentRuntime, ModelRef, Usage
+from orange_core.runtime_api import AgentCall, AgentResult, AgentRuntime, ModelRef, ToolSpec, Usage
 from pydantic import ValidationError
 
 from orange_evals.datasets import DatasetError, ReviewRuleItem, load_set
@@ -39,6 +41,10 @@ from orange_evals.datasets import DatasetError, ReviewRuleItem, load_set
 RULE = "defects-1"
 REVIEWER_OUTPUT_GUESS = 2500
 CHECK_OUTPUT_GUESS = 900
+#: What tool results and corrections of an invalid answer may add to the second request of a call; the
+#: runtime does not send a larger one. Skills a model loads are cut before that, to leave room for the rest.
+FEEDBACK_BYTES = 32_000
+TOOL_TEXT_BYTES = 24_000
 
 _LEDGER_LOCK_GUARD = threading.Lock()
 _LEDGER_THREAD_LOCKS: dict[Path, threading.Lock] = {}
@@ -225,12 +231,33 @@ def input_bound(call: AgentCall[Any]) -> int:
     return size // 2 + 1000
 
 
+def _limited_tools(tools: Sequence[ToolSpec]) -> list[ToolSpec]:
+    """``tools`` whose results share :data:`TOOL_TEXT_BYTES`: a reviewer may read the skills offered to it
+    as in the product, but only that much of them."""
+    left = TOOL_TEXT_BYTES
+
+    def limited(func: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(func)
+        async def call(*args: Any, **kwargs: Any) -> str:
+            nonlocal left
+            value = func(*args, **kwargs)
+            text = str(await value if inspect.isawaitable(value) else value)
+            data = text.encode()
+            kept, left = data[:left], left - min(left, len(data))
+            return text if len(kept) == len(data) else kept.decode(errors="ignore") + "\n[… cut]"
+
+        return call
+
+    return [tool.model_copy(update={"func": limited(tool.func)}) for tool in tools]
+
+
 def _worst_usage(call: AgentCall[Any], max_output_tokens: int) -> Usage:
     bound = input_bound(call)
-    # Request 1: bound input + full output. Request 2 adds request 1's output to its input.
+    # Request 1: bound input + full output. Request 2 adds to its input request 1's output and the answer to
+    # it: tool results or the corrections of an invalid answer, which the runtime limits.
     return Usage(
         requests=2,
-        input_tokens=2 * bound + max_output_tokens,
+        input_tokens=2 * bound + max_output_tokens + FEEDBACK_BYTES // 2,
         output_tokens=2 * max_output_tokens,
     )
 
@@ -551,6 +578,7 @@ class CappedRuntime:
                 bounded = call.model_copy(
                     update={
                         "fallback_models": [],
+                        "tools": _limited_tools(call.tools),
                         "max_requests": 2,
                         "max_output_tokens": self.max_output_tokens,
                     }
@@ -1231,7 +1259,7 @@ async def _prepare(
         env.secrets = None
     else:
         try:
-            env = make_env("real", sdk_retries=False)
+            env = make_env("real", sdk_retries=False, max_feedback_bytes=FEEDBACK_BYTES)
         except RuntimeUnavailable:
             raise RetestUsage("no model runtime is configured; configure providers and routing or use --demo") from None
         except (OrangeError, OSError, ValidationError, ValueError) as exc:
