@@ -582,3 +582,245 @@ def test_get_missing_open_workspace_returns_404_and_moved_busy_refuses_reopen(
     copy_root = tmp_path / "g7-copy"
     shutil.copytree(new_root, copy_root)
     err(api.post("/api/workspaces", {"path": str(copy_root), "init": False}), 409, "workspace.duplicate_id")
+
+
+def _snapshot_tree(root: Path, *, ignore_cache: bool = False) -> dict[str, bytes]:
+    snap: dict[str, bytes] = {}
+    for p in sorted(root.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(root)
+        if ignore_cache and rel.parts and rel.parts[0] == ".orange-cache":
+            continue
+        if p.name in ("state.db-shm", "state.db-wal"):
+            continue
+        snap[rel.as_posix()] = p.read_bytes()
+    return snap
+
+
+def test_replaced_folder_serves_new_workspace_and_isolates_old_one(
+    api: Any, state: Any, tmp_path: Path, err: Any
+) -> None:
+    """Finding B: swapping another project B into open project A's path must isolate A (404 missing,
+    no writes into B), open B as itself at A's path, allow reopening A at A-old, and allow removing
+    A's entry without touching B."""
+    import json
+    import shutil
+
+    from orange_core.workspace import init_workspace
+
+    created_a = api.post("/api/workspaces", {"path": str(tmp_path / "proj-a"), "init": True, "name": "Alpha"})
+    assert created_a.status_code == 201
+    a_id = created_a.json()["id"]
+    a_path = Path(created_a.json()["path"])
+
+    ws_b = init_workspace(tmp_path / "proj-b", name="Beta", git=False)
+    b_id = ws_b.id
+    b_orig = ws_b.root
+    ws_b.close()
+    # remove B's lock file so any accidental lock touch by A is caught in the file snapshot
+    (b_orig / ".orange" / "events" / ".lock").unlink(missing_ok=True)
+
+    a_old = (tmp_path / "proj-a-old").resolve()
+    shutil.move(a_path, a_old)
+    shutil.move(b_orig, a_path)
+
+    b_snap_before = _snapshot_tree(a_path)
+    a_old_snap_before = _snapshot_tree(a_old)
+
+    # (a) Every request for A answers 404 workspace.not_found with missing=True and writes nothing into B
+    for resp in (
+        api.get(f"/api/workspaces/{a_id}"),
+        api.get(f"/api/workspaces/{a_id}/points"),
+        api.post(f"/api/workspaces/{a_id}/points", {"idea": "Must not land in B"}),
+        api.patch(f"/api/workspaces/{a_id}/config", {"explore": {"top_k": 5}}),
+    ):
+        e = err(resp, 404, "workspace.not_found")
+        assert e["details"]["missing"] is True
+    assert _snapshot_tree(a_path) == b_snap_before
+
+    # (b) GET /workspaces shows A missing (and B missing until opened at A's path)
+    listed = {w["id"]: w for w in api.get("/api/workspaces").json()["items"]}
+    assert listed[a_id]["missing"] is True
+    assert listed[b_id]["missing"] is True
+
+    # (c) POST /workspaces {path: a_path} returns B's id and writes go to B's log, A-old unchanged
+    opened_b = api.post("/api/workspaces", {"path": str(a_path), "init": False})
+    assert opened_b.status_code == 200, opened_b.text
+    assert opened_b.json()["id"] == b_id
+
+    listed_after = {w["id"]: w for w in api.get("/api/workspaces").json()["items"]}
+    assert listed_after[a_id]["missing"] is True
+    assert listed_after[b_id]["missing"] is False
+    assert Path(listed_after[b_id]["path"]) == a_path
+
+    added = api.post(f"/api/workspaces/{b_id}/points", {"idea": "Belongs to Beta"})
+    assert added.status_code == 201, added.text
+    b_events = [
+        json.loads(line)
+        for p in sorted((a_path / ".orange" / "events").glob("*.jsonl"))
+        for line in p.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert b_events[0]["data"]["workspace_id"] == b_id
+    assert any(ev["type"] == "point.created" and ev["data"]["point"]["title"] for ev in b_events)
+    assert _snapshot_tree(a_old) == a_old_snap_before
+
+    # (e) Removing A's entry (while A's stale OpenWorkspace is still open at a_path) writes nothing into B
+    b_snap_before_delete = _snapshot_tree(a_path)
+    deleted_a = api.delete(f"/api/workspaces/{a_id}")
+    assert deleted_a.status_code == 200, deleted_a.text
+    assert deleted_a.json()["missing"] is True
+    assert _snapshot_tree(a_path) == b_snap_before_delete
+    assert a_id not in {w["id"] for w in api.get("/api/workspaces").json()["items"]}
+
+    # (d) A can be reopened at A-old
+    reopened_a = api.post("/api/workspaces", {"path": str(a_old), "init": False})
+    assert reopened_a.status_code == 200, reopened_a.text
+    assert reopened_a.json()["id"] == a_id
+    assert Path(reopened_a.json()["path"]) == a_old
+    assert api.get(f"/api/workspaces/{a_id}").status_code == 200
+
+
+def test_swapped_folders_when_both_workspaces_are_open(
+    api: Any, state: Any, tmp_path: Path, err: Any
+) -> None:
+    """Finding B: when BOTH A and B are open in the server and their folders are swapped,
+    both show missing, requests for either fail with 404 missing, and reopening each path
+    replaces the stale objects and binds each workspace to its new path."""
+    import shutil
+
+    res_a = api.post("/api/workspaces", {"path": str(tmp_path / "both-a"), "init": True, "name": "Alpha"})
+    res_b = api.post("/api/workspaces", {"path": str(tmp_path / "both-b"), "init": True, "name": "Beta"})
+    assert res_a.status_code == 201 and res_b.status_code == 201
+    a_id, a_path = res_a.json()["id"], Path(res_a.json()["path"])
+    b_id, b_path = res_b.json()["id"], Path(res_b.json()["path"])
+    old_ow_a = state.workspaces.get(a_id)
+    old_ow_b = state.workspaces.get(b_id)
+
+    tmp_swap = tmp_path / "both-swap-tmp"
+    shutil.move(a_path, tmp_swap)
+    shutil.move(b_path, a_path)
+    shutil.move(tmp_swap, b_path)
+
+    listed = {w["id"]: w for w in api.get("/api/workspaces").json()["items"]}
+    assert listed[a_id]["missing"] is True
+    assert listed[b_id]["missing"] is True
+
+    for wid in (a_id, b_id):
+        e = err(api.get(f"/api/workspaces/{wid}"), 404, "workspace.not_found")
+        assert e["details"]["missing"] is True
+
+    # Reopen a_path -> opens B there (dropping stale old_ow_b)
+    open_at_a = api.post("/api/workspaces", {"path": str(a_path), "init": False})
+    assert open_at_a.status_code == 200, open_at_a.text
+    assert open_at_a.json()["id"] == b_id
+    assert old_ow_b.workspace.closed
+
+    # Reopen b_path -> opens A there (dropping stale old_ow_a)
+    open_at_b = api.post("/api/workspaces", {"path": str(b_path), "init": False})
+    assert open_at_b.status_code == 200, open_at_b.text
+    assert open_at_b.json()["id"] == a_id
+    assert old_ow_a.workspace.closed
+
+    # Writes land in the right folders
+    assert api.post(f"/api/workspaces/{b_id}/points", {"idea": "Now at a_path"}).status_code == 201
+    assert api.post(f"/api/workspaces/{a_id}/points", {"idea": "Now at b_path"}).status_code == 201
+    assert state.workspaces.get(b_id).root == a_path
+    assert state.workspaces.get(a_id).root == b_path
+    assert len(api.get(f"/api/workspaces/{b_id}/points").json()["items"]) == 1
+    assert len(api.get(f"/api/workspaces/{a_id}/points").json()["items"]) == 1
+
+
+def test_delete_open_workspace_does_not_write_views_for_external_events(
+    api: Any, state: Any, tmp_path: Path, err: Any
+) -> None:
+    """Finding D: removing an open workspace whose log received events from another process must not
+    write generated point view files (or snapshots) into its folder; a refused removal keeps views."""
+    from orange_core.events import Actor
+    from orange_core.points import PointService
+    from orange_core.workspace import open_workspace
+
+    created = api.post("/api/workspaces", {"path": str(tmp_path / "ext-views"), "init": True, "name": "Views"})
+    assert created.status_code == 201
+    wid = created.json()["id"]
+    ow = state.workspaces.get(wid)
+
+    # Another process adds a point without writing point views
+    other = open_workspace(ow.root, register=False)
+    try:
+        PointService(other).add_user_point("Added by another process", actor=Actor.user("cli"))
+    finally:
+        other.close()
+
+    # Confirm no point view files exist yet, then DELETE: no file outside .orange-cache changes
+    assert list((ow.root / "points").rglob("*.md")) == []
+    before_delete = _snapshot_tree(ow.root, ignore_cache=True)
+
+    removed = api.delete(f"/api/workspaces/{wid}")
+    assert removed.status_code == 200, removed.text
+    after_delete = _snapshot_tree(ow.root, ignore_cache=True)
+    assert after_delete == before_delete
+    assert list((ow.root / "points").rglob("*.md")) == []
+
+    # A refused removal (active job) must keep the view/snapshot subscriptions intact
+    created2 = api.post("/api/workspaces", {"path": str(tmp_path / "keep-views"), "init": True, "name": "KeepViews"})
+    assert created2.status_code == 201
+    wid2 = created2.json()["id"]
+    ow2 = state.workspaces.get(wid2)
+    ow2.jobs.add(JobState.RUNNING)
+    err(api.delete(f"/api/workspaces/{wid2}"), 409, "workspace.remove_jobs_active")
+    assert ow2._unsubscribe_views is not None
+    assert ow2._unsubscribe_snapshots is not None
+    ow2.jobs.jobs.clear()
+    assert api.post(f"/api/workspaces/{wid2}/points", {"idea": "Still writes views"}).status_code == 201
+    assert list((ow2.root / "points").rglob("point.md")) != []
+
+
+def test_unreadable_workspace_folder_list_and_delete(
+    api: Any, state: Any, tmp_path: Path, err: Any
+) -> None:
+    """Finding G: chmod 000 on a registered folder must not break GET /workspaces or DELETE (closed or open)."""
+    import os
+
+    import pytest
+    from orange_core.workspace import init_workspace
+
+    if os.geteuid() == 0:
+        pytest.skip("root ignores chmod 000")
+
+    ws_closed = init_workspace(tmp_path / "perm-closed", name="PermClosed", git=False)
+    closed_id, closed_root = ws_closed.id, ws_closed.root
+    ws_closed.close()
+
+    res_open = api.post("/api/workspaces", {"path": str(tmp_path / "perm-open"), "init": True, "name": "PermOpen"})
+    assert res_open.status_code == 201
+    open_id, open_root = res_open.json()["id"], Path(res_open.json()["path"])
+
+    res_ok = api.post("/api/workspaces", {"path": str(tmp_path / "perm-ok"), "init": True, "name": "PermOk"})
+    assert res_ok.status_code == 201
+    ok_id = res_ok.json()["id"]
+
+    os.chmod(closed_root, 0)
+    os.chmod(open_root, 0)
+    try:
+        listed_resp = api.get("/api/workspaces")
+        assert listed_resp.status_code == 200, listed_resp.text
+        listed = {w["id"]: w for w in listed_resp.json()["items"]}
+        assert listed[closed_id]["missing"] is True and listed[closed_id]["open"] is False
+        assert listed[open_id]["missing"] is True and listed[open_id]["open"] is True
+        assert listed[ok_id]["missing"] is False and listed[ok_id]["open"] is True
+
+        e = err(api.get(f"/api/workspaces/{open_id}"), 404, "workspace.not_found")
+        assert e["details"]["missing"] is True
+
+        del_closed = api.delete(f"/api/workspaces/{closed_id}")
+        assert del_closed.status_code == 200, del_closed.text
+        assert del_closed.json()["missing"] is True
+
+        del_open = api.delete(f"/api/workspaces/{open_id}")
+        assert del_open.status_code == 200, del_open.text
+        assert del_open.json()["missing"] is True
+    finally:
+        os.chmod(closed_root, 0o755)
+        os.chmod(open_root, 0o755)

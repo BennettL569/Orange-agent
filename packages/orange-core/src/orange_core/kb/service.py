@@ -490,7 +490,7 @@ class KnowledgeBase:
         rolled back or deleted meanwhile (every layer stops — the knowledge base of the reopened
         workspace refreshes them again)."""
         ws = self.workspace
-        if ws is not None and (ws.closed or not ws.paths.orange_toml.is_file()):
+        if ws is not None and (ws.closed or not ws.folder_present()):
             from orange_core.workspace import WorkspaceClosed
 
             raise WorkspaceClosed(
@@ -1103,7 +1103,7 @@ class KnowledgeBase:
         loop = asyncio.get_running_loop()
         deadline = None if wait_s is None else loop.time() + max(0.0, wait_s)
         if self.workspace is not None and (
-            self.workspace.closed or not self.workspace.paths.orange_toml.is_file()
+            self.workspace.closed or not self.workspace.folder_present()
         ):
             return None  # the reopened workspace's knowledge base refreshes it
         try:
@@ -1151,7 +1151,7 @@ class KnowledgeBase:
         """Start this instance's due retry of missing vectors, if any, without waiting for it."""
         if self.refreshing or (
             self.workspace is not None
-            and (self.workspace.closed or not self.workspace.paths.orange_toml.is_file())
+            and (self.workspace.closed or not self.workspace.folder_present())
         ):
             return
         now = time.time()
@@ -1321,7 +1321,7 @@ class KnowledgeBase:
             raise KbNoWorkspace("kb.lock.json belongs to a workspace")
         if self.workspace.read_only:
             raise ReadOnlyWorkspace("this workspace is read-only (written by a newer Orange)")
-        if not self.workspace.paths.orange_toml.is_file():
+        if not self.workspace.folder_present():
             return False
         return write_kb_lock(self.workspace.paths.kb_lock, self.lock(problems))
 
@@ -1342,7 +1342,7 @@ class KnowledgeBase:
 
     def _commit(self, event: NewEvent) -> None:
         ws = self.workspace
-        if ws is None or ws.read_only or not ws.paths.orange_toml.is_file():
+        if ws is None or ws.read_only or not ws.folder_present():
             return
         ws.commit(event)
 

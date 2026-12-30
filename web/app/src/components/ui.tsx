@@ -90,6 +90,11 @@ export function isStaleConflict(error: unknown): error is ApiError {
   return isApiError(error) && error.isConflict;
 }
 
+/** True for a passing / transient failure (no response status 0, or HTTP 5xx) where previously loaded data may stay on screen. */
+export function isPassingError(error: unknown): boolean {
+  return isApiError(error) && (error.status === 0 || error.status >= 500);
+}
+
 /** Error codes whose `details.reason` is a stable code, worded by `<prefix>.<reason>`. */
 const REASON_TEXTS: Readonly<Record<string, string>> = {
   'point.invalid_transition': 'points.transition_error',
@@ -140,6 +145,37 @@ export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () =>
       <p>{text}</p>
       {onRetry && (
         <button type="button" className="btn btn-sm mt-2" onClick={onRetry}>
+          {t('web.common.retry')}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Warning notice shown over previously loaded data after a passing background refresh failure. */
+export function NotCurrentNotice({
+  error,
+  onRetry,
+  className = '',
+}: {
+  error: unknown;
+  onRetry?: () => void;
+  className?: string;
+}) {
+  const { t } = useT();
+  const text = useErrorText()(error);
+  return (
+    <div
+      role="status"
+      data-testid="not-current-notice"
+      className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs ${TONE_CLASSES.warning}${className ? ` ${className}` : ''}`}
+    >
+      <div className="min-w-0">
+        <p className="font-medium">{t('web.common.not_current')}</p>
+        <p>{text}</p>
+      </div>
+      {onRetry && (
+        <button type="button" className="btn btn-sm shrink-0" onClick={onRetry}>
           {t('web.common.retry')}
         </button>
       )}

@@ -389,7 +389,7 @@ def _make_context(host: JobHost, ows: Any, job_id: str, wf_id: str) -> DbosJobCo
 def try_open_workspace(host: JobHost, ws_id: str, ws_path: str) -> Any | None:
     """The ``OpenWorkspace`` for ``ws_id`` or ``None`` if its folder is unreachable (or now holds
     another workspace). The registry path wins over the recorded one (moved project folders)."""
-    from orange_core.workspace import list_registered_workspaces
+    from orange_core.workspace import folder_holds_workspace, list_registered_workspaces
 
     candidates: list[str] = []
     try:
@@ -403,7 +403,7 @@ def try_open_workspace(host: JobHost, ws_id: str, ws_path: str) -> Any | None:
     manager = host.state.workspaces
     for path in candidates:
         try:
-            if not (Path(path) / "orange.toml").is_file():
+            if not folder_holds_workspace(path, ws_id):
                 continue
             ows = manager.open_or_init(Path(path), init=False, for_job=True)
         except (OrangeError, OSError) as exc:

@@ -8,7 +8,7 @@ import {
   type CachedProviderModel,
 } from '../../api/hooks';
 import { useToast } from '../../components/Toasts';
-import { Badge, Dialog, ErrorState, Field, Loading, useErrorText } from '../../components/ui';
+import { Badge, Dialog, ErrorState, Field, Loading, NotCurrentNotice, isPassingError, useErrorText } from '../../components/ui';
 import { useT, type Translator } from '../../i18n/useT';
 import { formatMultiplierValue, isChatModel, testErrorValues } from './providerUtils';
 
@@ -165,6 +165,7 @@ export function ProviderModelsPanel({ provider }: { provider: ProviderInfo }) {
 
   const fetchedAt = modelsQuery.data?.fetched_at ?? null;
   const stale = modelsQuery.data?.stale ?? false;
+  const modelsStale = modelsQuery.isError && Boolean(modelsQuery.data) && isPassingError(modelsQuery.error);
 
   return (
     <div
@@ -207,9 +208,11 @@ export function ProviderModelsPanel({ provider }: { provider: ProviderInfo }) {
         </p>
       )}
 
+      {modelsStale && <NotCurrentNotice error={modelsQuery.error} onRetry={() => void modelsQuery.refetch()} className="mb-2" />}
+
       {modelsQuery.isPending ? (
         <Loading />
-      ) : modelsQuery.isError && !modelsQuery.data ? (
+      ) : modelsQuery.isError && !modelsStale ? (
         <ErrorState error={modelsQuery.error} onRetry={() => void modelsQuery.refetch()} />
       ) : combined.length === 0 ? (
         <p className="muted py-2 text-xs">{t('web.settings.providers.models_empty')}</p>

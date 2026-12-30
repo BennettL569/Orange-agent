@@ -1042,4 +1042,129 @@ describe('third-party relays in Settings → Model providers', () => {
     const stillDialog = screen.getByRole('dialog', { name: 'Price for custom-foo-1' });
     expect((within(stillDialog).getByLabelText('Input price (per 1M tokens)') as HTMLInputElement).value).toBe('12.34');
   });
+
+  it('ProviderSettings keeps old list with notice on 500 and replaces it with ErrorState on 4xx (A/E)', async () => {
+    const backend = createMockBackend();
+    backend.state.providers.push({
+      id: 'alpha',
+      label: 'Alpha Relay',
+      kind: 'openai-compatible',
+      base_url: 'https://alpha.example.com/v1',
+      configured: true,
+      key_present: true,
+      enabled: true,
+      region: null,
+      preset: null,
+      custom: true,
+      price_multiplier: null,
+      model_prices: {},
+      locality: 'remote',
+      local: false,
+    });
+
+    let mode: 'ok' | '500' | '403' = 'ok';
+    const origFetch = backend.fetch;
+    backend.fetch = async (input, init) => {
+      const method = (init.method ?? 'GET').toUpperCase();
+      if (method === 'GET' && /\/api\/providers(?:\?|$)/.test(input)) {
+        if (mode === '500') {
+          return new Response(JSON.stringify({ error: { code: 'internal', message: 'server error' } }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (mode === '403') {
+          return new Response(JSON.stringify({ error: { code: 'permission_denied', message: 'forbidden' } }), {
+            status: 403,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+      }
+      return origFetch(input, init);
+    };
+
+    renderApp(wsPath('/settings'), { backend });
+    const section = await screen.findByRole('region', { name: 'Model providers' });
+    await within(section).findByTestId('provider-alpha');
+
+    // 500 -> old list stays + notice with retry
+    mode = '500';
+    window.dispatchEvent(new Event('focus'));
+    const notice = await within(section).findByRole('status');
+    expect(within(section).getByTestId('provider-alpha')).toBeTruthy();
+    expect(within(notice).getByRole('button', { name: 'Try again' })).toBeTruthy();
+
+    // 403 -> old list replaced by ErrorState
+    mode = '403';
+    window.dispatchEvent(new Event('focus'));
+    await within(section).findByRole('alert');
+    expect(within(section).queryByTestId('provider-alpha')).toBeNull();
+  });
+
+  it('ProviderModelsPanel keeps old list with notice on 500 and replaces it with ErrorState on 4xx (A/E)', async () => {
+    const backend = createMockBackend();
+    backend.state.providers.push({
+      id: 'alpha',
+      label: 'Alpha Relay',
+      kind: 'openai-compatible',
+      base_url: 'https://alpha.example.com/v1',
+      configured: true,
+      key_present: true,
+      enabled: true,
+      region: null,
+      preset: null,
+      custom: true,
+      price_multiplier: null,
+      model_prices: { 'custom-foo-1': { input: 1, output: 2, currency: 'USD' } },
+      locality: 'remote',
+      local: false,
+    });
+    backend.state.providerModels.alpha = {
+      base_url: 'https://alpha.example.com/v1',
+      fetched_at: '2026-12-27T18:00:00Z',
+      ids: ['custom-foo-1'],
+    };
+
+    let mode: 'ok' | '500' | '404' = 'ok';
+    const origFetch = backend.fetch;
+    backend.fetch = async (input, init) => {
+      const method = (init.method ?? 'GET').toUpperCase();
+      if (method === 'GET' && /\/api\/providers\/alpha\/models(?:\?|$)/.test(input)) {
+        if (mode === '500') {
+          return new Response(JSON.stringify({ error: { code: 'internal', message: 'server error' } }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (mode === '404') {
+          return new Response(
+            JSON.stringify({
+              error: { code: 'models.provider_not_found', message: 'missing provider', details: { provider: 'alpha' } },
+            }),
+            { status: 404, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+      }
+      return origFetch(input, init);
+    };
+
+    const { user } = renderApp(wsPath('/settings'), { backend });
+    const card = await screen.findByTestId('provider-alpha');
+    await user.click(within(card).getByRole('button', { name: 'Models and prices for Alpha Relay' }));
+    const panel = await within(card).findByTestId('provider-models-alpha');
+    await within(panel).findByTestId('provider-model-custom-foo-1');
+
+    // 500 -> old models stay + notice with retry
+    mode = '500';
+    window.dispatchEvent(new Event('focus'));
+    const notice = await within(panel).findByRole('status');
+    expect(within(panel).getByTestId('provider-model-custom-foo-1')).toBeTruthy();
+    expect(within(notice).getByRole('button', { name: 'Try again' })).toBeTruthy();
+
+    // 404 -> old models replaced by ErrorState
+    mode = '404';
+    window.dispatchEvent(new Event('focus'));
+    await within(panel).findByRole('alert');
+    expect(within(panel).queryByTestId('provider-model-custom-foo-1')).toBeNull();
+  });
 });

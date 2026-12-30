@@ -635,7 +635,7 @@ async def _sync_skills_lock(ow: OpenWorkspace, kb: KnowledgeBase, *, locked: boo
 async def watch_once(ow: OpenWorkspace, state: AppState, *, wait: bool = False) -> None:
     """One round for one workspace: probe a pending vector size, refresh changed layers, sweep idle
     session attachments. Never raises (logged)."""
-    if not ow.workspace.paths.orange_toml.is_file():
+    if not ow.workspace.folder_present():
         return
     try:
         entry = await asyncio.to_thread(_entry, ow, state)

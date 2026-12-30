@@ -601,3 +601,33 @@ def test_chat_attachments(api: Any, ws_id: str, ow: Any, tmp_path: Path, err: An
     assert api.delete(base).status_code == 204
     assert api.get(base).json()["items"] == []
     assert not (ow.workspace.paths.sessions / "kb" / "thread-1").exists()
+
+
+def test_watch_once_skips_replaced_workspace_folder(ow: Any, state: Any, tmp_path: Path) -> None:
+    """Finding B: watch_once must skip an open workspace whose folder now holds another project."""
+    import shutil
+
+    from orange_core.workspace import init_workspace
+
+    other = init_workspace(tmp_path / "kb-replacement", name="Other", git=False, register=False)
+    other_root = other.root
+    other.close()
+    (other_root / "knowledge" / "beta.md").write_text("# Beta\n\nFinite volumes.\n", encoding="utf-8")
+
+    root = ow.workspace.root
+    shutil.move(root, tmp_path / "kb-alpha-old")
+    shutil.move(other_root, root)
+    before = {
+        str(p.relative_to(root)): p.read_bytes()
+        for p in root.rglob("*")
+        if p.is_file()
+    }
+
+    asyncio.run(knowledge.watch_once(ow, state, wait=True))
+
+    after = {
+        str(p.relative_to(root)): p.read_bytes()
+        for p in root.rglob("*")
+        if p.is_file()
+    }
+    assert after == before

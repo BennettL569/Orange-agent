@@ -230,22 +230,39 @@ decision `"abandon"` for every live execution and every undecided orphan of the 
 DBOS workflows and stops their tasks, signals waiting orphan gates, discards the workspace from
 `host.reconciled`, and returns their IDs in `cancelled_jobs` (writing nothing into the missing path; if
 ending a job fails, removal is refused and the entry stays). An open workspace is closed under its write
-transaction when writable and present on disk (read-only workspaces and deleted folders skip the
-transaction and `Workspace.close` uses `_read_lock` when `.orange/events/` is gone so `EventStore.locked()`
-never recreates the deleted folder), `on_close` callbacks and `stop_indexing` run (reopening on a half-way
+transaction when writable and present on disk (unsubscribing point views and git auto-snapshots via
+`OpenWorkspace.stop_views` inside that transaction after job checks pass and before `Workspace.close`, so
+catching up on external events writes no view or snapshot files; read-only workspaces and missing folders
+skip the transaction and `Workspace.close` uses `_read_lock` when `not self.folder_present()` or
+`.orange/events/` is gone so `EventStore.locked()` never touches a deleted, unreadable or replaced folder),
+`on_close` callbacks and `stop_indexing` run (reopening on a half-way
 failure such as `workspace.kb_busy` without unregistering), and `unregister_workspace` runs last.
 `WorkspaceManager.get` re-checks the registry under the key lock so a concurrent open cannot put a removed
-project back on the list, `try_open_workspace` passes `for_job=True` to `open_or_init` so a workflow's gate
+project back on the list, `try_open_workspace` passes `for_job=True` to `open_or_init` (and skips paths
+where `not folder_holds_workspace(path, ws_id)`) so a workflow's gate
 refuses any id in `_removed` (checked under `self._lock` together with `register_workspace`; a user open
-with `for_job=False` clears `_removed`), and `reconcile_jobs` skips workspaces that are not in
+with `for_job=False` clears `_removed`) and never opens another project sitting at an old path, and
+`reconcile_jobs` skips workspaces that are not in
 `workspaces.json` so a server restart never re-registers a removed project (its jobs and any abandon
-entries are reconciled lazily if the folder is opened again). `WorkspaceManager.get` also checks that an
-already-open workspace's `orange.toml` still exists, raising 404 `workspace.not_found` (`missing: true`) if
-its folder was moved or deleted so a CLI `ws_call` in the new folder reopens it there instead of writing
-into a recreated old path: `WorkspaceManager._register` closes the stale object (`_drop_moved`: `on_close`,
+entries are reconciled lazily if the folder is opened again). Presence checks everywhere use
+`folder_holds_workspace(root, id)` (cached by `orange.toml`'s `(st_dev, st_ino, st_size, st_mtime_ns,
+st_ctime_ns)` signature — one `stat` when unchanged; exposed as `Workspace.folder_present()` and
+`RegisteredWorkspace.exists`): a folder counts as **present** only when `orange.toml` is a regular file
+that does not name a different `project.workspace_id` (an unparseable file or one without an id still
+counts as the same project so hand edits do not make an open project "missing"). A deleted folder, an
+unreadable folder (any `OSError` from `stat`, e.g. `chmod 000`, which returns `False` instead of raising
+`PermissionError`), or a folder now holding another project all count as **missing**: `Workspace.transaction`
+refuses a replaced folder with `workspace.not_found` (`missing: true`) before taking the event-log lock,
+`Workspace.refresh`, KB indexing, `watch_once` and SSE `_read_since` skip non-present folders without
+locking or writing, and `_find_open_by_root` skips open objects whose folder no longer holds their id so
+the project now at that path opens as itself. `WorkspaceManager.get` checks `folder_holds_workspace` on
+already-open workspaces, raising 404 `workspace.not_found` (`missing: true`) if the folder was moved,
+deleted, unreadable or replaced so a CLI `ws_call` in the new folder reopens it there instead of writing
+into a recreated or replaced old path: `WorkspaceManager._register` closes the stale object (`_drop_moved`: `on_close`,
 `close`, `stop_indexing`, writing nothing to the old path) and opens the new folder when no chat or job
-uses it; if a chat or job is still active on the vanished old root it refuses with 409
-`workspace.moved_busy` (a real copy whose old folder still exists keeps 409 `workspace.duplicate_id`). On
+uses it; if a chat or job is still active on the vanished or replaced old root it refuses with 409
+`workspace.moved_busy` (a real copy whose old folder still holds the same id keeps 409
+`workspace.duplicate_id`). On
 the web, `WorkspaceLive`'s `onFatalClose` refetches the summary so another tab open on the removed project
 receives 404 `workspace.not_found` and `WorkspaceLayout` replaces the page content with a removed /
 missing-folder panel instead of showing stale data.

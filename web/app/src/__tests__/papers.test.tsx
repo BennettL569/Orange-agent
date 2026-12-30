@@ -1160,4 +1160,164 @@ describe('paper pages: fresh data on navigation and window focus', () => {
     await waitFor(() => expect(failedHits).toBeGreaterThanOrEqual(1));
     expect(screen.getByTestId('paper-row-W0001')).toBeTruthy();
   });
+
+  it('replaces passed checklist rows on 422 and toml_error, keeps rows with notice on 500 (A)', async () => {
+    const backend = createMockBackend();
+    const paper = backend.state.papers[0]!;
+    paper.gates = [];
+    if (!paper.detail.actions.includes('mark_submittable')) {
+      paper.detail.actions = [...paper.detail.actions, 'mark_submittable'];
+    }
+
+    let gatesMode: 'ok' | '422' | '500' = 'ok';
+    const origFetch = backend.fetch;
+    backend.fetch = async (input, init) => {
+      const method = (init.method ?? 'GET').toUpperCase();
+      if (method === 'GET' && /\/papers\/W0001\/gates(?:\?|$)/.test(input)) {
+        if (gatesMode === '422') {
+          return new Response(
+            JSON.stringify({
+              error: { code: 'papers.config_invalid', message: 'paper.toml invalid', details: { path: 'paper.toml' } },
+            }),
+            { status: 422, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (gatesMode === '500') {
+          return new Response(
+            JSON.stringify({ error: { code: 'internal', message: 'server error' } }),
+            { status: 500, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+      }
+      return origFetch(input, init);
+    };
+
+    renderApp(wsPath('/papers/W0001'), { backend });
+    const section = await screen.findByRole('region', { name: 'Ready to submit?' });
+    await waitFor(() => expect(within(section).getByTestId('gate-authors').dataset.ok).toBe('true'));
+    const markBtn = within(section).getByRole('button', { name: 'Mark ready to submit' }) as HTMLButtonElement;
+    expect(markBtn.disabled).toBe(false);
+
+    // 1) Gates request answers 422 -> no passed rows, ErrorState shown, button disabled
+    gatesMode = '422';
+    window.dispatchEvent(new Event('focus'));
+    await within(section).findByRole('alert');
+    expect(within(section).queryByTestId('gate-authors')).toBeNull();
+    expect(markBtn.disabled).toBe(true);
+
+    // Recover to all-passed
+    gatesMode = 'ok';
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => expect(within(section).getByTestId('gate-authors').dataset.ok).toBe('true'));
+    expect(markBtn.disabled).toBe(false);
+
+    // 2) paper.toml_error appears on reload -> "not checked" text, no cached passed rows, button disabled
+    paper.detail.toml_error = { code: 'papers.config_invalid', message: 'bad toml', details: { path: 'paper.toml' } };
+    window.dispatchEvent(new Event('focus'));
+    await within(section).findByTestId('gates-unavailable');
+    expect(within(section).queryByTestId('gate-authors')).toBeNull();
+    expect(markBtn.disabled).toBe(true);
+
+    // Recover paper.toml_error -> all-passed again
+    paper.detail.toml_error = undefined;
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => expect(within(section).getByTestId('gate-authors').dataset.ok).toBe('true'));
+
+    // 3) Passing 500 error -> rows stay visible with a warning status notice and retry button
+    gatesMode = '500';
+    window.dispatchEvent(new Event('focus'));
+    const notice = await within(section).findByTestId('not-current-notice');
+    expect(notice.getAttribute('role')).toBe('status');
+    expect(within(section).getByTestId('gate-authors').dataset.ok).toBe('true');
+    expect(within(notice).getByRole('button', { name: 'Try again' })).toBeTruthy();
+
+    // 4) Refused / not-checked gates are not passed to ReviewsPanel as current (review_outdated hidden)
+    gatesMode = 'ok';
+    paper.gates = [{ gate: 'review_outdated' }];
+    if (paper.detail.last_review) {
+      paper.detail.last_review = { ...paper.detail.last_review, open_blockers: [], accepted: [] };
+    }
+    window.dispatchEvent(new Event('focus'));
+    const reviews = await screen.findByRole('region', { name: /Pre-submission self-check/i });
+    await within(reviews).findByTestId('review-accept');
+
+    gatesMode = '422';
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => expect(within(reviews).queryByTestId('review-accept')).toBeNull());
+
+    gatesMode = 'ok';
+    window.dispatchEvent(new Event('focus'));
+    await within(reviews).findByTestId('review-accept');
+
+    paper.detail.toml_error = { code: 'papers.config_invalid', message: 'bad toml', details: { path: 'paper.toml' } };
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => expect(within(reviews).queryByTestId('review-accept')).toBeNull());
+  });
+
+  it('replaces paper detail page with ErrorState when paper reload returns 404 (E)', async () => {
+    const backend = createMockBackend();
+    let missing = false;
+    const origFetch = backend.fetch;
+    backend.fetch = async (input, init) => {
+      const method = (init.method ?? 'GET').toUpperCase();
+      if (missing && method === 'GET' && /\/papers\/W0001(?:\?|$)/.test(input)) {
+        return new Response(
+          JSON.stringify({ error: { code: 'papers.not_found', message: 'not found', details: { paper: 'W0001' } } }),
+          { status: 404, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return origFetch(input, init);
+    };
+
+    renderApp(wsPath('/papers/W0001'), { backend });
+    await screen.findByRole('heading', { level: 1, name: 'Physics-consistent neural operators for fatigue crack growth' });
+
+    missing = true;
+    window.dispatchEvent(new Event('focus'));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('W0001');
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
+  });
+
+  it('PapersPage keeps old list with notice on 500 and replaces it with ErrorState on 4xx (A/E)', async () => {
+    const backend = createMockBackend();
+    let mode: 'ok' | '500' | '404' = 'ok';
+    const origFetch = backend.fetch;
+    backend.fetch = async (input, init) => {
+      const method = (init.method ?? 'GET').toUpperCase();
+      if (method === 'GET' && /\/papers(?:\?|$)/.test(input)) {
+        if (mode === '500') {
+          return new Response(JSON.stringify({ error: { code: 'internal', message: 'server error' } }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (mode === '404') {
+          return new Response(
+            JSON.stringify({ error: { code: 'workspace.not_found', message: 'workspace missing', details: {} } }),
+            { status: 404, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+      }
+      return origFetch(input, init);
+    };
+
+    renderApp(wsPath('/papers'), { backend });
+    await screen.findByTestId('paper-row-W0001');
+
+    // 500 -> old list stays + notice with retry
+    mode = '500';
+    window.dispatchEvent(new Event('focus'));
+    const notice = await screen.findByTestId('not-current-notice');
+    expect(notice.getAttribute('role')).toBe('status');
+    expect(screen.getByTestId('paper-row-W0001')).toBeTruthy();
+    expect(within(notice).getByRole('button', { name: 'Try again' })).toBeTruthy();
+
+    // 404 -> old list replaced by ErrorState
+    mode = '404';
+    window.dispatchEvent(new Event('focus'));
+    await screen.findByRole('alert');
+    expect(screen.queryByTestId('paper-row-W0001')).toBeNull();
+  });
 });

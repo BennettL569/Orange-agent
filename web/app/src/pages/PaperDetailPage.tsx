@@ -22,7 +22,7 @@ import { ReviewsPanel } from '../components/PaperReviews';
 import { PaperCiteSupport } from '../components/PaperCiteSupport';
 import { PaperReproPanel } from '../components/ReproPanel';
 import { useToast } from '../components/Toasts';
-import { Badge, Dialog, EmptyState, ErrorState, Loading, Section, TONE_CLASSES, useErrorText } from '../components/ui';
+import { Badge, Dialog, EmptyState, ErrorState, Loading, NotCurrentNotice, Section, TONE_CLASSES, isPassingError, useErrorText } from '../components/ui';
 import { useVenueName } from '../components/venueNames';
 import { useT, type Translator } from '../i18n/useT';
 import { useJobText } from '../lib/jobText';
@@ -63,18 +63,24 @@ export function PaperDetailPage() {
   usePageTitle(paper.data ? `${paper.data.id} ${paper.data.title}` : pid, ws);
 
   if (paper.isPending) return <Loading />;
-  if (paper.isError && !paper.data) return <ErrorState error={paper.error} onRetry={() => void paper.refetch()} />;
+  if (paper.isError && !(paper.data && isPassingError(paper.error))) {
+    return <ErrorState error={paper.error} onRetry={() => void paper.refetch()} />;
+  }
   const p = paper.data;
   const base = `/w/${encodeURIComponent(ws)}`;
   const jobActive = Boolean(job && ACTIVE_JOB_STATES.includes(job.state));
   // running now (a paused or waiting job makes no model call that could race with an edit)
   const jobRunning = Boolean(job && (job.state === 'running' || job.state === 'pending'));
+  const gatesStale = !p.toml_error && gates.isError && gates.data !== undefined && isPassingError(gates.error);
+  const gatesFailed = !p.toml_error && gates.isError && !gatesStale;
+  const effectiveGates = p.toml_error || gatesFailed ? undefined : gates.data;
 
   return (
     <article aria-labelledby="paper-title" className="grid grid-cols-1 gap-5">
       <nav aria-label={t('web.common.breadcrumb')} className="text-sm">
         <Link to={`${base}/papers`}>← {t('web.nav.papers')}</Link>
       </nav>
+      {paper.isError && <NotCurrentNotice error={paper.error} onRetry={() => void paper.refetch()} />}
       <PaperHeader ws={ws} paper={p} job={job} jobActive={jobActive} />
       {p.toml_error && <TomlError paper={p} />}
       {job && <PaperJob ws={ws} job={job} />}
@@ -85,11 +91,19 @@ export function PaperDetailPage() {
           <BuildPanel ws={ws} paper={p} canBuild={!CLOSED.has(p.status) && !jobActive} />
           <ChecksPanel ws={ws} paper={p} />
           <ValuesPanel ws={ws} paper={p} />
-          <ReviewsPanel ws={ws} paper={p} jobActive={jobActive} gates={gates.data} />
+          <ReviewsPanel ws={ws} paper={p} jobActive={jobActive} gates={effectiveGates} />
           <PaperCiteSupport ws={ws} paper={p} job={citeSupportJob} />
         </div>
         <div className="grid min-w-0 grid-cols-1 content-start gap-5 lg:col-span-2">
-          <Checklist ws={ws} paper={p} gates={gates.data} gatesError={gates.data === undefined ? gates.error : null} loading={gates.isPending && gates.fetchStatus !== 'idle'} />
+          <Checklist
+            ws={ws}
+            paper={p}
+            gates={effectiveGates}
+            gatesError={gatesFailed ? gates.error : null}
+            gatesStaleError={gatesStale ? gates.error : null}
+            onRetryGates={() => void gates.refetch()}
+            loading={gates.isPending && gates.fetchStatus !== 'idle'}
+          />
           <ReferencesPanel ws={ws} paper={p} />
           <AiUsePanel ws={ws} paper={p} />
           <PaperReproPanel ws={ws} paperId={p.id} />
@@ -427,12 +441,16 @@ function Checklist({
   paper: p,
   gates,
   gatesError,
+  gatesStaleError,
+  onRetryGates,
   loading,
 }: {
   ws: WorkspaceId;
   paper: PaperDetail;
   gates: PaperGate[] | undefined;
   gatesError: unknown;
+  gatesStaleError: unknown;
+  onRetryGates: () => void;
   loading: boolean;
 }) {
   const tr = useT();
@@ -441,16 +459,17 @@ function Checklist({
   const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
-  // a submittable paper: the gates it fails now (detail); otherwise the live check
-  const known = p.status === 'submittable' && p.failing_gates ? p.failing_gates : gates;
+  // a submittable paper: the gates it fails now (detail); otherwise the live check (never when paper.toml is invalid)
+  const known = p.toml_error ? undefined : p.status === 'submittable' && p.failing_gates ? p.failing_gates : gates;
   const failing = known ?? [];
   const other = failing.filter((g) => !KNOWN_GATES.has(g.gate));
   const can = p.actions.includes('mark_submittable') && gates !== undefined && gates.length === 0;
   return (
     <Section title={t('web.paper.gates.title')} id="paper-gates">
       <p className="mb-3 text-xs leading-relaxed">{t('web.paper.gates.intro')}</p>
+      {gatesStaleError ? <NotCurrentNotice error={gatesStaleError} onRetry={onRetryGates} className="mb-3" /> : null}
       {gatesError ? (
-        <ErrorState error={gatesError} />
+        <ErrorState error={gatesError} onRetry={onRetryGates} />
       ) : loading && gates === undefined ? (
         <Loading />
       ) : known === undefined ? (

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -161,3 +162,44 @@ def test_stream_needs_auth_and_known_workspace(client: TestClient, api: Any, ws_
     err(client.get(events_url(ws_id)), 401, "auth.required")
     err(api.get(events_url("unknown-ws")), 404, "workspace.not_found")
     err(api.get(events_url(ws_id, since=-1)), 422, "validation_failed")
+
+
+def test_read_since_and_stream_do_not_recreate_deleted_or_moved_folder(
+    api: Any, client: TestClient, tmp_path: Path, state: Any
+) -> None:
+    """Finding F: polling _read_since or an open SSE stream while a project folder is deleted or
+    moved must not recreate the old folder (e.g. .orange/events/.lock) and keeps the stream open."""
+    import shutil
+
+    # 1. Deleted folder: _read_since and a live stream
+    res1 = api.post("/api/workspaces", {"path": str(tmp_path / "sse-del"), "init": True, "name": "SseDel"})
+    assert res1.status_code == 201
+    ws1_id = res1.json()["id"]
+    ow1 = state.workspaces.get(ws1_id)
+    root1 = ow1.root
+    last1 = ow1.workspace.state.last_seq
+
+    with client.stream("GET", events_url(ws1_id, since=last1), headers=api.headers) as response:
+        reader = FrameReader(response)
+        shutil.rmtree(root1)
+        assert not root1.exists()
+        assert sse._read_since(ow1.workspace, last1) == ([], last1)
+        assert not root1.exists()
+        # Stream stays open and emits pings across poll intervals without recreating root1
+        _, pings = read_frames(reader, 0, pings=2)
+        assert pings >= 2
+        assert not root1.exists(), "SSE stream must not recreate a deleted workspace folder"
+
+    # 2. Moved folder: _read_since returns ([], since) and does not recreate the old path
+    res2 = api.post("/api/workspaces", {"path": str(tmp_path / "sse-move"), "init": True, "name": "SseMove"})
+    assert res2.status_code == 201
+    ws2_id = res2.json()["id"]
+    ow2 = state.workspaces.get(ws2_id)
+    root2 = ow2.root
+    moved2 = tmp_path / "sse-moved-away"
+    last2 = ow2.workspace.state.last_seq
+    shutil.move(root2, moved2)
+    assert not root2.exists()
+
+    assert sse._read_since(ow2.workspace, last2) == ([], last2)
+    assert not root2.exists(), "_read_since must not recreate a moved workspace folder"

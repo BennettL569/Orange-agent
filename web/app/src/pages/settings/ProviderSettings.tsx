@@ -10,7 +10,7 @@ import {
   useTestProvider,
 } from '../../api/hooks';
 import { useToast } from '../../components/Toasts';
-import { Badge, EmptyState, ErrorState, Field, Loading, Section, useErrorText } from '../../components/ui';
+import { Badge, EmptyState, ErrorState, Field, Loading, NotCurrentNotice, Section, isPassingError, useErrorText } from '../../components/ui';
 import { useT } from '../../i18n/useT';
 import { safeHttpUrl } from '../../lib/safeUrl';
 import { OneTimeSecret } from '../../lib/secret';
@@ -115,16 +115,18 @@ export function ProviderSettings({
   const list = providers.data ?? [];
   const customProviders = list.filter(isCustomProvider);
   const builtinProviders = list.filter((p) => !isCustomProvider(p));
+  const providersStale = providers.isError && Boolean(providers.data) && isPassingError(providers.error);
 
   return (
     <Section id="settings-providers" title={t('web.settings.providers.title')}>
       <p className="muted mb-4 text-sm">{t('web.settings.providers.keys_note')}</p>
       {providers.isPending ? (
         <Loading />
-      ) : providers.isError && !providers.data ? (
+      ) : providers.isError && !providersStale ? (
         <ErrorState error={providers.error} onRetry={() => void providers.refetch()} />
       ) : (
         <>
+          {providersStale && <NotCurrentNotice error={providers.error} onRetry={() => void providers.refetch()} className="mb-3" />}
           {/* Group 1: Relays and custom endpoints */}
           <div className="mb-6" data-testid="custom-providers-group">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">

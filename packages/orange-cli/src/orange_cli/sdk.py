@@ -656,7 +656,10 @@ class OrangeClient:
     ) -> dict[str, Any]:
         """``DELETE /workspaces/{ws}`` → ``{id, name, path, missing, home_cache, cancelled_jobs}``."""
         return self.request(
-            "DELETE", f"/workspaces/{_seg(ws)}", params={"path": path, "cancel_jobs": cancel_jobs}
+            "DELETE",
+            f"/workspaces/{_seg(ws)}",
+            params={"path": path, "cancel_jobs": cancel_jobs},
+            timeout=_MAINTENANCE_TIMEOUT,
         )
 
     def get_config(self, ws: str) -> dict[str, Any]:

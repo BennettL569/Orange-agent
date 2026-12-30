@@ -44,6 +44,7 @@
   "web.common.dismiss": "Dismiss",
   "web.common.image": "image",
   "web.common.loading": "Loading…",
+  "web.common.not_current": "Could not refresh; showing the last loaded data.",
   "web.common.percent_used": "{value, number, percent} used",
   "web.common.refresh": "Refresh",
   "web.common.retry": "Try again",

@@ -6,7 +6,7 @@ import { useReadOnly } from '../api/useReadOnly';
 import { PaperStatusBadge } from '../components/domain';
 import { ExternalReviewDialog } from '../components/ExternalReviewDialog';
 import { NewPaperDialog } from '../components/NewPaperDialog';
-import { Badge, EmptyState, ErrorState, Loading, PageHeader } from '../components/ui';
+import { Badge, EmptyState, ErrorState, Loading, NotCurrentNotice, PageHeader, isPassingError } from '../components/ui';
 import { useVenueName } from '../components/venueNames';
 import { useT } from '../i18n/useT';
 import { usePageTitle } from '../lib/usePageTitle';
@@ -22,6 +22,7 @@ export function PapersPage() {
   const { readOnly, hint } = useReadOnly(ws);
   usePageTitle(t('web.papers.title'), ws);
   const items = [...(papers.data ?? [])].sort((a, b) => b.id.localeCompare(a.id));
+  const papersStale = papers.isError && Boolean(papers.data) && isPassingError(papers.error);
 
   return (
     <>
@@ -43,9 +44,10 @@ export function PapersPage() {
           </>
         }
       />
+      {papersStale && <NotCurrentNotice error={papers.error} onRetry={() => void papers.refetch()} className="mb-3" />}
       {papers.isPending ? (
         <Loading />
-      ) : papers.isError && !papers.data ? (
+      ) : papers.isError && !papersStale ? (
         <ErrorState error={papers.error} onRetry={() => void papers.refetch()} />
       ) : items.length === 0 ? (
         <EmptyState>{t('web.papers.empty')}</EmptyState>

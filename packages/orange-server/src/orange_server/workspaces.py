@@ -70,6 +70,7 @@ from orange_core.workspace import (
     Workspace,
     WorkspaceJobsActive,
     WorkspaceNotFound,
+    folder_holds_workspace,
     init_workspace,
     list_registered_workspaces,
     open_workspace,
@@ -537,12 +538,16 @@ class OpenWorkspace:
             )
         return service
 
-    def close(self) -> None:
+    def stop_views(self) -> None:
+        """Unsubscribe generated point views and automatic git snapshots (idempotent)."""
         for name in ("_unsubscribe_views", "_unsubscribe_snapshots"):
             unsubscribe = getattr(self, name)
             setattr(self, name, None)
             if unsubscribe is not None:
                 unsubscribe()
+
+    def close(self) -> None:
+        self.stop_views()
         self.workspace.close()
 
 
@@ -595,9 +600,10 @@ class WorkspaceManager:
             for ws_id, busy_root in self._maintenance.items():
                 if busy_root == root:
                     raise self._busy(ws_id)
-            for ow in self._open.values():
-                if ow.root == root:
-                    return ow
+            matches = [ow for ow in self._open.values() if ow.root == root]
+        for ow in matches:
+            if folder_holds_workspace(root, ow.id):
+                return ow
         return None
 
     def invalidate_services(self) -> None:
@@ -616,7 +622,7 @@ class WorkspaceManager:
         job uses it, so that the new folder can be opened. Nothing is written to the old place."""
         with self._lock:
             ow = self._open.get(workspace.id)
-        if ow is None or ow.root == workspace.root or (ow.root / "orange.toml").is_file():
+        if ow is None or ow.root == workspace.root or folder_holds_workspace(ow.root, ow.id):
             return
         if self.host_active_jobs(workspace.id):
             return
@@ -657,7 +663,7 @@ class WorkspaceManager:
                         "open_path": str(existing.root),
                         "requested_path": str(workspace.root),
                     }
-                    if not (existing.root / "orange.toml").is_file():
+                    if not folder_holds_workspace(existing.root, existing.id):
                         raise WorkspaceMovedBusy(
                             f"this project was moved from {existing.root} while a job or chat answer "
                             "of it is still active in the server",
@@ -685,7 +691,7 @@ class WorkspaceManager:
 
     @staticmethod
     def _require_present(ow: OpenWorkspace) -> OpenWorkspace:
-        if not (ow.root / "orange.toml").is_file():
+        if not folder_holds_workspace(ow.root, ow.id):
             raise WorkspaceNotFound(
                 f"workspace {ow.id!r} is open but its folder is missing",
                 details={"workspace_id": ow.id, "path": str(ow.root), "missing": True},
@@ -994,7 +1000,7 @@ class WorkspaceManager:
                     expected_path is not None
                     and ow is not None
                     and str(ow.root) != expected_path
-                    and (ow.root / "orange.toml").is_file()
+                    and folder_holds_workspace(ow.root, ow.id)
                 ):
                     raise WorkspacePathChanged(
                         f"workspace {ws_id!r} is now registered at {ow.root}; nothing was removed",
@@ -1012,7 +1018,7 @@ class WorkspaceManager:
             try:
                 cancelled_jobs: list[str] = []
                 if ow is not None:
-                    folder_exists = (ow.root / "orange.toml").is_file()
+                    folder_exists = folder_holds_workspace(ow.root, ow.id)
                     if folder_exists:
                         # Runs on the event loop; call before entering the workspace write lock.
                         live_jobs = self.host_live_jobs(ws_id)
@@ -1032,6 +1038,7 @@ class WorkspaceManager:
                                         f"stop or finish the running jobs first ({', '.join(jobs)})",
                                         details={"jobs": jobs, "ids": ", ".join(jobs)},
                                     )
+                                ow.stop_views()
                                 ow.workspace.close()
                         else:
                             jobs = sorted(
@@ -1061,7 +1068,7 @@ class WorkspaceManager:
                         ow.close()
                         self._stop_indexing(ow)
                     except BaseException:
-                        if (ow.root / "orange.toml").is_file():
+                        if folder_holds_workspace(ow.root, ow.id):
                             self._reopen(ws_id, ow.root)
                         raise
                     name = ow.workspace.name

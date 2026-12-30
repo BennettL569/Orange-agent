@@ -60,6 +60,8 @@ def _parse_seq(value: str | None) -> int | None:
 
 def _read_since(ws: Workspace, since: int) -> tuple[list[str], int]:
     """Frames of up to :data:`REPLAY_BATCH` events after ``since`` and the last seq they cover."""
+    if not ws.folder_present():
+        return [], since
     if ws.events.last_seq > ws.state.last_seq:
         try:  # events from another process: project them (also notifies in-process subscribers)
             ws.refresh()

@@ -645,3 +645,43 @@ async def test_write_lock_and_background_refresh_do_not_recreate_deleted_workspa
 
     assert await kb.refresh_if_needed(wait_s=None) is None
     assert not root.exists(), "background refresh must not recreate the deleted project folder"
+
+
+async def test_kb_does_not_write_into_replaced_workspace(
+    workspace: Workspace, tmp_path: Path, write: Callable[..., Path]
+) -> None:
+    """Finding B: replacing an open workspace's folder with another project must stop KB from
+    writing kb.lock.json, indexing, or committing events into the replacement folder."""
+    import shutil
+
+    from orange_core.workspace import WorkspaceClosed, init_workspace
+
+    write(workspace.paths.knowledge / "a.md", "# A\n\nAlpha note.\n")
+    kb = KnowledgeBase(workspace)
+    await kb.refresh()
+
+    other = init_workspace(tmp_path / "other-kb", name="Other", git=False, register=False)
+    other_root = other.root
+    other.close()
+    write(other_root / "knowledge" / "b.md", "# B\n\nBeta note.\n")
+
+    root = workspace.root
+    shutil.move(root, tmp_path / "alpha-old")
+    shutil.move(other_root, root)
+    before = {
+        str(p.relative_to(root)): p.read_bytes()
+        for p in root.rglob("*")
+        if p.is_file()
+    }
+
+    assert kb.write_lock() is False
+    assert await kb.refresh_if_needed(wait_s=None) is None
+    with pytest.raises(WorkspaceClosed):
+        await kb.refresh(["project"])
+
+    after = {
+        str(p.relative_to(root)): p.read_bytes()
+        for p in root.rglob("*")
+        if p.is_file()
+    }
+    assert after == before

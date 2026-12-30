@@ -42,10 +42,12 @@ import os
 import plistlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import tomllib
 import unicodedata
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -104,6 +106,8 @@ __all__ = [
     "WorkspaceNotFound",
     "detect_storage_warnings",
     "ensure_gitignore_line",
+    "folder_holds_workspace",
+    "folder_replaced_by_other",
     "init_workspace",
     "list_registered_workspaces",
     "match_registered_workspace",
@@ -471,6 +475,71 @@ def detect_storage_warnings(
 
 
 # ============================================================================================
+# folder identity (cached by orange.toml stat signature)
+# ============================================================================================
+
+_WORKSPACE_ID_CACHE_MAX = 512
+_workspace_id_cache_lock = threading.Lock()
+_workspace_id_cache: dict[str, tuple[tuple[int, int, int, int, int], str | None]] = {}
+
+
+def _probe_folder_workspace(root: str | os.PathLike[str]) -> tuple[bool, str | None]:
+    """Return ``(has_toml, workspace_id)`` for ``root / "orange.toml"``.
+
+    ``has_toml`` is False on any ``OSError`` from ``stat`` (missing folder, ``PermissionError``, dead
+    mount, …) or when ``orange.toml`` is not a regular file. When ``has_toml`` is True, ``workspace_id``
+    is ``project.workspace_id`` from the TOML (cached by ``(st_dev, st_ino, st_size, st_mtime_ns,
+    st_ctime_ns)``), or ``None`` if the file cannot be read/parsed or names no id.
+    """
+    toml_path = Path(root) / "orange.toml"
+    try:
+        st = os.stat(toml_path)
+    except (OSError, ValueError):  # ValueError: a NUL character in a damaged registry entry
+        return False, None
+    if not stat.S_ISREG(st.st_mode):
+        return False, None
+    sig = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    key = str(toml_path)
+    with _workspace_id_cache_lock:
+        cached = _workspace_id_cache.get(key)
+        if cached is not None and cached[0] == sig:
+            return True, cached[1]
+    try:
+        with open(toml_path, "rb") as fh:
+            data = tomllib.load(fh)
+    except FileNotFoundError:
+        return False, None
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        found_id = None
+    else:
+        project = data.get("project") if isinstance(data, dict) else None
+        raw_id = project.get("workspace_id") if isinstance(project, dict) else None
+        found_id = raw_id if isinstance(raw_id, str) and raw_id.strip() else None
+    with _workspace_id_cache_lock:
+        if len(_workspace_id_cache) >= _WORKSPACE_ID_CACHE_MAX and key not in _workspace_id_cache:
+            _workspace_id_cache.clear()
+        _workspace_id_cache[key] = (sig, found_id)
+    return True, found_id
+
+
+def folder_holds_workspace(root: str | os.PathLike[str], workspace_id: str) -> bool:
+    """True when ``root / "orange.toml"`` is a regular file and does not name a different id.
+
+    A file that cannot be read or parsed, or names no id, counts as the same project (a hand edit in
+    progress must not make an open project "missing"). Any ``OSError`` from ``stat`` (missing folder,
+    ``PermissionError``, dead mount, …) returns ``False``.
+    """
+    has_toml, found_id = _probe_folder_workspace(root)
+    return has_toml and (found_id is None or found_id == workspace_id)
+
+
+def folder_replaced_by_other(root: str | os.PathLike[str], workspace_id: str) -> bool:
+    """True when ``root / "orange.toml"`` is a regular file and names a different workspace id."""
+    has_toml, found_id = _probe_folder_workspace(root)
+    return has_toml and found_id is not None and found_id != workspace_id
+
+
+# ============================================================================================
 # registry (~/.orange/workspaces.json)
 # ============================================================================================
 
@@ -483,7 +552,7 @@ class RegisteredWorkspace(BaseModel):
 
     @property
     def exists(self) -> bool:
-        return (Path(self.path) / "orange.toml").is_file()
+        return folder_holds_workspace(self.path, self.id)
 
 
 def _registry_file() -> Path:
@@ -712,6 +781,10 @@ class Workspace:
     def name(self) -> str:
         return self.config.project.name
 
+    def folder_present(self) -> bool:
+        """True when ``self.root`` still holds this workspace (not gone, unreadable, or replaced)."""
+        return folder_holds_workspace(self.root, self.id)
+
     @property
     def storage_warnings(self) -> list[str]:
         """:func:`detect_storage_warnings` for this workspace (computed once)."""
@@ -744,7 +817,10 @@ class Workspace:
             self._closed = True
             self._projector.detach_mirror()
 
-        use_read_lock = self.read_only or not self.paths.events_dir.is_dir()
+        try:  # no lock file is created in a folder that is gone, unreadable or another project's
+            use_read_lock = self.read_only or not self.folder_present() or not self.paths.events_dir.is_dir()
+        except OSError:
+            use_read_lock = True
         try:
             with self._read_lock if use_read_lock else self.events.locked():
                 shut()
@@ -882,6 +958,11 @@ class Workspace:
         projected first so state and display counters are current. Notifications are delivered after
         the outermost transaction exits (even if the block raised after committing)."""
         self._ensure_writable()
+        if folder_replaced_by_other(self.root, self.id):  # before the lock: nothing is written there
+            raise WorkspaceNotFound(
+                f"workspace {self.id!r} folder at {self.root} now holds another project",
+                details={"path": str(self.root), "workspace_id": self.id, "missing": True},
+            )
         outer = False
         try:
             with self.events.locked():
@@ -943,6 +1024,8 @@ class Workspace:
 
     def refresh(self) -> list[Event]:
         """Project events appended by other processes / ``Workspace`` objects; returns them (and notifies)."""
+        if not self.folder_present():  # gone or another project's: do not read it, or lock in it
+            return []
         if self.read_only:
             with self._read_lock:
                 if self.closed:

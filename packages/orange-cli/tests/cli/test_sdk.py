@@ -637,3 +637,25 @@ def test_ensure_server_lost_start_race_uses_winner(
         router.get("/version").mock(return_value=httpx.Response(200, json={"api_version": 1}))
         client = ensure_server(orange_home)
     assert client.server_version == {"api_version": 1}
+
+
+def test_remove_workspace_uses_maintenance_timeout(orange_home: Path) -> None:
+    """Finding C: DELETE /workspaces/{ws} can wait up to 60s for KB indexing to stop, so the SDK
+    must send it with _MAINTENANCE_TIMEOUT instead of the 30s default."""
+    with FakeServer(orange_home) as server:
+        route = server.json(
+            "DELETE",
+            f"/workspaces/{WORKSPACE_ID}",
+            {
+                "id": WORKSPACE_ID,
+                "name": "Alpha",
+                "path": "/tmp/alpha",
+                "missing": False,
+                "home_cache": None,
+                "cancelled_jobs": [],
+            },
+        )
+        with OrangeClient(orange_home) as client:
+            client.remove_workspace(WORKSPACE_ID, path="/tmp/alpha", cancel_jobs=False)
+        timeout = route.calls[-1].request.extensions["timeout"]
+        assert timeout == sdk._MAINTENANCE_TIMEOUT.as_dict()

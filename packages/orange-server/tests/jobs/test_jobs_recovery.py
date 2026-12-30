@@ -859,3 +859,30 @@ async def test_moved_project_write_and_moved_busy_with_waiting_job(server_factor
             (third_root / "direction" / "direction.md").read_text, encoding="utf-8"
         )
         assert "Updated direction in moved folder" in third_dir_text
+
+
+async def test_try_open_workspace_skips_replaced_folder_without_listing_other_project(
+    server_factory: Any,
+) -> None:
+    """Finding B: try_open_workspace for A must skip a candidate path that now holds B, without
+    opening or registering B as a side effect."""
+    from orange_core.workspace import init_workspace, list_registered_workspaces
+
+    async with server_factory.serve() as server:
+        ws_a = await server.new_workspace("b-job-a")
+        a_root = Path(server.ows(ws_a).workspace.root)
+        # Create an unlisted project B, then swap it into A's path
+        ws_b = await asyncio.to_thread(
+            init_workspace, server_factory.tmp_path / "b-job-b", name="Beta", git=False, register=False
+        )
+        b_id, b_root = ws_b.id, ws_b.root
+        ws_b.close()
+
+        shutil.move(str(a_root), str(server_factory.tmp_path / "b-job-a-old"))
+        shutil.move(str(b_root), str(a_root))
+
+        host = get_host()
+        assert host is not None
+        assert await asyncio.to_thread(try_open_workspace, host, ws_a, str(a_root)) is None
+        assert b_id not in {w.id for w in list_registered_workspaces()}
+        assert b_id not in {ow.id for ow in server.state.workspaces.opened()}

@@ -2941,7 +2941,9 @@ orange workspace remove REF --yes      # skip confirmation (required with --json
   project folder exists on disk, removal is refused if a chat answer is being written or a job of the
   project is running or waiting for an answer (including right after a server start before recovery has
   reopened the project, or an interrupted job waiting for resume/abandon); paused or finished jobs do not
-  block removal. When the folder is **missing** (deleted or unreachable), removal cancels any jobs of that
+  block removal. When the folder is **missing** (deleted, unreadable due to permissions, or now holding a
+  different project — all shown as **folder missing** in the list without breaking listing or removal),
+  removal cancels any jobs of that
   project that are still running, waiting for an answer, or orphaned and prints their IDs — only after you
   have confirmed a missing-folder removal (if the folder vanishes while a present-folder prompt or dialog is
   open and unfinished jobs exist, removal is refused without cancelling anything so you can bring the folder
@@ -2954,7 +2956,9 @@ orange workspace remove REF --yes      # skip confirmation (required with --json
   old path, Orange refuses and tells you to move the folder back or run `orange server stop` first). A
   project command run inside the folder (for example `orange inbox` or `orange direction set`) puts it back
   on the list — or switches the server to a moved folder without writing to the old path — because the CLI
-  works on the folder you are in. Removed projects do not reappear after a server restart.
+  works on the folder you are in. If another project now lives at a moved project's old path, opening that
+  path opens the project that is actually there as itself, and removing the old entry writes nothing into it.
+  Removed projects do not reappear after a server restart.
 
 ## 17. FAQ
 

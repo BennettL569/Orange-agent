@@ -44,6 +44,7 @@
   "web.common.dismiss": "关闭",
   "web.common.image": "图片",
   "web.common.loading": "加载中…",
+  "web.common.not_current": "未能刷新，当前显示的可能不是最新数据。",
   "web.common.percent_used": "已用 {value, number, percent}",
   "web.common.refresh": "刷新",
   "web.common.retry": "重试",

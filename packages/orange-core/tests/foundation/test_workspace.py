@@ -879,3 +879,143 @@ def test_log_rewritten_underneath_an_open_workspace_is_replayed(workspace):
     workspace.refresh()
     assert workspace.state.counters == {"P": 1}
     assert workspace.state.last_seq == 2
+
+
+def test_folder_holds_workspace_helper_cache_broken_toml_and_unreadable(tmp_path, orange_home, monkeypatch):
+    import os
+
+    from orange_core.workspace import (
+        _workspace_id_cache,
+        folder_holds_workspace,
+        folder_replaced_by_other,
+    )
+
+    a = init_workspace(tmp_path / "proj-a", name="Alpha", git=False)
+    b = init_workspace(tmp_path / "proj-b", name="Beta", git=False)
+    a_root, a_id = a.root, a.id
+    b_root, b_id = b.root, b.id
+    a.close()
+    b.close()
+
+    # Cache hit: repeated checks on unchanged file only parse TOML once
+    _workspace_id_cache.clear()
+    loads = 0
+    real_load = tomllib.load
+
+    def counting_load(fh):
+        nonlocal loads
+        loads += 1
+        return real_load(fh)
+
+    monkeypatch.setattr(tomllib, "load", counting_load)
+
+    assert folder_holds_workspace(a_root, a_id) is True
+    assert folder_replaced_by_other(a_root, a_id) is False
+    assert folder_holds_workspace(a_root, b_id) is False
+    assert folder_replaced_by_other(a_root, b_id) is True
+    assert loads == 1
+
+    # Rewriting orange.toml with another id invalidates the cache and re-reads
+    toml_path = a_root / "orange.toml"
+    original_toml = toml_path.read_text(encoding="utf-8")
+    toml_path.write_text(original_toml.replace(a_id, b_id) + "\n# changed\n", encoding="utf-8")
+    assert folder_holds_workspace(a_root, a_id) is False
+    assert folder_replaced_by_other(a_root, a_id) is True
+    assert folder_holds_workspace(a_root, b_id) is True
+    assert loads == 2
+
+    # Broken TOML (mid-edit) or TOML without workspace_id still counts as the same project
+    toml_path.write_text("[project\nbroken = ", encoding="utf-8")
+    assert folder_holds_workspace(a_root, a_id) is True
+    assert folder_replaced_by_other(a_root, a_id) is False
+    assert loads == 3
+
+    toml_path.write_text('schema_version = 1\n[project]\nname = "NoId"\n', encoding="utf-8")
+    assert folder_holds_workspace(a_root, a_id) is True
+    assert folder_replaced_by_other(a_root, a_id) is False
+    assert loads == 4
+
+    # Missing file or directory named orange.toml -> False / False
+    toml_path.unlink()
+    assert folder_holds_workspace(a_root, a_id) is False
+    assert folder_replaced_by_other(a_root, a_id) is False
+    toml_path.mkdir()
+    assert folder_holds_workspace(a_root, a_id) is False
+    assert folder_replaced_by_other(a_root, a_id) is False
+    toml_path.rmdir()
+
+    # Restore A, then swap B into A's path -> RegisteredWorkspace.exists reflects identity
+    toml_path.write_text(original_toml, encoding="utf-8")
+    shutil.move(a_root, tmp_path / "proj-a-old")
+    shutil.move(b_root, a_root)
+    by_id = {w.id: w for w in list_registered_workspaces()}
+    assert by_id[a_id].exists is False
+    assert by_id[b_id].exists is False
+
+    # Unreadable folder (chmod 000) -> OSError from stat returns False without raising
+    if os.geteuid() != 0:
+        os.chmod(a_root, 0)
+        try:
+            assert folder_holds_workspace(a_root, b_id) is False
+            assert folder_replaced_by_other(a_root, b_id) is False
+            assert by_id[a_id].exists is False
+        finally:
+            os.chmod(a_root, 0o755)
+
+
+def test_stale_workspace_transaction_refuses_and_refresh_ignores_replaced_folder(tmp_path, orange_home):
+    a = init_workspace(tmp_path / "swap-a", name="Alpha", git=False)
+    b = init_workspace(tmp_path / "swap-b", name="Beta", git=False)
+    a_root, a_id = a.root, a.id
+    b_root, b_id = b.root, b.id
+    b.close()
+
+    # Delete B's lock file so we can verify stale A.transaction() refuses BEFORE touching the lock
+    b_lock = b_root / ".orange" / "events" / ".lock"
+    b_lock.unlink(missing_ok=True)
+
+    # Swap folders while A is still open
+    a_old = tmp_path / "swap-a-old"
+    shutil.move(a_root, a_old)
+    shutil.move(b_root, a_root)
+    assert not (a_root / ".orange" / "events" / ".lock").exists()
+
+    before_b_events = (a_root / ".orange" / "events").glob("*.jsonl")
+    before_b_bytes = {p.name: p.read_bytes() for p in before_b_events}
+
+    # transaction() refuses with WorkspaceNotFound(missing=True) BEFORE taking the event-log lock
+    with pytest.raises(WorkspaceNotFound) as exc:
+        with a.transaction():
+            a.commit(point_created("P0001"))
+    assert exc.value.details["path"] == str(a_root)
+    assert exc.value.details["workspace_id"] == a_id
+    assert exc.value.details["missing"] is True
+    assert not (a_root / ".orange" / "events" / ".lock").exists()
+    after_b_bytes = {p.name: p.read_bytes() for p in (a_root / ".orange" / "events").glob("*.jsonl")}
+    assert after_b_bytes == before_b_bytes
+
+    # Commit a point into B at a_root, then stale A.refresh() returns [] and ignores B's events
+    b_reopened = open_workspace(a_root, register=False)
+    try:
+        b_reopened.commit(point_created("P0001"))
+        assert b_reopened.id == b_id
+        assert b_reopened.state.counters == {"P": 1}
+    finally:
+        b_reopened.close()
+
+    seq_before = a.state.last_seq
+    counters_before = dict(a.state.counters)
+    assert a.refresh() == []
+    assert a.state.last_seq == seq_before
+    assert dict(a.state.counters) == counters_before
+    a.close()
+
+    # Merely deleting orange.toml (not replaced by another project) still allows save_config to restore it
+    c = init_workspace(tmp_path / "restore-c", name="Charlie", git=False)
+    try:
+        c.paths.orange_toml.unlink()
+        c.save_config(patch_config(c.config, {"explore": {"top_k": 5}}))
+        assert c.paths.orange_toml.is_file()
+        assert c.config.explore.top_k == 5
+    finally:
+        c.close()

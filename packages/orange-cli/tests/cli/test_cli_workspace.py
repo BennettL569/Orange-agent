@@ -326,3 +326,53 @@ def test_workspace_remove_folder_vanishes_during_confirm_does_not_confirm_cancel
         assert res2.exit_code == 0, res2.output
         assert del_ok.call_count == 2
         assert del_ok.calls[-1].request.url.params.get("cancel_jobs") == "true"
+
+
+def test_workspace_list_and_remove_with_unreadable_folder(
+    tmp_path: Path, orange_home: Path
+) -> None:
+    """Finding G: chmod 000 on one registered folder must not break `orange workspace list` or
+    `orange workspace remove`."""
+    import os
+
+    if os.geteuid() == 0:
+        pytest.skip("root ignores chmod 000")
+
+    ok_ws = init_workspace(tmp_path / "readable", name="Readable", git=False)
+    locked_ws = init_workspace(tmp_path / "unreadable", name="Unreadable", git=False)
+    ok_id = ok_ws.id
+    locked_id, locked_root = locked_ws.id, locked_ws.root
+    ok_ws.close()
+    locked_ws.close()
+
+    os.chmod(locked_root, 0)
+    try:
+        listed = run_cli(["--json", "workspace", "list"])
+        assert listed.exit_code == 0, listed.output
+        by_id = {item["id"]: item for item in json.loads(listed.stdout)["items"]}
+        assert by_id[ok_id]["missing"] is False
+        assert by_id[locked_id]["missing"] is True
+
+        human = run_cli(["workspace", "list", "--lang", "en"], env={"COLUMNS": "300"})
+        assert human.exit_code == 0, human.output
+        assert "Readable" in human.output and "Unreadable" in human.output
+
+        with FakeServer(orange_home) as server:
+            del_route = server.json(
+                "DELETE",
+                f"/workspaces/{locked_id}",
+                {
+                    "id": locked_id,
+                    "name": "Unreadable",
+                    "path": str(locked_root),
+                    "missing": True,
+                    "home_cache": None,
+                    "cancelled_jobs": [],
+                },
+            )
+            removed = run_cli(["workspace", "remove", locked_id, "--yes", "--lang", "en"])
+            assert removed.exit_code == 0, removed.output
+            assert del_route.call_count == 1
+            assert del_route.calls[0].request.url.params.get("cancel_jobs") == "true"
+    finally:
+        os.chmod(locked_root, 0o755)
