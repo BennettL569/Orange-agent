@@ -120,6 +120,13 @@ export const useConfig = (ws: WorkspaceId) => {
   return useQuery({ queryKey: qk.config(ws), queryFn: () => client.getConfig(ws) });
 };
 
+/** The configuration as far as another part of the page has fetched it ({@link useConfig}): follows it, and never
+ * asks for it itself. It names the same `queryFn`: observers share one query, and one without it is an error. */
+export const useFetchedConfig = (ws: WorkspaceId) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.config(ws), queryFn: () => client.getConfig(ws), enabled: false });
+};
+
 /** Cache location and size (`GET /workspaces/{ws}/cache`). */
 export const useCache = (ws: WorkspaceId, enabled = true) => {
   const client = useClient();

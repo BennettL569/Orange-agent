@@ -3,6 +3,9 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
 import { createMockBackend } from '../mocks/backend';
+// The page is a chunk of its own (routes.tsx): loaded here, with the other modules, and not within the
+// one second a `findBy…` waits, which a busy machine needs for it alone.
+import '../pages/ChatPage';
 import { renderApp, requestsTo, wsPath } from '../test/renderApp';
 
 describe('chat (AG-UI)', () => {

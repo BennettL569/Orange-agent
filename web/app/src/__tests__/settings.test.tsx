@@ -1,9 +1,10 @@
-import { screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { act, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { qk } from '../api/keys';
 import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
 import { OneTimeSecret } from '../lib/secret';
 import { createMockBackend } from '../mocks/backend';
-import { renderApp, requestsTo, wsPath } from '../test/renderApp';
+import { renderApp, requestsTo, WS_ID, wsPath } from '../test/renderApp';
 
 const KEY = 'sk-qwen-0123456789';
 
@@ -626,6 +627,33 @@ describe('literature APIs (GET /apis: usage and rate-limit status)', () => {
     await user.click(within(arxiv).getByRole('button', { name: 'Test connection to arXiv' }));
     expect(await within(arxiv).findByText('Connected (180 ms)')).toBeTruthy();
     expect(requestsTo(backend, 'POST', /^\/apis\/arxiv\/test$/)).toHaveLength(1);
+  });
+
+  it("reads the project's sources only from what the page has fetched, and follows when they arrive", async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const backend = createMockBackend();
+    backend.state.apis.find((a) => a.kind === 'semantic_scholar')!.enabled = true;
+    // the project's configuration arrives long after the list of the APIs
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const answer = backend.fetch;
+    backend.fetch = async (input, init) => {
+      if (/\/workspaces\/[^/]+\/config$/.test(input)) await held;
+      return answer(input, init);
+    };
+    const { queryClient } = renderApp(wsPath('/settings'), { backend });
+    const row = await screen.findByTestId('api-semantic_scholar');
+    expect(within(row).queryByTestId('api-not-in-project-sources')).toBeNull();
+    release();
+    expect(await within(row).findByTestId('api-not-in-project-sources')).toBeTruthy();
+    const requests = () => requestsTo(backend, 'GET', /\/workspaces\/[^/]+\/config$/).length;
+    expect(requests()).toBe(1);
+    // a refetch of the page's own query (a config.changed event) is one request, and the row follows it
+    backend.state.config.literature!.sources = ['openalex', 'semantic_scholar'];
+    await act(() => queryClient.invalidateQueries({ queryKey: qk.config(WS_ID) }));
+    await waitFor(() => expect(within(row).queryByTestId('api-not-in-project-sources')).toBeNull());
+    expect(requests()).toBe(2);
+    expect(errors.mock.calls.filter((c) => String(c[0]).includes('queryFn'))).toEqual([]);
   });
 
   it("chooses the project's literature sources, what may be sent and the DOI check (PATCH …/config)", async () => {

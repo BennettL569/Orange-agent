@@ -1,7 +1,8 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
 import { createMockBackend } from '../mocks/backend';
+import { LONG_LIST } from '../pages/settings/ModelSelect';
 import {
   collectTakenProviderIds,
   deriveProviderId,
@@ -457,6 +458,9 @@ describe('third-party relays in Settings → Model providers', () => {
 
     const { user } = renderApp(wsPath('/settings'), { backend });
     const card = await screen.findByTestId('provider-mega');
+    // the model pickers of the page (one per role) hold the 5000 ids only once they are used
+    await screen.findByLabelText('Model for Explorer');
+    expect(document.querySelectorAll('option').length).toBeLessThan(500);
     await user.click(within(card).getByRole('button', { name: 'Models and prices for Mega Relay' }));
     const panel = await within(card).findByTestId('provider-models-mega');
     const list = within(panel).getByTestId('provider-models-list-mega');
@@ -466,6 +470,48 @@ describe('third-party relays in Settings → Model providers', () => {
     await user.type(filter, 'model-4999');
     expect(within(within(panel).getByTestId('provider-models-list-mega')).getAllByRole('listitem')).toHaveLength(1);
     expect(within(panel).getByTestId('provider-model-model-4999')).toBeTruthy();
+  });
+
+  it('fills a model picker with a long list when it is reached by keyboard or pointer, and saves the choice', async () => {
+    const backend = createMockBackend();
+    const ids = Array.from({ length: LONG_LIST + 50 }, (_, i) => `model-${String(i + 1).padStart(4, '0')}`);
+    backend.state.providers.push({
+      id: 'mega',
+      label: 'Mega Relay',
+      kind: 'openai-compatible',
+      base_url: 'https://mega.example.com/v1',
+      configured: true,
+      key_present: true,
+      enabled: true,
+      region: null,
+      preset: null,
+      custom: true,
+      price_multiplier: 0,
+      model_prices: {},
+      locality: 'remote',
+      local: false,
+    });
+    backend.state.providerModels.mega = { base_url: 'https://mega.example.com/v1', fetched_at: '2026-12-27T18:00:00Z', ids };
+
+    const { user } = renderApp(wsPath('/settings'), { backend });
+    const explorer = await screen.findByLabelText<HTMLSelectElement>('Model for Explorer');
+    const orchestrator = screen.getByLabelText<HTMLSelectElement>('Model for Orchestrator');
+    const offered = (select: HTMLSelectElement) => within(select).queryAllByRole('option', { name: /^mega:/ }).length;
+    // unused: what is chosen now, the default and "Other model…"
+    expect([offered(explorer), offered(orchestrator)]).toEqual([0, 0]);
+    expect(within(explorer).getByRole('option', { name: 'Other model…' })).toBeTruthy();
+    const shown = explorer.selectedOptions[0]!.textContent;
+
+    act(() => explorer.focus()); // Tab, a screen reader, a phone
+    expect(offered(explorer)).toBe(ids.length);
+    expect(explorer.selectedOptions[0]!.textContent).toBe(shown);
+    fireEvent.pointerDown(orchestrator); // before the browser opens the list
+    expect(offered(orchestrator)).toBe(ids.length);
+
+    await user.selectOptions(explorer, 'mega:model-0250');
+    await waitFor(() => expect(requestsTo(backend, 'PUT', /\/models\/routing$/)).toHaveLength(1));
+    expect(JSON.stringify(requestsTo(backend, 'PUT', /\/models\/routing$/)[0]!.body)).toContain('mega:model-0250');
+    await waitFor(() => expect(screen.getByLabelText<HTMLSelectElement>('Model for Explorer').value).toBe('mega:model-0250'));
   });
 
   it('refreshes model picker after fetching a provider model list and supports built-in provider unlisted model prices', async () => {

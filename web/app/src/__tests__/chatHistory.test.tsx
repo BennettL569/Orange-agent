@@ -1,6 +1,9 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { createMockBackend } from '../mocks/backend';
+// The page is a chunk of its own (routes.tsx): loaded here, with the other modules, and not within the
+// one second a `findBy…` waits, which a busy machine needs for it alone.
+import '../pages/ChatPage';
 import { renderApp, requestsTo, wsPath } from '../test/renderApp';
 
 const message = () => screen.findByLabelText('Message');

@@ -16,6 +16,9 @@ export const LOCAL_PROVIDER = 'local';
 
 /** `<select>` value of the "Other model…" entry (never a model id: those always contain `:`). */
 const OTHER_MODEL = '__other__';
+/** Above this many models the options are only added when the list is about to be used: a relay can list thousands of
+ * models, and the page has a select for every role and scope (5000 models: 55 000 options, two seconds to draw). */
+export const LONG_LIST = 200;
 /** `provider:model` with both parts present. */
 const MODEL_REF = /^[^:\s]+:\S.*$/;
 
@@ -49,10 +52,15 @@ export function ModelSelect({
   const { t } = useT();
   const [other, setOther] = useState<string | null>(null);
   const [invalid, setInvalid] = useState(false);
+  const [used, setUsed] = useState(false);
   const errorId = useId();
-  const groups = new Map<string, ModelInfo[]>();
-  for (const m of models) groups.set(m.provider, [...(groups.get(m.provider) ?? []), m]);
   const known = models.some((m) => m.id === value);
+  const groups = new Map<string, ModelInfo[]>();
+  for (const m of used || models.length <= LONG_LIST ? models : models.filter((m) => m.id === value)) {
+    const group = groups.get(m.provider);
+    if (group) group.push(m);
+    else groups.set(m.provider, [m]);
+  }
 
   const pick = (next: string) => {
     if (next === OTHER_MODEL) {
@@ -83,6 +91,8 @@ export function ModelSelect({
         value={other !== null ? OTHER_MODEL : value}
         disabled={disabled}
         title={title}
+        onPointerDown={() => setUsed(true)} // before the browser opens the list
+        onFocus={() => setUsed(true)}
         onChange={(e) => pick(e.target.value)}
       >
         <option value="">{inheritLabel}</option>
