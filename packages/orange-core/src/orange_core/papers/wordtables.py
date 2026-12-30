@@ -257,7 +257,7 @@ def _line_ends(body: str, columns: list[_Column]) -> Iterator[Edit]:
             inside = max(0, inside + (1 if found["env"] == "begin" else -1))
         elif inside:
             continue
-        elif found[0] == "{" and body.endswith("\\substack", 0, start):  # a formula, in a column of them
+        elif found[0] == "{" and body[max(0, start - 20) : start].rstrip().endswith("\\substack"):  # a formula, in a column of them
             past = (read_group(body, start) or ("", start))[1]
         elif opens:
             groups.append(lines)

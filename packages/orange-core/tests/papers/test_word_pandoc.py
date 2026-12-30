@@ -1870,6 +1870,17 @@ SHOWN = {
         "\\begin{tabular}{l}z\\end{tabular}\\end{minipage}\\captionof{table}{E}\\label{e}" + IMG + "\\caption{F}\\label{f}\\end{figure}\\ref{a}, \\ref{b}, \\ref{c}, \\ref{d}, \\ref{e}, \\ref{f}",
         ["Table 1: A", "x", "Figure 1: B", "Table 2: C", "y", "Table 3: D", "z", "Table 4: E", "Table 5: F", "1, 1, 2, 3, 4, 5"],
     ),
+    "a title without a box between two boxes": (
+        "\\begin{figure}\\parbox{4cm}{\\captionof{table}{A}\\label{a}\\begin{tabular}{l}x\\end{tabular}}\\captionof{table}{B}\\label{b}\\parbox{4cm}{\\captionof{table}{C}\\label{c}}\\captionof{table}{D}\\label{d}"
+        + IMG + "\\end{figure}\\ref{a}, \\ref{b}, \\ref{c}, \\ref{d}",
+        ["Table 1: A", "x", "Table 2: B", "Table 3: C", "Table 4: D", "1, 2, 3, 4"],
+    ),
+    "a part before the title that sets the kind": (  # it is one of the figure around, as in LaTeX; behind the title or \\captionsetup it is one of the table
+        "\\begin{figure}{\\subcaptionbox{S\\label{s}}{" + IMG + "}\\captionof{table}{B}\\label{b}\\begin{tabular}{l}w\\end{tabular}}\\end{figure}\\autoref{s}, \\ref{b}.\n\n"
+        "\\begin{figure}{\\captionof{table}{C}\\subcaptionbox{T\\label{t}}{\\begin{tabular}{l}x\\end{tabular}}}" + IMG + "\\caption{D}\\end{figure}\\autoref{t}.\n\n"
+        "\\begin{figure}{\\captionsetup{type=table}\\subcaptionbox{U\\label{u}}{\\begin{tabular}{l}y\\end{tabular}}\\caption{E}}" + IMG + "\\caption{F}\\end{figure}\\autoref{u}.",
+        ["(a) S", "Table 1: B", "w", "Figure 1a, 1.", "Table 2: C", "x", "(a) T", "Figure 2: D", "Table 2a.", "y", "(a) U", "Table 3: E", "Figure 3: F", "Table 3a."],
+    ),
     "the box a caption stands for": (  # with its picture and its key; the legend and the picture beside it stay
         "\\begin{table}\\begin{minipage}{4cm}\\begin{tabular}{l}x\\end{tabular}\\caption{A}\\end{minipage}\\begin{minipage}{4cm}" + IMG + "\\begin{tabular}{l}key\\end{tabular}"
         "\\begin{center}\\captionof{figure}{B}\\end{center}\\end{minipage}\\end{table}\n\nThen.\n\n"
@@ -1950,6 +1961,7 @@ def test_word_shows_what_latex_prints(tmp_path: Path, name: str) -> None:
         ("\\rowcolors{2}{white}{gray}\\begin{tabular}{l}a\\\\b\\end{tabular}", "\\rowcolors"),
         ("\\ifdefined\\IEEEPARstart Alice.\\else Anonymous.\\fi", "\\ifdefined\\IEEEPARstart"),
         ("Aa\\footnotemark{} bb\\footnotemark{} cc.\\footnotetext{Note words.}", "\\footnotemark"),
+        ("\\begin{figure}\\subcaptionbox{A}{" + IMG + "\\captionof{table}{B}}\\caption{C}\\end{figure}", "\\captionof{table}{B}"),
     ],
 )
 def test_what_goes_missing_is_named(tmp_path: Path, body: str, token: str) -> None:

@@ -168,7 +168,7 @@ def paper(seed: int) -> tuple[Writer, str, list[str], list[list[list[str]]]]:
     w = Writer(seed)
     body, paragraphs, grids = [HEAD], [], []
     for _ in range(5):
-        kind = w.r.choice(["text", "text", "box", "list", "table", "table", "figure", "sub", "parts"])
+        kind = w.r.choice(["text", "text", "box", "list", "table", "table", "figure", "sub", "parts", "pair"])
         if kind == "text":
             tex, shown = w.text(w.r.randint(3, 8))
             paragraphs.append(shown)
@@ -189,6 +189,15 @@ def paper(seed: int) -> tuple[Writer, str, list[str], list[list[list[str]]]]:
                 shown = re.sub(r"(\d+)", r"S\1", shown, count=1)
             paragraphs.append(shown)
             grids.append(grid)
+        elif kind == "pair":  # a table and a picture in one float, each with a title of its own
+            (inner, grid), (title, shown), (caption, last) = w.lined(), w.caption("table"), w.caption("figure")
+            grids.append(grid)
+            paragraphs += [shown, last]
+            title = w.r.choice([title.replace("\\caption", "\\captionof{table}", 1), "\\captionsetup{type=table}" + title])
+            inner = w.r.choice([inner + title, title + inner])
+            inner = w.r.choice(["{%s}", "\\begin{center}%s\\end{center}", "\\begin{minipage}{5cm}\\begin{center}%s\\end{center}\\end{minipage}"]) % inner
+            both = [inner, "\\begin{minipage}{5cm}\\includegraphics{a.png}" + caption + "\\end{minipage}"]
+            tex = "\\begin{figure}\n" + "\\hfill\n".join(w.r.sample(both, 2)) + "\n\\end{figure}"
         elif kind == "parts":
             tex = ""
             for letter in "ab":

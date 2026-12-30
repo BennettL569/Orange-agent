@@ -1184,7 +1184,7 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   `\multicolumn` it stands in) is a merged one with all its text, also what stands beside the command (`_Table.beside`). It is cut to the empty cells below it, and a negative
   one moves up as far as the cells are empty; a `\multirow` behind other text becomes plain text in its row, reported as `command_skipped`. A `\noalign` that is no
   plain rule or space goes, with one entry per table. After `\centering`, `\raggedright` or `\raggedleft` in a cell or in the `>{…}` of its column, `\\` ends a line and no row, until the cell or
-  the group ends or `\arraybackslash` comes; so does each `\\` in braces. `line_ends` settles that in one pass per table, before `_layout` takes these commands away. In a last cell without
+  the group ends or `\arraybackslash` comes; so does each `\\` in braces or in `\begin{small}` and its kin. `line_ends` settles that in one pass per table, before `_layout` takes these commands away. In a last cell without
   `\arraybackslash` LaTeX stops at the next `&` or rule; there the `\\` before it ends the row, as it was meant. Printed text of the column specification
   goes into the cells; `@{text}` joins its two columns (`r@{.}l` prints `3.14`) unless a cell spans the seam,
   and an unknown command there is reported once. Rules other than the `booktabs` ones and `\hline` go; colours
@@ -1193,9 +1193,12 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   with words of its own that is not just a continuation mark is reported as `text_missing`. It takes one number
   even without a caption (`longtable*` takes none), and further captions become rows.
 * **Floats.** Starred, wrapped and rotated floats become plain ones; `minipage`s in them stand one below
-  the other. A float with several captions or tables is split, because pandoc keeps one. `\captionof` turns the largest box around it that holds nothing of the float itself
-  into a float, with all its captions of that kind; a `\caption` after `\captionsetup{type=table}` is one, until the group or the environment ends. A `\captionsetup` that hides or renames the label
-  (`labelformat=empty`, `name=`) is not followed and reported as `command_skipped`. `\subcaptionbox` takes its short title and its star. Labels move into the caption: beside it they would halve the picture. A float without
+  the other. A float with several captions or tables is split, because pandoc keeps one. `\captionof` turns its box into a float, with all its captions of that kind. In
+  a float of the other kind its box is the smallest one (`minipage`, `center`, `{…}`) that holds what the caption stands for, with the `minipage` around it if nothing of the float is there; it moves before or behind that float,
+  so that the numbers keep their order, and stays between two captions of its kind that have no box. A sub-figure in the box, before the caption that sets the kind, is one of the float around, as in LaTeX, and
+  only what follows it moves. A `\caption` after `\captionof{table}` or `\captionsetup{type=table}` is one too, until the group or the environment ends. A `\captionsetup` that hides or renames the label
+  (`labelformat=empty`, `name=`) is not followed and reported as `command_skipped`. `\subcaptionbox` takes its short title and its star;
+  a `\subfloat` without `[…]` counts and has no letter, unless one with a title follows. Labels move into the caption: beside it they would halve the picture. A float without
   picture or table is its text and its caption, and a table without rows its title. The caption of a table
   with sub-tables stands above or below all of them. A `minipage` with a `\subcaption` is a sub-figure.
   A float with captions only in its parts takes a number, as in LaTeX, and `\caption*` of a part no letter.
