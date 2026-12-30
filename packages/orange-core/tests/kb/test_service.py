@@ -622,3 +622,26 @@ async def test_closing_the_workspace_stops_a_refresh_before_it_writes(
     with pytest.raises(WorkspaceClosed):
         await kb.refresh(["project"])
     assert not (index / "chunks_project.meta.json").exists()
+
+
+async def test_write_lock_and_background_refresh_do_not_recreate_deleted_workspace(
+    workspace: Workspace, write: Callable[..., Path]
+) -> None:
+    """G8: deleting an open workspace folder must not let write_lock or background refresh recreate
+    .orange/kb.lock.json or any folder under the deleted project root."""
+    import shutil
+
+    write(workspace.paths.knowledge / "a.md", "# A\n\nSome project note.\n")
+    kb = KnowledgeBase(workspace)
+    await kb.refresh()
+    assert workspace.paths.kb_lock.is_file()
+
+    root = workspace.root
+    shutil.rmtree(root)
+    assert not root.exists()
+
+    assert kb.write_lock() is False
+    assert not root.exists(), "write_lock must not recreate the deleted project folder"
+
+    assert await kb.refresh_if_needed(wait_s=None) is None
+    assert not root.exists(), "background refresh must not recreate the deleted project folder"

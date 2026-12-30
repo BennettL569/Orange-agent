@@ -143,8 +143,12 @@ async def jobs_lifespan(app_state: Any, *, reminders: bool = True) -> AsyncItera
     manager = app_state.workspaces
     if hasattr(manager, "host_active_jobs"):
         manager.host_active_jobs = host.maintenance_jobs  # maintenance waits for jobs being started
+    if hasattr(manager, "host_live_jobs"):
+        manager.host_live_jobs = lambda ws_id: _live_jobs_sync(host, ws_id)
     if hasattr(manager, "host_abandon_jobs"):
-        manager.host_abandon_jobs = lambda ws_id: _abandon_jobs_sync(host, ws_id)
+        manager.host_abandon_jobs = lambda ws_id, cancel_jobs=False: _abandon_jobs_sync(
+            host, ws_id, cancel_jobs=cancel_jobs
+        )
     close_hooks = getattr(manager, "on_close", None)
 
     def on_close(ows: Any) -> None:
@@ -222,27 +226,53 @@ def _unhook(hooks: Any, callback: Any) -> None:
 def _no_host_jobs(manager: Any) -> None:
     if hasattr(manager, "host_active_jobs"):
         manager.host_active_jobs = lambda _ws: []
+    if hasattr(manager, "host_live_jobs"):
+        manager.host_live_jobs = lambda _ws: []
     if hasattr(manager, "host_abandon_jobs"):
-        manager.host_abandon_jobs = lambda _ws: []
+        manager.host_abandon_jobs = lambda _ws, _cancel=False: []
 
 
-def _abandon_jobs_sync(host: JobHost, ws_id: str) -> list[str]:
+def _live_jobs_sync(host: JobHost, ws_id: str) -> list[str]:
     """Sync bridge called from :meth:`WorkspaceManager.unregister` on a worker thread."""
     if host.shutting_down or not dbos_setup.is_launched():
         raise JobsUnavailable("durable jobs are not running in this server")
-    return asyncio.run_coroutine_threadsafe(abandon_workspace_jobs(host, ws_id), host.loop).result(
+    return asyncio.run_coroutine_threadsafe(_live_workspace_jobs(host, ws_id), host.loop).result(
         timeout=30.0
     )
 
 
-async def abandon_workspace_jobs(host: JobHost, ws_id: str) -> list[str]:
+async def _live_workspace_jobs(host: JobHost, ws_id: str) -> list[str]:
+    """Job ids of live DBOS runs of ``ws_id`` matching :data:`ORANGE_WF_VERSION`."""
+    live = await DBOS.list_workflows_async(
+        workflow_id_prefix=f"{ws_id}:", status=_LIVE, load_input=False, load_output=False
+    )
+    jobs: set[str] = set()
+    for wf in live:
+        if wf.app_version != ORANGE_WF_VERSION:
+            continue
+        if parsed := parse_workflow_id(wf.workflow_id):
+            jobs.add(parsed[1])
+    return sorted(jobs)
+
+
+def _abandon_jobs_sync(host: JobHost, ws_id: str, *, cancel_jobs: bool = False) -> list[str]:
+    """Sync bridge called from :meth:`WorkspaceManager.unregister` on a worker thread."""
+    if host.shutting_down or not dbos_setup.is_launched():
+        raise JobsUnavailable("durable jobs are not running in this server")
+    return asyncio.run_coroutine_threadsafe(
+        abandon_workspace_jobs(host, ws_id, cancel_jobs=cancel_jobs), host.loop
+    ).result(timeout=30.0)
+
+
+async def abandon_workspace_jobs(host: JobHost, ws_id: str, *, cancel_jobs: bool = False) -> list[str]:
     """End the jobs of a workspace whose folder is missing, as "abandon" does for an orphaned job, and
     return their ids. Nothing is read or written in the folder: the decision is recorded in the orphan
     registry, the live runs are stopped, and opening the folder again settles the jobs (cancelled, open
-    questions released)."""
+    questions released). If there are unfinished jobs and ``cancel_jobs`` is false, raises
+    ``workspace.remove_would_cancel_jobs`` before recording or stopping anything."""
     from orange_core.workspace import list_registered_workspaces
 
-    from orange_server.workspaces import WorkspaceRemoveJobsActive
+    from orange_server.workspaces import WorkspaceRemoveJobsActive, WorkspaceRemoveWouldCancelJobs
 
     registry = OrphanRegistry(host.home)
     kinds = {name: kind for kind, name in WORKFLOW_NAMES.items()}
@@ -256,6 +286,12 @@ async def abandon_workspace_jobs(host: JobHost, ws_id: str) -> list[str]:
                 runs.setdefault(parsed[1], []).append(wf)
         known = {e.job_id: e for e in registry.for_workspace(ws_id)}
         ended = sorted(set(runs) | {job_id for job_id, e in known.items() if e.decision is None})
+        if ended and not cancel_jobs:
+            ids = ", ".join(ended)
+            raise WorkspaceRemoveWouldCancelJobs(
+                f"the folder cannot be reached now, so removing would cancel unfinished jobs ({ids}); nothing was removed",
+                details={"jobs": ended, "ids": ids},
+            )
         path = next((w.path for w in list_registered_workspaces() if w.id == ws_id), "")
         for job_id in ended:
             if job_id not in known:

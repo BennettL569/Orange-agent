@@ -485,11 +485,12 @@ class KnowledgeBase:
         return retriever
 
     def _check_open(self) -> None:
-        """Raise ``workspace.closed`` once the workspace was closed: a refresh stops at its next step
-        instead of writing into a cache folder that may be moved or rolled back meanwhile (every layer
-        stops — the knowledge base of the reopened workspace refreshes them again)."""
+        """Raise ``workspace.closed`` once the workspace was closed or its folder disappeared: a
+        refresh stops at its next step instead of writing into a cache folder that may be moved,
+        rolled back or deleted meanwhile (every layer stops — the knowledge base of the reopened
+        workspace refreshes them again)."""
         ws = self.workspace
-        if ws is not None and ws.closed:
+        if ws is not None and (ws.closed or not ws.paths.orange_toml.is_file()):
             from orange_core.workspace import WorkspaceClosed
 
             raise WorkspaceClosed(
@@ -1101,7 +1102,9 @@ class KnowledgeBase:
         refreshes its parent."""
         loop = asyncio.get_running_loop()
         deadline = None if wait_s is None else loop.time() + max(0.0, wait_s)
-        if self.workspace is not None and self.workspace.closed:
+        if self.workspace is not None and (
+            self.workspace.closed or not self.workspace.paths.orange_toml.is_file()
+        ):
             return None  # the reopened workspace's knowledge base refreshes it
         try:
             if self._parent is not None:
@@ -1146,7 +1149,10 @@ class KnowledgeBase:
     # --- search -------------------------------------------------------------------------------
     def _start_due_vectors(self) -> None:
         """Start this instance's due retry of missing vectors, if any, without waiting for it."""
-        if self.refreshing or (self.workspace is not None and self.workspace.closed):
+        if self.refreshing or (
+            self.workspace is not None
+            and (self.workspace.closed or not self.workspace.paths.orange_toml.is_file())
+        ):
             return
         now = time.time()
         due = {
@@ -1315,6 +1321,8 @@ class KnowledgeBase:
             raise KbNoWorkspace("kb.lock.json belongs to a workspace")
         if self.workspace.read_only:
             raise ReadOnlyWorkspace("this workspace is read-only (written by a newer Orange)")
+        if not self.workspace.paths.orange_toml.is_file():
+            return False
         return write_kb_lock(self.workspace.paths.kb_lock, self.lock(problems))
 
     def _maybe_write_lock(self, problems: list[KbProblem] | None = None) -> bool:
@@ -1334,7 +1342,7 @@ class KnowledgeBase:
 
     def _commit(self, event: NewEvent) -> None:
         ws = self.workspace
-        if ws is None or ws.read_only:
+        if ws is None or ws.read_only or not ws.paths.orange_toml.is_file():
             return
         ws.commit(event)
 

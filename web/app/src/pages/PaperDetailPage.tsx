@@ -59,11 +59,11 @@ export function PaperDetailPage() {
   const paper = usePaper(ws, pid);
   const job = usePaperJob(ws, paper.data?.id ?? pid);
   const citeSupportJob = useCiteSupportJob(ws, paper.data?.id ?? pid);
-  const gates = usePaperGates(ws, paper.data?.id ?? pid, paper.isSuccess && !paper.data.toml_error);
+  const gates = usePaperGates(ws, paper.data?.id ?? pid, Boolean(paper.data && !paper.data.toml_error));
   usePageTitle(paper.data ? `${paper.data.id} ${paper.data.title}` : pid, ws);
 
   if (paper.isPending) return <Loading />;
-  if (paper.isError) return <ErrorState error={paper.error} onRetry={() => void paper.refetch()} />;
+  if (paper.isError && !paper.data) return <ErrorState error={paper.error} onRetry={() => void paper.refetch()} />;
   const p = paper.data;
   const base = `/w/${encodeURIComponent(ws)}`;
   const jobActive = Boolean(job && ACTIVE_JOB_STATES.includes(job.state));
@@ -89,7 +89,7 @@ export function PaperDetailPage() {
           <PaperCiteSupport ws={ws} paper={p} job={citeSupportJob} />
         </div>
         <div className="grid min-w-0 grid-cols-1 content-start gap-5 lg:col-span-2">
-          <Checklist ws={ws} paper={p} gates={gates.data} gatesError={gates.error} loading={gates.isPending && gates.fetchStatus !== 'idle'} />
+          <Checklist ws={ws} paper={p} gates={gates.data} gatesError={gates.data === undefined ? gates.error : null} loading={gates.isPending && gates.fetchStatus !== 'idle'} />
           <ReferencesPanel ws={ws} paper={p} />
           <AiUsePanel ws={ws} paper={p} />
           <PaperReproPanel ws={ws} paperId={p.id} />

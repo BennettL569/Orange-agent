@@ -941,4 +941,105 @@ describe('third-party relays in Settings → Model providers', () => {
       expect(row.textContent).toContain('$7.25');
     });
   });
+
+  it('reloads provider list and models on a window focus event alone (G4)', async () => {
+    const backend = createMockBackend();
+    backend.state.providers.push({
+      id: 'alpha',
+      label: 'Alpha Relay',
+      kind: 'openai-compatible',
+      base_url: 'https://alpha.example.com/v1',
+      configured: true,
+      key_present: true,
+      enabled: true,
+      region: null,
+      preset: null,
+      custom: true,
+      price_multiplier: null,
+      model_prices: { 'custom-foo-1': { input: 1, output: 2, currency: 'USD' } },
+      locality: 'remote',
+      local: false,
+    });
+    backend.state.providerModels.alpha = {
+      base_url: 'https://alpha.example.com/v1',
+      fetched_at: '2026-12-27T18:00:00Z',
+      ids: ['custom-foo-1'],
+    };
+
+    const { user } = renderApp(wsPath('/settings'), { backend });
+    const card = await screen.findByTestId('provider-alpha');
+    await user.click(within(card).getByRole('button', { name: 'Models and prices for Alpha Relay' }));
+    expect(within(card).getByTestId('provider-model-custom-foo-1').textContent).toContain('$1.00');
+
+    const alpha = backend.state.providers.find((p) => p.id === 'alpha')!;
+    alpha.label = 'Alpha Relay Updated';
+    alpha.model_prices = { 'custom-foo-1': { input: 9.5, output: 19, currency: 'USD' } };
+
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => {
+      expect(screen.getByTestId('provider-alpha').textContent).toContain('Alpha Relay Updated');
+      expect(screen.getByTestId('provider-model-custom-foo-1').textContent).toContain('$9.50');
+    });
+  });
+
+  it('keeps provider rows, model list, and open price dialog when background refetch fails on visibilitychange and focus (G3)', async () => {
+    const backend = createMockBackend();
+    backend.state.providers.push({
+      id: 'alpha',
+      label: 'Alpha Relay',
+      kind: 'openai-compatible',
+      base_url: 'https://alpha.example.com/v1',
+      configured: true,
+      key_present: true,
+      enabled: true,
+      region: null,
+      preset: null,
+      custom: true,
+      price_multiplier: null,
+      model_prices: { 'custom-foo-1': { input: 1, output: 2, currency: 'USD' } },
+      locality: 'remote',
+      local: false,
+    });
+    backend.state.providerModels.alpha = {
+      base_url: 'https://alpha.example.com/v1',
+      fetched_at: '2026-12-27T18:00:00Z',
+      ids: ['custom-foo-1'],
+    };
+
+    let failProviders = false;
+    let failedHits = 0;
+    const origFetch = backend.fetch;
+    backend.fetch = async (input, init) => {
+      const method = (init.method ?? 'GET').toUpperCase();
+      if (failProviders && method === 'GET' && /\/api\/providers(?:\/alpha\/models)?(?:\?|$)/.test(input)) {
+        failedHits += 1;
+        return new Response(JSON.stringify({ error: { code: 'internal', message: 'server restarting' } }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return origFetch(input, init);
+    };
+
+    const { user } = renderApp(wsPath('/settings'), { backend });
+    const card = await screen.findByTestId('provider-alpha');
+    await user.click(within(card).getByRole('button', { name: 'Models and prices for Alpha Relay' }));
+    const panel = await within(card).findByTestId('provider-models-alpha');
+    await user.click(within(within(panel).getByTestId('provider-model-custom-foo-1')).getByRole('button', { name: 'Edit price' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Price for custom-foo-1' });
+    const inputField = within(dialog).getByLabelText('Input price (per 1M tokens)') as HTMLInputElement;
+    await user.clear(inputField);
+    await user.type(inputField, '12.34');
+    expect(inputField.value).toBe('12.34');
+
+    failProviders = true;
+    window.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => expect(failedHits).toBeGreaterThanOrEqual(2));
+
+    expect(screen.getByTestId('provider-alpha')).toBeTruthy();
+    expect(screen.getByTestId('provider-model-custom-foo-1')).toBeTruthy();
+    const stillDialog = screen.getByRole('dialog', { name: 'Price for custom-foo-1' });
+    expect((within(stillDialog).getByLabelText('Input price (per 1M tokens)') as HTMLInputElement).value).toBe('12.34');
+  });
 });

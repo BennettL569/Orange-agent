@@ -5079,6 +5079,8 @@ export interface operations {
             query?: {
                 /** @description Registered path shown to the user; refuses if the entry moved meanwhile */
                 path?: string | null;
+                /** @description True when the caller confirmed that unfinished jobs of a missing folder may be cancelled */
+                cancel_jobs?: boolean;
             };
             header?: never;
             path: {

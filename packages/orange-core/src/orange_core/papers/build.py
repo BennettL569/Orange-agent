@@ -359,10 +359,27 @@ def render_main(
     return fill()
 
 
+# Comments and one-line strings are matched so that quotes in them do not start a multi-line string
+# (group 1), which may hold lines that look like TOML.
+_TOML_TOKENS = re.compile(
+    rb"""\#[^\n]*|(\"\"\"(?:\\.|[^\\])*?\"{3,5}|'''.*?'{3,5})|"(?:\\.|[^"\\\n])*"|'[^'\n]*'""",
+    re.DOTALL,
+)
+
+
 def _source_manifest(raw: bytes, toml: PaperToml) -> bytes:
     """Keep the original byte fingerprint except for the authors' rewrite confirmation
     and an empty ``[disclosure]`` table (with no key once the date is left out)."""
-    without = raw
+    strings: list[bytes] = []
+
+    def mask(match: re.Match[bytes]) -> bytes:
+        if match.group(1) is None:
+            return match.group(0)
+        strings.append(match.group(1))
+        return b"\x00%d\x00" % (len(strings) - 1)  # TOML text holds no NUL byte
+
+    # the patterns below must not take lines out of a multi-line string
+    without = _TOML_TOKENS.sub(mask, raw)
     if toml.disclosure.ai_text_rewritten_on is not None:
         # Keep every other line, including comments.
         without = re.sub(rb"(?m)^[ \t]*(?:disclosure\.)?ai_text_rewritten_on[ \t]*=[^\n]*(?:\n|$)", b"", without)
@@ -386,6 +403,8 @@ def _source_manifest(raw: bytes, toml: PaperToml) -> bytes:
             b"",
             without,
         )
+    for index, string in enumerate(strings):
+        without = without.replace(b"\x00%d\x00" % index, string)
     return without
 
 

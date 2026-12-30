@@ -121,7 +121,7 @@ export function ProviderSettings({
       <p className="muted mb-4 text-sm">{t('web.settings.providers.keys_note')}</p>
       {providers.isPending ? (
         <Loading />
-      ) : providers.isError ? (
+      ) : providers.isError && !providers.data ? (
         <ErrorState error={providers.error} onRetry={() => void providers.refetch()} />
       ) : (
         <>

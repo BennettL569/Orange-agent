@@ -202,45 +202,59 @@ Moving the cache and rolling back must not run while this process has the worksp
 
 **Removing a project from the list (`WorkspaceManager.unregister`).** `DELETE /workspaces/{ws}` removes
 only the entry in `~/.orange/workspaces.json`: no project file is deleted or changed, a missing folder is
-never recreated, and a relocated cache folder (`~/.orange/workspaces/<id>/`, reported as `home_cache`) is
+never recreated (and `KnowledgeBase.write_lock` / background indexing also skip writes when `orange.toml`
+is gone), and a relocated cache folder (`~/.orange/workspaces/<id>/`, reported as `home_cache`) is
 left in place. `match_registered_workspace` refuses empty/blank references (`WorkspaceNotFound`; `.` stays
 valid), falls back to `os.path.samefile` for existing folders (handling case-insensitive filesystems such
-as APFS), and compares workspace names after NFC normalization. The route accepts an optional `?path=`
-query parameter (sent by both CLI and web): if given and it differs from the registered path, removal is
-refused with 409 `workspace.path_changed` so a stale "Folder missing" view cannot drop a project already
-reopened at its new path. It runs outside the open-workspace dependency (so it works when the folder is
-gone), takes the resolved path's key lock and sets the `_maintenance` marker (`workspace.busy`, always
-cleared in `finally`), and refuses active chats (`workspace.chat_active`). While the project folder exists
-on disk (`orange.toml` present), jobs that are running or waiting for an answer refuse removal
-(`workspace.remove_jobs_active`: union of `host_active_jobs` — including orphaned jobs waiting for
-resume/abandon — and, for an open workspace, ledger jobs in `pending`, `running`, or `waiting_input`;
-paused and finished jobs do not block; an unreadable ledger refuses). When the folder is **missing** (no
-`orange.toml` at the root), removal calls the job host's `host_abandon_jobs` hook instead of refusing: it
-records/updates an orphan entry with decision `"abandon"` for every live execution and every undecided
-orphan of the workspace, cancels the live DBOS workflows and stops their tasks, signals waiting orphan
-gates, discards the workspace from `host.reconciled`, and returns their IDs in `cancelled_jobs` (writing
-nothing into the missing path; if ending a job fails, removal is refused and the entry stays). An open
-workspace is closed under its write transaction when writable and present on disk (read-only workspaces
-and deleted folders skip the transaction and `Workspace.close` uses `_read_lock` when `.orange/events/` is
-gone so `EventStore.locked()` never recreates the deleted folder), `on_close` callbacks and `stop_indexing`
-run (reopening on a half-way failure such as `workspace.kb_busy` without unregistering), and
-`unregister_workspace` runs last. `WorkspaceManager.get` re-checks the registry under the key lock so a
-concurrent open cannot put a removed project back on the list, and `reconcile_jobs` skips workspaces that
-are not in `workspaces.json` so a server restart never re-registers a removed project (its jobs and any
-abandon entries are reconciled lazily if the folder is opened again). When a moved project is reopened at
-its new path while the server still holds an open object for the old path, `WorkspaceManager._register`
-closes that stale object (`on_close`, `close`, `stop_indexing`, writing nothing to the old path) and opens
-the new folder provided the old root no longer holds `orange.toml` and has no active chat or host jobs; a
-real copy or a busy workspace still raises 409 `workspace.duplicate_id`. On the web, `WorkspaceLive`'s
-`onFatalClose` refetches the summary so another tab open on the removed project receives 404
-`workspace.not_found` and `WorkspaceLayout` replaces the page content with a removed / missing-folder
-panel instead of showing stale data.
+as APFS), and compares workspace names after NFC normalization. The route accepts optional `?path=` and
+`?cancel_jobs=` query parameters (sent by both CLI and web): if `path` is given and differs from the
+registered path — or from an already-open workspace's root under `self._lock` when `orange.toml` exists
+there — removal is refused with 409 `workspace.path_changed` so a stale "Folder missing" view cannot drop
+a project already reopened at its new path. It runs outside the open-workspace dependency (so it works when
+the folder is gone), takes the resolved path's key lock and sets both the `_maintenance` marker
+(`workspace.busy`, always cleared in `finally`) and `_removed` (discarded in `finally` if removal fails),
+and refuses active chats (`workspace.chat_active`). While the project folder exists on disk (`orange.toml`
+present), jobs that are running or waiting for an answer refuse removal (`workspace.remove_jobs_active`:
+union of `host_active_jobs`, `host_live_jobs` — live DBOS runs of the current `ORANGE_WF_VERSION` queried
+before entering the workspace write lock, catching waiting jobs right after a server start before recovery
+registers their tasks while ignoring older-version runs — and, for an open workspace, ledger jobs in
+`pending`, `running`, or `waiting_input`; paused and finished jobs do not block; an unreadable ledger
+refuses). When the folder is **missing** (no `orange.toml` at the root), removal calls the job host's
+`host_abandon_jobs(ws_id, cancel_jobs)` hook: if there are live or undecided orphaned jobs and
+`cancel_jobs` is false (e.g. the folder vanished after the present-folder confirmation prompt opened), it
+refuses with 409 `workspace.remove_would_cancel_jobs` (`details: {jobs, ids}`) before recording or stopping
+anything (the web dialog stays open, switches to the missing-folder text and refreshes the list so a second
+click confirms with `cancel_jobs=true`; the CLI sends `cancel_jobs=not entry.exists` captured before
+prompting); when `cancel_jobs` is true (or there are no jobs), it records/updates an orphan entry with
+decision `"abandon"` for every live execution and every undecided orphan of the workspace, cancels the live
+DBOS workflows and stops their tasks, signals waiting orphan gates, discards the workspace from
+`host.reconciled`, and returns their IDs in `cancelled_jobs` (writing nothing into the missing path; if
+ending a job fails, removal is refused and the entry stays). An open workspace is closed under its write
+transaction when writable and present on disk (read-only workspaces and deleted folders skip the
+transaction and `Workspace.close` uses `_read_lock` when `.orange/events/` is gone so `EventStore.locked()`
+never recreates the deleted folder), `on_close` callbacks and `stop_indexing` run (reopening on a half-way
+failure such as `workspace.kb_busy` without unregistering), and `unregister_workspace` runs last.
+`WorkspaceManager.get` re-checks the registry under the key lock so a concurrent open cannot put a removed
+project back on the list, `try_open_workspace` passes `for_job=True` to `open_or_init` so a workflow's gate
+refuses any id in `_removed` (checked under `self._lock` together with `register_workspace`; a user open
+with `for_job=False` clears `_removed`), and `reconcile_jobs` skips workspaces that are not in
+`workspaces.json` so a server restart never re-registers a removed project (its jobs and any abandon
+entries are reconciled lazily if the folder is opened again). `WorkspaceManager.get` also checks that an
+already-open workspace's `orange.toml` still exists, raising 404 `workspace.not_found` (`missing: true`) if
+its folder was moved or deleted so a CLI `ws_call` in the new folder reopens it there instead of writing
+into a recreated old path: `WorkspaceManager._register` closes the stale object (`_drop_moved`: `on_close`,
+`close`, `stop_indexing`, writing nothing to the old path) and opens the new folder when no chat or job
+uses it; if a chat or job is still active on the vanished old root it refuses with 409
+`workspace.moved_busy` (a real copy whose old folder still exists keeps 409 `workspace.duplicate_id`). On
+the web, `WorkspaceLive`'s `onFatalClose` refetches the summary so another tab open on the removed project
+receives 404 `workspace.not_found` and `WorkspaceLayout` replaces the page content with a removed /
+missing-folder panel instead of showing stale data.
 
 ## 7. API
 
 | Method & path | Purpose |
 |---|---|
-| DELETE `/workspaces/{ws}` (`?path=`) | `{id, name, path, missing, home_cache, cancelled_jobs}`; removes only the registry entry (no files touched; when missing, abandons live/orphaned jobs and returns their IDs); 404 `workspace.not_found`, 409 `workspace.path_changed` / `workspace.chat_active` / `workspace.remove_jobs_active` / `workspace.kb_busy`, 503 `workspace.busy` |
+| DELETE `/workspaces/{ws}` (`?path=&cancel_jobs=`) | `{id, name, path, missing, home_cache, cancelled_jobs}`; removes only the registry entry (no files touched; when missing, abandons live/orphaned jobs when `cancel_jobs=true` and returns their IDs); 404 `workspace.not_found`, 409 `workspace.path_changed` / `workspace.chat_active` / `workspace.remove_jobs_active` / `workspace.remove_would_cancel_jobs` / `workspace.kb_busy`, 503 `workspace.busy` |
 | GET `/workspaces/{ws}/cache` | `{location: workspace|home, path, size_bytes, storage_warnings}` |
 | POST `/workspaces/{ws}/cache/move` | `{to: home|workspace}` → `{workspace_id, from, to, location, files, bytes, cache}`; 409 `workspace.jobs_active` / `workspace.chat_active` / `workspace.kb_busy` / `cache.already_there` / `cache.in_use`, 503 `workspace.busy` |
 | GET `/workspaces/{ws}/history?limit=&skip=` | `{status: ok|no_repo|unavailable, items, has_more, hide_git, auto_commit, last_rollback}` |

@@ -2939,17 +2939,22 @@ orange workspace remove REF --yes      # skip confirmation (required with --json
   place and its path is printed.
 - **Safety checks.** Removal goes through the local server so an open project is closed cleanly. While a
   project folder exists on disk, removal is refused if a chat answer is being written or a job of the
-  project is running or waiting for an answer (including an interrupted job waiting for resume/abandon);
-  paused or finished jobs do not block removal. When the folder is **missing** (deleted or unreachable),
-  removal cancels any jobs of that project that are still running, waiting for an answer, or orphaned and
-  prints their IDs (a chat answer in progress still refuses, and if stopping a job fails, removal is
+  project is running or waiting for an answer (including right after a server start before recovery has
+  reopened the project, or an interrupted job waiting for resume/abandon); paused or finished jobs do not
+  block removal. When the folder is **missing** (deleted or unreachable), removal cancels any jobs of that
+  project that are still running, waiting for an answer, or orphaned and prints their IDs — only after you
+  have confirmed a missing-folder removal (if the folder vanishes while a present-folder prompt or dialog is
+  open and unfinished jobs exist, removal is refused without cancelling anything so you can bring the folder
+  back or confirm again; a chat answer in progress still refuses, and if stopping a job fails, removal is
   refused and the entry stays on the list). If the folder was moved and reopened at a new path after you
   loaded the list, a stale removal for the old path is refused so the reopened entry is not dropped.
 - **Bringing a project back.** Open its folder again with `orange web --workspace <folder>` or the form
   on the **Workspaces** page (when a missing folder is back, or from its new path — even if the server
-  still had the moved project open, as long as no job or chat is active). A project command run inside the
-  folder (for example `orange inbox`) puts it back on the list too, because the CLI works on the folder
-  you are in. Removed projects do not reappear after a server restart.
+  still had the moved project open, as long as no job or chat is active; if a job or chat is active on the
+  old path, Orange refuses and tells you to move the folder back or run `orange server stop` first). A
+  project command run inside the folder (for example `orange inbox` or `orange direction set`) puts it back
+  on the list — or switches the server to a moved folder without writing to the old path — because the CLI
+  works on the folder you are in. Removed projects do not reappear after a server restart.
 
 ## 17. FAQ
 

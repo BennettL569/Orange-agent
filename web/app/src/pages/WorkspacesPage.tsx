@@ -24,7 +24,8 @@ export function WorkspacesPage() {
   const [removedNotice, setRemovedNotice] = useState<RemoveWorkspaceResult | null>(null);
 
   const remove = useMutation({
-    mutationFn: ({ id, path }: { id: string; path: string }) => client.removeWorkspace(id, path),
+    mutationFn: ({ id, path, cancelJobs }: { id: string; path: string; cancelJobs: boolean }) =>
+      client.removeWorkspace(id, path, cancelJobs),
     onSuccess: (res) => {
       setRemoving(null);
       setRemovedNotice(res);
@@ -39,6 +40,9 @@ export function WorkspacesPage() {
         void qc.invalidateQueries({ queryKey: qk.workspaces() });
         void qc.invalidateQueries({ queryKey: ['jobs-orphaned'] });
       } else if (isApiError(err) && err.code === 'workspace.path_changed') {
+        void qc.invalidateQueries({ queryKey: qk.workspaces() });
+      } else if (isApiError(err) && err.code === 'workspace.remove_would_cancel_jobs') {
+        setRemoving((cur) => (cur && cur.id === id ? { ...cur, missing: true } : cur));
         void qc.invalidateQueries({ queryKey: qk.workspaces() });
       }
     },
@@ -138,7 +142,7 @@ export function WorkspacesPage() {
               className="btn btn-sm btn-danger"
               disabled={remove.isPending || !removing}
               onClick={() => {
-                if (removing) remove.mutate({ id: removing.id, path: removing.path });
+                if (removing) remove.mutate({ id: removing.id, path: removing.path, cancelJobs: Boolean(removing.missing) });
               }}
             >
               {t('web.workspaces.remove_dialog.confirm')}

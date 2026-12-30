@@ -244,6 +244,18 @@
               "title": "Path"
             },
             "description": "Registered path shown to the user; refuses if the entry moved meanwhile"
+          },
+          {
+            "name": "cancel_jobs",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "True when the caller confirmed that unfinished jobs of a missing folder may be cancelled",
+              "default": false,
+              "title": "Cancel Jobs"
+            },
+            "description": "True when the caller confirmed that unfinished jobs of a missing folder may be cancelled"
           }
         ],
         "responses": {

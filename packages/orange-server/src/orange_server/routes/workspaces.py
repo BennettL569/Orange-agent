@@ -123,6 +123,12 @@ def remove_workspace(
         str | None,
         Query(description="Registered path shown to the user; refuses if the entry moved meanwhile"),
     ] = None,
+    cancel_jobs: Annotated[
+        bool,
+        Query(
+            description="True when the caller confirmed that unfinished jobs of a missing folder may be cancelled"
+        ),
+    ] = False,
 ) -> dict[str, Any]:
     """Remove a workspace from the local registry without touching any file in its folder."""
-    return state.workspaces.unregister(ws, expected_path=path)
+    return state.workspaces.unregister(ws, expected_path=path, cancel_jobs=cancel_jobs)

@@ -709,3 +709,77 @@ def test_detail_and_list_reflect_hand_edited_paper_toml_without_recording(
     _own_outline(workspace, p1)
     marked = svc.mark(p1.id, "confirm_outline", expected_revision=detail["revision"])
     assert marked.status == "outline_confirmed"
+
+
+def test_source_manifest_preserves_disclosure_patterns_in_multiline_strings(
+    svc: PaperService, workspace: Workspace
+) -> None:
+    """G5: [disclosure], disclosure = {} and ai_text_rewritten_on lines inside multi-line TOML
+    strings (\"\"\"...\"\"\" and '''...''') are kept in the hashed manifest bytes; quotes inside
+    comments and single-line strings do not start a multi-line string."""
+    from orange_core.papers.build import _source_manifest
+
+    paper = svc.create(title="T", authors=["Ada Lovelace"])
+    toml_path = workspace.root / paper.dir / "paper.toml"
+    base = toml_path.read_text(encoding="utf-8")
+
+    def manifest(text: str) -> bytes:
+        toml_path.write_text(text, encoding="utf-8")
+        return _source_manifest(text.encode("utf-8"), svc.read_toml(paper.id, sync=False))
+
+    # Multi-line basic string title containing lines that look like disclosure table / keys
+    ml1 = (
+        base.replace(
+            'title = "T"\n',
+            (
+                'title = """\n'
+                "A study of\n"
+                "[disclosure]\n"
+                "disclosure = {}\n"
+                "ai_text_rewritten_on = 2026-01-01\n"
+                '"""\n'
+            ),
+            1,
+        )
+        + "\n[disclosure]\nai_text_rewritten_on = 2026-12-29\n"
+    )
+    ml2 = ml1.replace("ai_text_rewritten_on = 2026-01-01", "ai_text_rewritten_on = 2026-02-02")
+    m1 = manifest(ml1)
+    m2 = manifest(ml2)
+    assert b"[disclosure]" in m1
+    assert b"disclosure = {}" in m1
+    assert b"ai_text_rewritten_on = 2026-01-01" in m1
+    assert b"ai_text_rewritten_on = 2026-12-29" not in m1
+    assert m1 != m2
+
+    # Multi-line literal string '''...''' (backslash is not an escape)
+    lit = base.replace(
+        'title = "T"\n',
+        (
+            "title = '''\n"
+            "[disclosure]\n"
+            "disclosure = {}\n"
+            "ai_text_rewritten_on = 2026-01-01\n"
+            "trailing\\\n"
+            "'''\n"
+        ),
+        1,
+    )
+    m_lit = manifest(lit)
+    assert m_lit == lit.encode("utf-8")
+
+    # Quotes inside comments and single-line strings must NOT start a multi-line string
+    quoted = (
+        base.replace(
+            'title = "T"\n',
+            '# comment with """ and \'\'\'\ntitle = "A \\"\\"\\" and \'\'\' title"\n',
+            1,
+        )
+        + "\n[disclosure]\nai_text_rewritten_on = 2026-12-29\n"
+    )
+    expected_stripped = base.replace(
+        'title = "T"\n',
+        '# comment with """ and \'\'\'\ntitle = "A \\"\\"\\" and \'\'\' title"\n',
+        1,
+    )
+    assert manifest(quoted) == expected_stripped.encode("utf-8")

@@ -92,9 +92,11 @@ __all__ = [
     "WorkspaceChatActive",
     "WorkspaceKbBusy",
     "WorkspaceManager",
+    "WorkspaceMovedBusy",
     "WorkspacePathChanged",
     "WorkspacePathNotAbsolute",
     "WorkspaceRemoveJobsActive",
+    "WorkspaceRemoveWouldCancelJobs",
     "optional_import",
     "weight_profile_for",
 ]
@@ -147,11 +149,24 @@ class WorkspaceRemoveJobsActive(ConflictError):
     code = "workspace.remove_jobs_active"
 
 
+class WorkspaceRemoveWouldCancelJobs(ConflictError):
+    """Removing a workspace whose folder is now unreachable was refused because the caller did not
+    confirm cancelling its unfinished jobs (``cancel_jobs=true``; ``details.jobs`` / ``details.ids``)."""
+
+    code = "workspace.remove_would_cancel_jobs"
+
+
 class WorkspacePathChanged(ConflictError):
     """Removing a workspace from the list was refused: the registered path changed meanwhile
     (e.g. a moved folder was reopened at its new place)."""
 
     code = "workspace.path_changed"
+
+
+class WorkspaceMovedBusy(ConflictError):
+    """The project was moved while a job or chat answer of it is still active in the server."""
+
+    code = "workspace.moved_busy"
 
 
 #: How long maintenance waits for the knowledge-base refreshes of the closed workspace to stop.
@@ -548,8 +563,10 @@ class WorkspaceManager:
         self.on_close: list[Callable[[OpenWorkspace], None]] = []
         """Callbacks run when an open workspace is closed for maintenance (before it is closed)."""
         self._maintenance: dict[str, Path] = {}
+        self._removed: set[str] = set()
         self.host_active_jobs: Callable[[str], list[str]] = lambda _ws: []
-        self.host_abandon_jobs: Callable[[str], list[str]] = lambda _ws: []
+        self.host_live_jobs: Callable[[str], list[str]] = lambda _ws: []
+        self.host_abandon_jobs: Callable[[str, bool], list[str]] = lambda _ws, _cancel=False: []
 
     @property
     def strict_reducers(self) -> bool | None:
@@ -615,26 +632,46 @@ class WorkspaceManager:
         ow.close()
         self._stop_indexing(ow)
 
-    def _register(self, workspace: Workspace, *, reopen: bool = False) -> OpenWorkspace:
+    def _register(
+        self, workspace: Workspace, *, reopen: bool = False, for_job: bool = False, listed: bool = False
+    ) -> OpenWorkspace:
+        """Keep ``workspace`` open. ``listed``: also put it on the registry list. ``for_job`` (a
+        workflow's gate): refuse a project this process removed from the list."""
         self._drop_moved(workspace)
-        with self._lock:
+        with self._lock:  # a removal marks the id under this lock: it cannot slip in before the listing
             if workspace.id in self._maintenance and not reopen:
                 workspace.close()
                 raise self._busy(workspace.id)
+            if for_job and workspace.id in self._removed:
+                workspace.close()
+                raise WorkspaceNotFound(
+                    f"workspace {workspace.id!r} was removed from the list",
+                    details={"workspace_id": workspace.id},
+                )
             existing = self._open.get(workspace.id)
-            if existing is not None:
-                if existing.workspace is workspace:
-                    return existing
+            if existing is not None and existing.workspace is not workspace:
                 workspace.close()
                 if existing.root != workspace.root:
+                    details = {
+                        "workspace_id": workspace.id,
+                        "open_path": str(existing.root),
+                        "requested_path": str(workspace.root),
+                    }
+                    if not (existing.root / "orange.toml").is_file():
+                        raise WorkspaceMovedBusy(
+                            f"this project was moved from {existing.root} while a job or chat answer "
+                            "of it is still active in the server",
+                            details=details,
+                        )
                     raise DuplicateWorkspaceId(
                         "another folder with the same workspace id is already open (a copied workspace?)",
-                        details={
-                            "workspace_id": workspace.id,
-                            "open_path": str(existing.root),
-                            "requested_path": str(workspace.root),
-                        },
+                        details=details,
                     )
+            if not for_job and not reopen:
+                self._removed.discard(workspace.id)
+            if listed:
+                register_workspace(workspace.id, workspace.root, workspace.name)
+            if existing is not None:
                 return existing
             ow = OpenWorkspace(workspace, self)
             self._open[workspace.id] = ow
@@ -644,6 +681,15 @@ class WorkspaceManager:
                 callback(ow)
             except Exception:
                 log.exception("workspace on_open callback %r failed", callback)
+        return ow
+
+    @staticmethod
+    def _require_present(ow: OpenWorkspace) -> OpenWorkspace:
+        if not (ow.root / "orange.toml").is_file():
+            raise WorkspaceNotFound(
+                f"workspace {ow.id!r} is open but its folder is missing",
+                details={"workspace_id": ow.id, "path": str(ow.root), "missing": True},
+            )
         return ow
 
     def get(self, ws_id: str) -> OpenWorkspace:
@@ -657,7 +703,7 @@ class WorkspaceManager:
                 raise self._busy(ws_id)
             ow = self._open.get(ws_id)
         if ow is not None:
-            return ow
+            return self._require_present(ow)
         entry = next((w for w in list_registered_workspaces() if w.id == ws_id), None)
         if entry is None:
             raise WorkspaceNotFound(f"no registered workspace {ws_id!r}", details={"workspace_id": ws_id})
@@ -672,7 +718,7 @@ class WorkspaceManager:
                     raise self._busy(ws_id)
                 ow = self._open.get(ws_id)
             if ow is not None:
-                return ow
+                return self._require_present(ow)
             # Re-check under the key lock: a concurrent unregister may have removed it meanwhile.
             fresh = next((w for w in list_registered_workspaces() if w.id == ws_id), None)
             if fresh is None:
@@ -687,18 +733,25 @@ class WorkspaceManager:
             root = Path(fresh.path).expanduser().resolve()
             ow = self._find_open_by_root(root)
             if ow is not None:
-                return ow
+                return self._require_present(ow)
             ws = open_workspace(root, strict_reducers=self._strict)
             return self._register(ws)
 
     def open_or_init(
-        self, path: str | Path, *, init: bool, name: str | None = None, locale: str | None = None
+        self,
+        path: str | Path,
+        *,
+        init: bool,
+        name: str | None = None,
+        locale: str | None = None,
+        for_job: bool = False,
     ) -> OpenWorkspace:
         """Open the workspace at ``path`` or, with ``init``, create it there.
 
         ``init`` on a folder that already holds a workspace raises ``workspace.already_exists``
         (409); opening a folder without one raises ``workspace.not_found`` (404); a relative path
-        (after ``~`` expansion) raises ``workspace.path_not_absolute`` (422).
+        (after ``~`` expansion) raises ``workspace.path_not_absolute`` (422). With ``for_job=True``
+        (workflow gates), refuses ids removed by this process so a removed project is not re-listed.
         """
         if "\x00" in str(path):
             raise ValidationFailed("the path contains a NUL character", details={"field": "path"})
@@ -724,16 +777,15 @@ class WorkspaceManager:
         with self._key_lock(str(root)):
             ow = self._find_open_by_root(root)
             if ow is not None and not init:
-                return ow
+                return self._require_present(ow)
             if init:
                 if locale is None:
                     locale = self._default_locale()
                 ws = init_workspace(root, name=name, locale=locale, strict_reducers=self._strict)
                 return self._register(ws)
             ws = open_workspace(root, strict_reducers=self._strict, register=False)
-            ow = self._register(ws)  # refuses a copy of an open workspace before it is registered
-            register_workspace(ws.id, ws.root, ws.name)
-            return ow
+            # listed only after a copy of an open workspace (or a removed one, for a job) was refused
+            return self._register(ws, for_job=for_job, listed=True)
 
     def _default_locale(self) -> str:
         """UI locale of the app config (``en`` when it cannot be read)."""
@@ -904,17 +956,21 @@ class WorkspaceManager:
         except Exception:
             log.exception("cannot register workspace %s after maintenance", ws_id)
 
-    def unregister(self, ws_id: str, *, expected_path: str | None = None) -> dict[str, Any]:
+    def unregister(
+        self, ws_id: str, *, expected_path: str | None = None, cancel_jobs: bool = False
+    ) -> dict[str, Any]:
         """Remove ``ws_id`` from the workspace registry without touching any project file.
 
         Works when the project folder is missing: when no ``orange.toml`` exists at the root, live
-        and undecided orphaned jobs are abandoned via :attr:`host_abandon_jobs` (and reported in
-        ``cancelled_jobs``) instead of refusing. When the folder exists, closes an open workspace
-        (under its write transaction when writable and present on disk, without recreating missing
-        folders) and refuses while a chat answer is in progress (``workspace.chat_active``) or a job
-        is running / waiting for an answer (``workspace.remove_jobs_active``). If ``expected_path``
-        is given and differs from the registered path, refuses with ``workspace.path_changed``. If
-        closing or abandoning jobs fails, the entry stays registered.
+        and undecided orphaned jobs are abandoned via :attr:`host_abandon_jobs` (when ``cancel_jobs``
+        is true; otherwise unfinished jobs refuse with ``workspace.remove_would_cancel_jobs``) and
+        reported in ``cancelled_jobs``. When the folder exists, closes an open workspace (under its
+        write transaction when writable and present on disk, without recreating missing folders) and
+        refuses while a chat answer is in progress (``workspace.chat_active``) or a job is running /
+        waiting for an answer (``workspace.remove_jobs_active``, checked via ledger, active tasks
+        and :attr:`host_live_jobs`). If ``expected_path`` is given and differs from the registered
+        path or open workspace root, refuses with ``workspace.path_changed``. If closing or
+        abandoning jobs fails, the entry stays registered.
         """
         entry = next((w for w in list_registered_workspaces() if w.id == ws_id), None)
         if entry is None:
@@ -934,6 +990,16 @@ class WorkspaceManager:
                 if ws_id in self._maintenance:
                     raise self._busy(ws_id)
                 ow = self._open.get(ws_id)
+                if (
+                    expected_path is not None
+                    and ow is not None
+                    and str(ow.root) != expected_path
+                    and (ow.root / "orange.toml").is_file()
+                ):
+                    raise WorkspacePathChanged(
+                        f"workspace {ws_id!r} is now registered at {ow.root}; nothing was removed",
+                        details={"workspace_id": ws_id, "expected_path": expected_path, "path": str(ow.root)},
+                    )
                 if ow is not None and ow.active_chats:
                     raise WorkspaceChatActive(
                         "a chat answer is still being written in this workspace; try again when it has finished",
@@ -941,19 +1007,37 @@ class WorkspaceManager:
                     )
                 busy_root = ow.root if ow is not None else Path(_path_lock_key(entry.path))
                 self._maintenance[ws_id] = busy_root
+                self._removed.add(ws_id)
+            succeeded = False
             try:
                 cancelled_jobs: list[str] = []
                 if ow is not None:
                     folder_exists = (ow.root / "orange.toml").is_file()
-                    use_txn = (
-                        folder_exists
-                        and not ow.workspace.read_only
-                        and ow.workspace.paths.events_dir.is_dir()
-                    )
-                    if use_txn:
-                        with ow.workspace.transaction():
+                    if folder_exists:
+                        # Runs on the event loop; call before entering the workspace write lock.
+                        live_jobs = self.host_live_jobs(ws_id)
+                        use_txn = (
+                            not ow.workspace.read_only
+                            and ow.workspace.paths.events_dir.is_dir()
+                        )
+                        if use_txn:
+                            with ow.workspace.transaction():
+                                jobs = sorted(
+                                    set(_remove_blocking_jobs(ow))
+                                    | set(self.host_active_jobs(ws_id))
+                                    | set(live_jobs)
+                                )
+                                if jobs:
+                                    raise WorkspaceRemoveJobsActive(
+                                        f"stop or finish the running jobs first ({', '.join(jobs)})",
+                                        details={"jobs": jobs, "ids": ", ".join(jobs)},
+                                    )
+                                ow.workspace.close()
+                        else:
                             jobs = sorted(
-                                set(_remove_blocking_jobs(ow)) | set(self.host_active_jobs(ws_id))
+                                set(_remove_blocking_jobs(ow))
+                                | set(self.host_active_jobs(ws_id))
+                                | set(live_jobs)
                             )
                             if jobs:
                                 raise WorkspaceRemoveJobsActive(
@@ -961,17 +1045,9 @@ class WorkspaceManager:
                                     details={"jobs": jobs, "ids": ", ".join(jobs)},
                                 )
                             ow.workspace.close()
-                    elif folder_exists:
-                        jobs = sorted(set(_remove_blocking_jobs(ow)) | set(self.host_active_jobs(ws_id)))
-                        if jobs:
-                            raise WorkspaceRemoveJobsActive(
-                                f"stop or finish the running jobs first ({', '.join(jobs)})",
-                                details={"jobs": jobs, "ids": ", ".join(jobs)},
-                            )
-                        ow.workspace.close()
                     else:
-                        # the folder is gone: its jobs cannot go on, so they are ended
-                        cancelled_jobs = self.host_abandon_jobs(ws_id)
+                        # the folder is gone: its jobs cannot go on, so they are ended (when confirmed)
+                        cancelled_jobs = self.host_abandon_jobs(ws_id, cancel_jobs)
                         ow.workspace.close()
                     with self._lock:
                         if self._open.get(ws_id) is ow:
@@ -994,9 +1070,9 @@ class WorkspaceManager:
                 else:
                     folder_exists = entry.exists
                     if not folder_exists:
-                        cancelled_jobs = self.host_abandon_jobs(ws_id)
+                        cancelled_jobs = self.host_abandon_jobs(ws_id, cancel_jobs)
                     else:
-                        jobs = sorted(set(self.host_active_jobs(ws_id)))
+                        jobs = sorted(set(self.host_active_jobs(ws_id)) | set(self.host_live_jobs(ws_id)))
                         if jobs:
                             raise WorkspaceRemoveJobsActive(
                                 f"stop or finish the running jobs first ({', '.join(jobs)})",
@@ -1006,6 +1082,7 @@ class WorkspaceManager:
                     path_str = entry.path
                     missing = not folder_exists
                 unregister_workspace(ws_id)
+                succeeded = True
                 cache = workspace_home_cache(ws_id)
                 return {
                     "id": ws_id,
@@ -1018,6 +1095,8 @@ class WorkspaceManager:
             finally:
                 with self._lock:
                     self._maintenance.pop(ws_id, None)
+                    if not succeeded:
+                        self._removed.discard(ws_id)
 
     def close_all(self) -> None:
         with self._lock:

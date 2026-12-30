@@ -405,7 +405,7 @@ def try_open_workspace(host: JobHost, ws_id: str, ws_path: str) -> Any | None:
         try:
             if not (Path(path) / "orange.toml").is_file():
                 continue
-            ows = manager.open_or_init(Path(path), init=False)
+            ows = manager.open_or_init(Path(path), init=False, for_job=True)
         except (OrangeError, OSError) as exc:
             log.info("workspace %s not usable at %s: %s", ws_id, path, redact(str(exc))[:200])
             continue

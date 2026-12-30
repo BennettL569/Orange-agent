@@ -209,7 +209,7 @@ export function ProviderModelsPanel({ provider }: { provider: ProviderInfo }) {
 
       {modelsQuery.isPending ? (
         <Loading />
-      ) : modelsQuery.isError ? (
+      ) : modelsQuery.isError && !modelsQuery.data ? (
         <ErrorState error={modelsQuery.error} onRetry={() => void modelsQuery.refetch()} />
       ) : combined.length === 0 ? (
         <p className="muted py-2 text-xs">{t('web.settings.providers.models_empty')}</p>

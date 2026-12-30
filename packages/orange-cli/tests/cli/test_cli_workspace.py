@@ -262,3 +262,67 @@ def test_workspace_remove_ambiguous_prints_candidates_once_in_english(
     assert err["code"] == "workspace.ambiguous"
     assert err["details"]["query"] == "Ambig"
     assert {m["id"] for m in err["details"]["matches"]} == {a.id, b.id}
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_workspace_remove_folder_vanishes_during_confirm_does_not_confirm_cancel_jobs(
+    tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch, lang: str
+) -> None:
+    """G2 (CLI): if the folder disappears while the present-folder confirmation prompt is open,
+    answering 'y' sends cancel_jobs=false (not true) so the server refuses instead of cancelling
+    jobs unannounced; when the folder is already missing, the CLI sends cancel_jobs=true."""
+    import typer
+
+    ws = init_workspace(tmp_path / "vanish", name="Vanish", git=False)
+    ws_path = str(ws.root)
+    ws.close()
+
+    prompts_seen: list[str] = []
+
+    def confirm_and_vanish(question: str, default: bool = False) -> bool:
+        prompts_seen.append(question)
+        shutil.rmtree(ws.root)
+        return True
+
+    monkeypatch.setattr(typer, "confirm", confirm_and_vanish)
+
+    with FakeServer(orange_home) as server:
+        del_refused = server.json(
+            "DELETE",
+            f"/workspaces/{ws.id}",
+            {
+                "error": {
+                    "code": "workspace.remove_would_cancel_jobs",
+                    "message": "removing would cancel unfinished jobs (J0004)",
+                    "details": {"jobs": ["J0004"], "ids": "J0004"},
+                }
+            },
+            status=409,
+        )
+        res = run_cli(["workspace", "remove", ws.id, "--lang", lang])
+        assert res.exit_code == 1, res.output
+        assert len(prompts_seen) == 1
+        assert prompts_seen[0] == t("cli.workspace.remove.confirm", lang, name="Vanish", path=ws_path)
+        assert del_refused.call_count == 1
+        assert del_refused.calls[0].request.url.params.get("cancel_jobs") != "true"
+        expected_err = t("errors.workspace.remove_would_cancel_jobs", lang, ids="J0004")
+        assert expected_err != "errors.workspace.remove_would_cancel_jobs"
+        assert "J0004" in res.output
+
+        # Now the folder IS already missing before running the command -> CLI sends cancel_jobs=true
+        del_ok = server.json(
+            "DELETE",
+            f"/workspaces/{ws.id}",
+            {
+                "id": ws.id,
+                "name": "Vanish",
+                "path": ws_path,
+                "missing": True,
+                "home_cache": None,
+                "cancelled_jobs": ["J0004"],
+            },
+        )
+        res2 = run_cli(["workspace", "remove", ws.id, "--yes", "--lang", lang])
+        assert res2.exit_code == 0, res2.output
+        assert del_ok.call_count == 2
+        assert del_ok.calls[-1].request.url.params.get("cancel_jobs") == "true"

@@ -1087,4 +1087,77 @@ describe('paper pages: fresh data on navigation and window focus', () => {
       expect(screen.getByTestId('paper-row-W0001').textContent).toContain('Updated title on focus');
     });
   });
+
+  it('reloads paper detail, gates, and paper list on a window focus event alone (G4)', async () => {
+    const backend = createMockBackend();
+    const { router } = renderApp(wsPath('/papers/W0001'), { backend });
+    await screen.findByRole('heading', { level: 1, name: 'Physics-consistent neural operators for fatigue crack growth' });
+    const paper = backend.state.papers[0]!;
+
+    paper.detail.title = 'Reloaded by focus event';
+    paper.gates = [...paper.gates, { gate: 'ai_text_prohibited', items: ['method'] }];
+    window.dispatchEvent(new Event('focus'));
+
+    await screen.findByRole('heading', { level: 1, name: 'Reloaded by focus event' });
+    await waitFor(() => {
+      expect(screen.getByTestId('gate-policy').dataset.ok).toBe('false');
+    });
+
+    await router.navigate(wsPath('/papers'));
+    await screen.findByTestId('paper-row-W0001');
+    paper.detail.title = 'List reloaded by focus event';
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => {
+      expect(screen.getByTestId('paper-row-W0001').textContent).toContain('List reloaded by focus event');
+    });
+  });
+
+  it('keeps the outline editor, typed text, and paper list when background refetch fails on visibilitychange and focus (G3)', async () => {
+    const backend = createMockBackend();
+    let failPaper = false;
+    let failedHits = 0;
+    const origFetch = backend.fetch;
+    backend.fetch = async (input, init) => {
+      const method = (init.method ?? 'GET').toUpperCase();
+      if (failPaper && method === 'GET' && /\/papers(?:\/W0002(?:\/gates)?)?(?:\?|$)/.test(input)) {
+        failedHits += 1;
+        return new Response(JSON.stringify({ error: { code: 'internal', message: 'server restarting' } }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return origFetch(input, init);
+    };
+
+    const { user, router } = renderApp(wsPath('/papers/W0002'), { backend });
+    await screen.findByRole('heading', { level: 1, name: 'Graph surrogates for topology optimisation' });
+
+    const outline = await screen.findByRole('region', { name: 'Outline' });
+    await user.click(within(outline).getByRole('button', { name: 'Edit the text' }));
+    const editor = (await within(outline).findByRole('textbox')) as HTMLTextAreaElement;
+    await user.type(editor, '\nUnsaved draft line');
+    expect(editor.value).toContain('Unsaved draft line');
+
+    failPaper = true;
+    window.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => expect(failedHits).toBeGreaterThanOrEqual(2));
+
+    // Editor and typed text are still mounted and untouched (and checklist stays visible)
+    const stillOutline = screen.getByRole('region', { name: 'Outline' });
+    const stillEditor = within(stillOutline).getByRole('textbox') as HTMLTextAreaElement;
+    expect(stillEditor.value).toContain('Unsaved draft line');
+    expect(screen.getByTestId('gate-authors')).toBeTruthy();
+
+    // Also verify PapersPage keeps its rows when a background refetch fails
+    failPaper = false;
+    await router.navigate(wsPath('/papers'));
+    await screen.findByTestId('paper-row-W0001');
+    failedHits = 0;
+    failPaper = true;
+    window.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => expect(failedHits).toBeGreaterThanOrEqual(1));
+    expect(screen.getByTestId('paper-row-W0001')).toBeTruthy();
+  });
 });

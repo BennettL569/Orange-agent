@@ -397,19 +397,23 @@ def test_delete_workspace_missing_folder_abandons_jobs_and_refuses_on_failure(
     end_chat()
 
     # Missing folder where host_abandon_jobs fails: refuses and keeps entry
-    def fail_abandon(_ws: str) -> list[str]:
+    def fail_abandon(_ws: str, _cancel: bool = False) -> list[str]:
         raise RuntimeError("could not cancel")
 
     state.workspaces.host_abandon_jobs = fail_abandon
-    failed = api.delete(f"/api/workspaces/{wid}")
+    failed = api.delete(f"/api/workspaces/{wid}", params={"cancel_jobs": True})
     assert failed.status_code >= 400
     assert wid in {w["id"] for w in api.get("/api/workspaces").json()["items"]}
 
     # Missing folder where host_abandon_jobs returns cancelled jobs: succeeds and reports cancelled_jobs
-    state.workspaces.host_abandon_jobs = lambda w: ["J0001"] if w == wid else []
-    ok = api.delete(f"/api/workspaces/{wid}")
+    seen_cancel: list[bool] = []
+    state.workspaces.host_abandon_jobs = lambda w, cancel=False: (
+        seen_cancel.append(cancel) or (["J0001"] if w == wid else [])
+    )
+    ok = api.delete(f"/api/workspaces/{wid}", params={"cancel_jobs": True})
     assert ok.status_code == 200, ok.text
     assert ok.json()["cancelled_jobs"] == ["J0001"]
+    assert seen_cancel == [True]
     assert ok.json()["missing"] is True
     assert not ow.root.exists()
 
@@ -418,8 +422,8 @@ def test_delete_workspace_missing_folder_abandons_jobs_and_refuses_on_failure(
     ws2.close()
     shutil.rmtree(ws2.root)
     state.workspaces.host_active_jobs = lambda w: ["J0002"] if w == ws2.id else []
-    state.workspaces.host_abandon_jobs = lambda w: ["J0002"] if w == ws2.id else []
-    ok2 = api.delete(f"/api/workspaces/{ws2.id}")
+    state.workspaces.host_abandon_jobs = lambda w, cancel=False: ["J0002"] if w == ws2.id and cancel else []
+    ok2 = api.delete(f"/api/workspaces/{ws2.id}", params={"cancel_jobs": True})
     assert ok2.status_code == 200, ok2.text
     assert ok2.json()["cancelled_jobs"] == ["J0002"]
     assert not ws2.root.exists()
@@ -480,14 +484,14 @@ def test_reopen_moved_open_workspace_replaces_stale_object(
     shutil.move(old_root, new_root)
     assert not old_root.exists()
 
-    # With an active chat, opening from the new place stays refused
+    # With an active chat, opening from the new place stays refused with moved_busy
     end_chat = state.workspaces.begin_chat(old_ow)
-    err(api.post("/api/workspaces", {"path": str(new_root), "init": False}), 409, "workspace.duplicate_id")
+    err(api.post("/api/workspaces", {"path": str(new_root), "init": False}), 409, "workspace.moved_busy")
     end_chat()
 
-    # With an active host job, opening from the new place stays refused
+    # With an active host job, opening from the new place stays refused with moved_busy
     state.workspaces.host_active_jobs = lambda w: ["J0009"] if w == wid else []
-    err(api.post("/api/workspaces", {"path": str(new_root), "init": False}), 409, "workspace.duplicate_id")
+    err(api.post("/api/workspaces", {"path": str(new_root), "init": False}), 409, "workspace.moved_busy")
     state.workspaces.host_active_jobs = lambda _w: []
 
     # Without chat or host jobs, opening from the new place closes the stale object and opens the new folder
@@ -501,3 +505,80 @@ def test_reopen_moved_open_workspace_replaces_stale_object(
     assert state.workspaces.get(wid).root == new_root.resolve()
     listed = {w["id"]: w for w in api.get("/api/workspaces").json()["items"]}
     assert Path(listed[wid]["path"]) == new_root.resolve()
+
+
+def test_delete_workspace_refuses_when_open_root_moved_before_registry_updated(
+    api: Any, state: Any, tmp_path: Path, err: Any
+) -> None:
+    """G6: if the project is already open at its new root while workspaces.json still holds the old
+    path, DELETE with expected_path == old_path must refuse with workspace.path_changed."""
+    import shutil
+
+    from orange_core.workspace import init_workspace, open_workspace
+    from orange_server.workspaces import OpenWorkspace
+
+    ws = init_workspace(tmp_path / "g6-old", name="G6Proj", git=False)
+    wid = ws.id
+    old_path = str(ws.root)
+    ws.close()
+
+    new_root = (tmp_path / "g6-new").resolve()
+    shutil.move(old_path, new_root)
+
+    # Stage: open object inserted at new_root while workspaces.json still has old_path
+    new_ws = open_workspace(new_root, strict_reducers=state.workspaces.strict_reducers, register=False)
+    staged_ow = OpenWorkspace(new_ws, state.workspaces)
+    state.workspaces._open[wid] = staged_ow
+    try:
+        e = err(api.delete(f"/api/workspaces/{wid}", params={"path": old_path}), 409, "workspace.path_changed")
+        assert e["details"]["path"] == str(new_root)
+        assert state.workspaces._open.get(wid) is staged_ow
+        assert not staged_ow.workspace.closed
+        assert wid in {w["id"] for w in api.get("/api/workspaces").json()["items"]}
+    finally:
+        state.workspaces._open.pop(wid, None)
+        staged_ow.close()
+
+
+def test_get_missing_open_workspace_returns_404_and_moved_busy_refuses_reopen(
+    api: Any, state: Any, tmp_path: Path, err: Any
+) -> None:
+    """G7: get() refuses an open workspace whose folder is gone (404 missing); reopening a moved
+    folder while busy raises workspace.moved_busy (not duplicate_id)."""
+    import shutil
+
+    created = api.post("/api/workspaces", {"path": str(tmp_path / "g7-orig"), "init": True, "name": "G7"})
+    assert created.status_code == 201
+    wid = created.json()["id"]
+    old_root = Path(created.json()["path"])
+    old_ow = state.workspaces.get(wid)
+
+    new_root = tmp_path / "g7-moved"
+    shutil.move(old_root, new_root)
+    assert not old_root.exists()
+
+    e = err(api.get(f"/api/workspaces/{wid}"), 404, "workspace.not_found")
+    assert e["details"]["missing"] is True
+    assert e["details"]["path"] == str(old_root)
+    assert not old_root.exists()
+
+    # Busy moved workspace -> workspace.moved_busy (not duplicate_id)
+    state.workspaces.host_active_jobs = lambda w: ["J0001"] if w == wid else []
+    busy = err(api.post("/api/workspaces", {"path": str(new_root), "init": False}), 409, "workspace.moved_busy")
+    assert busy["details"]["open_path"] == str(old_root)
+    assert not old_root.exists()
+    state.workspaces.host_active_jobs = lambda _w: []
+
+    end_chat = state.workspaces.begin_chat(old_ow)
+    busy_chat = err(api.post("/api/workspaces", {"path": str(new_root), "init": False}), 409, "workspace.moved_busy")
+    assert busy_chat["details"]["open_path"] == str(old_root)
+    end_chat()
+
+    # Free moved workspace -> opens at new_root; a real copy still raises duplicate_id
+    opened = api.post("/api/workspaces", {"path": str(new_root), "init": False})
+    assert opened.status_code == 200 and Path(opened.json()["path"]) == new_root.resolve()
+    assert not old_root.exists()
+
+    copy_root = tmp_path / "g7-copy"
+    shutil.copytree(new_root, copy_root)
+    err(api.post("/api/workspaces", {"path": str(copy_root), "init": False}), 409, "workspace.duplicate_id")

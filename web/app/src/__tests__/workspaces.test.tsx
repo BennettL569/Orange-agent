@@ -137,6 +137,45 @@ describe('WorkspacesPage removal and missing hint', () => {
       expect(screen.getByText('~/research/moved-thesis')).toBeTruthy();
     });
   });
+
+  it('switches dialog to missing-folder confirmation on workspace.remove_would_cancel_jobs and sends cancel_jobs=true on second click', async () => {
+    const backend = createMockBackend();
+    const { user } = renderApp('/', { backend });
+
+    const removeBtn = await screen.findByRole('button', { name: /Remove .*Neural operators for structural mechanics/i });
+    await user.click(removeBtn);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).not.toMatch(/jobs?.*running or waiting.*cancelled/i);
+
+    // Folder goes away with an active job while the present-folder dialog is open
+    backend.state.workspaces[0]!.missing = true;
+    backend.state.history.activeJobs = ['J0005'];
+
+    await user.click(within(dialog).getByRole('button', { name: /Remove from list/i }));
+
+    // Server refuses without cancelling; dialog stays open, shows error, switches to missing-folder text, refreshes list
+    const alert = await within(dialog).findByRole('alert');
+    expect(alert.textContent).toContain('J0005');
+    expect(dialog.textContent).toMatch(/jobs?.*running or waiting.*cancelled/i);
+    expect(backend.state.workspaces.some((w) => w.id === fx.WS_ID)).toBe(true);
+    expect(backend.state.history.activeJobs).toEqual(['J0005']);
+
+    const delReqsAfterFirst = requestsTo(backend, 'DELETE', new RegExp(`/workspaces/${fx.WS_ID}$`));
+    expect(delReqsAfterFirst).toHaveLength(1);
+    expect(delReqsAfterFirst[0]!.query.get('cancel_jobs')).not.toBe('true');
+
+    // Second click sends cancel_jobs=true and completes the removal
+    await user.click(within(dialog).getByRole('button', { name: /Remove from list/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    const delReqs = requestsTo(backend, 'DELETE', new RegExp(`/workspaces/${fx.WS_ID}$`));
+    expect(delReqs).toHaveLength(2);
+    expect(delReqs[1]!.query.get('cancel_jobs')).toBe('true');
+    const status = await screen.findByRole('status');
+    expect(status.textContent).toContain('J0005');
+  });
 });
 
 describe('WorkspaceLayout other-tab removal panel', () => {

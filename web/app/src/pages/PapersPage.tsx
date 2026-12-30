@@ -45,7 +45,7 @@ export function PapersPage() {
       />
       {papers.isPending ? (
         <Loading />
-      ) : papers.isError ? (
+      ) : papers.isError && !papers.data ? (
         <ErrorState error={papers.error} onRetry={() => void papers.refetch()} />
       ) : items.length === 0 ? (
         <EmptyState>{t('web.papers.empty')}</EmptyState>

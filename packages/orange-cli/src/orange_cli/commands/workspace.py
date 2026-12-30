@@ -93,14 +93,15 @@ def workspace_remove(
     except WorkspaceAmbiguous as exc:  # localized text already holds the candidate list
         raise CliError(exc.code, exc.message, details=exc.details) from None
     name = entry.name or Path(entry.path).name
-    confirm_key = "cli.workspace.remove.confirm" if entry.exists else "cli.workspace.remove.confirm_missing"
+    was_present = entry.exists
+    confirm_key = "cli.workspace.remove.confirm" if was_present else "cli.workspace.remove.confirm_missing"
     confirm(
         state,
         msg(confirm_key, name=name, path=entry.path),
         yes=yes,
         aborted_key="cli.workspace.remove.aborted",
     )
-    result = state.client().remove_workspace(entry.id, path=entry.path)
+    result = state.client().remove_workspace(entry.id, path=entry.path, cancel_jobs=not was_present)
 
     def show() -> None:
         shown_name = str(result.get("name") or name)

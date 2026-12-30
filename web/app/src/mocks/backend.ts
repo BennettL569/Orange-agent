@@ -1617,19 +1617,34 @@ export function createMockBackend(options: MockBackendOptions = {}) {
           path: target.path,
         });
       }
+      const cancelJobs = query.get('cancel_jobs') === 'true';
       const cancelledJobs: string[] = [];
       if (target.missing) {
+        const wouldCancel: string[] = [];
         if (id === fx.WS_ID && state.history.activeJobs.length > 0) {
-          cancelledJobs.push(...state.history.activeJobs);
+          wouldCancel.push(...state.history.activeJobs);
+        }
+        for (const o of orphans) {
+          if (o.workspace_id === id && !o.decision && !wouldCancel.includes(o.job_id)) {
+            wouldCancel.push(o.job_id);
+          }
+        }
+        wouldCancel.sort();
+        if (wouldCancel.length > 0 && !cancelJobs) {
+          return error(
+            409,
+            'workspace.remove_would_cancel_jobs',
+            `This project's folder cannot be reached now, so removing it would cancel its unfinished jobs (${wouldCancel.join(', ')}); nothing was removed.`,
+            { jobs: wouldCancel, ids: wouldCancel.join(', ') },
+          );
+        }
+        if (id === fx.WS_ID && state.history.activeJobs.length > 0) {
           state.history.activeJobs = [];
         }
         for (const o of orphans) {
-          if (o.workspace_id === id && !o.decision) {
-            o.decision = 'abandon';
-            if (!cancelledJobs.includes(o.job_id)) cancelledJobs.push(o.job_id);
-          }
+          if (o.workspace_id === id && !o.decision) o.decision = 'abandon';
         }
-        cancelledJobs.sort();
+        cancelledJobs.push(...wouldCancel);
       } else if (id === fx.WS_ID && state.history.activeJobs.length > 0) {
         return error(409, 'workspace.remove_jobs_active', 'Stop or finish the running jobs first.', {
           jobs: [...state.history.activeJobs],

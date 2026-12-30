@@ -569,7 +569,7 @@ async def test_delete_missing_workspace_abandons_waiting_job_and_settles_on_reop
         shutil.move(str(root), str(backup))
         assert not await asyncio.to_thread(root.exists)
 
-        removed = await server.client.delete(f"/api/workspaces/{ws}")
+        removed = await server.client.delete(f"/api/workspaces/{ws}", params={"cancel_jobs": "true"})
         assert removed.status_code == 200, removed.text
         body = removed.json()
         assert body["id"] == ws
@@ -600,10 +600,12 @@ async def test_delete_missing_workspace_abandons_waiting_job_and_settles_on_reop
         assert opened.status_code == 200 and opened.json()["id"] == ws
         settled = await server2.wait_state(ws, jid, "cancelled", limit_s=10)
         assert settled["reason"] == "jobs.orphan_abandoned"
-        open_qs = (
-            await server2.client.get(f"/api/workspaces/{ws}/questions", params={"status": "open"})
-        ).json()["items"]
-        assert open_qs == []
+
+        async def questions_released() -> bool:
+            resp = await server2.client.get(f"/api/workspaces/{ws}/questions", params={"status": "open"})
+            return resp.json()["items"] == []
+
+        await wait_until(questions_released, what="open questions of abandoned job to be released")
         assert OrphanRegistry(server_factory.home).get(ws, jid) is None
 
 
@@ -620,7 +622,7 @@ async def test_delete_missing_workspace_after_restart_abandons_orphaned_job(
         assert ws not in {ow.id for ow in server.state.workspaces.opened()}
         assert not await asyncio.to_thread(root.exists)
 
-        removed = await server.client.delete(f"/api/workspaces/{ws}")
+        removed = await server.client.delete(f"/api/workspaces/{ws}", params={"cancel_jobs": "true"})
         assert removed.status_code == 200, removed.text
         body = removed.json()
         assert body["id"] == ws
@@ -642,3 +644,218 @@ async def test_delete_missing_workspace_after_restart_abandons_orphaned_job(
         )
         assert ws not in {w.id for w in list_registered_workspaces()}
         assert not await asyncio.to_thread(root.exists)
+
+
+# --- 9. round-3 review regressions (G1, G2, G7) ---------------------------------------------------
+
+
+async def test_delete_refused_before_recovery_registers_waiting_job_task(
+    server_factory: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """G1(1): right after a server start, before DBOS recovery has registered the waiting job's
+    task or opened the workspace, DELETE must still be refused via host_live_jobs and keep the entry."""
+    from orange_core.workspace import list_registered_workspaces
+
+    set_pipeline_override("explore", scope_pipeline)
+    async with server_factory.serve() as server:
+        ws = await server.new_workspace("g1-restart")
+        jid = (await start(server, ws))["id"]
+        await server.wait_state(ws, jid, "waiting_input")
+
+    # Hold recovered workflow startup before register_task so the workspace is unopened and
+    # host_active_jobs returns [] — the exact window right after server start.
+    gate = asyncio.Event()
+    orig_run_job = workflows.run_job
+
+    async def gated_run_job(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        await gate.wait()
+        return await orig_run_job(*args, **kwargs)
+
+    monkeypatch.setattr(workflows, "run_job", gated_run_job)
+    try:
+        async with server_factory.serve() as server2:
+            assert ws not in {ow.id for ow in server2.state.workspaces.opened()}
+            assert server2.state.workspaces.host_active_jobs(ws) == []
+
+            refused = await server2.client.delete(f"/api/workspaces/{ws}")
+            assert refused.status_code == 409, refused.text
+            err = refused.json()["error"]
+            assert err["code"] == "workspace.remove_jobs_active"
+            assert jid in err["details"]["jobs"]
+            assert ws in {w.id for w in list_registered_workspaces()}
+
+            # Release recovery: the waiting job stays intact
+            gate.set()
+            await wait_until(lambda: get_host().live_workflow_ids_for(ws, jid), what="recovered task")
+    finally:
+        gate.set()
+
+
+async def test_try_open_workspace_does_not_relist_removed_workspace_until_user_reopens(
+    server_factory: Any,
+) -> None:
+    """G1(2): after a removal, try_open_workspace returns None and leaves the registry without the
+    id; a user open lists it again and try_open_workspace works again."""
+    from orange_core.workspace import list_registered_workspaces
+
+    async with server_factory.serve() as server:
+        ws = await server.new_workspace("g1-removed")
+        root = Path(server.ows(ws).workspace.root)
+        removed = await server.client.delete(f"/api/workspaces/{ws}")
+        assert removed.status_code == 200, removed.text
+        assert ws not in {w.id for w in list_registered_workspaces()}
+
+        host = get_host()
+        assert host is not None
+        assert await asyncio.to_thread(try_open_workspace, host, ws, str(root)) is None
+        assert ws not in {w.id for w in list_registered_workspaces()}
+        assert ws not in {ow.id for ow in server.state.workspaces.opened()}
+
+        # User open lists the folder again and unblocks try_open_workspace
+        reopened = await server.client.post("/api/workspaces", json={"path": str(root), "init": False})
+        assert reopened.status_code == 200 and reopened.json()["id"] == ws
+        assert ws in {w.id for w in list_registered_workspaces()}
+        ows = await asyncio.to_thread(try_open_workspace, host, ws, str(root))
+        assert ows is not None and ows.id == ws
+
+
+async def test_stale_pending_run_of_older_app_version_does_not_block_delete(
+    server_factory: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """G1(3): a stale PENDING workflow from an older ORANGE_WF_VERSION is never recovered and must
+    not block workspace removal."""
+    from orange_core.workspace import list_registered_workspaces
+
+    set_pipeline_override("explore", scope_pipeline)
+    async with server_factory.serve() as server:
+        ws = await server.new_workspace("g1-oldver")
+        jid = (await start(server, ws))["id"]
+        await server.wait_state(ws, jid, "waiting_input")
+
+    db = sqlite3.connect(server_factory.home / "durable.sqlite")
+    with db:
+        db.execute(
+            "UPDATE workflow_status SET application_version = 'orange-wf-0' WHERE workflow_uuid LIKE ?",
+            (f"{ws}:%",),
+        )
+    db.close()
+
+    # Keep the old-version run PENDING (skip startup reconciliation) to prove host_live_jobs ignores it.
+    async def _noop_reconcile(_host: Any) -> None:
+        return None
+
+    monkeypatch.setattr(runner, "reconcile_jobs", _noop_reconcile)
+    async with server_factory.serve() as server2:
+        runs = await runs_of(ws, jid)
+        assert runs == [("1", "PENDING")], runs
+        assert await asyncio.to_thread(server2.state.workspaces.host_live_jobs, ws) == []
+        removed = await server2.client.delete(f"/api/workspaces/{ws}")
+        assert removed.status_code == 200, removed.text
+        assert ws not in {w.id for w in list_registered_workspaces()}
+
+
+async def test_delete_missing_workspace_refuses_without_cancel_jobs_flag_and_keeps_job_resumable(
+    server_factory: Any,
+) -> None:
+    """G2 (server): moving a project folder away while a job waits causes DELETE without
+    cancel_jobs=true to refuse with workspace.remove_would_cancel_jobs; the job stays untouched and
+    completes once the folder is back; with cancel_jobs=true it abandons as before."""
+    from orange_core.workspace import list_registered_workspaces
+
+    set_pipeline_override("explore", scope_pipeline)
+    async with server_factory.serve() as server:
+        ws = await server.new_workspace("g2-refuse")
+        root = Path(server.ows(ws).workspace.root)
+        jid = (await start(server, ws))["id"]
+        q = await server.wait_question(ws, jid)
+        await server.wait_state(ws, jid, "waiting_input")
+
+        backup = server_factory.tmp_path / "g2-refuse-backup"
+        shutil.move(str(root), str(backup))
+        assert not await asyncio.to_thread(root.exists)
+
+        # Without cancel_jobs=true: refused, nothing recorded or stopped
+        refused = await server.client.delete(f"/api/workspaces/{ws}")
+        assert refused.status_code == 409, refused.text
+        err = refused.json()["error"]
+        assert err["code"] == "workspace.remove_would_cancel_jobs"
+        assert err["details"]["jobs"] == [jid]
+        assert jid in err["details"]["ids"]
+        assert ws in {w.id for w in list_registered_workspaces()}
+        assert OrphanRegistry(server_factory.home).get(ws, jid) is None
+        assert await runs_of(ws, jid) == [("1", "PENDING")]
+
+        # Bring the folder back: the job is still untouched and finishes once answered
+        shutil.move(str(backup), str(root))
+        await answer(server, ws, q["id"], "Surrogate models")
+        done = await server.wait_state(ws, jid, "completed", limit_s=15)
+        assert done["state"] == "completed"
+
+        # Now start a second job, move the folder away, and confirm with cancel_jobs=true
+        ws2 = await server.new_workspace("g2-confirm")
+        root2 = Path(server.ows(ws2).workspace.root)
+        jid2 = (await start(server, ws2))["id"]
+        await server.wait_state(ws2, jid2, "waiting_input")
+        backup2 = server_factory.tmp_path / "g2-confirm-backup"
+        shutil.move(str(root2), str(backup2))
+        ok = await server.client.delete(f"/api/workspaces/{ws2}", params={"cancel_jobs": "true"})
+        assert ok.status_code == 200, ok.text
+        assert ok.json()["cancelled_jobs"] == [jid2]
+        assert not await asyncio.to_thread(root2.exists)
+
+
+async def test_moved_project_write_and_moved_busy_with_waiting_job(server_factory: Any) -> None:
+    """G7: after moving an open project, requests by id return 404 workspace.not_found (missing) so
+    the CLI reopens the new folder and writes land there without recreating the old path; with a
+    waiting job, opening the new folder is refused with workspace.moved_busy."""
+    set_pipeline_override("explore", scope_pipeline)
+    async with server_factory.serve() as server:
+        ws = await server.new_workspace("g7-old")
+        old_root = Path(server.ows(ws).workspace.root)
+        new_root = server_factory.tmp_path / "g7-new"
+        shutil.move(str(old_root), str(new_root))
+        assert not await asyncio.to_thread(old_root.exists)
+
+        # Requesting the moved workspace by id must NOT serve the stale object
+        miss = await server.client.get(f"/api/workspaces/{ws}/direction")
+        assert miss.status_code == 404, miss.text
+        miss_err = miss.json()["error"]
+        assert miss_err["code"] == "workspace.not_found"
+        assert miss_err["details"]["missing"] is True
+        assert miss_err["details"]["path"] == str(old_root)
+        assert not await asyncio.to_thread(old_root.exists)
+
+        # Opening from the new folder swaps the object; a direction write lands in new_root only
+        reopened = await server.client.post("/api/workspaces", json={"path": str(new_root), "init": False})
+        assert reopened.status_code == 200 and reopened.json()["id"] == ws
+        cur = (await server.client.get(f"/api/workspaces/{ws}/direction")).json()
+        saved = await server.client.put(
+            f"/api/workspaces/{ws}/direction",
+            json={"text": "Updated direction in moved folder", "revision": cur["revision"]},
+        )
+        assert saved.status_code == 200, saved.text
+        assert not await asyncio.to_thread(old_root.exists), "must not recreate the old folder"
+        new_dir_text = await asyncio.to_thread(
+            (new_root / "direction" / "direction.md").read_text, encoding="utf-8"
+        )
+        assert "Updated direction in moved folder" in new_dir_text
+
+        # Start a waiting job, move again -> opening the new folder is refused with workspace.moved_busy
+        jid = (await start(server, ws))["id"]
+        await server.wait_state(ws, jid, "waiting_input")
+        third_root = server_factory.tmp_path / "g7-third"
+        shutil.move(str(new_root), str(third_root))
+        assert not await asyncio.to_thread(new_root.exists)
+
+        miss2 = await server.client.get(f"/api/workspaces/{ws}/direction")
+        assert miss2.status_code == 404 and miss2.json()["error"]["code"] == "workspace.not_found"
+        refused = await server.client.post("/api/workspaces", json={"path": str(third_root), "init": False})
+        assert refused.status_code == 409, refused.text
+        err = refused.json()["error"]
+        assert err["code"] == "workspace.moved_busy"
+        assert err["details"]["open_path"] == str(new_root)
+        assert not await asyncio.to_thread(new_root.exists)
+        third_dir_text = await asyncio.to_thread(
+            (third_root / "direction" / "direction.md").read_text, encoding="utf-8"
+        )
+        assert "Updated direction in moved folder" in third_dir_text

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useIntl } from 'react-intl';
 import { ACTIVE_JOB_STATES } from '@orange/sdk';
@@ -340,26 +341,49 @@ export const useModels = () => {
 export type CachedProviderModel = ProviderModel & { price_pending?: boolean };
 export type CachedProviderModels = Omit<ProviderModels, 'items'> & { items: CachedProviderModel[] };
 
+/**
+ * TanStack Query v5 listens to `visibilitychange`, not `window` `focus`, so returning to a window
+ * that stayed visible side-by-side does not trigger `refetchOnWindowFocus`. Attached only to the
+ * five queries configured with `refetchOnWindowFocus: 'always'`.
+ */
+function useRefetchOnFocus(refetch: (options?: { cancelRefetch?: boolean }) => Promise<unknown>, enabled = true) {
+  const refetchRef = useRef(refetch);
+  refetchRef.current = refetch;
+  useEffect(() => {
+    if (!enabled) return;
+    const onFocus = () => {
+      void refetchRef.current({ cancelRefetch: false });
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [enabled]);
+}
+
 export const useProviders = () => {
   const client = useClient();
-  return useQuery({
+  const query = useQuery({
     queryKey: qk.providers(),
     queryFn: () => client.listProviders(),
     refetchOnMount: 'always',
     refetchOnWindowFocus: 'always',
   });
+  useRefetchOnFocus(query.refetch);
+  return query;
 };
 
 /** Cached models of a configured provider (`refresh=false`: never touches the network). */
 export const useProviderModels = (pid: string, enabled = true) => {
   const client = useClient();
-  return useQuery<CachedProviderModels>({
+  const isEnabled = enabled && Boolean(pid);
+  const query = useQuery<CachedProviderModels>({
     queryKey: qk.providerModels(pid),
     queryFn: () => client.getProviderModels(pid, false),
-    enabled: enabled && Boolean(pid),
+    enabled: isEnabled,
     refetchOnMount: 'always',
     refetchOnWindowFocus: 'always',
   });
+  useRefetchOnFocus(query.refetch, isEnabled);
+  return query;
 };
 
 /** Roles (app + project) that reference a provider, checked before deleting it. */
@@ -417,34 +441,40 @@ export const useRuns = (ws: WorkspaceId, point?: string) => {
 
 export const usePapers = (ws: WorkspaceId, all = false) => {
   const client = useClient();
-  return useQuery({
+  const query = useQuery({
     queryKey: qk.paperList(ws, all),
     queryFn: () => client.listPapers(ws, all),
     refetchOnMount: 'always',
     refetchOnWindowFocus: 'always',
   });
+  useRefetchOnFocus(query.refetch);
+  return query;
 };
 
 export const usePaper = (ws: WorkspaceId, pid: string) => {
   const client = useClient();
-  return useQuery({
+  const query = useQuery({
     queryKey: qk.paper(ws, pid),
     queryFn: () => client.getPaper(ws, pid),
     refetchOnMount: 'always',
     refetchOnWindowFocus: 'always',
   });
+  useRefetchOnFocus(query.refetch);
+  return query;
 };
 
 /** Failing gates of the submittable state (the server runs the checks; read-only). */
 export const usePaperGates = (ws: WorkspaceId, pid: string, enabled = true) => {
   const client = useClient();
-  return useQuery({
+  const query = useQuery({
     queryKey: qk.paperPart(ws, pid, 'gates'),
     queryFn: () => client.getPaperGates(ws, pid),
     enabled,
     refetchOnMount: 'always',
     refetchOnWindowFocus: 'always',
   });
+  useRefetchOnFocus(query.refetch, enabled);
+  return query;
 };
 
 export const usePaperOutline = (ws: WorkspaceId, pid: string) => {

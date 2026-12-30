@@ -651,9 +651,13 @@ class OrangeClient:
         """Counts by status, open questions, running jobs, budget, ``last_seq``."""
         return self._get(f"/workspaces/{_seg(ws)}")
 
-    def remove_workspace(self, ws: str, *, path: str | None = None) -> dict[str, Any]:
+    def remove_workspace(
+        self, ws: str, *, path: str | None = None, cancel_jobs: bool = False
+    ) -> dict[str, Any]:
         """``DELETE /workspaces/{ws}`` → ``{id, name, path, missing, home_cache, cancelled_jobs}``."""
-        return self.request("DELETE", f"/workspaces/{_seg(ws)}", params={"path": path})
+        return self.request(
+            "DELETE", f"/workspaces/{_seg(ws)}", params={"path": path, "cancel_jobs": cancel_jobs}
+        )
 
     def get_config(self, ws: str) -> dict[str, Any]:
         return self._get(f"/workspaces/{_seg(ws)}/config")
