@@ -42,8 +42,9 @@ The steps are:
    `--hash=sha256:` entries and lists no Orange package or local path. `install.sh` is copied next to it.
 6. `packaging/verify_wheels.py dist` checks that:
    * there is one wheel per package and all versions match the pyproject files;
-   * every file under `content/{prompts,locales,kb-venues,catalog,skills,templates}` is in
+   * every file under `content/{prompts,locales,kb-venues,catalog,csl,skills,templates}` is in
      `orange_core/_content/`, including the `en` and `zh-CN` locales;
+   * `orange_core/papers/word_filter.lua` is present for the one-way Word export;
    * `orange_server/static/index.html` and `static/assets/*.js` are present and the mock backend is not;
    * the console script is `orange = orange_cli.main:app`;
    * no wheel contains `__pycache__`, `*.pyc`, tests or `.DS_Store`.

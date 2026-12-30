@@ -359,6 +359,7 @@ def machine_checks(
         else:
             out.append(_check("orphaned_jobs", "ok", locale, key="orphans_none", scope="home"))
     out.extend(tex_checks(locale))
+    out.extend(pandoc_checks(locale))
     matlab = {tool: shutil.which(tool) for tool in MATLAB_TOOLS}
     found_matlab = {k: v for k, v in matlab.items() if v}
     if found_matlab:
@@ -435,6 +436,27 @@ def tex_checks(locale: str, report: dict[str, Any] | None = None) -> list[dict[s
         path = str(tectonic.get("path"))
         out.append(_check("tex_tectonic", "info", locale, code="doctor.tex_tectonic_refused", path=path))
     return out
+
+
+def pandoc_checks(locale: str, report: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Pandoc for the optional one-way Word export (never installed by Orange)."""
+    if report is None:
+        from orange_core.papers.word import pandoc_report
+
+        report = pandoc_report()
+    facts = dict(report)
+    reason = str(report.get("reason") or "")
+    version = str(report.get("version") or "-")
+    minimum = str(report.get("minimum") or "3.1")
+    path = str(report.get("path") or "-")
+    if report.get("available"):
+        facts.update(version=version, path=path, figure_converter=str(report.get("figure_converter") or "-"))
+        return [_check("pandoc", "info", locale, code="doctor.pandoc_ok", **facts)]
+    facts.update(reason=reason or "missing", version=version, minimum=minimum, path=path)
+    if reason in ("too_old", "no_lua"):
+        code = "doctor.pandoc_too_old" if reason == "too_old" else "doctor.pandoc_no_lua"
+        return [_check("pandoc", "warn", locale, code=code, **facts)]
+    return [_check("pandoc", "info", locale, code="doctor.pandoc_missing", **facts)]
 
 
 def _reserved_provider_check(state: AppState, locale: str) -> dict[str, Any] | None:

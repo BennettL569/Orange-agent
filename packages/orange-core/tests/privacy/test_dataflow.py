@@ -308,6 +308,10 @@ NOT_REQUESTS: dict[tuple[str, str], str] = {
     ("orange_core/venues/ccf.py", "CCF7_PDF_URL"): "covered by CCF_HOSTS (asserted below)",
     ("orange_cli/sdk.py", "UDS_BASE_URL"): "the local server over a Unix socket",
     ("orange_cli/testing.py", "BASE_URL"): "the local test server",
+    ("orange_core/papers/word.py", "_CSL_NS"): "XML namespace of CSL styles, never requested",
+    ("orange_core/papers/worddoc.py", "_W"): "XML namespace of WordprocessingML, never requested",
+    ("orange_core/papers/worddoc.py", "_M"): "XML namespace of Office math, never requested",
+    ("orange_core/papers/worddoc.py", "_PIC"): "XML namespace of DrawingML pictures, never requested",
 }
 
 

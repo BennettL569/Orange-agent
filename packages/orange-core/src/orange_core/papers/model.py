@@ -11,6 +11,7 @@ A paper lives in ``papers/<ID>-<venue-slug>/`` (``papers/<ID>/`` without a targe
     main.tex, orange-values.tex, values.json, library.bib, disclosure.tex   generated (header says so)
     submission/         generated submission material (AI-use statement for forms / cover letters)
     build/              build directory (git-ignored)
+    export/             one-way Word DOCX and its report (git-ignored)
 
 Paper ids are display ids with their own prefix (default ``W``: ``W0001``); the prefix may be any
 1–3 upper-case letters that no other kind of entity uses (:data:`RESERVED_PREFIXES`).
@@ -47,6 +48,7 @@ __all__ = [
     "PaperType",
     "ReviewSettings",
     "ValueFormat",
+    "WordRecord",
     "ai_author_reason",
     "check_prefix",
     "normalize_paper_id",
@@ -548,6 +550,34 @@ class BuildRecord(BaseModel):
     at: datetime | None = None
 
 
+class WordRecord(BaseModel):
+    """Outcome of the last Word export (``paper.word_exported``)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    ok: bool
+    stage: str = "word"
+    file: str | None = None
+    sha256: str | None = None
+    bytes: int = 0
+    pandoc_version: str | None = None
+    csl: str | None = None
+    reference_doc: str = "default"
+    figure_converter: str | None = None
+    sources_sha256: str | None = None
+    equations: int = 0
+    figures: int = 0
+    tables: int = 0
+    cited: tuple[str, ...] = ()
+    layout_ignored: int = 0
+    timed_out: bool = False
+    duration_ms: int | None = None
+    errors: int = 0
+    warnings: int = 0
+    issues: tuple[dict[str, Any], ...] = ()
+    at: datetime | None = None
+
+
 #: Errors and warnings of one build kept in ``paper.built`` (each kind; the counts are complete).
 BUILD_ISSUES_KEPT = 20
 #: Entries of :attr:`Paper.history` kept (the oldest are dropped first; the event log keeps all).
@@ -597,6 +627,7 @@ class Paper(BaseModel):
     ``{id, description, reason, section, job_id, status: pending|accepted|dismissed, candidates,
     citekey, accepted?}``. Nothing is cited before the user accepts one into the library."""
     last_build: BuildRecord | None = None
+    last_word: WordRecord | None = None
     last_review: dict[str, Any] | None = None
     """The latest finished review round (``paper.reviewed``, not aborted): ``{round, job_id, blockers,
     majors, minors, open_blockers, disputed, accepted, accepted_reason, sources_sha256, pdf_sha256, path, at}``;

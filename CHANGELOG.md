@@ -8,6 +8,21 @@ All notable changes to Orange are listed here. The format follows
 
 ### Added
 
+- **Export a paper to Word.** `orange paper export-word W1` and "Export to Word" on the paper page write
+  `export/W0001.docx` through your own pandoc (3.1 or newer; Orange does not ship it, and `orange doctor` shows
+  whether it is found). The export runs the same checks as the PDF build, sets references in GB/T 7714-2015 (numeric
+  or author-date) for Chinese papers, Chicago author-date for English ones or your own `.csl`, accepts your own
+  template (`--reference-doc`), and lists with file and line what Word shows differently or not at all. One way only:
+  LaTeX stays the source, and edits made in Word do not come back. Known limits: numbers are plain text, not Word
+  fields, and can differ from a venue class; no page references, table of contents or venue templates; algorithms and
+  `tikzpicture` drawings are shown as source; small `\tikz` drawings in the line and macros with `\ifthenelse` or with
+  a star or an optional argument first in `\NewDocumentCommand` are left out, each with a report entry; side-by-side
+  `minipage` figures are stacked; item labels Word cannot count (RQ1) stand behind a bullet; colours are lost, with a
+  report entry; units of siunitx are always written with powers, and an undeclared one shows its name; `\thesubfigure`
+  is not followed; captions say "Figure" and "Table" even when the paper renames them; theorem environments that only
+  the venue class defines get Orange's title and number; a nested table with several columns becomes text; a reference
+  to a second label of a heading, to a label further down in its text or before a `\nonumber` row prints ?? with a
+  report entry. Checked with pandoc 3.9 and LibreOffice, not with Microsoft Word or WPS.
 - **The reasoning check lists what to fix.** The card, `orange point show`, `evidence.md` and the writing package show
   each defect with its proof, the second opinion and the suggested repair, plus the reviewers' arguments and
   counterexamples. Items can be ticked off on the web page or with `orange point fix P0007 D3 [--undo]`; a tick

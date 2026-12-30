@@ -1740,6 +1740,7 @@ orange paper values W1                          # 根据账本生成 orange-valu
 orange paper lint-numbers W1                    # 找出不是来自账本的数字（也可以写 orange lint-numbers W1）
 orange paper cite-check W1                      # 引用闸门，同时生成 library.bib（先复查撤稿状态）
 orange paper build W1                           # 先检查，再编译 → papers/W0001-neurips/build/main.pdf
+orange paper export-word W1                     # 同样的检查，然后导出 Word → papers/W0001-neurips/export/W0001.docx（单向）
 orange paper mark W1 confirm-outline            # 写好 outline.md 之后确认大纲
 orange paper mark W1 submittable                # 所有检查都通过时才能标为可投稿
 ```
@@ -1819,6 +1820,64 @@ orange paper mark W1 submittable                # 所有检查都通过时才能
   声明放在期刊要求的位置（期刊要求声明时还要已经写好）、当前源文件已经成功编译过且
   PDF 里没有 `[?]` 或 `??`，并且针对当前内容的投稿前自查没有未解决的阻断意见（15.3）。标为可投稿之后如果又改了源文件，`paper show`
   会列出现在没通过的检查，下次编译时论文会回到“修改中”。
+
+#### 导出为 Word（单向）
+
+论文可以导出为 Word（`.docx`），用于需要 Word 稿的期刊或合作者。**导出是单向的。LaTeX 文件仍是唯一来源：
+在 Word 里做的修改不会传回 Orange。**
+
+1. 安装 **pandoc** 3.1 或更新版本（Orange 不附带、也不会替你安装）：macOS `brew install pandoc`；
+   Debian 或 Ubuntu `sudo apt install pandoc`（请用 `pandoc --version` 核对版本，较旧的系统里 pandoc 版本偏低）；
+   Windows `winget install --id JohnMacFarlane.Pandoc`；或见 <https://pandoc.org/installing.html>。
+   `orange doctor` 会显示是否找到、能否使用。这项导出不需要 TeX。
+2. 导出：
+
+```bash
+orange paper export-word W1                                      # → papers/W0001-neurips/export/W0001.docx
+orange paper export-word W1 --csl gb7714-2015-author-date
+orange paper export-word W1 --reference-doc ~/templates/my.docx
+```
+
+   也可以在论文页面的“Word 导出”面板里点“导出 Word”，再点“下载 DOCX”。
+
+- **检查和 PDF 一样。** 有未核实的引用、未知的数值键、被禁止的命令或缺少必需来源记录的图时，导出停止，不生成 Word 文件。
+- **引用样式。** `gb7714-2015-numeric`（中文论文默认）、`gb7714-2015-author-date`、`chicago-author-date`
+  （英文论文默认），或你自己的 `.csl` 文件路径（须为完整的“独立”样式）。
+- **自己的模板。** 先导出一次，用 Word 或 LibreOffice 打开，修改其中的**样式**（字体、标题、题注、页面设置），
+  保存后用 `--reference-doc` 或面板里的“更多选项”指定。默认样式使用 Times New Roman、宋体和黑体；字体不嵌入，
+  没有这些字体的电脑会用别的字体代替。模板正文里的图片不会带进导出结果；页眉页脚里的图片（如徽标）会保留。
+- **图。** PNG 和 JPEG 直接使用。PDF 图需要 `pdftocairo` 或 `pdftoppm`（Poppler）或 Ghostscript；macOS 上的
+  `sips` 是最后的办法，分辨率较低。这些都没有时，Word 文件里会显示一行醒目的占位文字。
+- **自定义宏。** 论文里自己定义的宏和环境按 LaTeX 的方式展开：定义只在所在的组或单元格内有效，`\newif` 开关按出现的
+  位置判断。Orange 无法展开的内容都会列在报告里：调用自身的宏显示宏名；对数字的条件判断（`\ifnum`）会把两个分支的文字都
+  显示出来；用了 `\ifthenelse` 的宏，以及 `\NewDocumentCommand` 中带星号参数或以可选参数开头（`o m`）的宏，**连同其中的
+  文字都不会出现在 Word 里**：请把这些地方直接写出来，或对照 PDF 检查。
+- **编号和引用。** 图、表、公式、定理、章节、列表项、子图和算法的编号与 LaTeX 一致，包括 `\setcounter`、
+  `\renewcommand{\thetable}{S\arabic{table}}`、`\numberwithin`、`subequations`、`\tag` 和附录。在组或环境里写的
+  `\renewcommand{\thetable}` 只在其中有效。自己定义的计数器（`\newcounter`）和 `secnumdepth` 不起作用，会列在报告里。引用显示这个编号并链接到
+  目标；公式里的引用没有链接。只由投稿模板的文档类定义的定理、引理、定义等环境使用 Orange 给出的标题和编号，并在报告里
+  提示：请与 PDF 对照。`\cref` 使用 Orange 自己的名称（“图 1”），不使用 `\crefname` 设置的名称；
+  改过的“图”“表”题注名称也不会使用，并在报告里提示。
+- **列表。** 常见编号（1.、(a)、i)，包括 `start` 和 `resume`）由 Word 计数。你自己的标签（RQ1、“Step 1:”、一、）
+  写在该项开头，前面有一个项目符号。
+- **表格。** 单元格里的换行（`\makecell`、`\shortstack`、`\parbox`、`minipage`、单栏嵌套表格）、合并单元格、表注和
+  列格式里的文字都会保留；`r@{.}l` 会合成一列，显示 `3.14`。多栏嵌套表格会变成文字，并在报告里提示。`longtable` 的
+  首个表头和最后一个表尾各出现一次；只写在重复表尾里的注释会列在报告里。行和单元格的颜色不会保留，每张表提示一次；
+  `\textcolor` 和 `\color` 的文字颜色也不会保留，全文各提示一次。
+- **单位。** siunitx 的单位写成符号和幂的形式（W m⁻¹ K⁻¹），不受 `per-mode` 影响。siunitx 没有定义的单位会显示它的
+  名称，并在报告里提示：请用 `\DeclareSIUnit` 声明。
+- **版式。** 并排的 `minipage` 在 Word 里上下排列；有多个题注的浮动体会拆成几个，`\captionof` 和
+  `\captionsetup{type=table}` 按其类型编号；`\intertext` 会把公式分成两段。
+  字号和间距以 Word 模板为准。Word 无法使用的图片尺寸（`\newlength`、计算出的长度、相对页面高度的高度）、裁剪和旋转
+  会列在报告里。
+- **行内代码**按原样保留。由 `\lstMakeShortInline` 或 `\MakeShortVerb` 启用的简写形式无法识别。
+- **请看报告。** Word 丢失或改变的内容排在最前，论文检查的警告在后；命令行只显示 15 条，并给出完整列表的文件。Word 里显示得不一样或没有显示的内容都会列出文件和行号：无法转换或没有进入文件的图、以 LaTeX 源码显示的公式或
+  算法、pandoc 跳过的命令、显示为 `??` 的引用、在 Word 文件里找不到的文字。报告同时保存在 `export/word-report.json`。
+- **限制。** 图、表、公式、定理的编号是 Orange 写入的普通文本，不是 Word 域：可能与期刊 LaTeX 文档类的编号不同，
+  编辑后也不会自动更新。不支持页码引用和目录，不提供期刊 Word 模板；算法和 `tikzpicture` 图以源码显示；行内的
+  小图（`\tikz …`，例如带圈数字）、用了 `\ifthenelse` 的宏，以及 `\NewDocumentCommand` 中带星号参数或以可选参数开头的宏
+  不会显示，每处都列在报告里。导出结果用
+  LibreOffice 检查过，没有用 Microsoft Word 或 WPS 测试；对齐公式在 LibreOffice 里可能显示出 `&`。投稿前请自己检查一遍。
 
 ### 15.2 写作任务：Orange 起草，你来决定
 

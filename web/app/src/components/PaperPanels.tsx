@@ -282,7 +282,7 @@ function SectionSource({ ws, pid, name }: { ws: WorkspaceId; pid: string; name: 
 
 // -- build ------------------------------------------------------------------------------------------
 
-function IssueList({ issues, label }: { issues: BuildIssue[]; label: string }) {
+export function IssueList({ issues, label }: { issues: BuildIssue[]; label: string }) {
   const tr = useT();
   if (issues.length === 0) return null;
   return (

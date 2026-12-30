@@ -23,6 +23,10 @@ Paper projects (``orange_core.papers.PaperService``):
 * ``POST …/papers/{pid}/build`` ``{engine?: auto|texlive|docker|tectonic, timeout_s?}`` → the build
   result (synchronous; ``ok: false`` with ``stage`` and ``errors`` when it fails; no TeX → 424
   ``papers.tex_not_found``; a build of the same paper running → 409 ``papers.build_running``);
+* ``POST …/papers/{pid}/word`` ``{csl?, reference_doc?, timeout_s?}`` → the one-way Word result
+  (a failing export is a result; missing/old/Lua-less pandoc → 424, invalid options → 422, a parallel
+  export → 409); ``GET …/word`` → the last report; ``GET …/word/file`` → the DOCX bytes whose hash
+  the last successful export recorded (attachment, ``nosniff``);
 * ``GET …/papers/{pid}/gates`` → ``{items: [failing gate]}`` of the submittable state;
 * ``POST …/papers/{pid}/mark`` ``{action, reason?, revision?}`` → the paper (``confirm_outline`` — an
   empty ``outline.md`` or the untouched scaffold is refused, 409 ``papers.invalid_transition`` with
@@ -259,6 +263,12 @@ class BuildRequest(BaseModel):
     timeout_s: int = Field(default=DEFAULT_TIMEOUT_S, ge=10, le=MAX_TIMEOUT_S)
 
 
+class WordRequest(BaseModel):
+    csl: str | None = Field(default=None, max_length=1024)
+    reference_doc: str | None = Field(default=None, max_length=1024)
+    timeout_s: int = Field(default=120, ge=10, le=600)
+
+
 class MarkPaperRequest(BaseModel):
     action: str = Field(min_length=1, max_length=32)
     reason: str | None = Field(default=None, max_length=2_000)
@@ -370,6 +380,41 @@ def paper_build(
     """Build synchronously (up to ``timeout_s``); a failing build is a result, not an HTTP error."""
     req = body or BuildRequest()
     return ow.papers.build(pid, engine=req.engine, timeout_s=req.timeout_s, actor=actor).as_json()
+
+
+@router.post("/workspaces/{ws}/papers/{pid}/word")
+def paper_export_word(
+    ow: WorkspaceDep, actor: ActorDep, pid: str, body: Annotated[WordRequest | None, Body()] = None
+) -> dict[str, Any]:
+    """Export one way to Word; a gate or pandoc failure is a result, not an HTTP error."""
+    req = body or WordRequest()
+    return ow.papers.export_word(
+        pid, csl=req.csl, reference_doc=req.reference_doc, timeout_s=req.timeout_s, actor=actor
+    ).as_json()
+
+
+@router.get("/workspaces/{ws}/papers/{pid}/word")
+def paper_word_report(ow: WorkspaceDep, pid: str) -> dict[str, Any]:
+    from orange_core.papers.errors import PaperNotFound
+
+    report = ow.papers.word_report(pid)
+    if report is None:
+        raise PaperNotFound(f"paper {pid} has no Word report", details={"paper": pid, "reason": "no_word"})
+    return report
+
+
+@router.get("/workspaces/{ws}/papers/{pid}/word/file")
+def paper_word_file(ow: WorkspaceDep, pid: str) -> Response:
+    data = ow.papers.word_bytes(pid)
+    name = ow.papers.get(pid).id
+    return Response(
+        content=data,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={
+            "Content-Disposition": f'attachment; filename="{name}.docx"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get("/workspaces/{ws}/papers/{pid}/gates")

@@ -2115,6 +2115,7 @@ orange paper values W1                          # orange-values.tex from the led
 orange paper lint-numbers W1                    # numbers not taken from the ledger (also: orange lint-numbers W1)
 orange paper cite-check W1                      # the citation gate; writes library.bib (re-checks retractions first)
 orange paper build W1                           # checks, then LaTeX → papers/W0001-neurips/build/main.pdf
+orange paper export-word W1                     # the same checks, then Word → papers/W0001-neurips/export/W0001.docx (one-way)
 orange paper mark W1 confirm-outline            # after you filled in outline.md
 orange paper mark W1 submittable                # only when every check passes
 ```
@@ -2228,6 +2229,79 @@ orange paper mark W1 submittable                # only when every check passes
   or `??` in the PDF, and a pre-submission self-check of the current text without open blockers (15.3). If you change the
   sources afterwards, `paper show` lists what fails now, and the next build moves the paper back to
   "revising".
+
+#### Export to Word (one-way)
+
+You can export a paper to Word (`.docx`), for example for a journal or a co-author who asks for it.
+**The export goes one way. Your LaTeX files stay the only source: edits made in Word do not come back
+into Orange.**
+
+1. Install **pandoc** 3.1 or newer (Orange does not ship or install it): macOS `brew install pandoc`;
+   Debian or Ubuntu `sudo apt install pandoc` (check the version: `pandoc --version`, older releases
+   ship an older pandoc); Windows `winget install --id JohnMacFarlane.Pandoc`; or
+   <https://pandoc.org/installing.html>. `orange doctor` shows whether it is found and usable. TeX is
+   not needed for this export.
+2. Export:
+
+```bash
+orange paper export-word W1                                      # → papers/W0001-neurips/export/W0001.docx
+orange paper export-word W1 --csl gb7714-2015-author-date
+orange paper export-word W1 --reference-doc ~/templates/my.docx
+```
+
+   Or use **Export to Word** in the Word export panel of the paper page, then **Download DOCX**.
+
+- **The same checks as the PDF.** An unverified citation, an unknown value key, a forbidden command or a
+  figure without the required provenance stops the export, and no Word file is written.
+- **Citation styles.** `gb7714-2015-numeric` (default for Chinese papers), `gb7714-2015-author-date`,
+  `chicago-author-date` (default for English papers), or the path of your own `.csl` file (a full,
+  "independent" style).
+- **Your own template.** Export once, open the file in Word or LibreOffice, change its *styles* (fonts,
+  headings, captions, page setup), save it and pass it with `--reference-doc` or under **More options**.
+  The default names Times New Roman, 宋体 and 黑体; the fonts are not embedded, so a computer without them
+  uses substitutes. Pictures in the body of your template are not carried into the export; pictures in
+  its headers and footers (a logo) are.
+- **Figures.** PNG and JPEG are used as they are. A PDF figure needs `pdftocairo` or `pdftoppm`
+  (Poppler) or Ghostscript; on macOS `sips` is the last resort and gives low resolution. Without any of
+  them the Word file shows a visible placeholder.
+- **Your own macros.** Macros and environments of your paper are carried out as LaTeX would: definitions
+  end with their group or table cell, and `\newif` switches count where they stand. What Orange cannot carry
+  out is listed in the report. A macro that calls itself shows its name, and a condition on a number (`\ifnum`)
+  shows both of its texts. A macro with `\ifthenelse`, or one of `\NewDocumentCommand` with a star or with an
+  optional argument first (`o m`), is **left out with its text**: write such a place out, or check it in the PDF.
+- **Numbers and references.** Figures, tables, equations, theorems, sections, items, sub-figures and
+  algorithms are numbered as in LaTeX, including `\setcounter`, `\renewcommand{\thetable}{S\arabic{table}}`,
+  `\numberwithin`, `subequations`, `\tag` and the appendix. A `\renewcommand{\thetable}` inside a group or environment ends with
+  it. Counters of your own (`\newcounter`) and `secnumdepth` are not followed; the report lists them. References show that number and link to the
+  target; inside a formula there is no link. A theorem, lemma or definition that only your venue's class
+  defines gets Orange's title and number, with a report entry: compare them with the PDF. `\cref` uses Orange's own names (“Figure 1”), not yours from `\crefname`;
+  captions also say “Figure” and “Table” when you renamed them, with a report entry.
+- **Lists.** Word counts the usual numbers (1., (a), i), also with `start` and `resume`). A label of your own
+  (RQ1, “Step 1:”, 一、) is written at the start of the item, behind a bullet.
+- **Tables.** Line breaks in cells (`\makecell`, `\shortstack`, `\parbox`, `minipage`, a nested one-column
+  table), merged cells, table notes and text in the column format are kept; `r@{.}l` becomes one column with
+  `3.14`. A nested table with more columns becomes text, with a report entry. A `longtable` shows its first
+  head and last foot once; a note that stands only in a repeated foot is reported. Row and cell colours are
+  lost, with one entry per table; the colours of `\textcolor` and `\color` are lost, with one entry each for the paper.
+- **Units.** Units of siunitx are written with symbols and powers (W m⁻¹ K⁻¹), whatever `per-mode` says. A
+  unit that siunitx does not define shows its name, with a report entry: declare it with `\DeclareSIUnit`.
+- **Layout.** Side-by-side `minipage`s come one below the other; a float with several captions becomes
+  several, and `\captionof` and `\captionsetup{type=table}` are followed; `\intertext` divides its formula in two. Font sizes and spacing follow the Word template.
+  A picture size Word cannot take (a `\newlength`, a computed length, a share of the page height), cropping
+  and rotation are reported.
+- **Inline code** keeps its text as it is. Shorthands from `\lstMakeShortInline` or `\MakeShortVerb` are not
+  recognized.
+- **Read the report.** What Word lost or shows differently comes first, before the warnings of the paper
+  checks; the command prints 15 entries and names the file with all of them. Whatever Word shows differently or not at all is listed with file and line: a
+  figure that could not be converted or did not arrive in the file, a formula or an algorithm shown as LaTeX source, a command pandoc
+  skipped, a reference shown as `??`, or a passage not found in the Word file. The report is also in
+  `export/word-report.json`.
+- **Limits.** Numbers (figures, tables, equations, theorems) are plain text that Orange assigns, not Word
+  fields: they can differ from your venue's LaTeX class and do not update when you edit. No page
+  references, table of contents or venue Word templates. Algorithms and `tikzpicture` drawings are shown as
+  source; a small drawing in the line (`\tikz …`, such as a circled number) and macros with `\ifthenelse` or
+  with a star or an optional argument first in `\NewDocumentCommand` are left out, each with a report entry. The output was checked with LibreOffice, not with Microsoft Word or WPS; aligned equations can
+  show `&` marks in LibreOffice. Check the file before you send it.
 
 ### 15.2 The writing job: Orange drafts the paper, you decide
 

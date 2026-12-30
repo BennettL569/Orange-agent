@@ -18,6 +18,7 @@ import { JobStateBadge, PaperStatusBadge } from '../components/domain';
 import { ModelOverridesField, parseModelOverrides } from '../components/ModelOverridesField';
 import { AiUsePanel, BuildPanel, ChecksPanel, OutlinePanel, ReferencesPanel, SectionsPanel } from '../components/PaperPanels';
 import { ValuesPanel } from '../components/PaperValues';
+import { WordPanel } from '../components/PaperWord';
 import { ReviewsPanel } from '../components/PaperReviews';
 import { PaperCiteSupport } from '../components/PaperCiteSupport';
 import { PaperReproPanel } from '../components/ReproPanel';
@@ -89,6 +90,7 @@ export function PaperDetailPage() {
           <OutlinePanel ws={ws} paper={p} jobRunning={jobRunning} />
           <SectionsPanel ws={ws} paper={p} />
           <BuildPanel ws={ws} paper={p} canBuild={!CLOSED.has(p.status) && !jobActive} />
+          <WordPanel ws={ws} paper={p} canExport={!CLOSED.has(p.status) && !jobActive} />
           <ChecksPanel ws={ws} paper={p} />
           <ValuesPanel ws={ws} paper={p} />
           <ReviewsPanel ws={ws} paper={p} jobActive={jobActive} gates={effectiveGates} />

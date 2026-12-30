@@ -79,6 +79,11 @@ data-flow report lists refused models instead of hiding them. The web settings p
 saving, which roles a mode would leave without a model (computed from the data-flow report) and ask
 for confirmation.
 
+**Word export** (`orange paper export-word`, `docs/dev/WRITING.md` §11) runs the user's own pandoc and a
+figure converter on this computer, with `--sandbox` for pandoc, and sends nothing anywhere: it is not a
+data flow. The DOCX carries the paper's title, authors and abstract, but no local paths of styles or
+templates.
+
 ## 4. Crash reports (`orange_core/privacy/crash.py`)
 
 Off by default (`[telemetry] crash_reports`). When on, an unhandled server error, an internal job

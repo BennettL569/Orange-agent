@@ -12,6 +12,9 @@ Event types owned here (``subject`` is the paper id)::
                             pdf, pdf_sha256, sources_sha256, duration_ms, undefined_citations?,
                             undefined_references?, issues?: [{severity, stage, code, file?, line?,
                             column?, key?, token?, detail?, message?}]}
+    paper.word_exported    {ok, stage, file, sha256, bytes, pandoc_version, csl, reference_doc,
+                            figure_converter, sources_sha256, equations, figures, tables, cited,
+                            layout_ignored, timed_out, duration_ms, errors, warnings, issues}
     paper.linted           {ok, findings, raw_numbers, files}
     paper.cite_checked     {ok, errors, warnings, todos, cited}
     paper.cite_support_checked {job_id, path, sha256, pairs, supported, partly_supported, contradicted,
@@ -43,9 +46,9 @@ records the counts of its items, the ids of its blockers and the reviewers whose
 sources changed since it was reviewed (the ``review_outdated`` gate). An ``aborted`` round (the job stopped while reviewing) leaves ``last_review``
 unchanged.
 
-``issues`` of ``paper.built`` are the first errors and the first warnings of the build (at most
-:data:`~orange_core.papers.model.BUILD_ISSUES_KEPT` of each, with file and line), so that clients show
-where a build failed without building again; ``errors`` / ``warnings`` stay the full counts. A build
+``issues`` of ``paper.built`` and ``paper.word_exported`` are the first errors and first warnings
+(at most :data:`~orange_core.papers.model.BUILD_ISSUES_KEPT` of each, with file and line), so clients
+show where a build or export failed without running it again; ``errors`` / ``warnings`` stay the full counts. A build
 step of a job that runs again (at least once) writes a second ``paper.built`` only when its build
 differs from the last recorded one, under ``<key>:rev<revision>`` (``PaperService._record_build``). Every
 event but ``paper.ai_use_recorded`` also adds an entry to :attr:`~orange_core.papers.model.Paper.history`
@@ -70,7 +73,14 @@ from datetime import datetime
 from typing import Any
 
 from orange_core.events import EntityRow, Event, register_slice
-from orange_core.papers.model import BUILD_ISSUES_KEPT, HISTORY_KEPT, BuildRecord, Paper, PaperType
+from orange_core.papers.model import (
+    BUILD_ISSUES_KEPT,
+    HISTORY_KEPT,
+    BuildRecord,
+    Paper,
+    PaperType,
+    WordRecord,
+)
 
 __all__ = [
     "EVENT_TYPES",
@@ -91,11 +101,13 @@ __all__ = [
     "PAPER_SECTION_WRITTEN",
     "PAPER_STATUS_CHANGED",
     "PAPER_UPDATED",
+    "PAPER_WORD_EXPORTED",
     "SLICE_NAME",
     "PapersState",
     "build_record",
     "metadata_data",
     "overlay_metadata",
+    "word_record",
 ]
 
 SLICE_NAME = "papers"
@@ -105,6 +117,7 @@ PAPER_OUTLINE_PROPOSED = "paper.outline_proposed"
 PAPER_OUTLINE_CONFIRMED = "paper.outline_confirmed"
 PAPER_SECTION_WRITTEN = "paper.section_written"
 PAPER_BUILT = "paper.built"
+PAPER_WORD_EXPORTED = "paper.word_exported"
 PAPER_LINTED = "paper.linted"
 PAPER_CITE_CHECKED = "paper.cite_checked"
 PAPER_CITE_SUPPORT_CHECKED = "paper.cite_support_checked"
@@ -123,6 +136,7 @@ EVENT_TYPES = (
     PAPER_OUTLINE_CONFIRMED,
     PAPER_SECTION_WRITTEN,
     PAPER_BUILT,
+    PAPER_WORD_EXPORTED,
     PAPER_LINTED,
     PAPER_CITE_CHECKED,
     PAPER_CITE_SUPPORT_CHECKED,
@@ -267,6 +281,7 @@ _HISTORY_KEYS: dict[str, tuple[str, ...]] = {
         "undefined_citations",
         "undefined_references",
     ),
+    "paper.word_exported": ("ok", "stage", "errors", "warnings", "csl"),
     "paper.linted": ("ok", "findings"),
     "paper.cite_checked": ("ok", "errors", "warnings", "todos"),
     "paper.cite_support_checked": (
@@ -428,7 +443,7 @@ _ISSUE_TEXT = {
 
 
 def _issues(value: Any) -> tuple[dict[str, Any], ...]:
-    """The issues of ``paper.built`` (tolerant: malformed entries are skipped)."""
+    """The issues of a build or Word event (tolerant: malformed entries are skipped)."""
     if not isinstance(value, list):
         return ()
     out: list[dict[str, Any]] = []
@@ -441,6 +456,42 @@ def _issues(value: Any) -> tuple[dict[str, Any], ...]:
                 issue[k] = item[k]
         out.append(issue)
     return tuple(out)
+
+
+def word_record(data: dict[str, Any], at: datetime | None = None) -> WordRecord | None:
+    """The :class:`WordRecord` projected from a ``paper.word_exported`` event."""
+    try:
+        return WordRecord(
+            ok=data.get("ok") is True,
+            stage=_str(data.get("stage")) or "word",
+            file=_str(data.get("file")),
+            sha256=_str(data.get("sha256")),
+            bytes=_int(data.get("bytes")) or 0,
+            pandoc_version=_str(data.get("pandoc_version")),
+            csl=_str(data.get("csl")),
+            reference_doc=_str(data.get("reference_doc")) or "default",
+            figure_converter=_str(data.get("figure_converter")),
+            sources_sha256=_str(data.get("sources_sha256")),
+            equations=_int(data.get("equations")) or 0,
+            figures=_int(data.get("figures")) or 0,
+            tables=_int(data.get("tables")) or 0,
+            cited=_ids(data.get("cited")),
+            layout_ignored=_int(data.get("layout_ignored")) or 0,
+            timed_out=data.get("timed_out") is True,
+            duration_ms=_int(data.get("duration_ms")),
+            errors=_int(data.get("errors")) or 0,
+            warnings=_int(data.get("warnings")) or 0,
+            issues=_issues(data.get("issues")),
+            at=at,
+        )
+    except ValueError:
+        return None
+
+
+def _on_word_exported(state: PapersState, event: Event) -> None:
+    record = word_record(event.data, event.ts)
+    if record is not None:
+        _touch(state, event, {"last_word": record})
 
 
 def _summary(event: Event, keys: tuple[str, ...]) -> dict[str, Any]:
@@ -641,6 +692,7 @@ register_slice(
         PAPER_OUTLINE_CONFIRMED: lambda s, e: _touch(s, e, {"outline_sha256": _str(e.data.get("sha256"))}),
         PAPER_SECTION_WRITTEN: _on_section_written,
         PAPER_BUILT: _on_built,
+        PAPER_WORD_EXPORTED: _on_word_exported,
         PAPER_LINTED: _on_linted,
         PAPER_CITE_CHECKED: _on_cite_checked,
         PAPER_CITE_SUPPORT_CHECKED: _on_cite_support_checked,

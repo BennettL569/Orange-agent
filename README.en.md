@@ -99,18 +99,18 @@ The step-by-step tutorial is the [user guide](docs/user-guide/en.md).
 **Not yet** (some planned for M2):
 
 - Running experiments (a decision, see above); Docker / SSH experiment executors, Snakemake pipelines, MLflow.
-- Elo tournament ranking of ideas; the Word (.docx) channel; Zotero sync.
+- Elo tournament ranking of ideas; reading edits back from Word (Word is export only); Zotero sync.
 - The Electron desktop shell, interactive terminal chat (TUI), native Windows (use WSL2); the plugin API, ACP.
 - A public release: none exists yet (install from a source checkout or release files, see "Install").
 
 **Known open items**:
 
-- The new reasoning rule, the cost baseline, the ledger against a provider's bill, and writing and review quality still need evaluation.
+- The new reasoning rule was retested on only 8 real points: all 4 worth doing passed, but of the 4 not worth doing only 1 was stopped (2 passed, 1 was not finished), so "no fatal flaw found" does not mean "worth doing". The cost baseline, the ledger against a provider's bill, and writing and review quality still need evaluation.
 - The venue-tier gold set has only its CCF half (18 items); the OpenReview half (24 items) needs a logged-in OpenReview session.
 - The fields of the 3 venue profiles have not been checked by a person yet; the evidence bars of the tier profiles are Orange's estimates.
 - The OpenAlex source ids of NeurIPS and ICLR await confirmation.
 
-Quality gates: about 7,700 automated Python tests plus the web tests; CI on ubuntu and macOS; offline eval gates on every PR that touches prompts or scoring; hard-coded UI string checks and pseudo-locale layout screenshots; real-model evals are run by hand on the maintainer's computer, not in CI.
+Quality gates: about 10,300 automated Python tests plus the web tests; CI on ubuntu and macOS; offline eval gates on every PR that touches prompts or scoring; hard-coded UI string checks and pseudo-locale layout screenshots; real-model evals are run by hand on the maintainer's computer, not in CI.
 
 ## Install
 
@@ -272,6 +272,7 @@ Global options: `-w/--workspace PATH|ID`, `--json` (machine-readable output), `-
 | `orange skill add PATH [--scope project\|user]` / `list` / `override` / `diff` / `keep` / `check` / `confirm` | skills: install, override built-ins, diff, confirm scripts |
 | `orange paper new` / `list` / `show` / `values` / `lint-numbers` / `cite-check` / `build` / `mark` | paper projects: ledger values, number check, citation gate, safe build, status |
 | `orange paper write` / `outline` / `refs` / `accept-ref` / `dismiss-ref` / `progress` / `report` | the writing job: outline confirmation, sections, proposed references, progress and report |
+| `orange paper export-word W1 [--reference-doc template.docx] [--csl style.csl]` | export to Word (.docx) through your own Pandoc (3.1 or newer), with a list of what differs from the PDF |
 | `orange paper cite-support W1 [--estimate \| --show]` | citation support check: see the number of model calls first, then start |
 | `orange paper review [--panel]` / `reviews` / `accept-review` / `review-external` / `pack` | pre-submission self-check, review someone else's manuscript, export a writing package |
 | `orange lint-numbers W1` | same as `orange paper lint-numbers`: numbers not from the evidence ledger |

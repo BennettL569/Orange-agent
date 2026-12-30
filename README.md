@@ -91,19 +91,19 @@ M0、M1a 节点 1 和 2，以及 M1b 的写作、引用与审稿，代码都已�
 **尚未实现**（部分属 M2）：
 
 - 运行实验（设计决定，见上）；Docker / SSH 实验执行器、Snakemake 流水线、MLflow。
-- Elo 锦标赛式想法排序；Word（.docx）通道；Zotero 同步。
+- Elo 锦标赛式想法排序；从 Word 读回修改（Word 只能导出）；Zotero 同步。
 - Electron 桌面壳、交互式对话终端（TUI）、原生 Windows（请用 WSL2）；插件 API、ACP。
 - 公开发布的版本：还没有（从源码目录或版本文件安装，见「安装」）。
 
 **已知未尽事项**：
 
-- 真实模型只试过研究点的生成与审查（3 个方向，生成 23 个、审查 11 个）；写作、审稿团和引用支撑检查的效果待实测。
+- 真实模型只试过研究点的生成与审查（3 个方向，生成 23 个、审查 11 个）。新的推理检查规则用其中 8 个点重测过：4 个值得做的都通过，4 个不值得做的只拦下 1 个（2 个通过，1 个没测完），所以“未发现致命缺陷”不等于值得做；写作、审稿团和引用支撑检查的效果待实测。
 - 文献导入只用手写样例测过，还没有真实的知网、万方、NoteExpress 导出文件。
 - 期刊等级评测集只有 CCF 部分（18 条）；OpenReview 部分（24 条）需要登录 OpenReview 才能收集。
 - 3 个具体期刊 / 会议画像的字段还没有经过人工核对；等级画像里的证据门槛是 Orange 的估计值。
 - NeurIPS 与 ICLR 的 OpenAlex 源 id 待确认。
 
-质量门槛：约 9,200 个自动化 Python 测试 + Web 测试；CI 覆盖 ubuntu 与 macOS；触及提示词 / 评分的 PR 都跑离线评测门槛；硬编码界面字符串检查与伪语言布局截图；真实模型评测由维护者在本机手动运行，不进 CI。
+质量门槛：约 10,300 个自动化 Python 测试 + Web 测试；CI 覆盖 ubuntu 与 macOS；触及提示词 / 评分的 PR 都跑离线评测门槛；硬编码界面字符串检查与伪语言布局截图；真实模型评测由维护者在本机手动运行，不进 CI。
 
 ## 安装
 
@@ -252,6 +252,7 @@ orange venue target add neurips --priority secondary
 | `orange skill add 路径 [--scope project\|user]` / `list` / `override` / `diff` / `keep` / `check` / `confirm` | Skill：安装、覆盖内置 Skill、对比差异、确认脚本 |
 | `orange paper new` / `list` / `show` / `values` / `lint-numbers` / `cite-check` / `build` / `mark` | 论文项目：账本数值、数字检查、引用闸门、安全编译、状态管理 |
 | `orange paper write` / `outline` / `refs` / `accept-ref` / `dismiss-ref` / `progress` / `report` | 写作任务：大纲确认、逐节写作、推荐文献、进度与报告 |
+| `orange paper export-word W1 [--reference-doc 模板.docx] [--csl 样式.csl]` | 导出 Word（.docx）：用你自己装的 Pandoc（3.1 或更新），列出与 PDF 不同的地方 |
 | `orange paper cite-support W1 [--estimate \| --show]` | 引用支撑检查：先看预计调用次数，再开始 |
 | `orange paper review [--panel]` / `reviews` / `accept-review` / `review-external` / `pack` | 投稿前自查、审阅别人的稿件、导出写作包 |
 | `orange lint-numbers W1` | 同 `orange paper lint-numbers`：找出不是来自证据账本的数字 |

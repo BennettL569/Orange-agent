@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import json
 import logging
 import os
 import re
@@ -74,6 +75,7 @@ from orange_core.papers.errors import (
     PaperPrefixInvalid,
     PaperSourceUnreadable,
     SectionInvalid,
+    WordRunning,
 )
 from orange_core.papers.figures import FigureInputs
 from orange_core.papers.lint import LintReport, lint_files
@@ -108,18 +110,21 @@ from orange_core.papers.values import (
     render_values_tex,
 )
 from orange_core.papers.visible import blocking_pieces
-from orange_core.workspace import PAPER_BUILD_GITIGNORE_LINE
+from orange_core.papers.word import WordResult, find_pandoc, read_reference_doc, resolve_csl
+from orange_core.papers.word import export as run_word_export
+from orange_core.workspace import PAPER_BUILD_GITIGNORE_LINE, PAPER_EXPORT_GITIGNORE_LINE
 
 if TYPE_CHECKING:
     from orange_core.venues.loader import VenueRegistry
     from orange_core.venues.schema import AiPolicy
     from orange_core.workspace import Workspace
 
-__all__ = ["BUILD_GITIGNORE_LINE", "OUTLINE_STAGE_PREFIX", "REPORTS_DIR", "PaperService", "outline_question"]
+__all__ = ["BUILD_GITIGNORE_LINE", "EXPORT_GITIGNORE_LINE", "OUTLINE_STAGE_PREFIX", "REPORTS_DIR", "PaperService", "outline_question"]
 
 log = logging.getLogger(__name__)
 
 BUILD_GITIGNORE_LINE = PAPER_BUILD_GITIGNORE_LINE
+EXPORT_GITIGNORE_LINE = PAPER_EXPORT_GITIGNORE_LINE
 TOML_FILE = "paper.toml"
 OUTLINE_FILE = "outline.md"
 #: The folder of a paper with the reports of its writing and review jobs (``reports/<job>.md``).
@@ -156,7 +161,7 @@ def _inside(path: Path, folder: Path) -> bool:
         return False
 
 
-def _issue_summaries(result: BuildResult) -> list[dict[str, Any]]:
+def _issue_summaries(result: BuildResult | WordResult) -> list[dict[str, Any]]:
     """The first errors, then the first warnings of a build, shortened for ``paper.built``."""
     from orange_core.papers.model import BUILD_ISSUES_KEPT
 
@@ -192,6 +197,16 @@ def _same_build(last: BuildRecord | None, data: Mapping[str, Any]) -> bool:
         return False
     return last.model_dump(mode="json", exclude=set(_BUILD_TIMING)) == new.model_dump(
         mode="json", exclude=set(_BUILD_TIMING)
+    )
+
+
+def _same_word(last: Any, data: Mapping[str, Any]) -> bool:
+    """Whether ``last`` is the same Word output and diagnostics, apart from elapsed time."""
+    new = pevents.word_record(dict(data))
+    if last is None or new is None:
+        return False
+    return last.model_dump(mode="json", exclude={"duration_ms", "at"}) == new.model_dump(
+        mode="json", exclude={"duration_ms", "at"}
     )
 
 
@@ -466,10 +481,11 @@ class PaperService:
     def _ensure_ignored(self) -> None:
         from orange_core.workspace import ensure_gitignore_line
 
-        try:
-            ensure_gitignore_line(self.ws.paths.gitignore, BUILD_GITIGNORE_LINE)
-        except OSError as exc:
-            log.warning("cannot add %s to .gitignore: %s", BUILD_GITIGNORE_LINE, exc)
+        for line in (BUILD_GITIGNORE_LINE, EXPORT_GITIGNORE_LINE):
+            try:
+                ensure_gitignore_line(self.ws.paths.gitignore, line)
+            except OSError as exc:
+                log.warning("cannot add %s to .gitignore: %s", line, exc)
 
     @staticmethod
     def _author(data: dict[str, Any]) -> PaperAuthor:
@@ -874,6 +890,118 @@ class PaperService:
                 if step is not None and step.changes_status:
                     batch.append(self._status_event(fresh, step.action, step.to_status, None, None, actor))
             self.ws.commit(batch)
+
+    def export_word(
+        self,
+        paper_id: str,
+        *,
+        csl: str | None = None,
+        reference_doc: str | None = None,
+        timeout_s: float = 120,
+        actor: Actor | None = None,
+        idem: str | None = None,
+    ) -> WordResult:
+        """Export LaTeX one way to ``export/<ID>.docx`` and record its report (synchronous)."""
+        self.ws.ensure_writable()
+        toml = self.read_toml(paper_id, actor=actor)
+        paper = self.get(paper_id)
+        plan_transition(paper.status, PaperAction.BUILD)  # the same cancelled / archived refusal as a build
+        style = resolve_csl(csl, toml.paper_language)
+        reference = read_reference_doc(reference_doc)
+        pandoc = find_pandoc()
+        lock = self._lock(paper.id, timeout=0, purpose="word")
+        try:
+            lock.acquire()
+        except filelock.Timeout as exc:
+            raise WordRunning(f"paper {paper.id} is being exported to Word", details={"paper": paper.id}) from exc
+        try:
+            prepared = self._prepare(paper, toml)
+            if prepared.ok:
+                result, data = run_word_export(
+                    prepared, csl=style, reference_doc=reference, timeout_s=timeout_s, pandoc=pandoc
+                )
+            else:
+                result = WordResult(
+                    ok=False,
+                    stage=prepared.stage,
+                    paper=paper.id,
+                    pandoc_version=pandoc.version_text,
+                    csl=style.id,
+                    reference_doc="custom" if reference is not None else "default",
+                    sources_sha256=prepared.sources_sha256,
+                    cited=list(prepared.cite.bib_keys),
+                    errors=[issue for issue in prepared.issues if issue.severity == "error"],
+                    warnings=[issue for issue in prepared.issues if issue.severity == "warning"],
+                )
+                data = None
+            folder = self.paper_dir(paper)
+            export_dir = folder / "export"
+            paper_files.check_folder(folder, export_dir, paper=paper.id)
+            export_dir.mkdir(parents=True, exist_ok=True)
+            paper_files.check_folder(folder, export_dir, paper=paper.id)
+            if result.ok and data is not None:
+                paper_files.write_bytes(folder, export_dir / f"{paper.id}.docx", data, paper=paper.id)
+            report = json.dumps(result.as_json(), ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+            paper_files.write_text(folder, export_dir / "word-report.json", report, paper=paper.id)
+            self._record_word(paper, result, actor, idem)
+            self._ensure_ignored()
+        finally:
+            lock.release()
+        return result
+
+    def _record_word(self, paper: Paper, result: WordResult, actor: Actor | None, idem: str | None) -> None:
+        data = result.model_dump(mode="json", exclude={"errors", "warnings"})
+        data.update(
+            errors=len(result.errors), warnings=len(result.warnings), issues=_issue_summaries(result)
+        )
+        with self.ws.transaction():
+            fresh = self.get(paper.id)
+            key = idem
+            if idem and self._replayed(idem):
+                if _same_word(fresh.last_word, data):
+                    return
+                key = f"{idem}:rev{fresh.revision}"
+                if self._replayed(key):
+                    return
+            self.ws.commit(
+                NewEvent(
+                    type=pevents.PAPER_WORD_EXPORTED,
+                    actor=actor or Actor.user(),
+                    subject=paper.id,
+                    data=data,
+                    idem=key,
+                )
+            )
+
+    def word_report(self, paper_id: str) -> dict[str, Any] | None:
+        """The last Word report, or ``None`` when this paper has none."""
+        paper = self.get(paper_id)
+        folder = self.paper_dir(paper)
+        try:
+            data = json.loads(paper_files.read_text(folder, folder / "export" / "word-report.json", paper=paper.id))
+        except (OSError, UnicodeDecodeError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def word_bytes(self, paper_id: str) -> bytes:
+        """DOCX bytes whose SHA-256 is exactly the last successful Word record's hash."""
+        paper = self.get(paper_id)
+        path = self.paper_dir(paper) / "export" / f"{paper.id}.docx"
+        last = paper.last_word
+        data: bytes | None = None
+        if last is not None and last.ok and last.sha256:
+            try:
+                fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+                with os.fdopen(fd, "rb") as fh:
+                    if stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                        data = fh.read()
+            except OSError:
+                data = None
+        if data is None or last is None or _sha(data) != last.sha256:
+            raise PaperNotFound(
+                f"paper {paper.id} has no Word export", details={"paper": paper.id, "reason": "no_word"}
+            )
+        return data
 
     def pdf_bytes(self, paper_id: str) -> bytes:
         """The bytes of ``build/main.pdf`` of the last successful build (404 otherwise): read once, never
@@ -1805,6 +1933,7 @@ class PaperService:
                 "main.tex",
                 aiuse.AI_USE_FILE,
                 f"{BUILD_DIR}/main.pdf",
+                f"export/{paper.id}.docx",
             )
         }
         try:

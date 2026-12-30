@@ -305,6 +305,10 @@ def _from_license_text(text: str) -> str | None:
         return "MIT"
     if "apache license" in t and "version 2.0" in t:
         return "Apache-2.0"
+    if "creative commons attribution-sharealike 3.0 unported" in t or (
+        "attribution-sharealike 3.0 unported" in t and "creative commons legal code" in t
+    ):
+        return "CC-BY-SA-3.0"
     if "mozilla public license" in t and "2.0" in t:
         return "MPL-2.0"
     if "redistribution and use in source and binary forms" in t:
@@ -1359,6 +1363,7 @@ EVALUATE_CASES: list[tuple[str, str]] = [
     ("CC-BY-NC-SA-4.0", DENY),
     ("CC-BY-4.0", REVIEW),
     ("CC-BY-SA-4.0", REVIEW),
+    ("Creative Commons Legal Code\n\nAttribution-ShareAlike 3.0 Unported\n\nLicense", REVIEW),
     ("CC0-1.0", ALLOW),
     ("OpenRAIL-M", DENY),
     ("UNLICENSED", REVIEW),
@@ -1388,6 +1393,14 @@ EVALUATE_CASES: list[tuple[str, str]] = [
     ("PolyForm Noncommercial 1.0.0", DENY),
     ("Python Software Foundation License (GPL-compatible)", UNKNOWN),
     ("Dual License", UNKNOWN),
+]
+
+LICENSE_TEXT_CASES: list[tuple[str, str]] = [
+    (
+        "The styles are distributed under the **Creative Commons Attribution-ShareAlike 3.0 Unported**\n"
+        "license. The legal code is kept in `third_party/csl-styles/LICENSE`.",
+        "CC-BY-SA-3.0",
+    ),
 ]
 
 CLASSIFIER_CASES: list[tuple[str, str]] = [
@@ -1530,6 +1543,10 @@ def self_test() -> int:
         got = evaluate(raw).category
         if got != want:
             errors.append(f"evaluate({raw!r}) = {got}, expected {want}")
+    for raw, want in LICENSE_TEXT_CASES:
+        got = _from_license_text(raw)
+        if got != want:
+            errors.append(f"license text {raw!r} = {got}, expected {want}")
     for raw, want in CLASSIFIER_CASES:
         got = evaluate_classifiers(raw).category
         if got != want:
@@ -1548,7 +1565,12 @@ def self_test() -> int:
         n_vendored, vendored_errors = _self_test_vendored(Path(tmp).resolve())
     errors += vendored_errors
     total = (
-        len(EVALUATE_CASES) + len(CLASSIFIER_CASES) + len(OVERRIDE_CASES) + len(VERSION_CASES) + n_vendored
+        len(EVALUATE_CASES)
+        + len(LICENSE_TEXT_CASES)
+        + len(CLASSIFIER_CASES)
+        + len(OVERRIDE_CASES)
+        + len(VERSION_CASES)
+        + n_vendored
     )
     for e in errors:
         print(f"FAIL {e}")

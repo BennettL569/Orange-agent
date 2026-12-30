@@ -1,12 +1,12 @@
 """``orange paper …``: writing packages (``pack``, plan M1a node 2) and paper projects (``new``,
-``list``, ``show``, ``values``, ``lint-numbers``, ``cite-check``, ``build``, ``mark``;
+``list``, ``show``, ``values``, ``lint-numbers``, ``cite-check``, ``build``, ``export-word``, ``mark``;
 ``docs/dev/WRITING.md``), the writing job (``write``, ``progress``, ``outline``, ``refs`` …), the review
 stage (``review``, ``reviews``, ``accept-review``, ``review-external``; part 3) and the citation support
 check (``cite-support``; part 5). Everything goes through the HTTP SDK; the server does the work.
 ``orange lint-numbers <paper>`` is the same as ``orange paper lint-numbers`` (plan §5.10).
 
 Exit codes: ``lint-numbers`` 1 when a number does not come from the ledger, ``cite-check`` 1 when a
-citation fails the gate, ``build`` 1 when the build fails.
+citation fails the gate, ``build`` / ``export-word`` 1 when the build or export fails.
 """
 
 from __future__ import annotations
@@ -175,6 +175,8 @@ def _issue_text(item: dict[str, Any]) -> str:
         return label(f"papers.cite.{code}", code, **args)
     if stage == "figures":
         return label(f"papers.figure.{code}", code, **args)
+    if stage == "word":
+        return label(f"papers.word.{code}", args["message"] or code, **args)
     return label(f"papers.build.{code}", args["message"] or code, **args)
 
 
@@ -572,6 +574,60 @@ def paper_build(
             state.text(msg("cli.paper.build.todos", count=int(result["todos"])), style="cyan")
         if result.get("log") and not result.get("ok"):
             state.text(msg("cli.paper.build.log", path=render.s(result.get("log"))), style="dim")
+
+    state.result(result, show)
+    if not result.get("ok"):
+        raise typer.Exit(1)
+
+
+@paper_app.command("export-word", cls=LocalizedCommand)
+@cli_command
+def paper_export_word(
+    ctx: typer.Context,
+    paper: Annotated[str, typer.Argument()],
+    csl: Annotated[str | None, typer.Option("--csl")] = None,
+    reference_doc: Annotated[Path | None, typer.Option("--reference-doc")] = None,
+    timeout: Annotated[int, typer.Option("--timeout", min=10, max=600)] = 120,
+) -> None:
+    state = get_state(ctx)
+    pid = paper_id(paper)
+    style = csl
+    if style and style not in ("gb7714-2015-numeric", "gb7714-2015-author-date", "chicago-author-date"):
+        style = str(Path(style).expanduser().absolute())
+    reference = str(reference_doc.expanduser().absolute()) if reference_doc is not None else None
+    if not state.json_output:
+        state.note(msg("cli.paper.word.exporting", id=pid))
+    result = state.ws_call(
+        state.client().export_paper_word, pid, csl=style, reference_doc=reference, timeout_s=timeout
+    )
+    errors = [item for item in result.get("errors") or [] if isinstance(item, dict)]
+    warnings = [item for item in result.get("warnings") or [] if isinstance(item, dict)]
+
+    def show() -> None:
+        if result.get("ok"):
+            state.text(
+                msg("cli.paper.word.ok", path=render.s(result.get("file")), bytes=int(result.get("bytes") or 0)),
+                style="green",
+            )
+        else:
+            stage = render.s(result.get("stage"))
+            state.text(msg("cli.paper.word.failed", stage=label(f"cli.paper.stage.{stage}", stage)), style="red")
+        state.text(
+            msg(
+                "cli.paper.word.style",
+                csl=render.s(result.get("csl") or "—"),
+                figures=int(result.get("figures") or 0),
+                tables=int(result.get("tables") or 0),
+                equations=int(result.get("equations") or 0),
+            ),
+            style="dim",
+        )
+        _print_issues(state, errors, "red")
+        _print_issues(state, warnings, "yellow", limit=15)
+        if len(warnings) > 15 and result.get("file"):
+            report = str(result["file"]).rpartition("/")[0] + "/word-report.json"
+            state.text(msg("cli.paper.word.report", path=render.s(report)), style="dim")
+        state.text(msg("cli.paper.word.one_way"), style="dim")
 
     state.result(result, show)
     if not result.get("ok"):

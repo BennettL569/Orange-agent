@@ -27,6 +27,7 @@ import type {
   RenameConversationRequest,
   SkillScope,
   CreatePaperRequest,
+  ExportPaperWordRequest,
   ImportRankListRequest,
   ExploreDepth,
   FetchFulltextRequest,
@@ -565,6 +566,15 @@ export const useBuildPaper = (ws: WorkspaceId, pid: string) => {
   const client = useClient();
   const settled = usePaperSettled(ws);
   return useMutation({ mutationFn: () => client.buildPaper(ws, pid), onSettled: () => settled() });
+};
+
+export const useExportPaperWord = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  const settled = usePaperSettled(ws);
+  return useMutation({
+    mutationFn: (body: ExportPaperWordRequest) => client.exportPaperWord(ws, pid, body),
+    onSettled: () => settled(),
+  });
 };
 
 export const useLintPaper = (ws: WorkspaceId, pid: string) => {
