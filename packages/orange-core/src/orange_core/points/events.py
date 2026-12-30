@@ -60,6 +60,7 @@ from pydantic import ValidationError
 from orange_core.events.envelope import Actor, Event, NewEvent
 from orange_core.events.slices import EntityRow, register_slice
 from orange_core.points.model import (
+    EDITED_AFTER_VERIFICATION,
     PATCHABLE_FIELDS,
     SLUG_MAX,
     SLUG_PATTERN,
@@ -70,6 +71,8 @@ from orange_core.points.model import (
     ResearchPoint,
     ScoreReview,
     Transition,
+    check_outdated,
+    edit_undone,
 )
 from orange_core.points.scoring import reasoning_verified
 from orange_core.points.states import PRE_VERIFICATION_STATUSES, PointStatus, Stage
@@ -332,6 +335,14 @@ def _invalidate_evidence(point: ResearchPoint, reason: str) -> None:
             point.flags.stale_reasons.append(reason)
 
 
+def _clear_stale_reasons(point: ResearchPoint, *gone: str) -> None:
+    reasons = [r for r in point.flags.stale_reasons if r not in gone]
+    if len(reasons) != len(point.flags.stale_reasons):
+        point.flags.stale_reasons = reasons
+        if not reasons:
+            point.flags.stale = False
+
+
 #: Fields that state the claim the experiment tested: another text means another claim.
 _CLAIM_FIELDS = ("hypothesis", "method")
 
@@ -399,7 +410,7 @@ def _on_updated(state: PointsState, event: Event) -> None:
     if not isinstance(patch, dict):
         _skip(event, "patch is not an object")
         return
-    claim = _claim(point)
+    claim, was_outdated = _claim(point), check_outdated(point)
     prev_rev_seqs = [rev.seq for rev in point.revisions]
     for name, value in patch.items():
         if name not in PATCHABLE_FIELDS:
@@ -419,6 +430,9 @@ def _on_updated(state: PointsState, event: Event) -> None:
         _invalidate_evidence(point, "evidence_card_changed")
     else:
         _apply_evidence(point)
+    # While the point is verified, the stored check is not the one an edit has to be compared with.
+    if was_outdated and point.status is not PointStatus.VERIFYING and edit_undone(point):
+        _clear_stale_reasons(point, EDITED_AFTER_VERIFICATION)
     _bump(state, point, event)
 
 
@@ -697,11 +711,7 @@ def _on_evidence_recorded(state: PointsState, event: Event) -> None:
     point.experiment_evidence = evidence.model_copy(
         update={"recorded_by": event.actor, "recorded_at": event.ts, "recorded_seq": event.seq}
     )
-    reasons = [r for r in point.flags.stale_reasons if r not in ("evidence_run_void", "evidence_card_changed")]
-    if len(reasons) != len(point.flags.stale_reasons):
-        point.flags.stale_reasons = reasons
-        if not reasons:
-            point.flags.stale = False
+    _clear_stale_reasons(point, "evidence_run_void", "evidence_card_changed")
     _apply_evidence(point)
     _outdate_verdicts(point)
     _bump(state, point, event)

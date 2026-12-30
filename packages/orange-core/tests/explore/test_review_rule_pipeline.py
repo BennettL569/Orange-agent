@@ -690,6 +690,48 @@ async def test_edit_between_queue_and_verdict_is_not_forgotten(workspace, monkey
     assert after.status == PointStatus.VERIFIED and after.hypothesis == OTHER_CLAIM
     assert check_outdated(after) and "No fatal flaw" not in status_text(after, "en") and not scenario.packed()
     assert "recheck" in allowed_actions(after)
+    if when == "verifying":  # the job judged a text that the card no longer has: no result for the point
+        assert [f.kind for f in workspace.state.memory.findings].count("no_fatal_flaw") == 1
+
+
+@pytest.mark.parametrize("how", ["edited", "queued", "gives_up"])
+async def test_going_back_to_the_checked_text_leaves_nothing_to_re_check(workspace, monkeypatch, how):
+    scenario, point = await checked_point(workspace, monkeypatch)
+    before = point.hypothesis
+    scenario.s.points.set_flag(point.id, "stale", True, "new_literature")
+    assert scenario.edit(hypothesis=OTHER_CLAIM).flags.stale_reasons == [
+        "new_literature", "edited_after_verification"
+    ]
+    if how != "edited":  # queuing clears the reasons, the way back restores them
+        scenario.s.points.request_verification(point.id, revise=True)
+        scenario.edit(hypothesis=before)
+        scenario.stop, scenario.give_up = ("screen", False) if how == "queued" else (None, True)
+        await scenario.run(revise=how == "gives_up")
+    else:
+        scenario.edit(hypothesis=before)
+    after = scenario.s.points.get(point.id)
+    assert after.status == PointStatus.VERIFIED and after.hypothesis == before
+    assert after.flags.stale_reasons == ["new_literature"] and after.flags.stale and scenario.packed()
+
+
+async def test_going_back_clears_only_what_the_edit_caused(workspace, monkeypatch):
+    scenario, point = await checked_point(workspace, monkeypatch)
+    before = point.hypothesis
+    assert scenario.edit(hypothesis=OTHER_CLAIM).flags.stale
+    point = scenario.edit(hypothesis=before)
+    assert not point.flags.stale and point.flags.stale_reasons == [] and "recheck" not in allowed_actions(point)
+    assert not scenario.edit(hypothesis=f"{before} \n").flags.stale  # another space is no other text
+    # edited while queued (no flag then), then put back after the cancellation: nothing to flag either
+    scenario.s.points.request_verification(point.id, revise=True)
+    scenario.edit(hypothesis=OTHER_CLAIM)
+    scenario.stop = "screen"
+    assert check_outdated(await scenario.run())
+    assert not scenario.edit(hypothesis=before).flags.stale
+    # another way to verify is no other text, but it is a reason to check again
+    plan = point.validation.model_dump(mode="json")
+    for text in (OTHER_CLAIM, before):
+        point = scenario.edit(hypothesis=text, validation={**plan, "kind": "experiment"})
+    assert not check_outdated(point) and point.flags.stale and "recheck" in allowed_actions(point)
 
 
 @pytest.mark.parametrize("field", ["problem", "hypothesis", "method", "claimed_delta", "mve_plan", "kill_criteria"])

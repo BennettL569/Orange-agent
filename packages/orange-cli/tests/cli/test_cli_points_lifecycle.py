@@ -289,6 +289,18 @@ def test_revised_unchecked_point_promises_nothing(server: FakeServer, lang: str)
     assert t("points.review.waiting", lang) in out and t("points.review.outdated", lang) not in out
 
 
+@pytest.mark.parametrize("lang", LOCALES)
+def test_point_show_says_why_a_point_needs_re_checking(server: FakeServer, lang: str) -> None:
+    flags = {"stale": True, "stale_reasons": ["direction_changed", "edited_after_verification", "my own reason"]}
+    point = _point(server, status="verified", evidence_type="reasoning", flags=flags)
+    out = run_cli(["point", "show", "6", "--lang", lang], env={"COLUMNS": "200"}).output
+    reasons = [t("points.stale_reason.direction_changed", lang), t("points.stale_reason.edited_after_verification", lang)]
+    joined = t("points.view.list_separator", lang).join([*reasons, "my own reason"])
+    assert t("points.view.stale", lang, reasons=joined) in out
+    _point(server, **{**point, "flags": {}})
+    assert joined not in run_cli(["point", "show", "6", "--lang", lang], env={"COLUMNS": "200"}).output
+
+
 def test_point_show_never_sends_control_characters_of_a_text(server: FakeServer) -> None:
     evil = "\x1b[2J\x1b]0;x\x07\x9b1mtext"
     defect = dict(id="D1", state="todo", severity="fatal", kind="control", statement=evil, proof=evil, repair=evil,

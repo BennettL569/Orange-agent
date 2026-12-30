@@ -57,6 +57,7 @@ from orange_core.points.model import (
     ValidationPlan,
     check_outdated,
     earlier_review_rule,
+    edit_undone,
     open_fixes,
     revision_pending,
     revision_unchecked,
@@ -1381,7 +1382,8 @@ class PointService:
         current revision and :class:`FieldNotEditable` for other fields. Editing the problem,
         hypothesis, method or validation plan of a point that is being verified or already has a
         verification result — also while it is archived — flags it ``stale`` (reason
-        ``edited_after_verification``).
+        ``edited_after_verification``), unless the card still has the text its reasoning check judged.
+        Going back to that text takes the reason away again.
         """
         actor = actor or Actor.user()
         with self.ws.transaction():
@@ -1398,7 +1400,9 @@ class PointService:
                     point.status, Action.RESTORE, archived_from=point.archived_from, origin=point.origin
                 ).status
             at_stake = effective not in _NO_VERIFICATION_AT_STAKE
-            if at_stake and set(clean) & _SUBSTANTIVE_FIELDS:
+            # still, or again, the text that was judged; a running verification judges another one
+            as_judged = effective is not PointStatus.VERIFYING and edit_undone(self._after(events).points[pid])
+            if at_stake and set(clean) & _SUBSTANTIVE_FIELDS and not as_judged:
                 if EDITED_AFTER_VERIFICATION not in point.flags.stale_reasons:
                     events.append(
                         self._event(

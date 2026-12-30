@@ -85,6 +85,7 @@ __all__ = [
     "card_digest",
     "check_outdated",
     "earlier_review_rule",
+    "edit_undone",
     "open_fixes",
     "review_note",
     "revision_pending",
@@ -731,6 +732,17 @@ def check_outdated(point: ResearchPoint) -> bool:
     if point.reasoning_check is not None:
         return point.reasoning_check.card_digest != card_digest(point)
     return revision_pending(point) or EDITED_AFTER_VERIFICATION in point.flags.stale_reasons
+
+
+def edit_undone(point: ResearchPoint) -> bool:
+    """The card has the text its deciding check judged, so an edit in between leaves nothing to re-check.
+    The digest leaves out how the point is to be verified; a choice made since then still counts."""
+    return (
+        point.reasoning_check is not None
+        and not check_outdated(point)
+        and _check_decides(point)
+        and point.validation.kind is ValidationKind.REASONING
+    )
 
 
 def _check_decides(point: ResearchPoint) -> bool:

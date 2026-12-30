@@ -203,12 +203,14 @@ idempotency keys — no new event payload fields, so older logs continue the sam
     minimal experiment, its success and stop criteria, and the datasets. Title, motivation and risks are
     left out, spaces do not count. `check_outdated(point)` compares it with the card, so it does not
     matter how or when the text changed (a revision, an edit while the point was queued or being
-    verified, a synced point.md), and going back to the judged text makes the check current again. A
+    verified, a synced point.md), and going back to the judged text makes the check current again and
+    takes back the stale reason `edited_after_verification` (`edit_undone`; other reasons stay). A
     verification by experiment writes no reasoning check, so the stored one stays as old as it was. Stale
     flags play no part, except for checks under the earlier rule, which have no digest.
   * With an outdated check every surface then says that the check belongs to an earlier text, leaves out "no fatal flaw", and the
     conclusion's next step is `verify_again` (a verdict by experiment stands and is not concerned).
-    After an edit by the user the point can still be selected.
+    After an edit by the user the point can still be selected. A job whose card changed while the
+    reviewers worked records no "no fatal flaw" finding.
     A queued or running point with a stored check says that this is the last finished one.
   * `severity` and `effect` are required in a reviewer's answer, so an answer without them is asked for
     again. A defect without a statement is named by its proof, repair or quote.

@@ -10,9 +10,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
-import functools
 import hashlib
-import inspect
 import json
 import logging
 import math
@@ -33,7 +31,7 @@ from typing import Any
 
 import filelock
 from orange_core.errors import BudgetExceeded, OrangeError, PriceUnknown
-from orange_core.runtime_api import AgentCall, AgentResult, AgentRuntime, ModelRef, ToolSpec, Usage
+from orange_core.runtime_api import AgentCall, AgentResult, AgentRuntime, ModelRef, Usage
 from pydantic import ValidationError
 
 from orange_evals.datasets import DatasetError, ReviewRuleItem, load_set
@@ -41,10 +39,9 @@ from orange_evals.datasets import DatasetError, ReviewRuleItem, load_set
 RULE = "defects-1"
 REVIEWER_OUTPUT_GUESS = 2500
 CHECK_OUTPUT_GUESS = 900
-#: What tool results and corrections of an invalid answer may add to the second request of a call; the
-#: runtime does not send a larger one. Skills a model loads are cut before that, to leave room for the rest.
+#: What the correction of an invalid answer may add to the second request of a call; the runtime does not
+#: send a larger one.
 FEEDBACK_BYTES = 32_000
-TOOL_TEXT_BYTES = 24_000
 
 _LEDGER_LOCK_GUARD = threading.Lock()
 _LEDGER_THREAD_LOCKS: dict[Path, threading.Lock] = {}
@@ -231,30 +228,10 @@ def input_bound(call: AgentCall[Any]) -> int:
     return size // 2 + 1000
 
 
-def _limited_tools(tools: Sequence[ToolSpec]) -> list[ToolSpec]:
-    """``tools`` whose results share :data:`TOOL_TEXT_BYTES`: a reviewer may read the skills offered to it
-    as in the product, but only that much of them."""
-    left = TOOL_TEXT_BYTES
-
-    def limited(func: Callable[..., Any]) -> Callable[..., Any]:
-        @functools.wraps(func)
-        async def call(*args: Any, **kwargs: Any) -> str:
-            nonlocal left
-            value = func(*args, **kwargs)
-            text = str(await value if inspect.isawaitable(value) else value)
-            data = text.encode()
-            kept, left = data[:left], left - min(left, len(data))
-            return text if len(kept) == len(data) else kept.decode(errors="ignore") + "\n[… cut]"
-
-        return call
-
-    return [tool.model_copy(update={"func": limited(tool.func)}) for tool in tools]
-
-
 def _worst_usage(call: AgentCall[Any], max_output_tokens: int) -> Usage:
     bound = input_bound(call)
-    # Request 1: bound input + full output. Request 2 adds to its input request 1's output and the answer to
-    # it: tool results or the corrections of an invalid answer, which the runtime limits.
+    # Request 1: bound input + full output. Request 2 adds to its input request 1's output and the
+    # correction of it, which the runtime limits. No call has tools, so nothing else can be added.
     return Usage(
         requests=2,
         input_tokens=2 * bound + max_output_tokens + FEEDBACK_BYTES // 2,
@@ -557,9 +534,15 @@ class CappedRuntime:
         cost_usd = price_parts(served, usage, parts, self.catalog)[0]
         if cost_usd is None:
             cost_usd = usage.cost_usd
-        if cost_usd is not None and math.isfinite(cost_usd) and cost_usd >= 0:
-            return max(float(cost_usd) * self.usd_to_cny, worst_cny)
-        return worst_cny
+        if cost_usd is None or not math.isfinite(cost_usd) or cost_usd < 0:
+            return worst_cny
+        cost_cny = float(cost_usd) * self.usd_to_cny
+        # The runtime itself refused to send a further request: every request before it was answered, and
+        # its usage is as complete as that of a finished call.
+        refused = exc.code == "runtime.usage_limit" or details.get("reason") == "feedback_limit"
+        if refused and not usage.estimated and usage.input_tokens > 0 and usage.output_tokens > 0:
+            return cost_cny
+        return max(cost_cny, worst_cny)
 
     async def run(self, call: AgentCall[Any]) -> AgentResult[Any]:
         async_lock = _ledger_async_lock(self.ledger)
@@ -578,8 +561,8 @@ class CappedRuntime:
                 bounded = call.model_copy(
                     update={
                         "fallback_models": [],
-                        "tools": _limited_tools(call.tools),
-                        "max_requests": 2,
+                        "tools": [],
+                        "max_requests": 2,  # an answer and, if it is invalid, its correction
                         "max_output_tokens": self.max_output_tokens,
                     }
                 )
@@ -641,7 +624,7 @@ def _context_digest(services: Any, lang: str) -> dict[str, Any]:
     skills = select_skills(services.workspace, "verify", lang)
     return {
         "briefing_sha256": brief.sha256,
-        "skills": skills.provenance(),
+        "skills": [use for use in skills.provenance() if use["mode"] == "inline"],
     }
 
 
@@ -661,6 +644,12 @@ class PreparedItem:
     context_digest: dict[str, Any]
     answer_savers: dict[str, Callable[[AgentResult[Any]], None]]
     cache_misses: int = 0
+
+    @property
+    def skills_left_out(self) -> list[str]:
+        from orange_core.skills.stages import select_skills
+
+        return [use.name for use in select_skills(self.services.workspace, "verify", self.lang).offered]
 
     @property
     def input_digest(self) -> str:
@@ -1245,6 +1234,7 @@ def _clear_scratch(root: Path) -> None:
 async def _prepare(
     args: argparse.Namespace, out: Path, scratch_root: Path, redactor: Redactor, cleanups: list[Any]
 ) -> tuple[list[PreparedItem], list[Any], Any]:
+    from orange_core.agent_context import AgentContextRuntime
     from orange_core.explore.demo import build_demo_runtime, demo_app_config
     from orange_core.explore.services import build_services
     from orange_core.models import ModelCatalog
@@ -1317,7 +1307,10 @@ async def _prepare(
             args.max_output_tokens,
             on_result=on_result,
         )
-        services = build_services(ws, runtime=runtime, app_config=env.app_config, secrets=env.secrets, catalog=catalog)
+        # Reading an offered skill takes requests of its own; each more would raise the worst case of every
+        # call, and the cap would stop the run that much earlier.
+        with_context = AgentContextRuntime(runtime, ws, offer_skills=False)
+        services = build_services(ws, runtime=with_context, app_config=env.app_config, secrets=env.secrets, catalog=catalog)
         services.budget.set_limit("project", None, None, idem=f"review-retest:{ws.id}:project")
         cleanups.append(services)
         return services, answer_savers
@@ -1506,6 +1499,8 @@ async def _amain(args: argparse.Namespace, redactor: Redactor) -> int:
             f"already spent in this folder: {spent:.4f} CNY"
         )
         print("The cap is the only guarantee.")
+        if skipped := sorted({name for item in prepared for name in item.skills_left_out}):
+            print(f"skills Orange offers to reviewers, left out here: {', '.join(skipped)}")
         for item in prepared:
             if item.cache_misses:
                 print(

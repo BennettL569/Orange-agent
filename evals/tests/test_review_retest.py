@@ -24,12 +24,10 @@ from orange_core.runtime_api import (
     CallAttribution,
     ModelRef,
     RuntimeFailure,
-    ToolSpec,
     Usage,
 )
 from orange_evals.review_retest import (
     FEEDBACK_BYTES,
-    TOOL_TEXT_BYTES,
     CappedRuntime,
     CapReached,
     Redactor,
@@ -1096,40 +1094,132 @@ def test_worst_case_covers_input_that_is_all_written_to_the_cache(tmp_path: Path
     assert runtime.worst_case_usd(_call()) == pytest.approx((tokens + 400) / 1e6)
 
 
-@pytest.mark.parametrize("skills", [1, 6, 200])
-@pytest.mark.parametrize("fill", ["a", "复"])
-def test_worst_case_covers_the_skills_a_reviewer_loads(tmp_path: Path, skills: int, fill: str) -> None:
-    """The bound holds whatever the model asks for, and one skill of the usual size arrives whole."""
+GOOD_REVIEW = {
+    "literature_chain": [],
+    "argument": "The assumptions need testing first.",
+    "counterexamples": [],
+    "defects": [],
+    "upgrade_experiment": "Run it.",
+}
+INVALID_REVIEW = {**GOOD_REVIEW, "defects": [{"statement": "No severity given."}]}
+
+
+@pytest.mark.parametrize(
+    ("plan", "requests"),
+    [
+        (["load", "load", "answer"], 1),  # a skill, then the reference it names
+        (["load", "invalid", "answer"], 2),
+        (["invalid", "answer"], 2),
+    ],
+)
+def test_a_reviewer_that_would_read_skills_first_still_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plan: list[str], requests: int
+) -> None:
+    """Orange offers skills with a tool and allows eight requests, the retest two: it must not name them."""
     from orange_runtime.testing import CallTools, final, function_model_runtime
 
-    skill = fill * (12_000 // len(fill.encode()))
-    texts: list[list[str]] = []
+    turns: list[Any] = []
 
-    def load_skill(name: str) -> str:
-        return skill
+    def script(turn: Any) -> Any:
+        turns.append(turn)
+        steps = plan if "load_skill" in turn.instructions + str(turn.tools) else [s for s in plan if s != "load"]
+        step = steps[turn.index] if turn.index < len(steps) else "answer"
+        if step == "load":
+            return CallTools([("load_skill", {"name": "claim-appraisal"})], usage=(200, 100))
+        return final(GOOD_REVIEW if step == "answer" else INVALID_REVIEW, usage=(200, 100))
+
+    runtime = function_model_runtime(script, max_feedback_bytes=FEEDBACK_BYTES)
+    app = _priced_app_config()
+    monkeypatch.setattr("orange_evals.runtime.make_env", lambda _kind, **_kw: EvalEnv(kind="real", app_config=app, runtime=runtime))
+    out = tmp_path / "out"
+    args = ["--set", "review-rule", "--items", "rr-fix-en-1", "--out", str(out), "--max-cost", "100", "--yes"]
+    assert main(args) == 0
+    printed = capsys.readouterr().out
+    assert "left out here: claim-appraisal, novelty-check" in printed
+    [row] = json.loads((out / "results.json").read_text(encoding="utf-8"))
+    assert row["missing"] == [] and row["outcome"] == "passed"
+    ledger = [json.loads(line) for line in (out / "ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [r["status"] for r in ledger] == ["ok", "ok"] and len(turns) == 2 * requests
+    assert all(r["cost_cny"] < r["worst_case_cny"] / 10 for r in ledger)
+
+
+def test_skills_of_the_project_stay_in_the_retest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "source"
+    pid = _project(source)
+    skill = source / ".orange" / "skills" / "our-review" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text(
+        "---\nname: our-review\ndescription: How we review.\nmetadata:\n  orange:\n    stage: verify\n---\n"
+        "Check the units first.\n",
+        encoding="utf-8",
+    )
+    runtime = _ScriptedStructuredRuntime()
+    app = _priced_app_config()
+    monkeypatch.setattr("orange_evals.runtime.make_env", lambda _kind, **_kw: EvalEnv(kind="real", app_config=app, runtime=runtime))
+    assert main(["--project", str(source), pid, "--out", str(tmp_path / "out"), "--max-cost", "100", "--yes"]) == 0
+    assert runtime.calls
+    for call in runtime.calls:
+        assert "Check the units first." in call.instructions
+        assert not call.tools and "load_skill" not in call.instructions
+
+
+def _raise(error: Exception) -> Any:
+    async def run(_call: Any) -> Any:
+        raise error
+
+    return run
+
+
+@pytest.mark.parametrize("reported", [True, False])
+def test_a_reviewer_that_never_answers_is_booked_at_what_it_used(tmp_path: Path, reported: bool) -> None:
+    """The runtime stops it before a third request, so its usage is complete if the provider reports it."""
+    from orange_runtime.errors import UsageLimitReached
+    from orange_runtime.testing import final, function_model_runtime
+
+    inner: Any = function_model_runtime(lambda _turn: final({"text": 1}, usage=(200, 100)))
+    if not reported:  # counted from the text: hidden reasoning is missing in it
+        usage = Usage(requests=2, input_tokens=400, output_tokens=200, estimated=True)
+        inner = _Inner()
+        inner.run = _raise(UsageLimitReached("stopped", details={"usage": usage.model_dump()}))
+    ledger = tmp_path / "ledger.jsonl"
+    runtime = CappedRuntime(inner, _Catalog(), 1000.0, 7.0, ledger, 100)
+    with pytest.raises(OrangeError) as exc:
+        asyncio.run(runtime.run(_call()))
+    assert exc.value.code == "runtime.usage_limit"
+    row = json.loads(ledger.read_text(encoding="utf-8"))
+    used = (400 * 1.0 + 200 * 2.0) / 1e6 * 7.0
+    assert row["status"] == "error" and used < row["worst_case_cny"]
+    assert row["cost_cny"] == pytest.approx(used if reported else row["worst_case_cny"])
+
+
+@pytest.mark.parametrize("fill", ["a", "复"])
+@pytest.mark.parametrize("length", [2_000, 40_000])
+def test_worst_case_covers_the_correction_of_an_invalid_answer(tmp_path: Path, length: int, fill: str) -> None:
+    from orange_runtime.testing import final, function_model_runtime
+
+    sent: list[int] = []
 
     def script(turn: Any) -> Any:
         if turn.index == 0:
-            return CallTools([("load_skill", {"name": str(i)}) for i in range(skills)])
-        texts.append([str(r.content) for r in turn.tool_results])
-        return final({"text": "done"})
+            return final({"text": [fill * (length // len(fill.encode()))]}, usage=(200, 100))
+        sent.append(sum(len(str(part.content).encode()) for part in turn.messages[-1].parts))
+        return final({"text": "done"}, usage=(200, 100))
 
     inner = function_model_runtime(script, max_feedback_bytes=FEEDBACK_BYTES)
-    runtime = CappedRuntime(inner, _Catalog(), math.inf, 7.0, tmp_path / "ledger.jsonl", 100)
-    call = _call().model_copy(update={"tools": [ToolSpec(name="load_skill", description="Load.", func=load_skill)]})
-    if skills == 200:  # the frame of so many results is too large by itself: the request is not sent
+    ledger = tmp_path / "ledger.jsonl"
+    runtime = CappedRuntime(inner, _Catalog(), math.inf, 7.0, ledger, 100)
+    if length > FEEDBACK_BYTES:  # it quotes the answer: too large, and not sent
         with pytest.raises(RuntimeFailure) as exc:
-            asyncio.run(runtime.run(call))
-        assert exc.value.details["reason"] == "feedback_limit" and not texts
+            asyncio.run(runtime.run(_call()))
+        assert exc.value.details["reason"] == "feedback_limit" and not sent
+        row = json.loads(ledger.read_text(encoding="utf-8"))
+        assert row["cost_cny"] == pytest.approx((200 * 1.0 + 100 * 2.0) / 1e6 * 7.0)
         return
-    asyncio.run(runtime.run(call))
-    ((first, *rest),) = texts
-    assert first == skill and all("[… cut]" in text for text in rest[2:])
-    sent = sum(len(text.replace("\n[… cut]", "").encode()) for text in [first, *rest])
-    assert sent <= TOOL_TEXT_BYTES < FEEDBACK_BYTES
+    asyncio.run(runtime.run(_call()))
+    assert length <= sent[0] <= FEEDBACK_BYTES
     # what was sent fits the difference between the two requests at two bytes a token
-    worst = runtime.worst_case_usd(call) * 1e6 - 2 * 200  # output tokens cost 2 per million
-    assert worst - 2 * input_bound(call) - 100 >= sent // 2
+    worst = runtime.worst_case_usd(_call()) * 1e6 - 2 * 200  # output tokens cost 2 per million
+    assert worst - 2 * input_bound(_call()) - 100 >= sent[0] // 2
 
 
 def test_out_around_a_project_is_refused_and_the_lock_file_stays(

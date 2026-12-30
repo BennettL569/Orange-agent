@@ -1068,7 +1068,10 @@ orange point restore P0009
   verified by reasoning, it is marked “Card changed, not checked again yet”: the last check says nothing about
   the new text. It does not matter when you made the change, for example while the point was queued. You can
   still select the point, but a writing package lists it with ⚠, also after you selected it. If you go back to
-  the text that was checked, the result counts again. A new title, motivation or risk does not affect it.
+  the text that was checked, the result counts again and the mark is gone. A revision by Orange can also rewrite
+  the validation plan; edit that on the web page, because `orange point edit` and `point.md` do not
+  cover it. A new title, motivation or risk does not affect the check. `orange point show` names the reasons
+  for “~”.
 - **Automatic revision.** At `standard` or `deep` depth (when `points.revise_after_review = true`,
   the default), if an agent-proposed point passes the hard gates (novelty not refuted, N ≥ 2, F ≥ 2, no
   ethics block) and has no valid recorded experiment evidence, a confirmed or unsettled fatal flaw

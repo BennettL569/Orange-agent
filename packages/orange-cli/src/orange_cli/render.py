@@ -780,6 +780,10 @@ def point_detail(
     point_flags = _dict(point.get("flags"))
     if point_flags.get("paused") and point_flags.get("paused_reason") == "budget":
         parts.append(Text(msg("cli.point.paused_budget", id=s(point.get("id"))), style="yellow"))
+    if point_flags.get("stale"):
+        codes = [str(code) for code in _items(point_flags.get("stale_reasons"))]
+        reasons = msg("points.view.list_separator").join(label(f"points.stale_reason.{c}", c) for c in codes)
+        parts.append(Text(msg("points.view.stale", reasons=reasons or "—"), style="cyan"))
     if point.get("legacy_scores"):
         parts.append(Text(msg("cli.point.rescore_hint", id=s(point.get("id"))), style="dim"))
 
