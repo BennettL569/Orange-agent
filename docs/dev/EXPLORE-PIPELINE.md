@@ -164,7 +164,8 @@ idempotency keys — no new event payload fields, so older logs continue the sam
   closest works' titles, then `novelty_lookup` as in the screen; `docs/dev/NOVELTY-RETRIEVAL.md`) +
   novelty re-check and **reasoning verification**. Two model families independently list defects,
   arguments, counterexamples and an upgrade experiment in `<tag>:reason:<k>` (`judge.reasoning_review`).
-  Fewer than two responding families abort the pass and return the point to the queue.
+  Fewer than two responding families abort the pass and return the point to the queue. These calls and
+  the second opinions get ten minutes instead of five (`MAX_CALL_S`), since the answers are long.
   * `points.review_rule` requires a proof for a fatal claim: a quote found in the title or abstract of a
     listed work (12 characters, 6 for CJK), or a counterexample marked `defeats` that the claim contains,
     however short the rest is; without either, a written proof (40 characters, 20 for mainly CJK text).

@@ -642,6 +642,20 @@ def test_a_revision_with_lost_fields_is_asked_for_again() -> None:
     assert RevisedCard.model_validate({"give_up": True, "give_up_reason": "already done"}).give_up
 
 
+async def test_a_reviewer_gets_the_time_a_long_argument_takes(workspace: Workspace) -> None:
+    captured: list[AgentCall[Any]] = []
+    s = _setup(workspace, runtime=_make_runtime(reason_sequence=[False, False], captured=captured), depth="standard")
+    pid = _agent_point(s)
+    job = s.jobs.create("verify", {"ids": [pid]}, actor=Actor.user())
+    await verify_pipeline(AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid]))
+
+    limits = {c.prompt_ref.split("@")[0]: c.timeout_s for c in captured}
+    assert limits["judge.reasoning_review"] == limits["judge.defect_check"] == pipelines.MAX_CALL_S
+    assert limits["explorer.revise_card"] < pipelines.MAX_CALL_S
+    long = next(c for c in captured if c.prompt_ref.startswith("judge.reasoning_review"))
+    assert pipelines._after_timeout(long).timeout_s == pipelines.MAX_CALL_S
+
+
 async def test_llm_error_in_revision_keeps_first_verdict(workspace: Workspace) -> None:
     captured: list[AgentCall[Any]] = []
     runtime = _make_runtime(

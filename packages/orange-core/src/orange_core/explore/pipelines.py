@@ -239,6 +239,11 @@ ACTIVITY_KEYS: tuple[str, ...] = (
 DEDUPE_THRESHOLD = 85.0
 MAX_ROUNDS_CAP = 50
 LLM_ATTEMPTS = 2
+LONG_CALLS = frozenset({"judge.reasoning_review", "judge.defect_check"})
+MAX_CALL_S = 600.0
+"""Time for a call whose answer is a long argument, and the most any call gets. In the retest of
+2026-12-30 several answers took just over five minutes: cut off at the usual limit they are lost, and may
+be charged all the same. Beyond ten minutes the providers' HTTP clients give up and send the request again."""
 SCAN_WORKS = 20
 CARD_WORKS = 10
 VERIFY_WORKS = 15
@@ -819,6 +824,8 @@ async def _llm_step(s: ExploreServices, spec: LlmSpec) -> dict[str, Any]:
             language=spec.language,
             retrieval_language=spec.retrieval_language,
         )
+        if spec.prompt_id in LONG_CALLS:
+            call = call.model_copy(update={"timeout_s": max(call.timeout_s, MAX_CALL_S)})
         if spec.avoid_families is not None:
             call = _within_family_rule(s, call, spec.avoid_families)
         if isinstance(last, AgentTimeout):
@@ -849,8 +856,9 @@ async def _llm_step(s: ExploreServices, spec: LlmSpec) -> dict[str, Any]:
 
 
 def _after_timeout(call: AgentCall[Any]) -> AgentCall[Any]:
-    """The retry of a call that timed out: twice the time, the next fallback model first."""
-    update: dict[str, Any] = {"timeout_s": call.timeout_s * 2}
+    """The retry of a call that timed out: twice the time (at most ``MAX_CALL_S``), the next fallback
+    model first."""
+    update: dict[str, Any] = {"timeout_s": max(call.timeout_s, min(call.timeout_s * 2, MAX_CALL_S))}
     if call.fallback_models:
         update |= {"model": call.fallback_models[0], "fallback_models": call.fallback_models[1:]}
     return call.model_copy(update=update)
