@@ -659,6 +659,16 @@ def test_headings_numbered_by_ctexset(tmp_path: Path) -> None:
         assert expected in tex
 
 
+def test_commands_of_packages_are_defined_when_the_main_file_loads_them(tmp_path: Path) -> None:
+    body = "\\providecommand{\\ctexset}[1]{}\\ctexset{section={number=\\Roman{section}}}\\section{A}\\label{a}See \\ref{a}, \\ifdefined\\ctexset yes\\else no\\fi.\n"
+    for main, expected in (("\\documentclass{ctexart}", "See \\hyperref[a]{I}, yes."), ("", "See \\hyperref[a]{1}, yes.")):
+        prepared = make_prepared(tmp_path, body)
+        prepared.generated = {MAIN_FILE: main}
+        assert expected in flatten(prepared).tex
+    result = flatten(make_prepared(tmp_path, "\\ifdefined\\ctexset yes\\else no\\fi.\n"))
+    assert "no." in result.tex and [i.token for i in result.issues] == ["\\ifdefined\\ctexset"]
+
+
 def test_a_ctexset_ends_with_its_group(tmp_path: Path) -> None:
     prepared = make_prepared(tmp_path, "{\\ctexset{section={number=\\Roman{section},name=Part~}}\\section{A}\\label{a}}\\section{B}\\label{b}\n\nSee \\ref{a}, \\ref{b}.\n")
     prepared.generated = {MAIN_FILE: "\\documentclass{ctexart}"}

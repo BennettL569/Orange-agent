@@ -119,6 +119,7 @@ def expanded(text: str) -> tuple[str, list[int | None], list[str]]:
         ("\\newcommand{\\c}[1]{\\ifthenelse{\\equal{#1}{}}{n}{y}\\ifthenelse{\\not\\equal{#1}{a}}{n}{y}}\\c{}\\c{a}\\c{b}", "nnyyyn"),
         ("\\newcommand{\\m}{long}\\ifthenelse{\\equal{\\m}{long}}{y}{n}\\IfStrEq{\\m}{x}{y}{n}\\ifstrequal{\\m}{long}{y}{n}", "ynn"),
         ("\\newcommand{\\a}{x  y}\\newcommand{\\b}{x y}\\ifx\\a\\b y\\else n\\fi\\ifstrequal{x  y}{x y}{y}{n}\\ifstrequal{\\url{a%b}}{\\url{a%b}}{y}{n}", "yyy"),
+        ("\\ifstrequal{a\n\nb}{a b}{y}{n}\\ifstrequal{a\n b}{a b}{y}{n}\\newcommand{\\a}{a\n\nb}\\newcommand{\\b}{a b}\\ifx\\a\\b y\\else n\\fi", "nyn"),
         ("\\DeclareRobustCommand{\\a}{}\\newcommand{\\b}[1][]{}\\newcommand*{\\c}[1]{}\\newcommand{\\d}[1]{}\\ifx\\a\\empty y\\else n\\fi\\ifx\\b\\empty y\\else n\\fi\\ifx\\c\\d y\\else n\\fi", "nnn"),
         ("\\newcommand{\\a}[1]{#1}\\ifthenelse{\\equal{\\a{x} z}{}}{y}{n}\\ifthenelse{\\equal{\\ref{x}}{}}{y}{n}", "nn"),
         ("\\ifblank{ }{y}{n}\\ifstrempty{ }{y}{n}\\ifblank{\\foo}{y}{n}\\IfBlankTF{a}{y}{n}", "ynnn"),

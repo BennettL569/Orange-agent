@@ -640,8 +640,9 @@ class _Expansion:
         return token if not name or d is not None or name in self.defined or name in self.by_command else None
 
     def tokens(self, text: str) -> str:
-        """``text`` as TeX compares it: several spaces are one, and none is behind a command."""
-        return re.sub(r"(\\[A-Za-z]+) ", r"\1", re.sub(r"\s+", " ", self.source.store.written(text)))
+        """``text`` as TeX compares it: a blank line is ``\\par``, several spaces are one, and none is behind a command."""
+        text = re.sub(r"\n[ \t]*\n\s*", r" \\par ", self.source.store.written(text))
+        return re.sub(r"(\\[A-Za-z]+) ", r"\1", re.sub(r"\s+", " ", text))
 
     def choose(self, name: str, tested: list[str]) -> bool | None:
         """Whether the condition ``name`` holds, whose branches are arguments; ``None``: unknown."""

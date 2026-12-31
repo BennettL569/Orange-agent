@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from orange_core.papers.wordtex import Paper
 
 __all__ = [
-    "ALGORITHMS", "COUNTING", "FLOATS", "LISTS", "NUMBERED_MATH", "SECTIONS", "STYLE", "SUBFLOATS", "SUBFLOAT_COMMANDS", "Counted", "Label", "counted",
+    "ALGORITHMS", "COUNTING", "FLOATS", "LISTS", "NUMBERED_MATH", "OF_PACKAGES", "SECTIONS", "STYLE", "SUBFLOATS", "SUBFLOAT_COMMANDS", "Counted", "Label", "counted",
     "formula_rows", "label_name", "numbers", "read_options", "subfloat_title",
 ]  # fmt: skip
 
@@ -998,4 +998,6 @@ _COMMANDS: dict[str, tuple[str, Callable[..., None]]] = {  # the arguments of ea
     **dict.fromkeys(("numberwithin", "counterwithin", "counterwithout"), ("*omm", _Walk.within)),
     **dict.fromkeys(("arabic", "roman", "Roman", "alph", "Alph", "fnsymbol", "chinese"), ("m", _Walk.styled)),
 }  # fmt: skip
-COUNTING = frozenset(_COMMANDS) - {"chapter", "frontmatter", "mainmatter", "backmatter", "ctexset", *CHOICES}  # which an article does not define without a package
+# commands that are defined only with a package or a class of that name
+OF_PACKAGES = {"ctex": ("ctexset",), "ifthen": ("ifthenelse",), "etoolbox": ("ifblank", "ifstrempty", "ifstrequal"), "xstring": ("IfStrEq",)}
+COUNTING = frozenset(_COMMANDS) - {"chapter", "frontmatter", "mainmatter", "backmatter", *itertools.chain(*OF_PACKAGES.values())}  # which an article does not define

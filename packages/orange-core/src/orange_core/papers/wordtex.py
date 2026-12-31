@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from functools import partial
 
 from orange_core.i18n import t
-from orange_core.papers.build import BuildIssue, Prepared, render_main
+from orange_core.papers.build import MAIN_FILE, BuildIssue, Prepared, render_main
 from orange_core.papers.cite import convert_citations, find_citations
 from orange_core.papers.texscan import _RANGE_REF_COMMANDS, _SINGLE_REF_COMMANDS, skip_space
 from orange_core.papers.wordmacros import Definition, definition_at, expand
@@ -29,6 +29,7 @@ from orange_core.papers.wordnumbers import (
     FLOATS,
     LISTS,
     NUMBERED_MATH,
+    OF_PACKAGES,
     SECTIONS,
     STYLE,
     SUBFLOAT_COMMANDS,
@@ -1209,7 +1210,9 @@ def flatten(prepared: Prepared) -> WordSource:
     source = normalised(main, None, store)
     _join_inputs(prepared, source, ())
     paper = Paper(prepared, source)
-    source = expand(source, _HANDLED, lambda token, origin, code: paper.report(origin, code, token=token))
+    loaded = prepared.generated.get(MAIN_FILE, "")
+    known = _HANDLED.union(*(names for package, names in OF_PACKAGES.items() if package in loaded))
+    source = expand(source, known, lambda token, origin, code: paper.report(origin, code, token=token))
     paper.source = normalised(source.text, None, store, origins=source.lines)  # what the macros brought
     for run in _PASSES:
         run(paper)

@@ -1134,17 +1134,18 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   characters show it where the group of an own environment begins and ends. A
   definition holds to the end of its group, environment or cell. The space of `\xspace` is a private character too, until the
   formulas are known: in one it is nothing. `\newif` switches, `\iftrue`, `\iffalse`,
-  `\ifdefined`, `\ifx` of two characters, known macros or commands of LaTeX, and `\ifthenelse{\equal{…}{…}}`, `\ifblank`, `\ifstrempty`, `\ifstrequal`,
+  `\ifdefined`, `\ifx` of characters, known macros and `\relax`, and `\ifthenelse{\equal{…}{…}}`, `\ifblank`, `\ifstrempty`, `\ifstrequal`,
   `\IfBlankTF` and `\IfStrEq` (`CHOICES`) are decided where they stand or, inside a macro, where it is
-  used; the branch that does not print goes. `\ifdefined` with a name the paper does not define and Orange
+  used; the branch that does not print goes. Texts are compared as TeX compares them (`tokens`), and one with a command whose text is not known leaves the condition open. `\ifdefined` with a name the paper does not define and Orange
   does not know, also one of a class (`\IEEEPARstart`), counts as false and is reported. Every other condition, a missing argument,
   other argument kinds of `\NewDocumentCommand` and endless macros are reported as `macro_not_expanded` and stay
-  in the text: both branches of an `\ifnum` print and an endless macro shows its name, but pandoc drops a macro
-  with arguments of another kind (`s m`, `o m`) and an undecided `\ifthenelse{…}{…}{…}` with their words (`command_skipped`). `\def`, `\let` and names with `@` do not occur: the sanitizer refuses them. A macro that is the
+  in the text: both branches of an `\ifnum` or an undecided `\ifthenelse` print and an endless macro shows its name, but pandoc drops a macro
+  with arguments of another kind (`s m`, `o m`) with its words (`command_skipped`). `\def`, `\let` and names with `@` do not occur: the sanitizer refuses them. A macro that is the
   argument of an accent, a font or a fraction without braces (`\hat\vx`, `\frac\cD2`, `\textbf\ours`) gets
   them (`_TAKES`). An entry about a place in a long argument (`\revise{…}`) has the line of that place. A `{` or an environment
   still open at the end of the paper is closed there, and an environment still open where the one around it ends is closed there, for pandoc
-  makes no file otherwise; each is reported as `group_not_closed` with its place. Both branches of an undecided condition that hold a `\begin` come out that way.
+  makes no file otherwise; each is reported as `group_not_closed` with its place. When each branch of an undecided condition begins an environment, that of
+  the last branch goes on and the ones before it end at once, reported the same way; an `\end` that is left over goes (`command_skipped`).
 * **Units.** pandoc knows only some units of siunitx, so the unit of `\SI`, `\qty`, `\si`, `\unit` and the range
   and list forms is written in symbols (`W~m^{-1}~K^{-1}`, always with powers, whatever `per-mode` says), with
   the paper's `\DeclareSIUnit` and macros. A unit nobody knows shows its name, with `unit_unknown`.
@@ -1217,12 +1218,12 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   only sets the page belongs into that list. The same holds behind a command that no pass handles and that is not in `_SILENT`, the list of commands that count
   nothing (`\textbf`, `\cite`, …): a class may define `\tbl{…}{…}` or `\problem{…}` with a number. What such a command or environment counts, Word does not count.
   A new command that prints or sets something belongs into `_SILENT`, or labels behind it lose their number.
-  Of a condition nobody can decide both branches print, but they count once: the second starts from the counters of before, and behind the `\fi` its count holds;
-  what was counted last is known there only when both count the same.
+  Of a condition nobody can decide all branches print, but they count once: each starts from what was set before the condition (`_State`), and behind the `\fi` what the last one set holds;
+  what was counted last is known there only when it is the same whichever branch LaTeX takes.
   What `\ref` prints is a form of its own (`refsubfigure`: `\thefigure\thesubfigure`; `\labelformat` sets it); without one it is `\thetable`.
   In a class with chapters (`report`, `book`, `ctexbook`, … or a `\chapter` in the text) sections, figures, tables, equations and listings count within the
   chapter; `ctexbook` and `ctexrep` print a chapter as 第二章, and so do heading and reference unless the main file says `scheme=plain`. `number=` and `name=` of `\ctexset`, in the main file and in the text, set
-  what headings and references print.
+  what headings and references print, until the group ends.
   Outside the `\mainmatter` of a book a chapter has no number. The options `[section]` of `algorithm` and `algosection` of `algorithm2e` (and those for chapters) are followed.
   Rules that are easy to get wrong, all measured with pdflatex:
   a row of a formula is counted at its end, also an empty one after a last `\\`; a label in an `align` or `multline` waits for the next row with a
