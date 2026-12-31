@@ -11,10 +11,10 @@ from orange_core.papers.wordscan import PRIVATE, Store, normalised
 HANDLED = frozenset("ref label caption begin end includegraphics hspace multicolumn section relax".split())
 
 
-def expanded(text: str, main: str = "") -> tuple[str, list[int | None], list[str]]:
+def expanded(text: str, main: str = "", files: dict[str, str] | None = None) -> tuple[str, list[int | None], list[str]]:
     store = Store()
     reported: list[str] = []
-    out = expand(normalised(text, "f", store), HANDLED, lambda token, _place, _code: reported.append(token), read_main(main, store))
+    out = expand(normalised(text, "f", store), HANDLED, lambda token, _place, _code: reported.append(token), read_main(main, store, files))
     assert len(out.lines) == out.text.count("\n") + 1
     marks = [(at, store.item(char)) for at, char in enumerate(out.text) if PRIVATE.match(char)]
     out.edit([(at, at + 1, item.source.text) for at, item in marks if item.kind == "condition"])  # to see where they stand: they do not print
@@ -210,6 +210,24 @@ def expanded(text: str, main: str = "") -> tuple[str, list[int | None], list[str
         ("\\newcommand{\\m}{a}\\ifthenelse{\\equal{\\m b}{ab}}{y}{n}\\ifthenelse{\\equal{\\m{} b}{a%\n b}}{y}{n}", "yn"),
         ("\\newcommand{\\c}[1]{\\ifstrempty{\\relax#1}{y}{n}\\ifstrequal{\\relax#1}{\\relax}{y}{n}\\ifstrequal{\\relax #1}{\\relax}{y}{n}}\\c{ }\\c{}", "nnnnyy"),
         ("\\ifstrequal{\\foo bar}{\\foobar}{y}{n}\\ifstrequal{\\foo bar}{\\foo  bar}{y}{n}", "ny"),
+        # \\expandafter: what it stands before waits until the next command is expanded; \\else and \\fi are no argument
+        ("\\newcommand{\\m}{anon}\\expandafter\\ifstrequal\\expandafter{\\m}{anon}{y}{n}", "y"),
+        ("\\newcommand{\\m}{}\\expandafter\\ifblank\\expandafter{\\m}{y}{n}\\expandafter\\ifstrempty\\expandafter{\\m}{y}{n}\\expandafter\\IfBlankTF\\expandafter{\\m}{y}{n}", "yyy"),
+        ("\\newcommand{\\n}{\\empty}\\expandafter\\ifdefempty\\n{y}{n}\\expandafter\\ifx\\n\\empty y\\else n\\fi", "yy"),
+        ("\\newif\\ifa\\newcommand{\\v}{true}\\expandafter\\setbool\\expandafter{a}{\\v}\\ifa y\\else n\\fi", "y"),
+        ("\\newif\\ifa\\newcommand{\\f}[2]{#1}\\newcommand{\\s}[2]{#2}\\atrue\\ifa\\expandafter\\f\\else\\expandafter\\s\\fi{y}{n}\\afalse\\ifa\\expandafter\\f\\else\\expandafter\\s\\fi{n}{y}", "yy"),
+        ("\\newif\\ifa\\newcommand{\\g}[1]{}\\newcommand{\\hide}{\\ifa\\expandafter\\g\\fi}\\atrue\\hide{n}y\\afalse\\hide{y}", "y{y}"),
+        ("\\newcommand{\\a}{x}\\newcommand{\\b}{y}\\expandafter\\expandafter\\expandafter\\a\\expandafter\\b\\b", "xyy"),
+        # how long a setting holds: an interval opens no [..], and an environment begun by its command is no group
+        ("\\newif\\ifa For $x\\in[0,1)$ and $\\left[0,1\\right)$ we {\\bf see} [a \\atrue\\ifa y\\else n\\fi", " For $x\\in[0,1)$ and $\\left[0,1\\right)$ we {\\bf see} [a y"),
+        ("\\newif\\ifa\\atrue\\textcolor{red}{\\afalse a}\\centerline{\\afalse b}\\ifa y\\else n\\fi", "\\textcolor{red}{a}\\centerline{b}y"),
+        ("\\newif\\ifa\\atrue\\center\\afalse x\\endcenter\\ifa n\\else y\\fi\\itemize\\atrue\\item x\\enditemize\\ifa y\\else n\\fi", "\\begin{center} x\\end{center}y\\begin{itemize}\\item x\\end{itemize}y"),
+        ("\\newif\\ifa\\atrue\\begin{tabular}{l}\\makecell{\\afalse x\\\\\\ifa y\\else n\\fi}\\shortstack{\\afalse x\\\\\\ifa y\\else n\\fi}\\end{tabular}", "\\begin{tabular}{l}\\makecell{x\\\\y}\\shortstack{x\\\\y}\\end{tabular}"),
+        ("\\newif\\ifa\\atrue\\begin{longtable}{l}\\afalse\\endhead\\ifa y\\else n\\fi\\end{longtable}", "\\begin{longtable}{l}\\endhead y\\end{longtable}"),
+        ("\\newif\\ifa\\newcommand{\\long}{\\atrue\\ifa y\\else n\\fi and more words}\\begin{tabular}{l}\\long\\end{tabular}", "\\begin{tabular}{l}yand more words\\end{tabular}"),
+        ("\\newif\\ifa\\begin{tabular}{ll}\\atrue x\\\\\\ifa n\\else y\\fi&\\centering\\atrue z\\tabularnewline\\ifa n\\else y\\fi\\end{tabular}", "\\begin{tabular}{ll}x\\\\y&\\centering z\\tabularnewline y\\end{tabular}"),
+        # the form of a number
+        ("\\newif\\ifa\\atrue\\renewcommand{\\thefigure}{\\ifa y\\else n\\fi\\arabic{figure}}\\newtoggle{b}\\renewcommand{\\labelenumi}{\\iftoggle{b}{n}{y}}", "\\renewcommand{\\thefigure}{y\\arabic{figure}}\\renewcommand{\\labelenumi}{y}"),
         # inline code with an argument inside
         ("\\newcommand{\\c}[1]{\\verb|#1|\\ref{a}}\\c{x}", "\\verb|x|\\ref{a}"),
     ],
@@ -265,6 +283,21 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
         ("\\ifanon x\\else y\\fi", "\\ifanon x\\else y\\fi", ["\\ifanon"]),
         ("\\newcommand{\\w}{\\ifblind}\\w x\\else y\\fi\n\\w x\\else y\\fi", "\\ifblind x\\else y\\fi\n\\ifblind x\\else y\\fi", ["\\ifblind", "\\ifblind"]),
         ("\\newif\\ifa\\ifa n\\ifblind{A}{B}\\fi n\\else y\\fi.", "y.", ["\\ifblind"]),  # or does it take two texts, and the \\fi is that of \\ifa?
+        ("\\newcommand{\\f}[2]{#1}\\newcommand{\\s}[2]{#2}\\ifnum1>0 \\expandafter\\f\\else\\expandafter\\s\\fi{a}{b}", "\\ifnum1>0 \\texttt{\\textbackslash{}f}\\else\\texttt{\\textbackslash{}s}\\fi{a}{b}", ["\\ifnum", "\\f", "\\s"]),
+        ("\\newif\\ifa\\renewcommand{\\thefigure}{\\ifa y\\else n\\fi}\\atrue", "\\renewcommand{\\thefigure}{\\ifa y\\else n\\fi}", ["\\ifa"]),
+        ("\\newif\\ifa\\atrue\\begin{tabular}{l\\ifa l\\fi m{1cm}\\ifpdf l\\fi}\\end{tabular}", "\\begin{tabular}{llm{1cm}\\ifpdf l\\fi}\\end{tabular}", ["\\ifpdf"]),
+        ("$\\newcommand{\\w}{1}\\w$\\ifdefined\\w y\\else n\\fi", "$1$\\ifdefined\\w y\\else n\\fi", ["\\w", "\\ifdefined"]),
+        ("\\newcommand{\\w}{a}$\\renewcommand{\\w}{b}\\w$ \\w", "$b$ b", ["\\w"]),
+        ("\\newcommand{\\w}{a}\\begin{theorem}[\\renewcommand{\\w}{b}\\w]\\w\\end{theorem}\\w", "\\begin{theorem}[b]b\\end{theorem}a", ["\\w"]),
+        ("\\newcommand{\\w}{a}\\begin{list}{}{\\renewcommand{\\w}{b}}\\item \\w\\end{list}\\w", "\\begin{list}{}{}\\item b\\end{list}a", ["\\w"]),
+        ("\\newcommand{\\w}{a}\\texorpdfstring{\\renewcommand{\\w}{b}}{}\\w", "\\texorpdfstring{}{}a", ["\\w"]),
+        ("\\newif\\ifa\\ifnum1>0 \\begin{small}\\fi\\atrue a\\ifnum1>0 \\end{small}\\fi\\ifa y\\else n\\fi", "\\ifnum1>0 \\begin{small}\\fi a\\ifnum1>0 \\end{small}\\fi\\ifa y\\else n\\fi", ["\\ifnum", "\\ifnum", "\\ifa"]),
+        ("\\newif\\ifa\\ifthenelse{\\value{page}>9}{\\begin{small}}{}\\atrue a\\ifthenelse{\\value{page}>9}{\\end{small}}{}\\ifa y\\else n\\fi", "\\ifthenelse\\begin{small}\\else\\fi a\\ifthenelse\\end{small}\\else\\fi\\ifa y\\else n\\fi", ["\\ifthenelse", "\\ifthenelse", "\\ifa"]),
+        ("\\newcommand{\\w}{a}\\ifnum1>0 \\begingroup\\fi\\renewcommand{\\w}{b}\\ifnum1>0 \\endgroup\\fi\\w", "\\ifnum1>0 {\\fi\\ifnum1>0 }\\fi a", ["\\ifnum", "\\ifnum", "\\w"]),
+        # a \\\\ behind \\centering may end a line of its cell only
+        ("\\newif\\ifa\\begin{tabular}{>{\\raggedright}p{3cm}l}\\atrue x\\\\\\ifa y\\else n\\fi&\\ifa n\\else y\\fi\\tabularnewline\\end{tabular}\\ifa n\\else y\\fi",
+         "\\begin{tabular}{>{\\raggedright}p{3cm}l}x\\\\\\ifa y\\else n\\fi&\\ifa n\\else y\\fi\\tabularnewline\\end{tabular}y", ["\\ifa", "\\ifa"]),
+        ("\\newif\\ifa\\begin{tabular}{l}\\centering\\atrue x\\\\\\ifa y\\else n\\fi\\end{tabular}", "\\begin{tabular}{l}\\centering x\\\\\\ifa y\\else n\\fi\\end{tabular}", ["\\ifa"]),
         # what a branch that is gone, or one more branch, leaves over
         ("\\newif\\ifa\\newcommand{\\e}{\\fi}\\ifa\\begin{b}n\\else y\\e\\end{b}\\ifa{n\\else y\\fi}z", "yyz", ["\\end{b}", "}"]),
         ("\\ifblind\\begin{a}\\else\\begin{b}\\fi x\\end{a}", "\\ifblind\\begin{a}\\else\\end{a}\\begin{b}\\fi x", ["\\ifblind", "\\begin{a}", "\\end{a}"]),
@@ -354,6 +387,55 @@ def test_what_cannot_be_expanded_is_reported_and_stays_visible(text: str, result
 def test_switches_of_the_main_file_hold_in_the_sections(main: str, text: str, result: str, tokens: list[str]) -> None:
     found, _, reported = expanded(text, main)
     assert (found, reported) == (result, tokens)
+
+
+@pytest.mark.parametrize(
+    ("main", "text", "result", "tokens"),
+    [
+        # something says otherwise in a way that is not followed
+        ("\\newif\\ifa\\let\\ifa\\iftrue", "\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
+        ("\\newif\\ifa\\newif\\ifb\\btrue\\let\\ifa\\ifb", "\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
+        ("\\newif\\ifa\\csname atrue\\endcsname", "\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
+        ("\\newif\\ifa\\def\\setit#1{\\csname a#1\\endcsname}\\setit{true}", "\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
+        ("\\newbool{a}\\newcommand{\\v}{false}\\def\\v{true}\\setbool{a}{\\v}", "\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
+        ("\\newif\\ifa\\AddToHook{begindocument/end}{\\csname atrue\\endcsname}", "\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
+        ("\\newif\\ifa\\newcommand{\\mode}[1]{\\setboolean{a}{#1}}", "\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
+        ("\\newif\\ifa\\newcommand{\\mode}[1]{\\csname a#1\\endcsname}", "\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
+        # between two sections
+        ("\\newif\\ifa\\begin{document}\\input{s1}\\atrue\\input{s2}\\end{document}", "\\afalse\\ifa y\\else n\\fi\\atrue\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi y", ["\\ifa"]),
+        ("\\begin{document}\\input{s1}\\atrue{}\\input{s2}\\end{document}", "\\newif{\\ifa}\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
+        # \\providecommand does nothing to a macro of the main file
+        ("\\newcommand{\\w}{y}", "\\providecommand{\\w}{n}\\w", "y", []),
+        ("\\newcommand{\\w}{y}", "\\renewcommand{\\w}{z}\\providecommand{\\w}{n}\\w", "z", []),
+        ("\\ifpdf\\newcommand{\\w}{y}\\fi", "\\providecommand{\\w}{n}\\w", "n", ["\\w"]),
+    ],
+)
+def test_what_the_main_file_says_in_another_way_or_place(main: str, text: str, result: str, tokens: list[str]) -> None:
+    found, _, reported = expanded(text, main)
+    assert (found, reported) == (result, tokens)
+
+
+@pytest.mark.parametrize(
+    ("main", "files", "known"),
+    [
+        ("\\input{config}", {"config.tex": "\\atrue"}, False),
+        ("\\input{config}", {"config.tex": "\\newcommand{\\x}{}"}, True),
+        ("\\usepackage{own}", {"own.sty": "\\AtBeginDocument{\\atrue}"}, False),
+        ("\\usepackage{own}", {"own.sty": "\\metadatatrue\\iflongdata\\setbool{b}{true}"}, True),
+        ("\\input{glyphtounicode}", {}, True),
+        ("\\input{nosuch}", {}, False),
+    ],
+)
+def test_a_file_of_the_template_may_set_a_switch(main: str, files: dict[str, str], known: bool) -> None:
+    found, _, reported = expanded("\\ifa n\\else y\\fi", "\\newif\\ifa" + main, files)
+    assert (found, reported) == (("y", []) if known else ("\\ifa n\\else y\\fi", ["\\ifa"]))
+
+
+def test_a_class_switch_in_a_text_that_is_gone_is_named() -> None:
+    """Whether ``\\ifcamx`` is a condition, whose ``\\else`` that would be, nobody can tell."""
+    text = "\\newif\\ifa\\iftrue\\ifa \\ifcamx n\\else n\\fi\\else\\newcommand{\\o}{\\ifa}\\fi\\fi y"
+    assert "\\ifcamx" in expanded(text)[2]
+    assert "n" not in expanded("\\newif\\ifcamx" + text)[0]
 
 
 def test_every_line_keeps_its_place() -> None:

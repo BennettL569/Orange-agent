@@ -2265,12 +2265,13 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   (Poppler) or Ghostscript; on macOS `sips` is the last resort and gives low resolution. Without any of
   them the Word file shows a visible placeholder.
 - **Your own macros.** Macros and environments of your paper are carried out as LaTeX would: definitions
-  end with their group or table cell. What Orange cannot carry
+  end with their group or table cell. For one inside a formula or a `[…]` Orange does not know where it ends: check the place the report names. What Orange cannot carry
   out is listed in the report. A macro that calls itself shows its name. One of `\NewDocumentCommand` with a star or with an
   optional argument first (`o m`) is **left out with its text**: write such a place out, or check it in the PDF.
 - **Conditions.** Orange follows switches (`\newif`, `\newboolean`, `\newbool`, `\newtoggle`), also those your template's main file
   sets, `\unless`, `\ifx`, and tests of a text (`\ifthenelse{\equal{…}{…}}`, `\ifblank`, `\ifdef`, …). It cannot decide a condition on a number (`\ifnum`,
-  `\ifthenelse{\value{…}>1}`), a switch of your venue's class (`\ifanonymous`), or a switch that you set inside a command it does not know (`\AtBeginDocument{…}` in a section), a formula, a `[…]` or the format of a table column. Then **Word shows both texts, also the one the PDF hides**, and
+  `\ifthenelse{\value{…}>1}`), a switch of your venue's class (`\ifanonymous`), or a switch that is set inside a command it does not know (`\AtBeginDocument{…}` in a section), a formula, a `[…]` or the format of a table column.
+  Nor can it decide a switch of your template that another file of the template may set differently, or that the main file sets with `\let`, `\csname` or a macro of its own. Then **Word shows both texts, also the one the PDF hides**, and
   a macro defined in both has its last meaning. For `\ifdefined` with a command of a package it assumes an answer and shows one text. Each of these places has a report entry that names the condition (`condition_undecided`): **before you send an anonymous version, look at each of them.**
 - **Numbers and references.** Figures, tables, equations, theorems, sections, items, sub-figures,
   algorithms and listings are numbered as in LaTeX, including `\setcounter`, `\renewcommand{\thetable}{S\arabic{table}}`,

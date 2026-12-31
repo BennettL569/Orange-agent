@@ -214,6 +214,18 @@ class Template:
             )
         return text
 
+    def tex_files(self) -> dict[str, str]:
+        """The text of its other TeX files, by name; one that cannot be read is left out (``sanitize_template_files`` reports it)."""
+        out: dict[str, str] = {}
+        for rel in self.spec.files:
+            path = (self.root / rel).resolve()
+            if rel.lower().endswith(TEX_EXTENSIONS) and self.root.resolve() in path.parents:
+                try:
+                    out[rel] = path.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    continue
+        return out
+
     def as_json(self, locale: str = "en") -> dict[str, object]:
         return {
             "id": self.id,

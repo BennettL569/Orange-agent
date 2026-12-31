@@ -1848,12 +1848,13 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   没有这些字体的电脑会用别的字体代替。模板正文里的图片不会带进导出结果；页眉页脚里的图片（如徽标）会保留。
 - **图。** PNG 和 JPEG 直接使用。PDF 图需要 `pdftocairo` 或 `pdftoppm`（Poppler）或 Ghostscript；macOS 上的
   `sips` 是最后的办法，分辨率较低。这些都没有时，Word 文件里会显示一行醒目的占位文字。
-- **自定义宏。** 论文里自己定义的宏和环境按 LaTeX 的方式展开：定义只在所在的组或单元格内有效。Orange 无法展开的内容都会列在报告里：
+- **自定义宏。** 论文里自己定义的宏和环境按 LaTeX 的方式展开：定义只在所在的组或单元格内有效；写在公式或 `[…]` 里的定义，Orange 不知道到哪里失效，请检查报告指出的位置。Orange 无法展开的内容都会列在报告里：
   调用自身的宏显示宏名；`\NewDocumentCommand` 中带星号参数或以可选参数开头（`o m`）的宏，**连同其中的文字都不会出现在
   Word 里**：请把这些地方直接写出来，或对照 PDF 检查。
 - **条件判断。** Orange 能判断开关（`\newif`、`\newboolean`、`\newbool`、`\newtoggle`，包括模板主文件里设置的）、`\unless`、`\ifx` 和对文字的判断
   （`\ifthenelse{\equal{…}{…}}`、`\ifblank`、`\ifdef` 等）。以下几种无法判断：对数字的条件（`\ifnum`、`\ifthenelse{\value{…}>1}`）、投稿模板的
-  文档类自带的开关（`\ifanonymous`），以及写在 Orange 不认识的命令（例如正文里的 `\AtBeginDocument{…}`）、公式、`[…]` 或表格列格式里的开关设置。这时 **Word 会把两个分支的文字都显示出来，包括 PDF 里隐藏的那一个**；在两个分支里都定义的宏以后一个定义为准。
+  文档类自带的开关（`\ifanonymous`），以及写在 Orange 不认识的命令（例如正文里的 `\AtBeginDocument{…}`）、公式、`[…]` 或表格列格式里的开关设置。
+  模板的开关如果可能被模板的其他文件改成别的值，或者主文件用 `\let`、`\csname` 或自己的宏来设置它，也无法判断。这时 **Word 会把两个分支的文字都显示出来，包括 PDF 里隐藏的那一个**；在两个分支里都定义的宏以后一个定义为准。
   `\ifdefined` 后面是宏包命令时，Orange 按假定判断，只显示一个分支。以上每处都列在报告里，并写明是哪个条件（`condition_undecided`）：**提交匿名版本前，请逐处检查。**
 - **编号和引用。** 图、表、公式、定理、章节、列表项、子图、算法和代码清单的编号与 LaTeX 一致，包括 `\setcounter`、
   `\renewcommand{\thetable}{S\arabic{table}}`、`\numberwithin`、`subequations`、`\tag` 和附录；模板主文件在第一节之前的这类设置同样有效。在组或环境里写的

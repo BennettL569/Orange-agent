@@ -449,12 +449,17 @@ class _Walk:
 
     def cell(self, *_: object) -> None:
         """A cell of a table and a row of a formula are groups."""
-        if self.groups and self.groups[-1][0] == "cell":
+        if self.groups and self.groups[-1][0] in ("cell", "line"):
             self.scope = self.groups[-1][1]
 
     def stack(self, _at: int, _end: int, _: str, *arguments: Argument | None) -> None:
         r"""So are the lines of ``\shortstack``."""
-        self.after(arguments[-1].start + 1, lambda: self.groups.append(("cell", self.scope)))  # type: ignore[union-attr]
+        self.after(arguments[-1].start + 1, lambda: self.groups.append(("line", self.scope)))  # type: ignore[union-attr]
+
+    def line(self, *_: object) -> None:
+        r"""A ``\\`` that ends no row (:func:`~orange_core.papers.wordtables.line_ends`)."""
+        if self.groups and self.groups[-1][0] == "line":
+            self.scope = self.groups[-1][1]
 
     def after(self, offset: int, action: Callable[[], None]) -> None:
         heapq.heappush(self.later, (offset, next(self.order), action))
@@ -536,16 +541,19 @@ class _Walk:
     def now(self, kind: str, counter: str, name: str = "") -> Counted:
         return Counted(kind, self.shown(self.form("ref" + counter)), self.shown(self.printed(counter)), name=name)
 
+    def below(self, counter: str) -> set[str]:
+        """The counters that start again with this one."""
+        found, new = {counter}, [counter]
+        while new:
+            children = found.symmetric_difference(found.union(self.children.get(new.pop(), ())))
+            found |= children
+            new += children
+        return found - {counter}
+
     def step(self, counter: str) -> None:
         real = self.real(counter)
         self.values[real] = self.values.get(real, 0) + 1
-        below, seen = [real], {real}
-        while below:
-            for child in self.children.get(below.pop(), ()):
-                if child not in seen:
-                    self.values[child] = 0
-                    below.append(child)
-                    seen.add(child)
+        self.values.update(dict.fromkeys(self.below(real), 0))
         if real == "chapter":
             self.formats["refinchapter"] = "\\thechapter."
 
@@ -808,6 +816,8 @@ class _Walk:
             self.listing(at, end)
         elif name in ("appendix", "appendices"):
             self.start_appendix(end, end, name)
+        elif name == "threeparttable" and not self.scope.part:
+            self.further_float()
         elif kind not in _PLAIN and name not in TABLES:
             self.scope = self.scope._replace(thing=None, named=None, list="", bullet=None)
         if name in TABLES:
@@ -902,7 +912,10 @@ class _Walk:
             self.behind = end
 
     def caption_of(self, at: int, end: int, name: str, star: Argument | None, kind: Argument, short: Argument | None, title: Argument) -> None:
+        thing = self.scope.thing
         self.float(kind.text.strip())
+        if star:  # it has no number
+            self.scope = self.scope._replace(thing=thing)
         self.caption(at, end, name, star, short, title)
 
     def caption_setup(self, _at: int, _end: int, _: str, only_for: Argument | None, options: Argument) -> None:
@@ -918,6 +931,11 @@ class _Walk:
             self.titled()
             self.gone(at, end)
 
+    def further_float(self) -> None:
+        """A ``threeparttable`` begins one for the package caption, wherever it stands: the next title or part counts it."""
+        if "caption" in self.packages:
+            self.captions = set()
+
     def continued(self, at: int, end: int, _: str, star: Argument | None) -> None:
         self.captions = set() if star else {"continued"}
         self.gone(at, end)
@@ -925,6 +943,9 @@ class _Walk:
     def part_command(self, _at: int, end: int, name: str, *arguments: Argument | None) -> None:
         r"""``\subfloat[caption]{picture}`` and its kin."""
         if self.scope.float:
+            before, thing = dict(self.values), self.scope.thing
+            if "\\begin{threeparttable}" in arguments[-1].text:  # type: ignore[union-attr]
+                self.further_float()
             self.box(end)
             self.part()
             caption, picture = subfloat_title(name, arguments), arguments[-1]
@@ -934,8 +955,15 @@ class _Walk:
                     self.mark(caption.start + 1, part)
                 elif "subcaption" in self.packages:  # LaTeX counts it and prints no letter; subfig lets a label name it all the same
                     self.scope = self.scope._replace(thing=None)
-            if name == "subcaptionbox":  # a label belongs into its title
-                self.after(picture.start, lambda: setattr(self, "scope", self.scope._replace(thing=None)))  # type: ignore[union-attr]
+            wide = name == "subcaptionbox" and arguments[3] is not None  # one with a width: its title is counted first
+            if name == "subcaptionbox":  # a label belongs into its title; in a wide box one has no number at all
+                inside = None if wide else thing
+                self.after(picture.start, lambda: setattr(self, "scope", self.scope._replace(thing=inside)))  # type: ignore[union-attr]
+            if "subfig" not in self.packages and not wide:  # the title is counted behind the picture or table, and what starts again with it starts there
+                counted = {c: self.values.get(c, 0) for c in (self.scope.float, "sub" + self.scope.float)}
+                again = dict.fromkeys((c for counter, n in counted.items() if n != before.get(counter) for c in self.below(counter)), 0) | counted
+                self.after(picture.start, lambda: self.values.update(before))  # type: ignore[union-attr]
+                self.after(end, lambda: self.values.update(again))
 
     def footnote(self, _at: int, _end: int, name: str, number: Argument | None, text: Argument | None = None) -> None:
         if number is None and name != "footnotetext":
@@ -1082,7 +1110,7 @@ class _Walk:
 
 
 _COMMANDS: dict[str, tuple[str, Callable[..., None]]] = {  # the arguments of each, and what it does
-    "begin": ("m", _Walk.begin), "end": ("m", _Walk.end), "label": ("om", _Walk.label), "item": ("o", _Walk.item), "tabularnewline": ("", _Walk.cell),
+    "begin": ("m", _Walk.begin), "end": ("m", _Walk.end), "label": ("om", _Walk.label), "item": ("o", _Walk.item), "tabularnewline": ("", _Walk.cell), "newline": ("", _Walk.line),
     "appendix": ("", _Walk.start_appendix), **dict.fromkeys(("frontmatter", "mainmatter", "backmatter"), ("", _Walk.matter)),
     "part": ("*om", _Walk.heading), **dict.fromkeys(SECTIONS, ("*om", _Walk.heading)),
     "caption": ("*om", _Walk.caption), "subcaption": ("*om", _Walk.caption), "captionof": ("*mom", _Walk.caption_of), "captionsetup": ("om", _Walk.caption_setup),

@@ -170,6 +170,8 @@ class Prepared:
     """The cited, citable library entries (the same records the citation gate accepted)."""
     generated: dict[str, str] = field(default_factory=dict)
     """Paper-relative path → content of every generated file."""
+    template_files: dict[str, str] = field(default_factory=dict)
+    """Name → content of the template's own TeX files besides its main file."""
     sources: dict[str, str] = field(default_factory=dict)
     """Paper-relative path → content of every body file (unconverted), exactly as it was checked."""
     figure_data: dict[str, bytes] = field(default_factory=dict)
@@ -732,6 +734,7 @@ def prepare(
                 )
             )
             prepared.stage = "sanitize" if prepared.stage == "done" else prepared.stage
+        prepared.template_files = template.tex_files()
         gen[MAIN_FILE] = render_main(
             template_text,
             paper_id=paper_id,

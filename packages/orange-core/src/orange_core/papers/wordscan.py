@@ -26,6 +26,7 @@ import sys
 from bisect import bisect_left
 from collections.abc import Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from orange_core.papers.texscan import URL_COMMANDS, VERBATIM_ENVS, read_group, skip_space
 
@@ -49,8 +50,7 @@ _EMPTY_END = re.compile(r"(?:^|\n)[ \t]*$")
 _EMPTY_START = re.compile(r"[ \t]*\n")
 _MATH_ENVS = frozenset({"equation", "align", "gather", "multline", "flalign", "alignat", "eqnarray", "math", "displaymath"})
 _MATH_MARK = re.compile(r"\$\$?|\\.", re.S)
-_INSIDE_TOKEN = re.compile(r"\\(?P<edge>begin|end)\s*\{\s*(?P<env>[A-Za-z]+)\*?\s*\}|\\.|\$\$?|[{}\[\]]", re.S)
-_OPTIONS_OF = re.compile(r"(?:\\[A-Za-z@]+\*?|[}\]])[ \t]*$")
+_INSIDE_TOKEN = re.compile(r"\\(?P<edge>begin|end)\s*\{\s*(?P<env>[A-Za-z]+)\*?\s*\}|\\[A-Za-z@]+\*?|\\.|\$\$?|[{}\[\]]", re.S)
 _SEPARATOR = re.compile(r"\\(begin|end)(?![A-Za-z])|\\\\|\\tabularnewline(?![A-Za-z])|\\.|[{}&]", re.S)
 _LENGTH = re.compile(rf"\s*{DIMEN}\s*")
 _INLINE_CODE = frozenset({"verb", "lstinline", "mintinline", "Verb"})
@@ -427,7 +427,8 @@ def environments(text: str, wanted: Container[str] | None = None) -> list[Env]:
     return sorted((e for e in out if wanted is None or e.name in wanted), key=lambda e: (e.start, -e.end))
 
 
-def math_spans(text: str) -> list[tuple[int, int, int, int]]:
+@lru_cache(maxsize=4)  # one pass after the other asks for the same text
+def math_spans(text: str) -> tuple[tuple[int, int, int, int], ...]:
     r"""``(start, body start, body end, end)`` of every formula, also of those in the ``\text`` of another one."""
     spans = [(e.start, e.body_start, e.body_end, e.end) for e in environments(text) if e.name.removesuffix("*") in _MATH_ENVS]
 
@@ -458,7 +459,7 @@ def math_spans(text: str) -> list[tuple[int, int, int, int]]:
                 i = stop + len(mark)
 
     scan(0, len(text))
-    return spans
+    return tuple(spans)
 
 
 def math_mask(text: str) -> bytearray:
@@ -471,21 +472,25 @@ def math_mask(text: str) -> bytearray:
 
 def is_inside(before: str) -> bool:
     r"""Whether a formula or the ``[..]`` of a command is open at the end of ``before``, a paragraph."""
-    formula, open_ = "", []
+    formula, around = "", ""  # the formula that is open, and what was open where it began
+    open_, after = "", 0  # "[", "{" for a group that is an argument and "(" for another one; where the last command with its arguments ends
     for found in _INSIDE_TOKEN.finditer(before):
         token, env = found[0], found["env"]
+        follows = after > 0 and not before[after : found.start()].strip(" \t")
         if env or token[0] == "$" or token in ("\\(", "\\)", "\\[", "\\]"):
             if formula == "":
-                formula = token if env is None else env if env in _MATH_ENVS and found["edge"] == "begin" else ""
+                formula, around = token if env is None else env if env in _MATH_ENVS and found["edge"] == "begin" else "", open_
             elif token == {"\\(": "\\)", "\\[": "\\]"}.get(formula, formula) or (env == formula and found["edge"] == "end"):
-                formula = ""
-        elif token == "{" or (token == "[" and _OPTIONS_OF.search(before, max(0, found.start() - 100), found.start())):
-            open_.append(token)
-        elif token == "}" and "{" in open_:
-            while open_.pop() != "{":
-                pass
-        elif token == "]" and open_[-1:] == ["["]:
-            open_.pop()
+                formula, open_ = "", around  # [0,1) in it opened nothing
+            after = found.end() if env else 0
+        elif token == "{" or (token == "[" and follows):
+            open_ += token if follows else "("
+        elif token == "}" and (at := max(open_.rfind("{"), open_.rfind("("))) >= 0:
+            open_, after = open_[:at], found.end() if open_[at] == "{" else 0
+        elif token == "]" and open_[-1:] == "[":
+            open_, after = open_[:-1], found.end()
+        elif token[1:2].isalpha():
+            after = found.end()
     return formula != "" or "[" in open_
 
 

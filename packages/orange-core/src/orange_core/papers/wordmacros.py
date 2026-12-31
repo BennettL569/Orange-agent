@@ -23,8 +23,9 @@ import itertools
 import re
 import sys
 from bisect import bisect_right
-from collections.abc import Callable, Container, Iterator
+from collections.abc import Callable, Container, Iterator, Mapping
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from orange_core.papers.texscan import read_group, skip_space
 from orange_core.papers.wordscan import (
@@ -38,6 +39,7 @@ from orange_core.papers.wordscan import (
     is_inside,
     read_arguments,
 )
+from orange_core.papers.wordtables import ALIGNED, STACKED
 from orange_core.papers.wordunits import UNIT_COMMANDS, UNIT_NAMES, written_unit
 
 __all__ = ["CHOICES", "DEFINERS", "TAKES", "Definition", "Main", "definition_at", "definitions", "expand", "read_main"]
@@ -84,6 +86,10 @@ _LENGTH = r"\s*(?:[+-]\s*)?(?:\\(?:wd|ht|dp|dimen)\s*(?:\d+|\\[A-Za-z]+)|[\d.]*\
 _NUMBER_TESTS = {name: re.compile(test) for name, test in {"ifnum": _NUMBER + r"\s*[<=>]" + _NUMBER, "ifdim": _LENGTH + r"\s*[<=>]" + _LENGTH, "ifodd": _NUMBER, "ifcase": _NUMBER}.items()}
 _HOOKS = ("AtEndPreamble", "AtBeginDocument")  # in the order in which LaTeX carries them out
 _GROUP_WORDS = {"bgroup": "{", "begingroup": "{", "egroup": "}", "endgroup": "}"}
+_ROW_ENDS = frozenset({"tabularnewline", "endhead", "endfirsthead", "endfoot", "endlastfoot"})
+# commands that no pass handles and whose argument is a group; and one whose argument is none, so that what is set in it goes on
+_GROUPS = frozenset("textcolor centerline leftline rightline textsl textmd textup uline sout enquote vbox vtop".split())
+_NO_GROUPS = frozenset({"texorpdfstring"})
 _NO_ENVIRONMENTS = frozenset({"head", "firsthead", "foot", "lastfoot", "group", "input", "csname", "note"})  # \endhead and the like end no environment
 # how many arguments a command takes that may stand there without braces
 TAKES = dict.fromkeys(
@@ -122,8 +128,10 @@ _NAMED = {"newif": 1, "ifdefined": 1, "ifdef": 1, "ifundef": 1, "ifx": 2}  # so 
 _ONE_NAMED = re.compile(r"\s*\{?\s*(?:\\(?:[A-Za-z]+|.)|#\d|[^\\])?", re.S)
 _ASKS = re.compile(r"\\(?:ifdefined|undefined|ifdef|ifundef)(?![A-Za-z])")  # whether a name is free
 _AFTER_WORD = re.compile(r"[ \t]*(?:\n(?![ \t]*\n)[ \t]*)?")  # what TeX skips after a control word
+_OF_TEX = frozenset({"glyphtounicode"})  # what a main file reads that no template brings and that sets no switch
 _MAX_NESTING = 60
 _MAX_INSERTED = 1_000_000
+_DEEPEST = 20  # forms of numbers in one another
 _NO_XSPACE = (*"{}~.!,:;?/')-\n", _STOP, "\\/", "\\ ", "\\@", "\\footnote")
 
 
@@ -230,7 +238,7 @@ def _taken(text: str, i: int, count: int) -> tuple[list[str], int] | None:
         at = skip_space(text, i)
         at = skip_space(text, at + 1) if text.startswith(_STOP, at) else at
         group = read_group(text, at)
-        token = re.compile(r"(?!\\(?:begin|end|par)(?![A-Za-z]))(?:\\(?:[A-Za-z]+|.)|[^\s{}\\])").match(text, at)
+        token = re.compile(r"(?!\\(?:begin|end|par|else|or|fi)(?![A-Za-z]))(?:\\(?:[A-Za-z]+|.)|[^\s{}\\])").match(text, at)
         if text.count("\n", i, at) > 1 or (group is None and token is None):
             return None
         out.append(token[0] if group is None else group[0])  # type: ignore[index]
@@ -249,7 +257,8 @@ class _Group:
     command: int | None = None  # begun by its command: where that stands in ``out``
     around: str = ""  # the environment such a command stands in: LaTeX goes on with a list by that name
     saved: dict[tuple[str, str], object] = field(default_factory=dict)  # what stood there before
-    argument: bool = False  # of a command that is not known here: whether it runs what is in it nobody can tell
+    unsure: bool = False  # an argument of a command that is not known here, or begun in a branch LaTeX may not take: whether what is set in it holds in it nobody can tell
+    lines: bool = False  # a table with a \centering or the like, behind which a \\ may end a line of its cell only
     format: int = -1  # so many characters are behind the column format of this table or cell, or behind the arguments of this environment
 
 
@@ -276,8 +285,10 @@ class Main:
 
     text: str = ""  # what LaTeX carries out before the first section, with its macros expanded and the hooks where the document begins
     known: dict[tuple[str, str], object] = field(default_factory=dict)  # its switches; (None,): nobody knows how one is set
-    macros: set[str] = field(default_factory=set)  # those it defines
+    macros: dict[str, Definition] = field(default_factory=dict)  # those it defines
     maybe: set[str] = field(default_factory=set)  # those of which that is not sure
+    later: dict[tuple[str, str], set[str]] = field(default_factory=dict)  # what it sets a switch to behind the first section, as ``_said`` has it
+    written: str = ""  # as it is written
 
 
 def expand(source: Source, handled: frozenset[str], report: Callable[[str, Origin, str], None], main: Main | None = None) -> Source:
@@ -294,7 +305,7 @@ def _conditions(source: Source, handled: frozenset[str], main: Main, *, is_main:
     one that is no condition takes its texts as arguments (``\ifmine{A}{B}``)."""
     text = source.text
     ends = _CONDITIONS | {"if" + name for name in _NEW_IF.findall(text)} | {name for kind, name in main.known if kind == "switch"}
-    others = frozenset(_IF.findall(text)) - ends - CHOICES.keys() - main.macros - set(_OWN_IF.findall(text))
+    others = frozenset(_IF.findall(text)) - ends - CHOICES.keys() - main.macros.keys() - set(_OWN_IF.findall(text))
     doubtful: frozenset[str] = frozenset()
     while others or _ASKS.search(text) is not None:
         trial = _Expansion(Source(text, source.lines, Store(source.store.items[:])), handled, lambda *_: None, main, _Words(ends, others), trial=True, is_main=is_main)
@@ -307,24 +318,46 @@ def _conditions(source: Source, handled: frozenset[str], main: Main, *, is_main:
     return _Words(ends, doubtful)
 
 
-def read_main(main: str, store: Store) -> Main:
-    """The main file, without comments. A switch is known when it is set the same way at every ``\\input`` and at the end, and no command
-    says something else that stands where nobody can tell whether LaTeX carries it out; a macro when it is defined at all of these places."""
+@lru_cache(maxsize=256)
+def _said(text: str, kind: str, name: str) -> frozenset[str]:
+    r"""What the commands of ``text`` may set a switch to, carried out or not: ``"true"``, ``"false"``, or ``"?"`` where that is not a word
+    (``\setbool{anon}{\x}``, ``\csname anon#1\endcsname``, ``\let\ifanon\x``)."""
+    plain = re.escape(name.removeprefix("if") if kind == "switch" else name)
+    given = rf"\s*\{{\s*(?:{plain}|#\d|\\[A-Za-z@]+)\s*\}}"
+    value = "((?i:true|false))"
+    ways = (
+        rf"(?:(?<![A-Za-z@]){plain}|#\d|\\csname\s*\\[A-Za-z@]+\s*){value}(?![A-Za-z@])", rf"(?:bool|toggle){value}{given}",
+        rf"set(?:bool(?:ean)?|toggle){given}\s*\{{\s*{value}?", rf"\\csname\s*{plain}\s*(?:#|\\(?!endcsname))", rf"(?:let|def|command)\s*\{{?\s*\\(?:csname\s*)?if{plain}(?![A-Za-z@])",
+    )  # fmt: skip
+    return frozenset((found[1] or found[2] or found[3] or "?").lower() for found in re.finditer("|".join(ways), text))
+
+
+def _known(text: str, key: tuple[str, str], value: object) -> object:
+    """``value`` of a switch, unless a command of ``text`` says something else."""
+    return value if value in ((True,), (False,)) and _said(text, *key) <= {str(value[0]).lower()} else (None,)  # type: ignore[index]
+
+
+def read_main(main: str, store: Store, files: Mapping[str, str] | None = None) -> Main:
+    """The main file, without comments, and the ``files`` it can read. A switch is known when it is set the same way at every ``\\input`` and at the end,
+    and no command says something else that stands where nobody can tell whether LaTeX carries it out, or in another file, and no file is read that is
+    not among them; a macro when it is defined the same way at all of these places."""
     if "\\begin{document}" not in main:
         main += "\\begin{document}"
     source = Source.of(PRIVATE.sub("", main), None, store)
     reading = _Expansion(source, frozenset(), lambda *_: None, Main(), _conditions(source, frozenset(), Main(), is_main=True), is_main=True)
     text = reading.run().text
     places = [*reading.inputs, reading.known]
-    found = Main(text if reading.front is None else reading.front)
-    found.macros = {name for kind, name in reading.known if kind == "macro" and all((kind, name) in known and known.get(("unsure", name)) != "name" for known in places)}
-    found.maybe = {d.name for d in definitions(main)} - found.macros | {name for (kind, name), value in reading.known.items() if (kind, value) == ("unsure", "name")}
+    found = Main(text if reading.front is None else reading.front, later=reading.later, written=main)
+    others = "\n".join([main, *(files or {}).values()])
+    given = {name.removeprefix("./").removesuffix(".tex") for name in re.findall(r"\\(?:input|include|InputIfFileExists)(?![A-Za-z])\s*\{?\s*([^\s{}]+)", main)}
+    unread = files is not None and given - {name.removesuffix(".tex") for name in files} - _OF_TEX
     for (kind, name), value in reading.known.items():
-        if kind in ("switch", "toggle"):
-            plain = re.escape(name.removeprefix("if") if kind == "switch" else name)
-            said = re.findall(rf"\\(?:{plain}|(?:bool|toggle)(?=[a-z]+\s*\{{\s*{plain}\s*\}})|set[a-z]+\s*\{{\s*{plain}\s*\}}\s*\{{\s*)(true|false)", main, re.I)
-            sure = all(known.get((kind, name)) == value for known in places) and {word.lower() == "true" for word in said} <= {value[0]}  # type: ignore[index]
-            found.known[kind, name] = value if sure else (None,)
+        same = all(known.get((kind, name)) == value and known.get(("unsure", name)) not in ("name", "name!") for known in places)
+        if kind == "macro" and same and isinstance(value, Definition):
+            found.macros[name] = value
+        elif kind in ("switch", "toggle"):
+            found.known[kind, name] = _known(others, (kind, name), value if same and not unread else None)
+    found.maybe = {d.name for d in definitions(main)} - found.macros.keys() | {name for kind, name in reading.known if kind == "unsure" and reading.may_lack(name)}
     return found
 
 
@@ -348,11 +381,12 @@ class _Expansion:
         self.groups: list[_Group] = []
         self.conditions: list[_Condition] = []
         # in force: "macro", "env", "switch", "toggle", "type", and "unsure" for a macro that something may have defined of which nobody can tell whether it is run:
-        # "name", when it may not be there at all, or "text", when it may have another one, or "used", when there is an entry for it
+        # "name", when it may not be there at all, or "text", when it may have another one; with a "!" when there is an entry for it
         self.known: dict[tuple[str, str], object] = dict(main.known)
         self.main = main
         # of the main file while it is read: what waits for \begin{document}, what is known at each \input behind that, and the text before the first one
         self.hooks: dict[str, list[str]] = {name: [] for name in _HOOKS}
+        self.later: dict[tuple[str, str], set[str]] = {}
         self.inputs: list[dict[tuple[str, str], object]] = []
         self.front: str | None = None
         self.begun_document = False
@@ -361,8 +395,9 @@ class _Expansion:
         self.endless: dict[str, bool] = {}
         self.reported: set[tuple[Origin, str, int]] = set()
         self._report = report
+        self.within = 0  # in the forms of so many numbers
         self.argument = -1  # so many characters are behind the last argument of an unknown command
-        self.format = -1  # so many are left at the format of a \multicolumn whose count is being read
+        self.ahead = -1, ""  # so many are left at the format of a \multicolumn whose count is being read, or at the lines of a \makecell, and which of them
         # \X .. \endX is \begin{X} .. \end{X}: \newenvironment{mine}{\small\theorem}{\endtheorem}
         named = re.findall(r"\\(?:newtheorem|newenvironment)\*?\s*\{\s*([A-Za-z]+)\s*\}", source.text)
         self.by_command = set(re.findall(r"\\end([A-Za-z]+)", source.text)) - (_NO_ENVIRONMENTS - set(named))
@@ -438,10 +473,13 @@ class _Expansion:
 
     # ---- what is in force
 
-    def set(self, kind: str, name: str, value: object) -> None:
+    def set(self, kind: str, name: str, value: object, level: int | None = None) -> None:
+        """``level``: of the group to whose end that holds, when it is not the innermost one."""
         key = (kind, name)
         if self.groups:
-            self.groups[-1].saved.setdefault(key, self.known.get(key))
+            level = len(self.groups) - 1 if level is None else level
+            before = [group.saved.pop(key) for group in self.groups[level + 1 :] if key in group.saved]
+            self.groups[level].saved.setdefault(key, before[0] if before else self.known.get(key))
         self.known[key] = value
         self.endless.clear()
 
@@ -449,15 +487,20 @@ class _Expansion:
         """End the innermost group of ``kind`` and all inside it."""
         if not any(group.kind == kind for group in self.groups):
             return None
+        certain = max((c.depth for c in self.conditions if not c.known), default=0) if self.conditions else 0  # a group from outside of a branch LaTeX may not take
         while True:
             group = self.groups.pop()
+            if group.command is not None:  # \center .. \endcenter is none: what is set in it goes on
+                for key, value in group.saved.items() if self.groups else ():
+                    self.groups[-1].saved.setdefault(key, value)
+                group.saved = {}
             for key, value in group.saved.items():
                 if value is None:
                     self.known.pop(key, None)
                 else:
                     self.known[key] = value
                 self.endless.clear()
-            for what, name in group.saved if group.argument else ():
+            for what, name in group.saved if group.unsure or len(self.groups) < certain else ():
                 if what in ("macro", "env"):
                     self.doubt(name)
                 elif what in ("switch", "toggle") and (what, name) in self.known:
@@ -465,22 +508,27 @@ class _Expansion:
             if group.kind == kind:
                 return group
 
-    def doubt(self, name: str) -> None:
+    def doubt(self, name: str, level: int | None = None) -> None:
         """Something may have defined ``name`` here."""
         there = ("macro", name) in self.known or ("env", name) in self.known
-        self.set("unsure", name, "text" if there and self.known.get(("unsure", name)) != "name" else "name")
+        self.set("unsure", name, "text" if there and not self.may_lack(name) else "name", level)
 
-    def define(self, d: Definition) -> str:
-        """``d`` holds from here on: ``"gone"``, or ``"kept"`` when a pass or the reader needs it."""
+    def may_lack(self, name: str | None) -> bool:
+        return self.known.get(("unsure", name)) in ("name", "name!")  # type: ignore[comparison-overlap]
+
+    def define(self, d: Definition, start: int) -> str:
+        """``d``, which stands at ``start``, holds from here on: ``"gone"``, or ``"kept"`` when a pass or the reader needs it."""
         known = ("macro", d.name) in self.known
         if d.command == "renewcommand" and not known and _NUMBER_FORMS.fullmatch(d.name):
             return "kept"
         if d.command != "providecommand" or not (known or d.name in self.defined):
-            if not self.decided:
-                self.doubt(d.name)
+            level = self.astray(start)
+            if not self.decided or level is not None or (d.command == "providecommand" and d.name in self.main.maybe):
+                self.doubt(d.name, level)
             elif ("unsure", d.name) in self.known and d.command != "providecommand":
                 self.set("unsure", d.name, "")
-            self.set("env" if d.command in _ENVIRONMENTS else "macro", d.name, d)
+            d = self.main.macros.get(d.name, d) if d.command == "providecommand" else d
+            self.set("env" if d.command in _ENVIRONMENTS else "macro", d.name, d, level)
             if d.command in _NEW and not self.conditions and all(group.kind != "{" for group in self.groups):  # else it proves nothing
                 self.free.add(d.name)
         return "kept" if d.foreign and d.command not in _ENVIRONMENTS else "gone"
@@ -511,17 +559,23 @@ class _Expansion:
         start, end, name = found.start(), found.end(), found[1]
         while self.open and len(self.text) - start <= self.open[-1]:
             self.open.pop()
-        if name is None or name == "tabularnewline":
-            if found[0] == "{" and len(self.text) - start == self.format:
-                self.format = -1
+        for group in self.groups[-2:]:
+            if group.format >= len(self.text) - start:  # behind it, where a macro may make the text longer
+                group.format = -1
+        if name is None or name in _ROW_ENDS:
+            ahead = self.ahead[1] if found[0] == "{" and len(self.text) - start == self.ahead[0] else ""
+            if ahead == "format":
+                self.ahead = -1, ""
                 return self.table_format(read_arguments(self.text, start, "m")[0][0], self.groups[-1:])  # type: ignore[index,arg-type]
             if found[0] == "{":
-                self.groups.append(_Group("{", self.place(start), argument=self.is_argument(start)))
+                self.groups.append(_Group("{", self.place(start), unsure=self.is_argument(start)))
+                if ahead == "lines":
+                    self.groups.append(_Group("cell"))
             elif found[0] == "}":
                 group = self.leave("{")
                 if group is None:
                     return self.lone(start, end)
-                if group.argument:
+                if group.unsure:
                     self.argument = len(self.text) - end
             elif found[0] == _LEAVE:
                 if (missing := self.missing("env end", start)) is not None:
@@ -534,7 +588,8 @@ class _Expansion:
                 self.text = ("" if word is None or word[1] in TAKES or word[1] in _NO_SPACE else "{}") + self.text[end:]
                 self.at = 0
                 return 0
-            elif found[0] in ("&", "\\\\", "\\tabularnewline") and self.groups and self.groups[-1].kind == "cell":
+            elif (name or found[0] in ("&", "\\\\")) and self.groups and self.groups[-1].kind == "cell":
+                self.groups[-1].unsure |= found[0] == "\\\\" and self.groups[-2].lines
                 self.leave("cell")
                 self.groups.append(_Group("cell"))
             return end
@@ -548,12 +603,15 @@ class _Expansion:
         if name in DEFINERS and (d := definition_at(self.text, start)) is not None:
             if d.name in ("figurename", "tablename"):  # the captions have Orange's names
                 self.report("\\" + name + "{\\" + d.name + "}", start, "command_skipped")
-            if self.define(d) == "gone":
+            if self.define(d, start) == "gone":
                 return self.drop(start, d.end)
-            lines = [self.place(start)] * (self.text.count("\n", start, d.end) + 1)
-            text = self.text[start : d.end]
-            kept = self.source.store.put("definition", Source(text if d.foreign else self.plain(text), lines, self.source.store))
+            text = self.text[start : d.end] if d.foreign else "\\renewcommand{\\" + d.name + "}{" + self.form(d, start) + "}"
+            kept = self.source.store.put("definition", Source(text, [self.place(start)] * (text.count("\n") + 1), self.source.store))
             return self.put(start, d.end, kept) + 1
+        if name == "expandafter":
+            return self.expand_after(start, end)
+        if self.groups and name in ALIGNED and (table := next((group for group in reversed(self.groups) if group.kind in _TABLES), None)) is not None:
+            table.lines = True
         if name == "newcolumntype":
             return self.column_type(start, end)
         if name == "unless" and (word := re.compile(r"\s*\\(if[A-Za-z]+)").match(self.text, end)) is not None and word[1] in self.words.ends:
@@ -578,7 +636,10 @@ class _Expansion:
         if name in _MERGES:
             end = self.with_braces(end, _MERGES[name])
             if name == "multicolumn" and (arguments := read_arguments(self.text, end, "mm")) is not None:
-                self.format = len(self.text) - arguments[0][1].start  # type: ignore[union-attr]
+                self.ahead = len(self.text) - arguments[0][1].start, "format"  # type: ignore[union-attr]
+            return end
+        if name in STACKED and ("macro", name) not in self.known and (arguments := read_arguments(self.text, end, STACKED[name])) is not None:
+            self.ahead = len(self.text) - arguments[0][-1].start, "lines"  # type: ignore[union-attr]
             return end
         if name == "includegraphics":
             return self.picture_options(end)
@@ -614,13 +675,40 @@ class _Expansion:
             self.report("\\" + name, start)
             shown = "\\texttt{\\textbackslash{}" + name + "}"
             return self.put(start, end, shown) + len(shown)
-        if self.known.get(("unsure", name)) in ("name", "text"):  # one entry, at the first use
+        if (unsure := self.known.get(("unsure", name))) in ("name", "text"):  # one entry, at the first use
             self.report("\\" + name, start)
-            self.set("unsure", name, "used")
+            self.set("unsure", name, f"{unsure}!")
         body = self.filled(d.body, arguments[0])
         if body[:1] in ("^", "_") and (self.tail + self.text[self.at : start]).rstrip()[-1:] in ("^", "_"):  # K^\inv
             body = "{" + body + "}"
         return self.put(start, arguments[1], body)
+
+    def expand_after(self, start: int, end: int) -> int:
+        r"""``\expandafter\a\b``: ``\b`` is expanded once, then ``\a`` is read; not when ``\b`` divides or ends a condition nobody can decide."""
+        held: list[str] = []
+        name, follows, at = "expandafter", None, end
+        while name == "expandafter" and (first := self.compared(_AFTER_WORD.match(self.text, end).end())) is not None:  # type: ignore[union-attr]
+            held.append(first[0])
+            at, follows = first[1], _TOKEN.match(self.text, first[1])
+            name, end = (follows[1], follows.end()) if follows else ("", at)
+        self.drop(start, at)
+        ends = name in ("else", "or", "fi") and (not self.conditions or self.conditions[-1].known)
+        if follows and (ends or name in self.words.ends or isinstance(self.known.get(("macro", name)), Definition)):
+            self.write(self.token(follows))
+        return self.put(self.at, self.at, _joined(held)) if held else self.at
+
+    def form(self, d: Definition, start: int) -> str:
+        r"""What ``\thetable`` is defined as, for the passes: its macros expanded and its conditions decided. LaTeX decides them where it prints the
+        number, so a switch is known here only when all commands of the text set it in one way."""
+        if self.within == _DEEPEST:
+            return d.body
+        body = Source(d.body, [self.place(start)] * (d.body.count("\n") + 1), self.source.store)
+        inner = _Expansion(body, self.defined, lambda token, _, code: self.report(token, start, code), self.main, self.words, trial=self.trial, is_main=self.is_main)
+        inner.known = {key: _known(self.source.text, key, value) if key[0] in ("switch", "toggle") else value for key, value in self.known.items()}
+        inner.within, inner.budget = self.within + 1, self.budget
+        text = inner.run().text
+        self.found, self.budget = self.found or inner.found, inner.budget
+        return text
 
     def braced(self, end: int, name: str) -> int:
         r"""``\hat\vx``, ``\textbf\ours``: the macro is the whole argument, not the first token of its body."""
@@ -657,7 +745,7 @@ class _Expansion:
         before, command, word = before.removesuffix("*").rstrip().rpartition("\\")
         if not command or not word.isalpha() or (len(before) - len(before.rstrip("\\"))) % 2:  # text, also behind \\
             return False
-        return word not in self.defined and word not in TAKES
+        return word in _NO_GROUPS or (word not in self.defined and word not in TAKES and word not in _GROUPS)
 
     def unit(self, start: int, end: int, name: str) -> int:
         found = read_arguments(self.text, end, UNIT_COMMANDS[name])
@@ -795,7 +883,7 @@ class _Expansion:
                 group = read_group(text, i, text[i])
                 i = len(text) if group is None else group[1]
             else:
-                i += 1
+                i = word.end() if (word := _WORD.match(text, i)) else i + 1
         return spec.start if text == spec.text else self.put(spec.start, spec.end, "{" + text + "}")
 
     def picture_options(self, end: int) -> int:
@@ -837,21 +925,31 @@ class _Expansion:
         """What a switch is set to by ``word`` (``anontrue``, ``false``); unknown in a condition nobody can decide."""
         return (word.endswith("true") if word.isalpha() and word.endswith(("true", "false")) and self.decided else None,)
 
-    def turn(self, key: tuple[str, str], value: tuple[bool | None], start: int) -> None:
-        """A switch gets ``value``. Set in a formula, the ``[..]`` of a command, the format of a table or an argument of an environment, it is open from there on."""
-        level = next((n for n, group in enumerate(self.groups) if len(self.text) - start > group.format >= 0), None)
+    def lasting(self, key: tuple[str, str], value: tuple[bool | None] = (False,)) -> tuple[bool | None]:
+        """``value`` that a section gives a switch, unless the main file gives it another one between two sections."""
+        said = self.main.later.get(key, set()) if key in self.main.known else _said(self.main.written, *key)
+        return value if said <= {str(value[0]).lower()} else (None,)
+
+    def astray(self, start: int) -> int | None:
+        """Where Orange does not follow how long a setting at ``start`` holds, in a formula, the ``[..]`` of a command, the format of a table or an argument
+        of an environment: the level of the group in which it is open from there on. ``None``: it holds until its own group ends."""
+        level = next((n for n, group in enumerate(self.groups) if group.format >= 0), None)
         if level is not None:  # until the table or the environment ends
-            before = [group.saved.pop(key) for group in self.groups[level + 1 :] if key in group.saved]
-            self.groups[level].saved.setdefault(key, before[0] if before else self.known.get(key))
-            self.known[key] = (None,)
-            return
+            return level
         pieces, size = [self.text[self.at : start]], 0
         for piece in reversed(self.out):
             if size > 5000 or _BLANK_LINE.search(pieces[-1]):
                 break
             pieces.append(piece)
             size += len(piece)
-        self.set(*key, (None,) if is_inside(_BLANK_LINE.split("".join(pieces[::-1]))[-1]) else value)
+        return len(self.groups) - 1 if is_inside(_BLANK_LINE.split("".join(pieces[::-1]))[-1]) else None
+
+    def turn(self, key: tuple[str, str], value: tuple[bool | None], start: int) -> None:
+        """A switch gets ``value``."""
+        level = self.astray(start)
+        if self.inputs:
+            self.later.setdefault(key, set()).add(str(value[0]).lower())
+        self.set(*key, self.lasting(key, value) if level is None else (None,), level)
 
     def set_switch(self, start: int, name: str, switch: str, value: str = "") -> bool:
         """Carry out ``\\setbool{switch}{value}`` and its kin; whether it could be read."""
@@ -860,7 +958,7 @@ class _Expansion:
         if not name.startswith(("new", "provide")):
             self.turn(key, self.said(value or name), start)
         elif name.startswith("new") or key not in self.known:
-            self.set(*key, (False,))
+            self.set(*key, self.lasting(key))
         return not value or value in ("true", "false")
 
     def condition(self, start: int, end: int, name: str, *, unless: bool = False) -> int:
@@ -869,7 +967,7 @@ class _Expansion:
             if word is None:
                 return end
             switch = word[1] or word[2]
-            self.set("switch", switch, (False if self.decided or ("switch", switch) not in self.known else None,))
+            self.set("switch", switch, self.lasting(("switch", switch)) if self.decided or ("switch", switch) not in self.known else (None,))
             if not self.decided:
                 self.doubt(switch)
             return self.drop(start, word.end())
@@ -884,6 +982,8 @@ class _Expansion:
             if name == "fi" or now.known:
                 self.conditions.pop()
             if not now.known:
+                for group in self.groups[now.depth :]:  # LaTeX may not have begun it
+                    group.unsure = True
                 other = None if name == "fi" else self.branch_end(end, stop_at_else=True)
                 begins = other is not None and re.search(r"\\begin\s*\{", self.plain(self.text[end : other[1]])) is not None
                 end = self.marked("fi" if name == "fi" else "else", start, _AFTER_WORD.match(self.text, end).end())  # type: ignore[union-attr]
@@ -912,10 +1012,13 @@ class _Expansion:
     def skip(self, start: int, branch: int, other: tuple[str, int, int]) -> int:
         """Drop the test at ``start`` with the branch at ``branch`` and the word ``other`` that ends it."""
         for word in _branches(self.text, self.words.others, branch, other[1]) if self.words.others else ():
-            if word[1] in self.words.ends:
+            if word[1] not in self.words.others:
+                continue
+            texts = self.branched(word[1], word.end()) > 0
+            if self.trial and word[1] not in self.words.ends:
+                self.met.append((word[1], texts))
+            elif word[1] in self.words.ends or not texts:  # is the \else or the \fi that ended the branch its own?
                 self.report(word[0], word.start(), "condition_undecided")
-            elif word[1] in self.words.others and self.trial:
-                self.met.append((word[1], self.branched(word[1], word.end()) > 0))
         return self.drop_word(start, other[2])
 
     def part(self, part: str, start: int, end: int) -> str:
@@ -977,7 +1080,7 @@ class _Expansion:
     def is_defined(self, condition: str, name: str, at: int) -> bool | None:
         """Whether ``name`` is defined here. What only the template and its packages can tell is assumed, and reported."""
         switch = name if ("switch", name) in self.known else self.switch(name)
-        if "name" in (self.known.get(("unsure", name)), self.known.get(("unsure", switch))) or switch in self.main.maybe:
+        if self.may_lack(name) or self.may_lack(switch) or switch in self.main.maybe:
             return None
         if name in _LATEX or switch is not None or ("macro", name) in self.known or ("env", name) in self.known:
             return True

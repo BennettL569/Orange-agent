@@ -57,6 +57,11 @@ MAIN = {  # the main file where it matters; otherwise it loads the package capti
     "resume* and start": "\\usepackage{enumitem}",
     "the label of a list around an itemize": "\\usepackage{enumitem}",
     "the counter in its own form": "\\usepackage{enumitem}",
+    "rows and labels in the parts of a table": "\\usepackage{caption,subcaption}",
+    "a line numbered in a part": "\\usepackage{caption,subcaption}",
+    "a line numbered in a part with a width": "\\usepackage{caption,subcaption}",
+    "a threeparttable is a further table": "\\usepackage{caption,subcaption,threeparttable}",
+    "parts behind the title of parts": "\\usepackage{caption,subcaption}",
     "what the main file does not set": "\\iffalse\\setcounter{section}{5}\\fi\\AtEndDocument{\\setcounter{section}{8}}{\\renewcommand{\\thesection}{G\\arabic{section}}}\\providecommand{\\thesection}{S}",
     "what the main file sets by a command and in a hook": "\\AtBeginDocument{\\setcounter{section}{3}}\\setcounter{section}{6}\\newcommand{\\supp}[1]{\\setcounter{#1}{1}\\renewcommand{\\thefigure}{S\\arabic{figure}}}\\supp{figure}",
     "counters of the main file": "\\setcounter{section}{2}\\counterwithin{figure}{section}\\newcounter{foo}[section]\\renewcommand{\\thefoo}{\\thesection-\\roman{foo}}\\renewcommand{\\thetable}{S\\arabic{table}}\\newcommand{\\supp}{\\setcounter{table}{9}}",
@@ -655,6 +660,38 @@ NUMBERS: dict[str, tuple[str, str]] = {
         "\\begin{enumerate}\\item x\\begin{enumerate}[label*=.\\arabic*]\\item\\label{a} x\\begin{enumerate}\\renewcommand{\\labelenumi}{(\\roman{enumi})}\\item\\label{b} x\\end{enumerate}"
         "\\renewcommand{\\labelenumi}{()}\\item\\label{c} x\\end{enumerate}\\end{enumerate}\\begin{enumerate}[label=\\Roman*.]\\item x\\begin{enumerate}[label*=\\arabic*.]\\item\\label{d} x\\end{enumerate}\\end{enumerate}",
         "a 1..1, b 1(1..1)i, c 1..2, d I.1.",
+    ),
+    "a label behind a line of its cell": (
+        "\\newcounter{row}\\newcolumntype{N}{>{\\raggedright\\refstepcounter{row}(\\therow)~}p{4cm}}\\begin{table}\\caption{Cap}\\label{t}\\begin{tabular}{Nl} two \\\\ line\\label{a} & x\\\\ three \\\\ line\\label{b} & x\\\\\\end{tabular}\\end{table}\\begin{tabular}{>{\\centering}p{5cm}l}Energy\\refstepcounter{equation}\\\\ $a=b$ (\\theequation)\\label{c} & x\\tabularnewline Mass\\refstepcounter{equation}\\\\ $a=b$ (\\theequation)\\label{d} & y\\tabularnewline\\end{tabular}",
+        "t 1, a 1, b 2, c 1, d 2",
+    ),
+    "rows and labels in the parts of a table": (
+        "\\newcounter{row}[table]\\newcommand{\\n}{\\refstepcounter{row}\\therow}\\begin{table}\\caption{F}\\begin{tabular}{ll}\\n&x\\\\\\n&y\\end{tabular}\\end{table}\\begin{table}\\subcaptionbox{A\\label{a}}{\\begin{tabular}{ll}\\n&x\\label{b}\\\\\\n&y\\end{tabular}}\\subcaptionbox{B}{\\begin{tabular}{ll}\\n&z\\label{c}\\\\\\n&w\\end{tabular}}\\caption{All}\\end{table}\\begin{table}\\caption{N}\\subcaptionbox{A}{x\\label{d}}\\subcaptionbox{B\\label{e}}{y\\label{f}}\\subcaptionbox{C}[2cm]{z\\label{g}}\\end{table}",
+        "a 2a, b ??, c ??, d 3, e 3b, f 3, g ??",
+    ),
+    "a threeparttable is a further table": (
+        "\\begin{table}\\subfloat[A\\label{a}]{x}\\subfloat[B\\label{b}]{\\begin{threeparttable}\\begin{tabular}{l}x\\end{tabular}\\end{threeparttable}}\\caption{T}\\label{c}\\end{table}"
+        "\\begin{table}\\caption{T}\\label{d}\\begin{threeparttable}\\begin{tabular}{l}x\\end{tabular}\\end{threeparttable}\\subcaptionbox{A\\label{e}}{x}\\end{table}"
+        "\\begin{table}\\begin{subtable}{4cm}\\begin{threeparttable}\\caption{A}\\label{f}\\begin{tabular}{l}x\\end{tabular}\\end{threeparttable}\\end{subtable}\\caption{T}\\label{g}\\end{table}"
+        "\\begin{table}\\ContinuedFloat\\begin{threeparttable}\\caption{T}\\label{h}\\begin{tabular}{l}x\\end{tabular}\\end{threeparttable}\\end{table}",
+        "a 1a, b 2a, c 2, d 3, e 4a, f 5a, g 5, h 6",
+    ),
+    "parts behind the title of parts": (
+        "\\begin{table}\\subfloat[A]{x}\\caption{T}\\subfloat[B\\label{a}]{x}\\subfloat[C\\label{b}]{y}\\caption{U}\\end{table}"
+        "\\begin{table}\\caption{x}\\begin{tabular}{ll}\\shortstack{\\refstepcounter{enumi}\\label{c}y\\\\z\\label{d}}&\\makecell{\\refstepcounter{enumi}\\label{e}\\\\z\\label{f}}\\end{tabular}\\end{table}",
+        "a 2a, b 2b, c 1, d 3, e 2, f 3",
+    ),
+    "a line numbered in a part": (
+        "\\numberwithin{equation}{figure}\\begin{figure}\\subcaptionbox{A\\label{a}}{\\refstepcounter{equation}\\label{b}}\\subcaptionbox{B\\label{c}}{\\refstepcounter{equation}\\label{d}}\\caption{T}\\label{e}\\end{figure}",
+        "a 1a, b 0.1, c 1b, d 1.1, e 1",
+    ),
+    "a line numbered in a part with a width": (  # there the title is counted first
+        "\\newcounter{row}[figure]\\begin{figure}\\subcaptionbox{A\\label{a}}[4cm]{\\stepcounter{row}}\\subcaptionbox{B\\label{b}}[4cm]{\\stepcounter{row}}\\refstepcounter{row}\\label{c}\\caption{T}\\end{figure}",
+        "a 1a, b 1b, c 3",
+    ),
+    "a title without a number": (
+        "\\section{S}\\captionof*{table}{T}x\\label{a}\\begin{enumerate}\\item A \\captionof*{table}{T}\\begin{tabular}{l}x\\label{b}\\end{tabular}\\end{enumerate}",
+        "a 1, b 1",
     ),
 }  # fmt: skip
 

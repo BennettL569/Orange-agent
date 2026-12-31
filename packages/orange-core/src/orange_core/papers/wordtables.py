@@ -5,7 +5,7 @@ when a ``\multirow`` is too long, or when it does not know a rule. Each outermos
 text, worked on alone and put back (:func:`tables`): first what stands inside the cells, then rules and row
 ends, then the cells themselves (merged cells, and the text of the column specification, which pandoc
 ignores), last the parts of a ``longtable``. Which ``\\`` ends a row and which a line of its cell is settled
-before (:func:`line_ends`), while ``\centering`` still stands in the text.
+before all of that and before anything is counted (:func:`line_ends`): from there on every ``\\`` of a cell ends its row.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from orange_core.papers.texscan import read_group, skip_space
 from orange_core.papers.wordscan import (
     DIMEN,
     GLUE,
+    PRIVATE,
     Argument,
     Edit,
     Env,
@@ -40,7 +41,7 @@ from orange_core.papers.wordscan import (
 if TYPE_CHECKING:
     from orange_core.papers.wordtex import Paper
 
-__all__ = ["CELL_BOXES", "LONGTABLES", "STACKED", "TABLES", "TABLE_COMMANDS", "column_argument", "column_count", "counting_columns", "formula_cells", "line_ends", "tables"]
+__all__ = ["ALIGNED", "CELL_BOXES", "LONGTABLES", "STACKED", "TABLES", "TABLE_COMMANDS", "column_argument", "column_count", "counting_columns", "formula_cells", "line_ends", "tables"]
 
 LONGTABLES = frozenset({"longtable", "longtable*"})
 TABLES = frozenset({"tabular", "tabular*", "tabularx", "array"}) | LONGTABLES
@@ -64,7 +65,8 @@ TABLE_COMMANDS = frozenset().union(STACKED, _SPLIT_HEADS, _LAYOUT, _RULES, _COLO
 
 _FORMULA_TEXTS = ("text", "textrm", "textbf", "textit", "textsf", "texttt", "textnormal", "mbox")  # what is in them is no formula
 # after these ``\\`` ends a line of the cell, and after ``\arraybackslash`` the row again; \RaggedRight and its kin leave it as it is in a table
-_ALIGNED = "centering|raggedright|raggedleft|justifying|center|flushleft|flushright"
+ALIGNED = ("centering", "raggedright", "raggedleft", "justifying", "center", "flushleft", "flushright")
+_ALIGNED = "|".join(ALIGNED)
 _ROW_END_MEANS = re.compile(rf"\\(?:({_ALIGNED})|arraybackslash)(?![A-Za-z])")
 _CELL_TOKEN = re.compile(
     rf"\\(?:(?P<env>begin|end)|(?P<aligned>{_ALIGNED})|(?P<other>arraybackslash|multicolumn|caption)|tabularnewline)(?![A-Za-z])|\\.|[{{}}&]", re.S
@@ -99,7 +101,6 @@ _COLUMN_WORDS = frozenset(
 )
 _FONT_SWITCH = re.compile(r"\\(?:bf|bfseries|it|itshape|em|small|footnotesize|scriptsize|tiny|large|Large|LARGE|color)(?![A-Za-z])")
 _RULE = re.compile(r"\\(?:hline|toprule|midrule|bottomrule)(?![A-Za-z])")
-_LEFT_OUT = re.compile(rf"\s*(?:\\(?:{'|'.join([*_LAYOUT, *_RULES])})(?![A-Za-z])(?:\s|\[[^]]*\]|\([^)]*\)|\{{[^{{}}]*\}})*)*")  # before the first cell of a row
 _CONTINUED = re.compile(
     r"(?i)continue[ds]?|continuation|continuing|contd?|carried|next|previous|preceding|"
     r"[续接转承见未完待继上下前一页表格附0-9]*[续接转继页][续接转承见未完待继上下前一页表格附0-9]*"
@@ -137,9 +138,9 @@ class _Column:
 
     @property
     def texts(self) -> str:
-        """The column with its texts, as it is written, and with what a ``\\\\`` in its cells means."""
-        opened = "\\centering " * self.lines + self.before
-        before, after, gap = (f"{mark}{{{text}}}" if text else "" for mark, text in ((">", opened), ("<", self.after), ("@", self.gap)))
+        """The column with its texts, as it is written."""
+        between = ("!", self.gap[1:]) if self.space_after else ("@", self.gap)
+        before, after, gap = (f"{mark}{{{text}}}" if text else "" for mark, text in ((">", self.before), ("<", self.after), between))
         return before + self.kind + after + gap
 
 
@@ -224,20 +225,36 @@ def counting_columns(paper: Paper) -> None:
         spec = column_argument(text, env.name, env.body_start)
         if spec is None or not _counts(spec.text):
             continue
-        columns, body = _columns(spec.text), text[spec.end : env.body_end]
-        edits.append((spec.start, spec.end, "{" + "".join(_Column(c.kind, lines=c.lines).texts if _counts(c.texts) else c.texts for c in columns) + "}"))
-        for row in _rows(_without_line_ends(body, columns)):
+        columns = _columns(spec.text)
+        counting = [_counts(c.texts) for c in columns]
+        for c in itertools.compress(columns, counting):
+            c.after, c.gap = (c.after + c.gap, "") if _counts(c.gap) else (c.after, c.gap)
+        kept = (_Column(c.kind, gap=c.gap, space_after=c.space_after) if counts else c for c, counts in zip(columns, counting, strict=True))
+        edits.append((spec.start, spec.end, "{" + "".join(c.texts for c in kept) + "}"))
+        # the marks of a condition are no part of a cell
+        body = PRIVATE.sub(lambda mark: " " if paper.source.store.item(mark[0]).kind == "condition" else mark[0], text[spec.end : env.body_end])
+        for row in _rows(body):
             column = 0
-            for a, b, _ in row:
-                start, end = spec.end + min(_LEFT_OUT.match(body, a).end(), b), spec.end + b  # type: ignore[union-attr]
-                if len(row) == 1 and start == end:  # behind the last row
+            for a, end, _ in row:
+                start = min(_behind_rules(body, a, end), end)
+                if (len(row) == 1 and start == end) or body.startswith("\\caption", start):  # behind the last row, or a title, which is no cell
                     break
-                span = read_arguments(body, a + len("\\multicolumn"), "amm") if body.startswith("\\multicolumn", a) else None
-                if span is None and column < len(columns) and _counts((c := columns[column]).texts):
-                    edits += [(start, start, c.before), (end, end, c.after + c.gap)]
+                span = read_arguments(body, start + len("\\multicolumn"), "amm") if body.startswith("\\multicolumn", start) else None
+                if span is None and column < len(columns) and counting[column]:
+                    c = columns[column]
+                    edits += [(spec.end + start, spec.end + start, c.before), (spec.end + end, spec.end + end, c.after)]
                 count = span[0][0].text.strip() if span else "1"  # type: ignore[union-attr]
                 column += int(count) if count.isdecimal() else 1
     paper.edit(edits)
+
+
+def _behind_rules(body: str, start: int, end: int) -> int:
+    """Where the text of a cell at ``start`` begins: behind the rules and the marks of a ``longtable`` that stand before its row."""
+    for call in calls(body, _LAYOUT | _RULES | _PARTS, start, end):
+        if body[start : call.start].strip():
+            break
+        start = call.end
+    return skip_space(body, start)
 
 
 def _counts(text: str) -> bool:
@@ -257,7 +274,7 @@ def formula_cells(text: str) -> list[tuple[int, int]]:
             continue
         columns, body = _columns(spec.text), text[spec.end : env.body_end]
         opened = [_opens_math(c.before) for c in columns]
-        for row in _rows(_without_line_ends(body, columns)):
+        for row in _rows(body):
             column = 0
             for start, end, _ in row:
                 span = read_arguments(body, start + len("\\multicolumn"), "amm") if body.startswith("\\multicolumn", start) else None
@@ -273,27 +290,16 @@ def formula_cells(text: str) -> list[tuple[int, int]]:
     return out
 
 
-def line_ends(text: str) -> list[Edit]:
+def line_ends(paper: Paper) -> None:
     r"""The ``\\`` that end a line of their cell and not the row, as ``\newline``: those in a group, and those after
     ``\centering`` and its kin, in the cell or in the ``>{..}`` of its column, until the cell or the group ends. What LaTeX
     refuses is read as it was meant: before a rule the row ends, and when a row has too many cells, it ended at the last ``\\``."""
-    edits: list[Edit] = []
+    text, edits = paper.text, []
     for env in environments(text, TABLES - {"array"}):
         spec = column_argument(text, env.name, env.body_start)
         if spec is not None and (columns := _columns(spec.text)):
             edits += [(start + spec.end, end + spec.end, new) for start, end, new in _line_ends(text[spec.end : env.body_end], columns)]
-    return edits
-
-
-def _without_line_ends(body: str, columns: list[_Column]) -> str:
-    """``body`` for :func:`_rows` before :func:`line_ends` ran: a line that ends in its cell ends no row. The places stay."""
-    if not columns or not (any(c.lines for c in columns) or re.search(_ALIGNED, body)):
-        return body
-    pieces, done = [], 0
-    for start, end, _ in sorted(_line_ends(body, columns)):
-        pieces += [body[done:start], " " * (end - start)]
-        done = end
-    return "".join(pieces) + body[done:]
+    paper.edit(edits)
 
 
 def _line_ends(body: str, columns: list[_Column]) -> Iterator[Edit]:
@@ -552,11 +558,6 @@ class _Table:
             cells: list[_Cell] = []
             column = 0
             for a, b, stop in row:
-                whole = read_group(body, a)
-                if whole is not None and whole[1] == b and re.match(r"\s*\\(?:multirow|multicolumn)", whole[0]):
-                    first, last = skip_space(body, a + 1), a + 1 + len(whole[0].rstrip())
-                    edits += [(start + a, start + first, ""), (start + last, start + b, "")]  # the braces of an S column
-                    a, b = first, last
                 cell = _Cell(start + a, start + b, start + stop, column)
                 call = next(calls(body[a:b], _SPANS), None)
                 if call is not None and call.start == 0 and call.end == b - a:
@@ -603,6 +604,7 @@ class _Table:
                     first, last = skip_space(text, content.start + 1), content.end - 1
                     formula = any(_opens_math(c.before) for c in _columns(kind.text)[:1])
                 inner = list(calls(text, {"multirow": _SPANS["multirow"]}, first, last))
+                formula = formula and not _own_dollars(_edited(text, first, last, [(c.start, c.end, "") for c in inner]))
                 if inner and inner[0].args[1].text.strip().startswith("-") and _FONT_SWITCH.sub("", text[first : inner[0].start]).strip("{}~ \n"):
                     continue  # the text before it stands in this row, that of the \\multirow in the rows above: read() reports it
                 held: list[Edit] = [(c.start, c.end, in_formula(c.args[-1].text)) if formula else (c.start, c.args[-1].start, "") for c in inner]

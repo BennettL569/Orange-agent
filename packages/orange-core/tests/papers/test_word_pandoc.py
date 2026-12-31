@@ -1216,6 +1216,7 @@ def test_relation_arrow_stays_a_relation(tmp_path: Path) -> None:
         ("\\newcommand{\\plotwidth}{0.5\\linewidth}\\includegraphics[width=\\plotwidth]{figures/result.png}", 2667000),
         ("\\newcommand{\\plotwidth}{2cm}\\includegraphics[width=\\plotwidth]{figures/result.png}", 719999),
         ("\\includegraphics[width=.5in]{figures/result.png}", 457200),
+        ("\\begin{figure}\\begin{minipage}{5cm}\\includegraphics[width=.5in]{figures/result.png}\\caption{A}\\hfill\\end{minipage}\\quad~\\end{figure}", 457200),  # the space beside it is none
     ],
 )
 def test_picture_width(tmp_path: Path, body: str, width: int) -> None:
@@ -2105,6 +2106,42 @@ SHOWN = {
         "\\begin{figure}\\renewcommand{\\thefigure}{S1}\\begin{subfigure}{.4\\linewidth}\\includegraphics{figures/result.png}\\caption{A}\\label{fa}\\end{subfigure}\\end{figure}\\ref{fa}",
         ["(a) A", "S1a"],
     ),
+    "rows counted by a column of a long table": (
+        "\\newcounter{row}\\begin{longtable}{>{\\refstepcounter{row}\\therow. }ll}\\caption{Cap}\\label{t}\\\\ \\hline\\endfirsthead\\caption[]{(continued)}\\\\ \\hline\\endhead one\\label{a} & a\\\\ two\\label{b} & b\\\\\\end{longtable}\\setcounter{row}{0}\\begin{longtable}{>{\\refstepcounter{row}\\therow. }ll}\\caption*{No}\\\\ \\toprule one & a\\\\\\end{longtable}\\ref{t}, \\ref{a}, \\ref{b}",
+        ["Table 1: Cap", "1. one | a", "2. two | b", "No", "1. one | a", "1, 1, 2"],
+    ),
+    "rows counted by a column in the last foot": (
+        "\\newcounter{row}\\begin{longtable}{>{\\stepcounter{row}\\therow}ll}A & b\\\\\\endlastfoot X & c\\\\ Y & d\\\\\\end{longtable}",
+        ["2X | c", "3Y | d", "1A | b"],
+    ),
+    "a counting column joined to the next": (
+        "\\newcounter{row}\\begin{tabular}{>{\\refstepcounter{row}\\therow}l@{.}ll} &2 & a\\\\ &4 & b\\\\\\end{tabular}",
+        ["1.2 | a", "2.4 | b"],
+    ),
+    "a form set in a cell of lines": (
+        "\\newcounter{row}\\begin{tabular}{>{\\raggedright}p{4cm}l}\\renewcommand{\\therow}{\\Alph{row}}\\refstepcounter{row}\\therow\\ one \\\\ \\therow\\ again & x\\tabularnewline \\therow\\ next & y\\end{tabular}",
+        ["A one/A again | x", "1 next | y"],
+    ),
+    "rows counted in the parts of a table": (
+        "\\newcounter{row}[table]\\newcommand{\\n}{\\refstepcounter{row}\\therow}\\begin{table}\\subcaptionbox{A}{\\begin{tabular}{ll}\\n&x\\\\\\n&y\\end{tabular}}\\subcaptionbox{B}{\\begin{tabular}{ll}\\n&z\\\\\\n&w\\end{tabular}}\\caption{All}\\end{table}",
+        ["1 | x", "2 | y", "(a) A", "1 | z", "2 | w", "(b) B", "Table 1: All"],
+    ),
+    "a condition in a column format": (
+        "\\newif\\ifwide\\widetrue\\begin{tabular}{l\\ifwide l\\fi l}a & 1 & 5\\\\c & 3 & 6\\end{tabular}",
+        ["a | 1 | 5", "c | 3 | 6"],
+    ),
+    "a merged formula beside another": (
+        "\\begin{tabular}{ll}\\multicolumn{1}{>{$}c<{$}}{\\multirow{2}{*}{$\\alpha+\\beta$} $z$} & a\\\\ & b\\end{tabular}\\begin{tabular}{>{$}l<{$}l}\\multirow{2}{*}{$x+\\beta$} and $z$ & a\\\\ & b\\end{tabular}",
+        ["α+β z | a", " | b", "x+β and z | a", " | b"],
+    ),
+    "parts in boxes in a box": (
+        "\\begin{table}\\begin{minipage}{9cm}\\begin{minipage}{4cm}\\subcaption{A}\\begin{tabular}{l}x\\end{tabular}\\end{minipage}\\begin{minipage}{4cm}\\subcaption{B}\\begin{tabular}{l}y\\end{tabular}\\end{minipage}\\caption{All}\\end{minipage}\\end{table}",
+        ["(a) A", "x", "(b) B", "y", "Table 1: All"],
+    ),
+    "conditions in the form of a number": (
+        "\\newtoggle{anon}\\toggletrue{anon}\\renewcommand{\\thetable}{\\iftoggle{anon}{A}{B}\\arabic{table}}\\renewcommand{\\labelenumi}{\\iftoggle{anon}{C}{D}}\\begin{table}\\caption{T}\\label{t}\\begin{tabular}{l}x\\end{tabular}\\end{table}\\begin{enumerate}\\item One\\end{enumerate}\\ref{t}",
+        ["Table A1: T", "x", "*C One", "A1"],
+    ),
     "the end of a proof": ("\\begin{proof}[Proof of it]Easy.\\qedhere\\end{proof}", ["Proof of it. Easy.", "□"]),
 }
 
@@ -2206,6 +2243,18 @@ def test_what_goes_missing_is_named(tmp_path: Path, body: str, token: str) -> No
             "\\newif\\ifa\\newcommand{\\e}{\\fi}\\ifa Aa\\begin{center}Bb\\else Cc\\e\\end{center} Dd.", ["Cc Dd."], [("command_skipped", None, "\\end{center}")],
         ),
         (
+            "\\newtheorem{thm}{Theorem \\textcolor{red}{X}}\\begin{thm}Body\\end{thm}", ["Theorem X 1 Body"],
+            [("colour_lost", None, "\\textcolor")],
+        ),
+        (
+            "\\begin{tabular}{\\ifpdf l\\fi l}a & 1\\end{tabular}", ["a | 1"],
+            [("condition_undecided", None, "\\ifpdf")],
+        ),
+        (  # a way to hide a text
+            "\\newif\\ifa\\atrue\\newcommand{\\hide}[1]{\\ifa\\setbox0\\hbox{#1}\\else#1\\fi}\\hide{Name}Aa \\setbox1=\\vbox to 2cm{Bb}", ["Aa"],
+            [("command_skipped", None, "\\setbox0\\hbox{Name}"), ("command_skipped", None, "\\setbox1=\\vbox to 2cm{Bb}")],
+        ),
+        (
             "Aa\\footnotetext{Note without a mark.}.", ["Aa.", "Note without a mark."], [("command_skipped", None, "\\footnotetext")],
         ),
         (
@@ -2256,6 +2305,11 @@ def test_a_table_without_rows_leaves_only_its_title(tmp_path: Path) -> None:
     body = "\\begin{table}\\caption{Cap}\\begin{tabular}{l}\\toprule\\bottomrule\\end{tabular}\\end{table}\\begin{tabular}{l}\\hline\\end{tabular}\n"
     _, text, document, _ = exported(tmp_path, body)
     assert "Table 1: Cap" in text and "<w:tbl>" not in document
+
+
+def test_what_a_definition_that_cannot_be_read_leaves_does_not_stop_the_export(tmp_path: Path) -> None:
+    warnings, text, _, _ = exported(tmp_path, "\\newcommand{\\m}[1]{}\\renewcommand{\\m}[1]{\\ifx\\empty#1\\empty\\else\\fi}\\m{\\renewcommand{\\m}[1]{#1}}Words\\#.\n")
+    assert "Words#." in text and warned(warnings, "condition_undecided")
 
 
 def test_a_group_open_at_the_end_does_not_stop_the_export(tmp_path: Path) -> None:

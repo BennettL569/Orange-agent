@@ -165,7 +165,8 @@ _REFERENCES = {name: "*m" for name in _SINGLE_REF_COMMANDS} | {name: "*mm" for n
 _CAPTIONS = {"caption": "*om", "subcaption": "*om"}
 _ORANGE = {"ov": "m", "ovn": "m", "orangeraw": "m", "orangedisclosure": "", "orangedisclosuretext": ""}
 _SPACE = re.compile(r"(?:\\[ \\]|\\par(?![A-Za-z])|[ \t\u2003])*")
-_SPACE_BEFORE = re.compile(r"(?:\\[ \\]|\\par(?![A-Za-z])|\s)+$")
+_SPACE_BEFORE = re.compile(r"(?:\\[ \\]|\\par(?![A-Za-z])|[~\s])+$")
+_KEPT_BOX = re.compile(r"\\setbox\s*(?:\d+|\\[A-Za-z]+)\s*=?\s*\\[hv](?:box|top)(?![A-Za-z])[^{}\\]*")
 _LABEL_CALL = re.compile(r"\\label\s*\{[^{}]*\}")
 _RELATIVE_WIDTH = re.compile(r"(\d+(?:\.\d*)?|\.\d+)?\s*\\(linewidth|textwidth|columnwidth|hsize)")
 _FIXED_LENGTH = re.compile(r"(\d+(?:\.\d*)?|\.\d+)\s*(cm|mm|in|pt|bp|pc|em|px)?")
@@ -216,7 +217,7 @@ class Paper:
     @property
     def main(self) -> str:
         """The main file of the template, without its comments: what it loads and declares holds in the sections."""
-        return re.sub(r"(?<!\\)%.*", "", self.prepared.generated.get(MAIN_FILE, ""))
+        return _uncommented(self.prepared.generated.get(MAIN_FILE, ""))
 
     @property
     def language(self) -> str:
@@ -256,6 +257,10 @@ class Paper:
 
     def words(self, title: Argument) -> str:
         return "".join(ch for ch in _LABEL_CALL.sub("", title.text) if ch not in self.marks)
+
+
+def _uncommented(text: str) -> str:
+    return re.sub(r"(?<!\\)%.*", "", text)
 
 
 def _labels(text: str, start: int = 0, end: int | None = None) -> list[Call]:
@@ -368,13 +373,14 @@ def _words_of_numbers(paper: Paper) -> None:
     things = [*paper.marks.values(), *(label.thing for label in paper.labels.values() if label.thing)]
     done: dict[str, str] = {}
     for thing in things:
+        tag = thing.number  # of a formula that has a \tag: it still stands in the text, and has its entries there
         for part in ("number", "shown", "name", "form"):
             if "\\" not in (words := getattr(thing, part)):
                 continue
             front, end = ("$\\text{", "}$") if part == "shown" and thing.kind == "equation" else ("", "")
             if front + words not in done:
                 lines = [places.get(id(thing), (None, None))] * (words.count("\n") + 1)
-                inner = Paper(paper.prepared, Source(front + words + end, lines, paper.source.store), paper.issues)
+                inner = Paper(paper.prepared, Source(front + words + end, lines, paper.source.store), issues=[] if front and tag in paper.text else paper.issues)
                 for run in (_ensured_formulas, _layout, _boxes, _spaces, _symbols, _formula_fonts):
                     run(inner)
                 done[front + words] = inner.text[len(front) : len(inner.text) - len(end)]
@@ -434,7 +440,6 @@ def _layout(paper: Paper) -> None:
                 typed[call.start] = "\\captionsetup{" + kind + "}"  # for _captionof, which takes it away
             later = calls(text, {"caption": "*"}, call.end, group_end(text, call.end, holder.body_end if holder else len(text)))
             kinds.update((c.start, (c, kind)) for c in later if _caption_owner(envs, c.start) == owner)
-    edits += line_ends(text)
     edits += [(c.start, c.end, "\\captionof" + ("*" if c.args[0] else "") + "{" + kind + "}") for c, kind in kinds.values()]
 
     def left_out(offset: int) -> bool:
@@ -531,6 +536,11 @@ def _boxes(paper: Paper) -> None:
         content = call.args[-1]
         if "\\caption" in content.text or any(e.holds(call.start) for e in in_table):
             edits += [(call.start, content.start + 1, "\\begin{minipage}{0pt}"), (content.end - 1, call.end, "\\end{minipage}")]
+    kept = _KEPT_BOX.finditer(text) if next(commands(text, {"box", "copy", "unhbox", "unvbox", "unhcopy", "unvcopy", "usebox"}), None) is None else ()
+    for found in kept:  # kept and never used: a way to hide it
+        if (content := read_arguments(text, found.end(), "m")) is not None:
+            paper.issue(found.start(), "command_skipped", token=text[found.start() : content[1]])
+            edits.append((found.start(), content[1], ""))
     paper.edit(edits)
     for name, code in {"colorbox": "command_skipped", "fcolorbox": "command_skipped", "textcolor": "colour_lost"}.items():
         paper.once(code, name)
@@ -562,11 +572,10 @@ def _subfloat_commands(paper: Paper) -> None:
         edits.append((call.start, content.start + 1, f"\\begin{{{kind}}}{{0pt}}"))
         edits.append((content.end - 1, call.end, f"\\caption{{{caption.text if caption else ''}}}\\end{{{kind}}}"))
     boxes = environments(paper.text, SUBFLOATS | {"minipage"})
-    for env in boxes:
-        alone = env.name == "minipage" and not any(box.holds(env.start) or env.holds(box.start) for box in boxes)
-        parent = next((e for e in reversed(floats) if alone and e.holds(env.start)), None)
+    for env in {next((box for box in reversed(boxes) if box.holds(at)), None) for at, _ in commands(paper.text, {"subcaption"})} - {None}:
+        parent = next((e for e in reversed(floats) if e.holds(env.start)), None)
         given = read_arguments(paper.text, env.body_start, "ooom")
-        if parent and given and next(commands(paper.text, {"subcaption"}, env.body_start, env.body_end), None):
+        if parent and given and env.name == "minipage" and not any(box.name in SUBFLOATS and box.holds(env.start) for box in boxes):
             kind = "sub" + FLOATS[parent.name]
             edits += [(env.start, given[1], f"\\begin{{{kind}}}{{0pt}}"), (env.body_end, env.end, f"\\end{{{kind}}}")]
     paper.edit(edits)
@@ -1092,6 +1101,8 @@ def _spaces(paper: Paper) -> None:
         end = skip_space(text, end, newlines=False) if positive else end
         edits.append((call.start, end, "{}" if not positive else "\u2003" if call.name in ("quad", "qquad") else "\\ "))
     paper.edit(edits)
+    ends = [env.body_end for env in environments(paper.text, FLOATS.keys() | _FLOAT_BOXES.keys())]  # beside a picture it would halve it
+    paper.edit([(found.start(), at, "") for at in ends if (found := _SPACE_BEFORE.search(paper.text, max(0, at - 200), at))])
 
 
 def _symbols(paper: Paper) -> None:
@@ -1302,10 +1313,13 @@ def _resolved(paper: Paper, key: str, thing: Counted, part: str, depth: int) -> 
 
 
 def _bare_commands(paper: Paper) -> None:
-    """``\\ttfamily 81.3``, ``\\small [a]``, ``\\selectfont{..}``: keep what is no argument of theirs from the commands before it."""
+    """``\\ttfamily 81.3``, ``\\small [a]``, ``\\selectfont{..}``: keep what is no argument of theirs from the commands before it. And ``#``."""
     text, math = paper.text, math_mask(paper.text)
     ends = [(at + 1 + len(name), skip_space(text, at + 1 + len(name))) for at, name in commands(text, _BARE) if not math[at]]
-    paper.edit([(end, at, "\\/") for end, at in ends if text[at : at + 1] in tuple("*[{+-.0123456789") and text.count("\n", end, at) < 2])
+    edits: list[Edit] = [(end, at, "\\/") for end, at in ends if text[at : at + 1] in tuple("*[{+-.0123456789") and text.count("\n", end, at) < 2]
+    if "#" in text:  # what a definition that could not be read leaves: pandoc makes no file of it
+        edits += [(found.start(), found.end(), "\\#") for found in re.finditer(r"\\.|#", text, re.S) if found[0] == "#"]
+    paper.edit(edits)
 
 
 def _anchors(paper: Paper) -> None:
@@ -1343,7 +1357,7 @@ def _anchors(paper: Paper) -> None:
 
 
 _PASSES = (
-    _ensured_formulas, _values_and_citations, _source_kept, counting_columns, partial(numbers, handled=_HANDLED | _BARE), _shown_as_source, _pictures, _layout, _notes, _boxes, _words_of_numbers, _captionof,
+    _values_and_citations, _source_kept, line_ends, _ensured_formulas, counting_columns, partial(numbers, handled=_HANDLED | _BARE), _shown_as_source, _pictures, _layout, _notes, _boxes, _words_of_numbers, _captionof,
     _subfloat_commands, _lists, tables, _spaces, _symbols, _formula_fonts, _environments, _captions, _empty_floats, _equations, _theorems, _sections, _references, _anchors, _bare_commands,
 )  # fmt: skip
 
@@ -1379,7 +1393,8 @@ def flatten(prepared: Prepared) -> WordSource:
     _join_inputs(prepared, source, ())
     paper = Paper(prepared, source)
     known = _HANDLED.union(*(names for package, names in OF_PACKAGES.items() if re.search(r"(?<![\\A-Za-z])" + package, paper.main)))
-    main_file = read_main(paper.main, store)
+    files = dict.fromkeys([*prepared.sources, *prepared.generated], "")  # of Orange: they set no switch
+    main_file = read_main(paper.main, store, files | {name: _uncommented(text) for name, text in prepared.template_files.items()})
     paper.front = main_file.text
     source = expand(source, known, lambda token, origin, code: paper.report(origin, code, token=token), main_file)
     paper.source = normalised(source.text, None, store, origins=source.lines)  # what the macros brought
