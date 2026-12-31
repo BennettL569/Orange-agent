@@ -22,6 +22,16 @@ from orange_core.i18n import t
 from orange_core.papers.build import MAIN_FILE, BuildIssue, Prepared, render_main
 from orange_core.papers.cite import convert_citations, find_citations
 from orange_core.papers.texscan import _RANGE_REF_COMMANDS, _SINGLE_REF_COMMANDS, skip_space
+from orange_core.papers.wordlook import (
+    LABEL_MARK,
+    PICTURE_OPTIONS,
+    TABLE_MARK,
+    Place,
+    TableRules,
+    note_partial_rules,
+    picture_places,
+    table_rules,
+)
 from orange_core.papers.wordmacros import TAKES, Definition, definition_at, expand, read_main
 from orange_core.papers.wordnumbers import (
     ALGORITHMS,
@@ -183,6 +193,7 @@ class WordFigure:
     file: str
     source_file: str | None
     source_line: int | None
+    place: Place = field(default_factory=Place)
 
 
 @dataclass
@@ -192,6 +203,7 @@ class WordSource:
     figures: list[WordFigure]
     issues: list[BuildIssue]
     counts: dict[str, int]
+    rules: list[TableRules] = field(default_factory=list)  # of the tables with a mark, by its number (``flatten(…, marked=True)``)
 
 
 @dataclass
@@ -203,11 +215,13 @@ class Paper:
     front: str = ""  # what the main file does before its first section, with its macros expanded
     issues: list[BuildIssue] = field(default_factory=list)
     figures: list[WordFigure] = field(default_factory=list)
+    rules: list[TableRules] = field(default_factory=list)
     labels: dict[str, Label] = field(default_factory=dict)
     marks: dict[str, Counted] = field(default_factory=dict)  # private character -> what is counted there
     theorems: set[str] = field(default_factory=set)  # the environments
     counts: dict[str, int] = field(default_factory=lambda: {"equations": 0, "figures": 0, "tables": 0, "layout_ignored": 0})
     subfig: bool = False  # \\subfloat of that package or \\subfigure of the old one: \\subref prints (a), otherwise a
+    targets: bool = False  # whether to leave link targets for wordfinish
 
     @property
     def text(self) -> str:
@@ -383,17 +397,19 @@ def _words_of_numbers(paper: Paper) -> None:
 
 def _pictures(paper: Paper) -> None:
     edits: list[Edit] = []
+    places = picture_places(paper.text, paper.main, paper.prepared.figure_data)
     for call in calls(paper.text, {"includegraphics": "*oom"}):
         path = call.args[3].text.strip()
         n = len(paper.figures) + 1
-        paper.figures.append(WordFigure(n, path, f"fig-{n}", *paper.source.place(call.start)))
+        place = places[call.start]
+        paper.figures.append(WordFigure(n, path, f"fig-{n}", *paper.source.place(call.start), place))
         kept, ignored = [], []
         for key, value in read_options(",".join(x.text for x in call.args[1:3] if x)).items():
             written = f"{key}={value}" if value else key
             size = _picture_size(key, value) if key in ("width", "height") else value
             if key in ("width", "height", "scale", "keepaspectratio") and size is not None:
                 kept.append(f"{key}={size}" if size else key)
-            else:
+            elif key not in PICTURE_OPTIONS or key in place.unread:
                 ignored.append(written)
         if ignored:
             paper.issue(call.start, "figure_option_ignored", token=path, detail=", ".join(ignored))
@@ -614,7 +630,7 @@ def _lists(paper: Paper) -> None:
                     edits.append((item.start, item.end, ("" if kind == "description" else "• ") if label is None else label + " "))
                 elif label is not None and kind == "itemize":
                     plain = not label or label.strip("{}").replace(" ", "") in _BULLETS
-                    edits.append((item.start + 5, item.end, "{}" if plain else " {" + label + "} "))
+                    edits.append((item.start + 5, item.end, "{}" if plain else " {" + label + "}" + paper.source.store.mark("label") + " "))
         if inline:
             edits.append((env.body_end, env.end, ""))
     paper.edit(edits)
@@ -643,7 +659,7 @@ def _enumeration(paper: Paper, env: Env, items: list[Call], around: list[str], b
         if inline:
             edits.append((item.start, item.end, printed + " "))
         elif as_text:
-            edits.append((item.start + 5, item.end, " {" + printed + "} "))
+            edits.append((item.start + 5, item.end, " {" + printed + "}" + paper.source.store.mark("label") * bool(printed) + " "))
         elif number is None:  # LaTeX does not count it: a paragraph of the item before
             edits.append((item.start, item.end, "\\par {" + printed + "} " if printed else "\\par "))
         else:
@@ -1342,9 +1358,39 @@ def _anchors(paper: Paper) -> None:
     paper.edit(edits)
 
 
+def _note_rules(paper: Paper) -> None:
+    note_partial_rules(paper.source)
+
+
+def _table_notes(paper: Paper) -> None:
+    """What stands below the last table of a float is a note to it, with a style of its own."""
+    text, edits = paper.text, []
+    for env in environments(text, {"table"}):
+        last = max((e.end for e in environments(text, TABLES) if env.holds(e.start)), default=None)
+        note = text[last : env.body_end] if last is not None else ""
+        words = re.sub(r"\\hypertarget\{[^{}]*\}|\\[A-Za-z]+\*?|[{}\s\\]", "", note)
+        whole = note.count("{") == note.count("}") and len(re.findall(r"\\begin\s*\{", note)) == len(re.findall(r"\\end\s*\{", note))
+        if words and whole and "\\caption" not in note:
+            edits += [(last, last, "\\begin{orangenote}"), (env.body_end, env.body_end, "\\end{orangenote}")]
+    paper.edit(edits)
+
+
+def _finish_marks(paper: Paper) -> None:
+    """A link target behind each label of a list that is text, and in each table whose rules pandoc does not draw: ``wordfinish`` looks for them."""
+    labels = [at for at, _ in private_items(paper.source, "label")]
+    paper.edit([(at, at + 1, f"\\hypertarget{{{LABEL_MARK}{n}}}{{}}") for n, at in enumerate(labels) if paper.targets])
+    edits: list[Edit] = []
+    for at, rules, others in table_rules(paper.source):
+        edits += others
+        if rules is not None and paper.targets:
+            edits.append((at, at, f"\\hypertarget{{{TABLE_MARK}{len(paper.rules)}}}{{}}"))
+            paper.rules.append(rules)
+    paper.edit(edits)
+
+
 _PASSES = (
     _ensured_formulas, _values_and_citations, _source_kept, counting_columns, partial(numbers, handled=_HANDLED | _BARE), _shown_as_source, _pictures, _layout, _notes, _boxes, _words_of_numbers, _captionof,
-    _subfloat_commands, _lists, tables, _spaces, _symbols, _formula_fonts, _environments, _captions, _empty_floats, _equations, _theorems, _sections, _references, _anchors, _bare_commands,
+    _subfloat_commands, _lists, _note_rules, tables, _spaces, _symbols, _formula_fonts, _environments, _captions, _empty_floats, _equations, _theorems, _sections, _references, _anchors, _bare_commands, _table_notes, _finish_marks,
 )  # fmt: skip
 
 
@@ -1362,8 +1408,9 @@ def _join_inputs(prepared: Prepared, source: Source, stack: tuple[str, ...]) -> 
     source.edit(edits)
 
 
-def flatten(prepared: Prepared) -> WordSource:
-    """Flatten and rewrite the checked sources of ``prepared`` into pandoc's one LaTeX input."""
+def flatten(prepared: Prepared, *, marked: bool = False) -> WordSource:
+    """Flatten and rewrite the checked sources of ``prepared`` into pandoc's one LaTeX input. ``marked``: with the link targets
+    ``wordfinish`` looks for."""
     cited = bool(prepared.cite.bib_keys)
     main = render_main(
         WORD_TEMPLATE, paper_id=prepared.paper_id, toml=prepared.toml, template_id=prepared.template.id,
@@ -1377,7 +1424,7 @@ def flatten(prepared: Prepared) -> WordSource:
     store = Store()
     source = normalised(main, None, store)
     _join_inputs(prepared, source, ())
-    paper = Paper(prepared, source)
+    paper = Paper(prepared, source, targets=marked)
     known = _HANDLED.union(*(names for package, names in OF_PACKAGES.items() if re.search(r"(?<![\\A-Za-z])" + package, paper.main)))
     main_file = read_main(paper.main, store)
     paper.front = main_file.text
@@ -1386,4 +1433,4 @@ def flatten(prepared: Prepared) -> WordSource:
     for run in _PASSES:
         run(paper)
     out = store.restored(paper.source)
-    return WordSource(out.text, out.lines, paper.figures, paper.issues, paper.counts)
+    return WordSource(out.text, out.lines, paper.figures, paper.issues, paper.counts, paper.rules)

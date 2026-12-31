@@ -1863,17 +1863,19 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   提示：请与 PDF 对照。`\cref` 使用 Orange 自己的名称（“图 1”），不使用 `\crefname` 设置的名称；
   改过的“图”“表”题注名称不会使用，隐藏的题注标签（`labelformat=empty`）仍会显示，都在报告里提示。
 - **列表。** 常见编号（1.、(a)、i)，包括 `start` 和 `resume`）由 Word 计数。你自己的标签（RQ1、“Step 1:”、一、）
-  写在该项开头，前面有一个项目符号。
+  作为文字写在该项开头，前面不再有项目符号。
 - **表格。** 单元格里的换行（`\makecell`、`\shortstack`、`\parbox`、`minipage`、单栏嵌套表格、`\centering` 后的 `\\`）、合并单元格、表注和
   列格式里的文字都会保留；`r@{.}l` 会合成一列，显示 `3.14`。多栏嵌套表格会变成文字，并在报告里提示。`longtable` 的
   首个表头和最后一个表尾各出现一次；只写在重复表尾里的注释会列在报告里。行和单元格的颜色不会保留，每张表提示一次；
   `\textcolor` 和 `\color` 的文字颜色也不会保留，全文各提示一次。
 - **单位。** siunitx 的单位写成符号和幂的形式（W m⁻¹ K⁻¹），不受 `per-mode` 影响。siunitx 没有定义的单位会显示它的
   名称，并在报告里提示：请用 `\DeclareSIUnit` 声明。
-- **版式。** 并排的 `minipage` 在 Word 里上下排列；有多个题注的浮动体会拆成几个，`\captionof` 和
+- **图片大小。** 图片占正文宽度的比例与 PDF 相同，在 `subfigure`、`minipage`、表格和双栏论文里也是如此，且不会超出正文宽度。同一个图的各个子图
+  在 PDF 里并排的，在 Word 里也并排。`trim` 加 `clip` 会变成 Word 的裁剪，Word 文件里仍保存整张图片：不能外传的部分请先从图片文件里剪掉。
+  Orange 无法识别的长度和旋转会列在报告里。
+- **版式。** 各有题注的图即使在 PDF 里并排，在 Word 里也上下排列；有多个题注的浮动体会拆成几个，`\captionof` 和
   `\captionsetup{type=table}` 按其类型编号；`\intertext` 会把公式分成两段。
-  字号和间距以 Word 模板为准。Word 无法使用的图片尺寸（`\newlength`、计算出的长度、相对页面高度的高度）、裁剪和旋转
-  会列在报告里。
+  字号和间距以 Word 模板为准。表格居中，保留 `\midrule` 和 `\cmidrule` 的横线，不保留竖线。页面为 A4 并带页码，你自己的模板另有设置时以模板为准。
 - **行内代码**按原样保留。由 `\lstMakeShortInline` 或 `\MakeShortVerb` 启用的简写形式无法识别。
 - **请看报告。** Word 丢失或改变的内容排在最前，论文检查的警告在后；命令行只显示 15 条，并给出完整列表的文件。Word 里显示得不一样或没有显示的内容都会列出文件和行号：无法转换或没有进入文件的图、以 LaTeX 源码显示的公式或
   算法、pandoc 跳过的命令、显示为 `??` 的引用、在 Word 文件里找不到的文字。报告同时保存在 `export/word-report.json`。

@@ -196,7 +196,7 @@ def test_includegraphics_options_and_figure_record(tmp_path: Path) -> None:
     assert result.figures[0].file == "fig-1"
     assert "\\includegraphics[width=0.5\\linewidth,keepaspectratio]{fig-1.png}" in result.tex
     warning = next(i for i in result.issues if i.code == "figure_option_ignored")
-    assert warning.detail == "trim=1 2 3 4, angle=90"
+    assert warning.detail == "trim=1 2 3 4, angle=90"  # the size of this picture is not known
     assert warning.file == "papers/W0001/sections/main.tex"
     assert warning.line == 1
 

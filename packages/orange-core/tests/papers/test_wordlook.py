@@ -1,0 +1,148 @@
+from __future__ import annotations
+
+import struct
+import zlib
+
+import pytest
+from orange_core.papers.wordlook import natural_size, picture_places, read_length
+
+MAIN = "\\documentclass{article}\n"  # its text is 345 pt wide
+TWO = "\\documentclass[twocolumn]{article}\\usepackage[textwidth=490pt,columnsep=10pt]{geometry}"
+IMG = "\\includegraphics[width=\\linewidth]{a.png}"
+
+
+def png(width: int, height: int, per_metre: int = 0) -> bytes:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    density = chunk(b"pHYs", struct.pack(">IIB", per_metre, per_metre, 1)) if per_metre else b""
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)) + density + chunk(b"IDAT", b"") + chunk(b"IEND", b"")
+
+
+def places(text: str, main: str = MAIN) -> list:
+    return list(picture_places(text, main, {"a.png": png(200, 100), "wide.png": png(4000, 1000)}).values())
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("0.45\\linewidth", 90),
+        (".5 \\linewidth", 100),
+        ("\\linewidth", 200),
+        ("1in", 72.27),
+        ("72", 72.27),  # graphicx counts in bp
+        ("\\dimexpr\\linewidth-2cm\\relax", 200 - 2 * 72.27 / 2.54),
+        ("(\\linewidth - 6pt) * \\real{0.5}", 97),
+        ("\\dimexpr(\\linewidth-2\\tabcolsep)/2\\relax", 94),
+        ("-.5\\linewidth", -100),
+        ("\\unknown", None),
+        ("0.5\\linewidth\\linewidth", None),
+        ("2cm+3", None),
+        ("1/0", None),
+        ("", None),
+    ],
+)
+def test_lengths(text: str, expected: float | None) -> None:
+    known = {"linewidth": 200.0, "tabcolsep": 6.0, "em": 10.0}
+    assert read_length(text, known) == (None if expected is None else pytest.approx(expected))
+
+
+def test_deep_or_long_lengths_are_no_trouble() -> None:
+    assert read_length("(" * 5000 + "1pt" + ")" * 5000, {}) is None
+    assert read_length("+".join(["1pt"] * 5000), {}) == pytest.approx(5000)
+
+
+@pytest.mark.parametrize(
+    ("body", "widths"),
+    [
+        ("\\includegraphics[width=0.5\\textwidth]{a.png}", [0.5]),
+        ("\\includegraphics[width=69pt]{a.png}", [0.2]),
+        ("\\includegraphics{a.png}", [200 * 72.27 / 72 / 345]),  # 200 pixels at 72 dots to an inch
+        ("\\includegraphics[scale=0.5]{a.png}", [100 * 72.27 / 72 / 345]),
+        ("\\includegraphics[height=69pt]{a.png}", [0.4]),
+        ("\\includegraphics[width=\\linewidth,height=69pt,keepaspectratio]{a.png}", [0.4]),
+        ("\\includegraphics[width=2\\linewidth]{a.png}", [1]),  # as wide as the text at most
+        ("\\includegraphics{wide.png}", [1]),
+        ("\\includegraphics[max width=0.6\\linewidth]{wide.png}", [0.6]),
+        ("\\begin{minipage}{0.4\\textwidth}" + IMG + "\\includegraphics[width=0.5\\textwidth]{a.png}\\end{minipage}", [0.4, 0.2]),
+        ("\\begin{subfigure}[b]{0.4\\textwidth}\\includegraphics[width=0.5\\columnwidth]{a.png}\\end{subfigure}", [0.2]),
+        ("\\begin{minipage}{0.8\\linewidth}\\begin{subfigure}{0.5\\linewidth}" + IMG + "\\end{subfigure}" + IMG + "\\end{minipage}" + IMG, [0.4, 0.8, 1]),
+        ("\\parbox{0.4\\textwidth}{" + IMG + "\\includegraphics[width=0.5\\textwidth]{a.png}}", [0.4, 0.5]),  # only \linewidth is that of the box
+        ("\\subfloat[A]{\\includegraphics[width=0.45\\linewidth]{a.png}}", [0.45]),
+        ("\\subcaptionbox{A}[0.4\\linewidth]{" + IMG + "}", [0.4]),
+        ("\\begin{wrapfigure}{r}{0.4\\textwidth}" + IMG + "\\end{wrapfigure}", [0.4]),
+        ("\\begin{tabular}{p{0.3\\linewidth}c}" + IMG + "&\\includegraphics[width=0.2\\linewidth]{a.png}\\end{tabular}", [0.3, 0.2]),
+        ("\\begin{tabularx}{\\linewidth}{@{}XX@{}}" + IMG + "&" + IMG + "\\end{tabularx}", [0.5 - 12 / 345] * 2),
+        ("\\begin{multicols}{2}" + IMG + "\\end{multicols}", [0.5 - 5 / 345]),
+        ("\\begin{itemize}\\item " + IMG + "\\end{itemize}", [1 - 25 / 345]),
+        ("\\resizebox{0.5\\linewidth}{!}{\\includegraphics[width=10cm]{a.png}}", [0.5]),
+        ("\\resizebox{\\linewidth}{!}{\\includegraphics[width=2cm]{a.png}\\includegraphics[width=6cm]{a.png}}", [0.25, 0.75]),
+        ("\\scalebox{0.5}{" + IMG + "}", [0.5]),
+        ("\\newlength{\\w}\\setlength{\\w}{0.3\\linewidth}\\includegraphics[width=\\w]{a.png}", [0.3]),
+        ("{\\setlength{\\linewidth}{3cm}" + IMG + "}" + IMG, [72.27 * 3 / 2.54 / 345, 1]),
+        ("\\includegraphics[width=\\nobodyknows]{a.png}", [200 * 72.27 / 72 / 345]),  # that of its file
+    ],
+)
+def test_the_width_latex_prints(body: str, widths: list[float | None]) -> None:
+    assert [place.width for place in places(body)] == [None if width is None else pytest.approx(width, abs=0.01) for width in widths]
+
+
+def test_widths_in_a_paper_of_two_columns() -> None:
+    body = "\\begin{figure}" + IMG + "\\includegraphics[width=0.25\\textwidth]{a.png}\\end{figure}\\begin{figure*}" + IMG + "\\includegraphics[width=\\columnwidth]{a.png}\\end{figure*}"
+    assert [place.width for place in places(body, TWO)] == [pytest.approx(x, abs=0.01) for x in (1, 0.25 * 490 / 240, 1, 240 / 490)]
+
+
+def test_what_cannot_be_read_is_told_and_a_cut_is_noted() -> None:
+    cut, unclipped, unknown, missing = places(
+        "\\includegraphics[trim=50 0 50 25,clip,width=69pt]{a.png}\\includegraphics[trim=50 0 50 0]{a.png}"
+        "\\includegraphics[width=\\w]{a.png}\\includegraphics[trim=1 1 1 1,clip]{b.png}"
+    )
+    assert cut.crop == pytest.approx((0.25, 0.25, 0.25, 0)) and cut.width == pytest.approx(0.2) and cut.height == pytest.approx(0.15)
+    assert (cut.unread, unclipped.unread, unknown.unread, missing.unread) == ((), ("trim",), ("width",), ("trim",))
+
+
+def test_a_picture_as_high_as_a_letter_keeps_its_size() -> None:
+    (place,) = places("\\includegraphics[height=1em]{a.png}")
+    assert place.width is None and place.points == pytest.approx((20 * 72 / 72.27, 10 * 72 / 72.27))
+
+
+def rows(body: str) -> list[tuple[int, int]]:
+    return [(place.row, place.cell) for place in places(body)]
+
+
+def part(width: str, more: str = "") -> str:
+    return "\\begin{subfigure}{" + width + "}" + IMG + "\\caption{x}\\end{subfigure}" + more
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (part("0.4\\linewidth", "\\hfill\n") + part("0.4\\linewidth"), [(1, 0), (1, 1)]),
+        (part("0.4\\linewidth", "\n\n") + part("0.4\\linewidth"), [(1, 0), (2, 0)]),
+        (part("0.4\\linewidth", "\\\\") + part("0.4\\linewidth"), [(1, 0), (2, 0)]),
+        (part("0.4\\linewidth", " ") * 4, [(1, 0), (1, 1), (2, 0), (2, 1)]),  # two fill a line
+        (part("0.6\\linewidth") * 2, [(1, 0), (1, 1)]),  # nothing between them: no place to break the line
+        ("\\begin{minipage}{\\linewidth}" + part("0.4\\linewidth", " ") * 2 + "\\end{minipage}", [(1, 0), (1, 1)]),
+        (IMG + "\n\n" + IMG, [(0, 0), (0, 0)]),  # no boxes
+    ],
+)
+def test_parts_that_stand_in_one_line(body: str, expected: list[tuple[int, int]]) -> None:
+    assert rows("\\begin{figure}" + body + "\\end{figure}") == expected
+
+
+def test_text_beside_a_picture_has_a_cell() -> None:
+    (place,) = places("\\begin{figure}\\begin{minipage}{0.6\\linewidth}" + IMG + "\\end{minipage}\\hfill\\begin{minipage}{0.3\\linewidth}Words.\\end{minipage}\\end{figure}")
+    assert [(round(cell.width, 2), cell.picture) for cell in place.cells] == [(0.6, True), (0.3, False)]
+
+
+def test_parts_outside_a_float_and_in_a_box_with_a_title_of_its_own() -> None:
+    both = "\\begin{minipage}{0.48\\linewidth}" + part("0.4\\linewidth", " ") * 2 + "\\captionof{figure}{A}\\end{minipage}"
+    assert [place.cell for place in places(both + "\\hfill " + both)] == [0, 1, 0, 1]
+    assert [place.cell for place in places("Text.\n\n" + both)] == [0, 1]
+
+
+def test_the_size_of_a_file() -> None:
+    assert natural_size(png(300, 150)) == (300, 150)
+    assert natural_size(png(300, 150, per_metre=11811)) == pytest.approx((72, 36), rel=1e-3)
+    assert natural_size(b"\xff\xd8\xff\xe0\x00\x10JFIF\0\x01\x01\x01\x00\x90\x00\x90\x00\x00\xff\xc0\x00\x0b\x08\x00\x64\x00\xc8\x01\x01\x11\x00") == (100, 50)
+    assert natural_size(b"%PDF-broken") is None and natural_size(b"\x89PNG\r\n\x1a\n") is None and natural_size(b"GIF89a") is None

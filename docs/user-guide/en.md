@@ -2281,7 +2281,7 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   defines gets Orange's title and number, with a report entry: compare them with the PDF. `\cref` uses Orange's own names (“Figure 1”), not yours from `\crefname`;
   captions also say “Figure” and “Table” when you renamed them or hid the label (`labelformat=empty`), with a report entry.
 - **Lists.** Word counts the usual numbers (1., (a), i), also with `start` and `resume`). A label of your own
-  (RQ1, “Step 1:”, 一、) is written at the start of the item, behind a bullet.
+  (RQ1, “Step 1:”, 一、) is text at the start of the item, without a bullet.
 - **Tables.** Line breaks in cells (`\makecell`, `\shortstack`, `\parbox`, `minipage`, a nested one-column
   table, `\\` after `\centering`), merged cells, table notes and text in the column format are kept; `r@{.}l` becomes one column with
   `3.14`. A nested table with more columns becomes text, with a report entry. A `longtable` shows its first
@@ -2289,10 +2289,12 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   lost, with one entry per table; the colours of `\textcolor` and `\color` are lost, with one entry each for the paper.
 - **Units.** Units of siunitx are written with symbols and powers (W m⁻¹ K⁻¹), whatever `per-mode` says. A
   unit that siunitx does not define shows its name, with a report entry: declare it with `\DeclareSIUnit`.
-- **Layout.** Side-by-side `minipage`s come one below the other; a float with several captions becomes
+- **Pictures.** A picture takes the same share of the text width as in the PDF, also in a `subfigure`, a `minipage`, a table
+  or a paper of two columns, and never more than the text is wide. Parts of one figure stand side by side where they do in the PDF; `trim` with `clip` becomes
+  a crop, so the Word file still holds the whole picture: cut it before if the rest must not get out. A length Orange cannot read and a rotation are reported.
+- **Layout.** Figures with a caption of their own come one below the other, also when the PDF has them side by side; a float with several captions becomes
   several, and `\captionof` and `\captionsetup{type=table}` are followed; `\intertext` divides its formula in two. Font sizes and spacing follow the Word template.
-  A picture size Word cannot take (a `\newlength`, a computed length, a share of the page height), cropping
-  and rotation are reported.
+  Tables stand in the middle, with the rules of `\midrule` and `\cmidrule`; vertical rules are left out. The page is A4 with page numbers, unless your template says otherwise.
 - **Inline code** keeps its text as it is. Shorthands from `\lstMakeShortInline` or `\MakeShortVerb` are not
   recognized.
 - **Read the report.** What Word lost or shows differently comes first, before the warnings of the paper
