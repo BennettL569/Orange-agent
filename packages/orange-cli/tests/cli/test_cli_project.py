@@ -14,7 +14,7 @@ import pytest
 import respx
 from orange_cli import __version__, sdk
 from orange_cli.commands import project
-from orange_cli.testing import BASE_URL, FakeServer, make_workspace, run_cli, write_server_json
+from orange_cli.testing import BASE_URL, WORKSPACE_ID, FakeServer, make_workspace, run_cli, write_server_json
 from orange_core.i18n import t
 from orange_core.venues import ccf
 
@@ -616,6 +616,19 @@ def test_doctor_falls_back_to_general_server_checks(orange_home: Path, ws: Path)
     ids = {c["id"]: c["status"] for c in data["checks"]}
     assert ids["workspace_server"] == "fail" and ids["keyring"] == "ok" and data["ok"] is False
     assert "state_mirror" not in ids
+
+
+def test_doctor_reports_an_id_edited_by_hand(orange_home: Path, ws: Path) -> None:
+    """It is no UUID and so no name of a cache in Orange home; the report must still be printed."""
+    toml = ws / "orange.toml"
+    toml.write_text(toml.read_text(encoding="utf-8").replace(WORKSPACE_ID, "my-project"), encoding="utf-8")
+    assert "my-project" in toml.read_text(encoding="utf-8")
+    with FakeServer(orange_home) as server:
+        server.error("POST", "/workspaces", "config.invalid", 422, "project.workspace_id: not a UUID")
+        server.json("GET", "/doctor", {"checks": []})
+        data = json.loads(run_cli(["--json", "doctor"]).stdout)
+    assert [c["id"] for c in data["checks"] if c["status"] == "fail"] == ["schema", "workspace_server"]
+    assert "cache" in {c["id"] for c in data["checks"]}
 
 
 def test_doctor_warns_about_a_newer_event_log(server: FakeServer, ws: Path) -> None:

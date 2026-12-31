@@ -121,6 +121,21 @@ def test_damaged_files_do_not_stop_the_search_for_chats(closed_ws, content):
     assert [(c.path, c.used_by) for c in other_chats(root, wid)] == [(home, None)]
 
 
+def test_a_place_reached_by_two_ways_is_named_once(closed_ws):
+    root, wid = closed_ws
+    move_cache(root, wid, "home")
+    move_cache(root, wid, "workspace")  # the folder is noted as one that took its cache out of Orange home
+    unreadable = root / ".orange-cache" / STALE_DIR_NAME / "old" / "sessions"
+    unreadable.mkdir(parents=True)
+    (unreadable / "conversations.sqlite").write_bytes(b"cannot be read")
+    assert [c.path for c in other_chats(root, wid)] == [unreadable.parent]
+
+
+def test_an_id_edited_by_hand_has_no_other_chats(closed_ws):
+    root, _ = closed_ws
+    assert other_chats(root, "my-project") == []
+
+
 def test_adopt_records_taken_from_and_move_cache_clears_it(closed_ws, tmp_path):
     root, wid = closed_ws
     move_cache(root, wid, "home")

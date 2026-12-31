@@ -164,6 +164,22 @@ def test_a_kept_copy_keeps_its_chats_when_the_original_is_deleted(
     assert chats(copy) == ["in the copy"]
 
 
+def test_a_folder_that_uses_another_cache_does_not_open_the_chats_set_aside(
+    original: tuple[Path, str], copy: Path
+) -> None:
+    root, wid = original
+    unregister_workspace(wid)
+    assert use(copy, "in the copy")[1] == copy / ".orange-cache"
+    old = home_paths().workspace_cache(wid) / STALE_DIR_NAME / "old"
+    (old / "sessions").mkdir(parents=True)
+    with closing(sqlite3.connect(old / "sessions" / "conversations.sqlite")) as db:
+        db.execute("CREATE TABLE entries (id TEXT)")
+        db.execute("INSERT INTO entries VALUES ('set aside')")
+        db.commit()
+    (old / MARKER_NAME).write_text(json.dumps({"workspace_id": wid, "workspace_root": str(copy)}))
+    assert named(root) == [(old, str(copy), False)]
+
+
 # --- two folders used the cache -----------------------------------------------------------------------
 
 
