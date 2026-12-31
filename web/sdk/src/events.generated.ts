@@ -1276,7 +1276,7 @@ export interface PointArchivedData {
   conclusion?: CardConclusion | null;
   /** ``archive`` or ``age_out``. */
   action: string;
-  /** Status before archiving. */
+  /** Status before archiving; ``archived``: the user changed the reason or the block of an archived point. */
   from: PointStatus;
   /** Record the point as a negative lesson (older logs omitted it; the reducer defaults to False). */
   negative_memory?: boolean;

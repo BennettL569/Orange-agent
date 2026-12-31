@@ -25,6 +25,9 @@ import heapq
 import json
 import logging
 import math
+import re
+import unicodedata
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -150,6 +153,7 @@ __all__ = [
     "METERED_SEARCHES",
     "NON_PERSPECTIVE_EXPLORERS",
     "PROGRESS_PHASES",
+    "SAME_WORDS_THRESHOLD",
     "VERIFY_QUERIES",
     "VERIFY_WORKS",
     "LlmSpec",
@@ -169,6 +173,7 @@ __all__ = [
     "point_budget_exhausted",
     "report_stopped_job",
     "rescore_pipeline",
+    "same_words",
     "sanitize_screen",
     "scan_pipeline",
     "scrub_keys",
@@ -178,6 +183,7 @@ __all__ = [
     "verify_pipeline",
     "verify_queries",
     "watch_candidates",
+    "word_pieces",
     "work_summary",
     "works_text",
 ]
@@ -237,6 +243,9 @@ ACTIVITY_KEYS: tuple[str, ...] = (
 )
 #: rapidfuzz ``token_set_ratio`` on title + hypothesis at or above this ⇒ duplicate (EXPLORE-PIPELINE §2.4).
 DEDUPE_THRESHOLD = 85.0
+#: :func:`same_words` of title + hypothesis at or above this ⇒ the same idea, lightly reworded. Only for
+#: ideas the user archived (EXPLORE-PIPELINE §2.4): there a card dropped by mistake costs little.
+SAME_WORDS_THRESHOLD = 45.0
 MAX_ROUNDS_CAP = 50
 LLM_ATTEMPTS = 2
 LONG_CALLS = frozenset({"judge.reasoning_review", "judge.defect_check"})
@@ -263,6 +272,8 @@ MAX_VERIFY_FAILURES = 3
 #: How often the scope question is asked when the answers name no sub-direction.
 MAX_SCOPE_ASKS = 3
 KNOWN_POINTS_IN_CONTEXT = 40
+#: Ideas the user archived for good that an explorer prompt lists (the newest), on top of the others.
+BLOCKED_IDEAS_IN_CONTEXT = 100
 FINDINGS_IN_CONTEXT = 20
 _DIMS = ("N", "S", "F", "V", "C")
 
@@ -299,6 +310,24 @@ def _dedupe_text(title: str, hypothesis: str) -> str:
     return f"{title} {hypothesis}".casefold()
 
 
+def word_pieces(text: str) -> Counter[str]:
+    """The words of ``text``; of Chinese text, which has no spaces, the pairs of neighbouring characters."""
+    out: Counter[str] = Counter()
+    normal = unicodedata.normalize("NFKC", text).casefold()
+    for run in re.findall(r"[\u3400-\u9fff]+|[^\W_\u3400-\u9fff]+", normal):
+        if "\u3400" <= run[0] <= "\u9fff" and len(run) > 1:
+            out.update(run[i : i + 2] for i in range(len(run) - 1))
+        else:
+            out[run] += 1
+    return out
+
+
+def same_words(a: Counter[str], b: Counter[str]) -> float:
+    """0-100: how much of two texts' :func:`word_pieces` is common (Dice)."""
+    total = a.total() + b.total()
+    return 200 * (a & b).total() / total if total else 0.0
+
+
 def dedupe_cards(
     cards: Sequence[dict[str, Any]],
     existing: Sequence[dict[str, Any]],
@@ -307,27 +336,34 @@ def dedupe_cards(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Drop cards whose ``title + hypothesis`` is a near duplicate (rapidfuzz ``token_set_ratio`` ≥
     ``threshold``) of an existing point / negative-memory item (``{id, title, hypothesis}``) or of an
-    earlier card of the same round. Returns ``(kept, dropped)``; dropped entries are
-    ``{"card", "duplicate_of", "similarity"}`` where ``duplicate_of`` is a point id or ``round:<n>``."""
-    pool = [
-        (str(e.get("id")), _dedupe_text(str(e.get("title", "")), str(e.get("hypothesis", ""))))
-        for e in existing
-    ]
+    earlier card of the same round. An item the user archived (``by_user``) also catches a card that says
+    the same in slightly other words, in Chinese too (:func:`same_words` ≥ ``SAME_WORDS_THRESHOLD``).
+    Returns ``(kept, dropped)``; dropped entries are ``{"card", "duplicate_of", "similarity"}`` where
+    ``duplicate_of`` is a point id or ``round:<n>``."""
+    pool: list[tuple[str, str, Counter[str] | None]] = []
+    for e in existing:
+        text = _dedupe_text(str(e.get("title", "")), str(e.get("hypothesis", "")))
+        pool.append((str(e.get("id")), text, word_pieces(text) if e.get("by_user") else None))
     kept: list[dict[str, Any]] = []
     dropped: list[dict[str, Any]] = []
     for index, entry in enumerate(cards):
         card = entry["card"]
         text = _dedupe_text(card.get("title", ""), card.get("hypothesis", ""))
+        pieces = word_pieces(text)
         best: tuple[float, str] | None = None
-        for ref, other in pool:
+        for ref, other, blocked in pool:
             score = fuzz.token_set_ratio(text, other)
-            if score >= threshold and (best is None or score > best[0]):
+            duplicate = score >= threshold
+            if not duplicate and blocked is not None:
+                score = same_words(pieces, blocked)
+                duplicate = score >= SAME_WORDS_THRESHOLD
+            if duplicate and (best is None or score > best[0]):
                 best = (score, ref)
         if best is not None:
             dropped.append({**entry, "duplicate_of": best[1], "similarity": round(best[0], 1)})
             continue
         kept.append(entry)
-        pool.append((f"round:{index}", text))
+        pool.append((f"round:{index}", text, None))
     return kept, dropped
 
 
@@ -1289,7 +1325,14 @@ def _round_context(s: ExploreServices) -> dict[str, Any]:
         if p.status is not PointStatus.ARCHIVED
     ]
     negative = [
-        {"id": n.id, "title": n.title, "hypothesis": n.hypothesis, "reason": n.reason}
+        {
+            "id": n.id,
+            "title": n.title,
+            "hypothesis": n.hypothesis,
+            "reason": None if n.reason_typed else n.reason,  # typed words stay out of the prompt
+            "by_user": n.by_user,
+            "at_seq": n.at_seq,
+        }
         for n in s.points.negative_memory(include_rejected=True)
     ]
     findings = [f.text for f in s.workspace.state.memory.latest(FINDINGS_IN_CONTEXT)]
@@ -1301,6 +1344,25 @@ def _round_context(s: ExploreServices) -> dict[str, Any]:
         "negative": negative,
         "findings": findings,
     }
+
+
+def _negative_lines(negative: Sequence[Mapping[str, Any]]) -> str:
+    """The ``negative_memory`` block of the explorer prompts: first the ideas the user archived, newest
+    first, so that newer failures never push them out; then the last ``KNOWN_POINTS_IN_CONTEXT`` others.
+    A context recorded without ``by_user`` has only others."""
+    blocked = sorted((n for n in negative if n.get("by_user")), key=lambda n: n["at_seq"], reverse=True)
+    others = [n for n in negative if not n.get("by_user")]
+
+    def why(n: Mapping[str, Any]) -> str:
+        return n["reason"] or ("the researcher does not want this idea" if n.get("by_user") else "unknown")
+
+    return (
+        "\n".join(
+            f"- {n['title']} | {n['hypothesis']} | reason: {why(n)}"
+            for n in [*blocked[:BLOCKED_IDEAS_IN_CONTEXT], *others[-KNOWN_POINTS_IN_CONTEXT:]]
+        )
+        or "none"
+    )
 
 
 async def _round_context_and_knowledge(
@@ -2417,6 +2479,8 @@ def _cancel_dequeue_source(
                 left_after = True
                 archived_while_queued = False
         elif event.type == "point.archived":
+            if event.data.get("from") == PointStatus.ARCHIVED.value:
+                continue  # a new reason or a block for a point that is archived already
             archived_while_queued = last_queue is not None and not left_after
             left_after = True
         elif event.type == "point.restored":
@@ -4279,7 +4343,6 @@ async def _explore_generate(
     )
     knowledge = str(context.get("knowledge") or "none")
     known = context["known"][-KNOWN_POINTS_IN_CONTEXT:]
-    negative = context["negative"][-KNOWN_POINTS_IN_CONTEXT:]
     common = {
         "direction": context["direction"],
         "clarifications": context["clarifications"],
@@ -4288,10 +4351,7 @@ async def _explore_generate(
         )
         or "none",
         "known_points": "\n".join(f"- {p['id']}: {p['title']} | {p['hypothesis']}" for p in known) or "none",
-        "negative_memory": "\n".join(
-            f"- {n['title']} | {n['hypothesis']} | reason: {n['reason'] or 'unknown'}" for n in negative
-        )
-        or "none",
+        "negative_memory": _negative_lines(context["negative"]),
         "findings": "\n".join(f"- {f}" for f in context["findings"]) or "none",
         "knowledge": knowledge,
         "max_cards": str(st["cards_per_explorer"]),

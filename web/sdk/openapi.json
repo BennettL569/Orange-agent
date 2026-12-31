@@ -14718,6 +14718,7 @@
           "negative_memory": {
             "type": "boolean",
             "title": "Negative Memory",
+            "description": "archive: never suggest this research point again",
             "default": false
           },
           "stage": {

@@ -637,6 +637,46 @@ def test_archive_restore_purge(manual: PointService, workspace: Workspace) -> No
         manual.get(p.id)
 
 
+def test_archive_again_amends(manual: PointService, workspace: Workspace) -> None:
+    """The user can add a reason or a block to an archived point without restoring it."""
+    p = manual.add_user_point("idea")
+    manual.archive(p.id, actor=Actor.user("cli"))
+    with pytest.raises(InvalidTransition):
+        manual.archive(p.id)
+    with pytest.raises(InvalidTransition):
+        manual.archive(p.id, "   ")
+
+    named = manual.archive(p.id, " only a benchmark table ", actor=Actor.user("web"))
+    assert named.archive_reason == "only a benchmark table" and not named.negative_memory
+    blocked = manual.archive(p.id, negative_memory=True)
+    assert blocked.archive_reason == "only a benchmark table" and blocked.negative_memory
+    assert blocked.conclusion is not None and blocked.conclusion.next_step_key == "points.next_step.none"
+    again = manual.archive(p.id, "too small a step")  # a new reason does not lift the block
+    assert again.archive_reason == "too small a step" and again.negative_memory
+    assert again.status is PointStatus.ARCHIVED and again.archived_from is PointStatus.UNVERIFIED
+    assert [(h.from_, h.reason) for h in again.history[-2:]] == [
+        (PointStatus.ARCHIVED, "only a benchmark table"),
+        (PointStatus.ARCHIVED, "too small a step"),
+    ]
+    last = events_of(workspace, "point.archived")[-1]
+    assert (last.data["from"], last.data["action"]) == ("archived", "archive")
+
+    seq = workspace.events.last_seq
+    assert manual.archive(p.id, "too small a step", negative_memory=True).revision == again.revision
+    assert manual.archive(p.id, "too small a step").revision == again.revision
+    assert workspace.events.last_seq == seq  # nothing new to say, nothing written
+    with pytest.raises(ConflictError):
+        manual.archive(p.id, "other", expected_revision=again.revision - 1)
+    for actor in (Actor.agent("explorer"), Actor.system("points")):
+        with pytest.raises(InvalidTransition):
+            manual.archive(p.id, "other", negative_memory=True, actor=actor)
+
+    restored = manual.restore(p.id)
+    assert restored.status is PointStatus.UNVERIFIED
+    assert restored.archive_reason is None and not restored.negative_memory
+    assert manual.negative_memory() == []
+
+
 def test_age_candidates(manual: PointService, workspace: Workspace) -> None:
     assert workspace.config.explore.candidate_max_unselected_rounds == 3
     a, b, c, d = (candidate(manual, t) for t in "abcd")
@@ -823,6 +863,36 @@ def test_negative_memory(manual: PointService) -> None:
     with_rejected = manual.negative_memory(include_rejected=True)
     assert [i.id for i in with_rejected] == [a.id, c.id]
     assert with_rejected[1].reason == "evidence_refuted" and with_rejected[1].status is PointStatus.REJECTED
+
+
+def test_negative_memory_says_what_the_user_archived(manual: PointService) -> None:
+    mine = candidate(manual, "mine")
+    aged = candidate(manual, "aged")
+    failed = candidate(manual, "failed")
+    manual.archive(aged.id, "novelty_low", negative_memory=True, actor=Actor.agent("explorer"))
+    manual.archive(mine.id, "my own words", negative_memory=True)
+    to_verifying(manual, failed.id)
+    manual.finish_verification(failed.id, "rejected", evidence_type="experiment", scores={"E": measured(0)})
+
+    def view() -> dict[str, tuple[bool, str | None, bool]]:
+        items = manual.negative_memory(include_rejected=True)
+        return {i.title: (i.by_user, i.reason, i.reason_typed) for i in items}
+
+    assert view() == {
+        "mine": (True, "my own words", True),
+        "aged": (False, "novelty_low", False),
+        "failed": (False, "evidence_refuted", False),
+    }
+    seqs = {i.title: i.at_seq for i in manual.negative_memory(include_rejected=True)}
+    assert seqs["mine"] > seqs["aged"] > 0 == seqs["failed"]
+    # archived by the user: a rejected point keeps the code of its failure, the typed words are set apart
+    manual.archive(failed.id, "I agree")
+    manual.archive(aged.id, "not for me")
+    assert view() == {
+        "mine": (True, "my own words", True),
+        "aged": (True, "not for me", True),
+        "failed": (True, "evidence_refuted", False),
+    }
 
 
 def test_get_returns_copies(manual: PointService) -> None:

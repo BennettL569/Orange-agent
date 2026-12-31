@@ -4316,6 +4316,7 @@ export interface components {
             primary_venue?: string | null;
             /**
              * Negative Memory
+             * @description archive: never suggest this research point again
              * @default false
              */
             negative_memory?: boolean;

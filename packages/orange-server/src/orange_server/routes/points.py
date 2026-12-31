@@ -27,7 +27,10 @@
 * ``POST …/points/{pid}/{verify|select|archive|restore|pin|unpin|pause|resume}``
   ``{revision?, reason?, direction_confirmed?, primary_venue?, negative_memory?, revise?}``. A stale
   ``revision`` is 409 ``conflict``; refusals are 409 ``point.invalid_transition`` with
-  ``details.reason``. ``verify`` is ``enqueue`` (candidate) / ``request_verify`` (unverified) /
+  ``details.reason``. ``archive`` with ``negative_memory: true`` keeps explorations from suggesting the
+  idea again (always so for a rejected / below_bar point); on an archived point ``reason`` and / or
+  ``negative_memory: true`` change its reason and its block without a restore (neither → 409).
+  ``verify`` is ``enqueue`` (candidate) / ``request_verify`` (unverified) /
   ``retry`` (inconclusive) / ``recheck`` (verified, below_bar, rejected - requires ``stale``,
   ``earlier_review_rule``, ``check_outdated``, ``revision_pending`` or an eligible ``revise`` request, else
   ``details.reason = not_stale``); a point already queued or verifying is returned
@@ -183,7 +186,7 @@ class PointActionRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=2_000)
     direction_confirmed: bool = False
     primary_venue: str | None = Field(default=None, max_length=200)
-    negative_memory: bool = False
+    negative_memory: bool = Field(default=False, description="archive: never suggest this research point again")
     stage: Stage | None = Field(default=None, description="advance_stage: the stage to move to")
     confirm: bool = Field(default=False, description="purge: must be true (deleting cannot be undone)")
     revise: bool = Field(

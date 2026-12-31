@@ -915,9 +915,9 @@ orange explore start --hours 2 --budget 30 --max-rounds 10 --depth quick --follo
 
 Each round goes like this:
 
-1. Read the context: direction, existing points, negative memory, lessons learned.
+1. Read the context: direction, existing points, ideas that must not come back (section 8), lessons learned.
 2. Three explorers write idea cards in parallel: literature gaps, method transfer, new data or benchmarks.
-3. Deduplicate the cards.
+3. Drop cards that repeat an existing point, an idea that must not come back, or each other.
 4. Screen each card: a literature search and a novelty check.
 5. The judge panel scores N/S/F/V/C.
 6. A UCB rule picks the top k for verification.
@@ -1031,6 +1031,7 @@ orange point pin P0007                     # pinned points are verified first
 orange point select P0007 --venue tier/ccf-b-ai-ml-conf --yes   # choose a point; confirms direction and primary target
 orange point assess P0007 --venue jcp     # fine assessment by the whole judge panel (section 5)
 orange point archive P0009 --reason "duplicates another project of the group"
+orange point archive P0009 --never-again   # and Orange does not suggest this idea again
 orange point restore P0009
 ```
 
@@ -1094,8 +1095,28 @@ orange point restore P0009
   checked, the new text stays and is marked “Card changed, not checked again yet”. You cannot select such a
   point until you verify it again. Resuming a verification job skips points it already finished,
   even if their verdict was inconclusive.
-- Agent points that fail a gate are archived as negative memory with the reason, so they are never
-  proposed again.
+- Agent points that fail a gate are archived with the reason. Explorations are told not to propose them
+  again.
+- **Archiving a point: why, and may it come back?** **Archive** on the web page asks for one sentence, which you
+  can leave out, and has two buttons. The dialog for several ticked points is the same.
+  - **Archive** puts the point away. A later exploration may suggest the idea again.
+  - **Archive, never suggest again** (`--never-again`) also keeps the idea from coming back. The next
+    explorations are told that you do not want it (the prompt lists the 100 newest such ideas, on top of the
+    failed ones), and Orange drops new cards that say the same in slightly other words, in Chinese too. **The
+    same idea in completely different words is not recognised and can still come up.** The other way round, a
+    new idea that shares most of its words with the archived one can be dropped by mistake. We checked this on
+    ideas written for the test, not on cards of real projects yet.
+
+  A rejected or below-the-bar point is not suggested again anyway, so its dialog has only **Archive**.
+
+  You can change your mind without restoring the point. The page of an archived point shows the reason, with
+  **Edit**, and **Never suggest again** when the idea may still come back. In the terminal, run the same
+  command again: `orange point archive P0009 --reason "…"` replaces the reason, `--never-again` adds the
+  block. Only `orange point restore P0009` lifts the block; it also clears the reason.
+
+  The sentence is for you. It is kept in the project and shown on the point page and in the report of an
+  exploration. An exploration does not send it to a model; the chat model can read it when you talk about
+  the point.
 
 **Editing `point.md`.** The files `point.md`, `evidence.md`, `critique.md` and `venue-fit.md` in
 `points/P0007-<slug>/` (just `points/P0013/` for titles in Chinese or other non-Latin scripts) are
@@ -1140,7 +1161,8 @@ The stages are planning, experimenting, analyzing, writing and reviewing. The bo
 on each card in progress, and the point page has the same buttons (**Mark completed** asks first, as
 the CLI does: a completed point can be archived but never returns to a work stage). `purge` deletes an archived point
 for good: its folder and its row disappear, but the event log keeps its history. It cannot be
-undone, so it always asks (`--yes` skips the question).
+undone, so it always asks (`--yes` skips the question). Orange may then suggest the idea again, also when you had
+archived it with **never suggest again**; to keep it away, leave the point in the archive.
 
 **Items to fix.** Find the current item ids with `orange point show P0007`. Tick items on the web card or run
 

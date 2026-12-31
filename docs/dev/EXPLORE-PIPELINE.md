@@ -67,14 +67,25 @@ Each round `r`:
    direction-level question; paused = budget exhausted or user pause).
 2. **Context** (step): direction + clarifications + selected sub-directions, existing point titles &
    hypotheses, negative memory (archived negative points with reasons), findings memory (lessons
-   from previous rounds, max ~20 bullet lines).
+   from previous rounds, max ~20 bullet lines). A negative-memory entry says whether the user archived it
+   (`by_user`, `at_seq`: the last archive action). The prompt lists the newest 100 of those first, then the
+   last 40 others, so newer failures never push out an idea the user does not want. The reason of an entry
+   is a code; what the user typed is not recorded here and enters no prompt (`_negative_lines` puts a fixed
+   text in its place).
 3. **Layer 1 — explorers** (parallel steps, `asyncio.gather` over `ctx.step`): perspectives
    `gap` (literature gaps), `transfer` (method transfer), `data` (new data / benchmark). Each runs
    with a clean context and returns `<= cards_per_explorer` `ExplorerCard`s (≤ ~2k tokens):
    `title, problem, hypothesis (falsifiable), motivation, method, datasets, claimed_delta,
    validation_idea, search_queries (2–4), risks`.
 4. **Dedupe** (pure code): against existing points, negative memory and the round itself
-   (rapidfuzz `token_set_ratio` on title + hypothesis ≥ 85 ⇒ drop with `duplicate_of`).
+   (rapidfuzz `token_set_ratio` on title + hypothesis ≥ 85 ⇒ drop with `duplicate_of`). Against an entry
+   with `by_user` a card is also dropped when `same_words` ≥ 45: the Dice coefficient of the two texts'
+   words, for Chinese text of its pairs of neighbouring characters (`token_set_ratio` splits at spaces, so a
+   Chinese sentence is one word to it and a small rewording passes). On the hand-written ideas of
+   `tests/explore/reworded_ideas.py` light rewordings lie at 52-73, other ideas of the same direction at most
+   at 31, and the same idea in completely different words at 8-36: that one is not recognised. Real cards
+   have not been measured. The stricter rule is for `by_user` alone, because everywhere else a card dropped
+   by mistake is an idea lost.
 5. **Cheap novelty screen** per card: step = literature lookup with the card's queries
    (`pipelines.novelty_lookup`: an any-term query of the strongest of those keywords, the queries,
    OpenAlex citation-graph neighbours of the first hits by id, local BM25 ordering against the whole

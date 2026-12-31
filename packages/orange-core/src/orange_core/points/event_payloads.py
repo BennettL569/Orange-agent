@@ -188,7 +188,7 @@ class PointArchivedData(_PointEventData):
     action: str
     """``archive`` or ``age_out``."""
     from_: PointStatus = Field(alias="from")
-    """Status before archiving."""
+    """Status before archiving; ``archived``: the user changed the reason or the block of an archived point."""
     negative_memory: bool = False
     """Record the point as a negative lesson (older logs omitted it; the reducer defaults to False)."""
     reason: str | None = None

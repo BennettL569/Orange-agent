@@ -1125,6 +1125,7 @@ async def test_archive_restore_round_trip_still_releases_point_and_protects_purg
     assert s.points.get(p_job).status is PointStatus.QUEUED
 
     s.points.archive(p_user_stale, "oops", actor=Actor.user())
+    s.points.archive(p_user_stale, "a better reason", actor=Actor.user())  # changing the reason is no exit
     s.points.restore(p_user_stale, actor=Actor.user())
     assert s.points.get(p_user_stale).status is PointStatus.QUEUED
 

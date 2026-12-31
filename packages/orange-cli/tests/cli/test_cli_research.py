@@ -854,6 +854,27 @@ def test_point_actions(
     )
 
 
+@pytest.mark.parametrize("lang", LOCALES)
+def test_point_archive_never_again(server: FakeServer, lang: str) -> None:
+    server.json("GET", server.wpath("/points/P0007"), POINT)
+    after = {**POINT, "status": "archived", "negative_memory": True, "revision": 5}
+    route = server.json("POST", server.wpath("/points/P0007/archive"), after)
+    blocked = t("cli.point.archive_blocked_done", lang, id="P0007")
+    result = run_cli(["point", "archive", "P0007", "--reason", "only a table", "--never-again", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(route) == {"revision": 4, "reason": "only a table", "negative_memory": True}
+    assert blocked in " ".join(result.output.split())
+    # the message follows the answer: a rejected point stays away without the option too
+    result = run_cli(["point", "archive", "P0007", "--lang", lang])
+    assert body(route) == {"revision": 4}
+    assert blocked in " ".join(result.output.split())
+    # ... and an ordinary archive promises nothing
+    server.json("POST", server.wpath("/points/P0007/archive"), {**after, "negative_memory": False})
+    result = run_cli(["point", "archive", "P0007", "--lang", lang])
+    assert t("cli.point.archive_done", lang, id="P0007") in result.output
+    assert blocked not in " ".join(result.output.split())
+
+
 def test_point_action_refused(server: FakeServer) -> None:
     server.json("GET", server.wpath("/points/P0007"), POINT)
     server.error(

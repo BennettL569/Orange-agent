@@ -51,6 +51,17 @@ describe('read-only workspace: write controls disabled, reads kept', () => {
     expect(archive.getAttribute('title')).toBe(HINT);
   });
 
+  it('disables the reason and the block of an archived point', async () => {
+    const backend = createMockBackend({ readOnly: 'schema' });
+    renderApp(wsPath('/points/P0008'), { backend });
+    const note = await screen.findByTestId('archived-note');
+    await screen.findByTestId('read-only-banner');
+    for (const button of within(note).getAllByRole('button') as HTMLButtonElement[]) {
+      expect(button.disabled).toBe(true);
+      expect(button.getAttribute('title')).toBe(HINT);
+    }
+  });
+
   it('keeps filters, sorting and the view toggle enabled', async () => {
     const backend = createMockBackend({ readOnly: 'schema' });
     const { user } = renderApp(wsPath('/points'), { backend });

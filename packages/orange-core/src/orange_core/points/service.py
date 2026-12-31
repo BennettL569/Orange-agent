@@ -58,6 +58,7 @@ from orange_core.points.model import (
     check_outdated,
     earlier_review_rule,
     edit_undone,
+    last_archiving,
     open_fixes,
     revision_pending,
     revision_unchecked,
@@ -351,6 +352,12 @@ class NegativeMemoryItem(BaseModel):
     origin: Origin
     status: PointStatus
     """``archived`` (negative memory) or ``rejected`` (``include_rejected=True``)."""
+    by_user: bool = False
+    """The user archived it (the last archive action was the user's): "never suggest again"."""
+    reason_typed: bool = False
+    """``reason`` holds the user's own words, not a code."""
+    at_seq: int = 0
+    """``seq`` of the event that archived it (0: not archived)."""
 
 
 class EvidencePreview(BaseModel):
@@ -620,7 +627,7 @@ class PointService:
         archived point flagged as negative memory or archived from ``rejected`` / ``below_bar``
         (plan §5.5: every failed attempt is remembered); with ``include_rejected`` also points
         currently ``rejected``. ``reason`` is the failure reason code when known, else the archive
-        reason."""
+        reason (``reason_typed``: in the user's own words)."""
         items: builtins.list[NegativeMemoryItem] = []
         failed = (PointStatus.REJECTED, PointStatus.BELOW_BAR)
         for pid in sorted(self._state.points):
@@ -630,9 +637,11 @@ class PointService:
             rejected = include_rejected and point.status is PointStatus.REJECTED
             if not (negative or rejected):
                 continue
-            reason = point.archive_reason
+            archiving = last_archiving(point)
+            by_user = archiving is not None and archiving.actor.kind == "user"
+            reason, typed = point.archive_reason, by_user and bool(point.archive_reason)
             if (rejected or point.archived_from is PointStatus.REJECTED) and point.conclusion is not None:
-                reason = point.conclusion.reason_key.rsplit(".", 1)[-1]
+                reason, typed = point.conclusion.reason_key.rsplit(".", 1)[-1], False
             items.append(
                 NegativeMemoryItem(
                     id=point.id,
@@ -641,6 +650,9 @@ class PointService:
                     reason=reason,
                     origin=point.origin,
                     status=point.status,
+                    by_user=by_user,
+                    reason_typed=typed,
+                    at_seq=(archiving.seq or 0) if archiving is not None else 0,
                 )
             )
         return items
@@ -1234,7 +1246,12 @@ class PointService:
         idem: str | None = None,
     ) -> ResearchPoint:
         """Soft-delete (any status except archived). ``negative_memory`` keeps it for de-duplication;
-        a ``rejected`` / ``below_bar`` point always becomes negative memory (plan §5.5)."""
+        a ``rejected`` / ``below_bar`` point always becomes negative memory (plan §5.5).
+
+        Called by the user on an **archived** point with a ``reason`` or ``negative_memory=True`` it
+        changes these two: a second ``point.archived`` (``from`` = ``archived``) with the new reason, else
+        the old one; a block is only ever added (a restore lifts it). Same values: no event. With
+        neither, the point is already archived (:class:`InvalidTransition`)."""
         return self._archive(
             pid, reason, negative_memory, expected_revision, actor or Actor.user(), idem, Action.ARCHIVE
         )
@@ -1254,12 +1271,25 @@ class PointService:
                 return self.get(pid)
             point = self._require(pid)
             self._check_revision(point, expected_revision)
-            plan_transition(point.status, action, origin=point.origin)
-            failed = point.status in (PointStatus.REJECTED, PointStatus.BELOW_BAR)
+            reason = (reason or "").strip() or None
+            amend = (
+                action is Action.ARCHIVE
+                and point.is_archived
+                and actor.kind == "user"
+                and (reason is not None or negative_memory)
+            )
+            if not amend:
+                plan_transition(point.status, action, origin=point.origin)
+            tried = point.archived_from if amend else point.status
+            negative = bool(negative_memory) or tried in (PointStatus.REJECTED, PointStatus.BELOW_BAR)
+            if amend:
+                reason, negative = reason or point.archive_reason, negative or point.negative_memory
+                if (reason, negative) == (point.archive_reason, point.negative_memory):
+                    return self.get(pid)
             data: dict[str, Any] = {
                 "action": action.value,
                 "from": point.status.value,
-                "negative_memory": bool(negative_memory) or failed,
+                "negative_memory": negative,
             }
             if reason:
                 data["reason"] = reason

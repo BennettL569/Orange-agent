@@ -13,7 +13,8 @@ Event types owned here (``subject`` is always the point id ``P0007``)::
     point.flagged          {"flag": "paused"|"failed"|"stale", "value": bool (strict), "reason"?}
     point.pinned / point.unpinned  {}
     point.archived         {"action": "archive"|"age_out", "from", "reason"?, "negative_memory": bool,
-                            "rounds_unselected"?}
+                            "rounds_unselected"?}                (from "archived": the user changed the reason
+                            or the block of an archived point; "archived_from" stays)
     point.restored         {"from": "archived", "to": <status>, "reason"?}
     point.purged           {}                                       (removes the point)
     point.concluded        {"conclusion": CardConclusion | null}

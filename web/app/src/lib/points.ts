@@ -85,6 +85,11 @@ export function allowedActions(p: ActionInput): PointAction[] {
   return out;
 }
 
+/** Points that failed a check: once archived they are not suggested again anyway (core `PointService.archive`). */
+export function failedCheck(status: PointStatus | null | undefined): boolean {
+  return status === 'rejected' || status === 'below_bar';
+}
+
 /** Work stages in order (core `Stage`); going back to an earlier one needs a reason. */
 export const WORK_STAGES = ['planning', 'experimenting', 'analyzing', 'writing', 'reviewing'] as const satisfies readonly PointStage[];
 

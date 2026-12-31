@@ -128,6 +128,24 @@ def test_purge_needs_confirmation_and_an_archived_point(api: Any, manual: str, o
     assert any(e.type == "point.purged" and e.subject == gone["id"] for e in ow.workspace.events.iter_events(0))
 
 
+# --- the reason and the block of an archived point ---------------------------------------------------------
+
+
+def test_archive_changes_an_archived_point(api: Any, manual: str, err: Any) -> None:
+    point = api.post(f"/api/workspaces/{manual}/points", {"idea": "Another benchmark table"}).json()
+    archived = _act(api, manual, point, "archive").json()
+    assert (archived["archive_reason"], archived["negative_memory"]) == (None, False)
+    err(_act(api, manual, archived, "archive"), 409, "point.invalid_transition")
+    named = _act(api, manual, archived, "archive", reason="only a table").json()
+    assert (named["archive_reason"], named["negative_memory"]) == ("only a table", False)
+    err(_act(api, manual, archived, "archive", reason="stale"), 409, "conflict")
+    blocked = _act(api, manual, named, "archive", negative_memory=True).json()
+    assert (blocked["archive_reason"], blocked["negative_memory"]) == ("only a table", True)
+    assert blocked["status"] == "archived" and blocked["archived_from"] == "unverified"
+    restored = _act(api, manual, blocked, "restore").json()
+    assert restored["status"] == "unverified" and restored["negative_memory"] is False
+
+
 # --- score review (plan §5.3: judges more than 1 point apart) ------------------------------------------
 
 

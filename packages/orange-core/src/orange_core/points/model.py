@@ -86,6 +86,7 @@ __all__ = [
     "check_outdated",
     "earlier_review_rule",
     "edit_undone",
+    "last_archiving",
     "open_fixes",
     "review_note",
     "revision_pending",
@@ -696,6 +697,14 @@ def earlier_review_rule(point: ResearchPoint) -> bool:
             PointStatus.SELECTED, PointStatus.IN_PROGRESS, PointStatus.COMPLETED,
         )
     )
+
+
+def last_archiving(point: ResearchPoint) -> Transition | None:
+    """The last archive action of an archived point: who, why and when (``None``: not archived). A reason
+    recorded by a ``user`` actor is what the user typed; the others are codes."""
+    if not point.is_archived:
+        return None
+    return next((h for h in reversed(point.history) if h.to is PointStatus.ARCHIVED), None)
 
 
 def revision_pending(point: ResearchPoint) -> bool:

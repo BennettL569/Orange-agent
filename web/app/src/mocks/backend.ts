@@ -510,10 +510,10 @@ export function createMockBackend(options: MockBackendOptions = {}) {
   const WEB_USER = { kind: 'user', id: 'web' } as const;
 
   /** +1 revision; transitions also get a core-style history entry (pins / flags do not). */
-  const touch = (p: ResearchPoint, transition?: { action: string; from: PointStatus; to: PointStatus }) => {
+  const touch = (p: ResearchPoint, transition?: { action: string; from: PointStatus; to: PointStatus; reason?: string | null }) => {
     p.revision += 1;
     p.updated_at = now();
-    if (transition) p.history = [...p.history, { ...transition, actor: WEB_USER, reason: null, ts: p.updated_at }];
+    if (transition) p.history = [...p.history, { actor: WEB_USER, reason: null, ts: p.updated_at, ...transition }];
   };
 
   const LEVEL_RANK: Record<VenueLevel, number> = { meets: 3, borderline: 2, below: 1, out_of_scope: 0 };
@@ -578,7 +578,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       stale: p.flags.stale,
       revision_pending: isRevisionPending(p),
       check_outdated: isCheckOutdated(p),
-      negative_memory: false,
+      negative_memory: Boolean(p.negative_memory),
       needs_human_review: Object.values(p.scores).some((d) => d?.needs_human_review),
       revision: p.revision,
       created_at: p.created_at,
@@ -690,13 +690,24 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         state.points = state.points.filter((x) => x.id !== p.id);
         emit('point.purged', p.id, { from }, WEB_USER);
         return new Response(null, { status: 204 });
-      case 'archive':
-        if (from === 'archived') break;
-        state.archivedFrom.set(p.id, from);
-        to('archived', 'archive');
+      case 'archive': {
+        // on an archived point: a new reason and / or "never suggest again" (core `PointService.archive`)
+        const amend = from === 'archived';
+        if (amend && !body.reason && !body.negative_memory) break;
+        if (!amend) state.archivedFrom.set(p.id, from);
+        p.archived_from = state.archivedFrom.get(p.id) ?? null;
+        p.archive_reason = body.reason ?? (amend ? p.archive_reason : null) ?? null;
+        p.negative_memory = Boolean(body.negative_memory) || (amend && Boolean(p.negative_memory)) || p.archived_from === 'rejected' || p.archived_from === 'below_bar';
+        p.status = 'archived';
+        touch(p, { action: 'archive', from, to: 'archived', reason: p.archive_reason });
+        emit('point.archived', p.id, { action: 'archive', from, negative_memory: p.negative_memory, reason: p.archive_reason }, WEB_USER);
         return null;
+      }
       case 'restore':
         if (from !== 'archived') break;
+        p.archived_from = null;
+        p.archive_reason = null;
+        p.negative_memory = false;
         to(state.archivedFrom.get(p.id) ?? (p.origin === 'user' ? 'unverified' : 'candidate'), 'restore');
         return null;
       case 'pin':

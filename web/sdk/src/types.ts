@@ -748,6 +748,11 @@ export interface ResearchPoint {
   revision: number;
   /** Last check against newly published literature (exploration's literature watch). */
   literature_checked_at?: Timestamp | null;
+  /** Archived and kept from being suggested again ("never suggest again", or it failed a check). */
+  negative_memory?: boolean;
+  /** Why it is archived: what the user typed, or a code (`below_bar`, `aged_out`, gate codes). */
+  archive_reason?: string | null;
+  archived_from?: PointStatus | null;
 
   // -- computed by the server for GET /points/{pid} (not stored on the core model) ------------
   /** 0–100 composite for the primary target (`PointService.primary_score`); null when unscored or legacy. */
@@ -981,6 +986,8 @@ export interface PointActionRequest {
   primary_venue?: string;
   /** `advance_stage` only: the stage to move to (going back needs `reason`). */
   stage?: PointStage;
+  /** `archive` only: never suggest this research point again. With `reason`, also changes an archived point. */
+  negative_memory?: boolean;
   /** `purge` only: must be true (deleting cannot be undone); the server answers 204. */
   confirm?: boolean;
   /** `verify` only: re-queue an eligible rejected / inconclusive / below_bar point for revision. */

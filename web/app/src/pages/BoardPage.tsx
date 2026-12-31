@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { POINT_STATUSES, type ExploreDepth, type PackResult, type PointOrigin, type PointRow, type PointStatus, type WorkspaceId } from '@orange/sdk';
-import { useAddPoint, useBatchArchive, useBatchVerify, useConfig, useConfirmPoints, useExportPack, usePoints, useVenues } from '../api/hooks';
+import { useAddPoint, useBatchArchive, useBatchVerify, useConfig, useConfirmPoints, useExportPack, usePoints, useVenues, type ArchiveChoice } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
+import { ArchiveDialog } from '../components/ArchiveDialog';
 import { RescoreDialog } from '../components/RescoreDialog';
 import {
   ConclusionBadge,
@@ -26,7 +27,7 @@ import { useVenueName } from '../components/venueNames';
 import { PACK_MAX_POINTS, PackResultView } from '../components/WritingPack';
 import { useT } from '../i18n/useT';
 import { MAX_POINT_PDFS, pointPdfProblem } from '../lib/files';
-import { batchVerifiable, BOARD_COLUMNS, confirmableDraft, filterPoints, needsRescore, sortPoints, type PointFilter, type SortKey } from '../lib/points';
+import { batchVerifiable, BOARD_COLUMNS, confirmableDraft, failedCheck, filterPoints, needsRescore, sortPoints, type PointFilter, type SortKey } from '../lib/points';
 import { useMoney } from '../lib/useMoney';
 import { usePageTitle } from '../lib/usePageTitle';
 
@@ -534,11 +535,11 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
       },
     );
   };
-  const archive = () => {
+  const archive = (choice: ArchiveChoice) => {
     if (readOnly) return;
     setFailure(null);
     setConfirmArchive(false);
-    batchArchive.mutate(archivable, {
+    batchArchive.mutate({ points: archivable, choice }, {
       onSuccess: (failed) => {
         if (failed.length) setFailure(t('web.points.batch.archive_failed', { ids: failed.join(', ') }));
         else toast.push({ kind: 'success', message: t('web.points.batch.archived', { count: archivable.length }) });
@@ -657,23 +658,17 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
         </div>
       )}
       {confirmArchive && (
-        <Dialog
-          open
-          onClose={() => setConfirmArchive(false)}
+        <ArchiveDialog
           title={t('web.points.batch.archive_title', { count: archivable.length })}
-          footer={
-            <>
-              <button type="button" className="btn" onClick={() => setConfirmArchive(false)}>
-                {t('common.cancel')}
-              </button>
-              <button type="button" className="btn btn-danger" onClick={archive} disabled={readOnly} title={readOnly ? hint : undefined} data-testid="batch-archive-confirm">
-                {t('web.points.batch.archive', { count: archivable.length })}
-              </button>
-            </>
-          }
+          submitLabel={t('web.points.batch.archive', { count: archivable.length })}
+          count={archivable.length}
+          notPassed={archivable.every((p) => failedCheck(p.status))}
+          busy={batchArchive.isPending || readOnly}
+          onClose={() => setConfirmArchive(false)}
+          onArchive={archive}
         >
-          <p className="text-sm">{t('web.points.batch.archive_body', { ids: archivable.map((p) => p.id).join(', ') })}</p>
-        </Dialog>
+          <p>{t('web.points.batch.archive_body', { ids: archivable.map((p) => p.id).join(', ') })}</p>
+        </ArchiveDialog>
       )}
       {result && <PackResultView ws={ws} result={result} />}
       {paper && (

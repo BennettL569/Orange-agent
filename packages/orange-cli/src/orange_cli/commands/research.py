@@ -716,11 +716,13 @@ def _action(
         client.point_action, real_id, action, int(point.get("revision") or 0), reason=reason, **extra
     )
     after = result if isinstance(result, dict) else point
+    # what the server did, not what was asked: a rejected point is always kept from coming back
+    done = "archive_blocked" if action == "archive" and after.get("negative_memory") else action
 
     def show() -> None:
         state.print(
             Text(
-                msg(f"cli.point.{action}_done", id=real_id, status=render.status_label(after.get("status"))),
+                msg(f"cli.point.{done}_done", id=real_id, status=render.status_label(after.get("status"))),
                 style="green",
             )
         )
@@ -1028,8 +1030,11 @@ def point_archive(
     ctx: typer.Context,
     pid: Annotated[str, typer.Argument()],
     reason: Annotated[str | None, typer.Option("--reason")] = None,
+    never_again: Annotated[bool, typer.Option("--never-again")] = False,
 ) -> None:
-    _action(ctx, pid, "archive", reason=reason)
+    """Archive a point. On an archived point ``--reason`` / ``--never-again`` change its reason and its
+    block; no restore is needed."""
+    _action(ctx, pid, "archive", reason=reason, negative_memory=never_again or None)
 
 
 @point_app.command("restore", cls=LocalizedCommand)

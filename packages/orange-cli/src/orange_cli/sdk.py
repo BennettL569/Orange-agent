@@ -810,6 +810,7 @@ class OrangeClient:
         primary_venue: str | None = None,
         stage: str | None = None,
         confirm: bool | None = None,
+        negative_memory: bool | None = None,
     ) -> dict[str, Any] | None:
         """``POST /points/{pid}/{verify|select|start_work|advance_stage|complete|archive|restore|purge|
         pin|unpin|pause|resume}`` (``purge``: 204 → ``None``)."""
@@ -821,6 +822,7 @@ class OrangeClient:
                 "primary_venue": primary_venue,
                 "stage": stage,
                 "confirm": confirm,
+                "negative_memory": negative_memory,
             }
         )
         return self._post(f"/workspaces/{_seg(ws)}/points/{_seg(pid)}/{_seg(action)}", body)
