@@ -96,7 +96,14 @@ _SILENT = _PLAIN | frozenset(
     "tikzset usetikzlibrary pgfplotsset lstset setlist theoremstyle crefname Crefname creflabelformat crefformat typeout IEEEPARstart IEEEtriggeratref "
     "IEEEtriggercmd IEEEpubidadjcol IEEEpeerreviewmaketitle IEEEdisplaynontitleabstractindextext "
     "includesvg includestandalone epsfig Description legend source tnote tablecomments tablenotetext tablefoot tabnote "
-    "text bibliography bibliographystyle printbibliography newblock tableofcontents listoffigures listoftables".split()
+    "text bibliography bibliographystyle printbibliography newblock tableofcontents listoffigures listoftables "
+    "usecounter makelabel itemindent justifying frenchspacing nonfrenchspacing obeylines stretch clap reflectbox addvspace ignorespacesafterend expandafter "
+    "noexpand empty graphicspath markright pagenumbering pagecolor setcitestyle citestyle hypersetup urlstyle qedhere qedsymbol newtheoremstyle "
+    "declaretheoremstyle crefalias Crefformat crefmultiformat Crefmultiformat crefrangeformat crefrangelabelformat labelcrefformat setenumerate setitemize "
+    "setdescription put multiput line vector circle lstdefinestyle lstdefinelanguage lstMakeShortInline mintinline setminted usemintedstyle tcbset mdfsetup "
+    "tcbox algrenewcommand algnewcommand algorithmicrequire algorithmicensure SetKw SetKwInOut SetKwInput SetKwData SetKwFunction SetKwProg SetKwComment "
+    "SetKwRepeat SetAlgoLined SetAlgoNoLine SetAlgoNoEnd SetAlgoSkip SetAlgoVlined RestyleAlgo DontPrintSemicolon PrintSemicolon LinesNumbered "
+    "LinesNumberedHidden AtBeginEnvironment AtEndEnvironment BeforeBeginEnvironment AfterEndEnvironment apptocmd pretocmd patchcmd NewCommandCopy".split()
 )
 STYLE = r"\\(arabic|roman|Roman|alph|Alph|fnsymbol|chinese)"
 _ENUMS = ("enumi", "enumii", "enumiii", "enumiv")
@@ -874,7 +881,8 @@ class _Walk:
             letter = letters[-only_label] if letters else None
             own = None if letter is None else short[: letter.start()] + "\\" + styles[letter[0]] + "*" + short[letter.end() :]
         if letter is not None and only_label:
-            forms |= {label: form(own or ""), the: form("\\" + styles[letter[0]] + "*")}
+            number = _SHORT_LABEL.sub(lambda m: "\\" + the + "{}" * short[m.end() : m.end() + 1].isalpha() if m[0] in styles else m[0], short)
+            forms |= {label: number, the: form("\\" + styles[letter[0]] + "*")}
         elif own is not None:
             own = re.sub(r"\\" + the + r"(?![A-Za-z])", lambda _: self.unfolded("\\" + the), form(own))
             forms |= {label: own, the: "\\" + label, ref: "\\" + the}

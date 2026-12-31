@@ -1231,7 +1231,7 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   a float takes its number with its first caption or part, and a second caption takes a further one; a label before the caption is `??` with
   the package `caption` and has the number of the section without; `algorithm2e` counts an algorithm where it begins, and a label before the caption has that number, with the package `caption` only behind `[H]`; a float of `subfig` without a `\caption`
   takes no number; with `cleveref` the end of `subequations` in `subequations` sets the equations back to 0; a row of an `align` or `gather` that holds a formula of its own line has none; with `thmtools` the label of a starred theorem has no number and
-  a theorem that shares a counter keeps the form it had; the package `enumerate` leaves a reference without what is around the number (packages are looked for in
+  a theorem that shares a counter keeps the form it had; the package `enumerate` leaves a reference without what is around the number, and its labels follow a later `\renewcommand{\theenumi}` (packages are looked for in
   the main file, and in what the text could not do without them); `resume` goes on from the last list of the same group, a named series from the whole paper, and of `start=` and `resume` the later option holds; with the
   package `enumitem` a list fixes its label where it begins, and a later `\renewcommand{\theenumi}` changes only references; a `longtable` is counted where it begins; `\numberwithin`, `\appendix` and `\newtheorem` hold for the whole paper.
   pandoc counts the headings; one whose LaTeX number differs (appendix, `\setcounter{section}`, `\renewcommand{\thesection}`)
@@ -1320,7 +1320,7 @@ a `longtable` that is not shown, or of a `\subfloat` without a caption, has a nu
 what an unknown environment or command counts (`IEEEeqnarray`, theorems of `\declaretheorem` or of the venue class under other names, a `\tbl` of the class) is not counted, so an equation behind it can have a number
 too low, while labels at it are reported; of a condition nobody can decide both branches print and the second one counts, so numbers behind it can be wrong when the branches count differently; the old package `subfigure` counts
 parts behind the caption, or without one, for the next figure, Orange for theirs; in an `eqnarray` a label
-does not see that an `\addtocounter` stands behind it, and a row that holds a formula of its own line counts; the `\ctexset` of a class file is not read;
+does not see that an `\addtocounter` stands behind it, and a row that holds a formula of its own line counts; a label in the title of a `\paragraph` without a number takes the number of what was counted when its text starts, which Orange does not see when something counted stands between; the `\ctexset` of a class file is not read;
 in LibreOffice aligned equations can show their `&` marks. The output is checked by unpacking the DOCX and, where available,
 converting it with LibreOffice, not with Microsoft Word or WPS. No venue Word templates are
 shipped, and Word numbers can differ from the venue class.

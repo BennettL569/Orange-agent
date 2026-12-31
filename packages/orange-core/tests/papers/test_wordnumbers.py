@@ -558,6 +558,10 @@ NUMBERS: dict[str, tuple[str, str]] = {
         "\\begin{figure}\\subfigure[A]{X\\label{a}}\\subfigure[B]{Y\\label{b}}\\caption{C}\\label{c}\\end{figure}\\begin{table}\\caption{C}\\subtable[A]{X\\label{d}}\\end{table}",
         "a 1(a), b 1(b), c 1, d 1(a)",
     ),
+    "the settings of a list count nothing": (
+        SETUP + "\\newcounter{hyp}\\begin{list}{H\\arabic{hyp}.}{\\usecounter{hyp}\\setlength{\\itemindent}{0pt}\\frenchspacing}\\item[Own]\\label{a} x {\\stepcounter{hyp}}\\label{b}\\item\\label{c} x\\end{list}",
+        "a 7, b 7, c 2",
+    ),
     "text and signs count nothing": (
         SETUP + "\\begin{equation}x\\end{equation}\\textbf{B} \\textcolor{red}{x} \\dots\\ \\LaTeX\\ \\today\\ \\cite{x} \\ref{a} \\vspace{1pt}\\noindent $\\mathfrak{A}\\unknownsign$ \\fbox{x}\\label{a}",
         "a 7",
@@ -674,6 +678,21 @@ def test_a_ctexset_ends_with_its_group(tmp_path: Path) -> None:
     prepared.generated = {MAIN_FILE: "\\documentclass{ctexart}"}
     tex = flatten(prepared).tex
     assert "\\section*{Part~I A}" in tex and "\\section*{2 B}" in tex and "See \\hyperref[a]{I}, \\hyperref[b]{2}." in tex
+
+
+def test_every_letter_of_the_package_enumerate_is_the_number(tmp_path: Path) -> None:
+    prepared = make_prepared(tmp_path, "\\begin{enumerate}[A-1]\\item x\\item y\\end{enumerate}\n")
+    prepared.generated = {MAIN_FILE: "\\usepackage{enumerate}"}
+    assert "\\item {1-1}  x\\item {2-2}  y" in flatten(prepared).tex
+
+
+def test_a_number_redefined_in_a_list_of_the_package_enumerate_changes_its_labels(tmp_path: Path) -> None:
+    body = "\\begin{enumerate}[{Step} 1:]\\renewcommand{\\theenumi}{\\Alph{enumi}}\\item x\\item\\label{a} y\\end{enumerate}\\begin{enumerate}[(i)]\\item x\\end{enumerate}\\begin{enumerate}[1st]\\item x\\end{enumerate}See \\ref{a}.\n"
+    for package, expected in (("enumerate", "\\item {{Step} B:} "), ("enumitem", "\\item {{Step} 2:} ")):
+        prepared = make_prepared(tmp_path, body)
+        prepared.generated = {MAIN_FILE: f"\\usepackage[shortlabels]{{{package}}}"}
+        tex = flatten(prepared).tex
+        assert expected in tex and "\\begin{enumerate}[(i)]\\item x" in tex and "1{}st" in tex.replace("1st", "1{}st") and "See \\hyperref[a]{B}." in tex
 
 
 def test_a_subsection_without_a_section_shows_the_number_of_its_references(tmp_path: Path) -> None:
