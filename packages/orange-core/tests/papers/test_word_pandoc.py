@@ -2046,6 +2046,24 @@ def test_environments_begun_by_commands_and_in_branches(tmp_path: Path, body: st
     assert [(w.code, w.token.strip()) for w in warnings if w.code in ALL_LOST] == lost
 
 
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("\\begin{list}{@}{}\\item X\\end{list}", ["AB X"]),
+        ("\\newtheorem{thm}{@}\\begin{thm}X\\end{thm}", ["AB 1 X"]),
+        ("\\section[@]{X}\\label{a}\\nameref{a}", ["1X", "AB"]),
+        ("\\begin{enumerate}[label*=@\\arabic*]\\item\\label{a}X\\end{enumerate}\\ref{a}", ["*AB1 X", "AB1"]),
+        ("\\begin{lstlisting}[caption={@}]\nx\n\\end{lstlisting}", ["Listing 1: AB", "\\begin{lstlisting}[caption={\\iftoggle{x}{A}{B}}]/x/\\end{lstlisting}"]),
+        ("\\begin{tabular}{>{@}l}X\\end{tabular}", ["ABX"]),
+    ],
+    ids=["label of a list", "title of a theorem", "short title", "label of the items", "caption of a listing", "column"],
+)
+def test_a_condition_nobody_can_decide_in_a_text_that_is_kept_for_later(tmp_path: Path, body: str, expected: list[str]) -> None:
+    """What stands elsewhere than where it is written is a copy of the text, with the private characters of the condition."""
+    _, _, _, data = exported(tmp_path, "ZZZ\n\n" + body.replace("@", "\\iftoggle{x}{A}{B}") + "\n\nZZZ\n")
+    assert lines(data) == expected
+
+
 def test_a_condition_nobody_can_decide_prints_both_texts_and_never_stops_the_export(tmp_path: Path) -> None:
     """Pandoc refuses ``\\iftoggle`` of a toggle it does not know, and takes a brace, a bracket or a number behind a switch for its argument."""
     bodies = [f"A{n} \\{name}{'{x}' * count}{{ one}}{{ two}} B" for n, (name, count) in enumerate(sorted(CHOICES.items()))]

@@ -5,8 +5,8 @@ from __future__ import annotations
 import time
 
 import pytest
-from orange_core.papers.wordmacros import expand
-from orange_core.papers.wordscan import Store, normalised
+from orange_core.papers.wordmacros import expand, read_main
+from orange_core.papers.wordscan import PRIVATE, Store, normalised
 
 HANDLED = frozenset("ref label caption begin end includegraphics hspace multicolumn section relax".split())
 
@@ -14,8 +14,10 @@ HANDLED = frozenset("ref label caption begin end includegraphics hspace multicol
 def expanded(text: str, main: str = "") -> tuple[str, list[int | None], list[str]]:
     store = Store()
     reported: list[str] = []
-    out = expand(normalised(text, "f", store), HANDLED, lambda token, _place, _code: reported.append(token), main)
+    out = expand(normalised(text, "f", store), HANDLED, lambda token, _place, _code: reported.append(token), read_main(main, store))
     assert len(out.lines) == out.text.count("\n") + 1
+    marks = [(at, store.item(char)) for at, char in enumerate(out.text) if PRIVATE.match(char)]
+    out.edit([(at, at + 1, item.source.text) for at, item in marks if item.kind == "condition"])  # to see where they stand: they do not print
     return store.restored(out).text, [line for _, line in out.lines], reported
 
 
@@ -176,6 +178,9 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
         ("\\ifthenelse{\\equal{\\hfil l}{\\hfill}}{b}{c}", "\\ifthenelse b\\else c\\fi", ["\\ifthenelse"]),
         ("\\newif\\ifa\\ifnum\\value{page}>0\\atrue\\fi\\ifdim 0.5\\textwidth<\\wd0\\atrue\\fi\\ifodd\\thepage\\atrue\\fi", "\\ifnum\\value{page}>0\\fi\\ifdim 0.5\\textwidth<\\wd0\\fi\\ifodd\\thepage\\fi", ["\\ifnum", "\\ifdim", "\\ifodd"]),
         ("\\ifpdf{a}{b}{c}d\\fi", "\\ifpdf{a}{b}{c}d\\fi", ["\\ifpdf"]),
+        ("\\newcommand{\\c}[1]{\\ifx\\foo#1 a\\else b\\fi}\\textbf{\\c{ }}", "\\textbf{\\ifx\\foo  a\\else b\\fi}", ["\\ifx"]),
+        # a macro in the test may hold more than the number
+        ("\\newcommand{\\n}{1 yes}\\newcommand{\\m}{2}\\ifodd\\n\\else no\\fi\\ifodd\\m a\\else b\\fi", "\\ifodd1 yes\\else no\\fi\\ifodd\\m a\\else b\\fi", ["\\ifodd", "\\ifodd"]),
         # a switch of a class, too
         ("\\ifshortpaper \\begin{x}\\else\\begin{x}[a]\\fi b\\end{x} c", "\\ifshortpaper \\begin{x}\\else\\end{x}\\begin{x}[a]\\fi b\\end{x} c", ["\\ifshortpaper", "\\begin{x}"]),
         ("\\newif\\ifa\\ifshortpaper \\atrue\\fi\\ifa x\\else y\\fi", "\\ifshortpaper \\fi\\ifa x\\else y\\fi", ["\\ifshortpaper", "\\ifa"]),
@@ -218,13 +223,15 @@ def test_what_cannot_be_expanded_is_reported_and_stays_visible(text: str, result
         ("\\newif\\ifanon\\ifdefined\\section\\else\\anontrue\\fi", "\\ifanon a\\else b\\fi", "\\ifanon a\\else b\\fi", ["\\ifanon"]),
         # set behind the first section: too late for that one
         ("\\newif\\ifanon\\begin{document}\\input{a}\\anontrue\\input{b}\\end{document}", "\\ifanon a\\else b\\fi", "\\ifanon a\\else b\\fi", ["\\ifanon"]),
+        ("\\newif\\ifanon\\newcommand{\\on}[1]{\\booltrue{#1}}\\begin{document}\\input{empty}\\on{anon}\\input{a}\\end{document}", "\\ifanon a\\else b\\fi", "\\ifanon a\\else b\\fi", ["\\ifanon"]),
         # a hook is carried out where the document begins
         ("\\AtBeginDocument{\\newcommand{\\own}{x}}", "\\ifundef{\\own}{a}{b}", "b", []),
         ("\\newif\\ifanon\\newcommand{\\on}[1]{\\booltrue{#1}}\\AtBeginDocument{\\on{anon}}\\begin{document}\\input{a}\\end{document}", "\\ifanon a\\else b\\fi", "a", []),
         ("\\newboolean{anon}\\AtEndPreamble{\\setboolean{anon}{True}}", "\\ifanon a\\else b\\fi", "a", []),
+        ("\\newif\\ifanon\\AtBeginDocument{\\newcommand{\\own}{}}\\AtEndPreamble{\\ifdefined\\own\\anontrue\\fi}", "\\ifanon a\\else b\\fi", "\\ifanon a\\else b\\fi", ["\\ifanon"]),
         ("\\newif\\ifanon\\iffalse\\AtBeginDocument{\\anontrue}\\fi", "\\ifanon a\\else b\\fi", "\\ifanon a\\else b\\fi", ["\\ifanon"]),
     ],
-    ids=["boolean", "newif", "toggle and macro", "hook and later", "condition", "macro in a condition", "unknown name", "known name", "behind a section", "macro in a hook", "hook", "hook with True", "hook not taken"],
+    ids=["boolean", "newif", "toggle and macro", "hook and later", "condition", "macro in a condition", "unknown name", "known name", "behind a section", "behind the first file", "macro in a hook", "hook", "hook with True", "the hooks in their order", "hook not taken"],
 )
 def test_switches_of_the_main_file_hold_in_the_sections(main: str, text: str, result: str, tokens: list[str]) -> None:
     found, _, reported = expanded(text, main)

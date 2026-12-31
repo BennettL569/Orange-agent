@@ -57,6 +57,8 @@ MAIN = {  # the main file where it matters; otherwise it loads the package capti
     "resume* and start": "\\usepackage{enumitem}",
     "the label of a list around an itemize": "\\usepackage{enumitem}",
     "the counter in its own form": "\\usepackage{enumitem}",
+    "what the main file does not set": "\\iffalse\\setcounter{section}{5}\\fi\\AtEndDocument{\\setcounter{section}{8}}{\\renewcommand{\\thesection}{G\\arabic{section}}}\\providecommand{\\thesection}{S}",
+    "what the main file sets by a command and in a hook": "\\AtBeginDocument{\\setcounter{section}{3}}\\setcounter{section}{6}\\newcommand{\\supp}[1]{\\setcounter{#1}{1}\\renewcommand{\\thefigure}{S\\arabic{figure}}}\\supp{figure}",
     "counters of the main file": "\\setcounter{section}{2}\\counterwithin{figure}{section}\\newcounter{foo}[section]\\renewcommand{\\thefoo}{\\thesection-\\roman{foo}}\\renewcommand{\\thetable}{S\\arabic{table}}\\newcommand{\\supp}{\\setcounter{table}{9}}",
 }
 
@@ -622,6 +624,8 @@ NUMBERS: dict[str, tuple[str, str]] = {
         "\\begin{enumerate}[label=(\\roman*),ref=Q\\theenumi]\\item\\label{a}x\\begin{enumerate}[ref=\\theenumi.\\theenumii]\\item\\label{b}x\\end{enumerate}\\end{enumerate}",
         "a Q1, b Q1.a",
     ),
+    "what the main file does not set": ("\\section{A}\\label{a}", "a 1"),
+    "what the main file sets by a command and in a hook": ("\\section{A}\\label{a}\\begin{figure}X\\caption{C}\\label{b}\\end{figure}", "a 4, b S2"),
     "counters of the main file": (
         "\\section{A}\\refstepcounter{foo}\\label{a}\\begin{figure}X\\caption{C}\\label{b}\\end{figure}\\begin{table}X\\caption{C}\\label{c}\\end{table}",
         "a 3-i, b 3.1, c S1",

@@ -167,9 +167,9 @@ class Source:
 
 @dataclass
 class _Item:
-    kind: str  # "code", "url", "verbatim", "literal" (such a character of the author's), "definition", "source", and marks for the passes: "group", "counted", "xspace", "list of"
+    kind: str  # "code", "url", "verbatim", "literal" (such a character of the author's), "definition", "source", and marks for the passes: "group", "counted", "xspace", "list of", "condition"
     source: Source  # as it was written
-    words: str = ""  # of inline code; the options of a listing as they are written; "begin" or "end" of a group; the environment that begins the next list
+    words: str = ""  # of inline code; the options of a listing as they are written; "begin" or "end" of a group; "if", "else" or "fi" of a condition; the environment that begins the next list
 
 
 @dataclass
@@ -215,7 +215,9 @@ class Store:
         edits: list[Edit] = []
         for found in PRIVATE.finditer(source.text):
             item = self.item(found[0])
-            if item.kind == "code":
+            if item.kind == "condition":  # in a copy of a text, as the title of a theorem: both branches print
+                edits.append((found.start(), found.end(), ""))
+            elif item.kind == "code":
                 edits.append((found.start(), found.end(), _code(self.written(item.words))))
             elif item.kind == "url":  # a bare % in a table cell would end the table
                 edits.append((found.start(), found.end(), re.sub(r"(?<!\\)%", r"\\%", self.written(item.source.text))))

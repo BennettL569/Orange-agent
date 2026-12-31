@@ -1138,11 +1138,11 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   `\ifdefined`, `\ifx` of characters, known macros and `\relax`. Those whose branches are arguments (`CHOICES`: ifthen, etoolbox, xstring, xparse, babel): `\ifthenelse` with `\equal` or
   `\boolean`, `\ifbool`, `\iftoggle`, `\ifdef`, `\ifundef`, `\ifdefempty`, `\ifblank`, `\ifstrempty`, `\ifstrequal`, `\IfBlankTF`, `\IfStrEq` and their opposites; any other of them is undecided.
   Texts are compared as TeX compares them (`tokens`), and one with a command whose text is not known, or a robust one, leaves the condition open.
-  The switches and booleans of the main file hold in the sections (`read_main` reads it up to its first section, with `\AtBeginDocument` and `\AtEndPreamble` where the document begins), but only when
-  all it says of one agrees: what another hook, an undecided condition or a later line sets is unknown. Not followed: a switch set within a formula, a `[…]`, the settings of a `list`, a column of a table or a hook in the text.
+  The switches and booleans of the main file hold in the sections. `read_main` expands it like the text, with `\AtEndPreamble` and `\AtBeginDocument` where the document begins; a switch is known only when it has the same
+  value at every `\input` and at the end, and no command that LaTeX may not carry out (another hook, an undecided condition) says something else. Not followed: a switch set within a formula, a `[…]`, the settings of a `list`, a column of a table or a hook in the text.
   `\ifdefined` with a name the paper does not define and Orange
   does not know, also one of a class (`\IEEEPARstart`), counts as false and is reported. An unknown `\if…` with an `\fi` is a switch of a class, one with two groups or more behind it a condition whose
-  branches are arguments: both are undecided. The `\if…` with its test, the `\else` and the `\fi` of an undecided condition are private characters (`condition`) until `wordnumbers` has read them, never commands in the text:
+  branches are arguments: both are undecided. The `\if…` with its test, the `\else` and the `\fi` of an undecided condition are private characters (`condition`) until `wordnumbers` has read them, never commands in the text; in a copy of a text (a short title, `label=`) `restored` drops them:
   pandoc refuses `\iftoggle` of a toggle it does not know, and drops what stands behind a switch as its argument (`\ifpdf{…}`, `\ifpdf 2026`). **An undecided condition never picks a branch in silence**, for the other one may be what the PDF hides (a name in an anonymous version).
   Its branches stay in the text and print, with a `condition_undecided`; of a macro that they define the last definition holds.
 * **What cannot be carried out.** A missing argument,
@@ -1234,8 +1234,8 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   What `\ref` prints is a form of its own (`refsubfigure`: `\thefigure\thesubfigure`; `\labelformat` sets it); without one it is `\thetable`.
   In a class with chapters (`report`, `book`, `ctexbook`, … or a `\chapter` in the text) sections, figures, tables, equations and listings count within the
   chapter; `ctexbook` and `ctexrep` print a chapter as 第二章, and so do heading and reference unless the main file says `scheme=plain`. `number=` and `name=` of `\ctexset`, in the main file and in the text, set
-  what headings and references print, until the group ends. How the main file counts is read as well (`read_preamble`: `\setcounter`, `\newcounter`, `\numberwithin`, `\renewcommand{\thetable}` and the others of
-  `_SETTINGS` before `\begin{document}`), but not what its commands or its class set, and a condition around them is not looked at.
+  what headings and references print, until the group ends. How the main file counts is read as well (`read_front`: `\setcounter`, `\newcounter`, `\numberwithin`, `\renewcommand{\thetable}` and the others of
+  `_SETTINGS` that it carries out before its first section, outside of groups and undecided conditions), but not what its class sets.
   Outside the `\mainmatter` of a book a chapter has no number. The options `[section]` of `algorithm` and `algosection` of `algorithm2e` (and those for chapters) are followed.
   Rules that are easy to get wrong, all measured with pdflatex:
   a row of a formula is counted at its end, also an empty one after a last `\\`; a label in an `align` or `multline` waits for the next row with a

@@ -349,18 +349,22 @@ class _Walk:
             self.counting -= found
         while found := {name for name in self.counting - self.labelling if _LABELLING.search(bodies[name]) or self.labelling & set(_WORD.findall(bodies[name]))}:
             self.labelling |= found
-        self.read_preamble(texts[1].partition("\\begin{document}")[0])
+        self.read_front(paper.front)
 
-    def read_preamble(self, text: str) -> None:
-        """How the main file counts: what it sets before its text. What its commands set when they are used is not read."""
-        own = definitions(text)
-        settings: list[tuple[int, Callable[[], None]]] = [
-            (call.start, partial(_COMMANDS[call.name][1], self, call.start, call.end, call.name, *call.args))
-            for call in calls(text, {name: _COMMANDS[name][0] for name in _SETTINGS}) if not any(d.start < call.start < d.end for d in own)
-        ]  # fmt: skip
-        settings += [(d.start, partial(self.everywhere, d.name, d.body)) for d in own if d.name.startswith(("the", "labelenum")) and not d.args and not d.foreign]
-        for _, carry_out in sorted(settings, key=lambda setting: setting[0]):
-            carry_out()
+    def read_front(self, text: str) -> None:
+        """How the main file counts: what it sets before its first section, but not in a group or in a condition nobody can decide."""
+        depth = 0
+        for found in _TOKEN.finditer(text):
+            at, token, name = found.start(), found[0], found[1]
+            if token in ("{", "}"):
+                depth += 1 if token == "{" else -1
+            elif PRIVATE.match(token):
+                item = self.paper.source.store.item(token)
+                depth += {"if": 1, "fi": -1}.get(item.words, 0) if item.kind == "condition" else 0
+                if item.kind == "definition" and not depth:
+                    self.private(at, token)
+            elif name in _SETTINGS and not depth and (given := read_arguments(text, found.end(), _COMMANDS[name][0])) is not None:
+                _COMMANDS[name][1](self, at, given[1], name, *given[0])
         self.edits.clear()
 
     def run(self) -> None:

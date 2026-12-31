@@ -22,7 +22,7 @@ from orange_core.i18n import t
 from orange_core.papers.build import MAIN_FILE, BuildIssue, Prepared, render_main
 from orange_core.papers.cite import convert_citations, find_citations
 from orange_core.papers.texscan import _RANGE_REF_COMMANDS, _SINGLE_REF_COMMANDS, skip_space
-from orange_core.papers.wordmacros import Definition, definition_at, expand
+from orange_core.papers.wordmacros import Definition, definition_at, expand, read_main
 from orange_core.papers.wordnumbers import (
     ALGORITHMS,
     COUNTING,
@@ -195,6 +195,7 @@ class Paper:
 
     prepared: Prepared
     source: Source
+    front: str = ""  # what the main file does before its first section, with its macros expanded
     issues: list[BuildIssue] = field(default_factory=list)
     figures: list[WordFigure] = field(default_factory=list)
     labels: dict[str, Label] = field(default_factory=dict)
@@ -226,7 +227,7 @@ class Paper:
     def report(self, origin: Origin, code: str, *, key: str | None = None, token: str | None = None, detail: str | None = None) -> None:
         written = self.source.store.written
         self.issues.append(BuildIssue(
-            severity="warning", stage="word", code=code, file=origin[0], line=origin[1], key=key,
+            severity="warning", stage="word", code=code, file=origin[0], line=origin[1], key=None if key is None else written(key),
             token=None if token is None else written(token), detail=None if detail is None else written(detail),
         ))  # fmt: skip
 
@@ -1216,7 +1217,9 @@ def flatten(prepared: Prepared) -> WordSource:
     _join_inputs(prepared, source, ())
     paper = Paper(prepared, source)
     known = _HANDLED.union(*(names for package, names in OF_PACKAGES.items() if re.search(r"(?<![\\A-Za-z])" + package, paper.main)))
-    source = expand(source, known, lambda token, origin, code: paper.report(origin, code, token=token), paper.main)
+    main_file = read_main(paper.main, store)
+    paper.front = main_file.text
+    source = expand(source, known, lambda token, origin, code: paper.report(origin, code, token=token), main_file)
     paper.source = normalised(source.text, None, store, origins=source.lines)  # what the macros brought
     for run in _PASSES:
         run(paper)

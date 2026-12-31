@@ -2274,7 +2274,7 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   a macro defined in both has its last meaning. A switch set inside a formula, a `[…]` or a table column is not followed. Each has a report entry (`condition_undecided`): before you send an anonymous version, look at each of these places.
 - **Numbers and references.** Figures, tables, equations, theorems, sections, items, sub-figures,
   algorithms and listings are numbered as in LaTeX, including `\setcounter`, `\renewcommand{\thetable}{S\arabic{table}}`,
-  `\numberwithin`, `subequations`, `\tag` and the appendix, also when your template's main file sets them before `\begin{document}`. A `\renewcommand{\thetable}` inside a group or environment ends with
+  `\numberwithin`, `subequations`, `\tag` and the appendix, also when your template's main file sets them before the first section. A `\renewcommand{\thetable}` inside a group or environment ends with
   it. Counters of your own (`\newcounter`), chapters and `secnumdepth` count too. A reference shows the number LaTeX prints for that label, wherever the label stands, and links to the
   target. It shows `??`, with a report entry, when the label is in an environment Orange does not know (one of your venue's class, of `\declaretheorem`, `IEEEeqnarray`) or behind a command
   Orange does not know and that may count something: what is counted there does not count in Word, so also check the numbers behind it. Behind the caption of a figure or table such a command usually does no harm. A reference to a page or to a line of an algorithm shows `??` too, and one to a footnote the number Word gives the note; inside a formula there is no link. A theorem, lemma or definition that only your venue's class
