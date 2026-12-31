@@ -1320,7 +1320,7 @@ a `longtable` that is not shown, or of a `\subfloat` without a caption, has a nu
 what an unknown environment or command counts (`IEEEeqnarray`, theorems of `\declaretheorem` or of the venue class under other names, a `\tbl` of the class) is not counted, so an equation behind it can have a number
 too low, while labels at it are reported; of a condition nobody can decide both branches print and the second one counts, so numbers behind it can be wrong when the branches count differently; the old package `subfigure` counts
 parts behind the caption, or without one, for the next figure, Orange for theirs; in an `eqnarray` a label
-does not see that an `\addtocounter` stands behind it, and a row that holds a formula of its own line counts; a label in the title of a `\paragraph` without a number takes the number of what was counted when its text starts, which Orange does not see when something counted stands between; the `\ctexset` of a class file is not read;
+does not see that an `\addtocounter` stands behind it, and a row that holds a formula of its own line counts; a label in the title of a run-in heading (`\paragraph`) takes what was counted last where the text behind it starts, and Orange takes the heading, so the two differ when something is counted between them; the `\ctexset` of a class file is not read;
 in LibreOffice aligned equations can show their `&` marks. The output is checked by unpacking the DOCX and, where available,
 converting it with LibreOffice, not with Microsoft Word or WPS. No venue Word templates are
 shipped, and Word numbers can differ from the venue class.
