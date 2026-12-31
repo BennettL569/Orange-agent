@@ -26,9 +26,8 @@ from functools import partial
 from typing import TYPE_CHECKING, NamedTuple
 
 from orange_core.i18n import t
-from orange_core.papers.build import MAIN_FILE
 from orange_core.papers.texscan import read_group, skip_space
-from orange_core.papers.wordmacros import CHOICES, CONDITIONS, definition_at
+from orange_core.papers.wordmacros import CHOICES, CONDITIONS, definition_at, definitions
 from orange_core.papers.wordscan import (
     PRIVATE,
     Argument,
@@ -77,34 +76,42 @@ _PLAIN = frozenset(
 )
 # commands that count nothing, besides those of the passes: text and signs, references, the page, settings, floats
 _SILENT = _PLAIN | frozenset(
-    "textbf textit textrm textsf texttt textsc textup textsl textmd textsuperscript textsubscript underline uline uwave sout hl ul st emph normalem fontsize "
-    "fontfamily fontseries fontshape linespread textcolor ldots dots textbullet textasciitilde textasciicircum textbackslash textquotesingle textquotedbl "
-    "textquoteleft textquoteright textquotedblleft textquotedblright textless textgreater textdagger textdollar textsection textparagraph textregistered "
-    "textcopyright textvisiblespace textcircled pounds AA aa AE ae OE oe O o L l ss i j b c d k r t u v H slash TeX LaTeX LaTeXe today ensuremath enquote "
-    "foreignlanguage selectlanguage CJKfamily songti heiti kaishu fangsong zihao char symbol number the value thepage eg ie etal etc cf wrt vs aka Eg Ie Cf "
-    "num SI si qty unit ang numrange SIrange qtyrange numlist SIlist qtylist tablenum sisetup ce tikz faIcon lettrine verb lstinline "
-    "cite citet citep citealt citealp citeauthor citeyear citeyearpar citetext citenum onlinecite Citet Citep Citeauthor textcite parencite autocite nocite "
-    "hyperref hyperlink hypertarget href url nolinkurl path doi orcidlink autopageref ac acs acl acf acp acsp aclp acfp Ac gls glspl Gls Glspl "
-    "space newline hfil hss vfil vss vbox vtop null break penalty goodbreak filbreak hrule vrule nointerlineskip centerline and thanks newlength newsavebox "
-    "sbox savebox usebox settowidth settoheight settodepth advance dimexpr numexpr textwidth linewidth columnwidth textheight paperwidth paperheight hsize "
-    "vsize wd ht dp dimen fill extracolsep baselineskip lineskip baselinestretch arraystretch arraycolsep arrayrulewidth extrarowheight aboverulesep "
-    "belowrulesep cmidrulekern heavyrulewidth lightrulewidth fboxsep fboxrule intextsep textfloatsep floatsep dblfloatsep dbltextfloatsep columnsep "
-    "abovecaptionskip belowcaptionskip abovedisplayskip belowdisplayskip abovedisplayshortskip belowdisplayshortskip leftskip rightskip hangindent hangafter "
-    "leftmargin rightmargin leftmargini listparindent LTcapwidth LTpre LTpost tolerance emergencystretch hyphenpenalty widowpenalty clubpenalty "
-    "interlinepenalty hyphenation onecolumn twocolumn balance flushbottom raggedbottom pagestyle thispagestyle enlargethispage needspace Needspace "
-    "FloatBarrier suppressfloats allowdisplaybreaks linenumbers nolinenumbers marginpar marginnote arraybackslash botrule colrule "
-    "tikzset usetikzlibrary pgfplotsset lstset setlist theoremstyle crefname Crefname creflabelformat crefformat typeout IEEEPARstart IEEEtriggeratref "
-    "IEEEtriggercmd IEEEpubidadjcol IEEEpeerreviewmaketitle IEEEdisplaynontitleabstractindextext "
-    "includesvg includestandalone epsfig Description legend source tnote tablecomments tablenotetext tablefoot tabnote "
-    "text bibliography bibliographystyle printbibliography newblock tableofcontents listoffigures listoftables "
-    "usecounter makelabel itemindent justifying frenchspacing nonfrenchspacing obeylines stretch clap reflectbox addvspace ignorespacesafterend expandafter "
-    "noexpand empty graphicspath markright pagenumbering pagecolor setcitestyle citestyle hypersetup urlstyle qedhere qedsymbol newtheoremstyle "
-    "declaretheoremstyle crefalias Crefformat crefmultiformat Crefmultiformat crefrangeformat crefrangelabelformat labelcrefformat setenumerate setitemize "
-    "setdescription put multiput line vector circle lstdefinestyle lstdefinelanguage lstMakeShortInline mintinline setminted usemintedstyle tcbset mdfsetup "
-    "tcbox algrenewcommand algnewcommand algorithmicrequire algorithmicensure SetKw SetKwInOut SetKwInput SetKwData SetKwFunction SetKwProg SetKwComment "
-    "SetKwRepeat SetAlgoLined SetAlgoNoLine SetAlgoNoEnd SetAlgoSkip SetAlgoVlined RestyleAlgo DontPrintSemicolon PrintSemicolon LinesNumbered "
-    "LinesNumberedHidden AtBeginEnvironment AtEndEnvironment BeforeBeginEnvironment AfterEndEnvironment apptocmd pretocmd patchcmd NewCommandCopy".split()
+    "underline uline uwave sout hl ul st emph normalem fontsize fontfamily fontseries fontshape linespread ldots dots pounds AA aa AE ae OE oe O o L l "
+    "ss i j b c d k r t u v H slash TeX LaTeX LaTeXe today ensuremath enquote foreignlanguage selectlanguage CJKfamily songti heiti kaishu fangsong "
+    "zihao char symbol number the value thepage eg ie etal etc cf wrt vs aka Eg Ie Cf num SI si qty unit ang numrange SIrange qtyrange numlist SIlist "
+    "qtylist tablenum sisetup ce tikz lettrine verb lstinline cite citet citep citealt citealp citeauthor citeyear citeyearpar citetext citenum "
+    "onlinecite Citet Citep Citeauthor parencite autocite nocite hyperref hyperlink hypertarget href url nolinkurl path doi orcidlink autopageref ac acs "
+    "acl acf acp acsp aclp acfp Ac Gls Glspl space newline hfil hss vfil vss vtop null break penalty goodbreak filbreak hrule vrule centerline and "
+    "thanks newlength settodepth advance dimexpr numexpr hsize vsize wd ht dp dimen fill baselinestretch arraystretch cmidrulekern fboxrule hangindent "
+    "hangafter leftmargin rightmargin leftmargini listparindent LTpre LTpost tolerance emergencystretch hyphenation onecolumn twocolumn balance "
+    "flushbottom raggedbottom pagestyle thispagestyle enlargethispage needspace Needspace FloatBarrier suppressfloats allowdisplaybreaks linenumbers "
+    "nolinenumbers marginpar marginnote arraybackslash botrule colrule tikzset usetikzlibrary lstset setlist theoremstyle creflabelformat crefformat "
+    "typeout IEEEPARstart IEEEtriggeratref IEEEtriggercmd IEEEpubidadjcol IEEEpeerreviewmaketitle IEEEdisplaynontitleabstractindextext includesvg "
+    "includestandalone epsfig Description legend source tnote tablecomments tablenotetext tablefoot tabnote printbibliography newblock tableofcontents "
+    "listoffigures listoftables usecounter makelabel itemindent justifying frenchspacing nonfrenchspacing obeylines stretch clap addvspace "
+    "ignorespacesafterend expandafter noexpand empty graphicspath markright pagenumbering setcitestyle citestyle hypersetup urlstyle qedhere qedsymbol "
+    "newtheoremstyle declaretheoremstyle crefalias Crefformat crefmultiformat Crefmultiformat crefrangeformat crefrangelabelformat labelcrefformat "
+    "setenumerate setitemize setdescription put multiput line vector circle lstdefinestyle lstdefinelanguage lstMakeShortInline mintinline setminted "
+    "usemintedstyle tcbset mdfsetup algrenewcommand algnewcommand algorithmicrequire algorithmicensure SetKw SetKwInOut SetKwInput SetKwData "
+    "SetKwFunction SetKwProg SetKwComment SetKwRepeat SetAlgoLined SetAlgoNoLine SetAlgoNoEnd SetAlgoSkip SetAlgoVlined RestyleAlgo DontPrintSemicolon "
+    "PrintSemicolon LinesNumbered LinesNumberedHidden AtBeginEnvironment AtEndEnvironment BeforeBeginEnvironment AfterEndEnvironment apptocmd pretocmd "
+    "patchcmd NewCommandCopy sectionmark subsectionmark setstretch SetSinglespace setdisplayskipstretch setcellgapes makegapedcells ADLnullwide "
+    "dashlinedash dashlinegap cellspacetoplimit cellspacebottomlimit clineB theadalign floatplacement floatstyle restylefloat fnbelowfloat topfraction "
+    "setfnsymbol footnoterule footref fancyhead fancyfoot fancyhf lhead titlespacing titleformat titlecontents newgeometry restoregeometry afterpage "
+    "topmargin oddsidemargin hoffset voffset maxdepth raggedcolumns flushcolumns columnbreak nobalance columnseprule bookmark belowpdfbookmark "
+    "currentpdfbookmark DeclareCaptionFont DeclareCaptionLabelFormat DeclareCaptionStyle clearcaptionsetup epigraph blockquote foreignquote "
+    "setquotestyle MakeUppercase MakeLowercase lsstyle SetTracking DisableLigatures guillemotleft guillemotright quotedblbase quotesinglbase "
+    "guilsinglleft guilsinglright oldstylenums romannumeral nicefrac sfrac euro EUR celsius ohm micro perthousand degree Checkmark XSolid XSolidBrush "
+    "CheckmarkBold Letter HandRight male female smiley Circle CIRCLE Square ch cancel uuline xout dashuline dotuline so caps setul smaller larger "
+    "relsize censor nohyphens showhyphens hyp discretionary added deleted replaced highlight missingfigure listoftodos listofalgorithms listof todototoc "
+    "modulolinenumbers resetlinenumber fvset RaggedRight RaggedLeft Centering filcenter lipsum blindtext Blindtext kant defcitealias citetalias "
+    "citepalias citefullauthor Citealt Citealp crefdefaultlabelformat Nameref Vref vrefrange fullref getrefnumber getpagerefnumber swapnumbers "
+    "displaybreak raisetag displaystyle scriptstyle bm boldsymbol overset stackrel bigl jot DeclareMathSymbol tikzstyle algrenewtext algdef "
+    "reversemarginpar normalmarginpar hbadness hfuzz vbadness hfilneg raise lower moveleft moveright leaders obeyspaces language message wlog appto "
+    "preto undef newrobustcmd renewrobustcmd robustify day month year time maketitle newsavebox savebox sbox usebox vbox "
+    "tcbox reflectbox shadowbox doublebox ovalbox trimbox clipbox newtcolorbox SetCell SetRow SetTblrInner NiceMatrixOptions IEEEQED IEEEQEDhere titleline".split()
 )
+_SILENT_NAMES = re.compile(r"(?:text|math|fa[A-Z]|pgf|acr|gls|bib|headrule|footrule)[A-Za-z]*|[A-Za-z]+(?:name|sep|skip|penalty|width|height|font|color)")
 STYLE = r"\\(arabic|roman|Roman|alph|Alph|fnsymbol|chinese)"
 _ENUMS = ("enumi", "enumii", "enumiii", "enumiv")
 # how LaTeX prints a counter, and how \ref prints it when that is not the same; any other one is \arabic
@@ -133,7 +140,8 @@ _FORM = re.compile(r"\\((?:the|label|ref)[A-Za-z]+)\s*")
 _STYLED = re.compile(STYLE + r"\s*\{\s*([^{}\\]+?)\s*\}")
 _SHORT_LABEL = re.compile(r"\{[^{}]*\}|(?<![A-Za-z])[AaIi](?![A-Za-z])|1")  # [(i)], [Step 1:], but not [nosep]
 _LABEL = re.compile(r"[^{}\\%#]+")
-_COMMENT = re.compile(r"(?<!\\)%.*")
+_REGISTERS = re.compile(r"\\new(?:length|savebox|box|dimen|skip|muskip|count|toks)\s*\{?\s*\\([A-Za-z]+)")  # what these declare is no command
+_FORMULAS = re.compile(r"\$[^$]*\$|\\math[a-z]+")
 _PACKAGES = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{([^{}]*)\}")
 _ALGORITHMS_WITHIN = re.compile(
     r"\\(?:usepackage|RequirePackage)\s*\[(?:[^\]]*,)?\s*(?:algo)?((?:sub)*section|chapter)\s*(?:,[^\]]*)?\]\s*\{[^{}]*(?<![a-z])algorithm(?:2e)?(?![a-z])"
@@ -181,12 +189,14 @@ class _Scope(NamedTuple):
     named: Counted | None = None  # \@currentlabelname
     formats: dict[str, str] = {}  # noqa: RUF012 - the local definitions of \thetable and the like; only _Walk.everywhere changes one in place
     float: str = ""  # \@captype
+    caption: Counted | None = None  # of this float, once it has one
     part: bool = False  # in a sub-float
     list: str = ""  # the counter of the innermost list, "" when it does not count
     bullet: str | None = None  # what stands at each item of a ``list`` without a counter
     depth: int = 0  # of the enumerations
+    resumed: str = ""  # by which name this enumeration goes on in a later one
     series: tuple[str, ...] = ()  # what goes on from this list
-    lists: dict[str, tuple[int, dict[str, str]]] = {}  # noqa: RUF012 - a level of enumerations -> last number and forms, for resume
+    lists: dict[str, tuple[int, dict[str, str]]] = {}  # noqa: RUF012 - such a name -> last number and forms, for resume
     math: bool = False  # in a formula
     display: bool = False  # in one of its own line
     main_matter: bool = True  # where a chapter has a number
@@ -237,8 +247,10 @@ def counted(style: str, n: int) -> str:
         return out if style == "roman" else out.upper()
     if style == "fnsymbol" and n <= 9:
         return ("∗", "†", "‡", "§", "¶", "‖", "∗∗", "††", "‡‡")[n - 1]
-    if style == "chinese" and n < 20:
-        return ("十" if n >= 10 else "") + ("", *"一二三四五六七八九")[n % 10]
+    if style == "chinese" and n < 10_000:
+        digits = [(n // value % 10, unit) for value, unit in ((1000, "千"), (100, "百"), (10, "十"), (1, ""))]
+        words = re.sub("零+", "零", "".join("零一二三四五六七八九"[digit] + unit * (digit > 0) for digit, unit in digits)).strip("零")
+        return words.removeprefix("一") if n < 20 and n >= 10 else words
     return str(n)
 
 
@@ -275,7 +287,7 @@ def numbers(paper: Paper, handled: Collection[str] = ()) -> None:
 
 class _Walk:
     def __init__(self, paper: Paper, silent: Collection[str]) -> None:
-        self.paper, self.text, self.silent = paper, paper.text, silent
+        self.paper, self.text = paper, paper.text
         self.edits: list[Edit] = []
         self.values = dict.fromkeys(_COUNTERS, 0) | {"secnumdepth": 3}
         self.formats = dict(_FORMS)
@@ -292,7 +304,7 @@ class _Walk:
         self.notes: dict[int, Counted] = {}  # the group of a footnote -> the note
         self.waiting: list[Label] = []  # the labels of the row that is being read
         self.inner = False  # there is a formula of its own in that row
-        texts = self.text, _COMMENT.sub("", paper.prepared.generated.get(MAIN_FILE, ""))
+        texts = self.text, paper.main
         self.packages = {name.strip() for text in texts for found in _PACKAGES.finditer(text) for name in found[1].split(",")}
         self.packages |= {name for name, needed in _NEEDS.items() if any(map(needed.search, texts))}
         self.packages |= {"caption" for name in self.packages if "caption" in name or name in ("subfig", "floatrow")}
@@ -300,6 +312,7 @@ class _Walk:
         self.behind = 0  # where the caption of an algorithm ends
         self.series: dict[str, int] = {}  # a named series of lists -> its last number, for resume
         self.styles: dict[str, dict[str, str]] = {}  # the same -> its forms, for resume*
+        self.around_list = ""  # the environment the next list is begun in by its command: LaTeX goes on with it by that name
         self.anchors: dict[str, str] = {}  # link target -> label
         self.skip = 0  # where an argument ends that LaTeX does not carry out here
         self.passed: set[int] = set()  # braces that are no group
@@ -317,6 +330,14 @@ class _Walk:
             self.formats["thealgorithm"] = f"\\the{within[1]}.\\arabic{{algorithm}}"
         if "subfigure" in self.packages:
             self.formats |= {"thesubfigure": "(\\alph{subfigure})", "thesubtable": "(\\alph{subtable})"}
+        self.silent = {*silent, *(name for text in texts for name in _REGISTERS.findall(text))}
+        self.counting: set[str] = set()  # the commands of the main file that may count something
+        self.shapes: dict[str, str] = {}  # its other commands -> their arguments, in which something may be counted
+        for own in definitions(paper.main):
+            if own.foreign or not self.harmless(own.body):
+                self.counting.add(own.name)
+            else:
+                self.shapes[own.name] = "m" * own.args if own.default is None else "o" + "m" * (own.args - 1)
         for call in calls(texts[1], {"ctexset": "m"}):
             self.ctex(call.start, call.end, call.name, *call.args)
 
@@ -341,12 +362,14 @@ class _Walk:
                             self.everywhere(name, body[0])
                         else:
                             self.scope = self.scope._replace(formats={**self.scope.formats, name: body[0]})
-                elif at < self.skip or name in self.silent or self.scope.math or self.scope.float == "algorithm":
+                elif at < self.skip or self.scope.math or self.scope.float == "algorithm":
                     continue
-                elif name[:2] == "if":  # a switch of the class
+                elif self.counts_nothing(self.text, name, found.end()):
+                    self.options(found.end())
+                elif name[:2] == "if" and not self.text.startswith("{", found.end()):  # a switch of the class
                     self.branch()
-                else:  # it may count something
-                    self.scope = self.scope._replace(thing=None, named=None)
+                elif self.scope.caption is None or self.scope.thing is not self.scope.caption or re.search("sub|cap", name):  # it may count something
+                    self.scope = self.scope._replace(thing=None, named=None)  # but a float is counted once, by its caption
             elif at < self.skip or at in self.passed:
                 continue
             elif token == "{":
@@ -358,6 +381,7 @@ class _Walk:
                 self.leave("{")
             elif token in ("&", "\\\\"):
                 self.cell()
+                self.options(found.end())
             elif at in self.formulas:
                 self.formula(*self.formulas[at])
             elif PRIVATE.match(token):
@@ -366,6 +390,17 @@ class _Walk:
             heapq.heappop(self.later)[2]()
         self.paper.theorems |= self.theorems.keys()
         self.paper.edit(self.edits)
+
+    def counts_nothing(self, text: str, name: str, end: int) -> bool:
+        r"""Whether it is known of ``\\name``, whose arguments start at ``end``, and of what stands in them."""
+        if name not in self.shapes:
+            return name not in self.counting and (name in self.silent or _SILENT_NAMES.fullmatch(name) is not None)
+        given = read_arguments(text, end, self.shapes[name])
+        return given is not None and all(self.harmless(argument.text) for argument in given[0] if argument is not None)
+
+    def harmless(self, text: str) -> bool:
+        text = _FORMULAS.sub("", text)
+        return all(word[1] not in _COMMANDS and self.counts_nothing(text, word[1], word.end()) for word in re.finditer(r"\\([A-Za-z]+)", text))
 
     # ---- groups
 
@@ -394,6 +429,12 @@ class _Walk:
         self.groups.append(("box", self.scope))
         self.after(end, partial(self.leave, "box"))
 
+    def options(self, at: int) -> None:
+        r"""``[width=\\figw]``, ``\\begin{theorem}[Error of \\ours]``: settings, or words LaTeX sets in a box."""
+        found = read_arguments(self.text, at, "*oo")
+        if not self.scope.math and found is not None and any(found[0][1:]):
+            self.box(found[1])
+
     def private(self, at: int, char: str) -> None:
         item = self.paper.source.store.item(char)
         if item.kind == "group":  # of an environment of the author's own
@@ -401,6 +442,9 @@ class _Walk:
                 self.groups.append(("own", self.scope))
             else:
                 self.leave("own")
+            self.gone(at, at + 1)
+        elif item.kind == "list of":
+            self.around_list = item.words
             self.gone(at, at + 1)
         elif item.kind == "definition" and (found := definition_at(item.source.text, 0)) is not None and not found.foreign:
             self.scope = self.scope._replace(formats={**self.scope.formats, found.name: found.body})
@@ -691,7 +735,7 @@ class _Walk:
     # ---- environments
 
     def begin(self, at: int, end: int, _: str, environment: Argument) -> None:
-        name = environment.text.strip()
+        name, begun = environment.text.strip(), end
         if name == "document":
             return
         if name == "restatable" and (found := read_arguments(self.text, end, "omm")) and (closing := self.closings.get(end)):
@@ -709,7 +753,7 @@ class _Walk:
             self.part()
         elif name in LONGTABLES:  # it takes a number where it starts, with a caption or without
             table = self.count("table", "table") if name == "longtable" else None
-            self.scope = self.scope._replace(float="longtable", thing=table)
+            self.scope = self.scope._replace(float="longtable", thing=table, caption=table)
         elif kind == "enumerate":
             self.enumeration(name, end)
         elif name == "list" and (found := read_arguments(self.text, end, "mm")) is not None:
@@ -731,6 +775,7 @@ class _Walk:
         if name in TABLES:
             self.not_here(column_argument(self.text, name, end))
             self.groups.append(("cell", self.scope))
+        self.options(begun)
 
     def end(self, at: int, end: int, _: str, environment: Argument) -> None:
         name, scope, ended = environment.text.strip(), self.scope, None
@@ -745,7 +790,11 @@ class _Walk:
         self.leave(name)
         if ended is not None:
             self.series.update(dict.fromkeys(scope.series, ended[0]))
-            self.scope = self.scope._replace(lists={**self.scope.lists, name + scope.list: ended})
+            if self.groups and scope.resumed != name + scope.list:  # \enumerate .. \endenumerate is no group: known behind the one around it
+                around, before = self.groups[-1]
+                self.groups[-1] = around, before._replace(lists={**before.lists, scope.resumed: ended})
+            else:
+                self.scope = self.scope._replace(lists={**self.scope.lists, scope.resumed: ended})
 
     def listing(self, at: int, end: int) -> None:
         """The caption and the label of a listing are among its options."""
@@ -775,7 +824,7 @@ class _Walk:
         kind = kind if kind in ("figure", "table", "algorithm") else ""
         own = kind == "algorithm" and "algorithm2e" in self.packages
         early = self.count(kind, "algocfline") if own else self.scope.thing
-        self.scope = self.scope._replace(float=kind, part=False, thing=None if "caption" in self.packages and not (own and here) else early)
+        self.scope = self.scope._replace(float=kind, part=False, caption=None, thing=None if "caption" in self.packages and not (own and here) else early)
 
     def part(self) -> None:
         if self.scope.float and not self.scope.part:
@@ -803,7 +852,7 @@ class _Walk:
         else:
             self.count_float(part=False)
             caption = self.now(kind, kind)
-        self.scope = self.scope._replace(thing=caption, named=caption)
+        self.scope = self.scope._replace(thing=caption, named=caption, caption=caption)
         return caption
 
     def caption(self, at: int, end: int, name: str, star: Argument | None, short: Argument | None, title: Argument) -> None:
@@ -867,8 +916,9 @@ class _Walk:
         def form(text: str) -> str:
             return re.sub(STYLE + r"\*", lambda m: m[0][:-1] + "{" + counter + "}", text)
 
+        resumed, self.around_list = (self.around_list or name) + counter, ""
         series = options.get("resume") or options.get("resume*") or ""
-        before = (self.series.get(series, 0), self.styles.get(series, {})) if series else self.scope.lists.get(name + counter, (0, {}))
+        before = (self.series.get(series, 0), self.styles.get(series, {})) if series else self.scope.lists.get(resumed, (0, {}))
         forms = self.scope.formats | (before[1] if "resume*" in options else {})
         own, letter = options.get("label"), None
         only_label = self.packages & {"enumerate", "enumitem"} == {"enumerate"}  # that package leaves a reference without what is around the number
@@ -898,7 +948,7 @@ class _Walk:
         if start is None and found and found[0][0]:
             self.paper.issue(found[0][0].start, "command_skipped", token="start=" + options["start"])
         names = tuple(filter(None, (series, options.get("series"))))
-        self.scope = self.scope._replace(formats=forms, list=counter, depth=depth, series=names)
+        self.scope = self.scope._replace(formats=forms, list=counter, depth=depth, series=names, resumed=resumed)
 
     def list_of_its_own(self, label: Argument, settings: Argument) -> None:
         r"""``\begin{list}{label}{settings}``; ``\usecounter`` among the settings says what its items count."""

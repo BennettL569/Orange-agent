@@ -1367,6 +1367,10 @@ TEXTS = {
         "Table 1: Shown", "See 1.",
     ),
     "both branches of a newif": ("\\newif\\ifdraft\\ifdraft Hidden words\\else Final words\\fi. \\drafttrue\\ifdraft Draft words\\else Hidden too\\fi. End.", "Final words. Draft words. End."),
+    "switches of ifthen and etoolbox": (
+        "\\newboolean{anon}\\setboolean{anon}{true}By \\ifthenelse{\\boolean{anon}}{nobody}{Hidden name}. \\newtoggle{long}\\iftoggle{long}{Hidden words}{Short words}. "
+        "\\ifdefempty{\\empty}{Empty}{Hidden}.", "By nobody. Short words. Empty.",
+    ),
     "a short newif name": ("\\newif\\ifok\\oktrue A\\ifok yes\\fi{} and done.", "Ayes and done."),
     "false entries": (
         "Both and \\emph{sub}{\\itshape way}, \\textcolor{red}{red}{ish}, Oz\\textsubscript{low}, m\\kern2pt n.\n\\section{Heading words}Body text.",
@@ -2019,8 +2023,24 @@ def test_an_environment_without_its_end_ends_with_what_is_around_it(tmp_path: Pa
             ["One.", "Two three[four] five.", "X", "(a) Long", "Figure 1: M"],
             [("macro_not_expanded", "\\ifthenelse"), ("group_not_closed", "\\begin{quote}"), ("macro_not_expanded", "\\ifthenelse"), *(("command_skipped", token) for token in ("\\ifthenelse", "\\else", "\\fi") * 2)],
         ),
+        (
+            "\\ifshortpaper\\begin{figure*}\\else\\begin{figure}\\fi X\\caption{C}\\label{a}\\ifshortpaper\\end{figure*}\\else\\end{figure}\\fi\n\nSee \\ref{a}.",
+            ["X", "Figure 1: C", "See 1."],
+            [
+                ("macro_not_expanded", "\\ifshortpaper"), ("group_not_closed", "\\begin{figure*}"), ("macro_not_expanded", "\\ifshortpaper"), ("command_skipped", "\\end{figure*}"),
+                *(("command_skipped", token) for token in ("\\ifshortpaper", "\\else", "\\fi") * 2),
+            ],
+        ),
+        (
+            "\\begin{figure}X\\ifbool{wide}{\\caption{One}}{\\caption{Two}}\\label{a}\\end{figure}\n\nSee \\ref{a}.",
+            ["X", "Figure 1: One", "Figure 1: Two", "See 1."],
+            [("macro_not_expanded", "\\ifbool"), *(("command_skipped", token) for token in ("\\ifbool", "\\else", "\\fi"))],
+        ),
     ],
-    ids=["a title it may not have", "a command beside its end", "both branches of a condition nobody can decide", "branches that are arguments"],
+    ids=[
+        "a title it may not have", "a command beside its end", "both branches of a condition nobody can decide", "branches that are arguments",
+        "a switch of a class", "a condition of etoolbox",
+    ],
 )
 def test_environments_begun_by_commands_and_in_branches(tmp_path: Path, body: str, expected: list[str], lost: list[tuple[str, str]]) -> None:
     warnings, _, _, data = exported(tmp_path, f"ZZZ\n\n{body}\n\nZZZ\n")

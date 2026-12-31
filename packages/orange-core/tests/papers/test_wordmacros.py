@@ -11,10 +11,10 @@ from orange_core.papers.wordscan import Store, normalised
 HANDLED = frozenset("ref label caption begin end includegraphics hspace multicolumn section relax".split())
 
 
-def expanded(text: str) -> tuple[str, list[int | None], list[str]]:
+def expanded(text: str, main: str = "") -> tuple[str, list[int | None], list[str]]:
     store = Store()
     reported: list[str] = []
-    out = expand(normalised(text, "f", store), HANDLED, lambda token, _place, _code: reported.append(token))
+    out = expand(normalised(text, "f", store), HANDLED, lambda token, _place, _code: reported.append(token), main)
     assert len(out.lines) == out.text.count("\n") + 1
     return store.restored(out).text, [line for _, line in out.lines], reported
 
@@ -123,6 +123,15 @@ def expanded(text: str) -> tuple[str, list[int | None], list[str]]:
         ("\\DeclareRobustCommand{\\a}{}\\newcommand{\\b}[1][]{}\\newcommand*{\\c}[1]{}\\newcommand{\\d}[1]{}\\ifx\\a\\empty y\\else n\\fi\\ifx\\b\\empty y\\else n\\fi\\ifx\\c\\d y\\else n\\fi", "nnn"),
         ("\\newcommand{\\a}[1]{#1}\\ifthenelse{\\equal{\\a{x} z}{}}{y}{n}\\ifthenelse{\\equal{\\ref{x}}{}}{y}{n}", "nn"),
         ("\\ifblank{ }{y}{n}\\ifstrempty{ }{y}{n}\\ifblank{\\foo}{y}{n}\\IfBlankTF{a}{y}{n}", "ynnn"),
+        ("\\newboolean{a}\\ifthenelse{\\boolean{a}}{y}{n}\\setboolean{a}{true}\\ifthenelse{\\boolean{a}}{y}{n}\\ifthenelse{\\NOT\\boolean{a}}{y}{n}\\ifa y\\fi", "nyny"),
+        ("\\newbool{a}\\ifbool{a}{y}{n}{\\booltrue{a}\\ifbool{a}{y}{n}}\\ifbool{a}{y}{n}\\notbool{a}{y}{n}\\setbool{a}{true}\\ifbool{a}{y}{n}", "n{y}nyy"),
+        ("\\newtoggle{a}\\newif\\ifa\\atrue\\iftoggle{a}{y}{n}\\toggletrue{a}\\iftoggle{a}{y}{n}\\nottoggle{a}{y}{n}\\settoggle{a}{false}\\iftoggle{a}{y}{n}", "nynn"),
+        ("\\newif\\iftogglex\\togglextrue\\iftogglex y\\else n\\fi", "y"),
+        ("\\newcommand{\\m}{}\\newcommand{\\n}{a}\\ifdef{\\m}{y}{n}\\ifundef{\\m}{y}{n}\\ifdefempty{\\m}{y}{n}\\ifdefempty\\n{y}{n}\\notblank{ }{y}{n}", "ynynn"),
+        ("$a \\iff b$ \\ifshortpaper c", "$a \\iff b$ \\ifshortpaper c"),
+        # an argument that is one space is something, and a space behind the name of a macro is none
+        ("\\newcommand{\\c}[1]{\\ifx\\empty#1\\empty n\\else y\\fi}\\c{ }\\c{}", "yn"),
+        ("\\newcommand{\\m}{a}\\ifthenelse{\\equal{\\m b}{ab}}{y}{n}\\ifthenelse{\\equal{\\m{} b}{a%\n b}}{y}{n}", "yn"),
         # inline code with an argument inside
         ("\\newcommand{\\c}[1]{\\verb|#1|\\ref{a}}\\c{x}", "\\verb|x|\\ref{a}"),
     ],
@@ -147,6 +156,16 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
         ("\\ifthenelse{\\equal{\\foo}{a}}{b}{c}\\ifthenelse{\\value{page}>1}{b}{c}", "\\ifthenelse\\/b\\else\\/c\\fi\\/\\ifthenelse\\/b\\else\\/c\\fi\\/", ["\\ifthenelse", "\\ifthenelse"]),
         ("\\newcommand{\\n}[1]{}\\ifthenelse{\\equal{\\n{A}}{}}{b}{c}\\IfStrEq{\\ref{a}}{1}{b}{c}", "\\ifthenelse\\/b\\else\\/c\\fi\\/\\IfStrEq\\/b\\else\\/c\\fi\\/", ["\\ifthenelse", "\\IfStrEq"]),
         ("\\ifx\\ref\\label a\\else b\\fi\\ifcase 1 a\\or b\\fi", "\\ifx\\ref\\label a\\else b\\fi\\ifcase 1 a\\or b\\fi", ["\\ifx", "\\ifcase"]),
+        # a test of a package: LaTeX decides, and one branch counts
+        ("\\ifnumcomp{1}{>}{0}{b}{c}\\ifnumodd1{b}{c}\\iflanguage{ngerman}{b}{c}", "\\ifnumcomp\\/b\\else\\/c\\fi\\/\\ifnumodd\\/b\\else\\/c\\fi\\/\\iflanguage\\/b\\else\\/c\\fi\\/", ["\\ifnumcomp", "\\ifnumodd", "\\iflanguage"]),
+        ("\\ifunknown{a}{b}{c}\\ifbool{unknown}{b}{c}", "\\ifunknown\\/b\\else\\/c\\fi\\/\\ifbool\\/b\\else\\/c\\fi\\/", ["\\ifunknown", "\\ifbool"]),
+        # \\equal and \\IfStrEq do not look into a robust command
+        ("\\DeclareRobustCommand{\\m}{a}\\ifthenelse{\\equal{\\m}{a}}{b}{c}\\IfStrEq{\\m}{a}{b}{c}", "\\ifthenelse\\/b\\else\\/c\\fi\\/\\IfStrEq\\/b\\else\\/c\\fi\\/", ["\\ifthenelse", "\\IfStrEq"]),
+        # a switch of a class, too
+        ("\\ifshortpaper \\begin{x}\\else\\begin{x}[a]\\fi b\\end{x} c", "\\ifshortpaper \\begin{x}\\else\\end{x}\\begin{x}[a]\\fi b\\end{x} c", ["\\ifshortpaper", "\\begin{x}"]),
+        ("\\newif\\ifa\\ifshortpaper \\atrue\\fi\\ifa x\\else y\\fi", "\\ifshortpaper \\fi\\ifa x\\else y\\fi", ["\\ifshortpaper", "\\ifa"]),
+        # what a condition nobody can decide says of another
+        ("\\newbool{a}\\ifnum1>0 \\booltrue{a}\\fi\\ifbool{a}{b}{c}", "\\ifnum1>0 \\fi\\ifbool\\/b\\else\\/c\\fi\\/", ["\\ifnum", "\\ifbool"]),
         # what is still open where the environment around it ends: pandoc would refuse the paper
         ("\\begin{quote}\\begin{center}a\\end{quote} b", "\\begin{quote}\\begin{center}a\\end{center}\\end{quote} b", ["\\begin{center}"]),
         ("\\center {a\\endcenter b", "\\begin{center} {a}\\end{center} b", ["{"]),
@@ -164,6 +183,23 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
 )
 def test_what_cannot_be_expanded_is_reported_and_stays_visible(text: str, result: str, tokens: list[str]) -> None:
     found, _, reported = expanded(text)
+    assert (found, reported) == (result, tokens)
+
+
+@pytest.mark.parametrize(
+    ("main", "text", "result", "tokens"),
+    [
+        ("\\newboolean{anon}\\setboolean{anon}{true}", "\\ifthenelse{\\boolean{anon}}{Anonymous}{A Name}", "Anonymous", []),
+        ("\\newif\\ifanon\\anontrue", "\\ifanon Anonymous\\else A Name\\fi{\\anonfalse\\ifanon a\\else b\\fi}", "Anonymous{b}", []),
+        ("\\newtoggle{anon}\\newcommand{\\own}{x}", "\\iftoggle{anon}{a}{b}\\ifdef{\\own}{c}{d}", "bc", []),
+        # said twice, in a hook or a condition: nobody knows which holds in the sections
+        ("\\newif\\ifanon\\AtBeginDocument{\\anontrue}", "\\ifbool{anon}{a}{b}", "\\ifbool\\/a\\else\\/b\\fi\\/", ["\\ifbool"]),
+        ("\\newtoggle{anon}\\ifpdf\\toggletrue{anon}\\fi", "\\iftoggle{anon}{a}{b}", "\\iftoggle\\/a\\else\\/b\\fi\\/", ["\\iftoggle"]),
+    ],
+    ids=["boolean", "newif", "toggle and macro", "hook", "condition"],
+)
+def test_switches_of_the_main_file_hold_in_the_sections(main: str, text: str, result: str, tokens: list[str]) -> None:
+    found, _, reported = expanded(text, main)
     assert (found, reported) == (result, tokens)
 
 

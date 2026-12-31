@@ -208,6 +208,11 @@ class Paper:
         return self.source.text
 
     @property
+    def main(self) -> str:
+        """The main file of the template, without its comments: what it loads and declares holds in the sections."""
+        return re.sub(r"(?<!\\)%.*", "", self.prepared.generated.get(MAIN_FILE, ""))
+
+    @property
     def language(self) -> str:
         return self.prepared.toml.paper_language
 
@@ -1210,9 +1215,8 @@ def flatten(prepared: Prepared) -> WordSource:
     source = normalised(main, None, store)
     _join_inputs(prepared, source, ())
     paper = Paper(prepared, source)
-    loaded = prepared.generated.get(MAIN_FILE, "")
-    known = _HANDLED.union(*(names for package, names in OF_PACKAGES.items() if package in loaded))
-    source = expand(source, known, lambda token, origin, code: paper.report(origin, code, token=token))
+    known = _HANDLED.union(*(names for package, names in OF_PACKAGES.items() if package in paper.main))
+    source = expand(source, known, lambda token, origin, code: paper.report(origin, code, token=token), paper.main)
     paper.source = normalised(source.text, None, store, origins=source.lines)  # what the macros brought
     for run in _PASSES:
         run(paper)

@@ -45,6 +45,12 @@ MAIN = {  # the main file where it matters; otherwise it loads the package capti
     "what a branch sets ends with it": "\\usepackage{ifthen,subfigure}",
     "a figure begun in each branch": "",
     "parts with a short title": "\\usepackage{subfigure}",
+    "conditions of etoolbox": "\\usepackage{etoolbox}",
+    "switches of the main file": "\\usepackage{etoolbox}\\newbool{long}\\booltrue{long}\\newtoggle{wide}\\newif\\ifshort",
+    "own lengths and settings count nothing": "\\usepackage{setspace,makecell,arydshln}\\newlength{\\wide}",
+    "commands of the main file": "\\usepackage{amsthm}\\newcommand{\\ourname}{\\textsc{Own}}\\newcommand{\\strong}[1]{\\textbf{#1}}",
+    "an unknown command behind a caption": "\\newcommand{\\credit}[1]{\\par{\\footnotesize\\setcounter{enumi}{0}#1}}",
+    "a list that goes on in an environment of its own name": "\\usepackage{enumitem}",
 }
 
 # a body -> the number pdflatex (TeX Live 2026) wrote for each label; "??": it has none for it
@@ -566,6 +572,45 @@ NUMBERS: dict[str, tuple[str, str]] = {
         SETUP + "\\begin{equation}x\\end{equation}\\textbf{B} \\textcolor{red}{x} \\dots\\ \\LaTeX\\ \\today\\ \\cite{x} \\ref{a} \\vspace{1pt}\\noindent $\\mathfrak{A}\\unknownsign$ \\fbox{x}\\label{a}",
         "a 7",
     ),
+    # ---- found by the fourth review: conditions of packages, what counts nothing, lists that go on
+    "conditions of etoolbox": (
+        "\\section{A}\\section{B}\\newtoggle{q}\\begin{figure}X\\ifdef{\\foo}{\\caption{A}}{\\caption{B}}\\label{a}\\end{figure}\\begin{figure}X"
+        "\\iftoggle{q}{\\caption{A}}{\\caption{B}}\\label{b}\\end{figure}\\begin{figure}X"
+        "\\ifnumcomp{\\value{page}}{>}{9}{\\caption{A}}{\\caption{B}}\\label{c}\\end{figure}\\newtheorem{inn}{Theorem}\\ifdef{\\foo}{\\begin{inn}[A]}{"
+        "\\begin{inn}}\\label{d}T\\end{inn}\\ifundef{\\foo}{\\refstepcounter{table}}{}\\label{e}\\ifnumodd{\\value{page}}{\\section{C}}{\\section{D}}\\label{f}"
+        "\\begin{figure}X\\caption{N}\\label{g}\\end{figure}",
+        "a 1, b 2, c 3, d 1, e 1, f 3, g 4",
+    ),
+    "switches of the main file": (
+        "\\section{A}\\section{B}\\ifbool{long}{\\refstepcounter{table}}{}\\label{a}"
+        "\\iftoggle{wide}{\\refstepcounter{table}}{\\refstepcounter{figure}\\refstepcounter{figure}}\\label{b}"
+        "\\ifshort\\refstepcounter{table}\\fi\\setbool{long}{false}"
+        "\\ifbool{long}{\\refstepcounter{table}}{\\section{C}}\\label{c}\\notbool{long}{\\refstepcounter{table}}{}\\label{d}",
+        "a 1, b 2, c 3, d 2",
+    ),
+    "own lengths and settings count nothing": (
+        "\\section{A}\\section{B}\\newlength{\\figw}\\setlength{\\figw}{3cm}"
+        "\\begin{figure}\\caption{C}\\includegraphics[width=\\figw]{figures/result.png}\\label{a}\\end{figure}"
+        "\\begin{table}\\caption{C}\\setstretch{1.2}\\setcellgapes{3pt}\\makegapedcells\\setlength\\dashlinedash{1pt}"
+        "\\begin{tabular*}{\\figw}{l}x\\\\[\\wide] y\\end{tabular*}\\label{b}\\end{table}\\setlength\\wide{1pt}\\label{c}\\sectionmark{x}\\label{d}",
+        "a 1, b 1, c 2, d 2",
+    ),
+    "commands of the main file": (
+        "\\section{A}\\section{B}\\newtheorem{inn}{Theorem}\\begin{inn}[Error of \\ourname]\\label{a}T\\end{inn}Words of \\ourname\\label{b} \\strong{x}\\label{c}",
+        "a 1, b 2, c 2",
+    ),
+    "an unknown command behind a caption": (
+        "\\section{A}\\section{B}\\begin{figure}X\\caption{C}\\credit{Me}\\label{a}\\end{figure}\\begin{table}\\caption{C}\\credit{Me}"
+        "\\begin{tabular}{l}x\\end{tabular}\\label{b}\\end{table}",
+        "a 1, b 1",
+    ),
+    "a list that goes on in an environment of its own name": (
+        "\\newenvironment{steps}{\\enumerate}{\\endenumerate}\\newenvironment{more}{\\enumerate[resume]}{\\endenumerate}\\newenvironment{plain}{"
+        "\\begin{enumerate}[resume]}{\\end{enumerate}}\\begin{enumerate}\\item x\\item y\\end{enumerate}\\begin{steps}[resume]\\item\\label{a} z\\end{steps}"
+        "\\begin{more}\\item x\\item y\\end{more}\\begin{more}\\item\\label{b} z\\end{more}\\begin{plain}\\item\\label{c} z\\end{plain}"
+        "\\begin{plain}\\item\\label{d} z\\end{plain}\\begin{enumerate}[resume]\\item\\label{e} z\\end{enumerate}",
+        "a 1, b 3, c 3, d 3, e 3",
+    ),
 }  # fmt: skip
 
 
@@ -619,11 +664,24 @@ def test_a_label_in_an_unknown_environment_has_no_number_and_is_reported(tmp_pat
         ("\\ifshort\\begin{equation}x\\end{equation}\\else\\begin{equation}y\\end{equation}\\fi\\label{a}\\begin{equation}y\\label{b}\\end{equation}", "\\hyperref[a]{7}, \\hyperref[b]{2}", []),
         ("\\ifnum\\value{page}>9 \\refstepcounter{equation}\\fi\\label{a}\\begin{equation}y\\label{b}\\end{equation}", "??, \\hyperref[b]{2}", ["a"]),
         ("\\ifodd\\value{page}\\refstepcounter{equation}\\else\\stepcounter{equation}\\fi\\label{a}\\begin{equation}y\\label{b}\\end{equation}", "??, \\hyperref[b]{2}", ["a"]),
+        ("\\ifshortpaper{\\refstepcounter{equation}}{}\\label{a}\\ifunknown{x}\\label{b}", "??, ??", ["a", "b"]),
+        ("\\ourstep\\label{a}\\subsection{S}\\ourname\\label{b}", "??, \\hyperref[b]{7.1}", ["a"]),
+        ("\\strong{x\\refstepcounter{table}}\\label{a}\\subsection{S}\\strong{x}\\label{b}", "??, \\hyperref[b]{7.1}", ["a"]),
+        ("\\textstep\\label{a}\\subsection{S}\\textwords\\label{b}", "??, \\hyperref[b]{7.1}", ["a"]),
+        ("\\begin{figure}X\\caption{C}\\subwords{x}\\label{a}\\end{figure}\\begin{figure}X\\caption{C}\\words{x}\\label{b}\\end{figure}", "??, \\hyperref[b]{2}", ["a"]),
     ],
-    ids=["table", "caption", "claim", "group", "switch of a template", "one branch counts", "each branch counts something else"],
-)
+    ids=[
+        "table", "caption", "claim", "group", "switch of a template", "one branch counts", "each branch counts something else", "condition of a template",
+        "command of the main file", "argument of one", "name of one", "part of a figure",
+    ],
+)  # fmt: skip
 def test_a_label_behind_an_unknown_command_has_no_number_and_is_reported(tmp_path: Path, body: str, seen: str, missing: list[str]) -> None:
-    result = flatten(make_prepared(tmp_path, SETUP + body + "\n\nSee \\ref{a}, \\ref{b}.\n"))
+    prepared = make_prepared(tmp_path, SETUP + body + "\n\nSee \\ref{a}, \\ref{b}.\n")
+    prepared.generated = {
+        MAIN_FILE: "\\newcommand{\\ourname}{\\emph{Own}}\\newcommand{\\ourstep}{\\refstepcounter{table}}\\newcommand{\\textstep}{\\ourstep}"
+        "\\newcommand{\\strong}[1]{\\textbf{#1}} % \\newcommand{\\ourstep}{}"
+    }
+    result = flatten(prepared)
     assert f"See {seen}." in result.tex
     assert [i.key for i in result.issues if i.code == "reference_unresolved"] == missing
 
@@ -661,6 +719,11 @@ def test_headings_numbered_by_ctexset(tmp_path: Path) -> None:
     tex = flatten(prepared).tex
     for expected in ("\\section*{第一节 甲}", "\\subsection*{(一) 乙}", "\\subsection*{b 丙}", "\\section*{A 丁}", "见\\hyperref[a]{一}、\\hyperref[b]{(一)}、\\hyperref[c]{b}、\\hyperref[d]{A}。"):
         assert expected in tex
+
+
+def test_chinese_numerals() -> None:
+    for number, words in ((3, "三"), (10, "十"), (11, "十一"), (20, "二十"), (21, "二十一"), (101, "一百零一"), (110, "一百一十"), (1001, "一千零一"), (2030, "二千零三十")):
+        assert wordnumbers.counted("chinese", number) == words
 
 
 def test_commands_of_packages_are_defined_when_the_main_file_loads_them(tmp_path: Path) -> None:

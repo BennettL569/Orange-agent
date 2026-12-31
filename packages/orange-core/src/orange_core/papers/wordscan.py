@@ -167,9 +167,9 @@ class Source:
 
 @dataclass
 class _Item:
-    kind: str  # "code", "url", "verbatim", "literal" (such a character of the author's), "definition", "source", and marks for the passes: "group", "counted", "xspace"
+    kind: str  # "code", "url", "verbatim", "literal" (such a character of the author's), "definition", "source", and marks for the passes: "group", "counted", "xspace", "list of"
     source: Source  # as it was written
-    words: str = ""  # of inline code; the options of a listing as they are written; "begin" or "end" of a group
+    words: str = ""  # of inline code; the options of a listing as they are written; "begin" or "end" of a group; the environment that begins the next list
 
 
 @dataclass
