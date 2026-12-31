@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import itertools
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 
 from orange_core.i18n import t
@@ -61,6 +61,7 @@ from orange_core.papers.wordscan import (
     separators,
 )  # fmt: skip
 from orange_core.papers.wordtables import (
+    CELL_BOXES,
     LONGTABLES,
     TABLE_COMMANDS,
     TABLES,
@@ -222,6 +223,12 @@ class Paper:
     def issue(self, offset: int, code: str, **about: str) -> None:
         self.report(self.source.place(offset), code, **about)
 
+    def once(self, code: str, name: str) -> None:
+        r"""An entry for the first ``\name``, one for the paper."""
+        first = next((at for at, _ in commands(self.text, {name})), None)
+        if first is not None and not any((issue.code, issue.token) == (code, "\\" + name) for issue in self.issues):
+            self.issue(first, code, token="\\" + name)
+
     def mark(self, thing: Counted) -> str:
         """The private character that stands for ``thing`` in the text."""
         char = self.source.store.mark("counted")
@@ -243,6 +250,11 @@ def _label_after(text: str, i: int) -> list[Call]:
     at = skip_space(text, i)
     found = read_arguments(text, at + 6, "m") if re.compile(r"\\label(?![A-Za-z])").match(text, at) else None
     return [] if found is None else [Call(at, "label", *found)]
+
+
+def _targets(text: str) -> list[Call]:
+    """The labels, also those a pass has made a link target already."""
+    return [c for c in calls(text, {"label": "m", "hypertarget": "mm"}) if c.name == "label" or not c.args[1].text]
 
 
 def _anchor(label: Call) -> str:
@@ -295,14 +307,24 @@ def _definitions_of(text: str) -> Iterator[tuple[int, Definition]]:
             yield offset, found
 
 
+def _outermost(envs: list[Env]) -> Iterator[Env]:
+    done = 0
+    for env in envs:
+        if env.start >= done:
+            done = env.end
+            yield env
+
+
+def _source_kept(paper: Paper) -> None:
+    """What is shown as source goes, as it is written, behind a private character at its end: the walk changes what counts in it."""
+    kept = _outermost(environments(paper.text, _AS_SOURCE))
+    paper.edit([(e.body_end, e.body_end, paper.source.store.put("source", paper.source.part(e.start, e.end))) for e in kept])
+
+
 def _shown_as_source(paper: Paper) -> None:
     """Algorithms and drawings: the caption with its number, then the LaTeX source, which no later pass can see."""
     text, edits = paper.text, []
-    done = 0
-    for env in environments(text, _AS_SOURCE):
-        if env.start < done:
-            continue
-        done = env.end
+    for env in _outermost(environments(text, _AS_SOURCE)):
         inside = text[env.start : env.end]
         steps = environments(inside, {"algorithmic", "algorithmic*"})  # a label in there names a line, which Word does not number
         above = "".join(_anchor(label) for label in _labels(inside) if not any(e.holds(label.start) for e in steps))
@@ -313,9 +335,28 @@ def _shown_as_source(paper: Paper) -> None:
                 title = t("papers.word.caption.algorithm", paper.language, n=algorithm.number) + title
             above += f"\\par {title}\n"
         paper.issue(env.start, "environment_as_source", detail=env.name)
-        stored = paper.source.store.put("source", paper.source.part(env.start, env.end))
-        edits.append((env.start, env.end, above + "\n\\begin{verbatim}\n" + stored + "\n\\end{verbatim}\n"))
+        edits.append((env.start, env.end, above + "\n\\begin{verbatim}\n" + text[env.body_end - 1] + "\n\\end{verbatim}\n"))
     paper.edit(edits)
+
+
+def _words_of_numbers(paper: Paper) -> None:
+    r"""What stands at a number, the title of a theorem, the label of an item, a ``\tag``, goes through the passes for text
+    here: they run before it comes back into the text."""
+    places = {id(paper.marks[ch]): paper.source.place(at) for at, ch in enumerate(paper.text) if ch in paper.marks}
+    things = [*paper.marks.values(), *(label.thing for label in paper.labels.values() if label.thing)]
+    done: dict[str, str] = {}
+    for thing in things:
+        for part in ("number", "shown", "name", "form"):
+            if "\\" not in (words := getattr(thing, part)):
+                continue
+            front, end = ("$\\text{", "}$") if part == "shown" and thing.kind == "equation" else ("", "")
+            if front + words not in done:
+                lines = [places.get(id(thing), (None, None))] * (words.count("\n") + 1)
+                inner = Paper(paper.prepared, Source(front + words + end, lines, paper.source.store), paper.issues)
+                for run in (_ensured_formulas, _layout, _boxes, _spaces, _symbols, _formula_fonts):
+                    run(inner)
+                done[front + words] = inner.text[len(front) : len(inner.text) - len(end)]
+            setattr(thing, part, done[front + words])
 
 
 def _pictures(paper: Paper) -> None:
@@ -355,8 +396,7 @@ def _layout(paper: Paper) -> None:
     math, envs = math_mask(text), environments(text)
     in_table = [(e.body_start, e.body_end) for e in environments(text, TABLES)]
     between_rows = [(call.start, call.end) for call in calls(text, {"noalign": "m"})]
-    for offset, _ in itertools.islice(commands(text, {"color"}), 1):  # once for the paper
-        paper.issue(offset, "colour_lost", token="\\color")
+    paper.once("colour_lost", "color")
     edits: list[Edit] = [(e.start, e.end, "") for e in envs if e.name == "comment"]
     kinds: dict[int, tuple[Call, str]] = {}  # the captions after a \\captionsetup{type=table}: each is a \\captionof{table}
     for call in calls(text, {"captionsetup": "om"}):
@@ -435,7 +475,8 @@ def _notes(paper: Paper) -> None:
             if note is None:
                 paper.issue(call.start, "command_skipped", token="\\footnotemark")
             else:
-                edits += [(call.start, call.end, "\\footnote{" + note.args[1].text + "}")]
+                words = note.args[1].text if note.name == "footnotetext" else paper.words(note.args[1])  # its labels stay there
+                edits += [(call.start, call.end, "\\footnote{" + words + "}")]
                 lonely.pop(note.start, None)
                 edits += [(note.start, note.end, "")] if note.name == "footnotetext" else []
     for call in lonely.values():  # a note without a mark: Word gives it one
@@ -473,9 +514,8 @@ def _boxes(paper: Paper) -> None:
         if "\\caption" in content.text or any(e.holds(call.start) for e in in_table):
             edits += [(call.start, content.start + 1, "\\begin{minipage}{0pt}"), (content.end - 1, call.end, "\\end{minipage}")]
     paper.edit(edits)
-    for name, code in {"colorbox": "command_skipped", "fcolorbox": "command_skipped", "textcolor": "colour_lost"}.items():  # once for the paper
-        for at, _ in itertools.islice(commands(paper.text, {name}), 1):
-            paper.issue(at, code, token="\\" + name)
+    for name, code in {"colorbox": "command_skipped", "fcolorbox": "command_skipped", "textcolor": "colour_lost"}.items():
+        paper.once(code, name)
     while boxes := list(calls(paper.text, _BOXES)):  # the outer ones first: they decide what an inner one stands in
         modes = _modes(paper.text, [call.args[-1] for call in boxes])
         paper.edit([_unboxed(call, modes[call.start]) for call in boxes])
@@ -537,7 +577,8 @@ _WORD_LABEL = re.compile(rf"(\(?){STYLE}\*([.)])")
 
 def _lists(paper: Paper) -> None:
     text, edits = paper.text, []
-    lists = environments(text, LISTS)
+    lists, in_table = environments(text, LISTS), environments(text, TABLES)
+    in_cells = [box for box in environments(text, CELL_BOXES) if any(table.holds(box.start) for table in in_table)]
     items: dict[int, list[Call]] = {env.start: [] for env in lists}
     for call in calls(text, {"item": "o"}):
         around = [env for env in lists if env.holds(call.start)]
@@ -548,7 +589,10 @@ def _lists(paper: Paper) -> None:
         options = read_arguments(text, env.body_start, "o")
         assert options is not None
         kind, inline = env.name.removesuffix("*"), env.name.endswith("*")
-        if kind == "enumerate":
+        if kind == "enumerate" and not inline and any(box.holds(env.start) for box in in_cells):  # it becomes lines of the cell
+            edits.append((env.body_start, options[1], ""))
+            edits += [(i.start, i.end, "\\item[{" + number.shown + "}]") for i in items[env.start] if not i.args[0] and (number := paper.marked(i.end - 1))]
+        elif kind == "enumerate":
             level = sum(e.name.startswith("enumerate") and e.start <= env.start < e.end for e in lists)
             edits += _enumeration(paper, env, items[env.start], level, options[1])
         elif kind == "tablenotes":
@@ -906,14 +950,14 @@ def _equations(paper: Paper) -> None:
     """Each numbered row gets its number as text at its end, and an anchor before the formula."""
     text, edits = paper.text, []
     envs = environments(text)
-    found = [(e.start, e.body_start, e.body_end, e.end) for e in envs if e.name.removesuffix("*") in NUMBERED_MATH or e.name == "displaymath"]
-    for start, body_start, body_end, end in found + [span for span in math_spans(text) if text.startswith(("\\[", "$$"), span[0])]:
+    found = [(e.name, e.start, e.body_start, e.body_end, e.end) for e in envs if e.name.removesuffix("*") in NUMBERED_MATH or e.name == "displaymath"]
+    found += [("displaymath", *span) for span in math_spans(text) if text.startswith(("\\[", "$$"), span[0])]
+    for name, start, body_start, body_end, end in found:
         opening, body, closing = text[start:body_start], text[body_start:body_end], text[body_end:end]
-        plain = opening.startswith(("\\[", "$$", "\\begin{displaymath"))
-        if (plain or "*}" in opening) and next(commands(body, {"tag", "label", "nonumber", "notag"}), None) is None:
+        if (name == "displaymath" or name.endswith("*")) and next(commands(body, {"tag", "label", "nonumber", "notag"}), None) is None:
             continue
         out = anchors = ""
-        for a, b, following, _, words in formula_rows(body, single=plain or opening.startswith(("\\begin{equation", "\\begin{multline"))):
+        for a, b, following, _, words in formula_rows(body, name.removesuffix("*")):
             number = paper.marked(body_start + a)
             row = Source.of(body[a + (number is not None) : b], None, paper.source.store)
             anchors += "".join(map(_anchor, _labels(row.text)))
@@ -942,13 +986,14 @@ def _theorems(paper: Paper) -> None:
     for env in environments(text, paper.theorems | {"proof"}):
         found = read_arguments(text, env.body_start, "o")
         assert found is not None
-        note, start, closing = found[0][0].text if found[0][0] else "", found[1], "\\par "
+        note = found[0][0] if found[0][0] and found[0][0].text else None
+        start, closing = found[1], "\\par "
         if (theorem := paper.marked(start)) is not None:
             start += 1
-            theorem.title = note or theorem.name
-            heading = theorem.name + (" " + theorem.number if theorem.number else "") + (" (" + note + ")" if note else "")
+            theorem.title = paper.words(note) if note else theorem.name
+            heading = theorem.name + (" " + theorem.number if theorem.number else "") + (" (" + note.text + ")" if note else "")
         else:
-            heading, closing = note or t("papers.word.proof", paper.language), "\\par □\\par "
+            heading, closing = note.text if note else t("papers.word.proof", paper.language), "\\par □\\par "
             heading += "" if heading.endswith((".", "。")) else "。 " if paper.zh else "."
         edits += [(env.start, start, "\\par \\textbf{" + heading + "} "), (env.body_end, env.end, closing)]
     edits += [(call.start, call.end, "") for call in calls(text, {"qedhere": ""})]
@@ -1002,20 +1047,20 @@ def _references(paper: Paper) -> None:
     for n, call in enumerate(calls(text, {"footnote": "om"}), start=1):  # Word counts them, whatever \thefootnote says
         if (note := paper.marked(call.args[1].start + 1)) is not None:
             note.number = note.number or str(n)
-    modes = _modes(text)
+    modes, targets = _modes(text), {target.args[0].text for target in _targets(text)}
     for call in calls(text, _REFERENCES):
-        words, missing = _referred(paper, call, linked=modes[call.start] == _OUTSIDE)
+        words, missing = _referred(paper, call, targets if modes[call.start] == _OUTSIDE else ())
         for code, key in dict.fromkeys(missing):
             paper.issue(call.start, code, key=key)
         edits.append((call.start, call.end, "\\text{" + words + "}" if modes[call.start] == _MATH else words))
     paper.edit(edits)
 
 
-def _referred(paper: Paper, call: Call, *, linked: bool) -> tuple[str, list[tuple[str, str]]]:
-    """What the reference ``call`` prints, and the entries (code, key) for what it cannot."""
+def _referred(paper: Paper, call: Call, targets: Collection[str] = (), depth: int = 0) -> tuple[str, list[tuple[str, str]]]:
+    """What the reference ``call`` prints, with a link to what is in ``targets``, and the entries (code, key) for what it cannot."""
     span = call.name in _RANGE_REF_COMMANDS
     given = [x.text for x in call.args[-2 if span else -1 :]]
-    keys = [key.strip() for key in (given[0].split(",") if ("cref" in call.name.lower() and not span) or call.name == "autoref" else given)]
+    keys = [key.strip() for key in given[0].split(",")] if ("cref" in call.name.lower() and not span) or call.name == "autoref" else given
     if "page" in call.name.lower():
         return "??", [("page_reference", ", ".join(keys))]
     part = "title" if call.name == "nameref" else "number"
@@ -1028,21 +1073,23 @@ def _referred(paper: Paper, call: Call, *, linked: bool) -> tuple[str, list[tupl
             shown.append("??")
             continue
         first = first or thing
-        missing += _resolved(paper, key, thing, part)
+        missing += _resolved(paper, key, thing, part, depth)
         words = thing.number if span else _reference(paper, call.name, thing)
-        shown.append("\\hyperref[" + label.anchor + "]{" + words + "}" if linked else words)
+        shown.append("\\hyperref[" + label.anchor + "]{" + words + "}" if label is not None and label.anchor in targets else words)
     return ("、" if paper.zh else ", ").join(shown) if not span else "–".join(shown) if first is None else _named(paper, first, "–".join(shown)), missing
 
 
-def _resolved(paper: Paper, key: str, thing: Counted, part: str) -> list[tuple[str, str]]:
+def _resolved(paper: Paper, key: str, thing: Counted, part: str, depth: int) -> list[tuple[str, str]]:
     r"""Put into ``part`` of ``thing``, its number or its title, what the references in it print (``\tag{\ref{a}$'$}``):
     no pass reads it again. The result: the entries for what those cannot print."""
     if part not in thing.missing:
         text, edits, found = getattr(thing, part), [], []
         setattr(thing, part, "??")  # what a reference in it finds that leads back to it
         thing.missing[part] = [("reference_unresolved", key)]
+        if depth > 50:  # titles that name each other in a row; nobody writes that many
+            return thing.missing[part]
         for call in calls(text, _REFERENCES):
-            words, missing = _referred(paper, call, linked=False)
+            words, missing = _referred(paper, call, depth=depth + 1)
             edits.append((call.start, call.end, words))
             found += missing
         source = Source.of(text, None, paper.source.store)
@@ -1070,8 +1117,18 @@ def _anchors(paper: Paper) -> None:
             captions.setdefault(owner.start, []).append(call)
     titles = [call.args[2] for found in captions.values() for call in found]
     floats = [e for e in envs if e.name in FLOATS or e.name in SUBFLOATS or e.start in captions]
-    for label in _labels(text):
+    targets, math = _targets(text), math_mask(text)
+    last = {label.args[0].text: label for label in targets}  # LaTeX takes the last one of a name, and a target is there once
+    for label in targets:
+        if last[label.args[0].text] is not label:
+            edits.append((label.start, label.end, ""))
+        if last[label.args[0].text] is not label or label.name != "label":
+            continue
         around = [e for e in reversed(floats) if e.holds(label.start)]
+        if math[label.start]:
+            at = next(start for start, _, _, end in math_spans(text) if start < label.start < end)
+            edits += [(label.start, label.end, ""), (at, at, _anchor(label))]
+            continue
         if not around or any(a.start < label.start < a.end for a in titles):
             edits.append((label.start, label.end, _anchor(label)))
             continue
@@ -1082,7 +1139,7 @@ def _anchors(paper: Paper) -> None:
 
 
 _PASSES = (
-    _ensured_formulas, _values_and_citations, numbers, _shown_as_source, _pictures, _layout, _notes, _boxes, _subfloat_commands, _lists, _captionof, tables, _spaces, _symbols,
+    _ensured_formulas, _values_and_citations, _source_kept, numbers, _words_of_numbers, _shown_as_source, _pictures, _layout, _notes, _boxes, _subfloat_commands, _lists, _captionof, tables, _spaces, _symbols,
     _formula_fonts, _environments, _captions, _empty_floats, _equations, _theorems, _sections, _references, _anchors, _bare_commands,
 )  # fmt: skip
 

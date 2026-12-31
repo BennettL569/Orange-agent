@@ -2,11 +2,13 @@ r"""Counting and labels (``papers/wordnumbers.py``): Word matches the numbers pd
 
 from __future__ import annotations
 
+import itertools
 import re
 from pathlib import Path
 
 import pytest
 from orange_core.papers.build import MAIN_FILE
+from orange_core.papers.wordscan import PRIVATE
 from orange_core.papers.wordtex import flatten
 
 from .test_wordtex import make_prepared
@@ -330,6 +332,33 @@ NUMBERS: dict[str, tuple[str, str]] = {
         SETUP + "\\begin{lstlisting}[caption={A b},label=a]\nx\n\\end{lstlisting}\\label{b}\\begin{lstlisting}\nx\n\\end{lstlisting}\\begin{lstlisting}[label={c}]\nx\n\\end{lstlisting}\\begin{lstlisting}[label={d},caption=u]\nx\n\\end{lstlisting}",
         "a 1, b 7, c 7, d 2",
     ),
+    # ---- found by a review of the code
+    "a formula without a row counts": (
+        "\\begin{align}\\end{align}\\begin{gather} \\end{gather}\\begin{multline}\\end{multline}\\begin{align*}\\end{align*}\\begin{equation}x\\label{a}\\end{equation}",
+        "a 4",
+    ),
+    "a starred ContinuedFloat begins anew": (
+        f"\\begin{{figure}}{PIC}\\caption{{A}}\\label{{a}}\\end{{figure}}\\begin{{figure}}\\ContinuedFloat*{PIC}\\caption{{A}}\\label{{b}}\\end{{figure}}"
+        f"\\begin{{figure}}\\ContinuedFloat{PIC}\\caption{{A}}\\label{{c}}\\end{{figure}}",
+        "a 1, b 2, c 2",
+    ),
+    "a counter with a digit in its name": (
+        "\\newcounter{x1}\\refstepcounter{x1}\\label{a}\\newcounter{y}\\numberwithin{y}{x1}\\refstepcounter{y}\\label{b}\\stepcounter{x1}\\refstepcounter{y}\\label{c}",
+        "a 1, b 1.1, c 2.1",
+    ),
+    "short titles, bookmarks and the columns of a table are not carried out": (
+        "\\section{A}\\label{a}\\section[B\\stepcounter{section}\\label{q}]{B}\\label{b}\\texorpdfstring{A}{\\stepcounter{section}}\\section{B}\\label{c}",
+        "a 1, b 2, c 3",
+    ),
+    "labels with a number, a bracket or a space at the end": (
+        "\\section{A}\\label{s\\thesection}\\section{B}\\label{a[b}\\label{a_b}\\label{a b}\\section{C}\\label{a b }",
+        "s1 1, a[b 2, a_b 2, a b 2, a b  3",
+    ),
+    "a label in the picture of subcaptionbox has no number": (
+        f"\\section{{A}}\\begin{{figure}}\\subcaptionbox{{B\\label{{a}}}}{{{PIC}\\label{{b}}}}\\subcaptionbox{{C\\label{{c}}}}{{{PIC}}}\\caption{{m}}\\label{{d}}\\end{{figure}}",
+        "a 1a, b ??, c 1b, d 1",
+    ),
+    "a space in begin": ("\\begin {multline}a\\\\b\\label{a}\\end {multline}\\begin {equation}a\\label{b}\\end {equation}", "a 1, b 2"),
 }  # fmt: skip
 
 
@@ -347,7 +376,7 @@ def test_reference_numbers(tmp_path: Path, name: str) -> None:
     if name not in WITHOUT_CAPTION:
         prepared.generated = {MAIN_FILE: "\\usepackage{caption}"}
     result = flatten(prepared)
-    assert not any(ord(ch) >= 0xF0000 for ch in result.tex)
+    assert not PRIVATE.search(result.tex)
     got = []
     for i, (label, _) in enumerate(pairs):
         match = re.search(rf"(?m)^Q{i}: (.*)\.$", result.tex)
@@ -459,5 +488,80 @@ def test_algorithm_line_label_is_unresolved(tmp_path: Path) -> None:
 def test_labels_differing_by_a_space_get_distinct_targets(tmp_path: Path) -> None:
     body = "\\section{One}\\label{sec:a b}\n\\section{Two}\\label{sec:a_b}\n\\section{Three}\\label{sec:ab}\nSee \\ref{sec:a b}, \\ref{sec:a_b}, \\ref{sec:ab}.\n"
     tex = flatten(make_prepared(tmp_path, body)).tex
-    assert "\\hypertarget{sec:a_b}{}" in tex and "\\hypertarget{sec:a_b_}{}" in tex and "\\hypertarget{sec:ab}{}" in tex
-    assert "See \\hyperref[sec:a_b]{1}, \\hyperref[sec:a_b_]{2}, \\hyperref[sec:ab]{3}." in tex
+    assert "\\hypertarget{sec:a_b}{}" in tex and "\\hypertarget{sec:a_b_1}{}" in tex and "\\hypertarget{sec:ab}{}" in tex
+    assert "See \\hyperref[sec:a_b]{1}, \\hyperref[sec:a_b_1]{2}, \\hyperref[sec:ab]{3}." in tex
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("\\newtheorem{x}{\\parbox{1cm}{T}}\\begin{x}Words\\end{x}", "\\textbf{\\/{T} 1}"),
+        ("\\begin{enumerate}[label=\\fbox{\\arabic*}]\\item A\\label{a}\\end{enumerate}See \\ref{a}.", "See \\hyperref[a]{\\/{1}}."),
+        ("\\begin{equation}x\\tag{\\textcolor{red}{X}}\\end{equation}", "x\\qquad\\text{({X})}"),
+    ],
+    ids=["title of a theorem", "label of an item", "tag"],
+)
+def test_the_words_at_a_number_go_through_the_passes_for_text(tmp_path: Path, body: str, expected: str) -> None:
+    assert expected in flatten(make_prepared(tmp_path, body)).tex
+
+
+def test_an_algorithm_is_shown_as_it_is_written(tmp_path: Path) -> None:
+    source = "\\begin{algorithm}\\stepcounter{section}\\caption{Sort \\thesection}\\label{a b}\\end{algorithm}"
+    tex = flatten(make_prepared(tmp_path, source + "\\section{Next}\n")).tex
+    assert "\\begin{verbatim}\n" + source + "\n\\end{verbatim}" in tex
+    assert "Algorithm~1: Sort 1" in tex and "\\section*{2 Next}" in tex
+
+
+def test_captions_of_a_longtable_keep_their_titles(tmp_path: Path) -> None:
+    body = "\\begin{longtable}{l}\\caption{A}\\label{x}\\\\\\caption{B}\\label{y}\\\\X\\\\\\end{longtable}See \\nameref{x}, \\nameref{y}, \\ref{y}.\n"
+    assert "See \\hyperref[x]{A}, \\hyperref[y]{B}, \\hyperref[y]{1}." in flatten(make_prepared(tmp_path, body)).tex
+
+
+def test_a_list_in_a_box_of_a_cell_keeps_its_labels(tmp_path: Path) -> None:
+    body = "\\begin{tabular}{c}\\parbox{3cm}{\\begin{enumerate}[label=(\\roman*),start=3]\\item B\\item[Q] C\\item D\\end{enumerate}}\\end{tabular}\n"
+    assert "{{(iii)} B\\newline Q C\\newline {(iv)} D}" in flatten(make_prepared(tmp_path, body)).tex
+
+
+def test_a_link_has_one_target_and_a_reference_without_a_target_no_link(tmp_path: Path) -> None:
+    body = (
+        "\\section{A}\\label{w}\\section{B}\\label{w}\\newtheorem{t}{T}\\begin{t}[N\\label{n}]X\\end{t}$x\\label{m}$\\footnote{F\\label{f}}\\footnotemark[1]\n"
+        "\\begin{algorithmic}\\State\\refstepcounter{figure}\\label{s}\\end{algorithmic}\\section[Short\\label{q}]{Long}\n"
+        "See \\ref{w}, \\nameref{n}, \\ref{m}, \\ref{f}, \\ref{s}, \\ref{q}.\n"
+    )
+    result = flatten(make_prepared(tmp_path, body))
+    assert "See \\hyperref[w]{2}, \\hyperref[n]{N}, \\hyperref[m]{2}, \\hyperref[f]{1}, 1, ??." in result.tex
+    assert re.findall(r"\\hypertarget\{(\w+)\}", result.tex) == ["w", "n", "m", "f"]
+    assert "\\hypertarget{m}{}$x$" in result.tex
+    assert [i.key for i in result.issues if i.code == "reference_unresolved"] == ["q"]
+
+
+def test_a_start_that_is_not_understood_is_reported(tmp_path: Path) -> None:
+    result = flatten(make_prepared(tmp_path, "\\begin{enumerate}[start=\\numexpr2*3\\relax]\\item A\\end{enumerate}\n"))
+    assert [(i.code, i.token) for i in result.issues] == [("command_skipped", "start=\\numexpr2*3\\relax")]
+
+
+_LETTERS = "abcdefghijklmnopqrstuvwxy"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "\\newaliascnt{a}{b}\\newaliascnt{b}{a}\\arabic{a}",
+        "\\newtheorem{a}[b]{A}\\newtheorem{b}[a]{B}\\begin{a}\\end{a}\\begin{b}\\end{b}",
+        "\\newaliascnt{a}{nobody}\\arabic{a}\\begin{enumerate}[start=\\value{a}]\\item\\end{enumerate}",
+        "\\newcounter{c0}" + "".join(f"\\newcounter{{c{n}}}[c{n - 1}]" for n in range(1, 1500)) + "\\stepcounter{c0}",
+        "".join(f"\\newcounter{{{a}}}\\renewcommand{{\\the{a}}}{{\\the{b}\\the{b}}}" for a, b in itertools.pairwise(_LETTERS)) + "\\newcounter{y}\\thea",
+        "".join(f"\\numberwithin{{{a}{b}{c}}}{{{a}{b}{c}x}}\\numberwithin{{{a}{b}{c}x}}{{{a}{b}{_LETTERS[i + 1]}}}" for a in "ab" for b in _LETTERS for i, c in enumerate(_LETTERS[:-1]))
+        + "\\theaaa",
+        "\\setcounter{part}{10000000000000000000000}\\part{P}\\setcounter{part}{" + "1" * 5000 + "}\\setcounter{section}{2000000000}\\Roman{section}",
+        "\\nameref{0}" + "".join(f"\\section{{\\nameref{{{n + 1}}}}}\\label{{{n}}}" for n in range(600)),
+        "A\U000f0000B \U0010fffd \U00040000 \U000dffff C",
+    ],
+    ids=["alias circle", "theorem circle", "alias of nobody", "long chain of counters", "doubling forms", "long chain of forms", "huge numbers", "chain of titles", "private characters"],
+)  # fmt: skip
+def test_no_input_stops_the_count(tmp_path: Path, body: str) -> None:
+    flatten(make_prepared(tmp_path, body + "\n"))
+
+
+def test_private_characters_of_the_author_stay(tmp_path: Path) -> None:
+    assert "A\U00040000B \U000dffff C \U0010fffd" in flatten(make_prepared(tmp_path, "A\U00040000B \U000dffff C \U0010fffd\n")).tex

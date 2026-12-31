@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from orange_core.papers.texscan import URL_COMMANDS, VERBATIM_ENVS, read_group, skip_space
 
 __all__ = [
-    "DIMEN", "GLUE", "Argument", "Call", "Edit", "Env", "Origin", "Source", "Store", "between", "calls", "commands", "environments", "grows", "math_mask", "math_spans",
+    "DIMEN", "GLUE", "PRIVATE", "Argument", "Call", "Edit", "Env", "Origin", "Source", "Store", "between", "calls", "commands", "environments", "grows", "math_mask", "math_spans",
     "normalised", "private_items", "read_arguments", "row_end", "separators",
 ]  # fmt: skip
 
@@ -39,8 +39,8 @@ Edit = tuple[int, int, "str | Source"]
 
 DIMEN = r"[+-]?\s*(?:\d+(?:\.\d*)?|\.\d+)?\s*(?:pt|cm|mm|in|bp|pc|em|ex|mu|sp|fil{1,3}|\\[A-Za-z]+)(?![A-Za-z])"
 GLUE = rf"{DIMEN}(?:\s*(?:plus|minus)\s*{DIMEN})*"
-_FIRST_PRIVATE = 0xF0000
-_PRIVATE = re.compile("[\U000f0000-\U0010ffff]")
+_FIRST_PRIVATE, _LAST_PRIVATE = 0x40000, 0xDFFFF  # planes 4 to 13, where Unicode has assigned nothing
+PRIVATE = re.compile(f"[{chr(_FIRST_PRIVATE)}-{chr(_LAST_PRIVATE)}]")
 _TOKEN = re.compile(r"\\(?:([A-Za-z]+)|.)|%", re.S)
 _COMMAND = re.compile(r"\\(?:([A-Za-z]+)|.)", re.S)
 _LAST_WORD = re.compile(r"\\[A-Za-z@]+$")
@@ -167,7 +167,7 @@ class Source:
 
 @dataclass
 class _Item:
-    kind: str  # "code", "url", "verbatim", "definition", "source", and marks for the passes: "group", "counted", "xspace"
+    kind: str  # "code", "url", "verbatim", "literal" (such a character of the author's), "definition", "source", and marks for the passes: "group", "counted", "xspace"
     source: Source  # as it was written
     words: str = ""  # of inline code; "begin" or "end" of a group
 
@@ -180,6 +180,8 @@ class Store:
 
     def put(self, kind: str, source: Source, words: str = "") -> str:
         self.items.append(_Item(kind, source, words))
+        if len(self.items) >= _LAST_PRIVATE - _FIRST_PRIVATE:  # the last two are those of the macros
+            raise ValueError("a paper with more marks than there are characters for them")
         return chr(_FIRST_PRIVATE + len(self.items) - 1)
 
     def mark(self, kind: str, words: str = "") -> str:
@@ -192,7 +194,11 @@ class Store:
     def written(self, text: str) -> str:
         """``text`` as the author wrote it (for messages and for what is shown as source)."""
 
-        return _PRIVATE.sub(lambda found: self.written(self.item(found[0]).source.text), text)
+        def back(found: re.Match[str]) -> str:
+            item = self.item(found[0])
+            return item.source.text if item.kind == "literal" else self.written(item.source.text)
+
+        return PRIVATE.sub(back, text)
 
     def opened(self, text: str) -> str:
         """The body ``text`` of a macro, with inline code and addresses that hold an argument as text again."""
@@ -201,20 +207,20 @@ class Store:
             item = self.item(found[0])
             return item.source.text if item.kind in ("code", "url") and re.search("#[1-9]", item.source.text) else found[0]
 
-        return _PRIVATE.sub(shown, text)
+        return PRIVATE.sub(shown, text)
 
     def restored(self, source: Source) -> Source:
         """``source`` with everything put back in the form pandoc reads."""
         out = Source(source.text, source.lines, self)
         edits: list[Edit] = []
-        for found in _PRIVATE.finditer(source.text):
+        for found in PRIVATE.finditer(source.text):
             item = self.item(found[0])
             if item.kind == "code":
                 edits.append((found.start(), found.end(), _code(item.words)))
             elif item.kind == "url":  # a bare % in a table cell would end the table
                 edits.append((found.start(), found.end(), re.sub(r"(?<!\\)%", r"\\%", self.written(item.source.text))))
             else:
-                written = Source(self.written(item.source.text), item.source.lines, self)
+                written = Source(self.written(found[0]), item.source.lines, self)
                 edits.append((found.start(), found.end(), written))
         out.edit(edits, comments=True)
         return out
@@ -258,7 +264,7 @@ def normalised(text: str, file: str | None, store: Store, *, origins: list[Origi
         source.lines = origins
     text = source.text
     edits: list[Edit] = [
-        (m.start(), m.end(), store.put("verbatim", source.part(m.start(), m.end()))) for m in _PRIVATE.finditer(text)
+        (m.start(), m.end(), store.put("literal", source.part(m.start(), m.end()))) for m in PRIVATE.finditer(text)
     ] if origins is None else []
     comments: list[Edit] = []
     i = 0
@@ -290,7 +296,7 @@ def normalised(text: str, file: str | None, store: Store, *, origins: list[Origi
                 url = None if close < 0 else (text[at + 1 : close], close + 1)
             # a macro in an address without a %: read again after the expansion
             later = r"|\\[A-Za-z]" if origins is None and url is not None and "%" not in url[0] else ""
-            if url is not None and url[0] and re.search("^" + _PRIVATE.pattern + "$" + later, url[0]) is None:
+            if url is not None and url[0] and re.search("^" + PRIVATE.pattern + "$" + later, url[0]) is None:
                 edits.append((at, url[1], "{" + store.put("url", source.part(at + 1, url[1] - 1)) + "}"))
                 i = url[1]
         elif name == "begin":
@@ -298,7 +304,7 @@ def normalised(text: str, file: str | None, store: Store, *, origins: list[Origi
             if env is not None and env[0].strip() in VERBATIM_ENVS:
                 end = re.compile(r"\\end\s*\{" + re.escape(env[0].strip()) + r"\}").search(text, env[1])
                 stop = len(text) if end is None else end.start()
-                if stop > env[1] and _PRIVATE.fullmatch(text, env[1], stop) is None:
+                if stop > env[1] and PRIVATE.fullmatch(text, env[1], stop) is None:
                     edits.append((env[1], stop, store.put("verbatim", source.part(env[1], stop))))
                 i = len(text) if end is None else end.end()
     source.edit(edits + comments, comments=True)
@@ -310,7 +316,7 @@ def normalised(text: str, file: str | None, store: Store, *, origins: list[Origi
 
 def private_items(source: Source, *kinds: str) -> Iterator[tuple[int, Source]]:
     """``(offset, what it stands for)`` of the private characters of ``kinds`` in ``source``."""
-    for found in _PRIVATE.finditer(source.text):
+    for found in PRIVATE.finditer(source.text):
         item = source.store.item(found[0])
         if item.kind in kinds:
             yield found.start(), item.source

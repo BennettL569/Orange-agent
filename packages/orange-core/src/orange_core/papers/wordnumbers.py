@@ -19,7 +19,7 @@ import heapq
 import itertools
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -27,8 +27,17 @@ from orange_core.i18n import t
 from orange_core.papers.build import MAIN_FILE
 from orange_core.papers.texscan import read_group, skip_space
 from orange_core.papers.wordmacros import definition_at
-from orange_core.papers.wordscan import Argument, Call, Edit, calls, commands, read_arguments, separators
-from orange_core.papers.wordtables import LONGTABLES, TABLES
+from orange_core.papers.wordscan import (
+    PRIVATE,
+    Argument,
+    Call,
+    Edit,
+    calls,
+    commands,
+    read_arguments,
+    separators,
+)
+from orange_core.papers.wordtables import LONGTABLES, TABLES, column_argument
 
 if TYPE_CHECKING:
     from orange_core.papers.wordtex import Paper
@@ -72,9 +81,9 @@ _COUNTERS = (
 )  # fmt: skip
 _WITHOUT_ROWS = frozenset({"equation", "displaymath", "$$", "multline"})
 _KEEPS_LABELS = frozenset({"align", "alignat", "flalign", "multline"})  # until a row has a number, also one of the next such formula
-_TOKEN = re.compile("\\\\([A-Za-z]+)|\\\\.|[{}&]|\\$\\$|[\U000f0000-\U0010ffff]", re.S)
+_TOKEN = re.compile("\\\\([A-Za-z]+)|\\\\.|[{}&]|\\$\\$|" + PRIVATE.pattern, re.S)
 _FORM = re.compile(r"\\((?:the|label|prefix)[A-Za-z]+)\s*")
-_STYLED = re.compile(STYLE + r"\s*\{\s*([A-Za-z]+)\s*\}")
+_STYLED = re.compile(STYLE + r"\s*\{\s*([^{}\\]+?)\s*\}")
 _SHORT_LABEL = re.compile(r"\{[^{}]*\}|(?<![A-Za-z])[AaIi](?![A-Za-z])|1")  # [(i)], [Step 1:], but not [nosep]
 _LABEL = re.compile(r"[^{}\\%#]+")
 _CAPTION_PACKAGE = re.compile(  # it is loaded, also by a package that needs it, or the text could not do without
@@ -83,6 +92,7 @@ _CAPTION_PACKAGE = re.compile(  # it is loaded, also by a package that needs it,
 )
 _ENUMITEM = re.compile(r"\\usepackage\s*(?:\[[^\]]*\]\s*)?\{[^{}]*enumitem|\\begin\{enumerate\*?\}\s*\[[^\]]*=|\\setlist(?![A-Za-z])")
 _LINE_COMMANDS = {"intertext": "m", "shortintertext": "m"}
+_DEEPEST, _LONGEST = 100, 1000  # forms within forms, and what they print: nobody writes more, and it has to end
 
 
 @dataclass
@@ -122,8 +132,8 @@ class _Scope(NamedTuple):
 
 
 def label_name(label: str) -> str:
-    """A label as LaTeX reads it: several spaces are one."""
-    return " ".join(label.split())
+    """A label as LaTeX reads it: several spaces are one, also in front of it and behind it."""
+    return re.sub(r"\s+", " ", label)
 
 
 def read_options(text: str) -> dict[str, str]:
@@ -157,7 +167,7 @@ def counted(style: str, n: int) -> str:
         return ""
     if style in ("alph", "Alph") and n <= 26:
         return chr((96 if style == "alph" else 64) + n)
-    if style in ("roman", "Roman"):
+    if style in ("roman", "Roman") and n < 100_000:
         out = ""
         for mark, value in (("m", 1000), ("cm", 900), ("d", 500), ("cd", 400), ("c", 100), ("xc", 90), ("l", 50), ("xl", 40), ("x", 10), ("ix", 9), ("v", 5), ("iv", 4), ("i", 1)):
             out += mark * (n // value)
@@ -170,18 +180,18 @@ def counted(style: str, n: int) -> str:
     return str(n)
 
 
-def formula_rows(body: str, *, single: bool) -> list[tuple[int, int, int, bool, Call | None]]:
-    r"""The rows of a formula: where each starts and ends, where the next one starts, whether LaTeX counts it also when it
-    is empty (after a last ``\\``), and the line of text (``\intertext``) that follows it. ``single``: it has one row."""
+def formula_rows(body: str, kind: str) -> list[tuple[int, int, int, bool, Call | None]]:
+    r"""The rows of a formula of the environment ``kind``: where each starts and ends, where the next one starts, whether LaTeX
+    counts it also when it is empty (the last one), and the line of text (``\intertext``) that follows it."""
     out: list[tuple[int, int, int, bool, Call | None]] = []
     start = 0
     for words in [*calls(body, _LINE_COMMANDS), None]:
         stop = words.start if words else len(body)
-        cuts = [] if single or "\\" not in body[start:stop] else [(start + a, start + b) for a, b, mark in separators(body[start:stop]) if mark != "&"]
+        cuts = [] if kind in _WITHOUT_ROWS or "\\" not in body[start:stop] else [(start + a, start + b) for a, b, mark in separators(body[start:stop]) if mark != "&"]
         for a, b in cuts:
             out.append((start, a, b, True, None))
             start = b
-        out.append((start, stop, words.end if words else stop, words is None and bool(out), words))
+        out.append((start, stop, words.end if words else stop, words is None, words))
         start = words.end if words else stop
     return out
 
@@ -214,12 +224,15 @@ class _Walk:
         self.last: dict[str, int] = {}  # a level of enumerations or a series -> its last number, for resume
         self.styles: dict[str, dict[str, str]] = {}  # the same -> its forms, for resume*
         self.anchors: dict[str, str] = {}  # link target -> label
+        self.skip = 0  # where an argument ends that LaTeX does not carry out here
 
     def run(self) -> None:
         for found in _TOKEN.finditer(self.text):
             at, token, name = found.start(), found[0], found[1]
             while self.later and self.later[0][0] <= at:
                 heapq.heappop(self.later)[2]()
+            if at < self.skip:
+                continue
             if name is not None:
                 if (command := _COMMANDS.get(name)) is not None:
                     if (given := read_arguments(self.text, found.end(), command[0])) is not None:
@@ -237,7 +250,7 @@ class _Walk:
                 self.cell()
             elif token == "\\[" or (token == "$$" and at != self.closed):
                 self.brackets(found.end(), "\\]" if token == "\\[" else "$$")
-            elif token[0] > "\U000effff":
+            elif PRIVATE.match(token):
                 self.private(at, token)
         while self.later:
             heapq.heappop(self.later)[2]()
@@ -289,36 +302,43 @@ class _Walk:
     # ---- counters and what they print
 
     def real(self, counter: str) -> str:
-        while counter in self.same:
-            counter = self.same[counter]
-        return counter
+        return self.same.get(counter, counter)
 
     def step(self, counter: str) -> str:
         """One more; the result is what LaTeX prints for it."""
         real = self.real(counter)
         self.values[real] = self.values.get(real, 0) + 1
-        self.reset(real, {real})
-        return self.shown("\\the" + counter)
+        below, seen = [real], {real}
+        while below:
+            for child in self.children.get(below.pop(), ()):
+                if child not in seen:
+                    self.values[child] = 0
+                    below.append(child)
+                    seen.add(child)
+        return self.shown(self.printed(counter))
 
-    def reset(self, parent: str, seen: set[str]) -> None:
-        for child in self.children.get(parent, ()):
-            if child not in seen:
-                self.values[child] = 0
-                self.reset(child, seen | {child})
+    def printed(self, counter: str) -> str:
+        r"""``\thetable``. A name with a digit is no command: what it would stand for."""
+        return "\\the" + counter if counter.isalpha() else self.form("the" + counter)
 
     def form(self, name: str) -> str:
         r"""What ``\thetable`` and the like are defined as."""
         return self.scope.formats.get(name, self.formats.get(name, "\\arabic{" + name.removeprefix("the") + "}"))
 
-    def unfolded(self, text: str, seen: tuple[str, ...] = ()) -> str:
-        r"""``text`` with ``\thetable`` and the like as they are defined here: only ``\arabic{..}`` and its kin are left."""
+    def unfolded(self, text: str, around: tuple[str, ...] = (), done: dict[str, str] | None = None) -> str:
+        r"""``text`` with ``\thetable`` and the like as they are defined here: only ``\arabic{..}`` and its kin are left. A form
+        without an end stays."""
+        done = {} if done is None else done
 
         def one(found: re.Match[str]) -> str:
             name = found[1]
-            if name in seen:  # counters that name each other; LaTeX has no answer either
+            if name in around:  # counters that name each other; LaTeX has no answer either
                 return ""
-            known = name[3:] in self.values or name in self.scope.formats or name in self.formats
-            return self.unfolded(self.form(name), (*seen, name)) if known else found[0]
+            if len(around) == _DEEPEST or not (name[3:] in self.values or name in self.scope.formats or name in self.formats):
+                return found[0]
+            if name not in done:
+                done[name] = self.unfolded(self.form(name), (*around, name), done)
+            return done[name] if len(done[name]) <= _LONGEST else found[0]
 
         return _FORM.sub(one, text)
 
@@ -336,7 +356,7 @@ class _Walk:
         r"""The number ``text`` is, also ``\value{section}``, ``\thesection`` and the sums of ``\numexpr``."""
         text = self.shown(re.sub(r"\\value(?=\s*\{)", r"\\arabic", text))
         text = re.sub(r"\\(?:numexpr|relax)(?![A-Za-z])|\s", "", text)
-        return sum(map(int, re.findall(r"[+-]?\d+", text))) if re.fullmatch(r"[+-]?\d+(?:[+-]\d+)*", text) else None
+        return sum(map(int, re.findall(r"[+-]?\d+", text))) if re.fullmatch(r"[+-]?\d{1,10}(?:[+-]\d{1,10})*", text) else None
 
     def set_counter(self, at: int, end: int, command: str, name: Argument, number: Argument) -> None:
         counter, value = name.text.strip(), self.whole(number.text)
@@ -371,9 +391,10 @@ class _Walk:
         self.gone(at, end)
 
     def alias(self, counter: str, other: str) -> None:
-        if counter != other:
+        self.values.setdefault(other, 0)
+        if counter != self.real(other):
             self.values[counter] = 0  # known; the number is that of the other
-            self.same[counter] = other
+            self.same[counter] = self.real(other)
             self.everywhere("the" + counter, self.form("the" + other))
 
     def within(self, at: int, end: int, command: str, star: Argument | None, style: Argument | None, inner: Argument, outer: Argument) -> None:
@@ -386,7 +407,7 @@ class _Walk:
         if command != "counterwithout":
             siblings.append(self.real(child))
         if star is None:
-            front = "" if command == "counterwithout" else "\\the" + parent + "."
+            front = "" if command == "counterwithout" else self.printed(parent) + "."
             self.everywhere("the" + child, front + (style.text.strip() if style else "\\arabic") + "{" + child + "}")
         self.gone(at, end)
 
@@ -397,9 +418,9 @@ class _Walk:
     # ---- labels
 
     def label(self, at: int, end: int, _: str, _kind: Argument | None, name: Argument) -> None:
-        if _LABEL.fullmatch(name.text) is None:
+        if _LABEL.fullmatch(words := self.shown(name.text)) is None:
             return
-        label = self.new_label(name.text)
+        label = self.new_label(words)
         self.edits.append((at, end, "\\label{" + label.anchor + "}"))
         if self.scope.display:
             self.waiting.append(label)
@@ -407,11 +428,13 @@ class _Walk:
             self.own(label)
 
     def new_label(self, text: str) -> Label:
-        """Two names are two link targets, also when only a space keeps them apart, which Word does not know there."""
+        """Two names are two link targets, also when only a space or a bracket keeps them apart, which cannot stand there."""
         name = label_name(text)
-        anchor = name.replace(" ", "_")
-        while self.anchors.setdefault(anchor, name) != name:
-            anchor += "_"
+        plain = anchor = re.sub(r"[ \[\]]", "_", name)
+        for n in itertools.count(len(self.anchors)):
+            if self.anchors.setdefault(anchor, name) == name:
+                break
+            anchor = f"{plain}_{n}"
         label = self.paper.labels[name] = Label(anchor)  # LaTeX takes the last one of a name
         return label
 
@@ -430,7 +453,16 @@ class _Walk:
         self.everywhere("thesection", "\\Alph{section}")
         self.gone(at, end)
 
-    def heading(self, at: int, end: int, name: str, star: Argument | None, _short: Argument | None, title: Argument) -> None:
+    def not_here(self, argument: Argument | None) -> None:
+        """LaTeX does not carry it out at this place: the short title of a heading, the columns of a table."""
+        if argument is not None:
+            self.after(argument.start, lambda: setattr(self, "skip", argument.end))
+
+    def for_bookmarks(self, _at: int, _end: int, _: str, _printed: Argument, plain: Argument) -> None:
+        self.not_here(plain)
+
+    def heading(self, at: int, end: int, name: str, star: Argument | None, short: Argument | None, title: Argument) -> None:
+        self.not_here(short)
         heading = Counted("" if name == "part" else self.section)
         if star is None and SECTIONS.get(name, 0) <= self.values["secnumdepth"]:
             heading.number = self.step(name)
@@ -446,13 +478,12 @@ class _Walk:
         counter = "" if star else shared.text.strip() if shared else env
         self.theorems[env] = title.text, counter
         if counter:
-            self.values.setdefault(counter, 0)
             self.alias(env, counter)
         if parent and counter == env:
             outer = parent.text.strip()
             self.values.setdefault(outer, 0)
             self.children.setdefault(self.real(outer), []).append(env)
-            self.everywhere("the" + env, "\\the" + outer + ".\\arabic{" + env + "}")
+            self.everywhere("the" + env, self.printed(outer) + ".\\arabic{" + env + "}")
         self.gone(at, end)
 
     def theorem(self, at: int, name: str, end: int) -> None:
@@ -476,7 +507,7 @@ class _Walk:
             note, theorem, _name = found[0]  # \begin{restatable}[note]{theorem}{name}
             name, end = theorem.text.strip(), found[1]
             self.edits += [(at, end, "\\begin{" + name + "}" + (self.text[note.start : note.end] if note else "")), (*closing, "\\end{" + name + "}")]
-        self.groups.append((name, self.scope))
+        self.groups.append((environment.text.strip(), self.scope))
         kind = name.removesuffix("*")
         if name in self.theorems or name in _THEOREMS:
             self.theorem(at, name, end)
@@ -502,6 +533,7 @@ class _Walk:
         elif name in ("appendix", "appendices"):
             self.start_appendix(end, end, name)
         if name in TABLES:
+            self.not_here(column_argument(self.text, name, end))
             self.groups.append(("cell", self.scope))
 
     def end(self, at: int, end: int, _: str, environment: Argument) -> None:
@@ -521,7 +553,7 @@ class _Walk:
     def listing(self, at: int, end: int) -> None:
         """The caption and the label of a listing are options, which stand with the code behind one private character."""
         char = self.text[end : end + 1]
-        source = self.paper.source.store.item(char).source.text if char > "\U000effff" else ""
+        source = self.paper.source.store.item(char).source.text if PRIVATE.match(char) else ""
         found = read_arguments(source, 0, "o")
         options = read_options(found[0][0].text) if found and found[0][0] else {}
         above = ""
@@ -566,14 +598,15 @@ class _Walk:
             part = self.step("sub" + kind)
             caption = Counted(kind, self.shown("\\the" + kind) + part, shown=part if part.startswith("(") else f"({part})", part=part.strip("()"))
         elif kind == "longtable" and self.scope.thing is not None:
-            caption = self.scope.thing
+            caption = replace(self.scope.thing, missing={})  # one number, and a title for each
         else:
             self.count_float(part=False)
             caption = Counted(kind, self.shown("\\the" + kind))
         self.scope = self.scope._replace(thing=caption, named=caption)
         return caption
 
-    def caption(self, at: int, end: int, name: str, star: Argument | None, _short: Argument | None, title: Argument) -> None:
+    def caption(self, at: int, end: int, name: str, star: Argument | None, short: Argument | None, title: Argument) -> None:
+        self.not_here(short)
         if name == "subcaption":
             self.part()
         if self.scope.float and star is None and (self.scope.float != "longtable" or self.scope.thing is not None):
@@ -595,8 +628,8 @@ class _Walk:
             self.titled()
             self.gone(at, end)
 
-    def continued(self, at: int, end: int, _: str) -> None:
-        self.captions = {"continued"}
+    def continued(self, at: int, end: int, _: str, star: Argument | None) -> None:
+        self.captions = set() if star else {"continued"}
         self.gone(at, end)
 
     def part_command(self, _at: int, end: int, name: str, *arguments: Argument | None) -> None:
@@ -609,6 +642,8 @@ class _Walk:
                 mark = self.paper.mark(self.titled())
                 at = caption.start + 1 if caption else picture.start  # type: ignore[union-attr]
                 self.edits.append((at, at, mark if caption else "[" + mark + "]"))
+            if name == "subcaptionbox":  # a label belongs into its title
+                self.after(picture.start, lambda: setattr(self, "scope", self.scope._replace(thing=None)))  # type: ignore[union-attr]
 
     def footnote(self, _at: int, _end: int, name: str, number: Argument | None, text: Argument | None = None) -> None:
         if number is None and name != "footnotetext":
@@ -651,6 +686,8 @@ class _Walk:
             forms |= {the: form(options["ref"]), prefix: ""}
         start = self.whole(options.get("start", "1"))
         self.values[counter] = 0 if start is None else start - 1
+        if start is None:
+            self.paper.issue(end, "command_skipped", token="start=" + options["start"])
         if "resume" in options or "resume*" in options:
             self.values[counter] = self.last.get(series, 0)
         keys = (series, counter, options.get("series", series))
@@ -693,7 +730,7 @@ class _Walk:
         self.scope = self.scope._replace(display=True)
         if kind not in _WITHOUT_ROWS:
             self.groups.append(("cell", self.scope))
-        for a, b, _, always, _ in formula_rows(body, single=kind in _WITHOUT_ROWS):
+        for a, b, _, always, _ in formula_rows(body, kind):
             self.after(start + b, partial(self.row, kind, starred, start + a, start + b, always))
         if kind in ("$$", "eqnarray"):  # not of amsmath: a label that waits does not see them
             self.after(end, lambda: self.waiting.extend(kept))
@@ -731,9 +768,10 @@ _COMMANDS: dict[str, tuple[str, Callable[..., None]]] = {  # the arguments of ea
     "begin": ("m", _Walk.begin), "end": ("m", _Walk.end), "label": ("om", _Walk.label), "item": ("o", _Walk.item), "tabularnewline": ("", _Walk.cell),
     "appendix": ("", _Walk.start_appendix), "part": ("*om", _Walk.heading), **dict.fromkeys(SECTIONS, ("*om", _Walk.heading)),
     "caption": ("*om", _Walk.caption), "subcaption": ("*om", _Walk.caption), "captionof": ("*mom", _Walk.caption_of), "captionsetup": ("om", _Walk.caption_setup),
-    "phantomcaption": ("", _Walk.phantom), "phantomsubcaption": ("", _Walk.phantom), "ContinuedFloat": ("", _Walk.continued),
+    "phantomcaption": ("", _Walk.phantom), "phantomsubcaption": ("", _Walk.phantom), "ContinuedFloat": ("*", _Walk.continued),
     **{name: (shape, _Walk.part_command) for name, shape in SUBFLOAT_COMMANDS.items()},
     "footnote": ("om", _Walk.footnote), "tablefootnote": ("om", _Walk.footnote), "footnotetext": ("om", _Walk.footnote), "footnotemark": ("o", _Walk.footnote),
+    "texorpdfstring": ("mm", _Walk.for_bookmarks),
     "newtheorem": ("*momo", _Walk.new_theorem), "newcounter": ("mo", _Walk.new_counter),
     "newaliascnt": ("mm", _Walk.new_alias), "aliascntresetthe": ("m", _Walk.alias_form),
     "setcounter": ("mm", _Walk.set_counter), "addtocounter": ("mm", _Walk.set_counter),

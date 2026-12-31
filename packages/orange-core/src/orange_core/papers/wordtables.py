@@ -34,13 +34,13 @@ from orange_core.papers.wordscan import (
 if TYPE_CHECKING:
     from orange_core.papers.wordtex import Paper
 
-__all__ = ["LONGTABLES", "TABLES", "TABLE_COMMANDS", "column_count", "formula_cells", "tables"]
+__all__ = ["CELL_BOXES", "LONGTABLES", "TABLES", "TABLE_COMMANDS", "column_argument", "column_count", "formula_cells", "tables"]
 
 LONGTABLES = frozenset({"longtable", "longtable*"})
 TABLES = frozenset({"tabular", "tabular*", "tabularx", "array"}) | LONGTABLES
 _SIZED = frozenset({"tabular*", "tabularx"})
 _NESTED = frozenset({"tabular", "tabular*", "tabularx"})
-_CELL_BOXES = {"minipage": "ooom", "varwidth": "om", "center": "", "flushleft": "", "flushright": ""}
+CELL_BOXES = {"minipage": "ooom", "varwidth": "om", "center": "", "flushleft": "", "flushright": ""}
 _LISTS = frozenset({"itemize", "enumerate", "description"})
 # cell commands and the shapes of their arguments (the content is the last one)
 _STACKED = {"makecell": "*om", "thead": "*om", "rothead": "*om", "shortstack": "om", "pbox": "omm", "multirowcell": "moom", "multirowthead": "moom"}
@@ -179,6 +179,12 @@ def _columns(spec: str) -> list[_Column]:
     return out
 
 
+def column_argument(text: str, name: str, body_start: int) -> Argument | None:
+    """The columns of the table ``name`` whose body starts there."""
+    found = read_arguments(text, body_start, "mom" if name in _SIZED else "om")
+    return None if found is None else found[0][-1]
+
+
 def column_count(spec: str) -> int:
     return max(1, len(_columns(spec)))
 
@@ -249,7 +255,6 @@ def _box_text(text: str) -> str:
     source = Source.of(text, None, Store())
     edits: list[Edit] = []
     lists = environments(text, _LISTS)
-    numbers = {e.start: 0 for e in lists}
     for env in lists:
         optional = read_arguments(text, env.body_start, "o")
         after = text[env.end :].lstrip()
@@ -259,8 +264,7 @@ def _box_text(text: str) -> str:
         env = max((e for e in lists if e.holds(call.start)), key=lambda e: e.start, default=None)
         if env is None:
             continue
-        numbers[env.start] += 1
-        mark = call.args[0].text + " " if call.args[0] else f"{numbers[env.start]}. " if env.name == "enumerate" else "• "
+        mark = call.args[0].text + " " if call.args[0] else "• "
         first = n == 0 and not re.sub(r"\\[A-Za-z]+|[{}\s]", "", text[: env.start])
         edits.append((call.start, skip_space(text, call.end), ("" if first else "\\newline ") + mark))
     source.edit(edits)
@@ -351,9 +355,9 @@ class _Table:
 
     def boxes(self) -> list[Edit]:
         text, edits = self.text, []
-        boxes = [e for e in environments(text, _CELL_BOXES) if e.start]
+        boxes = [e for e in environments(text, CELL_BOXES) if e.start]
         for n, env in enumerate(boxes):
-            found = read_arguments(text, env.body_start, _CELL_BOXES[env.name])
+            found = read_arguments(text, env.body_start, CELL_BOXES[env.name])
             if found is None or (n + 1 < len(boxes) and boxes[n + 1].start < env.end):
                 continue
             edits.append((env.start, env.end, "{" + _box_text(text[found[1] : env.body_end].strip()) + "}"))
@@ -393,9 +397,7 @@ class _Table:
     # ---- the cells
 
     def spec(self) -> Argument | None:
-        env = self.env
-        found = read_arguments(self.text, env.body_start, "mom" if env.name in _SIZED else "om")
-        return None if found is None else found[0][-1]
+        return column_argument(self.text, self.env.name, self.env.body_start)
 
     def read(self, start: int, end: int, edits: list[Edit]) -> list[list[_Cell]]:
         """The rows between ``start`` and ``end``; those with a title or nothing in them are left out."""

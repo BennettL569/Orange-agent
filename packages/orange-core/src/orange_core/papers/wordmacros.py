@@ -49,8 +49,8 @@ _TAKES = dict.fromkeys(
     "textrm textsf textnormal mbox textsuperscript textsubscript".split(), 1
 ) | dict.fromkeys("frac dfrac tfrac cfrac nicefrac binom dbinom tbinom overset underset stackrel".split(), 2)  # fmt: skip
 _TABLES = frozenset({"tabular", "tabular*", "tabularx", "longtable", "longtable*", "array"})
-_LEAVE = "\U0010fffd"  # stands behind the end part of an environment: its group ends there
-_STOP = "\U0010fffc"  # between a control word that ends a body and a space of the text: that space prints
+_LEAVE = "\U000dffff"  # stands behind the end part of an environment: its group ends there
+_STOP = "\U000dfffe"  # between a control word that ends a body and a space of the text: that space prints
 _LINE_START = re.compile(r"(?:^|\n)[ \t]*$")
 _WIDE = "[\u2e80-\u9fff\uff00-\uff60—…]"
 _TOKEN = re.compile(r"\\([A-Za-z]+)|\\.|[{}&]|" + _LEAVE + "|" + _STOP, re.S)
