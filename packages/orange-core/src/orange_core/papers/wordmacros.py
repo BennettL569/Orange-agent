@@ -740,12 +740,12 @@ class _Expansion:
         return name in self.defined
 
     def meaning(self, token: str) -> tuple | None:
-        r"""What ``\ifx`` compares of ``token``; ``None``: not known. A macro that TeX stores with its own name equals no other."""
+        r"""What ``\ifx`` compares of ``token``; ``None``: not known. One of LaTeX itself, and a macro that TeX stores with its own name, equals no other."""
         d = self.known.get(("macro", token[1:])) if token[0] == "\\" else None
         if self.known.get(("unsure", token[1:])):
             return None
         if not isinstance(d, Definition):
-            return (False, 0, []) if token == "\\empty" else (token,) if token == "\\relax" else None
+            return (False, 0, []) if token == "\\empty" else (token,) if token[1:] in _LATEX else None
         if d.default is not None or d.command not in ("newcommand", "renewcommand", "providecommand"):
             return (token,)
         body = re.sub(r"\n[ \t]*(?=\n)", r"\n\\par ", d.body)  # an empty line
