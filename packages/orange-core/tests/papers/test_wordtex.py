@@ -503,7 +503,7 @@ def test_longtable_parts_are_printed_once_and_lines_keep_their_numbers(tmp_path:
 def test_stacked_cell_commands_become_newlines(tmp_path: Path, command: str) -> None:
     body = "\\begin{tabular}{c}\\" + command + "{A\\\\B\\\\*[2pt]{C\\\\D}}\\end{tabular}\n"
     result = flatten(make_prepared(tmp_path, body))
-    assert "\\begin{tabular}{c}{A\\newline B\\newline {C\\\\D}}\\end{tabular}" in result.tex
+    assert "\\begin{tabular}{c}{A\\newline B\\newline {C\\newline D}}\\end{tabular}" in result.tex
     assert "\\" + command.split("*")[0].split("[")[0] not in result.tex
 
 
@@ -664,3 +664,12 @@ def test_column_text_of_a_merged_cell_is_printed(tmp_path: Path) -> None:
 )
 def test_counters_that_name_each_other_end(tmp_path: Path, body: str) -> None:
     assert "\\the" not in flatten(make_prepared(tmp_path, body)).tex
+
+
+def test_a_long_table_of_ragged_cells_takes_no_time(tmp_path: Path) -> None:
+    rows = "".join(f"Item {n} & \\raggedright one {n}\\\\two & {n}\\tabularnewline\n\\multirow{{2}}{{*}}{{M{n}}}$^a$ & x & y\\\\ & z & {n}\\\\\n" for n in range(1500))
+    prepared = make_prepared(tmp_path, "\\begin{longtable}{lp{4cm}l}\n" + rows + "\\end{longtable}\n")
+    start = time.perf_counter()
+    result = flatten(prepared)
+    assert time.perf_counter() - start < 5
+    assert result.tex.count("\\newline two & ") == 1500 and result.tex.count("\\multirow{2}{*}{{M") == 1500

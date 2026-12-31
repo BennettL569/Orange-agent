@@ -37,7 +37,7 @@ HEAD = (
     "\\section{Start}\\label{s}\n\\newcommand{\\ours}{Orange}\\newcommand{\\both}[2]{\\textbf{#1}\\quad #2}\n"
     "\\newcommand{\\net}{\\textsc{Net}\\xspace}\\newif\\ifanon\\anontrue\\newcommand{\\anon}[2]{\\ifanon #1\\else #2\\fi}\n"
     "\\newcommand{\\pair}[2]{#1 & #2}\\newcolumntype{R}{>{\\small}r}\\newcommand{\\see}[1]{\\ref{#1}}\\newcommand{\\two}[2]{\\begin{tabular}{@{}c@{}}#1\\\\#2\\end{tabular}}\n"
-    "\\newcommand{\\add}[1]{\\color{red}{#1}}\\newcommand{\\vx}{\\mathbf{x}}\\newcommand{\\dm}{\\ensuremath{d_{0}}\\xspace}\\newcommand{\\nr}{\\#1}\\newcommand{\\rate}{\\giga\\byte\\per\\second}\n\n"
+    "\\newcommand{\\add}[1]{\\color{red}{#1}}\\newcommand{\\vx}{\\mathbf{x}}\\newcommand{\\dm}{\\ensuremath{d_{0}}\\xspace}\\newcommand{\\nr}{\\#1}\\newcommand{\\rate}{\\giga\\byte\\per\\second}\\newcommand{\\cell}[1]{{\\centering #1}}\n\n"
 )
 LOSSES = {"text_missing", "command_skipped", "macro_not_expanded", "math_as_tex", "figure_missing", "reference_unresolved", "unit_unknown", "group_not_closed", "condition_undecided"}
 
@@ -134,6 +134,25 @@ class Writer:
             grid.append([shown, value + shown_joint + small + end, last])
         return f"\\begin{{tabular}}{{l{spec}{r.choice(['c', 'R', '*{1}{R}'])}}}\n\\toprule\n{''.join(rows)}\\bottomrule\n\\end{{tabular}}", grid
 
+    def lined(self) -> tuple[str, list[list[str]]]:
+        r"""Cells with lines of their own (``\\`` after ``\centering`` in the cell or its column) and words beside a merged cell."""
+        r, rows, grid = self.r, [], []
+        below = False
+        for left in range(r.randint(2, 5), 0, -1):
+            a, b, c, d, e = (self.word() for _ in range(5))
+            first = ("", "") if below else r.choice([(e, e), (f"\\multirow{{2}}{{*}}{{{e}}}", e), (f"\\multirow{{2}}{{*}}{{{e}}} ({d})", f"{e} ({d})")] if left > 1 else [(e, e)])
+            below = first[0].startswith("\\multirow")
+            end = r.choice(["\\\\", "\\\\ ", "\\\\[2pt]", "\\\\*", "\\\\\n"])
+            second = r.choice([
+                (f"\\centering {a}{end}{b}", f"{a}/{b}"), (f"{{\\raggedright {a}{end}{b}}} {c}", f"{a}/{b} {c}"), (f"{a}\\raggedleft{end}{b}", f"{a}/{b}"), (a, a),
+                (f"\\textbf{{\\centering {a}{end}{b}}}", f"{a}/{b}"),
+            ])  # fmt: skip
+            third = r.choice([(f"{c}{end}{d}", f"{c}/{d}"), (f"\\arraybackslash {c}", c), (f"\\cell{{{c}{end}{d}}}", f"{c}/{d}"), ("", "")])
+            value = self.number()
+            rows.append(f"{first[0]} & {second[0]} & {third[0]} & {value}" + r.choice(["\\\\\n", "\\tabularnewline\n", " \\\\ \\hline\n"]))
+            grid.append([first[1], second[1], third[1], value])
+        return f"\\begin{{tabular}}{{lp{{3cm}}>{{\\centering}}p{{3cm}}r}}\n\\toprule\n{''.join(rows)}\\bottomrule\n\\end{{tabular}}", grid
+
     def caption(self, kind: str) -> tuple[str, str]:
         self.floats[kind] += 1
         name = {"figure": "图", "table": "表"}[kind] if self.zh else kind.capitalize()
@@ -149,7 +168,7 @@ def paper(seed: int) -> tuple[Writer, str, list[str], list[list[list[str]]]]:
     w = Writer(seed)
     body, paragraphs, grids = [HEAD], [], []
     for _ in range(5):
-        kind = w.r.choice(["text", "text", "box", "list", "table", "table", "figure", "sub", "parts"])
+        kind = w.r.choice(["text", "text", "box", "list", "table", "table", "figure", "sub", "parts", "pair"])
         if kind == "text":
             tex, shown = w.text(w.r.randint(3, 8))
             paragraphs.append(shown)
@@ -162,7 +181,7 @@ def paper(seed: int) -> tuple[Writer, str, list[str], list[list[list[str]]]]:
             tex = f"\\begin{{itemize}}{w.r.choice(['', '[leftmargin=*]'])}\n" + "\n".join(f"\\item {x}" for x, _ in items) + "\n\\end{itemize}"
             paragraphs += [shown for _, shown in items]
         elif kind == "table":
-            inner, grid = w.table()
+            inner, grid = w.table() if w.r.random() < 0.6 else w.lined()
             caption, shown = w.caption("table")
             tex = f"\\begin{{table}}[t]\n\\centering\n{caption}\n{inner}\n\\end{{table}}"
             if w.r.random() < 0.3:  # its form holds for this one only
@@ -170,6 +189,15 @@ def paper(seed: int) -> tuple[Writer, str, list[str], list[list[list[str]]]]:
                 shown = re.sub(r"(\d+)", r"S\1", shown, count=1)
             paragraphs.append(shown)
             grids.append(grid)
+        elif kind == "pair":  # a table and a picture in one float, each with a title of its own
+            (inner, grid), (title, shown), (caption, last) = w.lined(), w.caption("table"), w.caption("figure")
+            grids.append(grid)
+            paragraphs += [shown, last]
+            title = w.r.choice([title.replace("\\caption", "\\captionof{table}", 1), "\\captionsetup{type=table}" + title])
+            inner = w.r.choice([inner + title, title + inner])
+            inner = w.r.choice(["{%s}", "\\begin{center}%s\\end{center}", "\\begin{minipage}{5cm}\\begin{center}%s\\end{center}\\end{minipage}"]) % inner
+            both = [inner, "\\begin{minipage}{5cm}\\includegraphics{a.png}" + caption + "\\end{minipage}"]
+            tex = "\\begin{figure}\n" + "\\hfill\n".join(w.r.sample(both, 2)) + "\n\\end{figure}"
         elif kind == "parts":
             tex = ""
             for letter in "ab":

@@ -1505,6 +1505,39 @@ def test_picture_beside_captionof_has_no_empty_float(tmp_path: Path) -> None:
     assert not warned(warnings, "figure_missing", "reference_unresolved")
 
 
+def pictures_and_titles(document: str) -> list:
+    """The widths of the pictures in cm and the numbers of the titles (``Title 1``), in their order."""
+    found = re.findall(r'<wp:extent cx="(\d+)"|Title (\d)', re.sub(r'(?:descr|title)="[^"]*"', "", document))
+    return [round(int(width) / 360_000, 2) if width else title for width, title in found]
+
+
+@pytest.mark.parametrize("box", ["\\begin{minipage}[t]{4cm}%s\\end{minipage}", "\\begin{center}%s\\end{center}", "{%s}"])
+@pytest.mark.parametrize("above", ["ynn", "nyn", "yny", "yyn"])
+def test_each_picture_of_a_float_stays_with_its_title(tmp_path: Path, box: str, above: str) -> None:
+    parts = []
+    for n, up in enumerate(above, 1):
+        picture, title = f"\\includegraphics[width={n}cm]{{figures/result.png}}", f"\\caption{{Title {n}}}"
+        parts.append(box % (title + picture if up == "y" else picture + title))
+    _, _, document, _ = exported(tmp_path, "\\begin{figure}" + "\\hfill\n".join(parts) + "\\end{figure}\n")
+    assert pictures_and_titles(document) == [1, "1", 2, "2", 3, "3"]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("%1\\caption{Title 1}%2\\begin{minipage}{4cm}%3\\caption{Title 2}\\end{minipage}", [1, "1", 2, 3, "2"]),
+        ("\\caption{Title 1}%1\\hfill\\begin{minipage}{4cm}%2\\caption{Title 2}\\end{minipage}", [1, "1", 2, "2"]),
+        ("%1\\caption{Title 1}\\hfill\\begin{minipage}{4cm}%2\\caption{Title 2}\\end{minipage}", [1, "1", 2, "2"]),
+        ("\\begin{minipage}{4cm}\\caption{Title 1}%1\\end{minipage}%2\\caption{Title 2}", [1, "1", 2, "2"]),
+        ("%1\\caption{Title 1}\\caption*{Title 2}%2\\caption{Title 3}%3\\caption{Title 4}", [1, "1", "2", 2, "3", 3, "4"]),  # one that has no picture
+        ("%1\\caption{Title 1}\\caption*{Title 2}%2\\begin{minipage}{4cm}%3\\caption{Title 3}\\end{minipage}", [1, "1", "2", 2, 3, "3"]),
+    ],
+)
+def test_a_picture_beside_the_box_of_a_title(tmp_path: Path, body: str, expected: list) -> None:
+    body = re.sub(r"%(\d)", r"\\includegraphics[width=\1cm]{figures/result.png}", body)
+    assert pictures_and_titles(exported(tmp_path, "\\begin{figure}" + body + "\\end{figure}\n")[2]) == expected
+
+
 def test_section_relative_theorem_and_equation_numbers(tmp_path: Path) -> None:
     body = (
         "\\newtheorem{thm}{Theorem}[section]\\counterwithin{equation}{section}\n"
@@ -1840,6 +1873,194 @@ SHOWN = {
     "lines in a cell with a tabularnewline": (
         "\\begin{tabular}{lp{3cm}l}A & \\raggedright b\\\\c & {\\centering d}\\\\E & \\centering f\\\\g\\tabularnewline H\\end{tabular}", ["A | b/c | d", "E | f/g | ", "H |  | "],
     ),
+    # after \\centering and its kin a row end is a line end until the cell or the group ends
+    "lines of a centred cell": (
+        "\\begin{tabular}{lp{3cm}l}Base & \\centering Train\\\\set & 712\\\\Two & \\raggedright a\\\\[2pt]b\\\\*c & 1\\\\Ours & {\\centering d\\\\e} f & 2\\\\\\end{tabular}",
+        ["Base | Train/set | 712", "Two | a/b/c | 1", "Ours | d/e f | 2"],
+    ),
+    "lines of a centred column": (
+        "\\newcolumntype{C}{>{\\centering}p{3cm}}\\begin{longtable}{l*{2}{C}>{\\raggedleft\\arraybackslash}p{3cm}}\\multicolumn{4}{c}{Head}\\\\\\hline\\endhead a & b\\\\c & d\\\\e & f\\\\"
+        "g & h & \\arraybackslash i\\\\j & \\multicolumn{3}{>{\\centering}p{4cm}}{k\\\\l}\\\\\\end{longtable}",
+        ["Head", "a | b/c | d/e | f", "g | h | i | ", "j | k/l"],
+    ),
+    "a centred last cell": (
+        "\\begin{tabular}{lp{3cm}}a & \\centering b\\\\c\\tabularnewline d & \\centering\\arraybackslash e\\\\f & \\centering g\\\\h\\\\\\end{tabular}\n\n"
+        "\\begin{tabular}{p{3cm}}\\centering a\\\\b\\\\\\end{tabular}",
+        ["a | b/c", "d | e", "f | g/h", "a/b"],
+    ),
+    "a centred last cell as its author meant it": (  # LaTeX stops at these: an extra & or a rule in a cell
+        "\\begin{tabular}{lp{3cm}}a & \\centering b\\\\c & \\centering d\\\\\\hline e & f\\\\\\end{tabular}\n\n\\begin{tabular}{lp{3cm}l}a & \\centering b\\\\c & d & e\\\\\\end{tabular}",
+        ["a | b", "c | d", "e | f", "a | b | ", "c | d | e"],
+    ),
+    "a row end in braces": (
+        "\\newcommand{\\mid}[1]{{\\centering #1}}\\begin{tabular}{p{3cm}l}\\mid{a\\\\b} & 1\\\\\\textbf{\\raggedright c\\\\d} & 2\\\\\\multirow{2}{2cm}{e\\\\f} & 3\\\\& 4\\\\g\\footnote{h\\\\i} & 5\\\\\\end{tabular}",
+        ["a/b | 1", "c/d | 2", "e/f | 3", " | 4", "g | 5", "h/i"],
+    ),
+    "text beside a merged cell": (
+        "\\begin{tabular}{lll}\\multirow{2}{*}{Ours}$^{\\dagger}$ & 92 & a\\\\& 93 & b\\\\\\multirow{2}{*}{Base}\\tnote{a} (old) & 1 & c\\\\x & 2 & d\\\\\\multirow{2}{*}{A}\\multirow{2}{*}{B}\\footnote{Note.} & 3 & e\\\\& 4 & f\\\\"
+        "\\textbf{\\multirow{2}{*}{C}} & 5 & g\\\\& 6 & h\\\\\\multicolumn{2}{c}{D}$^{\\dagger}$ & i\\\\\\multicolumn{2}{c}{\\multirow{2}{*}{E}}$^{\\dagger}$ & j\\\\\\multicolumn{2}{c}{} & k\\\\\\end{tabular}",
+        ["Ours\u200b† | 92 | a", " | 93 | b", "Basea (old) | 1 | c", "x | 2 | d", "AB | 3 | e", " | 4 | f", "C | 5 | g", " | 6 | h", "D\u200b† | i", "E\u200b† | j", " | k", "Note."],
+    ),
+    "merged cells upwards with the text of their column": (
+        "\\begin{tabular}{l>{[}c<{]}l}A & x & 1\\\\B & & 2\\\\C & \\multirow{-2}{*}{Ours}$^{\\dagger}$ & 3\\\\D & y & 4\\\\E & \\multirow{-2}{*}{Base} & 5\\\\\\end{tabular}",
+        ["A | [x] | 1", "B | [Ours\u200b†] | 2", "C |  | 3", "D | [y] | 4", "E | [Base] | 5"],
+    ),
+    "a kind of caption that ends with its group": (
+        "\\begin{table}{\\captionsetup{type=figure}\\caption{A}\\label{a}}\\caption{B}\\label{b}\\begin{tabular}{l}x\\end{tabular}\\end{table}"
+        "\\begin{figure}\\parbox{5cm}{\\captionsetup{type=table}\\caption{C}\\label{c}\\begin{tabular}{l}y\\end{tabular}}" + IMG + "\\caption{D}\\label{d}\\end{figure}\\ref{a}, \\ref{b}, \\ref{c}, \\ref{d}",
+        ["Figure 1: A", "Table 1: B", "x", "Table 2: C", "y", "Figure 2: D", "1, 1, 2, 2"],
+    ),
+    "parts with a short title or without a letter": (
+        "\\begin{figure}\\subcaptionbox[Short]{Long\\label{s}}{" + IMG + "}\\subcaptionbox*{Plain}{" + IMG + "}\\subcaptionbox[S]{More\\label{m}}[3cm][c]{" + IMG + "}\\caption{F}\\end{figure}\\ref{s}, \\ref{m}",
+        ["(a) Long | Plain | (b) More", "Figure 1: F", "1a, 1b"],
+    ),
+    "titles of the other kind deep in a float": (
+        "\\begin{figure}\\begin{minipage}{5cm}\\begin{center}\\captionof{table}{A}\\label{a}\\begin{tabular}{l}x\\end{tabular}\\end{center}\\end{minipage}" + IMG + "\\caption{B}\\label{b}\\end{figure}"
+        "\\begin{table}\\caption{C}\\label{c}\\begin{tabular}{l}y\\end{tabular}\\begin{minipage}{5cm}\\begin{center}" + IMG + "\\captionof{figure}{D}\\label{d}\\end{center}\\end{minipage}\\end{table}"
+        "\\begin{figure}\\begin{center}\\begin{minipage}{5cm}" + IMG + "\\caption{E}\\label{e}\\end{minipage}\\begin{minipage}{5cm}\\captionof{table}{F}\\label{f}\\begin{tabular}{l}z\\end{tabular}\\end{minipage}\\end{center}\\end{figure}"
+        "\\ref{a}, \\ref{b}, \\ref{c}, \\ref{d}, \\ref{e}, \\ref{f}",
+        ["Table 1: A", "x", "Figure 1: B", "Table 2: C", "y", "Figure 2: D", "Figure 3: E", "Table 3: F", "z", "1, 1, 2, 2, 3, 3"],
+    ),
+    "row ends that belong to something in the cell": (
+        "\\begin{tabular}{>{\\centering}p{3cm}>{$}c<{$}l}\\begin{small}a\\\\b\\end{small} & \\sum_{\\substack{i\\\\j}}x & 1\\\\c\\\\\\nopagebreak d & y & 2\\\\\\end{tabular}\n\n"
+        "\\begin{tabular}{>{{\\centering}}p{3cm}l}a\\\\b & 1\\\\\\RaggedRight [c]\\\\d & 2\\\\\\end{tabular}",
+        ["a/b | ij\u200bx | 1", "c/d | y | 2", "a | ", "b | 1", "[c] | ", "d | 2"],
+    ),
+    "text beside merged cells with a format": (
+        "\\begin{tabular}{>{$}c<{$}>{\\textpm}ll}\\multirow{2}{*}{$x$}^{\\dagger} &  & 1\\\\ & \\multirow{-2}{*}{Ours} & 2\\\\"
+        "\\multicolumn{2}{>{[}c<{]}}{Head}$^{\\dagger}$ & 3\\\\\\multicolumn{2}{>{$}c<{$}}{\\alpha}$^{\\dagger}$ & 4\\\\\\end{tabular}",
+        ["x† | ±Ours | 1", " |  | 2", "[Head]\u200b† | 3", "α\u200b† | 4"],
+    ),
+    "alignments that leave the row end as it is": (  # those of ragged2e; its \\justifying takes it as \\centering does
+        "\\begin{tabular}{>{\\RaggedRight}p{3cm}ll}Vision\\\\ResNet & 76.1 & 25\\\\\\end{tabular}\n\n"
+        "\\begin{tabular}{lp{3cm}r}a & \\Centering b\\\\c & 92\\\\d & \\RaggedLeft e\\\\f & 93\\\\g & \\justifying h\\\\i & 94\\\\\\end{tabular}\n\n"
+        "\\begin{tabular}{l>{\\justifying}p{3cm}r}a & b\\\\c & 95\\\\\\end{tabular}",
+        ["Vision |  | ", "ResNet | 76.1 | 25", "a | b | ", "c | 92 | ", "d | e | ", "f | 93 | ", "g | h/i | 94", "a | b/c | 95"],
+    ),
+    "an alignment in a group of the column": (
+        "\\begin{tabular}{>{{\\centering\\textit{x}}}p{3cm}l}Text\\\\News & 712\\\\\\end{tabular}\n\n"
+        "\\begin{tabular}{p{3cm}l}\\centering {\\bfseries Header\\\\} Sub & 1\\\\{\\centering a\\\\} b & 2\\\\\\end{tabular}",
+        ["xText | ", "xNews | 712", "Header/ Sub | 1", "a/ b | 2"],
+    ),
+    "a merged cell in one whose column prints": (
+        "\\begin{tabular}{lcr}a & \\multicolumn{1}{>{(}c<{)}}{\\multirow{2}{*}{b} x} & c\\\\d & & e\\\\\\end{tabular}\n\n"
+        "\\begin{tabular}{lcr}a & \\multicolumn{1}{c@{ kg}}{\\multirow{2}{*}{b}$^{*}$} & c\\\\d & & e\\\\\\end{tabular}\n\n"
+        "\\begin{tabular}{lll}\\multicolumn{2}{>{[}c<{]}}{\\multirow{2}{*}{M}} Post & a\\\\ & & b\\\\\\end{tabular}\n\n"
+        "\\begin{tabular}{lcr}a & \\multicolumn{1}{>{$}c<{$}}{\\multirow{2}{*}{x}^{2}} & c\\\\d & & e\\\\\\end{tabular}\n\n"
+        "\\begin{tabular}{>{$}c<{$}l}{\\multirow{2}{*}{$x$}} & a\\\\ & b\\\\\\end{tabular}",
+        ["a | (b x) | c", "d |  | e", "a | b\u200b* kg | c", "d |  | e", "[M] Post | a", " | b", "a | x2 | c", "d |  | e", "x | a", " | b"],
+    ),
+    "an empty wide cell below a merged one": (
+        "\\begin{tabular}{lll}\\multirow{2}{*}{Ours} & b & c\\\\ \\multicolumn{2}{l}{} & 712\\\\\\end{tabular}\n\n"
+        "\\begin{tabular}{llll}a & \\multirow{2}{*}{Ours} & b & c\\\\ x & \\multicolumn{2}{l}{} & 712\\\\\\end{tabular}",
+        ["Ours | b | c", " |  | 712", "a | Ours | b | c", "x |  |  | 712"],
+    ),
+    "columns and cells without braces": (
+        "\\begin{tabular}{l>\\centering p{3cm}r}a & b\\\\c & 92\\\\\\end{tabular}\n\n\\begin{tabular}{l*{2}c}a & b & c\\\\\\multicolumn2l{d} & e\\\\\\end{tabular}\n\n"
+        "\\begin{tabular}{l>$c<$}a & x^2\\\\\\multicolumn{1}l{b} & y\\\\\\end{tabular}",
+        ["a | b/c | 92", "a | b | c", "d | e", "a | x2", "b | y"],
+    ),
+    "a text with a formula in a column of formulas": (
+        "\\begin{tabular}{>{$}c<{$}l}\\multirow{2}{*}{$\\alpha$}\\text{ ($n=5$)} & 1\\\\ & 2\\\\\\beta+\\text{\\$5} & 3\\\\\\multicolumn{1}{>{$}c<{$}}{\\gamma\\text{ for $n$}} & 4\\\\\\end{tabular}",
+        ["\u03b1 (n=5) | 1", " | 2", "\u03b2+$5 | 3", "\u03b3 for n | 4"],
+    ),
+    "a macro that ends the row before a rule": (
+        "\\newcommand{\\row}[2]{#1 & #2\\tabularnewline}\\newcommand{\\tl}{\\tabularnewline}\\begin{tabular}{ll}\n\\row{a}{0.81}\n\\midrule\n\\row{0.25}{0.92}\n\\row{b}{0.9}\n"
+        "\\multicolumn{2}{l}{Two}\\tl\n\n\\multicolumn{2}{l}{Three}\\tl\n\\bottomrule\n\\end{tabular}",
+        ["a | 0.81", "0.25 | 0.92", "b | 0.9", "Two", "Three"],
+    ),
+    "a macro that opens a condition, used twice": (
+        "\\newif\\ifanon\\anontrue\\newcommand{\\blind}{\\ifanon}\\iffalse\\iftoggle{x}{a}{b}\\fi Text. \\blind Anonymous\\else Alice\\fi. \\blind A lab\\else MIT\\fi.",
+        ["Text. Anonymous. A lab."],
+    ),
+    "a merged cell whose text is one token": ("\\begin{tabular}{ll}\\multirow{2}*x&a\\\\&b\\\\\\multirow2*{y}&c\\\\&d\\\\\\end{tabular}", ["x | a", " | b", "y | c", " | d"]),
+    "a count that is a macro": (
+        "\\newcommand{\\two}{2}\\begin{tabular}{ll}\\multicolumn\\two{c}{Wide}\\\\\\multicolumn{1}{c}{\\multirow\\two*{x}}&a\\\\&b\\\\\\multicolumn{\\two}{c}{Last}\\\\\\end{tabular}",
+        ["Wide", "x | a", " | b", "Last"],
+    ),
+    "a condition of the template behind a row end": (
+        "\\newif\\ifanon\\anontrue\\begin{tabular}{l}\\ifanon Anonymous\\else Alice\\\\\\ifblind X\\fi Bob\\fi\\\\\\end{tabular}",
+        ["Anonymous"],
+    ),
+    "a part without a title before one with a title": (
+        "\\begin{figure}\\subfloat{" + IMG + "}\\begin{subfigure}{3cm}" + IMG + "\\caption{B\\label{b}}\\end{subfigure}\\caption{F}\\end{figure}"
+        "\\begin{figure}\\subfloat{" + IMG + "}\\begin{minipage}{3cm}" + IMG + "\\subcaption{C}\\label{c}\\end{minipage}\\subfloat{" + IMG + "}\\caption{G}\\end{figure}\\ref{b}, \\ref{c}",
+        [" | (b) B", "Figure 1: F", " | (b) C | ", "Figure 2: G", "1b, 2b"],
+    ),
+    "a part with an empty title has a letter, one without a title has none": (
+        "\\begin{figure}\\subfloat{" + IMG + "}\\subfloat[]{" + IMG + "}\\subfloat[C\\label{c}]{" + IMG + "}\\caption{F}\\end{figure}\\ref{c}",
+        [" | (b) | (c) C", "Figure 1: F", "1c"],
+    ),
+    "two titles with parts of a figure": (
+        "\\begin{figure}\\subfloat[A\\label{a}]{" + IMG + "}\\subfloat[B]{" + IMG + "}\\caption{One}\\label{o}\\subfloat[C\\label{c}]{" + IMG + "}\\caption{Two}\\label{t}\\end{figure}"
+        "\\begin{figure}\\caption{Main}\\label{m}\\begin{subfigure}{3cm}" + IMG + "\\caption{D}\\label{d}\\end{subfigure}\\begin{subfigure}{3cm}" + IMG + "\\caption{E}\\end{subfigure}\\end{figure}"
+        "\\ref{a}, \\ref{o}, \\ref{c}, \\ref{t}, \\ref{m}, \\ref{d}",
+        ["(a) A | (b) B", "Figure 1: One", "(a) C", "Figure 2: Two", "(a) D | (b) E", "Figure 3: Main", "1a, 1, 2a, 2, 3, 3a"],
+    ),
+    "two titles with parts of a table": (
+        "\\begin{table}\\begin{center}\\caption{One}\\label{o}\\begin{subtable}{3cm}\\caption{A}\\begin{tabular}{l}x\\end{tabular}\\end{subtable}\\caption{Two}\\begin{subtable}{3cm}\\caption{B}\\label{b}\\begin{tabular}{l}y\\end{tabular}\\end{subtable}"
+        "\\end{center}\\end{table}\\begin{table}\\subfloat[C\\label{c}]{\\begin{tabular}{l}z\\end{tabular}}\\caption{Three}\\subfloat[D\\label{d}]{\\begin{tabular}{l}w\\end{tabular}}\\caption{Four}\\end{table}\\ref{o}, \\ref{b}, \\ref{c}, \\ref{d}",
+        ["Table 1: One", "(a) A", "x", "Table 2: Two", "(a) B", "y", "z", "(a) C", "Table 3: Three", "w", "(a) D", "Table 4: Four", "1, 2a, 3a, 4a"],
+    ),
+    "titles in boxes of one float": (
+        "\\begin{table}\\begin{center}\\begin{tabular}{l}x\\end{tabular}\\caption{First}\\label{a}\\end{center}\\begin{center}\\begin{tabular}{l}y\\end{tabular}\\caption{Second}\\label{b}\\end{center}\\end{table}\n\n"
+        "\\begin{table}\\begin{center}\\caption{Third}\\begin{tabular}{l}x\\end{tabular}\\caption{Fourth}\\begin{tabular}{l}y\\end{tabular}\\end{center}\\end{table}\n\n"
+        "\\begin{figure}\\begin{minipage}{4cm}\\begin{center}" + IMG + "\\caption{Left}\\end{center}\\end{minipage}\\hfill\\begin{minipage}{4cm}\\begin{center}" + IMG + "\\caption{Right}\\end{center}\\end{minipage}\\end{figure}\n\n"
+        "\\ref{a}, \\ref{b}",
+        ["Table 1: First", "x", "Table 2: Second", "y", "Table 3: Third", "x", "Table 4: Fourth", "y", "Figure 1: Left", "Figure 2: Right", "1, 2"],
+    ),
+    "tables beside those with the titles": (  # each title stands over one table only
+        "\\begin{figure}\\begin{minipage}{6cm}\\begin{tabular}{l}x\\end{tabular}\\captionof{table}{A}\\begin{tabular}{l}y\\end{tabular}\\begin{tabular}{l}z\\end{tabular}\\captionof{table}{B}\\end{minipage}\\end{figure}\n\n"
+        "\\begin{table}\\begin{center}\\begin{tabular}{l}v\\end{tabular} \\begin{tabular}{l}w\\end{tabular}\\caption{C}\\end{center}\\end{table}",
+        ["Table 1: A", "x", "y", "Table 2: B", "z", "v", "Table 3: C", "w"],
+    ),
+    "a title between tables, or in the box of one": (  # it stands over the next one, or over the one in its box
+        "\\begin{table}\\begin{tabular}{l}a\\end{tabular}\\caption{One}\\begin{tabular}{l}b\\end{tabular}\\begin{tabular}{l}c\\end{tabular}\\end{table}\n\n"
+        "\\begin{table}\\begin{minipage}{4cm}\\begin{tabular}{l}d\\end{tabular}\\caption{Two}\\end{minipage}\\begin{minipage}{4cm}\\begin{tabular}{l}e\\end{tabular}\\end{minipage}\\end{table}\n\n"
+        "\\begin{table}{\\begin{tabular}{l}f\\end{tabular}}{\\caption{Three}\\begin{tabular}{l}g\\end{tabular}}{\\begin{tabular}{l}h\\end{tabular}}\\end{table}\n\n"
+        "\\begin{table}\\begin{threeparttable}\\begin{tabular}{l}i\\end{tabular}\\caption{Four}\\begin{tablenotes}\\item Note.\\end{tablenotes}\\end{threeparttable}\\begin{tabular}{l}j\\end{tabular}\\end{table}",
+        ["a", "Table 1: One", "b", "c", "Table 2: Two", "d", "e", "f", "Table 3: Three", "g", "h", "Table 4: Four", "i", "Note.", "j"],
+    ),
+    "a title in a minipage": (
+        "\\begin{table}\\begin{tabular}{l}x\\end{tabular}\\caption{The\\hfill\\begin{minipage}{2cm}Site\\end{minipage}\\ \\par of\\\\par}\\end{table}\\begin{figure}\\begin{minipage}{4cm}" + IMG
+        + "\\caption{\\begin{minipage}{2cm}Left\\end{minipage}}\\end{minipage}\\end{figure}\\begin{figure}\\subcaptionbox{\\begin{minipage}{2cm}Part\\end{minipage}}{" + IMG + "}\\end{figure}",
+        ["Table 1: The Site/of/par", "x", "Figure 1: Left", "(a) Part"],
+    ),
+    "a box with a title in a box with a title": (
+        "\\begin{figure}\\begin{minipage}{6cm}" + IMG + "\\begin{center}\\begin{tabular}{l}y\\end{tabular}\\captionof{table}{Inner}\\label{t2}\\end{center}\\captionof{table}{Outer}\\label{t1}\\end{minipage}"
+        "\\caption{F}\\label{f}\\end{figure}\\ref{t1}, \\ref{t2}, \\ref{f}",
+        ["Table 1: Inner", "y", "Table 2: Outer", "Figure 1: F", "2, 1, 1"],
+    ),
+    "captions of the other kind in groups": (
+        "\\begin{figure}{\\begin{tabular}{l}x\\end{tabular}\\captionsetup{type*=table}\\caption{A}\\label{a}}" + IMG + "\\caption{B}\\label{b}\\end{figure}"
+        "\\begin{figure}\\begin{minipage}{4cm}\\captionof{table}{C}\\label{c}\\begin{tabular}{l}y\\end{tabular}\\end{minipage}\\begin{minipage}{4cm}\\captionof{table}{D}\\label{d}"
+        "\\begin{tabular}{l}z\\end{tabular}\\end{minipage}\\captionof{table}{E}\\label{e}" + IMG + "\\caption{F}\\label{f}\\end{figure}\\ref{a}, \\ref{b}, \\ref{c}, \\ref{d}, \\ref{e}, \\ref{f}",
+        ["Table 1: A", "x", "Figure 1: B", "Table 2: C", "y", "Table 3: D", "z", "Table 4: E", "Table 5: F", "1, 1, 2, 3, 4, 5"],
+    ),
+    "a title without a box between two boxes": (
+        "\\begin{figure}\\parbox{4cm}{\\captionof{table}{A}\\label{a}\\begin{tabular}{l}x\\end{tabular}}\\captionof{table}{B}\\label{b}\\parbox{4cm}{\\captionof{table}{C}\\label{c}}\\captionof{table}{D}\\label{d}"
+        + IMG + "\\end{figure}\\ref{a}, \\ref{b}, \\ref{c}, \\ref{d}",
+        ["Table 1: A", "x", "Table 2: B", "Table 3: C", "Table 4: D", "1, 2, 3, 4"],
+    ),
+    "a part before the title that sets the kind": (  # it is one of the figure around, as in LaTeX; behind the title or \\captionsetup it is one of the table
+        "\\begin{figure}{\\subcaptionbox{S\\label{s}}{" + IMG + "}\\captionof{table}{B}\\label{b}\\begin{tabular}{l}w\\end{tabular}}\\end{figure}\\autoref{s}, \\ref{b}.\n\n"
+        "\\begin{figure}{\\captionof{table}{C}\\subcaptionbox{T\\label{t}}{\\begin{tabular}{l}x\\end{tabular}}}" + IMG + "\\caption{D}\\end{figure}\\autoref{t}.\n\n"
+        "\\begin{figure}{\\captionsetup{type=table}\\subcaptionbox{U\\label{u}}{\\begin{tabular}{l}y\\end{tabular}}\\caption{E}}" + IMG + "\\caption{F}\\end{figure}\\autoref{u}.",
+        ["(a) S", "Table 1: B", "w", "Figure 1a, 1.", "Table 2: C", "x", "(a) T", "Figure 2: D", "Table 2a.", "y", "(a) U", "Table 3: E", "Figure 3: F", "Table 3a."],
+    ),
+    "the box a caption stands for": (  # with its picture and its key; the legend and the picture beside it stay
+        "\\begin{table}\\begin{minipage}{4cm}\\begin{tabular}{l}x\\end{tabular}\\caption{A}\\end{minipage}\\begin{minipage}{4cm}" + IMG + "\\begin{tabular}{l}key\\end{tabular}"
+        "\\begin{center}\\captionof{figure}{B}\\end{center}\\end{minipage}\\end{table}\n\nThen.\n\n"
+        "\\begin{figure}" + IMG + "\\begin{center}\\begin{minipage}{4cm}\\begin{tabular}{l}y\\end{tabular}\\captionof{table}{C}\\end{minipage}\\begin{minipage}{4cm}Legend.\\end{minipage}\\end{center}"
+        "\\caption{D}\\end{figure}",
+        ["Table 1: A", "x", " | key | key | ", "Figure 1: B", "Then.", " | Legend.", "Figure 2: D", "Table 2: C", "y"],
+    ),
+    "parts of a figure without a float": (
+        "\\begin{minipage}{9cm}\\captionsetup{type=figure}\\subcaptionbox{L\\label{l}}{" + IMG + "}\\subcaptionbox{R\\label{r}}{" + IMG + "}\\caption{A}\\label{a}\\end{minipage}"
+        "\\begin{table}\\caption{B}\\begin{tabular}{l}x\\end{tabular}\\begin{minipage}{9cm}\\captionsetup{type=figure}\\subfloat[S\\label{s}]{" + IMG + "}\\caption{C}\\end{minipage}\\end{table}"
+        "\\begin{figure}\\subfloat{" + IMG + "}\\subfloat{" + IMG + "}\\caption{D}\\end{figure}\\ref{l}, \\ref{r}, \\ref{a}, \\ref{s}",
+        ["(a) L | (b) R", "Figure 1: A", "Table 1: B", "x", "(a) S", "Figure 2: C", " | ", "Figure 3: D", "1a, 1b, 1, 2a"],
+    ),
     "accents on a letter without its dot": ("Mart\\'{\\i}nez, na\\\"{\\i}ve, \\^\\i le, \\v{\\j}, a\\\\'{\\i}.", ["Martínez, naïve, île, ǰ, a/’ı."]),
     "a number form in a group that ends with its subequations": (
         "{\\renewcommand{\\theequation}{P\\arabic{equation}}\\begin{subequations}\\begin{align}a\\label{a}\\\\b\\end{align}\\end{subequations}}"
@@ -1907,6 +2128,7 @@ def test_word_shows_what_latex_prints(tmp_path: Path, name: str) -> None:
         ("\\rowcolors{2}{white}{gray}\\begin{tabular}{l}a\\\\b\\end{tabular}", "\\rowcolors"),
         ("\\ifdefined\\IEEEPARstart Alice.\\else Anonymous.\\fi", "\\ifdefined\\IEEEPARstart"),
         ("Aa\\footnotemark{} bb\\footnotemark{} cc.\\footnotetext{Note words.}", "\\footnotemark"),
+        ("\\begin{figure}\\subcaptionbox{A}{" + IMG + "\\captionof{table}{B}}\\caption{C}\\end{figure}", "\\captionof{table}{B}"),
     ],
 )
 def test_what_goes_missing_is_named(tmp_path: Path, body: str, token: str) -> None:
@@ -1932,6 +2154,38 @@ def test_what_goes_missing_is_named(tmp_path: Path, body: str, token: str) -> No
             "\\begin{tabular}{ll}\\multirow{2}{*}{A}&1\\\\ \\noalign{\\hbox to 3cm{x}}&2\\\\ \\noalign{\\hbox to 3cm{x}}B&3\\end{tabular}",
             ["A | 1", " | 2", "B | 3"],
             [("command_skipped", None, "\\noalign{\\hbox to 3cm{x}}")],
+        ),
+        (  # a table that leaves the float of the other kind out of the argument of a command
+            "\\begin{figure}" + IMG + "\\caption{A}\\textcolor{blue}{\\begin{tabular}{l}x\\end{tabular}\\captionof{table}{B}}\\foo{blue}{\\begin{tabular}{l}y\\end{tabular}\\captionof{table}{C}}\\end{figure}",
+            ["Figure 1: A", "Table 1: B", "x", "Table 2: C", "y"],
+            [("colour_lost", None, "\\textcolor"), ("command_skipped", None, "\\foo{blue}{}")],
+        ),
+        (
+            "\\begin{table}\\captionsetup{labelformat=empty}\\caption{A}\\begin{tabular}{l}x\\end{tabular}\\end{table}\\begin{align}b&=c\\tag{\\textbf{A1}}\\label{t}\\end{align}\\eqref{t}",
+            ["Table 1: A", "x", "b&=c (A1)", "(A1)"],
+            [("command_skipped", None, "\\captionsetup{labelformat=empty}"), ("command_skipped", None, "\\textbf")],
+        ),
+        (  # what only the template can tell is assumed, and said
+            "\\ifdefined\\Checkmark Alice\\else Anonymous\\fi. \\ifx\\blind\\undefined Bob\\else Anonymous\\fi. \\ifanonymous Anonymous\\else Carol\\fi.",
+            ["Alice. Bob. AnonymousCarol."],
+            [("condition_undecided", None, x) for x in ("\\ifdefined\\Checkmark", "\\ifx\\blind", "\\ifanonymous")],
+        ),
+        (  # the words stand in their row, the merged cell in the rows above
+            "\\begin{tabular}{lc}&First\\\\Next group \\multirow{-2}{*}{East}&Next\\\\&A\\\\\\dag\\multirow{-2}{*}{West}&B\\\\&C\\\\\\bfseries\\multirow{-2}{*}{Both}&D\\end{tabular}",
+            [" | First", "Next group East | Next", " | A", "†West | B", "Both | C", " | D"],
+            [("command_skipped", None, "\\multirow")] * 2,
+        ),
+        (  # nobody computes the count
+            "\\begin{tabular}{ll}\\multicolumn{\\numexpr1+1\\relax}{c}{Wide}\\\\a&b\\end{tabular}", ["Wide | ", "a | b"],
+            [("command_skipped", None, "\\multicolumn{\\numexpr1+1}")],
+        ),
+        (  # an environment that the template chooses is there twice, and one of them holds the text
+            "\\ifpreprint\\begin{center}\\else\\begin{flushleft}\\fi Text.\\ifpreprint\\end{center}\\else\\end{flushleft}\\fi",
+            ["Text."],
+            [("condition_undecided", None, "\\ifpreprint")] * 2 + [("group_not_closed", None, "\\begin{center}"), ("command_skipped", None, "\\end{center}")],
+        ),
+        (  # the end of an environment whose begin is in a branch that is gone
+            "\\newif\\ifa\\newcommand{\\e}{\\fi}\\ifa Aa\\begin{center}Bb\\else Cc\\e\\end{center} Dd.", ["Cc Dd."], [("command_skipped", None, "\\end{center}")],
         ),
         (
             "Aa\\footnotetext{Note without a mark.}.", ["Aa.", "Note without a mark."], [("command_skipped", None, "\\footnotetext")],

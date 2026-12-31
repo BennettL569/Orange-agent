@@ -906,7 +906,8 @@ class _Walk:
         self.caption(at, end, name, star, short, title)
 
     def caption_setup(self, _at: int, _end: int, _: str, only_for: Argument | None, options: Argument) -> None:
-        if only_for is None and (kind := read_options(options.text).get("type")):
+        given = read_options(options.text)
+        if only_for is None and (kind := given.get("type") or given.get("type*")):
             self.float(kind)
 
     def phantom(self, at: int, end: int, name: str) -> None:
@@ -928,9 +929,11 @@ class _Walk:
             self.part()
             caption, picture = subfloat_title(name, arguments), arguments[-1]
             if name != "subcaptionbox" or arguments[0] is None:
-                mark = self.paper.mark(self.titled())
-                at = caption.start + 1 if caption else picture.start  # type: ignore[union-attr]
-                self.edits.append((at, at, mark if caption else "[" + mark + "]"))
+                part = self.titled()
+                if caption is not None:
+                    self.mark(caption.start + 1, part)
+                elif "subcaption" in self.packages:  # LaTeX counts it and prints no letter; subfig lets a label name it all the same
+                    self.scope = self.scope._replace(thing=None)
             if name == "subcaptionbox":  # a label belongs into its title
                 self.after(picture.start, lambda: setattr(self, "scope", self.scope._replace(thing=None)))  # type: ignore[union-attr]
 

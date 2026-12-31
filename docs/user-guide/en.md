@@ -2269,9 +2269,10 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   out is listed in the report. A macro that calls itself shows its name. One of `\NewDocumentCommand` with a star or with an
   optional argument first (`o m`) is **left out with its text**: write such a place out, or check it in the PDF.
 - **Conditions.** Orange follows switches (`\newif`, `\newboolean`, `\newbool`, `\newtoggle`), also those your template's main file
-  sets, and tests of a text (`\ifthenelse{\equal{…}{…}}`, `\ifblank`, `\ifdef`, …). It cannot decide a condition on a number (`\ifnum`,
-  `\ifthenelse{\value{…}>1}`) or a switch of your venue's class. Then **Word shows both texts, also the one the PDF hides**, and
-  a macro defined in both has its last meaning. A switch set inside a formula, a `[…]` or a table column is not followed. Each has a report entry (`condition_undecided`): before you send an anonymous version, look at each of these places.
+  sets, `\unless`, `\ifx`, and tests of a text (`\ifthenelse{\equal{…}{…}}`, `\ifblank`, `\ifdef`, …). It cannot decide a condition on a number (`\ifnum`,
+  `\ifthenelse{\value{…}>1}`), a switch of your venue's class (`\ifanonymous`), or a switch that you set inside a command it does not know (`\AtBeginDocument{…}` in a section). Then **Word shows both texts, also the one the PDF hides**, and
+  a macro defined in both has its last meaning. For `\ifdefined` with a command of a package it assumes an answer and shows one text. Each of these places has a report entry that names the condition (`condition_undecided`): **before you send an anonymous version, look at each of them.**
+  Not followed, and without an entry: a switch set inside a formula, a `[…]` or the format of a table column.
 - **Numbers and references.** Figures, tables, equations, theorems, sections, items, sub-figures,
   algorithms and listings are numbered as in LaTeX, including `\setcounter`, `\renewcommand{\thetable}{S\arabic{table}}`,
   `\numberwithin`, `subequations`, `\tag` and the appendix, also when your template's main file sets them before the first section. A `\renewcommand{\thetable}` inside a group or environment ends with
@@ -2279,11 +2280,11 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   target. It shows `??`, with a report entry, when the label is in an environment Orange does not know (one of your venue's class, of `\declaretheorem`, `IEEEeqnarray`) or behind a command
   Orange does not know and that may count something: what is counted there does not count in Word, so also check the numbers behind it. Behind the caption of a figure or table such a command usually does no harm. A reference to a page or to a line of an algorithm shows `??` too, and one to a footnote the number Word gives the note; inside a formula there is no link. A theorem, lemma or definition that only your venue's class
   defines gets Orange's title and number, with a report entry: compare them with the PDF. `\cref` uses Orange's own names (“Figure 1”), not yours from `\crefname`;
-  captions also say “Figure” and “Table” when you renamed them, with a report entry.
+  captions also say “Figure” and “Table” when you renamed them or hid the label (`labelformat=empty`), with a report entry.
 - **Lists.** Word counts the usual numbers (1., (a), i), also with `start` and `resume`). A label of your own
   (RQ1, “Step 1:”, 一、) is written at the start of the item, behind a bullet.
 - **Tables.** Line breaks in cells (`\makecell`, `\shortstack`, `\parbox`, `minipage`, a nested one-column
-  table), merged cells, table notes and text in the column format are kept; `r@{.}l` becomes one column with
+  table, `\\` after `\centering`), merged cells, table notes and text in the column format are kept; `r@{.}l` becomes one column with
   `3.14`. A nested table with more columns becomes text, with a report entry. A `longtable` shows its first
   head and last foot once; a note that stands only in a repeated foot is reported. Row and cell colours are
   lost, with one entry per table; the colours of `\textcolor` and `\color` are lost, with one entry each for the paper.

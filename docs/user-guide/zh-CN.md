@@ -1851,20 +1851,21 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
 - **自定义宏。** 论文里自己定义的宏和环境按 LaTeX 的方式展开：定义只在所在的组或单元格内有效。Orange 无法展开的内容都会列在报告里：
   调用自身的宏显示宏名；`\NewDocumentCommand` 中带星号参数或以可选参数开头（`o m`）的宏，**连同其中的文字都不会出现在
   Word 里**：请把这些地方直接写出来，或对照 PDF 检查。
-- **条件判断。** Orange 能判断开关（`\newif`、`\newboolean`、`\newbool`、`\newtoggle`，包括模板主文件里设置的）和对文字的判断
-  （`\ifthenelse{\equal{…}{…}}`、`\ifblank`、`\ifdef` 等），无法判断对数字的条件（`\ifnum`、`\ifthenelse{\value{…}>1}`）和投稿模板的
-  文档类自带的开关。无法判断时，**Word 会把两个分支的文字都显示出来，包括 PDF 里隐藏的那一个**；在两个分支里都定义的宏以后一个定义为准。写在公式、`[…]` 或表格列格式里的开关设置不会生效。每处都列在报告里
-  （`condition_undecided`）：提交匿名版本前，请逐处检查。
+- **条件判断。** Orange 能判断开关（`\newif`、`\newboolean`、`\newbool`、`\newtoggle`，包括模板主文件里设置的）、`\unless`、`\ifx` 和对文字的判断
+  （`\ifthenelse{\equal{…}{…}}`、`\ifblank`、`\ifdef` 等）。以下几种无法判断：对数字的条件（`\ifnum`、`\ifthenelse{\value{…}>1}`）、投稿模板的
+  文档类自带的开关（`\ifanonymous`），以及写在 Orange 不认识的命令里的开关设置（例如正文里的 `\AtBeginDocument{…}`）。这时 **Word 会把两个分支的文字都显示出来，包括 PDF 里隐藏的那一个**；在两个分支里都定义的宏以后一个定义为准。
+  `\ifdefined` 后面是宏包命令时，Orange 按假定判断，只显示一个分支。以上每处都列在报告里，并写明是哪个条件（`condition_undecided`）：**提交匿名版本前，请逐处检查。**
+  写在公式、`[…]` 或表格列格式里的开关设置不会生效，报告里也没有提示。
 - **编号和引用。** 图、表、公式、定理、章节、列表项、子图、算法和代码清单的编号与 LaTeX 一致，包括 `\setcounter`、
   `\renewcommand{\thetable}{S\arabic{table}}`、`\numberwithin`、`subequations`、`\tag` 和附录；模板主文件在第一节之前的这类设置同样有效。在组或环境里写的
   `\renewcommand{\thetable}` 只在其中有效。自己定义的计数器（`\newcounter`）、章（`\chapter`）和 `secnumdepth` 同样有效。无论 `\label` 写在哪里，引用都显示 LaTeX 给它的编号，并链接到
   目标。如果 `\label` 在 Orange 不认识的环境里（投稿模板的文档类定义的环境、用 `\declaretheorem` 定义的定理、`IEEEeqnarray` 等），或者在 Orange 不认识、可能会计数的命令后面，引用显示 `??` 并列在报告里；
   这些环境和命令的编号在 Word 里不计数，请同时核对其后的编号。这类命令放在图表题注之后一般不影响图表的编号。对页码或算法行的引用也显示 `??`，对脚注的引用显示 Word 给该脚注的编号；公式里的引用没有链接。只由投稿模板的文档类定义的定理、引理、定义等环境使用 Orange 给出的标题和编号，并在报告里
   提示：请与 PDF 对照。`\cref` 使用 Orange 自己的名称（“图 1”），不使用 `\crefname` 设置的名称；
-  改过的“图”“表”题注名称也不会使用，并在报告里提示。
+  改过的“图”“表”题注名称不会使用，隐藏的题注标签（`labelformat=empty`）仍会显示，都在报告里提示。
 - **列表。** 常见编号（1.、(a)、i)，包括 `start` 和 `resume`）由 Word 计数。你自己的标签（RQ1、“Step 1:”、一、）
   写在该项开头，前面有一个项目符号。
-- **表格。** 单元格里的换行（`\makecell`、`\shortstack`、`\parbox`、`minipage`、单栏嵌套表格）、合并单元格、表注和
+- **表格。** 单元格里的换行（`\makecell`、`\shortstack`、`\parbox`、`minipage`、单栏嵌套表格、`\centering` 后的 `\\`）、合并单元格、表注和
   列格式里的文字都会保留；`r@{.}l` 会合成一列，显示 `3.14`。多栏嵌套表格会变成文字，并在报告里提示。`longtable` 的
   首个表头和最后一个表尾各出现一次；只写在重复表尾里的注释会列在报告里。行和单元格的颜色不会保留，每张表提示一次；
   `\textcolor` 和 `\color` 的文字颜色也不会保留，全文各提示一次。

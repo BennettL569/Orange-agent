@@ -94,6 +94,71 @@ def expanded(text: str, main: str = "") -> tuple[str, list[int | None], list[str
         ("\\newif\\ifa\\iffalse x \\ifa q\\else r\\fi \\newcommand{\\z}{\\ref{1}}\\fi\\z", "\\z"),
         ("\\iftrue\\newcommand{\\z}{\\ref{1}}\\else\\newcommand{\\z}{\\ref{2}}\\fi\\z", "\\ref{1}"),
         ("\\ifdefined\\foo y\\else n\\fi\\newcommand{\\foo}{\\ref{a}}\\ifdefined\\foo y\\else n\\fi", "ny"),
+        # \\ifx compares what TeX stores: a macro with an optional argument and a robust one hold their own names
+        ("\\newcommand{\\a}[1][x]{v#1}\\newcommand{\\b}[1][x]{v#1}\\ifx\\a\\b y\\else n\\fi\\ifx\\a\\a y\\else n\\fi", "ny"),
+        ("\\DeclareRobustCommand{\\a}{v}\\DeclareRobustCommand{\\b}{v}\\ifx\\a\\b y\\else n\\fi", "n"),
+        ("\\NewDocumentCommand\\a{m}{v}\\NewDocumentCommand\\b{m}{v}\\ifx\\a\\b y\\else n\\fi", "n"),
+        ("\\newcommand{\\a}[1]{v#1}\\newcommand{\\b}[1]{v#1}\\newcommand*{\\c}[1]{v#1}\\ifx\\a\\b y\\else n\\fi\\ifx\\a\\c y\\else n\\fi", "yn"),
+        ("\\newcommand{\\a}{\\it {v}  w}\\newcommand*{\\b}{\\it{v} w}\\newcommand{\\c}{\\it{v}w}\\ifx\\a\\b y\\else n\\fi\\ifx\\a\\c y\\else n\\fi", "yn"),
+        ("\\newcommand{\\a}{v\n\nw}\\newcommand{\\b}{v w}\\newcommand{\\c}{v \\par w}\\ifx\\a\\b y\\else n\\fi\\ifx\\a\\c y\\else n\\fi", "ny"),
+        # and it compares tokens; the space after a control word is none
+        ("\\newcommand{\\a}{v}\\newcommand{\\b}{v}\\ifx \\a \\b y\\else n\\fi\\ifx a a y\\else n\\fi\\ifdefined \\a y\\else n\\fi", "yny"),
+        ("\\newcommand{\\o}[1]{\\ifx\\\\#1\\\\none\\else (#1)\\fi}\\o{} \\o{x} \\o{\\textbf{x}}", "none (x) (\\textbf{x})"),
+        ("\\newcommand{\\a}{}\\newcommand{\\b}{v}\\ifx\\a\\empty y\\else n\\fi\\ifx\\b\\empty y\\else n\\fi\\ifx\\a\\relax y\\else n\\fi\\ifx\\b v y\\else n\\fi", "ynnn"),
+        ("\\ifx\\a\\undefined y\\else n\\fi\\newcommand{\\a}{}\\ifx\\a\\undefined y\\else n\\fi\\ifx\\undefined\\a y\\else n\\fi", "ynn"),
+        # defined: by the paper, by LaTeX, by Orange
+        ("\\ifdefined\\textbf y\\else n\\fi\\ifdefined\\todo y\\else n\\fi", "yy"),
+        ("\\newif\\ifa\\ifdefined\\atrue y\\else n\\fi\\ifdefined\\ifa y\\else n\\fi\\newenvironment{e}{}{}\\ifdefined\\e y\\else n\\fi", "yyy"),
+        # a condition of the template in a branch that does not print brings its own ends; an arrow is none
+        ("\\newif\\ifa\\ifa x\\ifanon y\\else z\\fi x\\else n\\fi", "n"),
+        ("\\newif\\ifa\\ifa x\\ifanon{y {z}}\\else{z}\\fi x\\else n\\fi", "n"),
+        ("\\newif\\ifa\\ifa $p\\iff q$\\else n\\fi $p\\iff q$", "n$p\\iff q$"),
+        # which words are conditions: not one that takes arguments, one that is only named, or a macro of that name
+        ("\\newif\\ifa\\atrue\\ifa y\\else n \\ifdefempty\\x{A}{B}\\fi.", "y."),
+        ("\\newif\\ifa\\atrue\\ifa y\\else n \\ifblind o\\fi \\ifdefempty\\x{A}{B}\\fi.", "y."),
+        ("\\newif\\ifa\\atrue\\ifa y\\else \\ifblind {A} n\\ifdefempty{\\x}{A}{B}\\fi\\fi.", "y."),
+        ("\\newif\\ifa\\atrue\\ifa y\\else n\\ifdefined\\iffinal o\\fi\\fi.", "y."),
+        ("\\iftrue\\iffalse\\ifdefined\\iffinal n\\fi\\fi text\\fi.", "text."),
+        ("\\newif\\ifa\\ifa x\\ifblind {A} b\\else c\\fi y\\else n\\fi.", "n."),
+        ("\\newif\\ifa\\atrue\\ifa y\\else \\ifblind{\\textbf{A}} n\\fi n\\fi.", "y."),
+        ("\\newif\\ifa\\atrue\\ifa y\\else n\\\\\\ifblind n\\fi n\\fi.", "y."),
+        ("\\newcommand{\\setup}{\\newcommand{\\ifmode}{shown}}\\setup\\ifmode.", "shown."),
+        # a macro can open, divide or end a condition, as often as it is used
+        ("\\newif\\ifa\\atrue\\newcommand{\\w}{\\ifa}\\iffalse\\iftoggle{x}{A}{B}\\fi\\w p\\else n\\fi. \\w q\\else n\\fi.", "p. q."),
+        ("\\newif\\ifa\\atrue\\newcommand{\\w}{\\ifa}\\ifa p\\else\\ifmine{A}{B}\\fi. \\w q\\else n\\fi. \\w r\\else n\\fi.", "p. q. r."),
+        ("\\newif\\ifa\\newcommand{\\w}{\\ifa n\\else}\\w p\\fi. \\ifa\\ifblind n\\else n\\fi n\\else q\\fi. \\w r\\fi.", "p. q. r."),
+        ("\\newif\\ifa\\atrue\\ifa y\\else n \\ifblind\\href{u}{A}\\fi\\ifmine{A}{B} n\\fi.", "y."),  # the groups belong to \\href
+        ("\\newif\\ifa\\ifdefined\\a y\\else n\\fi\\ifx\\a\\undefined y\\else n\\fi\\newcommand{\\a}{}", "ny"),  # \\newif defines \\ifa, \\atrue, \\afalse
+        ("\\newif\\ifa\\unless\\ifa y\\else n\\fi\\atrue\\unless\\ifa y\\else n\\fi\\unless\\ifx ab y\\fi\\unless\\ifdefined\\textbf y\\else n\\fi", "yn yn"),
+        ("\\newif\\ifa\\setboolean{a}{true}\\ifa y\\else n\\fi\\setboolean{a}{false}\\ifa y\\else n\\fi", "yn"),
+        ("\\newif\\ifa\\booltrue{a}\\ifa y\\else n\\fi\\boolfalse{a}\\ifa y\\else n\\fi\\newcommand{\\v}{true}\\setbool{a}{\\v}\\ifa y\\else n\\fi", "yny"),
+        # what an unknown command may have run is certain again after a definition, and in real groups nothing changes
+        ("\\newif\\ifa\\atrue\\foo{\\afalse}\\atrue\\ifa y\\fi", "\\foo{}y"),
+        ("\\newcommand{\\a}{x}\\foo{\\renewcommand{\\a}{y}}\\renewcommand{\\a}{z}\\a", "\\foo{}z"),
+        ("\\newif\\ifa\\textbf{\\atrue x}\\section{\\atrue x}{\\atrue x}\\ifa y\\else n\\fi", "\\textbf{x}\\section{x}{x}n"),
+        ("\\newif\\ifa\\atrue\\newcommand{\\w}{word}\\foo{x}A long line with a \\w. {\\afalse}\\ifa y\\else n\\fi", "\\foo{x}A long line with a word. {}y"),
+        ("\\renewcommand{\\empty}{v}\\newcommand{\\a}{}\\ifx\\a\\empty y\\else n\\fi", "n"),
+        ("\\newcommand{\\a}{\\\\x}\\newcommand{\\b}{\\\\x }\\ifx\\a\\b y\\else n\\fi", "n"),
+        # a space at the start of an argument is a token, and prints; not behind a command that takes an argument
+        ("\\newcommand{\\o}[1]{\\ifx\\relax#1\\relax y\\else n\\fi}\\o{}\\o{ }\\o{x}\\o{\\textbf{x}}", "ynnn"),
+        ("\\newcommand{\\a}[1]{\\LaTeX#1.}\\a{ x}\\newcommand{\\b}[1]{\\textbf#1.}\\b{ x}\\newcommand{\\c}{\\textbf}\\c x", "\\LaTeX{} x.\\textbf x.\\textbf x"),
+        ("\\newcommand{\\a}[1]{\\caption#1.}\\a{ {x}}\\newcommand{\\b}[1]{$\\left#1$}\\b{ (}", "\\caption {x}.$\\left ($"),
+        ("\\newcommand{\\i}[1][o]{(#1)}\\newcommand{\\a}[1]{#1\\i}\\a{x} [y]\\a{x} y\\newcommand{\\b}[1]{\\i#1}\\b{ [y]}", "x(y)x(o) y(y)"),
+        # nor behind the end of a row or a rule
+        ("\\newcommand{\\r}[2]{#1&#2\\tabularnewline}\\r{a}{b}\n\\midrule\n\\r{c}{d}\n", "a&b\\tabularnewline\n\\midrule\n c&d\\tabularnewline\n"),
+        ("\\newcommand{\\r}{\\\\\\hline}a\\r\n\\multicolumn{2}{c}{b}", "a\\\\\\hline\\multicolumn{2}{c}{b}"),
+        ("\\newcommand{\\r}[1]{#1\\\\\\addlinespace}\\r{a}\n\\multicolumn{2}{c}{b}", "a\\\\\\addlinespace\n\\multicolumn{2}{c}{b}"),
+        # an argument without braces is one token
+        ("\\multirow{2}*x\\multirow2{2cm}\\ours\\multirow[t]2[1]*[2pt]y", "\\multirow{2}{*}{x}\\multirow{2}{2cm}{\\ours}\\multirow[t]{2}[1]{*}[2pt]{y}"),
+        ("\\newcommand{\\n}{2}\\multicolumn\\n{c}{\\multirow{\\n}*{x}}\\multicolumn{\\n}cx", "\\multicolumn{2}{c}{\\multirow{2}{*}{x}}\\multicolumn{2}{c}{x}"),
+        ("\\newcommand{\\r}[1]{#1}\\newcommand{\\n}{\\r{2}}\\newcolumntype{K}{>{\\n}c}\\multicolumn\\n{K}{\\n}\\multicolumn{\\r{3}}Kx", "\\multicolumn{2}{>{2}c}{2}\\multicolumn{3}{>{2}c}{x}"),
+        ("\\multicolumn{1}l{x}\\multicolumn2{c}x\\multicolumn2l\\textbf", "\\multicolumn{1}{l}{x}\\multicolumn{2}{c}{x}\\multicolumn{2}{l}{\\textbf}"),
+        ("\\begin{tabular}{l*{3}c*2r>\\centering p{3cm}@\\quad>$c<$}x\\end{tabular}", "\\begin{tabular}{l*{3}{c}*{2}{r}>{\\centering} p{3cm}@{\\quad}>{$}c<{$}}x\\end{tabular}"),
+        ("\\newcolumntype{t}{l}\\begin{tabular}{tS[table-format=2.1]>c}x\\end{tabular}", "\\begin{tabular}{lS[table-format=2.1]>{c}}x\\end{tabular}"),
+        ("\\newcommand{\\a}[1]{\\centering#1}\\a{ \\multirow{2}{*}{x}}", "\\centering \\multirow{2}{*}{x}"),
+        ("\\newcolumntype{Y}{>{\\it}l}\\newcolumntype{C}[1]{p{#1cm}}\\begin{tabular}{*{3}Y*2{Yc}C3}x\\end{tabular}", "\\begin{tabular}{*{3}{>{\\it}l}*{2}{>{\\it}lc}p{3cm}}x\\end{tabular}"),
+        # environments that a macro or a macro of its end part closes
+        ("\\newenvironment{e}{\\begin{a}\\begin{b}}{\\end{b}\\end{a}}\\begin{e}x\\end{e}\\bgroup y\\egroup", "\\begin{a}\\begin{b}x\\end{b}\\end{a}{y}"),
         # column types and picture widths, those in force at the place
         (
             "\\newcolumntype{Y}[1]{>{\\bf}p{#1}}\\newcolumntype{Z}{Y{2cm}c}\\begin{tabular}{lZ@{Z}}\\multicolumn{2}{Z}{a}\\end{tabular}"
@@ -160,6 +225,33 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
     ("text", "result", "tokens"),
     [
         ("\\ifdefined\\foreignname y\\else n\\fi", "n", ["\\ifdefined\\foreignname"]),
+        ("\\ifdefined\\includegraphics y\\else n\\fi", "y", ["\\ifdefined\\includegraphics"]),  # Orange knows it, but does the template?
+        ("\\ifdefined\\foo y\\else n\\fi\\renewcommand{\\foo}{}", "n", ["\\ifdefined\\foo"]),  # there was one before
+        ("\\ifdefined\\foo y\\else\\newcommand{\\foo}{n}\\foo\\fi", "n", ["\\ifdefined\\foo"]),  # perhaps there was one
+        ("\\newif\\ifa\\newcommand{\\w}{\\ifa}\\ifdefined\\foo n\\else y\\fi\\w\\newcommand{\\foo}{x}\\fi.", "y.", ["\\ifdefined\\foo"]),
+        ("\\ifx\\foo\\undefined y\\else n\\fi", "y", ["\\ifx\\foo"]),
+        ("\\ifx\\foo\\bar y\\else n\\fi", "\\ifx\\foo\\bar y\\else n\\fi", ["\\ifx"]),
+        ("\\ifx\\\\\\tabularnewline y\\else n\\fi", "\\ifx\\\\\\tabularnewline y\\else n\\fi", ["\\ifx"]),  # the same in a table only
+        ("\\ifx^\\sp y\\else n\\fi", "\\ifx^\\sp y\\else n\\fi", ["\\ifx"]),
+        ("\\newif\\ifa\\setboolean{a}{\\blind}\\ifa y\\else n\\fi", "\\setboolean{a}{\\blind}\\ifa y\\else n\\fi", ["\\ifa"]),
+        ("\\unless\\ifblind y\\else n\\fi", "\\ifblind y\\else n\\fi", ["\\ifblind"]),
+        ("\\newif\\ifa\\atrue\\ifa y\\else n", "y\\else n", ["\\ifa"]),
+        ("\\newif\\ifa\\newcommand{\\e}{\\fi}\\newcommand{\\o}{\\else}\\ifa n\\else p\\ifmine{A}{B}\\e. \\atrue\\ifa q\\o n\\fi.", "p\\ifmine A\\else B\\fi. q.", ["\\ifmine"]),  # it takes its texts as arguments
+        # whether an unknown command runs what is in its arguments nobody can tell
+        ("\\newif\\ifa\\ifthenelse{\\equal{x}{x}}{\\atrue}{}\\ifa y\\else n\\fi", "y", []),
+        ("\\newif\\ifa\\ifthenelse{\\value{page}=1}{\\atrue}{}\\ifa y\\else n\\fi", "\\ifthenelse\\else\\fi\\ifa y\\else n\\fi", ["\\ifthenelse", "\\ifa"]),
+        ("\\newif\\ifa\\\\foo{\\atrue}\\ifa y\\else n\\fi", "\\\\foo{}n", []),
+        ("\\newif\\ifa\\foo*[o]{\\baz{\\atrue}}\\ifa y\\else n\\fi", "\\foo*[o]{\\baz{}}\\ifa y\\else n\\fi", ["\\ifa"]),
+        ("\\foo{\\newcommand{\\a}{1}}\\ifdefined\\a y\\else n\\fi", "\\foo{}\\ifdefined\\a y\\else n\\fi", ["\\ifdefined"]),
+        ("\\foo{\\newcommand{\\a}{1}}\\ifx\\a\\undefined y\\else n\\fi", "\\foo{}\\ifx\\a\\undefined y\\else n\\fi", ["\\ifx"]),
+        ("\\ifdefined\\a y\\else n\\fi\\foo{\\newcommand{\\a}{1}}", "n\\foo{}", ["\\ifdefined\\a"]),
+        ("\\newcommand{\\a}{Alice}\\foo{\\renewcommand{\\a}{Bob}}\\a", "\\foo{}Alice", ["\\a"]),
+        ("\\ifanon x\\else y\\fi", "\\ifanon x\\else y\\fi", ["\\ifanon"]),
+        ("\\newcommand{\\w}{\\ifblind}\\w x\\else y\\fi\n\\w x\\else y\\fi", "\\ifblind x\\else y\\fi\n\\ifblind x\\else y\\fi", ["\\ifblind", "\\ifblind"]),
+        ("\\newif\\ifa\\ifa n\\ifblind{A}{B}\\fi n\\else y\\fi.", "y.", ["\\ifblind"]),  # or does it take two texts, and the \\fi is that of \\ifa?
+        # what a branch that is gone, or one more branch, leaves over
+        ("\\newif\\ifa\\newcommand{\\e}{\\fi}\\ifa\\begin{b}n\\else y\\e\\end{b}\\ifa{n\\else y\\fi}z", "yyz", ["\\end{b}", "}"]),
+        ("\\ifblind\\begin{a}\\else\\begin{b}\\fi x\\end{a}", "\\ifblind\\begin{a}\\else\\end{a}\\begin{b}\\fi x", ["\\ifblind", "\\begin{a}", "\\end{a}"]),
         ("\\newcommand{\\n}[1]{\\ref{#1}}a \\n\n\nb", "a \\texttt{\\textbackslash{}n}\n\nb", ["\\n"]),
         ("\\NewDocumentCommand{\\j}{s m}{\\ref{#2}}\\j{b}.", "\\NewDocumentCommand{\\j}{s m}{\\ref{#2}}\\j{b}.", ["\\j"]),
         ("\\newcommand{\\x}{\\label{a}\\x\\x\\x}\\x", "\\texttt{\\textbackslash{}x}", ["\\x"]),
@@ -231,8 +323,17 @@ def test_what_cannot_be_expanded_is_reported_and_stays_visible(text: str, result
         ("\\newbool{anon}\\newcommand{\\on}[1]{\\booltrue{#1}}\\begin{document}\\AtBeginDocument{\\on{anon}}\\input{a}\\end{document}", "\\ifbool{anon}{a}{b}", "a", []),
         ("\\newif\\ifanon\\AtBeginDocument{\\newcommand{\\own}{}}\\AtEndPreamble{\\ifdefined\\own\\anontrue\\fi}", "\\ifanon a\\else b\\fi", "\\ifanon a\\else b\\fi", ["\\ifanon"]),
         ("\\newif\\ifanon\\iffalse\\AtBeginDocument{\\anontrue}\\fi", "\\ifanon a\\else b\\fi", "\\ifanon a\\else b\\fi", ["\\ifanon"]),
+        # turned round, and names that the main file defines or may define
+        ("\\newif\\ifanon\\anontrue", "\\unless\\ifanon A Name\\else Anonymous\\fi", "Anonymous", []),
+        ("\\newif\\ifanon\\unless\\iffalse\\anontrue\\fi", "\\ifanon a\\else b\\fi", "a", []),
+        ("\\newif\\ifanon\\ifdraft\\anontrue\\fi", "\\unless\\ifanon{Alice}\\fi", "\\ifanon{Alice}\\fi", ["\\ifanon"]),
+        ("\\newif\\ifanon\\IfFileExists{x}{\\anontrue}{}", "\\ifanon a\\else b\\fi", "\\ifanon a\\else b\\fi", ["\\ifanon"]),
+        ("\\newcommand{\\own}{x}", "\\ifdef{\\own}{a}{b}\\ifundef\\own{a}{b}\\ifdefined\\own a\\else b\\fi\\unless\\ifdefined\\own a\\else b\\fi\\ifx\\own\\undefined a\\else b\\fi", "ababb", []),
+        ("\\ifnum1=2\\newcommand{\\own}{x}\\fi", "\\ifdef{\\own}{a}{b}\\unless\\ifdefined\\own a\\else b\\fi\\ifx\\own\\undefined a\\else b\\fi", "\\ifdef a\\else b\\fi\\ifdefined\\own a\\else b\\fi\\ifx\\own\\undefined a\\else b\\fi", ["\\ifdef", "\\ifdefined", "\\ifx"]),
+        ("\\newcommand{\\ifmine}[2]{#1}", "\\ifmine{A}{B}\\ifx\\ifmine\\empty a\\else b\\fi", "\\ifmine{A}{B}\\ifx\\ifmine\\empty a\\else b\\fi", ["\\ifx"]),
     ],
-    ids=["boolean", "newif", "toggle and macro", "hook and later", "condition", "macro in a condition", "unknown name", "known name", "behind a section", "behind the first file", "macro in a hook", "hook", "hook with True", "hook in the document", "the hooks in their order", "hook not taken"],
+    ids=["boolean", "newif", "toggle and macro", "hook and later", "condition", "macro in a condition", "unknown name", "known name", "behind a section", "behind the first file", "macro in a hook", "hook", "hook with True", "hook in the document", "the hooks in their order", "hook not taken",
+         "unless", "unless in the main file", "unless and not known", "in the argument of a command", "a name of the main file", "a name it may define", "its macro is no condition"],
 )
 def test_switches_of_the_main_file_hold_in_the_sections(main: str, text: str, result: str, tokens: list[str]) -> None:
     found, _, reported = expanded(text, main)

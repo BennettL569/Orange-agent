@@ -30,8 +30,8 @@ from dataclasses import dataclass, field
 from orange_core.papers.texscan import URL_COMMANDS, VERBATIM_ENVS, read_group, skip_space
 
 __all__ = [
-    "DIMEN", "GLUE", "PRIVATE", "Argument", "Call", "Edit", "Env", "Origin", "Source", "Store", "between", "calls", "commands", "environments", "grows", "math_mask", "math_spans",
-    "normalised", "private_items", "read_arguments", "row_end", "separators",
+    "DIMEN", "GLUE", "PRIVATE", "Argument", "Call", "Edit", "Env", "Origin", "Source", "Store", "between", "calls", "commands", "environments", "group_end", "grows", "in_formula",
+    "math_mask", "math_spans", "normalised", "private_items", "read_arguments", "row_end", "separators",
 ]  # fmt: skip
 
 Origin = tuple[str | None, int | None]
@@ -387,6 +387,16 @@ def calls(text: str, shapes: Mapping[str, str], start: int = 0, end: int = sys.m
             yield Call(offset, name, *found)
 
 
+def group_end(text: str, i: int, end: int) -> int:
+    """Where the group around ``i`` ends: at its ``}``, or at ``end`` when it has none before that."""
+    depth = 0
+    for found in re.compile(r"\\.|[{}]", re.S).finditer(text, i, end):
+        depth += {"{": 1, "}": -1}.get(found[0], 0)
+        if depth < 0:
+            return found.start()
+    return end
+
+
 @dataclass(frozen=True)
 class Env:
     name: str
@@ -455,6 +465,23 @@ def math_mask(text: str) -> bytearray:
     for _, start, end, _ in math_spans(text):
         out[start:end] = b"\1" * (end - start)
     return out
+
+
+def in_formula(box: str) -> str:
+    r"""The content of a box (``\mbox``, ``\multirow``) as a part of a formula: its words as ``\text{..}``, its own formulas beside them."""
+    shifts, depth = [], 0
+    for found in re.finditer(r"\\.|[{}$]", box, re.S):
+        depth += {"{": 1, "}": -1}.get(found[0], 0)
+        if found[0] in ("$", "\\(", "\\)") and depth == 0:
+            shifts.append(found.span())
+    words = box.strip()
+    if len(shifts) == 2 and words[0] == words[-1] == "$":  # only the formula
+        return "{" + words[1:-1] + "}"
+    new, last = "\\text{", 0
+    for n, (at, end) in enumerate(shifts):
+        new += box[last:at] + ("}{" if n % 2 == 0 else "}\\text{")
+        last = end
+    return new + box[last:] + "}"
 
 
 def row_end(text: str, i: int) -> int:

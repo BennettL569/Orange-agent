@@ -1116,7 +1116,7 @@ explicit itself, in six modules:
 | Module | Task |
 |---|---|
 | `wordscan` | One text with the origin of every line. Comments go; verbatim text, inline code, addresses and kept definitions become one private character each, so no rewrite can see into them. `Source.edit` is the only way to change the text: it keeps neighbours apart (`\bf` + `words` or `在`, `\\` or `\item` + `[95\% CI]`), makes no blank line and keeps the lines right. All reading (arguments, calls, environments, formulas, cell and row ends) is here too. |
-| `wordmacros` | One pass from left to right over the macros, as TeX reads them, with groups, table cells and conditions. |
+| `wordmacros` | One pass from left to right over the macros, as TeX reads them, with groups, table cells and conditions; before it, trial passes that tell which words are conditions. |
 | `wordunits` | The units of siunitx as symbols. |
 | `wordnumbers` | One walk that counts as LaTeX does, gives every `\label` the thing it stands for and leaves a private character at each counted thing. |
 | `wordtables` | Each outermost table is taken out, worked on alone and put back. |
@@ -1133,27 +1133,34 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   macro may hide. Only the forms of numbers (`\thetable`, `\labelenumi`) stay, for `wordnumbers`, and two private
   characters show it where the group of an own environment begins and ends. A
   definition holds to the end of its group, environment or cell. The space of `\xspace` is a private character too, until the
-  formulas are known: in one it is nothing.
-* **Conditions** are decided where they stand or, inside a macro, where it is used; the branch that does not print goes. Those that end with `\fi`: `\newif` switches, `\iftrue`, `\iffalse`,
-  `\ifdefined`, `\ifx` of characters, known macros and `\relax`. Those whose branches are arguments (`CHOICES`: ifthen, etoolbox, xstring, xparse, babel): `\ifthenelse` with `\equal` or
-  `\boolean`, `\ifbool`, `\iftoggle`, `\ifdef`, `\ifundef`, `\ifdefempty`, `\ifblank`, `\ifstrempty`, `\ifstrequal`, `\IfBlankTF`, `\IfStrEq` and their opposites; any other of them is undecided.
-  Texts are compared as TeX compares them (`tokens`), and one with a command whose text is not known, or a robust one, leaves the condition open.
-  The switches and booleans of the main file hold in the sections. `read_main` expands it like the text, with `\AtEndPreamble` and `\AtBeginDocument` where the document begins; a switch is known only when it has the same
-  value at every `\input` and at the end, and no command that LaTeX may not carry out (another hook, an undecided condition) says something else. Not followed: a switch set within a formula, a `[…]`, the settings of a `list`, a column of a table or a hook in the text.
-  `\ifdefined` with a name the paper does not define and Orange
-  does not know, also one of a class (`\IEEEPARstart`), counts as false and is reported. An unknown `\if…` with an `\fi` is a switch of a class, one with two groups or more behind it a condition whose
-  branches are arguments: both are undecided. The `\if…` with its test, the `\else` and the `\fi` of an undecided condition are private characters (`condition`) until `wordnumbers` has read them, never commands in the text; in a copy of a text (a short title, `label=`) `restored` drops them:
-  pandoc refuses `\iftoggle` of a toggle it does not know, and drops what stands behind a switch as its argument (`\ifpdf{…}`, `\ifpdf 2026`). **An undecided condition never picks a branch in silence**, for the other one may be what the PDF hides (a name in an anonymous version).
-  Its branches stay in the text and print, with a `condition_undecided`; of a macro that they define the last definition holds.
+  formulas are known: in one it is nothing. What is set in a table cell ends at each `\\`, also at one that only ends a line of the cell.
+* **Conditions** are decided in one place (`_Expansion.condition` and `choose`), where they stand or, inside a macro, where it is used, turned round behind `\unless`; the branch that does not print goes.
+  Two forms: those that end with `\fi` (`\newif` switches, `\iftrue`, `\iffalse`, `\ifdefined`, `\ifx`), and those whose branches are arguments (`CHOICES`: ifthen, etoolbox, xstring, xparse, babel): `\ifthenelse` with `\equal` or
+  `\boolean`, `\ifbool`, `\iftoggle`, `\ifdef`, `\ifundef`, `\ifdefempty`, `\ifblank`, `\ifstrempty`, `\ifstrequal`, `\IfBlankTF`, `\IfStrEq` and their opposites. Any other, such as one on a number, is undecided.
+  * **Switches** (`\anontrue`, `\setboolean{anon}{true}`, `\booltrue{anon}`, `\toggletrue{anon}`) hold until the group ends; a value only the template knows makes one unknown.
+    Those of the main file hold in the sections. `read_main` expands it like the text, with `\AtEndPreamble` and `\AtBeginDocument` where the document begins; a switch is known only when it has the same
+    value at every `\input` and at the end, and no command that LaTeX may not carry out (another hook, an undecided condition) says something else. Whether a command Orange does not know (`\IfFileExists`, `\AtBeginDocument` in the text) runs its argument
+    nobody can tell: a switch set in it is unknown from there on, a macro defined in it is so for `\ifdefined` and `\ifx`, and one redefined in it is expanded as it was before, with an entry. Not followed: `\aftergroup`, which is reported, and, without an entry, a switch set within a formula, a `[…]`, the settings of a `list` or a column of a table.
+  * **Which words are conditions.** TeX's own, those of the engines (`\ifpdf`, …) and the switches that the text or the main file declares are. For any other `\if…` word a trial tells (`_conditions`): the text is expanded without them, and when an `\else` or a `\fi` is left over, the nearest such word before it is one. Only the expansion can tell, for a macro may open
+    (`\newcommand{\blind}{\ifanon}`), divide or end a condition as often as it is used. A word that is only named (`\ifdefined\iffinal`) and a macro of the paper or the main file with such a name are none. One with two groups or more behind it is taken for one that ends with `\fi` only when there is no other, and then every branch dropped with it in it is reported;
+    else its last two groups are its branches (`\ifmine{A}{B}`). Both kinds belong to the class or a package and are undecided.
+  * **`\ifdefined`** is certain for what the paper or its main file defines (undefined before a `\newcommand` that stands in no condition and in no braces; the trial tells that, too) and for LaTeX's own
+    commands (`_LATEX`). It is undecided for a name that the main file defines only under a condition. Any other name belongs to the template or a package, which Orange does not read: one Orange knows counts as defined, another
+    (`\IEEEPARstart`) not, and either is reported, for the other branch may hold what the author hides.
+  * **`\ifx`** compares two tokens by what TeX stores: number of arguments, `\long` and the text of a macro (`tokens`); a macro with an optional argument, a robust one and one of
+    `\NewDocumentCommand` are like no other; `\undefined` asks as `\ifdefined` does. With a command Orange cannot know, and for two commands of LaTeX (`\le` is `\leq`), it is undecided. The tests of a text compare in the same way, and one with a command whose text is not known, or a robust one, leaves the condition open.
+  * **An undecided condition never picks a branch in silence**, for the other one may be what the PDF hides (a name in an anonymous version). Both branches stay in the text and print, with a `condition_undecided` that names the condition; of a macro that they define the last definition holds.
+    The `\if…` with its test, the `\else` and the `\fi` are private characters (`condition`) until `wordnumbers` has read them, never commands in the text, for pandoc refuses `\iftoggle` of a toggle it does not know, and drops what stands behind a switch as its argument (`\ifpdf{…}`, `\ifpdf 2026`); in a copy of a text (a short title, `label=`) `restored` drops them.
+    What `\ifdefined` assumes has the same entry. When each branch begins an environment, that of the last branch goes on and the ones before it end at once (`group_not_closed`).
 * **What cannot be carried out.** A missing argument,
   other argument kinds of `\NewDocumentCommand` and endless macros are reported as `macro_not_expanded` and stay
   in the text: an endless macro shows its name, but pandoc drops a macro
   with arguments of another kind (`s m`, `o m`) with its words (`command_skipped`). `\def`, `\let` and names with `@` do not occur: the sanitizer refuses them. A macro that is the
   argument of an accent, a font or a fraction without braces (`\hat\vx`, `\frac\cD2`, `\textbf\ours`) gets
-  them (`_TAKES`). An entry about a place in a long argument (`\revise{…}`) has the line of that place. A `{` or an environment
-  still open at the end of the paper is closed there, and an environment still open where the one around it ends is closed there, for pandoc
-  makes no file otherwise; each is reported as `group_not_closed` with its place. When each branch of an undecided condition begins an environment, that of
-  the last branch goes on and the ones before it end at once, reported the same way; an `\end` that is left over goes (`command_skipped`).
+  them (`TAKES`); so do the single tokens after `\multicolumn` and `\multirow` (whose counts may be macros; one that TeX would compute, `\numexpr…`, is reported and counts as one) and in the specification of a table (`l*{3}c`, `>\centering p{3cm}`), which pandoc cannot read. A space behind a control
+  word that a macro leaves there prints, so `{}` goes between them (`_STOP`), but not behind the end of a row or a rule, and at the start of an argument (`\caption#1`) only before a word: a brace or a bracket may belong to the command. An entry about a place in a long argument (`\revise{…}`) has the line of that place.
+  Groups and environments fit together afterwards, for pandoc makes no file otherwise: a `{` or an environment
+  still open at the end of the paper is closed there, an environment still open where the one around it ends is closed there, each reported as `group_not_closed` with its place, and an `\end` or a `}` that ends nothing, because it began in a branch that is gone, goes (`command_skipped`).
 * **Units.** pandoc knows only some units of siunitx, so the unit of `\SI`, `\qty`, `\si`, `\unit` and the range
   and list forms is written in symbols (`W~m^{-1}~K^{-1}`, always with powers, whatever `per-mode` says), with
   the paper's `\DeclareSIUnit` and macros. A unit nobody knows shows its name, with `unit_unknown`.
@@ -1182,7 +1189,7 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
 * **Formulas.** `\ensuremath` becomes `$…$` first (a group in a formula or in a cell of a column `>{$}c<{$}`), so that the passes see the formula. Old font switches and names
   pandoc does not know are rewritten; lengths, layout commands and the position of `aligned`, `alignedat`, `gathered`
   and `array` (`[t]`) go. `split` has no such option: LaTeX prints it, and so does Word. Text in a formula (`\text{…}`) can only be plain in pandoc:
-  a `\textbf` or `\emph` in it is reported as `command_skipped`, its words stay.
+  a `\textbf` or `\emph` in it, or in a `\tag`, is reported as `command_skipped`, its words stay. A `\mbox` in a column of formulas is not opened: the cell is `math_as_tex`.
 * **Lists.** `enumerate` keeps Word's own numbers for the labels Word can count (`1.`, `(a)`, `i)`, …), with
   `start`, `resume` and `\setcounter`, in a list within a list too; other labels (`label=RQ\arabic*`, `[Step 1:]`, `\chinese*`, an own
   `\item[…]` everywhere) become the first words of bulleted items. An own label in a numbered list becomes a
@@ -1190,11 +1197,14 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   or `ref=`; at an `\item[…]` the item counted before it. `label*=` starts with the label of the item around it. Lists in the line become text.
   The items of `list` and `trivlist` become paragraphs, each with its label in front; `\usecounter` says what the items count.
 * **Tables.** Stacked text (`\makecell`, `\thead`, `\shortstack`, …, also outside of tables), boxes and one-column tables in a cell become
-  lines; a nested table with more columns becomes text, with `nested_table_as_text`. `\multirow`
-  that fills its cell (or the `\multicolumn` it stands in) is cut to the empty cells below it, and a negative
-  one moves up as far as the cells are empty; any other becomes plain text in its row, reported as `command_skipped`. A `\noalign` that is no
-  plain rule or space goes, with one entry per table. After `\centering` or `\raggedright` in a cell of a table with `\tabularnewline`, `\\` ends a line of the cell. Printed text of the column specification
-  goes into the cells; `@{text}` joins its two columns (`r@{.}l` prints `3.14`) unless a cell spans the seam,
+  lines; a nested table with more columns becomes text, with `nested_table_as_text`. A cell with a `\multirow` (also in the
+  `\multicolumn` it stands in) is a merged one with all its text, also what stands beside the command and what the format of that `\multicolumn` prints (`_Table.beside`). It is cut to the empty cells below it, and a negative
+  one moves up as far as the cells are empty; an empty `\multicolumn` below it that is wider becomes single cells, for pandoc takes away every cell it covers. A negative one behind other words (`Next \multirow{-2}{*}{x}`) becomes plain text in its row, for those words stand there, reported as `command_skipped`. A `\noalign` that is no
+  plain rule or space goes, with one entry per table. After `\centering`, `\raggedright`, `\raggedleft`, `\justifying`, or `\center` and its kin used as commands, in a cell or in the `>{…}` of its column, `\\` ends a line and no row, until the cell or
+  the group ends or `\arraybackslash` comes; so does each `\\` in braces or in `\begin{small}` and its kin. `line_ends` settles that in one pass per table, before `_layout` takes these commands away. `\RaggedRight`, `\Centering` and `\RaggedLeft` of ragged2e leave the
+  `\\` of a table alone. In a last cell without
+  `\arraybackslash` LaTeX stops at the next `&` or rule; there the `\\` before it ends the row, as it was meant. A cell of a column `>{$}c<{$}` that brings its own dollars gets none; those in a `\text{…}` and `\$` do not count. Printed text of the column specification
+  goes into the cells, but not into an empty one, where LaTeX prints it (`>{(}l<{)}` gives `()`); `@{text}` joins its two columns (`r@{.}l` prints `3.14`) unless a cell spans the seam,
   and an unknown command there is reported once. A column that counts (`>{\refstepcounter{row}\therow}l`) is written into its cells before the
   numbers are given (`counting_columns`), because LaTeX carries it out in each of them. Rules other than the `booktabs` ones and `\hline` go; colours
   go with one `command_skipped` per table.
@@ -1202,8 +1212,16 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   with words of its own that is not just a continuation mark is reported as `text_missing`. It takes one number
   even without a caption (`longtable*` takes none), and further captions become rows.
 * **Floats.** Starred, wrapped and rotated floats become plain ones; `minipage`s in them stand one below
-  the other. A float with several captions or tables is split, because pandoc keeps one. `\captionof` turns its
-  box into a float, with all its captions of that kind; a `\caption` after `\captionsetup{type=table}` is one. Labels move into the caption: beside it they would halve the picture. A float without
+  the other. A float with several captions or tables is split, because pandoc keeps one: behind the boxes that hold only the
+  first of two captions, so the order stays. Where the first caption of the float stands above its picture or table it is before the boxes of the second, for what stands between is that of the first, unless
+  a picture or table stands before the first, too, or only the first is in a box with its own. A `center` or a group around both is closed there and opened again (`_cut`); `minipage` and `threeparttable` (`_FLOAT_BOXES`) go only then, for their borders tell what belongs together. Of several
+  tables one caption gets one: that in its box, else the next one behind it, else the last. `\captionof` turns its box into a float, with all its captions of that kind. In
+  a float of the other kind its box is the smallest one (`minipage`, `center`, `{…}`) that holds what the caption stands for, with the `minipage` around it if nothing of the float is there; it moves before or behind that float,
+  so that the captions stay in the order of their numbers, and stays between two captions of its kind that have no box. A box with a caption in another such box
+  goes with that one. A group that is the argument of a command leaves `{}` there, and a `\textcolor` around a caption goes before. A sub-figure in the box, before the caption that sets the kind, is one of the float around, as in LaTeX, and
+  only what follows it moves. A `\caption` after `\captionof{table}` or `\captionsetup{type=table}` is one too, until the group or the environment ends. A `\captionsetup` that hides or renames the label
+  (`labelformat=empty`, `name=`) is not followed and reported as `command_skipped`. `\subcaptionbox` takes its short title and its star;
+  a `\subfloat` without `[…]` counts and prints no letter, one with an empty `[]` only the letter, as in LaTeX. Labels move into the caption: beside it they would halve the picture. A float without
   picture or table is its text and its caption, and a table without rows its title. The caption of a table
   with sub-tables stands above or below all of them, that of a figure with sub-figures always below, for pandoc takes the last one. A `minipage` with a `\subcaption` is a sub-figure.
   A float with captions only in its parts takes a number, as in LaTeX, and `\caption*` of a part no letter.
@@ -1315,7 +1333,7 @@ git-ignored in new workspaces and added on paper creation/export in existing one
 | `nested_table_as_text` | a nested table is text in its cell, with columns joined by spaces and rows by line breaks; make it a separate table if the columns matter |
 | `command_skipped` | pandoc skipped a non-layout command; check and simplify that construct |
 | `macro_not_expanded` | a user macro or environment with structure was not expanded; write it out at that place |
-| `condition_undecided` | Orange cannot tell which branch of a condition LaTeX takes, so all of them print and the last definition in them holds, also when the PDF hides it; delete what does not belong there, or write the text out |
+| `condition_undecided` | Orange cannot tell which branch of a condition LaTeX takes, so all of them print and the last definition in them holds, also when the PDF hides it, or, for a command of a package asked for with `\ifdefined`, which one it assumed; compare the place with the PDF, delete what does not belong there, or write the text out |
 | `unit_unknown` | a unit is none of siunitx and shows its name; check the number, or declare it with `\DeclareSIUnit` in the text |
 | `group_not_closed` | a `{` or `\begin` is never closed; close it where it should end. Orange ends it with the environment around it, or else with the paper |
 | `reference_unresolved` | a label has no number Orange can print; reference a numbered target instead |
@@ -1329,7 +1347,7 @@ show a bullet before it; text and cell colours are lost, with report entries; SV
 first-line indent is not reproduced; without an entry: a title shown by
 `\nameref` has the macros as they were at the title, and a note in a `minipage` can take the mark of a `\footnotemark[n]`; enumitem's `\setlist`, a
 `start=` that is no number, sum or `\value` and the `\name*` that repeats a `restatable` theorem are reported, not followed; a label in the head of
-a `longtable` that is not shown, or of a `\subfloat` without a caption, has a number where LaTeX prints `??`;
+a `longtable` that is not shown has a number where LaTeX prints `??`;
 what an unknown environment or command counts (`IEEEeqnarray`, theorems of `\declaretheorem` or of the venue class under other names, a `\tbl` of the class) is not counted, so an equation behind it can have a number
 too low, while labels at it are reported; of a condition nobody can decide both branches print and the second one counts, so numbers behind it can be wrong when the branches count differently; the old package `subfigure` counts
 parts behind the caption, or without one, for the next figure, Orange for theirs; in an `eqnarray` a label
