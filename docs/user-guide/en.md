@@ -1095,14 +1095,18 @@ orange point restore P0009
   checked, the new text stays and is marked “Card changed, not checked again yet”. You cannot select such a
   point until you verify it again. Resuming a verification job skips points it already finished,
   even if their verdict was inconclusive.
-- Agent points that fail a gate are archived with the reason. Explorations are told not to propose them
-  again.
+- Orange archives an agent point by itself, with the reason, when it fails a gate, ends below the bar of every
+  target, or is not picked for several rounds in a row. Orange drops a new card that repeats it in the same words,
+  and explorations are told not to propose the last 40 such ideas again. A reworded version can still come up.
+  **Never suggest again** on the page of the point (`--never-again` in the terminal) keeps lightly reworded
+  versions away too.
 - **Archiving a point: why, and may it come back?** **Archive** on the web page asks for one sentence, which you
   can leave out, and has two buttons. The dialog for several ticked points is the same.
   - **Archive** puts the point away. A later exploration may suggest the idea again.
   - **Archive, never suggest again** (`--never-again`) also keeps the idea from coming back. The next
-    explorations are told that you do not want it (the prompt lists the 100 newest such ideas, on top of the
-    failed ones), and Orange drops new cards that say the same in slightly other words, in Chinese too. **The
+    explorations are told that you do not want it (the prompt lists the 100 newest such ideas; a rejected or
+    below-the-bar point that you archive yourself counts as one of them), and Orange drops new cards that say the
+    same in slightly other words, in Chinese too, however old the entry is. **The
     same idea in completely different words is not recognised and can still come up.** The other way round, a
     new idea that shares most of its words with the archived one can be dropped by mistake. We checked this on
     ideas written for the test, not on cards of real projects yet.
@@ -1110,9 +1114,10 @@ orange point restore P0009
   A rejected or below-the-bar point is not suggested again anyway, so its dialog has only **Archive**.
 
   You can change your mind without restoring the point. The page of an archived point shows the reason, with
-  **Edit**, and **Never suggest again** when the idea may still come back. In the terminal, run the same
-  command again: `orange point archive P0009 --reason "…"` replaces the reason, `--never-again` adds the
-  block. Only `orange point restore P0009` lifts the block; it also clears the reason.
+  **Edit**, and **Never suggest again** unless that is settled already; `orange point show P0009` shows the reason
+  and the block as well. In the terminal, run the same command again: `orange point archive P0009 --reason "…"`
+  replaces the reason, `--reason ""` removes what you wrote, `--never-again` adds the block. Only
+  `orange point restore P0009` lifts the block; it also clears the reason.
 
   The sentence is for you. It is kept in the project and shown on the point page and in the report of an
   exploration. An exploration does not send it to a model; the chat model can read it when you talk about

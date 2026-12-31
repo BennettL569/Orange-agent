@@ -68,10 +68,11 @@ Each round `r`:
 2. **Context** (step): direction + clarifications + selected sub-directions, existing point titles &
    hypotheses, negative memory (archived negative points with reasons), findings memory (lessons
    from previous rounds, max ~20 bullet lines). A negative-memory entry says whether the user archived it
-   (`by_user`, `at_seq`: the last archive action). The prompt lists the newest 100 of those first, then the
-   last 40 others, so newer failures never push out an idea the user does not want. The reason of an entry
-   is a code; what the user typed is not recorded here and enters no prompt (`_negative_lines` puts a fixed
-   text in its place).
+   (`by_user`, `at_seq`: the last archive action; "never suggest again" on a point Orange had archived makes it
+   the user's). The prompt lists the newest 100 of those first, then the last 40 others, so newer failures of
+   Orange's never push out an idea the user does not want; failed points the user archives count among the 100.
+   The reason of an entry is a code; what the user typed is not recorded here and enters no prompt
+   (`_negative_lines` puts a fixed text in its place).
 3. **Layer 1 — explorers** (parallel steps, `asyncio.gather` over `ctx.step`): perspectives
    `gap` (literature gaps), `transfer` (method transfer), `data` (new data / benchmark). Each runs
    with a clean context and returns `<= cards_per_explorer` `ExplorerCard`s (≤ ~2k tokens):

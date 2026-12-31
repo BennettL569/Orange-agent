@@ -875,6 +875,48 @@ def test_point_archive_never_again(server: FakeServer, lang: str) -> None:
     assert blocked not in " ".join(result.output.split())
 
 
+@pytest.mark.parametrize("lang", LOCALES)
+def test_point_archive_twice_says_how_to_change_it(server: FakeServer, lang: str) -> None:
+    server.json("GET", server.wpath("/points/P0007"), {**POINT, "status": "archived"})
+    details = {"status": "archived", "action": "archive", "reason": "already_archived"}
+    error = {"code": "point.invalid_transition", "message": "not allowed", "details": details}
+    server.json("POST", server.wpath("/points/P0007/archive"), {"error": error}, status=409)
+    result = run_cli(["point", "archive", "P0007", "--lang", lang], env={"COLUMNS": "250"})
+    assert result.exit_code == 1
+    assert t("points.transition_error.already_archived", lang) in result.output
+    assert "--reason" in result.output and "--never-again" in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_point_show_says_why_it_is_archived_and_whether_it_comes_back(server: FakeServer, lang: str) -> None:
+    server.json("GET", server.wpath("/venues"), {"targets": []})
+
+    def show(**fields: Any) -> str:
+        server.json("GET", server.wpath("/points/P0007"), {**POINT, "status": "archived", **fields})
+        return run_cli(["point", "show", "7", "--lang", lang], env={"COLUMNS": "250"}).output
+
+    def reason(text: str) -> str:
+        return t("points.view.archive_reason", lang, reason=text)
+
+    away = t("cli.point.kept_away", lang)
+    same_words = t("cli.point.kept_away_same_words", lang, id="P0007")
+    # the user's own words are printed as typed, also when they look like a code
+    typed = show(
+        archive_reason="aged_out", archive_reason_typed=True, archived_by_user=True, negative_memory=True
+    )
+    assert reason("aged_out") in typed and away in typed and same_words not in typed
+    # archived by Orange: the codes in words, and no promise about reworded versions
+    codes = show(archive_reason="novelty_low,feasibility_low", archived_by_user=False, negative_memory=True)
+    words = [t(f"explore.gate.{c}", lang) for c in ("novelty_low", "feasibility_low")]
+    assert reason(t("points.view.list_separator", lang).join(words)) in codes
+    assert same_words in codes and away not in codes
+    # neither a reason nor a block; and nothing of this on a point that is not archived
+    plain = show(archive_reason=None, archived_by_user=True, negative_memory=False)
+    open_point = show(status="candidate", archive_reason=None, negative_memory=False)
+    for out in (plain, open_point):
+        assert out and reason("").strip() not in out and away not in out and same_words not in out
+
+
 def test_point_action_refused(server: FakeServer) -> None:
     server.json("GET", server.wpath("/points/P0007"), POINT)
     server.error(

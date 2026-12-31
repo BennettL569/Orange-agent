@@ -151,10 +151,10 @@ function ArchivedNote({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint 
   const { readOnly, hint } = useReadOnly(ws);
   const [editing, setEditing] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const last = p.history.filter((h) => h.to === 'archived').at(-1);
-  const typed = last?.actor.kind === 'user' ? (p.archive_reason ?? '') : '';
+  const typed = p.archive_reason_typed ? (p.archive_reason ?? '') : '';
   const reason = typed || (p.archive_reason ? historyReason(p.archive_reason, tr) : '');
-  const blocked = Boolean(p.negative_memory) || failedCheck(p.archived_from);
+  const kept = Boolean(p.negative_memory) || failedCheck(p.archived_from);
+  const blocked = kept && Boolean(p.archived_by_user);
   const change = (choice: ArchiveChoice, done: string) => {
     if (readOnly) return;
     setFailure(null);
@@ -165,7 +165,7 @@ function ArchivedNote({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint 
           setEditing(false);
           toast.push({ kind: 'success', message: t(done, { id: p.id }) });
         },
-        onError: (err) => setFailure(isStaleConflict(err) ? t('web.points.conflict') : errorText(err)),
+        onError: (err) => setFailure(isStaleConflict(err) ? t(editing ? 'web.points.archive.edit_conflict' : 'web.points.conflict') : errorText(err)),
       },
     );
   };
@@ -183,7 +183,7 @@ function ArchivedNote({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint 
           </button>
         )}
       </div>
-      {blocked && <p className="muted text-xs">{t('web.points.archive.blocked', { id: p.id })}</p>}
+      {kept && <p className="muted text-xs">{t(blocked ? 'web.points.archive.blocked' : 'web.points.archive.same_words', { id: p.id })}</p>}
       {failure && !editing && (
         <p role="alert" className={`rounded-md border px-3 py-2 ${TONE_CLASSES.danger}`}>
           {failure}

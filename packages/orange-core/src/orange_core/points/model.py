@@ -82,8 +82,10 @@ __all__ = [
     "UserInputs",
     "ValidationKind",
     "ValidationPlan",
+    "archive_reason_entry",
     "card_digest",
     "check_outdated",
+    "done_by_user",
     "earlier_review_rule",
     "edit_undone",
     "last_archiving",
@@ -700,11 +702,29 @@ def earlier_review_rule(point: ResearchPoint) -> bool:
 
 
 def last_archiving(point: ResearchPoint) -> Transition | None:
-    """The last archive action of an archived point: who, why and when (``None``: not archived). A reason
-    recorded by a ``user`` actor is what the user typed; the others are codes."""
+    """The last archive action of an archived point: who and when (``None``: not archived). Somebody else may
+    have written the reason: :func:`archive_reason_entry`."""
     if not point.is_archived:
         return None
     return next((h for h in reversed(point.history) if h.to is PointStatus.ARCHIVED), None)
+
+
+def archive_reason_entry(point: ResearchPoint) -> Transition | None:
+    """The archive action that gave an archived point its present reason (``None``: it has none). The user's
+    holds what the user typed, every other one a code. "Never suggest again" keeps the reason, so a code
+    of Orange's stays a code although the last archive action is the user's."""
+    entry = None
+    if point.is_archived and point.archive_reason:
+        for h in reversed(point.history):
+            if h.to is not PointStatus.ARCHIVED or h.reason != point.archive_reason:
+                break
+            entry = h
+    return entry
+
+
+def done_by_user(entry: Transition | None) -> bool:
+    """Whether a history entry (if there is one) is an action of the user."""
+    return entry is not None and entry.actor.kind == "user"
 
 
 def revision_pending(point: ResearchPoint) -> bool:

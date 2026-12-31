@@ -735,6 +735,22 @@ def _review_block(point: Mapping[str, Any]) -> list[Text]:
     return parts
 
 
+def _archive_lines(point: Mapping[str, Any]) -> list[Text]:
+    """Why a point is archived and whether the idea may come back, as on its web page."""
+    if point.get("status") != "archived":
+        return []
+    lines = []
+    if reason := str(point.get("archive_reason") or ""):
+        if not point.get("archive_reason_typed"):
+            codes = [c.strip() for c in reason.split(",")]
+            reason = msg("points.view.list_separator").join(label(f"explore.gate.{c}", c) for c in codes)
+        lines.append(Text(msg("points.view.archive_reason", reason=reason)))
+    if point.get("negative_memory"):
+        kept = "kept_away" if point.get("archived_by_user") else "kept_away_same_words"
+        lines.append(Text(msg(f"cli.point.{kept}", id=s(point.get("id"))), style="dim"))
+    return lines
+
+
 def point_detail(
     point: Mapping[str, Any],
     currency_info: Mapping[str, Any] | None = None,
@@ -777,6 +793,7 @@ def point_detail(
         meta.append("  ")
         meta.append_text(flags)
     parts.append(meta)
+    parts.extend(_archive_lines(point))
     point_flags = _dict(point.get("flags"))
     if point_flags.get("paused") and point_flags.get("paused_reason") == "budget":
         parts.append(Text(msg("cli.point.paused_budget", id=s(point.get("id"))), style="yellow"))

@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { POINT_STATUSES, type ExploreDepth, type PackResult, type PointOrigin, type PointRow, type PointStatus, type WorkspaceId } from '@orange/sdk';
 import { useAddPoint, useBatchArchive, useBatchVerify, useConfig, useConfirmPoints, useExportPack, usePoints, useVenues, type ArchiveChoice } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
-import { ArchiveDialog } from '../components/ArchiveDialog';
+import { ArchiveDialog, ArchivePointDialog } from '../components/ArchiveDialog';
 import { RescoreDialog } from '../components/RescoreDialog';
 import {
   ConclusionBadge,
@@ -58,6 +58,8 @@ export function BoardPage() {
   const { readOnly, hint } = useReadOnly(ws);
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
+  // here and not in the card: a card moves to another column, or disappears, when its status changes
+  const [archiving, setArchiving] = useState<PointRow | null>(null);
   usePageTitle(t('web.points.title'), ws);
 
   const set = (key: string, value: string | null) => {
@@ -164,10 +166,11 @@ export function BoardPage() {
       ) : points.data.length === 0 ? (
         <EmptyState>{t('web.points.empty')}</EmptyState>
       ) : f.view === 'list' ? (
-        <PointTable ws={ws} points={visible} />
+        <PointTable ws={ws} points={visible} onArchive={setArchiving} />
       ) : (
-        <Kanban ws={ws} points={visible} showArchived={f.showArchived} onlyStatus={f.status} />
+        <Kanban ws={ws} points={visible} showArchived={f.showArchived} onlyStatus={f.status} onArchive={setArchiving} />
       )}
+      {archiving && <ArchivePointDialog ws={ws} point={archiving} onClose={() => setArchiving(null)} />}
       {adding && <AddPointDialog ws={ws} onClose={() => setAdding(false)} />}
       {importing && <ImportPointsDialog ws={ws} onClose={() => setImporting(false)} />}
     </>
@@ -194,7 +197,19 @@ function LegacyScoresNotice({ ws, points }: { ws: WorkspaceId; points: PointRow[
   );
 }
 
-function Kanban({ ws, points, showArchived, onlyStatus }: { ws: string; points: PointRow[]; showArchived: boolean; onlyStatus: PointStatus | 'all' }) {
+function Kanban({
+  ws,
+  points,
+  showArchived,
+  onlyStatus,
+  onArchive,
+}: {
+  ws: string;
+  points: PointRow[];
+  showArchived: boolean;
+  onlyStatus: PointStatus | 'all';
+  onArchive: (point: PointRow) => void;
+}) {
   const { t, label } = useT();
   const columns = BOARD_COLUMNS.filter((s) => (onlyStatus === 'all' ? showArchived || s !== 'archived' : s === onlyStatus));
   const byStatus = new Map<PointStatus, PointRow[]>();
@@ -258,7 +273,7 @@ function Kanban({ ws, points, showArchived, onlyStatus }: { ws: string; points: 
                   {items.length === 0 && <li className="muted px-1 py-3 text-center text-xs">{t('web.points.column_empty')}</li>}
                   {items.map((p) => (
                     <li key={p.id}>
-                      <PointCard ws={ws} point={p} />
+                      <PointCard ws={ws} point={p} onArchive={onArchive} />
                     </li>
                   ))}
                 </ul>
@@ -309,7 +324,7 @@ function Pinned() {
   );
 }
 
-function PointCard({ ws, point }: { ws: string; point: PointRow }) {
+function PointCard({ ws, point, onArchive }: { ws: string; point: PointRow; onArchive: (point: PointRow) => void }) {
   const { t, formatScore } = useT();
   const venueName = useVenueName(ws);
   const money = useMoney(ws);
@@ -344,13 +359,13 @@ function PointCard({ ws, point }: { ws: string; point: PointRow }) {
         )}
         <span>{money.cost(point.cost_usd)}</span>
       </p>
-      <PointActions ws={ws} point={point} />
+      <PointActions ws={ws} point={point} onArchive={() => onArchive(point)} />
     </article>
   );
 }
 
 
-function PointTable({ ws, points }: { ws: string; points: PointRow[] }) {
+function PointTable({ ws, points, onArchive }: { ws: string; points: PointRow[]; onArchive: (point: PointRow) => void }) {
   const { t, formatScore } = useT();
   const venueName = useVenueName(ws);
   const money = useMoney(ws);
@@ -461,7 +476,7 @@ function PointTable({ ws, points }: { ws: string; points: PointRow[] }) {
                   </td>
                   <td className="text-right tabular-nums">{money.cost(p.cost_usd)}</td>
                   <td>
-                    <PointActions ws={ws} point={p} />
+                    <PointActions ws={ws} point={p} onArchive={() => onArchive(p)} />
                   </td>
                 </tr>
               );

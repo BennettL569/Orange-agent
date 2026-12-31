@@ -13,7 +13,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from orange_core.i18n import t
-from orange_core.points import PointStatus, ResearchPoint, last_archiving
+from orange_core.points import PointStatus, ResearchPoint, archive_reason_entry, done_by_user
 from orange_core.points.views import status_text
 
 if TYPE_CHECKING:
@@ -245,7 +245,7 @@ def render_explore_report(
         why = p.archive_reason or "-"
         if p.refuted_by is not None:
             why = t("explore.report.refuted_by", locale, title=p.refuted_by.title, key=p.refuted_by.key)
-        elif p.archive_reason and (archiving := last_archiving(p)) and archiving.actor.kind == "user":
+        elif p.archive_reason and done_by_user(archive_reason_entry(p)):
             why = _cell(p.archive_reason)  # typed, not a list of codes
         elif p.archive_reason:
             why = _codes_text(p.archive_reason, "explore.gate", locale)

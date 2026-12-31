@@ -693,10 +693,12 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       case 'archive': {
         // on an archived point: a new reason and / or "never suggest again" (core `PointService.archive`)
         const amend = from === 'archived';
-        if (amend && !body.reason && !body.negative_memory) break;
+        if (amend && !body.reason && !body.negative_memory && !(body.reason === '' && p.archive_reason_typed)) return invalid('already_archived');
         if (!amend) state.archivedFrom.set(p.id, from);
         p.archived_from = state.archivedFrom.get(p.id) ?? null;
-        p.archive_reason = body.reason ?? (amend ? p.archive_reason : null) ?? null;
+        p.archive_reason = (body.reason ?? (amend ? p.archive_reason : null)) || null;
+        p.archive_reason_typed = Boolean(p.archive_reason) && (body.reason !== undefined || Boolean(p.archive_reason_typed));
+        p.archived_by_user = true;
         p.negative_memory = Boolean(body.negative_memory) || (amend && Boolean(p.negative_memory)) || p.archived_from === 'rejected' || p.archived_from === 'below_bar';
         p.status = 'archived';
         touch(p, { action: 'archive', from, to: 'archived', reason: p.archive_reason });
@@ -707,6 +709,8 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         if (from !== 'archived') break;
         p.archived_from = null;
         p.archive_reason = null;
+        p.archive_reason_typed = false;
+        p.archived_by_user = false;
         p.negative_memory = false;
         to(state.archivedFrom.get(p.id) ?? (p.origin === 'user' ? 'unverified' : 'candidate'), 'restore');
         return null;

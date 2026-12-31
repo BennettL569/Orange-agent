@@ -210,6 +210,7 @@
   "points.confidence.medium": "中",
   "points.confidence.high": "高",
   "points.transition_error.not_allowed": "研究点当前的状态不允许这个操作。",
+  "points.transition_error.already_archived": "这个研究点已经归档。要修改理由或设为不再提出，请打开它的页面，或在命令里加上 --reason 或 --never-again。",
   "points.transition_error.needs_input": "请先回答和这个研究点有关的阻塞问题。",
   "points.transition_error.paused": "这个研究点已暂停，请先恢复。",
   "points.transition_error.missing_outcome": "缺少验证结果。",

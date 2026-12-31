@@ -10,7 +10,7 @@ from orange_core.config import VenueTarget
 from orange_core.events import Actor
 from orange_core.explore.contracts import ExploreParams
 from orange_core.explore.demo import demo_handler
-from orange_core.explore.pipelines import explore_pipeline
+from orange_core.explore.pipelines import _negative_lines, _round_context, dedupe_cards, explore_pipeline
 from orange_core.explore.testing import AutoAnswerJobContext, make_demo_services
 from orange_core.jobs import JobState
 from orange_core.points import PointStatus
@@ -19,6 +19,7 @@ from orange_core.testing import FakeRuntime
 from orange_core.workspace import Workspace
 
 from .review_answers import check_answer, review_answer
+from .reworded_ideas import CHINESE
 
 
 class ScriptedOutcomes:
@@ -361,6 +362,27 @@ async def test_typed_reason_cannot_close_the_block(workspace: Workspace) -> None
         assert f"- {blocked.title} | " in block and "SYSTEM" not in block
 
 
+@pytest.mark.parametrize("code", ["aged_out", "below_bar"])
+def test_never_again_holds_for_a_point_orange_archived(workspace: Workspace, code: str) -> None:
+    """The reworded idea passes as long as only Orange archived the point, and not once the user said no."""
+    (title, hypothesis), light, _free = CHINESE["active learning"][0]
+    services = make_demo_services(workspace)
+    point = services.points.create_candidate(title=title, problem="p", hypothesis=hypothesis)
+    services.points.archive(point.id, code, negative_memory=True, actor=Actor.system("explore"))
+    card = {"card": {"title": light[0], "hypothesis": light[1]}}
+
+    def suggested_again() -> bool:
+        kept, _dropped = dedupe_cards([card], _round_context(services)["negative"])
+        return bool(kept)
+
+    assert suggested_again()
+    assert _negative_lines(_round_context(services)["negative"]).endswith(f"| reason: {code}")
+    services.points.archive(point.id, negative_memory=True, actor=Actor.user("cli"))
+    assert not suggested_again()
+    lines = _negative_lines(_round_context(services)["negative"])
+    assert lines.endswith("| reason: the researcher does not want this idea")
+
+
 async def test_report_prints_a_typed_archive_reason_as_typed(workspace: Workspace) -> None:
     from orange_core.explore.report import render_explore_report
 
@@ -368,10 +390,14 @@ async def test_report_prints_a_typed_archive_reason_as_typed(workspace: Workspac
     services.direction.set_text("Retrieval-augmented generation", expected_revision=0, actor=Actor.user())
     await _round(services)
     services.points.archive("P0001", "novelty_low, and we | they\ndid it in 2024")
-    services.points.archive("P0002", "novelty_low,feasibility_low", negative_memory=True, actor=Actor.agent("explorer"))
+    for pid in ("P0002", "P0003"):
+        codes = "novelty_low,feasibility_low"
+        services.points.archive(pid, codes, negative_memory=True, actor=Actor.agent("explorer"))
+    services.points.archive("P0003", negative_memory=True)  # the user's block: the reason is still Orange's
     report = render_explore_report(
         services, "J0001", outcome="done", reason=None, rounds=1, dropped=[], locale="en"
     )
-    lines = {pid: next(x for x in report.splitlines() if x.startswith(f"- **{pid}**")) for pid in ("P0001", "P0002")}
+    lines = {pid: next(x for x in report.splitlines() if x.startswith(f"- **{pid}**")) for pid in ("P0001", "P0002", "P0003")}
     assert lines["P0001"].endswith(" — novelty_low, and we \\| they did it in 2024")
-    assert "novelty_low" not in lines["P0002"]  # codes are still put into words
+    for pid in ("P0002", "P0003"):
+        assert "novelty_low" not in lines[pid] and "novelty too low" in lines[pid]  # codes are put into words

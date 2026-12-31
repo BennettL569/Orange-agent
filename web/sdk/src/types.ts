@@ -785,6 +785,10 @@ export interface ResearchPoint {
   revision_pending?: boolean;
   /** The card's text was changed after its last check, by a revision or by the user (computed by the server). */
   check_outdated?: boolean;
+  /** The user's was the last archive action. With `negative_memory`: reworded versions of the idea stay away too. */
+  archived_by_user?: boolean;
+  /** `archive_reason` is what the user typed, not a code. */
+  archive_reason_typed?: boolean;
 }
 
 /** What the server does after a select (`[venues] assess_on_select`). */
@@ -986,7 +990,7 @@ export interface PointActionRequest {
   primary_venue?: string;
   /** `advance_stage` only: the stage to move to (going back needs `reason`). */
   stage?: PointStage;
-  /** `archive` only: never suggest this research point again. With `reason`, also changes an archived point. */
+  /** `archive` only: never suggest this research point again. Like `reason` ('' removes it), also for an archived point. */
   negative_memory?: boolean;
   /** `purge` only: must be true (deleting cannot be undone); the server answers 204. */
   confirm?: boolean;

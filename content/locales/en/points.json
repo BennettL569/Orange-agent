@@ -210,6 +210,7 @@
   "points.confidence.medium": "Medium",
   "points.confidence.high": "High",
   "points.transition_error.not_allowed": "This action is not possible in the point's current status.",
+  "points.transition_error.already_archived": "This point is already archived. Change its reason or “never suggest again” on its page, or with --reason and --never-again.",
   "points.transition_error.needs_input": "Answer the open blocking questions about this point first.",
   "points.transition_error.paused": "The point is paused. Resume it first.",
   "points.transition_error.missing_outcome": "The verification result is missing.",

@@ -1329,7 +1329,7 @@ def _round_context(s: ExploreServices) -> dict[str, Any]:
             "id": n.id,
             "title": n.title,
             "hypothesis": n.hypothesis,
-            "reason": None if n.reason_typed else n.reason,  # typed words stay out of the prompt
+            "reason": n.reason,
             "by_user": n.by_user,
             "at_seq": n.at_seq,
         }

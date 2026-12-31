@@ -29,7 +29,8 @@
   ``revision`` is 409 ``conflict``; refusals are 409 ``point.invalid_transition`` with
   ``details.reason``. ``archive`` with ``negative_memory: true`` keeps explorations from suggesting the
   idea again (always so for a rejected / below_bar point); on an archived point ``reason`` and / or
-  ``negative_memory: true`` change its reason and its block without a restore (neither → 409).
+  ``negative_memory: true`` change its reason and its block without a restore (``reason: ""`` removes a
+  typed one; nothing to change → 409 ``already_archived``).
   ``verify`` is ``enqueue`` (candidate) / ``request_verify`` (unverified) /
   ``retry`` (inconclusive) / ``recheck`` (verified, below_bar, rejected - requires ``stale``,
   ``earlier_review_rule``, ``check_outdated``, ``revision_pending`` or an eligible ``revise`` request, else
@@ -95,6 +96,9 @@ from orange_core.points import (
     PointStatus,
     PurgeNotConfirmed,
     ResearchPoint,
+    archive_reason_entry,
+    done_by_user,
+    last_archiving,
     revision_pending,
 )
 from orange_core.points.drafting import confirm_draft
@@ -268,6 +272,9 @@ def point_detail(ow: OpenWorkspace, point: ResearchPoint) -> dict[str, Any]:
     data["earlier_review_rule"] = summary.earlier_review_rule
     data["revision_pending"] = revision_pending(point)
     data["check_outdated"] = summary.check_outdated
+    # who archived it: with ``negative_memory``, only the user's "no" also keeps reworded versions away
+    data["archived_by_user"] = done_by_user(last_archiving(point))
+    data["archive_reason_typed"] = done_by_user(archive_reason_entry(point))
     data["highest_target"] = (
         {"target_id": summary.best_target, "level": summary.best_level.value if summary.best_level else None}
         if summary.best_target

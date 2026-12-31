@@ -6,8 +6,8 @@ import { useDirection, usePointAction, useRevisePoint, useVenues } from '../api/
 import { qk } from '../api/keys';
 import { useReadOnly } from '../api/useReadOnly';
 import { useT } from '../i18n/useT';
-import { allowedActions, blockedReason, failedCheck, isBackwardStage, WORK_STAGES } from '../lib/points';
-import { ArchiveDialog } from './ArchiveDialog';
+import { allowedActions, blockedReason, isBackwardStage, WORK_STAGES } from '../lib/points';
+import { ArchivePointDialog } from './ArchiveDialog';
 import { useToast } from './Toasts';
 import { Dialog, isStaleConflict, Loading, TONE_CLASSES, useErrorText } from './ui';
 import { useOwnMark, useVenueName } from './venueNames';
@@ -35,11 +35,14 @@ export function PointActions({
   ws,
   point,
   size = 'sm',
+  onArchive,
   onPurged,
 }: {
   ws: WorkspaceId;
   point: ActionPoint;
   size?: 'sm' | 'md';
+  /** Opens the archive dialog outside this component: for a card that a change of status moves or hides. */
+  onArchive?: () => void;
   /** Called after a purge (the point no longer exists: a detail page navigates away). */
   onPurged?: () => void;
 }) {
@@ -87,8 +90,7 @@ export function PointActions({
       {
         onSuccess: (updated) => {
           setDialog(null);
-          const done = action === 'archive' && updated?.negative_memory ? 'web.points.archive.done_blocked' : `web.points.action_done.${action}`;
-          toast.push({ kind: 'success', message: t(done, { id: point.id }) });
+          toast.push({ kind: 'success', message: t(`web.points.action_done.${action}`, { id: point.id }) });
           // after a select the server may start the fine assessment against the primary venue (plan D11a)
           const fine = action === 'select' ? updated?.fine_assessment : null;
           if (fine?.planned) toast.push({ kind: 'info', message: t('web.points.fine_assessment.planned', { id: point.id }) });
@@ -98,8 +100,7 @@ export function PointActions({
           if (action === 'purge') onPurged?.();
         },
         onError: (err) => {
-          // the archive dialog stays open: the sentence the user typed is not lost
-          if (action !== 'archive') setDialog(null);
+          setDialog(null);
           if (isStaleConflict(err)) setConflict(true);
           else setFailure(errorText(err));
         },
@@ -172,7 +173,7 @@ export function PointActions({
               title={readOnly ? hint : undefined}
               aria-busy={pending === action}
               aria-label={t(`web.points.action_aria.${action}`, { id: point.id, title: point.title })}
-              onClick={() => (DIALOG_ACTIONS.has(action) ? setDialog(action) : run(action))}
+              onClick={() => (action === 'archive' && onArchive ? onArchive() : DIALOG_ACTIONS.has(action) ? setDialog(action) : run(action))}
             >
               {t(`web.points.action.${action}`)}
             </button>
@@ -195,7 +196,7 @@ export function PointActions({
           {label(`points.transition_error.${blocked}`)}
         </p>
       )}
-      {conflict && dialog !== 'archive' && (
+      {conflict && (
         <div role="alert" className={`flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`}>
           <span>{t('web.points.conflict')}</span>
           <button type="button" className="btn btn-sm" onClick={refresh}>
@@ -203,7 +204,7 @@ export function PointActions({
           </button>
         </div>
       )}
-      {failure && dialog !== 'archive' && (
+      {failure && (
         <div role="alert" className={`flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.danger}`}>
           <span>{failure}</span>
           <button type="button" className="btn btn-sm" onClick={() => setFailure(null)}>
@@ -231,17 +232,7 @@ export function PointActions({
       {dialog === 'complete' && (
         <CompleteDialog point={point} busy={mutation.isPending} onClose={() => setDialog(null)} onConfirm={() => run('complete')} />
       )}
-      {dialog === 'archive' && (
-        <ArchiveDialog
-          title={t('web.points.archive.title', { id: point.id })}
-          submitLabel={t('web.points.archive.submit')}
-          notPassed={failedCheck(point.status)}
-          busy={mutation.isPending}
-          failure={conflict ? t('web.points.archive.conflict') : failure}
-          onClose={() => setDialog(null)}
-          onArchive={(choice) => run('archive', choice)}
-        />
-      )}
+      {dialog === 'archive' && <ArchivePointDialog ws={ws} point={point} onClose={() => setDialog(null)} />}
       {dialog === 'purge' && (
         <PurgeDialog point={point} busy={mutation.isPending} onClose={() => setDialog(null)} onConfirm={() => run('purge', { confirm: true })} />
       )}

@@ -55,7 +55,9 @@ from orange_core.points.model import (
     Resources,
     UserInputs,
     ValidationPlan,
+    archive_reason_entry,
     check_outdated,
+    done_by_user,
     earlier_review_rule,
     edit_undone,
     last_archiving,
@@ -354,8 +356,6 @@ class NegativeMemoryItem(BaseModel):
     """``archived`` (negative memory) or ``rejected`` (``include_rejected=True``)."""
     by_user: bool = False
     """The user archived it (the last archive action was the user's): "never suggest again"."""
-    reason_typed: bool = False
-    """``reason`` holds the user's own words, not a code."""
     at_seq: int = 0
     """``seq`` of the event that archived it (0: not archived)."""
 
@@ -626,8 +626,8 @@ class PointService:
         """Archived negative-memory points (title, hypothesis, reason) for de-duplication — every
         archived point flagged as negative memory or archived from ``rejected`` / ``below_bar``
         (plan §5.5: every failed attempt is remembered); with ``include_rejected`` also points
-        currently ``rejected``. ``reason`` is the failure reason code when known, else the archive
-        reason (``reason_typed``: in the user's own words)."""
+        currently ``rejected``. ``reason`` is always a code, never what the user typed: the reason a
+        point was rejected for, else the one Orange archived it for (``None`` once the user did)."""
         items: builtins.list[NegativeMemoryItem] = []
         failed = (PointStatus.REJECTED, PointStatus.BELOW_BAR)
         for pid in sorted(self._state.points):
@@ -638,10 +638,10 @@ class PointService:
             if not (negative or rejected):
                 continue
             archiving = last_archiving(point)
-            by_user = archiving is not None and archiving.actor.kind == "user"
-            reason, typed = point.archive_reason, by_user and bool(point.archive_reason)
+            by_user = done_by_user(archiving)
+            reason = None if by_user else point.archive_reason
             if (rejected or point.archived_from is PointStatus.REJECTED) and point.conclusion is not None:
-                reason, typed = point.conclusion.reason_key.rsplit(".", 1)[-1], False
+                reason = point.conclusion.reason_key.rsplit(".", 1)[-1]
             items.append(
                 NegativeMemoryItem(
                     id=point.id,
@@ -651,7 +651,6 @@ class PointService:
                     origin=point.origin,
                     status=point.status,
                     by_user=by_user,
-                    reason_typed=typed,
                     at_seq=(archiving.seq or 0) if archiving is not None else 0,
                 )
             )
@@ -1250,8 +1249,10 @@ class PointService:
 
         Called by the user on an **archived** point with a ``reason`` or ``negative_memory=True`` it
         changes these two: a second ``point.archived`` (``from`` = ``archived``) with the new reason, else
-        the old one; a block is only ever added (a restore lifts it). Same values: no event. With
-        neither, the point is already archived (:class:`InvalidTransition`)."""
+        the old one; an empty ``reason`` removes what the user typed; a block is only ever added (a restore
+        lifts it). Same values: no event, unless Orange had archived the point: then the event records that
+        the user does not want it either (``NegativeMemoryItem.by_user``). With nothing to change, the
+        point is already archived (:class:`InvalidTransition`)."""
         return self._archive(
             pid, reason, negative_memory, expected_revision, actor or Actor.user(), idem, Action.ARCHIVE
         )
@@ -1271,20 +1272,23 @@ class PointService:
                 return self.get(pid)
             point = self._require(pid)
             self._check_revision(point, expected_revision)
+            remove = reason is not None and not reason.strip() and done_by_user(archive_reason_entry(point))
             reason = (reason or "").strip() or None
             amend = (
                 action is Action.ARCHIVE
                 and point.is_archived
                 and actor.kind == "user"
-                and (reason is not None or negative_memory)
+                and (reason is not None or remove or negative_memory)
             )
             if not amend:
                 plan_transition(point.status, action, origin=point.origin)
             tried = point.archived_from if amend else point.status
             negative = bool(negative_memory) or tried in (PointStatus.REJECTED, PointStatus.BELOW_BAR)
             if amend:
-                reason, negative = reason or point.archive_reason, negative or point.negative_memory
-                if (reason, negative) == (point.archive_reason, point.negative_memory):
+                reason = None if remove else reason or point.archive_reason
+                negative = negative or point.negative_memory
+                same = (reason, negative) == (point.archive_reason, point.negative_memory)
+                if same and done_by_user(last_archiving(point)):
                     return self.get(pid)
             data: dict[str, Any] = {
                 "action": action.value,

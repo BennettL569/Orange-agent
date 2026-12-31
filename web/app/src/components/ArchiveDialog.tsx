@@ -1,7 +1,11 @@
 import { useId, useState, type FormEvent, type ReactNode } from 'react';
-import type { ArchiveChoice } from '../api/hooks';
+import type { ResearchPoint, WorkspaceId } from '@orange/sdk';
+import { usePoint, usePointAction, type ArchiveChoice } from '../api/hooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { useT } from '../i18n/useT';
-import { Dialog, TONE_CLASSES } from './ui';
+import { failedCheck } from '../lib/points';
+import { useToast } from './Toasts';
+import { Dialog, isStaleConflict, TONE_CLASSES, useErrorText } from './ui';
 
 /** One sentence is asked for; the server takes up to 2,000 characters. */
 export const REASON_MAX = 300;
@@ -9,7 +13,7 @@ export const REASON_MAX = 300;
 /**
  * Archiving asks why (optional) and has two buttons: archive (also Enter), and archive so that the idea
  * is never suggested again. Points that failed a check never come back anyway: they get the first
- * button only. One point (`PointActions`) or all ticked points (`BoardPage`).
+ * button only. One point (`ArchivePointDialog`) or all ticked points (`BoardPage`).
  */
 export function ArchiveDialog({
   title,
@@ -90,7 +94,48 @@ export function ArchiveDialog({
   );
 }
 
-/** The reason of an archived point, changed without restoring it. */
+/**
+ * Archive one point. The dialog reads the point itself and stays open after a refusal, so what the user typed
+ * survives a change made elsewhere. A page whose cards move with the status (the board) must render it
+ * outside the card.
+ */
+export function ArchivePointDialog({ ws, point: shown, onClose }: { ws: WorkspaceId; point: Pick<ResearchPoint, 'id' | 'revision' | 'status'>; onClose: () => void }) {
+  const { t } = useT();
+  const toast = useToast();
+  const errorText = useErrorText();
+  const mutation = usePointAction(ws);
+  const { readOnly } = useReadOnly(ws);
+  const latest = usePoint(ws, shown.id).data;
+  const point = latest && latest.revision > shown.revision ? latest : shown;
+  const [failure, setFailure] = useState<string | null>(null);
+  const archive = (choice: ArchiveChoice) => {
+    if (readOnly) return;
+    setFailure(null);
+    mutation.mutate(
+      { point, action: 'archive', extra: choice },
+      {
+        onSuccess: (updated) => {
+          onClose();
+          toast.push({ kind: 'success', message: t(updated?.negative_memory ? 'web.points.archive.done_blocked' : 'web.points.action_done.archive', { id: point.id }) });
+        },
+        onError: (err) => setFailure(isStaleConflict(err) ? t('web.points.archive.conflict') : errorText(err)),
+      },
+    );
+  };
+  return (
+    <ArchiveDialog
+      title={t('web.points.archive.title', { id: point.id })}
+      submitLabel={t('web.points.archive.submit')}
+      notPassed={failedCheck(point.status)}
+      busy={mutation.isPending || readOnly}
+      failure={failure}
+      onClose={onClose}
+      onArchive={archive}
+    />
+  );
+}
+
+/** The reason of an archived point, changed or removed without restoring it. */
 export function ArchiveReasonDialog({
   pointId,
   initial,
@@ -109,7 +154,7 @@ export function ArchiveReasonDialog({
   const { t } = useT();
   const [reason, setReason] = useState(initial);
   const id = useId();
-  const valid = reason.trim() !== '' && reason.trim() !== initial.trim();
+  const valid = reason.trim() !== initial.trim();
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (valid && !busy) onSave(reason.trim());
