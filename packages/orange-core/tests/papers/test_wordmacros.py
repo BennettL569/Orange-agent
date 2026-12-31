@@ -121,6 +121,12 @@ def expanded(text: str) -> tuple[str, list[int | None], list[str]]:
         ("\\newif\\ifa\\atrue\\ifa y\\else \\ifblind{\\textbf{A}} n\\fi n\\fi.", "y."),
         ("\\newif\\ifa\\atrue\\ifa y\\else n\\\\\\ifblind n\\fi n\\fi.", "y."),
         ("\\newcommand{\\setup}{\\newcommand{\\ifmode}{shown}}\\setup\\ifmode.", "shown."),
+        # a macro can open, divide or end a condition, as often as it is used
+        ("\\newif\\ifa\\atrue\\newcommand{\\w}{\\ifa}\\iffalse\\iftoggle{x}{A}{B}\\fi\\w p\\else n\\fi. \\w q\\else n\\fi.", "p. q."),
+        ("\\newif\\ifa\\atrue\\newcommand{\\w}{\\ifa}\\ifa p\\else\\ifmine{A}{B}\\fi. \\w q\\else n\\fi. \\w r\\else n\\fi.", "p. q. r."),
+        ("\\newif\\ifa\\newcommand{\\w}{\\ifa n\\else}\\w p\\fi. \\ifa\\ifblind n\\else n\\fi n\\else q\\fi. \\w r\\fi.", "p. q. r."),
+        ("\\newif\\ifa\\newcommand{\\e}{\\fi}\\newcommand{\\o}{\\else}\\ifa n\\else p\\ifmine{A}{B}\\e. \\atrue\\ifa q\\o n\\fi.", "p\\ifmine{A}{B}. q."),
+        ("\\newif\\ifa\\atrue\\ifa y\\else n \\ifblind\\href{u}{A}\\fi\\ifmine{A}{B} n\\fi.", "y."),  # the groups belong to \\href
         ("\\newif\\ifa\\ifdefined\\a y\\else n\\fi\\ifx\\a\\undefined y\\else n\\fi\\newcommand{\\a}{}", "ny"),  # \\newif defines \\ifa, \\atrue, \\afalse
         ("\\newif\\ifa\\unless\\ifa y\\else n\\fi\\atrue\\unless\\ifa y\\else n\\fi\\unless\\ifx ab y\\fi\\unless\\ifdefined\\textbf y\\else n\\fi", "yn yn"),
         ("\\newif\\ifa\\setboolean{a}{true}\\ifa y\\else n\\fi\\setboolean{a}{false}\\ifa y\\else n\\fi", "yn"),
@@ -142,11 +148,16 @@ def expanded(text: str) -> tuple[str, list[int | None], list[str]]:
         ("\\newcommand{\\r}{\\\\\\hline}a\\r\n\\multicolumn{2}{c}{b}", "a\\\\\\hline\\multicolumn{2}{c}{b}"),
         ("\\newcommand{\\r}[1]{#1\\\\\\addlinespace}\\r{a}\n\\multicolumn{2}{c}{b}", "a\\\\\\addlinespace\n\\multicolumn{2}{c}{b}"),
         # an argument without braces is one token
+        ("\\multirow{2}*x\\multirow2{2cm}\\ours\\multirow[t]2[1]*[2pt]y", "\\multirow{2}{*}{x}\\multirow{2}{2cm}{\\ours}\\multirow[t]{2}[1]{*}[2pt]{y}"),
+        ("\\newcommand{\\n}{2}\\multicolumn\\n{c}{\\multirow{\\n}*{x}}\\multicolumn{\\n}cx", "\\multicolumn{2}{c}{\\multirow{2}{*}{x}}\\multicolumn{2}{c}{x}"),
+        ("\\newcommand{\\r}[1]{#1}\\newcommand{\\n}{\\r{2}}\\newcolumntype{K}{>{\\n}c}\\multicolumn\\n{K}{\\n}\\multicolumn{\\r{3}}Kx", "\\multicolumn{2}{>{2}c}{2}\\multicolumn{3}{>{2}c}{x}"),
         ("\\multicolumn{1}l{x}\\multicolumn2{c}x\\multicolumn2l\\textbf", "\\multicolumn{1}{l}{x}\\multicolumn{2}{c}{x}\\multicolumn{2}{l}{\\textbf}"),
         ("\\begin{tabular}{l*{3}c*2r>\\centering p{3cm}@\\quad>$c<$}x\\end{tabular}", "\\begin{tabular}{l*{3}{c}*{2}{r}>{\\centering} p{3cm}@{\\quad}>{$}c<{$}}x\\end{tabular}"),
         ("\\newcolumntype{t}{l}\\begin{tabular}{tS[table-format=2.1]>c}x\\end{tabular}", "\\begin{tabular}{lS[table-format=2.1]>{c}}x\\end{tabular}"),
         ("\\newcommand{\\a}[1]{\\centering#1}\\a{ \\multirow{2}{*}{x}}", "\\centering \\multirow{2}{*}{x}"),
         ("\\newcolumntype{Y}{>{\\it}l}\\newcolumntype{C}[1]{p{#1cm}}\\begin{tabular}{*{3}Y*2{Yc}C3}x\\end{tabular}", "\\begin{tabular}{*{3}{>{\\it}l}*{2}{>{\\it}lc}p{3cm}}x\\end{tabular}"),
+        # environments that a macro or a macro of its end part closes
+        ("\\newenvironment{e}{\\begin{a}\\begin{b}}{\\end{b}\\end{a}}\\begin{e}x\\end{e}\\bgroup y\\egroup", "\\begin{a}\\begin{b}x\\end{b}\\end{a}{y}"),
         # column types and picture widths, those in force at the place
         (
             "\\newcolumntype{Y}[1]{>{\\bf}p{#1}}\\newcolumntype{Z}{Y{2cm}c}\\begin{tabular}{lZ@{Z}}\\multicolumn{2}{Z}{a}\\end{tabular}"
@@ -181,6 +192,7 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
         ("\\ifdefined\\includegraphics y\\else n\\fi", "y", ["\\ifdefined\\includegraphics"]),  # Orange knows it, but does the template?
         ("\\ifdefined\\foo y\\else n\\fi\\renewcommand{\\foo}{}", "n", ["\\ifdefined\\foo"]),  # there was one before
         ("\\ifdefined\\foo y\\else\\newcommand{\\foo}{n}\\foo\\fi", "n", ["\\ifdefined\\foo"]),  # perhaps there was one
+        ("\\newif\\ifa\\newcommand{\\w}{\\ifa}\\ifdefined\\foo n\\else y\\fi\\w\\newcommand{\\foo}{x}\\fi.", "y.", ["\\ifdefined\\foo"]),
         ("\\ifx\\foo\\undefined y\\else n\\fi", "y", ["\\ifx\\foo"]),
         ("\\ifx\\foo\\bar y\\else n\\fi", "y\\else n\\fi", ["\\ifx"]),
         ("\\ifx\\\\\\tabularnewline y\\else n\\fi", "y\\else n\\fi", ["\\ifx"]),  # the same in a table only
@@ -197,6 +209,11 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
         ("\\ifdefined\\a y\\else n\\fi\\foo{\\newcommand{\\a}{1}}", "n\\foo{}", ["\\ifdefined\\a"]),
         ("\\newcommand{\\a}{Alice}\\foo{\\renewcommand{\\a}{Bob}}\\a", "\\foo{}Alice", ["\\a"]),
         ("\\ifanon x\\else y\\fi", "\\ifanon x\\else y\\fi", ["\\ifanon"]),
+        ("\\newcommand{\\w}{\\ifblind}\\w x\\else y\\fi\n\\w x\\else y\\fi", "\\ifblind x\\else y\\fi\n\\ifblind x\\else y\\fi", ["\\ifblind", "\\ifblind"]),
+        ("\\newif\\ifa\\ifa n\\ifblind{A}{B}\\fi n\\else y\\fi.", "y.", ["\\ifblind"]),  # or does it take two texts, and the \\fi is that of \\ifa?
+        # what a branch that is gone, or one more branch, leaves over
+        ("\\newif\\ifa\\newcommand{\\e}{\\fi}\\ifa\\begin{b}n\\else y\\e\\end{b}\\ifa{n\\else y\\fi}z", "yyz", ["\\end{b}", "}"]),
+        ("\\ifblind\\begin{a}\\else\\begin{b}\\fi x\\end{a}", "\\ifblind\\begin{a}\\else\\begin{b}\\fi x\\end{b}\\end{a}", ["\\ifblind", "\\begin{b}"]),
         ("\\newcommand{\\n}[1]{\\ref{#1}}a \\n\n\nb", "a \\texttt{\\textbackslash{}n}\n\nb", ["\\n"]),
         ("\\NewDocumentCommand{\\j}{s m}{\\ref{#2}}\\j{b}.", "\\NewDocumentCommand{\\j}{s m}{\\ref{#2}}\\j{b}.", ["\\j"]),
         ("\\newcommand{\\x}{\\label{a}\\x\\x\\x}\\x", "\\texttt{\\textbackslash{}x}", ["\\x"]),

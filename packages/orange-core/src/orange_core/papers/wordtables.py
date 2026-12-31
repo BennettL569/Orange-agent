@@ -516,6 +516,8 @@ class _Table:
                     cell.args = [None if x is None else Argument(x.start + cell.start, x.end + cell.start, x.text) for x in call.args]  # type: ignore[misc]
                     if call.name == "multicolumn" and call.args[0].text.strip().isdecimal():
                         cell.span = max(1, int(call.args[0].text))
+                    elif call.name == "multicolumn":  # \\numexpr
+                        self.issue(cell.start, "command_skipped", token="\\multicolumn{" + call.args[0].text + "}")
                 inner = cell.args[-1] if cell.args else Argument(cell.start, cell.end, "")
                 for call in calls(self.text, {"multirow": _SPANS["multirow"]}, cell.start, cell.end):
                     around = self.text[inner.start : call.start] + self.text[call.end : inner.end]
@@ -553,6 +555,8 @@ class _Table:
                     first, last = skip_space(text, content.start + 1), content.end - 1
                     formula = any(_opens_math(c.before) for c in _columns(kind.text)[:1])
                 inner = list(calls(text, {"multirow": _SPANS["multirow"]}, first, last))
+                if inner and inner[0].args[1].text.strip().startswith("-") and _FONT_SWITCH.sub("", text[first : inner[0].start]).strip("{}~ \n"):
+                    continue  # the text before it stands in this row, that of the \\multirow in the rows above: read() reports it
                 held: list[Edit] = [(c.start, c.end, in_formula(c.args[-1].text)) if formula else (c.start, c.args[-1].start, "") for c in inner]
                 before, after, align = "", "", ""
                 if whole is not None and (inner or whole.end < end):

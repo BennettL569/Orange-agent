@@ -1116,7 +1116,7 @@ explicit itself, in five modules:
 | Module | Task |
 |---|---|
 | `wordscan` | One text with the origin of every line. Comments go; verbatim text, inline code, addresses and kept definitions become one private character each, so no rewrite can see into them. `Source.edit` is the only way to change the text: it keeps neighbours apart (`\bf` + `words` or `在`, `\\` or `\item` + `[95\% CI]`), makes no blank line and keeps the lines right. All reading (arguments, calls, environments, formulas, cell and row ends) is here too. |
-| `wordmacros` | One pass from left to right over the macros, as TeX reads them, with groups, table cells and conditions. |
+| `wordmacros` | One pass from left to right over the macros, as TeX reads them, with groups, table cells and conditions; before it, trial passes that tell which words are conditions. |
 | `wordunits` | The units of siunitx as symbols. |
 | `wordtables` | Each outermost table is taken out, worked on alone and put back. |
 | `wordtex` | The passes (`_PASSES`, in the order they run), each of which makes one kind of construct explicit, and the numbers. |
@@ -1133,8 +1133,11 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   formulas are known: in one it is nothing. `\newif` switches, `\iftrue`, `\iffalse`,
   `\ifdefined` and `\ifx` are decided where they stand or, inside a macro, where it is
   used, turned round behind `\unless`; the branch that does not print goes. `\setboolean{anon}{true}`, `\setbool` and `\booltrue{anon}` set the switch `\ifanon`; a value only the template knows makes it unknown. Which other `\if…` words are
-  conditions, those of the template, the text tells (`_conditions`): one is, when an `\else` or a `\fi` would be left over without it; `\ifdefempty` and the like, which take
-  their texts as arguments, a word that is only named (`\ifdefined\iffinal`) and a macro of the paper with such a name are none. `\ifdefined` is certain for what the paper defines (undefined before a `\newcommand` that stands in no condition and in no braces), for LaTeX's own
+  conditions, those of the template, a trial tells (`expand`): the text is expanded without them, and when an `\else` or a `\fi` is left over, the nearest such word before it is one. Only the expansion can tell, for a macro may open
+  (`\newcommand{\blind}{\ifanon}`), divide or end a condition as often as it is used. The commands of etoolbox, ifthen and babel that take their texts as arguments (`_CHOICES`: `\ifdefempty`, `\iftoggle`),
+  a word that is only named (`\ifdefined\iffinal`) and a macro of the paper with such a name are none. A word with two groups behind it is taken for one only when there is no other, and then every branch dropped with it in it is reported.
+  What a branch that is gone, or is there beside the other one, leaves over would stop pandoc: an `\end` or a `}` that ends nothing goes (`command_skipped`), and an environment that both branches began ends before the one around it (`group_not_closed`).
+  `\ifdefined` is certain for what the paper defines (undefined before a `\newcommand` that stands in no condition and in no braces; the trial tells that, too), for LaTeX's own
   commands (`_LATEX`) and Orange's. Any other name belongs to the template or a package, which Orange does not read: one Orange knows counts as defined, another
   (`\IEEEPARstart`) not, and either is reported, for the other branch may hold what the author hides. `\ifx` compares two tokens by what TeX stores:
   number of arguments, `\long` and the text of a macro; a macro with an optional argument, a robust one and one of
@@ -1147,7 +1150,7 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   in the text: both branches of an `\ifnum` print and an endless macro shows its name, but pandoc drops a macro
   with arguments of another kind (`s m`, `o m`) and `\ifthenelse{…}{…}{…}` with their words (`command_skipped`). `\def`, `\let` and names with `@` do not occur: the sanitizer refuses them. A macro that is the
   argument of an accent, a font or a fraction without braces (`\hat\vx`, `\frac\cD2`, `\textbf\ours`) gets
-  them (`_TAKES`); so do the single tokens after `\multicolumn` and in the specification of a table (`l*{3}c`, `>\centering p{3cm}`), which pandoc cannot read. A space behind a control
+  them (`_TAKES`); so do the single tokens after `\multicolumn` and `\multirow` (whose counts may be macros; one that TeX would compute, `\numexpr…`, is reported and counts as one) and in the specification of a table (`l*{3}c`, `>\centering p{3cm}`), which pandoc cannot read. A space behind a control
   word that a macro leaves there prints, so `{}` goes between them (`_STOP`), but not behind the end of a row or a rule, and at the start of an argument (`\caption#1`) only before a word: a brace or a bracket may belong to the command. An entry about a place in a long argument (`\revise{…}`) has the line of that place. A `{`
   still open at the end of the paper is closed there, as LaTeX does; it and an environment without its end are
   reported as `group_not_closed` with their place.
@@ -1186,9 +1189,9 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   paragraph of the item before, for LaTeX does not count it. `\ref` prints what enumitem prints: the label,
   or `ref=`; at an `\item[…]` the item counted before it. `label*=` starts with the label of the item around it. Lists in the line become text.
 * **Tables.** Stacked text (`\makecell`, `\thead`, `\shortstack`, …, also outside of tables), boxes and one-column tables in a cell become
-  lines; a nested table with more columns becomes text, with `nested_table_as_text`. A cell that begins with a `\multirow` (also in the
+  lines; a nested table with more columns becomes text, with `nested_table_as_text`. A cell with a `\multirow` (also in the
   `\multicolumn` it stands in) is a merged one with all its text, also what stands beside the command and what the format of that `\multicolumn` prints (`_Table.beside`). It is cut to the empty cells below it, and a negative
-  one moves up as far as the cells are empty; an empty `\multicolumn` below it that is wider becomes single cells, for pandoc takes away every cell it covers. A `\multirow` behind other text becomes plain text in its row, reported as `command_skipped`. A `\noalign` that is no
+  one moves up as far as the cells are empty; an empty `\multicolumn` below it that is wider becomes single cells, for pandoc takes away every cell it covers. A negative one behind other words (`Next \multirow{-2}{*}{x}`) becomes plain text in its row, for those words stand there, reported as `command_skipped`. A `\noalign` that is no
   plain rule or space goes, with one entry per table. After `\centering`, `\raggedright`, `\raggedleft`, `\justifying`, or `\center` and its kin used as commands, in a cell or in the `>{…}` of its column, `\\` ends a line and no row, until the cell or
   the group ends or `\arraybackslash` comes; so does each `\\` in braces or in `\begin{small}` and its kin. `line_ends` settles that in one pass per table, before `_layout` takes these commands away. `\RaggedRight`, `\Centering` and `\RaggedLeft` of ragged2e leave the
   `\\` of a table alone. In a last cell without
@@ -1201,7 +1204,9 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   even without a caption (`longtable*` takes none), and further captions become rows.
 * **Floats.** Starred, wrapped and rotated floats become plain ones; `minipage`s in them stand one below
   the other. A float with several captions or tables is split, because pandoc keeps one: behind the boxes that hold only the
-  first of two captions (before those of the second, when the captions stand above); a `center` or a group around both is closed there and opened again (`_cut`). `\captionof` turns its box into a float, with all its captions of that kind. In
+  first of two captions, so the order stays. Where the first caption of the float stands above its picture or table it is before the boxes of the second, for what stands between is that of the first, unless
+  a picture or table stands before the first, too, or only the first is in a box with its own. A `center` or a group around both is closed there and opened again (`_cut`); `minipage` and `threeparttable` (`_FLOAT_BOXES`) go only then, for their borders tell what belongs together. Of several
+  tables one caption gets one: that in its box, else the next one behind it, else the last. `\captionof` turns its box into a float, with all its captions of that kind. In
   a float of the other kind its box is the smallest one (`minipage`, `center`, `{…}`) that holds what the caption stands for, with the `minipage` around it if nothing of the float is there; it moves before or behind that float,
   so that the numbers keep their order, and stays between two captions of its kind that have no box. A box with a caption in another such box
   goes with that one. A group that is the argument of a command leaves `{}` there, and a `\textcolor` around a caption goes before. A sub-figure in the box, before the caption that sets the kind, is one of the float around, as in LaTeX, and
@@ -1289,7 +1294,7 @@ git-ignored in new workspaces and added on paper creation/export in existing one
 | `command_skipped` | pandoc skipped a non-layout command; check and simplify that construct |
 | `macro_not_expanded` | a user macro or environment with structure was not expanded; write it out at that place |
 | `unit_unknown` | a unit is none of siunitx and shows its name; check the number, or declare it with `\DeclareSIUnit` in the text |
-| `group_not_closed` | a `{` or `\begin` is never closed; close it where it should end (an open environment stops the export) |
+| `group_not_closed` | a `{` or `\begin` is never closed; close it where it should end (an environment ends with the one around it; one still open at the end of the paper stops the export) |
 | `reference_unresolved` | a label has no number Orange can print; reference a numbered target instead |
 | `page_reference` | Word has no fixed PDF page number; use a normal cross-reference |
 | `text_missing` / `text_missing_more` | a printed source passage is absent; inspect it and simplify its LaTeX |

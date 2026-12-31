@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import itertools
 import re
+from bisect import bisect_left, bisect_right
 from collections import deque
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -89,6 +90,7 @@ _WRAPPERS = {
     "threeparttable": "o", "tablenotes": "o", "multicols": "mo", "multicols*": "mo", "adjustbox": "om", "sloppypar": "", "samepage": "",
 } | dict.fromkeys(_SIZES, "")  # fmt: skip
 _CAPTIONED_BOXES = {"minipage": "ooom", "center": "", "flushleft": "", "flushright": ""}
+_FLOAT_BOXES = {"minipage": "ooom", "threeparttable": "o"}  # in a float they tell what belongs together, until it is split
 # boxes -> the shape of their arguments; the last one is the content
 _BOXES = {
     "resizebox": "*mmm", "scalebox": "mom", "fbox": "m", "mbox": "m", "framebox": "oom", "makebox": "oom", "raisebox": "moom",
@@ -156,6 +158,7 @@ _REFERENCES = {name: "*m" for name in _SINGLE_REF_COMMANDS} | {name: "*mm" for n
 _CAPTIONS = {"caption": "*om", "subcaption": "*om"}
 _ORANGE = {"ov": "m", "ovn": "m", "orangeraw": "m", "orangedisclosure": "", "orangedisclosuretext": ""}
 _SPACE = re.compile(r"(?:\\[ \\]|\\par(?![A-Za-z])|[ \t\u2003])*")
+_SPACE_BEFORE = re.compile(r"(?:\\[ \\]|\\par(?![A-Za-z])|\s)+$")
 _LABEL = re.compile(r"[^{}\\%#\s]+")
 _LABEL_CALL = re.compile(r"\\label\s*\{[^{}]*\}")
 _RELATIVE_WIDTH = re.compile(r"(\d+(?:\.\d*)?|\.\d+)?\s*\\(linewidth|textwidth|columnwidth|hsize)")
@@ -943,9 +946,13 @@ def _environments(paper: Paper) -> None:
     text = paper.text
     envs = environments(text)
     floats = [e for e in envs if e.name in _FLOATS]
+    titles = list(calls(text, _CAPTIONS | {"captionof": "*mom"})) if floats else []
     edits: list[Edit] = []
     for env in envs:
         shape, begin, end = _WRAPPERS.get(env.name), "", ""
+        in_float = env.name in _FLOAT_BOXES and any(e.holds(env.start) for e in floats)
+        if in_float and not any(c.start < env.start < c.end for c in titles):
+            continue  # _split_floats
         if env.name in _FLOATS:
             edits += _renamed(text, env, _FLOATS[env.name])
             if env.name.startswith("wrap") and (found := read_arguments(text, env.body_start, "omom")) is not None:
@@ -953,7 +960,7 @@ def _environments(paper: Paper) -> None:
         elif env.name in ("threeparttable", "tablenotes"):
             end = "\\par "
         elif env.name == "minipage":
-            shape, begin, end = "ooom", "" if any(e.holds(env.start) for e in floats) else "\\par ", "\\par "
+            shape, begin, end = "ooom", "" if in_float else "\\par ", "\\par "
         elif env.name in _SUBFLOATS and (found := read_arguments(text, env.body_start, "ooom")) is not None:
             edits.append((env.body_start, found[1], "{0pt}" if env.name.startswith("subfigure") else ""))
             if env.name.startswith("subfigure"):  # a space between two of them would be a column of its own
@@ -1041,7 +1048,10 @@ def _captions(paper: Paper) -> None:
 def _one_paragraph(title: str) -> list[Edit]:
     """A paragraph end in a caption stops pandoc: it becomes a line break, or nothing at an end of the caption."""
     edits: list[Edit] = []
-    for found in re.finditer(r"\s*(?:\n[ \t]*\n|\\par(?![A-Za-z]))\s*", title):
+    space = r"(?:\\ |\s)*"
+    for found in re.finditer(rf"\\\\|{space}(?:(?:\n[ \t]*\n|\\par(?![A-Za-z])){space})+", title):
+        if found[0] == "\\\\":  # "par" may follow it
+            continue
         inside = title[: found.start()].strip() and title[found.end() :].strip()
         edits.append((found.start() + 1, found.end() + 1, "\\newline " if inside else ""))
     return edits
@@ -1076,13 +1086,16 @@ def _cut(text: str, boxes: list[Env], left: Call | Env, right: Call | Env, *, be
     else:
         at = max([left.end, *(e.end for e in boxes if e.holds(left.start) and not e.holds(right.start))])
         at = next((label.end for label in _label_after(text, at)), at)
-    return [at] if all(e.name in ("center", "flushleft", "flushright", "{") for e in boxes if e.holds(at)) else []
+    return [at] if all(e.name in _CAPTIONED_BOXES or e.name in _FLOAT_BOXES or e.name == "{" for e in boxes if e.holds(at)) else []
 
 
 def _split_floats(text: str, envs: list[Env], captions: list[tuple[Call, Env]]) -> list[Edit]:
-    """pandoc keeps one caption and one table of a float: a float with more becomes several, each of the kind of its caption."""
+    """pandoc keeps one caption and one table of a float: a float with more becomes several, each of the kind of its caption. The ``_FLOAT_BOXES`` go."""
     edits: list[Edit] = []
     groups = _groups(text)
+    for env in envs:
+        if env.name in _FLOAT_BOXES and (found := read_arguments(text, env.body_start, _FLOAT_BOXES[env.name])) is not None:
+            edits += [(env.start, found[1], ""), (env.body_end, env.end, "\\par ")]
     for env in envs:
         own = [call for call, owner in captions if owner is env]
         if not own or env.name not in _FLOATS:
@@ -1090,21 +1103,35 @@ def _split_floats(text: str, envs: list[Env], captions: list[tuple[Call, Env]]) 
         inside = [e for e in envs if env.holds(e.start)]
         boxes = [*inside, *(e for e in groups if env.holds(e.start))]
         tabulars = [e for e in inside if e.name in TABLES and not any(o.name in TABLES and o.holds(e.start) for o in inside)]
+        if len(own) < 2 and len(tabulars) < 2:
+            continue
         pictures = (at for at, _ in commands(text, {"includegraphics"}, env.body_start, env.body_end))
-        content = min([*pictures, *(e.start for e in inside if e.name not in _CAPTIONED_BOXES)], default=env.end)
+        content = sorted([*pictures, *(e.start for e in inside if e.name not in _CAPTIONED_BOXES and e.name not in _FLOAT_BOXES)])
+        full = [e for e in boxes if bisect_right(content, e.start) < bisect_left(content, e.body_end)]
+        above = own[0].start < min(content, default=env.end)  # its titles stand above what they are for
         cuts = [(env.body_start, env.name)]
         for first, second in itertools.pairwise(own):
             kind = second.args[1].text.strip() if second.name == "captionof" else env.name
-            cuts += [(at, kind) for at in _cut(text, boxes, first, second, before=own[0].start < content)]
+            alone = [any(e.holds(a.start) and not e.holds(b.start) for e in full) for a, b in ((first, second), (second, first))]
+            below = bisect_left(content, cuts[-1][0]) < bisect_left(content, first.start)  # but not this one
+            before = above and not below and (alone[1] or not alone[0])  # a box with its title and its picture is whole
+            cuts += [(at, kind) for at in _cut(text, boxes, first, second, before=before)]
         for (start, kind), end in zip(cuts[:], [*(at for at, _ in cuts[1:]), env.body_end], strict=True):
             here, title = [e for e in tabulars if start <= e.start < end], next((call for call in own if start <= call.start < end), None)
-            if kind == "table" and len(here) > 1 and title is not None:  # the caption stays with the table next to it
-                cuts += [(at, kind) for at in _cut(text, boxes, *(here[:2] if title.start < here[0].start else here[-2:]))]
+            if kind == "table" and len(here) > 1 and title is not None:  # the caption stays with the table in its box, or the one it stands over
+                box = next((e for e in sorted(full, key=lambda e: -e.start) if e.holds(title.start) and any(e.holds(o.start) for o in here)), env)
+                near = [e for e in here if box.holds(e.start)]
+                mate = next((e for e in near if e.start > title.start), near[-1])
+                n, (first, last) = here.index(mate), sorted((mate, title), key=lambda e: e.start)
+                cuts += [(at, kind) for at in (_cut(text, boxes, here[n - 1], first) if n else [])]
+                cuts += [(at, kind) for at in (_cut(text, boxes, last, here[n + 1]) if n + 1 < len(here) else [])]
         cuts.sort()
         for (_, now), (at, kind) in itertools.pairwise(cuts):
-            around = [("{", "}") if e.name == "{" else (f"\\begin{{{e.name}}}", f"\\end{{{e.name}}}") for e in sorted(boxes, key=lambda e: e.start) if e.holds(at)]
+            held = [e.name for e in sorted(boxes, key=lambda e: e.start) if e.holds(at) and e.name not in _FLOAT_BOXES]
+            around = [("{", "}") if name == "{" else (f"\\begin{{{name}}}", f"\\end{{{name}}}") for name in held]
             new = "".join(end for _, end in reversed(around)) + f"\\end{{{now}}}\n\\begin{{{kind}}}" + "".join(begin for begin, _ in around)
-            edits.append((at, _SPACE.match(text, at).end(), new))  # type: ignore[union-attr]
+            space = _SPACE_BEFORE.search(text, max(0, at - 200), at)  # beside a picture it would halve it
+            edits.append((space.start() if space else at, _SPACE.match(text, at).end(), new))  # type: ignore[union-attr]
         if cuts[-1][1] != env.name:
             edits.append((env.body_end, env.end, f"\\end{{{cuts[-1][1]}}}"))
     return edits

@@ -1471,6 +1471,39 @@ def test_picture_beside_captionof_has_no_empty_float(tmp_path: Path) -> None:
     assert not warned(warnings, "figure_missing", "reference_unresolved")
 
 
+def pictures_and_titles(document: str) -> list:
+    """The widths of the pictures in cm and the numbers of the titles (``Title 1``), in their order."""
+    found = re.findall(r'<wp:extent cx="(\d+)"|Title (\d)', re.sub(r'(?:descr|title)="[^"]*"', "", document))
+    return [round(int(width) / 360_000, 2) if width else title for width, title in found]
+
+
+@pytest.mark.parametrize("box", ["\\begin{minipage}[t]{4cm}%s\\end{minipage}", "\\begin{center}%s\\end{center}", "{%s}"])
+@pytest.mark.parametrize("above", ["ynn", "nyn", "yny", "yyn"])
+def test_each_picture_of_a_float_stays_with_its_title(tmp_path: Path, box: str, above: str) -> None:
+    parts = []
+    for n, up in enumerate(above, 1):
+        picture, title = f"\\includegraphics[width={n}cm]{{figures/result.png}}", f"\\caption{{Title {n}}}"
+        parts.append(box % (title + picture if up == "y" else picture + title))
+    _, _, document, _ = exported(tmp_path, "\\begin{figure}" + "\\hfill\n".join(parts) + "\\end{figure}\n")
+    assert pictures_and_titles(document) == [1, "1", 2, "2", 3, "3"]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("%1\\caption{Title 1}%2\\begin{minipage}{4cm}%3\\caption{Title 2}\\end{minipage}", [1, "1", 2, 3, "2"]),
+        ("\\caption{Title 1}%1\\hfill\\begin{minipage}{4cm}%2\\caption{Title 2}\\end{minipage}", [1, "1", 2, "2"]),
+        ("%1\\caption{Title 1}\\hfill\\begin{minipage}{4cm}%2\\caption{Title 2}\\end{minipage}", [1, "1", 2, "2"]),
+        ("\\begin{minipage}{4cm}\\caption{Title 1}%1\\end{minipage}%2\\caption{Title 2}", [1, "1", 2, "2"]),
+        ("%1\\caption{Title 1}\\caption*{Title 2}%2\\caption{Title 3}%3\\caption{Title 4}", [1, "1", "2", 2, "3", 3, "4"]),  # one that has no picture
+        ("%1\\caption{Title 1}\\caption*{Title 2}%2\\begin{minipage}{4cm}%3\\caption{Title 3}\\end{minipage}", [1, "1", "2", 2, 3, "3"]),
+    ],
+)
+def test_a_picture_beside_the_box_of_a_title(tmp_path: Path, body: str, expected: list) -> None:
+    body = re.sub(r"%(\d)", r"\\includegraphics[width=\1cm]{figures/result.png}", body)
+    assert pictures_and_titles(exported(tmp_path, "\\begin{figure}" + body + "\\end{figure}\n")[2]) == expected
+
+
 def test_section_relative_theorem_and_equation_numbers(tmp_path: Path) -> None:
     body = (
         "\\newtheorem{thm}{Theorem}[section]\\counterwithin{equation}{section}\n"
@@ -1902,6 +1935,15 @@ SHOWN = {
         "\\multicolumn{2}{l}{Two}\\tl\n\n\\multicolumn{2}{l}{Three}\\tl\n\\bottomrule\n\\end{tabular}",
         ["a | 0.81", "0.25 | 0.92", "b | 0.9", "Two", "Three"],
     ),
+    "a macro that opens a condition, used twice": (
+        "\\newif\\ifanon\\anontrue\\newcommand{\\blind}{\\ifanon}\\iffalse\\iftoggle{x}{a}{b}\\fi Text. \\blind Anonymous\\else Alice\\fi. \\blind A lab\\else MIT\\fi.",
+        ["Text. Anonymous. A lab."],
+    ),
+    "a merged cell whose text is one token": ("\\begin{tabular}{ll}\\multirow{2}*x&a\\\\&b\\\\\\multirow2*{y}&c\\\\&d\\\\\\end{tabular}", ["x | a", " | b", "y | c", " | d"]),
+    "a count that is a macro": (
+        "\\newcommand{\\two}{2}\\begin{tabular}{ll}\\multicolumn\\two{c}{Wide}\\\\\\multicolumn{1}{c}{\\multirow\\two*{x}}&a\\\\&b\\\\\\multicolumn{\\two}{c}{Last}\\\\\\end{tabular}",
+        ["Wide", "x | a", " | b", "Last"],
+    ),
     "a condition of the template behind a row end": (
         "\\newif\\ifanon\\anontrue\\begin{tabular}{l}\\ifanon Anonymous\\else Alice\\\\\\ifblind X\\fi Bob\\fi\\\\\\end{tabular}",
         ["Anonymous"],
@@ -1922,6 +1964,18 @@ SHOWN = {
         "\\begin{figure}\\begin{minipage}{6cm}\\begin{tabular}{l}x\\end{tabular}\\captionof{table}{A}\\begin{tabular}{l}y\\end{tabular}\\begin{tabular}{l}z\\end{tabular}\\captionof{table}{B}\\end{minipage}\\end{figure}\n\n"
         "\\begin{table}\\begin{center}\\begin{tabular}{l}v\\end{tabular} \\begin{tabular}{l}w\\end{tabular}\\caption{C}\\end{center}\\end{table}",
         ["Table 1: A", "x", "y", "Table 2: B", "z", "v", "Table 3: C", "w"],
+    ),
+    "a title between tables, or in the box of one": (  # it stands over the next one, or over the one in its box
+        "\\begin{table}\\begin{tabular}{l}a\\end{tabular}\\caption{One}\\begin{tabular}{l}b\\end{tabular}\\begin{tabular}{l}c\\end{tabular}\\end{table}\n\n"
+        "\\begin{table}\\begin{minipage}{4cm}\\begin{tabular}{l}d\\end{tabular}\\caption{Two}\\end{minipage}\\begin{minipage}{4cm}\\begin{tabular}{l}e\\end{tabular}\\end{minipage}\\end{table}\n\n"
+        "\\begin{table}{\\begin{tabular}{l}f\\end{tabular}}{\\caption{Three}\\begin{tabular}{l}g\\end{tabular}}{\\begin{tabular}{l}h\\end{tabular}}\\end{table}\n\n"
+        "\\begin{table}\\begin{threeparttable}\\begin{tabular}{l}i\\end{tabular}\\caption{Four}\\begin{tablenotes}\\item Note.\\end{tablenotes}\\end{threeparttable}\\begin{tabular}{l}j\\end{tabular}\\end{table}",
+        ["a", "Table 1: One", "b", "c", "Table 2: Two", "d", "e", "f", "Table 3: Three", "g", "h", "Table 4: Four", "i", "Note.", "j"],
+    ),
+    "a title in a minipage": (
+        "\\begin{table}\\begin{tabular}{l}x\\end{tabular}\\caption{The\\hfill\\begin{minipage}{2cm}Site\\end{minipage}\\ \\par of\\\\par}\\end{table}\\begin{figure}\\begin{minipage}{4cm}" + IMG
+        + "\\caption{\\begin{minipage}{2cm}Left\\end{minipage}}\\end{minipage}\\end{figure}\\begin{figure}\\subcaptionbox{\\begin{minipage}{2cm}Part\\end{minipage}}{" + IMG + "}\\end{figure}",
+        ["Table 1: The Site/of/par", "x", "Figure 1: Left", "(a) Part"],
     ),
     "a box with a title in a box with a title": (
         "\\begin{figure}\\begin{minipage}{6cm}" + IMG + "\\begin{center}\\begin{tabular}{l}y\\end{tabular}\\captionof{table}{Inner}\\label{t2}\\end{center}\\captionof{table}{Outer}\\label{t1}\\end{minipage}"
@@ -2067,6 +2121,24 @@ def test_what_goes_missing_is_named(tmp_path: Path, body: str, token: str) -> No
             ["Alice. Bob. AnonymousCarol."],
             [("macro_not_expanded", None, x) for x in ("\\ifdefined\\Checkmark", "\\ifx\\blind", "\\ifanonymous")]
             + [("command_skipped", None, x) for x in ("\\ifanonymous ", "\\else ", "\\fi")],
+        ),
+        (  # the words stand in their row, the merged cell in the rows above
+            "\\begin{tabular}{lc}&First\\\\Next group \\multirow{-2}{*}{East}&Next\\\\&A\\\\\\dag\\multirow{-2}{*}{West}&B\\\\&C\\\\\\bfseries\\multirow{-2}{*}{Both}&D\\end{tabular}",
+            [" | First", "Next group East | Next", " | A", "†West | B", "Both | C", " | D"],
+            [("command_skipped", None, "\\multirow")] * 2,
+        ),
+        (  # nobody computes the count
+            "\\begin{tabular}{ll}\\multicolumn{\\numexpr1+1\\relax}{c}{Wide}\\\\a&b\\end{tabular}", ["Wide | ", "a | b"],
+            [("command_skipped", None, "\\multicolumn{\\numexpr1+1}")],
+        ),
+        (  # an environment that the template chooses is there twice, one in the other
+            "\\ifpreprint\\begin{center}\\else\\begin{flushleft}\\fi Text.\\ifpreprint\\end{center}\\else\\end{flushleft}\\fi",
+            ["Text."],
+            [("macro_not_expanded", None, "\\ifpreprint"), ("group_not_closed", None, "\\begin{flushleft}"), ("command_skipped", None, "\\end{flushleft}")]
+            + [("command_skipped", None, x) for x in ("\\ifpreprint", "\\else", "\\fi ", "\\ifpreprint", "\\else", "\\fi")],
+        ),
+        (  # the end of an environment whose begin is in a branch that is gone
+            "\\newif\\ifa\\newcommand{\\e}{\\fi}\\ifa Aa\\begin{center}Bb\\else Cc\\e\\end{center} Dd.", ["Cc Dd."], [("command_skipped", None, "\\end{center}")],
         ),
         (
             "Aa\\footnotetext{Note without a mark.}.", ["Aa.", "Note without a mark."], [("command_skipped", None, "\\footnotetext")],
