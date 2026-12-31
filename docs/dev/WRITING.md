@@ -1216,6 +1216,7 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   What `\ref` prints is a form of its own (`refsubfigure`: `\thefigure\thesubfigure`; `\labelformat` sets it); without one it is `\thetable`.
   In a class with chapters (`report`, `book`, `ctexbook`, … or a `\chapter` in the text) sections, figures, tables, equations and listings count within the
   chapter; `ctexbook` and `ctexrep` print a chapter as 第二章, and so do heading and reference unless the main file says otherwise (`scheme=plain`, `number=\arabic`).
+  Outside the `\mainmatter` of a book a chapter has no number. The options `[section]` of `algorithm` and `algosection` of `algorithm2e` (and those for chapters) are followed.
   Rules that are easy to get wrong, all measured with pdflatex:
   a row of a formula is counted at its end, also an empty one after a last `\\`; a label in an `align` or `multline` waits for the next row with a
   number, also one of the next such formula, one in a `gather` does not; `\theequation` in a `\tag` is the number at that place;
@@ -1223,7 +1224,7 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   the package `caption` and has the number of the section without; `algorithm2e` counts an algorithm where it begins; a float of `subfig` without a `\caption`
   takes no number; a row of an `align` or `gather` that holds a formula of its own line has none; with `thmtools` the label of a starred theorem has no number and
   a theorem that shares a counter keeps the form it had; the package `enumerate` leaves a reference without what is around the number (packages are looked for in
-  the main file, and in what the text could not do without them); `resume` goes on from the last list of the same group, a named series from the whole paper; with the
+  the main file, and in what the text could not do without them); `resume` goes on from the last list of the same group, a named series from the whole paper, and of `start=` and `resume` the later option holds; with the
   package `enumitem` a list fixes its label where it begins, and a later `\renewcommand{\theenumi}` changes only references; a `longtable` is counted where it begins; `\numberwithin`, `\appendix` and `\newtheorem` hold for the whole paper.
   pandoc counts the headings; one whose LaTeX number differs (appendix, `\setcounter{section}`, `\renewcommand{\thesection}`)
   gets its number as text. A sub-figure is `1a` in a reference and `a` for `\subref`, or `(a)` with

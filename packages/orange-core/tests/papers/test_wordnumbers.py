@@ -32,6 +32,11 @@ MAIN = {  # the main file where it matters; otherwise it loads the package capti
     "chapters": REPORT,
     "appendix in a report": REPORT,
     "a report without chapters": REPORT,
+    "chapters before and behind the main matter": REPORT.replace("report", "book"),
+    "a continued figure of subfig without a caption": "\\usepackage{subfig}",
+    "a start behind resume": "\\usepackage{enumitem}",
+    "algorithms within sections": "\\usepackage[section]{algorithm}",
+    "algorithms of algorithm2e within chapters": REPORT + "\\usepackage[ruled,algochapter]{algorithm2e}",
 }
 
 # a body -> the number pdflatex (TeX Live 2026) wrote for each label; "??": it has none for it
@@ -460,6 +465,28 @@ NUMBERS: dict[str, tuple[str, str]] = {
         "a 1, b A, c A.1, d A.1, e A.1.2",
     ),
     "a report without chapters": ("\\section{A}\\label{a}\\begin{equation}x\\label{b}\\end{equation}\\subsection{B}\\label{c}", "a 0.1, b 1, c 0.1.1"),
+    "chapters before and behind the main matter": (
+        "\\frontmatter\\chapter{Abstract}\\label{a}\\mainmatter\\chapter{One}\\label{b}\\section{S}\\label{c}\\appendix\\chapter{P}\\label{d}"
+        "\\backmatter\\chapter{Notes}\\label{e}\\section{T}\\label{f}\\begin{figure}X\\caption{x}\\label{g}\\end{figure}",
+        "a ??, b 1, c 1.1, d A, e A, f A.1, g A.1",
+    ),
+    "a continued figure of subfig without a caption": (
+        "\\begin{figure}\\caption{Main}\\end{figure}\\begin{figure}\\ContinuedFloat\\subfloat[X]{X}\\end{figure}\\begin{figure}\\caption{Next}\\label{a}\\end{figure}",
+        "a 1",
+    ),
+    "a start behind resume": (
+        "\\begin{enumerate}\\item\\item\\end{enumerate}\\begin{enumerate}[resume,start=7]\\item\\label{a}\\end{enumerate}\\begin{enumerate}[start=9,resume]\\item\\label{b}\\end{enumerate}",
+        "a 7, b 8",
+    ),
+    "algorithms within sections": (
+        "\\section{A}\\begin{algorithm}\\caption{F}\\label{a}\\end{algorithm}\\section{B}\\begin{algorithm}\\caption{F}\\label{b}\\end{algorithm}",
+        "a 1.1, b 2.1",
+    ),
+    "algorithms of algorithm2e within chapters": (
+        "\\chapter{A}\\begin{algorithm}\\caption{F}\\label{a}\\end{algorithm}\\section{S}\\begin{algorithm}\\caption{F}\\label{b}\\end{algorithm}"
+        "\\chapter{B}\\begin{algorithm}\\caption{F}\\label{c}\\end{algorithm}",
+        "a 1.1, b 1.2, c 2.1",
+    ),
     "forms by def": (
         "\\section{A}{\\def\\thetable{L\\arabic{table}}\\gdef \\thefigure{S\\arabic{figure}}}\\begin{table}\\caption{T}\\label{a}X\\end{table}"
         "\\begin{figure}X\\caption{Y}\\label{b}\\end{figure}\\def\\thetable{T\\arabic{table}}\\begin{table}\\caption{T}\\label{c}X\\end{table}",

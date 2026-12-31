@@ -104,6 +104,9 @@ _SHORT_LABEL = re.compile(r"\{[^{}]*\}|(?<![A-Za-z])[AaIi](?![A-Za-z])|1")  # [(
 _LABEL = re.compile(r"[^{}\\%#]+")
 _COMMENT = re.compile(r"(?<!\\)%.*")
 _PACKAGES = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{([^{}]*)\}")
+_ALGORITHMS_WITHIN = re.compile(
+    r"\\(?:usepackage|RequirePackage)\s*\[(?:[^\]]*,)?\s*(?:algo)?((?:sub)*section|chapter)\s*(?:,[^\]]*)?\]\s*\{[^{}]*(?<![a-z])algorithm(?:2e)?(?![a-z])"
+)
 _NEEDS = {  # what shows that the paper has it: what the text could not do without a package, and what the class is
     "caption": re.compile(
         r"\\(?:captionof|captionsetup|ContinuedFloat|subfloat|subcaption|subcaptionbox|phantomcaption|phantomsubcaption)(?![A-Za-z])|\\caption\*|\\begin\{sub(?:figure|table)"
@@ -234,7 +237,7 @@ class _Walk:
         self.children = {parent: list(children) for parent, children in _WITHIN.items()}
         self.same: dict[str, str] = {}  # a counter that is another one under a second name
         self.theorems: dict[str, tuple[str, str]] = {}  # environment -> title and counter ("" without a number)
-        self.appendix = False
+        self.appendix, self.main_matter = False, True
         self.scope = _Scope()
         self.groups: list[tuple[str, _Scope]] = []  # "{", "cell", "row" or the name of an environment, and what its end brings back
         self.later: list[tuple[int, int, Callable[[], None]]] = []  # what happens at an offset where no token stands
@@ -263,6 +266,9 @@ class _Walk:
             self.formats |= {"thesection": "\\thechapter.\\arabic{section}", "refinchapter": ""}
             if "chinese chapters" in self.packages:
                 self.formats["refchapter"] = "\\chinese{chapter}"
+        if (within := _ALGORITHMS_WITHIN.search(texts[1])) is not None:
+            self.children.setdefault(within[1], []).append("algorithm")
+            self.formats["thealgorithm"] = f"\\the{within[1]}.\\arabic{{algorithm}}"
 
     def run(self) -> None:
         for found in _TOKEN.finditer(self.text):
@@ -518,6 +524,10 @@ class _Walk:
     def section(self, name: str) -> str:
         return "appendix" if self.appendix else "chapter" if name == "chapter" else "section"
 
+    def matter(self, at: int, end: int, name: str) -> None:
+        self.main_matter = name == "mainmatter"
+        self.gone(at, end)
+
     def start_appendix(self, at: int, end: int, _: str) -> None:
         self.appendix = True
         self.values["section"] = self.values["subsection"] = 0
@@ -539,7 +549,7 @@ class _Walk:
     def heading(self, at: int, end: int, name: str, star: Argument | None, short: Argument | None, title: Argument) -> None:
         self.not_here(short)
         heading = Counted("" if name == "part" else self.section(name))
-        if star is None and SECTIONS.get(name, 0) <= self.values["secnumdepth"]:
+        if star is None and SECTIONS.get(name, 0) <= self.values["secnumdepth"] and (self.main_matter or name != "chapter"):
             heading = self.count(heading.kind, name)
             if name == "chapter" and heading.kind == name and "chinese chapters" in self.packages:
                 heading.shown = f"第{heading.number}章"
@@ -628,7 +638,7 @@ class _Walk:
             ended = self.values[self.real(scope.list)], {form: self.form(form) for form in ("label" + scope.list, "the" + scope.list, "ref" + scope.list)}
         elif name == "subequations":
             self.values["equation"] = self.values["parentequation"]
-        elif name in FLOATS and self.captions == {"above"} and "subfig" in self.packages:  # without a caption of its own it takes no number
+        elif name in FLOATS and "above" in self.captions and "title" not in self.captions and "subfig" in self.packages:  # without a caption of its own it takes no number
             self.values[FLOATS[name]] -= 1
         self.leave(name)
         if ended is not None:
@@ -778,7 +788,8 @@ class _Walk:
         if "series" in options:
             self.styles[options["series"]] = {name: forms[name] for name in (label, the, ref) if name in forms}
         start = self.whole(options.get("start", "1"))
-        self.values[counter] = before[0] if "resume" in options or "resume*" in options else 0 if start is None else start - 1
+        last = next((name for name in reversed(options) if name in ("start", "resume", "resume*")), "start")
+        self.values[counter] = before[0] if last != "start" else 0 if start is None else start - 1
         if start is None and found and found[0][0]:
             self.paper.issue(found[0][0].start, "command_skipped", token="start=" + options["start"])
         names = tuple(filter(None, (series, options.get("series"))))
@@ -874,7 +885,8 @@ class _Walk:
 
 _COMMANDS: dict[str, tuple[str, Callable[..., None]]] = {  # the arguments of each, and what it does
     "begin": ("m", _Walk.begin), "end": ("m", _Walk.end), "label": ("om", _Walk.label), "item": ("o", _Walk.item), "tabularnewline": ("", _Walk.cell),
-    "appendix": ("", _Walk.start_appendix), "part": ("*om", _Walk.heading), **dict.fromkeys(SECTIONS, ("*om", _Walk.heading)),
+    "appendix": ("", _Walk.start_appendix), **dict.fromkeys(("frontmatter", "mainmatter", "backmatter"), ("", _Walk.matter)),
+    "part": ("*om", _Walk.heading), **dict.fromkeys(SECTIONS, ("*om", _Walk.heading)),
     "caption": ("*om", _Walk.caption), "subcaption": ("*om", _Walk.caption), "captionof": ("*mom", _Walk.caption_of), "captionsetup": ("om", _Walk.caption_setup),
     "phantomcaption": ("", _Walk.phantom), "phantomsubcaption": ("", _Walk.phantom), "ContinuedFloat": ("*", _Walk.continued),
     **{name: (shape, _Walk.part_command) for name, shape in SUBFLOAT_COMMANDS.items()},
@@ -888,4 +900,4 @@ _COMMANDS: dict[str, tuple[str, Callable[..., None]]] = {  # the arguments of ea
     **dict.fromkeys(("numberwithin", "counterwithin", "counterwithout"), ("*omm", _Walk.within)),
     **dict.fromkeys(("arabic", "roman", "Roman", "alph", "Alph", "fnsymbol", "chinese"), ("m", _Walk.styled)),
 }  # fmt: skip
-COUNTING = frozenset(_COMMANDS) - {"chapter"}  # which the class of an article does not define
+COUNTING = frozenset(_COMMANDS) - {"chapter", "frontmatter", "mainmatter", "backmatter"}  # which the class of an article does not define
