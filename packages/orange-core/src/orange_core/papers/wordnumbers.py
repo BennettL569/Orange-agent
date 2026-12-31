@@ -97,6 +97,7 @@ _COUNTERS = (
 _WITHOUT_ROWS = frozenset({"equation", "displaymath", "$$", "multline"})
 _KEEPS_LABELS = frozenset({"align", "alignat", "flalign", "multline"})  # until a row has a number, also one of the next such formula
 _TOKEN = re.compile("\\\\([A-Za-z]+)|\\\\.|[{}&$]|" + PRIVATE.pattern, re.S)
+_DEFINED = re.compile(r"\\(g?)def\s*\Z")
 _FORM = re.compile(r"\\((?:the|label|ref)[A-Za-z]+)\s*")
 _STYLED = re.compile(STYLE + r"\s*\{\s*([^{}\\]+?)\s*\}")
 _SHORT_LABEL = re.compile(r"\{[^{}]*\}|(?<![A-Za-z])[AaIi](?![A-Za-z])|1")  # [(i)], [Step 1:], but not [nosep]
@@ -275,7 +276,15 @@ class _Walk:
                     if (given := read_arguments(self.text, found.end(), command[0])) is not None:
                         command[1](self, at, given[1], name, *given[0])
                 elif name[:3] == "the" and name[3:] in self.values:
-                    self.edits.append((at, skip_space(self.text, found.end(), newlines=False), self.shown(token)))
+                    end = skip_space(self.text, found.end(), newlines=False)
+                    definer = _DEFINED.search(self.text, max(0, at - 9), at)
+                    if definer is None:
+                        self.edits.append((at, end, self.shown(token)))
+                    elif (body := read_group(self.text, end)) is not None:  # pandoc reads it as well
+                        if definer[1]:
+                            self.everywhere(name, body[0])
+                        else:
+                            self.scope = self.scope._replace(formats={**self.scope.formats, name: body[0]})
             elif at < self.skip or at in self.passed:
                 continue
             elif token == "{":

@@ -460,6 +460,11 @@ NUMBERS: dict[str, tuple[str, str]] = {
         "a 1, b A, c A.1, d A.1, e A.1.2",
     ),
     "a report without chapters": ("\\section{A}\\label{a}\\begin{equation}x\\label{b}\\end{equation}\\subsection{B}\\label{c}", "a 0.1, b 1, c 0.1.1"),
+    "forms by def": (
+        "\\section{A}{\\def\\thetable{L\\arabic{table}}\\gdef \\thefigure{S\\arabic{figure}}}\\begin{table}\\caption{T}\\label{a}X\\end{table}"
+        "\\begin{figure}X\\caption{Y}\\label{b}\\end{figure}\\def\\thetable{T\\arabic{table}}\\begin{table}\\caption{T}\\label{c}X\\end{table}",
+        "a 1, b S1, c T2",
+    ),
 }  # fmt: skip
 
 
