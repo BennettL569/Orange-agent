@@ -21,8 +21,8 @@ cache over may be a copy: the one before stays in the marker, in ``taken_from``.
 
 * a copy took the cache over while the original was away, or before it was opened at its new place: the original
   takes it back when the copy is not (or no longer) the folder on Orange's list;
-* the folder on the list has a ``.orange-cache`` of its own: it keeps it when the folder with the relocated cache
-  is deleted, since its chats are in there.
+* a copy that has a ``.orange-cache`` of its own keeps it when the folder with the relocated cache is deleted,
+  since its chats are in there.
 
 :func:`move_cache` moves the cache between the two places. The workspace must not be open in this process
 (the server closes it first, ``WorkspaceManager.maintenance``); the event-log lock is held while moving so no
@@ -114,6 +114,8 @@ class CacheMoveResult:
     location: LocationKind
     files: int
     bytes: int
+    kept_for: str | None = None
+    """Another folder that used the same cache: a copy stays in Orange home for it (``--back``)."""
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -123,6 +125,7 @@ class CacheMoveResult:
             "location": self.location,
             "files": self.files,
             "bytes": self.bytes,
+            "kept_for": self.kept_for,
         }
 
 
@@ -292,7 +295,7 @@ def resolve_cache_dir(root: Path, workspace_id: str | None, *, adopt: bool = Tru
         if _holds_workspace(Path(cache.user.root), workspace_id):
             if relation == "unknown" or _is_listed_at(workspace_id, Path(cache.user.root)):
                 return None  # another live folder owns the relocated cache
-        elif _has_own_cache(root) and _is_listed_at(workspace_id, root):
+        elif _has_own_cache(root) and (relation == "unknown" or _is_listed_at(workspace_id, root)):
             return None
     user = _user_at(root.resolve())
     if not adopt or (user, others) == (cache.user, cache.earlier):
@@ -303,6 +306,10 @@ def resolve_cache_dir(root: Path, workspace_id: str | None, *, adopt: bool = Tru
     except OSError as exc:
         log.warning("cannot update the cache marker of %s: %s", workspace_id, exc)
     return cache.folder
+
+
+def _present_last(users: list[_User], workspace_id: str) -> list[_User]:
+    return sorted(users, key=lambda u: _holds_workspace(Path(u.root), workspace_id))
 
 
 class ChatsUnderNewId(NamedTuple):
@@ -354,7 +361,7 @@ def _claim(root: Path, workspace_id: str) -> tuple[Literal["own", "shared", "non
     if cache is None:
         return "none", []
     relation, others = _relation(cache, root, workspace_id)
-    others.sort(key=lambda u: _holds_workspace(Path(u.root), workspace_id))
+    others = _present_last(others, workspace_id)
     if relation == "user" and not others:
         return "own", []
     if relation == "unknown":
@@ -470,7 +477,8 @@ def _copy_tree(src: Path, dst: Path) -> tuple[int, int]:
 
 
 def move_cache(root: Path, workspace_id: str, to: LocationKind) -> CacheMoveResult:
-    """Move the cache of the workspace at ``root`` to ``to`` (``home`` or back into the ``workspace``).
+    """Move the cache of the workspace at ``root`` to ``to`` (``home`` or back into the ``workspace``). When
+    another folder used the cache in Orange home too, it stays there for that one.
 
     The workspace must not be open in this process. Raises :class:`CacheAlreadyThere`,
     :class:`CacheInUse` or :class:`CacheMoveFailed` (the old cache then stays in use).
@@ -495,6 +503,7 @@ def move_cache(root: Path, workspace_id: str, to: LocationKind) -> CacheMoveResu
             raise CacheMoveFailed(
                 "cache path is a symbolic link", details={"from": str(current.path), "to": to}
             )
+        others: list[_User] = []
         if to == "home":
             owner = relocated_to(workspace_id)
             if owner is not None:  # also when that folder is not there: its drive may only not be connected
@@ -506,6 +515,9 @@ def move_cache(root: Path, workspace_id: str, to: LocationKind) -> CacheMoveResu
             ensure_private_dir(home_paths().workspace_caches)
         else:
             source, target = home_folder, in_workspace
+            cache = _relocated(workspace_id)
+            if cache is not None:
+                others = _present_last(_relation(cache, root, workspace_id)[1], workspace_id)
         staging = None
         aside = None
         installed = False
@@ -520,7 +532,9 @@ def move_cache(root: Path, workspace_id: str, to: LocationKind) -> CacheMoveResu
                 os.replace(target, aside)
             os.replace(staging, target)
             installed = True
-            if to == "workspace":
+            if others:
+                _write_marker(home_folder, workspace_id, others[-1], others[:-1])
+            elif to == "workspace":
                 (home_folder / MARKER_NAME).unlink()
         except OSError as exc:
             if installed:
@@ -532,8 +546,14 @@ def move_cache(root: Path, workspace_id: str, to: LocationKind) -> CacheMoveResu
             raise CacheMoveFailed(
                 "copying the cache failed", details={"from": str(source), "to": str(target)}
             ) from exc
-        if source.exists():
+        if source.exists() and not others:
             shutil.rmtree(source, ignore_errors=True)
     return CacheMoveResult(
-        workspace_id=workspace_id, moved_from=source, moved_to=target, location=to, files=files, bytes=size
+        workspace_id=workspace_id,
+        moved_from=source,
+        moved_to=target,
+        location=to,
+        files=files,
+        bytes=size,
+        kept_for=others[-1].root if others else None,
     )

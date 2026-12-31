@@ -144,6 +144,20 @@ def test_a_kept_copy_keeps_its_chats_when_the_original_is_deleted(
     assert chats(copy) == ["in the copy"]
 
 
+def test_a_kept_copy_keeps_its_chats_when_it_is_renamed_after_that(
+    original: tuple[Path, str], copy: Path, tmp_path: Path
+) -> None:
+    """The list has it at the old place: what counts is the cache of its own."""
+    root, wid = original
+    unregister_workspace(wid)
+    use(copy, "in the copy")
+    shutil.rmtree(root)
+    renamed = copy.rename(tmp_path / "renamed")
+    assert chats(renamed) == ["in the copy"]
+    unregister_workspace(wid)
+    assert chats(renamed) == ["in the copy"]
+
+
 @pytest.mark.parametrize("has_chats", [True, False])
 def test_a_copy_without_the_chats_says_whose_they_are(
     original: tuple[Path, str], copy: Path, has_chats: bool
@@ -236,6 +250,23 @@ def test_a_moved_original_takes_its_chats_back_when_the_copy_is_off_the_list(
     result = give_new_id(copy)
     assert result.chats_copied_from == str(moved)
     assert chats(copy) == chats(moved) == ["original", "after the move"]
+
+
+@pytest.mark.parametrize("who", ["original", "copy"])
+def test_moving_the_cache_back_leaves_the_chats_of_the_other_folder(
+    shared: tuple[Path, str], copy: Path, who: str
+) -> None:
+    root, wid = shared
+    folder, other = (root, copy) if who == "original" else (copy, root)
+    if who == "original":
+        unregister_workspace(wid)
+        chats(root)  # takes the cache back
+    before = ["original", "in the copy"]
+    assert move_cache(folder, wid, "workspace").kept_for == str(other)
+    assert use(folder, "only here") == ([*before, "only here"], folder / ".orange-cache")
+    result = give_new_id(other)
+    assert (result.chats_copied_from, result.chats_left_with) == (None, None)
+    assert chats(other) == before and chats(folder) == [*before, "only here"]
 
 
 def test_a_kept_copy_of_a_moved_project_does_not_get_its_chats(

@@ -355,6 +355,9 @@ def cache_move(ctx: typer.Context, back: Annotated[bool, typer.Option("--back")]
             ),
             style="green",
         )
+        if result.get("kept_for"):
+            kept = msg("cli.cache.moved.kept", path=str(result.get("from", "")), other=str(result["kept_for"]))
+            state.text(kept, style="dim")
 
     state.result(result, show)
 

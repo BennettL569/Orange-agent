@@ -281,7 +281,7 @@ class JobRecord:
     resumed job never collides with the events of an earlier attempt."""
     workflow_id: str | None = None
     resumed_at: datetime | None = None
-    """Time of the last resume, until the run that it starts is attached."""
+    """Time of the last resume, until the run that it starts is attached or the job is paused again."""
     report_path: str | None = None
     rounds_completed: int = 0
     created_seq: int = 0
@@ -346,6 +346,8 @@ def _on_job_state_changed(state: JobsState, event: Event) -> None:
     record.state = to
     record.reason = _str(event.data.get("reason"))
     record.error = _str(event.data.get("error"))
+    if to == "paused":
+        record.resumed_at = None
     # ``control`` is left alone: a pause / cancel requested while the job was pending or waiting for
     # an answer must survive the job becoming ``running`` (only ``job.control_requested`` changes it)
     _touch(record, event)

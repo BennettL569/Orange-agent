@@ -591,6 +591,11 @@ async def test_only_a_run_started_by_the_last_resume_counts_without_attachment(j
     jobs.request_control(jid, "run", actor=Actor.user())
     assert counts(0) and not counts(-1)
     assert "resumed_at" not in jobs.get(jid).api_dict()
+    jobs.set_state(jid, JobState.RUNNING, actor=Actor.system("test"))
+    jobs.set_state(jid, JobState.PAUSED, actor=Actor.system("test"))  # the run could not be started
+    assert not counts(1)
+    jobs.request_control(jid, "run", actor=Actor.user())
+    assert counts(1)
     jobs.attach_workflow(jid, f"{ws}:{jid}:3")
     assert not counts(1)
 

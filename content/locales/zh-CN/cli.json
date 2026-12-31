@@ -480,6 +480,7 @@
   "cli.cache.hint_move": "可以用以下命令把它放到本机：orange cache move",
   "cli.cache.moved.home": "缓存（{size}）现在保存在本机：{path}",
   "cli.cache.moved.workspace": "缓存（{size}）已移回工作空间文件夹：{path}",
+  "cli.cache.moved.kept": "{path} 中保留了一份，供 {other} 使用：这个文件夹的工作空间 ID 相同，也用过这份缓存。如果那个文件夹已经不存在（例如它是本项目移动之前的位置），可以删除保留的这一份。",
   "cli.history.item": "{version}  {at}  {text}",
   "cli.history.more": "只显示最新的 {limit} 个版本；用 --limit 查看更多。",
   "cli.history.hint": "回滚命令：orange rollback 版本号",

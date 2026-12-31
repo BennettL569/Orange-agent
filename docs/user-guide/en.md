@@ -2844,7 +2844,8 @@ place at the end, so a failed import leaves nothing behind.
   copy is registered here). Then it gets a new ID, so both can be open at the same time. `--new-id`
   forces a new ID.
 - **Jobs.** Jobs that were still running when the archive was made cannot continue on another computer.
-  They are marked as failed with "needs restart" and listed; start them again when you need them.
+  They are marked as failed with "needs restart" and listed, and their open questions are withdrawn; start
+  them again when you need them.
 - **Older formats.** An archive from an older Orange is migrated during the import (16.4). An archive from
   a newer Orange is refused: update Orange first.
 - **Version history.** An archive made with `orange export --include-git` contains the version history.
@@ -2884,9 +2885,12 @@ Your research data (events, points, papers, `orange.toml`) stays in the workspac
 moves. If the drive is mounted under another name later, Orange still finds the cache. A copy of the
 workspace in another folder uses its own `.orange-cache/`. That one cannot be moved to this computer while the
 cache of the original is there, also when the original's drive is not connected: give one of the two an ID of
-its own first (16.6). The move is refused while a job of the
-workspace is running, and while a chat answer is still being written (wait until it has finished). The
-server closes the workspace for a moment and opens it again, and open web pages reconnect by themselves.
+its own first (16.6). If both have used the cache on this computer, `--back` leaves a copy of it here for the
+other one, and the command says where.
+
+The move is refused while a job of the workspace is running, and while a chat answer is still being written
+(wait until it has finished). The server closes the workspace for a moment and opens it again, and open web
+pages reconnect by themselves.
 
 ### 16.3 Version history and rollback
 
@@ -3088,9 +3092,8 @@ them. Then:
 - **To work on the copy as a separate project**, run `orange workspace new-id <copy>`. After you confirm,
   the copy gets an ID of its own and goes on the list; the original is not touched. In the copy, jobs that
   were unfinished when you copied the folder are marked as failed (they belong to the original) and their open
-  questions are withdrawn, and versions
-  saved before the change stay in the history but can no longer be rolled back to. Orange does not save a
-  version first. Both projects still have the same name: use the folder or the ID with `--workspace`, or
+  questions are withdrawn. Versions saved before the change stay in the history but can no longer be rolled
+  back to. Orange does not save a version first. Both projects still have the same name: use the folder or the ID with `--workspace`, or
   rename one with `orange config set project.name NAME`. The copy keeps its settings, its research data and
   what was spent so far. Its chats are in the folder and are copied with it, unless the cache was moved to this
   computer (`orange cache move`, 16.2): then they stay with the original, the copy starts without chats, and the

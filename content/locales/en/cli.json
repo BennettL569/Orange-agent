@@ -480,6 +480,7 @@
   "cli.cache.hint_move": "Keep it on this computer with: orange cache move",
   "cli.cache.moved.home": "The cache ({size}) is now kept on this computer: {path}",
   "cli.cache.moved.workspace": "The cache ({size}) is back in the workspace folder: {path}",
+  "cli.cache.moved.kept": "A copy stays in {path} for {other}, a folder with the same workspace ID that used this cache too. If you no longer have that folder, for example because it is where this project was before you moved it, you can delete the copy.",
   "cli.history.item": "{version}  {at}  {text}",
   "cli.history.more": "Only the newest {limit} versions are shown; use --limit to see more.",
   "cli.history.hint": "Roll back with: orange rollback VERSION",

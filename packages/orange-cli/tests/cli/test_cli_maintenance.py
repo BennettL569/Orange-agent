@@ -347,7 +347,14 @@ def test_cache_show_and_move(server: FakeServer, ws: Path, orange_home: Path, la
     assert result.exit_code == 0, result.output
     assert json.loads(move.calls[-1].request.content) == {"to": "home"}
     assert t("cli.cache.moved.home", lang, path=str(home_cache), size="2.0 KB") in result.output
-    run_cli(["cache", "move", "--back"])
+    kept = t("cli.cache.moved.kept", lang, path="/home/cache", other="/other/copy")
+    assert kept not in result.output
+    move = server.json(
+        "POST",
+        server.wpath("/cache/move"),
+        {"from": "/home/cache", "to": "/ws/.orange-cache", "bytes": 2048, "kept_for": "/other/copy"},
+    )
+    assert kept in run_cli(["cache", "move", "--back", "--lang", lang]).output
     assert json.loads(move.calls[-1].request.content) == {"to": "workspace"}
 
 

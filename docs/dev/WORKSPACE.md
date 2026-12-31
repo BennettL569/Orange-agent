@@ -39,8 +39,8 @@ The module docstring is the specification. In short:
   the cache, and an archive must not pre-seed `state.db`, chat sessions or indexes.
 * After extraction: an older format is migrated (no backup; the archive is the backup). The id is kept
   unless this machine knows it (registry, relocated cache) or `--new-id` is given. Jobs that were active
-  become `failed` with reason `jobs.needs_restart`. `workspace.imported` is recorded, a snapshot is taken,
-  and the workspace is registered.
+  become `failed` with reason `jobs.needs_restart` and their open questions are withdrawn.
+  `workspace.imported` is recorded, a snapshot is taken, and the workspace is registered.
 * An archived `.git/` is kept, but its configuration is rewritten from an allowlist (repository format
   keys only) and hooks, alternates and per-worktree configuration are removed: Orange runs git in every
   workspace, and a repository's own configuration can make git run programs (`core.fsmonitor`, filters,
@@ -115,15 +115,15 @@ drive, and a copy gets another one. Without a match (a copy, a move to another d
 Orange) the folder before is kept in `taken_from`. Hence:
 
 * a folder in `taken_from` takes the cache back when the folder that took it is not on the list (any more);
-* the folder on the list that has a `.orange-cache/` of its own keeps it: its chats are in there. Without this,
-  a kept copy would change to the chats of the original once that is deleted.
+* a folder that is not known to have used the cache and has a `.orange-cache/` of its own keeps it: its chats are in
+  there. Without this, a kept copy would change to the chats of the original once that is deleted.
 
 `move_cache` must run with the workspace closed in this process. It holds the event-log lock, copies next
 to the target, renames into place, switches the marker, and deletes the old folder last. A failure
 leaves the old cache in use (`cache.move_failed`). Moving to the place the cache already is →
 `cache.already_there`. `~/.orange/workspaces/<id>/` has room for one cache: while its marker names another folder,
-present or not, a copy with its own cache is refused (`cache.in_use`). Limit: `--back` in a copy that had taken the
-cache over takes it out of Orange home, so the original starts without chats.
+present or not, a copy with its own cache is refused (`cache.in_use`). When other folders used the cache too
+(`taken_from`), `--back` leaves it in Orange home for them (`kept_for`).
 
 ## 4. Storage warnings (`workspace.py`)
 
@@ -365,7 +365,7 @@ outside a project each of these rows names its project.
 |---|---|
 | DELETE `/workspaces/{ws}` (`?path=&cancel_jobs=`) | `{id, name, path, missing, home_cache, cancelled_jobs}`; removes only the registry entry (no files touched; when missing, abandons live/orphaned jobs when `cancel_jobs=true` and returns their IDs); 404 `workspace.not_found`, 409 `workspace.path_changed` / `workspace.chat_active` / `workspace.remove_jobs_active` / `workspace.remove_would_cancel_jobs` / `workspace.kb_busy`, 503 `workspace.busy` |
 | GET `/workspaces/{ws}/cache` | `{location: workspace|home, path, size_bytes, storage_warnings}` |
-| POST `/workspaces/{ws}/cache/move` | `{to: home|workspace}` → `{workspace_id, from, to, location, files, bytes, cache}`; 409 `workspace.jobs_active` / `workspace.chat_active` / `workspace.kb_busy` / `cache.already_there` / `cache.in_use`, 503 `workspace.busy` |
+| POST `/workspaces/{ws}/cache/move` | `{to: home|workspace}` → `{workspace_id, from, to, location, files, bytes, kept_for, cache}`; 409 `workspace.jobs_active` / `workspace.chat_active` / `workspace.kb_busy` / `cache.already_there` / `cache.in_use`, 503 `workspace.busy` |
 | GET `/workspaces/{ws}/history?limit=&skip=` | `{status: ok|no_repo|unavailable, items, has_more, hide_git, auto_commit, last_rollback}` |
 | GET `/workspaces/{ws}/history/{version}` | rollback preview: `changed_files` (max 500), `changed_total`, `jobs_active`, `blockers`, `can_rollback`; changes nothing |
 | POST `/workspaces/{ws}/history/{version}/rollback` | `{confirm: true}` (required) → `{to_commit, before_commit, after_commit, jobs_marked, changed_total, last_seq, …}`; 409 `workspace.jobs_active` / `workspace.chat_active` / `workspace.kb_busy`, 503 `workspace.busy` |
@@ -376,8 +376,8 @@ invalidates every query of the workspace on each of them.
 ## 8. Tests
 
 * core: `tests/foundation/test_workspace.py`, `test_archive.py`, `test_migrations.py`, `test_sample_workspaces.py`,
-  `test_cache_location.py`, `test_storage_external.py`, `test_history.py`, `test_rollback_projection.py`,
-  `test_rollback_idempotency.py`, `test_workspace_identity.py` (copies, moves, new ids);
+  `test_cache_location.py`, `test_new_id_chats.py`, `test_storage_external.py`, `test_history.py`,
+  `test_rollback_projection.py`, `test_rollback_idempotency.py`, `test_workspace_identity.py` (copies, moves, new ids);
 * server: `orange-server/tests/core/test_workspaces_api.py`, `test_maintenance_api.py`,
   `orange-server/tests/jobs/test_explore_demo.py`, `test_chat.py` (chat runs block maintenance);
 * CLI: `orange-cli/tests/cli/test_cli_workspace.py`, `test_cli_maintenance.py`,

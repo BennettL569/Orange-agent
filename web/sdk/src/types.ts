@@ -125,6 +125,8 @@ export interface CacheMoveResult {
   location: CacheLocationKind;
   files: number;
   bytes: number;
+  /** Another folder that used the same cache: a copy stays at `from` for it. */
+  kept_for?: string | null;
   cache: {
     location: CacheLocationKind;
     path: string;

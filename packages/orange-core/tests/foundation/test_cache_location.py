@@ -128,8 +128,13 @@ def test_adopt_records_taken_from_and_move_cache_clears_it(closed_ws, tmp_path):
     assert adopted["workspace_root"] == str(moved)
     assert adopted["taken_from"] == [{"workspace_root": str(renamed), "folder_key": marker["folder_key"]}]
 
-    move_cache(moved, wid, "workspace")
-    move_cache(moved, wid, "home")
+    # so it stays in Orange home for that folder, until the user says that nobody needs it
+    back = move_cache(moved, wid, "workspace")
+    assert back.kept_for == str(renamed) and (home / "state.db").is_file()
+    with pytest.raises(CacheInUse):
+        move_cache(moved, wid, "home")
+    shutil.rmtree(home)
+    assert move_cache(moved, wid, "home").kept_for is None
     fresh = json.loads((home / MARKER_NAME).read_text())
     assert fresh["workspace_root"] == str(moved)
     assert "taken_from" not in fresh
