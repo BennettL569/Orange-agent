@@ -156,6 +156,7 @@ class _Scope(NamedTuple):
     series: tuple[str, ...] = ()  # what goes on from this list
     lists: dict[str, tuple[int, dict[str, str]]] = {}  # noqa: RUF012 - a level of enumerations -> last number and forms, for resume
     display: bool = False  # in a formula of its own line
+    main_matter: bool = True  # where a chapter has a number
 
 
 def label_name(label: str) -> str:
@@ -176,6 +177,7 @@ def read_options(text: str) -> dict[str, str]:
             key, _, value = text[start:i].partition("=")
             value = value.strip()
             if key.strip():
+                out.pop(key.strip(), None)  # the order is that of the last ones
                 out[key.strip()] = value[1:-1] if value.startswith("{") and value.endswith("}") else value
             start = i + 1
     return out
@@ -237,7 +239,7 @@ class _Walk:
         self.children = {parent: list(children) for parent, children in _WITHIN.items()}
         self.same: dict[str, str] = {}  # a counter that is another one under a second name
         self.theorems: dict[str, tuple[str, str]] = {}  # environment -> title and counter ("" without a number)
-        self.appendix, self.main_matter = False, True
+        self.appendix = False
         self.scope = _Scope()
         self.groups: list[tuple[str, _Scope]] = []  # "{", "cell", "row" or the name of an environment, and what its end brings back
         self.later: list[tuple[int, int, Callable[[], None]]] = []  # what happens at an offset where no token stands
@@ -525,7 +527,7 @@ class _Walk:
         return "appendix" if self.appendix else "chapter" if name == "chapter" else "section"
 
     def matter(self, at: int, end: int, name: str) -> None:
-        self.main_matter = name == "mainmatter"
+        self.scope = self.scope._replace(main_matter=name == "mainmatter")
         self.gone(at, end)
 
     def start_appendix(self, at: int, end: int, _: str) -> None:
@@ -549,7 +551,7 @@ class _Walk:
     def heading(self, at: int, end: int, name: str, star: Argument | None, short: Argument | None, title: Argument) -> None:
         self.not_here(short)
         heading = Counted("" if name == "part" else self.section(name))
-        if star is None and SECTIONS.get(name, 0) <= self.values["secnumdepth"] and (self.main_matter or name != "chapter"):
+        if star is None and SECTIONS.get(name, 0) <= self.values["secnumdepth"] and (self.scope.main_matter or name != "chapter"):
             heading = self.count(heading.kind, name)
             if name == "chapter" and heading.kind == name and "chinese chapters" in self.packages:
                 heading.shown = f"第{heading.number}章"
@@ -638,6 +640,8 @@ class _Walk:
             ended = self.values[self.real(scope.list)], {form: self.form(form) for form in ("label" + scope.list, "the" + scope.list, "ref" + scope.list)}
         elif name == "subequations":
             self.values["equation"] = self.values["parentequation"]
+            if "cleveref" in self.packages:  # so that one in another sets the equations back to 0
+                self.values["parentequation"] = 0
         elif name in FLOATS and "above" in self.captions and "title" not in self.captions and "subfig" in self.packages:  # without a caption of its own it takes no number
             self.values[FLOATS[name]] -= 1
         self.leave(name)

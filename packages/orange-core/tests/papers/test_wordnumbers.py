@@ -35,6 +35,7 @@ MAIN = {  # the main file where it matters; otherwise it loads the package capti
     "chapters before and behind the main matter": REPORT.replace("report", "book"),
     "a continued figure of subfig without a caption": "\\usepackage{subfig}",
     "a start behind resume": "\\usepackage{enumitem}",
+    "subequations in subequations with cleveref": "\\usepackage{cleveref}",
     "algorithms within sections": "\\usepackage[section]{algorithm}",
     "algorithms of algorithm2e within chapters": REPORT + "\\usepackage[ruled,algochapter]{algorithm2e}",
 }
@@ -467,16 +468,22 @@ NUMBERS: dict[str, tuple[str, str]] = {
     "a report without chapters": ("\\section{A}\\label{a}\\begin{equation}x\\label{b}\\end{equation}\\subsection{B}\\label{c}", "a 0.1, b 1, c 0.1.1"),
     "chapters before and behind the main matter": (
         "\\frontmatter\\chapter{Abstract}\\label{a}\\mainmatter\\chapter{One}\\label{b}\\section{S}\\label{c}\\appendix\\chapter{P}\\label{d}"
-        "\\backmatter\\chapter{Notes}\\label{e}\\section{T}\\label{f}\\begin{figure}X\\caption{x}\\label{g}\\end{figure}",
-        "a ??, b 1, c 1.1, d A, e A, f A.1, g A.1",
+        "{\\backmatter\\chapter{Notes}\\label{e}\\section{T}\\label{f}\\begin{figure}X\\caption{x}\\label{g}\\end{figure}}\\chapter{Q}\\label{h}",
+        "a ??, b 1, c 1.1, d A, e A, f A.1, g A.1, h B",
+    ),
+    "subequations in subequations with cleveref": (
+        "\\begin{subequations}\\label{a}\\begin{equation}x\\end{equation}\\begin{subequations}\\label{b}\\begin{equation}y\\label{c}\\end{equation}"
+        "\\end{subequations}\\begin{equation}z\\label{d}\\end{equation}\\end{subequations}\\begin{equation}w\\label{e}\\end{equation}",
+        "a 1, b 1b, c 1ba, d 1c, e 1",
     ),
     "a continued figure of subfig without a caption": (
         "\\begin{figure}\\caption{Main}\\end{figure}\\begin{figure}\\ContinuedFloat\\subfloat[X]{X}\\end{figure}\\begin{figure}\\caption{Next}\\label{a}\\end{figure}",
         "a 1",
     ),
     "a start behind resume": (
-        "\\begin{enumerate}\\item\\item\\end{enumerate}\\begin{enumerate}[resume,start=7]\\item\\label{a}\\end{enumerate}\\begin{enumerate}[start=9,resume]\\item\\label{b}\\end{enumerate}",
-        "a 7, b 8",
+        "\\begin{enumerate}\\item\\item\\end{enumerate}\\begin{enumerate}[resume,start=7]\\item\\label{a}\\end{enumerate}\\begin{enumerate}[start=9,resume]\\item\\label{b}\\end{enumerate}"
+        "\\begin{enumerate}[resume,start=5,resume]\\item\\label{c}\\end{enumerate}",
+        "a 7, b 8, c 9",
     ),
     "algorithms within sections": (
         "\\section{A}\\begin{algorithm}\\caption{F}\\label{a}\\end{algorithm}\\section{B}\\begin{algorithm}\\caption{F}\\label{b}\\end{algorithm}",
