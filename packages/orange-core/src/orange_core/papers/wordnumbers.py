@@ -111,7 +111,8 @@ _SILENT = _PLAIN | frozenset(
     "preto undef newrobustcmd renewrobustcmd robustify day month year time maketitle newsavebox savebox sbox usebox vbox "
     "tcbox reflectbox shadowbox doublebox ovalbox trimbox clipbox newtcolorbox SetCell SetRow SetTblrInner NiceMatrixOptions IEEEQED IEEEQEDhere titleline".split()
 )
-_SILENT_NAMES = re.compile(r"(?:text|math|fa[A-Z]|pgf|acr|gls|bib|headrule|footrule)[A-Za-z]*|[A-Za-z]+(?:name|sep|skip|penalty|width|height|font|color)")
+_SILENT_NAMES = re.compile(r"(?!if)(?:(?:text|math|fa[A-Z]|pgf|acr|gls|bib|headrule|footrule)[A-Za-z]*|[A-Za-z]+(?:name|sep|skip|penalty|width|height|font|color))")
+_NO_LABEL = frozenset({"label", "setcounter", "addtocounter", "stepcounter", "newcounter"})  # of those the walk carries out: they leave alone what a label shows
 STYLE = r"\\(arabic|roman|Roman|alph|Alph|fnsymbol|chinese)"
 _ENUMS = ("enumi", "enumii", "enumiii", "enumiv")
 # how LaTeX prints a counter, and how \ref prints it when that is not the same; any other one is \arabic
@@ -142,6 +143,7 @@ _SHORT_LABEL = re.compile(r"\{[^{}]*\}|(?<![A-Za-z])[AaIi](?![A-Za-z])|1")  # [(
 _LABEL = re.compile(r"[^{}\\%#]+")
 _REGISTERS = re.compile(r"\\new(?:length|savebox|box|dimen|skip|muskip|count|toks)\s*\{?\s*\\([A-Za-z]+)")  # what these declare is no command
 _LABELLING = re.compile(r"\\(?:refstepcounter|[a-z]*caption[a-z]*|(?:sub)*(?:section|paragraph)|chapter|part|item)(?![A-Za-z])")
+_WORD = re.compile(r"\\([A-Za-z]+)")
 _FORMULAS = re.compile(r"\$[^$]*\$|\\math[a-z]+")
 _PACKAGES = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{([^{}]*)\}")
 _ALGORITHMS_WITHIN = re.compile(
@@ -236,6 +238,8 @@ def counted(style: str, n: int) -> str:
     """The number ``n`` in the style ``arabic``, ``roman``, ``alph``, ``Alph`` .. of LaTeX, which has no letter for zero."""
     if style == "arabic":
         return str(n)
+    if style == "chinese" and n == 0:
+        return "零"
     if n <= 0:
         return ""
     if style in ("alph", "Alph") and n <= 26:
@@ -332,16 +336,17 @@ class _Walk:
         if "subfigure" in self.packages:
             self.formats |= {"thesubfigure": "(\\alph{subfigure})", "thesubtable": "(\\alph{subtable})"}
         self.silent = {*silent, *(name for text in texts for name in _REGISTERS.findall(text))}
-        self.counting: set[str] = set()  # the commands of the main file that may count something
-        self.shapes: dict[str, str] = {}  # its other commands -> their arguments, in which something may be counted
-        self.labelling: set[str] = set()  # those of them that surely set what a label shows
+        self.shapes: dict[str, str] = {}  # the commands of the main file that count nothing -> their arguments, in which something may be counted
+        self.labelling: set[str] = set()  # those that surely set what a label shows
+        bodies: dict[str, str] = {}
         for own in definitions(paper.main):
-            if own.foreign or not self.harmless(own.body + (own.default or "")):
-                self.counting.add(own.name)
-                if _LABELLING.search(own.body) or self.labelling & set(re.findall(r"\\([A-Za-z]+)", own.body)):
-                    self.labelling.add(own.name)
-            else:
-                self.shapes[own.name] = "m" * own.args if own.default is None else "o" + "m" * (own.args - 1)
+            bodies[own.name] = bodies.get(own.name, "") + own.body + (own.default or "") + "\\unknown " * own.foreign
+            self.shapes[own.name] = "m" * own.args if own.default is None else "o" + "m" * (own.args - 1)
+        self.counting = set(bodies)  # those that may count something
+        while found := {name for name in self.counting if self.harmless(bodies[name])}:
+            self.counting -= found
+        while found := {name for name in self.counting - self.labelling if _LABELLING.search(bodies[name]) or self.labelling & set(_WORD.findall(bodies[name]))}:
+            self.labelling |= found
         for call in calls(texts[1], {"ctexset": "m"}):
             self.ctex(call.start, call.end, call.name, *call.args)
 
@@ -397,14 +402,16 @@ class _Walk:
 
     def counts_nothing(self, text: str, name: str, end: int) -> bool:
         r"""Whether it is known of ``\\name``, whose arguments start at ``end``, and of what stands in them."""
-        if name not in self.shapes:
-            return name not in self.counting and (name in self.silent or _SILENT_NAMES.fullmatch(name) is not None)
+        if name not in self.shapes or not self.is_silent(name):
+            return self.is_silent(name)
         given = read_arguments(text, end, self.shapes[name])
         return given is not None and all(self.harmless(argument.text) for argument in given[0] if argument is not None)
 
+    def is_silent(self, name: str) -> bool:
+        return name not in self.counting and (name in self.shapes or name in self.silent or _SILENT_NAMES.fullmatch(name) is not None)
+
     def harmless(self, text: str) -> bool:
-        text = _FORMULAS.sub("", text)
-        return all(word[1] not in _COMMANDS and self.counts_nothing(text, word[1], word.end()) for word in re.finditer(r"\\([A-Za-z]+)", text))
+        return all(name in _NO_LABEL or (name not in _COMMANDS and self.is_silent(name)) for name in _WORD.findall(_FORMULAS.sub("", text)))
 
     # ---- groups
 

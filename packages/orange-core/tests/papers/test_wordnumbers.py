@@ -677,16 +677,19 @@ def test_a_label_in_an_unknown_environment_has_no_number_and_is_reported(tmp_pat
         ("\\textstep\\label{a}\\subsection{S}\\textwords\\label{b}", "??, \\hyperref[b]{7.1}", ["a"]),
         ("\\begin{figure}X\\caption{C}\\subwords{x}\\label{a}\\end{figure}\\begin{figure}X\\caption{C}\\words{x}\\label{b}\\end{figure}", "??, \\hyperref[b]{2}", ["a"]),
         ("\\begin{figure}X\\caption{C}\\textstep\\label{a}\\end{figure}\\opt[x]\\label{b}", "??, ??", ["a", "b"]),
+        ("\\ifentryname\\refstepcounter{table}\\else\\section{C}\\fi\\label{a}\\stamp\\label{b}", "??, ??", ["a", "b"]),
+        ("\\subsection{S}\\stamp\\label{a}\\begin{figure}X\\caption{C}\\first\\label{b}\\end{figure}", "\\hyperref[a]{7.1}, ??", ["b"]),
     ],
     ids=[
         "table", "caption", "claim", "group", "switch of a template", "one branch counts", "each branch counts something else", "condition of a template",
         "command of the main file", "argument of one", "name of one", "part of a figure", "command of the main file behind a caption",
+        "a switch of a class with a name that counts nothing", "commands of the main file defined in any order",
     ],
 )  # fmt: skip
 def test_a_label_behind_an_unknown_command_has_no_number_and_is_reported(tmp_path: Path, body: str, seen: str, missing: list[str]) -> None:
     prepared = make_prepared(tmp_path, SETUP + body + "\n\nSee \\ref{a}, \\ref{b}.\n")
     prepared.generated = {
-        MAIN_FILE: "\\newcommand{\\ourname}{\\emph{Own}}\\newcommand{\\ourstep}{\\refstepcounter{table}}\\newcommand{\\textstep}{\\ourstep}"
+        MAIN_FILE: "\\newcommand{\\stamp}{\\label{z}\\ourname}\\newcommand{\\first}{\\textstep}\\newcommand{\\ourname}{\\emph{Own}}\\newcommand{\\ourstep}{\\refstepcounter{table}}\\newcommand{\\textstep}{\\ourstep}"
         "\\newcommand{\\opt}[1][\\ourstep]{#1}\\newcommand{\\strong}[1]{\\textbf{#1}} % \\newcommand{\\ourstep}{}"
     }
     result = flatten(prepared)
@@ -730,8 +733,14 @@ def test_headings_numbered_by_ctexset(tmp_path: Path) -> None:
 
 
 def test_chinese_numerals() -> None:
-    for number, words in ((3, "三"), (10, "十"), (11, "十一"), (20, "二十"), (21, "二十一"), (101, "一百零一"), (110, "一百一十"), (1001, "一千零一"), (2030, "二千零三十")):
+    for number, words in ((0, "零"), (3, "三"), (10, "十"), (11, "十一"), (20, "二十"), (21, "二十一"), (101, "一百零一"), (110, "一百一十"), (1001, "一千零一"), (2030, "二千零三十")):
         assert wordnumbers.counted("chinese", number) == words
+
+
+def test_nested_commands_of_the_main_file_end_soon(tmp_path: Path) -> None:
+    prepared = make_prepared(tmp_path, "\\section{A}" + "\\id{" * 300 + "x" + "}" * 300 + "\\label{a}See \\ref{a}.\n")
+    prepared.generated = {MAIN_FILE: "\\newcommand{\\id}[1]{#1}"}
+    assert "See \\hyperref[a]{1}." in flatten(prepared).tex
 
 
 def test_commands_of_packages_are_defined_when_the_main_file_loads_them(tmp_path: Path) -> None:

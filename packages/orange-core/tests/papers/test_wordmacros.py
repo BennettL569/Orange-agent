@@ -165,6 +165,8 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
         # a switch of a class, too
         ("\\ifshortpaper \\begin{x}\\else\\begin{x}[a]\\fi b\\end{x} c", "\\ifshortpaper \\begin{x}\\else\\end{x}\\begin{x}[a]\\fi b\\end{x} c", ["\\ifshortpaper", "\\begin{x}"]),
         ("\\newif\\ifa\\ifshortpaper \\atrue\\fi\\ifa x\\else y\\fi", "\\ifshortpaper \\fi\\ifa x\\else y\\fi", ["\\ifshortpaper", "\\ifa"]),
+        ("\\ifpdf{\\bf a}\\else{b}\\fi\\newcommand{\\w}[1]{\\ifpdf{#1} c\\fi}\\w{d}", "\\ifpdf\\/{\\bf a}\\else{b}\\fi\\ifpdf\\/{d} c\\fi", ["\\ifpdf", "\\ifpdf"]),
+        ("\\newif\\ifa\\ifnum1>0 \\atrue\\fi\\ifa{b}\\else{c}\\fi", "\\ifnum1>0 \\fi\\ifa\\/{b}\\else{c}\\fi", ["\\ifnum", "\\ifa"]),
         # what a condition nobody can decide says of another
         ("\\newbool{a}\\ifnum1>0 \\booltrue{a}\\fi\\ifbool{a}{b}{c}", "\\ifnum1>0 \\fi\\ifbool\\/b\\else\\/c\\fi\\/", ["\\ifnum", "\\ifbool"]),
         # what is still open where the environment around it ends: pandoc would refuse the paper
@@ -196,9 +198,10 @@ def test_what_cannot_be_expanded_is_reported_and_stays_visible(text: str, result
         # said twice, in a hook or a condition: nobody knows which holds in the sections
         ("\\newif\\ifanon\\AtBeginDocument{\\anontrue}", "\\ifbool{anon}{a}{b}", "\\ifbool\\/a\\else\\/b\\fi\\/", ["\\ifbool"]),
         ("\\newtoggle{anon}\\ifpdf\\toggletrue{anon}\\fi", "\\iftoggle{anon}{a}{b}", "\\iftoggle\\/a\\else\\/b\\fi\\/", ["\\iftoggle"]),
-        ("\\ifnum1=2\\newcommand{\\own}{x}\\fi", "\\ifdefined\\own a\\else b\\fi", "b", ["\\ifdefined\\own"]),
+        ("\\ifnum1=2\\newcommand{\\own}{x}\\fi", "\\ifdefined\\own a\\else b\\fi", "\\ifdefined\\own a\\else b\\fi", ["\\ifdefined"]),
+        ("\\AtBeginDocument{\\newcommand{\\own}{x}}", "\\ifundef{\\own}{a}{b}", "\\ifundef\\/a\\else\\/b\\fi\\/", ["\\ifundef"]),
     ],
-    ids=["boolean", "newif", "toggle and macro", "hook", "condition", "macro in a condition"],
+    ids=["boolean", "newif", "toggle and macro", "hook", "condition", "macro in a condition", "macro in a hook"],
 )
 def test_switches_of_the_main_file_hold_in_the_sections(main: str, text: str, result: str, tokens: list[str]) -> None:
     found, _, reported = expanded(text, main)

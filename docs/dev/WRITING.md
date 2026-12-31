@@ -1138,10 +1138,10 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   `\ifdefined`, `\ifx` of characters, known macros and `\relax`. Those whose branches are arguments (`CHOICES`: ifthen, etoolbox, xstring, xparse, babel): `\ifthenelse` with `\equal` or
   `\boolean`, `\ifbool`, `\iftoggle`, `\ifdef`, `\ifundef`, `\ifdefempty`, `\ifblank`, `\ifstrempty`, `\ifstrequal`, `\IfBlankTF`, `\IfStrEq` and their opposites; any other of them is undecided.
   Texts are compared as TeX compares them (`tokens`), and one with a command whose text is not known, or a robust one, leaves the condition open.
-  The switches and booleans of the main file hold in the sections (`read_main`), but only when all it says of one agrees: what a hook or an undecided condition sets is unknown.
+  The switches and booleans of the main file hold in the sections (`read_main`), but only when all it says of one agrees: what a hook or an undecided condition sets or defines is unknown.
   `\ifdefined` with a name the paper does not define and Orange
   does not know, also one of a class (`\IEEEPARstart`), counts as false and is reported. An unknown `\if…` with an `\fi` is a switch of a class, one with two groups or more behind it a condition whose
-  branches are arguments: both are undecided. **An undecided condition never picks a branch in silence**, for the other one may be what the PDF hides (a name in an anonymous version).
+  branches are arguments: both are undecided. (`\ifpdf{…}` is written `\ifpdf\/{…}`, or pandoc would take the group for an argument and drop it.) **An undecided condition never picks a branch in silence**, for the other one may be what the PDF hides (a name in an anonymous version).
   Its branches stay in the text and print, with a `condition_undecided`; of a macro that they define the last definition holds.
 * **What cannot be carried out.** A missing argument,
   other argument kinds of `\NewDocumentCommand` and endless macros are reported as `macro_not_expanded` and stay
