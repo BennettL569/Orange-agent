@@ -2269,7 +2269,8 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   out is listed in the report. A macro that calls itself shows its name, and a condition on a number (`\ifnum`)
   shows both of its texts. **Conditions on your template** need a look: Orange does not read its class, so for
   `\ifdefined` with a command of a package it assumes an answer, and for a switch of the template (`\ifanonymous`)
-  it shows both texts (or neither, when they stand in braces), each with a report entry. In a blind paper, check that no name is left. A macro with `\ifthenelse`, or one of `\NewDocumentCommand` with a star or with an
+  it shows both texts (or neither, when they stand in braces), each with a report entry. It also shows both for a switch
+  that is set inside `\ifthenelse{…}` or `\AtBeginDocument{…}`. In a blind paper, check that no name is left. A macro with `\ifthenelse`, or one of `\NewDocumentCommand` with a star or with an
   optional argument first (`o m`), is **left out with its text**: write such a place out, or check it in the PDF.
 - **Numbers and references.** Figures, tables, equations, theorems, sections, items, sub-figures and
   algorithms are numbered as in LaTeX, including `\setcounter`, `\renewcommand{\thetable}{S\arabic{table}}`,

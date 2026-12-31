@@ -111,6 +111,37 @@ def expanded(text: str) -> tuple[str, list[int | None], list[str]]:
         ("\\newif\\ifa\\ifa x\\ifanon y\\else z\\fi x\\else n\\fi", "n"),
         ("\\newif\\ifa\\ifa x\\ifanon{y {z}}\\else{z}\\fi x\\else n\\fi", "n"),
         ("\\newif\\ifa\\ifa $p\\iff q$\\else n\\fi $p\\iff q$", "n$p\\iff q$"),
+        # which words are conditions: not one that takes arguments, one that is only named, or a macro of that name
+        ("\\newif\\ifa\\atrue\\ifa y\\else n \\ifdefempty\\x{A}{B}\\fi.", "y."),
+        ("\\newif\\ifa\\atrue\\ifa y\\else n \\ifblind o\\fi \\ifdefempty\\x{A}{B}\\fi.", "y."),
+        ("\\newif\\ifa\\atrue\\ifa y\\else \\ifblind {A} n\\ifdefempty{\\x}{A}{B}\\fi\\fi.", "y."),
+        ("\\newif\\ifa\\atrue\\ifa y\\else n\\ifdefined\\iffinal o\\fi\\fi.", "y."),
+        ("\\iftrue\\iffalse\\ifdefined\\iffinal n\\fi\\fi text\\fi.", "text."),
+        ("\\newif\\ifa\\ifa x\\ifblind {A} b\\else c\\fi y\\else n\\fi.", "n."),
+        ("\\newif\\ifa\\atrue\\ifa y\\else \\ifblind{\\textbf{A}} n\\fi n\\fi.", "y."),
+        ("\\newif\\ifa\\atrue\\ifa y\\else n\\\\\\ifblind n\\fi n\\fi.", "y."),
+        ("\\newcommand{\\setup}{\\newcommand{\\ifmode}{shown}}\\setup\\ifmode.", "shown."),
+        ("\\newif\\ifa\\ifdefined\\a y\\else n\\fi\\ifx\\a\\undefined y\\else n\\fi\\newcommand{\\a}{}", "ny"),  # \\newif defines \\ifa, \\atrue, \\afalse
+        ("\\newif\\ifa\\unless\\ifa y\\else n\\fi\\atrue\\unless\\ifa y\\else n\\fi\\unless\\ifx ab y\\fi\\unless\\ifdefined\\textbf y\\else n\\fi", "yn yn"),
+        ("\\newif\\ifa\\setboolean{a}{true}\\ifa y\\else n\\fi\\setboolean{a}{false}\\ifa y\\else n\\fi", "yn"),
+        # what an unknown command may have run is certain again after a definition, and in real groups nothing changes
+        ("\\newif\\ifa\\atrue\\foo{\\afalse}\\atrue\\ifa y\\fi", "\\foo{}y"),
+        ("\\newcommand{\\a}{x}\\foo{\\renewcommand{\\a}{y}}\\renewcommand{\\a}{z}\\a", "\\foo{}z"),
+        ("\\newif\\ifa\\textbf{\\atrue x}\\section{\\atrue x}{\\atrue x}\\ifa y\\else n\\fi", "\\textbf{x}\\section{x}{x}n"),
+        ("\\renewcommand{\\empty}{v}\\newcommand{\\a}{}\\ifx\\a\\empty y\\else n\\fi", "n"),
+        ("\\newcommand{\\a}{\\\\x}\\newcommand{\\b}{\\\\x }\\ifx\\a\\b y\\else n\\fi", "n"),
+        # a space at the start of an argument is a token, and prints; not behind a command that takes an argument
+        ("\\newcommand{\\o}[1]{\\ifx\\relax#1\\relax y\\else n\\fi}\\o{}\\o{ }\\o{x}", "ynn"),
+        ("\\newcommand{\\a}[1]{\\LaTeX#1.}\\a{ x}\\newcommand{\\b}[1]{\\textbf#1.}\\b{ x}\\newcommand{\\c}{\\textbf}\\c x", "\\LaTeX{} x.\\textbf x.\\textbf x"),
+        # nor behind the end of a row or a rule
+        ("\\newcommand{\\r}[2]{#1&#2\\tabularnewline}\\r{a}{b}\n\\midrule\n\\r{c}{d}\n", "a&b\\tabularnewline\n\\midrule\n c&d\\tabularnewline\n"),
+        ("\\newcommand{\\r}{\\\\\\hline}a\\r\n\\multicolumn{2}{c}{b}", "a\\\\\\hline\\multicolumn{2}{c}{b}"),
+        # an argument without braces is one token
+        ("\\multicolumn{1}l{x}\\multicolumn2{c}x\\multicolumn2l\\textbf", "\\multicolumn{1}{l}{x}\\multicolumn{2}{c}{x}\\multicolumn{2}{l}{\\textbf}"),
+        ("\\begin{tabular}{l*{3}c*2r>\\centering p{3cm}@\\quad>$c<$}x\\end{tabular}", "\\begin{tabular}{l*{3}{c}*{2}{r}>{\\centering} p{3cm}@{\\quad}>{$}c<{$}}x\\end{tabular}"),
+        ("\\newcolumntype{t}{l}\\begin{tabular}{tS[table-format=2.1]>c}x\\end{tabular}", "\\begin{tabular}{lS[table-format=2.1]>{c}}x\\end{tabular}"),
+        ("\\newcommand{\\a}[1]{\\centering#1}\\a{ \\multirow{2}{*}{x}}", "\\centering \\multirow{2}{*}{x}"),
+        ("\\newcolumntype{Y}{>{\\it}l}\\newcolumntype{C}[1]{p{#1cm}}\\begin{tabular}{*{3}Y*2{Yc}C3}x\\end{tabular}", "\\begin{tabular}{*{3}{>{\\it}l}*{2}{>{\\it}lc}p{3cm}}x\\end{tabular}"),
         # column types and picture widths, those in force at the place
         (
             "\\newcolumntype{Y}[1]{>{\\bf}p{#1}}\\newcolumntype{Z}{Y{2cm}c}\\begin{tabular}{lZ@{Z}}\\multicolumn{2}{Z}{a}\\end{tabular}"
@@ -147,6 +178,17 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
         ("\\ifdefined\\foo y\\else\\newcommand{\\foo}{n}\\foo\\fi", "n", ["\\ifdefined\\foo"]),  # perhaps there was one
         ("\\ifx\\foo\\undefined y\\else n\\fi", "y", ["\\ifx\\foo"]),
         ("\\ifx\\foo\\bar y\\else n\\fi", "y\\else n\\fi", ["\\ifx"]),
+        ("\\ifx\\\\\\tabularnewline y\\else n\\fi", "y\\else n\\fi", ["\\ifx"]),  # the same in a table only
+        ("\\unless\\ifblind y\\else n\\fi", "\\ifblind y\\else n\\fi", ["\\ifblind"]),
+        ("\\newif\\ifa\\atrue\\ifa y\\else n", "y\\else n", ["\\ifa"]),
+        # whether an unknown command runs what is in its arguments nobody can tell
+        ("\\newif\\ifa\\ifthenelse{\\equal{x}{x}}{\\atrue}{}\\ifa y\\else n\\fi", "\\ifthenelse{\\equal{x}{x}}{}{}\\ifa y\\else n\\fi", ["\\ifa"]),
+        ("\\newif\\ifa\\\\foo{\\atrue}\\ifa y\\else n\\fi", "\\\\foo{}n", []),
+        ("\\newif\\ifa\\foo*[o]{\\baz{\\atrue}}\\ifa y\\else n\\fi", "\\foo*[o]{\\baz{}}\\ifa y\\else n\\fi", ["\\ifa"]),
+        ("\\foo{\\newcommand{\\a}{1}}\\ifdefined\\a y\\else n\\fi", "\\foo{}\\ifdefined\\a y\\else n\\fi", ["\\ifdefined"]),
+        ("\\foo{\\newcommand{\\a}{1}}\\ifx\\a\\undefined y\\else n\\fi", "\\foo{}y\\else n\\fi", ["\\ifx"]),
+        ("\\ifdefined\\a y\\else n\\fi\\foo{\\newcommand{\\a}{1}}", "n\\foo{}", ["\\ifdefined\\a"]),
+        ("\\newcommand{\\a}{Alice}\\foo{\\renewcommand{\\a}{Bob}}\\a", "\\foo{}Alice", ["\\a"]),
         ("\\ifanon x\\else y\\fi", "\\ifanon x\\else y\\fi", ["\\ifanon"]),
         ("\\newcommand{\\n}[1]{\\ref{#1}}a \\n\n\nb", "a \\texttt{\\textbackslash{}n}\n\nb", ["\\n"]),
         ("\\NewDocumentCommand{\\j}{s m}{\\ref{#2}}\\j{b}.", "\\NewDocumentCommand{\\j}{s m}{\\ref{#2}}\\j{b}.", ["\\j"]),

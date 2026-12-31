@@ -1851,7 +1851,8 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
 - **自定义宏。** 论文里自己定义的宏和环境按 LaTeX 的方式展开：定义只在所在的组或单元格内有效，`\newif` 开关按出现的
   位置判断。Orange 无法展开的内容都会列在报告里：调用自身的宏显示宏名；对数字的条件判断（`\ifnum`）会把两个分支的文字都
   显示出来。**取决于模板的条件请留意**：Orange 不读取模板的文档类，因此 `\ifdefined` 后面是宏包命令时按假定判断，模板自带的
-  开关（`\ifanonymous`）则两个分支的文字都显示（写在花括号里时都不显示），每处都列在报告里；匿名稿请检查是否还留有姓名。用了 `\ifthenelse` 的宏，以及 `\NewDocumentCommand` 中带星号参数或以可选参数开头（`o m`）的宏，**连同其中的
+  开关（`\ifanonymous`）则两个分支的文字都显示（写在花括号里时都不显示），每处都列在报告里；在 `\ifthenelse{…}` 或 `\AtBeginDocument{…}` 里
+  设置的开关也会显示两个分支；匿名稿请检查是否还留有姓名。用了 `\ifthenelse` 的宏，以及 `\NewDocumentCommand` 中带星号参数或以可选参数开头（`o m`）的宏，**连同其中的
   文字都不会出现在 Word 里**：请把这些地方直接写出来，或对照 PDF 检查。
 - **编号和引用。** 图、表、公式、定理、章节、列表项、子图和算法的编号与 LaTeX 一致，包括 `\setcounter`、
   `\renewcommand{\thetable}{S\arabic{table}}`、`\numberwithin`、`subequations`、`\tag` 和附录。在组或环境里写的

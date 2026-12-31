@@ -16,8 +16,9 @@ source check refuses them in the text of a paper.
 from __future__ import annotations
 
 import re
+import sys
 from bisect import bisect_right
-from collections.abc import Callable
+from collections.abc import Callable, Container, Iterator
 from dataclasses import dataclass, field
 
 from orange_core.papers.texscan import read_group, skip_space
@@ -53,6 +54,13 @@ _TAKES = dict.fromkeys(
     "mathbb mathbf mathcal mathrm mathit mathsf mathtt mathfrak mathscr bm boldsymbol pmb operatorname sqrt text textbf textit emph texttt textsc "
     "textrm textsf textnormal mbox textsuperscript textsubscript".split(), 1
 ) | dict.fromkeys("frac dfrac tfrac cfrac nicefrac binom dbinom tbinom overset underset stackrel".split(), 2)  # fmt: skip
+# the same in the specification of a table
+_COLUMN_TAKES = dict.fromkeys("><@!pmb", 1) | dict.fromkeys("*wW", 2)
+# no space prints behind these: what follows starts a row or a line
+_NO_SPACE = frozenset(
+    "tabularnewline hline toprule midrule bottomrule endhead endfirsthead endfoot endlastfoot par newline item noindent centering raggedright "
+    "raggedleft arraybackslash".split()
+)
 _TABLES = frozenset({"tabular", "tabular*", "tabularx", "longtable", "longtable*", "array"})
 _LEAVE = "\U0010fffd"  # stands behind the end part of an environment: its group ends there
 _STOP = "\U0010fffc"  # between a control word that ends a body and a space of the text: that space prints
@@ -60,9 +68,12 @@ _LINE_START = re.compile(r"(?:^|\n)[ \t]*$")
 _WIDE = "[\u2e80-\u9fff\uff00-\uff60—…]"
 _TOKEN = re.compile(r"\\([A-Za-z]+)|\\.|[{}&]|" + _LEAVE + "|" + _STOP, re.S)
 _WORD = re.compile(r"\\([A-Za-z]+)")
-# not followed by an argument: a condition; and what is none all the same
-_IF_WORD = re.compile(r"(?<!\\)\\(if[A-Za-z]+)(?![A-Za-z]|\s*\{(?!(?:[^{}]|\{[^{}]*\})*\}\s*\\(?:else|fi)(?![A-Za-z])))")
-_NO_CONDITIONS = frozenset({"iff", "ifdef", "ifundef"})
+_OWN_IF = re.compile(r"\\(?:" + "|".join(DEFINERS) + r")\s*\*?\s*\{?\s*\\(if[A-Za-z]+)")  # a macro with the name of a condition
+_NEW_IF = re.compile(r"\\newif\s*\{?\s*\\(if[A-Za-z]+)")
+_NAMED = {"newif": 1, "ifdefined": 1, "ifx": 2}  # so many tokens behind it are only named, not run
+_ONE_NAMED = re.compile(r"\s*\{?\s*(?:\\(?:[A-Za-z]+|.)|#\d|[^\\])?", re.S)
+_WORDS = re.compile(r"(?:\s*\\[A-Za-z]+)*")
+_SET_SWITCH = re.compile(r"\s*\{\s*([A-Za-z]+)\s*\}\s*\{\s*(true|false)\s*\}")
 _AFTER_WORD = re.compile(r"[ \t]*(?:\n(?![ \t]*\n)[ \t]*)?")  # what TeX skips after a control word
 _MAX_NESTING = 60
 _MAX_INSERTED = 1_000_000
@@ -151,11 +162,68 @@ def _words(d: Definition) -> set[str]:
     return {word[1] for word in _TOKEN.finditer(d.body) if word[1]} - {inner.name for inner in _definitions(d.body)}
 
 
-def _joined(pieces: list[str]) -> str:
+def _joined(pieces: list[str], spaces: str = "") -> str:
+    """``spaces``: what stands between a control word and a piece that starts with a space, which prints."""
     out = ""
     for piece in pieces:
-        out += " " + piece if grows(out, piece) else piece
+        out += " " + piece if grows(out, piece) else spaces + piece if spaces and piece[:1].isspace() and grows(out, "a") else piece
     return out
+
+
+def _branches(text: str, names: Container[str], start: int = 0, end: int = sys.maxsize) -> Iterator[re.Match[str]]:
+    r"""The words of ``text`` that open (those of ``names``), divide or end a condition."""
+    while (word := _TOKEN.search(text, start, end)) is not None:
+        start = word.end()
+        if word[1] in names or word[1] in ("else", "fi"):
+            yield word
+        for _ in range(_NAMED.get(word[1], 0)):
+            start = _ONE_NAMED.match(text, start).end()  # type: ignore[union-attr]
+
+
+def _conditions(text: str) -> set[str]:
+    r"""The names of the conditions in ``text``: those of TeX, those of its ``\newif``, and those only the template knows.
+    One of the last kind shows by an ``\else`` or a ``\fi`` that belongs to no other condition."""
+    sure = _CONDITIONS | set(_NEW_IF.findall(text))
+    others = set(re.findall(r"\\(if[A-Za-z]+)", text)) - sure - set(_OWN_IF.findall(text)) - {"iff", "ifthenelse"}
+
+    def takes_arguments(word: re.Match[str]) -> bool:  # as \ifdefempty: a text for each case
+        first = read_group(text, skip_space(text, _WORDS.match(text, word.end()).end()))  # type: ignore[union-attr]
+        return first is not None and read_group(text, skip_space(text, first[1])) is not None
+
+    while others:
+        open_: list[bool] = []  # whether each had its \else
+        seen: list[re.Match[str]] = []
+        for word in _branches(text, sure | others):
+            if word[1] in sure:
+                open_.append(False)
+            elif word[1] in others:
+                seen.append(word)
+            elif open_ and word[1] == "fi":
+                open_.pop()
+            elif open_ and not open_[-1]:
+                open_[-1] = True
+            elif seen:
+                found = next((w for w in reversed(seen) if not takes_arguments(w)), seen[-1])[1]
+                break
+        else:
+            break
+        sure, others = sure | {found}, others - {found}
+    return sure
+
+
+def _taken(text: str, i: int, count: int) -> tuple[list[str], int] | None:
+    """``count`` arguments at ``i`` and their end; without braces one is a single token."""
+    out: list[str] = []
+    while len(out) < count:
+        at = skip_space(text, i)
+        at = skip_space(text, at + 1) if text.startswith(_STOP, at) else at
+        group = read_group(text, at)
+        token = re.compile(r"(?!\\(?:begin|end|par)(?![A-Za-z]))(?:\\(?:[A-Za-z]+|.)|[^\s{}\\])").match(text, at)
+        if text.count("\n", i, at) > 1 or (group is None and token is None):
+            return None
+        out.append(token[0] if group is None else group[0])  # type: ignore[index]
+        i = token.end() if group is None else group[1]  # type: ignore[union-attr]
+    return out, i
 
 
 @dataclass
@@ -165,11 +233,13 @@ class _Group:
     end_body: str | None = None  # of an own environment
     saved: dict[tuple[str, str], object] = field(default_factory=dict)  # what stood there before
     kept: list[str] = field(default_factory=list)  # the names of the definitions in it that stay in the text
+    argument: bool = False  # of a command that is not known here: whether it runs what is in it nobody can tell
 
 
 @dataclass
 class _Condition:
     known: bool
+    token: str
 
 
 def expand(source: Source, handled: frozenset[str], report: Callable[[str, Origin, str], None]) -> Source:
@@ -192,7 +262,7 @@ class _Expansion:
         self.lines: list[Origin] = [source.lines[0]]
         self.groups: list[_Group] = []
         self.conditions: list[_Condition] = []
-        # in force: "macro", "env", "switch", "type"
+        # in force: "macro", "env", "switch", "type", and "unsure" for a name that an unknown command may have defined
         self.known: dict[tuple[str, str], object] = {}
         self.ended: list[str] = []  # the kept definitions of the groups that just ended
         self.open: list[int] = []  # characters behind each replacement that is being read
@@ -200,13 +270,13 @@ class _Expansion:
         self.endless: dict[str, bool] = {}
         self.reported: set[tuple[Origin, str, int]] = set()
         self._report = report
-        self.switches = _CONDITIONS | set(re.findall(r"\\newif\s*\{?\s*\\(if[A-Za-z]+)", source.text))
-        self.switches |= set(_IF_WORD.findall(source.text)) - _NO_CONDITIONS - {d.name for d in definitions}  # those of the template
+        self.argument = -1  # so many characters are behind the last argument of an unknown command
+        self.switches = _conditions(source.text)
         self.new: set[str] = set()
         depth = at = 0
-        for d in definitions:  # one in a condition tells nothing about the text before it
-            for word in _TOKEN.finditer(source.text, at, d.start):
-                depth += (word[1] in self.switches) - (word[1] in ("fi", "newif"))  # \newif is followed by the switch
+        for d in definitions:  # one in a condition or in braces tells nothing about the text before it
+            depth += sum({"fi": -1, "else": 0}.get(word[1], 1) for word in _branches(source.text, self.switches, at, d.start))
+            depth += sum({"{": 1, "}": -1}.get(word[0], 0) for word in _TOKEN.finditer(source.text, at, d.start))
             if not depth and d.command in _NEW:
                 self.new.add(d.name)
             at = d.end
@@ -297,6 +367,11 @@ class _Expansion:
                 else:
                     self.known[key] = value
                 self.endless.clear()
+            for what, name in group.saved if group.argument else ():
+                if what in ("macro", "env", "unsure"):
+                    self.set("unsure", name, True)
+                elif what == "switch" and (what, name) in self.known:
+                    self.set(what, name, (None,))
             if group.kind == kind:
                 return group
 
@@ -320,6 +395,8 @@ class _Expansion:
             return "kept"
         if d.command != "providecommand" or not (known or d.name in self.defined):
             self.set("env" if d.command in _ENVIRONMENTS else "macro", d.name, d)
+            if ("unsure", d.name) in self.known and d.command != "providecommand":
+                self.set("unsure", d.name, False)
         return "kept" if d.foreign else "gone"
 
     def is_endless(self, name: str) -> bool:
@@ -350,17 +427,21 @@ class _Expansion:
             self.open.pop()
         if name is None or name == "tabularnewline":
             if found[0] == "{":
-                self.groups.append(_Group("{", self.place(start)))
+                self.groups.append(_Group("{", self.place(start), argument=self.is_argument(start)))
             elif found[0] == "}":
-                self.leave("{")
-                return self.marked(start, end)
+                group = self.leave("{")
+                end = self.marked(start, end)
+                if group is not None and group.argument:
+                    self.argument = len(self.text) - end
+                return end
             elif found[0] == _LEAVE:
                 self.leave("env end")
                 end = self.marked(start, end)
                 return self.drop(end - 1, end)
             elif found[0] == _STOP:
                 self.write(start)
-                self.text = ("{}" if grows(self.tail, "a") else "") + self.text[end:]
+                word = re.search(r"\\([A-Za-z]+)$", self.tail) if grows(self.tail, "a") else None
+                self.text = ("" if word is None or word[1] in _TAKES or word[1] in _NO_SPACE else "{}") + self.text[end:]
                 self.at = 0
                 return 0
             elif found[0] in ("&", "\\\\", "\\tabularnewline") and self.groups and self.groups[-1].kind == "cell":
@@ -384,12 +465,19 @@ class _Expansion:
             return self.put(start, d.end, kept) + 1
         if name == "newcolumntype":
             return self.column_type(start, end)
-        if name == "newif" or name in self.switches or name in ("else", "fi") or (name.endswith(("true", "false")) and self.switch(name)):
+        if name == "unless" and (word := re.compile(r"\s*\\(if[A-Za-z]+)").match(self.text, end)) is not None and word[1] in self.switches:
+            return self.condition(self.drop(start, word.start(1) - 1), word.end(), word[1], unless=True)
+        if name == "newif" or name in self.switches or name in ("else", "fi") or self.switch(name) is not None:
             return self.condition(start, end, name)
+        if name in ("setboolean", "setbool") and (given := _SET_SWITCH.match(self.text, end)) is not None and self.switch(given[1] + given[2]) is not None:
+            return self.put(start, given.end(), "\\" + given[1] + given[2])
         if name in ("begin", "end"):
             return self.environment(start, end, name)
-        if name == "multicolumn" and (arguments := read_arguments(self.text, end, "mm")) is not None:
-            return self.column_spec(arguments[0][1])
+        if name == "multicolumn":
+            if read_arguments(self.text, end, "mmm") is None and (taken := _taken(self.text, end, 3)) is not None:
+                end = self.put(end, taken[1], "".join("{" + arg + "}" for arg in taken[0]))
+            arguments = read_arguments(self.text, end, "mm")
+            return end if arguments is None else self.column_spec(arguments[0][1])
         if name == "includegraphics":
             return self.picture_options(end)
         d = self.known.get(("macro", name))
@@ -407,6 +495,8 @@ class _Expansion:
             self.report("\\" + name, start)
             shown = "\\texttt{\\textbackslash{}" + name + "}"
             return self.put(start, end, shown) + len(shown)
+        if self.known.get(("unsure", name)):
+            self.report("\\" + name, start)
         body = self.filled(d.body, arguments[0])
         if body[:1] in ("^", "_") and (self.tail + self.text[self.at : start]).rstrip()[-1:] in ("^", "_"):  # K^\inv
             body = "{" + body + "}"
@@ -443,16 +533,21 @@ class _Expansion:
             given = None if self.text.count("\n", i, at) > 1 else read_group(self.text, at, "[")
             out.append(d.default if given is None else given[0])
             i = i if given is None else given[1]
-        while len(out) < d.args:
-            at = skip_space(self.text, i)
-            at = skip_space(self.text, at + 1) if self.text.startswith(_STOP, at) else at
-            group = read_group(self.text, at)
-            token = re.compile(r"(?!\\(?:begin|end|par)(?![A-Za-z]))(?:\\(?:[A-Za-z]+|.)|[^\s{}\\])").match(self.text, at)
-            if self.text.count("\n", i, at) > 1 or (group is None and token is None):
-                return None
-            out.append(token[0] if group is None else group[0])  # type: ignore[index]
-            i = token.end() if group is None else group[1]  # type: ignore[union-attr]
-        return out, i
+        found = _taken(self.text, i, d.args - len(out))
+        return None if found is None else (out + found[0], found[1])
+
+    def is_argument(self, start: int) -> bool:
+        """Whether the brace at ``start`` opens an argument of a command that is not known here."""
+        last = len(self.text) - self.argument
+        if self.argument >= 0 and last <= start and not self.text[last:start].strip():
+            return True
+        before = (self.tail + self.text[self.at : start])[-200:].rstrip()
+        while before.endswith("]"):
+            before = before[: max(0, before.rfind("["))].rstrip()
+        before, _, word = before.removesuffix("*").rstrip().rpartition("\\")
+        if not word.isalpha() or (len(before) - len(before.rstrip("\\"))) % 2:  # text, also behind \\
+            return False
+        return word not in self.defined and word not in _TAKES
 
     def filled(self, body: str, args: list[str]) -> str:
         body = re.sub(rf"(?<={_WIDE})\n[ \t]*(?={_WIDE})", "", self.source.store.opened(body))
@@ -461,7 +556,7 @@ class _Expansion:
         for n in range(1, len(pieces), 2):
             before, number = pieces[n][:-2], pieces[n][-1]
             pieces[n] = before + ("#" if number == "#" else args[int(number) - 1] if int(number) <= len(args) else "")
-        return _joined(pieces)
+        return _joined(pieces, _STOP)
 
     def environment(self, start: int, end: int, word: str) -> int:
         group = read_group(self.text, skip_space(self.text, end))
@@ -484,6 +579,8 @@ class _Expansion:
             if arguments is not None and not again and len(self.open) < _MAX_NESTING and self.budget > 0:
                 self.groups.append(_Group(name, self.place(start), d.end_body))
                 return self.put(start, arguments[1], self.filled(d.body, arguments[0]))
+            self.report(name, start)
+        elif self.known.get(("unsure", name)):
             self.report(name, start)
         self.groups.append(_Group(name, self.place(start)))
         if name in _TABLES:
@@ -518,20 +615,17 @@ class _Expansion:
         text, i, left = self.plain(spec.text), 0, 200
         while i < len(text):
             own = self.known.get(("type", text[i]))
-            if text[i] == "*" and (count := read_group(text, skip_space(text, i + 1))) is not None:
-                i = skip_space(text, count[1]) + 1  # what is repeated is a specification again
-            elif text[i] == "{":
-                group = read_group(text, i)
-                i = len(text) if group is None else group[1]
-            elif own is not None and left > 0 and len(text) < 20_000:
+            if own is not None and left > 0 and len(text) < 20_000:
                 args, body = own  # type: ignore[misc]
-                given, after = [], i + 1
-                for _ in range(args):
-                    group = read_group(text, skip_space(text, after))
-                    if group is not None:
-                        given.append(group[0])
-                        after = group[1]
+                given, after = _taken(text, i + 1, args) or ([], i + 1)
                 text, left = text[:i] + self.filled(body, given) + text[after:], left - 1
+            elif text[i] in _COLUMN_TAKES and (taken := _taken(text, i + 1, _COLUMN_TAKES[text[i]])) is not None:
+                words = "".join("{" + arg + "}" for arg in taken[0])
+                text = text[: i + 1] + words + text[taken[1] :]
+                i += 1 + len(words) - (len(taken[0][-1]) + 1 if text[i] == "*" else 0)  # what is repeated is a specification again
+            elif text[i] in "{[":  # the options of S
+                group = read_group(text, i, text[i])
+                i = len(text) if group is None else group[1]
             else:
                 i += 1
         return spec.start if text == spec.text else self.put(spec.start, spec.end, "{" + text + "}")
@@ -557,10 +651,13 @@ class _Expansion:
 
     # ---- conditions
 
-    def switch(self, name: str) -> bool:
-        return ("switch", "if" + name.removesuffix("true").removesuffix("false")) in self.known
+    def switch(self, name: str) -> str | None:
+        r"""The condition that ``name`` sets: ``\ifanon`` for ``\anontrue`` and ``\anonfalse``."""
+        value = next((x for x in ("true", "false") if name.endswith(x)), None)
+        switch = None if value is None else "if" + name.removesuffix(value)
+        return switch if ("switch", switch) in self.known else None
 
-    def condition(self, start: int, end: int, name: str) -> int:
+    def condition(self, start: int, end: int, name: str, *, unless: bool = False) -> int:
         decided = all(c.known for c in self.conditions)
         if name == "newif":
             word = re.compile(r"\s*\{?\s*\\(if[A-Za-z]+)\s*\}?").match(self.text, end)
@@ -578,22 +675,25 @@ class _Expansion:
                 return self.drop_word(start, end)
             self.conditions.pop()
             other = self.branch_end(end, stop_at_else=False)
-            return end if other is None else self.drop_word(start, other[2])
-        if name not in self.switches:
-            value = name.endswith("true") if decided else None
-            self.set("switch", "if" + name.removesuffix("true").removesuffix("false"), (value,))
+            if other is None:
+                self.report(now.token, start)
+                return end
+            return self.drop_word(start, other[2])
+        if (switch := self.switch(name)) is not None and name not in self.switches:
+            self.set("switch", switch, (name.endswith("true") if decided else None,))
             return self.drop_word(start, end)
         value, end = self.decide(name, end)
+        value = value if value is None else value != unless
         other = self.branch_end(end, stop_at_else=True)
         if value is None or other is None:
             self.report("\\" + name, start)
-            self.conditions.append(_Condition(False))
+            self.conditions.append(_Condition(False, "\\" + name))
             return self.drop(start, end) if name == "ifx" else end
         if value:
-            self.conditions.append(_Condition(True))
+            self.conditions.append(_Condition(True, "\\" + name))
             return self.drop(start, end) if name == "ifx" else self.drop_word(start, end)
         if other[0] == "else":
-            self.conditions.append(_Condition(True))
+            self.conditions.append(_Condition(True, "\\" + name))
         return self.drop_word(start, other[2])
 
     def decide(self, name: str, end: int) -> tuple[bool | None, int]:
@@ -613,8 +713,9 @@ class _Expansion:
             return True, two[1]
         if "\\undefined" in (one[0], two[0]):
             other = one[0] if two[0] == "\\undefined" else two[0]
-            return _WORD.match(other) is not None and not self.is_defined(other, end, name), two[1]
-        if any(x[0] != "\\" or x == "\\\\" for x in (one[0], two[0])) and {one[0], two[0]}.isdisjoint(("\\bgroup", "\\egroup")):
+            known = self.is_defined(other, end, name) if _WORD.match(other) else True
+            return None if known is None else not known, two[1]
+        if any(x[0] != "\\" or x == "\\\\" for x in (one[0], two[0])) and {one[0], two[0]}.isdisjoint(("\\bgroup", "\\egroup", "\\tabularnewline")):
             return False, two[1]  # a character and \\ are like nothing else
         meanings = self.meaning(one[0]), self.meaning(two[0])
         return None if None in meanings else meanings[0] == meanings[1], two[1]
@@ -626,10 +727,12 @@ class _Expansion:
             return None
         return token[1], _AFTER_WORD.match(self.text, token.end()).end() if _WORD.match(token[1]) else token.end()  # type: ignore[union-attr]
 
-    def is_defined(self, token: str, at: int, condition: str) -> bool:
+    def is_defined(self, token: str, at: int, condition: str) -> bool | None:
         """Whether the control word ``token`` is defined here. What only the template and its packages can tell is assumed, and reported."""
         name = token[1:]
-        if name in _LATEX or not {("macro", name), ("env", name), ("switch", name)}.isdisjoint(self.known) or self.switch(name):
+        if self.known.get(("unsure", name)):
+            return None
+        if name in _LATEX or not {("macro", name), ("env", name), ("switch", name)}.isdisjoint(self.known) or self.switch(name) is not None:
             return True
         if name in self.new:
             return False
@@ -639,26 +742,24 @@ class _Expansion:
     def meaning(self, token: str) -> tuple | None:
         r"""What ``\ifx`` compares of ``token``; ``None``: not known. A macro that TeX stores with its own name equals no other."""
         d = self.known.get(("macro", token[1:])) if token[0] == "\\" else None
-        if token == "\\empty":
-            return False, 0, ""
+        if self.known.get(("unsure", token[1:])):
+            return None
         if not isinstance(d, Definition):
-            return (token,) if token == "\\relax" else None
+            return (False, 0, []) if token == "\\empty" else (token,) if token == "\\relax" else None
         if d.default is not None or d.command not in ("newcommand", "renewcommand", "providecommand"):
             return (token,)
         body = re.sub(r"\n[ \t]*(?=\n)", r"\n\\par ", d.body)  # an empty line
-        return d.long, d.args, re.sub(r"[ \t\n]+", " ", re.sub(r"(\\[A-Za-z]+)[ \t\n]*", r"\1 ", body))
+        tokens = re.findall(r"(\\[A-Za-z]+|\\\s)\s*|(\\.|.)", re.sub(r"\s+", " ", body))
+        return d.long, d.args, tokens
 
     def branch_end(self, i: int, *, stop_at_else: bool) -> tuple[str, int, int] | None:
         r"""``(word, start, end)`` of the ``\fi`` (or ``\else``) of the condition whose branch starts at ``i``."""
         depth = 0
-        while (word := _TOKEN.search(self.text, i)) is not None:
-            i = word.end()
-            if word[1] == "newif":
-                i = (re.compile(r"\s*\{?\s*\\if[A-Za-z]+").match(self.text, i) or word).end()
-            elif word[1] in self.switches:
+        for word in _branches(self.text, self.switches, i):
+            if word[1] in self.switches:
                 depth += 1
             elif word[1] == "fi" and depth:
                 depth -= 1
-            elif word[1] == "fi" or (word[1] == "else" and stop_at_else and not depth):
-                return word[1], word.start(), i
+            elif word[1] == "fi" or (stop_at_else and not depth):
+                return word[1], word.start(), word.end()
         return None

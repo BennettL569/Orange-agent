@@ -1857,12 +1857,72 @@ SHOWN = {
     "row ends that belong to something in the cell": (
         "\\begin{tabular}{>{\\centering}p{3cm}>{$}c<{$}l}\\begin{small}a\\\\b\\end{small} & \\sum_{\\substack{i\\\\j}}x & 1\\\\c\\\\\\nopagebreak d & y & 2\\\\\\end{tabular}\n\n"
         "\\begin{tabular}{>{{\\centering}}p{3cm}l}a\\\\b & 1\\\\\\RaggedRight [c]\\\\d & 2\\\\\\end{tabular}",
-        ["a/b | ij\u200bx | 1", "c/d | y | 2", "a | ", "b | 1", "[c]/d | 2"],
+        ["a/b | ij\u200bx | 1", "c/d | y | 2", "a | ", "b | 1", "[c] | ", "d | 2"],
     ),
     "text beside merged cells with a format": (
         "\\begin{tabular}{>{$}c<{$}>{\\textpm}ll}\\multirow{2}{*}{$x$}^{\\dagger} &  & 1\\\\ & \\multirow{-2}{*}{Ours} & 2\\\\"
         "\\multicolumn{2}{>{[}c<{]}}{Head}$^{\\dagger}$ & 3\\\\\\multicolumn{2}{>{$}c<{$}}{\\alpha}$^{\\dagger}$ & 4\\\\\\end{tabular}",
-        ["x\u200b† | ±Ours | 1", " |  | 2", "[Head]\u200b† | 3", "α\u200b† | 4"],
+        ["x† | ±Ours | 1", " |  | 2", "[Head]\u200b† | 3", "α\u200b† | 4"],
+    ),
+    "alignments that leave the row end as it is": (  # those of ragged2e; its \\justifying takes it as \\centering does
+        "\\begin{tabular}{>{\\RaggedRight}p{3cm}ll}Vision\\\\ResNet & 76.1 & 25\\\\\\end{tabular}\n\n"
+        "\\begin{tabular}{lp{3cm}r}a & \\Centering b\\\\c & 92\\\\d & \\RaggedLeft e\\\\f & 93\\\\g & \\justifying h\\\\i & 94\\\\\\end{tabular}\n\n"
+        "\\begin{tabular}{l>{\\justifying}p{3cm}r}a & b\\\\c & 95\\\\\\end{tabular}",
+        ["Vision |  | ", "ResNet | 76.1 | 25", "a | b | ", "c | 92 | ", "d | e | ", "f | 93 | ", "g | h/i | 94", "a | b/c | 95"],
+    ),
+    "an alignment in a group of the column": (
+        "\\begin{tabular}{>{{\\centering\\textit{x}}}p{3cm}l}Text\\\\News & 712\\\\\\end{tabular}\n\n"
+        "\\begin{tabular}{p{3cm}l}\\centering {\\bfseries Header\\\\} Sub & 1\\\\{\\centering a\\\\} b & 2\\\\\\end{tabular}",
+        ["xText | ", "xNews | 712", "Header/ Sub | 1", "a/ b | 2"],
+    ),
+    "a merged cell in one whose column prints": (
+        "\\begin{tabular}{lcr}a & \\multicolumn{1}{>{(}c<{)}}{\\multirow{2}{*}{b} x} & c\\\\d & & e\\\\\\end{tabular}\n\n"
+        "\\begin{tabular}{lcr}a & \\multicolumn{1}{c@{ kg}}{\\multirow{2}{*}{b}$^{*}$} & c\\\\d & & e\\\\\\end{tabular}\n\n"
+        "\\begin{tabular}{lll}\\multicolumn{2}{>{[}c<{]}}{\\multirow{2}{*}{M}} Post & a\\\\ & & b\\\\\\end{tabular}\n\n"
+        "\\begin{tabular}{lcr}a & \\multicolumn{1}{>{$}c<{$}}{\\multirow{2}{*}{x}^{2}} & c\\\\d & & e\\\\\\end{tabular}\n\n"
+        "\\begin{tabular}{>{$}c<{$}l}{\\multirow{2}{*}{$x$}} & a\\\\ & b\\\\\\end{tabular}",
+        ["a | (b x) | c", "d |  | e", "a | b\u200b* kg | c", "d |  | e", "[M] Post | a", " | b", "a | x2 | c", "d |  | e", "x | a", " | b"],
+    ),
+    "an empty wide cell below a merged one": (
+        "\\begin{tabular}{lll}\\multirow{2}{*}{Ours} & b & c\\\\ \\multicolumn{2}{l}{} & 712\\\\\\end{tabular}\n\n"
+        "\\begin{tabular}{llll}a & \\multirow{2}{*}{Ours} & b & c\\\\ x & \\multicolumn{2}{l}{} & 712\\\\\\end{tabular}",
+        ["Ours | b | c", " |  | 712", "a | Ours | b | c", "x |  |  | 712"],
+    ),
+    "columns and cells without braces": (
+        "\\begin{tabular}{l>\\centering p{3cm}r}a & b\\\\c & 92\\\\\\end{tabular}\n\n\\begin{tabular}{l*{2}c}a & b & c\\\\\\multicolumn2l{d} & e\\\\\\end{tabular}\n\n"
+        "\\begin{tabular}{l>$c<$}a & x^2\\\\\\multicolumn{1}l{b} & y\\\\\\end{tabular}",
+        ["a | b/c | 92", "a | b | c", "d | e", "a | x2", "b | y"],
+    ),
+    "a macro that ends the row before a rule": (
+        "\\newcommand{\\row}[2]{#1 & #2\\tabularnewline}\\newcommand{\\tl}{\\tabularnewline}\\begin{tabular}{ll}\n\\row{a}{0.81}\n\\midrule\n\\row{0.25}{0.92}\n\\row{b}{0.9}\n"
+        "\\multicolumn{2}{l}{Two}\\tl\n\n\\multicolumn{2}{l}{Three}\\tl\n\\bottomrule\n\\end{tabular}",
+        ["a | 0.81", "0.25 | 0.92", "b | 0.9", "Two", "Three"],
+    ),
+    "a condition of the template behind a row end": (
+        "\\newif\\ifanon\\anontrue\\begin{tabular}{l}\\ifanon Anonymous\\else Alice\\\\\\ifblind X\\fi Bob\\fi\\\\\\end{tabular}",
+        ["Anonymous"],
+    ),
+    "a part without a title before one with a title": (
+        "\\begin{figure}\\subfloat{" + IMG + "}\\begin{subfigure}{3cm}" + IMG + "\\caption{B\\label{b}}\\end{subfigure}\\caption{F}\\end{figure}"
+        "\\begin{figure}\\subfloat{" + IMG + "}\\begin{minipage}{3cm}" + IMG + "\\subcaption{C}\\label{c}\\end{minipage}\\subfloat{" + IMG + "}\\caption{G}\\end{figure}\\ref{b}, \\ref{c}",
+        ["(a) | (b) B", "Figure 1: F", "(a) | (b) C | ", "Figure 2: G", "1b, 2b"],
+    ),
+    "titles in boxes of one float": (
+        "\\begin{table}\\begin{center}\\begin{tabular}{l}x\\end{tabular}\\caption{First}\\label{a}\\end{center}\\begin{center}\\begin{tabular}{l}y\\end{tabular}\\caption{Second}\\label{b}\\end{center}\\end{table}\n\n"
+        "\\begin{table}\\begin{center}\\caption{Third}\\begin{tabular}{l}x\\end{tabular}\\caption{Fourth}\\begin{tabular}{l}y\\end{tabular}\\end{center}\\end{table}\n\n"
+        "\\begin{figure}\\begin{minipage}{4cm}\\begin{center}" + IMG + "\\caption{Left}\\end{center}\\end{minipage}\\hfill\\begin{minipage}{4cm}\\begin{center}" + IMG + "\\caption{Right}\\end{center}\\end{minipage}\\end{figure}\n\n"
+        "\\ref{a}, \\ref{b}",
+        ["Table 1: First", "x", "Table 2: Second", "y", "Table 3: Third", "x", "Table 4: Fourth", "y", "Figure 1: Left", "Figure 2: Right", "1, 2"],
+    ),
+    "tables beside those with the titles": (  # each title stands over one table only
+        "\\begin{figure}\\begin{minipage}{6cm}\\begin{tabular}{l}x\\end{tabular}\\captionof{table}{A}\\begin{tabular}{l}y\\end{tabular}\\begin{tabular}{l}z\\end{tabular}\\captionof{table}{B}\\end{minipage}\\end{figure}\n\n"
+        "\\begin{table}\\begin{center}\\begin{tabular}{l}v\\end{tabular} \\begin{tabular}{l}w\\end{tabular}\\caption{C}\\end{center}\\end{table}",
+        ["Table 1: A", "x", "y", "Table 2: B", "z", "v", "Table 3: C", "w"],
+    ),
+    "a box with a title in a box with a title": (
+        "\\begin{figure}\\begin{minipage}{6cm}" + IMG + "\\begin{center}\\begin{tabular}{l}y\\end{tabular}\\captionof{table}{Inner}\\label{t2}\\end{center}\\captionof{table}{Outer}\\label{t1}\\end{minipage}"
+        "\\caption{F}\\label{f}\\end{figure}\\ref{t1}, \\ref{t2}, \\ref{f}",
+        ["Table 1: Inner", "y", "Table 2: Outer", "Figure 1: F", "2, 1, 1"],
     ),
     "captions of the other kind in groups": (
         "\\begin{figure}{\\begin{tabular}{l}x\\end{tabular}\\captionsetup{type*=table}\\caption{A}\\label{a}}" + IMG + "\\caption{B}\\label{b}\\end{figure}"
