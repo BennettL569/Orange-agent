@@ -616,6 +616,7 @@ def _boxes(paper: Paper) -> None:
     for name, code in {"colorbox": "command_skipped", "fcolorbox": "command_skipped", "textcolor": "colour_lost"}.items():  # once for the paper
         for at, _ in itertools.islice(commands(paper.text, {name}), 1):
             paper.issue(at, code, token="\\" + name)
+    paper.edit((call.start, call.args[-1].start, "") for call in calls(paper.text, {"textcolor": "omm"}) if "\\caption" in call.args[-1].text)
     while boxes := list(calls(paper.text, _BOXES)):  # the outer ones first: they decide what an inner one stands in
         modes = _modes(paper.text, [call.args[-1] for call in boxes])
         paper.edit([_unboxed(call, modes[call.start]) for call in boxes])
@@ -845,6 +846,11 @@ def _kinds_at(text: str, kinds: list[tuple[int, str]], places: Iterable[int]) ->
     return out
 
 
+def _left_of(box: Env) -> str:
+    """What stays where the content of ``box`` was: a group may be the argument of a command."""
+    return "{}" if box.name == "{" and box.start < box.body_start else ""
+
+
 def _captionof(paper: Paper) -> None:
     r"""``\captionof{table}{..}``: the box around it becomes the float it stands for. One in a float of the other
     kind moves out of it."""
@@ -922,14 +928,14 @@ def _captionof(paper: Paper) -> None:
             stay = [place for kind, place, owner in bare if kind == name and owner is outer]  # the numbers go by the order
             if stay and stay[0] < box.start < stay[-1]:  # it stays between them; pandoc reads no caption in a box
                 around = [e for e in [*envs, box] if e.name in _CAPTIONED_BOXES.keys() - {"minipage"} | {"{"} and box.start <= e.start < box.end]
-                edits += [edit for e in around for edit in ((e.start, e.body_start, "\\par "), (e.body_end, e.end, "\\par "))]
+                edits += [edit for e in around for edit in ((e.start, e.body_start, _left_of(e) + "\\par "), (e.body_end, e.end, "\\par "))]
                 continue
             left = text[outer.body_start : box.start]
             for _, other, owner, _ in moving:
                 left = left.replace(text[other.start : other.end], "") if owner is outer else left
             first = re.search(r"\\(?:sub)?caption(?!setup)|\\includegraphics|\\subfloat|\\begin\s*\{subfigure", left) is None
             at = outer.start if (stay[0] > box.start if stay else first) else outer.end
-            edits += [(box.start, box.end, ""), (at, at, inside)]
+            edits += [(box.start, box.end, _left_of(box)), (at, at, inside)]
     paper.edit([*edits, *((c.start, c.end, "") for c in setups)])
 
 

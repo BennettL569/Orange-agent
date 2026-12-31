@@ -124,18 +124,23 @@ def expanded(text: str) -> tuple[str, list[int | None], list[str]]:
         ("\\newif\\ifa\\ifdefined\\a y\\else n\\fi\\ifx\\a\\undefined y\\else n\\fi\\newcommand{\\a}{}", "ny"),  # \\newif defines \\ifa, \\atrue, \\afalse
         ("\\newif\\ifa\\unless\\ifa y\\else n\\fi\\atrue\\unless\\ifa y\\else n\\fi\\unless\\ifx ab y\\fi\\unless\\ifdefined\\textbf y\\else n\\fi", "yn yn"),
         ("\\newif\\ifa\\setboolean{a}{true}\\ifa y\\else n\\fi\\setboolean{a}{false}\\ifa y\\else n\\fi", "yn"),
+        ("\\newif\\ifa\\booltrue{a}\\ifa y\\else n\\fi\\boolfalse{a}\\ifa y\\else n\\fi\\newcommand{\\v}{true}\\setbool{a}{\\v}\\ifa y\\else n\\fi", "yny"),
         # what an unknown command may have run is certain again after a definition, and in real groups nothing changes
         ("\\newif\\ifa\\atrue\\foo{\\afalse}\\atrue\\ifa y\\fi", "\\foo{}y"),
         ("\\newcommand{\\a}{x}\\foo{\\renewcommand{\\a}{y}}\\renewcommand{\\a}{z}\\a", "\\foo{}z"),
         ("\\newif\\ifa\\textbf{\\atrue x}\\section{\\atrue x}{\\atrue x}\\ifa y\\else n\\fi", "\\textbf{x}\\section{x}{x}n"),
+        ("\\newif\\ifa\\atrue\\newcommand{\\w}{word}\\foo{x}A long line with a \\w. {\\afalse}\\ifa y\\else n\\fi", "\\foo{x}A long line with a word. {}y"),
         ("\\renewcommand{\\empty}{v}\\newcommand{\\a}{}\\ifx\\a\\empty y\\else n\\fi", "n"),
         ("\\newcommand{\\a}{\\\\x}\\newcommand{\\b}{\\\\x }\\ifx\\a\\b y\\else n\\fi", "n"),
         # a space at the start of an argument is a token, and prints; not behind a command that takes an argument
         ("\\newcommand{\\o}[1]{\\ifx\\relax#1\\relax y\\else n\\fi}\\o{}\\o{ }\\o{x}\\o{\\textbf{x}}", "ynnn"),
         ("\\newcommand{\\a}[1]{\\LaTeX#1.}\\a{ x}\\newcommand{\\b}[1]{\\textbf#1.}\\b{ x}\\newcommand{\\c}{\\textbf}\\c x", "\\LaTeX{} x.\\textbf x.\\textbf x"),
+        ("\\newcommand{\\a}[1]{\\caption#1.}\\a{ {x}}\\newcommand{\\b}[1]{$\\left#1$}\\b{ (}", "\\caption {x}.$\\left ($"),
+        ("\\newcommand{\\i}[1][o]{(#1)}\\newcommand{\\a}[1]{#1\\i}\\a{x} [y]\\a{x} y\\newcommand{\\b}[1]{\\i#1}\\b{ [y]}", "x(y)x(o) y(y)"),
         # nor behind the end of a row or a rule
         ("\\newcommand{\\r}[2]{#1&#2\\tabularnewline}\\r{a}{b}\n\\midrule\n\\r{c}{d}\n", "a&b\\tabularnewline\n\\midrule\n c&d\\tabularnewline\n"),
         ("\\newcommand{\\r}{\\\\\\hline}a\\r\n\\multicolumn{2}{c}{b}", "a\\\\\\hline\\multicolumn{2}{c}{b}"),
+        ("\\newcommand{\\r}[1]{#1\\\\\\addlinespace}\\r{a}\n\\multicolumn{2}{c}{b}", "a\\\\\\addlinespace\n\\multicolumn{2}{c}{b}"),
         # an argument without braces is one token
         ("\\multicolumn{1}l{x}\\multicolumn2{c}x\\multicolumn2l\\textbf", "\\multicolumn{1}{l}{x}\\multicolumn{2}{c}{x}\\multicolumn{2}{l}{\\textbf}"),
         ("\\begin{tabular}{l*{3}c*2r>\\centering p{3cm}@\\quad>$c<$}x\\end{tabular}", "\\begin{tabular}{l*{3}{c}*{2}{r}>{\\centering} p{3cm}@{\\quad}>{$}c<{$}}x\\end{tabular}"),
@@ -179,6 +184,8 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
         ("\\ifx\\foo\\undefined y\\else n\\fi", "y", ["\\ifx\\foo"]),
         ("\\ifx\\foo\\bar y\\else n\\fi", "y\\else n\\fi", ["\\ifx"]),
         ("\\ifx\\\\\\tabularnewline y\\else n\\fi", "y\\else n\\fi", ["\\ifx"]),  # the same in a table only
+        ("\\ifx^\\sp y\\else n\\fi", "y\\else n\\fi", ["\\ifx"]),
+        ("\\newif\\ifa\\setboolean{a}{\\blind}\\ifa y\\else n\\fi", "\\setboolean{a}{\\blind}\\ifa y\\else n\\fi", ["\\ifa"]),
         ("\\unless\\ifblind y\\else n\\fi", "\\ifblind y\\else n\\fi", ["\\ifblind"]),
         ("\\newif\\ifa\\atrue\\ifa y\\else n", "y\\else n", ["\\ifa"]),
         # whether an unknown command runs what is in its arguments nobody can tell

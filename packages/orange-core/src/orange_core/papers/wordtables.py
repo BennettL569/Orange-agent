@@ -61,6 +61,7 @@ _SPANS = {"multicolumn": "amm", "multirow": "oaoaom"}
 #: what this module looks at
 TABLE_COMMANDS = frozenset().union(_STACKED, _SPLIT_HEADS, _LAYOUT, _RULES, _COLOURS, _PARTS, _SPANS, {"tabularnewline"})
 
+_FORMULA_TEXTS = ("text", "textrm", "textbf", "textit", "textsf", "texttt", "textnormal", "mbox")  # what is in them is no formula
 # after these ``\\`` ends a line of the cell, and after ``\arraybackslash`` the row again; \RaggedRight and its kin leave it as it is in a table
 _ALIGNED = "centering|raggedright|raggedleft|justifying|center|flushleft|flushright"
 _ROW_END_MEANS = re.compile(rf"\\(?:({_ALIGNED})|arraybackslash)(?![A-Za-z])")
@@ -225,7 +226,7 @@ def formula_cells(text: str) -> list[tuple[int, int]]:
                 else:
                     count, formula = "1", column < len(opened) and opened[column]
                 column += int(count) if count.isdecimal() else 1
-                if formula and "$" not in body[start:end] and "\\caption" not in body[start:end]:
+                if formula and not _own_dollars(body[start:end]) and "\\caption" not in body[start:end]:
                     out.append((found[1] + start, found[1] + end))
     return out
 
@@ -585,7 +586,7 @@ class _Table:
         before = after = ""
         if own and content.strip():
             before, after = self.column_texts(offset, own[0].before, _joined(own[0].after, own[0].gap))
-            if _opens_math(before) and "$" in content:
+            if _opens_math(before) and _own_dollars(content):
                 before = after = ""
         return before, after, next((c.kind for c in own if c.kind in ("l", "c", "r")), "l")
 
@@ -608,7 +609,7 @@ class _Table:
                 return "", ""
             column = columns[cell.column]
             before, after = column.before, column.after
-            if _opens_math(before) and "$" in self.text[cell.start : cell.end]:
+            if _opens_math(before) and _own_dollars(self.text[cell.start : cell.end]):
                 before = after = ""  # the cell brings its own dollars
             return before, after if cell.column in merged else _joined(after, column.gap)
 
@@ -767,3 +768,11 @@ def _can_merge(row: list[_Cell], n: int) -> bool:
 
 def _opens_math(text: str) -> bool:
     return len(re.findall(r"(?<!\\)(?:\\\\)*\$", text)) % 2 == 1
+
+
+def _own_dollars(cell: str) -> bool:
+    r"""Whether a cell of a column of formulas brings its own: not ``\$``, and not those of a text in the formula."""
+    if "$" not in cell:
+        return False
+    texts = [call.args[0] for call in calls(cell, dict.fromkeys(_FORMULA_TEXTS, "m"))]
+    return any(not any(a.start < found.start() < a.end for a in texts) for found in re.finditer(r"(?<!\\)(?:\\\\)*\$", cell))

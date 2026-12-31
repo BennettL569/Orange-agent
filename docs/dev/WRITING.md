@@ -1132,7 +1132,7 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   definition holds to the end of its group, environment or cell. The space of `\xspace` is a private character too, until the
   formulas are known: in one it is nothing. `\newif` switches, `\iftrue`, `\iffalse`,
   `\ifdefined` and `\ifx` are decided where they stand or, inside a macro, where it is
-  used, turned round behind `\unless`; the branch that does not print goes. `\setboolean{anon}{true}` sets the switch `\ifanon`. Which other `\if…` words are
+  used, turned round behind `\unless`; the branch that does not print goes. `\setboolean{anon}{true}`, `\setbool` and `\booltrue{anon}` set the switch `\ifanon`; a value only the template knows makes it unknown. Which other `\if…` words are
   conditions, those of the template, the text tells (`_conditions`): one is, when an `\else` or a `\fi` would be left over without it; `\ifdefempty` and the like, which take
   their texts as arguments, a word that is only named (`\ifdefined\iffinal`) and a macro of the paper with such a name are none. `\ifdefined` is certain for what the paper defines (undefined before a `\newcommand` that stands in no condition and in no braces), for LaTeX's own
   commands (`_LATEX`) and Orange's. Any other name belongs to the template or a package, which Orange does not read: one Orange knows counts as defined, another
@@ -1148,7 +1148,7 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   with arguments of another kind (`s m`, `o m`) and `\ifthenelse{…}{…}{…}` with their words (`command_skipped`). `\def`, `\let` and names with `@` do not occur: the sanitizer refuses them. A macro that is the
   argument of an accent, a font or a fraction without braces (`\hat\vx`, `\frac\cD2`, `\textbf\ours`) gets
   them (`_TAKES`); so do the single tokens after `\multicolumn` and in the specification of a table (`l*{3}c`, `>\centering p{3cm}`), which pandoc cannot read. A space behind a control
-  word that a macro leaves there prints, so `{}` goes between them (`_STOP`), but not behind the end of a row or a rule. An entry about a place in a long argument (`\revise{…}`) has the line of that place. A `{`
+  word that a macro leaves there prints, so `{}` goes between them (`_STOP`), but not behind the end of a row or a rule, and at the start of an argument (`\caption#1`) only before a word: a brace or a bracket may belong to the command. An entry about a place in a long argument (`\revise{…}`) has the line of that place. A `{`
   still open at the end of the paper is closed there, as LaTeX does; it and an environment without its end are
   reported as `group_not_closed` with their place.
 * **Units.** pandoc knows only some units of siunitx, so the unit of `\SI`, `\qty`, `\si`, `\unit` and the range
@@ -1192,7 +1192,7 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   plain rule or space goes, with one entry per table. After `\centering`, `\raggedright`, `\raggedleft`, `\justifying`, or `\center` and its kin used as commands, in a cell or in the `>{…}` of its column, `\\` ends a line and no row, until the cell or
   the group ends or `\arraybackslash` comes; so does each `\\` in braces or in `\begin{small}` and its kin. `line_ends` settles that in one pass per table, before `_layout` takes these commands away. `\RaggedRight`, `\Centering` and `\RaggedLeft` of ragged2e leave the
   `\\` of a table alone. In a last cell without
-  `\arraybackslash` LaTeX stops at the next `&` or rule; there the `\\` before it ends the row, as it was meant. Printed text of the column specification
+  `\arraybackslash` LaTeX stops at the next `&` or rule; there the `\\` before it ends the row, as it was meant. A cell of a column `>{$}c<{$}` that brings its own dollars gets none; those in a `\text{…}` and `\$` do not count. Printed text of the column specification
   goes into the cells, but not into an empty one, where LaTeX prints it (`>{(}l<{)}` gives `()`); `@{text}` joins its two columns (`r@{.}l` prints `3.14`) unless a cell spans the seam,
   and an unknown command there is reported once. Rules other than the `booktabs` ones and `\hline` go; colours
   go with one `command_skipped` per table.
@@ -1204,7 +1204,7 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   first of two captions (before those of the second, when the captions stand above); a `center` or a group around both is closed there and opened again (`_cut`). `\captionof` turns its box into a float, with all its captions of that kind. In
   a float of the other kind its box is the smallest one (`minipage`, `center`, `{…}`) that holds what the caption stands for, with the `minipage` around it if nothing of the float is there; it moves before or behind that float,
   so that the numbers keep their order, and stays between two captions of its kind that have no box. A box with a caption in another such box
-  goes with that one. A sub-figure in the box, before the caption that sets the kind, is one of the float around, as in LaTeX, and
+  goes with that one. A group that is the argument of a command leaves `{}` there, and a `\textcolor` around a caption goes before. A sub-figure in the box, before the caption that sets the kind, is one of the float around, as in LaTeX, and
   only what follows it moves. A `\caption` after `\captionof{table}` or `\captionsetup{type=table}` is one too, until the group or the environment ends. A `\captionsetup` that hides or renames the label
   (`labelformat=empty`, `name=`) is not followed and reported as `command_skipped`. `\subcaptionbox` takes its short title and its star;
   a `\subfloat` without `[…]` counts and has no letter, unless one with a title follows. Labels move into the caption: beside it they would halve the picture. A float without

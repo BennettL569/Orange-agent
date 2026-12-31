@@ -1893,6 +1893,10 @@ SHOWN = {
         "\\begin{tabular}{l>$c<$}a & x^2\\\\\\multicolumn{1}l{b} & y\\\\\\end{tabular}",
         ["a | b/c | 92", "a | b | c", "d | e", "a | x2", "b | y"],
     ),
+    "a text with a formula in a column of formulas": (
+        "\\begin{tabular}{>{$}c<{$}l}\\multirow{2}{*}{$\\alpha$}\\text{ ($n=5$)} & 1\\\\ & 2\\\\\\beta+\\text{\\$5} & 3\\\\\\multicolumn{1}{>{$}c<{$}}{\\gamma\\text{ for $n$}} & 4\\\\\\end{tabular}",
+        ["\u03b1 (n=5) | 1", " | 2", "\u03b2+$5 | 3", "\u03b3 for n | 4"],
+    ),
     "a macro that ends the row before a rule": (
         "\\newcommand{\\row}[2]{#1 & #2\\tabularnewline}\\newcommand{\\tl}{\\tabularnewline}\\begin{tabular}{ll}\n\\row{a}{0.81}\n\\midrule\n\\row{0.25}{0.92}\n\\row{b}{0.9}\n"
         "\\multicolumn{2}{l}{Two}\\tl\n\n\\multicolumn{2}{l}{Three}\\tl\n\\bottomrule\n\\end{tabular}",
@@ -2047,6 +2051,11 @@ def test_what_goes_missing_is_named(tmp_path: Path, body: str, token: str) -> No
             "\\begin{tabular}{ll}\\multirow{2}{*}{A}&1\\\\ \\noalign{\\hbox to 3cm{x}}&2\\\\ \\noalign{\\hbox to 3cm{x}}B&3\\end{tabular}",
             ["A | 1", " | 2", "B | 3"],
             [("command_skipped", None, "\\noalign{\\hbox to 3cm{x}}")],
+        ),
+        (  # a table that leaves the float of the other kind out of the argument of a command
+            "\\begin{figure}" + IMG + "\\caption{A}\\textcolor{blue}{\\begin{tabular}{l}x\\end{tabular}\\captionof{table}{B}}\\foo{blue}{\\begin{tabular}{l}y\\end{tabular}\\captionof{table}{C}}\\end{figure}",
+            ["Figure 1: A", "Table 1: B", "x", "Table 2: C", "y"],
+            [("colour_lost", None, "\\textcolor"), ("command_skipped", None, "\\foo{blue}{}")],
         ),
         (
             "\\begin{table}\\captionsetup{labelformat=empty}\\caption{A}\\begin{tabular}{l}x\\end{tabular}\\end{table}\\begin{align}b&=c\\tag{\\textbf{A1}}\\label{t}\\end{align}\\eqref{t}",

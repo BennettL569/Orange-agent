@@ -58,7 +58,7 @@ _TAKES = dict.fromkeys(
 _COLUMN_TAKES = dict.fromkeys("><@!pmb", 1) | dict.fromkeys("*wW", 2)
 # no space prints behind these: what follows starts a row or a line
 _NO_SPACE = frozenset(
-    "tabularnewline hline toprule midrule bottomrule endhead endfirsthead endfoot endlastfoot par newline item noindent centering raggedright "
+    "tabularnewline hline hdashline toprule midrule bottomrule addlinespace endhead endfirsthead endfoot endlastfoot par newline item noindent centering raggedright "
     "raggedleft arraybackslash".split()
 )
 _TABLES = frozenset({"tabular", "tabular*", "tabularx", "longtable", "longtable*", "array"})
@@ -71,9 +71,10 @@ _WORD = re.compile(r"\\([A-Za-z]+)")
 _OWN_IF = re.compile(r"\\(?:" + "|".join(DEFINERS) + r")\s*\*?\s*\{?\s*\\(if[A-Za-z]+)")  # a macro with the name of a condition
 _NEW_IF = re.compile(r"\\newif\s*\{?\s*\\(if[A-Za-z]+)")
 _NAMED = {"newif": 1, "ifdefined": 1, "ifx": 2}  # so many tokens behind it are only named, not run
+_CHARACTERS = ("\\bgroup", "\\egroup", "\\sp", "\\sb", "\\tabularnewline")  # words that mean a character or \\
 _ONE_NAMED = re.compile(r"\s*\{?\s*(?:\\(?:[A-Za-z]+|.)|#\d|[^\\])?", re.S)
 _WORDS = re.compile(r"(?:\s*\\[A-Za-z]+)*")
-_SET_SWITCH = re.compile(r"\s*\{\s*([A-Za-z]+)\s*\}\s*\{\s*(true|false)\s*\}")
+_SETTERS = {"setboolean": "", "setbool": "", "booltrue": "true", "boolfalse": "false"}  # what they set a switch to; "": their second argument
 _AFTER_WORD = re.compile(r"[ \t]*(?:\n(?![ \t]*\n)[ \t]*)?")  # what TeX skips after a control word
 _MAX_NESTING = 60
 _MAX_INSERTED = 1_000_000
@@ -163,10 +164,11 @@ def _words(d: Definition) -> set[str]:
 
 
 def _joined(pieces: list[str], spaces: str = "") -> str:
-    """``spaces``: what stands between a control word and a piece that starts with a space, which prints."""
+    """``spaces``: what stands between a control word and a word behind a space, which prints. Anything else may be its argument."""
     out = ""
     for piece in pieces:
-        out += " " + piece if grows(out, piece) else spaces + piece if spaces and piece[:1].isspace() and grows(out, "a") else piece
+        prints = piece[:1].isspace() and (piece.isspace() or piece.lstrip()[0].isalnum())
+        out += " " + piece if grows(out, piece) else spaces + piece if spaces and prints and grows(out, "a") else piece
     return out
 
 
@@ -469,8 +471,12 @@ class _Expansion:
             return self.condition(self.drop(start, word.start(1) - 1), word.end(), word[1], unless=True)
         if name == "newif" or name in self.switches or name in ("else", "fi") or self.switch(name) is not None:
             return self.condition(start, end, name)
-        if name in ("setboolean", "setbool") and (given := _SET_SWITCH.match(self.text, end)) is not None and self.switch(given[1] + given[2]) is not None:
-            return self.put(start, given.end(), "\\" + given[1] + given[2])
+        if name in _SETTERS and (given := _taken(self.text, end, 1 if _SETTERS[name] else 2)) is not None:
+            switch, value = given[0][0].strip(), _SETTERS[name] or self.plain(given[0][1]).strip()
+            if self.switch(switch + value) is not None:
+                return self.put(start, given[1], "\\" + switch + value)
+            if ("switch", "if" + switch) in self.known:
+                self.set("switch", "if" + switch, (None,))
         if name in ("begin", "end"):
             return self.environment(start, end, name)
         if name == "multicolumn":
@@ -530,6 +536,7 @@ class _Expansion:
             i = read_arguments(self.text, i, "*o")[1]  # type: ignore[index]
         if d.args and d.default is not None:
             at = skip_space(self.text, i)
+            at = skip_space(self.text, at + 1) if self.text.startswith(_STOP, at) else at
             given = None if self.text.count("\n", i, at) > 1 else read_group(self.text, at, "[")
             out.append(d.default if given is None else given[0])
             i = i if given is None else given[1]
@@ -539,7 +546,7 @@ class _Expansion:
     def is_argument(self, start: int) -> bool:
         """Whether the brace at ``start`` opens an argument of a command that is not known here."""
         last = len(self.text) - self.argument
-        if self.argument >= 0 and last <= start and not self.text[last:start].strip():
+        if self.argument >= 0 and 0 <= last <= start and not self.text[last:start].strip():
             return True
         before = (self.tail + self.text[self.at : start])[-200:].rstrip()
         while before.endswith("]"):
@@ -715,8 +722,8 @@ class _Expansion:
             other = one[0] if two[0] == "\\undefined" else two[0]
             known = self.is_defined(other, end, name) if _WORD.match(other) else True
             return None if known is None else not known, two[1]
-        if any(x[0] != "\\" or x == "\\\\" for x in (one[0], two[0])) and {one[0], two[0]}.isdisjoint(("\\bgroup", "\\egroup", "\\tabularnewline")):
-            return False, two[1]  # a character and \\ are like nothing else
+        if any(x[0] != "\\" or x == "\\\\" for x in (one[0], two[0])) and {one[0], two[0]}.isdisjoint(_CHARACTERS):
+            return False, two[1]  # any other character and \\ are like nothing else
         meanings = self.meaning(one[0]), self.meaning(two[0])
         return None if None in meanings else meanings[0] == meanings[1], two[1]
 
