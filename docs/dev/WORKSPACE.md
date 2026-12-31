@@ -102,44 +102,38 @@ regenerate one with newer code.
 The cache (state.db, chat sessions, search index, HTTP and LLM caches, locks, staging, backups) is
 `<workspace>/.orange-cache/` by default. `orange cache move` moves it to `~/.orange/workspaces/<id>/`.
 That folder holds the cache files plus the marker `orange-cache.json` (`workspace_id`, `workspace_root`,
-`folder_key`, `moved_at`, and `taken_from`: the other folders that used it before, each with path and key).
+`moved_at`, and `taken_from` when it was another folder's before).
 
-`resolve_cache_dir` (used by every `Workspace`, `WorkspacePaths(cache_root=…)`) picks the home cache when its
-marker names this folder, or when the folder it names no longer holds a workspace with this id (the drive was
-mounted under another name). The marker is then updated, except by
-code that only looks (`cache_location`, a read-only `Workspace`). A copy of the workspace with the same id in
-another folder uses its own `.orange-cache/`, so two folders never share a `state.db`. A folder that is not
-there may be moved, deleted, or be the original on a drive that is not connected. `folder_key` (inode and creation
-time; inode and device where there is no creation time) tells the first case: it stays when a folder is moved on its
-drive, and a copy gets another one. Without a match (a copy, a move to another drive, a marker written by an older
-Orange, another folder in the same place) the folder before is kept in `taken_from`. Hence:
+**Which cache.** `resolve_cache_dir` (used by every `Workspace`, `WorkspacePaths(cache_root=…)`) picks the home cache
+when its marker names this folder, or when the folder it names no longer holds a workspace with this id (the drive was
+mounted under another name, the project was moved). The marker is then updated and keeps the folder before in
+`taken_from`, except by code that only looks (`cache_location`, a read-only `Workspace`). Any other folder with the same
+id, a copy, uses its own `.orange-cache/`, so two folders never share a `state.db`. There are two exceptions, because
+a folder that is not there may be the original on a drive that is not connected: the folder in `taken_from` takes the
+cache back when the folder that took it is not on the list (any more), and the folder on the list that has a
+`.orange-cache/` of its own keeps it.
 
-* a folder in `taken_from` takes the cache back when the folder that took it is not on the list (any more). So does
-  a folder that is not known to have used the cache, when one that did is missing: it may be that one, moved to
-  another drive. The price: a new copy of such a project, opened while the project is off the list, gets its chats, too;
-* a folder that is not known to have used the cache keeps its own `.orange-cache/` when its chats are in there.
-  Without this, a kept copy would change to the chats of the original once that is deleted;
-* a `.orange-cache/` that another computer made in the same folder, or that is in a backup from before
-  `orange cache move`, is no reason to stay away from the home cache.
+**Known limits.** The rule knows folders by their path. A copy that is opened while the original is away, or before
+the original is opened at its new place, gets the original's cache; a backup in the place of the project goes on with
+the project's cache; a kept copy that is not on the list changes to the cache of an original that is gone. More rules
+(folder keys, notes about users) were tried and dropped: each one brought new rare cases. Two things replace them:
 
-A note tells the last two apart. It is `orange-cache.json` in the `.orange-cache/`, written when a project is opened
-that uses it: `used_by` has the `folder_key` of the last folder for each Orange home (a random id in
-`~/.orange/workspaces/.home-id`). The folder itself, or one that never used the home cache: a kept copy. A folder that
-used the home cache: a backup of it. No entry for this home: another computer. When there is no note, or `older_use`
-says that the cache was in use before it got one, nobody can tell, and the list decides: it still names the folder in
-the marker (a moved project), or another one (a kept copy that was opened later). A folder that was put in the place
-of one that used the home cache goes on with it, unless the note says that it has chats of its own: a backup that was
-only looked at has none.
+* **No command deletes chats.** `cache move` is refused while `~/.orange/workspaces/<id>/` has the cache of another
+  folder, present or not (`cache.in_use`). `--back` sets a `.orange-cache/` that is in the folder (another computer uses
+  it, or it is from a backup) aside in `stale/`. A folder is removed only when all of it was copied, and not when
+  its chats changed meanwhile.
+* **Orange says where other chats are.** `other_chats` looks at the home cache, the folder's own `.orange-cache/`,
+  their `stale/`, what a stopped move left (`.*.moving-*`), and the caches of folders that took one out of Orange home
+  with `--back` or a new id (noted in `~/.orange/workspaces/.<id>.taken.json`). It returns the places with chat
+  messages that the cache in use does not have. `orange cache show`, `orange cache move`, `orange doctor` and
+  `orange workspace new-id` print them, with the project folder to open, or else how to copy `sessions/` by hand;
+  `GET …/cache` has them as `other_chats`. It cannot find chats in a project folder that was renamed or moved after it
+  took the cache along (that project shows them), nor the cache of another computer in that one's Orange home.
 
 `move_cache` must run with the workspace closed in this process. It holds the event-log lock, copies next
 to the target, renames into place, switches the marker, and deletes the old folder last. A failure
 leaves the old cache in use (`cache.move_failed`). Moving to the place the cache already is →
-`cache.already_there`. `~/.orange/workspaces/<id>/` has room for one cache: while its marker names another folder,
-present or not, a copy with its own cache is refused (`cache.in_use`). When other folders used the cache too
-(`taken_from`), `--back` leaves it in Orange home for them (`kept_for`). The note then has the state of that cache
-(`copy_of`: a hash of names, sizes and times). While that is still its state, the folder has all of it, and
-`cache move` may replace it. `--back` puts the `.orange-cache/` that is in the folder, which can be that of another
-computer, into `stale/` of the new one.
+`cache.already_there`.
 
 ## 4. Storage warnings (`workspace.py`)
 
@@ -353,19 +347,16 @@ without this command (or `orange import`), and none is made up: an `orange.toml`
 (`config.invalid`).
 
 The folder that gets the new id can be the original, too (its drive was away, or the copy is to be kept), and its
-chats may be in `~/.orange/workspaces/<old id>/`. `cache_under_new_id` decides by the marker. The rule: chats that
-cannot be assigned for certain go to both projects, and the command says who keeps the originals.
+chats may be in `~/.orange/workspaces/<old id>/`. `cache_under_new_id` decides by the marker:
 
 | the cache of the old id | under the new id |
 |---|---|
 | names this folder, and no other one used it | the cache is renamed; nothing stays under the old id |
-| was used by this folder and another one (`workspace_root` and `taken_from`) | a new cache with a copy of `sessions/`; the old one stays for the other folder (`chats_copied_from`), and its marker forgets this one |
-| was used by the folder that was in this place before (the marker has the path, but another key) | the same: that folder may have been moved aside |
-| was used by other folders, one of them is not there, and this one has no chats of its own (no `.orange-cache/`, or that of a backup or another computer) | the same: this may be that folder, moved to another drive |
-| was used by other folders that are all there, and this one has no chats of its own | nothing; the chats are theirs (`chats_left_with`) |
-| was used by others, and nobody can tell who made this folder's `.orange-cache/` (an older Orange) | nothing; it keeps that one, and the command says where the others are (`chats_left_with`) |
-| anything else | nothing: the chats are in this folder's `.orange-cache/` |
+| was used by this folder and another one (`workspace_root` and `taken_from`) | a new cache with a copy of `sessions/`; the other folder keeps the old one (`chats_copied_from`) |
+| names a folder that is not there; this one has no `.orange-cache/` | the same: this may be the project after a move |
+| anything else | nothing: this folder keeps its `.orange-cache/`, or starts without chats |
 
+Chats that did not come along are in the result (`other_chats`, section 3), and the command says where they are.
 The workspace is opened with a temporary `cache_root` meanwhile, so that opening it neither creates a cache nor
 takes one over before the locks are held. When a step before `orange.toml` fails, the cache is put back and
 `workspace.new_id_failed` says that the folder keeps its id. When the process is killed there, the command
@@ -382,8 +373,8 @@ outside a project each of these rows names its project.
 | Method & path | Purpose |
 |---|---|
 | DELETE `/workspaces/{ws}` (`?path=&cancel_jobs=`) | `{id, name, path, missing, home_cache, cancelled_jobs}`; removes only the registry entry (no files touched; when missing, abandons live/orphaned jobs when `cancel_jobs=true` and returns their IDs); 404 `workspace.not_found`, 409 `workspace.path_changed` / `workspace.chat_active` / `workspace.remove_jobs_active` / `workspace.remove_would_cancel_jobs` / `workspace.kb_busy`, 503 `workspace.busy` |
-| GET `/workspaces/{ws}/cache` | `{location: workspace|home, path, size_bytes, storage_warnings}` |
-| POST `/workspaces/{ws}/cache/move` | `{to: home|workspace}` → `{workspace_id, from, to, location, files, bytes, kept_for, cache}`; 409 `workspace.jobs_active` / `workspace.chat_active` / `workspace.kb_busy` / `cache.already_there` / `cache.in_use`, 503 `workspace.busy` |
+| GET `/workspaces/{ws}/cache` | `{location: workspace|home, path, other_chats: [{path, used_by, opens}], size_bytes, storage_warnings}` |
+| POST `/workspaces/{ws}/cache/move` | `{to: home|workspace}` → `{workspace_id, from, to, location, files, bytes, cache: {location, path, other_chats}}`; 409 `workspace.jobs_active` / `workspace.chat_active` / `workspace.kb_busy` / `cache.already_there` / `cache.in_use`, 503 `workspace.busy` |
 | GET `/workspaces/{ws}/history?limit=&skip=` | `{status: ok|no_repo|unavailable, items, has_more, hide_git, auto_commit, last_rollback}` |
 | GET `/workspaces/{ws}/history/{version}` | rollback preview: `changed_files` (max 500), `changed_total`, `jobs_active`, `blockers`, `can_rollback`; changes nothing |
 | POST `/workspaces/{ws}/history/{version}/rollback` | `{confirm: true}` (required) → `{to_commit, before_commit, after_commit, jobs_marked, changed_total, last_seq, …}`; 409 `workspace.jobs_active` / `workspace.chat_active` / `workspace.kb_busy`, 503 `workspace.busy` |
