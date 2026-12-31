@@ -159,6 +159,7 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
         # a test of a package: LaTeX decides, and one branch counts
         ("\\ifnumcomp{1}{>}{0}{b}{c}\\ifnumodd1{b}{c}\\iflanguage{ngerman}{b}{c}", "\\ifnumcomp\\/b\\else\\/c\\fi\\/\\ifnumodd\\/b\\else\\/c\\fi\\/\\iflanguage\\/b\\else\\/c\\fi\\/", ["\\ifnumcomp", "\\ifnumodd", "\\iflanguage"]),
         ("\\ifunknown{a}{b}{c}\\ifbool{unknown}{b}{c}", "\\ifunknown\\/b\\else\\/c\\fi\\/\\ifbool\\/b\\else\\/c\\fi\\/", ["\\ifunknown", "\\ifbool"]),
+        ("\\IfStrEq*{a}{a}{b}{c}\\IfSubStr[2]{aba}{a}{b}{c}", "\\IfStrEq\\/b\\else\\/c\\fi\\/\\IfSubStr\\/b\\else\\/c\\fi\\/", ["\\IfStrEq", "\\IfSubStr"]),
         # \\equal and \\IfStrEq do not look into a robust command
         ("\\DeclareRobustCommand{\\m}{a}\\ifthenelse{\\equal{\\m}{a}}{b}{c}\\IfStrEq{\\m}{a}{b}{c}", "\\ifthenelse\\/b\\else\\/c\\fi\\/\\IfStrEq\\/b\\else\\/c\\fi\\/", ["\\ifthenelse", "\\IfStrEq"]),
         # a switch of a class, too
@@ -195,8 +196,9 @@ def test_what_cannot_be_expanded_is_reported_and_stays_visible(text: str, result
         # said twice, in a hook or a condition: nobody knows which holds in the sections
         ("\\newif\\ifanon\\AtBeginDocument{\\anontrue}", "\\ifbool{anon}{a}{b}", "\\ifbool\\/a\\else\\/b\\fi\\/", ["\\ifbool"]),
         ("\\newtoggle{anon}\\ifpdf\\toggletrue{anon}\\fi", "\\iftoggle{anon}{a}{b}", "\\iftoggle\\/a\\else\\/b\\fi\\/", ["\\iftoggle"]),
+        ("\\ifnum1=2\\newcommand{\\own}{x}\\fi", "\\ifdefined\\own a\\else b\\fi", "b", ["\\ifdefined\\own"]),
     ],
-    ids=["boolean", "newif", "toggle and macro", "hook", "condition"],
+    ids=["boolean", "newif", "toggle and macro", "hook", "condition", "macro in a condition"],
 )
 def test_switches_of_the_main_file_hold_in_the_sections(main: str, text: str, result: str, tokens: list[str]) -> None:
     found, _, reported = expanded(text, main)

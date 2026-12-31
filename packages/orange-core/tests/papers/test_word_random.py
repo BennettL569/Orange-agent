@@ -39,7 +39,7 @@ HEAD = (
     "\\newcommand{\\pair}[2]{#1 & #2}\\newcolumntype{R}{>{\\small}r}\\newcommand{\\see}[1]{\\ref{#1}}\\newcommand{\\two}[2]{\\begin{tabular}{@{}c@{}}#1\\\\#2\\end{tabular}}\n"
     "\\newcommand{\\add}[1]{\\color{red}{#1}}\\newcommand{\\vx}{\\mathbf{x}}\\newcommand{\\dm}{\\ensuremath{d_{0}}\\xspace}\\newcommand{\\nr}{\\#1}\\newcommand{\\rate}{\\giga\\byte\\per\\second}\n\n"
 )
-LOSSES = {"text_missing", "command_skipped", "macro_not_expanded", "math_as_tex", "figure_missing", "reference_unresolved", "unit_unknown", "group_not_closed"}
+LOSSES = {"text_missing", "command_skipped", "macro_not_expanded", "math_as_tex", "figure_missing", "reference_unresolved", "unit_unknown", "group_not_closed", "condition_undecided"}
 
 
 class Writer:

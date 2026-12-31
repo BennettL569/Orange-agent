@@ -1848,15 +1848,18 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   没有这些字体的电脑会用别的字体代替。模板正文里的图片不会带进导出结果；页眉页脚里的图片（如徽标）会保留。
 - **图。** PNG 和 JPEG 直接使用。PDF 图需要 `pdftocairo` 或 `pdftoppm`（Poppler）或 Ghostscript；macOS 上的
   `sips` 是最后的办法，分辨率较低。这些都没有时，Word 文件里会显示一行醒目的占位文字。
-- **自定义宏。** 论文里自己定义的宏和环境按 LaTeX 的方式展开：定义只在所在的组或单元格内有效，`\newif` 开关按出现的
-  位置判断。Orange 无法展开的内容都会列在报告里：调用自身的宏显示宏名；对数字的条件判断（`\ifnum`）会把两个分支的文字都
-  显示出来；用了 `\ifthenelse` 的宏，以及 `\NewDocumentCommand` 中带星号参数或以可选参数开头（`o m`）的宏，**连同其中的
-  文字都不会出现在 Word 里**：请把这些地方直接写出来，或对照 PDF 检查。
+- **自定义宏。** 论文里自己定义的宏和环境按 LaTeX 的方式展开：定义只在所在的组或单元格内有效。Orange 无法展开的内容都会列在报告里：
+  调用自身的宏显示宏名；`\NewDocumentCommand` 中带星号参数或以可选参数开头（`o m`）的宏，**连同其中的文字都不会出现在
+  Word 里**：请把这些地方直接写出来，或对照 PDF 检查。
+- **条件判断。** Orange 能判断开关（`\newif`、`\newboolean`、`\newbool`、`\newtoggle`，包括模板主文件里设置的）和对文字的判断
+  （`\ifthenelse{\equal{…}{…}}`、`\ifblank`、`\ifdef` 等），无法判断对数字的条件（`\ifnum`、`\ifthenelse{\value{…}>1}`）和投稿模板的
+  文档类自带的开关。无法判断时，**Word 会把两个分支的文字都显示出来，包括 PDF 里隐藏的那一个**；在两个分支里都定义的宏以后一个定义为准。每处都列在报告里
+  （`condition_undecided`）：提交匿名版本前，请逐处检查。
 - **编号和引用。** 图、表、公式、定理、章节、列表项、子图、算法和代码清单的编号与 LaTeX 一致，包括 `\setcounter`、
   `\renewcommand{\thetable}{S\arabic{table}}`、`\numberwithin`、`subequations`、`\tag` 和附录。在组或环境里写的
   `\renewcommand{\thetable}` 只在其中有效。自己定义的计数器（`\newcounter`）、章（`\chapter`）和 `secnumdepth` 同样有效。无论 `\label` 写在哪里，引用都显示 LaTeX 给它的编号，并链接到
-  目标。如果 `\label` 在 Orange 不认识的环境里（投稿模板的文档类定义的环境、用 `\declaretheorem` 定义的定理、`IEEEeqnarray` 等），或者紧跟在只由投稿模板的文档类定义的命令后面，引用显示 `??` 并列在报告里；
-  这些环境和命令的编号在 Word 里不计数，请同时核对其后的编号。Orange 无法判断的条件（如 `\ifnum`）在 Word 里两个分支都显示，并列在报告里。对页码或算法行的引用也显示 `??`，对脚注的引用显示 Word 给该脚注的编号；公式里的引用没有链接。只由投稿模板的文档类定义的定理、引理、定义等环境使用 Orange 给出的标题和编号，并在报告里
+  目标。如果 `\label` 在 Orange 不认识的环境里（投稿模板的文档类定义的环境、用 `\declaretheorem` 定义的定理、`IEEEeqnarray` 等），或者在 Orange 不认识、可能会计数的命令后面，引用显示 `??` 并列在报告里；
+  这些环境和命令的编号在 Word 里不计数，请同时核对其后的编号。这类命令放在图表题注之后一般不影响图表的编号。对页码或算法行的引用也显示 `??`，对脚注的引用显示 Word 给该脚注的编号；公式里的引用没有链接。只由投稿模板的文档类定义的定理、引理、定义等环境使用 Orange 给出的标题和编号，并在报告里
   提示：请与 PDF 对照。`\cref` 使用 Orange 自己的名称（“图 1”），不使用 `\crefname` 设置的名称；
   改过的“图”“表”题注名称也不会使用，并在报告里提示。
 - **列表。** 常见编号（1.、(a)、i)，包括 `start` 和 `resume`）由 Word 计数。你自己的标签（RQ1、“Step 1:”、一、）
@@ -1876,7 +1879,7 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   算法、pandoc 跳过的命令、显示为 `??` 的引用、在 Word 文件里找不到的文字。报告同时保存在 `export/word-report.json`。
 - **限制。** 图、表、公式、定理的编号是 Orange 写入的普通文本，不是 Word 域：可能与期刊 LaTeX 文档类的编号不同，
   编辑后也不会自动更新。不支持页码引用和目录，不提供期刊 Word 模板；算法和 `tikzpicture` 图以源码显示；行内的
-  小图（`\tikz …`，例如带圈数字）、用了 `\ifthenelse` 的宏，以及 `\NewDocumentCommand` 中带星号参数或以可选参数开头的宏
+  小图（`\tikz …`，例如带圈数字）以及 `\NewDocumentCommand` 中带星号参数或以可选参数开头的宏
   不会显示，每处都列在报告里。导出结果用
   LibreOffice 检查过，没有用 Microsoft Word 或 WPS 测试；对齐公式在 LibreOffice 里可能显示出 `&`。投稿前请自己检查一遍。
 

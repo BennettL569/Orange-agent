@@ -1532,7 +1532,7 @@ def test_plain_output_for_options_boxes_intertext_and_glue(tmp_path: Path, body:
     assert not warned(warnings, "text_missing")
 
 
-ALL_LOST = (*LOST, "nested_table_as_text", "figure_option_ignored", "pandoc_message", "unit_unknown", "group_not_closed")
+ALL_LOST = (*LOST, "nested_table_as_text", "figure_option_ignored", "pandoc_message", "unit_unknown", "group_not_closed", "condition_undecided")
 PARTS = (
     "\\begin{subtable}{.5\\linewidth}\\caption{One}\\label{a}\\begin{tabular}{l}x\\end{tabular}\\end{subtable}\\hfill"
     "\\begin{subtable}{.5\\linewidth}\\caption{Two}\\label{b}\\begin{tabular}{l}y\\end{tabular}\\end{subtable}"
@@ -2016,25 +2016,25 @@ def test_an_environment_without_its_end_ends_with_what_is_around_it(tmp_path: Pa
         (
             "\\newtheorem{inn}{Theorem}\\newenvironment{thmx}[1][]{\\ifnum\\value{page}>1 \\begin{inn}\\else\\begin{inn}[#1]\\fi}{\\end{inn}}\n\\begin{thmx}\\label{a}One.\\end{thmx}\n\nSee \\ref{a}.",
             [">1", "Theorem 1", "Theorem 1 One.", "See 1."],
-            [("macro_not_expanded", "\\ifnum"), ("group_not_closed", "\\begin{inn}"), *(("command_skipped", token) for token in ("\\ifnum", "\\value{page}", "\\else", "\\fi"))],
+            [("condition_undecided", "\\ifnum"), ("group_not_closed", "\\begin{inn}"), *(("command_skipped", token) for token in ("\\ifnum", "\\value{page}", "\\else", "\\fi"))],
         ),
         (
             "\\ifthenelse{\\isodd{\\value{page}}}{\\begin{quote}\\bfseries}{\\begin{quote}\\itshape}One.\\end{quote} Two \\ifthenelse{\\value{page}>1}{three}{[four]} five.\\begin{figure}\\subfigure[S][Long]{X}\\caption{M}\\end{figure}",
             ["One.", "Two three[four] five.", "X", "(a) Long", "Figure 1: M"],
-            [("macro_not_expanded", "\\ifthenelse"), ("group_not_closed", "\\begin{quote}"), ("macro_not_expanded", "\\ifthenelse"), *(("command_skipped", token) for token in ("\\ifthenelse", "\\else", "\\fi") * 2)],
+            [("condition_undecided", "\\ifthenelse"), ("group_not_closed", "\\begin{quote}"), ("condition_undecided", "\\ifthenelse"), *(("command_skipped", token) for token in ("\\ifthenelse", "\\else", "\\fi") * 2)],
         ),
         (
             "\\ifshortpaper\\begin{figure*}\\else\\begin{figure}\\fi X\\caption{C}\\label{a}\\ifshortpaper\\end{figure*}\\else\\end{figure}\\fi\n\nSee \\ref{a}.",
             ["X", "Figure 1: C", "See 1."],
             [
-                ("macro_not_expanded", "\\ifshortpaper"), ("group_not_closed", "\\begin{figure*}"), ("macro_not_expanded", "\\ifshortpaper"), ("command_skipped", "\\end{figure*}"),
+                ("condition_undecided", "\\ifshortpaper"), ("group_not_closed", "\\begin{figure*}"), ("condition_undecided", "\\ifshortpaper"), ("command_skipped", "\\end{figure*}"),
                 *(("command_skipped", token) for token in ("\\ifshortpaper", "\\else", "\\fi") * 2),
             ],
         ),
         (
             "\\begin{figure}X\\ifbool{wide}{\\caption{One}}{\\caption{Two}}\\label{a}\\end{figure}\n\nSee \\ref{a}.",
             ["X", "Figure 1: One", "Figure 1: Two", "See 1."],
-            [("macro_not_expanded", "\\ifbool"), *(("command_skipped", token) for token in ("\\ifbool", "\\else", "\\fi"))],
+            [("condition_undecided", "\\ifbool"), *(("command_skipped", token) for token in ("\\ifbool", "\\else", "\\fi"))],
         ),
     ],
     ids=[

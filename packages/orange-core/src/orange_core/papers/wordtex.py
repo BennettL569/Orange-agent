@@ -1215,7 +1215,7 @@ def flatten(prepared: Prepared) -> WordSource:
     source = normalised(main, None, store)
     _join_inputs(prepared, source, ())
     paper = Paper(prepared, source)
-    known = _HANDLED.union(*(names for package, names in OF_PACKAGES.items() if package in paper.main))
+    known = _HANDLED.union(*(names for package, names in OF_PACKAGES.items() if re.search(r"(?<![\\A-Za-z])" + package, paper.main)))
     source = expand(source, known, lambda token, origin, code: paper.report(origin, code, token=token), paper.main)
     paper.source = normalised(source.text, None, store, origins=source.lines)  # what the macros brought
     for run in _PASSES:

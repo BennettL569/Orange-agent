@@ -1133,13 +1133,19 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   macro may hide. Only the forms of numbers (`\thetable`, `\labelenumi`) stay, for `wordnumbers`, and two private
   characters show it where the group of an own environment begins and ends. A
   definition holds to the end of its group, environment or cell. The space of `\xspace` is a private character too, until the
-  formulas are known: in one it is nothing. `\newif` switches, `\iftrue`, `\iffalse`,
-  `\ifdefined`, `\ifx` of characters, known macros and `\relax`, and `\ifthenelse{\equal{…}{…}}`, `\ifblank`, `\ifstrempty`, `\ifstrequal`,
-  `\IfBlankTF` and `\IfStrEq` (`CHOICES`) are decided where they stand or, inside a macro, where it is
-  used; the branch that does not print goes. Texts are compared as TeX compares them (`tokens`), and one with a command whose text is not known leaves the condition open. `\ifdefined` with a name the paper does not define and Orange
-  does not know, also one of a class (`\IEEEPARstart`), counts as false and is reported. Every other condition, a missing argument,
+  formulas are known: in one it is nothing.
+* **Conditions** are decided where they stand or, inside a macro, where it is used; the branch that does not print goes. Those that end with `\fi`: `\newif` switches, `\iftrue`, `\iffalse`,
+  `\ifdefined`, `\ifx` of characters, known macros and `\relax`. Those whose branches are arguments (`CHOICES`: ifthen, etoolbox, xstring, xparse, babel): `\ifthenelse` with `\equal` or
+  `\boolean`, `\ifbool`, `\iftoggle`, `\ifdef`, `\ifundef`, `\ifdefempty`, `\ifblank`, `\ifstrempty`, `\ifstrequal`, `\IfBlankTF`, `\IfStrEq` and their opposites; any other of them is undecided.
+  Texts are compared as TeX compares them (`tokens`), and one with a command whose text is not known, or a robust one, leaves the condition open.
+  The switches and booleans of the main file hold in the sections (`read_main`), but only when all it says of one agrees: what a hook or an undecided condition sets is unknown.
+  `\ifdefined` with a name the paper does not define and Orange
+  does not know, also one of a class (`\IEEEPARstart`), counts as false and is reported. An unknown `\if…` with an `\fi` is a switch of a class, one with two groups or more behind it a condition whose
+  branches are arguments: both are undecided. **An undecided condition never picks a branch in silence**, for the other one may be what the PDF hides (a name in an anonymous version).
+  Its branches stay in the text and print, with a `condition_undecided`; of a macro that they define the last definition holds.
+* **What cannot be carried out.** A missing argument,
   other argument kinds of `\NewDocumentCommand` and endless macros are reported as `macro_not_expanded` and stay
-  in the text: both branches of an `\ifnum` or an undecided `\ifthenelse` print and an endless macro shows its name, but pandoc drops a macro
+  in the text: an endless macro shows its name, but pandoc drops a macro
   with arguments of another kind (`s m`, `o m`) with its words (`command_skipped`). `\def`, `\let` and names with `@` do not occur: the sanitizer refuses them. A macro that is the
   argument of an accent, a font or a fraction without braces (`\hat\vx`, `\frac\cD2`, `\textbf\ours`) gets
   them (`_TAKES`). An entry about a place in a long argument (`\revise{…}`) has the line of that place. A `{` or an environment
@@ -1217,7 +1223,10 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   count nothing, nothing is the thing counted last: a label in there is unresolved and reported, never the number of the section. An environment that
   only sets the page belongs into that list. The same holds behind a command that no pass handles and that is not in `_SILENT`, the list of commands that count
   nothing (`\textbf`, `\cite`, …): a class may define `\tbl{…}{…}` or `\problem{…}` with a number. What such a command or environment counts, Word does not count.
-  A new command that prints or sets something belongs into `_SILENT`, or labels behind it lose their number.
+  A new command that prints or sets something belongs into `_SILENT`, or labels behind it lose their number, unless its name is of a family that never counts (`_SILENT_NAMES`: `\text…`, `\math…`, `…skip`,
+  checked against the sources of TeX Live) or `\newlength`, `\newsavebox` and the like declare it. A command of the main file counts nothing when nothing in its body and its arguments does. The settings in `[…]`
+  and the note of a theorem stand in a box, so what is counted there does not last. A float is counted once, by its caption: an unknown command behind the caption leaves its number alone, unless its name says
+  `sub` or `cap` or the main file defines it with a `\refstepcounter` or the like (`_LABELLING`).
   Of a condition nobody can decide all branches print, but they count once: each starts from what was set before the condition (`_State`), and behind the `\fi` what the last one set holds;
   what was counted last is known there only when it is the same whichever branch LaTeX takes.
   What `\ref` prints is a form of its own (`refsubfigure`: `\thefigure\thesubfigure`; `\labelformat` sets it); without one it is `\thetable`.
@@ -1232,7 +1241,7 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   the package `caption` and has the number of the section without; `algorithm2e` counts an algorithm where it begins, and a label before the caption has that number, with the package `caption` only behind `[H]`; a float of `subfig` without a `\caption`
   takes no number; with `cleveref` the end of `subequations` in `subequations` sets the equations back to 0; a row of an `align` or `gather` that holds a formula of its own line has none; with `thmtools` the label of a starred theorem has no number and
   a theorem that shares a counter keeps the form it had; the package `enumerate` leaves a reference without what is around the number, and its labels follow a later `\renewcommand{\theenumi}` (packages are looked for in
-  the main file, and in what the text could not do without them); `resume` goes on from the last list of the same group, a named series from the whole paper, and of `start=` and `resume` the later option holds; with the
+  the main file, and in what the text could not do without them); `resume` goes on from the last list of the same group that was begun by the same name (`\enumerate[resume]` in an own environment goes on from that environment, `\begin{enumerate}[resume]` in one from every `enumerate`), a named series from the whole paper, and of `start=` and `resume` the later option holds; with the
   package `enumitem` a list fixes its label where it begins, and a later `\renewcommand{\theenumi}` changes only references; a `longtable` is counted where it begins; `\numberwithin`, `\appendix` and `\newtheorem` hold for the whole paper.
   pandoc counts the headings; one whose LaTeX number differs (appendix, `\setcounter{section}`, `\renewcommand{\thesection}`)
   gets its number as text, also a `\subsection` before the first `\section` (`0.1`). A sub-figure is `1a` in a reference and `a` for `\subref`, or `(a)` with
@@ -1303,6 +1312,7 @@ git-ignored in new workspaces and added on paper creation/export in existing one
 | `nested_table_as_text` | a nested table is text in its cell, with columns joined by spaces and rows by line breaks; make it a separate table if the columns matter |
 | `command_skipped` | pandoc skipped a non-layout command; check and simplify that construct |
 | `macro_not_expanded` | a user macro or environment with structure was not expanded; write it out at that place |
+| `condition_undecided` | Orange cannot tell which branch of a condition LaTeX takes, so all of them print and the last definition in them holds, also when the PDF hides it; delete what does not belong there, or write the text out |
 | `unit_unknown` | a unit is none of siunitx and shows its name; check the number, or declare it with `\DeclareSIUnit` in the text |
 | `group_not_closed` | a `{` or `\begin` is never closed; close it where it should end. Orange ends it with the environment around it, or else with the paper |
 | `reference_unresolved` | a label has no number Orange can print; reference a numbered target instead |

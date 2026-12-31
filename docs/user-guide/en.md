@@ -2265,16 +2265,19 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   (Poppler) or Ghostscript; on macOS `sips` is the last resort and gives low resolution. Without any of
   them the Word file shows a visible placeholder.
 - **Your own macros.** Macros and environments of your paper are carried out as LaTeX would: definitions
-  end with their group or table cell, and `\newif` switches count where they stand. What Orange cannot carry
-  out is listed in the report. A macro that calls itself shows its name, and a condition on a number (`\ifnum`)
-  shows both of its texts. A macro with `\ifthenelse`, or one of `\NewDocumentCommand` with a star or with an
-  optional argument first (`o m`), is **left out with its text**: write such a place out, or check it in the PDF.
+  end with their group or table cell. What Orange cannot carry
+  out is listed in the report. A macro that calls itself shows its name. One of `\NewDocumentCommand` with a star or with an
+  optional argument first (`o m`) is **left out with its text**: write such a place out, or check it in the PDF.
+- **Conditions.** Orange follows switches (`\newif`, `\newboolean`, `\newbool`, `\newtoggle`), also those your template's main file
+  sets, and tests of a text (`\ifthenelse{\equal{…}{…}}`, `\ifblank`, `\ifdef`, …). It cannot decide a condition on a number (`\ifnum`,
+  `\ifthenelse{\value{…}>1}`) or a switch of your venue's class. Then **Word shows both texts, also the one the PDF hides**, and
+  a macro defined in both has its last meaning. Each has a report entry (`condition_undecided`): before you send an anonymous version, look at each of these places.
 - **Numbers and references.** Figures, tables, equations, theorems, sections, items, sub-figures,
   algorithms and listings are numbered as in LaTeX, including `\setcounter`, `\renewcommand{\thetable}{S\arabic{table}}`,
   `\numberwithin`, `subequations`, `\tag` and the appendix. A `\renewcommand{\thetable}` inside a group or environment ends with
   it. Counters of your own (`\newcounter`), chapters and `secnumdepth` count too. A reference shows the number LaTeX prints for that label, wherever the label stands, and links to the
-  target. It shows `??`, with a report entry, when the label is in an environment Orange does not know (one of your venue's class, of `\declaretheorem`, `IEEEeqnarray`) or directly behind a command
-  only your venue's class defines: what is counted there does not count in Word, so also check the numbers behind it. When Orange cannot decide a condition (`\ifnum`), Word shows both branches, with a report entry. One to a page or to a line of an algorithm shows `??` too, and one to a footnote the number Word gives the note; inside a formula there is no link. A theorem, lemma or definition that only your venue's class
+  target. It shows `??`, with a report entry, when the label is in an environment Orange does not know (one of your venue's class, of `\declaretheorem`, `IEEEeqnarray`) or behind a command
+  Orange does not know and that may count something: what is counted there does not count in Word, so also check the numbers behind it. Behind the caption of a figure or table such a command usually does no harm. A reference to a page or to a line of an algorithm shows `??` too, and one to a footnote the number Word gives the note; inside a formula there is no link. A theorem, lemma or definition that only your venue's class
   defines gets Orange's title and number, with a report entry: compare them with the PDF. `\cref` uses Orange's own names (“Figure 1”), not yours from `\crefname`;
   captions also say “Figure” and “Table” when you renamed them, with a report entry.
 - **Lists.** Word counts the usual numbers (1., (a), i), also with `start` and `resume`). A label of your own
@@ -2300,7 +2303,7 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
 - **Limits.** Numbers (figures, tables, equations, theorems) are plain text that Orange assigns, not Word
   fields: they can differ from your venue's LaTeX class and do not update when you edit. No page
   references, table of contents or venue Word templates. Algorithms and `tikzpicture` drawings are shown as
-  source; a small drawing in the line (`\tikz …`, such as a circled number) and macros with `\ifthenelse` or
+  source; a small drawing in the line (`\tikz …`, such as a circled number) and macros
   with a star or an optional argument first in `\NewDocumentCommand` are left out, each with a report entry. The output was checked with LibreOffice, not with Microsoft Word or WPS; aligned equations can
   show `&` marks in LibreOffice. Check the file before you send it.
 

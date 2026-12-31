@@ -141,6 +141,7 @@ _STYLED = re.compile(STYLE + r"\s*\{\s*([^{}\\]+?)\s*\}")
 _SHORT_LABEL = re.compile(r"\{[^{}]*\}|(?<![A-Za-z])[AaIi](?![A-Za-z])|1")  # [(i)], [Step 1:], but not [nosep]
 _LABEL = re.compile(r"[^{}\\%#]+")
 _REGISTERS = re.compile(r"\\new(?:length|savebox|box|dimen|skip|muskip|count|toks)\s*\{?\s*\\([A-Za-z]+)")  # what these declare is no command
+_LABELLING = re.compile(r"\\(?:refstepcounter|[a-z]*caption[a-z]*|(?:sub)*(?:section|paragraph)|chapter|part|item)(?![A-Za-z])")
 _FORMULAS = re.compile(r"\$[^$]*\$|\\math[a-z]+")
 _PACKAGES = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{([^{}]*)\}")
 _ALGORITHMS_WITHIN = re.compile(
@@ -333,9 +334,12 @@ class _Walk:
         self.silent = {*silent, *(name for text in texts for name in _REGISTERS.findall(text))}
         self.counting: set[str] = set()  # the commands of the main file that may count something
         self.shapes: dict[str, str] = {}  # its other commands -> their arguments, in which something may be counted
+        self.labelling: set[str] = set()  # those of them that surely set what a label shows
         for own in definitions(paper.main):
-            if own.foreign or not self.harmless(own.body):
+            if own.foreign or not self.harmless(own.body + (own.default or "")):
                 self.counting.add(own.name)
+                if _LABELLING.search(own.body) or self.labelling & set(re.findall(r"\\([A-Za-z]+)", own.body)):
+                    self.labelling.add(own.name)
             else:
                 self.shapes[own.name] = "m" * own.args if own.default is None else "o" + "m" * (own.args - 1)
         for call in calls(texts[1], {"ctexset": "m"}):
@@ -365,10 +369,10 @@ class _Walk:
                 elif at < self.skip or self.scope.math or self.scope.float == "algorithm":
                     continue
                 elif self.counts_nothing(self.text, name, found.end()):
-                    self.options(found.end())
+                    self.options(found.end(), words=True)
                 elif name[:2] == "if" and not self.text.startswith("{", found.end()):  # a switch of the class
                     self.branch()
-                elif self.scope.caption is None or self.scope.thing is not self.scope.caption or re.search("sub|cap", name):  # it may count something
+                elif self.scope.caption is None or self.scope.thing is not self.scope.caption or name in self.labelling or re.search("sub|cap", name):  # it may count something
                     self.scope = self.scope._replace(thing=None, named=None)  # but a float is counted once, by its caption
             elif at < self.skip or at in self.passed:
                 continue
@@ -429,10 +433,10 @@ class _Walk:
         self.groups.append(("box", self.scope))
         self.after(end, partial(self.leave, "box"))
 
-    def options(self, at: int) -> None:
-        r"""``[width=\\figw]``, ``\\begin{theorem}[Error of \\ours]``: settings, or words LaTeX sets in a box."""
+    def options(self, at: int, words: bool = False) -> None:
+        r"""``[width=\\figw]``, ``\\begin{theorem}[Error of \\ours]``: settings, or words LaTeX sets in a box. ``words``: they may be text."""
         found = read_arguments(self.text, at, "*oo")
-        if not self.scope.math and found is not None and any(found[0][1:]):
+        if not self.scope.math and found is not None and any(found[0][1:]) and not (words and _LABELLING.search(self.text, at, found[1])):
             self.box(found[1])
 
     def private(self, at: int, char: str) -> None:
@@ -924,7 +928,7 @@ class _Walk:
         only_label = self.packages & {"enumerate", "enumitem"} == {"enumerate"}  # that package leaves a reference without what is around the number
         short = next(iter(options), "")
         if "label*" in options:
-            own = ("\\label" + self.scope.list if self.scope.list else "") + options["label*"]
+            own = (self.unfolded("\\label" + self.scope.list) if self.scope.list else "") + options["label*"]
         elif own is None and not options.get(short):
             styles = {"A": "Alph", "a": "alph", "I": "Roman", "i": "roman", "1": "arabic"}
             letters = [m for m in _SHORT_LABEL.finditer(short) if m[0] in styles]

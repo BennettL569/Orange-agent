@@ -203,6 +203,7 @@ class _Expansion:
         # in force: "macro", "env", "switch", "toggle", "type"
         self.known: dict[tuple[str, str], object] = {}
         self.of_main: set[str] = set()  # the macros the main file defines
+        self.unsure: set[str] = set()  # macros defined in a condition nobody can decide
         if main:
             self.read_main(main)
         self.open: list[int] = []  # characters behind each replacement that is being read
@@ -286,12 +287,12 @@ class _Expansion:
     # ---- what is in force
 
     def read_main(self, main: str) -> None:
-        """The switches of the main file. One that it does not leave as every command in it says, for one of them stands in a hook or
-        in a condition nobody can decide, is unknown."""
+        """The switches and the names of the macros of the main file. A switch that it does not leave as every command in it says, for one
+        of them stands in a hook or in a condition nobody can decide, is unknown, and so is a macro defined in such a condition."""
         reading = _Expansion(Source.of(main, None, Store()), frozenset(), lambda *_: None)
         reading.run()
         for (kind, name), value in reading.known.items():
-            if kind == "macro":
+            if kind == "macro" and name not in reading.unsure:
                 self.of_main.add(name)
             elif kind in ("switch", "toggle"):
                 plain = re.escape(name.removeprefix("if") if kind == "switch" else name)
@@ -325,6 +326,8 @@ class _Expansion:
         known = ("macro", d.name) in self.known
         if d.command == "renewcommand" and not known and _NUMBER_FORMS.fullmatch(d.name):
             return "kept"
+        if not known and not all(c.known for c in self.conditions):
+            self.unsure.add(d.name)
         if d.command != "providecommand" or not (known or d.name in self.defined):
             self.set("env" if d.command in _ENVIRONMENTS else "macro", d.name, d)
         return "kept" if d.foreign and d.command not in _ENVIRONMENTS else "gone"
@@ -458,6 +461,8 @@ class _Expansion:
 
     def taken(self, name: str, count: int, i: int) -> tuple[list[str], int] | None:
         """The ``count`` arguments at ``i`` of the command ``name``, with braces or without."""
+        if name in CHOICES:
+            i = read_arguments(self.text, i, "*o")[1]  # type: ignore[index]
         return self.arguments(Definition(name, name, i, i, args=count), i)
 
     def arguments(self, d: Definition, i: int) -> tuple[list[str], int] | None:
@@ -660,7 +665,7 @@ class _Expansion:
         return self.drop_word(start, other[2])
 
     def open_condition(self, name: str, start: int) -> None:
-        self.report("\\" + name, start)
+        self.report("\\" + name, start, "condition_undecided")
         self.conditions.append(_Condition(False, len(self.groups)))
         self.undecided = True
 
@@ -708,13 +713,15 @@ class _Expansion:
         nobody knows is of the first kind when two groups or more follow it."""
         i, count = _AFTER_WORD.match(self.text, i).end(), 0  # type: ignore[union-attr]
         if name in CHOICES:
-            return 0 if self.text.startswith(("*", "["), i) else CHOICES[name] + 2  # \IfStrEq*, \IfSubStr[2]
+            return CHOICES[name] + 2
         while name[:2] == "if" and name != "iff" and (group := read_group(self.text, i)) is not None:
             count, i = count + 1, _AFTER_WORD.match(self.text, group[1]).end()  # type: ignore[union-attr]
         return 0 if count < 2 or re.compile(r"\\(?:else|fi)(?![A-Za-z])").match(self.text, i) else count
 
     def choose(self, name: str, tested: list[str], at: int) -> bool | None:
         """Whether the condition ``name`` at ``at`` holds, whose branches are arguments; ``None``: unknown."""
+        if self.text.startswith(("*", "["), skip_space(self.text, at + len(name) + 1)):  # \IfStrEq*, \IfSubStr[2]
+            return None
         first, wanted, compared = tested[0].strip() if tested else "", True, name == "IfStrEq"
         if name == "ifthenelse":  # of its tests only \equal{..}{..} and \boolean{..}
             test = _TEST.match(tested[0])

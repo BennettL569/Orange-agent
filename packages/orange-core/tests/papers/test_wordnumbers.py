@@ -51,6 +51,7 @@ MAIN = {  # the main file where it matters; otherwise it loads the package capti
     "commands of the main file": "\\usepackage{amsthm}\\newcommand{\\ourname}{\\textsc{Own}}\\newcommand{\\strong}[1]{\\textbf{#1}}",
     "an unknown command behind a caption": "\\newcommand{\\credit}[1]{\\par{\\footnotesize\\setcounter{enumi}{0}#1}}",
     "a list that goes on in an environment of its own name": "\\usepackage{enumitem}",
+    "the label of the list around it, before it changes": "\\usepackage{enumitem}",
 }
 
 # a body -> the number pdflatex (TeX Live 2026) wrote for each label; "??": it has none for it
@@ -595,6 +596,7 @@ NUMBERS: dict[str, tuple[str, str]] = {
         "\\begin{tabular*}{\\figw}{l}x\\\\[\\wide] y\\end{tabular*}\\label{b}\\end{table}\\setlength\\wide{1pt}\\label{c}\\sectionmark{x}\\label{d}",
         "a 1, b 1, c 2, d 2",
     ),
+    "words in brackets behind a command": ("\\section{A}\\section{B}\\LaTeX [\\refstepcounter{table}x]\\label{a}", "a 1"),
     "commands of the main file": (
         "\\section{A}\\section{B}\\newtheorem{inn}{Theorem}\\begin{inn}[Error of \\ourname]\\label{a}T\\end{inn}Words of \\ourname\\label{b} \\strong{x}\\label{c}",
         "a 1, b 2, c 2",
@@ -610,6 +612,11 @@ NUMBERS: dict[str, tuple[str, str]] = {
         "\\begin{more}\\item x\\item y\\end{more}\\begin{more}\\item\\label{b} z\\end{more}\\begin{plain}\\item\\label{c} z\\end{plain}"
         "\\begin{plain}\\item\\label{d} z\\end{plain}\\begin{enumerate}[resume]\\item\\label{e} z\\end{enumerate}",
         "a 1, b 3, c 3, d 3, e 3",
+    ),
+    "the label of the list around it, before it changes": (
+        "\\begin{enumerate}\\item x\\begin{enumerate}[label*=.\\arabic*]\\item\\label{a} x\\begin{enumerate}\\renewcommand{\\labelenumi}{(\\roman{enumi})}\\item\\label{b} x\\end{enumerate}"
+        "\\renewcommand{\\labelenumi}{()}\\item\\label{c} x\\end{enumerate}\\end{enumerate}\\begin{enumerate}[label=\\Roman*.]\\item x\\begin{enumerate}[label*=\\arabic*.]\\item\\label{d} x\\end{enumerate}\\end{enumerate}",
+        "a 1..1, b 1(1..1)i, c 1..2, d I.1.",
     ),
 }  # fmt: skip
 
@@ -669,17 +676,18 @@ def test_a_label_in_an_unknown_environment_has_no_number_and_is_reported(tmp_pat
         ("\\strong{x\\refstepcounter{table}}\\label{a}\\subsection{S}\\strong{x}\\label{b}", "??, \\hyperref[b]{7.1}", ["a"]),
         ("\\textstep\\label{a}\\subsection{S}\\textwords\\label{b}", "??, \\hyperref[b]{7.1}", ["a"]),
         ("\\begin{figure}X\\caption{C}\\subwords{x}\\label{a}\\end{figure}\\begin{figure}X\\caption{C}\\words{x}\\label{b}\\end{figure}", "??, \\hyperref[b]{2}", ["a"]),
+        ("\\begin{figure}X\\caption{C}\\textstep\\label{a}\\end{figure}\\opt[x]\\label{b}", "??, ??", ["a", "b"]),
     ],
     ids=[
         "table", "caption", "claim", "group", "switch of a template", "one branch counts", "each branch counts something else", "condition of a template",
-        "command of the main file", "argument of one", "name of one", "part of a figure",
+        "command of the main file", "argument of one", "name of one", "part of a figure", "command of the main file behind a caption",
     ],
 )  # fmt: skip
 def test_a_label_behind_an_unknown_command_has_no_number_and_is_reported(tmp_path: Path, body: str, seen: str, missing: list[str]) -> None:
     prepared = make_prepared(tmp_path, SETUP + body + "\n\nSee \\ref{a}, \\ref{b}.\n")
     prepared.generated = {
         MAIN_FILE: "\\newcommand{\\ourname}{\\emph{Own}}\\newcommand{\\ourstep}{\\refstepcounter{table}}\\newcommand{\\textstep}{\\ourstep}"
-        "\\newcommand{\\strong}[1]{\\textbf{#1}} % \\newcommand{\\ourstep}{}"
+        "\\newcommand{\\opt}[1][\\ourstep]{#1}\\newcommand{\\strong}[1]{\\textbf{#1}} % \\newcommand{\\ourstep}{}"
     }
     result = flatten(prepared)
     assert f"See {seen}." in result.tex
@@ -734,6 +742,9 @@ def test_commands_of_packages_are_defined_when_the_main_file_loads_them(tmp_path
         assert expected in flatten(prepared).tex
     result = flatten(make_prepared(tmp_path, "\\ifdefined\\ctexset yes\\else no\\fi.\n"))
     assert "no." in result.tex and [i.token for i in result.issues] == ["\\ifdefined\\ctexset"]
+    prepared = make_prepared(tmp_path, "\\ifdefined\\IfStrEq yes\\else no\\fi.\n")
+    prepared.generated = {MAIN_FILE: "\\newcommand{\\notxstring}{x}"}
+    assert "no." in flatten(prepared).tex
 
 
 def test_a_ctexset_ends_with_its_group(tmp_path: Path) -> None:
