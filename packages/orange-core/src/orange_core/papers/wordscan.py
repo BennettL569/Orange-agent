@@ -216,7 +216,7 @@ class Store:
         for found in PRIVATE.finditer(source.text):
             item = self.item(found[0])
             if item.kind == "code":
-                edits.append((found.start(), found.end(), _code(item.words)))
+                edits.append((found.start(), found.end(), _code(self.written(item.words))))
             elif item.kind == "url":  # a bare % in a table cell would end the table
                 edits.append((found.start(), found.end(), re.sub(r"(?<!\\)%", r"\\%", self.written(item.source.text))))
             else:
@@ -262,10 +262,10 @@ def normalised(text: str, file: str | None, store: Store, *, origins: list[Origi
     source = Source.of(text.replace("\r\n", "\n").replace("\r", "\n"), file, store)
     if origins is not None:
         source.lines = origins
+    else:
+        source.edit([(m.start(), m.end(), store.put("literal", source.part(m.start(), m.end()))) for m in PRIVATE.finditer(source.text)])
     text = source.text
-    edits: list[Edit] = [
-        (m.start(), m.end(), store.put("literal", source.part(m.start(), m.end()))) for m in PRIVATE.finditer(text)
-    ] if origins is None else []
+    edits: list[Edit] = []
     comments: list[Edit] = []
     i = 0
     while (found := _TOKEN.search(text, i)) is not None:

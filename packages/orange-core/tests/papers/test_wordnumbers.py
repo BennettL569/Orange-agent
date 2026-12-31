@@ -519,7 +519,7 @@ def test_captions_of_a_longtable_keep_their_titles(tmp_path: Path) -> None:
 
 def test_a_list_in_a_box_of_a_cell_keeps_its_labels(tmp_path: Path) -> None:
     body = "\\begin{tabular}{c}\\parbox{3cm}{\\begin{enumerate}[label=(\\roman*),start=3]\\item B\\item[Q] C\\item D\\end{enumerate}}\\end{tabular}\n"
-    assert "{{(iii)} B\\newline Q C\\newline {(iv)} D}" in flatten(make_prepared(tmp_path, body)).tex
+    assert "{{{(iii)}} B\\newline {Q} C\\newline {{(iv)}} D}" in flatten(make_prepared(tmp_path, body)).tex
 
 
 def test_a_link_has_one_target_and_a_reference_without_a_target_no_link(tmp_path: Path) -> None:
@@ -565,3 +565,28 @@ def test_no_input_stops_the_count(tmp_path: Path, body: str) -> None:
 
 def test_private_characters_of_the_author_stay(tmp_path: Path) -> None:
     assert "A\U00040000B \U000dffff C \U0010fffd" in flatten(make_prepared(tmp_path, "A\U00040000B \U000dffff C \U0010fffd\n")).tex
+
+
+def test_private_characters_in_code_stay(tmp_path: Path) -> None:
+    tex = flatten(make_prepared(tmp_path, "\\verb|a\U00040001b| \n\\begin{verbatim}\nU\U00040002V\U000dffff\n\\end{verbatim}\n")).tex
+    assert "\\verb|a\U00040001b|" in tex and "\nU\U00040002V\U000dffff\n" in tex
+
+
+def test_numbers_in_short_titles_and_copies_of_notes(tmp_path: Path) -> None:
+    body = (
+        "\\section[Part \\thesection]{T}\\label{x}\\newtheorem{t}{T}\\footnote{\\begin{t}A\\end{t}}\\footnotemark[1]\n"
+        "\\section{U}\\label{y}See \\nameref{x}, \\cref{ x, y}.\n"
+    )
+    result = flatten(make_prepared(tmp_path, body))
+    assert "See \\hyperref[x]{Part 1}, \\hyperref[x]{Section 1}, \\hyperref[y]{Section 2}." in result.tex
+    assert result.tex.count("\\footnote{\\par \\textbf{T 1} A\\par }") == 2
+
+
+def test_report_entries_for_words_at_a_number_name_their_line(tmp_path: Path) -> None:
+    body = "Words.\n\\begin{equation}x\n\\tag{\\textcolor{red}{Y}}\\end{equation}\n\\begin{enumerate}\n[start=\\value{nobody}]\\item X\\end{enumerate}\n"
+    assert [(i.code, i.line) for i in flatten(make_prepared(tmp_path, body)).issues] == [("command_skipped", 5), ("colour_lost", 3)]
+
+
+def test_a_long_chain_of_titles_keeps_its_end(tmp_path: Path) -> None:
+    body = "\\nameref{0}" + "".join(f"\\section{{\\nameref{{{n + 1}}}}}\\label{{{n}}}" for n in range(51)) + "\\section{End}\\label{51}See \\nameref{51}.\n"
+    assert "See \\hyperref[51]{End}." in flatten(make_prepared(tmp_path, body)).tex

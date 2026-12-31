@@ -231,14 +231,16 @@ class _Walk:
             at, token, name = found.start(), found[0], found[1]
             while self.later and self.later[0][0] <= at:
                 heapq.heappop(self.later)[2]()
-            if at < self.skip:
-                continue
             if name is not None:
                 if (command := _COMMANDS.get(name)) is not None:
+                    if at < self.skip and command[1] is not _Walk.styled:
+                        continue
                     if (given := read_arguments(self.text, found.end(), command[0])) is not None:
                         command[1](self, at, given[1], name, *given[0])
                 elif name[:3] == "the" and name[3:] in self.values:
                     self.edits.append((at, skip_space(self.text, found.end(), newlines=False), self.shown(token)))
+            elif at < self.skip:
+                continue
             elif token == "{":
                 self.groups.append(("{", self.scope))
                 if at in self.notes:
@@ -454,7 +456,7 @@ class _Walk:
         self.gone(at, end)
 
     def not_here(self, argument: Argument | None) -> None:
-        """LaTeX does not carry it out at this place: the short title of a heading, the columns of a table."""
+        """LaTeX prints it elsewhere: what the short title of a heading or the columns of a table count does not count here."""
         if argument is not None:
             self.after(argument.start, lambda: setattr(self, "skip", argument.end))
 
@@ -686,8 +688,8 @@ class _Walk:
             forms |= {the: form(options["ref"]), prefix: ""}
         start = self.whole(options.get("start", "1"))
         self.values[counter] = 0 if start is None else start - 1
-        if start is None:
-            self.paper.issue(end, "command_skipped", token="start=" + options["start"])
+        if start is None and found and found[0][0]:
+            self.paper.issue(found[0][0].start, "command_skipped", token="start=" + options["start"])
         if "resume" in options or "resume*" in options:
             self.values[counter] = self.last.get(series, 0)
         keys = (series, counter, options.get("series", series))

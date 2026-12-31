@@ -1205,17 +1205,21 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   `\end{equation}` has the number of the section. No pass looks for labels or counts.
   Each counted thing (`Counted`) stands in the text as a private character (`paper.mark`): in the title of a heading or a caption, behind
   `\begin{theorem}[…]` and `\item`, at the start of a row. The pass that rewrites the thing takes its number from there, so a float can be
-  moved or split. Rules that are easy to get wrong, all measured with pdflatex:
+  moved or split. The words at a number (the title of a theorem, `label=`, a `\tag`) are out of the text until then; `_words_of_numbers` runs the
+  passes for text on them. What only prints elsewhere counts nothing: the short title of a heading or a caption, the second argument of `\texorpdfstring`,
+  the columns of a table. Rules that are easy to get wrong, all measured with pdflatex:
   a row of a formula is counted at its end, also an empty one after a last `\\`; a label in an `align` or `multline` waits for the next row with a
   number, also one of the next such formula, one in a `gather` does not; `\theequation` in a `\tag` is the number at that place;
   a float takes its number with its first caption or part, and a second caption takes a further one; a label before the caption is `??` with
-  the package `caption` (looked for in the main file and the text) and has the number of the section without; a `longtable` is counted where it begins; `\numberwithin`, `\appendix` and `\newtheorem` hold for the whole paper.
+  the package `caption` (looked for in the main file and the text) and has the number of the section without; with the
+  package `enumitem` a list fixes its label where it begins, and a later `\renewcommand{\theenumi}` changes only references; a `longtable` is counted where it begins; `\numberwithin`, `\appendix` and `\newtheorem` hold for the whole paper.
   pandoc counts the headings; one whose LaTeX number differs (appendix, `\setcounter{section}`, `\renewcommand{\thesection}`)
   gets its number as text. A sub-figure is `1a` in a reference and `a` for `\subref`, or `(a)` with
   `\subfloat`. Lines of an algorithm have no numbers in Word, so a reference to one is unresolved. A note has the number Word gives it, whatever `\thefootnote` says. Rows of a formula end in `\qquad\text{(n)}`; `\intertext` divides the formula in two, with the
   words as a paragraph between them.
 * **References** (`\ref`, `\eqref`, `\autoref`, `\cref`, `\subref`, `\nameref`, …) become links whose text
-  is the number, name or title; in a formula, text without a link. A number or title that holds a reference itself
+  is the number, name or title; in a formula, or when the label is in a part Word does not show, text without a link. A label in a formula
+  becomes a target before it, and of two labels with one name the last one counts. A number or title that holds a reference itself
   (`\tag{\ref{a}$'$}`, `label=(\ref{t}.\arabic*)`, a heading) is resolved before it is printed; one that leads back
   to itself shows `??`. Page forms show `??` (`page_reference`), as do
   labels without a number and `\nameref` to something without a title (`reference_unresolved`). The names are Orange's, not those of `\crefname`; so are those of captions: a `\renewcommand{\figurename}`
@@ -1289,8 +1293,9 @@ Known limits: no Word-to-LaTeX path, tracked changes, comments, automatic Word f
 contents or page references; algorithms and `tikzpicture` are source listings, inline `\tikz` is left out; items with a label Word cannot count
 show a bullet before it; text and cell colours are lost, with report entries; SVG is not used;
 first-line indent is not reproduced; without an entry: a title shown by
-`\nameref` has the macros as they were at the title, and a note in a `minipage` can take the mark of a `\footnotemark[n]`; enumitem's `\setlist` is
-reported, not followed;
+`\nameref` has the macros as they were at the title, and a note in a `minipage` can take the mark of a `\footnotemark[n]`; enumitem's `\setlist`, a
+`start=` that is no number, sum or `\value` and the `\name*` that repeats a `restatable` theorem are reported, not followed; a label in the head of
+a `longtable` that is not shown, or of a `\subfloat` without a caption, has a number where LaTeX prints `??`;
 in LibreOffice aligned equations can show their `&` marks. The output is checked by unpacking the DOCX and, where available,
 converting it with LibreOffice, not with Microsoft Word or WPS. No venue Word templates are
 shipped, and Word numbers can differ from the venue class.

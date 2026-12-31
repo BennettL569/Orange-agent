@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import itertools
 import re
+from bisect import bisect
 from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 
@@ -475,7 +476,7 @@ def _notes(paper: Paper) -> None:
             if note is None:
                 paper.issue(call.start, "command_skipped", token="\\footnotemark")
             else:
-                words = note.args[1].text if note.name == "footnotetext" else paper.words(note.args[1])  # its labels stay there
+                words = note.args[1].text if note.name == "footnotetext" else _LABEL_CALL.sub("", note.args[1].text)  # they stay there
                 edits += [(call.start, call.end, "\\footnote{" + words + "}")]
                 lonely.pop(note.start, None)
                 edits += [(note.start, note.end, "")] if note.name == "footnotetext" else []
@@ -1060,16 +1061,16 @@ def _referred(paper: Paper, call: Call, targets: Collection[str] = (), depth: in
     """What the reference ``call`` prints, with a link to what is in ``targets``, and the entries (code, key) for what it cannot."""
     span = call.name in _RANGE_REF_COMMANDS
     given = [x.text for x in call.args[-2 if span else -1 :]]
-    keys = [key.strip() for key in given[0].split(",")] if ("cref" in call.name.lower() and not span) or call.name == "autoref" else given
+    keys = given[0].split(",") if ("cref" in call.name.lower() and not span) or call.name == "autoref" else given
     if "page" in call.name.lower():
-        return "??", [("page_reference", ", ".join(keys))]
+        return "??", [("page_reference", ", ".join(key.strip() for key in keys))]
     part = "title" if call.name == "nameref" else "number"
     shown, missing, first = [], [], None
     for key in keys:
-        label = paper.labels.get(label_name(key))
+        label = paper.labels.get(name := label_name(key)) or paper.labels.get(name.strip())
         thing = None if label is None else label.named if part == "title" else label.thing
-        if thing is None or not getattr(thing, part):
-            missing.append(("reference_unresolved", key))
+        if thing is None or not getattr(thing, part) or depth > 50:  # titles that name each other in a row: nobody writes that many
+            missing.append(("reference_unresolved", key.strip()))
             shown.append("??")
             continue
         first = first or thing
@@ -1086,8 +1087,6 @@ def _resolved(paper: Paper, key: str, thing: Counted, part: str, depth: int) -> 
         text, edits, found = getattr(thing, part), [], []
         setattr(thing, part, "??")  # what a reference in it finds that leads back to it
         thing.missing[part] = [("reference_unresolved", key)]
-        if depth > 50:  # titles that name each other in a row; nobody writes that many
-            return thing.missing[part]
         for call in calls(text, _REFERENCES):
             words, missing = _referred(paper, call, depth=depth + 1)
             edits.append((call.start, call.end, words))
@@ -1117,7 +1116,10 @@ def _anchors(paper: Paper) -> None:
             captions.setdefault(owner.start, []).append(call)
     titles = [call.args[2] for found in captions.values() for call in found]
     floats = [e for e in envs if e.name in FLOATS or e.name in SUBFLOATS or e.start in captions]
-    targets, math = _targets(text), math_mask(text)
+    targets = _targets(text)
+    offsets, formulas = [target.start for target in targets], {}  # a label in a formula -> where the formula starts
+    for start, _, _, end in sorted(math_spans(text)):
+        formulas.update((at, formulas.get(at, start)) for at in offsets[bisect(offsets, start) : bisect(offsets, end)])
     last = {label.args[0].text: label for label in targets}  # LaTeX takes the last one of a name, and a target is there once
     for label in targets:
         if last[label.args[0].text] is not label:
@@ -1125,8 +1127,7 @@ def _anchors(paper: Paper) -> None:
         if last[label.args[0].text] is not label or label.name != "label":
             continue
         around = [e for e in reversed(floats) if e.holds(label.start)]
-        if math[label.start]:
-            at = next(start for start, _, _, end in math_spans(text) if start < label.start < end)
+        if (at := formulas.get(label.start)) is not None:
             edits += [(label.start, label.end, ""), (at, at, _anchor(label))]
             continue
         if not around or any(a.start < label.start < a.end for a in titles):
@@ -1139,7 +1140,7 @@ def _anchors(paper: Paper) -> None:
 
 
 _PASSES = (
-    _ensured_formulas, _values_and_citations, _source_kept, numbers, _words_of_numbers, _shown_as_source, _pictures, _layout, _notes, _boxes, _subfloat_commands, _lists, _captionof, tables, _spaces, _symbols,
+    _ensured_formulas, _values_and_citations, _source_kept, numbers, _shown_as_source, _pictures, _layout, _notes, _boxes, _words_of_numbers, _subfloat_commands, _lists, _captionof, tables, _spaces, _symbols,
     _formula_fonts, _environments, _captions, _empty_floats, _equations, _theorems, _sections, _references, _anchors, _bare_commands,
 )  # fmt: skip
 

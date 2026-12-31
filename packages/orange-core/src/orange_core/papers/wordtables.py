@@ -264,7 +264,7 @@ def _box_text(text: str) -> str:
         env = max((e for e in lists if e.holds(call.start)), key=lambda e: e.start, default=None)
         if env is None:
             continue
-        mark = call.args[0].text + " " if call.args[0] else "• "
+        mark = "{" + call.args[0].text + "} " if call.args[0] else "• "
         first = n == 0 and not re.sub(r"\\[A-Za-z]+|[{}\s]", "", text[: env.start])
         edits.append((call.start, skip_space(text, call.end), ("" if first else "\\newline ") + mark))
     source.edit(edits)
