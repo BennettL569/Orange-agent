@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from orange_core.i18n import t
 from orange_core.papers.texscan import read_group, skip_space
-from orange_core.papers.wordmacros import CHOICES, CONDITIONS, definition_at, definitions
+from orange_core.papers.wordmacros import definition_at, definitions
 from orange_core.papers.wordscan import (
     PRIVATE,
     Argument,
@@ -109,9 +109,9 @@ _SILENT = _PLAIN | frozenset(
     "displaybreak raisetag displaystyle scriptstyle bm boldsymbol overset stackrel bigl jot DeclareMathSymbol tikzstyle algrenewtext algdef "
     "reversemarginpar normalmarginpar hbadness hfuzz vbadness hfilneg raise lower moveleft moveright leaders obeyspaces language message wlog appto "
     "preto undef newrobustcmd renewrobustcmd robustify day month year time maketitle newsavebox savebox sbox usebox vbox "
-    "tcbox reflectbox shadowbox doublebox ovalbox trimbox clipbox newtcolorbox SetCell SetRow SetTblrInner NiceMatrixOptions IEEEQED IEEEQEDhere titleline".split()
+    "vglue hglue normalbaselines tcbox reflectbox shadowbox doublebox ovalbox trimbox clipbox newtcolorbox SetCell SetRow SetTblrInner NiceMatrixOptions IEEEQED IEEEQEDhere titleline".split()
 )
-_SILENT_NAMES = re.compile(r"(?!if)(?:(?:text|math|fa[A-Z]|pgf|acr|gls|bib|headrule|footrule)[A-Za-z]*|[A-Za-z]+(?:name|sep|skip|penalty|width|height|font|color))")
+_SILENT_NAMES = re.compile(r"(?!if)(?:(?:text|math|fa[A-Z]|pgf|acr|gls|bib|headrule|footrule)[A-Za-z]*|[A-Za-z]+(?:name|sep|skip|skipamount|penalty|width|height|font|color))")
 _NO_LABEL = frozenset({"label", "setcounter", "addtocounter", "stepcounter", "newcounter"})  # of those the walk carries out: they leave alone what a label shows
 STYLE = r"\\(arabic|roman|Roman|alph|Alph|fnsymbol|chinese)"
 _ENUMS = ("enumi", "enumii", "enumiii", "enumiv")
@@ -138,7 +138,7 @@ _KEEPS_LABELS = frozenset({"align", "alignat", "flalign", "multline"})  # until 
 _TOKEN = re.compile("\\\\([A-Za-z]+)|\\\\.|[{}&$]|" + PRIVATE.pattern, re.S)
 _DEFINED = re.compile(r"\\(g?)def\s*\Z")
 _FORM = re.compile(r"\\((?:the|label|ref)[A-Za-z]+)\s*")
-_STYLED = re.compile(STYLE + r"\s*\{\s*([^{}\\]+?)\s*\}")
+_STYLED = re.compile(STYLE + r"\s*\{([^{}\\]+)\}")
 _SHORT_LABEL = re.compile(r"\{[^{}]*\}|(?<![A-Za-z])[AaIi](?![A-Za-z])|1")  # [(i)], [Step 1:], but not [nosep]
 _LABEL = re.compile(r"[^{}\\%#]+")
 _REGISTERS = re.compile(r"\\new(?:length|savebox|box|dimen|skip|muskip|count|toks)\s*\{?\s*\\([A-Za-z]+)")  # what these declare is no command
@@ -198,6 +198,7 @@ class _Scope(NamedTuple):
     bullet: str | None = None  # what stands at each item of a ``list`` without a counter
     depth: int = 0  # of the enumerations
     resumed: str = ""  # by which name this enumeration goes on in a later one
+    again: dict[str, str] = {}  # noqa: RUF012 - the forms of the list that this one repeats: a further one repeats them, too
     series: tuple[str, ...] = ()  # what goes on from this list
     lists: dict[str, tuple[int, dict[str, str]]] = {}  # noqa: RUF012 - such a name -> last number and forms, for resume
     math: bool = False  # in a formula
@@ -266,6 +267,7 @@ class _State(NamedTuple):
     formats: dict[str, str]
     children: dict[str, list[str]]
     captions: set[str]
+    series: dict[str, int]
     scope: _Scope
 
 
@@ -347,8 +349,19 @@ class _Walk:
             self.counting -= found
         while found := {name for name in self.counting - self.labelling if _LABELLING.search(bodies[name]) or self.labelling & set(_WORD.findall(bodies[name]))}:
             self.labelling |= found
-        for call in calls(texts[1], {"ctexset": "m"}):
-            self.ctex(call.start, call.end, call.name, *call.args)
+        self.read_preamble(texts[1].partition("\\begin{document}")[0])
+
+    def read_preamble(self, text: str) -> None:
+        """How the main file counts: what it sets before its text. What its commands set when they are used is not read."""
+        own = definitions(text)
+        settings: list[tuple[int, Callable[[], None]]] = [
+            (call.start, partial(_COMMANDS[call.name][1], self, call.start, call.end, call.name, *call.args))
+            for call in calls(text, {name: _COMMANDS[name][0] for name in _SETTINGS}) if not any(d.start < call.start < d.end for d in own)
+        ]  # fmt: skip
+        settings += [(d.start, partial(self.everywhere, d.name, d.body)) for d in own if d.name.startswith(("the", "labelenum")) and not d.args and not d.foreign]
+        for _, carry_out in sorted(settings, key=lambda setting: setting[0]):
+            carry_out()
+        self.edits.clear()
 
     def run(self) -> None:
         for found in _TOKEN.finditer(self.text):
@@ -374,10 +387,8 @@ class _Walk:
                 elif at < self.skip or self.scope.math or self.scope.float == "algorithm":
                     continue
                 elif self.counts_nothing(self.text, name, found.end()):
-                    self.options(found.end(), words=True)
-                elif name[:2] == "if" and not self.text.startswith("{", found.end()):  # a switch of the class
-                    self.branch()
-                elif self.scope.caption is None or self.scope.thing is not self.scope.caption or name in self.labelling or re.search("sub|cap", name):  # it may count something
+                    self.options(found.end())
+                elif self.scope.caption is None or self.scope.thing is not self.scope.caption or name in self.labelling or re.search("sub|cap", name) or self.given(found.end()):  # it may count something
                     self.scope = self.scope._replace(thing=None, named=None)  # but a float is counted once, by its caption
             elif at < self.skip or at in self.passed:
                 continue
@@ -407,11 +418,20 @@ class _Walk:
         given = read_arguments(text, end, self.shapes[name])
         return given is not None and all(self.harmless(argument.text) for argument in given[0] if argument is not None)
 
+    def given(self, end: int) -> bool:
+        """Whether something is counted in the arguments at ``end`` of a command nobody knows."""
+        i = read_arguments(self.text, end, "*o")[1]  # type: ignore[index]
+        while (group := read_group(self.text, i)) is not None:
+            if _LABELLING.search(group[0]):
+                return True
+            i = group[1]
+        return False
+
     def is_silent(self, name: str) -> bool:
         return name not in self.counting and (name in self.shapes or name in self.silent or _SILENT_NAMES.fullmatch(name) is not None)
 
     def harmless(self, text: str) -> bool:
-        return all(name in _NO_LABEL or (name not in _COMMANDS and self.is_silent(name)) for name in _WORD.findall(_FORMULAS.sub("", text)))
+        return all(name in _NO_LABEL or name[:2] == "if" or name in ("else", "or", "fi") or (name not in _COMMANDS and self.is_silent(name)) for name in _WORD.findall(_FORMULAS.sub("", text)))
 
     # ---- groups
 
@@ -440,10 +460,10 @@ class _Walk:
         self.groups.append(("box", self.scope))
         self.after(end, partial(self.leave, "box"))
 
-    def options(self, at: int, words: bool = False) -> None:
-        r"""``[width=\\figw]``, ``\\begin{theorem}[Error of \\ours]``: settings, or words LaTeX sets in a box. ``words``: they may be text."""
+    def options(self, at: int) -> None:
+        r"""``[width=\\figw]``, ``\\begin{theorem}[Error of \\ours]``: settings, or words LaTeX sets in a box, unless they count: then they are text."""
         found = read_arguments(self.text, at, "*oo")
-        if not self.scope.math and found is not None and any(found[0][1:]) and not (words and _LABELLING.search(self.text, at, found[1])):
+        if not self.scope.math and found is not None and any(found[0][1:]) and not _LABELLING.search(self.text, at, found[1]):
             self.box(found[1])
 
     def private(self, at: int, char: str) -> None:
@@ -453,6 +473,9 @@ class _Walk:
                 self.groups.append(("own", self.scope))
             else:
                 self.leave("own")
+            self.gone(at, at + 1)
+        elif item.kind == "condition":
+            {"if": self.branch, "else": self.other_branch, "fi": self.branches_end}[item.words]()
             self.gone(at, at + 1)
         elif item.kind == "list of":
             self.around_list = item.words
@@ -472,20 +495,20 @@ class _Walk:
 
     def state(self) -> _State:
         children = {parent: list(children) for parent, children in self.children.items()}
-        return _State(dict(self.values), dict(self.formats), children, set(self.captions), self.scope._replace(formats=dict(self.scope.formats)))
+        return _State(dict(self.values), dict(self.formats), children, set(self.captions), dict(self.series), self.scope._replace(formats=dict(self.scope.formats)))
 
-    def branch(self, *_: object) -> None:
+    def branch(self) -> None:
         self.branches.append((self.state(), []))
 
-    def other_branch(self, *_: object) -> None:
+    def other_branch(self) -> None:
         """The next branch starts from what was before the first one."""
         if self.branches:
             before, ends = self.branches[-1]
             ends.append(self.scope)
-            self.values, self.formats, self.children, self.captions, self.scope = before
+            self.values, self.formats, self.children, self.captions, self.series, self.scope = before
             self.branches[-1] = self.state(), ends
 
-    def branches_end(self, *_: object) -> None:
+    def branches_end(self) -> None:
         """What was counted last is known behind them only when it is the same whichever LaTeX takes."""
         if self.branches:
             before, ends = self.branches.pop()
@@ -550,7 +573,7 @@ class _Walk:
 
     def shown(self, text: str) -> str:
         """``text`` with the numbers of this place."""
-        return _STYLED.sub(lambda m: counted(m[1], self.values[self.real(m[2])]) if m[2] in self.values else m[0], self.unfolded(text))
+        return _STYLED.sub(lambda m: counted(m[1], self.values[self.real(name)]) if (name := m[2].strip()) in self.values else m[0], self.unfolded(text))
 
     def everywhere(self, name: str, body: str | None) -> None:
         r"""A definition that LaTeX makes with ``\gdef``: no group ends it. ``None``: there is none any more."""
@@ -791,7 +814,7 @@ class _Walk:
     def end(self, at: int, end: int, _: str, environment: Argument) -> None:
         name, scope, ended = environment.text.strip(), self.scope, None
         if name.removesuffix("*") == "enumerate" and scope.list:
-            ended = self.values[self.real(scope.list)], {form: self.form(form) for form in ("label" + scope.list, "the" + scope.list, "ref" + scope.list)}
+            ended = self.values[self.real(scope.list)], scope.again or {form: self.form(form) for form in ("label" + scope.list, "the" + scope.list, "ref" + scope.list)}
         elif name == "subequations":
             self.values["equation"] = self.values["parentequation"]
             if "cleveref" in self.packages:  # so that one in another sets the equations back to 0
@@ -924,8 +947,8 @@ class _Walk:
         counter = _ENUMS[min(depth, 4) - 1]
         label, the, ref = "label" + counter, "the" + counter, "ref" + counter
 
-        def form(text: str) -> str:
-            return re.sub(STYLE + r"\*", lambda m: m[0][:-1] + "{" + counter + "}", text)
+        def form(text: str) -> str:  # \theenumi in it is the one from before the list
+            return re.sub(r"\\" + the + r"(?![A-Za-z])", lambda _: self.unfolded("\\" + the), re.sub(STYLE + r"\*", lambda m: m[0][:-1] + "{" + counter + "}", text))
 
         resumed, self.around_list = (self.around_list or name) + counter, ""
         series = options.get("resume") or options.get("resume*") or ""
@@ -935,7 +958,8 @@ class _Walk:
         only_label = self.packages & {"enumerate", "enumitem"} == {"enumerate"}  # that package leaves a reference without what is around the number
         short = next(iter(options), "")
         if "label*" in options:
-            own = (self.unfolded("\\label" + self.scope.list) if self.scope.list else "") + options["label*"]
+            around = self.scope.list or (_ENUMS[min(depth, 5) - 2] if depth > 1 else "")  # also around an itemize
+            own = (self.unfolded("\\label" + around) if around else "") + options["label*"]
         elif own is None and not options.get(short):
             styles = {"A": "Alph", "a": "alph", "I": "Roman", "i": "roman", "1": "arabic"}
             letters = [m for m in _SHORT_LABEL.finditer(short) if m[0] in styles]
@@ -945,8 +969,7 @@ class _Walk:
             number = _SHORT_LABEL.sub(lambda m: "\\" + the + "{}" * short[m.end() : m.end() + 1].isalpha() if m[0] in styles else m[0], short)
             forms |= {label: number, the: form("\\" + styles[letter[0]] + "*")}
         elif own is not None:
-            own = re.sub(r"\\" + the + r"(?![A-Za-z])", lambda _: self.unfolded("\\" + the), form(own))
-            forms |= {label: own, the: "\\" + label, ref: "\\" + the}
+            forms |= {label: form(own), the: "\\" + label, ref: "\\" + the}
         elif "enumitem" in self.packages and "resume*" not in options:  # a \theenumi defined in the list comes too late for its label, and only for that
             forms[label] = self.unfolded("\\" + label)
         if "ref" in options:
@@ -954,12 +977,13 @@ class _Walk:
         if "series" in options:
             self.styles[options["series"]] = {name: forms[name] for name in (label, the, ref) if name in forms}
         start = self.whole(options.get("start", "1"))
-        last = next((name for name in reversed(options) if name in ("start", "resume", "resume*")), "start")
+        last = next((name for name in reversed(options) if name in ("start", "resume")), "start" if "start" in options or "resume*" not in options else "")
         self.values[counter] = before[0] if last != "start" else 0 if start is None else start - 1
         if start is None and found and found[0][0]:
             self.paper.issue(found[0][0].start, "command_skipped", token="start=" + options["start"])
         names = tuple(filter(None, (series, options.get("series"))))
-        self.scope = self.scope._replace(formats=forms, list=counter, depth=depth, series=names, resumed=resumed)
+        again = before[1] if "resume*" in options and not series else {}
+        self.scope = self.scope._replace(formats=forms, list=counter, depth=depth, series=names, resumed=resumed, again=again)
 
     def list_of_its_own(self, label: Argument, settings: Argument) -> None:
         r"""``\begin{list}{label}{settings}``; ``\usecounter`` among the settings says what its items count."""
@@ -1059,7 +1083,7 @@ _COMMANDS: dict[str, tuple[str, Callable[..., None]]] = {  # the arguments of ea
     **{name: (shape, _Walk.part_command) for name, shape in SUBFLOAT_COMMANDS.items()},
     **{name: (shape, _Walk.stack) for name, shape in STACKED.items()},
     "footnote": ("om", _Walk.footnote), "tablefootnote": ("om", _Walk.footnote), "footnotetext": ("om", _Walk.footnote), "footnotemark": ("o", _Walk.footnote),
-    "texorpdfstring": ("mm", _Walk.for_bookmarks), **dict.fromkeys((*CONDITIONS, *CHOICES), ("", _Walk.branch)), **dict.fromkeys(("else", "or"), ("", _Walk.other_branch)), "fi": ("", _Walk.branches_end),
+    "texorpdfstring": ("mm", _Walk.for_bookmarks),
     "newtheorem": ("*momo", _Walk.new_theorem), "newcounter": ("mo", _Walk.new_counter),
     "ctexset": ("m", _Walk.ctex), "labelformat": ("mm", _Walk.label_format), "newaliascnt": ("mm", _Walk.new_alias), "aliascntresetthe": ("m", _Walk.alias_form),
     "setcounter": ("mm", _Walk.set_counter), "addtocounter": ("mm", _Walk.set_counter),
@@ -1067,6 +1091,7 @@ _COMMANDS: dict[str, tuple[str, Callable[..., None]]] = {  # the arguments of ea
     **dict.fromkeys(("numberwithin", "counterwithin", "counterwithout"), ("*omm", _Walk.within)),
     **dict.fromkeys(("arabic", "roman", "Roman", "alph", "Alph", "fnsymbol", "chinese"), ("m", _Walk.styled)),
 }  # fmt: skip
+_SETTINGS = ("ctexset", "labelformat", "newcounter", "newaliascnt", "aliascntresetthe", "setcounter", "addtocounter", "numberwithin", "counterwithin", "counterwithout")
 # commands that are defined only with a package or a class of that name
-OF_PACKAGES = {"ctex": ("ctexset",), "ifthen": ("ifthenelse",), "etoolbox": ("ifblank", "ifstrempty", "ifstrequal"), "xstring": ("IfStrEq",)}
+OF_PACKAGES = {"ctex": ("ctexset",)}
 COUNTING = frozenset(_COMMANDS) - {"chapter", "frontmatter", "mainmatter", "backmatter", *itertools.chain(*OF_PACKAGES.values())}  # which an article does not define

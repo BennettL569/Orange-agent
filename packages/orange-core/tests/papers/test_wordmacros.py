@@ -129,9 +129,19 @@ def expanded(text: str, main: str = "") -> tuple[str, list[int | None], list[str
         ("\\newif\\iftogglex\\togglextrue\\iftogglex y\\else n\\fi", "y"),
         ("\\newcommand{\\m}{}\\newcommand{\\n}{a}\\ifdef{\\m}{y}{n}\\ifundef{\\m}{y}{n}\\ifdefempty{\\m}{y}{n}\\ifdefempty\\n{y}{n}\\notblank{ }{y}{n}", "ynynn"),
         ("$a \\iff b$ \\ifshortpaper c", "$a \\iff b$ \\ifshortpaper c"),
+        # the name of a switch may be a macro, and so may what it is set to
+        ("\\newtoggle{a}\\newcommand{\\m}{a}\\toggletrue{\\m}\\iftoggle{a}{y}{n}\\iftoggle{\\m}{y}{n}", "yy"),
+        ("\\newbool{a}\\newcommand{\\nottrue}{false}\\setbool{a}{\\nottrue}\\ifbool{a}{y}{n}\\newboolean{b}\\setboolean{b}{TRUE}\\ifb y\\fi", "ny"),
+        ("\\newif\\ifa{\\atrue\\newif\\ifb}\\ifa y\\else n\\fi\\newif{\\ifc}\\ctrue\\ifc y\\fi", "{}ny"),
+        # an environment is a command, too
+        ("\\newenvironment{m}{}{}\\ifdef{\\m}{y}{n}\\ifdefined\\m y\\else n\\fi", "yy"),
+        # the switches of the engines end with \\fi, whatever stands behind them
+        ("\\iftrue y\\else\\ifpdf{a}{b}c\\fi n\\fi", "y"),
         # an argument that is one space is something, and a space behind the name of a macro is none
-        ("\\newcommand{\\c}[1]{\\ifx\\empty#1\\empty n\\else y\\fi}\\c{ }\\c{}", "yn"),
+        ("\\newcommand{\\c}[1]{\\ifx\\empty#1\\empty n\\else y\\fi\\ifx\\empty #1\\empty n\\else y\\fi}\\c{ }\\c{}", "yynn"),
         ("\\newcommand{\\m}{a}\\ifthenelse{\\equal{\\m b}{ab}}{y}{n}\\ifthenelse{\\equal{\\m{} b}{a%\n b}}{y}{n}", "yn"),
+        ("\\newcommand{\\c}[1]{\\ifstrempty{\\relax#1}{y}{n}\\ifstrequal{\\relax#1}{\\relax}{y}{n}\\ifstrequal{\\relax #1}{\\relax}{y}{n}}\\c{ }\\c{}", "nnnnyy"),
+        ("\\ifstrequal{\\foo bar}{\\foobar}{y}{n}\\ifstrequal{\\foo bar}{\\foo  bar}{y}{n}", "ny"),
         # inline code with an argument inside
         ("\\newcommand{\\c}[1]{\\verb|#1|\\ref{a}}\\c{x}", "\\verb|x|\\ref{a}"),
     ],
@@ -153,22 +163,26 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
         ("\\newcommand{\\x}{\\label{a}\\x\\x\\x}\\x", "\\texttt{\\textbackslash{}x}", ["\\x"]),
         ("\\ifnum1>0 a\\else b\\fi c", "\\ifnum1>0 a\\else b\\fi c", ["\\ifnum"]),
         ("\\ifx\\foo\\baz a\\else b\\fi", "\\ifx\\foo\\baz a\\else b\\fi", ["\\ifx"]),
-        ("\\ifthenelse{\\equal{\\foo}{a}}{b}{c}\\ifthenelse{\\value{page}>1}{b}{c}", "\\ifthenelse\\/b\\else\\/c\\fi\\/\\ifthenelse\\/b\\else\\/c\\fi\\/", ["\\ifthenelse", "\\ifthenelse"]),
-        ("\\newcommand{\\n}[1]{}\\ifthenelse{\\equal{\\n{A}}{}}{b}{c}\\IfStrEq{\\ref{a}}{1}{b}{c}", "\\ifthenelse\\/b\\else\\/c\\fi\\/\\IfStrEq\\/b\\else\\/c\\fi\\/", ["\\ifthenelse", "\\IfStrEq"]),
+        ("\\ifthenelse{\\equal{\\foo}{a}}{b}{c}\\ifthenelse{\\value{page}>1}{b}{c}", "\\ifthenelse b\\else c\\fi\\ifthenelse b\\else c\\fi", ["\\ifthenelse", "\\ifthenelse"]),
+        ("\\newcommand{\\n}[1]{}\\ifthenelse{\\equal{\\n{A}}{}}{b}{c}\\IfStrEq{\\ref{a}}{1}{b}{c}", "\\ifthenelse b\\else c\\fi\\IfStrEq b\\else c\\fi", ["\\ifthenelse", "\\IfStrEq"]),
         ("\\ifx\\ref\\label a\\else b\\fi\\ifcase 1 a\\or b\\fi", "\\ifx\\ref\\label a\\else b\\fi\\ifcase 1 a\\or b\\fi", ["\\ifx", "\\ifcase"]),
         # a test of a package: LaTeX decides, and one branch counts
-        ("\\ifnumcomp{1}{>}{0}{b}{c}\\ifnumodd1{b}{c}\\iflanguage{ngerman}{b}{c}", "\\ifnumcomp\\/b\\else\\/c\\fi\\/\\ifnumodd\\/b\\else\\/c\\fi\\/\\iflanguage\\/b\\else\\/c\\fi\\/", ["\\ifnumcomp", "\\ifnumodd", "\\iflanguage"]),
-        ("\\ifunknown{a}{b}{c}\\ifbool{unknown}{b}{c}", "\\ifunknown\\/b\\else\\/c\\fi\\/\\ifbool\\/b\\else\\/c\\fi\\/", ["\\ifunknown", "\\ifbool"]),
-        ("\\IfStrEq*{a}{a}{b}{c}\\IfSubStr[2]{aba}{a}{b}{c}", "\\IfStrEq\\/b\\else\\/c\\fi\\/\\IfSubStr\\/b\\else\\/c\\fi\\/", ["\\IfStrEq", "\\IfSubStr"]),
+        ("\\ifnumcomp{1}{>}{0}{b}{c}\\ifnumodd1{b}{c}\\iflanguage{ngerman}{b}{c}", "\\ifnumcomp b\\else c\\fi\\ifnumodd b\\else c\\fi\\iflanguage b\\else c\\fi", ["\\ifnumcomp", "\\ifnumodd", "\\iflanguage"]),
+        ("\\ifunknown{a}{b}{c}\\ifbool{unknown}{b}{c}", "\\ifunknown b\\else c\\fi\\ifbool b\\else c\\fi", ["\\ifunknown", "\\ifbool"]),
+        ("\\IfStrEq*{a}{a}{b}{c}\\IfSubStr[2]{aba}{a}{b}{c}", "\\IfStrEq b\\else c\\fi\\IfSubStr b\\else c\\fi", ["\\IfStrEq", "\\IfSubStr"]),
         # \\equal and \\IfStrEq do not look into a robust command
-        ("\\DeclareRobustCommand{\\m}{a}\\ifthenelse{\\equal{\\m}{a}}{b}{c}\\IfStrEq{\\m}{a}{b}{c}", "\\ifthenelse\\/b\\else\\/c\\fi\\/\\IfStrEq\\/b\\else\\/c\\fi\\/", ["\\ifthenelse", "\\IfStrEq"]),
+        ("\\DeclareRobustCommand{\\m}{a}\\ifthenelse{\\equal{\\m}{a}}{b}{c}\\IfStrEq{\\m}{a}{b}{c}", "\\ifthenelse b\\else c\\fi\\IfStrEq b\\else c\\fi", ["\\ifthenelse", "\\IfStrEq"]),
+        ("\\newif\\ifa\\ifthenelse{\\equal{\\ifa\\else x\\fi}{}}{b}{c}", "\\ifthenelse b\\else c\\fi", ["\\ifthenelse"]),
+        ("\\ifthenelse{\\equal{\\hfil l}{\\hfill}}{b}{c}", "\\ifthenelse b\\else c\\fi", ["\\ifthenelse"]),
+        ("\\newif\\ifa\\ifnum\\value{page}>0\\atrue\\fi\\ifdim 0.5\\textwidth<\\wd0\\atrue\\fi\\ifodd\\thepage\\atrue\\fi", "\\ifnum\\value{page}>0\\fi\\ifdim 0.5\\textwidth<\\wd0\\fi\\ifodd\\thepage\\fi", ["\\ifnum", "\\ifdim", "\\ifodd"]),
+        ("\\ifpdf{a}{b}{c}d\\fi", "\\ifpdf{a}{b}{c}d\\fi", ["\\ifpdf"]),
         # a switch of a class, too
         ("\\ifshortpaper \\begin{x}\\else\\begin{x}[a]\\fi b\\end{x} c", "\\ifshortpaper \\begin{x}\\else\\end{x}\\begin{x}[a]\\fi b\\end{x} c", ["\\ifshortpaper", "\\begin{x}"]),
         ("\\newif\\ifa\\ifshortpaper \\atrue\\fi\\ifa x\\else y\\fi", "\\ifshortpaper \\fi\\ifa x\\else y\\fi", ["\\ifshortpaper", "\\ifa"]),
-        ("\\ifpdf{\\bf a}\\else{b}\\fi\\newcommand{\\w}[1]{\\ifpdf{#1} c\\fi}\\w{d}", "\\ifpdf\\/{\\bf a}\\else{b}\\fi\\ifpdf\\/{d} c\\fi", ["\\ifpdf", "\\ifpdf"]),
-        ("\\newif\\ifa\\ifnum1>0 \\atrue\\fi\\ifa{b}\\else{c}\\fi", "\\ifnum1>0 \\fi\\ifa\\/{b}\\else{c}\\fi", ["\\ifnum", "\\ifa"]),
+        ("\\ifpdf{\\bf a}\\else{b}\\fi\\newcommand{\\w}[1]{\\ifpdf{#1} c\\fi}\\w{d}", "\\ifpdf{\\bf a}\\else{b}\\fi\\ifpdf{d} c\\fi", ["\\ifpdf", "\\ifpdf"]),
+        ("\\newif\\ifa\\ifnum1>0 \\atrue\\fi\\ifa{b}\\else{c}\\fi", "\\ifnum1>0 \\fi\\ifa{b}\\else{c}\\fi", ["\\ifnum", "\\ifa"]),
         # what a condition nobody can decide says of another
-        ("\\newbool{a}\\ifnum1>0 \\booltrue{a}\\fi\\ifbool{a}{b}{c}", "\\ifnum1>0 \\fi\\ifbool\\/b\\else\\/c\\fi\\/", ["\\ifnum", "\\ifbool"]),
+        ("\\newbool{a}\\ifnum1>0 \\booltrue{a}\\fi\\ifbool{a}{b}{c}", "\\ifnum1>0 \\fi\\ifbool b\\else c\\fi", ["\\ifnum", "\\ifbool"]),
         # what is still open where the environment around it ends: pandoc would refuse the paper
         ("\\begin{quote}\\begin{center}a\\end{quote} b", "\\begin{quote}\\begin{center}a\\end{center}\\end{quote} b", ["\\begin{center}"]),
         ("\\center {a\\endcenter b", "\\begin{center} {a}\\end{center} b", ["{"]),
@@ -179,7 +193,7 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
             "\\ifnum1>0 \\begin{x}\\else\\end{x}\\begin{y}\\fi b\\ifnum1>0 \\else\\end{y}\\fi c",
             ["\\ifnum", "\\begin{x}", "\\ifnum", "\\end{x}"],
         ),
-        ("\\ifnum1>0 \\begin{x}\\fi b\\ifnum1>0 \\end{x}\\fi c", "\\ifnum1>0 \\begin{x}\\fi b\\ifnum1>0 \\end{x}\\fi c", ["\\ifnum"]),
+        ("\\ifnum1>0 \\begin{x}\\fi b\\ifnum1>0 \\end{x}\\fi c", "\\ifnum1>0 \\begin{x}\\fi b\\ifnum1>0 \\end{x}\\fi c", ["\\ifnum", "\\ifnum"]),
         ("\\newenvironment{o}{\\begin{center}\\begin{small}}{\\end{center}}\\begin{o}a\\end{o}", "\\begin{center}\\begin{small}a\\end{small}\\end{center}", ["\\begin{small}"]),
         ("\\newif\\ifa\\ifnum1>0 \\atrue\\fi\\ifa x\\else y\\fi", "\\ifnum1>0 \\fi\\ifa x\\else y\\fi", ["\\ifnum", "\\ifa"]),
     ],
@@ -196,12 +210,21 @@ def test_what_cannot_be_expanded_is_reported_and_stays_visible(text: str, result
         ("\\newif\\ifanon\\anontrue", "\\ifanon Anonymous\\else A Name\\fi{\\anonfalse\\ifanon a\\else b\\fi}", "Anonymous{b}", []),
         ("\\newtoggle{anon}\\newcommand{\\own}{x}", "\\iftoggle{anon}{a}{b}\\ifdef{\\own}{c}{d}", "bc", []),
         # said twice, in a hook or a condition: nobody knows which holds in the sections
-        ("\\newif\\ifanon\\AtBeginDocument{\\anontrue}", "\\ifbool{anon}{a}{b}", "\\ifbool\\/a\\else\\/b\\fi\\/", ["\\ifbool"]),
-        ("\\newtoggle{anon}\\ifpdf\\toggletrue{anon}\\fi", "\\iftoggle{anon}{a}{b}", "\\iftoggle\\/a\\else\\/b\\fi\\/", ["\\iftoggle"]),
+        ("\\newif\\ifanon\\AtBeginDocument{\\anontrue}\\anonfalse", "\\ifbool{anon}{a}{b}", "\\ifbool a\\else b\\fi", ["\\ifbool"]),
+        ("\\newtoggle{anon}\\ifpdf\\toggletrue{anon}\\fi", "\\iftoggle{anon}{a}{b}", "\\iftoggle a\\else b\\fi", ["\\iftoggle"]),
         ("\\ifnum1=2\\newcommand{\\own}{x}\\fi", "\\ifdefined\\own a\\else b\\fi", "\\ifdefined\\own a\\else b\\fi", ["\\ifdefined"]),
-        ("\\AtBeginDocument{\\newcommand{\\own}{x}}", "\\ifundef{\\own}{a}{b}", "\\ifundef\\/a\\else\\/b\\fi\\/", ["\\ifundef"]),
+        # the main file defines a name nobody knows, or not: what depends on it is not known
+        ("\\newif\\ifanon\\ifdefined\\nosuch\\anontrue\\fi", "\\ifanon a\\else b\\fi", "\\ifanon a\\else b\\fi", ["\\ifanon"]),
+        ("\\newif\\ifanon\\ifdefined\\section\\else\\anontrue\\fi", "\\ifanon a\\else b\\fi", "\\ifanon a\\else b\\fi", ["\\ifanon"]),
+        # set behind the first section: too late for that one
+        ("\\newif\\ifanon\\begin{document}\\input{a}\\anontrue\\input{b}\\end{document}", "\\ifanon a\\else b\\fi", "\\ifanon a\\else b\\fi", ["\\ifanon"]),
+        # a hook is carried out where the document begins
+        ("\\AtBeginDocument{\\newcommand{\\own}{x}}", "\\ifundef{\\own}{a}{b}", "b", []),
+        ("\\newif\\ifanon\\newcommand{\\on}[1]{\\booltrue{#1}}\\AtBeginDocument{\\on{anon}}\\begin{document}\\input{a}\\end{document}", "\\ifanon a\\else b\\fi", "a", []),
+        ("\\newboolean{anon}\\AtEndPreamble{\\setboolean{anon}{True}}", "\\ifanon a\\else b\\fi", "a", []),
+        ("\\newif\\ifanon\\iffalse\\AtBeginDocument{\\anontrue}\\fi", "\\ifanon a\\else b\\fi", "\\ifanon a\\else b\\fi", ["\\ifanon"]),
     ],
-    ids=["boolean", "newif", "toggle and macro", "hook", "condition", "macro in a condition", "macro in a hook"],
+    ids=["boolean", "newif", "toggle and macro", "hook and later", "condition", "macro in a condition", "unknown name", "known name", "behind a section", "macro in a hook", "hook", "hook with True", "hook not taken"],
 )
 def test_switches_of_the_main_file_hold_in_the_sections(main: str, text: str, result: str, tokens: list[str]) -> None:
     found, _, reported = expanded(text, main)

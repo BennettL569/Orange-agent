@@ -57,6 +57,11 @@ _TEST = re.compile(r"\s*(\\(?:not|NOT)(?![A-Za-z])\s*)?\\(equal|boolean)(?![A-Za
 _SWITCHING = dict.fromkeys(
     "newboolean provideboolean newbool providebool booltrue boolfalse newtoggle providetoggle toggletrue togglefalse".split(), 1
 ) | {"setboolean": 2, "setbool": 2, "settoggle": 2}  # fmt: skip
+_ENGINES = frozenset("ifpdf ifpdftex ifxetex ifluatex ifvtex ifPDFTeX ifXeTeX ifLuaTeX ifLuaHBTeX ifTUTeX iftwocolumn".split())  # \ifpdf{\bf a}{\it b}\fi: they end with \fi
+_NUMBER = r"\s*[+-]?\s*(?:\\count\s*\d+|\\value\s*\{[^{}]*\}|\\[A-Za-z]+|\d+)"
+_LENGTH = r"\s*[+-]?\s*(?:\\(?:wd|ht|dp|dimen)\s*(?:\d+|\\[A-Za-z]+)|[\d.]*\\[A-Za-z]+|[\d.]+\s*(?:pt|cm|mm|in|bp|pc|em|ex|sp))"
+_NUMBER_TESTS = {name: re.compile(test) for name, test in {"ifnum": _NUMBER + r"\s*[<=>]" + _NUMBER, "ifdim": _LENGTH + r"\s*[<=>]" + _LENGTH, "ifodd": _NUMBER, "ifcase": _NUMBER}.items()}
+_HOOKS = frozenset({"AtBeginDocument", "AtEndPreamble"})
 _TWO_TOKENS = re.compile(r"\s*(\\[A-Za-z]+\s*|\\.|\S)(\\[A-Za-z]+|\\.|.)", re.S)
 _GROUP_WORDS = {"bgroup": "{", "begingroup": "{", "egroup": "}", "endgroup": "}"}
 _NO_ENVIRONMENTS = frozenset({"head", "firsthead", "foot", "lastfoot", "group", "input", "csname", "note"})  # \endhead and the like end no environment
@@ -205,6 +210,7 @@ class _Expansion:
         self.of_main: set[str] = set()  # the macros the main file defines
         self.maybe: set[str] = set()  # those it defines in a hook or in a condition nobody can decide
         self.unsure: set[str] = set()  # macros defined in a condition nobody can decide
+        self.hooks: list[str] | None = None  # of the main file while it is read: what waits for \begin{document}
         if main:
             self.read_main(main)
         self.open: list[int] = []  # characters behind each replacement that is being read
@@ -289,9 +295,12 @@ class _Expansion:
     # ---- what is in force
 
     def read_main(self, main: str) -> None:
-        """The switches and the names of the macros of the main file. A switch that it does not leave as every command in it says, for one
-        of them stands in a hook or in a condition nobody can decide, is unknown, and so is a macro defined in such a condition."""
-        reading = _Expansion(Source.of(main, None, Store()), frozenset(), lambda *_: None)
+        """The switches and the names of the macros of the main file, up to its first section. A switch that it does not leave as every command in
+        it says, for one of them stands behind that or in a condition nobody can decide, is unknown, and so is a macro defined in such a condition."""
+        preamble, _, body = main.partition("\\begin{document}")
+        front = preamble + "\\begin{document}" + re.split(r"\\(?:input|include)(?![A-Za-z])", body)[0]
+        reading = _Expansion(Source.of(front, None, Store()), self.defined, lambda *_: None)
+        reading.hooks = []
         reading.run()
         self.maybe = {d.name for d in definitions(main)}
         for (kind, name), value in reading.known.items():
@@ -299,8 +308,8 @@ class _Expansion:
                 self.of_main.add(name)
             elif kind in ("switch", "toggle"):
                 plain = re.escape(name.removeprefix("if") if kind == "switch" else name)
-                said = re.findall(rf"\\(?:{plain}|(?:bool|toggle)(?=[a-z]+\s*\{{\s*{plain}\s*\}})|set[a-z]+\s*\{{\s*{plain}\s*\}}\s*\{{\s*)(true|false)", main)
-                self.known[kind, name] = value if {word == "true" for word in said} <= {value[0]} else (None,)  # type: ignore[index]
+                said = re.findall(rf"\\(?:{plain}|(?:bool|toggle)(?=[a-z]+\s*\{{\s*{plain}\s*\}})|set[a-z]+\s*\{{\s*{plain}\s*\}}\s*\{{\s*)(true|false)", main, re.I)
+                self.known[kind, name] = value if {word.lower() == "true" for word in said} <= {value[0]} else (None,)  # type: ignore[index]
         self.maybe -= self.of_main
 
     def set(self, kind: str, name: str, value: object) -> None:
@@ -403,6 +412,9 @@ class _Expansion:
             return self.drop(start, given[1])
         if name in ("begin", "end"):
             return self.environment(start, end, name)
+        if name in _HOOKS and self.hooks is not None and all(c.known for c in self.conditions) and (given := self.taken(name, 1, end)) is not None:
+            self.hooks.append(given[0][0])
+            return self.drop(start, given[1])
         if name == "multicolumn" and (arguments := read_arguments(self.text, end, "mm")) is not None:
             return self.column_spec(arguments[0][1])
         if name == "includegraphics":
@@ -421,10 +433,8 @@ class _Expansion:
             *tested, one, two = given[0]
             if (value := self.choose(name, tested, start)) is not None:
                 return self.put(start, given[1], one if value else two)
-            self.write(start)
-            self.write(end)
             self.open_condition(name, start)  # it goes on like \ifnum: both branches are to be seen
-            return self.put(end, given[1], "\\/" + one + "\\else\\/" + two + "\\fi\\/")
+            return self.put(start, given[1], self.part("if", start, end) + one + "\\else" + _STOP + two + "\\fi" + _STOP) + 1
         if name == "xspace" and d is None:
             follows = _AFTER_WORD.match(self.text, end).end()  # type: ignore[union-attr]
             space = Source("\\xspace", [self.place(start)], self.source.store)  # none in a formula: what is one is not known yet
@@ -499,7 +509,7 @@ class _Expansion:
         for n in range(1, len(pieces), 2):
             before, number = pieces[n][:-2], pieces[n][-1]
             given = "#" if number == "#" else args[int(number) - 1] if int(number) <= len(args) else ""
-            pieces[n] = before + (_STOP if given.isspace() and grows(pieces[n - 1] + before, "a") else "") + given  # \ifx\empty#1\empty sees that space
+            pieces[n] = before + (_STOP if given.isspace() and grows((pieces[n - 1] + before).rstrip(), "a") else "") + given  # \ifx\empty#1\empty sees that space
         return _joined(pieces)
 
     def environment(self, start: int, end: int, word: str) -> int:
@@ -508,6 +518,9 @@ class _Expansion:
             return end
         name, end = group[0].strip(), group[1]
         if name == "document":
+            if word == "begin" and self.hooks:
+                hooks, self.hooks = "\\relax ".join(self.hooks), []
+                return self.put(end, end, hooks)
             missing = self.ended(self.groups[::-1], start) if word == "end" else None
             return end if missing is None else missing
         if word == "end":
@@ -621,21 +634,22 @@ class _Expansion:
 
     def said(self, word: str) -> tuple[bool | None]:
         """What a switch is set to by ``word`` (``anontrue``, ``false``); unknown in a condition nobody can decide."""
-        return (word.endswith("true") if word.endswith(("true", "false")) and all(c.known for c in self.conditions) else None,)
+        return (word.endswith("true") if word.isalpha() and word.endswith(("true", "false")) and all(c.known for c in self.conditions) else None,)
 
     def set_switch(self, name: str, switch: str, value: str = "") -> None:
-        key = ("toggle", switch.strip()) if "toggle" in name else ("switch", "if" + switch.strip())
+        switch, value = self.plain(switch).strip(), self.plain(value).strip().lower()
+        key = ("toggle", switch) if "toggle" in name else ("switch", "if" + switch)
         if not name.startswith(("new", "provide")):
-            self.set(*key, self.said(value.strip() or name))
+            self.set(*key, self.said(value or name))
         elif name.startswith("new") or key not in self.known:
             self.set(*key, (False,))
 
     def condition(self, start: int, end: int, name: str) -> int:
         if name == "newif":
-            word = re.compile(r"\s*\{?\s*\\(if[A-Za-z]+)\s*\}?").match(self.text, end)
+            word = re.compile(r"\s*(?:\\(if[A-Za-z]+)|\{\s*\\(if[A-Za-z]+)\s*\})").match(self.text, end)
             if word is None:
                 return end
-            self.set("switch", word[1], (False,))
+            self.set("switch", word[1] or word[2], (False,))
             return self.drop(start, word.end())
         if name in ("else", "or", "fi"):
             if not self.conditions or (name == "or" and self.conditions[-1].known):
@@ -643,9 +657,9 @@ class _Expansion:
             now = self.conditions.pop() if name == "fi" else self.conditions[-1]
             if not now.known:
                 other = None if name == "fi" else self.branch_end(end, stop_at_else=True)
-                if other is None or re.search(r"\\begin\s*\{", self.plain(self.text[end : other[1]])) is None:
-                    return end
-                missing = self.ended(self.groups[now.depth :][::-1], end)  # each branch begins it, and LaTeX takes one: that of the last goes on
+                begins = other is not None and re.search(r"\\begin\s*\{", self.plain(self.text[end : other[1]])) is not None
+                end = self.marked("fi" if name == "fi" else "else", start, end)
+                missing = self.ended(self.groups[now.depth :][::-1], end) if begins else None  # each branch begins it, and LaTeX takes one: that of the last goes on
                 return end if missing is None else missing
             if name == "fi":
                 return self.drop_word(start, end)
@@ -655,19 +669,30 @@ class _Expansion:
         if name not in self.switches:
             self.set("switch", "if" + name.removesuffix("true").removesuffix("false"), self.said(name))
             return self.drop_word(start, end)
+        after = end
         value, end = self.decide(name, end)
         other = self.branch_end(end, stop_at_else=True)
         if value is None or other is None:
             if other is None and name in self.foreign:
-                return end
+                return after
             self.open_condition(name, start)
-            return self.put(start, end, "\\" + name + "\\/") + len(name) + 3 if self.text.startswith("{", end) else end  # no argument: \ifpdf{\bf a}\fi
+            return after if other is None else self.marked("if", start, end)
         if value:
             self.conditions.append(_Condition(True))
             return self.drop_word(start, end)
         if other[0] == "else":
             self.conditions.append(_Condition(True))
         return self.drop_word(start, other[2])
+
+    def part(self, part: str, start: int, end: int) -> str:
+        r"""``text[start:end]``, a ``part`` of a condition nobody can decide ("if", "else", "fi"), as a private character: pandoc has rules of its own
+        for ``\iftoggle``, and takes ``{\bf a}`` in ``\ifpdf{\bf a}\fi`` for an argument."""
+        written = self.text[start:end]
+        return self.source.store.put("condition", Source(written, [self.place(start)] * (written.count("\n") + 1), self.source.store), part)
+
+    def marked(self, part: str, start: int, end: int) -> int:
+        end = _AFTER_WORD.match(self.text, end).end()  # type: ignore[union-attr]
+        return self.put(start, end, self.part(part, start, end)) + 1
 
     def open_condition(self, name: str, start: int) -> None:
         self.report("\\" + name, start, "condition_undecided")
@@ -691,14 +716,17 @@ class _Expansion:
             commands = [m for m in meanings if isinstance(m, str) and _WORD.match(m)]
             if None not in meanings and (len(commands) < 2 or "\\relax" in commands):  # \le is \leq: nobody knows it of two commands
                 return False, tokens.end()
-        return None, end
+            return None, tokens.end()
+        test = _NUMBER_TESTS[name].match(self.text, end) if name in _NUMBER_TESTS else None
+        return None, test.end() if test else end
 
     def is_defined(self, condition: str, name: str, at: int) -> bool | None:
         if name in self.maybe and ("macro", name) not in self.known:
             return None
-        known = ("macro", name) in self.known or name in self.defined or name in self.of_main
+        known = ("macro", name) in self.known or ("env", name) in self.known or name in self.defined or name in self.of_main
         if not known and name not in self.own:  # nobody's name, or one of LaTeX or a package that is not known here
             self.report("\\" + condition + "\\" + name, at)
+            return None if self.hooks is not None else False  # nobody would see that of the main file
         return known
 
     def meaning(self, token: str) -> object:
@@ -711,13 +739,15 @@ class _Expansion:
         return token if not name or d is not None or name in self.defined or name in self.by_command else None
 
     def tokens(self, text: str) -> str:
-        """``text`` as TeX compares it: a blank line is ``\\par``, several spaces are one, and none is behind a command."""
-        text = re.sub(r"\n[ \t]*\n\s*", r" \\par ", self.source.store.written(text))
-        return re.sub(r"(\\[A-Za-z]+) ", r"\1", re.sub(r"\s+", " ", text))
+        r"""``text`` as TeX compares it: a blank line is ``\par``, several spaces are one, and none is behind a command, whose end is ``\0``: ``\a b`` is not ``\ab``."""
+        text = re.sub(r"\n[ \t]*\n\s*", r" \\par ", self.source.store.written(text.replace(_STOP, "\0")))
+        return re.sub(r"(\\[A-Za-z]+) ?\0?", "\\1\0", re.sub(r"\s+", " ", text))
 
     def branched(self, name: str, i: int) -> int:
         r"""How many arguments the condition ``name`` takes, its two branches with them; 0: none, it ends with ``\fi``. One that
         nobody knows is of the first kind when two groups or more follow it."""
+        if name in _ENGINES:
+            return 0
         i, count = _AFTER_WORD.match(self.text, i).end(), 0  # type: ignore[union-attr]
         if name in CHOICES:
             return CHOICES[name] + 2
@@ -738,7 +768,8 @@ class _Expansion:
             name, wanted, tested, compared = test[2], test[1] is None, [x.text for x in found[0]], True  # type: ignore[union-attr]
             first = tested[0].strip()
         if name in ("boolean", "ifbool", "notbool", "iftoggle", "nottoggle"):
-            value = self.known.get(("toggle", first) if "toggle" in name else ("switch", "if" + first), (None,))[0]  # type: ignore[index]
+            switch = self.plain(first).strip()
+            value = self.known.get(("toggle", switch) if "toggle" in name else ("switch", "if" + switch), (None,))[0]  # type: ignore[index]
             return None if value is None else value is (wanted and name[:3] != "not")
         if name in ("ifdef", "ifundef") and _WORD.fullmatch(first):
             return None if (known := self.is_defined(name, first[1:], at)) is None else known is (name == "ifdef")
@@ -753,9 +784,9 @@ class _Expansion:
         if compared and one != two and "\\" in one + two:  # what a command prints is not known; is it nothing?
             rest = one or two
             unknown = any(("macro", word) in self.known or word not in self.defined for word in _WORD.findall(rest))
-            while (less := re.sub(r"\\[A-Za-z]+|\{[^{}]*\}", "", rest)) != rest:
+            while (less := re.sub(r"\\[A-Za-z]+\0|\{[^{}]*\}", "", rest)) != rest:
                 rest = less
-            if (one and two) or (unknown and not rest.strip()):
+            if (one and two) or (unknown and not rest.strip()) or "\\fi\0" in one + two:
                 return None
         return (one == two) is wanted
 

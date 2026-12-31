@@ -24,6 +24,7 @@ from orange_core.papers.templates import BibConfig
 from orange_core.papers.values import ValuesResult
 from orange_core.papers.word import export, read_reference_doc
 from orange_core.papers.worddoc import docx_text
+from orange_core.papers.wordmacros import CHOICES
 
 pytestmark = pytest.mark.needs_pandoc
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -2015,26 +2016,23 @@ def test_an_environment_without_its_end_ends_with_what_is_around_it(tmp_path: Pa
         ),
         (
             "\\newtheorem{inn}{Theorem}\\newenvironment{thmx}[1][]{\\ifnum\\value{page}>1 \\begin{inn}\\else\\begin{inn}[#1]\\fi}{\\end{inn}}\n\\begin{thmx}\\label{a}One.\\end{thmx}\n\nSee \\ref{a}.",
-            [">1", "Theorem 1", "Theorem 1 One.", "See 1."],
-            [("condition_undecided", "\\ifnum"), ("group_not_closed", "\\begin{inn}"), *(("command_skipped", token) for token in ("\\ifnum", "\\value{page}", "\\else", "\\fi"))],
+            ["Theorem 1", "Theorem 1 One.", "See 1."],
+            [("condition_undecided", "\\ifnum"), ("group_not_closed", "\\begin{inn}")],
         ),
         (
             "\\ifthenelse{\\isodd{\\value{page}}}{\\begin{quote}\\bfseries}{\\begin{quote}\\itshape}One.\\end{quote} Two \\ifthenelse{\\value{page}>1}{three}{[four]} five.\\begin{figure}\\subfigure[S][Long]{X}\\caption{M}\\end{figure}",
             ["One.", "Two three[four] five.", "X", "(a) Long", "Figure 1: M"],
-            [("condition_undecided", "\\ifthenelse"), ("group_not_closed", "\\begin{quote}"), ("condition_undecided", "\\ifthenelse"), *(("command_skipped", token) for token in ("\\ifthenelse", "\\else", "\\fi") * 2)],
+            [("condition_undecided", "\\ifthenelse"), ("group_not_closed", "\\begin{quote}"), ("condition_undecided", "\\ifthenelse")],
         ),
         (
             "\\ifshortpaper\\begin{figure*}\\else\\begin{figure}\\fi X\\caption{C}\\label{a}\\ifshortpaper\\end{figure*}\\else\\end{figure}\\fi\n\nSee \\ref{a}.",
             ["X", "Figure 1: C", "See 1."],
-            [
-                ("condition_undecided", "\\ifshortpaper"), ("group_not_closed", "\\begin{figure*}"), ("condition_undecided", "\\ifshortpaper"), ("command_skipped", "\\end{figure*}"),
-                *(("command_skipped", token) for token in ("\\ifshortpaper", "\\else", "\\fi") * 2),
-            ],
+            [("condition_undecided", "\\ifshortpaper"), ("group_not_closed", "\\begin{figure*}"), ("condition_undecided", "\\ifshortpaper"), ("command_skipped", "\\end{figure*}")],
         ),
         (
             "\\begin{figure}X\\ifbool{wide}{\\caption{One}}{\\caption{Two}}\\label{a}\\end{figure}\n\nSee \\ref{a}.",
             ["X", "Figure 1: One", "Figure 1: Two", "See 1."],
-            [("condition_undecided", "\\ifbool"), *(("command_skipped", token) for token in ("\\ifbool", "\\else", "\\fi"))],
+            [("condition_undecided", "\\ifbool")],
         ),
     ],
     ids=[
@@ -2046,6 +2044,19 @@ def test_environments_begun_by_commands_and_in_branches(tmp_path: Path, body: st
     warnings, _, _, data = exported(tmp_path, f"ZZZ\n\n{body}\n\nZZZ\n")
     assert lines(data) == expected
     assert [(w.code, w.token.strip()) for w in warnings if w.code in ALL_LOST] == lost
+
+
+def test_a_condition_nobody_can_decide_prints_both_texts_and_never_stops_the_export(tmp_path: Path) -> None:
+    """Pandoc refuses ``\\iftoggle`` of a toggle it does not know, and takes a brace, a bracket or a number behind a switch for its argument."""
+    bodies = [f"A{n} \\{name}{'{x}' * count}{{ one}}{{ two}} B" for n, (name, count) in enumerate(sorted(CHOICES.items()))]
+    switches = ["\\ifpdf 2026\\else [a]\\fi", "\\ifpdf{\\itshape b}\\else{c}\\fi", "\\ifxetex *\\else -1\\fi", "\\ifnum\\value{page}=1{d}\\else e\\fi", "\\ifcase\\value{page} f\\or g\\else h\\fi"]
+    warnings, _, _, data = exported(tmp_path, "\n\n".join(["ZZZ", *bodies, *(f"S \\textbf{{{switch}}} E" for switch in switches), "ZZZ\n"]))
+    decided = {**dict.fromkeys(("ifblank", "ifstrempty", "IfBlankTF", "ifdefempty"), " two"), **dict.fromkeys(("notblank", "ifstrequal", "IfStrEq"), " one")}
+    texts = [f"A{n}{decided.get(name, ' one two')} B" for n, name in enumerate(sorted(CHOICES))]
+    assert lines(data) == [*texts, "S 2026[a] E", "S bc E", "S *-1 E", "S de E", "S fgh E"]
+    assert [(w.code, w.token) for w in warnings if w.code in ALL_LOST] == [("condition_undecided", "\\" + name) for name in sorted(CHOICES) if name not in decided] + [
+        ("condition_undecided", token) for token in ("\\ifpdf", "\\ifpdf", "\\ifxetex", "\\ifnum", "\\ifcase")
+    ]
 
 
 def test_entries_in_a_long_argument_have_their_own_lines(tmp_path: Path) -> None:

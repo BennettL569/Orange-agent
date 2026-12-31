@@ -52,6 +52,12 @@ MAIN = {  # the main file where it matters; otherwise it loads the package capti
     "an unknown command behind a caption": "\\newcommand{\\credit}[1]{\\par{\\footnotesize\\setcounter{enumi}{0}#1}}",
     "a list that goes on in an environment of its own name": "\\usepackage{enumitem}",
     "the label of the list around it, before it changes": "\\usepackage{enumitem}",
+    "a condition in a formula and in an algorithm": "\\usepackage{ifpdf,algorithm}",
+    "a series goes on in both branches": "\\usepackage{enumitem}\\usepackage{ifpdf}",
+    "resume* and start": "\\usepackage{enumitem}",
+    "the label of a list around an itemize": "\\usepackage{enumitem}",
+    "the counter in its own form": "\\usepackage{enumitem}",
+    "counters of the main file": "\\setcounter{section}{2}\\counterwithin{figure}{section}\\newcounter{foo}[section]\\renewcommand{\\thefoo}{\\thesection-\\roman{foo}}\\renewcommand{\\thetable}{S\\arabic{table}}\\newcommand{\\supp}{\\setcounter{table}{9}}",
 }
 
 # a body -> the number pdflatex (TeX Live 2026) wrote for each label; "??": it has none for it
@@ -596,6 +602,34 @@ NUMBERS: dict[str, tuple[str, str]] = {
         "\\begin{tabular*}{\\figw}{l}x\\\\[\\wide] y\\end{tabular*}\\label{b}\\end{table}\\setlength\\wide{1pt}\\label{c}\\sectionmark{x}\\label{d}",
         "a 1, b 1, c 2, d 2",
     ),
+    "a condition in a formula and in an algorithm": (
+        "\\begin{align}\\ifpdf a\\\\\\else b\\\\\\fi c\\label{a}\\end{align}\\begin{algorithm}\\ifpdf\\caption{A}\\else\\caption{B}\\fi\\label{b}\\end{algorithm}\\begin{algorithm}\\caption{C}\\label{c}\\end{algorithm}",
+        "a 2, b 1, c 2",
+    ),
+    "a series goes on in both branches": (
+        "\\begin{enumerate}[series=s]\\item x\\end{enumerate}\\ifpdf\\begin{enumerate}[resume=s]\\item x\\end{enumerate}\\else\\begin{enumerate}[resume=s]\\item x\\end{enumerate}\\fi\\begin{enumerate}[resume=s]\\item\\label{a}x\\end{enumerate}",
+        "a 3",
+    ),
+    "resume* and start": (
+        "\\begin{enumerate}\\item x\\end{enumerate}\\begin{enumerate}[start=5,resume*]\\item\\label{a}x\\end{enumerate}\\begin{enumerate}[resume*,label=Q\\arabic*]\\item\\label{b}x\\end{enumerate}\\begin{enumerate}[resume*]\\item\\label{c}x\\end{enumerate}",
+        "a 5, b Q6, c 7",
+    ),
+    "the label of a list around an itemize": (
+        "\\begin{enumerate}\\item x\\begin{itemize}\\item x\\begin{enumerate}[label*=\\alph*]\\item\\label{a}x\\end{enumerate}\\end{itemize}\\end{enumerate}",
+        "a 1.a",
+    ),
+    "the counter in its own form": (
+        "\\begin{enumerate}[label=(\\roman*),ref=Q\\theenumi]\\item\\label{a}x\\begin{enumerate}[ref=\\theenumi.\\theenumii]\\item\\label{b}x\\end{enumerate}\\end{enumerate}",
+        "a Q1, b Q1.a",
+    ),
+    "counters of the main file": (
+        "\\section{A}\\refstepcounter{foo}\\label{a}\\begin{figure}X\\caption{C}\\label{b}\\end{figure}\\begin{table}X\\caption{C}\\label{c}\\end{table}",
+        "a 3-i, b 3.1, c S1",
+    ),
+    "words in brackets behind the begin of a quotation": (
+        "\\section{A}\\begin{quote}[\\refstepcounter{section}X]\\label{a}\\end{quote}\\vskip\\medskipamount\\label{b}",
+        "a 2, b 1",
+    ),
     "words in brackets behind a command": ("\\section{A}\\section{B}\\LaTeX [\\refstepcounter{table}x]\\label{a}", "a 1"),
     "commands of the main file": (
         "\\section{A}\\section{B}\\newtheorem{inn}{Theorem}\\begin{inn}[Error of \\ourname]\\label{a}T\\end{inn}Words of \\ourname\\label{b} \\strong{x}\\label{c}",
@@ -672,6 +706,7 @@ def test_a_label_in_an_unknown_environment_has_no_number_and_is_reported(tmp_pat
         ("\\ifnum\\value{page}>9 \\refstepcounter{equation}\\fi\\label{a}\\begin{equation}y\\label{b}\\end{equation}", "??, \\hyperref[b]{2}", ["a"]),
         ("\\ifodd\\value{page}\\refstepcounter{equation}\\else\\stepcounter{equation}\\fi\\label{a}\\begin{equation}y\\label{b}\\end{equation}", "??, \\hyperref[b]{2}", ["a"]),
         ("\\ifshortpaper{\\refstepcounter{equation}}{}\\label{a}\\ifunknown{x}\\label{b}", "??, ??", ["a", "b"]),
+        ("\\begin{figure}X\\caption{C}\\pass{x}{\\refstepcounter{table}}\\label{a}\\end{figure}\\begin{figure}X\\caption{C}\\pass{x}{y}\\label{b}\\end{figure}", "??, \\hyperref[b]{2}", ["a"]),
         ("\\ourstep\\label{a}\\subsection{S}\\ourname\\label{b}", "??, \\hyperref[b]{7.1}", ["a"]),
         ("\\strong{x\\refstepcounter{table}}\\label{a}\\subsection{S}\\strong{x}\\label{b}", "??, \\hyperref[b]{7.1}", ["a"]),
         ("\\textstep\\label{a}\\subsection{S}\\textwords\\label{b}", "??, \\hyperref[b]{7.1}", ["a"]),
@@ -681,7 +716,7 @@ def test_a_label_in_an_unknown_environment_has_no_number_and_is_reported(tmp_pat
         ("\\subsection{S}\\stamp\\label{a}\\begin{figure}X\\caption{C}\\first\\label{b}\\end{figure}", "\\hyperref[a]{7.1}, ??", ["b"]),
     ],
     ids=[
-        "table", "caption", "claim", "group", "switch of a template", "one branch counts", "each branch counts something else", "condition of a template",
+        "table", "caption", "claim", "group", "switch of a template", "one branch counts", "each branch counts something else", "condition of a template", "argument that counts behind a caption",
         "command of the main file", "argument of one", "name of one", "part of a figure", "command of the main file behind a caption",
         "a switch of a class with a name that counts nothing", "commands of the main file defined in any order",
     ],
