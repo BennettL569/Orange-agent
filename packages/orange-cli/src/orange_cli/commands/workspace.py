@@ -13,6 +13,7 @@ from orange_core.workspace import (
     WorkspaceNotFound,
     list_registered_workspaces,
     match_registered_workspace,
+    still_holds,
     workspace_home_cache,
 )
 from rich import box
@@ -174,16 +175,14 @@ def workspace_new_id(
                 msg("cli.workspace.new_id.jobs_marked", count=len(result.jobs_marked), ids=ids),
                 style="yellow",
             )
-        if result.chats_copied_from:
-            state.text(
-                msg(
-                    "cli.workspace.new_id.chats_copied",
-                    name=result.name,
-                    path=result.path,
-                    other=result.chats_copied_from,
-                ),
-                style="dim",
-            )
+        other = result.chats_copied_from or result.chats_left_with
+        if other:
+            key = "chats_copied" if result.chats_copied_from else "chats_left"
+            if result.chats_copied_from and not still_holds(other, result.from_workspace_id):
+                key = "chats_copied_missing"
+            cache = workspace_home_cache(result.from_workspace_id)
+            names = {"name": result.name, "path": result.path, "other": other, "cache": str(cache)}
+            state.text(msg(f"cli.workspace.new_id.{key}", **names), style="dim")
         if any(w.name == result.name and w.id != result.workspace_id for w in list_registered_workspaces()):
             state.text(
                 msg("cli.workspace.new_id.same_name", name=result.name, path=result.path), style="dim"

@@ -16,6 +16,7 @@ from orange_core.events import Actor
 from orange_core.explore.jobs import JobService
 from orange_core.new_id import WorkspaceIdListed, WorkspaceNewIdFailed, give_new_id
 from orange_core.points import PointService
+from orange_core.questions import QuestionService
 from orange_core.workspace import (
     DuplicateWorkspaceId,
     Workspace,
@@ -243,6 +244,11 @@ def test_new_id_makes_the_copy_a_project_of_its_own(tmp_path: Path, caplog: pyte
     jobs = JobService(ws)
     active = jobs.create("explore", {}, actor=USER)
     jobs.set_state(active.id, "running", actor=USER)
+    questions = QuestionService(ws)
+    asked = [
+        questions.ask(text, "The direction is broad.", category="scope", job_id=job_id, asked_by="explorer")
+        for text, job_id in (("Which part?", active.id), ("Which venue?", None))
+    ]
     ws.close()
     root, wid = ws.root, ws.id
     copy = tmp_path / "copy"
@@ -262,6 +268,7 @@ def test_new_id_makes_the_copy_a_project_of_its_own(tmp_path: Path, caplog: pyte
         assert own.id == result.workspace_id == own.state.workspace.workspace_id
         job = JobService(own).get(active.id)
         assert str(job.state) == "failed" and job.reason == "jobs.needs_restart"
+        assert [q.id for q in QuestionService(own).list()] == [asked[1].id], "nothing waits for the other answer"
         last = list(own.events.iter_events())[-1]
         assert last.type == "workspace.id_changed" and last.data["from_workspace_id"] == wid
     finally:

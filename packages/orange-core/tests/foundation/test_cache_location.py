@@ -20,7 +20,7 @@ from orange_core.cache_location import (
 from orange_core.events import Actor
 from orange_core.paths import home_paths
 from orange_core.points import PointService
-from orange_core.workspace import init_workspace, open_workspace
+from orange_core.workspace import init_workspace, open_workspace, unregister_workspace
 
 USER = Actor.user("cli")
 
@@ -113,12 +113,20 @@ def test_adopt_records_taken_from_and_move_cache_clears_it(closed_ws, tmp_path):
     marker = json.loads((home / MARKER_NAME).read_text())
     assert "taken_from" not in marker
 
-    moved = (tmp_path / "moved").resolve()
-    shutil.move(str(root), str(moved))
+    # moved on its drive: the same folder, there is no other one
+    renamed = root.rename(tmp_path / "renamed").resolve()
+    assert resolve_cache_dir(renamed, wid) == home
+    adopted = json.loads((home / MARKER_NAME).read_text())
+    assert adopted["workspace_root"] == str(renamed) and adopted["folder_key"] == marker["folder_key"]
+    assert "taken_from" not in adopted
+
+    # moved to another drive: it could be a copy of a folder that is not connected
+    moved = Path(shutil.copytree(renamed, tmp_path / "moved")).resolve()
+    shutil.rmtree(renamed)
     assert resolve_cache_dir(moved, wid) == home
     adopted = json.loads((home / MARKER_NAME).read_text())
     assert adopted["workspace_root"] == str(moved)
-    assert adopted["taken_from"] == str(root)
+    assert adopted["taken_from"] == [{"workspace_root": str(renamed), "folder_key": marker["folder_key"]}]
 
     move_cache(moved, wid, "workspace")
     move_cache(moved, wid, "home")
@@ -127,8 +135,45 @@ def test_adopt_records_taken_from_and_move_cache_clears_it(closed_ws, tmp_path):
     assert "taken_from" not in fresh
 
 
+def test_a_marker_of_an_older_orange_gets_the_key_at_the_next_opening(closed_ws):
+    root, wid = closed_ws
+    move_cache(root, wid, "home")
+    marker = home_paths().workspace_cache(wid) / MARKER_NAME
+    now = json.loads(marker.read_text())
+    marker.write_text(json.dumps({"workspace_id": wid, "workspace_root": str(root), "moved_at": now["moved_at"]}))
+    assert resolve_cache_dir(root, wid, adopt=False) == marker.parent
+    assert "folder_key" not in json.loads(marker.read_text())
+    assert resolve_cache_dir(root, wid) == marker.parent
+    assert json.loads(marker.read_text())["folder_key"] == now["folder_key"]
+
+
+def test_a_kept_copy_does_not_push_the_cache_of_the_original_aside(closed_ws, tmp_path):
+    root, wid = closed_ws
+    move_cache(root, wid, "home")
+    home = home_paths().workspace_cache(wid)
+    (home / "sessions").mkdir(exist_ok=True)
+    (home / "sessions" / "chat").write_text("of the original")
+    copy = Path(shutil.copytree(root, tmp_path / "copy")).resolve()
+    unregister_workspace(wid)
+    open_workspace(copy).close()
+    away = root.rename(tmp_path / "away")  # its drive is not connected
+    with pytest.raises(CacheInUse) as caught:
+        move_cache(copy, wid, "home")
+    assert caught.value.details == {"path": str(home), "workspace_root": str(root)}
+    assert (copy / ".orange-cache" / "state.db").is_file()
+    away.rename(root)
+    unregister_workspace(wid)
+    ws = open_workspace(root)
+    ws.close()
+    assert (ws.paths.cache_dir / "sessions" / "chat").read_text() == "of the original"
+
+    # the message names two ways: an id of its own for one of them, or to delete what nobody needs
+    shutil.rmtree(home)
+    assert move_cache(copy, wid, "home").moved_to == home
+
+
 def test_taken_from_reclaims_cache_unless_recorded_is_listed_and_holds_id(closed_ws, tmp_path):
-    from orange_core.workspace import register_workspace, unregister_workspace
+    from orange_core.workspace import register_workspace
 
     root, wid = closed_ws
     move_cache(root, wid, "home")
@@ -141,7 +186,8 @@ def test_taken_from_reclaims_cache_unless_recorded_is_listed_and_holds_id(closed
     assert resolve_cache_dir(copy, wid) == home
     register_workspace(wid, copy, "Cache")
     marker = json.loads((home / MARKER_NAME).read_text())
-    assert marker["workspace_root"] == str(copy) and marker["taken_from"] == str(root)
+    assert marker["workspace_root"] == str(copy)
+    assert [u["workspace_root"] for u in marker["taken_from"]] == [str(root)]
 
     # drive comes back while copy still holds the id and is on the list: original does NOT take it back
     shutil.move(str(away), str(root))
@@ -154,12 +200,11 @@ def test_taken_from_reclaims_cache_unless_recorded_is_listed_and_holds_id(closed
     assert json.loads((home / MARKER_NAME).read_text())["workspace_root"] == str(copy)
     assert resolve_cache_dir(root, wid, adopt=True) == home
     reclaimed = json.loads((home / MARKER_NAME).read_text())
-    assert reclaimed["workspace_root"] == str(root) and reclaimed["taken_from"] == str(copy)
+    assert reclaimed["workspace_root"] == str(root)
+    assert [u["workspace_root"] for u in reclaimed["taken_from"]] == [str(copy)]
 
 
 def test_listed_copy_with_own_cache_does_not_adopt_deleted_originals_cache(closed_ws, tmp_path):
-    from orange_core.workspace import unregister_workspace
-
     root, wid = closed_ws
     move_cache(root, wid, "home")
     copy = Path(shutil.copytree(root, tmp_path / "copy")).resolve()

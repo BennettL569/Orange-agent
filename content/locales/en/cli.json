@@ -537,6 +537,8 @@
   "cli.workspace.new_id.done": "“{name}” in {path} is now a project of its own (ID {id}).",
   "cli.workspace.new_id.jobs_marked": "{count, plural, one {# job was unfinished when the folder was copied and is marked as failed: {ids}. Start it again if you need it here.} other {# jobs were unfinished when the folder was copied and are marked as failed: {ids}. Start them again if you need them here.}}",
   "cli.workspace.new_id.chats_copied": "“{name}” in {path} got a copy of the chats kept on this computer; {other} keeps the originals.",
+  "cli.workspace.new_id.chats_copied_missing": "“{name}” in {path} got a copy of the chats kept on this computer. The originals stay in {cache} for {other}, which is not there now (moved, deleted, or on a drive that is not connected).",
+  "cli.workspace.new_id.chats_left": "The chats made so far belong to {other} and stay there; “{name}” in {path} starts without chats.",
   "cli.workspace.new_id.same_name": "Another project on the list is also called “{name}”. With --workspace, use the folder or the ID, or rename this one: orange --workspace \"{path}\" config set project.name NAME",
   "cli.doctor.check.cache": "Cache location",
   "cli.doctor.msg.schema_older": "Format {version} is older than this Orange's format {supported}. Run “orange migrate” (it backs the workspace up first).",

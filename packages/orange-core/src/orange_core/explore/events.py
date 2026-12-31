@@ -280,6 +280,8 @@ class JobRecord:
     """Number of ``run`` control requests (resume after pause); part of every idempotency key, so a
     resumed job never collides with the events of an earlier attempt."""
     workflow_id: str | None = None
+    resumed_at: datetime | None = None
+    """Time of the last resume, until the run that it starts is attached."""
     report_path: str | None = None
     rounds_completed: int = 0
     created_seq: int = 0
@@ -369,6 +371,8 @@ def _on_job_control(state: JobsState, event: Event) -> None:
     record.control = control
     if control == "run":
         record.resumes += 1
+        if record.state in ("paused", "orphaned"):  # else a pause was withdrawn: no new run
+            record.resumed_at = event.ts
     _touch(record, event)
 
 
@@ -377,6 +381,7 @@ def _on_job_workflow(state: JobsState, event: Event) -> None:
     if record is None:
         return
     record.workflow_id = _str(event.data.get("workflow_id"))
+    record.resumed_at = None
     _touch(record, event)
 
 

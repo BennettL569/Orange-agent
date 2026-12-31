@@ -61,13 +61,22 @@ def away(folder: Path) -> Iterator[None]:
         elsewhere.rename(folder)
 
 
+def move(folder: Path, target: Path, *, drive: str = "same drive") -> Path:
+    """Moving to another drive is a copy, and the old folder is deleted."""
+    if drive == "same drive":
+        return folder.rename(target).resolve()
+    shutil.copytree(folder, target)
+    shutil.rmtree(folder)
+    return target.resolve()
+
+
 def home_caches() -> dict[str, dict[str, str]]:
     """The cache folders in Orange home and their markers."""
     found = {}
     for folder in home_paths().workspace_caches.iterdir():
         if folder.is_dir():
             found[folder.name] = json.loads((folder / MARKER_NAME).read_text())
-            del found[folder.name]["moved_at"]
+            del found[folder.name]["moved_at"], found[folder.name]["folder_key"]
     return found
 
 
@@ -135,6 +144,35 @@ def test_a_kept_copy_keeps_its_chats_when_the_original_is_deleted(
     assert chats(copy) == ["in the copy"]
 
 
+@pytest.mark.parametrize("has_chats", [True, False])
+def test_a_copy_without_the_chats_says_whose_they_are(
+    original: tuple[Path, str], copy: Path, has_chats: bool
+) -> None:
+    root, old = original
+    if not has_chats:
+        shutil.rmtree(home_paths().workspace_cache(old) / "sessions")
+    result = give_new_id(copy)
+    assert (result.chats_left_with, result.chats_copied_from) == (str(root) if has_chats else None, None)
+    assert chats(copy) == [] and list(home_caches()) == [old]
+    assert chats(root) == (["original"] if has_chats else [])
+
+
+@pytest.mark.parametrize("drive", ["same drive", "another drive"])
+def test_new_id_for_a_project_that_was_only_moved(
+    original: tuple[Path, str], tmp_path: Path, drive: str
+) -> None:
+    """On the same drive the folder is known to be the same: there is no other one to leave the chats for. After
+    a move to another drive it could be a copy, and the old folder one that is not connected."""
+    root, old = original
+    moved = move(root, tmp_path / "moved", drive=drive)
+    assert use(moved, "after the move")[0] == ["original", "after the move"]
+    unregister_workspace(old)
+    result = give_new_id(moved)
+    assert result.chats_copied_from == (None if drive == "same drive" else str(root))
+    assert set(home_caches()) == {result.workspace_id} | (set() if drive == "same drive" else {old})
+    assert use(moved) == (["original", "after the move"], home_paths().workspace_cache(result.workspace_id))
+
+
 # --- two folders used the cache -----------------------------------------------------------------------
 
 
@@ -167,6 +205,62 @@ def test_both_keep_the_chats_when_a_copy_had_taken_the_cache_over(
     assert use(other, "only there") == ([*before, "only there"], home_paths().workspace_cache(old))
     assert chats(changed) == [*before, "only here"]
     assert not (root / ".orange-cache").exists() and not (copy / ".orange-cache").exists()
+
+    # the one with the new id has nothing to do with the old cache any more
+    assert home_caches()[old] == {"workspace_id": old, "workspace_root": str(other)}
+    unregister_workspace(old)
+    second = give_new_id(other)
+    assert second.chats_copied_from is None and set(home_caches()) == {result.workspace_id, second.workspace_id}
+    assert chats(other) == [*before, "only there"]
+
+
+@pytest.mark.parametrize("drive", ["same drive", "another drive"])
+def test_a_moved_original_has_its_chats_when_the_copy_was_opened_first(
+    original: tuple[Path, str], copy: Path, tmp_path: Path, drive: str
+) -> None:
+    moved = move(original[0], tmp_path / "moved", drive=drive)
+    assert chats(copy) == ["original"]  # the original is gone from its place: the copy takes the cache over
+    result = give_new_id(moved)
+    assert result.chats_copied_from == str(copy)
+    assert use(moved, "only here")[0] == ["original", "only here"]
+    assert use(copy, "only there")[0] == ["original", "only there"]
+
+
+def test_a_moved_original_takes_its_chats_back_when_the_copy_is_off_the_list(
+    original: tuple[Path, str], copy: Path, tmp_path: Path
+) -> None:
+    moved = move(original[0], tmp_path / "moved")
+    assert chats(copy) == ["original"]
+    unregister_workspace(original[1])
+    assert use(moved, "after the move")[0] == ["original", "after the move"]
+    result = give_new_id(copy)
+    assert result.chats_copied_from == str(moved)
+    assert chats(copy) == chats(moved) == ["original", "after the move"]
+
+
+def test_a_kept_copy_of_a_moved_project_does_not_get_its_chats(
+    original: tuple[Path, str], tmp_path: Path
+) -> None:
+    """The move is no reason to take the copy for the project that was moved."""
+    moved = move(original[0], tmp_path / "moved")
+    assert chats(moved) == ["original"]
+    kept = Path(shutil.copytree(moved, tmp_path / "kept")).resolve()
+    unregister_workspace(original[1])
+    assert use(kept, "only in the copy") == (["only in the copy"], kept / ".orange-cache")
+    unregister_workspace(original[1])
+    assert chats(moved) == ["original"]
+
+
+def test_the_original_is_not_forgotten_when_two_copies_used_the_cache(
+    shared: tuple[Path, str], copy: Path, tmp_path: Path
+) -> None:
+    root, wid = shared
+    second = Path(shutil.copytree(copy, tmp_path / "second")).resolve()
+    with away(root):
+        shutil.rmtree(copy)
+        assert chats(second) == ["original", "in the copy"]
+    unregister_workspace(wid)
+    assert chats(root) == ["original", "in the copy"]
 
 
 @pytest.mark.parametrize("own_cache", [True, False])

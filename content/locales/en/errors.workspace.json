@@ -15,7 +15,7 @@
   "errors.workspace.chat_active": "A chat answer is still being written in this workspace. Wait until it has finished, then try again.",
   "errors.workspace.kb_busy": "Orange is still stopping the indexing of this workspace's knowledge base. Try again in a moment.",
   "errors.cache.already_there": "The cache is already there.",
-  "errors.cache.in_use": "The cache folder on this computer belongs to another copy of this workspace ({workspace_root}).",
+  "errors.cache.in_use": "Nothing was moved: this computer already keeps the cache of another folder with the same workspace ID ({workspace_root}), and its chats may be only there. If you no longer need them, delete {path}. Otherwise give one of the two folders an ID of its own first (orange workspace new-id).",
   "errors.cache.move_failed": "The cache could not be moved; the old cache is still in use.",
   "errors.import.not_an_export": "This file is not an Orange workspace export (made with “orange export”).",
   "errors.import.corrupt": "The archive is damaged or not a zip file.",

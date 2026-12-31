@@ -310,6 +310,7 @@ def test_new_id_reports_the_jobs_it_ends_as_json(
         "from_workspace_id": ws.id,
         "jobs_marked": [job.id],
         "chats_copied_from": None,
+        "chats_left_with": None,
     }
     own = open_workspace(copy)
     own.close()
@@ -318,37 +319,79 @@ def test_new_id_reports_the_jobs_it_ends_as_json(
     assert nothing.exit_code == 1 and t("errors.cli.no_workspace", "en") in nothing.output
 
 
-@pytest.mark.parametrize("lang", LOCALES)
-def test_new_id_cli_reports_copied_chats_in_both_languages(
-    tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch, lang: str
-) -> None:
+def make_relocated(root: Path, chat: str = "hello") -> tuple[Path, str]:
+    """A project with a chat, whose cache is in Orange home."""
     import sqlite3
 
     from orange_core.cache_location import move_cache
     from orange_core.paths import home_paths
 
-    monkeypatch.setenv("ORANGE_LOCALE", lang)
-    orig = make(tmp_path / "orig", "Orig")
+    orig = make(root, "Orig")
     wid = list_registered_workspaces()[0].id
     move_cache(orig, wid, "home")
-    home_old = home_paths().workspace_cache(wid)
-    (home_old / "sessions").mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(home_old / "sessions" / "conversations.sqlite")
+    sessions = home_paths().workspace_cache(wid) / "sessions"
+    sessions.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(sessions / "conversations.sqlite")
     conn.execute("CREATE TABLE messages (body TEXT)")
-    conn.execute("INSERT INTO messages VALUES ('hello')")
+    conn.execute("INSERT INTO messages VALUES (?)", (chat,))
     conn.commit()
     conn.close()
+    return orig, wid
 
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_new_id_cli_says_where_the_chats_are_in_both_languages(
+    tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch, lang: str
+) -> None:
+    from orange_core.paths import home_paths
+
+    monkeypatch.setenv("ORANGE_LOCALE", lang)
+    orig, wid = make_relocated(tmp_path / "orig")
     copy = Path(shutil.copytree(orig, tmp_path / "copy")).resolve()
+    third = Path(shutil.copytree(orig, tmp_path / "third")).resolve()
+
+    def new_id(folder: Path, key: str, **params: Any) -> None:
+        result = run_cli(["workspace", "new-id", str(folder), "--yes"])
+        assert result.exit_code == 0, result.output
+        keys = ("chats_copied", "chats_copied_missing", "chats_left")
+        said = [
+            k for k in keys
+            if t(f"cli.workspace.new_id.{k}", lang, name="Orig", path=str(folder), **params) in result.output
+        ]
+        assert said == [key], result.output
+
+    cache = str(home_paths().workspace_cache(wid))
+    new_id(third, "chats_left", other=str(orig), cache=cache)
+
     away = tmp_path / "away"
     shutil.move(orig, away)
     open_workspace(copy).close()  # copy takes cache over
     shutil.move(away, orig)
+    new_id(orig, "chats_copied", other=str(copy), cache=cache)
 
-    result = run_cli(["workspace", "new-id", str(orig), "--yes"])
-    assert result.exit_code == 0, result.output
-    expected_line = t("cli.workspace.new_id.chats_copied", lang, name="Orig", path=str(orig), other=str(copy))
-    assert expected_line in result.output
+    fourth = Path(shutil.copytree(copy, tmp_path / "fourth")).resolve()
+    shutil.rmtree(copy)  # or its drive is not connected
+    new_id(fourth, "chats_copied_missing", other=str(copy), cache=cache)
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_cache_move_in_a_kept_copy_leaves_the_cache_of_the_original(
+    tmp_path: Path, start: Any, monkeypatch: pytest.MonkeyPatch, lang: str
+) -> None:
+    from orange_core.paths import home_paths
+
+    monkeypatch.setenv("ORANGE_LOCALE", lang)
+    orig, wid = make_relocated(tmp_path / "orig")
+    copy = Path(shutil.copytree(orig, tmp_path / "copy")).resolve()
+    start()
+    assert run_cli(["workspace", "remove", str(orig), "--yes"]).exit_code == 0
+    assert run_cli(["-w", str(copy), "cache", "show"]).exit_code == 0
+    orig.rename(tmp_path / "away")
+    home = home_paths().workspace_cache(wid)
+    moved = run_cli(["-w", str(copy), "cache", "move"])
+    assert moved.exit_code == 1
+    assert t("errors.cache.in_use", lang, workspace_root=str(orig), path=str(home)) in moved.output
+    assert "hello" in (home / "sessions" / "conversations.sqlite").read_bytes().decode("latin1")
 
 
 def test_discover_workspace_skips_unreadable_parent(

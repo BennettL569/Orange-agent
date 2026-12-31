@@ -537,6 +537,8 @@
   "cli.workspace.new_id.done": "{path} 中的“{name}”现在是独立的项目（ID {id}）。",
   "cli.workspace.new_id.jobs_marked": "复制文件夹时有 {count} 个作业未完成，已标记为失败：{ids}。如果这里仍需要它们，请重新启动。",
   "cli.workspace.new_id.chats_copied": "{path} 中的“{name}”已获得本机所存对话记录的副本；{other} 保留原有记录。",
+  "cli.workspace.new_id.chats_copied_missing": "{path} 中的“{name}”已获得本机所存对话记录的副本。原有记录留在 {cache}，供 {other} 使用；这个文件夹现在找不到（已移动、已删除，或所在的硬盘没有连接）。",
+  "cli.workspace.new_id.chats_left": "此前的对话记录属于 {other}，仍留在那里；{path} 中的“{name}”从没有对话记录开始。",
   "cli.workspace.new_id.same_name": "列表中还有一个项目也叫“{name}”。使用 --workspace 时请给出文件夹或 ID，或者给这个项目改名：orange --workspace \"{path}\" config set project.name 名称",
   "cli.doctor.check.cache": "缓存位置",
   "cli.doctor.msg.schema_older": "格式 {version} 比当前 Orange 使用的格式 {supported} 旧。请运行“orange migrate”（会先备份工作空间）。",

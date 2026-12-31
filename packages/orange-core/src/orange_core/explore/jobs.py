@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -157,6 +158,8 @@ class JobView(JobInfo):
     control: Control = Control.RUN
     resumes: int = 0
     workflow_id: str | None = None
+    resumed_at: datetime | None = Field(default=None, exclude=True)
+    """Time of the last resume whose run is not attached yet (for the server's bookkeeping; not in the API)."""
     report_path: str | None = None
     rounds_completed: int = 0
     revision: int = 0
@@ -214,6 +217,7 @@ def _view(record: xev.JobRecord) -> JobView:
         control=_control(record.control),
         resumes=record.resumes,
         workflow_id=record.workflow_id,
+        resumed_at=record.resumed_at,
         report_path=record.report_path,
         rounds_completed=record.rounds_completed,
         revision=record.revision,

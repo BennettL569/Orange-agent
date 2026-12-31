@@ -888,20 +888,22 @@ async def decide_orphan(state: Any, workspace_id: str, job_id: str, decision: st
 
 
 def _matches_job(job: JobView, wf: Any) -> bool:
-    """Use the attachment in this folder's log. A crash can also leave a run started but
-    not yet attached. Such a run cannot predate job.created (DBOS records milliseconds)."""
-    if job.workflow_id:
-        return job.workflow_id == wf.workflow_id
+    """Use the attachment in this folder's log. A crash can also leave a run started but not yet attached. Such a
+    run is not older than what started it: job.created, or the resume that no run was attached for since. (DBOS
+    records milliseconds.)"""
+    if job.workflow_id == wf.workflow_id:
+        return True
+    started = job.resumed_at if job.workflow_id else job.created_at
     return (
-        job.created_at is not None
+        started is not None
         and wf.created_at is not None
-        and wf.created_at >= int(job.created_at.timestamp() * 1000)
+        and wf.created_at >= int(started.timestamp() * 1000)
     )
 
 
 async def _orphan_matches(job: JobView, entry: OrphanEntry) -> bool:
-    if job.workflow_id:
-        return job.workflow_id == entry.workflow_id
+    if job.workflow_id == entry.workflow_id:
+        return True
     wf = await DBOS.get_workflow_status_async(entry.workflow_id)
     return wf is not None and _matches_job(job, wf)
 

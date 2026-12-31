@@ -22,6 +22,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -526,6 +527,72 @@ async def test_a_newer_run_that_was_not_attached_yet_is_left_alone(
     monkeypatch.setattr(host, "live_workflow_ids_for", lambda *_: [])  # not picked up by DBOS yet
     item = (await server.client.get(f"/api/workspaces/{ws}/jobs")).json()["items"][0]
     assert item["workflow_id"] == f"{ws}:{jid}:1" and item["state"] == "waiting_input"
+
+
+@pytest.mark.parametrize("decision", ["resume", "cancel", "orphan resume", "orphan abandon"])
+async def test_an_orphaned_run_that_was_not_attached_yet_can_be_decided(
+    server_factory: Any, monkeypatch: pytest.MonkeyPatch, decision: str
+) -> None:
+    """The same kill, and the folder is away when Orange starts again: the run waits for a decision."""
+    set_pipeline_override("explore", scope_pipeline)
+    async with server_factory.serve() as server:
+        ws = await server.new_workspace("a")
+        root = server.workspace_path / "a"
+        jid = (await start(server, ws))["id"]
+        await server.wait_state(ws, jid, "waiting_input")
+        assert (await control(server, ws, jid, "pause")).status_code == 200
+        with monkeypatch.context() as m:
+            m.setattr(type(server.ows(ws).jobs), "attach_workflow", lambda *_: None)
+            assert (await control(server, ws, jid, "resume")).status_code == 200
+        await server.wait_state(ws, jid, "waiting_input")
+    away = root.rename(server.workspace_path / "away")
+    async with server_factory.serve() as server:
+        registry = OrphanRegistry(server.state.settings.home)
+        await wait_until(lambda: registry.get(ws, jid), what="the orphan entry")
+        assert registry.get(ws, jid).workflow_id == f"{ws}:{jid}:2"
+        away.rename(root)
+        await _open_folder(server, ws, root)
+        await server.wait_state(ws, jid, "orphaned")
+        if decision.startswith("orphan "):
+            decided = await server.client.post(f"/api/jobs/orphaned/{ws}/{jid}/{decision.split()[1]}")
+        else:
+            decided = await control(server, ws, jid, decision)
+        assert decided.status_code == 200, decided.text
+        if decision.endswith("resume"):
+            await server.wait_state(ws, jid, "waiting_input")
+            await answer(server, ws, (await server.wait_question(ws, jid))["id"])
+            await server.wait_state(ws, jid, "completed")
+            assert await runs_of(ws, jid) == [("1", "CANCELLED"), ("2", "SUCCESS")]
+        else:
+            await server.wait_state(ws, jid, "cancelled")
+            assert not await server.open_questions(ws, jid)
+        assert registry.get(ws, jid) is None
+
+
+async def test_only_a_run_started_by_the_last_resume_counts_without_attachment(jobs_server: Any) -> None:
+    """A newer run of the original must not count for a copy, which has the same id and job number."""
+    server = jobs_server
+    ws = await server.new_workspace("a")
+    jobs = server.ows(ws).jobs
+    jid = jobs.create("explore", actor=Actor.user()).id
+    jobs.attach_workflow(jid, f"{ws}:{jid}:1")
+
+    def counts(after_s: float) -> bool:
+        created = int((jobs.get(jid).updated_at.timestamp() + after_s) * 1000)
+        return runner._matches_job(jobs.get(jid), SimpleNamespace(workflow_id=f"{ws}:{jid}:2", created_at=created))
+
+    jobs.set_state(jid, JobState.RUNNING, actor=Actor.system("test"))
+    jobs.request_control(jid, "pause", actor=Actor.user())
+    jobs.request_control(jid, "run", actor=Actor.user())  # withdrawn before it was honoured: the run goes on
+    assert not counts(1)
+    jobs.request_control(jid, "pause", actor=Actor.user())
+    jobs.set_state(jid, JobState.PAUSED, actor=Actor.system("test"))
+    assert not counts(1)
+    jobs.request_control(jid, "run", actor=Actor.user())
+    assert counts(0) and not counts(-1)
+    assert "resumed_at" not in jobs.get(jid).api_dict()
+    jobs.attach_workflow(jid, f"{ws}:{jid}:3")
+    assert not counts(1)
 
 
 async def test_copy_gets_its_own_first_listing_after_close(jobs_server: Any) -> None:

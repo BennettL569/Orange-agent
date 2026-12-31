@@ -7,9 +7,9 @@ and the CLI all find a project by its id. :func:`give_new_id` makes the copy a p
 * the folder on the list keeps its id: it is refused here (:class:`WorkspaceIdListed`), as everything that
   is keyed by the id would lose its project;
 * jobs that were active when the folder was copied become ``failed`` (``jobs.needs_restart``, as after an
-  import): their runs belong to the original;
+  import), and their open questions are withdrawn: their runs belong to the original;
 * the log gets ``workspace.id_changed``;
-* a cache in Orange home goes along, or its chats are copied when another folder used it too
+* a cache in Orange home goes along, or its chats are copied when another folder used it too or may have
   (:func:`orange_core.cache_location.cache_under_new_id`);
 * ``orange.toml`` gets the new id last. When a step before that fails, the cache is put back and the folder
   keeps its id (:class:`WorkspaceNewIdFailed`). Repeating the command, also after the process was killed,
@@ -80,7 +80,9 @@ class NewIdResult:
     jobs_marked: list[str] = field(default_factory=list)
     """Jobs that were active in the copy and are now ``failed`` (``jobs.needs_restart``)."""
     chats_copied_from: str | None = None
-    """The other folder that used the same cache in Orange home and keeps it; this one got a copy of the chats."""
+    """The other folder that the cache in Orange home stays with; this one got a copy of the chats."""
+    chats_left_with: str | None = None
+    """The other folder whose chats these are; this one starts without any."""
 
     def as_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -138,10 +140,10 @@ def _change_id(ws: Workspace, actor: Actor) -> NewIdResult:
                     },
                 )
             )
-        with cache_under_new_id(root, old, new) as other:
+        with cache_under_new_id(root, old, new) as chats:
             set_project_workspace_id(ws.paths.orange_toml, new)
         enlist(new, root, ws.name)
-    return NewIdResult(str(root), ws.name, new, old, marked, chats_copied_from=other)
+    return NewIdResult(str(root), ws.name, new, old, marked, chats.copied_from, chats.left_with)
 
 
 def _interrupted_change(ws: Workspace) -> tuple[str, list[str]] | None:
