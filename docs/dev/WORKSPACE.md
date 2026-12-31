@@ -112,18 +112,34 @@ another folder uses its own `.orange-cache/`, so two folders never share a `stat
 there may be moved, deleted, or be the original on a drive that is not connected. `folder_key` (inode and creation
 time; inode and device where there is no creation time) tells the first case: it stays when a folder is moved on its
 drive, and a copy gets another one. Without a match (a copy, a move to another drive, a marker written by an older
-Orange) the folder before is kept in `taken_from`. Hence:
+Orange, another folder in the same place) the folder before is kept in `taken_from`. Hence:
 
-* a folder in `taken_from` takes the cache back when the folder that took it is not on the list (any more);
-* a folder that is not known to have used the cache and has a `.orange-cache/` of its own keeps it: its chats are in
-  there. Without this, a kept copy would change to the chats of the original once that is deleted.
+* a folder in `taken_from` takes the cache back when the folder that took it is not on the list (any more). So does
+  a folder that is not known to have used the cache, when one that did is missing: it may be that one, moved to
+  another drive. The price: a new copy of such a project, opened while the project is off the list, gets its chats, too;
+* a folder that is not known to have used the cache keeps its own `.orange-cache/` when its chats are in there.
+  Without this, a kept copy would change to the chats of the original once that is deleted;
+* a `.orange-cache/` that another computer made in the same folder, or that is in a backup from before
+  `orange cache move`, is no reason to stay away from the home cache.
+
+A note tells the last two apart. It is `orange-cache.json` in the `.orange-cache/`, written when a project is opened
+that uses it: `used_by` has the `folder_key` of the last folder for each Orange home (a random id in
+`~/.orange/workspaces/.home-id`). The folder itself, or one that never used the home cache: a kept copy. A folder that
+used the home cache: a backup of it. No entry for this home: another computer. When there is no note, or `older_use`
+says that the cache was in use before it got one, nobody can tell, and the list decides: it still names the folder in
+the marker (a moved project), or another one (a kept copy that was opened later). A folder that was put in the place
+of one that used the home cache goes on with it, unless the note says that it has chats of its own: a backup that was
+only looked at has none.
 
 `move_cache` must run with the workspace closed in this process. It holds the event-log lock, copies next
 to the target, renames into place, switches the marker, and deletes the old folder last. A failure
 leaves the old cache in use (`cache.move_failed`). Moving to the place the cache already is →
 `cache.already_there`. `~/.orange/workspaces/<id>/` has room for one cache: while its marker names another folder,
 present or not, a copy with its own cache is refused (`cache.in_use`). When other folders used the cache too
-(`taken_from`), `--back` leaves it in Orange home for them (`kept_for`).
+(`taken_from`), `--back` leaves it in Orange home for them (`kept_for`). The note then has the state of that cache
+(`copy_of`: a hash of names, sizes and times). While that is still its state, the folder has all of it, and
+`cache move` may replace it. `--back` puts the `.orange-cache/` that is in the folder, which can be that of another
+computer, into `stale/` of the new one.
 
 ## 4. Storage warnings (`workspace.py`)
 
@@ -344,8 +360,10 @@ cannot be assigned for certain go to both projects, and the command says who kee
 |---|---|
 | names this folder, and no other one used it | the cache is renamed; nothing stays under the old id |
 | was used by this folder and another one (`workspace_root` and `taken_from`) | a new cache with a copy of `sessions/`; the old one stays for the other folder (`chats_copied_from`), and its marker forgets this one |
-| was used by other folders, one of them is not there, and this one has no `.orange-cache/` | the same: this may be that folder, moved to another drive |
-| was used by other folders that are all there, and this one has no `.orange-cache/` | nothing; the chats are theirs (`chats_left_with`) |
+| was used by the folder that was in this place before (the marker has the path, but another key) | the same: that folder may have been moved aside |
+| was used by other folders, one of them is not there, and this one has no chats of its own (no `.orange-cache/`, or that of a backup or another computer) | the same: this may be that folder, moved to another drive |
+| was used by other folders that are all there, and this one has no chats of its own | nothing; the chats are theirs (`chats_left_with`) |
+| was used by others, and nobody can tell who made this folder's `.orange-cache/` (an older Orange) | nothing; it keeps that one, and the command says where the others are (`chats_left_with`) |
 | anything else | nothing: the chats are in this folder's `.orange-cache/` |
 
 The workspace is opened with a temporary `cache_root` meanwhile, so that opening it neither creates a cache nor

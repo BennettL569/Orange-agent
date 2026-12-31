@@ -8,11 +8,13 @@ from typing import Annotated, Any
 
 import typer
 from orange_core.new_id import ensure_id_not_listed, give_new_id
+from orange_core.paths import CACHE_DIR_NAME
 from orange_core.workspace import (
     WorkspaceAmbiguous,
     WorkspaceNotFound,
     list_registered_workspaces,
     match_registered_workspace,
+    same_folder,
     still_holds,
     workspace_home_cache,
 )
@@ -177,9 +179,13 @@ def workspace_new_id(
             )
         other = result.chats_copied_from or result.chats_left_with
         if other:
-            key = "chats_copied" if result.chats_copied_from else "chats_left"
-            if result.chats_copied_from and not still_holds(other, result.from_workspace_id):
-                key = "chats_copied_missing"
+            if result.chats_left_with:
+                key = "chats_left_own" if Path(result.path, CACHE_DIR_NAME).is_dir() else "chats_left"
+            elif same_folder(other, result.path):  # another folder was in this place before
+                key = "chats_copied_replaced"
+            else:
+                there = still_holds(other, result.from_workspace_id)
+                key = "chats_copied" if there else "chats_copied_missing"
             cache = workspace_home_cache(result.from_workspace_id)
             names = {"name": result.name, "path": result.path, "other": other, "cache": str(cache)}
             state.text(msg(f"cli.workspace.new_id.{key}", **names), style="dim")

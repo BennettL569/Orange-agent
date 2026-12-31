@@ -14,6 +14,7 @@ from typing import Annotated, Any
 
 import typer
 from orange_core.errors import OrangeError
+from orange_core.workspace import same_folder
 
 from orange_cli.commands.common import confirm, human_bytes
 from orange_cli.state import (
@@ -356,8 +357,10 @@ def cache_move(ctx: typer.Context, back: Annotated[bool, typer.Option("--back")]
             style="green",
         )
         if result.get("kept_for"):
-            kept = msg("cli.cache.moved.kept", path=str(result.get("from", "")), other=str(result["kept_for"]))
-            state.text(kept, style="dim")
+            other = str(result["kept_for"])
+            replaced = same_folder(other, Path(str(result.get("to", ""))).parent)
+            key = "cli.cache.moved.kept_replaced" if replaced else "cli.cache.moved.kept"
+            state.text(msg(key, path=str(result.get("from", "")), other=other), style="dim")
 
     state.result(result, show)
 

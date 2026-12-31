@@ -2886,7 +2886,14 @@ moves. If the drive is mounted under another name later, Orange still finds the 
 workspace in another folder uses its own `.orange-cache/`. That one cannot be moved to this computer while the
 cache of the original is there, also when the original's drive is not connected: give one of the two an ID of
 its own first (16.6). If both have used the cache on this computer, `--back` leaves a copy of it here for the
-other one, and the command says where.
+other one, and the command says where. It does so, too, after you moved the project to another drive or put a
+backup in its place, since Orange cannot tell whether the folder before is gone for good. You can delete that
+copy; you can also run `orange cache move` again without deleting it, as long as the other folder did not use it.
+
+If two computers use the same folder, each of them can have its cache in another place. Their chats are then
+separate, also after you move the folder. `orange cache move --back` then puts the cache of this computer in the
+place of the other one's, which it sets aside in `.orange-cache/stale/`: the other computer no longer shows the
+chats in there.
 
 The move is refused while a job of the workspace is running, and while a chat answer is still being written
 (wait until it has finished). The server closes the workspace for a moment and opens it again, and open web
@@ -3098,8 +3105,8 @@ them. Then:
   what was spent so far. Its chats are in the folder and are copied with it, unless the cache was moved to this
   computer (`orange cache move`, 16.2): then they stay with the original, the copy starts without chats, and the
   command says so. If both have used that cache (the copy was opened while the original's drive was not
-  connected, or before you opened the original at a new place), or Orange cannot tell, both projects get the
-  chats made so far, and later chats are separate.
+  connected, before you opened the original at a new place, or in the place of the original), or Orange cannot
+  tell, both projects get the chats made so far, and later chats are separate.
 - **To keep the copy instead of the original**, take the original off the list with
   `orange workspace remove <original>` and open the copy.
 - To move or copy a project to another computer, `orange export` and `orange import --new-id` (16.1) avoid
@@ -3115,9 +3122,10 @@ that is in it.
 Orange cannot tell a copy from a project that was moved. A copy opened then takes over the place on the list,
 and later the original is the one that is refused. Its files are not changed; the same two commands sort it
 out. If the original's cache was moved to this computer (16.2), the copy also has its chats by then.
-`orange workspace new-id <original>` gives both of them the chats. If you take the copy off the list instead,
-the original gets them back when it is in its old place or was moved on the same drive; one that you moved to
-another drive starts without chats, and they stay with the copy.
+`orange workspace new-id <original>` gives both of them the chats. If you take the copy off the list instead
+and open the original, it gets them back, with those made in the copy. After a move to another drive Orange
+knows the project only by its ID. A new copy of it that you open while the project is off the list therefore
+gets the chats, too; the project gets them back in the same way.
 
 ## 17. FAQ
 

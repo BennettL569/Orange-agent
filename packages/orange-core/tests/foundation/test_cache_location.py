@@ -12,6 +12,7 @@ from orange_core.cache_location import (
     STALE_DIR_NAME,
     CacheAlreadyThere,
     CacheInUse,
+    _copy_tree,
     cache_location,
     move_cache,
     resolve_cache_dir,
@@ -128,16 +129,79 @@ def test_adopt_records_taken_from_and_move_cache_clears_it(closed_ws, tmp_path):
     assert adopted["workspace_root"] == str(moved)
     assert adopted["taken_from"] == [{"workspace_root": str(renamed), "folder_key": marker["folder_key"]}]
 
-    # so it stays in Orange home for that folder, until the user says that nobody needs it
-    back = move_cache(moved, wid, "workspace")
-    assert back.kept_for == str(renamed) and (home / "state.db").is_file()
-    with pytest.raises(CacheInUse):
-        move_cache(moved, wid, "home")
+    # so it stays in Orange home for that folder. As long as that one does not use it, this one can move again
+    for _ in range(2):
+        back = move_cache(moved, wid, "workspace")
+        assert back.kept_for == str(renamed) and (home / "state.db").is_file()
+        assert resolve_cache_dir(moved, wid) is None
+        again = move_cache(moved, wid, "home")
+        assert again.kept_for is None and not (moved / ".orange-cache").exists()
+        assert not (home / STALE_DIR_NAME).exists()
+        moved_again = json.loads((home / MARKER_NAME).read_text())
+        assert moved_again | {"moved_at": ""} == adopted | {"moved_at": ""}
+
+    # nobody needs it, says the user
+    move_cache(moved, wid, "workspace")
     shutil.rmtree(home)
     assert move_cache(moved, wid, "home").kept_for is None
     fresh = json.loads((home / MARKER_NAME).read_text())
     assert fresh["workspace_root"] == str(moved)
     assert "taken_from" not in fresh
+
+
+@pytest.mark.parametrize("open_since", [True, False])
+def test_the_cache_does_not_replace_one_that_another_folder_used_meanwhile(closed_ws, tmp_path, open_since):
+    root, wid = closed_ws
+    move_cache(root, wid, "home")
+    home = home_paths().workspace_cache(wid)
+    moved = Path(shutil.copytree(root, tmp_path / "moved")).resolve()
+    away = root.rename(tmp_path / "away")  # its drive is not connected
+    open_workspace(moved).close()
+    if open_since:  # another process has it open and does not look at the marker again
+        away.rename(root)
+    assert move_cache(moved, wid, "workspace").kept_for == str(root)
+    if not open_since:
+        unregister_workspace(wid)
+        away.rename(root)
+        open_workspace(root).close()
+    (home / "sessions").mkdir(exist_ok=True)
+    (home / "sessions" / "chat").write_text("new")
+    with pytest.raises(CacheInUse) as caught:
+        move_cache(moved, wid, "home")
+    assert caught.value.details == {"path": str(home), "workspace_root": str(root)}
+
+
+def test_a_backup_without_chats_stays_where_cache_move_back_put_its_cache(closed_ws, tmp_path):
+    root, wid = closed_ws
+    backup = Path(shutil.copytree(root, tmp_path / "backup"))
+    move_cache(root, wid, "home")
+    shutil.rmtree(root)
+    backup.rename(root)
+    open_workspace(root).close()
+    assert cache_location(root, wid).kind == "home"
+    assert move_cache(root, wid, "workspace").kept_for == str(root)
+    open_workspace(root).close()
+    assert cache_location(root, wid).kind == "workspace"
+    move_cache(root, wid, "home")
+
+
+def test_a_chat_that_is_saved_while_the_cache_is_replaced_is_not_deleted(closed_ws, tmp_path, monkeypatch):
+    root, wid = closed_ws
+    move_cache(root, wid, "home")
+    home = home_paths().workspace_cache(wid)
+    moved = Path(shutil.copytree(root, tmp_path / "moved")).resolve()
+    root.rename(tmp_path / "away")
+    open_workspace(moved).close()
+    move_cache(moved, wid, "workspace")
+
+    def copy_and_save(src, dst):  # another process has the cache in Orange home open
+        done = _copy_tree(src, dst)
+        (home / "late-chat").write_text("new")
+        return done
+
+    monkeypatch.setattr("orange_core.cache_location._copy_tree", copy_and_save)
+    move_cache(moved, wid, "home")
+    assert [p.read_text() for p in (home / "stale").rglob("late-chat")] == ["new"]
 
 
 def test_a_marker_of_an_older_orange_gets_the_key_at_the_next_opening(closed_ws):
@@ -150,6 +214,26 @@ def test_a_marker_of_an_older_orange_gets_the_key_at_the_next_opening(closed_ws)
     assert "folder_key" not in json.loads(marker.read_text())
     assert resolve_cache_dir(root, wid) == marker.parent
     assert json.loads(marker.read_text())["folder_key"] == now["folder_key"]
+
+
+def test_only_opening_leaves_a_note_in_the_folder(closed_ws):
+    root, wid = closed_ws
+    open_workspace(root).close()
+    note = root / ".orange-cache" / MARKER_NAME
+    (home,) = json.loads(note.read_text())["used_by"].values()
+    note.unlink()
+    assert cache_location(root, wid).kind == "workspace" and not note.exists()
+    open_workspace(root).close()
+    assert json.loads(note.read_text())["older_use"] is True  # the cache was there before the note
+    assert list(json.loads(note.read_text())["used_by"].values()) == [home]
+
+
+def test_the_note_does_not_open_orange_home_to_others(tmp_path, monkeypatch):
+    home = tmp_path / "new" / "home"
+    monkeypatch.setenv("ORANGE_HOME", str(home))
+    init_workspace(tmp_path / "ws", name="First", git=False).close()
+    assert (tmp_path / "ws" / ".orange-cache" / MARKER_NAME).is_file()
+    assert [p.stat().st_mode & 0o777 for p in (home, home / "workspaces")] == [0o700, 0o700]
 
 
 def test_a_kept_copy_does_not_push_the_cache_of_the_original_aside(closed_ws, tmp_path):

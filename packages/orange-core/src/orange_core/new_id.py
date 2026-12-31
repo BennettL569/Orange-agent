@@ -80,9 +80,11 @@ class NewIdResult:
     jobs_marked: list[str] = field(default_factory=list)
     """Jobs that were active in the copy and are now ``failed`` (``jobs.needs_restart``)."""
     chats_copied_from: str | None = None
-    """The other folder that the cache in Orange home stays with; this one got a copy of the chats."""
+    """The other folder that the cache in Orange home stays with; this one got a copy of the chats. It is the
+    path of this one when another folder was there before."""
     chats_left_with: str | None = None
-    """The other folder whose chats these are; this one starts without any."""
+    """The other folder that the chats in Orange home stay with; this one starts without any, or keeps those in
+    its own ``.orange-cache``."""
 
     def as_json(self) -> dict[str, Any]:
         return asdict(self)

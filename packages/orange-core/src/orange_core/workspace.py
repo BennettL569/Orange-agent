@@ -118,6 +118,7 @@ __all__ = [
     "init_workspace",
     "is_listed_at",
     "list_registered_workspaces",
+    "listed_folder",
     "match_registered_workspace",
     "open_workspace",
     "register_workspace",
@@ -706,10 +707,17 @@ def register_workspace(workspace_id: str, path: Path, name: str | None) -> None:
         _write_registry(reg, data)
 
 
+def listed_folder(workspace_id: str) -> str | None:
+    """The folder that the registry has for ``workspace_id``, which may be gone."""
+    entry = _read_registry(_registry_file()).get(workspace_id)
+    path = entry.get("path") if isinstance(entry, dict) else None
+    return path if isinstance(path, str) else None
+
+
 def is_listed_at(workspace_id: str, path: str | os.PathLike[str]) -> bool:
     """Whether the registry lists ``workspace_id`` at this very folder."""
-    entry = _read_registry(_registry_file()).get(workspace_id)
-    return isinstance(entry, dict) and isinstance(entry.get("path"), str) and same_folder(entry["path"], path)
+    listed = listed_folder(workspace_id)
+    return listed is not None and same_folder(listed, path)
 
 
 @contextmanager

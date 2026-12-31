@@ -16,13 +16,22 @@ cache over and the marker names it. Otherwise - in particular for a *copy* of th
 the default ``<workspace>/.orange-cache`` is used, so two folders never share one ``state.db``.
 
 A folder that is not there was moved or deleted, or is the original on a drive that is not connected. The
-``folder_key`` (:func:`_folder_key`) tells a folder that was only moved. Without a match, the folder that takes the
-cache over may be a copy: the one before stays in the marker, in ``taken_from``. Two cases need more:
+``folder_key`` (:func:`_folder_key`) tells a folder that was only moved, and one that was put in the place of
+another. Without a match, the folder that takes the cache over may be a copy: the one before stays in the marker,
+in ``taken_from``. Three cases need more:
 
 * a copy took the cache over while the original was away, or before it was opened at its new place: the original
-  takes it back when the copy is not (or no longer) the folder on Orange's list;
-* a copy that has a ``.orange-cache`` of its own keeps it when the folder with the relocated cache is deleted,
-  since its chats are in there.
+  takes it back when the copy is not (or no longer) the folder on Orange's list. So does a folder that Orange does
+  not know, when one that used the cache is missing: it may be that one, moved to another drive;
+* a copy that was used beside the folder with the relocated cache has its chats in a ``.orange-cache`` of its own
+  and keeps that one, whatever happens to the other folder. Only one without chats, put in the place of the other
+  folder, goes on with the relocated cache: it is a backup that was looked at;
+* a ``.orange-cache`` can also be there because another computer uses the same folder, or because the folder is a
+  backup from before ``orange cache move``. Then it is no reason to leave the relocated cache alone.
+
+A note in every ``.orange-cache`` tells the last two apart: which folder used it last with which Orange home
+(:func:`_note_use`). Without one (an older Orange) the list tells a moved project, as it still names the folder in
+the marker, from a kept copy.
 
 :func:`move_cache` moves the cache between the two places. The workspace must not be open in this process
 (the server closes it first, ``WorkspaceManager.maintenance``); the event-log lock is held while moving so no
@@ -32,6 +41,7 @@ marker switches, and the old folder is deleted last, so a failure leaves the old
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -74,6 +84,9 @@ log = logging.getLogger(__name__)
 MARKER_NAME = "orange-cache.json"
 #: Where :func:`move_cache` keeps a stale cache folder it found at the target (inside the new cache).
 STALE_DIR_NAME = "stale"
+#: A random id of this Orange home, in ``~/.orange/workspaces/`` (:func:`_note_use`).
+HOME_ID_NAME = ".home-id"
+DB_SIDE_FILES = (".sqlite-wal", ".sqlite-shm", ".sqlite-journal")
 LocationKind = Literal["workspace", "home"]
 
 
@@ -115,7 +128,8 @@ class CacheMoveResult:
     files: int
     bytes: int
     kept_for: str | None = None
-    """Another folder that used the same cache: a copy stays in Orange home for it (``--back``)."""
+    """Another folder that used the same cache: a copy stays in Orange home for it (``--back``). It is the path
+    of this folder when another one was there before."""
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -190,6 +204,50 @@ def _write_marker(folder: Path, workspace_id: str, user: _User, earlier: Sequenc
     }
     if earlier:
         payload["taken_from"] = [u.as_json() for u in earlier]
+    _write_json(folder, payload)
+
+
+def _home_id(*, create: bool = False) -> str | None:
+    try:
+        path = home_paths(create=create).workspace_caches / HOME_ID_NAME  # Orange home may be new
+        if create and not path.exists():
+            ensure_private_dir(path.parent)
+            with suppress(FileExistsError), open(path, "x", encoding="utf-8") as fh:
+                fh.write(uuid.uuid4().hex)
+        return path.read_text(encoding="utf-8") or None
+    except (OSError, ValueError):
+        return None
+
+
+def _note_use(own_cache: Path, folder_key: str | None, copy_of: str | None = None) -> None:
+    """Note in a ``.orange-cache`` which folder uses it with this Orange home::
+
+        {"used_by": {"<id of the Orange home>": {"folder_key": "…", "copy_of": "…"}}}
+
+    ``older_use`` is added when it was in use before it had a note: nobody knows by which computers. ``copy_of`` is
+    the state (:func:`_state`) of the cache in Orange home that ``orange cache move --back`` copied and left there."""
+    home = _home_id(create=True)
+    if home is None or folder_key is None:
+        return
+    note = _read_note(own_cache)
+    if note is None:
+        note = {"used_by": {}}
+        if (own_cache / "state.db").exists():
+            note["older_use"] = True
+    before = note["used_by"].get(home)
+    entry = {"folder_key": folder_key}
+    if copy_of or (isinstance(before, dict) and (copy_of := before.get("copy_of"))):
+        entry["copy_of"] = copy_of
+    if entry != before:
+        _write_json(own_cache, note | {"used_by": note["used_by"] | {home: entry}})
+
+
+def _read_note(own_cache: Path) -> dict[str, Any] | None:
+    note = _read_marker(own_cache)
+    return note if note is not None and isinstance(note.get("used_by"), dict) else None
+
+
+def _write_json(folder: Path, payload: dict[str, Any]) -> None:
     fd, tmp = tempfile.mkstemp(prefix=f".{MARKER_NAME}.", suffix=".tmp", dir=folder)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -209,18 +267,48 @@ def _holds_workspace(root: Path, workspace_id: str) -> bool:
     return still_holds(root, workspace_id)
 
 
-def _is_listed_at(workspace_id: str, root: Path) -> bool:
-    from orange_core.workspace import is_listed_at  # imports this module
+def _listed_folder(workspace_id: str) -> str | None:
+    from orange_core.workspace import listed_folder  # imports this module
 
     try:
-        return is_listed_at(workspace_id, root)
+        return listed_folder(workspace_id)
     except OSError:  # the list cannot be read
-        return False
+        return None
 
 
 def _has_own_cache(root: Path) -> bool:
     own = root / CACHE_DIR_NAME
     return own.is_dir() and not own.is_symlink()
+
+
+def _own_use(root: Path) -> dict[str, Any] | None:
+    """What the note in the folder's own cache has about this Orange home; ``{}`` when only other computers used
+    that cache, ``None`` when nobody can tell (an older Orange)."""
+    note = _read_note(root / CACHE_DIR_NAME) if _has_own_cache(root) else None
+    if note is None:
+        return None
+    entry = note["used_by"].get(_home_id() or "")
+    if isinstance(entry, dict):
+        return entry
+    return None if note.get("older_use") else {}
+
+
+def _has_chats(cache: Path) -> bool:
+    """Whether a cache folder has chats: listing them makes an empty database. ``True`` when it cannot be read."""
+    sessions = (cache / "sessions").absolute()
+    try:
+        for name in _walk_files(sessions):
+            if name.suffix != ".sqlite":
+                if not name.name.endswith(DB_SIDE_FILES):
+                    return True
+                continue
+            with closing(sqlite3.connect(f"{(sessions / name).as_uri()}?mode=ro", uri=True)) as db:
+                tables = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+                if any(db.execute(f'SELECT 1 FROM "{table}" LIMIT 1').fetchone() for table in tables):
+                    return True
+    except (OSError, sqlite3.Error):
+        return True
+    return False
 
 
 def _same_path(a: str | Path, b: Path) -> bool:
@@ -263,7 +351,18 @@ def relocated_to(workspace_id: str) -> str | None:
 
 
 def _is(user: _User, root: Path) -> bool:
-    return _same_path(user.root, root) or (user.key is not None and user.key == _folder_key(root))
+    """Whether ``root`` is this very folder, and not another one that was put in its place."""
+    here = _folder_key(root)
+    if user.key is None or here is None:
+        return _same_path(user.root, root)
+    # in the same place the inode is enough: the rest can change when a drive is connected again
+    return user.key == here or (
+        user.key.partition(":")[0] == here.partition(":")[0] and _same_path(user.root, root)
+    )
+
+
+def _in_its_place(user: _User, workspace_id: str) -> bool:
+    return _holds_workspace(Path(user.root), workspace_id) and _is(user, Path(user.root))
 
 
 def _relation(
@@ -271,32 +370,81 @@ def _relation(
 ) -> tuple[Literal["user", "earlier", "unknown"], list[_User]]:
     """Whether ``root`` uses the cache, did before, or is not known to have used it; and the other folders that
     did, the present user last."""
+    user = cache.user
     others = [u for u in cache.earlier if not _is(u, root)]
+    in_place = _same_path(user.root, root)
+    if _is(user, root):
+        place = Path(user.root)
+        if in_place or not _holds_workspace(place, workspace_id) or _is_apart(cache, place):
+            return "user", others
+        # moved, and another folder is in its place by now, which may have been used with this cache
+        return "earlier", [*others, _User(user.root, _folder_key(place))]
+    if user.key is None:  # written by an older Orange
+        user = _User(user.root, _folder_key(user.root))
+    # Another folder is in the place of one that used the cache: a backup that was put back, or a copy, and the
+    # one before was moved. It counts as the same project, unless it is a copy with chats of its own.
+    by_path = not _is_apart(cache, root)
+    if in_place and by_path:
+        return "user", [*(u for u in others if u.root != user.root), user]  # one of them is enough
+    used = len(others) < len(cache.earlier) or (by_path and any(_same_path(u.root, root) for u in others))
+    return "earlier" if used else "unknown", [*others, user]
+
+
+def _keeps_its_own(cache: _HomeCache, root: Path) -> bool | None:
+    """Whether the chats that ``root``, which is not the present user of the cache in Orange home, had here are in
+    its own ``.orange-cache``. ``None`` when nobody can tell (:func:`_own_use`)."""
+    if not _has_own_cache(root):
+        return False
+    use = _own_use(root)
+    if not use:
+        return None if use is None else False
+    # its own, or that of a kept copy (this one is a copy of it, or was moved to another drive). Only a folder that
+    # uses the cache in Orange home had its chats here before it moved them there
+    return all(u.key != use.get("folder_key") for u in (*cache.earlier, cache.user))
+
+
+def _is_apart(cache: _HomeCache, root: Path) -> bool:
+    """Whether ``root`` keeps its own ``.orange-cache`` even in the place of a folder that used the cache in Orange
+    home: it left that one with ``orange cache move --back``, or it is a copy that has chats of its own."""
+    use = _own_use(root) or {}
+    if "copy_of" in use and use.get("folder_key") == _folder_key(root):
+        return True
+    return _keeps_its_own(cache, root) is True and _has_chats(root / CACHE_DIR_NAME)
+
+
+def _stays_out(
+    cache: _HomeCache, relation: Literal["earlier", "unknown"], others: list[_User], root: Path, workspace_id: str
+) -> bool:
+    """Whether ``root``, which is not the present user of the cache, uses its own ``.orange-cache``."""
+    listed = _listed_folder(workspace_id)
+    user_listed = listed is not None and _same_path(listed, Path(cache.user.root))
     there = _holds_workspace(Path(cache.user.root), workspace_id)
-    if _same_path(cache.user.root, root) or (_is(cache.user, root) and not there):
-        return "user", others
-    used = len(others) < len(cache.earlier) or _is(cache.user, root)
-    # another folder can be in its place by now
-    key = (_folder_key(cache.user.root) if there else None) or cache.user.key
-    return "earlier" if used else "unknown", [*others, _User(cache.user.root, key)]
+    if there and user_listed:
+        return True
+    own = _keeps_its_own(cache, root)
+    if relation == "earlier":
+        return not there and own is not False and listed is not None and _same_path(listed, root)
+    if own or (own is None and listed is not None and not user_listed):
+        return True
+    # not known: it can only be one that used the cache and is missing, moved to another drive
+    return there and all(_in_its_place(u, workspace_id) for u in others)
 
 
 def resolve_cache_dir(root: Path, workspace_id: str | None, *, adopt: bool = True) -> Path | None:
     """The relocated cache folder of the workspace at ``root``, or ``None`` for ``<root>/.orange-cache``.
 
     See the module docstring for the rules. Never raises (an unreadable marker means "not relocated").
-    ``adopt=False`` (only looking) leaves the marker as it is.
+    ``adopt=False`` (only looking) leaves the marker, and the note in ``.orange-cache``, as they are.
     """
-    cache = _relocated(workspace_id) if workspace_id else None
-    if workspace_id is None or cache is None:
+    if workspace_id is None:
         return None
-    relation, others = _relation(cache, root, workspace_id)
-    if relation != "user":
-        if _holds_workspace(Path(cache.user.root), workspace_id):
-            if relation == "unknown" or _is_listed_at(workspace_id, Path(cache.user.root)):
-                return None  # another live folder owns the relocated cache
-        elif _has_own_cache(root) and (relation == "unknown" or _is_listed_at(workspace_id, root)):
-            return None
+    cache = _relocated(workspace_id)
+    relation, others = _relation(cache, root, workspace_id) if cache is not None else ("unknown", [])
+    if cache is None or (relation != "user" and _stays_out(cache, relation, others, root, workspace_id)):
+        if adopt and relation == "unknown" and _has_own_cache(root):
+            with suppress(OSError):  # without it, the list has to tell
+                _note_use(root / CACHE_DIR_NAME, _folder_key(root))
+        return None
     user = _user_at(root.resolve())
     if not adopt or (user, others) == (cache.user, cache.earlier):
         return cache.folder
@@ -309,7 +457,7 @@ def resolve_cache_dir(root: Path, workspace_id: str | None, *, adopt: bool = Tru
 
 
 def _present_last(users: list[_User], workspace_id: str) -> list[_User]:
-    return sorted(users, key=lambda u: _holds_workspace(Path(u.root), workspace_id))
+    return sorted(users, key=lambda u: _in_its_place(u, workspace_id))
 
 
 class ChatsUnderNewId(NamedTuple):
@@ -318,7 +466,7 @@ class ChatsUnderNewId(NamedTuple):
     copied_from: str | None = None
     """This folder has a copy; the originals stay in the cache of the old id, for this other folder."""
     left_with: str | None = None
-    """They belong to this other folder alone, and the one with the new id has none."""
+    """They stay there for this other folder. The one with the new id has none, or those in its ``.orange-cache``."""
 
 
 @contextmanager
@@ -333,7 +481,7 @@ def cache_under_new_id(root: Path, old: str, new: str) -> Iterator[ChatsUnderNew
         claim, others = _claim(root, old)
         if target.is_dir() and not source.exists():
             claim = "own"  # an earlier try was stopped after it moved the cache
-        other = others[-1].root if others and any((source / "sessions").glob("*")) else None
+        other = others[-1].root if others and _has_chats(source) else None
         try:
             if claim == "own":
                 if not target.exists():
@@ -365,10 +513,12 @@ def _claim(root: Path, workspace_id: str) -> tuple[Literal["own", "shared", "non
     if relation == "user" and not others:
         return "own", []
     if relation == "unknown":
-        if _has_own_cache(root):
+        all_there = _in_its_place(others[0], workspace_id)
+        own = _keeps_its_own(cache, root)
+        if own:
             return "none", []
-        if _holds_workspace(Path(others[0].root), workspace_id):
-            return "none", others  # every folder that used it is there, and this is none of them
+        if own is None or all_there:  # nobody can tell; or they are theirs, and this is none of them
+            return "none", others
         # one is missing: it may be this one, moved to another drive
     return "shared", others
 
@@ -384,7 +534,7 @@ def _copy_chats(source: Path, target: Path, workspace_id: str, root: Path) -> No
             if src.suffix == ".sqlite":
                 with closing(sqlite3.connect(src)) as db, closing(sqlite3.connect(dst)) as copy:
                     db.backup(copy)
-            elif not src.name.endswith((".sqlite-wal", ".sqlite-shm", ".sqlite-journal")):
+            elif not src.name.endswith(DB_SIDE_FILES):
                 shutil.copy2(src, dst)
         _write_marker(staging, workspace_id, _user_at(root))
         os.replace(staging, target)
@@ -476,9 +626,30 @@ def _copy_tree(src: Path, dst: Path) -> tuple[int, int]:
     return files, size
 
 
+def _state(cache: Path) -> str:
+    """What is in a cache folder, without its marker: names, sizes and times."""
+    files = []
+    for name in _walk_files(cache):
+        if name != Path(MARKER_NAME):
+            st = os.stat(cache / name)
+            files.append(f"{name} {st.st_size} {st.st_mtime_ns}")
+    return hashlib.sha256("\n".join(sorted(files)).encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def _has_all_of(cache: Path, root: Path) -> bool:
+    """Whether the folder's own cache has everything that ``cache``, from Orange home, has: it is a copy, and
+    nobody changed the other one since. The marker cannot tell: another process may have that cache open."""
+    copy_of = (_own_use(root) or {}).get("copy_of")
+    try:
+        return copy_of is not None and copy_of == _state(cache)
+    except OSError:
+        return False
+
+
 def move_cache(root: Path, workspace_id: str, to: LocationKind) -> CacheMoveResult:
     """Move the cache of the workspace at ``root`` to ``to`` (``home`` or back into the ``workspace``). When
-    another folder used the cache in Orange home too, it stays there for that one.
+    another folder used the cache in Orange home too, it stays there for that one; moving there again then
+    replaces it, as long as nobody changed it in between.
 
     The workspace must not be open in this process. Raises :class:`CacheAlreadyThere`,
     :class:`CacheInUse` or :class:`CacheMoveFailed` (the old cache then stays in use).
@@ -503,36 +674,38 @@ def move_cache(root: Path, workspace_id: str, to: LocationKind) -> CacheMoveResu
             raise CacheMoveFailed(
                 "cache path is a symbolic link", details={"from": str(current.path), "to": to}
             )
-        others: list[_User] = []
+        cache = _relocated(workspace_id)
+        others = _relation(cache, root, workspace_id)[1] if cache is not None else []
         if to == "home":
-            owner = relocated_to(workspace_id)
-            if owner is not None:  # also when that folder is not there: its drive may only not be connected
+            # another folder's, also when that one is not there: its drive may only not be connected
+            if cache is not None and not _has_all_of(home_folder, root):
                 raise CacheInUse(
                     "the cache folder on this computer belongs to another copy of this workspace",
-                    details={"path": str(home_folder), "workspace_root": owner},
+                    details={"path": str(home_folder), "workspace_root": cache.user.root},
                 )
             source, target = in_workspace, home_folder
             ensure_private_dir(home_paths().workspace_caches)
         else:
             source, target = home_folder, in_workspace
-            cache = _relocated(workspace_id)
-            if cache is not None:
-                others = _present_last(_relation(cache, root, workspace_id)[1], workspace_id)
+            others = _present_last(others, workspace_id)
         staging = None
         aside = None
         installed = False
         try:
             staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.moving-", dir=target.parent))
+            copy_of = _state(source) if to == "workspace" and others else None  # before it is read
             files, size = _copy_tree(source, staging)
             if to == "home":
-                _write_marker(staging, workspace_id, _user_at(root))
+                _write_marker(staging, workspace_id, _user_at(root), others)
+            else:
+                _note_use(staging, _folder_key(root), copy_of)
             if target.exists():
                 aside = staging / STALE_DIR_NAME / staging.name
                 aside.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(target, aside)
             os.replace(staging, target)
             installed = True
-            if others:
+            if to == "workspace" and others:
                 _write_marker(home_folder, workspace_id, others[-1], others[:-1])
             elif to == "workspace":
                 (home_folder / MARKER_NAME).unlink()
@@ -546,7 +719,13 @@ def move_cache(root: Path, workspace_id: str, to: LocationKind) -> CacheMoveResu
             raise CacheMoveFailed(
                 "copying the cache failed", details={"from": str(source), "to": str(target)}
             ) from exc
-        if source.exists() and not others:
+        if to == "home" and others and aside is not None:
+            old = target / STALE_DIR_NAME / aside.name
+            if _has_all_of(old, root):  # still
+                shutil.rmtree(old, ignore_errors=True)
+                with suppress(OSError):  # others may be in there
+                    old.parent.rmdir()
+        if source.exists() and (to == "home" or not others):
             shutil.rmtree(source, ignore_errors=True)
     return CacheMoveResult(
         workspace_id=workspace_id,
@@ -555,5 +734,5 @@ def move_cache(root: Path, workspace_id: str, to: LocationKind) -> CacheMoveResu
         location=to,
         files=files,
         bytes=size,
-        kept_for=others[-1].root if others else None,
+        kept_for=others[-1].root if to == "workspace" and others else None,
     )
