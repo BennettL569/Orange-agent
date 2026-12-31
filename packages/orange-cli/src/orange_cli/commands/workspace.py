@@ -8,14 +8,11 @@ from typing import Annotated, Any
 
 import typer
 from orange_core.new_id import ensure_id_not_listed, give_new_id
-from orange_core.paths import CACHE_DIR_NAME
 from orange_core.workspace import (
     WorkspaceAmbiguous,
     WorkspaceNotFound,
     list_registered_workspaces,
     match_registered_workspace,
-    same_folder,
-    still_holds,
     workspace_home_cache,
 )
 from rich import box
@@ -23,7 +20,7 @@ from rich.table import Table
 from rich.text import Text
 
 from orange_cli import render
-from orange_cli.commands.common import confirm, format_local_time
+from orange_cli.commands.common import confirm, format_local_time, other_chats_lines
 from orange_cli.state import (
     CliError,
     LocalizedCommand,
@@ -177,18 +174,21 @@ def workspace_new_id(
                 msg("cli.workspace.new_id.jobs_marked", count=len(result.jobs_marked), ids=ids),
                 style="yellow",
             )
-        other = result.chats_copied_from or result.chats_left_with
-        if other:
-            if result.chats_left_with:
-                key = "chats_left_own" if Path(result.path, CACHE_DIR_NAME).is_dir() else "chats_left"
-            elif same_folder(other, result.path):  # another folder was in this place before
-                key = "chats_copied_replaced"
-            else:
-                there = still_holds(other, result.from_workspace_id)
-                key = "chats_copied" if there else "chats_copied_missing"
-            cache = workspace_home_cache(result.from_workspace_id)
-            names = {"name": result.name, "path": result.path, "other": other, "cache": str(cache)}
-            state.text(msg(f"cli.workspace.new_id.{key}", **names), style="dim")
+        if result.chats_copied_from:
+            state.text(
+                msg(
+                    "cli.workspace.new_id.chats_copied",
+                    name=result.name,
+                    path=result.path,
+                    other=result.chats_copied_from,
+                    cache=str(workspace_home_cache(result.from_workspace_id)),
+                ),
+                style="dim",
+            )
+        if result.other_chats and not result.has_chats:
+            state.text(msg("cli.workspace.new_id.no_chats", name=result.name, path=result.path))
+        for line in other_chats_lines(result.other_chats, result.cache):
+            state.text(line)
         if any(w.name == result.name and w.id != result.workspace_id for w in list_registered_workspaces()):
             state.text(
                 msg("cli.workspace.new_id.same_name", name=result.name, path=result.path), style="dim"

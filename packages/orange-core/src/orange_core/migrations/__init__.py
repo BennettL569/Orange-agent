@@ -343,11 +343,9 @@ def backup_workspace(root: str | os.PathLike[str], *, reason: str, label: str | 
 def _verify(copy: Path) -> bool:
     from orange_core.errors import ReadOnlyWorkspace
     from orange_core.events.envelope import ENVELOPE_VERSION
-    from orange_core.paths import CACHE_DIR_NAME
     from orange_core.workspace import open_workspace
 
-    # a cache in Orange home belongs to the workspace, not to this copy
-    ws = open_workspace(copy, register=False, cache_root=copy / CACHE_DIR_NAME)
+    ws = open_workspace(copy, register=False)
     try:
         if ws.read_only and ws.read_only_reason == "events":
             # a newer event the tail probe missed (followed by current ones): the full replay caught it

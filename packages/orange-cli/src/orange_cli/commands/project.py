@@ -20,7 +20,7 @@ from orange_core.paths import orange_home
 from rich.table import Table
 from rich.text import Text
 
-from orange_cli.commands.common import human_bytes
+from orange_cli.commands.common import human_bytes, other_chats_lines
 from orange_cli.export import EXCLUDED_PATTERNS, default_export_path, export_workspace, project_profiles
 from orange_cli.render import cell
 from orange_cli.sdk import (
@@ -611,7 +611,7 @@ def _mirrors_check(app_config: Any, home: Path) -> dict[str, Any]:
 
 
 def _local_checks(state: AppState) -> list[dict[str, Any]]:
-    from orange_core.cache_location import cache_location
+    from orange_core.cache_location import cache_location, other_chats
     from orange_core.config import (
         SUPPORTED_SCHEMA_VERSION,
         config_schema_version,
@@ -703,6 +703,9 @@ def _local_checks(state: AppState) -> list[dict[str, Any]]:
         checks.append(_check("cache", "warn", msg("cli.doctor.msg.cache_risky", path=str(where.path))))
     else:
         checks.append(_check("cache", "ok", msg("cli.doctor.msg.cache_workspace", path=str(where.path))))
+    others = [chats.as_json() for chats in other_chats(handle.root, handle.id, where.path)]
+    if others:
+        checks.append(_check("other_chats", "info", "\n".join(other_chats_lines(others, str(where.path)))))
     return checks
 
 

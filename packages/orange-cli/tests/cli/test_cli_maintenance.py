@@ -347,15 +347,30 @@ def test_cache_show_and_move(server: FakeServer, ws: Path, orange_home: Path, la
     assert result.exit_code == 0, result.output
     assert json.loads(move.calls[-1].request.content) == {"to": "home"}
     assert t("cli.cache.moved.home", lang, path=str(home_cache), size="2.0 KB") in result.output
-    kept = t("cli.cache.moved.kept", lang, path="/home/cache", other="/other/copy")
-    assert kept not in result.output
-    move = server.json(
-        "POST",
-        server.wpath("/cache/move"),
-        {"from": "/home/cache", "to": "/ws/.orange-cache", "bytes": 2048, "kept_for": "/other/copy"},
-    )
-    assert kept in run_cli(["cache", "move", "--back", "--lang", lang]).output
+    run_cli(["cache", "move", "--back"])
     assert json.loads(move.calls[-1].request.content) == {"to": "workspace"}
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_cache_show_and_move_say_where_other_chats_are(
+    server: FakeServer, ws: Path, orange_home: Path, lang: str
+) -> None:
+    cache, home = str(ws / ".orange-cache"), str(orange_home / "workspaces" / server.ws)
+    places = [
+        ({"path": home, "used_by": "/a/copy", "opens": True}, "open"),
+        ({"path": home, "used_by": "/a/copy", "opens": False}, "used_by"),
+        ({"path": home, "used_by": None, "opens": False}, "elsewhere"),
+    ]
+    hint = t("cli.cache.other.hint", lang, cache=cache)
+    for place, key in places:
+        info = {"location": "workspace", "path": cache, "other_chats": [place]}
+        server.json("GET", server.wpath("/cache"), info)
+        moved = {"from": home, "to": cache, "bytes": 1, "cache": info}
+        server.json("POST", server.wpath("/cache/move"), moved)
+        for command in (["cache", "show"], ["cache", "move", "--back"]):
+            out = run_cli([*command, "--lang", lang]).output
+            assert t(f"cli.cache.other.{key}", lang, path=home, folder="/a/copy") in out
+            assert (hint in out) == (key != "open")
 
 
 def test_cache_move_refused_while_jobs_run(server: FakeServer) -> None:

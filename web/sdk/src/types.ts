@@ -104,10 +104,20 @@ export interface WorkspaceSummary extends WorkspaceRef {
 // Cache location & storage safety (plan §5.1, §7)
 // ---------------------------------------------------------------------------------------------
 
+/** A cache folder with chats that the cache in use does not have. */
+export interface OtherChats {
+  path: string;
+  /** The other project folder that uses it, or did last; null when no project does. */
+  used_by: string | null;
+  /** Whether `used_by` shows these chats when it is opened. */
+  opens: boolean;
+}
+
 /** GET /workspaces/{ws}/cache */
 export interface CacheInfo {
   location: CacheLocationKind;
   path: string;
+  other_chats?: OtherChats[];
   size_bytes: number | null;
   storage_warnings: string[];
 }
@@ -125,11 +135,10 @@ export interface CacheMoveResult {
   location: CacheLocationKind;
   files: number;
   bytes: number;
-  /** Another folder that used the same cache: a copy stays at `from` for it. */
-  kept_for?: string | null;
   cache: {
     location: CacheLocationKind;
     path: string;
+    other_chats?: OtherChats[];
   };
 }
 

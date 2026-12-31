@@ -315,7 +315,9 @@ def test_new_id_reports_the_jobs_it_ends_as_json(
         "from_workspace_id": ws.id,
         "jobs_marked": [job.id],
         "chats_copied_from": None,
-        "chats_left_with": None,
+        "cache": str(copy / ".orange-cache"),
+        "has_chats": False,
+        "other_chats": [],
     }
     own = open_workspace(copy)
     own.close()
@@ -324,123 +326,79 @@ def test_new_id_reports_the_jobs_it_ends_as_json(
     assert nothing.exit_code == 1 and t("errors.cli.no_workspace", "en") in nothing.output
 
 
-def make_relocated(root: Path, chat: str = "hello") -> tuple[Path, str]:
-    """A project with a chat, whose cache is in Orange home."""
+def with_chat(root: Path) -> tuple[Path, str, Path]:
+    """A project with a chat, whose cache is in Orange home: its folder, its ID, its cache."""
     import sqlite3
 
     from orange_core.cache_location import move_cache
     from orange_core.paths import home_paths
 
-    orig = make(root, "Orig")
-    wid = list_registered_workspaces()[0].id
-    move_cache(orig, wid, "home")
-    sessions = home_paths().workspace_cache(wid) / "sessions"
-    sessions.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(sessions / "conversations.sqlite")
-    conn.execute("CREATE TABLE messages (body TEXT)")
-    conn.execute("INSERT INTO messages VALUES (?)", (chat,))
-    conn.commit()
+    ws = init_workspace(root, name="Orig", git=False)
+    ws.close()
+    move_cache(ws.root, ws.id, "home")
+    cache = home_paths().workspace_cache(ws.id)
+    (cache / "sessions").mkdir(exist_ok=True)
+    with sqlite3.connect(cache / "sessions" / "conversations.sqlite") as conn:
+        conn.execute("CREATE TABLE entries (id TEXT)")
+        conn.execute("INSERT INTO entries VALUES ('hello')")
     conn.close()
-    return orig, wid
+    return ws.root, ws.id, cache
 
 
 @pytest.mark.parametrize("lang", LOCALES)
-def test_new_id_cli_says_where_the_chats_are_in_both_languages(
+def test_new_id_says_where_the_chats_are_in_both_languages(
     tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch, lang: str
 ) -> None:
-    from orange_core.paths import home_paths
-
     monkeypatch.setenv("ORANGE_LOCALE", lang)
-    orig, wid = make_relocated(tmp_path / "orig")
+    orig, _, cache = with_chat(tmp_path / "orig")
     copy = Path(shutil.copytree(orig, tmp_path / "copy")).resolve()
     third = Path(shutil.copytree(orig, tmp_path / "third")).resolve()
-
-    def new_id(folder: Path, key: str, **params: Any) -> None:
-        result = run_cli(["workspace", "new-id", str(folder), "--yes"])
-        assert result.exit_code == 0, result.output
-        keys = ("chats_copied", "chats_copied_missing", "chats_copied_replaced", "chats_left", "chats_left_own")
-        said = [
-            k for k in keys
-            if t(f"cli.workspace.new_id.{k}", lang, name="Orig", path=str(folder), **params) in result.output
-        ]
-        assert said == [key], result.output
-
-    cache = str(home_paths().workspace_cache(wid))
-    new_id(third, "chats_left", other=str(orig), cache=cache)
+    result = run_cli(["workspace", "new-id", str(third), "--yes"])
+    assert result.exit_code == 0, result.output
+    assert t("cli.workspace.new_id.no_chats", lang, name="Orig", path=str(third)) in result.output
+    assert t("cli.cache.other.open", lang, path=str(cache), folder=str(orig)) in result.output
 
     away = tmp_path / "away"
     shutil.move(orig, away)
     open_workspace(copy).close()  # copy takes cache over
     shutil.move(away, orig)
-    new_id(orig, "chats_copied", other=str(copy), cache=cache)
-
-    fourth = Path(shutil.copytree(copy, tmp_path / "fourth")).resolve()
-    shutil.rmtree(copy)  # or its drive is not connected
-    new_id(fourth, "chats_copied_missing", other=str(copy), cache=cache)
-
-    fifth, wid = make_relocated(tmp_path / "fifth")
-    cache = str(home_paths().workspace_cache(wid))
-    old = fifth.rename(tmp_path / "fifth-old")
-    shutil.copytree(old, fifth)
-    open_workspace(fifth).close()
-    assert unregister_workspace(wid)
-    new_id(fifth, "chats_copied_replaced", other=str(fifth), cache=cache)
-    sixth = Path(shutil.copytree(old, tmp_path / "sixth")).resolve()
-    (sixth / ".orange-cache" / "sessions").mkdir(parents=True)  # by an older Orange, nobody knows where
-    new_id(sixth, "chats_left_own", other=str(fifth), cache=cache)
+    result = run_cli(["workspace", "new-id", str(orig), "--yes"])
+    assert result.exit_code == 0, result.output
+    params = {"name": "Orig", "path": str(orig), "cache": str(cache), "other": str(copy)}
+    assert t("cli.workspace.new_id.chats_copied", lang, **params) in result.output
+    assert str(cache) not in result.output.replace(t("cli.workspace.new_id.chats_copied", lang, **params), "")
 
 
 @pytest.mark.parametrize("lang", LOCALES)
-def test_cache_move_in_a_kept_copy_leaves_the_cache_of_the_original(
+def test_a_kept_copy_is_told_about_the_chats_of_the_original(
     tmp_path: Path, start: Any, monkeypatch: pytest.MonkeyPatch, lang: str
 ) -> None:
-    from orange_core.paths import home_paths
-
+    """``cache show``, ``doctor`` and the refusal of ``cache move``, with the original there and away."""
     monkeypatch.setenv("ORANGE_LOCALE", lang)
-    orig, wid = make_relocated(tmp_path / "orig")
+    orig, wid, cache = with_chat(tmp_path / "orig")
     copy = Path(shutil.copytree(orig, tmp_path / "copy")).resolve()
+    monkeypatch.chdir(copy)
     start()
-    assert run_cli(["workspace", "remove", str(orig), "--yes"]).exit_code == 0
-    assert run_cli(["-w", str(copy), "cache", "show"]).exit_code == 0
-    orig.rename(tmp_path / "away")
-    home = home_paths().workspace_cache(wid)
-    moved = run_cli(["-w", str(copy), "cache", "move"])
-    assert moved.exit_code == 1
-    assert t("errors.cache.in_use", lang, workspace_root=str(orig), path=str(home)) in moved.output
-    assert "hello" in (home / "sessions" / "conversations.sqlite").read_bytes().decode("latin1")
-
-
-@pytest.mark.parametrize("lang", LOCALES)
-@pytest.mark.parametrize("case", ["another drive", "in its place"])
-def test_cache_move_back_and_again(
-    tmp_path: Path, start: Any, monkeypatch: pytest.MonkeyPatch, lang: str, case: str
-) -> None:
-    """Orange cannot tell whether the folder before is gone for good, and keeps the cache for it. That is no
-    reason to refuse the next move."""
-    from orange_core.paths import home_paths
-
-    monkeypatch.setenv("ORANGE_LOCALE", lang)
-    orig, wid = make_relocated(tmp_path / "orig")
-    backup = Path(shutil.copytree(orig, tmp_path / "backup")).resolve()
-    shutil.rmtree(orig)
-    if case == "another drive":
-        project, key = backup, "kept"
-    else:
-        project, key = backup.rename(orig), "kept_replaced"
-    home = home_paths().workspace_cache(wid)
+    unregister_workspace(wid)
+    place = {"path": str(cache), "folder": str(orig)}
+    for key in ("open", "used_by"):
+        said = t(f"cli.cache.other.{key}", lang, **place)
+        assert said in run_cli(["cache", "show"]).output
+        doctor = json.loads(run_cli(["--json", "doctor"]).stdout)["checks"]
+        (row,) = [c for c in doctor if c["id"] == "other_chats"]
+        assert row["status"] == "info" and row["message"].startswith(said)
+        moved = run_cli(["cache", "move"])
+        assert moved.exit_code == 1
+        assert t("errors.cache.in_use", lang, workspace_root=str(orig), path=str(cache)) in moved.output
+        if key == "open":
+            orig.rename(tmp_path / "away")
+    (tmp_path / "away").rename(orig)
     start()
-    back = run_cli(["-w", str(project), "cache", "move", "--back"])
-    assert back.exit_code == 0, back.output
-    assert t(f"cli.cache.moved.{key}", lang, path=str(home), other=str(orig)) in back.output
-    chats = project / ".orange-cache" / "sessions" / "conversations.sqlite"
-    assert "hello" in chats.read_bytes().decode("latin1")
-    for _ in range(2):  # open and look
-        shown = run_cli(["-w", str(project), "--json", "cache", "show"])
-        assert json.loads(shown.stdout)["location"] == "workspace"
-    again = run_cli(["-w", str(project), "cache", "move"])
-    assert again.exit_code == 0, again.output
-    assert "hello" in (home / "sessions" / "conversations.sqlite").read_bytes().decode("latin1")
-    assert not (project / ".orange-cache").exists()
+    unregister_workspace(wid)
+    monkeypatch.chdir(orig)
+    shown = json.loads(run_cli(["--json", "cache", "show"]).stdout)
+    assert (shown["location"], shown["path"], shown["other_chats"]) == ("home", str(cache), [])
+    assert "other_chats" not in run_cli(["--json", "doctor"]).stdout
 
 
 def test_discover_workspace_skips_unreadable_parent(

@@ -15,7 +15,7 @@
   "errors.workspace.chat_active": "此工作空间中还有一条对话回复正在生成，请等它完成后再试。",
   "errors.workspace.kb_busy": "Orange 仍在停止此工作空间知识库的索引，请稍后再试。",
   "errors.cache.already_there": "缓存已经在那里了。",
-  "errors.cache.in_use": "没有移动缓存：本机已经保存着另一个工作空间 ID 相同的文件夹（{workspace_root}）的缓存，它的对话记录可能只在那里。这个文件夹也可能是本项目移动之前的位置。如果不再需要，请删除 {path}；否则请先给两个文件夹之一换一个自己的 ID（orange workspace new-id）。",
+  "errors.cache.in_use": "没有移动缓存：本机已经保存着另一个工作空间 ID 相同的文件夹（{workspace_root}）的缓存，它的对话记录可能只在那里。这个文件夹也可能是本项目移动之前的位置。如果不再需要，请将 {path} 改名或删除；否则请先给两个文件夹之一换一个自己的 ID（orange workspace new-id）。",
   "errors.cache.move_failed": "无法移动缓存，仍在使用原来的缓存。",
   "errors.import.not_an_export": "此文件不是 Orange 工作空间的导出包（由“orange export”生成）。",
   "errors.import.corrupt": "压缩包已损坏，或者不是 zip 文件。",

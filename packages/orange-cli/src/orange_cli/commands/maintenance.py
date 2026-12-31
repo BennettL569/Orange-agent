@@ -14,9 +14,8 @@ from typing import Annotated, Any
 
 import typer
 from orange_core.errors import OrangeError
-from orange_core.workspace import same_folder
 
-from orange_cli.commands.common import confirm, human_bytes
+from orange_cli.commands.common import confirm, human_bytes, other_chats_lines
 from orange_cli.state import (
     AppState,
     CliError,
@@ -336,6 +335,8 @@ def cache_show(ctx: typer.Context) -> None:
         _storage_lines(state, warnings)
         if kind == "workspace" and warnings:
             state.text(msg("cli.cache.hint_move"), style="dim")
+        for line in other_chats_lines(payload.get("other_chats", []), str(path)):
+            state.text(line)
 
     state.result(payload, show)
 
@@ -356,11 +357,9 @@ def cache_move(ctx: typer.Context, back: Annotated[bool, typer.Option("--back")]
             ),
             style="green",
         )
-        if result.get("kept_for"):
-            other = str(result["kept_for"])
-            replaced = same_folder(other, Path(str(result.get("to", ""))).parent)
-            key = "cli.cache.moved.kept_replaced" if replaced else "cli.cache.moved.kept"
-            state.text(msg(key, path=str(result.get("from", "")), other=other), style="dim")
+        others = result.get("cache", {}).get("other_chats", [])
+        for line in other_chats_lines(others, str(result.get("to", ""))):
+            state.text(line)
 
     state.result(result, show)
 

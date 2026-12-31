@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import shutil
 import zipfile
 from pathlib import Path
 
@@ -11,7 +9,6 @@ import pytest
 from orange_core import config as config_mod
 from orange_core import workspace as workspace_mod
 from orange_core.archive import export_workspace, import_workspace
-from orange_core.cache_location import MARKER_NAME, move_cache, workspace_paths_for
 from orange_core.config import read_toml
 from orange_core.events import Actor
 from orange_core.migrations import (
@@ -23,14 +20,8 @@ from orange_core.migrations import (
     migrate_workspace,
     plan_migrations,
 )
-from orange_core.paths import home_paths
 from orange_core.points import PointService
-from orange_core.workspace import (
-    WorkspaceNeedsMigration,
-    init_workspace,
-    open_workspace,
-    unregister_workspace,
-)
+from orange_core.workspace import WorkspaceNeedsMigration, init_workspace, open_workspace
 
 USER = Actor.user("cli")
 
@@ -120,21 +111,6 @@ def test_migration_backs_up_and_records(v1_ws, supports_v2):
     finally:
         ws.close()
     assert migrate_workspace(v1_ws, migrations=[STEP]).status == "current"
-
-
-def test_the_copy_that_is_checked_does_not_take_the_cache_over(v1_ws, supports_v2, tmp_path, monkeypatch):
-    """The workspace is off the list, and a folder that used its cache in Orange home is missing."""
-    wid = read_toml(v1_ws / "orange.toml")["project"]["workspace_id"]
-    move_cache(v1_ws, wid, "home")
-    moved = Path(shutil.copytree(v1_ws, tmp_path / "moved")).resolve()
-    shutil.rmtree(v1_ws)
-    assert workspace_paths_for(moved).cache_relocated
-    marker = home_paths().workspace_cache(wid) / MARKER_NAME
-    before = json.loads(marker.read_text())
-    assert before["workspace_root"] == str(moved) and before["taken_from"][0]["workspace_root"] == str(v1_ws)
-    unregister_workspace(wid)
-    assert migrate_workspace(moved, dry_run=True, migrations=[STEP]).verified
-    assert json.loads(marker.read_text()) == before
 
 
 def test_a_step_may_not_touch_the_event_log(v1_ws, supports_v2):

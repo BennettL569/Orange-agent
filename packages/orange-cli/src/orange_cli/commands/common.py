@@ -26,6 +26,7 @@ __all__ = [
     "is_interactive",
     "latest_job",
     "normalize_id",
+    "other_chats_lines",
     "parse_model_options",
     "parse_selection",
     "read_secret",
@@ -171,6 +172,18 @@ def format_local_time(value: Any, *, empty: str = "") -> str:
     except ValueError:
         return text[:16].replace("T", " ")
     return moment.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def other_chats_lines(others: list[dict[str, Any]], cache: str) -> list[str]:
+    """Where chats are that the project's ``cache`` does not have, and how to get at them (``other_chats`` of
+    ``orange_core.cache_location``)."""
+    lines = []
+    for chats in others:
+        kind = "elsewhere" if not chats["used_by"] else "open" if chats["opens"] else "used_by"
+        lines.append(msg(f"cli.cache.other.{kind}", path=chats["path"], folder=chats["used_by"] or ""))
+    if any(not chats["opens"] for chats in others):
+        lines.append(msg("cli.cache.other.hint", cache=cache))
+    return lines
 
 
 def human_bytes(size: int) -> str:

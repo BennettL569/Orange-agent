@@ -8,15 +8,19 @@ reopened afterwards - also when the operation failed.
 
 from __future__ import annotations
 
+import json
 import shutil
+import sqlite3
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 from orange_core.archive import export_workspace, import_workspace
+from orange_core.cache_location import MARKER_NAME, has_chats
 from orange_core.events import Actor
 from orange_core.explore.jobs import JobService
 from orange_core.jobs import JobState
@@ -96,6 +100,23 @@ def test_move_the_cache_home_and_back(api: Any, state: Any, ws_id: str, ow: Any,
     assert api.get(f"/api/workspaces/{ws_id}").json()["cache_location"] == "workspace"
     summary = api.get(f"/api/workspaces/{ws_id}").json()
     assert sum(summary["counts_by_status"].values()) == 1
+
+
+def test_the_cache_says_where_other_chats_are(api: Any, ws_id: str, ow: Any, err: Any) -> None:
+    """A copy with the same ID moved its cache to this computer; its chats stay there and are named."""
+    root, home_cache = ow.root, home_paths().workspace_cache(ws_id)
+    assert api.get(f"/api/workspaces/{ws_id}/cache").json()["other_chats"] == []
+    copy = shutil.copytree(root, root.with_name("copy"), ignore=shutil.ignore_patterns(".orange-cache"))
+    (home_cache / "sessions").mkdir(parents=True)
+    with closing(sqlite3.connect(home_cache / "sessions" / "conversations.sqlite")) as db, db:
+        db.execute("CREATE TABLE entries (id TEXT PRIMARY KEY)")
+        db.execute("INSERT INTO entries VALUES ('a message')")
+    marker = {"workspace_id": ws_id, "workspace_root": str(copy)}
+    (home_cache / MARKER_NAME).write_text(json.dumps(marker), encoding="utf-8")
+    others = api.get(f"/api/workspaces/{ws_id}/cache").json()["other_chats"]
+    assert others == [{"path": str(home_cache), "used_by": str(copy), "opens": True}]
+    err(api.post(f"/api/workspaces/{ws_id}/cache/move", {"to": "home"}), 409, "cache.in_use")
+    assert has_chats(home_cache)
 
 
 def test_maintenance_is_refused_while_a_job_is_active(
