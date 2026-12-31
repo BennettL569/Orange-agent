@@ -462,8 +462,8 @@ NUMBERS: dict[str, tuple[str, str]] = {
         "a 0.1, b 1, c 1.2, d 1.1, e 2, f 2.1, g 2.0.1, h 2.0.1, i 2.0.1, j 2.1, k 4.1",
     ),
     "appendix in a report": (
-        "\\chapter{One}\\section{A}\\appendix\\begin{equation}x\\label{a}\\end{equation}\\chapter{B}\\label{b}\\section{C}\\label{c}\\begin{equation}x\\label{d}\\end{equation}\\numberwithin{equation}{section}\\begin{equation}x\\label{e}\\end{equation}",
-        "a 1, b A, c A.1, d A.1, e A.1.2",
+        "\\chapter{One}\\section{A}\\subsection{S}\\appendix\\begin{equation}x\\label{a}\\end{equation}\\subsection{T}\\label{f}\\chapter{B}\\label{b}\\section{C}\\label{c}\\begin{equation}x\\label{d}\\end{equation}\\numberwithin{equation}{section}\\begin{equation}x\\label{e}\\end{equation}",
+        "a 1, f .0.2, b A, c A.1, d A.1, e A.1.2",
     ),
     "a report without chapters": ("\\section{A}\\label{a}\\begin{equation}x\\label{b}\\end{equation}\\subsection{B}\\label{c}", "a 0.1, b 1, c 0.1.1"),
     "chapters before and behind the main matter": (

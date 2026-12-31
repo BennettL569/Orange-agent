@@ -532,9 +532,9 @@ class _Walk:
 
     def start_appendix(self, at: int, end: int, _: str) -> None:
         self.appendix = True
-        self.values["section"] = self.values["subsection"] = 0
+        self.values |= dict.fromkeys(("chapter", "section") if self.chapters else ("section", "subsection"), 0)
         if self.chapters:
-            self.values["chapter"], self.formats["refinchapter"] = 0, ""
+            self.formats["refinchapter"] = ""
             if "chinese chapters" in self.packages:
                 self.formats.pop("refchapter", None)
         self.everywhere("thechapter" if self.chapters else "thesection", "\\Alph{chapter}" if self.chapters else "\\Alph{section}")
