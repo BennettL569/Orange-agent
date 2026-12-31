@@ -722,9 +722,12 @@ def test_swapped_folder_concurrent_requests_and_active_chat(
         assert [p["title"] for p in listed.json()["items"]] == ["Idea B"]
     finally:
         end_chat()
+    ow_b = state.workspaces.get(ws_id)
+    assert ow_b is not ow_a  # the chat is over
 
     # Once idle, concurrent requests right after a swap both succeed without error
     _swap_folders(folder_a, folder_c, tmp_path)
+    ow_b.workspace.refresh()  # the file watcher was first
     barrier = threading.Barrier(2)
     results: list[Any] = []
     errors: list[BaseException] = []
@@ -748,5 +751,5 @@ def test_swapped_folder_concurrent_requests_and_active_chat(
     t1.join(timeout=10)
     t2.join(timeout=10)
     assert errors == [] and len(results) == 2
-    assert results[0] is results[1] and results[0] is not ow_a
+    assert results[0] is results[1] and results[0] is not ow_b
     assert [p.title for p in results[0].points.list()] == ["Idea C"]

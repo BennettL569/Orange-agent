@@ -300,7 +300,8 @@ in place). The log can: event ids are unique, so `EventStore` remembers the last
 and when another line is there now (`replaced()`), it reads the log again from the start, and `Workspace`
 replays it and follows `orange.toml`. The services of an `OpenWorkspace` (chats, watchers) were built for the
 folder that was there before, so `WorkspaceManager` closes and opens it again (`_drop_replaced`). It does not
-while a job or a chat uses it: then only the log and the settings are followed.
+while a job or a chat uses it: until that is over, only the log and the settings are followed. The object keeps the
+`generation` of the log it was built for, because a file watcher may have read the new log before.
 
 Job numbers (`J0001`) come from the log and so belong to a folder; runs belong to an id in the Orange home
 (`durable.sqlite`, `<id>:<job>:<run>`). Two copies that had the same id in turn can both have a J0002. A start

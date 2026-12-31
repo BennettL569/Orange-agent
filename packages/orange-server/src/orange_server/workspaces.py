@@ -290,6 +290,8 @@ class OpenWorkspace:
         self._unsubscribe_views: Callable[[], None] | None = None
         self._unsubscribe_snapshots: Callable[[], None] | None = None
         self._config_watch_lock = threading.Lock()
+        self.log_generation = workspace.events.generation
+        """The log these services were built for (:attr:`EventStore.generation`)."""
         self.active_chats = 0
         """Chat runs in progress (:meth:`WorkspaceManager.begin_chat`; changed under the manager's lock)."""
         self.active_chat_threads: Counter[str] = Counter()
@@ -654,7 +656,10 @@ class WorkspaceManager:
     def _replaced(ow: OpenWorkspace) -> bool:
         """Whether another copy of the project is now in the folder ``ow`` was opened from (two copies changed
         places, an older one was restored): the same id, but not the log that was read."""
-        return folder_holds_workspace(ow.root, ow.id) and ow.workspace.events.replaced()
+        events = ow.workspace.events
+        return folder_holds_workspace(ow.root, ow.id) and (
+            events.generation != ow.log_generation or events.replaced()
+        )
 
     def _drop_replaced(self, ow: OpenWorkspace) -> bool:
         """Close ``ow`` when its folder holds another copy now, so that it is opened again: its services were
