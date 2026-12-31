@@ -90,5 +90,10 @@ function Pandoc(doc)
   -- These metadata values can contain local style and bibliography paths; do not put them in docProps.
   for _, k in ipairs{"orange-etal","csl","bibliography","link-citations","reference-section-title","nocite"} do doc.meta[k] = nil end
   local d = pandoc.Pandoc(blocks, doc.meta):walk{Inlines=join_lines}
-  return d:walk{Table=table_with_rows, Figure=figure_with_content, Div=caption, Image=image, Cite=function(c) if fix_etal then return pandoc.walk_inline(c, {Inlines=function(x) return etal(x, false) end}) end end}
+  d = d:walk{Table=table_with_rows, Figure=figure_with_content, Div=caption, Image=image, Cite=function(c) if fix_etal then return pandoc.walk_inline(c, {Inlines=function(x) return etal(x, false) end}) end end}
+  -- a link into a part that pandoc skipped is text
+  local targets = {}
+  local function target(x) targets["#" .. x.identifier] = true end
+  d:walk{Span=target, Div=target, Header=target, Figure=target, Table=target, Code=target, CodeBlock=target, Image=target}
+  return d:walk{Link=function(l) if l.target:sub(1, 1) == "#" and not targets[l.target] then return l.content end end}
 end

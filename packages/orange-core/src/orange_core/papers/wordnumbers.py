@@ -3,7 +3,8 @@ r"""The numbers of a paper: one walk over its text that counts as LaTeX does.
 LaTeX keeps the counters, how each is printed (``\thetable``), and what was counted last: ``\label`` takes that one, and
 the end of a group or an environment brings back the one before. :func:`numbers` does the same, once, before any other
 pass takes the text apart. It decides both which number a thing has and which thing a label belongs to; no other
-pass counts or looks for labels. It leaves behind
+pass counts or looks for labels. An environment it does not know may count something: a label in there has no number, which
+is reported, and not that of what was counted before. It leaves behind
 
 * ``paper.labels``: each label with the thing (:class:`Counted`) it stands for;
 * one private character for each thing (``paper.mark``): first in the title of a heading or a caption, behind
@@ -34,10 +35,12 @@ from orange_core.papers.wordscan import (
     Edit,
     calls,
     commands,
+    environments,
+    math_spans,
     read_arguments,
     separators,
 )
-from orange_core.papers.wordtables import LONGTABLES, TABLES, column_argument
+from orange_core.papers.wordtables import LONGTABLES, STACKED, TABLES, column_argument
 
 if TYPE_CHECKING:
     from orange_core.papers.wordtex import Paper
@@ -55,42 +58,60 @@ SUBFLOATS = frozenset({"subfigure", "subfigure*", "subtable", "subtable*"})
 SUBFLOAT_COMMANDS = {"subfloat": "oom", "subcaptionbox": "*omoom", "subfigure": "om", "subtable": "om"}
 ALGORITHMS = frozenset({"algorithm", "algorithm*"})
 NUMBERED_MATH = frozenset({"equation", "align", "gather", "multline", "flalign", "alignat", "eqnarray"})
-LISTS = frozenset({"itemize", "itemize*", "enumerate", "enumerate*", "description", "description*", "tablenotes"})
-SECTIONS = {"section": 1, "subsection": 2, "subsubsection": 3, "paragraph": 4, "subparagraph": 5}
+LISTS = frozenset({"itemize", "itemize*", "enumerate", "enumerate*", "description", "description*", "tablenotes", "list", "trivlist"})
+SECTIONS = {"chapter": 0, "section": 1, "subsection": 2, "subsubsection": 3, "paragraph": 4, "subparagraph": 5}
 # a venue class may define them: without a \newtheorem in the text Orange gives them a title and a counter
 _THEOREMS = frozenset(
     "theorem lemma corollary proposition definition remark example assumption conjecture claim observation fact hypothesis problem notation".split()
 )
+# environments that count nothing (with a star or without): what was counted before them goes on
+_PLAIN = frozenset(
+    "abstract center quote quotation verse flushleft flushright centering raggedleft raggedright Center FlushLeft FlushRight tabbing minipage boxedminipage "
+    "varwidth lrbox multicols samepage sloppypar proof IEEEproof threeparttable adjustbox adjustwidth widetext strip fullwidth landscape turn rotate sideways "
+    "tiny scriptsize footnotesize small normalsize large Large LARGE huge Huge singlespace onehalfspace doublespace spacing linenumbers linenomath "
+    "math aligned alignedat gathered multlined split cases dcases rcases subarray smallmatrix matrix pmatrix bmatrix Bmatrix vmatrix Vmatrix "
+    "verbatim Verbatim minted comment picture overpic tikzpicture tikzcd scope pspicture pgfpicture axis circuitikz forest "
+    "tabulary tabu tblr NiceTabular NiceTabularX ruledtabular subcaptiongroup tcolorbox mdframed framed shaded CJK "
+    "titlepage frontmatter keyword keywords IEEEkeywords highlights acknowledgments acknowledgements acks".split()
+)
 STYLE = r"\\(arabic|roman|Roman|alph|Alph|fnsymbol|chinese)"
 _ENUMS = ("enumi", "enumii", "enumiii", "enumiv")
-# how LaTeX prints a counter ("prefix": what \ref has in front of it); any other one is \arabic
+# how LaTeX prints a counter, and how \ref prints it when that is not the same; any other one is \arabic
 _FORMS = {
     "thepart": "\\Roman{part}", "thesubsection": "\\thesection.\\arabic{subsection}", "thesubsubsection": "\\thesubsection.\\arabic{subsubsection}",
     "theparagraph": "\\thesubsubsection.\\arabic{paragraph}", "thesubparagraph": "\\theparagraph.\\arabic{subparagraph}",
-    "thesubfigure": "\\alph{subfigure}", "thesubtable": "\\alph{subtable}",
+    "thesubfigure": "\\alph{subfigure}", "thesubtable": "\\alph{subtable}", "refsubfigure": "\\thefigure\\thesubfigure", "refsubtable": "\\thetable\\thesubtable",
     "theenumii": "\\alph{enumii}", "theenumiii": "\\roman{enumiii}", "theenumiv": "\\Alph{enumiv}",
     "labelenumi": "\\theenumi.", "labelenumii": "(\\theenumii)", "labelenumiii": "\\theenumiii.", "labelenumiv": "\\theenumiv.",
-    "prefixenumi": "", "prefixenumii": "\\theenumi", "prefixenumiii": "\\theenumi(\\theenumii)", "prefixenumiv": "\\prefixenumiii\\theenumiii",
+    "refenumii": "\\theenumi\\theenumii", "refenumiii": "\\theenumi(\\theenumii)\\theenumiii", "refenumiv": "\\refenumiii\\theenumiv",
 }  # fmt: skip
+# what starts anew in a chapter; all but the footnote have its number in front of theirs
+_IN_CHAPTERS = ("section", "figure", "table", "equation", "lstlisting", "footnote")
 _WITHIN = {
     "section": ["subsection"], "subsection": ["subsubsection"], "subsubsection": ["paragraph"], "paragraph": ["subparagraph"],
     "figure": ["subfigure"], "table": ["subtable"],
 }  # fmt: skip
 _COUNTERS = (
-    "part", *SECTIONS, "figure", "table", "subfigure", "subtable", "equation", "parentequation", "algorithm", "lstlisting", "footnote", *_ENUMS, *_THEOREMS
+    "part", *list(SECTIONS)[1:], "figure", "table", "subfigure", "subtable", "equation", "parentequation", "algorithm", "lstlisting", "footnote", *_ENUMS, *_THEOREMS
 )  # fmt: skip
 _WITHOUT_ROWS = frozenset({"equation", "displaymath", "$$", "multline"})
 _KEEPS_LABELS = frozenset({"align", "alignat", "flalign", "multline"})  # until a row has a number, also one of the next such formula
-_TOKEN = re.compile("\\\\([A-Za-z]+)|\\\\.|[{}&]|\\$\\$|" + PRIVATE.pattern, re.S)
-_FORM = re.compile(r"\\((?:the|label|prefix)[A-Za-z]+)\s*")
+_TOKEN = re.compile("\\\\([A-Za-z]+)|\\\\.|[{}&$]|" + PRIVATE.pattern, re.S)
+_FORM = re.compile(r"\\((?:the|label|ref)[A-Za-z]+)\s*")
 _STYLED = re.compile(STYLE + r"\s*\{\s*([^{}\\]+?)\s*\}")
 _SHORT_LABEL = re.compile(r"\{[^{}]*\}|(?<![A-Za-z])[AaIi](?![A-Za-z])|1")  # [(i)], [Step 1:], but not [nosep]
 _LABEL = re.compile(r"[^{}\\%#]+")
-_CAPTION_PACKAGE = re.compile(  # it is loaded, also by a package that needs it, or the text could not do without
-    r"\\usepackage\s*(?:\[[^\]]*\]\s*)?\{[^{}]*(?:caption|subfig|floatrow)"
-    r"|\\(?:captionof|captionsetup|ContinuedFloat|subfloat|subcaption|subcaptionbox|phantomcaption|phantomsubcaption)(?![A-Za-z])|\\caption\*|\\begin\{sub(?:figure|table)"
-)
-_ENUMITEM = re.compile(r"\\usepackage\s*(?:\[[^\]]*\]\s*)?\{[^{}]*enumitem|\\begin\{enumerate\*?\}\s*\[[^\]]*=|\\setlist(?![A-Za-z])")
+_COMMENT = re.compile(r"(?<!\\)%.*")
+_PACKAGES = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{([^{}]*)\}")
+_NEEDS = {  # what shows that the paper has it: what the text could not do without a package, and what the class is
+    "caption": re.compile(
+        r"\\(?:captionof|captionsetup|ContinuedFloat|subfloat|subcaption|subcaptionbox|phantomcaption|phantomsubcaption)(?![A-Za-z])|\\caption\*|\\begin\{sub(?:figure|table)"
+    ),
+    "enumitem": re.compile(r"\\begin\{enumerate\*?\}\s*\[[^\]]*=|\\setlist(?![A-Za-z])"),
+    "numbered lines": re.compile(r"linesnumbered|\\(?:LinesNumbered|nl|lnl)(?![A-Za-z])"),  # of algorithm2e
+    "chapters": re.compile(r"\\chapter(?![A-Za-z])|\\documentclass\s*(?:\[[^\]]*\]\s*)?\{(?:(?:ext)?(?:report|book)|scr(?:reprt|book)|memoir|ctex(?:rep|book))\}"),
+    "chinese chapters": re.compile(r"\\documentclass(?!.*(?:scheme\s*=\s*plain|number\s*=\s*\\arabic))\s*(?:\[[^\]]*\]\s*)?\{ctex(?:book|rep)\}", re.S),
+}
 _LINE_COMMANDS = {"intertext": "m", "shortintertext": "m"}
 _DEEPEST, _LONGEST = 100, 1000  # forms within forms, and what they print: nobody writes more, and it has to end
 
@@ -99,9 +120,9 @@ _DEEPEST, _LONGEST = 100, 1000  # forms within forms, and what they print: nobod
 class Counted:
     """A thing LaTeX counts, or one that has only a title."""
 
-    kind: str  # "section", "appendix", "figure", "table", "equation", "theorem", "item", "algorithm", "listing", "footnote", or "" for a counter of the paper
+    kind: str  # "chapter", "section", "appendix", "figure", "table", "equation", "theorem", "item", "algorithm", "listing", "footnote", or "" for a counter of the paper
     number: str = ""  # what \ref prints; "": it is not counted
-    shown: str = ""  # the number as it stands at the thing itself
+    shown: str = ""  # what stands at the thing itself: "(3)", "(a)", the label of an item
     title: str = ""  # what \nameref prints: set by the pass that prints the title
     name: str = ""  # of a theorem
     part: str = ""  # of a sub-figure: what \subref prints
@@ -126,8 +147,10 @@ class _Scope(NamedTuple):
     float: str = ""  # \@captype
     part: bool = False  # in a sub-float
     list: str = ""  # the counter of the innermost list, "" when it does not count
+    bullet: str | None = None  # what stands at each item of a ``list`` without a counter
     depth: int = 0  # of the enumerations
     series: tuple[str, ...] = ()  # what goes on from this list
+    lists: dict[str, tuple[int, dict[str, str]]] = {}  # noqa: RUF012 - a level of enumerations -> last number and forms, for resume
     display: bool = False  # in a formula of its own line
 
 
@@ -215,16 +238,30 @@ class _Walk:
         self.groups: list[tuple[str, _Scope]] = []  # "{", "cell", "row" or the name of an environment, and what its end brings back
         self.later: list[tuple[int, int, Callable[[], None]]] = []  # what happens at an offset where no token stands
         self.order = itertools.count()
-        self.closed = -1  # where the ``$$`` stands that ends a formula
+        self.formulas = {span[0]: span for span in math_spans(self.text)}
+        self.closings = {env.body_start: (env.body_end, env.end) for env in environments(self.text)}
         self.notes: dict[int, Counted] = {}  # the group of a footnote -> the note
         self.waiting: list[Label] = []  # the labels of the row that is being read
-        texts = self.text, paper.prepared.generated.get(MAIN_FILE, "")
-        self.no_early_labels, self.enumitem = (any(map(package.search, texts)) for package in (_CAPTION_PACKAGE, _ENUMITEM))
+        self.inner = False  # there is a formula of its own in that row
+        texts = self.text, _COMMENT.sub("", paper.prepared.generated.get(MAIN_FILE, ""))
+        self.packages = {name.strip() for text in texts for found in _PACKAGES.finditer(text) for name in found[1].split(",")}
+        self.packages |= {name for name, needed in _NEEDS.items() if any(map(needed.search, texts))}
+        self.packages |= {"caption" for name in self.packages if "caption" in name or name in ("subfig", "floatrow")}
         self.captions: set[str] = set()  # of the float that is being read: "title", "above" and "below" for parts before and behind it
-        self.last: dict[str, int] = {}  # a level of enumerations or a series -> its last number, for resume
+        self.behind = 0  # where the caption of an algorithm ends
+        self.series: dict[str, int] = {}  # a named series of lists -> its last number, for resume
         self.styles: dict[str, dict[str, str]] = {}  # the same -> its forms, for resume*
         self.anchors: dict[str, str] = {}  # link target -> label
         self.skip = 0  # where an argument ends that LaTeX does not carry out here
+        self.passed: set[int] = set()  # braces that are no group
+        self.chapters = "chapters" in self.packages
+        if self.chapters:
+            self.values |= {"chapter": 0, "secnumdepth": 2}
+            self.children["chapter"] = list(_IN_CHAPTERS)
+            self.formats |= {"the" + counter: "\\refinchapter\\arabic{" + counter + "}" for counter in _IN_CHAPTERS if counter != "footnote"}
+            self.formats |= {"thesection": "\\thechapter.\\arabic{section}", "refinchapter": ""}
+            if "chinese chapters" in self.packages:
+                self.formats["refchapter"] = "\\chinese{chapter}"
 
     def run(self) -> None:
         for found in _TOKEN.finditer(self.text):
@@ -239,7 +276,7 @@ class _Walk:
                         command[1](self, at, given[1], name, *given[0])
                 elif name[:3] == "the" and name[3:] in self.values:
                     self.edits.append((at, skip_space(self.text, found.end(), newlines=False), self.shown(token)))
-            elif at < self.skip:
+            elif at < self.skip or at in self.passed:
                 continue
             elif token == "{":
                 self.groups.append(("{", self.scope))
@@ -250,8 +287,8 @@ class _Walk:
                 self.leave("{")
             elif token in ("&", "\\\\"):
                 self.cell()
-            elif token == "\\[" or (token == "$$" and at != self.closed):
-                self.brackets(found.end(), "\\]" if token == "\\[" else "$$")
+            elif at in self.formulas:
+                self.formula(*self.formulas[at])
             elif PRIVATE.match(token):
                 self.private(at, token)
         while self.later:
@@ -273,6 +310,10 @@ class _Walk:
         """A cell of a table and a row of a formula are groups."""
         if self.groups and self.groups[-1][0] == "cell":
             self.scope = self.groups[-1][1]
+
+    def stack(self, _at: int, _end: int, _: str, *arguments: Argument | None) -> None:
+        r"""So are the lines of ``\shortstack``."""
+        self.after(arguments[-1].start + 1, lambda: self.groups.append(("cell", self.scope)))  # type: ignore[union-attr]
 
     def after(self, offset: int, action: Callable[[], None]) -> None:
         heapq.heappush(self.later, (offset, next(self.order), action))
@@ -306,8 +347,15 @@ class _Walk:
     def real(self, counter: str) -> str:
         return self.same.get(counter, counter)
 
-    def step(self, counter: str) -> str:
-        """One more; the result is what LaTeX prints for it."""
+    def count(self, kind: str, counter: str, name: str = "") -> Counted:
+        """One more: the thing that has this number."""
+        self.step(counter)
+        return self.now(kind, counter, name)
+
+    def now(self, kind: str, counter: str, name: str = "") -> Counted:
+        return Counted(kind, self.shown(self.form("ref" + counter)), self.shown(self.printed(counter)), name=name)
+
+    def step(self, counter: str) -> None:
         real = self.real(counter)
         self.values[real] = self.values.get(real, 0) + 1
         below, seen = [real], {real}
@@ -317,15 +365,17 @@ class _Walk:
                     self.values[child] = 0
                     below.append(child)
                     seen.add(child)
-        return self.shown(self.printed(counter))
+        if real == "chapter":
+            self.formats["refinchapter"] = "\\thechapter."
 
     def printed(self, counter: str) -> str:
         r"""``\thetable``. A name with a digit is no command: what it would stand for."""
         return "\\the" + counter if counter.isalpha() else self.form("the" + counter)
 
     def form(self, name: str) -> str:
-        r"""What ``\thetable`` and the like are defined as."""
-        return self.scope.formats.get(name, self.formats.get(name, "\\arabic{" + name.removeprefix("the") + "}"))
+        r"""What ``\thetable`` and the like are defined as; ``\reftable`` is what a reference prints."""
+        own = self.printed(name[3:]) if name[:3] == "ref" else "\\arabic{" + name.removeprefix("the") + "}"
+        return self.scope.formats.get(name, self.formats.get(name, own))
 
     def unfolded(self, text: str, around: tuple[str, ...] = (), done: dict[str, str] | None = None) -> str:
         r"""``text`` with ``\thetable`` and the like as they are defined here: only ``\arabic{..}`` and its kin are left. A form
@@ -370,21 +420,27 @@ class _Walk:
     def step_counter(self, at: int, end: int, command: str, name: Argument) -> None:
         counter = name.text.strip()
         self.values.setdefault(counter, 0)
-        number = self.step(counter)
+        self.step(counter)
         if command == "refstepcounter":
-            title = next((title for title, own in self.theorems.values() if own == counter), "")
-            kind = "theorem" if title else counter if counter in ("figure", "table", "equation", "algorithm") else self.section if counter in SECTIONS else ""
-            self.scope = self.scope._replace(thing=Counted(kind, number, name=title))
+            kind = counter if counter in ("figure", "table", "equation", "algorithm") else self.section(counter) if counter in SECTIONS else ""
+            title = "" if kind else next((title for title, own in self.theorems.values() if own == counter), "")
+            self.scope = self.scope._replace(thing=self.now("theorem" if title else kind, counter, title))
         self.gone(at, end)
 
     def new_counter(self, at: int, end: int, _: str, name: Argument, parent: Argument | None) -> None:
         self.values[name.text.strip()] = 0
+        self.formats.pop("ref" + name.text.strip(), None)
         if parent:
             self.children.setdefault(self.real(parent.text.strip()), []).append(name.text.strip())
         self.gone(at, end)
 
     def new_alias(self, at: int, end: int, _: str, name: Argument, other: Argument) -> None:
         self.alias(name.text.strip(), other.text.strip())
+        self.gone(at, end)
+
+    def label_format(self, at: int, end: int, _: str, name: Argument, form: Argument) -> None:
+        counter = name.text.strip()
+        self.everywhere("ref" + counter, form.text.replace("#1", self.printed(counter)))
         self.gone(at, end)
 
     def alias_form(self, at: int, end: int, _: str, name: Argument) -> None:
@@ -428,6 +484,11 @@ class _Walk:
             self.waiting.append(label)
         else:
             self.own(label)
+        if self.scope.float == "algorithm" and "numbered lines" in self.packages:
+            if self.text[self.behind : at].strip():  # it names a line, which Word does not number
+                label.thing = None
+            else:
+                self.behind = max(self.behind, end)
 
     def new_label(self, text: str) -> Label:
         """Two names are two link targets, also when only a space or a bracket keeps them apart, which cannot stand there."""
@@ -445,14 +506,17 @@ class _Walk:
 
     # ---- headings and theorems
 
-    @property
-    def section(self) -> str:
-        return "appendix" if self.appendix else "section"
+    def section(self, name: str) -> str:
+        return "appendix" if self.appendix else "chapter" if name == "chapter" else "section"
 
     def start_appendix(self, at: int, end: int, _: str) -> None:
         self.appendix = True
         self.values["section"] = self.values["subsection"] = 0
-        self.everywhere("thesection", "\\Alph{section}")
+        if self.chapters:
+            self.values["chapter"], self.formats["refinchapter"] = 0, ""
+            if "chinese chapters" in self.packages:
+                self.formats.pop("refchapter", None)
+        self.everywhere("thechapter" if self.chapters else "thesection", "\\Alph{chapter}" if self.chapters else "\\Alph{section}")
         self.gone(at, end)
 
     def not_here(self, argument: Argument | None) -> None:
@@ -465,9 +529,11 @@ class _Walk:
 
     def heading(self, at: int, end: int, name: str, star: Argument | None, short: Argument | None, title: Argument) -> None:
         self.not_here(short)
-        heading = Counted("" if name == "part" else self.section)
+        heading = Counted("" if name == "part" else self.section(name))
         if star is None and SECTIONS.get(name, 0) <= self.values["secnumdepth"]:
-            heading.number = self.step(name)
+            heading = self.count(heading.kind, name)
+            if name == "chapter" and heading.kind == name and "chinese chapters" in self.packages:
+                heading.shown = f"第{heading.number}章"
             self.scope = self.scope._replace(thing=heading)
         if name != "part":  # it stays as it is: only its labels need its number
             self.scope = self.scope._replace(named=heading)
@@ -478,9 +544,9 @@ class _Walk:
     ) -> None:  # fmt: skip
         env = name.text.strip()
         counter = "" if star else shared.text.strip() if shared else env
-        self.theorems[env] = title.text, counter
         if counter:
             self.alias(env, counter)
+        self.theorems[env] = title.text, env if counter and self.thmtools else counter  # which makes the form of the counter its own
         if parent and counter == env:
             outer = parent.text.strip()
             self.values.setdefault(outer, 0)
@@ -495,9 +561,13 @@ class _Walk:
         title, counter = self.theorems[name]
         found = read_arguments(self.text, end, "o")
         assert found is not None
-        theorem = Counted("theorem", self.step(counter) if counter else "", name=title)
-        self.scope = self.scope._replace(thing=theorem if counter else self.scope.thing, named=theorem)
+        theorem = self.count("theorem", counter, title) if counter else Counted("theorem", name=title)
+        self.scope = self.scope._replace(thing=theorem if counter or self.thmtools else self.scope.thing, named=theorem)
         self.mark(found[1], theorem)
+
+    @property
+    def thmtools(self) -> bool:
+        return not self.packages.isdisjoint({"thmtools", "thm-restate"})
 
     # ---- environments
 
@@ -505,7 +575,7 @@ class _Walk:
         name = environment.text.strip()
         if name == "document":
             return
-        if name == "restatable" and (found := read_arguments(self.text, end, "omm")) and (closing := self.closing(name, end)):
+        if name == "restatable" and (found := read_arguments(self.text, end, "omm")) and (closing := self.closings.get(end)):
             note, theorem, _name = found[0]  # \begin{restatable}[note]{theorem}{name}
             name, end = theorem.text.strip(), found[1]
             self.edits += [(at, end, "\\begin{" + name + "}" + (self.text[note.start : note.end] if note else "")), (*closing, "\\end{" + name + "}")]
@@ -514,56 +584,60 @@ class _Walk:
         if name in self.theorems or name in _THEOREMS:
             self.theorem(at, name, end)
         elif name in FLOATS or name in ALGORITHMS:
+            self.behind = read_arguments(self.text, end, "o")[1]  # type: ignore[index]
             self.float(FLOATS.get(name, "algorithm"))
         elif name in SUBFLOATS:
             self.part()
         elif name in LONGTABLES:  # it takes a number where it starts, with a caption or without
-            table = Counted("table", self.step("table")) if name == "longtable" else None
+            table = self.count("table", "table") if name == "longtable" else None
             self.scope = self.scope._replace(float="longtable", thing=table)
         elif kind == "enumerate":
-            self.enumeration(end)
+            self.enumeration(name, end)
+        elif name == "list" and (found := read_arguments(self.text, end, "mm")) is not None:
+            self.list_of_its_own(*found[0])  # type: ignore[arg-type]
         elif name in LISTS:
-            self.scope = self.scope._replace(list="")
+            self.scope = self.scope._replace(list="", bullet=None)
         elif kind == "algorithmic":  # a label in there names a line, which Word does not number
             self.scope = self.scope._replace(thing=None)
         elif name == "subequations":
             self.subequations()
-        elif (kind in NUMBERED_MATH or kind == "displaymath") and (closing := self.closing(name, end)) is not None:
+        elif (kind in NUMBERED_MATH or kind == "displaymath") and (closing := self.closings.get(end)) is not None:
             self.display(kind, name != kind or kind == "displaymath", end, closing[0])
         elif kind == "lstlisting":
             self.listing(at, end)
         elif name in ("appendix", "appendices"):
             self.start_appendix(end, end, name)
+        elif kind not in _PLAIN and name not in TABLES:
+            self.scope = self.scope._replace(thing=None, named=None, list="", bullet=None)
         if name in TABLES:
             self.not_here(column_argument(self.text, name, end))
             self.groups.append(("cell", self.scope))
 
     def end(self, at: int, end: int, _: str, environment: Argument) -> None:
-        name, counter = environment.text.strip(), self.scope.list
-        if name == "subequations":
+        name, scope, ended = environment.text.strip(), self.scope, None
+        if name.removesuffix("*") == "enumerate" and scope.list:
+            ended = self.values[self.real(scope.list)], {form: self.form(form) for form in ("label" + scope.list, "the" + scope.list, "ref" + scope.list)}
+        elif name == "subequations":
             self.values["equation"] = self.values["parentequation"]
-        elif name.removesuffix("*") == "enumerate" and counter:
-            for key in self.scope.series:
-                self.last[key] = self.values[counter]
-                self.styles[key] = {form: self.form(form) for form in ("label" + counter, "the" + counter, "prefix" + counter)}
+        elif name in FLOATS and self.captions == {"above"} and "subfig" in self.packages:  # without a caption of its own it takes no number
+            self.values[FLOATS[name]] -= 1
         self.leave(name)
-
-    def closing(self, name: str, at: int) -> tuple[int, int] | None:
-        found = re.compile(r"\\end\s*\{\s*" + re.escape(name) + r"\s*\}").search(self.text, at)
-        return None if found is None else found.span()
+        if ended is not None:
+            self.series.update(dict.fromkeys(scope.series, ended[0]))
+            self.scope = self.scope._replace(lists={**self.scope.lists, name + scope.list: ended})
 
     def listing(self, at: int, end: int) -> None:
-        """The caption and the label of a listing are options, which stand with the code behind one private character."""
-        char = self.text[end : end + 1]
-        source = self.paper.source.store.item(char).source.text if PRIVATE.match(char) else ""
-        found = read_arguments(source, 0, "o")
-        options = read_options(found[0][0].text) if found and found[0][0] else {}
+        """The caption and the label of a listing are among its options."""
+        found = read_arguments(self.text, end, "o")
+        assert found is not None
+        options, self.skip = read_options(found[0][0].text) if found[0][0] else {}, max(self.skip, found[1])
         above = ""
         if "caption" in options:
-            title = re.sub(r"^\s*\[[^\]]*\]", "", options["caption"])
-            listing = Counted("listing", self.step("lstlisting"), title=title)
+            title = self.shown(re.sub(r"^\s*\[[^\]]*\]", "", options["caption"]))
+            listing = self.count("listing", "lstlisting")
+            listing.title = title
             self.scope = self.scope._replace(thing=listing, named=listing)
-            above = "\\par " + t("papers.word.caption.listing", self.paper.language, n=listing.number) + title + "\n"
+            above = "\\par " + t("papers.word.caption.listing", self.paper.language, n=listing.shown) + title + "\n"
         if _LABEL.fullmatch(options.get("label", "")):
             label = self.new_label(options["label"])
             self.own(label)
@@ -574,10 +648,11 @@ class _Walk:
 
     def float(self, kind: str) -> None:
         """The package caption lets a label before the caption have no number: LaTeX prints ``??``. Without the package it
-        has that of the section, like any label before a number."""
+        has that of the section, like any label before a number; only algorithm2e counts where the algorithm starts."""
         self.captions = set()
         kind = kind if kind in ("figure", "table", "algorithm") else ""
-        self.scope = self.scope._replace(float=kind, part=False, thing=None if self.no_early_labels else self.scope.thing)
+        early = self.count(kind, "algocfline") if kind == "algorithm" and "algorithm2e" in self.packages else self.scope.thing
+        self.scope = self.scope._replace(float=kind, part=False, thing=None if "caption" in self.packages else early)
 
     def part(self) -> None:
         if self.scope.float and not self.scope.part:
@@ -597,13 +672,14 @@ class _Walk:
         """What the caption at this place belongs to."""
         kind = self.scope.float
         if self.scope.part:
-            part = self.step("sub" + kind)
-            caption = Counted(kind, self.shown("\\the" + kind) + part, shown=part if part.startswith("(") else f"({part})", part=part.strip("()"))
+            caption = self.count(kind, "sub" + kind)
+            caption.part = caption.shown.strip("()")
+            caption.shown = caption.shown if caption.shown.startswith("(") else f"({caption.shown})"
         elif kind == "longtable" and self.scope.thing is not None:
             caption = replace(self.scope.thing, missing={})  # one number, and a title for each
         else:
             self.count_float(part=False)
-            caption = Counted(kind, self.shown("\\the" + kind))
+            caption = self.now(kind, kind)
         self.scope = self.scope._replace(thing=caption, named=caption)
         return caption
 
@@ -613,6 +689,7 @@ class _Walk:
             self.part()
         if self.scope.float and star is None and (self.scope.float != "longtable" or self.scope.thing is not None):
             self.mark(title.start + 1, self.titled())
+            self.behind = end
 
     def caption_of(self, at: int, end: int, name: str, star: Argument | None, kind: Argument, short: Argument | None, title: Argument) -> None:
         self.float(kind.text.strip())
@@ -656,79 +733,95 @@ class _Walk:
 
     # ---- lists
 
-    def enumeration(self, end: int) -> None:
+    def enumeration(self, name: str, end: int) -> None:
         r"""``\begin{enumerate}``: the package enumitem puts what ``label=`` and ``ref=`` say in place of the forms of the counter."""
         found = read_arguments(self.text, end, "o")
         options = read_options(found[0][0].text) if found and found[0][0] else {}
         depth = self.scope.depth + 1
         counter = _ENUMS[min(depth, 4) - 1]
-        label, the, prefix = "label" + counter, "the" + counter, "prefix" + counter
+        label, the, ref = "label" + counter, "the" + counter, "ref" + counter
 
         def form(text: str) -> str:
             return re.sub(STYLE + r"\*", lambda m: m[0][:-1] + "{" + counter + "}", text)
 
-        forms = dict(self.scope.formats)
-        own = options.get("label")
+        series = options.get("resume") or options.get("resume*") or ""
+        before = (self.series.get(series, 0), self.styles.get(series, {})) if series else self.scope.lists.get(name + counter, (0, {}))
+        forms = self.scope.formats | (before[1] if "resume*" in options else {})
+        own, letter = options.get("label"), None
+        only_label = self.packages & {"enumerate", "enumitem"} == {"enumerate"}  # that package leaves a reference without what is around the number
         short = next(iter(options), "")
         if "label*" in options:
             own = ("\\label" + self.scope.list if self.scope.list else "") + options["label*"]
         elif own is None and not options.get(short):
             styles = {"A": "Alph", "a": "alph", "I": "Roman", "i": "roman", "1": "arabic"}
-            letter = next((m for m in _SHORT_LABEL.finditer(short) if m[0] in styles), None)
+            letters = [m for m in _SHORT_LABEL.finditer(short) if m[0] in styles]
+            letter = letters[-only_label] if letters else None
             own = None if letter is None else short[: letter.start()] + "\\" + styles[letter[0]] + "*" + short[letter.end() :]
-        if own is not None:
+        if letter is not None and only_label:
+            forms |= {label: form(own or ""), the: form("\\" + styles[letter[0]] + "*")}
+        elif own is not None:
             own = re.sub(r"\\" + the + r"(?![A-Za-z])", lambda _: self.unfolded("\\" + the), form(own))
-            forms |= {label: own, the: "\\" + label, prefix: ""}
-        elif self.enumitem:  # a \theenumi defined in the list comes too late for its label, and only for that
+            forms |= {label: own, the: "\\" + label, ref: "\\" + the}
+        elif "enumitem" in self.packages and "resume*" not in options:  # a \theenumi defined in the list comes too late for its label, and only for that
             forms[label] = self.unfolded("\\" + label)
-        series = options.get("resume") or options.get("resume*") or counter
-        if "resume*" in options:
-            forms |= self.styles.get(series, {})
         if "ref" in options:
-            forms |= {the: form(options["ref"]), prefix: ""}
+            forms |= {the: form(options["ref"]), ref: "\\" + the}
+        if "series" in options:
+            self.styles[options["series"]] = {name: forms[name] for name in (label, the, ref) if name in forms}
         start = self.whole(options.get("start", "1"))
-        self.values[counter] = 0 if start is None else start - 1
+        self.values[counter] = before[0] if "resume" in options or "resume*" in options else 0 if start is None else start - 1
         if start is None and found and found[0][0]:
             self.paper.issue(found[0][0].start, "command_skipped", token="start=" + options["start"])
-        if "resume" in options or "resume*" in options:
-            self.values[counter] = self.last.get(series, 0)
-        keys = (series, counter, options.get("series", series))
-        self.scope = self.scope._replace(formats=forms, list=counter, depth=depth, series=keys)
+        names = tuple(filter(None, (series, options.get("series"))))
+        self.scope = self.scope._replace(formats=forms, list=counter, depth=depth, series=names)
+
+    def list_of_its_own(self, label: Argument, settings: Argument) -> None:
+        r"""``\begin{list}{label}{settings}``; ``\usecounter`` among the settings says what its items count."""
+        counter = next((call.args[0].text.strip() for call in calls(settings.text, {"usecounter": "m"})), "")
+        if counter:
+            self.values.setdefault(counter, 0)
+            self.values[self.real(counter)] = 0
+        self.scope = self.scope._replace(list=counter, bullet=label.text, formats=self.scope.formats | {"label" + counter: label.text})
+        self.skip = max(self.skip, label.end)
+        self.passed |= {settings.start, settings.end - 1}  # what the settings define stays for the whole list
 
     def item(self, at: int, end: int, _: str, own: Argument | None) -> None:
-        counter = self.scope.list
+        counter, bullet = self.scope.list, self.scope.bullet
         if own is not None:  # LaTeX does not count it, and sets the label in a box
             self.box(end)
         elif counter:
-            self.step(counter)
+            thing = self.count("item", counter)
             label = self.unfolded("\\label" + counter)
-            number = self.shown("\\prefix" + counter + "\\the" + counter)
-            thing = Counted("item", number, self.shown(label), form=label.replace("{" + counter + "}", "*"), n=self.values[counter])
+            thing.shown, thing.form, thing.n = self.shown(label), label.replace("{" + counter + "}", "*"), self.values[self.real(counter)]
             self.scope = self.scope._replace(thing=thing)
             self.mark(at + len("\\item"), thing)
+        elif bullet is not None:
+            self.mark(at + len("\\item"), Counted("", shown=self.shown(bullet)))
+            if "stepcounter" in bullet:
+                self.scope = self.scope._replace(thing=None)
 
     # ---- formulas
 
     def subequations(self) -> None:
-        number = self.step("equation")
+        whole = self.count("equation", "equation")
         self.values["parentequation"], self.values["equation"] = self.values["equation"], 0
-        forms = {**self.scope.formats, "theparentequation": number, "theequation": number + "\\alph{equation}"}
-        self.scope = self.scope._replace(thing=Counted("equation", number), formats=forms)
+        forms = {**self.scope.formats, "theparentequation": whole.shown, "theequation": whole.shown + "\\alph{equation}"}
+        self.scope = self.scope._replace(thing=whole, formats=forms)
 
-    def brackets(self, start: int, mark: str) -> None:
-        end = next((found.start() for found in _TOKEN.finditer(self.text, start) if found[0] == mark), None)
-        if end is not None:
-            self.closed = end
-            self.groups.append((mark, self.scope))
-            self.display("$$" if mark == "$$" else "displaymath", True, start, end)
-            self.after(end, partial(self.leave, mark))
+    def formula(self, start: int, body: int, stop: int, _end: int) -> None:
+        """``$..$`` and its kin: a group, which can be a line of its own."""
+        self.groups.append(("$", self.scope))
+        if (mark := self.text[start:body]) in ("$$", "\\["):
+            self.display("$$" if mark == "$$" else "displaymath", True, body, stop)
+        self.after(stop, partial(self.leave, "$"))
 
     def display(self, kind: str, starred: bool, start: int, end: int) -> None:
         """A formula: each row is counted where it ends."""
         body = self.text[start:end]
         kept, self.waiting = self.waiting, [] if kind in ("equation", "displaymath", "$$", "eqnarray") else self.waiting
         if kind == "equation" and not starred and next(commands(body, {"tag"}), None) is None:  # LaTeX counts it here
-            self.scope = self.scope._replace(thing=Counted("equation", self.step("equation")))
+            self.scope = self.scope._replace(thing=self.count("equation", "equation"))
+        nested = self.scope.display
         self.scope = self.scope._replace(display=True)
         if kind not in _WITHOUT_ROWS:
             self.groups.append(("cell", self.scope))
@@ -736,28 +829,32 @@ class _Walk:
             self.after(start + b, partial(self.row, kind, starred, start + a, start + b, always))
         if kind in ("$$", "eqnarray"):  # not of amsmath: a label that waits does not see them
             self.after(end, lambda: self.waiting.extend(kept))
+        if nested:
+            self.after(end, lambda: setattr(self, "inner", True))
 
     def row(self, kind: str, starred: bool, start: int, end: int, always: bool) -> None:
         self.cell()
         row = self.text[start:end]
         tags = list(calls(row, {"tag": "*m"}))
-        silent = next(commands(row, {"nonumber", "notag"}), None) is not None
+        silent = next(commands(row, {"nonumber", "notag"}), None) is not None or (self.inner and kind not in ("equation", "eqnarray"))
+        self.inner = False
         thing, shown = None, ""
         if tags:
-            thing = Counted("equation", self.shown(tags[-1].args[1].text))
-            shown = thing.number if tags[-1].args[0] else f"({thing.number})"
+            tag = tags[-1].args[1].text
+            thing = Counted("equation", self.shown(self.form("refequation").replace("\\theequation", tag)))
+            shown = self.shown(tag if tags[-1].args[0] else f"({tag})")
         elif kind == "equation" and not starred:
             thing, shown = self.scope.thing, "(" + self.shown("\\theequation") + ")"
         elif kind == "eqnarray" or (not starred and not silent and (always or row.strip())):
-            thing = Counted("equation", self.step("equation"))
-            shown = f"({thing.number})"
+            thing = self.count("equation", "equation")
+            shown = f"({thing.shown})"
         if not tags and thing is not None and (silent or starred):  # the label has the number all the same
             self.values["equation"] -= 1
             shown = ""
         if thing is not None:
             self.scope = self.scope._replace(thing=thing)
+            thing.shown = shown
             if shown:
-                thing.shown = shown
                 self.paper.counts["equations"] += 1
                 self.mark(start, thing)
         if thing is not None or kind not in _KEEPS_LABELS:
@@ -772,13 +869,14 @@ _COMMANDS: dict[str, tuple[str, Callable[..., None]]] = {  # the arguments of ea
     "caption": ("*om", _Walk.caption), "subcaption": ("*om", _Walk.caption), "captionof": ("*mom", _Walk.caption_of), "captionsetup": ("om", _Walk.caption_setup),
     "phantomcaption": ("", _Walk.phantom), "phantomsubcaption": ("", _Walk.phantom), "ContinuedFloat": ("*", _Walk.continued),
     **{name: (shape, _Walk.part_command) for name, shape in SUBFLOAT_COMMANDS.items()},
+    **{name: (shape, _Walk.stack) for name, shape in STACKED.items()},
     "footnote": ("om", _Walk.footnote), "tablefootnote": ("om", _Walk.footnote), "footnotetext": ("om", _Walk.footnote), "footnotemark": ("o", _Walk.footnote),
     "texorpdfstring": ("mm", _Walk.for_bookmarks),
     "newtheorem": ("*momo", _Walk.new_theorem), "newcounter": ("mo", _Walk.new_counter),
-    "newaliascnt": ("mm", _Walk.new_alias), "aliascntresetthe": ("m", _Walk.alias_form),
+    "labelformat": ("mm", _Walk.label_format), "newaliascnt": ("mm", _Walk.new_alias), "aliascntresetthe": ("m", _Walk.alias_form),
     "setcounter": ("mm", _Walk.set_counter), "addtocounter": ("mm", _Walk.set_counter),
     "stepcounter": ("m", _Walk.step_counter), "refstepcounter": ("m", _Walk.step_counter),
     **dict.fromkeys(("numberwithin", "counterwithin", "counterwithout"), ("*omm", _Walk.within)),
     **dict.fromkeys(("arabic", "roman", "Roman", "alph", "Alph", "fnsymbol", "chinese"), ("m", _Walk.styled)),
 }  # fmt: skip
-COUNTING = frozenset(_COMMANDS)
+COUNTING = frozenset(_COMMANDS) - {"chapter"}  # which the class of an article does not define

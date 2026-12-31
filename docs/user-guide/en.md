@@ -2272,8 +2272,9 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
 - **Numbers and references.** Figures, tables, equations, theorems, sections, items, sub-figures,
   algorithms and listings are numbered as in LaTeX, including `\setcounter`, `\renewcommand{\thetable}{S\arabic{table}}`,
   `\numberwithin`, `subequations`, `\tag` and the appendix. A `\renewcommand{\thetable}` inside a group or environment ends with
-  it. Counters of your own (`\newcounter`) and `secnumdepth` count too. A reference shows the number LaTeX prints for that label, wherever the label stands, and links to the
-  target; one to a page or to a line of an algorithm shows `??`, and one to a footnote the number Word gives the note; inside a formula there is no link. A theorem, lemma or definition that only your venue's class
+  it. Counters of your own (`\newcounter`), chapters and `secnumdepth` count too. A reference shows the number LaTeX prints for that label, wherever the label stands, and links to the
+  target. It shows `??`, with a report entry, when the label is in an environment Orange does not know (one of your venue's class, of `\declaretheorem`, `IEEEeqnarray`): what is
+  counted there does not count in Word, so also check the numbers behind it. One to a page or to a line of an algorithm shows `??` too, and one to a footnote the number Word gives the note; inside a formula there is no link. A theorem, lemma or definition that only your venue's class
   defines gets Orange's title and number, with a report entry: compare them with the PDF. `\cref` uses Orange's own names (“Figure 1”), not yours from `\crefname`;
   captions also say “Figure” and “Table” when you renamed them, with a report entry.
 - **Lists.** Word counts the usual numbers (1., (a), i), also with `start` and `resume`). A label of your own

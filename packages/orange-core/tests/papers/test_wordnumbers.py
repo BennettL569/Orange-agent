@@ -7,7 +7,9 @@ import re
 from pathlib import Path
 
 import pytest
+from orange_core.papers import wordnumbers
 from orange_core.papers.build import MAIN_FILE
+from orange_core.papers.sanitize import BODY_ENVIRONMENTS
 from orange_core.papers.wordscan import PRIVATE
 from orange_core.papers.wordtex import flatten
 
@@ -16,7 +18,21 @@ from .test_wordtex import make_prepared
 SETUP = "\\setcounter{section}{6}\\section{Setup}\n\n"
 PIC = "\\includegraphics[width=2cm]{figures/result.png}"
 ZERO = SETUP + f"\\begin{{figure}}{PIC}\\caption{{Zero}}\\end{{figure}}\n\n"
-WITHOUT_CAPTION = frozenset({"a label before caption keeps the section without the caption package"})
+REPORT = "\\documentclass{report}\\usepackage{caption}"
+MAIN = {  # the main file where it matters; otherwise it loads the package caption
+    "a label before caption keeps the section without the caption package": "",
+    "algorithm2e counts where an algorithm starts": "\\usepackage{algorithm2e}",
+    "algorithm2e with the package caption": "\\usepackage[ruled]{algorithm2e}\\usepackage{caption}",
+    "lines of algorithm2e have no number in Word": "\\usepackage[linesnumbered]{algorithm2e}",
+    "resume goes on in the group it stands in": "\\usepackage{enumitem}",
+    "resume of a named series": "\\usepackage{enumitem}",
+    "the package enumerate changes the printed label only": "\\usepackage{enumerate}",
+    "theorems with thmtools": "\\usepackage{amsthm,thmtools,thm-restate}",
+    "a figure of subfig without a caption takes no number": "\\usepackage{subfig}",
+    "chapters": REPORT,
+    "appendix in a report": REPORT,
+    "a report without chapters": REPORT,
+}
 
 # a body -> the number pdflatex (TeX Live 2026) wrote for each label; "??": it has none for it
 NUMBERS: dict[str, tuple[str, str]] = {
@@ -359,6 +375,91 @@ NUMBERS: dict[str, tuple[str, str]] = {
         "a 1a, b ??, c 1b, d 1",
     ),
     "a space in begin": ("\\begin {multline}a\\\\b\\label{a}\\end {multline}\\begin {equation}a\\label{b}\\end {equation}", "a 1, b 2"),
+    # ---- found by the second review of the numbers
+    "a theorem with a number of its own": (
+        "\\newtheorem{innercustomthm}{Theorem}\\newenvironment{customthm}[1]{\\renewcommand\\theinnercustomthm{#1}\\innercustomthm}{\\endinnercustomthm}"
+        "\\section{A}\\section{B}\\begin{customthm}{8}\\label{a}T\\end{customthm}\\label{b}",
+        "a 8, b 2",
+    ),
+    "environments started by their commands": (
+        SETUP + "\\newenvironment{eqn}{\\equation}{\\endequation}\\newenvironment{al}{\\align}{\\endalign}\\newenvironment{en}{\\enumerate}{\\endenumerate}\\newcommand{\\be}{\\equation}\\newcommand{\\ee}{\\endequation}"
+        "\\begin{eqn}x\\label{a}\\end{eqn}\\begin{al}x\\label{b}\\\\y\\label{c}\\end{al}\\begin{en}\\item x\\item\\label{d}\\end{en}\\be x\\label{e}\\ee\\label{f}",
+        "a 1, b 2, c 3, d 2, e 4, f 7",
+    ),
+    "environments of NewDocumentEnvironment": (
+        SETUP + "\\newtheorem{theorem}{Theorem}\\NewDocumentEnvironment{thm}{m}{\\begin{theorem}[#1]}{\\end{theorem}}\\begin{thm}{N}\\label{a}\\end{thm}\\label{b}",
+        "a 1, b 7",
+    ),
+    "list with a counter, trivlist, and both in an enumerate": (
+        SETUP + "\\newcounter{hyp}\\begin{list}{H\\arabic{hyp}:}{\\usecounter{hyp}\\setcounter{hyp}{3}\\renewcommand{\\thehyp}{H\\arabic{hyp}}}\\item\\label{a} x\\item\\label{b} y\\item[z]\\label{c}\\end{list}"
+        "\\begin{list}{(\\alph{hyp})}{\\usecounter{hyp}}\\item\\label{d}\\end{list}"
+        "\\begin{enumerate}\\item\\label{e}\\begin{list}{--}{}\\item x\\label{f}\\item y\\end{list}\\item\\label{g}\\begin{trivlist}\\item x\\item y\\end{trivlist}\\item\\label{h}\\end{enumerate}",
+        "a H4, b H5, c H5, d 1, e 1, f 1, g 2, h 3",
+    ),
+    "columns that count": (
+        SETUP + "\\newcounter{row}\\newcolumntype{N}{>{\\refstepcounter{row}\\therow}c}\\begin{tabular}{Nl}\\hline\\label{a}&x\\\\\\hline\\label{b}&y\\\\\\multicolumn{1}{c}{q\\label{c}}&z\\\\\\label{d}&w\\\\\\hline\\end{tabular}"
+        "\\begin{tabular}{l*{2}{>{\\refstepcounter{row}}l}}a&b\\label{e}&\\label{f}\\\\c\\\\a&\\label{g}\\end{tabular}\\label{h}",
+        "a 1, b 2, c 7, d 3, e 4, f 5, g 6, h 7",
+    ),
+    "algorithm2e counts where an algorithm starts": (
+        SETUP + "\\begin{algorithm}\\label{a}\\KwIn{x}\\caption{Sort}\\label{b}\\ForEach{x}{y\\;\\label{c}}\\end{algorithm}\\begin{algorithm}\\caption{Sort}\\label{d}\\end{algorithm}",
+        "a 1, b 1, c 1, d 2",
+    ),
+    "algorithm2e with the package caption": (
+        SETUP + "\\begin{algorithm}\\label{a}\\KwIn{x}\\caption{Sort}\\label{b}\\end{algorithm}",
+        "a ??, b 1",
+    ),
+    "resume goes on in the group it stands in": (
+        "\\newtheorem{theorem}{Theorem}\\begin{enumerate}[label=(A\\arabic*)]\\item\\item\\end{enumerate}\\begin{theorem}\\begin{enumerate}[label=(\\roman*)]\\item\\item\\item\\end{enumerate}\\end{theorem}"
+        "\\begin{enumerate}[resume,label=(A\\arabic*)]\\item\\label{a}\\end{enumerate}\\begin{minipage}{5cm}\\begin{enumerate}[resume*]\\item\\label{b}\\end{enumerate}\\end{minipage}"
+        "\\begin{enumerate}[resume*]\\item\\label{c}\\end{enumerate}\\begin{enumerate}[resume]\\item\\label{d}\\end{enumerate}\\begin{enumerate}[resume*]\\item\\label{e}\\end{enumerate}",
+        "a (A3), b (A4), c (A4), d 5, e 6",
+    ),
+    "resume of a named series": (
+        "{\\begin{enumerate}[series=s,label=Q\\arabic*]\\item\\label{a}\\end{enumerate}}\\begin{enumerate}[resume=s]\\item\\label{b}\\end{enumerate}{\\begin{enumerate}[resume*=s]\\item\\label{c}\\end{enumerate}}"
+        "\\begin{enumerate}[resume*=s,label=R\\arabic*]\\item\\label{d}\\end{enumerate}\\begin{enumerate}[resume*=s]\\item\\label{e}\\end{enumerate}",
+        "a Q1, b 2, c Q3, d R4, e Q5",
+    ),
+    "the package enumerate changes the printed label only": (
+        "\\begin{enumerate}[Step 1:]\\item\\label{a}\\begin{enumerate}[(a)]\\item\\label{b}\\begin{enumerate}[{Case} i.]\\item\\label{c}\\end{enumerate}\\end{enumerate}\\end{enumerate}",
+        "a 1, b 1a, c 1(a)i",
+    ),
+    "parts counted by hand": (
+        "\\setcounter{figure}{2}\\begin{figure}\\caption{x}\\label{a}\\refstepcounter{subfigure}\\label{b}\\refstepcounter{subfigure}\\label{c}\\end{figure}\\begin{table}\\caption{x}\\refstepcounter{subtable}\\label{d}\\end{table}",
+        "a 3, b 3a, c 3b, d 1a",
+    ),
+    "formulas in a line and stacked lines are groups": (
+        SETUP + "$\\refstepcounter{figure}x$\\label{a} \\(\\refstepcounter{figure}x\\)\\label{b} $a$$b$\\label{c} $x\\text{$\\refstepcounter{figure}y$\\label{d}}$ \\shortstack{\\refstepcounter{figure}a\\label{e}\\\\b\\label{f}}\\refstepcounter{figure}\\label{g}",
+        "a 7, b 7, c 7, d 7, e 4, f 7, g 5",
+    ),
+    "a formula of its own in a row": (
+        "\\begin{align}x&=\\parbox{3cm}{\\begin{equation}q\\label{a}\\end{equation}}\\\\y&=1\\label{b}\\end{align}\\begin{gather}\\parbox{3cm}{\\[q\\]}\\\\y\\label{c}\\end{gather}",
+        "a 1, b 2, c 3",
+    ),
+    "theorems with thmtools": (
+        "\\newtheorem*{rem}{Remark}\\newtheorem{theorem}[equation]{Theorem}\\newtheorem{one}{One}\\newtheorem{two}[one]{Two}\\numberwithin{one}{section}\\section{A}\\begin{rem}\\label{a}\\end{rem}"
+        "\\begin{subequations}\\begin{equation}x\\end{equation}\\begin{theorem}\\label{b}\\end{theorem}\\end{subequations}\\begin{two}\\label{c}\\end{two}\\begin{one}\\label{d}\\end{one}",
+        "a ??, b 2, c 1, d 1.2",
+    ),
+    "a figure of subfig without a caption takes no number": (
+        f"\\begin{{figure}}\\subfloat[P\\label{{a}}]{{{PIC}}}\\end{{figure}}\\begin{{figure}}\\subfloat[P\\label{{b}}]{{{PIC}}}\\caption{{x}}\\label{{c}}\\end{{figure}}\\begin{{figure}}{PIC}\\caption{{x}}\\label{{d}}\\end{{figure}}",
+        "a 1a, b 1a, c 1, d 2",
+    ),
+    "labelformat": (
+        "\\labelformat{equation}{(#1)}\\labelformat{section}{Sec.~#1}\\labelformat{enumii}{\\theenumi.#1}\\section{q}\\begin{equation}x\\label{a}\\end{equation}\\begin{align}x\\label{b}\\\\y\\tag{Q}\\label{c}\\end{align}"
+        "\\begin{subequations}\\label{d}\\begin{equation}\\label{e}x\\end{equation}\\end{subequations}\\label{f}\\begin{enumerate}\\item\\begin{enumerate}\\item\\label{g}\\end{enumerate}\\end{enumerate}",
+        "a (1), b (2), c (Q), d (3), e (3a), f Sec.~1, g 1.a",
+    ),
+    "chapters": (
+        f"\\section{{Z}}\\label{{a}}\\begin{{equation}}x\\label{{b}}\\end{{equation}}\\chapter{{One}}\\section{{A}}\\section{{B}}\\label{{c}}\\begin{{figure}}{PIC}\\caption{{x}}\\label{{d}}\\end{{figure}}\\chapter{{Two}}\\label{{e}}"
+        "\\begin{equation}x\\label{f}\\end{equation}\\subsection{y}\\label{g}\\subsubsection{y}\\label{h}\\chapter*{Q}\\label{i}\\begin{lstlisting}[caption=x,label=j]\nx\n\\end{lstlisting}\\setcounter{chapter}{4}\\begin{table}\\caption{x}\\label{k}\\end{table}",
+        "a 0.1, b 1, c 1.2, d 1.1, e 2, f 2.1, g 2.0.1, h 2.0.1, i 2.0.1, j 2.1, k 4.1",
+    ),
+    "appendix in a report": (
+        "\\chapter{One}\\section{A}\\appendix\\begin{equation}x\\label{a}\\end{equation}\\chapter{B}\\label{b}\\section{C}\\label{c}\\begin{equation}x\\label{d}\\end{equation}\\numberwithin{equation}{section}\\begin{equation}x\\label{e}\\end{equation}",
+        "a 1, b A, c A.1, d A.1, e A.1.2",
+    ),
+    "a report without chapters": ("\\section{A}\\label{a}\\begin{equation}x\\label{b}\\end{equation}\\subsection{B}\\label{c}", "a 0.1, b 1, c 0.1.1"),
 }  # fmt: skip
 
 
@@ -373,8 +474,7 @@ def test_reference_numbers(tmp_path: Path, name: str) -> None:
     pairs = [item.rsplit(" ", 1) for item in expected.split(", ")]
     probes = "".join(f"\n\nQ{i}: \\ref{{{label}}}." for i, (label, _) in enumerate(pairs))
     prepared = make_prepared(tmp_path, body + probes)
-    if name not in WITHOUT_CAPTION:
-        prepared.generated = {MAIN_FILE: "\\usepackage{caption}"}
+    prepared.generated = {MAIN_FILE: MAIN.get(name, "\\usepackage{caption}")}
     result = flatten(prepared)
     assert not PRIVATE.search(result.tex)
     got = []
@@ -383,6 +483,80 @@ def test_reference_numbers(tmp_path: Path, name: str) -> None:
         assert match is not None, f"missing probe Q{i} for {label}"
         got.append(f"{label} {_unwrap_ref(match[1])}")
     assert ", ".join(got) == expected
+
+
+@pytest.mark.parametrize(
+    ("begin", "end"),
+    [
+        ("\\begin{thm}", "\\end{thm}"),
+        ("\\begin{IEEEeqnarray}{c}x", "\\end{IEEEeqnarray}"),
+        ("\\begin{compactenum}\\item", "\\end{compactenum}"),
+        ("\\begin{SCfigure}\\caption{x}", "\\end{SCfigure}"),
+        ("\\NewDocumentEnvironment{own}{+b}{#1}{}\\begin{own}", "\\end{own}"),
+    ],
+    ids=["theorem of a template", "formula", "list", "float", "arguments the export cannot read"],
+)
+def test_a_label_in_an_unknown_environment_has_no_number_and_is_reported(tmp_path: Path, begin: str, end: str) -> None:
+    body = f"\\section{{A}}\\begin{{enumerate}}\\item {begin}\\label{{a}}\\begin{{center}}\\label{{b}}\\end{{center}}{end}\\label{{c}}\\item\\label{{d}}\\end{{enumerate}}\n\nSee \\ref{{a}}, \\nameref{{b}}, \\ref{{c}}, \\ref{{d}}.\n"
+    result = flatten(make_prepared(tmp_path, body))
+    assert "See ??, ??, \\hyperref[c]{1}, \\hyperref[d]{2}." in result.tex
+    assert [i.key for i in result.issues if i.code == "reference_unresolved"] == ["a", "b"]
+
+
+def test_the_walk_knows_every_environment_a_section_may_use(tmp_path: Path) -> None:
+    counted = {*wordnumbers.FLOATS, *wordnumbers.SUBFLOATS, *wordnumbers.ALGORITHMS, *wordnumbers.LISTS, *wordnumbers._THEOREMS, *wordnumbers.NUMBERED_MATH, "algorithmic", "subequations"}
+    for name in sorted(name for name in BODY_ENVIRONMENTS if name not in counted and name.removesuffix("*") not in counted):
+        arguments = {"minipage": "{3cm}", "multicols": "{2}", "multicols*": "{2}", "tabular": "{c}", "tabular*": "{3cm}{c}", "tabularx": "{3cm}{c}", "longtable": "{c}", "array": "{c}", "alignedat": "{1}", "subarray": "{c}"}.get(name, "")
+        result = flatten(make_prepared(tmp_path, f"\\section{{A}}\\begin{{{name}}}{arguments}x\\label{{a}}\\end{{{name}}}\n\nSee \\ref{{a}}.\n"))
+        if name not in ("verbatim", "verbatim*"):
+            assert re.search(r"See (?:\\hyperref\[a\]\{)?1", result.tex), name
+
+
+def test_headings_of_chapters(tmp_path: Path) -> None:
+    body = "\\chapter{One}\\section{A}\\subsection{B}\\chapter{Two}\\label{c}\\section{C}\\setcounter{section}{4}\\section{D}\\appendix\\chapter{E}\\label{e}\\section{F}\nSee \\cref{c}, \\nameref{c}, \\cref{e}.\n"
+    prepared = make_prepared(tmp_path, body)
+    tex = flatten(prepared).tex
+    for expected in ("\\chapter{One}", "\\section{A}", "\\subsection{B}", "\\chapter{Two}", "\\section{C}", "\\section*{2.5 D}", "\\chapter*{A E}", "\\section*{A.1 F}"):
+        assert expected in tex
+    assert "See \\hyperref[c]{Chapter 2}, \\hyperref[c]{Two}, \\hyperref[e]{Appendix A}." in tex
+    prepared.generated = {MAIN_FILE: "\\documentclass[UTF8]{ctexbook}"}
+    tex = flatten(prepared).tex
+    assert "\\chapter*{第二章 Two}" in tex and "\\section*{2.1 C}" in tex and "\\hyperref[c]{Chapter 二}" in tex and "\\chapter*{A E}" in tex
+    prepared.generated = {MAIN_FILE: "\\documentclass[UTF8,scheme=plain]{ctexbook}"}
+    assert "\\chapter{Two}" in flatten(prepared).tex
+
+
+def test_lines_of_algorithm2e_are_reported(tmp_path: Path) -> None:
+    body = "\\begin{algorithm}\\caption{Sort\\label{a}}\n\\label{b}\\KwIn{x}\\ForEach{x}{y\\;\\label{c}}\\end{algorithm}\nSee \\ref{a}, \\ref{b}, \\ref{c}.\n"
+    prepared = make_prepared(tmp_path, body)
+    prepared.generated = {MAIN_FILE: "\\usepackage[ruled,linesnumbered]{algorithm2e}"}
+    result = flatten(prepared)
+    assert "{1}, \\hyperref[b]{1}, ??." in result.tex
+    assert [i.key for i in result.issues if i.code == "reference_unresolved"] == ["c"]
+
+
+def test_the_caption_of_a_listing_goes_through_the_passes_for_text(tmp_path: Path) -> None:
+    body = (
+        "\\newcommand{\\sys}{OurTool}\\section{A}\\label{s}\n"
+        "\\begin{lstlisting}[caption={Code of \\sys{} in \\ref{s}},label=l]\n\\sys [x]\n\\end{lstlisting}\n"
+        "\\begin{lstlisting}\n[y]\n\\end{lstlisting}\nSee \\ref{l}, \\nameref{l}.\n"
+    )
+    result = flatten(make_prepared(tmp_path, body))
+    assert "\\par Listing~1: Code of OurTool{} in \\hyperref[s]{1}\n" in result.tex and "\n\\sys [x]\n" in result.tex and "\n[y]\n" in result.tex
+    assert "See \\hyperref[l]{1}, \\hyperref[l]{Code of OurTool{} in 1}." in result.tex
+    assert {i.code for i in result.issues} == {"environment_as_source"}
+
+
+def test_a_line_numbered_by_hand_is_an_equation_when_theorems_share_the_counter(tmp_path: Path) -> None:
+    body = "\\newtheorem{theorem}[equation]{Theorem}\\begin{theorem}T\\end{theorem}\\refstepcounter{equation}\\label{a}\\newtheorem{t}{T}\\refstepcounter{t}\\label{b}See \\cref{a}, \\cref{b}.\n"
+    assert "See \\hyperref[a]{Equation (2)}, \\hyperref[b]{T 1}." in flatten(make_prepared(tmp_path, body)).tex
+
+
+def test_items_of_a_list_are_paragraphs_with_their_labels(tmp_path: Path) -> None:
+    body = "\\newcounter{q}\\begin{list}{Q\\arabic{q}:}{\\usecounter{q}\\setlength{\\itemsep}{0pt}}\n\\item One\\item[Own] Two\\item Three\\end{list}\\begin{trivlist}\\item[\\bf Proof] Four\\item Five\\end{trivlist}\n"
+    result = flatten(make_prepared(tmp_path, body))
+    assert "\\par\\/{Q1:}  One\\par\\/{Own} Two\\par\\/{Q2:}  Three\\par \\par\\/{\\bf Proof} Four\\par  Five\\par " in result.tex
+    assert not result.issues
 
 
 def test_headings_printed_at_the_section(tmp_path: Path) -> None:

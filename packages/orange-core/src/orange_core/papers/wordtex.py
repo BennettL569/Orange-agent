@@ -67,6 +67,7 @@ from orange_core.papers.wordtables import (
     TABLE_COMMANDS,
     TABLES,
     column_count,
+    counting_columns,
     formula_cells,
     tables,
 )
@@ -333,7 +334,7 @@ def _shown_as_source(paper: Paper) -> None:
             title, algorithm = paper.words(call.args[2]), paper.marked(env.start + call.args[2].start + 1)
             if algorithm is not None:
                 algorithm.title = title
-                title = t("papers.word.caption.algorithm", paper.language, n=algorithm.number) + title
+                title = t("papers.word.caption.algorithm", paper.language, n=algorithm.shown) + title
             above += f"\\par {title}\n"
         paper.issue(env.start, "environment_as_source", detail=env.name)
         edits.append((env.start, env.end, above + "\n\\begin{verbatim}\n" + text[env.body_end - 1] + "\n\\end{verbatim}\n"))
@@ -596,8 +597,14 @@ def _lists(paper: Paper) -> None:
         elif kind == "enumerate":
             level = sum(e.name.startswith("enumerate") and e.start <= env.start < e.end for e in lists)
             edits += _enumeration(paper, env, items[env.start], level, options[1])
-        elif kind == "tablenotes":
-            edits += [(i.start, i.end, "\\par " + (f"\\textsuperscript{{{i.args[0].text}}} " if i.args[0] else "")) for i in items[env.start]]
+        elif kind in ("tablenotes", "list", "trivlist"):  # paragraphs, each with its label
+            for item in items[env.start]:
+                number = paper.marked(item.end - 1)
+                label, raised = item.args[0].text if item.args[0] else number.shown if number else "", "\\textsuperscript" if kind == "tablenotes" else ""
+                edits.append((item.start, item.end, "\\par " + (f"{raised}{{{label}}} " if label else "")))
+            if kind != "tablenotes":  # what stands before the first item sets the list
+                first = items[env.start][0].start if items[env.start] else env.body_end
+                edits += [(env.start, first, ""), (env.body_end, env.end, "\\par ")]
         else:
             edits.append((env.start, options[1], "") if inline else (env.body_start, options[1], ""))
             for item in items[env.start]:
@@ -740,7 +747,7 @@ def _captions(paper: Paper) -> None:
         start = title.start + 1 + (thing is not None)
         if thing is not None and thing.kind == "algorithm" and (owner is None or kind):  # it is a line of its own, not that of a picture
             thing.title = paper.words(call.args[-2] or title)
-            edits += [(call.start, start, "\\par " + t("papers.word.caption.algorithm", paper.language, n=thing.number)), (title.end - 1, title.end, "\\par ")]
+            edits += [(call.start, start, "\\par " + t("papers.word.caption.algorithm", paper.language, n=thing.shown)), (title.end - 1, title.end, "\\par ")]
             continue
         if owner is None or (kind and (kind not in ("figure", "table") or owner.name not in FLOATS)):
             continue
@@ -755,7 +762,7 @@ def _captions(paper: Paper) -> None:
         if thing is not None:
             if thing.kind + "s" in paper.counts:
                 paper.counts[thing.kind + "s"] += not (long and again)
-            prefix = t(f"papers.word.caption.{thing.kind}", paper.language, n=thing.number)
+            prefix = t(f"papers.word.caption.{thing.kind}", paper.language, n=thing.shown)
         if parts.get(owner.start):  # pandoc would give it to one of the parts: it stands above or below all of them
             words, end = paper.source.part(start, title.end - 1), (_label_after(text, title.end) or [title])[0].end
             words.edit(_one_paragraph(words.text))
@@ -777,6 +784,19 @@ def _captions(paper: Paper) -> None:
         if env.name == "longtable*":
             edits += _renamed(text, env, "longtable")
     paper.edit(edits + _split_floats(text, envs, captions))
+    _captions_below(paper)
+
+
+def _captions_below(paper: Paper) -> None:
+    """pandoc takes the last caption in a figure for that of the figure: it has to stand behind those of its parts."""
+    text, edits = paper.text, []
+    envs = environments(text)
+    for call in calls(text, _CAPTIONS):
+        owner = _caption_owner(envs, call.start)
+        if owner is not None and owner.name == "figure" and any(e.name in SUBFLOATS and call.start < e.start < owner.end for e in envs):
+            end = (_label_after(text, call.end) or [call])[0].end
+            edits += [(call.start, end, ""), (owner.body_end, owner.body_end, paper.source.part(call.start, end))]
+    paper.edit(edits)
 
 
 def _one_paragraph(title: str) -> list[Edit]:
@@ -789,7 +809,7 @@ def _one_paragraph(title: str) -> list[Edit]:
 
 
 def _sub_captions(paper: Paper, envs: list[Env], subs: list[tuple[Call, Env]]) -> list[Edit]:
-    edits: list[Edit] = []
+    text, edits, done = paper.text, [], set()
     for call, owner in subs:
         parent = next((e for e in envs if e.name in FLOATS and e.start <= owner.start and owner.end <= e.end), None)
         if parent is None:
@@ -797,7 +817,10 @@ def _sub_captions(paper: Paper, envs: list[Env], subs: list[tuple[Call, Env]]) -
         title, part = call.args[-1], paper.marked(call.args[-1].start + 1)
         mark, start = f"{part.shown} " if part else "", title.start + 1 + (part is not None)
         if parent is owner or owner.name.startswith("subtable"):
-            edits += [(call.start, start, f"\\par {mark}"), (title.end - 1, title.end, "\\par ")]
+            labels = _label_after(text, title.end) if parent is owner else [] if owner.start in done else _labels(text, owner.start, owner.end)
+            done.add(owner.start)
+            edits += [(label.start, label.end, "") for label in labels]
+            edits += [(call.start, start, f"\\par {''.join(map(_anchor, labels))}{mark}"), (title.end - 1, title.end, "\\par ")]
         else:
             edits += [(call.start, title.start, "\\caption"), (title.start + 1, start, mark)]
     return edits
@@ -992,7 +1015,7 @@ def _theorems(paper: Paper) -> None:
         if (theorem := paper.marked(start)) is not None:
             start += 1
             theorem.title = paper.words(note) if note else theorem.name
-            heading = theorem.name + (" " + theorem.number if theorem.number else "") + (" (" + note.text + ")" if note else "")
+            heading = theorem.name + (" " + theorem.shown if theorem.shown else "") + (" (" + note.text + ")" if note else "")
         else:
             heading, closing = note.text if note else t("papers.word.proof", paper.language), "\\par □\\par "
             heading += "" if heading.endswith((".", "。")) else "。 " if paper.zh else "."
@@ -1005,18 +1028,20 @@ def _sections(paper: Paper) -> None:
     text = paper.text
     edits: list[Edit] = []
     plain = [0, 0, 0]  # the numbers pandoc gives
-    for call in calls(text, dict.fromkeys(SECTIONS, "*om")):
+    headings = list(calls(text, dict.fromkeys(SECTIONS, "*om")))
+    highest = 0 if any(call.name == "chapter" for call in headings) else 1
+    for call in headings:
         title, heading = call.args[2], paper.marked(call.args[2].start + 1)
         if heading is None:
             continue
         heading.title = paper.words(call.args[1] or title)
-        level = SECTIONS[call.name] - 1
+        level = SECTIONS[call.name] - highest
         following = [*plain[:level], plain[level] + 1, *[0] * (2 - level)] if level < 3 else plain
         star, before = "*", ""
-        if heading.number and level < 3 and heading.number == ".".join(map(str, following[: level + 1])):
+        if heading.shown and level < 3 and heading.shown == ".".join(map(str, following[: level + 1])):
             plain, star = following, ""
-        elif heading.number:  # after \appendix, \setcounter, \renewcommand{\thesection}
-            before = heading.number + " "
+        elif heading.shown:  # after \appendix, \setcounter, \renewcommand{\thesection}
+            before = heading.shown + " "
         edits += [(call.start + 1 + len(call.name), title.start, star), (title.start + 1, title.start + 2, before)]
     paper.edit(edits)
 
@@ -1140,7 +1165,7 @@ def _anchors(paper: Paper) -> None:
 
 
 _PASSES = (
-    _ensured_formulas, _values_and_citations, _source_kept, numbers, _shown_as_source, _pictures, _layout, _notes, _boxes, _words_of_numbers, _subfloat_commands, _lists, _captionof, tables, _spaces, _symbols,
+    _ensured_formulas, _values_and_citations, _source_kept, counting_columns, numbers, _shown_as_source, _pictures, _layout, _notes, _boxes, _words_of_numbers, _subfloat_commands, _lists, _captionof, tables, _spaces, _symbols,
     _formula_fonts, _environments, _captions, _empty_floats, _equations, _theorems, _sections, _references, _anchors, _bare_commands,
 )  # fmt: skip
 

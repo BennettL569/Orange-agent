@@ -268,7 +268,11 @@ def normalised(text: str, file: str | None, store: Store, *, origins: list[Origi
     edits: list[Edit] = []
     comments: list[Edit] = []
     i = 0
+    code_start = code_end = len(text)  # of the listing whose options are being read
     while (found := _TOKEN.search(text, i)) is not None:
+        if found.start() >= code_start:
+            i, code_start = code_end, len(text)
+            continue
         i = found.end()
         name = found[1]
         if name and name not in _INLINE_CODE and text[i : i + 1].isalpha():
@@ -302,11 +306,14 @@ def normalised(text: str, file: str | None, store: Store, *, origins: list[Origi
         elif name == "begin":
             env = read_group(text, skip_space(text, i))
             if env is not None and env[0].strip() in VERBATIM_ENVS:
-                end = re.compile(r"\\end\s*\{" + re.escape(env[0].strip()) + r"\}").search(text, env[1])
+                start = env[1]
+                if env[0].strip() == "lstlisting" and (options := read_group(text, skip_space(text, start, newlines=False), "[")) is not None:
+                    start = options[1]  # LaTeX reads them like any text: a caption can hold macros and citations
+                end = re.compile(r"\\end\s*\{" + re.escape(env[0].strip()) + r"\}").search(text, start)
                 stop = len(text) if end is None else end.start()
-                if stop > env[1] and PRIVATE.fullmatch(text, env[1], stop) is None:
-                    edits.append((env[1], stop, store.put("verbatim", source.part(env[1], stop))))
-                i = len(text) if end is None else end.end()
+                if stop > start and PRIVATE.fullmatch(text, start, stop) is None:
+                    edits.append((start, stop, store.put("verbatim", source.part(start, stop))))
+                i, code_start, code_end = env[1], start, len(text) if end is None else end.end()
     source.edit(edits + comments, comments=True)
     return source
 

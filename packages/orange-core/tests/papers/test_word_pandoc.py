@@ -489,6 +489,35 @@ def test_pictures_in_subfigures_stay(tmp_path: Path, placement: str, before: str
 
 
 @pytest.mark.parametrize(
+    "parts",
+    [
+        "\\begin{subfigure}{3cm}\\includegraphics{figures/result.png}\\caption{Left}\\label{a}\\end{subfigure}\\begin{subfigure}{3cm}\\includegraphics{figures/result.png}\\caption{Right}\\label{b}\\end{subfigure}",
+        "\\subfloat[Left\\label{a}]{\\includegraphics{figures/result.png}}\\subfloat[Right\\label{b}]{\\includegraphics{figures/result.png}}",
+    ],
+    ids=["subfigure", "subfloat"],
+)
+def test_a_caption_above_the_parts_of_a_figure_stays(tmp_path: Path, parts: str) -> None:
+    warnings, words, document, _ = exported(tmp_path, "\\begin{figure}\\caption{All words}\\label{f}" + parts + "\\end{figure}\nSee \\ref{f}, \\ref{a}, \\ref{b}.\n")
+    assert [words.count(part) for part in ("Figure 1: All words", "(a) Left", "(b) Right", "See 1, 1a, 1b.")] == [1, 1, 1, 1]
+    assert all(document.count(f'w:name="{label}"') == 1 == document.count(f'w:anchor="{label}"') for label in "fab")
+    assert not warned(warnings, "text_missing", "reference_unresolved")
+
+
+def test_links_lead_to_the_part_of_a_table_and_never_nowhere(tmp_path: Path) -> None:
+    body = (
+        "\\begin{table}\\caption{All}\\label{t}\\begin{subtable}{4cm}\\caption{One}\\label{a}\\begin{tabular}{l}x\\end{tabular}\\end{subtable}"
+        "\\begin{subtable}{4cm}\\caption{Two}\\begin{tabular}{l}y\\end{tabular}\\label{b}\\end{subtable}\\end{table}\n"
+        "\\section{甲}\\label{节 甲}\\begin{enumerate}\\item One\\begin{tasks}\\label{q}\\refstepcounter{equation}\\label{gone}Lost\\end{tasks}\\end{enumerate}\nSee \\ref{b}, \\ref{a}, \\ref{t}, \\ref{gone}, \\ref{节 甲}.\n"
+    )
+    _, words, document, _ = exported(tmp_path, body)
+    assert "See 1b, 1a, 1, 1, 1." in words
+    targets, links = set(re.findall(r'<w:bookmarkStart[^>]*w:name="([^"]*)"', document)), re.findall(r'w:anchor="([^"]*)"', document)
+    assert set(links) <= targets and {"a", "b", "t"} < set(links)
+    places = [document.index(what) for what in ('w:name="a"', "(a) One", 'w:name="b"', "(b) Two")]
+    assert places == sorted(places)
+
+
+@pytest.mark.parametrize(
     "figure",
     [
         "\\begin{figure}\\centering " + IMG + "\\caption{One}\\label{fig:a}\\end{figure}",

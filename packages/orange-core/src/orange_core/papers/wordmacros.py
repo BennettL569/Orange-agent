@@ -26,8 +26,9 @@ from orange_core.papers.wordunits import UNIT_COMMANDS, UNIT_NAMES, written_unit
 
 __all__ = ["DEFINERS", "Definition", "definition_at", "expand"]
 
-_ENVIRONMENTS = frozenset({"newenvironment", "renewenvironment"})
-_XPARSE = frozenset({"NewDocumentCommand", "RenewDocumentCommand", "ProvideDocumentCommand", "DeclareDocumentCommand"})
+_XPARSE_ENVIRONMENTS = frozenset({"NewDocumentEnvironment", "RenewDocumentEnvironment", "ProvideDocumentEnvironment", "DeclareDocumentEnvironment"})
+_ENVIRONMENTS = _XPARSE_ENVIRONMENTS | {"newenvironment", "renewenvironment"}
+_XPARSE = _XPARSE_ENVIRONMENTS | {"NewDocumentCommand", "RenewDocumentCommand", "ProvideDocumentCommand", "DeclareDocumentCommand"}
 DEFINERS = _ENVIRONMENTS | _XPARSE | {
     "newcommand", "renewcommand", "providecommand", "DeclareRobustCommand", "DeclareMathOperator", "DeclarePairedDelimiter", "DeclareSIUnit",
 }  # fmt: skip
@@ -42,6 +43,7 @@ _CONDITIONS = frozenset(
     "ifcsname iffontchar".split()
 )
 _GROUP_WORDS = {"bgroup": "{", "begingroup": "{", "egroup": "}", "endgroup": "}"}
+_NO_ENVIRONMENTS = frozenset({"head", "firsthead", "foot", "lastfoot", "group", "input", "csname"})  # \endhead and the like end no environment
 # how many arguments a command takes that may stand there without braces
 _TAKES = dict.fromkeys(
     "hat bar tilde dot ddot vec check breve acute grave mathring widehat widetilde overline underline overrightarrow overleftarrow overbrace underbrace "
@@ -183,6 +185,8 @@ class _Expansion:
         self.endless: dict[str, bool] = {}
         self.reported: set[tuple[Origin, str, int]] = set()
         self._report = report
+        # \X .. \endX is \begin{X} .. \end{X}: \newenvironment{mine}{\small\theorem}{\endtheorem}
+        self.by_command = set(re.findall(r"\\end([A-Za-z]+)", source.text)) - _NO_ENVIRONMENTS
         self.switches = _CONDITIONS | set(re.findall(r"\\newif\s*\{?\s*\\(if[A-Za-z]+)", source.text))
 
     # ---- the text
@@ -280,7 +284,7 @@ class _Expansion:
             return "kept"
         if d.command != "providecommand" or not (known or d.name in self.defined):
             self.set("env" if d.command in _ENVIRONMENTS else "macro", d.name, d)
-        return "kept" if d.foreign else "gone"
+        return "kept" if d.foreign and d.command not in _ENVIRONMENTS else "gone"
 
     def is_endless(self, name: str) -> bool:
         if name not in self.endless:
@@ -349,6 +353,10 @@ class _Expansion:
         if name == "includegraphics":
             return self.picture_options(end)
         d = self.known.get(("macro", name))
+        if d is None and name in self.by_command:
+            return self.put(start, end, "\\begin{" + name + "}")
+        if d is None and name[:3] == "end" and any(group.kind == name[3:] for group in self.groups):
+            return self.put(start, end, "\\end{" + name[3:] + "}")
         if name == "xspace" and d is None:
             follows = _AFTER_WORD.match(self.text, end).end()  # type: ignore[union-attr]
             space = Source("\\xspace", [self.place(start)], self.source.store)  # none in a formula: what is one is not known yet
@@ -437,7 +445,7 @@ class _Expansion:
         if isinstance(d, Definition):
             arguments = self.arguments(d, end)
             again = re.search(r"\\begin\s*\{" + re.escape(name) + r"\}", d.body) is not None
-            if arguments is not None and not again and len(self.open) < _MAX_NESTING and self.budget > 0:
+            if arguments is not None and not again and not d.foreign and len(self.open) < _MAX_NESTING and self.budget > 0:
                 self.groups.append(_Group(name, self.place(start), d.end_body))
                 return self.put(start, arguments[1], self.source.store.mark("group", "begin") + self.filled(d.body, arguments[0]))
             self.report(name, start)

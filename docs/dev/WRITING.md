@@ -1127,7 +1127,8 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
 
 * **Macros.** All of them are expanded and their definitions removed: macros, own environments,
   `\newcolumntype` (also inside `*{n}{…}`), `\DeclareMathOperator`, `\DeclarePairedDelimiter`, and `\NewDocumentCommand` and its kin
-  with plain arguments (`m`, and one `O{…}` in front). None is left to pandoc, so no pass has to know what a
+  with plain arguments (`m`, and one `O{…}` in front), for environments too. An environment started by its commands (`\theorem … \endtheorem`,
+  the usual recipe for one of a theorem with a number of its own) is read as `\begin{theorem} … \end{theorem}`. None is left to pandoc, so no pass has to know what a
   macro may hide. Only the forms of numbers (`\thetable`, `\labelenumi`) stay, for `wordnumbers`, and two private
   characters show it where the group of an own environment begins and ends. A
   definition holds to the end of its group, environment or cell. The space of `\xspace` is a private character too, until the
@@ -1150,7 +1151,7 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   no `abstract`, `note` or `custom`, and a language inferred from the title when absent (Han → `zh-CN`,
   kana → `ja`, otherwise `en-US`).
 * **Shown as source.** Algorithms, TikZ, listings and the like become `verbatim` below their caption
-  (algorithms and listings are numbered, a listing by its options `caption=` and `label=`), with `environment_as_source`. A formula pandoc cannot convert stays as TeX
+  (algorithms and listings are numbered, a listing by its options `caption=` and `label=`, which are read as text and not as code), with `environment_as_source`. A formula pandoc cannot convert stays as TeX
   with `math_as_tex`.
 * **Pictures.** Width, height, `scale` and `keepaspectratio` stay when pandoc can read them (`\columnwidth`
   → `\linewidth`, `bp` → `pt`); other options are named by `figure_option_ignored`. PNG and JPEG bytes come
@@ -1176,13 +1177,15 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   `\item[…]` everywhere) become the first words of bulleted items. An own label in a numbered list becomes a
   paragraph of the item before, for LaTeX does not count it. `\ref` prints what enumitem prints: the label,
   or `ref=`; at an `\item[…]` the item counted before it. `label*=` starts with the label of the item around it. Lists in the line become text.
+  The items of `list` and `trivlist` become paragraphs, each with its label in front; `\usecounter` says what the items count.
 * **Tables.** Stacked text (`\makecell`, `\thead`, `\shortstack`, …, also outside of tables), boxes and one-column tables in a cell become
   lines; a nested table with more columns becomes text, with `nested_table_as_text`. `\multirow`
   that fills its cell (or the `\multicolumn` it stands in) is cut to the empty cells below it, and a negative
   one moves up as far as the cells are empty; any other becomes plain text in its row, reported as `command_skipped`. A `\noalign` that is no
   plain rule or space goes, with one entry per table. After `\centering` or `\raggedright` in a cell of a table with `\tabularnewline`, `\\` ends a line of the cell. Printed text of the column specification
   goes into the cells; `@{text}` joins its two columns (`r@{.}l` prints `3.14`) unless a cell spans the seam,
-  and an unknown command there is reported once. Rules other than the `booktabs` ones and `\hline` go; colours
+  and an unknown command there is reported once. A column that counts (`>{\refstepcounter{row}\therow}l`) is written into its cells before the
+  numbers are given (`counting_columns`), because LaTeX carries it out in each of them. Rules other than the `booktabs` ones and `\hline` go; colours
   go with one `command_skipped` per table.
 * **`longtable`.** The first head and the last foot stay; what is repeated on each page goes. A repeated row
   with words of its own that is not just a continuation mark is reported as `text_missing`. It takes one number
@@ -1191,7 +1194,7 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   the other. A float with several captions or tables is split, because pandoc keeps one. `\captionof` turns its
   box into a float, with all its captions of that kind; a `\caption` after `\captionsetup{type=table}` is one. Labels move into the caption: beside it they would halve the picture. A float without
   picture or table is its text and its caption, and a table without rows its title. The caption of a table
-  with sub-tables stands above or below all of them. A `minipage` with a `\subcaption` is a sub-figure.
+  with sub-tables stands above or below all of them, that of a figure with sub-figures always below, for pandoc takes the last one. A `minipage` with a `\subcaption` is a sub-figure.
   A float with captions only in its parts takes a number, as in LaTeX, and `\caption*` of a part no letter.
 * **Theorems.** Environments of `\newtheorem` get their title and number. The usual names (`theorem`, `lemma`,
   `definition`, …) without a `\newtheorem` in the text belong to the venue class, which Orange does not read:
@@ -1206,19 +1209,28 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   Each counted thing (`Counted`) stands in the text as a private character (`paper.mark`): in the title of a heading or a caption, behind
   `\begin{theorem}[…]` and `\item`, at the start of a row. The pass that rewrites the thing takes its number from there, so a float can be
   moved or split. The words at a number (the title of a theorem, `label=`, a `\tag`) are out of the text until then; `_words_of_numbers` runs the
-  passes for text on them. What only prints elsewhere counts nothing: the short title of a heading or a caption, the second argument of `\texorpdfstring`,
-  the columns of a table. Rules that are easy to get wrong, all measured with pdflatex:
+  passes for text on them. What only prints elsewhere counts nothing: the short title of a heading or a caption, the second argument of `\texorpdfstring`.
+  **What the walk does not know may count.** Behind the `\begin` of an environment that it neither counts nor finds in `_PLAIN`, the list of those that
+  count nothing, nothing is the thing counted last: a label in there is unresolved and reported, never the number of the section. An environment that
+  only sets the page belongs into that list.
+  What `\ref` prints is a form of its own (`refsubfigure`: `\thefigure\thesubfigure`; `\labelformat` sets it); without one it is `\thetable`.
+  In a class with chapters (`report`, `book`, `ctexbook`, … or a `\chapter` in the text) sections, figures, tables, equations and listings count within the
+  chapter; `ctexbook` and `ctexrep` print a chapter as 第二章, and so do heading and reference unless the main file says otherwise (`scheme=plain`, `number=\arabic`).
+  Rules that are easy to get wrong, all measured with pdflatex:
   a row of a formula is counted at its end, also an empty one after a last `\\`; a label in an `align` or `multline` waits for the next row with a
   number, also one of the next such formula, one in a `gather` does not; `\theequation` in a `\tag` is the number at that place;
   a float takes its number with its first caption or part, and a second caption takes a further one; a label before the caption is `??` with
-  the package `caption` (looked for in the main file and the text) and has the number of the section without; with the
+  the package `caption` and has the number of the section without; `algorithm2e` counts an algorithm where it begins; a float of `subfig` without a `\caption`
+  takes no number; a row of an `align` or `gather` that holds a formula of its own line has none; with `thmtools` the label of a starred theorem has no number and
+  a theorem that shares a counter keeps the form it had; the package `enumerate` leaves a reference without what is around the number (packages are looked for in
+  the main file, and in what the text could not do without them); `resume` goes on from the last list of the same group, a named series from the whole paper; with the
   package `enumitem` a list fixes its label where it begins, and a later `\renewcommand{\theenumi}` changes only references; a `longtable` is counted where it begins; `\numberwithin`, `\appendix` and `\newtheorem` hold for the whole paper.
   pandoc counts the headings; one whose LaTeX number differs (appendix, `\setcounter{section}`, `\renewcommand{\thesection}`)
   gets its number as text. A sub-figure is `1a` in a reference and `a` for `\subref`, or `(a)` with
   `\subfloat`. Lines of an algorithm have no numbers in Word, so a reference to one is unresolved. A note has the number Word gives it, whatever `\thefootnote` says. Rows of a formula end in `\qquad\text{(n)}`; `\intertext` divides the formula in two, with the
   words as a paragraph between them.
 * **References** (`\ref`, `\eqref`, `\autoref`, `\cref`, `\subref`, `\nameref`, …) become links whose text
-  is the number, name or title; in a formula, or when the label is in a part Word does not show, text without a link. A label in a formula
+  is the number, name or title; in a formula, or when the label is in a part Word does not show, text without a link (what pandoc itself left out, the Lua filter knows). A label in a formula
   becomes a target before it, and of two labels with one name the last one counts. A number or title that holds a reference itself
   (`\tag{\ref{a}$'$}`, `label=(\ref{t}.\arabic*)`, a heading) is resolved before it is printed; one that leads back
   to itself shows `??`. Page forms show `??` (`page_reference`), as do
@@ -1296,6 +1308,9 @@ first-line indent is not reproduced; without an entry: a title shown by
 `\nameref` has the macros as they were at the title, and a note in a `minipage` can take the mark of a `\footnotemark[n]`; enumitem's `\setlist`, a
 `start=` that is no number, sum or `\value` and the `\name*` that repeats a `restatable` theorem are reported, not followed; a label in the head of
 a `longtable` that is not shown, or of a `\subfloat` without a caption, has a number where LaTeX prints `??`;
+what an unknown environment counts (`IEEEeqnarray`, theorems of `\declaretheorem` or of the venue class under other names) is not counted, so an equation behind it can have a number
+too low, while labels in it are reported; after `subequations` in `subequations` LaTeX with `cleveref` goes back further than Word, and in an `eqnarray` a label
+does not see that an `\addtocounter` stands behind it; the `\ctexset` of a class file is not read;
 in LibreOffice aligned equations can show their `&` marks. The output is checked by unpacking the DOCX and, where available,
 converting it with LibreOffice, not with Microsoft Word or WPS. No venue Word templates are
 shipped, and Word numbers can differ from the venue class.

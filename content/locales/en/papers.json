@@ -230,6 +230,7 @@
   "papers.word.reference.figure": "Figure {n}",
   "papers.word.reference.table": "Table {n}",
   "papers.word.reference.equation": "Equation ({n})",
+  "papers.word.reference.chapter": "Chapter {n}",
   "papers.word.reference.section": "Section {n}",
   "papers.word.reference.appendix": "Appendix {n}",
   "papers.word.reference.algorithm": "Algorithm {n}",

@@ -230,6 +230,7 @@
   "papers.word.reference.figure": "图 {n}",
   "papers.word.reference.table": "表 {n}",
   "papers.word.reference.equation": "式（{n}）",
+  "papers.word.reference.chapter": "第 {n} 章",
   "papers.word.reference.section": "第 {n} 节",
   "papers.word.reference.appendix": "附录 {n}",
   "papers.word.reference.algorithm": "算法 {n}",

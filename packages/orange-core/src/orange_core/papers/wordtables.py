@@ -24,6 +24,7 @@ from orange_core.papers.wordscan import (
     Source,
     Store,
     calls,
+    commands,
     environments,
     math_mask,
     read_arguments,
@@ -34,7 +35,7 @@ from orange_core.papers.wordscan import (
 if TYPE_CHECKING:
     from orange_core.papers.wordtex import Paper
 
-__all__ = ["CELL_BOXES", "LONGTABLES", "TABLES", "TABLE_COMMANDS", "column_argument", "column_count", "formula_cells", "tables"]
+__all__ = ["CELL_BOXES", "LONGTABLES", "STACKED", "TABLES", "TABLE_COMMANDS", "column_argument", "column_count", "counting_columns", "formula_cells", "tables"]
 
 LONGTABLES = frozenset({"longtable", "longtable*"})
 TABLES = frozenset({"tabular", "tabular*", "tabularx", "array"}) | LONGTABLES
@@ -43,7 +44,7 @@ _NESTED = frozenset({"tabular", "tabular*", "tabularx"})
 CELL_BOXES = {"minipage": "ooom", "varwidth": "om", "center": "", "flushleft": "", "flushright": ""}
 _LISTS = frozenset({"itemize", "enumerate", "description"})
 # cell commands and the shapes of their arguments (the content is the last one)
-_STACKED = {"makecell": "*om", "thead": "*om", "rothead": "*om", "shortstack": "om", "pbox": "omm", "multirowcell": "moom", "multirowthead": "moom"}
+STACKED = {"makecell": "*om", "thead": "*om", "rothead": "*om", "shortstack": "om", "pbox": "omm", "multirowcell": "moom", "multirowthead": "moom"}
 _SPLIT_HEADS = {"diagbox": "omm", "backslashbox": "oomm", "slashbox": "oomm"}
 _LAYOUT = {
     "addlinespace": "o", "specialrule": "mmm", "noalign": "m", "cdashline": "mo", "hdashline": "o", "morecmidrules": "", "cmidrule": "opm",
@@ -54,7 +55,7 @@ _COLOURS = {"rowcolor": "omoo", "columncolor": "omoo", "cellcolor": "om", "rowco
 _PARTS = {"endfirsthead": "", "endhead": "", "endfoot": "", "endlastfoot": ""}
 _SPANS = {"multicolumn": "amm", "multirow": "oaoaom"}
 #: what this module looks at
-TABLE_COMMANDS = frozenset().union(_STACKED, _SPLIT_HEADS, _LAYOUT, _RULES, _COLOURS, _PARTS, _SPANS, {"tabularnewline"})
+TABLE_COMMANDS = frozenset().union(STACKED, _SPLIT_HEADS, _LAYOUT, _RULES, _COLOURS, _PARTS, _SPANS, {"tabularnewline"})
 
 _NOALIGN = re.compile(
     r"(?:\s|\\(?:(?:small|med|big)(?:skip|break)(?![A-Za-z])|(?:nobreak|allowbreak|break|relax)(?![A-Za-z])|"
@@ -78,6 +79,7 @@ _COLUMN_WORDS = frozenset(
 )
 _FONT_SWITCH = re.compile(r"\\(?:bf|bfseries|it|itshape|em|small|footnotesize|scriptsize|tiny|large|Large|LARGE|color)(?![A-Za-z])")
 _RULE = re.compile(r"\\(?:hline|toprule|midrule|bottomrule)(?![A-Za-z])")
+_LEFT_OUT = re.compile(rf"\s*(?:\\(?:{'|'.join([*_LAYOUT, *_RULES])})(?![A-Za-z])(?:\s|\[[^]]*\]|\([^)]*\)|\{{[^{{}}]*\}})*)*")  # before the first cell of a row
 _CONTINUED = re.compile(
     r"(?i)continue[ds]?|continuation|continuing|contd?|carried|next|previous|preceding|"
     r"[续接转承见未完待继上下前一页表格附0-9]*[续接转继页][续接转承见未完待继上下前一页表格附0-9]*"
@@ -111,6 +113,12 @@ class _Column:
     gap: str = ""
     tight: bool = False  # nothing keeps it apart from the next column
     space_after: bool = False
+
+    @property
+    def texts(self) -> str:
+        """The column with its texts, as it is written."""
+        before, after, gap = (f"{mark}{{{text}}}" if text else "" for mark, text in ((">", self.before), ("<", self.after), ("@", self.gap)))
+        return before + self.kind + after + gap
 
 
 def _printed(part: str) -> str:
@@ -185,6 +193,33 @@ def column_argument(text: str, name: str, body_start: int) -> Argument | None:
     return None if found is None else found[0][-1]
 
 
+def counting_columns(paper: Paper) -> None:
+    r"""``>{\stepcounter{row}\therow}l`` numbers the rows of a table: LaTeX carries it out in each cell of the column, so there it goes."""
+    text, edits = paper.text, []
+    for env in environments(text, TABLES):
+        spec = column_argument(text, env.name, env.body_start)
+        if spec is None or not _counts(spec.text):
+            continue
+        columns, body = _columns(spec.text), text[spec.end : env.body_end]
+        edits.append((spec.start, spec.end, "{" + "".join(c.kind if _counts(c.texts) else c.texts for c in columns) + "}"))
+        for row in _rows(body):
+            column = 0
+            for a, b, _ in row:
+                start, end = spec.end + min(_LEFT_OUT.match(body, a).end(), b), spec.end + b  # type: ignore[union-attr]
+                if len(row) == 1 and start == end:  # behind the last row
+                    break
+                span = read_arguments(body, a + len("\\multicolumn"), "amm") if body.startswith("\\multicolumn", a) else None
+                if span is None and column < len(columns) and _counts((c := columns[column]).texts):
+                    edits += [(start, start, c.before), (end, end, c.after + c.gap)]
+                count = span[0][0].text.strip() if span else "1"  # type: ignore[union-attr]
+                column += int(count) if count.isdecimal() else 1
+    paper.edit(edits)
+
+
+def _counts(text: str) -> bool:
+    return next(commands(text, {"stepcounter", "refstepcounter"}), None) is not None
+
+
 def column_count(spec: str) -> int:
     return max(1, len(_columns(spec)))
 
@@ -227,7 +262,7 @@ def _stacks(text: str) -> list[Edit]:
     r"""``\makecell``, ``\shortstack`` and the like, in a table or outside: their lines, one below the other."""
     edits: list[Edit] = []
     math = math_mask(text)
-    for call in calls(text, _STACKED | _SPLIT_HEADS):
+    for call in calls(text, STACKED | _SPLIT_HEADS):
         if math[call.start]:
             continue
         content, end = call.args[-1].text, call.end
