@@ -228,10 +228,11 @@ def test_what_cannot_be_expanded_is_reported_and_stays_visible(text: str, result
         ("\\AtBeginDocument{\\newcommand{\\own}{x}}", "\\ifundef{\\own}{a}{b}", "b", []),
         ("\\newif\\ifanon\\newcommand{\\on}[1]{\\booltrue{#1}}\\AtBeginDocument{\\on{anon}}\\begin{document}\\input{a}\\end{document}", "\\ifanon a\\else b\\fi", "a", []),
         ("\\newboolean{anon}\\AtEndPreamble{\\setboolean{anon}{True}}", "\\ifanon a\\else b\\fi", "a", []),
+        ("\\newbool{anon}\\newcommand{\\on}[1]{\\booltrue{#1}}\\begin{document}\\AtBeginDocument{\\on{anon}}\\input{a}\\end{document}", "\\ifbool{anon}{a}{b}", "a", []),
         ("\\newif\\ifanon\\AtBeginDocument{\\newcommand{\\own}{}}\\AtEndPreamble{\\ifdefined\\own\\anontrue\\fi}", "\\ifanon a\\else b\\fi", "\\ifanon a\\else b\\fi", ["\\ifanon"]),
         ("\\newif\\ifanon\\iffalse\\AtBeginDocument{\\anontrue}\\fi", "\\ifanon a\\else b\\fi", "\\ifanon a\\else b\\fi", ["\\ifanon"]),
     ],
-    ids=["boolean", "newif", "toggle and macro", "hook and later", "condition", "macro in a condition", "unknown name", "known name", "behind a section", "behind the first file", "macro in a hook", "hook", "hook with True", "the hooks in their order", "hook not taken"],
+    ids=["boolean", "newif", "toggle and macro", "hook and later", "condition", "macro in a condition", "unknown name", "known name", "behind a section", "behind the first file", "macro in a hook", "hook", "hook with True", "hook in the document", "the hooks in their order", "hook not taken"],
 )
 def test_switches_of_the_main_file_hold_in_the_sections(main: str, text: str, result: str, tokens: list[str]) -> None:
     found, _, reported = expanded(text, main)

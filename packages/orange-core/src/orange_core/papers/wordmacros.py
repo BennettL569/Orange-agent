@@ -440,6 +440,8 @@ class _Expansion:
             self.inputs.append(dict(self.known))
             return end
         if self.inputs is not None and name in _HOOKS and all(c.known for c in self.conditions) and (given := self.taken(name, 1, end)) is not None:
+            if self.begun_document:  # too late to wait
+                return self.put(start, given[1], given[0][0])
             self.hooks[name].append(given[0][0])
             return self.drop(start, given[1])
         if name == "multicolumn" and (arguments := read_arguments(self.text, end, "mm")) is not None:

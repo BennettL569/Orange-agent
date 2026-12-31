@@ -1235,7 +1235,7 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   In a class with chapters (`report`, `book`, `ctexbook`, … or a `\chapter` in the text) sections, figures, tables, equations and listings count within the
   chapter; `ctexbook` and `ctexrep` print a chapter as 第二章, and so do heading and reference unless the main file says `scheme=plain`. `number=` and `name=` of `\ctexset`, in the main file and in the text, set
   what headings and references print, until the group ends. How the main file counts is read as well (`read_front`: `\setcounter`, `\newcounter`, `\numberwithin`, `\renewcommand{\thetable}` and the others of
-  `_SETTINGS` that it carries out before its first section, outside of groups and undecided conditions), but not what its class sets.
+  `_SETTINGS` that it carries out before its first section, but nothing in a group or in an undecided condition, and there is no entry for these), but not what its class sets.
   Outside the `\mainmatter` of a book a chapter has no number. The options `[section]` of `algorithm` and `algosection` of `algorithm2e` (and those for chapters) are followed.
   Rules that are easy to get wrong, all measured with pdflatex:
   a row of a formula is counted at its end, also an empty one after a last `\\`; a label in an `align` or `multline` waits for the next row with a
