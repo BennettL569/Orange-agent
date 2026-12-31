@@ -130,7 +130,7 @@ _SPACES = {"quad": "", "qquad": "", "enspace": "", "thinspace": "", "hspace": "*
 _THIN_SPACES = {";": "\\,", ":": "\\,", ">": "\\,", "!": ""}
 # commands pandoc does not know: it takes a star, an option, a number or a group behind them for theirs, and drops it. What is
 # no switch prints its argument, plainly
-_BARE = frozenset(_SIZES) | frozenset(
+_BARE = frozenset(_SIZES) | {"else", "or", "fi"} | frozenset(
     "par bf it sl sc rm sf tt em bfseries mdseries itshape slshape scshape upshape rmfamily sffamily ttfamily normalfont normalcolor "
     "boldmath unboldmath selectfont protect leavevmode sloppy fussy allowbreak nobreak singlespacing onehalfspacing doublespacing "
     "ce smash leftline rightline textquote".split()
@@ -872,6 +872,7 @@ def _empty_floats(paper: Paper) -> None:
     """A float without a picture or table is its caption: Word would get a table without rows."""
     text, edits = paper.text, []
     envs = environments(text)
+    captions = [(call, owner) for call in calls(text, _CAPTIONS) if (owner := _caption_owner(envs, call.start)) is not None]
     for env in envs:
         body = text[env.body_start : env.body_end]
         if env.name not in ("figure", "table") or re.search(r"\\begin\s*\{(?:tabular|longtable)", body):
@@ -882,7 +883,7 @@ def _empty_floats(paper: Paper) -> None:
         if not body.strip():
             edits.append((env.start, env.end, ""))
             continue
-        own = [call for call in calls(text, _CAPTIONS) if (owner := _caption_owner(envs, call.start)) is not None and owner.start == env.start]
+        own = [call for call, owner in captions if owner.start == env.start]
         placement = read_arguments(text, env.body_start, "o")
         if own and placement:
             edits += [(env.start, placement[1], "\\par "), *((call.start, call.end, "") for call in own)]

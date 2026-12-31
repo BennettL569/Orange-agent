@@ -2014,8 +2014,13 @@ def test_an_environment_without_its_end_ends_with_what_is_around_it(tmp_path: Pa
             [">1", "Theorem 1", "Theorem 1 One.", "See 1."],
             [("macro_not_expanded", "\\ifnum"), ("group_not_closed", "\\begin{inn}"), *(("command_skipped", token) for token in ("\\ifnum", "\\value{page}", "\\else", "\\fi"))],
         ),
+        (
+            "\\ifthenelse{\\isodd{\\value{page}}}{\\begin{quote}\\bfseries}{\\begin{quote}\\itshape}One.\\end{quote} Two \\ifthenelse{\\value{page}>1}{three}{[four]} five.\\begin{figure}\\subfigure[S][Long]{X}\\caption{M}\\end{figure}",
+            ["One.", "Two three[four] five.", "X", "(a) Long", "Figure 1: M"],
+            [("macro_not_expanded", "\\ifthenelse"), ("group_not_closed", "\\begin{quote}"), ("macro_not_expanded", "\\ifthenelse"), *(("command_skipped", token) for token in ("\\ifthenelse", "\\else", "\\fi") * 2)],
+        ),
     ],
-    ids=["a title it may not have", "a command beside its end", "both branches of a condition nobody can decide"],
+    ids=["a title it may not have", "a command beside its end", "both branches of a condition nobody can decide", "branches that are arguments"],
 )
 def test_environments_begun_by_commands_and_in_branches(tmp_path: Path, body: str, expected: list[str], lost: list[tuple[str, str]]) -> None:
     warnings, _, _, data = exported(tmp_path, f"ZZZ\n\n{body}\n\nZZZ\n")

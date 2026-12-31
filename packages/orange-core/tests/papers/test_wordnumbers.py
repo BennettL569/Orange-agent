@@ -42,6 +42,9 @@ MAIN = {  # the main file where it matters; otherwise it loads the package capti
     "the old package subfigure": "\\usepackage{subfigure}",
     "branches that are arguments": "\\usepackage{ifthen,etoolbox}",
     "a condition nobody can decide": "\\usepackage{ifthen}",
+    "what a branch sets ends with it": "\\usepackage{ifthen,subfigure}",
+    "a figure begun in each branch": "",
+    "parts with a short title": "\\usepackage{subfigure}",
 }
 
 # a body -> the number pdflatex (TeX Live 2026) wrote for each label; "??": it has none for it
@@ -527,6 +530,26 @@ NUMBERS: dict[str, tuple[str, str]] = {
         "\\ifnum\\value{page}>9 \\ifnum\\value{page}>8 \\refstepcounter{equation}\\fi\\else Y\\fi\\begin{equation}x\\label{f}\\end{equation}",
         "a 1, b 2, c 1, d 2, e 2, f 1",
     ),
+    "what a branch sets ends with it": (
+        "\\ifnum\\value{page}>9 \\numberwithin{equation}{section}\\else\\fi\\section{A}\\begin{equation}x\\label{a}\\end{equation}"
+        "\\begin{figure}\\ifodd\\value{page}\\subfigure[A]{X}\\else\\subfigure[B]{Y}\\fi\\caption{D}\\label{b}\\end{figure}\\begin{figure}Z\\caption{N}\\label{c}\\end{figure}"
+        "\\ifcase\\value{page} \\section{Z}\\or\\section{O}\\or\\section{T}\\fi\\section{B}\\label{d}\\ifnum\\value{page}>9 \\stepcounter{equation}\\else\\fi\\label{e}"
+        "\\ifthenelse{\\value{page}>9}{\\begin{quote}}{}x\\label{f}\\ifthenelse{\\value{page}>9}{\\end{quote}}{}",
+        "a 1, b 1, c 2, d 3, e 3, f 3",
+    ),
+    "a figure begun in each branch": (
+        "\\newenvironment{fig}{\\ifnum\\value{page}>9 \\begin{figure*}\\else\\begin{figure}\\fi}{\\ifnum\\value{page}>9 \\end{figure*}\\else\\end{figure}\\fi}"
+        "\\begin{fig}X\\caption{C}\\label{a}\\end{fig}\\begin{figure}Y\\caption{D}\\label{b}\\end{figure}",
+        "a 1, b 2",
+    ),
+    "parts with a short title": (
+        "\\begin{figure}\\subfigure[S][Long]{X\\label{a}}\\subfigure[T]{X\\label{b}}\\caption{M}\\label{c}\\end{figure}",
+        "a 1(a), b 1(b), c 1",
+    ),
+    "a form of references stays behind the appendix": (
+        "\\labelformat{section}{S#1}\\section{A}\\label{a}\\appendix\\section{B}\\label{b}",
+        "a S1, b SA",
+    ),
     "algorithm2e that stays here, with the package caption": (
         SETUP + "\\begin{algorithm}[H]\\label{a}\\KwIn{x}\\caption{Sort} y\\;\\end{algorithm}\\begin{algorithm}[t]\\label{b}\\caption{Sort} y\\;\\label{c}\\end{algorithm}",
         "a 1, b ??, c 2",
@@ -589,10 +612,11 @@ def test_a_label_in_an_unknown_environment_has_no_number_and_is_reported(tmp_pat
         ("\\begin{figure}X\\figcaption{Words\\label{a}}\\end{figure}\\label{b}", "??, \\hyperref[b]{7}", ["a"]),
         ("\\myclaim{Yes}\\label{a}\\begin{equation}x\\end{equation}\\label{b}", "??, ??", ["a", "b"]),
         ("\\myclaim{Yes}\\subsection{S}\\label{a}{\\myclaim{Yes}}\\label{b}", "\\hyperref[a]{7.1}, \\hyperref[b]{7.1}", []),
-        ("\\ifshort\\begin{equation}x\\end{equation}\\else\\begin{equation}y\\end{equation}\\fi\\label{a}\\begin{equation}y\\label{b}\\end{equation}", "??, \\hyperref[b]{2}", ["a"]),
+        ("\\ifshort\\begin{equation}x\\end{equation}\\else\\begin{equation}y\\end{equation}\\fi\\label{a}\\begin{equation}y\\label{b}\\end{equation}", "\\hyperref[a]{7}, \\hyperref[b]{2}", []),
         ("\\ifnum\\value{page}>9 \\refstepcounter{equation}\\fi\\label{a}\\begin{equation}y\\label{b}\\end{equation}", "??, \\hyperref[b]{2}", ["a"]),
+        ("\\ifodd\\value{page}\\refstepcounter{equation}\\else\\stepcounter{equation}\\fi\\label{a}\\begin{equation}y\\label{b}\\end{equation}", "??, \\hyperref[b]{2}", ["a"]),
     ],
-    ids=["table", "caption", "claim", "group", "switch of a template", "one branch counts"],
+    ids=["table", "caption", "claim", "group", "switch of a template", "one branch counts", "each branch counts something else"],
 )
 def test_a_label_behind_an_unknown_command_has_no_number_and_is_reported(tmp_path: Path, body: str, seen: str, missing: list[str]) -> None:
     result = flatten(make_prepared(tmp_path, SETUP + body + "\n\nSee \\ref{a}, \\ref{b}.\n"))
@@ -635,6 +659,13 @@ def test_headings_numbered_by_ctexset(tmp_path: Path) -> None:
         assert expected in tex
 
 
+def test_a_ctexset_ends_with_its_group(tmp_path: Path) -> None:
+    prepared = make_prepared(tmp_path, "{\\ctexset{section={number=\\Roman{section},name=Part~}}\\section{A}\\label{a}}\\section{B}\\label{b}\n\nSee \\ref{a}, \\ref{b}.\n")
+    prepared.generated = {MAIN_FILE: "\\documentclass{ctexart}"}
+    tex = flatten(prepared).tex
+    assert "\\section*{Part~I A}" in tex and "\\section*{2 B}" in tex and "See \\hyperref[a]{I}, \\hyperref[b]{2}." in tex
+
+
 def test_a_subsection_without_a_section_shows_the_number_of_its_references(tmp_path: Path) -> None:
     tex = flatten(make_prepared(tmp_path, "\\subsection{X}\\label{a}\\subsubsection{Y}\\section{Z}\\subsection{V}\n\nSee \\ref{a}.\n")).tex
     for expected in ("\\subsection*{0.1 X}", "\\subsubsection*{0.1.1 Y}", "\\section{Z}", "\\subsection{V}", "See \\hyperref[a]{0.1}."):
@@ -648,6 +679,9 @@ def test_lines_of_algorithm2e_are_reported(tmp_path: Path) -> None:
     result = flatten(prepared)
     assert "{1}, \\hyperref[b]{1}, ??." in result.tex
     assert [i.key for i in result.issues if i.code == "reference_unresolved"] == ["c"]
+    prepared = make_prepared(tmp_path, "\\begin{algorithm}[H]\\nlset{3}\\label{a}X\\;\\caption{Sort}\\label{b}\\end{algorithm}See \\ref{a}, \\ref{b}.\n")
+    prepared.generated = {MAIN_FILE: "\\usepackage{algorithm2e,caption}"}
+    assert "See ??, \\hyperref[b]{1}." in flatten(prepared).tex
 
 
 def test_the_caption_of_a_listing_goes_through_the_passes_for_text(tmp_path: Path) -> None:

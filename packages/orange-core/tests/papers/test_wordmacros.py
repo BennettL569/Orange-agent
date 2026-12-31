@@ -110,12 +110,17 @@ def expanded(text: str) -> tuple[str, list[int | None], list[str]]:
         # \\X begins an environment only when an \\endX ends it
         ("\\newenvironment{big}{\\center\\Large}{\\endcenter}\\begin{big}a\\end{big}{\\center b}", "\\begin{center}\\Large a\\end{center}{\\center b}"),
         ("\\theorem a\\endtheorem{\\theorem b}\\theorem c\\end{theorem}", "\\begin{theorem} a\\end{theorem}{\\theorem b}\\begin{theorem} c\\end{theorem}"),
+        ("\\newenvironment{o}{\\begin{quote}}{\\end{quote}}\\o a\\end{quote}\\o b\\endo", "\\begin{quote} a\\end{quote}\\begin{quote} b\\end{quote}"),
+        ("\\newtheorem{note}{Note}\\newenvironment{o}{\\note}{\\endnote}\\begin{o}a\\end{o}", "\\newtheorem{note}{Note}\\begin{note} a\\end{note}"),
         # conditions that the text itself decides
         ("\\newcommand{\\c}[2][]{\\ifx\\relax#1\\relax n\\else y\\fi#2}\\c{1}\\c[A]{2}", "n1y2"),
         ("\\newcommand{\\c}[1]{\\ifx\\empty#1\\empty n\\else y\\fi}\\c{}\\c{ab}", "ny"),
         ("\\newcommand{\\e}{}\\ifx\\e\\empty y\\else n\\fi\\ifx a b\\else c\\fi", "yc"),
         ("\\newcommand{\\c}[1]{\\ifthenelse{\\equal{#1}{}}{n}{y}\\ifthenelse{\\not\\equal{#1}{a}}{n}{y}}\\c{}\\c{a}\\c{b}", "nnyyyn"),
         ("\\newcommand{\\m}{long}\\ifthenelse{\\equal{\\m}{long}}{y}{n}\\IfStrEq{\\m}{x}{y}{n}\\ifstrequal{\\m}{long}{y}{n}", "ynn"),
+        ("\\newcommand{\\a}{x  y}\\newcommand{\\b}{x y}\\ifx\\a\\b y\\else n\\fi\\ifstrequal{x  y}{x y}{y}{n}\\ifstrequal{\\url{a%b}}{\\url{a%b}}{y}{n}", "yyy"),
+        ("\\DeclareRobustCommand{\\a}{}\\newcommand{\\b}[1][]{}\\newcommand*{\\c}[1]{}\\newcommand{\\d}[1]{}\\ifx\\a\\empty y\\else n\\fi\\ifx\\b\\empty y\\else n\\fi\\ifx\\c\\d y\\else n\\fi", "nnn"),
+        ("\\newcommand{\\a}[1]{#1}\\ifthenelse{\\equal{\\a{x} z}{}}{y}{n}\\ifthenelse{\\equal{\\ref{x}}{}}{y}{n}", "nn"),
         ("\\ifblank{ }{y}{n}\\ifstrempty{ }{y}{n}\\ifblank{\\foo}{y}{n}\\IfBlankTF{a}{y}{n}", "ynnn"),
         # inline code with an argument inside
         ("\\newcommand{\\c}[1]{\\verb|#1|\\ref{a}}\\c{x}", "\\verb|x|\\ref{a}"),
@@ -138,10 +143,20 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
         ("\\newcommand{\\x}{\\label{a}\\x\\x\\x}\\x", "\\texttt{\\textbackslash{}x}", ["\\x"]),
         ("\\ifnum1>0 a\\else b\\fi c", "\\ifnum1>0 a\\else b\\fi c", ["\\ifnum"]),
         ("\\ifx\\foo\\baz a\\else b\\fi", "\\ifx\\foo\\baz a\\else b\\fi", ["\\ifx"]),
-        ("\\ifthenelse{\\equal{\\foo}{a}}{b}{c}\\ifthenelse{\\value{page}>1}{b}{c}", "\\ifthenelse{\\equal{\\foo}{a}}{b}{c}\\ifthenelse{\\value{page}>1}{b}{c}", []),
+        ("\\ifthenelse{\\equal{\\foo}{a}}{b}{c}\\ifthenelse{\\value{page}>1}{b}{c}", "\\ifthenelse\\/b\\else\\/c\\fi\\/\\ifthenelse\\/b\\else\\/c\\fi\\/", ["\\ifthenelse", "\\ifthenelse"]),
+        ("\\newcommand{\\n}[1]{}\\ifthenelse{\\equal{\\n{A}}{}}{b}{c}\\IfStrEq{\\ref{a}}{1}{b}{c}", "\\ifthenelse\\/b\\else\\/c\\fi\\/\\IfStrEq\\/b\\else\\/c\\fi\\/", ["\\ifthenelse", "\\IfStrEq"]),
+        ("\\ifx\\ref\\label a\\else b\\fi\\ifcase 1 a\\or b\\fi", "\\ifx\\ref\\label a\\else b\\fi\\ifcase 1 a\\or b\\fi", ["\\ifx", "\\ifcase"]),
         # what is still open where the environment around it ends: pandoc would refuse the paper
         ("\\begin{quote}\\begin{center}a\\end{quote} b", "\\begin{quote}\\begin{center}a\\end{center}\\end{quote} b", ["\\begin{center}"]),
-        ("\\ifnum1>0 \\begin{x}\\else\\begin{x}[a]\\fi b\\end{x}\\end{document}", "\\ifnum1>0 \\begin{x}\\else\\begin{x}[a]\\fi b\\end{x}\\end{x}\\end{document}", ["\\ifnum", "\\begin{x}"]),
+        ("\\center {a\\endcenter b", "\\begin{center} {a}\\end{center} b", ["{"]),
+        # each branch of a condition begins it, and LaTeX takes one
+        ("\\ifnum1>0 \\begin{x}\\else\\begin{x}[a]\\fi b\\end{x} c", "\\ifnum1>0 \\begin{x}\\else\\end{x}\\begin{x}[a]\\fi b\\end{x} c", ["\\ifnum", "\\begin{x}"]),
+        (
+            "\\ifnum1>0 \\begin{x}\\else\\begin{y}\\fi b\\ifnum1>0 \\end{x}\\else\\end{y}\\fi c",
+            "\\ifnum1>0 \\begin{x}\\else\\end{x}\\begin{y}\\fi b\\ifnum1>0 \\else\\end{y}\\fi c",
+            ["\\ifnum", "\\begin{x}", "\\ifnum", "\\end{x}"],
+        ),
+        ("\\ifnum1>0 \\begin{x}\\fi b\\ifnum1>0 \\end{x}\\fi c", "\\ifnum1>0 \\begin{x}\\fi b\\ifnum1>0 \\end{x}\\fi c", ["\\ifnum"]),
         ("\\newenvironment{o}{\\begin{center}\\begin{small}}{\\end{center}}\\begin{o}a\\end{o}", "\\begin{center}\\begin{small}a\\end{small}\\end{center}", ["\\begin{small}"]),
         ("\\newif\\ifa\\ifnum1>0 \\atrue\\fi\\ifa x\\else y\\fi", "\\ifnum1>0 \\fi\\ifa x\\else y\\fi", ["\\ifnum", "\\ifa"]),
     ],

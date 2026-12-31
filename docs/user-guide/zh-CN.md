@@ -1855,8 +1855,8 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
 - **编号和引用。** 图、表、公式、定理、章节、列表项、子图、算法和代码清单的编号与 LaTeX 一致，包括 `\setcounter`、
   `\renewcommand{\thetable}{S\arabic{table}}`、`\numberwithin`、`subequations`、`\tag` 和附录。在组或环境里写的
   `\renewcommand{\thetable}` 只在其中有效。自己定义的计数器（`\newcounter`）、章（`\chapter`）和 `secnumdepth` 同样有效。无论 `\label` 写在哪里，引用都显示 LaTeX 给它的编号，并链接到
-  目标。如果 `\label` 在 Orange 不认识的环境里（投稿模板的文档类定义的环境、用 `\declaretheorem` 定义的定理、`IEEEeqnarray` 等），引用显示 `??` 并列在报告里；
-  这些环境里的编号在 Word 里不计数，请同时核对其后的编号。对页码或算法行的引用也显示 `??`，对脚注的引用显示 Word 给该脚注的编号；公式里的引用没有链接。只由投稿模板的文档类定义的定理、引理、定义等环境使用 Orange 给出的标题和编号，并在报告里
+  目标。如果 `\label` 在 Orange 不认识的环境里（投稿模板的文档类定义的环境、用 `\declaretheorem` 定义的定理、`IEEEeqnarray` 等），或者紧跟在只由投稿模板的文档类定义的命令后面，引用显示 `??` 并列在报告里；
+  这些环境和命令的编号在 Word 里不计数，请同时核对其后的编号。Orange 无法判断的条件（如 `\ifnum`）在 Word 里两个分支都显示，并列在报告里。对页码或算法行的引用也显示 `??`，对脚注的引用显示 Word 给该脚注的编号；公式里的引用没有链接。只由投稿模板的文档类定义的定理、引理、定义等环境使用 Orange 给出的标题和编号，并在报告里
   提示：请与 PDF 对照。`\cref` 使用 Orange 自己的名称（“图 1”），不使用 `\crefname` 设置的名称；
   改过的“图”“表”题注名称也不会使用，并在报告里提示。
 - **列表。** 常见编号（1.、(a)、i)，包括 `start` 和 `resume`）由 Word 计数。你自己的标签（RQ1、“Step 1:”、一、）
