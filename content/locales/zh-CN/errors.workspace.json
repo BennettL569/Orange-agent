@@ -11,6 +11,7 @@
   "errors.workspace.folder_missing": "在 {path} 找不到“{name}”：文件夹已移走或删除、所在的磁盘没有连接，或者无法读取。如果是你移动了它，请在新文件夹中运行命令，或用 --workspace 给出新路径，Orange 会记住新位置。",
   "errors.workspace.folder_replaced": "“{name}”在 Orange 列表中的位置是 {path}，但这个文件夹里现在是另一个项目“{other_name}”，因此 Orange 没有执行任何操作。如果是你移动了“{name}”，请在它的新文件夹中运行命令，或用 --workspace 给出新路径。要使用“{other_name}”，请给出文件夹：--workspace \"{path}\"。",
   "errors.workspace.id_listed": "{path} 就是 Orange 列表中使用这个工作空间 ID 的文件夹，它会保留该 ID：它的作业、缓存和链接都依赖这个 ID。请给另一个文件夹换新 ID。如果这个文件夹才是副本，请先把它移出列表：orange workspace remove {workspace_id}。",
+  "errors.workspace.new_id_failed": "无法为 {path} 更换新的工作空间 ID（{error}），该文件夹仍保留原来的 ID。请检查权限和磁盘剩余空间，然后重新运行此命令。",
   "errors.workspace.chat_active": "此工作空间中还有一条对话回复正在生成，请等它完成后再试。",
   "errors.workspace.kb_busy": "Orange 仍在停止此工作空间知识库的索引，请稍后再试。",
   "errors.cache.already_there": "缓存已经在那里了。",

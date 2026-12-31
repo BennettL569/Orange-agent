@@ -72,6 +72,7 @@ from orange_core.config import (
     ProjectSection,
     changed_keys,
     config_schema_version,
+    has_config,
     read_toml,
     save_project_config,
     validate_project_config,
@@ -708,19 +709,26 @@ def register_workspace(workspace_id: str, path: Path, name: str | None) -> None:
 def is_listed_at(workspace_id: str, path: str | os.PathLike[str]) -> bool:
     """Whether the registry lists ``workspace_id`` at this very folder."""
     entry = _read_registry(_registry_file()).get(workspace_id)
-    return entry is not None and same_folder(str(entry.get("path")), path)
+    return isinstance(entry, dict) and isinstance(entry.get("path"), str) and same_folder(entry["path"], path)
 
 
 @contextmanager
-def relisting(workspace_id: str, path: Path, name: str | None) -> Iterator[None]:
-    """List the folder ``path`` under the new ``workspace_id`` it gets in the block. The registry is locked
-    meanwhile, so that no other process lists the folder under its old id between a check and the change.
+def relisting() -> Iterator[Callable[[str, Path, str | None], None]]:
+    """Lock the registry while a folder gets another id, so that no other process lists it under its old id
+    between a check and the change; the function yielded enters it under the new one. When only that entry
+    cannot be written, the change stands: the folder is listed when it is opened next.
     Take the event-log lock (:meth:`Workspace.transaction`) first, never inside."""
     with _registry_locked() as reg:
-        yield
-        data = _read_registry(reg, repair=True)
-        data[workspace_id] = _registry_entry(path, name)
-        _write_registry(reg, data)
+
+        def enlist(workspace_id: str, path: Path, name: str | None) -> None:
+            try:
+                data = _read_registry(reg, repair=True)
+                data[workspace_id] = _registry_entry(path, name)
+                _write_registry(reg, data)
+            except OSError as exc:
+                log.warning("cannot add %s (%s) to the workspace list: %s", workspace_id, path, exc)
+
+        yield enlist
 
 
 def _rename_listed(workspace_id: str, path: Path, name: str) -> None:
@@ -864,7 +872,7 @@ def resolve_workspace(id_or_path: str | os.PathLike[str]) -> Path:
         if w.id == text:
             return _registered_root(w)
     candidate = Path(text).expanduser()
-    if (candidate / "orange.toml").is_file():
+    if has_config(candidate):
         return candidate.resolve()
     entry = _match_name_or_prefix(text, registered)
     if entry is None:
@@ -893,12 +901,10 @@ class Workspace:
         *,
         read_only: bool = False,
         strict_reducers: bool = False,
-        home_cache: bool = True,
+        cache_root: Path | None = None,
     ):
         self.root = root
-        cache = (
-            resolve_cache_dir(root, config.project.workspace_id, adopt=not read_only) if home_cache else None
-        )
+        cache = cache_root or resolve_cache_dir(root, config.project.workspace_id, adopt=not read_only)
         self.paths = WorkspacePaths(root, cache_root=cache)
         self.config = config
         self.read_only = read_only
@@ -1145,11 +1151,12 @@ class Workspace:
         try:
             applied = self._projector.catch_up(self.state)
             if self.events.generation != self._log_generation:
-                # The log shrank underneath us (rewritten externally): the projection may contain events
-                # that no longer exist, so replay from scratch instead of trusting it.
+                # The log shrank or was replaced underneath us: replay from scratch and follow orange.toml
+                # (the folder may now be another copy of the same workspace).
                 log.warning("workspace %s: the event log was rewritten; replaying it", self.root)
                 self._log_generation = self.events.generation
                 self.state = self._projector.rebuild()
+                self._follow_config_file()
                 self._check_event_version()
                 return []
         except ReadOnlyWorkspace as exc:
@@ -1438,20 +1445,20 @@ def open_workspace(
     *,
     strict_reducers: bool | None = None,
     register: bool = True,
-    home_cache: bool = True,
+    cache_root: Path | None = None,
 ) -> Workspace:
     """Open an existing workspace: validate ``orange.toml``, import slice modules, replay the log.
 
     A workspace whose ``schema_version`` is newer than this program opens **read-only** (writes raise
     :class:`~orange_core.errors.ReadOnlyWorkspace`, no cache files are written); an older one raises
     :class:`WorkspaceNeedsMigration` (``orange migrate`` backs it up and migrates it, plan §5.19). The cache
-    is used where it lives (``<root>/.orange-cache`` or a relocated ``~/.orange/workspaces/<id>/``). With
-    ``register`` a copy of a listed workspace is refused (:class:`DuplicateWorkspaceId`). ``home_cache=False``
-    keeps to the folder's own ``.orange-cache`` (a copy must not take over the relocated cache of its original).
+    is used where it lives (``<root>/.orange-cache`` or a relocated ``~/.orange/workspaces/<id>/``), or in
+    ``cache_root``: the workspace's own cache is then neither opened nor created. With ``register`` a copy of a
+    listed workspace is refused (:class:`DuplicateWorkspaceId`).
     """
     root = Path(path).expanduser().resolve()
     paths = WorkspacePaths(root)
-    if not paths.orange_toml.is_file():
+    if not has_config(root):
         raise WorkspaceNotFound(
             f"{root} is not an Orange workspace (no orange.toml)", details={"path": str(root)}
         )
@@ -1503,7 +1510,7 @@ def open_workspace(
             )
     else:
         # e.g. empty directories are not kept by git clones; a relocated cache is created where it lives
-        cache = resolve_cache_dir(root, config.project.workspace_id) if home_cache else None
+        cache = cache_root or resolve_cache_dir(root, config.project.workspace_id)
         WorkspacePaths(root, cache_root=cache).ensure_layout()
     load_all_slices()
     ws = Workspace(
@@ -1511,7 +1518,7 @@ def open_workspace(
         config,
         read_only=read_only,
         strict_reducers=_strict_default(strict_reducers),
-        home_cache=home_cache,
+        cache_root=cache_root,
     )
     if reason is not None:
         ws.read_only_reason = reason

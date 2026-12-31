@@ -110,12 +110,36 @@ class WorkspaceHandle:
 
 
 def discover_workspace(start: Path | None = None) -> Path | None:
-    """Walk up from ``start`` (default: cwd) to the nearest directory containing ``orange.toml``."""
-    here = (start or Path.cwd()).resolve()
+    """Walk up from ``start`` (default: cwd) to the nearest directory containing ``orange.toml``.
+
+    A parent folder that cannot be read is passed over; ``start`` itself must be readable (``config.unreadable``).
+    """
+    from orange_core.config import ConfigUnreadable, has_config
+
+    try:
+        here = (start or Path.cwd()).resolve()
+    except OSError as exc:  # the current folder was deleted, or it is not readable
+        raise ConfigUnreadable(start or Path("."), exc) from exc
     for candidate in (here, *here.parents):
-        if (candidate / "orange.toml").is_file():
-            return candidate
+        try:
+            if has_config(candidate):
+                return candidate
+        except ConfigUnreadable:
+            if candidate == here:
+                raise
     return None
+
+
+def workspace_around(path: Path) -> Path | None:
+    """The project that a path given by the user is in; ``None`` when the path does not exist, too."""
+    from orange_core.config import ConfigUnreadable
+
+    path = path.expanduser()
+    try:
+        there = path.exists()
+    except OSError as exc:
+        raise ConfigUnreadable(path, exc) from exc
+    return discover_workspace(path) if there else None
 
 
 def _raw_toml(path: Path) -> dict[str, Any]:
@@ -158,8 +182,7 @@ def _resolve_root(option: str | None) -> Path | None:
         try:
             return resolve_workspace(option)
         except WorkspaceNotFound:  # not on the list (an entry whose folder is gone or replaced is refused)
-            path = Path(option).expanduser()
-            found = discover_workspace(path) if path.exists() else None
+            found = workspace_around(Path(option))
             if found is None:
                 raise CliError(
                     "cli.no_workspace", f"no workspace at {option}", details={"path": option}
@@ -194,13 +217,11 @@ def resolve_locale(cli_lang: str | None, workspace_root: Path | None) -> str:
             loc = _clamp_locale(locale.get("ui_locale"))
             if loc:
                 return loc
-    app_toml = orange_home(create=False) / "config.toml"
-    if app_toml.is_file():
-        locale = _raw_toml(app_toml).get("locale")
-        if isinstance(locale, dict):
-            loc = _clamp_locale(locale.get("ui_locale"))
-            if loc:
-                return loc
+    locale = _raw_toml(orange_home(create=False) / "config.toml").get("locale")
+    if isinstance(locale, dict):
+        loc = _clamp_locale(locale.get("ui_locale"))
+        if loc:
+            return loc
     return "en"
 
 

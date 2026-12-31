@@ -10,6 +10,7 @@
   "errors.workspace.not_found": "在该位置找不到 Orange 工作空间。",
   "errors.config.invalid": "配置文件中有无效的设置。",
   "errors.config.parse_error": "配置文件不是有效的 TOML 格式。",
+  "errors.config.unreadable": "Orange 无法读取 {path}（{error}），请检查权限。",
   "errors.config.not_found": "配置文件不存在。",
   "errors.config.conflict": "orange.toml 在加载后被外部修改过。请重新加载设置后再试。",
   "errors.events.corrupted": "工作空间的事件日志已损坏，请运行“orange doctor”排查。",

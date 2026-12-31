@@ -11,6 +11,7 @@
   "errors.workspace.folder_missing": "“{name}” cannot be found at {path}: the folder was moved or deleted, its drive is not connected, or it cannot be read. If you moved it, run the command in the new folder or give the new path with --workspace; Orange then remembers it.",
   "errors.workspace.folder_replaced": "“{name}” is on Orange's list at {path}, but that folder now holds another project, “{other_name}”, so Orange did nothing. If you moved “{name}”, run the command in its new folder or give the new path with --workspace. To work on “{other_name}”, give the folder: --workspace \"{path}\".",
   "errors.workspace.id_listed": "{path} is the folder on Orange's list for this workspace ID and keeps it: its jobs, cache and links depend on the ID. Give the new ID to the other folder. If this folder is the copy, take it off the list first: orange workspace remove {workspace_id}.",
+  "errors.workspace.new_id_failed": "Could not give {path} a new workspace ID ({error}). The folder keeps its old ID. Check permissions and free disk space, then run the command again.",
   "errors.workspace.chat_active": "A chat answer is still being written in this workspace. Wait until it has finished, then try again.",
   "errors.workspace.kb_busy": "Orange is still stopping the indexing of this workspace's knowledge base. Try again in a moment.",
   "errors.cache.already_there": "The cache is already there.",

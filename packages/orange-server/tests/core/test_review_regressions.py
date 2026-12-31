@@ -605,3 +605,148 @@ def test_connection_test_of_a_local_provider_bypasses_proxies(monkeypatch: pytes
     assert providers.run_probe("http://localhost:1234/v1/models", {})["ok"] is True
     assert providers.run_probe("https://api.example.com/v1/models", {})["ok"] is True
     assert seen == [False, False, True]
+
+
+# --- folder replaced in place by another folder with the same workspace id ---------------------
+
+
+def _copy_folder(source: Path, target: Path) -> Path:
+    """Without ``.git``: Orange may be saving a version there at this moment, and its lock files come and go."""
+    return Path(shutil.copytree(source, target, ignore=shutil.ignore_patterns(".git"))).resolve()
+
+
+def _swap_folders(a: Path, b: Path, tmp_path: Path) -> None:
+    holder = tmp_path / f"swap-{a.name}-{b.name}-{time.monotonic_ns()}"
+    shutil.move(str(a), str(holder))
+    shutil.move(str(b), str(a))
+    shutil.move(str(holder), str(b))
+
+
+def test_swapped_diverged_folders_with_same_id_reopen_cleanly(
+    api: Any, state: Any, tmp_path: Path
+) -> None:
+    from orange_core.events import Actor
+    from orange_core.points import PointService
+
+    folder_a = (tmp_path / "projA").resolve()
+    ws_id = api.post("/api/workspaces", {"path": str(folder_a), "init": True, "name": "Alpha"}).json()["id"]
+
+    # make two diverged copies with the same workspace id
+    folder_b = _copy_folder(folder_a, tmp_path / "projB")
+    folder_long = _copy_folder(folder_a, tmp_path / "projLong")
+
+    # A gets one point via the server
+    created_a = api.post(f"/api/workspaces/{ws_id}/points", {"idea": "Idea ONLY in A"})
+    assert created_a.status_code == 201, created_a.text
+    ow_a = state.workspaces.get(ws_id)
+    # no swap: the open object stays the exact same instance
+    assert state.workspaces.get(ws_id) is ow_a
+    assert state.workspaces.open_or_init(folder_a, init=False) is ow_a
+
+    # B gets one different point locally (same number of events as A)
+    ws_b = open_workspace(folder_b, register=False)
+    try:
+        PointService(ws_b).add_user_point("Idea ONLY in B", actor=Actor.user("cli"))
+    finally:
+        ws_b.close()
+
+    # Long copy gets several points locally (longer log than A/B)
+    ws_long = open_workspace(folder_long, register=False)
+    try:
+        svc = PointService(ws_long)
+        for i in range(1, 5):
+            svc.add_user_point(f"Long idea #{i}", actor=Actor.user("cli"))
+    finally:
+        ws_long.close()
+
+    # the other folder has as many events; A is open in the server
+    _swap_folders(folder_a, folder_b, tmp_path)
+    listed = api.get(f"/api/workspaces/{ws_id}/points")
+    assert listed.status_code == 200, listed.text
+    titles = [p["title"] for p in listed.json()["items"]]
+    assert titles == ["Idea ONLY in B"]
+    ow_b = state.workspaces.get(ws_id)
+    assert ow_b is not ow_a
+
+    # Editing P0001 changes the new folder's card and writes nothing from A into it
+    p1 = api.get(f"/api/workspaces/{ws_id}/points/P0001").json()
+    edited = api.patch(
+        f"/api/workspaces/{ws_id}/points/P0001",
+        {"revision": p1["revision"], "title": "Edited B title"},
+    )
+    assert edited.status_code == 200, edited.text
+    cards = list((folder_a / "points").glob("P0001*/point.md"))
+    assert len(cards) == 1
+    card_text = cards[0].read_text(encoding="utf-8")
+    assert "Edited B title" in card_text and "Idea ONLY in A" not in card_text
+    # No swap now: open object stays the same
+    assert state.workspaces.get(ws_id) is ow_b
+
+    # a longer log is no damaged log either
+    _swap_folders(folder_a, folder_long, tmp_path)
+    listed_long = api.get(f"/api/workspaces/{ws_id}/points")
+    assert listed_long.status_code == 200, listed_long.text
+    assert [p["title"] for p in listed_long.json()["items"]] == [f"Long idea #{i}" for i in range(1, 5)]
+    ow_long = state.workspaces.get(ws_id)
+    assert ow_long is not ow_b
+    assert state.workspaces.open_or_init(folder_a, init=False) is ow_long
+
+
+def test_swapped_folder_concurrent_requests_and_active_chat(
+    api: Any, state: Any, tmp_path: Path
+) -> None:
+    from orange_core.events import Actor
+    from orange_core.points import PointService
+
+    folder_a = (tmp_path / "projA").resolve()
+    ws_id = api.post("/api/workspaces", {"path": str(folder_a), "init": True, "name": "Alpha"}).json()["id"]
+    folder_b = _copy_folder(folder_a, tmp_path / "projB")
+    folder_c = _copy_folder(folder_a, tmp_path / "projC")
+
+    api.post(f"/api/workspaces/{ws_id}/points", {"idea": "Idea A"})
+    for folder, idea in ((folder_b, "Idea B"), (folder_c, "Idea C")):
+        ws = open_workspace(folder, register=False)
+        try:
+            PointService(ws).add_user_point(idea, actor=Actor.user("cli"))
+        finally:
+            ws.close()
+
+    # Active chat blocks closing/reopening; replayed state serves the new folder
+    ow_a = state.workspaces.get(ws_id)
+    end_chat = state.workspaces.begin_chat(ow_a)
+    try:
+        _swap_folders(folder_a, folder_b, tmp_path)
+        assert state.workspaces.get(ws_id) is ow_a
+        listed = api.get(f"/api/workspaces/{ws_id}/points")
+        assert listed.status_code == 200
+        assert [p["title"] for p in listed.json()["items"]] == ["Idea B"]
+    finally:
+        end_chat()
+
+    # Once idle, concurrent requests right after a swap both succeed without error
+    _swap_folders(folder_a, folder_c, tmp_path)
+    barrier = threading.Barrier(2)
+    results: list[Any] = []
+    errors: list[BaseException] = []
+
+    def fetch(use_open: bool) -> None:
+        try:
+            barrier.wait(timeout=5)
+            ow = (
+                state.workspaces.open_or_init(folder_a, init=False)
+                if use_open
+                else state.workspaces.get(ws_id)
+            )
+            results.append(ow)
+        except BaseException as exc:
+            errors.append(exc)
+
+    t1 = threading.Thread(target=fetch, args=(False,))
+    t2 = threading.Thread(target=fetch, args=(True,))
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+    assert errors == [] and len(results) == 2
+    assert results[0] is results[1] and results[0] is not ow_a
+    assert [p.title for p in results[0].points.list()] == ["Idea C"]

@@ -102,13 +102,18 @@ regenerate one with newer code.
 The cache (state.db, chat sessions, search index, HTTP and LLM caches, locks, staging, backups) is
 `<workspace>/.orange-cache/` by default. `orange cache move` moves it to `~/.orange/workspaces/<id>/`.
 That folder holds the cache files plus the marker `orange-cache.json` (`workspace_id`, `workspace_root`,
-`moved_at`).
+`moved_at`, and `taken_from` when it was another folder's before).
 
-`resolve_cache_dir` (used by every `Workspace`, `WorkspacePaths(cache_root=…)`) picks the home cache when
-its marker names this folder, or when the folder it names no longer holds a workspace with this id (the
-drive was mounted under another name). The marker is then updated, except by code that only looks
-(`cache_location`, a read-only `Workspace`). A copy of the workspace with the same
-id in another folder uses its own `.orange-cache/`, so two folders never share a `state.db`.
+`resolve_cache_dir` (used by every `Workspace`, `WorkspacePaths(cache_root=…)`) picks the home cache when its
+marker names this folder, or when the folder it names no longer holds a workspace with this id (the drive was
+mounted under another name). The marker is then updated and keeps the folder before in `taken_from`, except by
+code that only looks (`cache_location`, a read-only `Workspace`). A copy of the workspace with the same id in
+another folder uses its own `.orange-cache/`, so two folders never share a `state.db`. A folder that is not
+there may be deleted, or be the original on a drive that is not connected. Hence:
+
+* the folder in `taken_from` takes the cache back when the folder that took it is not on the list (any more);
+* the folder on the list that has a `.orange-cache/` of its own keeps it: its chats are in there. Without this,
+  a kept copy would change to the chats of the original once that is deleted.
 
 `move_cache` must run with the workspace closed in this process. It holds the event-log lock, copies next
 to the target, renames into place, switches the marker, and deletes the old folder last. A failure
@@ -290,6 +295,20 @@ original is open or not. The relocated cache follows the same rule (`still_holds
 `WorkspaceManager.get(id)` opens the listed folder only as the project asked for, never as the one that is in
 its place.
 
+The id cannot tell two copies apart that changed places under an open workspace (a swap, an older copy restored
+in place). The log can: event ids are unique, so `EventStore` remembers the last line it read and where that was,
+and when another line is there now (`replaced()`), it reads the log again from the start, and `Workspace`
+replays it and follows `orange.toml`. The services of an `OpenWorkspace` (chats, watchers) were built for the
+folder that was there before, so `WorkspaceManager` closes and opens it again (`_drop_replaced`). It does not
+while a job or a chat uses it: then only the log and the settings are followed.
+
+Job numbers (`J0001`) come from the log and so belong to a folder; runs belong to an id in the Orange home
+(`durable.sqlite`, `<id>:<job>:<run>`). Two copies that had the same id in turn can both have a J0002. A start
+therefore takes the next free run number (DBOS would answer with the result of an old run of that name), and
+reconciliation (`reconcile_workspace`, once per opening) and the orphan registry judge a job only by the run that
+this folder's log names, or by one that is not older than the job when it names none. After a start
+`reconcile_jobs` opens the folder on the list, never the path that a run was started with.
+
 The CLI turns the folder it works on into an id in one place, `AppState.ws_id()`: the first use opens the
 folder on the server (`POST /workspaces`), which answers with its id or refuses. It never takes the id out of
 `orange.toml` and asks the server for that: this wrote into the original from within a copy. When the server
@@ -301,13 +320,34 @@ projects, but decides only a job of the project it runs in or was given; outside
 while one project has it (`cli.explore.orphan_ambiguous` otherwise).
 
 `orange workspace new-id` (`orange_core.new_id.give_new_id`, local, without the server: it would refuse the
-copy) is the way out: active jobs become `failed` (`jobs.needs_restart`), `workspace.id_changed` is logged,
-`orange.toml` gets the new id last, the copy goes on the list. The registry stays locked from the check to that
-entry (`relisting`; lock order: event log, then registry), so a server that opens the copy meanwhile either
-lists it first, and the new id is refused, or is refused itself. It is refused for the listed folder
-(`workspace.id_listed`), before anything is created in it. The copy is opened with `home_cache=False`, so it
-cannot take over a relocated cache of an original whose folder is not there. No id is ever changed without this
-command (or `orange import`), and none is made up: an `orange.toml` without one is refused (`config.invalid`).
+copy) is the way out: active jobs become `failed` (`jobs.needs_restart`), `workspace.id_changed` is logged, a
+cache in Orange home goes along, `orange.toml` gets the new id last, the copy goes on the list. The registry stays
+locked from the check to that entry (`relisting`; lock order: event log, then registry, then cache), so a server
+that opens the copy meanwhile either lists it first, and the new id is refused, or is refused itself. It is
+refused for the listed folder (`workspace.id_listed`), before anything is created in it. No id is ever changed
+without this command (or `orange import`), and none is made up: an `orange.toml` without one is refused
+(`config.invalid`).
+
+The folder that gets the new id can be the original, too (its drive was away, or the copy is to be kept), and its
+chats may be in `~/.orange/workspaces/<old id>/`. `cache_under_new_id` decides by the marker:
+
+| the cache of the old id | under the new id |
+|---|---|
+| names this folder, and no other one used it | the cache is renamed; nothing stays under the old id |
+| was used by this folder and another one (`workspace_root` and `taken_from`) | a new cache with a copy of `sessions/`; the other folder keeps the old one (`chats_copied_from`) |
+| names a folder that is not there; this one has no `.orange-cache/` | the same: this may be the project after a move |
+| anything else | nothing: the chats are in this folder's `.orange-cache/` |
+
+The workspace is opened with a temporary `cache_root` meanwhile, so that opening it neither creates a cache nor
+takes one over before the locks are held. When a step before `orange.toml` fails, the cache is put back and
+`workspace.new_id_failed` says that the folder keeps its id. When the process is killed there, the command
+finishes the change that the log already has when it is run again: the same new id, no second event. A copy made
+of such a half-changed folder gets another one.
+
+A folder or an `orange.toml` that cannot be read is `config.unreadable` (`has_config`, `read_toml`);
+`discover_workspace` passes over parent folders that cannot be read. `orange doctor` in a folder that the server
+refuses shows only the general checks, since the server's rows about open projects would describe the original;
+outside a project each of these rows names its project.
 
 ## 7. API
 

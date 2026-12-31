@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from pathlib import Path
 
 import pytest
 from orange_core.cache_location import (
@@ -103,3 +104,98 @@ def test_unreadable_marker_means_not_relocated(closed_ws):
     (home / MARKER_NAME).write_text("{not json", encoding="utf-8")
     assert resolve_cache_dir(root, wid) is None
     assert resolve_cache_dir(root, None) is None
+
+
+def test_adopt_records_taken_from_and_move_cache_clears_it(closed_ws, tmp_path):
+    root, wid = closed_ws
+    move_cache(root, wid, "home")
+    home = home_paths().workspace_cache(wid)
+    marker = json.loads((home / MARKER_NAME).read_text())
+    assert "taken_from" not in marker
+
+    moved = (tmp_path / "moved").resolve()
+    shutil.move(str(root), str(moved))
+    assert resolve_cache_dir(moved, wid) == home
+    adopted = json.loads((home / MARKER_NAME).read_text())
+    assert adopted["workspace_root"] == str(moved)
+    assert adopted["taken_from"] == str(root)
+
+    move_cache(moved, wid, "workspace")
+    move_cache(moved, wid, "home")
+    fresh = json.loads((home / MARKER_NAME).read_text())
+    assert fresh["workspace_root"] == str(moved)
+    assert "taken_from" not in fresh
+
+
+def test_taken_from_reclaims_cache_unless_recorded_is_listed_and_holds_id(closed_ws, tmp_path):
+    from orange_core.workspace import register_workspace, unregister_workspace
+
+    root, wid = closed_ws
+    move_cache(root, wid, "home")
+    copy = Path(shutil.copytree(root, tmp_path / "copy")).resolve()
+    home = home_paths().workspace_cache(wid)
+
+    # original's drive goes away; copy opens, takes the cache over, and gets listed
+    away = tmp_path / "away"
+    shutil.move(str(root), str(away))
+    assert resolve_cache_dir(copy, wid) == home
+    register_workspace(wid, copy, "Cache")
+    marker = json.loads((home / MARKER_NAME).read_text())
+    assert marker["workspace_root"] == str(copy) and marker["taken_from"] == str(root)
+
+    # drive comes back while copy still holds the id and is on the list: original does NOT take it back
+    shutil.move(str(away), str(root))
+    assert resolve_cache_dir(root, wid) is None
+    assert resolve_cache_dir(root, wid, adopt=False) is None
+
+    # once copy is taken off the list, original takes the cache back (recording copy in taken_from)
+    unregister_workspace(wid)
+    assert resolve_cache_dir(root, wid, adopt=False) == home
+    assert json.loads((home / MARKER_NAME).read_text())["workspace_root"] == str(copy)
+    assert resolve_cache_dir(root, wid, adopt=True) == home
+    reclaimed = json.loads((home / MARKER_NAME).read_text())
+    assert reclaimed["workspace_root"] == str(root) and reclaimed["taken_from"] == str(copy)
+
+
+def test_listed_copy_with_own_cache_does_not_adopt_deleted_originals_cache(closed_ws, tmp_path):
+    from orange_core.workspace import unregister_workspace
+
+    root, wid = closed_ws
+    move_cache(root, wid, "home")
+    copy = Path(shutil.copytree(root, tmp_path / "copy")).resolve()
+    unregister_workspace(wid)
+
+    # copy opens while original still exists -> gets its own .orange-cache and is listed
+    ws_copy = open_workspace(copy)
+    try:
+        assert not ws_copy.paths.cache_relocated
+        assert (copy / ".orange-cache").is_dir()
+    finally:
+        ws_copy.close()
+
+    # original is deleted -> copy must keep its own .orange-cache, not adopt original's home cache
+    shutil.rmtree(root)
+    assert resolve_cache_dir(copy, wid) is None
+    assert cache_location(copy, wid).kind == "workspace"
+
+
+@pytest.mark.skipif(
+    __import__("os").name == "nt" or __import__("os").geteuid() == 0, reason="needs file permissions"
+)
+def test_resolve_cache_dir_never_raises_when_registry_unreadable(closed_ws, tmp_path):
+    root, wid = closed_ws
+    move_cache(root, wid, "home")
+    copy = Path(shutil.copytree(root, tmp_path / "copy")).resolve()
+    away = tmp_path / "away"
+    shutil.move(str(root), str(away))
+    home = home_paths().workspace_cache(wid)
+    assert resolve_cache_dir(copy, wid) == home
+    shutil.move(str(away), str(root))
+
+    reg = home_paths().workspaces_json
+    reg.chmod(0)
+    try:
+        # unreadable list counts as "not listed": never raises, original can take cache back
+        assert resolve_cache_dir(root, wid, adopt=False) == home
+    finally:
+        reg.chmod(0o600)

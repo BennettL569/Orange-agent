@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -465,6 +466,85 @@ def test_doctor_names_the_scope_of_repeated_server_checks(server: FakeServer, la
     )
 
 
+@pytest.mark.parametrize("lang", LOCALES)
+def test_doctor_in_copy_omits_open_original(
+    orange_home: Path, ws: Path, monkeypatch: pytest.MonkeyPatch, lang: str
+) -> None:
+    copy = shutil.copytree(ws, ws.parent / "copy")
+    monkeypatch.chdir(copy)
+    with FakeServer(orange_home) as server:
+        server.error(
+            "POST", "/workspaces", "workspace.duplicate_id", 409,
+            workspace_id=server.ws, open_path=str(ws), requested_path=str(copy),
+        )
+        original = {"workspace_id": server.ws, "workspace_name": "Demo project", "path": str(ws)}
+        rows = [
+            {"id": key, "status": "ok", "message": str(ws), "details": original}
+            for key in ("cache", "state_mirror", "orphaned_jobs")
+        ]
+        report = server.json("GET", "/doctor", {"checks": [{"id": "index", "status": "ok"}, *rows]})
+        result = run_cli(["--json", "doctor", "--lang", lang])
+        assert result.exit_code == 1
+        assert "workspace" not in report.calls.last.request.url.params
+        data = json.loads(result.stdout)
+    assert data.keys() == {"ok", "checks"} and data["ok"] is False
+    refusal = next(c for c in data["checks"] if c["id"] == "workspace_server")
+    assert refusal["status"] == "fail" and str(ws) in refusal["message"]
+    assert all(str(ws) not in json.dumps(c) for c in data["checks"] if c != refusal)
+    assert [c["id"] for c in data["checks"] if c["source"] == "server"] == ["index"]
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_doctor_outside_names_open_projects(
+    orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    a = {"workspace_id": "a", "workspace_name": "Lab", "path": "/east/lab"}
+    b = {"workspace_id": "b", "workspace_name": "Lab", "path": "/west/lab"}
+    c = {"workspace_id": "c", "workspace_name": "Thesis", "path": "/docs/thesis"}
+    rows = [
+        {"id": "index", "status": "ok", "message": "east", "details": a},
+        {"id": "index", "status": "ok", "message": "west", "details": b},
+        {"id": "state_mirror", "status": "ok", "message": "mirror", "details": a},
+        {"id": "cache", "status": "ok", "message": "cache", "details": c},
+    ]
+    with FakeServer(orange_home) as server:
+        report = server.json("GET", "/doctor", {"checks": rows})
+        result = run_cli(["doctor", "--lang", lang])
+        assert "workspace" not in report.calls.last.request.url.params
+        data = json.loads(run_cli(["--json", "doctor", "--lang", lang]).stdout)
+    assert result.exit_code == 0, result.output
+    assert t("cli.doctor.scope.project", lang) not in result.output
+    for row in rows:
+        line = next(line for line in result.output.splitlines() if line.rstrip().endswith(row["message"]))
+        assert row["details"]["workspace_name"] in line
+        assert (row["details"]["path"] in line) == (row["details"] != c)
+    assert [r for r in data["checks"] if r["source"] == "server"] == [
+        {**row, "source": "server"} for row in rows
+    ]
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_doctor_only_merges_matching_project_checks(server: FakeServer, lang: str) -> None:
+    here = {"workspace_id": server.ws, "workspace_name": "Demo project"}
+    other = {"workspace_id": "other", "workspace_name": "Thesis"}
+    rows = [
+        {"id": "schema", "status": "ok", "message": "already checked", "details": here},
+        {"id": "schema", "status": "ok", "message": "other schema", "details": other},
+        {"id": "index", "status": "ok", "message": "local index", "details": here},
+        {"id": "index", "status": "ok", "message": "other index", "details": other},
+    ]
+    server.json("GET", "/doctor", {"checks": rows})
+    result = run_cli(["doctor", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert "already checked" not in result.output
+    assert t("cli.doctor.scope.project", lang) in next(
+        line for line in result.output.splitlines() if "local index" in line
+    )
+    for message in ("other schema", "other index"):
+        assert "Thesis" in next(line for line in result.output.splitlines() if message in line)
+
+
 def test_doctor_reports_server_failure(orange_home: Path, ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     class Proc:
         def poll(self) -> int:
@@ -487,9 +567,11 @@ def test_doctor_keeps_reporting_when_the_server_refuses_the_workspace(
     only that one error instead of its report."""
     with FakeServer(orange_home) as server:
         server.error("POST", "/workspaces", "config.invalid", 422, "explore.max_rounds: not an integer")
-        route = server.json(
-            "GET", "/doctor", {"checks": [{"id": "keyring", "status": "ok", "message": "ok"}]}
-        )
+        rows = [
+            {"id": "keyring", "status": "ok", "message": "ok"},
+            {"id": "state_mirror", "status": "error", "details": {"workspace_id": "other"}},
+        ]
+        route = server.json("GET", "/doctor", {"checks": rows})
         result = run_cli(["doctor", "--lang", lang])
         assert result.exit_code == 1
         assert "workspace" not in route.calls.last.request.url.params
@@ -503,6 +585,18 @@ def test_doctor_keeps_reporting_when_the_server_refuses_the_workspace(
     assert [c["id"] for c in failed] == ["workspace_server"]
 
 
+def test_doctor_unreadable_project_is_not_outside_a_project(server: FakeServer, ws: Path) -> None:
+    (ws / "orange.toml").write_text("[broken", encoding="utf-8")
+    rows = [
+        {"id": "index", "status": "ok"},
+        {"id": "cache", "status": "ok", "details": {"workspace_id": "other"}},
+    ]
+    server.json("GET", "/doctor", {"checks": rows})
+    data = json.loads(run_cli(["--json", "doctor"]).stdout)
+    assert data["ok"] is False
+    assert [c["id"] for c in data["checks"] if c["source"] == "server"] == ["index"]
+
+
 def test_doctor_falls_back_to_general_server_checks(orange_home: Path, ws: Path) -> None:
     with FakeServer(orange_home) as server:
         server.json("POST", "/workspaces", {"id": server.ws, "path": str(ws)})
@@ -510,13 +604,18 @@ def test_doctor_falls_back_to_general_server_checks(orange_home: Path, ws: Path)
         def doctor(request: httpx.Request) -> httpx.Response:
             if "workspace" in request.url.params:
                 return httpx.Response(500, json={"error": {"code": "internal", "message": "boom"}})
-            return httpx.Response(200, json={"checks": [{"id": "keyring", "status": "ok"}]})
+            rows = [
+                {"id": "keyring", "status": "ok"},
+                {"id": "state_mirror", "status": "ok", "details": {"workspace_id": server.ws}},
+            ]
+            return httpx.Response(200, json={"checks": rows})
 
         route = server.route("GET", "/doctor").mock(side_effect=doctor)
         data = json.loads(run_cli(["--json", "doctor"]).stdout)
     assert route.call_count == 2
     ids = {c["id"]: c["status"] for c in data["checks"]}
     assert ids["workspace_server"] == "fail" and ids["keyring"] == "ok" and data["ok"] is False
+    assert "state_mirror" not in ids
 
 
 def test_doctor_warns_about_a_newer_event_log(server: FakeServer, ws: Path) -> None:

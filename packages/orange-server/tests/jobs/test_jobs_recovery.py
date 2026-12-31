@@ -62,6 +62,11 @@ async def _runs_are(ws: str, jid: str, expected: list[tuple[str, str]]) -> bool:
     return await runs_of(ws, jid) == expected
 
 
+def copy_folder(source: Path, target: Path) -> Path:
+    """Without ``.git``: Orange may be saving a version there at this moment, and its lock files come and go."""
+    return shutil.copytree(source, target, ignore=shutil.ignore_patterns(".git"))
+
+
 async def wait_until(predicate: Any, limit_s: float = 15.0, what: str = "condition") -> None:
     deadline = time.monotonic() + limit_s
     while time.monotonic() < deadline:
@@ -365,6 +370,228 @@ async def test_first_listing_concurrent_with_resume(jobs_server: Any) -> None:
         assert resumed.status_code == 200, resumed.text
         job = await server.wait_state(ws, jid, "waiting_input", "cancelled", "paused", "failed")
         assert job["state"] == "waiting_input", (i, job)
+
+
+# --- A copy or an older backup can reuse a job number -----------------------------------------------
+
+
+async def _open_folder(server: Any, ws: str, root: Path) -> None:
+    opened = await server.client.post("/api/workspaces", json={"path": str(root), "init": False})
+    assert opened.status_code == 200 and opened.json()["id"] == ws, opened.text
+
+
+async def _switch_folder(server: Any, ws: str, copy: Path) -> None:
+    removed = await server.client.delete(f"/api/workspaces/{ws}")
+    assert removed.status_code == 200, removed.text
+    await _open_folder(server, ws, copy)
+
+
+async def _original_run(server: Any, ws: str, jid: str, kind: str = "scan") -> None:
+    job = await start(server, ws, kind)
+    assert job["id"] == jid
+    await server.wait_state(ws, jid, "completed")
+    await wait_until(lambda: _runs_are(ws, jid, [("1", "SUCCESS")]), what="the original DBOS run")
+
+
+async def _scan_in_copy(server: Any, ws: str, jid: str, copy: Path, original: Path) -> None:
+    def original_log() -> list[bytes]:
+        return [p.read_bytes() for p in sorted((original / ".orange" / "events").glob("*.jsonl"))]
+
+    before = original_log()
+    assert before and not (copy / "direction" / "scan.md").exists()
+    job = await start(server, ws, "scan")
+    assert job["id"] == jid
+    assert job["workflow_id"] == f"{ws}:{jid}:2"
+    done = await server.wait_state(ws, jid, "completed", "failed")
+    assert done["state"] == "completed" and done["resumes"] == 0, done
+    await wait_until(
+        lambda: _runs_are(ws, jid, [("1", "SUCCESS"), ("2", "SUCCESS")]), what="both DBOS runs"
+    )
+    direction = (await server.client.get(f"/api/workspaces/{ws}/direction")).json()
+    assert direction["scanned"] and direction["scope_question_id"]
+    assert (copy / "direction" / "scan.md").read_text(encoding="utf-8").strip()
+    assert original_log() == before
+
+
+@pytest.mark.parametrize("original_kind", ["scan", "analyze"])
+async def test_copy_reuses_job_number_after_removing_original(demo_server: Any, original_kind: str) -> None:
+    server = demo_server
+    ws = await server.new_workspace("a", direction="Machine learning for structural engineering.")
+    original = server.workspace_path / "a"
+    await _original_run(server, ws, "J0001", "analyze")
+    copy = copy_folder(original, server.workspace_path / "b")
+    await _original_run(server, ws, "J0002", original_kind)
+    await _switch_folder(server, ws, copy)
+    await _scan_in_copy(server, ws, "J0002", copy, original)
+    if original_kind == "analyze":
+        assert not (original / "direction" / "scan.md").exists()
+
+
+async def test_older_backup_reuses_job_number_at_same_path_after_restart(server_factory: Any) -> None:
+    async with server_factory.serve(demo=True) as server:
+        ws = await server.new_workspace("a", direction="Machine learning for structural engineering.")
+        root = server.workspace_path / "a"
+        backup = copy_folder(root, server.workspace_path / "backup")
+        await _original_run(server, ws, "J0001")
+    original = root.rename(server.workspace_path / "newer")
+    backup.rename(root)
+    async with server_factory.serve(demo=True) as restarted:
+        await _open_folder(restarted, ws, root)
+        await _scan_in_copy(restarted, ws, "J0001", root, original)
+
+
+async def test_startup_does_not_relist_original_when_copy_is_offline(server_factory: Any) -> None:
+    """A cancelled run names the original folder. Only the copy is still on the list."""
+    from orange_core.workspace import list_registered_workspaces
+
+    set_pipeline_override("explore", scope_pipeline)
+    async with server_factory.serve() as server:
+        ws = await server.new_workspace("a")
+        copy = copy_folder(server.workspace_path / "a", server.workspace_path / "b")
+        jid = (await start(server, ws))["id"]
+        await server.wait_state(ws, jid, "waiting_input")
+        assert (await control(server, ws, jid, "cancel")).status_code == 200
+        await _switch_folder(server, ws, copy)
+    copy.rename(server.workspace_path / "offline")
+    async with server_factory.serve() as restarted:
+        await wait_until(
+            lambda: not any(t.get_name() == "orange-jobs-reconcile" for t in get_host().background),
+            what="startup reconciliation to finish",
+        )
+        entry = next(w for w in list_registered_workspaces() if w.id == ws)
+        assert Path(entry.path) == copy and not entry.exists
+        assert ws not in {ow.id for ow in restarted.state.workspaces.opened()}
+
+
+@pytest.mark.parametrize("abandoned", [False, True])
+async def test_unattached_job_ignores_runs_before_its_creation(demo_server: Any, abandoned: bool) -> None:
+    server = demo_server
+    ws = await server.new_workspace("a")
+    original = server.workspace_path / "a"
+    copy = copy_folder(original, server.workspace_path / "b")
+    await _original_run(server, ws, "J0001", "analyze")
+    await _switch_folder(server, ws, copy)
+    jobs = server.ows(ws).jobs
+    job = jobs.create("analyze", actor=Actor.user())
+    assert job.id == "J0001" and job.workflow_id is None
+    jobs.set_state(job.id, JobState.RUNNING, actor=Actor.system("test"))
+    if abandoned:
+        registry = OrphanRegistry(server.state.settings.home)
+        registry.mark(
+            workspace_id=ws,
+            job_id=job.id,
+            workspace_path=str(original),
+            workflow_id=f"{ws}:{job.id}:1",
+            kind="analyze",
+        )
+        registry.decide(ws, job.id, "abandon")
+    item = (await server.client.get(f"/api/workspaces/{ws}/jobs")).json()["items"][0]
+    assert (item["state"], item["reason"]) == ("failed", "jobs.lost")
+
+
+async def test_copy_reconciles_attached_run_even_when_original_resumed(jobs_server: Any) -> None:
+    server = jobs_server
+    set_pipeline_override("explore", scope_pipeline)
+    ws = await server.new_workspace("a")
+    jid = (await start(server, ws))["id"]
+    await server.wait_state(ws, jid, "waiting_input")
+    copy = copy_folder(server.workspace_path / "a", server.workspace_path / "b")
+    assert (await control(server, ws, jid, "pause")).status_code == 200
+    assert (await control(server, ws, jid, "resume")).status_code == 200
+    await server.wait_state(ws, jid, "waiting_input")
+    await answer(server, ws, (await server.wait_question(ws, jid))["id"])
+    await wait_until(lambda: _runs_are(ws, jid, [("1", "CANCELLED"), ("2", "SUCCESS")]))
+    await _switch_folder(server, ws, copy)
+    item = (await server.client.get(f"/api/workspaces/{ws}/jobs")).json()["items"][0]
+    assert item["workflow_id"] == f"{ws}:{jid}:1" and item["state"] == "cancelled"
+
+
+async def test_a_newer_run_that_was_not_attached_yet_is_left_alone(
+    jobs_server: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Orange was killed between starting the run of a resume and noting it in the log: after the restart
+    DBOS goes on with that run, so the cancelled run that the log names says nothing about the job."""
+    server = jobs_server
+    set_pipeline_override("explore", scope_pipeline)
+    ws = await server.new_workspace("a")
+    jid = (await start(server, ws))["id"]
+    await server.wait_state(ws, jid, "waiting_input")
+    assert (await control(server, ws, jid, "pause")).status_code == 200
+    with monkeypatch.context() as m:
+        m.setattr(type(server.ows(ws).jobs), "attach_workflow", lambda *_: None)
+        assert (await control(server, ws, jid, "resume")).status_code == 200
+    await server.wait_state(ws, jid, "waiting_input")
+    host = get_host()
+    host.reconciled.discard(ws)
+    monkeypatch.setattr(host, "live_workflow_ids_for", lambda *_: [])  # not picked up by DBOS yet
+    item = (await server.client.get(f"/api/workspaces/{ws}/jobs")).json()["items"][0]
+    assert item["workflow_id"] == f"{ws}:{jid}:1" and item["state"] == "waiting_input"
+
+
+async def test_copy_gets_its_own_first_listing_after_close(jobs_server: Any) -> None:
+    server = jobs_server
+    ws = await server.new_workspace("a")
+    jobs = server.ows(ws).jobs
+    job = jobs.create("explore", actor=Actor.user())
+    jobs.set_state(job.id, JobState.RUNNING, actor=Actor.system("test"))
+    copy = copy_folder(server.workspace_path / "a", server.workspace_path / "b")
+    url = f"/api/workspaces/{ws}/jobs"
+    assert (await server.client.get(url)).json()["items"][0]["reason"] == "jobs.lost"
+    await _switch_folder(server, ws, copy)
+    item = (await server.client.get(url)).json()["items"][0]
+    assert (item["state"], item["reason"]) == ("failed", "jobs.lost")
+    set_pipeline_override("explore", scope_pipeline)
+    next_job = await start(server, ws)
+    await server.wait_state(ws, next_job["id"], "waiting_input")
+
+
+async def test_copy_open_does_not_abandon_another_run(jobs_server: Any) -> None:
+    server = jobs_server
+    set_pipeline_override("explore", scope_pipeline)
+    ws = await server.new_workspace("a")
+    root = server.workspace_path / "a"
+    jid = (await start(server, ws))["id"]
+    await server.wait_state(ws, jid, "waiting_input")
+    assert (await control(server, ws, jid, "pause")).status_code == 200
+    copy = copy_folder(root, server.workspace_path / "b")
+    assert (await control(server, ws, jid, "resume")).status_code == 200
+    await server.wait_state(ws, jid, "waiting_input")
+    root.rename(server.workspace_path / "away")
+    removed = await server.client.delete(f"/api/workspaces/{ws}", params={"cancel_jobs": "true"})
+    assert removed.status_code == 200, removed.text
+    registry = OrphanRegistry(server.state.settings.home)
+    assert registry.get(ws, jid).workflow_id == f"{ws}:{jid}:2"
+    await _open_folder(server, ws, copy)
+    await runner._after_open(get_host(), server.ows(ws))
+    item = (await server.client.get(f"/api/workspaces/{ws}/jobs")).json()["items"][0]
+    assert item["workflow_id"] == f"{ws}:{jid}:1" and item["state"] == "paused"
+    refused = await server.client.post(f"/api/jobs/orphaned/{ws}/{jid}/abandon")
+    assert refused.status_code == 404, refused.text
+    assert await server.open_questions(ws, jid)
+    resumed = await control(server, ws, jid, "resume")
+    assert resumed.status_code == 200 and resumed.json()["workflow_id"] == f"{ws}:{jid}:3"
+    await server.wait_state(ws, jid, "waiting_input")
+
+
+async def test_new_job_does_not_wait_for_an_unrelated_orphan(jobs_server: Any) -> None:
+    server = jobs_server
+    set_pipeline_override("explore", scope_pipeline)
+    ws = await server.new_workspace("a")
+    root = server.workspace_path / "a"
+    copy = copy_folder(root, server.workspace_path / "b")
+    jid = (await start(server, ws))["id"]
+    await server.wait_state(ws, jid, "waiting_input")
+    assert (await control(server, ws, jid, "pause")).status_code == 200
+    registry = OrphanRegistry(server.state.settings.home)
+    registry.mark(
+        workspace_id=ws, job_id=jid, workspace_path=str(root), workflow_id=f"{ws}:{jid}:1", kind="explore"
+    )
+    await _switch_folder(server, ws, copy)
+    job = await start(server, ws)
+    assert job["id"] == jid and registry.get(ws, jid) is None
+    await server.wait_state(ws, jid, "waiting_input")
+    await answer(server, ws, (await server.wait_question(ws, jid))["id"])
+    await server.wait_state(ws, jid, "completed")
 
 
 # --- 5. recovery attempts --------------------------------------------------------------------------

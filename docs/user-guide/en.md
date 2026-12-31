@@ -3089,7 +3089,10 @@ them. Then:
   saved before the change stay in the history but can no longer be rolled back to. Orange does not save a
   version first. Both projects still have the same name: use the folder or the ID with `--workspace`, or
   rename one with `orange config set project.name NAME`. The copy keeps its settings, its research data and
-  what was spent so far.
+  what was spent so far. A project that gets a new ID also keeps its chats when its cache was moved to this
+  computer (`orange cache move`, 16.2). If the copy and the original used that cache one after the other
+  (the copy was opened while the original's drive was not connected), both keep the chats that are in it;
+  later chats are separate.
 - **To keep the copy instead of the original**, take the original off the list with
   `orange workspace remove <original>` and open the copy.
 - To move or copy a project to another computer, `orange export` and `orange import --new-id` (16.1) avoid

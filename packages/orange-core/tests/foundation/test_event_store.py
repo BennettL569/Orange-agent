@@ -408,3 +408,111 @@ def test_store_works_in_forked_children(tmp_path):
         p.join(timeout=60)
     assert [p.exitcode for p in procs] == [0, 0, 0]
     assert [e.seq for e in EventStore(root).read_all()] == list(range(1, 32))
+
+
+# --- replaced log detection (same length, longer, shorter, other month) -------------------------
+
+
+def _swap_dirs(a: Path, b: Path, tmp_path: Path) -> None:
+    holder = tmp_path / f"swap-{a.name}-{b.name}"
+    a.rename(holder)
+    b.rename(a)
+    holder.rename(b)
+
+
+def test_replaced_flag_for_empty_unchanged_appended_and_missing(tmp_path: Path) -> None:
+    root = tmp_path / "ev"
+    s = EventStore(root)
+    assert s.replaced() is False  # empty index
+    s.append([ev(n=1)])
+    assert s.replaced() is False
+    # blank lines after the last event are allowed
+    [path] = s.files()
+    with open(path, "ab") as fh:
+        fh.write(b"\n\n")
+    s.refresh()
+    assert s.replaced() is False
+    # another writer appends: still same history
+    EventStore(root).append([ev(n=2)])
+    assert s.replaced() is False
+    s.refresh()
+    assert s.replaced() is False
+    # missing tail file -> replaced, never raises
+    path.unlink()
+    assert s.replaced() is True
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+def test_replaced_log_same_length_longer_shorter_and_other_month(tmp_path: Path, read_only: bool) -> None:
+    import shutil
+
+    base_time = datetime(2026, 11, 10, 12, tzinfo=UTC)
+    a = tmp_path / "a"
+    with frozen_clock(base_time):
+        EventStore(a).append([ev(display_id="P0001", title="shared", idem="shared")])
+        b_same = tmp_path / "b_same"
+        shutil.copytree(a, b_same)
+        b_long = tmp_path / "b_long"
+        shutil.copytree(a, b_long)
+        b_short = tmp_path / "b_short"
+        shutil.copytree(a, b_short)
+        b_other_month = tmp_path / "b_other_month"
+
+        EventStore(a).append([ev(display_id="P0002", title="AAAA", idem="old-only")])
+        EventStore(b_same).append([ev(display_id="P0002", title="BBBB", idem="new-only")])
+        EventStore(b_long).append([ev(display_id="P0002", title="B1"), ev(display_id="P0003", title="B2")])
+    with frozen_clock(datetime(2026, 12, 15, 12, tzinfo=UTC)):
+        EventStore(b_other_month).append([ev(display_id="P0001", title="DecOnly")])
+
+    # same length (identical byte size to guarantee size-only check misses it)
+    assert (a / "2026-11.jsonl").stat().st_size == (b_same / "2026-11.jsonl").stat().st_size
+
+    store = EventStore(a, read_only=read_only)
+    assert [e.data["title"] for e in store.read_all()] == ["shared", "AAAA"]
+    assert store.replaced() is False
+    gen = store.generation
+
+    # 1. same-length swap
+    _swap_dirs(a, b_same, tmp_path)
+    assert store.replaced() is True
+    store.refresh()
+    assert store.generation == gen + 1
+    assert store.replaced() is False
+    assert [e.data["title"] for e in store.read_all()] == ["shared", "BBBB"]
+    if not read_only:
+        assert store.get_by_idem("old-only") is None
+        appended = store.append([ev(display_id="P0003", title="after-same", idem="old-only")])
+        assert appended[0].seq == 3 and appended[0].data["title"] == "after-same"
+    gen = store.generation
+
+    # 2. longer log swap (must not raise EventLogCorrupted)
+    _swap_dirs(a, b_long, tmp_path)
+    assert store.replaced() is True
+    store.refresh()
+    assert store.generation == gen + 1
+    assert [e.data["title"] for e in store.read_all()] == ["shared", "B1", "B2"]
+    if not read_only:
+        appended = store.append([ev(display_id="P0004", title="after-long")])
+        assert appended[0].seq == 4
+    gen = store.generation
+
+    # 3. shorter log swap
+    _swap_dirs(a, b_short, tmp_path)
+    assert store.replaced() is True
+    store.refresh()
+    assert store.generation == gen + 1
+    assert [e.data["title"] for e in store.read_all()] == ["shared"]
+    if not read_only:
+        appended = store.append([ev(display_id="P0002", title="after-short")])
+        assert appended[0].seq == 2
+    gen = store.generation
+
+    # 4. other month file swap
+    _swap_dirs(a, b_other_month, tmp_path)
+    assert store.replaced() is True
+    store.refresh()
+    assert store.generation == gen + 1
+    assert [e.data["title"] for e in store.read_all()] == ["DecOnly"]
+    if not read_only:
+        appended = store.append([ev(display_id="P0002", title="after-month")])
+        assert appended[0].seq == 2

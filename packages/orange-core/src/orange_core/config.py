@@ -55,6 +55,7 @@ __all__ = [
     "ConfigError",
     "ConfigNotFound",
     "ConfigParseError",
+    "ConfigUnreadable",
     "ExecutorsSection",
     "ExploreSection",
     "GitSection",
@@ -83,6 +84,7 @@ __all__ = [
     "check_mirror_url",
     "config_schema_version",
     "dump_toml",
+    "has_config",
     "load_app_config",
     "load_project_config",
     "patch_config",
@@ -114,6 +116,16 @@ class ConfigParseError(ConfigError):
     """A configuration file is not valid TOML."""
 
     code = "config.parse_error"
+
+
+class ConfigUnreadable(ConfigError):
+    """A configuration file, or the folder it is in, cannot be read (``details``: ``path``, ``error``)."""
+
+    code = "config.unreadable"
+
+    def __init__(self, path: Path, exc: OSError) -> None:
+        reason = exc.strerror or str(exc)
+        super().__init__(f"cannot read {path}: {reason}", details={"path": str(path), "error": reason})
 
 
 class ConfigNotFound(NotFoundError):
@@ -840,12 +852,24 @@ class AppConfig(_Section):
 # ============================================================================================
 
 
+def has_config(folder: Path) -> bool:
+    """Whether ``folder`` has an ``orange.toml``; raises :class:`ConfigUnreadable` when nobody can tell."""
+    path = folder / "orange.toml"
+    try:
+        return path.is_file()
+    except OSError as exc:
+        raise ConfigUnreadable(path, exc) from exc
+
+
 def read_toml(path: Path) -> dict[str, Any]:
-    """Parse a TOML file; raises :class:`ConfigNotFound` / :class:`ConfigParseError`."""
+    """Parse a TOML file; raises :class:`ConfigNotFound`, :class:`ConfigUnreadable` or
+    :class:`ConfigParseError`."""
     try:
         raw = path.read_bytes()
     except FileNotFoundError as exc:
         raise ConfigNotFound(f"{path} not found", details={"path": str(path)}) from exc
+    except OSError as exc:
+        raise ConfigUnreadable(path, exc) from exc
     try:
         return tomllib.loads(raw.decode("utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
@@ -1019,9 +1043,11 @@ def _app_config_path(path: Path | None) -> Path:
 def load_app_config(path: Path | None = None) -> AppConfig:
     """Load ``~/.orange/config.toml`` (defaults if the file does not exist)."""
     path = _app_config_path(path)
-    if not path.exists():
+    try:
+        data = read_toml(path)
+    except ConfigNotFound:
         return AppConfig()
-    return _validate(AppConfig, read_toml(path), path)
+    return _validate(AppConfig, data, path)
 
 
 def save_app_config(config: AppConfig, path: Path | None = None) -> Path:

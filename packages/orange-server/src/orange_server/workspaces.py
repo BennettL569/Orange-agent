@@ -631,12 +631,16 @@ class WorkspaceManager:
             ow = self._open.get(ws_id)
         if ow is None or same_folder(ow.root, root) or folder_holds_workspace(ow.root, ow.id):
             return
-        if self.host_active_jobs(ws_id):
-            return
+        self._drop(ow)
+
+    def _drop(self, ow: OpenWorkspace) -> bool:
+        """Close ``ow`` unless a job, a chat or a maintenance uses it; returns whether it was closed."""
+        if self.host_active_jobs(ow.id):
+            return False
         with self._lock:
-            if self._open.get(ws_id) is not ow or ow.active_chats or ws_id in self._maintenance:
-                return
-            del self._open[ws_id]
+            if self._open.get(ow.id) is not ow or ow.active_chats or ow.id in self._maintenance:
+                return False
+            del self._open[ow.id]
         for callback in list(self.on_close):
             try:
                 callback(ow)
@@ -644,6 +648,24 @@ class WorkspaceManager:
                 log.exception("workspace on_close callback %r failed", callback)
         ow.close()
         self._stop_indexing(ow)
+        return True
+
+    @staticmethod
+    def _replaced(ow: OpenWorkspace) -> bool:
+        """Whether another copy of the project is now in the folder ``ow`` was opened from (two copies changed
+        places, an older one was restored): the same id, but not the log that was read."""
+        return folder_holds_workspace(ow.root, ow.id) and ow.workspace.events.replaced()
+
+    def _drop_replaced(self, ow: OpenWorkspace) -> bool:
+        """Close ``ow`` when its folder holds another copy now, so that it is opened again: its services were
+        built for the other content. While a job or chat uses it, it only takes in the log that is there.
+        Call it under the key lock of the folder, so that other requests wait for the new object."""
+        if not self._replaced(ow):
+            return False
+        if self._drop(ow):
+            return True
+        ow.workspace.refresh()
+        return False
 
     def _refuse_other_folder(self, ws_id: str, root: Path) -> None:
         """Raise when the id is open at another folder than ``root``: ``root`` is a copy, or a chat or job
@@ -718,7 +740,7 @@ class WorkspaceManager:
             if ws_id in self._maintenance:
                 raise self._busy(ws_id)
             ow = self._open.get(ws_id)
-        if ow is not None:
+        if ow is not None and not self._replaced(ow):
             return self._require_present(ow)
         entry = next((w for w in list_registered_workspaces() if w.id == ws_id), None)
         if entry is None:
@@ -733,7 +755,7 @@ class WorkspaceManager:
                 if ws_id in self._maintenance:
                     raise self._busy(ws_id)
                 ow = self._open.get(ws_id)
-            if ow is not None:
+            if ow is not None and not self._drop_replaced(ow):
                 return self._require_present(ow)
             # Re-check under the key lock: a concurrent unregister may have removed it meanwhile.
             fresh = next((w for w in list_registered_workspaces() if w.id == ws_id), None)
@@ -798,7 +820,7 @@ class WorkspaceManager:
             ) from None
         with self._key_lock(str(root)):
             ow = self._find_open_by_root(root)
-            if ow is not None and not init:
+            if ow is not None and not init and not self._drop_replaced(ow):
                 return self._require_present(ow)
             if init:
                 if locale is None:

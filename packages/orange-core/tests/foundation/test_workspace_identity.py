@@ -11,10 +11,10 @@ from pathlib import Path
 
 import pytest
 from orange_core.cache_location import cache_location, move_cache
-from orange_core.config import ConfigError, load_project_config
+from orange_core.config import ConfigError, ConfigUnreadable, load_app_config, load_project_config
 from orange_core.events import Actor
 from orange_core.explore.jobs import JobService
-from orange_core.new_id import WorkspaceIdListed, give_new_id
+from orange_core.new_id import WorkspaceIdListed, WorkspaceNewIdFailed, give_new_id
 from orange_core.points import PointService
 from orange_core.workspace import (
     DuplicateWorkspaceId,
@@ -316,22 +316,6 @@ def test_a_copy_opened_while_it_gets_its_new_id_is_listed_once(
     assert listed() == {new: str(copy2)}
 
 
-def test_new_id_leaves_the_relocated_cache_with_an_original_that_is_not_there(pair, tmp_path: Path) -> None:
-    root, copy, wid = pair
-    move_cache(root, wid, "home")
-    away = tmp_path / "drive-unplugged"
-    shutil.move(root, away)
-    result = give_new_id(copy)
-    assert cache_location(copy, result.workspace_id).kind == "workspace"
-    shutil.move(away, root)  # the drive is back
-    assert cache_location(root, wid).kind == "home"
-    ws = open_workspace(root)
-    try:
-        assert ws.id == wid and ws.paths.cache_relocated and len(ws.state.points.points) == 1
-    finally:
-        ws.close()
-
-
 def test_an_interrupted_new_id_can_be_repeated(pair, monkeypatch: pytest.MonkeyPatch) -> None:
     root, copy, wid = pair
 
@@ -340,10 +324,93 @@ def test_an_interrupted_new_id_can_be_repeated(pair, monkeypatch: pytest.MonkeyP
 
     with monkeypatch.context() as m:
         m.setattr("orange_core.new_id.set_project_workspace_id", fail)
-        with pytest.raises(OSError, match="disk full"):
+        with pytest.raises(WorkspaceNewIdFailed, match="disk full"):
             give_new_id(copy)
     assert load_project_config(copy / "orange.toml").project.workspace_id == wid
     assert listed() == {wid: str(root)}
     with pytest.raises(DuplicateWorkspaceId):
         open_workspace(copy)
     assert give_new_id(copy).workspace_id in listed()
+
+
+def test_a_new_id_stands_when_only_the_list_cannot_be_written(
+    pair, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    root, copy, wid = pair
+
+    def fail(*_: object) -> None:
+        raise OSError("read-only home")
+
+    with monkeypatch.context() as m, caplog.at_level(logging.WARNING):
+        m.setattr("orange_core.workspace._write_registry", fail)
+        new = give_new_id(copy).workspace_id
+    assert load_project_config(copy / "orange.toml").project.workspace_id == new != wid
+    assert listed() == {wid: str(root)} and "read-only home" in caplog.text
+    open_workspace(copy).close()  # the next opening lists it
+    assert listed() == {wid: str(root), new: str(copy)}
+
+
+# --- another copy in the place of an open folder ----------------------------------------------------
+
+
+def test_an_open_workspace_follows_the_copy_that_is_put_in_its_place(tmp_path: Path) -> None:
+    folder, _ = make(tmp_path / "a", "Alpha")
+    other = Path(shutil.copytree(folder, tmp_path / "b")).resolve()
+    with_b = open_workspace(other, register=False)
+    PointService(with_b).add_user_point("Idea B", actor=USER)
+    with_b.close()
+    toml = other / "orange.toml"
+    toml.write_text(toml.read_text().replace('"Alpha"', '"Beta"'), encoding="utf-8")
+
+    ws = open_workspace(folder)
+    try:
+        PointService(ws).add_user_point("Idea A", actor=USER)
+        shutil.move(folder, tmp_path / "away")
+        shutil.move(other, folder)
+        ws.refresh()
+        assert ws.name == "Beta"
+        assert [p.title for p in PointService(ws).list()] == ["An idea of Alpha", "Idea B"]
+    finally:
+        ws.close()
+
+
+# --- folders and files that cannot be read or written -----------------------------------------------
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs folder permissions")
+def test_what_cannot_be_read_is_named(tmp_path: Path) -> None:
+    root, _ = make(tmp_path / "proj", "Proj")
+    toml = root / "orange.toml"
+    settings = tmp_path / "config.toml"  # must not pass for a missing one, which means the defaults
+    settings.write_text("", encoding="utf-8")
+    for locked, named, attempts in (
+        (toml, toml, [lambda: open_workspace(root)]),
+        (root, toml, [lambda: open_workspace(root), lambda: resolve_workspace(str(root))]),
+        (settings, settings, [lambda: load_app_config(settings)]),
+    ):
+        mode = locked.stat().st_mode
+        locked.chmod(0)
+        try:
+            for attempt in attempts:
+                with pytest.raises(ConfigUnreadable) as caught:
+                    attempt()
+                assert caught.value.details == {"path": str(named), "error": "Permission denied"}
+        finally:
+            locked.chmod(mode)
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs folder permissions")
+def test_new_id_of_a_copy_that_cannot_be_written(pair) -> None:
+    _, copy, wid = pair
+    modes = {p: p.stat().st_mode for p in [copy, *copy.rglob("*")]}
+    before = tree(copy)
+    for path, mode in modes.items():
+        path.chmod(mode & 0o555)
+    try:
+        with pytest.raises(WorkspaceNewIdFailed) as caught:
+            give_new_id(copy)
+    finally:
+        for path, mode in modes.items():
+            path.chmod(mode)
+    assert caught.value.details == {"path": str(copy), "error": "Permission denied"}
+    assert tree(copy) == before and load_project_config(copy / "orange.toml").project.workspace_id == wid

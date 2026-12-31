@@ -26,10 +26,10 @@ from orange_cli.state import (
     LocalizedCommand,
     LocalizedGroup,
     cli_command,
-    discover_workspace,
     get_state,
     msg,
     read_workspace_handle,
+    workspace_around,
 )
 
 __all__ = ["workspace_app"]
@@ -148,7 +148,7 @@ def workspace_new_id(
     if folder is None:
         handle = state.require_workspace()
     else:
-        root = discover_workspace(folder.expanduser()) if folder.expanduser().is_dir() else None
+        root = workspace_around(folder)
         if root is None:
             raise CliError("cli.no_workspace", f"no workspace at {folder}", details={"path": str(folder)})
         handle = read_workspace_handle(root)
@@ -173,6 +173,16 @@ def workspace_new_id(
             state.text(
                 msg("cli.workspace.new_id.jobs_marked", count=len(result.jobs_marked), ids=ids),
                 style="yellow",
+            )
+        if result.chats_copied_from:
+            state.text(
+                msg(
+                    "cli.workspace.new_id.chats_copied",
+                    name=result.name,
+                    path=result.path,
+                    other=result.chats_copied_from,
+                ),
+                style="dim",
             )
         if any(w.name == result.name and w.id != result.workspace_id for w in list_registered_workspaces()):
             state.text(

@@ -309,9 +309,150 @@ def test_new_id_reports_the_jobs_it_ends_as_json(
         "workspace_id": data["workspace_id"],
         "from_workspace_id": ws.id,
         "jobs_marked": [job.id],
+        "chats_copied_from": None,
     }
     own = open_workspace(copy)
     own.close()
     assert own.id == data["workspace_id"] != ws.id
     nothing = run_cli(["workspace", "new-id", str(tmp_path / "nowhere"), "--yes"])
     assert nothing.exit_code == 1 and t("errors.cli.no_workspace", "en") in nothing.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_new_id_cli_reports_copied_chats_in_both_languages(
+    tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch, lang: str
+) -> None:
+    import sqlite3
+
+    from orange_core.cache_location import move_cache
+    from orange_core.paths import home_paths
+
+    monkeypatch.setenv("ORANGE_LOCALE", lang)
+    orig = make(tmp_path / "orig", "Orig")
+    wid = list_registered_workspaces()[0].id
+    move_cache(orig, wid, "home")
+    home_old = home_paths().workspace_cache(wid)
+    (home_old / "sessions").mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(home_old / "sessions" / "conversations.sqlite")
+    conn.execute("CREATE TABLE messages (body TEXT)")
+    conn.execute("INSERT INTO messages VALUES ('hello')")
+    conn.commit()
+    conn.close()
+
+    copy = Path(shutil.copytree(orig, tmp_path / "copy")).resolve()
+    away = tmp_path / "away"
+    shutil.move(orig, away)
+    open_workspace(copy).close()  # copy takes cache over
+    shutil.move(away, orig)
+
+    result = run_cli(["workspace", "new-id", str(orig), "--yes"])
+    assert result.exit_code == 0, result.output
+    expected_line = t("cli.workspace.new_id.chats_copied", lang, name="Orig", path=str(orig), other=str(copy))
+    assert expected_line in result.output
+
+
+def test_discover_workspace_skips_unreadable_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from orange_cli.state import discover_workspace
+
+    ws_root = make(tmp_path / "outer", "Outer")
+    mid = ws_root / "mid"
+    leaf = mid / "leaf"
+    leaf.mkdir(parents=True)
+    real_is_file = Path.is_file
+
+    def guarded(self: Path) -> bool:
+        if self == mid / "orange.toml":
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", guarded)
+    assert discover_workspace(leaf) == ws_root
+
+
+@pytest.mark.skipif(
+    __import__("os").name == "nt" or __import__("os").geteuid() == 0, reason="needs folder permissions"
+)
+@pytest.mark.parametrize("lang", LOCALES)
+def test_unreadable_and_unwritable_cli_messages_without_tracebacks(
+    tmp_path: Path, start: Any, monkeypatch: pytest.MonkeyPatch, lang: str
+) -> None:
+    import os
+
+    from orange_core.config import load_project_config
+
+    monkeypatch.setenv("ORANGE_LOCALE", lang)
+    monkeypatch.chdir(tmp_path)
+    start()
+    proj = make(tmp_path / "a", "Alpha")
+    wid = list_registered_workspaces()[0].id
+    copy = Path(shutil.copytree(proj, tmp_path / "copy")).resolve()
+
+    # 1. folder chmod 000: -w <path> -> config.unreadable; -w <id> / -w <name> -> folder_missing
+    proj.chmod(0)
+    try:
+        res_path = run_cli(["-w", str(proj), "point", "list"])
+        assert res_path.exit_code == 1 and "Traceback" not in res_path.output
+        assert t(
+            "errors.config.unreadable", lang, path=str(proj / "orange.toml"), error="Permission denied"
+        ) in res_path.output
+
+        missing_msg = t("errors.workspace.folder_missing", lang, name="Alpha", path=str(proj))
+        for ref in (wid, "Alpha"):
+            res = run_cli(["-w", ref, "point", "list"])
+            assert res.exit_code == 1 and "Traceback" not in res.output
+            assert missing_msg in res.output
+    finally:
+        proj.chmod(0o755)
+
+    # 2. orange.toml chmod 000: -w <path>, -w <id>, -w <name>, and inside the folder -> config.unreadable
+    toml = proj / "orange.toml"
+    toml.chmod(0)
+    try:
+        unreadable_msg = t("errors.config.unreadable", lang, path=str(toml), error="Permission denied")
+        for ref in (str(proj), wid, "Alpha"):
+            res = run_cli(["-w", ref, "point", "list"])
+            assert res.exit_code == 1 and "Traceback" not in res.output
+            assert unreadable_msg in res.output, (ref, res.output)
+        monkeypatch.chdir(proj)
+        res_inside = run_cli(["point", "list"])
+        assert res_inside.exit_code == 1 and "Traceback" not in res_inside.output
+        assert unreadable_msg in res_inside.output
+    finally:
+        monkeypatch.chdir(tmp_path)
+        toml.chmod(0o644)
+
+    # 3. inside the folder when folder itself is chmod 000 -> config.unreadable, no traceback
+    monkeypatch.chdir(proj)
+    proj.chmod(0)
+    try:
+        res_cwd = run_cli(["point", "list"])
+        assert res_cwd.exit_code == 1 and "Traceback" not in res_cwd.output
+        assert "Permission denied" in res_cwd.output
+    finally:
+        proj.chmod(0o755)
+        monkeypatch.chdir(tmp_path)
+
+    # 4. chmod -R a-w copy -> orange workspace new-id -> workspace.new_id_failed
+    for dirpath, dirnames, filenames in os.walk(copy, topdown=False):
+        for name in filenames:
+            (Path(dirpath) / name).chmod(0o444)
+        for name in dirnames:
+            (Path(dirpath) / name).chmod(0o555)
+    copy.chmod(0o555)
+    try:
+        res_new_id = run_cli(["workspace", "new-id", str(copy), "--yes"])
+        assert res_new_id.exit_code == 1 and "Traceback" not in res_new_id.output
+        expected_fail = t(
+            "errors.workspace.new_id_failed", lang, path=str(copy), error="Permission denied"
+        )
+        assert expected_fail in res_new_id.output, res_new_id.output
+        assert load_project_config(copy / "orange.toml").project.workspace_id == wid
+    finally:
+        copy.chmod(0o755)
+        for dirpath, dirnames, filenames in os.walk(copy):
+            for name in dirnames:
+                (Path(dirpath) / name).chmod(0o755)
+            for name in filenames:
+                (Path(dirpath) / name).chmod(0o644)
