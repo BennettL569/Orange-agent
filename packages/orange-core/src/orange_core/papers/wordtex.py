@@ -947,10 +947,18 @@ def _cut(text: str, boxes: list[Env], left: Call | Env, right: Call | Env, *, be
     return [at] if all(_can_be_cut(e) for e in boxes if e.holds(at)) else []
 
 
+def _kind(title: Call, env: Env) -> str:
+    return title.args[1].text.strip() if title.name == "captionof" else env.name  # type: ignore[union-attr]
+
+
+def _at(at: int) -> Env:
+    return Env("", at, at, at, at)
+
+
 def _split_floats(text: str, envs: list[Env], captions: list[tuple[Call, Env]]) -> list[Edit]:
     """pandoc keeps one caption and one table of a float: a float with more becomes several, each of the kind of its caption. The ``_FLOAT_BOXES`` go."""
     edits: list[Edit] = []
-    groups = _groups(text)
+    in_order = [(found, [e.start for e in found]) for found in (sorted(boxes, key=lambda e: e.start) for boxes in (envs, _groups(text)))]
     for env in envs:
         if env.name in _FLOAT_BOXES and (found := read_arguments(text, env.body_start, _FLOAT_BOXES[env.name])) is not None:
             edits += [(env.start, found[1], ""), (env.body_end, env.end, "\\par ")]
@@ -958,22 +966,54 @@ def _split_floats(text: str, envs: list[Env], captions: list[tuple[Call, Env]]) 
         own = [call for call, owner in captions if owner is env]
         if not own or env.name not in FLOATS:
             continue
-        inside = [e for e in envs if env.holds(e.start)]
-        boxes = [*inside, *(e for e in groups if env.holds(e.start))]
+        inside, braces = (found[bisect_right(at, env.start) : bisect_left(at, env.body_end)] for found, at in in_order)
+        boxes = [*inside, *braces]
         tabulars = [e for e in inside if e.name in TABLES and not any(o.name in TABLES and o.holds(e.start) for o in inside)]
-        if len(own) < 2 and len(tabulars) < 2:
-            continue
         pictures = (at for at, _ in commands(text, {"includegraphics"}, env.body_start, env.body_end))
         content = sorted([*pictures, *(e.start for e in inside if e.name not in _CAPTIONED_BOXES and e.name not in _FLOAT_BOXES)])
         full = [e for e in boxes if bisect_right(content, e.start) < bisect_left(content, e.body_end)]
+        parts = {e.start for e in inside if e.name.startswith("subfigure")}
+        kinds = {at: "figure" for at in content} | {e.start: "table" if e.name in {*TABLES, "subtable"} else "" for e in inside if e.start not in parts}
+        if len(own) < 2 and len(content) < 2:
+            continue
         above = own[0].start < min(content, default=env.end)  # its titles stand above what they are for
         cuts = [(env.body_start, env.name)]
         for first, second in itertools.pairwise(own):
-            kind = second.args[1].text.strip() if second.name == "captionof" else env.name
+            kind = _kind(second, env)
             alone = [any(e.holds(a.start) and not e.holds(b.start) for e in full) for a, b in ((first, second), (second, first))]
             below = bisect_left(content, cuts[-1][0]) < bisect_left(content, first.start)  # but not this one
             before = above and not below and (alone[1] or not alone[0])  # a box with its title and its picture is whole
-            cuts += [(at, kind) for at in _cut(text, boxes, first, second, before=before)]
+            left, right = first, second
+            if not any(alone) and _kind(first, env) != kind:  # between a title and one of the other kind the pictures or tables tell
+                between = [at for at in content if first.end <= at < second.start]
+                turn = next((n for n, at in enumerate(between) if kinds[at] == kind), len(between))
+                before = turn > 0
+                left, right = _at(between[turn - 1]) if turn else first, _at(between[turn]) if 0 < turn < len(between) else second
+            cuts += [(at, kind) for at in _cut(text, boxes, left, right, before=before)]
+        for (start, kind), end in zip(cuts[:], [*(at for at, _ in cuts[1:]), env.body_end], strict=True):
+            mine, here = [call for call in own if start <= call.start < end], [at for at in content if start <= at < end]
+            if not mine:
+                continue
+            # what stands before or behind the box of a title is not what the title is for; a part has its number
+            box = next((e for e in sorted(full, key=lambda e: -e.start) if e.holds(mine[0].start)), None)
+            if box is None and len(mine) == 1 and (own_kind := _kind(mine[0], env)) != env.name:  # a ``\captionof`` for one of the things in the float
+                order = sorted([*here, mine[0].start])
+                n = order.index(mine[0].start)
+                fits = [at == mine[0].start or kinds[at] in (own_kind, "") for at in order]
+                first = max((i + 1 for i in range(n) if not fits[i]), default=0)
+                last = min((i for i in range(n, len(order)) if not fits[i]), default=len(order))
+                cuts += [(at, own_kind) for at in (_cut(text, boxes, _at(order[first - 1]), _at(order[first]), before=True) if first else [])]
+                cuts += [(at, env.name) for at in (_cut(text, boxes, _at(order[last - 1]), _at(order[last]), before=True) if last < len(order) else [])]
+                continue
+            other = [at for at in here if box is not None and at < box.start]
+            if other and parts.isdisjoint(other):
+                cuts += [(at, kind) for at in _cut(text, boxes, _at(other[-1]), mine[0], before=True)]
+            box = next((e for e in sorted(full, key=lambda e: -e.start) if e.holds(mine[-1].start)), None)
+            below = here and here[0] < mine[-1].start  # without a box: a title below its pictures
+            other = [at for at in here if at >= (box.end if box is not None else mine[-1].end if below else end)]
+            if kind == "figure" and other and (end == env.body_end or parts.isdisjoint(other)):  # pandoc puts the title below all
+                cuts += [(at, kind) for at in _cut(text, boxes, mine[-1], _at(other[0]))]
+        cuts = sorted({*cuts})
         for (start, kind), end in zip(cuts[:], [*(at for at, _ in cuts[1:]), env.body_end], strict=True):
             here, title = [e for e in tabulars if start <= e.start < end], next((call for call in own if start <= call.start < end), None)
             if kind == "table" and len(here) > 1 and title is not None:  # the caption stays with the table in its box, or the one it stands over
@@ -984,8 +1024,12 @@ def _split_floats(text: str, envs: list[Env], captions: list[tuple[Call, Env]]) 
                 cuts += [(at, kind) for at in (_cut(text, boxes, here[n - 1], first) if n else [])]
                 cuts += [(at, kind) for at in (_cut(text, boxes, last, here[n + 1]) if n + 1 < len(here) else [])]
         cuts.sort()
-        for (_, now), (at, kind) in itertools.pairwise(cuts):
-            new = _apart([e for e in boxes if e.holds(at)], f"\\end{{{now}}}\n\\begin{{{kind}}}")
+        ends = [*(at for at, _ in cuts[1:]), env.body_end]
+        # pandoc would repeat the title of the last part below one that has none
+        bare = ["\\caption*{}" * (any(a <= at < b for at in parts) and not any(a <= call.start < b for call in own)) for (a, _), b in zip(cuts, ends, strict=True)]
+        edits.append((env.body_end, env.body_end, bare[-1]))
+        for title, (_, now), (at, kind) in zip(bare, cuts, cuts[1:], strict=False):
+            new = _apart([e for e in boxes if e.holds(at)], f"{title}\\end{{{now}}}\n\\begin{{{kind}}}")
             space = _SPACE_BEFORE.search(text, max(0, at - 200), at)  # beside a picture it would halve it
             edits.append((space.start() if space else at, _SPACE.match(text, at).end(), new))  # type: ignore[union-attr]
         if cuts[-1][1] != env.name:

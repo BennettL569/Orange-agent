@@ -1853,9 +1853,8 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   Word 里**：请把这些地方直接写出来，或对照 PDF 检查。
 - **条件判断。** Orange 能判断开关（`\newif`、`\newboolean`、`\newbool`、`\newtoggle`，包括模板主文件里设置的）、`\unless`、`\ifx` 和对文字的判断
   （`\ifthenelse{\equal{…}{…}}`、`\ifblank`、`\ifdef` 等）。以下几种无法判断：对数字的条件（`\ifnum`、`\ifthenelse{\value{…}>1}`）、投稿模板的
-  文档类自带的开关（`\ifanonymous`），以及写在 Orange 不认识的命令里的开关设置（例如正文里的 `\AtBeginDocument{…}`）。这时 **Word 会把两个分支的文字都显示出来，包括 PDF 里隐藏的那一个**；在两个分支里都定义的宏以后一个定义为准。
+  文档类自带的开关（`\ifanonymous`），以及写在 Orange 不认识的命令（例如正文里的 `\AtBeginDocument{…}`）、公式、`[…]` 或表格列格式里的开关设置。这时 **Word 会把两个分支的文字都显示出来，包括 PDF 里隐藏的那一个**；在两个分支里都定义的宏以后一个定义为准。
   `\ifdefined` 后面是宏包命令时，Orange 按假定判断，只显示一个分支。以上每处都列在报告里，并写明是哪个条件（`condition_undecided`）：**提交匿名版本前，请逐处检查。**
-  写在公式、`[…]` 或表格列格式里的开关设置不会生效，报告里也没有提示。
 - **编号和引用。** 图、表、公式、定理、章节、列表项、子图、算法和代码清单的编号与 LaTeX 一致，包括 `\setcounter`、
   `\renewcommand{\thetable}{S\arabic{table}}`、`\numberwithin`、`subequations`、`\tag` 和附录；模板主文件在第一节之前的这类设置同样有效。在组或环境里写的
   `\renewcommand{\thetable}` 只在其中有效。自己定义的计数器（`\newcounter`）、章（`\chapter`）和 `secnumdepth` 同样有效。无论 `\label` 写在哪里，引用都显示 LaTeX 给它的编号，并链接到

@@ -2270,9 +2270,8 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   optional argument first (`o m`) is **left out with its text**: write such a place out, or check it in the PDF.
 - **Conditions.** Orange follows switches (`\newif`, `\newboolean`, `\newbool`, `\newtoggle`), also those your template's main file
   sets, `\unless`, `\ifx`, and tests of a text (`\ifthenelse{\equal{…}{…}}`, `\ifblank`, `\ifdef`, …). It cannot decide a condition on a number (`\ifnum`,
-  `\ifthenelse{\value{…}>1}`), a switch of your venue's class (`\ifanonymous`), or a switch that you set inside a command it does not know (`\AtBeginDocument{…}` in a section). Then **Word shows both texts, also the one the PDF hides**, and
+  `\ifthenelse{\value{…}>1}`), a switch of your venue's class (`\ifanonymous`), or a switch that you set inside a command it does not know (`\AtBeginDocument{…}` in a section), a formula, a `[…]` or the format of a table column. Then **Word shows both texts, also the one the PDF hides**, and
   a macro defined in both has its last meaning. For `\ifdefined` with a command of a package it assumes an answer and shows one text. Each of these places has a report entry that names the condition (`condition_undecided`): **before you send an anonymous version, look at each of them.**
-  Not followed, and without an entry: a switch set inside a formula, a `[…]` or the format of a table column.
 - **Numbers and references.** Figures, tables, equations, theorems, sections, items, sub-figures,
   algorithms and listings are numbered as in LaTeX, including `\setcounter`, `\renewcommand{\thetable}{S\arabic{table}}`,
   `\numberwithin`, `subequations`, `\tag` and the appendix, also when your template's main file sets them before the first section. A `\renewcommand{\thetable}` inside a group or environment ends with

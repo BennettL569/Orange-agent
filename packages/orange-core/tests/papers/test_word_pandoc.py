@@ -2002,6 +2002,24 @@ SHOWN = {
         "\\end{center}\\end{table}\\begin{table}\\subfloat[C\\label{c}]{\\begin{tabular}{l}z\\end{tabular}}\\caption{Three}\\subfloat[D\\label{d}]{\\begin{tabular}{l}w\\end{tabular}}\\caption{Four}\\end{table}\\ref{o}, \\ref{b}, \\ref{c}, \\ref{d}",
         ["Table 1: One", "(a) A", "x", "Table 2: Two", "(a) B", "y", "z", "(a) C", "Table 3: Three", "w", "(a) D", "Table 4: Four", "1, 2a, 3a, 4a"],
     ),
+    "a title stays with its picture when another one follows": (  # pandoc puts it below all pictures of a figure
+        "\\begin{figure}\\begin{center}\\begin{minipage}{4cm}" + IMG + "\\caption{A}\\label{a}\\end{minipage}\\begin{minipage}{4cm}Text. " + IMG + "\\end{minipage}\\end{center}\\end{figure}\\ref{a}\n\n"
+        "\\begin{figure}\\begin{minipage}{4cm}\\caption{B}\\end{minipage}\\begin{minipage}{4cm}Both. " + IMG + IMG + "\\end{minipage}\\end{figure}",
+        ["Figure 1: A", "Text.", "1", "Both.", "Figure 2: B"],
+    ),
+    "a line in a cell is no row for a column that counts or sets formulas": (
+        "\\newcounter{r}\\newcolumntype{N}{>{\\stepcounter{r}\\ther}l}\\begin{tabular}{N>{\\centering}p{3cm}}&one\\\\two\\tabularnewline &three\\tabularnewline\\end{tabular}\n\n"
+        "\\begin{tabular}{>{$}l<{$}p{3cm}}x&\\centering one\\\\\\ensuremath{y_1} {a\\\\b}\\tabularnewline y_2&three\\tabularnewline\\end{tabular}",
+        ["1 | one/two", "2 | three", "x | one/y1 a/b", "y2 | three"],
+    ),
+    "a title for the picture behind a table": (
+        "\\begin{table}\\begin{tabular}{l}one\\end{tabular} Words. " + IMG + "\\captionof{figure}{A}\\end{table}", ["one", "Words.", "Figure 1: A"],
+    ),
+    "two titles in one box beside another table": (  # the first one went to the table of the other box
+        "\\begin{table}\\begin{minipage}{3cm}\\begin{tabular}{l}one\\end{tabular}\\end{minipage} "
+        "\\begin{minipage}{7cm}\\caption{A}\\begin{tabular}{l}two\\end{tabular} more \\caption*{B}\\end{minipage}\\end{table}",
+        ["one", "Table 1: A", "B", "two", "more"],
+    ),
     "titles in boxes of one float": (
         "\\begin{table}\\begin{center}\\begin{tabular}{l}x\\end{tabular}\\caption{First}\\label{a}\\end{center}\\begin{center}\\begin{tabular}{l}y\\end{tabular}\\caption{Second}\\label{b}\\end{center}\\end{table}\n\n"
         "\\begin{table}\\begin{center}\\caption{Third}\\begin{tabular}{l}x\\end{tabular}\\caption{Fourth}\\begin{tabular}{l}y\\end{tabular}\\end{center}\\end{table}\n\n"

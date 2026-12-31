@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -149,6 +150,30 @@ def test_float_rewrites_captions_and_multicols(tmp_path: Path) -> None:
     assert "\\hyperref[fig:w]{Figure 1}" in result.tex
     assert result.counts["figures"] == 1
     assert result.counts["tables"] == 1
+
+
+@pytest.mark.parametrize(
+    ("body", "order"),
+    [  # "p": a picture, "t": a table, "|": the next float; pandoc puts the title below all pictures of its float
+        ("{P\\caption{A}}\\quad {P}", "pA|p"),
+        ("{\\caption{A}P}\\quad {P}", "Ap|p"),
+        ("\\caption{A}P\\quad {P}", "App"),
+        ("P\\quad P\\caption{A}P", "ppA|p"),
+        ("{P\\caption{A}}P{\\begin{center}P\\caption{B}\\end{center}}", "pA|p|pB"),
+        ("P\\caption{A}P{P\\caption{B}}", "pA|p|pB"),
+        ("P{\\caption{A}P}", "p|Ap"),
+        ("TP\\caption{A}", "tpA"),
+        ("PT\\captionof{table}{A}P", "p|tA|p"),
+        ("\\captionof{table}{A}TP\\captionof{figure}{B}", "At|pB"),
+        ("P\\caption{A}\\captionof{table}{B}T", "pA|Bt"),
+        ("{P\\caption{A}}\\subfloat[c]{P}{P\\caption{B}}", "pA|pcpB"),
+        ("P\\caption{A}\\subfloat[c]{P}", "pA|pc"),
+    ],
+)
+def test_a_title_stays_with_its_pictures(tmp_path: Path, body: str, order: str) -> None:
+    result = flatten(make_prepared(tmp_path, "\\begin{figure}" + body.replace("P", "\\includegraphics{a.png}").replace("T", tabular("x\\\\\n", "l")) + "\\end{figure}\n"))
+    found = re.findall(r"\\(includeg|begin\{tabular)|\\caption\{(?:(?:Figure|Table)~\d: |\([a-z]\) )(\w)|\\end\{(?:figure|table)\}\s*(\\begin\{(?:figure|table)\})", result.tex)
+    assert "".join(title or ("|" if cut else "p" if thing == "includeg" else "t") for thing, title, cut in found) == order
 
 
 def test_caption_of_float_without_content_becomes_a_paragraph(tmp_path: Path) -> None:

@@ -226,7 +226,7 @@ def counting_columns(paper: Paper) -> None:
             continue
         columns, body = _columns(spec.text), text[spec.end : env.body_end]
         edits.append((spec.start, spec.end, "{" + "".join(_Column(c.kind, lines=c.lines).texts if _counts(c.texts) else c.texts for c in columns) + "}"))
-        for row in _rows(body):
+        for row in _rows(_without_line_ends(body, columns)):
             column = 0
             for a, b, _ in row:
                 start, end = spec.end + min(_LEFT_OUT.match(body, a).end(), b), spec.end + b  # type: ignore[union-attr]
@@ -255,9 +255,9 @@ def formula_cells(text: str) -> list[tuple[int, int]]:
         spec = column_argument(text, env.name, env.body_start)
         if spec is None:
             continue
-        opened = [_opens_math(c.before) for c in _columns(spec.text)]
-        body = text[spec.end : env.body_end]
-        for row in _rows(body):
+        columns, body = _columns(spec.text), text[spec.end : env.body_end]
+        opened = [_opens_math(c.before) for c in columns]
+        for row in _rows(_without_line_ends(body, columns)):
             column = 0
             for start, end, _ in row:
                 span = read_arguments(body, start + len("\\multicolumn"), "amm") if body.startswith("\\multicolumn", start) else None
@@ -283,6 +283,17 @@ def line_ends(text: str) -> list[Edit]:
         if spec is not None and (columns := _columns(spec.text)):
             edits += [(start + spec.end, end + spec.end, new) for start, end, new in _line_ends(text[spec.end : env.body_end], columns)]
     return edits
+
+
+def _without_line_ends(body: str, columns: list[_Column]) -> str:
+    """``body`` for :func:`_rows` before :func:`line_ends` ran: a line that ends in its cell ends no row. The places stay."""
+    if not columns or not (any(c.lines for c in columns) or re.search(_ALIGNED, body)):
+        return body
+    pieces, done = [], 0
+    for start, end, _ in sorted(_line_ends(body, columns)):
+        pieces += [body[done:start], " " * (end - start)]
+        done = end
+    return "".join(pieces) + body[done:]
 
 
 def _line_ends(body: str, columns: list[_Column]) -> Iterator[Edit]:

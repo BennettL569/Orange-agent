@@ -35,6 +35,7 @@ from orange_core.papers.wordscan import (
     Store,
     between,
     grows,
+    is_inside,
     read_arguments,
 )
 from orange_core.papers.wordunits import UNIT_COMMANDS, UNIT_NAMES, written_unit
@@ -99,6 +100,12 @@ _NO_SPACE = frozenset(
     "tabularnewline hline hdashline toprule midrule bottomrule addlinespace endhead endfirsthead endfoot endlastfoot par newline item noindent centering raggedright "
     "raggedleft arraybackslash".split()
 )
+# environments of LaTeX without an argument in braces, which a group may follow
+_NO_ARGUMENTS = frozenset(
+    "abstract align center description displaymath document enumerate eqnarray equation figure flalign flushleft flushright gather itemize math multline proof quotation "
+    "quote sloppypar small table titlepage verse".split()
+)
+_BLANK_LINE = re.compile(r"\n[ \t]*\n")
 _TABLES = frozenset({"tabular", "tabular*", "tabularx", "longtable", "longtable*", "array"})
 _CHARACTERS = frozenset({"bgroup", "egroup", "sp", "sb", "tabularnewline"})  # words that mean a character or \\
 _LEAVE = "\U000dffff"  # stands behind the end part of an environment: its group ends there
@@ -231,6 +238,9 @@ def _taken(text: str, i: int, count: int) -> tuple[list[str], int] | None:
     return out, i
 
 
+_EMPTY = Definition("newcommand", "empty", 0, 0)
+
+
 @dataclass
 class _Group:
     kind: str  # "{", "cell" or the name of an environment
@@ -240,6 +250,7 @@ class _Group:
     around: str = ""  # the environment such a command stands in: LaTeX goes on with a list by that name
     saved: dict[tuple[str, str], object] = field(default_factory=dict)  # what stood there before
     argument: bool = False  # of a command that is not known here: whether it runs what is in it nobody can tell
+    format: int = -1  # so many characters are behind the column format of this table or cell, or behind the arguments of this environment
 
 
 @dataclass
@@ -503,7 +514,7 @@ class _Expansion:
         if name is None or name == "tabularnewline":
             if found[0] == "{" and len(self.text) - start == self.format:
                 self.format = -1
-                return self.column_spec(read_arguments(self.text, start, "m")[0][0])  # type: ignore[index,arg-type]
+                return self.table_format(read_arguments(self.text, start, "m")[0][0], self.groups[-1:])  # type: ignore[index,arg-type]
             if found[0] == "{":
                 self.groups.append(_Group("{", self.place(start), argument=self.is_argument(start)))
             elif found[0] == "}":
@@ -550,7 +561,7 @@ class _Expansion:
         if name == "newif" or name in self.words.ends or name in ("else", "or", "fi") or self.switch(name) is not None:
             return self.condition(start, end, name)
         if name in _SWITCHING and (given := _taken(self.text, end, _SWITCHING[name])) is not None:
-            readable = self.set_switch(name, *given[0])
+            readable = self.set_switch(start, name, *given[0])
             return self.drop(start, given[1]) if readable else end
         if name in ("begin", "end"):
             return self.environment(start, end, name)
@@ -729,7 +740,12 @@ class _Expansion:
             spec = read_arguments(self.text, end, "mom" if name in ("tabular*", "tabularx") else "om")
             self.groups.append(_Group("cell"))
             if spec is not None:
-                return self.column_spec(spec[0][-1])  # type: ignore[arg-type]
+                return self.table_format(spec[0][-1], [group])  # type: ignore[arg-type]
+        elif name.removesuffix("*") not in _NO_ARGUMENTS:  # what its arguments set may hold in it
+            after = end
+            while (argument := read_group(self.text, skip_space(self.text, after))) is not None:
+                after = argument[1]
+            group.format = len(self.text) - after if after > end else -1
         return end
 
     def missing(self, kind: str, start: int) -> int | None:
@@ -754,6 +770,13 @@ class _Expansion:
         args = int(count.text) if count is not None and count.text.strip().isdecimal() else 0
         self.set("type", letter.text.strip(), (args, spec.text))  # type: ignore[union-attr]
         return self.drop(start, found[1])
+
+    def table_format(self, spec: Argument, holds_in: list[_Group]) -> int:
+        """Reading goes on in the column format ``spec``; what is set in it holds in the cells of ``holds_in``."""
+        at = self.column_spec(spec)
+        for group in holds_in:
+            group.format = len(self.text) - (read_group(self.text, at) or ("", at))[1]
+        return at
 
     def column_spec(self, spec: Argument) -> int:
         """Put the own column types into the specification ``spec``; reading goes on in it, for its texts have macros too."""
@@ -788,7 +811,7 @@ class _Expansion:
         for _ in range(3):
             pieces, last = [], 0
             for word in _TOKEN.finditer(text):
-                d = self.known.get(("macro", word[1]))
+                d = self.known.get(("macro", word[1]), _EMPTY if compared and word[1] == "empty" else None)
                 if not isinstance(d, Definition) or d.args or d.foreign or (compared and not d.command.endswith("command")):
                     continue
                 if word[1] not in units or d.command == "DeclareSIUnit":
@@ -814,12 +837,28 @@ class _Expansion:
         """What a switch is set to by ``word`` (``anontrue``, ``false``); unknown in a condition nobody can decide."""
         return (word.endswith("true") if word.isalpha() and word.endswith(("true", "false")) and self.decided else None,)
 
-    def set_switch(self, name: str, switch: str, value: str = "") -> bool:
+    def turn(self, key: tuple[str, str], value: tuple[bool | None], start: int) -> None:
+        """A switch gets ``value``. Set in a formula, the ``[..]`` of a command, the format of a table or an argument of an environment, it is open from there on."""
+        level = next((n for n, group in enumerate(self.groups) if len(self.text) - start > group.format >= 0), None)
+        if level is not None:  # until the table or the environment ends
+            before = [group.saved.pop(key) for group in self.groups[level + 1 :] if key in group.saved]
+            self.groups[level].saved.setdefault(key, before[0] if before else self.known.get(key))
+            self.known[key] = (None,)
+            return
+        pieces, size = [self.text[self.at : start]], 0
+        for piece in reversed(self.out):
+            if size > 5000 or _BLANK_LINE.search(pieces[-1]):
+                break
+            pieces.append(piece)
+            size += len(piece)
+        self.set(*key, (None,) if is_inside(_BLANK_LINE.split("".join(pieces[::-1]))[-1]) else value)
+
+    def set_switch(self, start: int, name: str, switch: str, value: str = "") -> bool:
         """Carry out ``\\setbool{switch}{value}`` and its kin; whether it could be read."""
         switch, value = self.plain(switch).strip(), self.plain(value).strip().lower()
         key = ("toggle", switch) if "toggle" in name else ("switch", "if" + switch)
         if not name.startswith(("new", "provide")):
-            self.set(*key, self.said(value or name))
+            self.turn(key, self.said(value or name), start)
         elif name.startswith("new") or key not in self.known:
             self.set(*key, (False,))
         return not value or value in ("true", "false")
@@ -858,7 +897,7 @@ class _Expansion:
                 return end
             return self.skip(start, end, other)
         if name not in self.words.ends:
-            self.set("switch", self.switch(name) or name, self.said(name))
+            self.turn(("switch", self.switch(name) or name), self.said(name), start)
             return self.drop_word(start, end)
         value, end = self.decide(name, end)
         value = value if value is None else value != unless
@@ -954,7 +993,7 @@ class _Expansion:
     def meaning(self, token: str) -> object:
         r"""What ``\ifx`` compares: a character, a command that stands for itself, or a definition. ``None``: nobody knows."""
         name = token[1:] if _WORD.match(token) else ""
-        d = self.known.get(("macro", name), Definition("newcommand", "", 0, 0) if name == "empty" else None)
+        d = self.known.get(("macro", name), _EMPTY if name == "empty" else None)
         if self.known.get(("unsure", name)) or name in _CHARACTERS:
             return None
         if isinstance(d, Definition) and d.command.endswith("command") and d.default is None:

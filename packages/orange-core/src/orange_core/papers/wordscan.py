@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from orange_core.papers.texscan import URL_COMMANDS, VERBATIM_ENVS, read_group, skip_space
 
 __all__ = [
-    "DIMEN", "GLUE", "PRIVATE", "Argument", "Call", "Edit", "Env", "Origin", "Source", "Store", "between", "calls", "commands", "environments", "group_end", "grows", "in_formula",
+    "DIMEN", "GLUE", "PRIVATE", "Argument", "Call", "Edit", "Env", "Origin", "Source", "Store", "between", "calls", "commands", "environments", "group_end", "grows", "in_formula", "is_inside",
     "math_mask", "math_spans", "normalised", "private_items", "read_arguments", "row_end", "separators",
 ]  # fmt: skip
 
@@ -49,6 +49,8 @@ _EMPTY_END = re.compile(r"(?:^|\n)[ \t]*$")
 _EMPTY_START = re.compile(r"[ \t]*\n")
 _MATH_ENVS = frozenset({"equation", "align", "gather", "multline", "flalign", "alignat", "eqnarray", "math", "displaymath"})
 _MATH_MARK = re.compile(r"\$\$?|\\.", re.S)
+_INSIDE_TOKEN = re.compile(r"\\(?P<edge>begin|end)\s*\{\s*(?P<env>[A-Za-z]+)\*?\s*\}|\\.|\$\$?|[{}\[\]]", re.S)
+_OPTIONS_OF = re.compile(r"(?:\\[A-Za-z@]+\*?|[}\]])[ \t]*$")
 _SEPARATOR = re.compile(r"\\(begin|end)(?![A-Za-z])|\\\\|\\tabularnewline(?![A-Za-z])|\\.|[{}&]", re.S)
 _LENGTH = re.compile(rf"\s*{DIMEN}\s*")
 _INLINE_CODE = frozenset({"verb", "lstinline", "mintinline", "Verb"})
@@ -465,6 +467,26 @@ def math_mask(text: str) -> bytearray:
     for _, start, end, _ in math_spans(text):
         out[start:end] = b"\1" * (end - start)
     return out
+
+
+def is_inside(before: str) -> bool:
+    r"""Whether a formula or the ``[..]`` of a command is open at the end of ``before``, a paragraph."""
+    formula, open_ = "", []
+    for found in _INSIDE_TOKEN.finditer(before):
+        token, env = found[0], found["env"]
+        if env or token[0] == "$" or token in ("\\(", "\\)", "\\[", "\\]"):
+            if formula == "":
+                formula = token if env is None else env if env in _MATH_ENVS and found["edge"] == "begin" else ""
+            elif token == {"\\(": "\\)", "\\[": "\\]"}.get(formula, formula) or (env == formula and found["edge"] == "end"):
+                formula = ""
+        elif token == "{" or (token == "[" and _OPTIONS_OF.search(before, max(0, found.start() - 100), found.start())):
+            open_.append(token)
+        elif token == "}" and "{" in open_:
+            while open_.pop() != "{":
+                pass
+        elif token == "]" and open_[-1:] == ["["]:
+            open_.pop()
+    return formula != "" or "[" in open_
 
 
 def in_formula(box: str) -> str:

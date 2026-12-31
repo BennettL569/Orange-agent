@@ -111,6 +111,7 @@ def expanded(text: str, main: str = "") -> tuple[str, list[int | None], list[str
         ("\\newif\\ifa\\ifdefined\\atrue y\\else n\\fi\\ifdefined\\ifa y\\else n\\fi\\newenvironment{e}{}{}\\ifdefined\\e y\\else n\\fi", "yyy"),
         # a condition of the template in a branch that does not print brings its own ends; an arrow is none
         ("\\newif\\ifa\\ifa x\\ifanon y\\else z\\fi x\\else n\\fi", "n"),
+        ("\\ifthenelse{\\equal{\\empty}{}}{y}{n}\\IfStrEq{\\empty x}{x}{y}{n}\\ifstrequal{\\empty}{}{y}{n}", "yyn"),
         ("\\newif\\ifa\\ifa x\\ifanon{y {z}}\\else{z}\\fi x\\else n\\fi", "n"),
         ("\\newif\\ifa\\ifa $p\\iff q$\\else n\\fi $p\\iff q$", "n$p\\iff q$"),
         # which words are conditions: not one that takes arguments, one that is only named, or a macro of that name
@@ -225,6 +226,21 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
     ("text", "result", "tokens"),
     [
         ("\\ifdefined\\foreignname y\\else n\\fi", "n", ["\\ifdefined\\foreignname"]),
+        ("\\newif\\ifa\\atrue\\ifnum1>0 \\newif\\ifa\\fi\\ifa x\\else y\\fi", "\\ifnum1>0 \\fi\\ifa x\\else y\\fi", ["\\ifnum", "\\ifa"]),  # is it false again?
+        ("\\ifnum1>0 \\newif\\ifb\\fi\\ifdefined\\ifb x\\else y\\fi", "\\ifnum1>0 \\fi\\ifdefined\\ifb x\\else y\\fi", ["\\ifnum", "\\ifdefined"]),
+        # set where Orange does not follow how long that holds
+        ("\\newif\\ifa$\\atrue z$\\ifa x\\else y\\fi", "$z$\\ifa x\\else y\\fi", ["\\ifa"]),
+        ("\\newif\\ifa{\\[z \\setboolean{a}{true}\\]}\\ifa x\\else y\\fi", "{\\[z \\]}y", []),
+        ("\\newif\\ifa$z$ \\atrue\\ifa x\\else y\\fi", "$z$ x", []),
+        ("\\newif\\ifa\\begin{itemize}[before=\\atrue]\\item \\ifa x\\else y\\fi\\end{itemize}\\ifa x\\else y\\fi",
+         "\\begin{itemize}[before=]\\item \\ifa x\\else y\\fi\\end{itemize}y", ["\\ifa"]),
+        ("\\newif\\ifa\\newcommand{\\on}{\\atrue}\\begin{tabular}{l>{\\on}l}b&\\ifa x\\else y\\fi\\\\\\ifa x\\else y\\fi\\end{tabular}\\ifa x\\else y\\fi",
+         "\\begin{tabular}{l>{}l}b&\\ifa x\\else y\\fi\\\\\\ifa x\\else y\\fi\\end{tabular}y", ["\\ifa", "\\ifa"]),
+        ("\\newif\\ifa\\begin{tabular}{ll}\\multicolumn{1}{>{\\atrue}l}{\\ifa x\\else y\\fi}&\\ifa x\\else y\\fi\\end{tabular}",
+         "\\begin{tabular}{ll}\\multicolumn{1}{>{}l}{\\ifa x\\else y\\fi}&y\\end{tabular}", ["\\ifa"]),
+        ("\\newif\\ifa\\begin{list}{}{\\atrue}\\item \\ifa x\\else y\\fi\\end{list}\\begin{center}{\\atrue\\ifa x\\fi}\\ifa x\\else y\\fi\\end{center}",
+         "\\begin{list}{}{}\\item \\ifa x\\else y\\fi\\end{list}\\begin{center}{x}y\\end{center}", ["\\ifa"]),
+        ("\\iftrue x\\ifdef\\ifdraft{a}{b}y\\else z\\fi.", "xby.", ["\\ifdef\\ifdraft"]),  # the name after it opens nothing
         ("\\ifdefined\\includegraphics y\\else n\\fi", "y", ["\\ifdefined\\includegraphics"]),  # Orange knows it, but does the template?
         ("\\ifdefined\\foo y\\else n\\fi\\renewcommand{\\foo}{}", "n", ["\\ifdefined\\foo"]),  # there was one before
         ("\\ifdefined\\foo y\\else\\newcommand{\\foo}{n}\\foo\\fi", "n", ["\\ifdefined\\foo"]),  # perhaps there was one
