@@ -3,8 +3,9 @@ r"""The numbers of a paper: one walk over its text that counts as LaTeX does.
 LaTeX keeps the counters, how each is printed (``\thetable``), and what was counted last: ``\label`` takes that one, and
 the end of a group or an environment brings back the one before. :func:`numbers` does the same, once, before any other
 pass takes the text apart. It decides both which number a thing has and which thing a label belongs to; no other
-pass counts or looks for labels. An environment it does not know may count something: a label in there has no number, which
-is reported, and not that of what was counted before. It leaves behind
+pass counts or looks for labels. What it does not know may count something: a label in an environment or behind a command
+that is neither counted nor in the lists of those that count nothing has no number, which is reported, and not that of what
+was counted before. It leaves behind
 
 * ``paper.labels``: each label with the thing (:class:`Counted`) it stands for;
 * one private character for each thing (``paper.mark``): first in the title of a heading or a caption, behind
@@ -19,7 +20,7 @@ from __future__ import annotations
 import heapq
 import itertools
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import TYPE_CHECKING, NamedTuple
@@ -27,7 +28,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from orange_core.i18n import t
 from orange_core.papers.build import MAIN_FILE
 from orange_core.papers.texscan import read_group, skip_space
-from orange_core.papers.wordmacros import definition_at
+from orange_core.papers.wordmacros import CHOICES, CONDITIONS, definition_at
 from orange_core.papers.wordscan import (
     PRIVATE,
     Argument,
@@ -74,6 +75,29 @@ _PLAIN = frozenset(
     "tabulary tabu tblr NiceTabular NiceTabularX ruledtabular subcaptiongroup tcolorbox mdframed framed shaded CJK "
     "titlepage frontmatter keyword keywords IEEEkeywords highlights acknowledgments acknowledgements acks".split()
 )
+# commands that count nothing, besides those of the passes: text and signs, references, the page, settings, floats
+_SILENT = _PLAIN | frozenset(
+    "textbf textit textrm textsf texttt textsc textup textsl textmd textsuperscript textsubscript underline uline uwave sout hl ul st emph normalem fontsize "
+    "fontfamily fontseries fontshape linespread textcolor ldots dots textbullet textasciitilde textasciicircum textbackslash textquotesingle textquotedbl "
+    "textquoteleft textquoteright textquotedblleft textquotedblright textless textgreater textdagger textdollar textsection textparagraph textregistered "
+    "textcopyright textvisiblespace textcircled pounds AA aa AE ae OE oe O o L l ss i j b c d k r t u v H slash TeX LaTeX LaTeXe today ensuremath enquote "
+    "foreignlanguage selectlanguage CJKfamily songti heiti kaishu fangsong zihao char symbol number the value thepage eg ie etal etc cf wrt vs aka Eg Ie Cf "
+    "num SI si qty unit ang numrange SIrange qtyrange numlist SIlist qtylist tablenum sisetup ce tikz faIcon lettrine verb lstinline "
+    "cite citet citep citealt citealp citeauthor citeyear citeyearpar citetext citenum onlinecite Citet Citep Citeauthor textcite parencite autocite nocite "
+    "hyperref hyperlink hypertarget href url nolinkurl path doi orcidlink autopageref ac acs acl acf acp acsp aclp acfp Ac gls glspl Gls Glspl "
+    "space newline hfil hss vfil vss vbox vtop null break penalty goodbreak filbreak hrule vrule nointerlineskip centerline and thanks newlength newsavebox "
+    "sbox savebox usebox settowidth settoheight settodepth advance dimexpr numexpr textwidth linewidth columnwidth textheight paperwidth paperheight hsize "
+    "vsize wd ht dp dimen fill extracolsep baselineskip lineskip baselinestretch arraystretch arraycolsep arrayrulewidth extrarowheight aboverulesep "
+    "belowrulesep cmidrulekern heavyrulewidth lightrulewidth fboxsep fboxrule intextsep textfloatsep floatsep dblfloatsep dbltextfloatsep columnsep "
+    "abovecaptionskip belowcaptionskip abovedisplayskip belowdisplayskip abovedisplayshortskip belowdisplayshortskip leftskip rightskip hangindent hangafter "
+    "leftmargin rightmargin leftmargini listparindent LTcapwidth LTpre LTpost tolerance emergencystretch hyphenpenalty widowpenalty clubpenalty "
+    "interlinepenalty hyphenation onecolumn twocolumn balance flushbottom raggedbottom pagestyle thispagestyle enlargethispage needspace Needspace "
+    "FloatBarrier suppressfloats allowdisplaybreaks linenumbers nolinenumbers marginpar marginnote arraybackslash botrule colrule "
+    "tikzset usetikzlibrary pgfplotsset lstset setlist theoremstyle crefname Crefname creflabelformat crefformat typeout IEEEPARstart IEEEtriggeratref "
+    "IEEEtriggercmd IEEEpubidadjcol IEEEpeerreviewmaketitle IEEEdisplaynontitleabstractindextext "
+    "includesvg includestandalone epsfig Description legend source tnote tablecomments tablenotetext tablefoot tabnote "
+    "text bibliography bibliographystyle printbibliography newblock tableofcontents listoffigures listoftables".split()
+)
 STYLE = r"\\(arabic|roman|Roman|alph|Alph|fnsymbol|chinese)"
 _ENUMS = ("enumi", "enumii", "enumiii", "enumiv")
 # how LaTeX prints a counter, and how \ref prints it when that is not the same; any other one is \arabic
@@ -111,10 +135,11 @@ _NEEDS = {  # what shows that the paper has it: what the text could not do witho
     "caption": re.compile(
         r"\\(?:captionof|captionsetup|ContinuedFloat|subfloat|subcaption|subcaptionbox|phantomcaption|phantomsubcaption)(?![A-Za-z])|\\caption\*|\\begin\{sub(?:figure|table)"
     ),
+    "subfigure": re.compile(r"\\sub(?:figure|table)(?![A-Za-z])"),  # the old package: its commands
     "enumitem": re.compile(r"\\begin\{enumerate\*?\}\s*\[[^\]]*=|\\setlist(?![A-Za-z])"),
     "numbered lines": re.compile(r"linesnumbered|\\(?:LinesNumbered|nl|lnl)(?![A-Za-z])"),  # of algorithm2e
     "chapters": re.compile(r"\\chapter(?![A-Za-z])|\\documentclass\s*(?:\[[^\]]*\]\s*)?\{(?:(?:ext)?(?:report|book)|scr(?:reprt|book)|memoir|ctex(?:rep|book))\}"),
-    "chinese chapters": re.compile(r"\\documentclass(?!.*(?:scheme\s*=\s*plain|number\s*=\s*\\arabic))\s*(?:\[[^\]]*\]\s*)?\{ctex(?:book|rep)\}", re.S),
+    "chinese chapters": re.compile(r"\\documentclass(?!.*scheme\s*=\s*plain)\s*(?:\[[^\]]*\]\s*)?\{ctex(?:book|rep)\}", re.S),
 }
 _LINE_COMMANDS = {"intertext": "m", "shortintertext": "m"}
 _DEEPEST, _LONGEST = 100, 1000  # forms within forms, and what they print: nobody writes more, and it has to end
@@ -155,7 +180,8 @@ class _Scope(NamedTuple):
     depth: int = 0  # of the enumerations
     series: tuple[str, ...] = ()  # what goes on from this list
     lists: dict[str, tuple[int, dict[str, str]]] = {}  # noqa: RUF012 - a level of enumerations -> last number and forms, for resume
-    display: bool = False  # in a formula of its own line
+    math: bool = False  # in a formula
+    display: bool = False  # in one of its own line
     main_matter: bool = True  # where a chapter has a number
 
 
@@ -225,14 +251,14 @@ def formula_rows(body: str, kind: str) -> list[tuple[int, int, int, bool, Call |
     return out
 
 
-def numbers(paper: Paper) -> None:
-    """Count, and give each label the thing it stands for."""
-    _Walk(paper).run()
+def numbers(paper: Paper, handled: Collection[str] = ()) -> None:
+    """Count, and give each label the thing it stands for. ``handled``: the commands of the other passes, which count nothing."""
+    _Walk(paper, _SILENT.union(handled)).run()
 
 
 class _Walk:
-    def __init__(self, paper: Paper) -> None:
-        self.paper, self.text = paper, paper.text
+    def __init__(self, paper: Paper, silent: Collection[str]) -> None:
+        self.paper, self.text, self.silent = paper, paper.text, silent
         self.edits: list[Edit] = []
         self.values = dict.fromkeys(_COUNTERS, 0) | {"secnumdepth": 3}
         self.formats = dict(_FORMS)
@@ -260,6 +286,8 @@ class _Walk:
         self.anchors: dict[str, str] = {}  # link target -> label
         self.skip = 0  # where an argument ends that LaTeX does not carry out here
         self.passed: set[int] = set()  # braces that are no group
+        self.branches: list[tuple[dict[str, int], _Scope]] = []  # of each open condition: what the second branch starts from, then what the first ended with
+        self.around: dict[str, list[str]] = {}  # what ctex prints before and behind the number of a heading
         self.chapters = "chapters" in self.packages
         if self.chapters:
             self.values |= {"chapter": 0, "secnumdepth": 2}
@@ -267,10 +295,14 @@ class _Walk:
             self.formats |= {"the" + counter: "\\refinchapter\\arabic{" + counter + "}" for counter in _IN_CHAPTERS if counter != "footnote"}
             self.formats |= {"thesection": "\\thechapter.\\arabic{section}", "refinchapter": ""}
             if "chinese chapters" in self.packages:
-                self.formats["refchapter"] = "\\chinese{chapter}"
+                self.formats["refchapter"], self.around["refchapter"] = "\\chinese{chapter}", ["第", "章"]
         if (within := _ALGORITHMS_WITHIN.search(texts[1])) is not None:
             self.children.setdefault(within[1], []).append("algorithm")
             self.formats["thealgorithm"] = f"\\the{within[1]}.\\arabic{{algorithm}}"
+        if "subfigure" in self.packages:
+            self.formats |= {"thesubfigure": "(\\alph{subfigure})", "thesubtable": "(\\alph{subtable})"}
+        for call in calls(texts[1], {"ctexset": "m"}):
+            self.ctex(call.start, call.end, call.name, *call.args)
 
     def run(self) -> None:
         for found in _TOKEN.finditer(self.text):
@@ -293,6 +325,10 @@ class _Walk:
                             self.everywhere(name, body[0])
                         else:
                             self.scope = self.scope._replace(formats={**self.scope.formats, name: body[0]})
+                elif at >= self.skip and name not in self.silent and not self.scope.math and self.scope.float != "algorithm":  # it may count something
+                    self.scope = self.scope._replace(thing=None, named=None)
+                    if name[:2] == "if" and name != "iff":  # a switch of the class
+                        self.branch()
             elif at < self.skip or at in self.passed:
                 continue
             elif token == "{":
@@ -358,6 +394,28 @@ class _Walk:
 
     def mark(self, at: int, thing: Counted) -> None:
         self.edits.append((at, at, self.paper.mark(thing)))
+
+    # ---- conditions nobody could decide: both branches stay in the text, LaTeX takes one of them
+
+    def branch(self, *_: object) -> None:
+        self.branches.append((dict(self.values), self.scope))
+
+    def other_branch(self, *_: object) -> None:
+        if self.branches:
+            (values, scope), self.branches[-1] = self.branches[-1], (self.values, self.scope)
+            self.values, self.scope = values, scope
+
+    def branches_end(self, *_: object) -> None:
+        """What was counted last is known behind both only when both count the same."""
+        if self.branches and self.branches.pop()[0] != self.values:
+            self.scope = self.scope._replace(thing=None, named=None)
+
+    def choice(self, _at: int, end: int, _: str, *arguments: Argument) -> None:
+        r"""``\ifthenelse{..}{..}{..}``: the branches are arguments, and their braces no groups."""
+        self.passed |= {at for branch in arguments[-2:] for at in (branch.start, branch.end - 1)}
+        self.branch()
+        self.after(arguments[-1].start, self.other_branch)
+        self.after(end, self.branches_end)
 
     # ---- counters and what they print
 
@@ -532,13 +590,24 @@ class _Walk:
 
     def start_appendix(self, at: int, end: int, _: str) -> None:
         self.appendix = True
-        self.values |= dict.fromkeys(("chapter", "section") if self.chapters else ("section", "subsection"), 0)
-        if self.chapters:
-            self.formats["refinchapter"] = ""
-            if "chinese chapters" in self.packages:
-                self.formats.pop("refchapter", None)
-        self.everywhere("thechapter" if self.chapters else "thesection", "\\Alph{chapter}" if self.chapters else "\\Alph{section}")
+        highest, below = ("chapter", "section") if self.chapters else ("section", "subsection")
+        self.values |= {highest: 0, below: 0}
+        self.formats["refinchapter"] = ""
+        for style in (self.formats, self.around):
+            style.pop("ref" + highest, None)
+        self.everywhere("the" + highest, "\\Alph{" + highest + "}")
         self.gone(at, end)
+
+    def ctex(self, _at: int, _end: int, _: str, settings: Argument) -> None:
+        r"""``\ctexset{section={number=\chinese{section},name={第,节}}}``, also as ``section/number=``: how the headings of ctex are numbered."""
+        for key, value in read_options(settings.text).items():
+            level, _, option = key.partition("/")
+            for name, words in ({option: value} if option else read_options(value)).items():
+                if level in SECTIONS and name == "number":
+                    self.everywhere("ref" + level, words)
+                    self.around.setdefault("ref" + level, ["", ""])
+                elif level in SECTIONS and name == "name":
+                    self.around["ref" + level] = [*words.split(","), ""][:2]
 
     def not_here(self, argument: Argument | None) -> None:
         """LaTeX prints it elsewhere: what the short title of a heading or the columns of a table count does not count here."""
@@ -553,8 +622,8 @@ class _Walk:
         heading = Counted("" if name == "part" else self.section(name))
         if star is None and SECTIONS.get(name, 0) <= self.values["secnumdepth"] and (self.scope.main_matter or name != "chapter"):
             heading = self.count(heading.kind, name)
-            if name == "chapter" and heading.kind == name and "chinese chapters" in self.packages:
-                heading.shown = f"第{heading.number}章"
+            if "ref" + name in self.around:
+                heading.shown = heading.number.join(self.around["ref" + name])
             self.scope = self.scope._replace(thing=heading)
         if name != "part":  # it stays as it is: only its labels need its number
             self.scope = self.scope._replace(named=heading)
@@ -605,8 +674,8 @@ class _Walk:
         if name in self.theorems or name in _THEOREMS:
             self.theorem(at, name, end)
         elif name in FLOATS or name in ALGORITHMS:
-            self.behind = read_arguments(self.text, end, "o")[1]  # type: ignore[index]
-            self.float(FLOATS.get(name, "algorithm"))
+            place, self.behind = read_arguments(self.text, end, "o")  # type: ignore[misc]
+            self.float(FLOATS.get(name, "algorithm"), here=place[0] is not None and "H" in place[0].text)
         elif name in SUBFLOATS:
             self.part()
         elif name in LONGTABLES:  # it takes a number where it starts, with a caption or without
@@ -669,13 +738,15 @@ class _Walk:
 
     # ---- floats and captions
 
-    def float(self, kind: str) -> None:
+    def float(self, kind: str, *, here: bool = False) -> None:
         """The package caption lets a label before the caption have no number: LaTeX prints ``??``. Without the package it
-        has that of the section, like any label before a number; only algorithm2e counts where the algorithm starts."""
+        has that of the section, like any label before a number; only algorithm2e counts where the algorithm starts, and one
+        that stays ``here`` (``[H]``) is no float for the package caption."""
         self.captions = set()
         kind = kind if kind in ("figure", "table", "algorithm") else ""
-        early = self.count(kind, "algocfline") if kind == "algorithm" and "algorithm2e" in self.packages else self.scope.thing
-        self.scope = self.scope._replace(float=kind, part=False, thing=None if "caption" in self.packages else early)
+        own = kind == "algorithm" and "algorithm2e" in self.packages
+        early = self.count(kind, "algocfline") if own else self.scope.thing
+        self.scope = self.scope._replace(float=kind, part=False, thing=None if "caption" in self.packages and not (own and here) else early)
 
     def part(self) -> None:
         if self.scope.float and not self.scope.part:
@@ -835,6 +906,7 @@ class _Walk:
     def formula(self, start: int, body: int, stop: int, _end: int) -> None:
         """``$..$`` and its kin: a group, which can be a line of its own."""
         self.groups.append(("$", self.scope))
+        self.scope = self.scope._replace(math=True)
         if (mark := self.text[start:body]) in ("$$", "\\["):
             self.display("$$" if mark == "$$" else "displaymath", True, body, stop)
         self.after(stop, partial(self.leave, "$"))
@@ -846,7 +918,7 @@ class _Walk:
         if kind == "equation" and not starred and next(commands(body, {"tag"}), None) is None:  # LaTeX counts it here
             self.scope = self.scope._replace(thing=self.count("equation", "equation"))
         nested = self.scope.display
-        self.scope = self.scope._replace(display=True)
+        self.scope = self.scope._replace(math=True, display=True)
         if kind not in _WITHOUT_ROWS:
             self.groups.append(("cell", self.scope))
         for a, b, _, always, _ in formula_rows(body, kind):
@@ -896,9 +968,10 @@ _COMMANDS: dict[str, tuple[str, Callable[..., None]]] = {  # the arguments of ea
     **{name: (shape, _Walk.part_command) for name, shape in SUBFLOAT_COMMANDS.items()},
     **{name: (shape, _Walk.stack) for name, shape in STACKED.items()},
     "footnote": ("om", _Walk.footnote), "tablefootnote": ("om", _Walk.footnote), "footnotetext": ("om", _Walk.footnote), "footnotemark": ("o", _Walk.footnote),
-    "texorpdfstring": ("mm", _Walk.for_bookmarks),
+    "texorpdfstring": ("mm", _Walk.for_bookmarks), "else": ("", _Walk.other_branch), "fi": ("", _Walk.branches_end),
+    **dict.fromkeys(CONDITIONS, ("", _Walk.branch)), **{name: (shape, _Walk.choice) for name, shape in CHOICES.items()},
     "newtheorem": ("*momo", _Walk.new_theorem), "newcounter": ("mo", _Walk.new_counter),
-    "labelformat": ("mm", _Walk.label_format), "newaliascnt": ("mm", _Walk.new_alias), "aliascntresetthe": ("m", _Walk.alias_form),
+    "ctexset": ("m", _Walk.ctex), "labelformat": ("mm", _Walk.label_format), "newaliascnt": ("mm", _Walk.new_alias), "aliascntresetthe": ("m", _Walk.alias_form),
     "setcounter": ("mm", _Walk.set_counter), "addtocounter": ("mm", _Walk.set_counter),
     "stepcounter": ("m", _Walk.step_counter), "refstepcounter": ("m", _Walk.step_counter),
     **dict.fromkeys(("numberwithin", "counterwithin", "counterwithout"), ("*omm", _Walk.within)),

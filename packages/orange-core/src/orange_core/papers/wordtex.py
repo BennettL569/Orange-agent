@@ -16,6 +16,7 @@ import re
 from bisect import bisect
 from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, field
+from functools import partial
 
 from orange_core.i18n import t
 from orange_core.papers.build import BuildIssue, Prepared, render_main
@@ -43,6 +44,7 @@ from orange_core.papers.wordnumbers import (
 from orange_core.papers.wordscan import (
     DIMEN,
     GLUE,
+    PRIVATE,
     Argument,
     Call,
     Edit,
@@ -198,7 +200,7 @@ class Paper:
     marks: dict[str, Counted] = field(default_factory=dict)  # private character -> what is counted there
     theorems: set[str] = field(default_factory=set)  # the environments
     counts: dict[str, int] = field(default_factory=lambda: {"equations": 0, "figures": 0, "tables": 0, "layout_ignored": 0})
-    subfig: bool = False  # \\subfloat of that package: \\subref prints (a), otherwise a
+    subfig: bool = False  # \\subfloat of that package or \\subfigure of the old one: \\subref prints (a), otherwise a
 
     @property
     def text(self) -> str:
@@ -319,8 +321,14 @@ def _outermost(envs: list[Env]) -> Iterator[Env]:
 
 def _source_kept(paper: Paper) -> None:
     """What is shown as source goes, as it is written, behind a private character at its end: the walk changes what counts in it."""
-    kept = _outermost(environments(paper.text, _AS_SOURCE))
-    paper.edit([(e.body_end, e.body_end, paper.source.store.put("source", paper.source.part(e.start, e.end))) for e in kept])
+    edits: list[Edit] = []
+    for env in _outermost(environments(paper.text, _AS_SOURCE)):
+        source = paper.source.part(env.start, env.end)
+        found = read_arguments(paper.text, env.body_start, "o" if env.name == "lstlisting" else "")
+        if found is not None and any(found[0]) and (code := PRIVATE.match(paper.text, found[1])) and (written := paper.source.store.item(code[0]).words):
+            source.edit([(env.body_start - env.start, found[1] - env.start, written)])  # in the text the macros of the options are expanded
+        edits.append((env.body_end, env.body_end, paper.source.store.put("source", source)))
+    paper.edit(edits)
 
 
 def _shown_as_source(paper: Paper) -> None:
@@ -556,7 +564,7 @@ def _subfloat_commands(paper: Paper) -> None:
         if parent is None:
             continue
         content = call.args[-1]
-        paper.subfig |= call.name == "subfloat"
+        paper.subfig |= call.name != "subcaptionbox"
         caption = subfloat_title(call.name, call.args)
         kind = "subtable" if call.name == "subtable" or FLOATS[parent.name] == "table" else "subfigure"
         edits.append((call.start, content.start + 1, f"\\begin{{{kind}}}{{0pt}}"))
@@ -595,8 +603,7 @@ def _lists(paper: Paper) -> None:
             edits.append((env.body_start, options[1], ""))
             edits += [(i.start, i.end, "\\item[{" + number.shown + "}]") for i in items[env.start] if not i.args[0] and (number := paper.marked(i.end - 1))]
         elif kind == "enumerate":
-            level = sum(e.name.startswith("enumerate") and e.start <= env.start < e.end for e in lists)
-            edits += _enumeration(paper, env, items[env.start], level, options[1])
+            edits += _enumeration(paper, env, items[env.start], [e.name for e in lists if e.holds(env.start)], options[1])
         elif kind in ("tablenotes", "list", "trivlist"):  # paragraphs, each with its label
             for item in items[env.start]:
                 number = paper.marked(item.end - 1)
@@ -621,8 +628,8 @@ def _lists(paper: Paper) -> None:
     paper.edit(edits)
 
 
-def _enumeration(paper: Paper, env: Env, items: list[Call], level: int, begin_end: int) -> list[Edit]:
-    """``enumerate``: the labels Word can count itself stay; others become text."""
+def _enumeration(paper: Paper, env: Env, items: list[Call], around: list[str], begin_end: int) -> list[Edit]:
+    """``enumerate`` in the lists ``around``: the labels Word can count itself stay; others become text."""
     found = [None if item.args[0] else paper.marked(item.end - 1) for item in items]
     numbered = [item for item in found if item is not None]
     first = numbered[0] if numbered else Counted("item", form="", n=1)
@@ -633,8 +640,9 @@ def _enumeration(paper: Paper, env: Env, items: list[Call], level: int, begin_en
     begin = ""
     if not as_text:
         sample = style[1] + {"arabic": "1", "roman": "i", "Roman": "I", "alph": "a", "Alph": "A"}[style[2]] + style[3]  # type: ignore[index]
-        begin = "" if first.form == "\\arabic*." or (level == 2 and first.form == "(\\alph*)") else f"[{sample}]"
-        begin += f"\\setcounter{{enum{('i', 'ii', 'iii', 'iv')[min(level, 4) - 1]}}}{{{first.n - 1}}}" if first.n != 1 else ""
+        begin = "" if first.form == "\\arabic*." and not around else f"[{sample}]"  # in a list pandoc would take the style of its level
+        level = min(sum(name.startswith("enumerate") for name in around), 3)
+        begin += f"\\setcounter{{enum{('i', 'ii', 'iii', 'iv')[level]}}}{{{first.n - 1}}}" if first.n != 1 else ""
     elif not inline:
         edits += _renamed(paper.text, env, "itemize")
     begun = False
@@ -1038,7 +1046,7 @@ def _sections(paper: Paper) -> None:
         level = SECTIONS[call.name] - highest
         following = [*plain[:level], plain[level] + 1, *[0] * (2 - level)] if level < 3 else plain
         star, before = "*", ""
-        if heading.shown and level < 3 and heading.shown == ".".join(map(str, following[: level + 1])):
+        if heading.shown and level < 3 and 0 not in following[:level] and heading.shown == ".".join(map(str, following[: level + 1])):
             plain, star = following, ""
         elif heading.shown:  # after \appendix, \setcounter, \renewcommand{\thesection}
             before = heading.shown + " "
@@ -1165,7 +1173,7 @@ def _anchors(paper: Paper) -> None:
 
 
 _PASSES = (
-    _ensured_formulas, _values_and_citations, _source_kept, counting_columns, numbers, _shown_as_source, _pictures, _layout, _notes, _boxes, _words_of_numbers, _subfloat_commands, _lists, _captionof, tables, _spaces, _symbols,
+    _ensured_formulas, _values_and_citations, _source_kept, counting_columns, partial(numbers, handled=_HANDLED | _BARE), _shown_as_source, _pictures, _layout, _notes, _boxes, _words_of_numbers, _subfloat_commands, _lists, _captionof, tables, _spaces, _symbols,
     _formula_fonts, _environments, _captions, _empty_floats, _equations, _theorems, _sections, _references, _anchors, _bare_commands,
 )  # fmt: skip
 

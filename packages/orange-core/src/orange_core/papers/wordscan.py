@@ -169,7 +169,7 @@ class Source:
 class _Item:
     kind: str  # "code", "url", "verbatim", "literal" (such a character of the author's), "definition", "source", and marks for the passes: "group", "counted", "xspace"
     source: Source  # as it was written
-    words: str = ""  # of inline code; "begin" or "end" of a group
+    words: str = ""  # of inline code; the options of a listing as they are written; "begin" or "end" of a group
 
 
 @dataclass
@@ -306,13 +306,13 @@ def normalised(text: str, file: str | None, store: Store, *, origins: list[Origi
         elif name == "begin":
             env = read_group(text, skip_space(text, i))
             if env is not None and env[0].strip() in VERBATIM_ENVS:
-                start = env[1]
+                start, words = env[1], ""
                 if env[0].strip() == "lstlisting" and (options := read_group(text, skip_space(text, start, newlines=False), "[")) is not None:
-                    start = options[1]  # LaTeX reads them like any text: a caption can hold macros and citations
+                    start, words = options[1], text[start : options[1]]  # LaTeX reads them like any text: a caption can hold macros and citations
                 end = re.compile(r"\\end\s*\{" + re.escape(env[0].strip()) + r"\}").search(text, start)
                 stop = len(text) if end is None else end.start()
                 if stop > start and PRIVATE.fullmatch(text, start, stop) is None:
-                    edits.append((start, stop, store.put("verbatim", source.part(start, stop))))
+                    edits.append((start, stop, store.put("verbatim", source.part(start, stop), words)))
                 i, code_start, code_end = env[1], start, len(text) if end is None else end.end()
     source.edit(edits + comments, comments=True)
     return source

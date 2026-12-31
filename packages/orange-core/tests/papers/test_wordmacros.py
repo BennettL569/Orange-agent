@@ -8,7 +8,7 @@ import pytest
 from orange_core.papers.wordmacros import expand
 from orange_core.papers.wordscan import Store, normalised
 
-HANDLED = frozenset("ref label caption begin end includegraphics hspace multicolumn section".split())
+HANDLED = frozenset("ref label caption begin end includegraphics hspace multicolumn section relax".split())
 
 
 def expanded(text: str) -> tuple[str, list[int | None], list[str]]:
@@ -107,6 +107,16 @@ def expanded(text: str) -> tuple[str, list[int | None], list[str]]:
         ("\\newcommand{\\len}[1]{\\SI{#1}{\\metre}}\\len{\\SI{2}{\\gram}}", "\\SI{\\SI{2}{g}}{m}"),
         # nothing in front of a bracket that would take it
         ("\\newcommand{\\n}[1]{}\\item \\n{x} [a] \\\\\\n{x} [b]", "\\item {} [a] \\\\{} [b]"),
+        # \\X begins an environment only when an \\endX ends it
+        ("\\newenvironment{big}{\\center\\Large}{\\endcenter}\\begin{big}a\\end{big}{\\center b}", "\\begin{center}\\Large a\\end{center}{\\center b}"),
+        ("\\theorem a\\endtheorem{\\theorem b}\\theorem c\\end{theorem}", "\\begin{theorem} a\\end{theorem}{\\theorem b}\\begin{theorem} c\\end{theorem}"),
+        # conditions that the text itself decides
+        ("\\newcommand{\\c}[2][]{\\ifx\\relax#1\\relax n\\else y\\fi#2}\\c{1}\\c[A]{2}", "n1y2"),
+        ("\\newcommand{\\c}[1]{\\ifx\\empty#1\\empty n\\else y\\fi}\\c{}\\c{ab}", "ny"),
+        ("\\newcommand{\\e}{}\\ifx\\e\\empty y\\else n\\fi\\ifx a b\\else c\\fi", "yc"),
+        ("\\newcommand{\\c}[1]{\\ifthenelse{\\equal{#1}{}}{n}{y}\\ifthenelse{\\not\\equal{#1}{a}}{n}{y}}\\c{}\\c{a}\\c{b}", "nnyyyn"),
+        ("\\newcommand{\\m}{long}\\ifthenelse{\\equal{\\m}{long}}{y}{n}\\IfStrEq{\\m}{x}{y}{n}\\ifstrequal{\\m}{long}{y}{n}", "ynn"),
+        ("\\ifblank{ }{y}{n}\\ifstrempty{ }{y}{n}\\ifblank{\\foo}{y}{n}\\IfBlankTF{a}{y}{n}", "ynnn"),
         # inline code with an argument inside
         ("\\newcommand{\\c}[1]{\\verb|#1|\\ref{a}}\\c{x}", "\\verb|x|\\ref{a}"),
     ],
@@ -127,6 +137,12 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
         ("\\NewDocumentCommand{\\j}{s m}{\\ref{#2}}\\j{b}.", "\\NewDocumentCommand{\\j}{s m}{\\ref{#2}}\\j{b}.", ["\\j"]),
         ("\\newcommand{\\x}{\\label{a}\\x\\x\\x}\\x", "\\texttt{\\textbackslash{}x}", ["\\x"]),
         ("\\ifnum1>0 a\\else b\\fi c", "\\ifnum1>0 a\\else b\\fi c", ["\\ifnum"]),
+        ("\\ifx\\foo\\baz a\\else b\\fi", "\\ifx\\foo\\baz a\\else b\\fi", ["\\ifx"]),
+        ("\\ifthenelse{\\equal{\\foo}{a}}{b}{c}\\ifthenelse{\\value{page}>1}{b}{c}", "\\ifthenelse{\\equal{\\foo}{a}}{b}{c}\\ifthenelse{\\value{page}>1}{b}{c}", []),
+        # what is still open where the environment around it ends: pandoc would refuse the paper
+        ("\\begin{quote}\\begin{center}a\\end{quote} b", "\\begin{quote}\\begin{center}a\\end{center}\\end{quote} b", ["\\begin{center}"]),
+        ("\\ifnum1>0 \\begin{x}\\else\\begin{x}[a]\\fi b\\end{x}\\end{document}", "\\ifnum1>0 \\begin{x}\\else\\begin{x}[a]\\fi b\\end{x}\\end{x}\\end{document}", ["\\ifnum", "\\begin{x}"]),
+        ("\\newenvironment{o}{\\begin{center}\\begin{small}}{\\end{center}}\\begin{o}a\\end{o}", "\\begin{center}\\begin{small}a\\end{small}\\end{center}", ["\\begin{small}"]),
         ("\\newif\\ifa\\ifnum1>0 \\atrue\\fi\\ifa x\\else y\\fi", "\\ifnum1>0 \\fi\\ifa x\\else y\\fi", ["\\ifnum", "\\ifa"]),
     ],
 )

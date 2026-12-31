@@ -271,7 +271,7 @@
   "papers.word.colour_lost": "从此处起，全文中 {token} 的文字在 Word 中都以普通颜色显示；如果图表标题或正文提到颜色，请改用其他方式标记这些文字",
   "papers.word.macro_not_expanded": "{token} 是含有结构的自定义宏或环境，Orange 无法展开；请在 Word 文件中检查此处",
   "papers.word.unit_unknown": "{token} 不是 siunitx 的单位，因此 Word 显示的是它的名称；请检查这个数值，或在正文中用 \\DeclareSIUnit 声明该单位",
-  "papers.word.group_not_closed": "此处的 {token} 一直没有关闭：对于花括号，Orange 与 LaTeX 一样让它在文末结束；未关闭的环境会使导出失败。请在应当结束的位置关闭它",
+  "papers.word.group_not_closed": "此处的 {token} 一直没有关闭：Orange 让它随外层环境一起结束；没有外层环境时，在文末结束。请在应当结束的位置关闭它",
   "papers.word.theorem_of_template": "正文没有用 \\newtheorem 定义 {token} 环境，因此其标题和编号由 Orange 自行确定；请与 PDF 对照标题和编号",
   "papers.word.page_reference": "对 {key} 的页码引用显示为 ??，因为 Word 页码并不固定；请改用不带页码的交叉引用",
   "papers.word.text_missing": "以下来源文字没有在 Word 文件中找到：{detail}。请检查这段文字并简化其中的 LaTeX",

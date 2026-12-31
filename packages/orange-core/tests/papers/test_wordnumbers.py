@@ -38,6 +38,10 @@ MAIN = {  # the main file where it matters; otherwise it loads the package capti
     "subequations in subequations with cleveref": "\\usepackage{cleveref}",
     "algorithms within sections": "\\usepackage[section]{algorithm}",
     "algorithms of algorithm2e within chapters": REPORT + "\\usepackage[ruled,algochapter]{algorithm2e}",
+    "algorithm2e that stays here, with the package caption": "\\usepackage{algorithm2e}\\usepackage{caption}",
+    "the old package subfigure": "\\usepackage{subfigure}",
+    "branches that are arguments": "\\usepackage{ifthen,etoolbox}",
+    "a condition nobody can decide": "\\usepackage{ifthen}",
 }
 
 # a body -> the number pdflatex (TeX Live 2026) wrote for each label; "??": it has none for it
@@ -499,6 +503,42 @@ NUMBERS: dict[str, tuple[str, str]] = {
         "\\begin{figure}X\\caption{Y}\\label{b}\\end{figure}\\def\\thetable{T\\arabic{table}}\\begin{table}\\caption{T}\\label{c}X\\end{table}",
         "a 1, b S1, c T2",
     ),
+    # ---- found by the third review: conditions, commands that begin an environment
+    "a theorem with a title it may not have": (
+        "\\section{A}\\section{B}\\newtheorem{inn}{Theorem}\\newenvironment{thmx}[1][]{\\ifx\\relax#1\\relax\\inn\\else\\inn[#1]\\fi}{\\endinn}"
+        "\\begin{thmx}\\label{a}T\\end{thmx}\\begin{thmx}[N]\\label{b}T\\end{thmx}\\label{c}",
+        "a 1, b 2, c 2",
+    ),
+    "a command beside its end": (
+        "\\section{A}\\section{B}\\newenvironment{bigc}{\\center\\Large}{\\endcenter}\\begin{bigc}W\\label{a}\\end{bigc}"
+        "\\begin{figure}\\center X\\caption{C}\\label{b}\\end{figure}\\begin{figure}\\center X\\caption{C}\\label{c}\\end{figure}\\label{d}",
+        "a 2, b 1, c 2, d 2",
+    ),
+    "branches that are arguments": (
+        "\\section{A}\\section{B}\\newtheorem{inn}{Theorem}\\newenvironment{thmx}[1][]{\\ifthenelse{\\equal{#1}{}}{\\begin{inn}}{\\begin{inn}[#1]}}{\\end{inn}}"
+        "\\newenvironment{thmy}[1][]{\\ifblank{#1}{\\inn}{\\inn[#1]}}{\\endinn}\\newcommand{\\cpt}[2][]{\\ifstrempty{#1}{\\caption{#2}}{\\caption[#1]{#2}}}"
+        "\\begin{thmx}\\label{a}T\\end{thmx}\\begin{thmx}[N]\\label{b}T\\end{thmx}\\begin{thmy}\\label{c}T\\end{thmy}\\begin{thmy}[N]\\label{d}T\\end{thmy}"
+        "\\begin{figure}X\\cpt{W}\\label{e}\\end{figure}\\begin{figure}X\\cpt[S]{W}\\label{f}\\end{figure}\\ifthenelse{\\equal{x}{y}}{}{\\refstepcounter{table}}\\label{g}",
+        "a 1, b 2, c 3, d 4, e 1, f 2, g 1",
+    ),
+    "a condition nobody can decide": (  # LaTeX takes one branch, and so its count
+        "\\section{A}\\section{B}\\begin{figure}X\\ifnum\\value{page}>1 \\caption{A}\\else\\caption{B}\\fi\\label{a}\\end{figure}\\begin{figure}X\\caption{A}\\label{b}\\end{figure}"
+        "\\begin{table}\\ifthenelse{\\value{page}>1}{\\caption{A}}{\\caption[S]{A}}\\label{c}\\end{table}\\begin{table}\\caption{A}\\label{d}\\end{table}\\ifnum\\value{page}>9 X\\else Y\\fi\\label{e}"
+        "\\ifnum\\value{page}>9 \\ifnum\\value{page}>8 \\refstepcounter{equation}\\fi\\else Y\\fi\\begin{equation}x\\label{f}\\end{equation}",
+        "a 1, b 2, c 1, d 2, e 2, f 1",
+    ),
+    "algorithm2e that stays here, with the package caption": (
+        SETUP + "\\begin{algorithm}[H]\\label{a}\\KwIn{x}\\caption{Sort} y\\;\\end{algorithm}\\begin{algorithm}[t]\\label{b}\\caption{Sort} y\\;\\label{c}\\end{algorithm}",
+        "a 1, b ??, c 2",
+    ),
+    "the old package subfigure": (
+        "\\begin{figure}\\subfigure[A]{X\\label{a}}\\subfigure[B]{Y\\label{b}}\\caption{C}\\label{c}\\end{figure}\\begin{table}\\caption{C}\\subtable[A]{X\\label{d}}\\end{table}",
+        "a 1(a), b 1(b), c 1, d 1(a)",
+    ),
+    "text and signs count nothing": (
+        SETUP + "\\begin{equation}x\\end{equation}\\textbf{B} \\textcolor{red}{x} \\dots\\ \\LaTeX\\ \\today\\ \\cite{x} \\ref{a} \\vspace{1pt}\\noindent $\\mathfrak{A}\\unknownsign$ \\fbox{x}\\label{a}",
+        "a 7",
+    ),
 }  # fmt: skip
 
 
@@ -542,6 +582,24 @@ def test_a_label_in_an_unknown_environment_has_no_number_and_is_reported(tmp_pat
     assert [i.key for i in result.issues if i.code == "reference_unresolved"] == ["a", "b"]
 
 
+@pytest.mark.parametrize(
+    ("body", "seen", "missing"),
+    [
+        ("\\begin{table}\\tbl{Words.}{\\begin{tabular}{l}x\\end{tabular}}\\label{a}\\end{table}\\begin{table}\\caption{T}\\label{b}\\end{table}", "??, \\hyperref[b]{1}", ["a"]),
+        ("\\begin{figure}X\\figcaption{Words\\label{a}}\\end{figure}\\label{b}", "??, \\hyperref[b]{7}", ["a"]),
+        ("\\myclaim{Yes}\\label{a}\\begin{equation}x\\end{equation}\\label{b}", "??, ??", ["a", "b"]),
+        ("\\myclaim{Yes}\\subsection{S}\\label{a}{\\myclaim{Yes}}\\label{b}", "\\hyperref[a]{7.1}, \\hyperref[b]{7.1}", []),
+        ("\\ifshort\\begin{equation}x\\end{equation}\\else\\begin{equation}y\\end{equation}\\fi\\label{a}\\begin{equation}y\\label{b}\\end{equation}", "??, \\hyperref[b]{2}", ["a"]),
+        ("\\ifnum\\value{page}>9 \\refstepcounter{equation}\\fi\\label{a}\\begin{equation}y\\label{b}\\end{equation}", "??, \\hyperref[b]{2}", ["a"]),
+    ],
+    ids=["table", "caption", "claim", "group", "switch of a template", "one branch counts"],
+)
+def test_a_label_behind_an_unknown_command_has_no_number_and_is_reported(tmp_path: Path, body: str, seen: str, missing: list[str]) -> None:
+    result = flatten(make_prepared(tmp_path, SETUP + body + "\n\nSee \\ref{a}, \\ref{b}.\n"))
+    assert f"See {seen}." in result.tex
+    assert [i.key for i in result.issues if i.code == "reference_unresolved"] == missing
+
+
 def test_the_walk_knows_every_environment_a_section_may_use(tmp_path: Path) -> None:
     counted = {*wordnumbers.FLOATS, *wordnumbers.SUBFLOATS, *wordnumbers.ALGORITHMS, *wordnumbers.LISTS, *wordnumbers._THEOREMS, *wordnumbers.NUMBERED_MATH, "algorithmic", "subequations"}
     for name in sorted(name for name in BODY_ENVIRONMENTS if name not in counted and name.removesuffix("*") not in counted):
@@ -563,6 +621,24 @@ def test_headings_of_chapters(tmp_path: Path) -> None:
     assert "\\chapter*{第二章 Two}" in tex and "\\section*{2.1 C}" in tex and "\\hyperref[c]{Chapter 二}" in tex and "\\chapter*{A E}" in tex
     prepared.generated = {MAIN_FILE: "\\documentclass[UTF8,scheme=plain]{ctexbook}"}
     assert "\\chapter{Two}" in flatten(prepared).tex
+    prepared.generated = {MAIN_FILE: "\\documentclass[UTF8]{ctexbook}\\ctexset{chapter={number=\\arabic{chapter}}}"}
+    tex = flatten(prepared).tex
+    assert "\\chapter*{第2章 Two}" in tex and "\\hyperref[c]{Chapter 2}" in tex
+
+
+def test_headings_numbered_by_ctexset(tmp_path: Path) -> None:
+    body = "\\section{甲}\\label{a}\\subsection{乙}\\label{b}\\ctexset{subsection={number=\\alph{subsection}}}\\subsection{丙}\\label{c}\\appendix\\section{丁}\\label{d}\n\n见\\ref{a}、\\ref{b}、\\ref{c}、\\ref{d}。\n"
+    prepared = make_prepared(tmp_path, body, language="zh-CN")
+    prepared.generated = {MAIN_FILE: "\\documentclass{ctexart}\\ctexset{section={number=\\chinese{section},name={第,节}},subsection/number=(\\chinese{subsection})}"}
+    tex = flatten(prepared).tex
+    for expected in ("\\section*{第一节 甲}", "\\subsection*{(一) 乙}", "\\subsection*{b 丙}", "\\section*{A 丁}", "见\\hyperref[a]{一}、\\hyperref[b]{(一)}、\\hyperref[c]{b}、\\hyperref[d]{A}。"):
+        assert expected in tex
+
+
+def test_a_subsection_without_a_section_shows_the_number_of_its_references(tmp_path: Path) -> None:
+    tex = flatten(make_prepared(tmp_path, "\\subsection{X}\\label{a}\\subsubsection{Y}\\section{Z}\\subsection{V}\n\nSee \\ref{a}.\n")).tex
+    for expected in ("\\subsection*{0.1 X}", "\\subsubsection*{0.1.1 Y}", "\\section{Z}", "\\subsection{V}", "See \\hyperref[a]{0.1}."):
+        assert expected in tex
 
 
 def test_lines_of_algorithm2e_are_reported(tmp_path: Path) -> None:
@@ -583,6 +659,7 @@ def test_the_caption_of_a_listing_goes_through_the_passes_for_text(tmp_path: Pat
     result = flatten(make_prepared(tmp_path, body))
     assert "\\par Listing~1: Code of OurTool{} in \\hyperref[s]{1}\n" in result.tex and "\n\\sys [x]\n" in result.tex and "\n[y]\n" in result.tex
     assert "See \\hyperref[l]{1}, \\hyperref[l]{Code of OurTool{} in 1}." in result.tex
+    assert "\\begin{lstlisting}[caption={Code of \\sys{} in \\ref{s}},label=l]\n" in result.tex  # the source as it is written
     assert {i.code for i in result.issues} == {"environment_as_source"}
 
 
@@ -616,13 +693,15 @@ def test_headings_printed_at_the_section(tmp_path: Path) -> None:
     ("source", "expected"),
     [
         ("\\begin{enumerate}\\item One\\item Two\\end{enumerate}", "\\begin{enumerate}\\item One\\item Two\\end{enumerate}"),
+        ("\\begin{itemize}\\item\\begin{enumerate}\\item One\\end{enumerate}\\end{itemize}", "\\begin{itemize}\\item\\begin{enumerate}[1.]\\item One\\end{enumerate}\\end{itemize}"),
+        ("\\begin{enumerate}\\item\\begin{enumerate}\\item One\\end{enumerate}\\end{enumerate}", "\\begin{enumerate}\\item\\begin{enumerate}[(a)]\\item One\\end{enumerate}\\end{enumerate}"),
         ("\\begin{enumerate}[label=(\\alph*),start=3]\\item One\\item Two\\end{enumerate}", "\\begin{enumerate}[(a)]\\setcounter{enumi}{2}\\item One\\item Two\\end{enumerate}"),
         ("\\begin{enumerate}\\item One\\setcounter{enumi}{5}\\item Two\\end{enumerate}", "\\begin{itemize}\\item {1.}  One\\item {6.}  Two\\end{itemize}"),
         ("\\begin{enumerate}\\item One\\renewcommand{\\labelenumi}{(\\theenumi)}\\item Two\\end{enumerate}", "\\begin{itemize}\\item {1.}  One\\item {(2)}  Two\\end{itemize}"),
         ("\\begin{enumerate}[label=\\fnsymbol*]\\item One\\item Two\\end{enumerate}", "\\begin{itemize}\\item {∗}  One\\item {†}  Two\\end{itemize}"),
         ("\\begin{enumerate}[label=\\fnsymbol*.]\\item One\\item Two\\end{enumerate}", "\\begin{itemize}\\item {∗.}  One\\item {†.}  Two\\end{itemize}"),
     ],
-    ids=["plain", "start and style", "setcounter in middle", "renewcommand in middle", "fnsymbol", "fnsymbol with dot"],
+    ids=["plain", "in a list", "second level", "start and style", "setcounter in middle", "renewcommand in middle", "fnsymbol", "fnsymbol with dot"],
 )  # fmt: skip
 def test_enumerate_items_keep_word_numbering_or_become_text(tmp_path: Path, source: str, expected: str) -> None:
     assert expected in flatten(make_prepared(tmp_path, source + "\n")).tex

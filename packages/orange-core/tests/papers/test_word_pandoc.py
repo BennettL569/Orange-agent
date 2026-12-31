@@ -1989,10 +1989,38 @@ def test_a_group_open_at_the_end_does_not_stop_the_export(tmp_path: Path) -> Non
     assert found == [("group_not_closed", "{", "papers/W0001/sections/introduction.tex", 6)]
 
 
-def test_an_environment_without_its_end_is_named_with_its_place(tmp_path: Path) -> None:
-    result, data = export(sample(tmp_path, language="en", style_body="Words.\n\n\\begin{itemize}\n\\item a\n"), timeout_s=60)
-    assert data is None and [issue.code for issue in result.errors] == ["pandoc_failed"]
-    assert [(w.token, w.line) for w in result.warnings if w.code == "group_not_closed"] == [("\\begin{itemize}", 3)]
+def test_an_environment_without_its_end_ends_with_what_is_around_it(tmp_path: Path) -> None:
+    body = "ZZZ\n\n\\begin{quote}\n\\begin{center}One\\end{quote}\nTwo\n\nZZZ\n\\begin{itemize}\n\\item a\n"
+    warnings, text, _, data = exported(tmp_path, body)
+    assert lines(data) == ["One", "Two"] and "ZZZ\na" in text
+    assert [(w.token, w.line) for w in warnings if w.code in ALL_LOST] == [("\\begin{center}", 4), ("\\begin{itemize}", 8)]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected", "lost"),
+    [
+        (
+            "\\newtheorem{inn}{Theorem}\\newenvironment{thmx}[1][]{\\ifx\\relax#1\\relax\\inn\\else\\inn[#1]\\fi}{\\endinn}\n\\begin{thmx}\\label{a}One.\\end{thmx}\n\\begin{thmx}[Name]Two.\\end{thmx}\n\nSee \\ref{a}.",
+            ["Theorem 1 One.", "Theorem 2 (Name) Two.", "See 1."],
+            [],
+        ),
+        (
+            "\\newenvironment{bigc}{\\center\\Large}{\\endcenter}\n\\begin{bigc}Words\\end{bigc}\n\\begin{table}\\flushleft\\caption{C}\\begin{tabular}{l}x\\end{tabular}\\end{table}\\begin{flushleft}L\\end{flushleft}\\flushleft K\\endflushleft",
+            ["Words", "Table 1: C", "x", "L", "K"],
+            [("command_skipped", "\\flushleft")],
+        ),
+        (
+            "\\newtheorem{inn}{Theorem}\\newenvironment{thmx}[1][]{\\ifnum\\value{page}>1 \\begin{inn}\\else\\begin{inn}[#1]\\fi}{\\end{inn}}\n\\begin{thmx}\\label{a}One.\\end{thmx}\n\nSee \\ref{a}.",
+            [">1", "Theorem 1", "Theorem 1 One.", "See 1."],
+            [("macro_not_expanded", "\\ifnum"), ("group_not_closed", "\\begin{inn}"), *(("command_skipped", token) for token in ("\\ifnum", "\\value{page}", "\\else", "\\fi"))],
+        ),
+    ],
+    ids=["a title it may not have", "a command beside its end", "both branches of a condition nobody can decide"],
+)
+def test_environments_begun_by_commands_and_in_branches(tmp_path: Path, body: str, expected: list[str], lost: list[tuple[str, str]]) -> None:
+    warnings, _, _, data = exported(tmp_path, f"ZZZ\n\n{body}\n\nZZZ\n")
+    assert lines(data) == expected
+    assert [(w.code, w.token.strip()) for w in warnings if w.code in ALL_LOST] == lost
 
 
 def test_entries_in_a_long_argument_have_their_own_lines(tmp_path: Path) -> None:

@@ -15,6 +15,7 @@ source check refuses them in the text of a paper.
 
 from __future__ import annotations
 
+import itertools
 import re
 from bisect import bisect_right
 from collections.abc import Callable
@@ -24,7 +25,7 @@ from orange_core.papers.texscan import read_group, skip_space
 from orange_core.papers.wordscan import Argument, Origin, Source, between, grows, read_arguments
 from orange_core.papers.wordunits import UNIT_COMMANDS, UNIT_NAMES, written_unit
 
-__all__ = ["DEFINERS", "Definition", "definition_at", "expand"]
+__all__ = ["CHOICES", "CONDITIONS", "DEFINERS", "Definition", "definition_at", "expand"]
 
 _XPARSE_ENVIRONMENTS = frozenset({"NewDocumentEnvironment", "RenewDocumentEnvironment", "ProvideDocumentEnvironment", "DeclareDocumentEnvironment"})
 _ENVIRONMENTS = _XPARSE_ENVIRONMENTS | {"newenvironment", "renewenvironment"}
@@ -38,12 +39,16 @@ _COMMON = frozenset(
     "textbf textit emph texttt textrm textsc textsuperscript footnote title author maketitle documentclass par cite citep citet url href ensuremath "
     "mathbb mathbf mathcal mathrm bm boldsymbol frac sqrt sum".split()
 )
-_CONDITIONS = frozenset(
+CONDITIONS = frozenset(
     "if ifcat ifnum ifdim ifodd ifvmode ifhmode ifmmode ifinner ifvoid ifhbox ifvbox ifx ifeof iftrue iffalse ifcase ifdefined "
     "ifcsname iffontchar".split()
 )
+# conditions whose branches are arguments -> the shape of all: what is tested, then the two branches
+CHOICES = {"ifthenelse": "mmm", "ifblank": "mmm", "IfBlankTF": "mmm", "ifstrempty": "mmm", "ifstrequal": "mmmm", "IfStrEq": "mmmm"}
+_EQUAL = re.compile(r"\s*(\\(?:not|NOT)(?![A-Za-z])\s*)?\\equal(?![A-Za-z])")
+_TWO_TOKENS = re.compile(r"\s*(\\[A-Za-z]+\s*|\\.|\S)(\\[A-Za-z]+|\\.|.)", re.S)
 _GROUP_WORDS = {"bgroup": "{", "begingroup": "{", "egroup": "}", "endgroup": "}"}
-_NO_ENVIRONMENTS = frozenset({"head", "firsthead", "foot", "lastfoot", "group", "input", "csname"})  # \endhead and the like end no environment
+_NO_ENVIRONMENTS = frozenset({"head", "firsthead", "foot", "lastfoot", "group", "input", "csname", "note"})  # \endhead and the like end no environment
 # how many arguments a command takes that may stand there without braces
 _TAKES = dict.fromkeys(
     "hat bar tilde dot ddot vec check breve acute grave mathring widehat widetilde overline underline overrightarrow overleftarrow overbrace underbrace "
@@ -150,6 +155,7 @@ class _Group:
     kind: str  # "{", "cell" or the name of an environment
     place: Origin = (None, None)
     end_body: str | None = None  # of an own environment
+    command: int | None = None  # begun by its command: where that stands in ``out``
     saved: dict[tuple[str, str], object] = field(default_factory=dict)  # what stood there before
 
 
@@ -187,7 +193,7 @@ class _Expansion:
         self._report = report
         # \X .. \endX is \begin{X} .. \end{X}: \newenvironment{mine}{\small\theorem}{\endtheorem}
         self.by_command = set(re.findall(r"\\end([A-Za-z]+)", source.text)) - _NO_ENVIRONMENTS
-        self.switches = _CONDITIONS | set(re.findall(r"\\newif\s*\{?\s*\\(if[A-Za-z]+)", source.text))
+        self.switches = CONDITIONS | set(re.findall(r"\\newif\s*\{?\s*\\(if[A-Za-z]+)", source.text))
 
     # ---- the text
 
@@ -318,6 +324,8 @@ class _Expansion:
             elif found[0] == "}":
                 self.leave("{")
             elif found[0] == _LEAVE:
+                if (missing := self.missing("env end", start)) is not None:
+                    return missing
                 self.leave("env end")
                 return self.put(start, end, self.source.store.mark("group", "end")) + 1
             elif found[0] == _STOP:
@@ -354,9 +362,17 @@ class _Expansion:
             return self.picture_options(end)
         d = self.known.get(("macro", name))
         if d is None and name in self.by_command:
-            return self.put(start, end, "\\begin{" + name + "}")
+            if ("env", name) in self.known:
+                return self.put(start, end, "\\begin{" + name + "}")
+            self.write(start)
+            self.write(end)
+            return self.begun(name, end, _Group(name, self.place(start), command=len(self.out) - 1))
         if d is None and name[:3] == "end" and any(group.kind == name[3:] for group in self.groups):
             return self.put(start, end, "\\end{" + name[3:] + "}")
+        if d is None and name in CHOICES and (arguments := read_arguments(self.text, end, CHOICES[name])) is not None:
+            tested, branches = [x.text for x in arguments[0][:-2]], arguments[0][-2:]  # type: ignore[union-attr]
+            if (value := self.choose(name, tested)) is not None:
+                return self.put(start, arguments[1], branches[not value].text)  # type: ignore[union-attr]
         if name == "xspace" and d is None:
             follows = _AFTER_WORD.match(self.text, end).end()  # type: ignore[union-attr]
             space = Source("\\xspace", [self.place(start)], self.source.store)  # none in a formula: what is one is not known yet
@@ -433,11 +449,16 @@ class _Expansion:
             return end
         name, end = group[0].strip(), group[1]
         if name == "document":
-            return self.close(start) if word == "end" and self.groups else end
+            missing = self.ended(self.groups[::-1], start) if word == "end" else None
+            return end if missing is None else missing
         if word == "end":
             own = next((g for g in reversed(self.groups) if g.kind == name), None)
             if own is None or own.end_body is None:
+                if (missing := self.missing(name, start)) is not None:
+                    return missing
                 self.leave(name)
+                if own is not None and own.command is not None:
+                    self.out[own.command] = self.out[own.command].removesuffix("\\" + name) + "\\begin{" + name + "}"
                 return end
             own.kind = "env end"  # the group ends behind the end part
             return self.put(start, end, self.filled(own.end_body, []) + _LEAVE)
@@ -449,7 +470,10 @@ class _Expansion:
                 self.groups.append(_Group(name, self.place(start), d.end_body))
                 return self.put(start, arguments[1], self.source.store.mark("group", "begin") + self.filled(d.body, arguments[0]))
             self.report(name, start)
-        self.groups.append(_Group(name, self.place(start)))
+        return self.begun(name, end, _Group(name, self.place(start)))
+
+    def begun(self, name: str, end: int, group: _Group) -> int:
+        self.groups.append(group)
         if name in _TABLES:
             spec = read_arguments(self.text, end, "mom" if name in ("tabular*", "tabularx") else "om")
             self.groups.append(_Group("cell"))
@@ -457,14 +481,17 @@ class _Expansion:
                 return self.column_spec(spec[0][-1])  # type: ignore[arg-type]
         return end
 
-    def close(self, start: int) -> int:
-        r"""The groups still open at ``\end{document}``: LaTeX prints such a paper, pandoc refuses it."""
-        for group in self.groups:
-            if group.kind != "cell":
-                self._report("{" if group.kind == "{" else "\\begin{" + group.kind + "}", group.place, "group_not_closed")
-        braces = "}" * sum(group.kind == "{" for group in self.groups)
-        self.groups.clear()
-        return self.put(start, start, braces) + len(braces)
+    def missing(self, kind: str, start: int) -> int | None:
+        r"""Put the ``\end{..}`` that are missing in the innermost group of ``kind`` before its end at ``start``."""
+        inside = list(itertools.takewhile(lambda group: group.kind != kind, reversed(self.groups)))
+        return None if len(inside) == len(self.groups) else self.ended([g for g in inside if g.kind != "{"], start)
+
+    def ended(self, groups: list[_Group], start: int) -> int | None:
+        """End ``groups`` before ``start``, and report them: LaTeX prints such a paper, pandoc refuses it."""
+        groups = [group for group in groups if group.kind not in ("cell", "env end") and group.command is None]
+        for group in groups[::-1]:
+            self._report("{" if group.kind == "{" else "\\begin{" + group.kind + "}", group.place, "group_not_closed")
+        return self.put(start, start, "".join("}" if g.kind == "{" else "\\end{" + g.kind + "}" for g in groups)) if groups else None
 
     # ---- column types and pictures
 
@@ -566,17 +593,43 @@ class _Expansion:
             return name == "iftrue", end
         if ("switch", name) in self.known:
             return self.known[("switch", name)][0], end  # type: ignore[index]
-        words = re.compile(r"\s*\\([A-Za-z]+)(?:\s*\\([A-Za-z]+))?").match(self.text, end)
+        words = re.compile(r"\s*\\([A-Za-z]+)").match(self.text, end)
         if words is not None and name == "ifdefined":
             known = ("macro", words[1]) in self.known or words[1] in self.defined
             if not known and words[1] not in self.own:  # nobody's name, or one of LaTeX or a package that is not known here
                 self.report("\\ifdefined\\" + words[1], end)
             return known, words.end(1)
-        if words is not None and name == "ifx" and words[2]:
-            one, two = (self.known.get(("macro", words[n])) for n in (1, 2))
-            if isinstance(one, Definition) and isinstance(two, Definition):
-                return (one.args, one.default, one.body) == (two.args, two.default, two.body), words.end()
+        if name == "ifx" and (tokens := _TWO_TOKENS.match(self.text, end)) is not None:
+            one, two = tokens[1].strip(), tokens[2]  # \ifx\relax#1\relax: is the argument empty?
+            meanings = [self.meaning(one), self.meaning(two)]
+            if one == two or None not in meanings:
+                return one == two or meanings[0] == meanings[1], tokens.end()
         return None, end
+
+    def meaning(self, token: str) -> object:
+        r"""What ``\ifx`` compares: a character, a command that stands for itself, or a definition. ``None``: nobody knows."""
+        name = token[1:] if _WORD.match(token) else ""
+        d = self.known.get(("macro", name), Definition("", "", 0, 0) if name == "empty" else None)
+        if isinstance(d, Definition):
+            return d.args, d.default, d.body
+        return token if not name or name in self.defined or name in self.by_command else None
+
+    def choose(self, name: str, tested: list[str]) -> bool | None:
+        """Whether the condition ``name`` holds, whose branches are arguments; ``None``: unknown."""
+        expands, wanted = name == "IfStrEq", True
+        if name == "ifthenelse":  # of its tests only \equal{..}{..}
+            test = _EQUAL.match(tested[0])
+            found = read_arguments(tested[0], test.end(), "mm") if test else None
+            if test is None or found is None or tested[0][found[1] :].strip():
+                return None
+            expands, wanted, tested = True, test[1] is None, [x.text for x in found[0]]  # type: ignore[union-attr]
+        one, two = tested if len(tested) == 2 else (tested[0].strip() if "lank" in name else tested[0], "")
+        if expands:
+            one, two = self.plain(one), self.plain(two)
+            words = [re.sub(r"\\[A-Za-z]+\s*|[{}]", "", text) for text in (one, two)]
+            if one != two and "\\" in one + two and not (any(words) and "" in (one, two)):  # what a command in it prints is not known
+                return None
+        return (one == two) is wanted
 
     def branch_end(self, i: int, *, stop_at_else: bool) -> tuple[str, int, int] | None:
         r"""``(word, start, end)`` of the ``\fi`` (or ``\else``) of the condition whose branch starts at ``i``."""
