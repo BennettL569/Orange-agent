@@ -76,6 +76,7 @@ def test_deep_or_long_lengths_are_no_trouble() -> None:
         ("\\begin{tabularx}{\\linewidth}{@{}XX@{}}" + IMG + "&" + IMG + "\\end{tabularx}", [0.5 - 12 / 345] * 2),
         ("\\begin{multicols}{2}" + IMG + "\\end{multicols}", [0.5 - 5 / 345]),
         ("\\begin{itemize}\\item " + IMG + "\\end{itemize}", [1 - 25 / 345]),
+        ("\\begin{adjustwidth}{34.5pt}{69pt}" + IMG + "\\end{adjustwidth}", [0.7]),
         ("\\resizebox{0.5\\linewidth}{!}{\\includegraphics[width=10cm]{a.png}}", [0.5]),
         ("\\resizebox{\\linewidth}{!}{\\includegraphics[width=2cm]{a.png}\\includegraphics[width=6cm]{a.png}}", [0.25, 0.75]),
         ("\\scalebox{0.5}{" + IMG + "}", [0.5]),
@@ -143,6 +144,12 @@ def test_what_cannot_be_read_is_told_and_a_cut_is_noted() -> None:
     assert (cut.unread, unclipped.unread, unknown.unread, missing.unread) == ((), ("trim",), ("width",), ("trim",))
 
 
+@pytest.mark.parametrize("clip", ["", ",clip=false"])
+def test_a_cut_that_is_not_made_does_not_change_the_shape(clip: str) -> None:
+    (place,) = places(f"\\includegraphics[width=69pt,trim=50 0 50 25{clip}]{{a.png}}")
+    assert place.crop is None and place.width == pytest.approx(0.2) and place.height in (None, pytest.approx(0.1))
+
+
 def test_a_picture_as_high_as_a_letter_keeps_its_size() -> None:
     letter, line = places("\\includegraphics[height=1em]{a.png}\\includegraphics[height=\\baselineskip]{a.png}")
     assert letter.width is None and letter.points == pytest.approx((20 * 72 / 72.27, 10 * 72 / 72.27))
@@ -171,6 +178,45 @@ def part(width: str, more: str = "") -> str:
 )
 def test_parts_that_stand_in_one_line(body: str, expected: list[tuple[int, int]]) -> None:
     assert rows("\\begin{figure}" + body + "\\end{figure}") == expected
+
+
+# between boxes that fill the line to the last point: whether TeX keeps them in one
+ONE_LINE = ["", "\\hfill\n", "\\hfill ", "\\hfil\n", "\\hss\n", "~", "\\hspace*{1em}", "\\,", "\\enspace\n"]
+TWO_LINES = ["\n", " ", "\\ ", "\\space\n", "\\hspace{1em}", "\\hskip 1em plus 1fil ", "\\quad\n", "\\hfill\\ "]
+
+
+@pytest.mark.parametrize(("space", "last"), [*((space, 1) for space in ONE_LINE), *((space, 2) for space in TWO_LINES)])
+def test_boxes_and_pictures_that_fill_the_line(space: str, last: int) -> None:
+    assert rows("\\begin{figure}" + space.join([part(".25\\linewidth")] * 4) + "\\end{figure}") == [(1, 0), (1, 1), (1, 2), (1, 3) if last == 1 else (2, 0)]
+    bare = places("\\begin{figure}" + space.join(["\\includegraphics[width=.25\\linewidth]{a.png}"] * 4) + "\\end{figure}")
+    assert [(place.row, place.line) for place in bare] == [(0, 1)] * 3 + [(0, 1 if last == 1 else 0)]
+
+
+@pytest.mark.parametrize(("width", "space", "last"), [(0.33, "\\hfill\n", 1), (0.33, "\n", 2), (0.325, "\n", 1), (0.33, "\\quad\n", 2), (0.3, "\\quad\n", 1)])
+def test_three_boxes_that_almost_fill_the_line(width: float, space: str, last: int) -> None:
+    assert [row for row, _ in rows("\\begin{figure}" + space.join([part(f"{width}\\linewidth")] * 3) + "\\end{figure}")] == [1, 1, last]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("%s %s\n\n%s %s", [1, 1, 2, 2]),
+        ("%s\\\\%s", [0, 0]),
+        ("%s and %s", [0, 0]),
+        ("\\begin{tabular}{cc}%s %s&%s\\end{tabular}", [1, 1, 0]),
+        ("\\begin{minipage}{\\linewidth}%s\\end{minipage}%s", [0, 0]),
+        ("\\subfloat[A]{%s %s %s}", [1, 1, 1]),  # as wide as what is in it: no line ends in it
+    ],
+)
+def test_pictures_that_share_a_line(body: str, expected: list[int]) -> None:
+    pictures = ["\\includegraphics[width=0.48\\linewidth]{a.png}"] * body.count("%s")
+    assert [place.line for place in places(body % tuple(pictures))] == expected
+
+
+def test_boxes_in_a_part_are_no_rows_of_the_figure() -> None:
+    half = "\\begin{minipage}{0.48\\linewidth}" + IMG + "\\end{minipage}"
+    both = "\\begin{subfigure}{0.45\\linewidth}" + half + "\\hfill\n" + half + "\\caption{x}\\end{subfigure}"
+    assert rows("\\begin{figure}" + both + "\\hfill\n" + part("0.45\\linewidth") + "\\end{figure}") == [(1, 0), (1, 0), (1, 1)]
 
 
 def test_text_beside_a_picture_has_a_cell() -> None:

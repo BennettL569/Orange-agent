@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from orange_core.papers.texscan import read_group, skip_space
 from orange_core.papers.wordnumbers import FLOATS, SUBFLOAT_COMMANDS, SUBFLOATS, read_options
 from orange_core.papers.wordscan import (
+    GLUE,
     PRIVATE,
     Edit,
     Env,
@@ -40,6 +41,7 @@ Lengths = dict[str, float]  # the name of a length (``linewidth``, ``em``) -> po
 Size = tuple[float, float]
 
 _BP = 72.27 / 72
+_UNBROKEN = {" unbroken": 1.0}  # in a box as wide as its content
 _UNITS = {
     "pt": 1.0, "bp": _BP, "px": _BP, "in": 72.27, "cm": 72.27 / 2.54, "mm": 72.27 / 25.4, "pc": 12.0, "sp": 1 / 65536,
     "dd": 1238 / 1157, "cc": 12 * 1238 / 1157,
@@ -59,7 +61,7 @@ _PAGES = {
     "neurips": (397.5, 397.5, 650.4), "iclr": (397.5, 397.5, 650.4), "icml": (487.8, 234.9, 650.4), "cvpr": (496.9, 237.1, 641.0), "iccv": (496.9, 237.1, 641.0),
     "eccv": (347.1, 347.1, 549.1), "acl": (455.2, 219.1, 705.0), "aaai": (505.9, 239.4, 650.4),
 }  # fmt: skip
-_BOX_ENVS = dict.fromkeys(("minipage", *SUBFLOATS, "subcaptionblock"), "ooom") | {"varwidth": "om"}
+_BOX_ENVS = dict.fromkeys(("minipage", *SUBFLOATS), "ooom") | {"varwidth": "om"}
 _LIST_MARGINS = (2.5, 2.2, 1.87, 1.7)  # in em, of the first to the fourth level
 _LISTS = frozenset({"itemize", "enumerate", "description"})
 _QUOTES = frozenset({"quote", "quotation", "verse"})
@@ -69,7 +71,13 @@ _SCALED = {"resizebox": "*mmm", "scalebox": "mom", "adjustbox": "mm"}
 _BREAK = re.compile(
     r"\\\\|\n[ \t]*\n|\\(?:newline|linebreak|par|vskip|hrule|caption|captionof|begin|end)(?![A-Za-z])"
 )  # what ends a line between two boxes
-_GAP = re.compile(r"\\hspace\*?\s*\{(?P<space>[^{}]*)\}|\\(?P<quad>q?quad)(?![A-Za-z])|(?P<fill>\\hfill?(?![A-Za-z]))|(?P<blank>\\ |~|\s+)")
+# what stands between two boxes of a line; TeX skips the blanks behind a command that is a word
+_GAP = re.compile(
+    rf"\\hspace(?P<fixed>\*?)\s*\{{(?P<space>[^{{}}]*)\}}|\\hskip\s*(?P<skip>{GLUE})\s?|"
+    r"\\(?P<name>hfill?|hss|q?quad|enspace|enskip|thinspace|space)(?![A-Za-z])\s*|(?P<thin>\\,)|(?P<blank>~|\\?\s+)"
+)
+_BLANK = 0.3  # em: a blank in a full line; TeX squeezes it a little before it breaks a line that is centred
+_GAPS = {"quad": 1.0, "qquad": 2.0, "enspace": 0.5, "enskip": 0.5, "thinspace": 1 / 6, "space": _BLANK}  # in em
 _SET = re.compile(r"\\(setlength|addtolength)\s*(?:\{\s*\\([A-Za-z]+)\s*\}|\\([A-Za-z]+))\s*(?=\{)")
 _INVISIBLE = re.compile(
     r"\\(?:caption(?:of|setup)?|label|vspace\*?|centering)(?![A-Za-z])\*?(?:\s*(?:\[[^]]*\]|\{(?:[^{}]|\{[^{}]*\})*\}))*|"
@@ -100,6 +108,7 @@ class Place:
     points: Size | None = None  # its size instead, when it goes by that of the letters
     crop: tuple[float, float, float, float] | None = None  # left, top, right, bottom: the shares that are cut away
     unread: tuple[str, ...] = ()  # the options with a length that could not be read
+    line: int = 0  # the number of the line it shares with other pictures, nothing but blanks between them; 0: alone
     row: int = 0  # the number of its row of boxes; 0 without one
     cell: int = 0
     cells: tuple[Cell, ...] = ()
@@ -346,6 +355,8 @@ class _Picture:
     crop: tuple[float, float, float, float] | None
     letters: bool  # its size goes by that of the letters
     unread: tuple[str, ...]
+    room: float  # the width of the line it stands in; infinite where TeX breaks none
+    line: int = 0
     row: tuple[int, int, tuple[Cell, ...]] = (0, 0, ())
 
 
@@ -391,6 +402,7 @@ class _Reader:
             for box in self._within(self.boxes, thing.start, thing.end):
                 box.width = (box.width or 0.0) * factor
         self._rows()
+        self._lines()
         return {picture.start: self._place(picture) for picture in self.pictures}
 
     @staticmethod
@@ -400,11 +412,11 @@ class _Reader:
     def _place(self, picture: _Picture) -> Place:
         (width, height), (row, cell, cells) = picture.size, picture.row
         if picture.letters and width is not None and height is not None:
-            return Place(points=(width / _BP, height / _BP), crop=picture.crop, unread=picture.unread, row=row, cell=cell, cells=cells)
+            return Place(points=(width / _BP, height / _BP), crop=picture.crop, unread=picture.unread, line=picture.line, row=row, cell=cell, cells=cells)
         shares = [None if side is None else side / picture.frame for side in (width, height)]
         if shares[0] is not None and shares[0] > 1:  # as wide as the text at most
             shares = [1.0, None if shares[1] is None else shares[1] / shares[0]]
-        return Place(*shares, crop=picture.crop, unread=picture.unread, row=row, cell=cell, cells=cells)
+        return Place(*shares, crop=picture.crop, unread=picture.unread, line=picture.line, row=row, cell=cell, cells=cells)
 
     # ---- the walk
 
@@ -456,7 +468,7 @@ class _Reader:
                     return here
                 if env.name == "adjustbox":
                     self._fit(found[1], env.body_end, read_options(found[0][0].text), here)  # type: ignore[union-attr]
-                    return here
+                    return here | _UNBROKEN
                 return self._boxed(env.start, found[1], env.body_end, env.end, found[0][-1].text, here, found[0][0].text if found[0][0] else "")  # type: ignore[union-attr]
             if env.name in ("wrapfigure", "wraptable") and (found := read_arguments(self.text, env.body_start, "omom")) is not None:
                 width = read_length(found[0][3].text, here)  # type: ignore[union-attr]
@@ -470,6 +482,8 @@ class _Reader:
                 n = max(1, int(found[0][0].text))  # type: ignore[union-attr]
                 width = (here["linewidth"] - (n - 1) * here["columnsep"]) / n
                 return here | {"hsize": width, "linewidth": width, "columnwidth": width}
+            if env.name.startswith("adjustwidth") and (found := read_arguments(self.text, env.body_start, "mm")) is not None:
+                return here | {"linewidth": here["linewidth"] - sum(read_length(margin.text, here) or 0.0 for margin in found[0])}  # type: ignore[union-attr]
             if env.name in _LISTS or env.name in _QUOTES:
                 level = int(here.get(" level", 0))
                 margin = _LIST_MARGINS[min(level, 3)] * here["em"] * (1 if env.name in _LISTS else 2)
@@ -484,7 +498,7 @@ class _Reader:
         self.boxes.append(_Box(start, body_start, body_end, end, width, here[" frame"], align))
         if width is None or width <= 0:
             return here
-        inside = here | {"hsize": width, "linewidth": width}
+        inside = here | {"hsize": width, "linewidth": width, " unbroken": 0.0}
         return inside if narrow else inside | {"textwidth": width, "columnwidth": width}
 
     def _command_box(self, name: str, call) -> Callable[[Lengths], Lengths]:
@@ -496,7 +510,7 @@ class _Reader:
             if name == "subcaptionbox" and call.args[3] is not None:  # a \parbox, too
                 return self._boxed(*around, call.args[3].text, here, narrow=True)
             self.boxes.append(_Box(*around, None, here[" frame"]))
-            return here
+            return here | _UNBROKEN
 
         return enter
 
@@ -512,7 +526,7 @@ class _Reader:
                 factor = re.fullmatch(r"\s*(\d*\.?\d+)\s*", call.args[0].text)
                 if factor:
                     self.scaled.append(_Scaled(start, end, lambda _: float(factor[1])))
-            return here
+            return here | _UNBROKEN
 
         return enter
 
@@ -558,7 +572,7 @@ class _Reader:
                         width = (whole - sum(w or 0.0 for w in widths) - 2 * here["tabcolsep"] * len(spec)) / spec.count("X")
                 elif column < len(spec) and spec[column]:
                     width = read_length(spec[column], here)
-                return here | ({"hsize": width, "linewidth": width} if width and width > 0 else {})
+                return here | ({"hsize": width, "linewidth": width, " unbroken": 0.0} if width and width > 0 else _UNBROKEN)
 
             return inside
 
@@ -578,12 +592,10 @@ class _Reader:
                 if box == "viewport":
                     right, above = natural[0] - right, natural[1] - above
                 shares = left / natural[0], above / natural[1], right / natural[0], below / natural[1]
-                if shares[0] + shares[2] < 0.99 and shares[1] + shares[3] < 0.99:
+                if shares[0] + shares[2] < 0.99 and shares[1] + shares[3] < 0.99 and options.get("clip", "false") != "false":
                     size = natural[0] * (1 - shares[0] - shares[2]), natural[1] * (1 - shares[1] - shares[3])
-                    crop = tuple(max(0.0, share) for share in shares) if "clip" in options and options["clip"] != "false" else None  # type: ignore[assignment]
-                    if crop is None:
-                        unread.append(box)
-                else:
+                    crop = tuple(max(0.0, share) for share in shares)  # type: ignore[assignment]
+                else:  # without ``clip`` LaTeX shows all of it, over what stands around
                     unread.append(box)
             else:
                 unread.append(box)
@@ -612,7 +624,8 @@ class _Reader:
             if limit and side and side > limit:
                 width, height = (None if s is None else s * limit / side for s in (width, height))
         letters = any(re.search(r"\d\s*(?:em|ex)\b|\\(?:baselineskip|ht)", options.get(key, "")) for key in ("width", "height", "totalheight"))
-        return _Picture(call.start, call.end, (width, height), here[" frame"], crop, letters, tuple(unread))
+        room = float("inf") if here.get(" unbroken") else here["linewidth"]
+        return _Picture(call.start, call.end, (width, height), here[" frame"], crop, letters, tuple(unread), room)
 
     # ---- what stands side by side
 
@@ -627,7 +640,7 @@ class _Reader:
             gap, heights = 2 * self.lengths["tabcolsep"], []  # type: ignore[var-annotated]
             cells: list[tuple[int, int, float]] = []
             for column, span, a, b in _cells(text[first : start + table.body_end]):
-                width, height = self._line(first + a, first + b)
+                width, height = self._extent(first + a, first + b) if text[first + a : first + b].strip() else (0.0, 0.0)  # of several lines, too
                 cells.append((span, column, ((given[column] if span == 1 and column < len(given) else None) or width) + gap))
                 heights = [*heights[:-1], max(heights[-1], height)] if column else [*heights, height]
             widths = [0.0] * max(column + span for span, column, _ in cells)
@@ -679,20 +692,16 @@ class _Reader:
         free = [p for p in self._within(self.pictures, start, end) if not any(box.start <= p.start < box.end for box in outer)]
         things: list[_Box | _Picture] = sorted([*outer, *free], key=lambda thing: thing.start)
         rows: list[list[_Box | _Picture]] = []
-        em, filled, last = self.lengths["em"], 0.0, start
+        filled: float | None = None
+        last = start
         for thing in things:
             wide = (thing.width if isinstance(thing, _Box) else thing.size[0]) or 0.0
-            line = width or thing.frame
-            between = self.text[last : thing.start]
-            gap, loose = 0.0, False
-            for found in _GAP.finditer(between):
-                loose = True
-                gap += (read_length(found["space"], self.lengths) or 0.0) if found["space"] else {"quad": em, "qquad": 2 * em}.get(found["quad"], 0.33 * em if found["blank"] else 0.0)
-            if not rows or _BREAK.search(between) or (loose and filled + gap + wide > line + 0.15 * em):
+            filled = self._goes_on(filled, self.text[last : thing.start], wide, width or thing.frame)
+            if filled is None:
                 rows.append([])
-                filled = gap = 0.0
+                filled = wide
             rows[-1].append(thing)
-            filled, last = filled + gap + wide, thing.end
+            last = thing.end
         out = []
         for row in rows:
             inner = self._rows_of(row[0].body_start, row[0].body_end, row[0].width) if len(row) == 1 and isinstance(row[0], _Box) else []
@@ -700,10 +709,40 @@ class _Reader:
                 out += inner
             elif any(isinstance(thing, _Box) for thing in row):
                 out.append(row)
-                for box in row:  # with a title of its own it is a figure of its own
-                    if isinstance(box, _Box) and self._titled(box):
+                for box in row:  # with a title of its own it is a figure of its own, unless it is a part of this one
+                    if isinstance(box, _Box) and self._titled(box) and not self.text.startswith("\\begin{sub", box.start):
                         out += [line for line in self._rows_of(box.body_start, box.body_end, box.width) if len(line) > 1]
         return out
+
+    def _goes_on(self, filled: float | None, between: str, wide: float, room: float) -> float | None:
+        """How far a line is filled with one more box behind ``between``; ``None``: that stands in the next one."""
+        if filled is None or _BREAK.search(between):
+            return None
+        em, breaks = self.lengths["em"], None
+        for found in _GAP.finditer(between):
+            name, length = "thinspace" if found["thin"] else found["name"], found["space"] or found["skip"]
+            filled += (read_length(re.split(r"plus|minus", length)[0], self.lengths) or 0.0) if length else em * (_BLANK if found["blank"] else _GAPS.get(name, 0.0))
+            if breaks is None and name not in ("enspace", "thinspace"):  # the first one that is no kern tells
+                breaks = found["blank"] != "~" and not found["fixed"]
+        return None if breaks and filled + wide > room + 0.02 * em else filled + wide
+
+    def _lines(self) -> None:
+        """Which pictures without a box of their own stand in one line."""
+        count, filled, last = 0, None, None
+        for picture in self.pictures:
+            between = self.text[last.end : picture.start] if last else ""
+            alone = last is None or self._around(last) is not self._around(picture) or "&" in between or _INVISIBLE.sub("", _GAP.sub("", between))
+            filled, wide = None if alone else filled, picture.size[0] or 0.0
+            filled = self._goes_on(filled, between, wide, picture.room)
+            if filled is None:
+                filled = wide
+            else:
+                count += not last.line  # type: ignore[union-attr]
+                picture.line = last.line = last.line or count  # type: ignore[union-attr]
+            last = picture
+
+    def _around(self, picture: _Picture) -> _Box | None:
+        return max((box for box in self.boxes if box.body_start <= picture.start < box.body_end), key=lambda box: box.start, default=None)
 
     def _titled(self, box: _Box) -> bool:
         inner = self._within(self.boxes, box.body_start, box.body_end)

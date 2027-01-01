@@ -2281,7 +2281,7 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   defines gets Orange's title and number, with a report entry: compare them with the PDF. `\cref` uses Orange's own names (“Figure 1”), not yours from `\crefname`;
   captions also say “Figure” and “Table” when you renamed them or hid the label (`labelformat=empty`), with a report entry.
 - **Lists.** Word counts the usual numbers (1., (a), i), also with `start` and `resume`). A label of your own
-  (RQ1, “Step 1:”, 一、) is text at the start of the item, without a bullet.
+  (RQ1, “Step 1:”, 一、) is text at the start of the item, without a bullet; an empty one (`\item[]`) leaves the bullet out, and a dash or a star becomes Word's bullet.
 - **Tables.** Line breaks in cells (`\makecell`, `\shortstack`, `\parbox`, `minipage`, a nested one-column
   table, `\\` after `\centering`), merged cells, table notes and text in the column format are kept; `r@{.}l` becomes one column with
   `3.14`. A nested table with more columns becomes text, with a report entry. A `longtable` shows its first
@@ -2291,8 +2291,8 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   unit that siunitx does not define shows its name, with a report entry: declare it with `\DeclareSIUnit`.
 - **Pictures.** A picture takes the same share of the text width as in the PDF, also in a `subfigure`, a `minipage`, a table
   or a paper of two columns, and never more than the text is wide. Parts of one figure stand side by side where they do in the PDF, but parts inside a `minipage` that has another
-  beside it come one below the other, and so do sub-tables; `trim` with `clip` becomes
-  a crop, so the Word file still holds the whole picture: cut it before if the rest must not get out. A length Orange cannot read (the picture then has the size of its file) and a rotation are reported. A `\resizebox` that stretches a picture out of
+  beside it come one below the other, and so do sub-tables. Pictures that fill the line get a little smaller, so that Word keeps them in it (by 3 % when there are five). `trim` with `clip` becomes
+  a crop, so the Word file still holds the whole picture: cut it before if the rest must not get out. `trim` without `clip` cuts nothing, as in the PDF, and is reported: the picture has the width you ask for, in the PDF it is larger. A length Orange cannot read (the picture then has the size of its file) and a rotation are reported. A `\resizebox` that stretches a picture out of
   its proportions is not followed.
 - **Layout.** Figures with a caption of their own come one below the other, also when the PDF has them side by side; a float with several captions becomes
   several, and `\captionof` and `\captionsetup{type=table}` are followed; `\intertext` divides its formula in two. Font sizes and spacing follow the Word template.
@@ -2306,7 +2306,7 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   `export/word-report.json`.
 - **Limits.** Numbers (figures, tables, equations, theorems) are plain text that Orange assigns, not Word
   fields: they can differ from your venue's LaTeX class and do not update when you edit. No page
-  references, table of contents or venue Word templates. Algorithms and `tikzpicture` drawings are shown as
+  references, table of contents or venue Word templates. The GB/T 7714 styles do not show the page or section of a citation (`[@key, p. 12]`); the report names each place. Algorithms and `tikzpicture` drawings are shown as
   source; a small drawing in the line (`\tikz …`, such as a circled number) and macros
   with a star or an optional argument first in `\NewDocumentCommand` are left out, each with a report entry. The output was checked with LibreOffice, not with Microsoft Word or WPS; aligned equations can
   show `&` marks in LibreOffice. Check the file before you send it.

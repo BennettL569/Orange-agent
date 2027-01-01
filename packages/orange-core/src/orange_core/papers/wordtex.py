@@ -21,7 +21,7 @@ from functools import partial
 from orange_core.i18n import t
 from orange_core.papers.build import MAIN_FILE, BuildIssue, Prepared, render_main
 from orange_core.papers.cite import convert_citations, find_citations
-from orange_core.papers.texscan import _RANGE_REF_COMMANDS, _SINGLE_REF_COMMANDS, skip_space
+from orange_core.papers.texscan import _RANGE_REF_COMMANDS, _SINGLE_REF_COMMANDS, read_group, skip_space
 from orange_core.papers.wordlook import (
     LABEL_MARK,
     PICTURE_OPTIONS,
@@ -112,6 +112,7 @@ _SIZES = ("tiny", "scriptsize", "footnotesize", "small", "normalsize", "large", 
 # environments that only set the page -> their arguments
 _WRAPPERS = {
     "threeparttable": "o", "tablenotes": "o", "multicols": "mo", "multicols*": "mo", "adjustbox": "om", "sloppypar": "", "samepage": "",
+    "adjustwidth": "mm", "adjustwidth*": "mm",
 } | dict.fromkeys(_SIZES, "")  # fmt: skip
 _CAPTIONED_BOXES = {"minipage": "ooom", "center": "", "flushleft": "", "flushright": ""}
 _FLOAT_BOXES = {"minipage": "ooom", "threeparttable": "o"}  # in a float they tell what belongs together, until it is split
@@ -166,6 +167,8 @@ _DOTLESS = re.compile(r"\s*(?:\{\s*\\([ij])\s*\}|\\([ij])(?![A-Za-z])[ \t]*)")
 _BULLETS = frozenset(r"- -- --- * • $*$ $-$ $\bullet$ $\cdot$ $\circ$ $\ast$ $\star$ \textbullet \textendash \textemdash".split())
 _POSITION = re.compile(r"\s*\[\s*[tbc]?\s*\]")
 _MATH_FONTS = {"rm": "mathrm", "bf": "mathbf", "it": "mathit", "cal": "mathcal", "sf": "mathsf", "tt": "mathtt"}
+# in the argument of a \\mathop: more than letters in a font
+_STRUCTURE = re.compile(r"[_^]|\\(?!(?:math[a-z]+|text[a-z]*|operatorname|boldsymbol|bm|rm|bf|it|sf|tt|cal)(?![A-Za-z]))[A-Za-z]")
 _MATH_NAMES = {
     "mathbbm": "\\mathbb", "nicefrac": "\\frac", "cfrac": "\\frac", "dbinom": "\\binom", "tbinom": "\\binom", "textsc": "\\text", "textnormal": "\\text",
     "hbox": "\\text", "hphantom": "\\phantom", "thinspace": "\\,", "negthinspace": "\\!", "thickspace": "\\;", "degree": "{}^{\\circ}", "textdegree": "{}^{\\circ}",
@@ -356,6 +359,32 @@ def _source_kept(paper: Paper) -> None:
         if found is not None and any(found[0]) and (code := PRIVATE.match(paper.text, found[1])) and (written := paper.source.store.item(code[0]).words):
             source.edit([(env.body_start - env.start, found[1] - env.start, written)])  # in the text the macros of the options are expanded
         edits.append((env.body_end, env.body_end, paper.source.store.put("source", source)))
+    paper.edit(edits)
+
+
+def _caption_blocks(paper: Paper) -> None:
+    """``subcaptionblock`` is a ``subfigure`` or ``subtable``, whichever the float around it holds."""
+    text, edits = paper.text, []
+    floats = environments(text, FLOATS)
+    for env in environments(text, {"subcaptionblock"}):
+        parent = next((e for e in reversed(floats) if e.holds(env.start)), None)
+        edits += _renamed(text, env, "sub" + FLOATS[parent.name]) if parent else []
+    paper.edit(edits)
+
+
+def _definitions(paper: Paper) -> None:
+    r"""A command with a ``#1`` in its arguments defines something (``\newtcolorbox``, ``\titleformat``): pandoc would stop there."""
+    text, edits, done = paper.text, [], 0
+    addresses = [call.args[0] for call in calls(text, {"url": "m", "nolinkurl": "m", "path": "m", "href": "mm"})]
+    places = [found.start() for found in re.finditer(r"(?<![\\#])#+\d", text) if not any(a.start < found.start() < a.end for a in addresses)]
+    for found in re.finditer(r"\\[A-Za-z@]+\*?", text) if places else ():
+        end = found.end()
+        while found.start() >= done and (group := next(filter(None, (read_group(text, skip_space(text, end), opener) for opener in "{[")), None)):
+            end = group[1]
+        if any(found.start() < at < end for at in places):
+            paper.issue(found.start(), "command_skipped", token=found[0])
+            edits.append((found.start(), end, ""))
+            done = end
     paper.edit(edits)
 
 
@@ -631,8 +660,8 @@ def _lists(paper: Paper) -> None:
                 elif inline:
                     edits.append((item.start, item.end, ("" if kind == "description" else "• ") if label is None else label + " "))
                 elif label is not None and kind == "itemize":
-                    plain = not label or label.strip("{}").replace(" ", "") in _BULLETS
-                    edits.append((item.start + 5, item.end, "{}" if plain else " {" + label + "}" + paper.source.store.mark("label") + " "))
+                    plain = label.strip("{}").replace(" ", "") in _BULLETS
+                    edits.append((item.start + 5, item.end, "{}" if plain else " {" + label + "}" + paper.source.store.mark("label") + " " * bool(label)))
         if inline:
             edits.append((env.body_end, env.end, ""))
     paper.edit(edits)
@@ -1140,6 +1169,12 @@ def _formula_fonts(paper: Paper) -> None:
     modes, math = _modes(text, [call.args[1] for call in calls(text, {"tag": "*m"})]), math_mask(text)
     edits = [edit for env in environments(text, {"dcases"}) for edit in _renamed(text, env, "cases")]
     edits += [(call.start, call.args[2].start, "") for call in calls(text, {"textcolor": "omm"}) if math[call.start]]
+    shown = [(start, end) for start, _, _, end in math_spans(text) if text.startswith("$$", start) or not text.startswith(("$", "\\("), start)]
+    for call in calls(text, {"mathop": "m"}):
+        if math[call.start] and _STRUCTURE.search(call.args[0].text):  # pandoc keeps only the letters in it, and does not say so
+            edits.append((call.start, call.args[0].start, ""))
+        if text[skip_space(text, call.end) :].startswith(("_", "^")) and any(start < call.start < end for start, end in shown):
+            edits.append((call.end, call.end, "\\limits"))
     for env in environments(text, {"aligned", "alignedat", "gathered", "array"}):  # [t]: how it stands beside the rest
         if (position := _POSITION.match(text, env.body_start)) is not None and (env.name == "array" or position[0][0] == "["):
             edits.append((env.body_start, position.end(), ""))
@@ -1397,7 +1432,7 @@ def _finish_marks(paper: Paper) -> None:
 
 
 _PASSES = (
-    _ensured_formulas, _values_and_citations, _source_kept, counting_columns, partial(numbers, handled=_HANDLED | _BARE), _shown_as_source, _pictures, _layout, _notes, _boxes, _words_of_numbers, _captionof,
+    _ensured_formulas, _values_and_citations, _source_kept, _caption_blocks, counting_columns, partial(numbers, handled=_HANDLED | _BARE), _shown_as_source, _definitions, _pictures, _layout, _notes, _boxes, _words_of_numbers, _captionof,
     _subfloat_commands, _lists, _note_rules, tables, _spaces, _symbols, _formula_fonts, _environments, _captions, _empty_floats, _equations, _theorems, _sections, _references, _anchors, _bare_commands, _table_notes, _finish_marks,
 )  # fmt: skip
 

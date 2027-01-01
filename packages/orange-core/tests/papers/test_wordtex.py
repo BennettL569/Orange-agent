@@ -472,7 +472,7 @@ def printed_body(result) -> str:
         ),
         (
             "\\begin{itemize}\\item[] a\\item[--] b\\item[$\\bullet$] c\\item[{[1]}] d\\item[\\textbf{RQ1:}] e\\end{itemize}",
-            "\\begin{itemize}\\item{}a\\item{}b\\item{}c\\item {{[1]}} d\\item {\\textbf{RQ1:}} e\\end{itemize}",
+            "\\begin{itemize}\\item {}a\\item{}b\\item{}c\\item {{[1]}} d\\item {\\textbf{RQ1:}} e\\end{itemize}",
         ),
         (
             "\\begin{itemize}\\item[(i)] a\\begin{description}\\item[T] d\\end{description}\\end{itemize}",
@@ -486,6 +486,55 @@ def printed_body(result) -> str:
 )
 def test_item_labels_become_text(tmp_path: Path, source: str, expected: str) -> None:
     assert expected in printed_body(flatten(make_prepared(tmp_path, source + "\n")))
+
+
+@pytest.mark.parametrize(("name", "part"), [("figure", "subfigure"), ("figure*", "subfigure"), ("table", "subtable"), ("wrapfigure", "subfigure")])
+def test_a_subcaptionblock_is_a_part_of_its_float(tmp_path: Path, name: str, part: str) -> None:
+    block = "\\begin{subcaptionblock}[b]{.4\\textwidth}\\includegraphics{a.png}\\caption{One}\\label{one}\\end{subcaptionblock}"
+    arguments = "{r}{0.5\\textwidth}" if name == "wrapfigure" else ""
+    result = flatten(make_prepared(tmp_path, f"\\begin{{{name}}}{arguments}{block}\\hfill\n{block.replace('one', 'two')}\\caption{{All}}\\end{{{name}}}\nSee \\ref{{two}}.\n"))
+    assert "subcaptionblock" not in result.tex and ".4" not in printed_body(result)
+    assert "(a) One" in result.tex and "1b" in result.tex.split("See ")[1]
+
+
+def test_the_margins_of_adjustwidth_are_no_text(tmp_path: Path) -> None:
+    result = flatten(make_prepared(tmp_path, "\\begin{adjustwidth}{-1cm}{-1cm}Words.\\end{adjustwidth}\n\\begin{adjustwidth*}{}{-2cm}More.\\end{adjustwidth*}\n"))
+    assert "Words." in result.tex and "More." in result.tex and "cm" not in printed_body(result) and "adjustwidth" not in result.tex
+    assert not codes(result)
+
+
+@pytest.mark.parametrize(
+    ("source", "token"),
+    [
+        ("\\newtcolorbox{mybox}[2][]{colback=red,title=#2,#1}", "\\newtcolorbox"),
+        ("\\titleformat{\\section}{\\large}{}{0pt}{\\MakeUppercase{#1}}", "\\titleformat"),
+    ],
+)
+def test_a_definition_with_an_argument_is_dropped_and_told(tmp_path: Path, source: str, token: str) -> None:
+    result = flatten(make_prepared(tmp_path, "Before.\n\n" + source + "\nAfter \\#1 and \\url{https://example.org/a#1} and \\href{https://example.org/b#2}{it}.\n"))
+    body = printed_body(result)
+    assert token not in body and "Before." in body and "a#1" in body and "b#2" in body and "\\#1" in body
+    assert [issue.token for issue in result.issues if issue.code == "command_skipped"] == [token]
+
+
+def test_a_style_with_an_argument_does_not_take_the_drawing_away(tmp_path: Path) -> None:
+    drawing = "\\begin{tikzpicture}[box/.style={draw=#1}]\\node[box=red]{Words};\\end{tikzpicture}"
+    result = flatten(make_prepared(tmp_path, "\\begin{figure}\\resizebox{\\linewidth}{!}{" + drawing + "}\\caption{One}\\end{figure}\n"))
+    assert "draw=#1" in result.tex and codes(result) == ["environment_as_source"]
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [
+        ("\\[\\mathop{\\underbrace{a+b}}\\limits_{c}\\]", "{\\underbrace{a+b}}\\limits_{c}"),
+        ("\\[\\mathop{\\underbrace{a+b}}_{c}\\]", "{\\underbrace{a+b}}\\limits_{c}"),
+        ("$\\mathop{x_1}_{c}$", "${x_1}_{c}$"),
+        ("\\[\\mathop{\\mathrm{argmin}}_{c}\\]", "\\mathop{\\mathrm{argmin}}\\limits_{c}"),
+    ],
+)
+def test_what_stands_in_a_mathop_is_kept(tmp_path: Path, formula: str, expected: str) -> None:
+    body = printed_body(flatten(make_prepared(tmp_path, formula + "\n")))
+    assert expected in body and ("\\mathop" in body) == ("\\mathop" in expected)
 
 
 @pytest.mark.parametrize(

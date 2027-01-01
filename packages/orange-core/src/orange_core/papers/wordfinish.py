@@ -53,6 +53,7 @@ _NO_MARKER = "1000"  # pandoc's list for the further paragraphs of an item: it p
 _ONE_PAGE = 15  # rows: a longer table may leave too much of a page empty
 _ONE_LINE = 80  # characters
 _CELL_SPACE = 108  # twips: what Word leaves free at the left and the right of a cell
+_BLANK = 0.28  # em: a blank of Word, in the widest of the common letters
 
 
 def _new(tag: str, *children: Element, **attributes: object) -> Element:
@@ -104,6 +105,14 @@ def _empty(paragraph: Element) -> bool:
         (node for node in paragraph.iter() if node.tag in (_WP + "inline", _W + "bookmarkStart", _W + "footnoteReference", _M + "oMath")), None) is None  # fmt: skip
 
 
+def _wide(text: str) -> float:
+    """The width of ``text`` in em, rather too much than too little: a column as wide does not break it."""
+    return sum(
+        1.0 if ord(ch) >= 0x1100 and ch != "\u2009" else _BLANK if ch.isspace() else 0.95 if ch in "MW" else 0.84 if ch.isupper() or ch in "mw" else 0.56
+        for ch in text
+    )
+
+
 @dataclass
 class _Row:
     cells: tuple[Cell, ...]
@@ -117,11 +126,12 @@ class _Finish:
     height: float
     aligned: set[str]  # the table styles that say themselves where a table stands
     unmarked: bool  # whether the file has pandoc's list without a marker
+    letter: float  # the size of the letters of the text, in twips
     parents: dict[Element, Element] = field(default_factory=dict)
 
     def run(self, root: Element) -> None:
-        for look in root.iter(_W + "pPr"):  # pandoc writes the alignment of a picture in a cell twice
-            for extra in [node for n, node in enumerate(look) if any(node.tag == other.tag for other in look[:n])]:
+        for look in root.iter():  # pandoc writes the alignment of a picture in a cell twice, and bold in bold
+            for extra in [node for n, node in enumerate(look) if any(node.tag == other.tag for other in look[:n])] if look.tag in (_W + "pPr", _W + "rPr") else ():
                 look.remove(extra)
         self.braces(root)
         self.sizes(root)
@@ -200,6 +210,34 @@ class _Finish:
                     sides = zip("ltrb", place.crop, strict=True)
                     crop = Element(_A + "srcRect", {side: str(round(share * 100_000)) for side, share in sides if share > 0})
                     fill.insert(next((n for n, node in enumerate(fill) if node.tag == _A + "stretch"), len(fill)), crop)
+            self.fit(paragraph, room / unit)
+
+    def lines(self, paragraph: Element) -> list[tuple[list[Element], float]]:
+        """The pictures that stand in one line in the PDF, with the width of the blanks between them, and before them where a line went before."""
+        out: list[tuple[list[Element], float]] = []
+        number, blanks = 0, 0.0
+        for node in paragraph.iter():
+            if node.tag == _W + "t":
+                blanks += _wide(node.text or "") * self.letter
+            elif node.tag == _WP + "inline":
+                place = self.place(node)
+                before, number = number, place.line if place is not None else 0
+                if number and number == before:
+                    out[-1] = [*out[-1][0], node], out[-1][1] + blanks
+                else:
+                    out.append(([node], blanks if number and before else 0.0))
+                blanks = 0.0
+        return out
+
+    def taken(self, pictures: list[Element]) -> float:
+        return sum(self.extent(picture)[0] for picture in pictures) * _TWIPS / _EMU
+
+    def fit(self, paragraph: Element, room: float) -> None:
+        """What is one line in the PDF is one in Word: the blanks between its pictures go off their widths."""
+        for pictures, blanks in self.lines(paragraph):
+            wide = self.taken(pictures)
+            if wide + blanks > room > 2 * blanks:
+                self.scale(pictures, (room - blanks) / wide)
 
     # ---- figures with parts
 
@@ -220,9 +258,6 @@ class _Finish:
         waiting: list[Element] = []  # text above the first picture
         row, number, at = None, 0, 0
         for block in filter(None, blocks):
-            for inner in block:
-                if inner.tag == _W + "tbl" and _pictures(inner):
-                    self.picture_table(inner)
             places = [self.place(picture) for element in block for picture in _pictures(element)]
             place = next((place for place in places if place is not None and place.row), None)
             if place is not None:
@@ -261,6 +296,8 @@ class _Finish:
         def add(element: Element) -> None:
             if element.tag == _W + "p" and _pictures(element) and "Caption" not in _style_of(element):  # as the only picture of a figure
                 _put(_properties(element, "pPr"), _new("pStyle", val="CaptionedFigure"))
+            elif element.tag == _W + "tbl" and _pictures(element):
+                self.picture_table(element, self.width)
             out.append(element)
 
         for thing in things:
@@ -320,13 +357,18 @@ class _Finish:
             first = -1
             for cell, content, edge in zip(row.cells, row.content, own, strict=True):
                 last = max(line(edge), first + 1)
-                look = _new("tcPr", _new("tcW", type="dxa", w=lines[last] - (lines[first] if first >= 0 else 0)))
+                room = lines[last] - (lines[first] if first >= 0 else 0)
+                look = _new("tcPr", _new("tcW", type="dxa", w=room))
                 if last - first > 1:
                     look.append(_new("gridSpan", val=last - first))
                 look.append(_new("vAlign", val=cell.align))
                 centred = cell.picture or all(len(_words(p)) <= _ONE_LINE for element in content for p in element.iter(_W + "p"))
                 for element in content:
                     self.in_part(element, centred)
+                    if element.tag == _W + "p":
+                        self.fit(element, room)
+                    elif _pictures(element):
+                        self.picture_table(element, room)
                 line_.append(_new("tc", look, *content, *([_new("p")] if content[-1].tag == _W + "tbl" else [])))
                 first = last
             table.append(line_)
@@ -350,31 +392,52 @@ class _Finish:
         _put(look, _new("tblBorders", *(_new(side, val="nil") for side in ("top", "left", "bottom", "right", "insideH", "insideV"))))
         _put(look, _new("tblCellMar", *(_new(side, w=space, type="dxa") for side in ("left", "right"))))
 
-    def picture_table(self, table: Element) -> None:
-        """A table of pictures in a figure: without rules, unless it has some of its own, and its columns as wide as the pictures."""
-        ruled = any(mark.get(_W + "name", "").startswith(TABLE_MARK) for mark in table.iter(_W + "bookmarkStart"))
-        space = 2 * (_CELL_SPACE if ruled else 60)
-        if not ruled:
-            look = _properties(table, "tblPr")
-            self.no_rules(look, 60)
-            shown = look.find(_W + "tblLook")
-            if shown is not None:
-                shown.attrib.update({_W + "firstRow": "0", _W + "val": "0000"})
-        grid = table.find(_W + "tblGrid")
-        columns = list(grid) if grid is not None else []
-        widths = [0.0] * len(columns)
-        for row in table.iterfind(_W + "tr"):
-            for column, span, cell in _cells(row):
-                if span == 1 and column < len(widths):
-                    lines = [sum(self.extent(picture)[0] for picture in _pictures(p)) * _TWIPS / _EMU or 100 * len(_words(p)) for p in cell.iter(_W + "p")]
-                    widths[column] = max(widths[column], *lines, 0) if lines else widths[column]
-        total = sum(width + space for width in widths)
-        if total > self.width > space * len(widths):
-            factor = (self.width - space * len(widths)) / sum(widths)
+    def picture_table(self, table: Element, room: float) -> None:
+        """A table of pictures in a figure: without rules, unless it has some of its own."""
+        if any(mark.get(_W + "name", "").startswith(TABLE_MARK) for mark in table.iter(_W + "bookmarkStart")):
+            self.fit_columns(table, room, _CELL_SPACE, _CELL_SPACE)
+            return
+        alone = len(table.findall(f"{_W}tblGrid/{_W}gridCol")) == 1
+        space = self.fit_columns(table, room, *((0, 0) if alone else (15, 60)))
+        look = _properties(table, "tblPr")
+        self.no_rules(look, space)
+        shown = look.find(_W + "tblLook")
+        if shown is not None:
+            shown.attrib.update({_W + "firstRow": "0", _W + "val": "0000"})
+
+    def fit_columns(self, table: Element, room: float, least_space: int, space: int) -> int:
+        """The columns as wide as the pictures and words in them; the result is the space at each side of a cell. Where ``room`` is too narrow,
+        the columns come closer, then the words break, between two of them, and then the pictures get smaller."""
+        columns = table.findall(f"{_W}tblGrid/{_W}gridCol")
+        pictures, words, whole = ([0.0] * len(columns) for _ in range(3))  # of each column: its widest line of pictures, word and paragraph
+        over: list[tuple[int, int, float]] = []  # the pictures over several columns
+        for column, span, paragraph in ((c, n, p) for row in table.iterfind(_W + "tr") for c, n, cell in _cells(row) for p in cell.iter(_W + "p") if c + n <= len(columns)):
+            lines = self.lines(paragraph)
+            text = "".join("\n" if node.tag == _W + "br" else node.text or "" for node in paragraph.iter() if node.tag in (_W + "t", _M + "t", _W + "br"))
+            wide = max((self.taken(line) + blanks for line, blanks in lines), default=0.0)
+            if span > 1:
+                over.append((span, column, wide))
+                continue
+            pictures[column] = max(pictures[column], wide)
+            words[column] = max(words[column], *(_wide(word) * self.letter for word in text.split()), 0.0)
+            whole[column] = max(whole[column], wide + max(_wide(line.strip()) for line in text.split("\n")) * self.letter)
+        least = [max(both) for both in zip(pictures, words, strict=True)]
+        for span, column, wide in sorted(over):  # the last one gets what is missing, as in LaTeX
+            if (lack := wide - sum(least[column : column + span])) > 0:
+                least[column + span - 1] = pictures[column + span - 1] = least[column + span - 1] + lack
+        space = round(max(least_space, min(space, (room - sum(least)) // (2 * len(columns) or 1))))
+        room -= 2 * space * len(columns)
+        if sum(least) > room > 0:
+            fixed = sum(word for picture, word in zip(pictures, words, strict=True) if word > picture)
+            fixed = fixed if fixed < room / 2 else 0.0
+            factor = min(1.0, (room - fixed) / (sum(least) - fixed))
             self.scale([table], factor)
-            widths = [width * factor for width in widths]
-        for column, width in zip(columns, widths, strict=True):
-            column.set(_W + "w", str(round(width + space)))
+            least = [word if fixed and word > picture else max(picture, word) * factor for picture, word in zip(pictures, words, strict=True)]
+        more = [max(0.0, full - some) for full, some in zip(whole, least, strict=True)]
+        share = min(1.0, max(0.0, room - sum(least)) / (sum(more) or 1.0))
+        for column, some, extra in zip(columns, least, more, strict=True):
+            column.set(_W + "w", str(round(some + extra * share + 2 * space)))
+        return space
 
     # ---- tables
 
@@ -452,8 +515,14 @@ class _Finish:
             if not nested:
                 self.with_title(table)
             width, layout = look.find(_W + "tblW"), look.find(_W + "tblLayout")
+            grid = table.findall(f"{_W}tblGrid/{_W}gridCol")
             if not nested and width is not None and width.get(_W + "type") == "pct" and layout is not None and layout.get(_W + "type") == "fixed":
                 self.columns(table, look)
+            elif not nested and _pictures(table) and look.find(_W + "tblCellMar") is None:  # not one of a figure: that is done
+                self.fit_columns(table, self.width, _CELL_SPACE, _CELL_SPACE)
+            elif not nested and (wide := sum(_number(column, "w", 0) for column in grid)) > self.width:  # pandoc's own page is wider than a narrow column
+                for column in grid:
+                    column.set(_W + "w", str(int(_number(column, "w", 0) * self.width / wide)))
 
     def with_title(self, table: Element) -> None:
         """A table with a title, above it or below, does not go over two pages, as a float does not, and its notes stay with it. A single short note
@@ -550,6 +619,14 @@ def _aligned_styles(styles: bytes) -> set[str]:
     return out
 
 
+def _letter_size(styles: bytes) -> float:
+    """The size of the letters of the text in twips: that of its style, of the document, or that of Word."""
+    root = _xml_part(styles)
+    normal = [style for style in root.iter(_W + "style") if style.get(_W + "type") == "paragraph" and style.get(_W + "default") in ("1", "true")]
+    sizes = [node for place in (*normal, *root.iter(_W + "rPrDefault")) for node in place.iterfind(f"{_W}rPr/{_W}sz")]
+    return 10 * _number(sizes[0] if sizes else None, "val", 20)
+
+
 def _written(root: Element, data: bytes) -> bytes:
     """``root`` as XML with the prefixes of ``data``: an attribute such as ``mc:Ignorable`` names them."""
     declared = {}
@@ -564,6 +641,14 @@ def _written(root: Element, data: bytes) -> bytes:
     return ('<?xml version="1.0" encoding="UTF-8"?>\n' + text[:end].removesuffix("/") + missing + ("/" if text[end - 1] == "/" else "") + text[end:]).encode("utf-8")
 
 
+def _only_known_styles(root: Element, styles: bytes) -> None:
+    """A style that the template does not have is not named: Word takes its default then as well, but LibreOffice takes the tables apart."""
+    known = {style.get(_W + "styleId") for style in _xml_part(styles).iter(_W + "style")}
+    for look in root.iter():
+        for named in [node for node in look if node.tag in (_W + "pStyle", _W + "rStyle", _W + "tblStyle") and node.get(_W + "val") not in known]:
+            look.remove(named)
+
+
 def finish(data: bytes, source: WordSource) -> bytes:
     """The file ``data`` with its pictures, tables and braces as they are in the PDF; ``source``: what the export knows of them."""
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -572,12 +657,13 @@ def finish(data: bytes, source: WordSource) -> bytes:
     document = _xml_part(parts["word/document.xml"])
     width, height = _text_size(document)
     unmarked = f'w:numId="{_NO_MARKER}"'.encode() in parts.get("word/numbering.xml", b"")
-    work = _Finish(source, width, height, _aligned_styles(parts["word/styles.xml"]), unmarked)
+    work = _Finish(source, width, height, _aligned_styles(parts["word/styles.xml"]), unmarked, _letter_size(parts["word/styles.xml"]))
     new: dict[str, bytes] = {}
     for name in ("word/document.xml", "word/footnotes.xml"):
         if name in parts:
             root = document if name == "word/document.xml" else _xml_part(parts[name])
             work.run(root)
+            _only_known_styles(root, parts["word/styles.xml"])
             new[name] = _written(root, parts[name])
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w") as target:

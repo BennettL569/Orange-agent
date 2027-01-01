@@ -38,9 +38,9 @@ def style(paragraph: Element) -> str:
     return "" if found is None else found.get(w("val"), "")
 
 
-def finished(tmp_path: Path, body: str, **options: object) -> tuple[Element, bytes]:
+def finished(tmp_path: Path, body: str, *, reported: tuple[str, ...] = (), **options: object) -> tuple[Element, bytes]:
     warnings, _, document, data = exported(tmp_path, body + "\n", **options)
-    assert not warned(warnings, "text_missing", "command_skipped", "figure_missing", "figure_option_ignored")
+    assert {issue[0] for issue in warned(warnings, "text_missing", "command_skipped", "figure_missing", "figure_option_ignored")} == set(reported)
     assert check_reference_docx(data) is None
     assert "orange-table-" not in document and "orange-label-" not in document
     return ElementTree.fromstring(document.encode()), data
@@ -111,6 +111,85 @@ def test_pictures_of_a_float(tmp_path: Path, body: str, expected: list[float], r
         assert not [border for borders in root.iter(w("tblBorders")) for border in borders if border.get(w("val")) != "nil"]
 
 
+def picture(width: str) -> str:
+    return f"\\includegraphics[width={width}]{{figures/result.png}}"
+
+
+def grid(table: Element) -> list[int]:
+    return [int(column.get(w("w"), 0)) for column in table.iterfind(w("tblGrid/gridCol"))]
+
+
+@pytest.mark.parametrize(
+    ("width", "count", "space"),
+    [(".33", 3, "\\hfill\n"), (".25", 4, "\\hfill\n"), (".5", 2, "\\hfill "), (".245", 4, "\\hfill\n"), (".195", 5, "\\hfill\n"), (".24", 4, "\n")],
+)
+def test_what_fills_a_line_of_the_pdf_fills_one_in_word(tmp_path: Path, width: str, count: int, space: str) -> None:
+    boxes = space.join([part(width + "\\linewidth")] * count)
+    parts, _ = finished(tmp_path, "\\begin{figure}\\centering" + boxes + "\\caption{All}\\end{figure}")
+    assert [len(row.findall(w("tc"))) for row in parts.iter(w("tr"))] == [count]
+    assert widths(parts) == [pytest.approx(float(width), abs=0.002)] * count
+    bare, _ = finished(tmp_path, "\\begin{figure}\\centering" + space.join([picture(width + "\\linewidth")] * count) + "\\caption{All}\\end{figure}")
+    (line,) = (p for p in bare.iter(w("p")) if "}inline" in "".join(node.tag for node in p.iter()))
+    blanks = len(words(line)) * 0.25 * 240 / TEXT  # of Times New Roman, 12 pt
+    assert float(width) * count * 0.96 < sum(widths(bare)) < 1 - blanks  # a little smaller, for a blank of Word takes its place
+
+
+@pytest.mark.parametrize(
+    ("box", "expected"),
+    [
+        ("\\begin{subfigure}{\\linewidth}" + "\n".join([picture("0.24\\linewidth")] * 4) + "\\caption{A}\\end{subfigure}", [0.24] * 4),
+        ("\\begin{subfigure}{0.49\\linewidth}" + "\n".join([picture("0.49\\linewidth")] * 2) + "\\caption{A}\\end{subfigure}", [0.24] * 2),
+        ("\\subfloat[A]{" + picture("0.4\\linewidth") + "~" + picture("0.4\\linewidth") + "}", [0.4] * 2),
+    ],
+    ids=["whole line", "half a line", "subfloat"],
+)
+@pytest.mark.parametrize("beside", [False, True])
+def test_the_pictures_of_one_box_stay_beside_each_other(tmp_path: Path, box: str, expected: list[float], beside: bool) -> None:
+    root, _ = finished(tmp_path, "\\begin{figure}" + box + ("\\hfill\n" if beside and expected[0] * len(expected) < 0.5 else "\\\\\n") + box + "\\caption{All}\\end{figure}")
+    assert widths(root) == [pytest.approx(share, rel=0.05) for share in expected * 2]
+    lines = 0
+    for table in root.iter(w("tbl")):
+        columns = grid(table)
+        for row in table.iterfind(w("tr")):
+            for width, cell in zip(columns, row.iterfind(w("tc")), strict=True):
+                for line in (p for p in cell.iterfind(w("p")) if widths(p)):
+                    lines += 1
+                    assert sum(widths(line)) * TEXT + len(words(line)) * 0.25 * 240 <= width
+    assert lines == 2
+
+
+def test_columns_hold_the_pictures_and_the_words_in_them(tmp_path: Path) -> None:
+    rows = ["Ours&" + "&".join([picture("0.22\\linewidth")] * 3), "&Input&\\multicolumn{2}{c}{" + picture("0.5\\linewidth") + "}"]
+    for float_ in ("figure", "table"):
+        root, _ = finished(tmp_path, f"\\begin{{{float_}}}\\begin{{tabular}}{{lccc}}" + "\\\\".join(rows) + f"\\end{{tabular}}\\caption{{All}}\\end{{{float_}}}")
+        (table,) = root.iter(w("tbl"))
+        columns = grid(table)
+        assert sum(columns) <= TEXT
+        assert columns[0] > 4 * 0.5 * 240  # "Ours" in one line
+        assert min(columns[1:]) >= widths(root)[0] * TEXT and columns[2] + columns[3] >= widths(root)[3] * TEXT
+        assert widths(root) == [0.22, 0.22, 0.22, 0.5]
+
+
+def test_words_break_before_pictures_get_smaller(tmp_path: Path) -> None:
+    label = "A long name of the method that needs more than one line beside its pictures"
+    root, _ = finished(tmp_path, "\\begin{figure}\\begin{tabular}{lcc}" + label + "&" + "&".join([picture("0.38\\linewidth")] * 2) + "\\end{tabular}\\caption{All}\\end{figure}")
+    assert widths(root) == [0.38] * 2 and sum(grid(next(root.iter(w("tbl"))))) <= TEXT
+
+
+def test_a_cut_without_clip_keeps_the_shape(tmp_path: Path) -> None:
+    root, _ = finished(tmp_path, "\\includegraphics[width=5cm,trim=72 72 72 72]{figures/result.png}", reported=("figure_option_ignored",))
+    (size,) = (node for node in root.iter() if node.tag.endswith("}extent"))
+    assert int(size.get("cx")) / int(size.get("cy")) == pytest.approx(2000 / 500, rel=0.01)
+    assert not [node for node in root.iter() if node.tag.endswith("}srcRect")]
+
+
+def test_boxes_in_a_part_leave_the_next_part_beside_it(tmp_path: Path) -> None:
+    half = "\\begin{minipage}{0.48\\linewidth}" + IMG + "\\end{minipage}"
+    root, _ = finished(tmp_path, "\\begin{figure}\\begin{subfigure}{0.45\\linewidth}" + half + "\\hfill\n" + half + "\\caption{A}\\end{subfigure}\\hfill\n" + part("0.45\\linewidth", "B") + "\\caption{All}\\end{figure}")
+    row = next(root.iter(w("tr")))
+    assert [words(cell).strip() for cell in row.iterfind(w("tc"))] == ["(a) A", "(b) B"]
+
+
 @pytest.mark.parametrize("end", ["\\\\[2mm]", "\\\\*[1ex]", "\\\\ [-.5\\baselineskip]", "\\\\[\\smallskipamount]", "\\\\"])
 def test_the_length_behind_the_end_of_a_row_of_parts_is_no_text(tmp_path: Path, end: str) -> None:
     row = (part("0.4\\linewidth") + "\\hfill\n") * 2
@@ -176,6 +255,12 @@ def test_the_alignment_of_a_cell_is_written_once(tmp_path: Path) -> None:
     assert [p.find(w("pPr/jc")).get(w("val")) for p in root.find(".//" + w("tbl")).iter(w("p"))] == ["left", "center", "right"] * 2
 
 
+def test_bold_in_bold_is_written_once(tmp_path: Path) -> None:
+    root, _ = finished(tmp_path, "\\begin{tabular}{l}\\textbf{A {\\bfseries b}}\\end{tabular} \\textbf{C \\textbf{d} \\emph{e \\emph{f}}}")
+    looks = [[child.tag for child in look] for look in root.iter(w("rPr"))]
+    assert looks and all(len(set(look)) == len(look) for look in looks)
+
+
 def test_the_cut_of_a_picture_is_a_cut_in_word(tmp_path: Path) -> None:
     root, _ = finished(tmp_path, "\\includegraphics[trim=500 0 500 250,clip,width=0.5\\linewidth]{figures/result.png}")
     assert widths(root) == [0.5]
@@ -196,6 +281,36 @@ def test_a_reference_document_of_the_user_keeps_its_styles(tmp_path: Path, which
     assert widths(root, 8640) == [0.4, 0.3]  # it names no page: Word takes Letter with its margins
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         assert 'w:styleId="FigureTable"' not in archive.read("word/styles.xml").decode()
+
+
+def styles_without(data: bytes, *names: str) -> bytes:
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        styles = archive.read("word/styles.xml").decode()
+    for name in names:
+        (old,) = re.findall(rf'<w:style [^>]*w:styleId="{name}".*?</w:style>', styles, re.DOTALL)
+        data = patched(data, "word/styles.xml", old, "")
+    return data
+
+
+def test_a_style_the_template_does_not_have_is_not_named(tmp_path: Path) -> None:
+    body = "Text.\n\n\\begin{table}\\caption{T}\\begin{tabular}{ll}\\toprule A&B\\\\\\midrule 1&2\\\\\\bottomrule\\end{tabular}\\end{table}"
+    root, data = finished(tmp_path, body, reference_doc=styles_without(pandoc_reference(), "Compact", "Table"))
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        known = {node.get(w("styleId")) for node in ElementTree.fromstring(archive.read("word/styles.xml")).iter(w("style"))}
+    named = {node.get(w("val")) for node in root.iter() if node.tag in (w("pStyle"), w("rStyle"), w("tblStyle"))}
+    assert "Compact" not in known and named <= known  # LibreOffice takes a table with such paragraphs apart
+
+
+def test_a_table_is_not_wider_than_the_column_of_the_template(tmp_path: Path) -> None:
+    reference = patched(pandoc_reference(), "word/document.xml", "<w:sectPr>", '<w:sectPr><w:cols w:num="2" w:space="720"/>')
+    with zipfile.ZipFile(io.BytesIO(reference)) as archive:
+        assert b'w:num="2"' in archive.read("word/document.xml")
+    plain = "\\begin{tabular}{lll}a&b&c\\end{tabular}"
+    given = "\\begin{tabular}{p{0.3\\linewidth}p{0.6\\linewidth}}a&b\\end{tabular}"
+    root, _ = finished(tmp_path, plain + "\n\n" + given, reference_doc=reference)
+    one, two = (grid(table) for table in root.iter(w("tbl")))
+    assert len(set(one)) == 1 and 0.95 * sum(two) < sum(one) + 5 and sum(one) <= (12240 - 2 * 1440 - 720) / 2 + 3
+    assert 1.7 < two[1] / two[0] < 2  # each with its margins
 
 
 # ---- tables
@@ -287,6 +402,12 @@ def test_a_brace_spans_its_formula(tmp_path: Path, formula: str, sign: str, plac
     assert all(limit.find(m("e")).find(m("groupChr")) is group for limit in limits)
 
 
+@pytest.mark.parametrize("limits", ["", "\\limits"])
+def test_a_brace_in_a_mathop_keeps_what_it_spans(tmp_path: Path, limits: str) -> None:
+    root, _ = finished(tmp_path, "\\[ x = \\mathop{\\underbrace{a+b}}" + limits + "_{c} + d \\]")
+    assert words(next(root.iter(m("groupChr")))) == "a+b" and "x=a+bc+d" in re.sub(r"\s", "", words(root))
+
+
 def test_a_limit_below_a_word_is_no_brace(tmp_path: Path) -> None:
     root, _ = finished(tmp_path, "\\[ \\min_{x} f(x) \\]")
     assert not list(root.iter(m("groupChr"))) and len(list(root.iter(m("limLow")))) == 1
@@ -296,6 +417,9 @@ def test_an_item_with_a_label_of_its_own_has_no_bullet(tmp_path: Path) -> None:
     root, _ = finished(tmp_path, "\\begin{enumerate}[label=(\\roman*)]\\item[(A)] One.\\item[(B)] Two.\\end{enumerate}\\begin{itemize}\\item Three.\\end{itemize}")
     lists = {words(p): p.find(w("pPr/numPr/numId")).get(w("val")) for p in root.iter(w("p")) if p.find(w("pPr/numPr")) is not None}
     assert {text: number == "1000" for text, number in lists.items()} == {"(A) One.": True, "(B) Two.": True, "Three.": False}
+    root, _ = finished(tmp_path, "\\begin{itemize}\\item[] One.\\item[--] Two.\\item Three.\\end{itemize}")
+    lists = {words(p): p.find(w("pPr/numPr/numId")).get(w("val")) for p in root.iter(w("p")) if p.find(w("pPr/numPr")) is not None}
+    assert {text: number == "1000" for text, number in lists.items()} == {"One.": True, "Two.": False, "Three.": False}  # a dash is the bullet of Word
 
 
 def test_the_report_does_not_name_the_marks_of_a_table(tmp_path: Path) -> None:

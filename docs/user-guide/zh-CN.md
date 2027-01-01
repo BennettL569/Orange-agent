@@ -1863,7 +1863,7 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   提示：请与 PDF 对照。`\cref` 使用 Orange 自己的名称（“图 1”），不使用 `\crefname` 设置的名称；
   改过的“图”“表”题注名称不会使用，隐藏的题注标签（`labelformat=empty`）仍会显示，都在报告里提示。
 - **列表。** 常见编号（1.、(a)、i)，包括 `start` 和 `resume`）由 Word 计数。你自己的标签（RQ1、“Step 1:”、一、）
-  作为文字写在该项开头，前面不再有项目符号。
+  作为文字写在该项开头，前面不再有项目符号；空标签（`\item[]`）不显示项目符号，破折号或星号标签显示为 Word 的项目符号。
 - **表格。** 单元格里的换行（`\makecell`、`\shortstack`、`\parbox`、`minipage`、单栏嵌套表格、`\centering` 后的 `\\`）、合并单元格、表注和
   列格式里的文字都会保留；`r@{.}l` 会合成一列，显示 `3.14`。多栏嵌套表格会变成文字，并在报告里提示。`longtable` 的
   首个表头和最后一个表尾各出现一次；只写在重复表尾里的注释会列在报告里。行和单元格的颜色不会保留，每张表提示一次；
@@ -1871,7 +1871,8 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
 - **单位。** siunitx 的单位写成符号和幂的形式（W m⁻¹ K⁻¹），不受 `per-mode` 影响。siunitx 没有定义的单位会显示它的
   名称，并在报告里提示：请用 `\DeclareSIUnit` 声明。
 - **图片大小。** 图片占正文宽度的比例与 PDF 相同，在 `subfigure`、`minipage`、表格和双栏论文里也是如此，且不会超出正文宽度。同一个图的各个子图
-  在 PDF 里并排的，在 Word 里也并排；但如果一个 `minipage` 旁边还有另一个，它里面的几个子图会上下排列，子表格也总是上下排列。`trim` 加 `clip` 会变成 Word 的裁剪，Word 文件里仍保存整张图片：不能外传的部分请先从图片文件里剪掉。
+  在 PDF 里并排的，在 Word 里也并排；但如果一个 `minipage` 旁边还有另一个，它里面的几个子图会上下排列，子表格也总是上下排列。正好占满一行的几张图会略微缩小（五张时缩小 3%），以便在 Word 里仍排在同一行。`trim` 加 `clip` 会变成 Word 的裁剪，Word 文件里仍保存整张图片：不能外传的部分请先从图片文件里剪掉。
+  只写 `trim` 不写 `clip` 时不裁剪（PDF 也一样），并列在报告里：Word 里图片的宽度就是你写的宽度，PDF 里会更大一些。
   Orange 无法识别的长度（这时图片用文件自身的尺寸）和旋转会列在报告里。用 `\resizebox` 把图片拉变形的，Word 里保持原来的宽高比。
 - **版式。** 各有题注的图即使在 PDF 里并排，在 Word 里也上下排列；有多个题注的浮动体会拆成几个，`\captionof` 和
   `\captionsetup{type=table}` 按其类型编号；`\intertext` 会把公式分成两段。
@@ -1880,7 +1881,7 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
 - **请看报告。** Word 丢失或改变的内容排在最前，论文检查的警告在后；命令行只显示 15 条，并给出完整列表的文件。Word 里显示得不一样或没有显示的内容都会列出文件和行号：无法转换或没有进入文件的图、以 LaTeX 源码显示的公式或
   算法、pandoc 跳过的命令、显示为 `??` 的引用、在 Word 文件里找不到的文字。报告同时保存在 `export/word-report.json`。
 - **限制。** 图、表、公式、定理的编号是 Orange 写入的普通文本，不是 Word 域：可能与期刊 LaTeX 文档类的编号不同，
-  编辑后也不会自动更新。不支持页码引用和目录，不提供期刊 Word 模板；算法和 `tikzpicture` 图以源码显示；行内的
+  编辑后也不会自动更新。不支持页码引用和目录，不提供期刊 Word 模板；GB/T 7714 样式不显示引用里的页码或章节（`[@key, p. 12]`），每处都列在报告里；算法和 `tikzpicture` 图以源码显示；行内的
   小图（`\tikz …`，例如带圈数字）以及 `\NewDocumentCommand` 中带星号参数或以可选参数开头的宏
   不会显示，每处都列在报告里。导出结果用
   LibreOffice 检查过，没有用 Microsoft Word 或 WPS 测试；对齐公式在 LibreOffice 里可能显示出 `&`。投稿前请自己检查一遍。
