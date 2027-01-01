@@ -313,6 +313,132 @@ def test_a_table_is_not_wider_than_the_column_of_the_template(tmp_path: Path) ->
     assert 1.7 < two[1] / two[0] < 2  # each with its margins
 
 
+# ---- columns with a share of the line beside columns without one
+
+LONG = "The step of the optimiser, which is lowered by a cosine schedule until the last epoch of the training"
+CELL = 216  # twips: what stands free at both sides of the text of a cell
+
+
+def columns(tmp_path: Path, spec: str, rows: str, env: str = "tabular", **options: object) -> tuple[list[int], Element]:
+    size = "{\\linewidth}" if env == "tabularx" else ""
+    root, _ = finished(tmp_path, f"\\begin{{{env}}}{size}{{{spec}}}\\toprule {rows}\\\\\\bottomrule\\end{{{env}}}", **options)
+    (table,) = root.iter(w("tbl"))
+    return grid(table), table
+
+
+@pytest.mark.parametrize("env", ["tabular", "longtable"])
+@pytest.mark.parametrize(
+    ("spec", "rows", "given", "lines"),  # the columns with a share of the line, and the longest line of those without one
+    [
+        ("lp{0.5\\linewidth}r", f"Parameter&Description&Value\\\\\\midrule Learning rate&{LONG}&0.001\\\\Batch size&Pictures&256", {1: 0.5}, {0: "Learning rate", 2: "0.001"}),
+        ("p{0.25\\linewidth}p{0.53\\linewidth}r", f"Parameter&Levels&Count\\\\\\midrule Layer height&{LONG}&1234", {0: 0.25, 1: 0.53}, {2: "Count"}),
+        ("cp{0.3\\linewidth}lr", f"A&{LONG}&Three words here&1\\\\B&b&c&2", {1: 0.3}, {0: "A", 2: "Three words here", 3: "1"}),
+        ("lm{0.3\\linewidth}b{0.2\\linewidth}", f"Name&Remark&Note\\\\Ours&{LONG}&none", {1: 0.3, 2: 0.2}, {0: "Name"}),
+        ("lp{0.4\\linewidth}cc", "&&\\multicolumn{2}{c}{Accuracy in per cent}\\\\A&b&71.2&90.1", {1: 0.4}, {0: "A", 2: "71.2", 3: "90.1"}),
+        ("lp{0.4\\linewidth}cr", "A&b&&1\\\\C&d&&2", {1: 0.4}, {0: "A", 3: "1"}),
+    ],
+    ids=["l p r", "p p r", "c p l r", "m and b", "multicolumn", "empty column"],
+)
+def test_every_column_of_a_table_has_a_width(tmp_path: Path, env: str, spec: str, rows: str, given: dict[int, float], lines: dict[int, str]) -> None:
+    found, table = columns(tmp_path, spec, rows, env)
+    assert min(found) >= CELL and sum(found) <= TEXT + 2
+    assert {n: found[n] for n in given} == {n: pytest.approx(share * TEXT + CELL, abs=2) for n, share in given.items()}
+    for n, text in lines.items():  # in one line: letters of Times New Roman, 12 pt, are about half as wide as high
+        assert found[n] >= len(text) * 0.42 * 240 + CELL, (n, text)
+    assert int(table.find(w("tblPr/tblW")).get(w("w"))) == pytest.approx(sum(found), abs=len(found))
+    assert table.find(w("tblPr/tblW")).get(w("type")) == "dxa"
+
+
+def test_what_stands_over_several_columns_makes_them_wider_only_where_there_is_room(tmp_path: Path) -> None:
+    head, _ = columns(tmp_path, "lp{0.4\\linewidth}cc", "&&\\multicolumn{2}{c}{Accuracy in per cent}\\\\A&b&1&2")
+    assert head[2] + head[3] >= len("Accuracy in per cent") * 0.42 * 240 + CELL
+    note, _ = columns(tmp_path, "lp{0.6\\linewidth}r", f"A&b&1\\\\\\multicolumn{{3}}{{l}}{{{LONG}, {LONG}}}")
+    assert note[1] == pytest.approx(0.6 * TEXT + CELL, abs=2) and sum(note) <= TEXT + 2
+
+
+def test_a_column_with_a_share_gives_way_to_one_line_of_text_but_not_to_a_paragraph(tmp_path: Path) -> None:
+    label = "Learning rate of the optimiser"
+    found, _ = columns(tmp_path, "lp{0.8\\linewidth}r", f"{label}&{LONG}&0.001\\\\Batch size&Pictures&256")
+    assert found[0] >= len(label) * 0.42 * 240 + CELL and sum(found) == pytest.approx(TEXT, abs=3)
+    assert 0.4 * TEXT < found[1] < 0.8 * TEXT
+    found, _ = columns(tmp_path, "lXp{0.2\\linewidth}", f"Learning rate&{LONG} {LONG}&{LONG}", "tabularx")  # the text of X breaks
+    assert found[2] == pytest.approx(0.2 * TEXT + CELL, abs=2) and sum(found) == pytest.approx(TEXT, abs=3)
+    assert found[0] >= len("Learning rate") * 0.42 * 240 + CELL and found[1] > 0.4 * TEXT
+    found, _ = columns(tmp_path, "p{0.9\\linewidth}p{0.9\\linewidth}l", "a&b&c")
+    assert found[0] == pytest.approx(found[1], abs=2) and found[2] > CELL and sum(found) <= TEXT + 3
+
+
+def test_columns_of_chinese_text(tmp_path: Path) -> None:
+    text = "优化器的步长在训练过程中按余弦曲线逐渐减小一直到最后一轮训练结束为止" * 2
+    found, _ = columns(tmp_path, "lp{0.8\\linewidth}r", f"训练时使用的学习率&{text}&0.001\\\\批大小&图片&256")
+    assert found[0] >= 9 * 240 + CELL and 0.4 * TEXT < found[1] < 0.8 * TEXT and sum(found) == pytest.approx(TEXT, abs=3)
+    found, _ = columns(tmp_path, "lXp{0.2\\linewidth}", f"学习率&{text}&{text}", "tabularx")
+    assert found[0] >= 3 * 240 + CELL and found[1] > 0.5 * TEXT and found[2] == pytest.approx(0.2 * TEXT + CELL, abs=2)
+    found, _ = columns(tmp_path, "p{0.47\\linewidth}p{0.47\\linewidth}l", f"{text}&{text}&训练时使用的学习率")
+    assert found[2] >= 4 * 240 + CELL
+
+
+@pytest.mark.parametrize("spec", ["lXr", "XX"])
+def test_the_columns_of_a_tabularx_are_for_word_to_fit(tmp_path: Path, spec: str) -> None:
+    found, table = columns(tmp_path, spec, "&".join(["Learning rate", LONG, "1"][: len(spec)]), "tabularx")
+    assert min(found) > 0 and table.find(w("tblPr/tblLayout")) is None and table.find(w("tblPr/tblW")).get(w("type")) == "auto"
+
+
+def test_pictures_in_columns_with_and_without_a_share(tmp_path: Path) -> None:
+    rows = f"Ours&{LONG}&{picture('2cm')}\\\\Base&" + picture("0.5\\linewidth") + "&" + picture("3cm")
+    found, table = columns(tmp_path, "lp{0.4\\linewidth}c", rows)
+    cells = [[widths(cell) for cell in row.iterfind(w("tc"))] for row in table.iterfind(w("tr"))]
+    assert cells[1][1] == [pytest.approx(0.2, abs=0.002)] and [cells[0][2], cells[1][2]] == [[pytest.approx(cm * 72.27 / 2.54 / 345, abs=0.002)] for cm in (2, 3)]  # shares of the text in the PDF
+    assert min(found) > CELL and sum(found) <= TEXT + 2
+    for row in cells:
+        assert all(sum(pictures) * TEXT <= width - CELL + 2 for pictures, width in zip(row, found, strict=True))
+
+
+def test_a_table_beside_a_picture_has_its_share_of_its_own_box(tmp_path: Path) -> None:
+    table = f"\\begin{{tabular}}{{lp{{0.5\\linewidth}}r}}\\toprule Name&Remark&Value\\\\\\midrule Ours&{LONG}&12\\\\\\bottomrule\\end{{tabular}}"
+    body = "\\begin{minipage}{0.45\\linewidth}" + IMG + "\\end{minipage}\\hfill\n\\begin{minipage}{0.5\\linewidth}" + table + "\\end{minipage}"
+    root, _ = finished(tmp_path, "\\begin{figure}" + body + "\\caption{Both}\\end{figure}")
+    outer, inner = (grid(table) for table in root.iter(w("tbl")))
+    assert inner[1] == pytest.approx(0.25 * TEXT + CELL, abs=2) and min(inner) > CELL and sum(inner) <= 0.5 * TEXT + 2 <= outer[1]
+
+
+# ---- sub-figures in a table
+
+
+def boxed(kind: str, title: str) -> str:
+    shown = picture("0.4\\linewidth")
+    return {
+        "subfigure": f"\\begin{{subfigure}}[b]{{0.4\\linewidth}}\\centering\n{IMG}\n\\caption{{{title}}}\n\\end{{subfigure}}",
+        "subfloat": f"\\subfloat[{title}]{{{shown}}}",
+        "subcaptionbox": f"\\subcaptionbox{{{title}}}{{{shown}}}",
+    }[kind]
+
+
+@pytest.mark.parametrize("float_", ["figure", "table", "figure*"])
+@pytest.mark.parametrize("end", ["\\\\", " \\\\[2mm]\n", "\n\\tabularnewline\n"])
+@pytest.mark.parametrize("kind", ["subfigure", "subfloat", "subcaptionbox"])
+def test_sub_figures_in_a_table_stand_in_its_rows_and_columns(tmp_path: Path, kind: str, end: str, float_: str) -> None:
+    one, two, three, four = (boxed(kind, title) for title in ("One\\label{one}", "Two", "Three", "Four"))
+    table = f"\\begin{{tabular}}{{cc}}\n{one} &\n{two}{end}{three} & {four}\n\\end{{tabular}}"
+    root, _ = finished(tmp_path, f"\\begin{{{float_}}}\\centering\n{table}\n\\caption{{All}}\\label{{all}}\n\\end{{{float_}}}\n\nSee \\ref{{one}} and \\ref{{all}}.")
+    (found,) = root.iter(w("tbl"))
+    assert [[words(cell) for cell in row.iterfind(w("tc"))] for row in found.iterfind(w("tr"))] == [["(a) One", "(b) Two"], ["(c) Three", "(d) Four"]]
+    assert [len(widths(cell)) for cell in found.iter(w("tc"))] == [1] * 4 and widths(root) == [pytest.approx(0.4, abs=0.002)] * 4
+    assert "See 1a and 1." in [words(p) for p in root.iter(w("p"))]
+    assert not [words(p) for p in root.iter(w("p")) if "&" in words(p) or words(p).strip() == "cc" or "mm" in words(p)]
+
+
+def test_sub_figures_beside_names_of_rows_and_over_two_columns(tmp_path: Path) -> None:
+    long = boxed("subfigure", "A title that is a good deal longer than its picture is wide, so that it breaks")
+    rows = ["&Input&Output", "Ours&" + boxed("subfigure", "A") + "&" + long, "Base&\\multicolumn{2}{c}{" + boxed("subfigure", "C") + "}"]
+    root, _ = finished(tmp_path, "\\begin{figure}\\begin{tabular}{lcc}" + "\\\\\n".join(rows) + "\\end{tabular}\\caption{All}\\end{figure}")
+    (table,) = root.iter(w("tbl"))
+    texts = [[words(cell)[:6] for cell in row.iterfind(w("tc"))] for row in table.iterfind(w("tr"))]
+    assert texts == [["", "Input", "Output"], ["Ours", "(a) A", "(b) A "], ["Base", "(c) C"]]
+    found = grid(table)
+    assert found[1] == pytest.approx(found[2], abs=2)  # the title breaks where its box ends
+
+
 # ---- tables
 
 

@@ -79,6 +79,8 @@ _GAP = re.compile(
 _BLANK = 0.3  # em: a blank in a full line; TeX squeezes it a little before it breaks a line that is centred
 _GAPS = {"quad": 1.0, "qquad": 2.0, "enspace": 0.5, "enskip": 0.5, "thinspace": 1 / 6, "space": _BLANK}  # in em
 _SET = re.compile(r"\\(setlength|addtolength)\s*(?:\{\s*\\([A-Za-z]+)\s*\}|\\([A-Za-z]+))\s*(?=\{)")
+# what is measured here by these lengths has to know them: set to a value nobody can read, they stay as they were
+_NEEDED = frozenset({"textwidth", "textheight", "columnwidth", "linewidth", "hsize", "columnsep", "tabcolsep"})
 _INVISIBLE = re.compile(
     r"\\(?:caption(?:of|setup)?|label|vspace\*?|centering)(?![A-Za-z])\*?(?:\s*(?:\[[^]]*\]|\{(?:[^{}]|\{[^{}]*\})*\}))*|"
     r"\\c(?:midrule|line)\s*(?:\([^)]*\))?\s*\{[^{}]*\}|\\multicolumn\s*\{[^{}]*\}\s*\{(?:[^{}]|\{[^{}]*\})*\}|\\[A-Za-z]+|[{}\s~]"
@@ -216,20 +218,22 @@ def _page(main: str) -> Lengths:
     lengths |= {"paperwidth": paper[0], "paperheight": paper[1]}
     two = "twocolumn" in words or re.search(r"\\twocolumn(?![A-Za-z])", main) is not None
     width = 360.0 if 10.5 < size < 11.5 else 390.0 if size >= 11.5 else 345.0
-    column, height = None, 0.7 * paper[1]
+    height = 0.7 * paper[1]
     loaded = [*(f"{name} {word}" for word in words), name, *(part.strip() for call in calls(main, {"usepackage": "om", "RequirePackage": "om"}) for part in call.args[1].text.split(","))]
     own = next((page for key, page in _PAGES.items() if any(re.match(key + r"(?![a-z])", part) for part in loaded)), None)
     if own is not None and not {"onecolumn", "acmsmall", "acmlarge", "manuscript"} & {*words}:
         width, its, height = own
-        column, two = (its, True) if its < width else (None, two)
+        if its < width:
+            two, lengths["columnsep"] = True, width - 2 * its
     elif two:
         width = 469.0
     given: dict[str, str] = {}
+    fixed = -1  # where geometry set the page for the last time
     for call in calls(main, {"usepackage": "om", "geometry": "m"}):
-        if call.name == "geometry":
-            given |= read_options(call.args[0].text)
-        elif call.args[1].text.strip() == "geometry" and call.args[0]:
-            given |= read_options(call.args[0].text)
+        if call.name == "usepackage" and call.args[1].text.strip() != "geometry":
+            continue
+        given |= read_options(call.args[0].text) if call.args[0] else {}
+        fixed = call.start
 
     def side(names: tuple[str, ...], page: float, body: tuple[str, ...]) -> float | None:
         direct = next((read_length(given[key], lengths) for key in body if key in given), None)
@@ -248,10 +252,12 @@ def _page(main: str) -> Lengths:
         width = side(("left lmargin inner hmargin margin", "right rmargin outer hmargin margin"), paper[0], ("textwidth", "width")) or width
         height = side(("top tmargin vmargin margin", "bottom bmargin vmargin margin"), paper[1], ("textheight", "height")) or height
         lengths["columnsep"] = read_length(given.get("columnsep", ""), lengths) or lengths["columnsep"]
-        if two:
-            column = (width - lengths["columnsep"]) / 2
-    lengths |= {"textwidth": width, "textheight": height}
-    return lengths | _columns_of((column or (width - lengths["columnsep"]) / 2) if two else width)
+    lengths |= {"textwidth": width, "textheight": height} | _columns_of(width)
+    for at, *rest in _set_lengths(main):
+        if at > fixed or rest[1] not in ("textwidth", "textheight"):
+            _assign(lengths, *rest)
+    column = (lengths["textwidth"] - lengths["columnsep"]) / 2 if two else lengths["textwidth"]  # as \begin{document} sets it
+    return lengths | _columns_of(column if column > 0 else width)
 
 
 def _columns_of(column: float) -> Lengths:
@@ -283,7 +289,8 @@ def _group_ends(text: str, places: Iterable[int]) -> dict[int, int]:
 def _assign(lengths: Lengths, command: str, name: str, value: str) -> None:
     new = read_length(value, lengths)
     if new is None:
-        lengths.pop(name, None)
+        if name not in _NEEDED:
+            lengths.pop(name, None)
     else:
         lengths[name] = new + (lengths.get(name, 0.0) if command == "addtolength" else 0.0)
 
@@ -799,10 +806,7 @@ def _column_widths(spec: str) -> list[str | None]:
 def picture_places(text: str, main: str, data: Mapping[str, bytes]) -> dict[int, Place]:
     r"""For each ``\includegraphics`` of ``text``, by its offset, how LaTeX prints it. ``main``: the main file of the
     template, which sets the page; ``data``: the pictures by their path."""
-    lengths = _page(main)
-    for _, *rest in _set_lengths(main):
-        _assign(lengths, *rest)
-    return _Reader(text, data, lengths).run()
+    return _Reader(text, data, _page(main)).run()
 
 
 # ---- the rules of tables

@@ -95,6 +95,39 @@ def test_widths_in_a_paper_of_two_columns() -> None:
     assert [place.width for place in places(body, TWO)] == [pytest.approx(x, abs=0.01) for x in (1, 0.25 * 490 / 240, 1, 240 / 490)]
 
 
+ONE_ELEVEN = "\\documentclass[11pt]{article}"
+CM = 72.27 / 2.54
+
+
+@pytest.mark.parametrize(
+    ("main", "text", "column"),  # what pdflatex prints as \\textwidth and \\columnwidth
+    [
+        (MAIN + "\\setlength{\\textwidth}{16cm}", 455.2, 455.2),
+        (ONE_ELEVEN + "\\setlength\\textwidth{6.5in}", 469.8, 469.8),
+        (ONE_ELEVEN + "\\addtolength{\\textwidth}{3cm}", 445.4, 445.4),
+        ("\\documentclass[twocolumn]{article}\\setlength{\\textwidth}{18cm}\\setlength{\\columnsep}{8mm}", 512.1, 244.7),
+        ("\\documentclass[twocolumn]{article}\\usepackage[margin=2cm]{geometry}\\setlength{\\columnsep}{1cm}", 500.5, 236.0),
+        ("\\documentclass[journal]{IEEEtran}\\addtolength{\\columnsep}{8pt}", 516.0, 248.0),
+        (ONE_ELEVEN + "\\usepackage[a4paper,margin=2.5cm]{geometry}\\setlength{\\textwidth}{14cm}", 398.3, 398.3),
+        (ONE_ELEVEN + "\\setlength{\\textwidth}{12cm}\\usepackage[a4paper,margin=2.5cm]{geometry}", 455.2, 455.2),  # geometry sets the page again
+        (ONE_ELEVEN + "\\setlength{\\textwidth}{12cm}\\usepackage{geometry}\\geometry{a4paper,margin=2.5cm}", 455.2, 455.2),
+    ],
+)
+def test_a_main_file_that_sets_the_width_of_the_text(main: str, text: float, column: float) -> None:
+    half = "\\begin{subfigure}{0.48\\linewidth}\\includegraphics[width=\\textwidth]{a.png}\\caption{x}\\end{subfigure}"
+    found = places(f"\\includegraphics[width=0.5\\linewidth]{{a.png}}\\includegraphics[width=0.3\\textwidth]{{a.png}}\\includegraphics[width=5cm]{{a.png}}{IMG}\\begin{{figure}}{half}\\hfill\n{half}\\end{{figure}}", main)
+    assert [place.width for place in found] == [pytest.approx(width, abs=0.004) for width in (0.5, 0.3 * text / column, 5 * CM / column, 1, 0.48, 0.48)]
+    assert [(place.row, place.cell) for place in found[4:]] == [(1, 0), (1, 1)]
+
+
+@pytest.mark.parametrize("name", ["textwidth", "columnsep", "tabcolsep", "textheight"])
+def test_a_length_of_the_page_nobody_can_read_stays_as_it_was(name: str) -> None:
+    table = "\\resizebox{0.5\\linewidth}{!}{\\begin{tabular}{c}" + IMG + "\\end{tabular}}"
+    for main, text in ((TWO + f"\\setlength{{\\{name}}}{{\\unknown}}", ""), (TWO, f"\\setlength{{\\{name}}}{{\\unknown}}")):
+        body = text + IMG + table + "\\begin{multicols}{2}" + IMG + "\\end{multicols}"
+        assert [place.width for place in places(body, main)] == [place.width for place in places(body.removeprefix(text), TWO)]
+
+
 @pytest.mark.parametrize("main", [MAIN, TWO])
 @pytest.mark.parametrize("name", ["sidewaysfigure", "sidewaysfigure*", "sidewaystable"])
 def test_in_a_rotated_float_every_width_is_the_height_of_the_page(name: str, main: str) -> None:

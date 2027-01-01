@@ -181,6 +181,7 @@ _LINE_END = rf"\\\\\*?(?:\[[^][]*\]|\s*\[\s*{GLUE}\s*\])?"  # with its length
 _SPACE = re.compile(rf"(?:{_LINE_END}|\\ |\\par(?![A-Za-z])|[ \t\u2003~])*")
 _SPACE_BEFORE = re.compile(rf"(?:{_LINE_END}|\\ |\\par(?![A-Za-z])|\s)+$")
 _SPACE_AFTER = re.compile(rf"(?:{_LINE_END}|\\ |\\par(?![A-Za-z])|[\s~])*")
+_SPACE_IN_CELL = re.compile(r"(?:\\ |\\par(?![A-Za-z])|[\s~])*")  # a ``\\`` ends the row there
 _LABEL_CALL = re.compile(r"\\label\s*\{[^{}]*\}")
 _RELATIVE_WIDTH = re.compile(r"(\d+(?:\.\d*)?|\.\d+)?\s*\\(linewidth|textwidth|columnwidth|hsize)")
 _FIXED_LENGTH = re.compile(r"(\d+(?:\.\d*)?|\.\d+)\s*(cm|mm|in|pt|bp|pc|em|px)?")
@@ -840,6 +841,12 @@ def _captionof(paper: Paper) -> None:
     paper.edit([*edits, *((c.start, c.end, "") for c in setups)])
 
 
+def _space_behind(text: str, env: Env, envs: Iterable[Env]) -> int:
+    """Where the space behind ``env``, one of ``envs``, ends."""
+    in_table = any(e.name in TABLES and e.holds(env.start) for e in envs)
+    return (_SPACE_IN_CELL if in_table else _SPACE_AFTER).match(text, env.end).end()  # type: ignore[union-attr]
+
+
 def _environments(paper: Paper) -> None:
     text = paper.text
     envs = environments(text)
@@ -862,8 +869,8 @@ def _environments(paper: Paper) -> None:
         elif env.name in SUBFLOATS and (found := read_arguments(text, env.body_start, "ooom")) is not None:
             edits.append((env.body_start, found[1], "{0pt}" if env.name.startswith("subfigure") else ""))
             if env.name.startswith("subfigure"):  # a space between two of them would be a column of its own
-                space = _SPACE_AFTER.match(text, env.end)
-                edits.append((env.end, space.end(), "\n" * ("\n" in space[0])))  # type: ignore[union-attr, index]
+                end_of_space = _space_behind(text, env, envs)
+                edits.append((env.end, end_of_space, "\n" * ("\n" in text[env.end : end_of_space])))
         if shape is not None and (found := read_arguments(text, env.body_start, shape)) is not None:
             edits += [(env.start, found[1], begin), (env.body_end, env.end, end)]
     paper.edit(edits)
@@ -925,7 +932,7 @@ def _captions(paper: Paper) -> None:
         if env.name == "figure" and any(env.start <= o.start < env.end for _, o in subs) and not any(env.start <= o.start < env.end for _, o in captions):
             edits.append((env.body_end, env.body_end, "\\caption*{}"))  # pandoc would repeat that of the last part
         if env.name.startswith("subtable"):
-            edits += [(env.start, env.body_start, ""), (env.body_end, _SPACE_AFTER.match(text, env.end).end(), "\\par ")]  # type: ignore[union-attr]
+            edits += [(env.start, env.body_start, ""), (env.body_end, _space_behind(text, env, envs), "\\par ")]
         if env.name == "longtable*":
             edits += _renamed(text, env, "longtable")
     paper.edit(edits + _split_floats(text, envs, captions))

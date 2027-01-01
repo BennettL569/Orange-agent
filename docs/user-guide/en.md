@@ -2290,10 +2290,12 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
 - **Units.** Units of siunitx are written with symbols and powers (W m⁻¹ K⁻¹), whatever `per-mode` says. A
   unit that siunitx does not define shows its name, with a report entry: declare it with `\DeclareSIUnit`.
 - **Pictures.** A picture takes the same share of the text width as in the PDF, also in a `subfigure`, a `minipage`, a table
-  or a paper of two columns, and never more than the text is wide. Parts of one figure stand side by side where they do in the PDF, but parts inside a `minipage` that has another
+  or a paper of two columns, and never more than the text is wide. Parts of one figure stand side by side where they do in the PDF, also in the rows and columns of a `tabular`, but parts inside a `minipage` that has another
   beside it come one below the other, and so do sub-tables. Pictures that fill the line get a little smaller, so that Word keeps them in it (by 3 % when there are five). `trim` with `clip` becomes
   a crop, so the Word file still holds the whole picture: cut it before if the rest must not get out. `trim` without `clip` cuts nothing, as in the PDF, and is reported: the picture has the width you ask for, in the PDF it is larger. A length Orange cannot read (the picture then has the size of its file) and a rotation are reported. A `\resizebox` that stretches a picture out of
-  its proportions is not followed.
+  its proportions is not followed. A size in centimetres needs the width of the page. Orange reads it from `\documentclass`, the margins of `geometry` and `\setlength`; it does not know that of `fullpage`, `geometry` without margins,
+  `\newgeometry`, `\textwidth=16cm` or a class or package of your venue that it has not learned, and the picture is then somewhat too wide or too narrow: write its width as a share of `\linewidth`. A picture sized in `em` takes about half
+  the share of the line it has in the PDF when the paper has two columns. A heading between two rows of sub-figures comes below the last part of the row above it.
 - **Layout.** Figures with a caption of their own come one below the other, also when the PDF has them side by side; a float with several captions becomes
   several, and `\captionof` and `\captionsetup{type=table}` are followed; `\intertext` divides its formula in two. Font sizes and spacing follow the Word template.
   Tables stand in the middle, with the rules of `\midrule` and `\cmidrule`; vertical rules are left out. The page is A4 with page numbers, unless your template says otherwise.

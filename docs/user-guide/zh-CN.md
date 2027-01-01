@@ -1871,9 +1871,11 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
 - **单位。** siunitx 的单位写成符号和幂的形式（W m⁻¹ K⁻¹），不受 `per-mode` 影响。siunitx 没有定义的单位会显示它的
   名称，并在报告里提示：请用 `\DeclareSIUnit` 声明。
 - **图片大小。** 图片占正文宽度的比例与 PDF 相同，在 `subfigure`、`minipage`、表格和双栏论文里也是如此，且不会超出正文宽度。同一个图的各个子图
-  在 PDF 里并排的，在 Word 里也并排；但如果一个 `minipage` 旁边还有另一个，它里面的几个子图会上下排列，子表格也总是上下排列。正好占满一行的几张图会略微缩小（五张时缩小 3%），以便在 Word 里仍排在同一行。`trim` 加 `clip` 会变成 Word 的裁剪，Word 文件里仍保存整张图片：不能外传的部分请先从图片文件里剪掉。
+  在 PDF 里并排的，在 Word 里也并排，写在 `tabular` 里的子图保持原来的行和列；但如果一个 `minipage` 旁边还有另一个，它里面的几个子图会上下排列，子表格也总是上下排列。正好占满一行的几张图会略微缩小（五张时缩小 3%），以便在 Word 里仍排在同一行。`trim` 加 `clip` 会变成 Word 的裁剪，Word 文件里仍保存整张图片：不能外传的部分请先从图片文件里剪掉。
   只写 `trim` 不写 `clip` 时不裁剪（PDF 也一样），并列在报告里：Word 里图片的宽度就是你写的宽度，PDF 里会更大一些。
   Orange 无法识别的长度（这时图片用文件自身的尺寸）和旋转会列在报告里。用 `\resizebox` 把图片拉变形的，Word 里保持原来的宽高比。
+  以厘米写的图片宽度要知道页面有多宽才能换算。Orange 从 `\documentclass`、`geometry` 的边距和 `\setlength` 读取页面宽度；`fullpage`、不写边距的 `geometry`、`\newgeometry`、`\textwidth=16cm` 以及它不认识的期刊文档类或宏包，它读不到，图片会偏宽或偏窄：
+  这时请把宽度写成 `\linewidth` 的比例。双栏论文里用 `em` 写宽度的图片，在 Word 里占一行的比例约为 PDF 里的一半。两行子图之间的小标题会排在上一行最后一个子图的下面。
 - **版式。** 各有题注的图即使在 PDF 里并排，在 Word 里也上下排列；有多个题注的浮动体会拆成几个，`\captionof` 和
   `\captionsetup{type=table}` 按其类型编号；`\intertext` 会把公式分成两段。
   字号和间距以 Word 模板为准。表格居中，保留 `\midrule` 和 `\cmidrule` 的横线，不保留竖线。页面为 A4 并带页码，你自己的模板另有设置时以模板为准。

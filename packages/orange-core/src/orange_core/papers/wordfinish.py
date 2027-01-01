@@ -54,6 +54,9 @@ _ONE_PAGE = 15  # rows: a longer table may leave too much of a page empty
 _ONE_LINE = 80  # characters
 _CELL_SPACE = 108  # twips: what Word leaves free at the left and the right of a cell
 _BLANK = 0.28  # em: a blank of Word, in the widest of the common letters
+_THIN = 0.36  # em: a thin letter or sign, also in bold
+_WIDE = r"\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef"
+_WORD = re.compile(rf"[{_WIDE}]{{1,4}}|[^\s{_WIDE}]+")  # Chinese breaks anywhere, but not into a column of single letters
 
 
 def _new(tag: str, *children: Element, **attributes: object) -> Element:
@@ -108,7 +111,7 @@ def _empty(paragraph: Element) -> bool:
 def _wide(text: str) -> float:
     """The width of ``text`` in em, rather too much than too little: a column as wide does not break it."""
     return sum(
-        1.0 if ord(ch) >= 0x1100 and ch != "\u2009" else _BLANK if ch.isspace() else 0.95 if ch in "MW" else 0.84 if ch.isupper() or ch in "mw" else 0.56
+        1.0 if ord(ch) >= 0x1100 and ch != "\u2009" else _BLANK if ch.isspace() else 0.95 if ch in "MW" else 0.84 if ch.isupper() or ch in "mw" else _THIN if ch in "fijlt.,:;!'()[]-" else 0.56
         for ch in text
     )
 
@@ -369,6 +372,8 @@ class _Finish:
                         self.fit(element, room)
                     elif _pictures(element):
                         self.picture_table(element, room)
+                    elif any(_shares(element)):  # a share of the line of its box
+                        self.fit_columns(element, min(room, cell.width * self.width), _CELL_SPACE, _CELL_SPACE)
                 line_.append(_new("tc", look, *content, *([_new("p")] if content[-1].tag == _W + "tbl" else [])))
                 first = last
             table.append(line_)
@@ -406,37 +411,48 @@ class _Finish:
             shown.attrib.update({_W + "firstRow": "0", _W + "val": "0000"})
 
     def fit_columns(self, table: Element, room: float, least_space: int, space: int) -> int:
-        """The columns as wide as the pictures and words in them; the result is the space at each side of a cell. Where ``room`` is too narrow,
-        the columns come closer, then the words break, between two of them, and then the pictures get smaller."""
-        columns = table.findall(f"{_W}tblGrid/{_W}gridCol")
+        """The columns as wide as the pictures and words in them, those with a share of the line as in LaTeX; the result is the space at each side of a
+        cell. Where ``room`` is too narrow, the columns come closer, then the words break, between two of them, and then the pictures get smaller."""
+        columns, given = table.findall(f"{_W}tblGrid/{_W}gridCol"), _shares(table)
         pictures, words, whole = ([0.0] * len(columns) for _ in range(3))  # of each column: its widest line of pictures, word and paragraph
-        over: list[tuple[int, int, float]] = []  # the pictures over several columns
-        for column, span, paragraph in ((c, n, p) for row in table.iterfind(_W + "tr") for c, n, cell in _cells(row) for p in cell.iter(_W + "p") if c + n <= len(columns)):
-            lines = self.lines(paragraph)
-            text = "".join("\n" if node.tag == _W + "br" else node.text or "" for node in paragraph.iter() if node.tag in (_W + "t", _M + "t", _W + "br"))
-            wide = max((self.taken(line) + blanks for line, blanks in lines), default=0.0)
-            if span > 1:
-                over.append((span, column, wide))
-                continue
-            pictures[column] = max(pictures[column], wide)
-            words[column] = max(words[column], *(_wide(word) * self.letter for word in text.split()), 0.0)
-            whole[column] = max(whole[column], wide + max(_wide(line.strip()) for line in text.split("\n")) * self.letter)
+        over: list[tuple[int, int, float, float, float]] = []  # what stands over several columns
+        for column, span, cell in (place for row in table.iterfind(_W + "tr") for place in _cells(row) if sum(place[:2]) <= len(columns)):
+            places = [place for picture in _pictures(cell) if (place := self.place(picture)) is not None and place.row]
+            box = max((place.cells[place.cell].width * self.width for place in places), default=0.0)  # a title in it is not wider
+            for paragraph in cell.iter(_W + "p"):
+                lines = self.lines(paragraph)
+                text = "".join("\n" if node.tag == _W + "br" else node.text or "" for node in paragraph.iter() if node.tag in (_W + "t", _M + "t", _W + "br"))
+                wide = max((self.taken(line) + blanks for line, blanks in lines), default=0.0)
+                word = max((_wide(word) * self.letter for word in _WORD.findall(text)), default=0.0)
+                full = box or wide + max(_wide(line.strip()) for line in text.split("\n")) * self.letter
+                if span > 1:
+                    over.append((span, column, wide, word, full))
+                    continue
+                pictures[column], words[column], whole[column] = max(pictures[column], wide), max(words[column], word), max(whole[column], full)
         least = [max(both) for both in zip(pictures, words, strict=True)]
-        for span, column, wide in sorted(over):  # the last one gets what is missing, as in LaTeX
-            if (lack := wide - sum(least[column : column + span])) > 0:
-                least[column + span - 1] = pictures[column + span - 1] = least[column + span - 1] + lack
-        space = round(max(least_space, min(space, (room - sum(least)) // (2 * len(columns) or 1))))
-        room -= 2 * space * len(columns)
-        if sum(least) > room > 0:
+        for span, column, wide, _, _ in sorted(over):  # the last one gets what is missing, as in LaTeX
+            last = max((n for n in range(column, column + span) if not given[n]), default=None)
+            if last is not None and (lack := wide - sum(least[column : column + span])) > 0:
+                least[last] = pictures[last] = least[last] + lack
+        wanted = sum(share * room or some for share, some in zip(given, least, strict=True))
+        space = round(max(least_space, min(space, (room - wanted) // (2 * len(columns) or 1))))
+        line = room - 2 * space * len(columns)
+        if any(given):
+            widths = _shared(given, least, whole, over, room, line)
+            _put(_properties(table, "tblPr"), _new("tblW", type="dxa", w=round(sum(widths) + room - line)))
+            for column, span, cell in (place for row in table.iterfind(_W + "tr") for place in _cells(row)):  # no picture is wider than its cell
+                for paragraph in cell.iter(_W + "p"):
+                    self.fit(paragraph, sum(widths[column : column + span]) + 2 * space * (span - 1) + 1)
+        elif sum(least) > line > 0:
             fixed = sum(word for picture, word in zip(pictures, words, strict=True) if word > picture)
-            fixed = fixed if fixed < room / 2 else 0.0
-            factor = min(1.0, (room - fixed) / (sum(least) - fixed))
+            fixed = fixed if fixed < line / 2 else 0.0
+            factor = min(1.0, (line - fixed) / (sum(least) - fixed))
             self.scale([table], factor)
-            least = [word if fixed and word > picture else max(picture, word) * factor for picture, word in zip(pictures, words, strict=True)]
-        more = [max(0.0, full - some) for full, some in zip(whole, least, strict=True)]
-        share = min(1.0, max(0.0, room - sum(least)) / (sum(more) or 1.0))
-        for column, some, extra in zip(columns, least, more, strict=True):
-            column.set(_W + "w", str(round(some + extra * share + 2 * space)))
+            widths = [word if fixed and word > picture else max(picture, word) * factor for picture, word in zip(pictures, words, strict=True)]
+        else:
+            widths = _grown(least, whole, line)
+        for column, width in zip(columns, widths, strict=True):
+            column.set(_W + "w", str(round(width + 2 * space)))
         return space
 
     # ---- tables
@@ -514,11 +530,9 @@ class _Finish:
                     _put(merge, _new("vAlign", val="center"))  # as \multirow does
             if not nested:
                 self.with_title(table)
-            width, layout = look.find(_W + "tblW"), look.find(_W + "tblLayout")
             grid = table.findall(f"{_W}tblGrid/{_W}gridCol")
-            if not nested and width is not None and width.get(_W + "type") == "pct" and layout is not None and layout.get(_W + "type") == "fixed":
-                self.columns(table, look)
-            elif not nested and _pictures(table) and look.find(_W + "tblCellMar") is None:  # not one of a figure: that is done
+            done = look.find(_W + "tblCellMar") is not None or look.find(f"{_W}tblW[@{_W}type='dxa']") is not None  # as one of a figure
+            if not nested and not done and (any(_shares(table)) or _pictures(table)):
                 self.fit_columns(table, self.width, _CELL_SPACE, _CELL_SPACE)
             elif not nested and (wide := sum(_number(column, "w", 0) for column in grid)) > self.width:  # pandoc's own page is wider than a narrow column
                 for column in grid:
@@ -539,28 +553,6 @@ class _Finish:
             for element in [*rows, *titles, *notes[:1]][:-1]:  # each stays with what follows it
                 for paragraph in element.iter(_W + "p"):
                     _put(_properties(paragraph, "pPr"), _new("keepNext"))
-
-    def columns(self, table: Element, look: Element) -> None:
-        """Columns with a width are as wide as in LaTeX: pandoc counts them on a page of its own, and without the space between them."""
-        grid = table.findall(f"{_W}tblGrid/{_W}gridCol")
-        given = [_number(column, "w", 0) for column in grid]
-        shares = [width / 7920 for width in given]
-        if not shares or min(shares) <= 0 or sum(shares) > 1.5:
-            return
-        space = 2 * _CELL_SPACE
-        widths = [share * self.width + space for share in shares]
-        if sum(widths) > self.width:
-            widths = [width * self.width / sum(widths) for width in widths]
-        _put(look, _new("tblW", type="dxa", w=round(sum(widths))))
-        for column, width in zip(grid, widths, strict=True):
-            column.set(_W + "w", str(round(width)))
-        for row in table.iterfind(_W + "tr"):
-            for column, span, cell in _cells(row):
-                room = (sum(widths[column : column + span]) - space) * _EMU / _TWIPS
-                for picture in _pictures(cell):
-                    width, _ = self.extent(picture)
-                    if width > room > 0:
-                        self.scale([picture], room / width)
 
     # ---- proofs
 
@@ -589,6 +581,49 @@ def _cells(row: Element) -> Iterator[tuple[int, int, Element]]:
         span = max(1, int(_number(cell.find(f"{_W}tcPr/{_W}gridSpan"), "val", 1)))
         yield at, span, cell
         at += span
+
+
+def _shares(table: Element) -> list[float]:
+    r"""Of each column the share of the line that LaTeX gives it (``p{0.3\linewidth}``), or 0. pandoc counts them on a page of its own, and sets the
+    columns without one to 0: in a table like that Word prints one letter below the other."""
+    grid, look = table.findall(f"{_W}tblGrid/{_W}gridCol"), table.find(_W + "tblPr")
+    width, layout = (look.find(_W + tag) if look is not None else None for tag in ("tblW", "tblLayout"))
+    read = width is not None and width.get(_W + "type") == "pct" and layout is not None and layout.get(_W + "type") == "fixed"
+    return [_number(column, "w", 0) / 7920 if read else 0.0 for column in grid]
+
+
+def _grown(least: list[float], full: list[float], room: float, rates: list[float] | None = None) -> list[float]:
+    """Widths of ``room`` together, from the ``least`` ones to the ``full`` ones: all grow at the same rate, so what is short is whole first. Where the
+    least are too much, all of them smaller."""
+    if sum(least) >= room:
+        return [some * max(0.0, room) / (sum(least) or 1.0) for some in least]
+
+    def grown(rate: float) -> list[float]:
+        return [max(some, min(all_, rate * own)) for some, all_, own in zip(least, full, rates or [1.0] * len(least), strict=True)]
+
+    low, high = 0.0, max(1.0, *full) / min(rates or [1.0])
+    for _ in range(50):
+        middle = (low + high) / 2
+        low, high = (middle, high) if sum(grown(middle)) <= room else (low, middle)
+    return grown(low)
+
+
+def _shared(given: list[float], least: list[float], whole: list[float], over: list[tuple[int, int, float, float, float]], room: float, line: float) -> list[float]:
+    """The widths of the columns when ``given`` has a share of ``room`` for some of them; ``line``: what is free for all. What the others hold stays in
+    one line, where that leaves each of those at least half of its width. Else it breaks, as in an ``X`` column, and those keep theirs."""
+    full = [share * room or max(both) for share, both in zip(given, zip(least, whole, strict=True), strict=True)]
+    for span, column, _, word, text in sorted(over):  # a head over several columns makes the last of them wider, and a long note breaks
+        last = max((n for n in range(column, column + span) if not given[n]), default=None)
+        if last is not None:
+            taken = sum(full[column : column + span])
+            full[last] += max(0.0, word - taken, min(text - taken, line - sum(full)))
+    least = [min(both) for both in zip(least, full, strict=True)]
+    columns = list(zip(given, least, full, strict=True))
+    for floor in ([max(some, all_ / 2) if share else all_ for share, some, all_ in columns], [all_ if share else some for share, some, all_ in columns]):
+        if sum(floor) <= line:
+            least = floor
+            break
+    return _grown(least, full, line, [share or 1 / len(given) for share in given])
 
 
 def _text_size(root: Element) -> tuple[float, float]:
