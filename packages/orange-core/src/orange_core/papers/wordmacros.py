@@ -135,7 +135,10 @@ _NAMES = frozenset(
     "ExecuteOptions chapter date bibliography bibliographystyle pagestyle thispagestyle newcounter setcounter addtocounter newtheorem boolean ifbool notbool iftoggle nottoggle".split()
 )  # fmt: skip
 _COMMAND = re.compile(r"\\([A-Za-z@]+)\*?")
+_BROUGHT = re.compile(r"\\(?:csname|(?:@name|cs)[a-z]*def|cslet|[A-Za-z]*nvironment)\*?\s*\{?\s*([A-Za-z]+)(?![A-Za-z@])|\\([A-Za-z@]+)")  # \x, \csname x, \csdef{x}
 _ALONE = re.compile(r"(?:^|[,=/]\s*\{?)\s*([^\s,=/{}\\]+)(?=\s*\}?\s*(?:$|[,=/]))")  # a word that is an argument, or a key or a value in one
+_ONE_IF = re.compile(r"\s*\\(if[A-Za-z]+)\s*")
+_ONE_CHARACTER = re.compile("[A-Za-z0-9]")
 _ONE_WORD = re.compile(r"\{\s*([A-Za-z]+)\s*\}")
 _OF_TEX = frozenset({"glyphtounicode"})  # what a main file reads that no template brings and that sets no switch
 _MAX_NESTING = 60
@@ -296,7 +299,8 @@ class Main:
     text: str = ""  # what LaTeX carries out before the first section, with its macros expanded and the hooks where the document begins
     known: dict[tuple[str, str], object] = field(default_factory=dict)  # its switches; (None,): nobody knows how one is set
     macros: dict[str, Definition] = field(default_factory=dict)  # those it defines
-    maybe: set[str] = field(default_factory=set)  # names it uses or defines in a way that is not followed (a condition, \\def)
+    sure: set[str] = field(default_factory=set)  # those of them that nothing else may have given another text
+    maybe: set[str] = field(default_factory=set)  # names it uses or defines in a way that is not followed (a condition, \\def), and those in other files of the template
     named: set[str] = field(default_factory=set)  # these and those in the text of its macros and in other files: each may be defined anew there
     later: dict[tuple[str, str], set[str]] = field(default_factory=dict)  # what it or a macro of the template may set a switch to behind the first section, as ``_said`` has it
     handed: set[str] = field(default_factory=set)  # the names of switches a command that is not known may set or keep for later: nobody knows how one of that name is set
@@ -376,6 +380,12 @@ def _handed_on(text: str, known: frozenset[str]) -> set[str]:
     return out | {re.sub("^if|(?:true|false)$", "", word) for word in out}
 
 
+def _brought(text: str) -> set[str]:
+    """The commands that ``text``, another file of the template, names: each may be defined there."""
+    switches = _NEW_IF.findall(text)
+    return {one or two for one, two in _BROUGHT.findall(text)} | {name for x in switches for name in (f"if{x}", f"{x}true", f"{x}false")}
+
+
 def _known(text: str, key: tuple[str, str], value: object) -> object:
     """``value`` of a switch, unless a command of ``text`` says something else."""
     return value if value in ((True,), (False,)) and _said(text, _named(key)) <= {str(value[0]).lower()} else (None,)  # type: ignore[index]
@@ -388,7 +398,9 @@ def read_main(main: str, store: Store, files: Mapping[str, str] | None = None) -
     if "\\begin{document}" not in main:
         main += "\\begin{document}"
     source = Source.of(PRIVATE.sub("", main), None, store)
-    reading = _Expansion(source, frozenset(), lambda *_: None, Main(), _conditions(source, frozenset(), Main(), is_main=True), is_main=True)
+    brought = set().union(*map(_brought, (files or {}).values()))
+    others = Main(named=brought)  # a file of the template may define these anew
+    reading = _Expansion(source, frozenset(), lambda *_: None, others, _conditions(source, frozenset(), others, is_main=True), is_main=True)
     text = reading.run().text
     places = [*reading.inputs, reading.known]
     found = Main(text if reading.front is None else reading.front, written=main)
@@ -407,9 +419,12 @@ def read_main(main: str, store: Store, files: Mapping[str, str] | None = None) -
         elif kind in ("switch", "toggle"):
             found.known[key] = _known(written, key, value if same and not unread and _named(key) not in found.handed else None)
             found.later[key] = reading.later.get(key, set()) | _said(bodies, _named(key))
-    used = {d.name for d in defined} | set(_WORD.findall(main)) - {name for kind, name in reading.known if kind == "switch"}
-    found.maybe = used - found.macros.keys() | {name for kind, name in reading.known if kind == "unsure" and reading.may_lack(name)}
+    switches = {name for kind, name in reading.known if kind == "switch"}
+    used = {d.name for d in defined} | set(_WORD.findall(main)) - switches
+    certain = {name for name in found.macros if not reading.known.get(("unsure", name))}
+    found.maybe = used - found.macros.keys() | brought - certain - switches | {name for kind, name in reading.known if kind == "unsure" and reading.may_lack(name)}
     found.named = found.maybe | set(_WORD.findall(bodies))
+    found.sure = set() if unread else certain - found.named
     return found
 
 
@@ -534,7 +549,7 @@ class _Expansion:
         before = self.before(start)
         bracket = before.rfind("[")
         at = bracket if bracket > before.rfind("]") else len(before.rstrip("{=\n\t "))  # where the [..] or {..} begins that it stands in
-        taker = self.taker(before)
+        taker = self.taker(before) or ("?" if self.named == len(self.text) - start or self.is_argument(start) else "")
         if not taker and before[at:].strip():
             taker = self.taker(before[:at]) or ("?" if self.is_argument(start - len(before) + at) else "")
         if taker or (self.groups and self.groups[-1].kind == "{" and self.groups[-1].unsure):
@@ -600,27 +615,38 @@ class _Expansion:
         there = ("macro", name) in self.known or ("env", name) in self.known
         self.set("unsure", name, "text" if there and not self.may_lack(name) else "name", level)
 
+    def first_use(self, name: str, token: str, start: int) -> None:
+        """An entry where ``name`` is used, which something else may have defined: one is enough."""
+        if (unsure := self.known.get(("unsure", name))) in ("name", "text"):
+            self.report(token, start)
+            self.set("unsure", name, f"{unsure}!")
+
     def may_lack(self, name: str | None) -> bool:
         return self.known.get(("unsure", name)) in ("name", "name!")  # type: ignore[comparison-overlap]
 
     def define(self, d: Definition, start: int) -> str:
-        """``d``, which stands at ``start``, holds from here on: ``"gone"``, or ``"kept"`` when a pass or the reader needs it."""
-        known = ("macro", d.name) in self.known
-        if (switch := d.name if ("switch", d.name) in self.known else self.switch(d.name)) is not None:  # \renewcommand{\anontrue}{}
+        """``d``, which stands at ``start``, holds from here on: ``"gone"``, or ``"kept"`` when a pass or the reader needs it. A ``\\provide..`` leaves what is
+        defined before it, also where Orange does not see that: then the name is defined, but its text is not certain."""
+        known = ("macro", d.name) in self.known or ("env", d.name) in self.known
+        switch, provides = d.name if ("switch", d.name) in self.known else self.switch(d.name), d.command.lower().startswith("provide")
+        if provides and (known or switch is not None or d.name in self.defined):
+            return "gone"
+        if switch is not None:  # \renewcommand{\anontrue}{}
             self.handed.add(_named(("switch", switch)))
             self.turn(("switch", switch), (None,), start)
         if d.command == "renewcommand" and not known and _NUMBER_FORMS.fullmatch(d.name):
             return "kept"
-        if d.command != "providecommand" or not (known or d.name in self.defined):
-            level = self.astray(start)
-            if not self.decided or level is not None or (d.command == "providecommand" and d.name in self.main.maybe):
-                self.doubt(d.name, level)
-            elif (d.name in self.main.named or ("unsure", d.name) in self.known) and d.command != "providecommand":
-                self.set("unsure", d.name, "text!" if d.name in self.main.named else "")
-            d = self.main.macros.get(d.name, d) if d.command == "providecommand" else d
-            self.set("env" if d.command in _ENVIRONMENTS else "macro", d.name, d, level)
-            if d.command in _NEW and not self.conditions and all(group.kind != "{" for group in self.groups):  # else it proves nothing
-                self.free.add(d.name)
+        level = self.astray(start)
+        if not self.decided or level is not None:
+            self.doubt(d.name, level)
+        elif provides and d.name not in self.main.sure:
+            self.set("unsure", d.name, "text" if d.name in self.main.maybe else "text!")
+        elif d.name in self.main.named or ("unsure", d.name) in self.known:
+            self.set("unsure", d.name, "text!" if d.name in self.main.named else "")
+        d = self.main.macros.get(d.name, d) if provides else d
+        self.set("env" if d.command in _ENVIRONMENTS else "macro", d.name, d, level)
+        if d.command in _NEW and not self.conditions and not self.open and all(group.kind != "{" for group in self.groups):  # else it proves nothing: \ifdef{\x}{}{\newcommand{\x}{}}
+            self.free.add(d.name)
         return "kept" if d.foreign and d.command not in _ENVIRONMENTS else "gone"
 
     def is_endless(self, name: str) -> bool:
@@ -708,7 +734,7 @@ class _Expansion:
             table.lines = True
         if name == "newcolumntype":
             return self.column_type(start, end)
-        if name == "unless" and (word := re.compile(r"\s*\\(if[A-Za-z]+)").match(self.text, end)) is not None and word[1] in self.words.ends:
+        if name == "unless" and (word := re.compile(r"\s*\\(if[A-Za-z]*)").match(self.text, end)) is not None and word[1] in self.words.ends:
             return self.condition(self.drop(start, word.start(1) - 1), word.end(), word[1], unless=True)
         if name == "newif" or name in self.words.ends or name in ("else", "or", "fi") or self.switch(name) is not None:
             return self.condition(start, end, name)
@@ -760,6 +786,8 @@ class _Expansion:
             space = Source("\\xspace", [self.place(start)], self.source.store)  # none in a formula: what is one is not known yet
             return self.put(start, follows, "" if self.text.startswith(_NO_XSPACE, follows) else self.source.store.put("xspace", space))
         if not isinstance(d, Definition):
+            if isinstance(do := self.known.get(("macro", "do")), Definition) and self.taker(self.before(end)):  # \docsvlist{a,b} runs it
+                self.unread(do, start)
             return self.unit(start, end, name) if name in UNIT_COMMANDS else self.braced(end, name) if name in TAKES else end
         if d.foreign:
             self.report("\\" + name, start)
@@ -771,9 +799,10 @@ class _Expansion:
             self.unread(d, start)
             shown = "\\texttt{\\textbackslash{}" + name + "}"
             return self.put(start, end, shown) + len(shown)
-        if (unsure := self.known.get(("unsure", name))) in ("name", "text"):  # one entry, at the first use
-            self.report("\\" + name, start)
-            self.set("unsure", name, f"{unsure}!")
+        if self.known.get(("unsure", name)) and (test := _ONE_IF.fullmatch(d.body)) is not None and test[1] in self.words.ends:  # \providecommand{\blind}{\iffalse}
+            self.open_condition(name, start)
+            return self.marked("if", start, arguments[1])
+        self.first_use(name, "\\" + name, start)
         self.hand_over(name, start, arguments[1])
         body = self.filled(d.body, arguments[0])
         if body[:1] in ("^", "_") and (self.tail + self.text[self.at : start]).rstrip()[-1:] in ("^", "_"):  # K^\inv
@@ -938,6 +967,7 @@ class _Expansion:
             arguments = self.arguments(d, end)
             again = re.search(r"\\begin\s*\{" + re.escape(name) + r"\}", d.body) is not None
             if arguments is not None and not again and not d.foreign and len(self.open) < _MAX_NESTING and self.budget > 0:
+                self.first_use(name, name, start)
                 self.groups.append(_Group(name, self.place(start), d.end_body, command))
                 return self.put(start, arguments[1], self.source.store.mark("group", "begin") + self.filled(d.body, arguments[0]))
             self.report(name, start)
@@ -1080,6 +1110,12 @@ class _Expansion:
             self.later.setdefault(key, set()).add(str(value[0]).lower())
         self.set(*key, self.lasting(key, value) if level is None else (None,), level)
 
+    def declare(self, key: tuple[str, str], value: tuple[bool | None] = (False,)) -> None:
+        """A switch is there from here on, with ``value`` unless LaTeX may pass over this place."""
+        self.set(*key, self.lasting(key, value) if self.decided else (None,))
+        if not self.decided and key[0] == "switch":
+            self.doubt(key[1])
+
     def set_switch(self, start: int, name: str, switch: str, value: str = "") -> bool:
         """Carry out ``\\setbool{switch}{value}`` and its kin; whether it could be read."""
         switch, value = self.name(switch), self.name(value).lower()
@@ -1087,8 +1123,8 @@ class _Expansion:
         if not name.startswith(("new", "provide")):
             for one in [one for one in self.known if one[0] == key[0]] if "\\" in switch else [key]:  # it may be any of them
                 self.turn(one, self.said(value or name) if one == key else (None,), start)
-        elif name.startswith("new") or key not in self.known:
-            self.set(*key, self.lasting(key))
+        elif name.startswith("new") or key not in self.known:  # \providebool: who knows whether it is there already
+            self.declare(key, (False if name.startswith("new") else None,))
         return "\\" not in switch and (not value or value in ("true", "false"))
 
     def name(self, text: str) -> str:
@@ -1100,10 +1136,7 @@ class _Expansion:
             word = re.compile(r"\s*(?:\\(if[A-Za-z]+)|\{\s*\\(if[A-Za-z]+)\s*\})").match(self.text, end)
             if word is None:
                 return end
-            switch = word[1] or word[2]
-            self.set("switch", switch, self.lasting(("switch", switch)) if self.decided or ("switch", switch) not in self.known else (None,))
-            if not self.decided:
-                self.doubt(switch)
+            self.declare(("switch", word[1] or word[2]))
             return self.drop(start, word.end())
         if name in ("else", "or", "fi"):
             now = self.conditions[-1] if self.conditions else None
@@ -1183,6 +1216,8 @@ class _Expansion:
                 return (self.is_defined(name, one[0][1:], end), one[1]) if _WORD.match(one[0]) else (None, end)
             if (two := self.compared(one[1])) is not None:
                 return self.alike(one[0], two[0], end), two[1]
+        if name == "if" and (one := self.character(end)) and (two := self.character(one[1])) and (one[0] or two[0].isdigit()):  # \if0\blind{..}: no argument of \blind
+            return one[0] == two[0] if one[0] and two[0] else None, two[1]
         test = _NUMBER_TESTS[name].match(self.text, end) if name in _NUMBER_TESTS else None
         if test is None or _NUMBER_TESTS[name].fullmatch(self.plain(test[0])) is None:  # a macro may hold more than the number
             return None, end
@@ -1198,6 +1233,21 @@ class _Expansion:
         if token is None:
             return None
         return token[1], _AFTER_WORD.match(self.text, token.end()).end() if _WORD.match(token[1]) else token.end()  # type: ignore[union-attr]
+
+    def character(self, at: int) -> tuple[str, int] | None:
+        r"""The character that ``\if`` compares at ``at``, "" for a command that may be one, and where the next token starts; ``None``: who knows what it compares."""
+        token = self.compared(at)
+        if token is None or token[0] in ("#", "~", "}", "@") or PRIVATE.match(token[0]):  # @: \if@twocolumn
+            return None
+        if token[0][0] != "\\":
+            return token[0][0] if token[0].strip() else " ", token[1]
+        name = self.taker(token[0])
+        if not name or name[:2] == "if" or name in DEFINERS or name in ("else", "or", "fi"):
+            return None
+        sure, text = self.plain(token[0], compared=True), self.plain(token[0])
+        if _ONE_CHARACTER.fullmatch(sure):
+            return sure, token[1]
+        return ("", token[1]) if _ONE_CHARACTER.fullmatch(text) or ("macro", name) not in self.known else None
 
     def alike(self, one: str, two: str, at: int) -> bool | None:
         r"""Whether ``\ifx`` takes the two tokens for the same; ``None``: nobody knows."""
@@ -1223,16 +1273,16 @@ class _Expansion:
     def is_defined(self, condition: str, name: str, at: int) -> bool | None:
         """Whether ``name`` is defined here. What only the template and its packages can tell is assumed, and reported."""
         switch = name if ("switch", name) in self.known else self.switch(name)
-        if self.may_lack(name) or self.may_lack(switch) or switch in self.main.maybe:
+        if self.may_lack(name) or self.may_lack(switch) or (switch in self.main.maybe and ("switch", switch) in self.main.known):
             return None
         if name in _LATEX or switch is not None or ("macro", name) in self.known or ("env", name) in self.known:
             return True
         if name in self.words.free:
             return False
-        if name in self.main.maybe or self.is_main:  # in the main file nobody would see the entry
-            return None
         if name in self.main.macros:
             return True
+        if name in self.main.maybe or self.is_main:  # in the main file nobody would see the entry
+            return None
         self.report("\\" + condition + "\\" + name, at, "condition_undecided")
         return name in self.defined
 

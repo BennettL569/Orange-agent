@@ -269,7 +269,7 @@
   "papers.word.command_skipped": "pandoc skipped {token}; check the Word text and replace this LaTeX command if content is missing",
   "papers.word.reference_unresolved": "reference to {key} has no number Orange can print and is shown as ??; use a numbered section, figure, table, equation or theorem",
   "papers.word.colour_lost": "Word shows the text of {token} in the normal colour, from here on in the whole paper; if a caption or sentence speaks of a colour, mark that text in another way",
-  "papers.word.macro_not_expanded": "{token} is a user macro or environment with structure Orange could not expand; check this place in the Word file",
+  "papers.word.macro_not_expanded": "Orange could not expand the macro or environment {token}, or cannot tell which definition of it LaTeX uses; compare this place with the PDF",
   "papers.word.condition_undecided": "Orange cannot tell which branch of {token} LaTeX takes, so the Word file may show what the PDF leaves out, or lack what the PDF shows; compare this place with the PDF",
   "papers.word.unit_unknown": "the unit {token} is not one of siunitx, so Word shows its name; check the number, or declare the unit with \\DeclareSIUnit in the text",
   "papers.word.group_not_closed": "{token} at this place is never closed: Orange ends it with the environment around it, or else with the paper; close it where it should end",

@@ -385,6 +385,11 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
         ("\\newcommand{\\w}{}\\StrLeft{abc}{1}[\\w]\\ifthenelse{\\equal{\\w}{a}}{y}{n}", "\\StrLeft{abc}{1}[]\\ifthenelse y\\else n\\fi", ["\\ifthenelse"]),
         ("\\newcommand{\\w}{0}\\pgfmathsetmacro{\\w}{1+1}\\ifthenelse{\\equal{\\w}{2}}{y}{n}", "\\pgfmathsetmacro{0}{1+1}\\ifthenelse y\\else n\\fi", ["\\ifthenelse"]),
         ("\\newcommand{\\w}{}\\newcommand{\\b}[1]{\\gappto\\w{#1}}\\forcsvlist{\\b}{x}\\ifdefempty{\\w}{n}{y}", "\\forcsvlist{\\texttt{\\textbackslash{}b}}{x}\\ifdefempty n\\else y\\fi", ["\\b", "\\ifdefempty"]),
+        ("\\newcommand{\\w}{}\\newcommand{\\v}{}\\StrCut{a-b}{-}\\w\\v\\ifdefempty{\\w}{n}{y}\\ifdefempty{\\v}{n}{y}", "\\StrCut{a-b}{-}\\ifdefempty n\\else y\\fi\\ifdefempty n\\else y\\fi", ["\\ifdefempty", "\\ifdefempty"]),
+        ("\\newcommand{\\w}{}\\pgfkeysgetvalue{/v/a}\\w\\ifdefempty{\\w}{n}{y}", "\\pgfkeysgetvalue{/v/a}\\ifdefempty n\\else y\\fi", ["\\ifdefempty"]),
+        # \\docsvlist runs \\do
+        ("\\newcommand{\\w}{}\\renewcommand{\\do}[1]{\\renewcommand{\\w}{#1}}\\docsvlist{b}\\ifdefempty{\\w}{n}{y}", "\\docsvlist{b}\\ifdefempty n\\else y\\fi", ["\\ifdefempty"]),
+        ("\\newif\\ifa\\newcommand{\\l}{}\\renewcommand{\\do}[1]{\\atrue}\\afalse\\dolistloop\\l\\ifa y\\else n\\fi", "\\dolistloop\\ifa y\\else n\\fi", ["\\ifa"]),
         # the same for a switch: a setter that such a command gets, or that is redefined
         ("\\newif\\ifa{\\aftergroup\\atrue}\\ifa y\\else n\\fi", "{\\aftergroup}\\ifa y\\else n\\fi", ["\\ifa"]),
         ("\\newif\\ifa\\renewcommand{\\atrue}{}\\atrue\\ifa n\\else y\\fi", "\\ifa n\\else y\\fi", ["\\ifa"]),
@@ -515,6 +520,113 @@ def test_what_the_main_file_says_in_another_way_or_place(main: str, text: str, r
 def test_a_file_of_the_template_may_set_a_switch(main: str, files: dict[str, str], known: bool) -> None:
     found, _, reported = expanded("\\ifa n\\else y\\fi", "\\newif\\ifa" + main, files)
     assert (found, reported) == (("y", []) if known else ("\\ifa n\\else y\\fi", ["\\ifa"]))
+
+
+STYLE = {"own.sty": "\\newcommand{\\mode}{final}\\newcommand{\\hide}[1]{}\\newtoggle{t}\\toggletrue{t}\\newif\\ifq\\qtrue\\csdef{other}{x}\\newenvironment{env}{}{}"}
+OF_MODE = "\\ifthenelse{\\equal{\\mode}{final}}{y}{n}"
+OPEN = "\\ifthenelse y\\else n\\fi"
+
+
+@pytest.mark.parametrize(
+    ("main", "files", "text", "result", "tokens"),
+    [
+        # LaTeX keeps what the template, its class or a package has defined: a test of the text is open, and so is a switch nobody set
+        ("", STYLE, "\\providecommand{\\mode}{n}" + OF_MODE, OPEN, ["\\ifthenelse"]),
+        ("", {}, "\\providecommand{\\mode}{n}" + OF_MODE, OPEN, ["\\ifthenelse"]),
+        ("", STYLE, "{\\providecommand*\\mode{n}\\ifdefempty\\mode{n}{y}}", "{\\ifdefempty n\\else y\\fi}", ["\\ifdefempty"]),
+        ("", STYLE, "\\ProvideDocumentCommand{\\mode}{}{n}\\newcommand{\\m}{\\mode}\\IfStrEq{\\m}{final}{y}{n}", "\\IfStrEq y\\else n\\fi", ["\\IfStrEq"]),
+        ("", STYLE, "\\providecommand{\\mode}{n}\\expandafter\\ifstrequal\\expandafter{\\mode}{final}{y}{n}", "\\ifstrequal y\\else n\\fi", ["\\ifstrequal"]),
+        ("", STYLE, "\\providecommand{\\mode}{}\\ifx\\mode\\empty n\\else y\\fi", "\\ifx\\mode\\empty n\\else y\\fi", ["\\ifx"]),
+        ("", STYLE, "\\providetoggle{t}\\iftoggle{t}{y}{n}", "\\iftoggle y\\else n\\fi", ["\\iftoggle"]),
+        ("", {}, "\\providetoggle{t}\\iftoggle{t}{y}{n}", "\\iftoggle y\\else n\\fi", ["\\iftoggle"]),
+        ("", STYLE, "\\providebool{q}\\ifq y\\else n\\fi", "\\ifq y\\else n\\fi", ["\\ifq"]),
+        ("", STYLE, "\\provideboolean{q}\\ifthenelse{\\boolean{q}}{y}{n}", OPEN, ["\\ifthenelse"]),
+        ("", STYLE, "\\providecommand{\\ifq}{\\iffalse}\\ifq y\\else n\\fi", "\\ifq y\\else n\\fi", ["\\ifq"]),
+        # the same in the main file, for it and for the sections
+        ("\\providecommand{\\mode}{n}\\newif\\ifa\\ifthenelse{\\equal{\\mode}{n}}{\\atrue}{}", STYLE, "\\ifa n\\else y\\fi", "\\ifa n\\else y\\fi", ["\\ifa"]),
+        ("\\providetoggle{t}", STYLE, "\\iftoggle{t}{y}{n}", "\\iftoggle y\\else n\\fi", ["\\iftoggle"]),
+        ("\\newcommand{\\mode}{n}\\input{own}\\newif\\ifa\\ifthenelse{\\equal{\\mode}{n}}{\\atrue}{}", {"own.tex": "\\renewcommand{\\mode}{final}"}, "\\ifa n\\else y\\fi", "\\ifa n\\else y\\fi", ["\\ifa"]),
+        ("\\newcommand{\\mode}{0}\\input{own}\\newif\\ifa\\if0\\mode\\atrue\\fi", {"own.tex": "\\renewcommand{\\mode}{1}"}, "\\ifa n\\else y\\fi", "\\ifa n\\else y\\fi", ["\\ifa"]),
+        ("\\providecommand{\\mode}{n}", STYLE, "\\providecommand{\\mode}{m}" + OF_MODE, OPEN, ["\\ifthenelse"]),
+        ("\\newcommand{\\mode}{n}\\ifpdf\\renewcommand{\\mode}{final}\\fi", {}, "\\providecommand{\\mode}{m}" + OF_MODE, OPEN, ["\\ifthenelse"]),
+        ("\\newcommand{\\mode}{n}\\newcommand{\\set}{\\renewcommand{\\mode}{final}}", {}, "\\providecommand{\\mode}{m}\\set" + OF_MODE, "\\set" + OPEN, ["\\ifthenelse"]),
+        # what it prints is the text of the template: an entry, at the first use, when a file of the template names it
+        ("", STYLE, "\\providecommand{\\hide}[1]{#1}\\hide{a}\\hide{b}", "ab", ["\\hide"]),
+        ("", STYLE, "\\providecommand{\\other}{a}\\other", "a", ["\\other"]),
+        ("\\providecommand{\\mode}{n}", STYLE, "\\providecommand{\\mode}{m}\\mode", "n", ["\\mode"]),
+        ("", STYLE, "\\ProvideDocumentEnvironment{env}{}{a}{c}\\begin{env}b\\end{env}", "abc", ["env"]),
+        # whether a name of such a file is defined
+        ("", STYLE, "\\ifdefined\\mode y\\else n\\fi\\ifdef{\\env}{y}{n}", "\\ifdefined\\mode y\\else n\\fi\\ifdef y\\else n\\fi", ["\\ifdefined", "\\ifdef"]),
+        ("", STYLE, "\\ifundef\\mode{n}{y}\\ifx\\other\\undefined n\\else y\\fi", "\\ifundef n\\else y\\fi\\ifx\\other\\undefined n\\else y\\fi", ["\\ifundef", "\\ifx"]),
+        ("", {}, "\\ifdef{\\own}{}{\\newcommand{\\own}{a}}\\own", "a", ["\\ifdef\\own"]),
+        ("", {"own.tex": "\\newbool{q}"}, "\\ifdef{\\ifq}{y}{n}\\ifdefined\\qtrue y\\else n\\fi", "\\ifdef y\\else n\\fi\\ifdefined\\qtrue y\\else n\\fi", ["\\ifdef", "\\ifdefined"]),
+        ("", STYLE, "\\newif\\ifa\\ifdefined\\mode\\atrue\\fi\\ifa y\\else n\\fi", "\\ifdefined\\mode\\fi\\ifa y\\else n\\fi", ["\\ifdefined", "\\ifa"]),
+        ("", STYLE, "\\ifdef{\\ifq}{}{\\newif\\ifq}\\ifq y\\else n\\fi", "\\ifdef\\else\\fi\\ifq y\\else n\\fi", ["\\ifdef", "\\ifq"]),
+        ("", STYLE, "\\ifdef{\\ifq}{}{\\newbool{q}}\\ifbool{q}{y}{n}", "\\ifdef\\else\\fi\\ifbool y\\else n\\fi", ["\\ifdef", "\\ifbool"]),
+    ],
+)
+def test_what_is_provided_may_be_there_already(main: str, files: dict[str, str], text: str, result: str, tokens: list[str]) -> None:
+    found, _, reported = expanded(text, main, files)
+    assert (found, reported) == (result, tokens)
+
+
+@pytest.mark.parametrize(
+    ("main", "files", "text", "result"),
+    [
+        ("", {}, "\\providecommand{\\R}{\\mathbb{R}}$\\R$", "$\\mathbb{R}$"),
+        ("", STYLE, "\\providecommand{\\R}[1]{\\mathbb{R}^#1}$\\R2$\\ifdefined\\R y\\else n\\fi", "$\\mathbb{R}^2$y"),
+        # Orange saw it defined before
+        ("", {}, "\\newcommand{\\mode}{final}\\providecommand{\\mode}{n}" + OF_MODE, "y"),
+        ("\\newcommand{\\mode}{final}", {}, "\\providecommand{\\mode}{n}" + OF_MODE, "y"),
+        ("\\newcommand{\\mode}{final}\\providecommand{\\mode}{n}", {}, "\\providecommand{\\mode}{n}" + OF_MODE, "y"),
+        ("", {}, "\\newcommand{\\m}{a}\\ProvideDocumentCommand{\\m}{}{b}\\m", "a"),
+        ("", {}, "\\newtoggle{t}\\toggletrue{t}\\providetoggle{t}\\iftoggle{t}{y}{n}", "y"),
+        ("\\newbool{q}\\booltrue{q}", STYLE, "\\providebool{q}\\ifbool{q}{y}{n}", "y"),
+        ("", STYLE, "\\newif\\ifa\\atrue\\providecommand{\\ifa}{\\iffalse}\\providecommand{\\afalse}{}\\ifa y\\else n\\fi", "y"),
+        # or what the text says behind it holds
+        ("", {}, "\\providecommand{\\mode}{n}\\renewcommand{\\mode}{final}" + OF_MODE, "y"),
+        ("\\providecommand{\\mode}{n}", {}, "\\renewcommand{\\mode}{final}" + OF_MODE, "y"),
+        ("", STYLE, "\\providetoggle{t}\\togglefalse{t}\\iftoggle{t}{n}{y}", "y"),
+        ("\\providebool{q}\\booltrue{q}", {}, "\\ifq y\\else n\\fi", "y"),
+        ("\\newcommand{\\own}{final}\\newif\\ifa\\ifthenelse{\\equal{\\own}{final}}{\\atrue}{}", STYLE, "\\ifa y\\else n\\fi", "y"),
+        # a name of a style file that the text or the main file defines
+        ("\\renewcommand{\\mode}{x}", STYLE, "\\ifdefined\\mode y\\else n\\fi", "y"),
+        ("\\newif\\ifq", STYLE, "\\ifdefined\\ifq y\\else n\\fi", "y"),
+        ("", STYLE, "\\newif\\ifq\\ifdefined\\ifq y\\else n\\fi\\ifq n\\else y\\fi", "yy"),
+        ("", {"own.sty": "\\def\\mode@x{}\\mathbb{R}"}, "\\providecommand{\\R}{r}\\providecommand{\\mode}{m}\\R\\mode", "rm"),
+    ],
+)
+def test_what_is_provided_stays_certain(main: str, files: dict[str, str], text: str, result: str) -> None:
+    found, _, reported = expanded(text, main, files)
+    assert (found, reported) == (result, [])
+
+
+@pytest.mark.parametrize(
+    ("main", "text", "result", "tokens"),
+    [
+        # one of them has no certain text: both texts stay, and a group behind the test is no argument of the macro
+        ("\\newcommand{\\blind}{0}", "\\if1\\blind{n}\\fi\\if0\\blind{y}\\fi", "\\if1\\blind{n}\\fi\\if0\\blind{y}\\fi", ["\\if", "\\if"]),
+        ("\\def\\blind{0}", "\\if\\blind1{n}\\else{y}\\fi", "\\if\\blind1{n}\\else{y}\\fi", ["\\if"]),
+        ("", "\\newcommand{\\w}{1}\\ifnum1=1 \\renewcommand{\\w}{0}\\fi\\if1\\w{n}\\fi", "\\ifnum1=1 \\fi\\if1\\w{n}\\fi", ["\\ifnum", "\\if"]),
+        ("", "\\providecommand{\\blind}{0}\\if1\\blind{n}\\fi", "\\if1\\blind{n}\\fi", ["\\if"]),
+        ("\\newif\\ifa\\if@twocolumn\\else\\atrue\\fi", "\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
+        # two letters or digits
+        ("", "\\newcommand{\\blind}{0}\\if1\\blind{n}\\fi\\if0\\blind{y}\\fi", "{y}", []),
+        ("", "\\newcommand{\\blind}{\\m}\\newcommand{\\m}{1}\\unless\\if\\blind1n\\else y\\fi", "y", []),
+        ("", "\\newcommand{\\w}[1]{\\if#1ty\\else n\\fi}\\w{t}", "y", []),
+        ("\\newcommand{\\blind}{1}\\newif\\ifa\\if1\\blind\\atrue\\fi", "\\ifa y\\else n\\fi", "y", []),
+        # what authors write around a text to leave it out: a space and a brace are characters, too
+        ("", "\\if0 n\\fi\\if0\n\\section{n}\n\nn\\fi\\if0{n}\\else{y}\\fi\\if 0中\\fi\\if1 \\blind n\\else y\\fi", "{y}y", []),
+        # anything else stays as it is
+        ("", "\\newcommand{\\w}{10}\\if1\\w y\\else n\\fi", "\\if110y\\else n\\fi", ["\\if"]),
+        ("", "\\if0\\section{a}b\\fi", "\\if0\\section{a}b\\fi", ["\\if"]),
+        ("\\def\\w{00}", "\\if\\w Text\\fi", "\\if\\w Text\\fi", ["\\if"]),
+        ("", "\\newif\\ifa\\if1\\ifa0\\else1\\fi y\\else n\\fi", "\\if11y\\else n\\fi", ["\\if"]),
+    ],
+)
+def test_two_characters_compared(main: str, text: str, result: str, tokens: list[str]) -> None:
+    found, _, reported = expanded(text, main)
+    assert (found, reported) == (result, tokens)
 
 
 def test_a_class_switch_in_a_text_that_is_gone_is_named() -> None:
