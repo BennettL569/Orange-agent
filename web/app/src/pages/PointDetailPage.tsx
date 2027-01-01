@@ -248,16 +248,21 @@ function MyRating({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }) {
   const [open, setOpen] = useState(false);
   const ratings = [...(p.ratings ?? [])].reverse();
   const [current, ...earlier] = ratings;
-  const button = { type: 'button', className: 'btn btn-sm', disabled: readOnly, title: readOnly ? hint : undefined, onClick: () => setOpen(true) } as const;
   return (
     <Section
       title={t('web.rate.mine_one')}
       actions={
-        current && (
-          <button {...button} aria-label={t('web.rate.change_aria', { id: p.id })}>
-            {t('web.rate.change')}
-          </button>
-        )
+        // one button before and after the first answer: the focus comes back to it when the dialog closes
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={readOnly}
+          title={readOnly ? hint : undefined}
+          aria-label={current && t('web.rate.change_aria', { id: p.id })}
+          onClick={() => setOpen(true)}
+        >
+          {t(current ? 'web.rate.change' : 'web.rate.rate_point')}
+        </button>
       }
     >
       <div className="grid gap-3 text-sm" data-testid="my-rating">
@@ -283,10 +288,7 @@ function MyRating({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }) {
             )}
           </>
         ) : (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p>{t('points.rating.question')}</p>
-            <button {...button}>{t('web.rate.rate_point')}</button>
-          </div>
+          <p>{t('points.rating.question')}</p>
         )}
       </div>
       {open && <RatingDialog ws={ws} pid={p.id} here onClose={() => setOpen(false)} />}

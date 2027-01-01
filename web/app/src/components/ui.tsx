@@ -2,6 +2,7 @@ import { cloneElement, isValidElement, useEffect, useId, useRef, type ReactEleme
 import { createPortal } from 'react-dom';
 import { isApiError, type ApiError } from '@orange/sdk';
 import { useT, type MessageValues } from '../i18n/useT';
+import { isComposing } from '../lib/keys';
 
 export type Tone = 'neutral' | 'info' | 'progress' | 'success' | 'warning' | 'danger' | 'accent' | 'violet' | 'teal';
 
@@ -228,6 +229,23 @@ export function Meter({
   );
 }
 
+/** Where Tab stops inside `node`: once in a group of radio buttons, at the checked one. */
+function tabStops(node: HTMLElement | null): HTMLElement[] {
+  const isRadio = (el: HTMLElement): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === 'radio';
+  const all = Array.from(
+    node?.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])') ?? [],
+  ).filter((el) => !el.hasAttribute('disabled'));
+  return all.filter((el) => !isRadio(el) || el.checked || !all.some((other) => isRadio(other) && other.name === el.name && other.checked));
+}
+
+/** Move the focus to the first field (or button) of a dialog; false: it has none yet, and its frame gets the focus. */
+function enter(node: HTMLElement | null): boolean {
+  const stops = tabStops(node);
+  const first = stops.find((el) => el.tagName !== 'BUTTON') ?? stops[0];
+  (first ?? node)?.focus();
+  return first !== undefined;
+}
+
 /** Accessible modal dialog: focus moves in on open, Escape closes, Tab cycles inside, focus returns on close. */
 export function Dialog({
   open,
@@ -245,6 +263,7 @@ export function Dialog({
   const ref = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const onCloseRef = useRef(onClose);
+  const entered = useRef(false);
   useEffect(() => {
     onCloseRef.current = onClose;
   });
@@ -253,31 +272,20 @@ export function Dialog({
     if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
     const node = ref.current;
-    const isRadio = (el: HTMLElement): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === 'radio';
-    const focusable = () => {
-      const all = Array.from(
-        node?.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])') ?? [],
-      ).filter((el) => !el.hasAttribute('disabled'));
-      // Tab stops once in a group of radio buttons: at the checked one
-      return all.filter((el) => !isRadio(el) || el.checked || !all.some((other) => isRadio(other) && other.name === el.name && other.checked));
-    };
-    (focusable().find((el) => el.tagName !== 'BUTTON') ?? focusable()[0] ?? node)?.focus();
+    entered.current = enter(node);
     const onKey = (e: KeyboardEvent) => {
+      if (isComposing(e)) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         onCloseRef.current();
       } else if (e.key === 'Tab') {
-        const items = focusable();
-        if (items.length === 0) return;
-        const first = items[0]!;
-        const last = items[items.length - 1]!;
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
+        const stops = tabStops(node);
+        const [from, to] = e.shiftKey ? [stops[0], stops.at(-1)] : [stops.at(-1), stops[0]];
+        const at = document.activeElement;
+        // on the frame, or nowhere since the focused element is gone: Tab must not go on behind the dialog
+        if (at !== from && at !== node && at !== document.body) return;
+        e.preventDefault();
+        to?.focus();
       }
     };
     document.addEventListener('keydown', onKey);
@@ -286,6 +294,11 @@ export function Dialog({
       previous?.focus?.();
     };
   }, [open]);
+
+  useEffect(() => {
+    // the fields were still loading when the dialog opened
+    if (open && !entered.current && document.activeElement === ref.current) entered.current = enter(ref.current);
+  });
 
   if (!open) return null;
   return createPortal(

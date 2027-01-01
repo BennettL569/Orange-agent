@@ -163,6 +163,7 @@
   "web.rate.result": "Saved. Your answer next to Orange's view:",
   "web.rate.archive": "Archive with this reason, never suggest again",
   "web.rate.pin": "Pin: verify it first",
+  "web.rate.changed_meanwhile": "{id} was changed in the meantime, so nothing was done. Open it to see what is new; you can archive or pin it there.",
   "web.rate.open": "Open {id}",
   "web.rate.next": "Next",
   "web.rate.mine": "My ratings",

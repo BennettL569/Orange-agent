@@ -802,9 +802,10 @@ def rating_result(result: Mapping[str, Any], names: Mapping[str, str]) -> Render
     if "target" in args:  # the reason may be about another target than the score
         args["target"] = names.get(str(args["target"]), args["target"])
     lines.append(label(str(orange.get("reason_key")), "", **args))
-    lines.append(str(orange.get("defect") or ""))
+    if defect := _dict(orange.get("defect")):
+        lines.append(label(f"points.rating.defect.{defect.get('state')}", s(defect.get("statement")), text=s(defect.get("statement"))))
     if work := orange.get("closest_work"):
-        lines.append(_work_line(work))
+        lines.append(f"{msg('points.rating.closest_work')} {_work_line(work)}")
     return kv_table(
         [
             (msg("points.rating.your_answer"), answer_label(_dict(result.get("rating")).get("answer"))),

@@ -81,6 +81,7 @@ __all__ = [
     "NextToRate",
     "NoteLine",
     "Notes",
+    "OpenDefect",
     "OrangeView",
     "claim",
     "imported_opinions",
@@ -414,10 +415,17 @@ class NextToRate(BaseModel):
     card: BlindCard | None = None
 
 
+class OpenDefect(BaseModel):
+    """A finding of the reasoning check that is still open."""
+
+    state: Literal["fatal", "undecided", "todo"]
+    statement: str
+
+
 class OrangeView(RatedView):
     """Orange's view at the time of a rating, with the worst present finding of its check."""
 
-    defect: str | None = None
+    defect: OpenDefect | None = None
     closest_work: BlindWork | None = None
     """Only when novelty is the reason."""
 
@@ -525,10 +533,10 @@ def skip_rating(
         points.skip_ratings(pids, actor=actor)
 
 
-def _worst_defect(check: ReasoningCheck | None) -> str | None:
+def _worst_defect(check: ReasoningCheck | None) -> OpenDefect | None:
     order = ("fatal", "undecided", "todo")
-    found = sorted(check.defects, key=lambda d: order.index(d.state)) if check else []
-    return found[0].statement if found else None
+    found = sorted((d for d in check.defects if not d.done), key=lambda d: order.index(d.state)) if check else []
+    return OpenDefect(state=found[0].state, statement=found[0].statement) if found else None
 
 
 def orange_view(point: ResearchPoint, rating: PointRating) -> OrangeView:

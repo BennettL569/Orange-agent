@@ -1140,7 +1140,8 @@ orange point restore P0009
   **Never suggest again** on the page of the point (`--never-again` in the terminal) keeps lightly reworded
   versions away too.
 - **Archiving a point: why, and may it come back?** **Archive** on the web page asks for one sentence, which you
-  can leave out, and has two buttons. The dialog for several ticked points is the same.
+  can leave out, and has two buttons. If you rated the point *not worth it* and said why (section 8.5), that sentence
+  is filled in already. The dialog for several ticked points is the same.
   - **Archive** puts the point away. A later exploration may suggest the idea again.
   - **Archive, never suggest again** (`--never-again`) also keeps the idea from coming back. The next
     explorations are told that you do not want it (the prompt lists the 100 newest such ideas; a rejected or
@@ -1406,7 +1407,8 @@ influence you.
 order. An exploration that brought no new point does not count. You see what a colleague would see: the text of the
 card, the smallest experiment, the datasets and compute, and the closest works. You answer *worth a week*, *not worth
 it* or *cannot tell*, and can add why, and name a work that has done it already (Orange does not check that work).
-Only then does Orange show its conclusion, its score and the main reason. On the web page Cmd+Enter or Ctrl+Enter
+Only then does Orange show its conclusion, its score, the main reason and the most serious flaw its reasoning check
+still lists, if there is one. On the web page Cmd+Enter or Ctrl+Enter
 saves. **Skip** (`s`) passes over a point, and it is not offered again; **Enough for this time** (`e`) ends the set;
 close the page (`q`) to keep the rest for later. The next exploration brings a new set. Points that Orange archived,
 and points you have already done something with, are not offered.
@@ -1438,8 +1440,9 @@ that Orange archived itself are never shown in the blind rating, and only one ta
 **When is an answer blind?** When you gave it in the blind rating, said that you had not seen Orange's scores, and had
 not done anything else with the point before. In the terminal Orange asks once at the start whether you have seen the
 scores. The web page has the box **I have already seen Orange's view of this point** and ticks it in advance when this
-browser has shown the point with its score or conclusion: on the board or in the list, on its page, or in a report you
-opened. The board counts every card it shows, also one you did not scroll to; untick the box if you did not notice.
+browser has shown the point with its score or conclusion: on the board or in the list, on its page, in a report you
+opened, or next to an earlier answer of yours (after a rollback the same point can be offered again). The board counts
+every card it shows, also one you did not scroll to; untick the box if you did not notice.
 These notes stay in this browser, so Orange does not know what you saw in another browser, in the terminal or in the
 chat. An answer that is not blind is used like any other, only not counted in the table.
 

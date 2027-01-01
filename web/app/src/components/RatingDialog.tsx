@@ -4,6 +4,7 @@ import { isApiError, type PointRating, type RatingAnswer, type ResearchPoint, ty
 import { useConfig, usePoint, useRatePoint } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { useT } from '../i18n/useT';
+import { isComposing } from '../lib/keys';
 import { REASON_MAX } from './ArchiveDialog';
 import { useToast } from './Toasts';
 import { Dialog, ErrorState, Field, Loading, TONE_CLASSES, useErrorText } from './ui';
@@ -27,7 +28,7 @@ export const ratingWords = (draft: RatingDraft) => ({
 });
 
 /** Cmd/Ctrl+Enter saves an answer, but not while an input method still has the keys. */
-export const isSaveKey = (e: KeyboardEvent): boolean => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing;
+export const isSaveKey = (e: KeyboardEvent): boolean => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isComposing(e.nativeEvent);
 
 /** The question, the reason and the work that has done it already. `earlier`: the answer that is being changed. */
 export function RatingFields({ ws, value, earlier, onChange }: { ws: WorkspaceId; value: RatingDraft; earlier?: PointRating; onChange: (value: RatingDraft) => void }) {
@@ -157,13 +158,9 @@ export function RatingForm({ ws, point, setUnsaved, onClose }: { ws: WorkspaceId
       className="text-sm"
       data-testid="rating-form"
       onKeyDown={(e) => {
-        if (isSaveKey(e)) {
-          e.preventDefault();
-          save();
-        } else if (e.key === 'Escape') {
-          e.stopPropagation(); // not the window around it
-          onClose();
-        }
+        if (!isSaveKey(e)) return;
+        e.preventDefault();
+        save();
       }}
     >
       <RatingFields ws={ws} value={draft} earlier={earlier} onChange={setDraft} />
@@ -201,7 +198,7 @@ export function RatingDialog({ ws, pid, here = false, onClose }: { ws: Workspace
       ) : (
         <>
           <div className="mb-4 grid gap-1 text-sm">
-            <p className="font-medium break-words">{p.title}</p>
+            <p className="font-medium [overflow-wrap:anywhere]">{p.title}</p>
             {!here && (
               <p>
                 {rated && rated.idea.digest !== p.card_digest && <span>{t('points.rating.changed')} · </span>}

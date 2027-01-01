@@ -4,6 +4,7 @@ import type { ImportedOpinions, JudgementView, NoteLine, ResearchPoint, Workspac
 import { useClaimJudgement, useJudgement, usePoint, usePointAction, useWithholdNotes } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { useT } from '../i18n/useT';
+import { isComposing } from '../lib/keys';
 import { REASON_MAX } from './ArchiveDialog';
 import { RatingForm } from './RatingDialog';
 import { ErrorState, isStaleConflict, Loading, NotCurrentNotice, useErrorText } from './ui';
@@ -171,21 +172,27 @@ function NoteRow({ ws, line, withheld, busy, focus, setUnsaved, onToggle }: { ws
   const { readOnly, hint } = useReadOnly(ws);
   const [editing, setEditing] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
+  const edit = useRef<HTMLButtonElement>(null);
+  const edited = useRef(false);
   useEffect(() => {
     if (focus) toggle.current?.focus();
   }, [focus]);
+  useEffect(() => {
+    if (edited.current && !editing) edit.current?.focus();
+    edited.current = editing;
+  }, [editing]);
   const ids = line.ids.join(', ');
   const [only] = line.ids;
   const button = { type: 'button', className: 'btn btn-sm', disabled: readOnly, title: readOnly ? hint : undefined } as const;
   return (
     <li className="grid gap-1.5">
-      <p className={`font-mono text-xs break-words whitespace-pre-wrap ${withheld ? 'muted' : ''}`}>{line.text}</p>
+      <p className={`font-mono text-xs [overflow-wrap:anywhere] whitespace-pre-wrap ${withheld ? 'muted' : ''}`}>{line.text}</p>
       {editing && only ? (
         <EditLine ws={ws} pid={only} source={line.source} setUnsaved={setUnsaved} onClose={() => setEditing(false)} />
       ) : (
         <div className="flex flex-wrap items-center gap-2">
           {!withheld && line.ids.length === 1 && (
-            <button {...button} aria-label={t(line.source === 'rating' ? 'web.rate.change_aria' : 'web.points.archive.edit_aria', { id: only! })} onClick={() => setEditing(true)}>
+            <button {...button} ref={edit} aria-label={t(line.source === 'rating' ? 'web.rate.change_aria' : 'web.points.archive.edit_aria', { id: only! })} onClick={() => setEditing(true)}>
               {t('web.points.archive.edit')}
             </button>
           )}
@@ -198,13 +205,36 @@ function NoteRow({ ws, line, withheld, busy, focus, setUnsaved, onToggle }: { ws
   );
 }
 
-/** Edit the sentence in place: a dialog would close together with the start window on Escape. */
+/**
+ * Edit the sentence in place: a dialog would close together with the start window on Escape. The focus is inside from
+ * the first moment, so that Escape ends the edit and not the window around it.
+ */
 function EditLine({ ws, pid, source, setUnsaved, onClose }: { ws: WorkspaceId; pid: string; source: NoteLine['source']; setUnsaved?: SetUnsaved; onClose: () => void }) {
   const point = usePoint(ws, pid);
-  if (point.isPending) return <Loading />;
-  if (!point.data) return <ErrorState error={point.error} onRetry={() => void point.refetch()} />;
+  const box = useRef<HTMLDivElement>(null);
+  const loaded = point.data !== undefined;
+  useEffect(() => (box.current?.querySelector('textarea') ?? box.current)?.focus(), [loaded]);
   const Form = source === 'rating' ? RatingForm : EditReasonForm;
-  return <Form ws={ws} point={point.data} setUnsaved={setUnsaved} onClose={onClose} />;
+  return (
+    <div
+      ref={box}
+      tabIndex={-1}
+      className="outline-none"
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || isComposing(e.nativeEvent)) return;
+        e.stopPropagation();
+        onClose();
+      }}
+    >
+      {point.data ? (
+        <Form ws={ws} point={point.data} setUnsaved={setUnsaved} onClose={onClose} />
+      ) : point.isPending ? (
+        <Loading />
+      ) : (
+        <ErrorState error={point.error} onRetry={() => void point.refetch()} />
+      )}
+    </div>
+  );
 }
 
 function EditReasonForm({ ws, point, setUnsaved, onClose }: { ws: WorkspaceId; point: ResearchPoint; setUnsaved?: SetUnsaved; onClose: () => void }) {
@@ -213,9 +243,7 @@ function EditReasonForm({ ws, point, setUnsaved, onClose }: { ws: WorkspaceId; p
   const save = usePointAction(ws);
   const initial = point.archive_reason ?? '';
   const [reason, setReason] = useState(initial);
-  const field = useRef<HTMLTextAreaElement>(null);
   const id = useId();
-  useEffect(() => field.current?.focus(), []);
   const changed = reason.trim() !== initial.trim();
   useEffect(() => {
     if (!changed || !setUnsaved) return;
@@ -227,19 +255,11 @@ function EditReasonForm({ ws, point, setUnsaved, onClose }: { ws: WorkspaceId; p
     save.mutate({ point, action: 'archive', extra: { reason: reason.trim() } }, { onSuccess: onClose });
   };
   return (
-    <form
-      onSubmit={submit}
-      className="grid gap-2"
-      onKeyDown={(e) => {
-        if (e.key !== 'Escape') return;
-        e.stopPropagation(); // not the window around it
-        onClose();
-      }}
-    >
+    <form onSubmit={submit} className="grid gap-2">
       <label htmlFor={id} className="label">
         {t('web.points.archive.edit_label')}
       </label>
-      <textarea ref={field} id={id} className="input min-h-16 w-full" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={Math.max(REASON_MAX, initial.length)} />
+      <textarea id={id} className="input min-h-16 w-full" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={Math.max(REASON_MAX, initial.length)} />
       {save.isError && (
         <p role="alert" className="text-red-700 dark:text-red-300">
           {isStaleConflict(save.error) ? t('web.points.archive.edit_conflict') : errorText(save.error)}

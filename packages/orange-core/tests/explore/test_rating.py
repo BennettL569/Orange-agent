@@ -19,6 +19,7 @@ from orange_core.explore.jobs import JobService
 from orange_core.explore.judgement import (
     BlindCard,
     NextToRate,
+    OpenDefect,
     _rating_order,
     claim,
     judgement_table,
@@ -185,6 +186,19 @@ def test_blind_only_with_the_card_of_this_text(workspace: Workspace) -> None:
     ]  # fmt: skip
 
 
+def test_a_conclusion_orange_computes_anew_is_nothing_the_user_did(workspace: Workspace) -> None:
+    """A new target rewrites the conclusions in the name of the user who set it: the set stays open."""
+    pids, ps = exploration(workspace, 3), PointService(workspace)
+    for pid in pids:  # the venue weighs novelty differently, so the composite score moves
+        ps.record_scores(pid, {"N": panel(2)}, actor=Actor.agent("judge"))
+    before = next_to_rate(workspace)
+    choose_target(workspace, "tier/ccf-a-ai-ml-conf")
+    assert PointService(workspace).refresh_conclusions(actor=Actor.user("web")) == sorted(pids)
+    assert next_to_rate(workspace) == before and (before.done, before.size) == (0, 3)
+    rate(workspace, before.pid or "", "worth")
+    assert not_blind(workspace, before.pid or "") is None and next_to_rate(workspace).done == 1
+
+
 def test_an_answer_to_an_older_text_is_not_saved(workspace: Workspace) -> None:
     (pid,) = exploration(workspace, 1)
     ps = PointService(workspace)
@@ -277,11 +291,25 @@ def test_orange_view_names_the_worst_finding_and_the_work(workspace: Workspace, 
     rating = point.ratings[0].model_copy(deep=True)
     rating.orange.reason_key = reason
     view = orange_view(point, rating)
-    assert view.defect == "is undecided"
+    assert view.defect == OpenDefect(state="undecided", statement="is undecided")
     assert (view.closest_work.title if view.closest_work else None) == ("A work" if "novelty" in reason else None)
     ps.update_fields(pid, {"refuted_by": {**work, "key": "doi:10.1/b", "title": "The work that did it"}})
     view = orange_view(ps.get(pid), rating)  # the work the verdict speaks of, not the first of the list
     assert (view.closest_work.title if view.closest_work else None) == ("The work that did it" if "novelty" in reason else None)
+
+
+def test_orange_view_leaves_out_what_was_ticked_off(workspace: Workspace) -> None:
+    (pid,) = exploration(workspace, 1)
+    ps = PointService(workspace)
+    point = rate(workspace, pid, "worth")
+    defects: list[dict[str, Any]] = [
+        {"id": f"D{n}", "kind": "other", "severity": "fixable", "statement": f"flaw {n}", "state": "todo", "raised_by": ["a"]}
+        for n in (1, 2)
+    ]
+    for open_one, defect in ((OpenDefect(state="todo", statement="flaw 2"), defects[0]), (None, defects[1])):
+        defect["done"] = True
+        ps.update_fields(pid, {"reasoning_check": {"rule": "defects-1", "outcome": "passed", "defects": defects}})
+        assert orange_view(ps.get(pid), point.ratings[0]).defect == open_one
 
 
 # --- which research point is offered ---------------------------------------------------------------

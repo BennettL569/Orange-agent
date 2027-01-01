@@ -258,6 +258,14 @@ describe('the text itself', () => {
     await user.click(button(within(dialog).getByTestId('passed-on-text'), 'Save'));
 
     await user.click(await within(dialog).findByRole('button', { name: 'Change your rating of P0008' }));
+    await within(dialog).findByTestId('rating-form');
+    expect(document.activeElement).toBe(within(dialog).getByLabelText(/^Why\?/));
+    await user.keyboard('{Escape}'); // at once: the window with its hours and budget stays
+    expect(screen.getByRole('dialog', { name: 'Start an exploration window' })).toBe(dialog);
+    expect(within(dialog).queryByTestId('rating-form')).toBeNull();
+    expect(document.activeElement).toBe(button(dialog, 'Change your rating of P0008'));
+
+    await user.keyboard('{Enter}');
     const form = await within(dialog).findByTestId('rating-form');
     expect((within(form).getByRole('radio', { name: 'Not worth it' }) as HTMLInputElement).checked).toBe(true);
     const field = within(form).getByLabelText(/^Why\?/) as HTMLTextAreaElement;
@@ -265,6 +273,8 @@ describe('the text itself', () => {
     await user.type(field, ' for a paper');
     expect(within(dialog).getByText(UNSAVED)).toBeTruthy();
     expect(button(dialog, 'Start').disabled).toBe(true);
+    fireEvent.keyDown(field, { key: 'Escape', isComposing: true }); // the input method takes it
+    expect(field.value).toBe('Too small for a paper');
     await user.keyboard('{Escape}'); // closes the form, not the window; nothing is saved
     expect(within(dialog).queryByTestId('rating-form')).toBeNull();
     expect(button(dialog, 'Start').disabled).toBe(false);
@@ -273,6 +283,7 @@ describe('the text itself', () => {
     await user.type(await within(dialog).findByLabelText(/^Why\?/), ' for a paper');
     await user.click(button(within(dialog).getByTestId('rating-form'), 'Save'));
     expect(await within(dialog).findByText(/\| why: "Too small for a paper"$/)).toBeTruthy();
+    expect(document.activeElement).toBe(button(dialog, 'Change your rating of P0008'));
     const [sent] = requestsTo(backend, 'POST', /\/points\/P0008\/rating$/);
     expect(sent?.body).toEqual({ answer: 'not_worth', reason: 'Too small for a paper', digest: expect.any(String), seen_before: true });
     expect(point.archive_reason).toBeNull();

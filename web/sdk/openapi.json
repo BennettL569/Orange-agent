@@ -15179,6 +15179,30 @@
         "title": "Notes",
         "description": "The text passed on (``lines``), for how many research points, and how many lines the limits left out."
       },
+      "OpenDefect": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "fatal",
+              "undecided",
+              "todo"
+            ],
+            "title": "State"
+          },
+          "statement": {
+            "type": "string",
+            "title": "Statement"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "statement"
+        ],
+        "title": "OpenDefect",
+        "description": "A finding of the reasoning check that is still open."
+      },
       "OpenWorkspaceRequest": {
         "properties": {
           "path": {
@@ -15297,13 +15321,12 @@
           "defect": {
             "anyOf": [
               {
-                "type": "string"
+                "$ref": "#/components/schemas/OpenDefect"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Defect"
+            ]
           },
           "closest_work": {
             "anyOf": [

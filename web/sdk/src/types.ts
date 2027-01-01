@@ -937,9 +937,9 @@ export interface RateRequest {
   seen_before: boolean;
 }
 
-/** Orange's view at the time of a rating, with the worst present finding of its check. */
+/** Orange's view at the time of a rating, with the worst finding of its check that is still open. */
 export interface OrangeView extends RatedView {
-  defect: string | null;
+  defect: { state: 'fatal' | 'undecided' | 'todo'; statement: string } | null;
   /** Only when the reason is about novelty. */
   closest_work: BlindWork | null;
 }

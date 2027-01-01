@@ -163,6 +163,7 @@
   "web.rate.result": "已保存。你的回答和 Orange 的看法：",
   "web.rate.archive": "按这个理由归档，不再提出",
   "web.rate.pin": "置顶，优先验证",
+  "web.rate.changed_meanwhile": "{id} 刚刚有了变化，所以没有执行。请打开它看看新的内容，在那里也可以归档或置顶。",
   "web.rate.open": "打开 {id}",
   "web.rate.next": "下一个",
   "web.rate.mine": "我的评价",

@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 
 from orange_core.events.envelope import Actor
 from orange_core.events.slices import StateContainer
+from orange_core.points.events import CONCLUDED
 from orange_core.points.model import (
     PointRating,
     RatingAnswer,
@@ -128,10 +129,15 @@ def blind_ticket(workspace_id: str, pid: str, digest: str) -> str:
 
 
 def touched_by_me(ws: Workspace) -> set[str]:
-    """Research points the user has done something with (rated, skipped, pinned, edited, archived …)."""
+    """Research points the user has done something with (rated, skipped, pinned, edited, archived …). A conclusion
+    that Orange computes anew (``point.concluded``) is none of it, also when a setting of the user's caused it:
+    a new target would end the blind set of every point."""
     state = ws.state
     return {
         event.subject
         for event in ws.events.effective_events()
-        if event.subject and event.type.startswith("point.") and is_mine(state, event.actor, event.seq)
+        if event.subject
+        and event.type.startswith("point.")
+        and event.type != CONCLUDED
+        and is_mine(state, event.actor, event.seq)
     }

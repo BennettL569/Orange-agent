@@ -11,7 +11,7 @@ import { ErrorState, isStaleConflict, Loading, NotCurrentNotice, PageHeader, TON
 import { useVenueName } from '../components/venueNames';
 import { useT } from '../i18n/useT';
 import { safeHttpUrl, workKeyUrl } from '../lib/safeUrl';
-import { useScoreSeen } from '../lib/scoresSeen';
+import { useMarkScoresSeen, useScoreSeen } from '../lib/scoresSeen';
 import { usePageTitle } from '../lib/usePageTitle';
 
 type OpenCard = NextToRate & { pid: string; digest: string; ticket: string; card: BlindCard };
@@ -76,7 +76,7 @@ export function RatePage() {
           !next.isError && (next.data && !next.isFetching ? <NothingWaits next={next.data} focus={moved} /> : <Loading />)
         )}
       </div>
-      <Overview ws={ws} folded={card !== null} />
+      <Overview ws={ws} folded={card !== null || next.isPending || isOpen(next.data)} />
     </div>
   );
 }
@@ -130,11 +130,11 @@ function RateCard({ ws, next, focus, loading, onNext, onOutdated }: { ws: Worksp
   const button = { type: 'button', className: 'btn', disabled: busy || readOnly, title: readOnly ? hint : undefined } as const;
   const failure = rate.error ?? skip.error;
   return (
-    <article className="card p-4 sm:p-5" aria-labelledby={`${id}-title`} data-testid="rate-card">
+    <article className="card p-4 [overflow-wrap:anywhere] sm:p-5" aria-labelledby={`${id}-title`} data-testid="rate-card">
       <p className="muted mb-1 text-sm" data-testid="rate-progress">
         {t('web.rate.progress', { n: next.done + 1, size: next.size })}
       </p>
-      <h2 id={`${id}-title`} ref={heading} tabIndex={-1} className="mb-4 text-xl break-words outline-none sm:text-2xl">
+      <h2 id={`${id}-title`} ref={heading} tabIndex={-1} className="mb-4 text-xl outline-none sm:text-2xl">
         {next.card.title}
       </h2>
       <CardText card={next.card} />
@@ -209,7 +209,7 @@ function CardText({ card }: { card: BlindCard }) {
         .map(([key, text]) => (
           <div key={key}>
             <dt className="label">{t(key)}</dt>
-            <dd className="leading-relaxed break-words whitespace-pre-line">{text}</dd>
+            <dd className="leading-relaxed whitespace-pre-line">{text}</dd>
           </div>
         ))}
       <div>
@@ -236,7 +236,7 @@ function Work({ work }: { work: BlindWork }) {
   const href = safeHttpUrl(work.url) ?? workKeyUrl(work.key);
   const where = [work.venue, work.year].filter(Boolean).join(' · ');
   return (
-    <span className="break-words">
+    <span>
       {href ? (
         <a href={href} target="_blank" rel="noopener noreferrer">
           {work.title}
@@ -255,8 +255,10 @@ function Outcome({ ws, result, loading, onNext }: { ws: WorkspaceId; result: Rat
   const venueName = useVenueName(ws);
   const { rating, orange, point } = result;
   const top = useRef<HTMLParagraphElement>(null);
+  const open = useRef<HTMLAnchorElement>(null);
   const following = useRef<HTMLButtonElement>(null);
   useEffect(() => top.current?.focus(), []);
+  useMarkScoresSeen(ws, [point.id]); // it may be offered again after a rollback
   // the reason may be about another venue than the score
   const args = { ...orange.args, ...(typeof orange.args.target === 'string' ? { target: venueName(orange.args.target) } : {}) };
   const score =
@@ -275,8 +277,8 @@ function Outcome({ ws, result, loading, onNext }: { ws: WorkspaceId; result: Rat
           <p>
             <strong>{t(`points.rating.answer.${rating.answer}`)}</strong>
           </p>
-          {rating.reason && <p className="break-words">{t('web.rate.why', { text: rating.reason })}</p>}
-          {rating.known_work && <p className="break-words">{t('web.rate.work', { text: rating.known_work })}</p>}
+          {rating.reason && <p>{t('web.rate.why', { text: rating.reason })}</p>}
+          {rating.known_work && <p>{t('web.rate.work', { text: rating.known_work })}</p>}
         </Column>
         <Column title={t('points.rating.orange_view')}>
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -284,15 +286,19 @@ function Outcome({ ws, result, loading, onNext }: { ws: WorkspaceId; result: Rat
             {score && <span>{score}</span>}
             <span>{t(orange.checked ? 'points.rating.checked' : 'points.rating.early')}</span>
           </p>
-          <p className="break-words">{tryT(orange.reason_key, args)}</p>
-          {orange.defect && <p className="break-words">{orange.defect}</p>}
-          {orange.closest_work && <Work work={orange.closest_work} />}
+          <p>{tryT(orange.reason_key, args)}</p>
+          {orange.defect && <p>{t(`points.rating.defect.${orange.defect.state}`, { text: orange.defect.statement })}</p>}
+          {orange.closest_work && (
+            <p>
+              {t('points.rating.closest_work')} <Work work={orange.closest_work} />
+            </p>
+          )}
         </Column>
       </div>
       {point.status === 'candidate' && rating.answer !== 'unsure' && <p>{t(rating.answer === 'worth' ? 'points.rating.not_retired' : 'points.rating.not_verified_alone')}</p>}
       <div className="flex flex-wrap items-center gap-2">
-        <FollowUp ws={ws} result={result} onDone={() => following.current?.focus()} />
-        <Link className="btn" to={`/w/${encodeURIComponent(ws)}/points/${encodeURIComponent(point.id)}`}>
+        <FollowUp ws={ws} result={result} onDone={() => following.current?.focus()} onChanged={() => open.current?.focus()} />
+        <Link ref={open} className="btn" to={`/w/${encodeURIComponent(ws)}/points/${encodeURIComponent(point.id)}`}>
           {t('web.rate.open', { id: point.id })}
         </Link>
         <button ref={following} type="button" className="btn btn-primary" disabled={loading} onClick={onNext}>
@@ -312,8 +318,11 @@ function Column({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-/** One click with the reason just given: archive for good, or have Orange verify it first. */
-function FollowUp({ ws, result, onDone }: { ws: WorkspaceId; result: RatingResult; onDone: () => void }) {
+/**
+ * One click with the reason just given: archive for good, or have Orange verify it first. `onChanged`: the point has
+ * changed since the answer, so the user has to look at it first.
+ */
+function FollowUp({ ws, result, onDone, onChanged }: { ws: WorkspaceId; result: RatingResult; onDone: () => void; onChanged: () => void }) {
   const { t } = useT();
   const errorText = useErrorText();
   const { readOnly, hint } = useReadOnly(ws);
@@ -329,10 +338,17 @@ function FollowUp({ ws, result, onDone }: { ws: WorkspaceId; result: RatingResul
       </p>
     );
   }
+  if (isStaleConflict(action.error)) {
+    return (
+      <p role="alert" className={`w-full rounded-md border px-3 py-2 ${TONE_CLASSES.warning}`}>
+        {t('web.rate.changed_meanwhile', { id: point.id })}
+      </p>
+    );
+  }
   const run = () =>
     action.mutate(
       archive ? { point, action: 'archive', extra: { ...(rating.reason ? { reason: rating.reason } : {}), negative_memory: true } } : { point, action: 'pin' },
-      { onSuccess: onDone },
+      { onSuccess: onDone, onError: (error) => isStaleConflict(error) && onChanged() },
     );
   return (
     <>
@@ -341,17 +357,18 @@ function FollowUp({ ws, result, onDone }: { ws: WorkspaceId; result: RatingResul
       </button>
       {action.isError && (
         <p role="alert" className={`w-full rounded-md border px-3 py-2 ${TONE_CLASSES.danger}`}>
-          {isStaleConflict(action.error) ? t('web.points.conflict') : errorText(action.error)}
+          {errorText(action.error)}
         </p>
       )}
     </>
   );
 }
 
-/** What the user's answers add up to; folded while a card is open. */
+/** What the user's answers add up to; folded while a card is open, or may still come. */
 function Overview({ ws, folded }: { ws: WorkspaceId; folded: boolean }) {
   const { t } = useT();
   const judgement = useJudgement(ws);
+  const [listShown, setListShown] = useState(!folded);
   const view = judgement.data;
   if (!view) return judgement.isError ? <ErrorState error={judgement.error} onRetry={() => void judgement.refetch()} /> : null;
   return (
@@ -361,8 +378,8 @@ function Overview({ ws, folded }: { ws: WorkspaceId; folded: boolean }) {
           <ImportedReasons ws={ws} imported={view.imported} />
         </div>
       )}
-      <Fold title={t('web.rate.mine')} open={!folded} testId="my-ratings">
-        <MyRatings ws={ws} ratings={view.ratings} />
+      <Fold title={t('web.rate.mine')} open={!folded} testId="my-ratings" onToggle={setListShown}>
+        <MyRatings ws={ws} ratings={view.ratings} shown={listShown} />
       </Fold>
       {view.ratings.length > 0 && <TableFold ws={ws} table={view.table} open={!folded} />}
       <Fold title={t('web.settings.research.reasons_text')} open={!folded} testId="reasons">
@@ -380,9 +397,9 @@ function TableFold({ ws, table, open }: { ws: WorkspaceId; table: Parameters<typ
   );
 }
 
-function Fold({ title, open, testId, children }: { title: string; open: boolean; testId: string; children: ReactNode }) {
+function Fold({ title, open, testId, onToggle, children }: { title: string; open: boolean; testId: string; onToggle?: (open: boolean) => void; children: ReactNode }) {
   return (
-    <details open={open} className="card min-w-0 p-4 sm:p-5" data-testid={testId}>
+    <details open={open} onToggle={(e) => onToggle?.(e.currentTarget.open)} className="card min-w-0 p-4 sm:p-5" data-testid={testId}>
       <summary className="cursor-pointer">
         <h2 className="inline text-lg">{title}</h2>
       </summary>

@@ -93,7 +93,7 @@ def sent(route: Any) -> list[dict[str, Any]]:
 def test_the_blind_rating(server: FakeServer, terminal: None, lang: str) -> None:
     answers(server, "GET", "/ratings/next", todo("P0005"), todo("P0009", 1), todo("P0009", 1), next_rating(job_id="J0012", done=2, size=2))
     work = CARD["closest_work"][1]
-    first = answers(server, "POST", "/points/P0005/rating", saved("P0005", "not_worth", reason="only tables", orange={"defect": "No \x1b[2Jcontrol", "closest_work": work}))
+    first = answers(server, "POST", "/points/P0005/rating", saved("P0005", "not_worth", reason="only tables", orange={"defect": {"state": "todo", "statement": "No \x1b[2Jcontrol"}, "closest_work": work}))
     archive = answers(server, "POST", "/points/P0005/archive", {"id": "P0005", "status": "archived"})
     second = answers(server, "POST", "/points/P0009/rating", error("point.rating_changed", 409), saved("P0009", "worth", status="verified", orange={"target": None, "checked": True}))
     typed = ["n", "7", "2", "  only   tables ", "", "y", "1", "x" * 301, "Cheap", "Smith 2024", "1", "", "-"]
@@ -118,7 +118,8 @@ def test_the_blind_rating(server: FakeServer, terminal: None, lang: str) -> None
     view = " · ".join(
         [text("points.conclusion.doable_with_gaps"), text("points.rating.score", score=62, target="CCF-B 会议"), text("points.rating.early"), "P0005"]
     )
-    for line in (view, text("points.reason.high_score", score=62), "No \\x1b[2Jcontrol", "Work B · arxiv:2401.00001"):
+    for line in (view, text("points.reason.high_score", score=62), text("points.rating.defect.todo", text="No \\x1b[2Jcontrol"),
+                 text("points.rating.closest_work") + " Work B · arxiv:2401.00001"):  # fmt: skip
         assert line in after, line
     assert text("points.rating.not_verified_alone") in after and text("cli.point.rate.archive") in after
     assert sent(first) == [

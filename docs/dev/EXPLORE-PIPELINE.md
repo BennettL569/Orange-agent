@@ -195,7 +195,8 @@ removes it and one with the user's, so that it counts as the user's from then on
 
 **Blind rating** (`explore/judgement.py`, `PointService.rate`). `next_to_rate` offers the points of the latest
 finished exploration that created some (one that failed at once takes nothing away): made by an agent, scored under the present rubric, not archived, queued or being verified, and
-without an event of the user's own. At most 5, in the order of a hash of workspace and point id, so a place says nothing
+without an event of the user's own (`touched_by_me`; `point.concluded` is none: a new target rewrites the conclusions in
+the name of the user who set it). At most 5, in the order of a hash of workspace and point id, so a place says nothing
 about a score and a reload changes nothing. Nothing about the set is stored; rated and skipped
 (`point.rating_skipped`) points are counted in the log. `BlindCard` is filled field by field; the test
 `test_every_field_is_shown_or_hidden_on_purpose` stops a new field of `ResearchPoint` until somebody decides about it.
@@ -204,7 +205,7 @@ that card, `seen_before: false`, and no earlier action of the user on the point;
 `picked` or `seen`. The web page (`RatePage.tsx`) asks for nothing under `/points` and does not show the id
 before the answer; its box for `seen_before` is ticked in advance from `lib/scoresSeen.ts`, which keeps in
 `localStorage`, per project, the points this browser has rendered with a score or a conclusion (board, list,
-point page, every id in an opened report). `point.*` events do not refresh `ratings/next`. The ticket is no
+point page, every id in an opened report, the answer next to Orange's view, the open list of ratings). `point.*` events do not refresh `ratings/next`. The ticket is no
 secret: it guards against a client that forgets the rule, not against a user who wants to cheat.
 `judgement_table` counts the first blind answer per point by Orange's conclusion at that time. It reports counts
 only: a test repeated after every rating would claim agreement or disagreement by chance too often.

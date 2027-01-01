@@ -19,13 +19,15 @@ function PassedOnHint({ ws }: { ws: WorkspaceId }) {
 /**
  * Archiving asks why (optional) and has two buttons: archive (also Enter), and archive so that the idea
  * is never suggested again. Points that failed a check never come back anyway: they get the first
- * button only. One point (`ArchivePointDialog`) or all ticked points (`BoardPage`).
+ * button only. One point (`ArchivePointDialog`) or all ticked points (`BoardPage`). `initial`: what the
+ * field holds until the user types.
  */
 export function ArchiveDialog({
   ws,
   title,
   submitLabel,
   count = 1,
+  initial = '',
   notPassed,
   busy,
   failure,
@@ -37,6 +39,7 @@ export function ArchiveDialog({
   title: string;
   submitLabel: string;
   count?: number;
+  initial?: string;
   notPassed: boolean;
   busy: boolean;
   failure?: string | null;
@@ -45,7 +48,8 @@ export function ArchiveDialog({
   children?: ReactNode;
 }) {
   const { t } = useT();
-  const [reason, setReason] = useState('');
+  const [typed, setTyped] = useState<string | null>(null);
+  const reason = typed ?? initial;
   const id = useId();
   const archive = (neverAgain: boolean) =>
     onArchive({ ...(reason.trim() ? { reason: reason.trim() } : {}), ...(neverAgain ? { negative_memory: true } : {}) });
@@ -80,7 +84,7 @@ export function ArchiveDialog({
           <label htmlFor={`${id}-reason`} className="label">
             {t('web.points.archive.reason')}
           </label>
-          <input id={`${id}-reason`} className="input w-full" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={REASON_MAX} autoComplete="off" />
+          <input id={`${id}-reason`} className="input w-full" value={reason} onChange={(e) => setTyped(e.target.value)} maxLength={REASON_MAX} autoComplete="off" />
           <PassedOnHint ws={ws} />
         </div>
         {notPassed ? (
@@ -116,6 +120,7 @@ export function ArchivePointDialog({ ws, point: shown, onClose }: { ws: Workspac
   const { readOnly } = useReadOnly(ws);
   const latest = usePoint(ws, shown.id).data;
   const point = latest && latest.revision > shown.revision ? latest : shown;
+  const rating = latest?.ratings?.at(-1);
   const [failure, setFailure] = useState<string | null>(null);
   const archive = (choice: ArchiveChoice) => {
     if (readOnly) return;
@@ -136,6 +141,7 @@ export function ArchivePointDialog({ ws, point: shown, onClose }: { ws: Workspac
       ws={ws}
       title={t('web.points.archive.title', { id: point.id })}
       submitLabel={t('web.points.archive.submit')}
+      initial={(rating?.answer === 'not_worth' && rating.reason) || ''}
       notPassed={failedCheck(point.status)}
       busy={mutation.isPending || readOnly}
       failure={failure}

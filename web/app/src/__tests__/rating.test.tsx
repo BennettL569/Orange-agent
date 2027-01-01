@@ -33,6 +33,7 @@ describe('the blind page', () => {
     const backend = createMockBackend();
     point(backend, 'P0002').closest_work = [
       { key: 'arxiv:2010.08895', title: 'A close work', year: 2021, venue: 'ICLR', url: null, verified: true, differences: { problem: 'CRITIC SAYS', method: null, data: null, finding: null } },
+      { key: 'title:x', title: 'A bad address', year: null, venue: null, url: 'javascript:alert(1)', verified: true, differences: {} },
     ];
     const { user } = renderApp(RATE, { backend });
     const shown = await card();
@@ -40,6 +41,7 @@ describe('the blind page', () => {
     expect(within(shown).getByTestId('rate-progress').textContent).toBe('1 of 2');
     expect(within(shown).getByText(/reaches 95% of SIMP compliance/)).toBeTruthy();
     expect(within(shown).getByRole('link', { name: 'A close work' }).getAttribute('href')).toBe('https://arxiv.org/abs/2010.08895');
+    expect(within(shown).getByText('A bad address').closest('a')).toBeNull();
     expect(button(SAVE).disabled).toBe(true); // no answer yet
     for (const hint of ['P0002', '51', 'Doable', 'CRITIC SAYS', 'early screening']) expect(document.body.textContent, hint).not.toContain(hint);
     expect(requestsTo(backend, 'GET', /\/points/)).toEqual([]);
@@ -60,6 +62,7 @@ describe('the blind page', () => {
     expect(view.textContent).toContain('early screening only');
     expect(view.textContent).toMatch(/judges/i); // Orange's reason in words
     expect(outcome.textContent).toContain('Why: Only another surrogate');
+    expect(outcome.textContent).toContain('Named as existing work, not checked by Orange: Smith 2024');
     expect(outcome.textContent).toContain('Orange will not verify it by itself.');
     expect(within(outcome).getByRole('link', { name: 'Open P0002' }).getAttribute('href')).toBe(wsPath('/points/P0002'));
     expect(within(outcome).getByText("Saved. Your answer next to Orange's view:")).toBe(document.activeElement);
@@ -84,6 +87,29 @@ describe('the blind page', () => {
     expect(requestsTo(backend, 'POST', /\/P0002\/archive$/).map((r) => r.body)).toEqual([{ revision: 2, reason: 'Too incremental', negative_memory: true }]);
     expect(document.activeElement).toBe(button('Next'));
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each([
+    ['Not worth it', 'Archive with this reason, never suggest again'],
+    ['Worth a week', 'Pin: verify it first'],
+  ])('"%s": leads to the page when the research point was changed meanwhile', async (answer, action) => {
+    const backend = createMockBackend();
+    const { user } = renderApp(RATE, { backend });
+    await card();
+    await user.click(radio(answer));
+    await user.type(reason(), 'My reason');
+    await user.click(button(SAVE));
+    await screen.findByTestId('rate-outcome');
+    point(backend, 'P0002').revision += 1;
+    await user.click(button(action));
+    expect((await screen.findByRole('alert')).textContent).toBe('P0002 was changed in the meantime, so nothing was done. Open it to see what is new; you can archive or pin it there.');
+    expect(screen.queryByRole('button', { name: action })).toBeNull(); // it could only fail again
+    const link = screen.getByRole('link', { name: 'Open P0002' });
+    expect(document.activeElement).toBe(link);
+    await user.click(link);
+    await user.click(await screen.findByRole('button', { name: /^Archive P0002/ }));
+    const field = within(await screen.findByRole('dialog', { name: 'Archive P0002?' })).getByLabelText(/^Why\?/) as HTMLInputElement;
+    expect(field.value).toBe(answer === 'Not worth it' ? 'My reason' : ''); // praise is no reason for archiving
   });
 
   it('offers to pin what is worth a week, and nothing for "cannot tell"', async () => {
@@ -116,19 +142,31 @@ describe('the blind page', () => {
     Object.assign(point(backend, 'P0002'), {
       status: 'inconclusive',
       conclusion: { value: 'not_recommended', reason_key: 'points.reason.novelty_low', next_step_key: '', args: {} },
-      reasoning_check: { defects: [{ state: 'todo', statement: 'A SMALL GAP' }, { state: 'fatal', statement: 'THE PROOF FAILS' }] },
+      reasoning_check: { defects: [{ state: 'todo', statement: 'A SMALL GAP', done: false }, { state: 'fatal', statement: 'THE PROOF FAILS', done: false }] },
       closest_work: [{ key: 'arxiv:2010.08895', title: 'A close work', year: 2021, venue: 'ICLR', url: null, verified: true, differences: {} }],
     });
     const { user } = renderApp(RATE, { backend });
     await card();
     expect(document.body.textContent).not.toContain('THE PROOF FAILS');
     const outcome = await rate(user, 'Worth a week');
-    expect(outcome.textContent).toContain('THE PROOF FAILS');
+    expect(outcome.textContent).toContain('Fatal flaw found by the reasoning check: THE PROOF FAILS');
     expect(outcome.textContent).not.toContain('A SMALL GAP');
+    expect(outcome.textContent).toContain('Closest existing work: A close work');
     expect(within(outcome).getByRole('link', { name: 'A close work' })).toBeTruthy();
     // the two rules of the exploration concern candidates only
     expect(outcome.textContent).not.toContain('Orange will not retire it');
     expect(screen.queryByRole('button', { name: 'Pin: verify it first' })).toBeNull();
+  });
+
+  it.each([
+    ['todo', 'Still to fix, from the reasoning check: No control.'],
+    ['undecided', 'Possibly fatal, the reasoning check could not settle it: No control.'],
+  ])('says how bad a defect of a recommended research point is (%s)', async (state, text) => {
+    const backend = createMockBackend();
+    Object.assign(point(backend, 'P0002'), { reasoning_check: { defects: [{ state, statement: 'No control.', done: false }] } });
+    const { user } = renderApp(RATE, { backend });
+    await card();
+    expect((await rate(user)).textContent).toContain(text);
   });
 
   it('says it when no close work was found', async () => {
@@ -242,6 +280,13 @@ describe('the blind page', () => {
     expect(screen.getByTestId('my-ratings').textContent).toContain('You have not rated a research point yet.');
     expect(screen.queryByTestId('comparison')).toBeNull();
   });
+
+  it('does not speak of a finished set when nothing of it was rated', async () => {
+    const backend = createMockBackend();
+    backend.state.ratings.set = { job_id: 'J0006', ids: [] }; // Orange archived all of them
+    renderApp(RATE, { backend });
+    expect((await screen.findByTestId('nothing-waits')).textContent).toBe('No research point is waiting. A new set comes after the next exploration.');
+  });
 });
 
 describe('the blind page when something changes', () => {
@@ -292,6 +337,33 @@ describe('the blind page when something changes', () => {
     expect(reason().value).toBe('Cheap');
     await user.click(button(SAVE));
     expect(await screen.findByTestId('rate-outcome')).toBeTruthy();
+  });
+
+  it.each(['Skip', 'Enough for this time'])('says so when "%s" fails, and keeps the card', async (name) => {
+    const backend = createMockBackend();
+    const { user } = renderApp(RATE, { backend });
+    await card();
+    backend.failNext('POST', /\/ratings:skip$/, 500, 'internal', 'broken');
+    await user.click(button(name));
+    expect(within(await card()).getByRole('alert')).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 2, name: P2 })).toBeTruthy();
+    await user.click(button('Skip'));
+    await screen.findByRole('heading', { level: 2, name: P5 });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('says so when the next card can not be loaded, and tries again', async () => {
+    const backend = createMockBackend();
+    const { user } = renderApp(RATE, { backend });
+    await card();
+    await rate(user);
+    backend.failNext('GET', /\/ratings\/next$/, 500, 'internal', 'broken');
+    await user.click(button('Next'));
+    const notice = await screen.findByTestId('not-current-notice');
+    expect(screen.getByTestId('rate-outcome')).toBeTruthy(); // the saved answer stays in view
+    await user.click(within(notice).getByRole('button'));
+    await screen.findByRole('heading', { level: 2, name: P5 });
+    expect(screen.queryByTestId('not-current-notice')).toBeNull();
   });
 
   it('never changes the card while the user reads, whatever is loaded meanwhile', async () => {
@@ -346,10 +418,12 @@ describe('scores this browser has shown', () => {
   it('marks only what shows a score or a conclusion', async () => {
     const backend = createMockBackend();
     point(backend, 'P0008').composite = 40;
+    Object.assign(point(backend, 'P0003'), { composite: null, conclusion: { value: 'not_recommended', reason_key: 'points.reason.novelty_low', next_step_key: '', args: {} } });
     Object.assign(point(backend, 'P0010'), { composite: null, conclusion: { value: 'not_assessed', reason_key: 'points.reason.not_scored', next_step_key: '', args: {} } });
     renderApp(wsPath('/points'), { backend });
     await screen.findByTestId('card-P0010');
     await waitFor(() => expect(marked()).toContain('P0002'));
+    expect(marked()).toContain('P0003'); // a conclusion is enough
     expect(marked()).not.toContain('P0010'); // not scored yet
     expect(marked()).not.toContain('P0008'); // archived: not on the board
   });
@@ -360,6 +434,33 @@ describe('scores this browser has shown', () => {
     await user.click(await screen.findByRole('button', { name: 'Show report' }));
     await screen.findByText(/51 of 100/);
     await waitFor(() => expect(marked()).toEqual(['P0002', 'P0005']));
+  });
+
+  it('its own answer page does too: after a rollback the research point is offered again', async () => {
+    const backend = createMockBackend();
+    const first = renderApp(RATE, { backend });
+    await card();
+    expect(marked()).toEqual([]);
+    await rate(first.user);
+    expect(marked()).toEqual(['P0002']);
+    first.unmount();
+    Object.assign(point(backend, 'P0002'), { ratings: [] }); // the rollback
+    backend.state.ratings.touched.clear();
+    renderApp(RATE, { backend });
+    expect(within(await card()).getByRole('heading', { level: 2 }).textContent).toBe(P2);
+    expect(box().checked).toBe(true);
+  });
+
+  it('"My ratings" marks what it shows, once it is open', async () => {
+    const backend = createMockBackend();
+    point(backend, 'P0001').ratings = [aRating()]; // in the terminal, for example
+    point(backend, 'P0006').ratings = [aRating({ orange: { composite: null, conclusion: 'not_assessed' } })];
+    const { user } = renderApp(RATE, { backend });
+    await card();
+    await screen.findByTestId('my-rating-P0001');
+    expect(marked()).toEqual([]);
+    await user.click(screen.getByText('My ratings'));
+    await waitFor(() => expect(marked()).toEqual(['P0001']));
   });
 
   it('nothing is ticked without a mark or with a blocked storage; a mark keeps its first date', async () => {
@@ -483,6 +584,37 @@ describe('my ratings and the comparison', () => {
     await waitFor(() => expect(screen.getByTestId('my-rating-P0001').textContent).toContain('not rated blind'));
   });
 
+  it('open the dialog with the focus inside, also while the research point is still loading', async () => {
+    const backend = createMockBackend();
+    point(backend, 'P0001').ratings = [aRating({ answer: 'worth' })];
+    const answer = backend.fetch;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    backend.fetch = async (input, init) => {
+      if (/\/points\/P0001$/.test(String(input))) await held;
+      return answer(input, init);
+    };
+    const { user } = renderApp(RATE, { backend });
+    await card();
+    await user.click(screen.getByText('My ratings'));
+    const change = button('Change your rating of P0001');
+    await user.click(change);
+    const dialog = await screen.findByRole('dialog', { name: 'Your rating of P0001' });
+    await user.tab();
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(dialog); // nothing to reach yet, and nothing behind it
+    release();
+    await within(dialog).findByTestId('rating-form');
+    const first = within(dialog).getByRole('link', { name: 'Open P0001' });
+    expect(document.activeElement).toBe(first);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Save' }));
+    await user.tab();
+    expect(document.activeElement).toBe(first);
+    await user.keyboard('{Escape}');
+    expect(document.activeElement).toBe(change);
+  });
+
   it('show the newest ten first', async () => {
     const backend = createMockBackend();
     const [template] = backend.state.points;
@@ -573,7 +705,7 @@ describe('the page of a research point', () => {
   it('asks the question, and takes the answer in place next to the scores', async () => {
     const backend = createMockBackend();
     const { user } = renderApp(wsPath('/points/P0002'), { backend });
-    expect((await mine()).textContent).toBe('Is this worth a week of your work?Rate this research point');
+    expect((await mine()).textContent).toBe('Is this worth a week of your work?');
     await user.click(button('Rate this research point'));
     const form = await dialog();
     expect(screen.getByTestId('composite')).toBeTruthy(); // still in view
@@ -586,6 +718,7 @@ describe('the page of a research point', () => {
     expect(sent(backend)).toEqual([{ answer: 'not_worth', reason: 'Too small', digest: expect.any(String), seen_before: true }]); // no ticket
     expect(point(backend, 'P0002').ratings?.[0]?.not_blind).toBe('picked');
     await waitFor(async () => expect((await mine()).textContent).toContain('Why: Too small'));
+    expect(document.activeElement).toBe(button('Change your rating of P0002')); // where the dialog was opened
     expect((await mine()).textContent).toContain('Orange will not verify it by itself.');
     expect((await mine()).textContent).not.toContain('the text was changed since');
   });
@@ -595,6 +728,7 @@ describe('the page of a research point', () => {
     point(backend, 'P0002').ratings = [aRating({ seq: 1, reason: 'First' }), aRating({ seq: 2, answer: 'worth', reason: 'Second' })];
     const first = renderApp(wsPath('/points/P0002'), { backend });
     const section = await mine();
+    expect(section.textContent).toContain('the text was changed since'); // both are about an older text
     const folded = within(section).getByText('1 earlier answer').closest('details')!;
     expect(folded.open).toBe(false);
     expect(folded.textContent).toContain('Why: First');
@@ -671,6 +805,20 @@ describe('the page of a research point', () => {
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(button('Change your rating of P0002')).toBe(document.activeElement);
+  });
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])('leaves Escape to the input method while it composes (%o)', async (composing) => {
+    const { user } = renderApp(wsPath('/points/P0002'));
+    await mine();
+    await user.click(button('Rate this research point'));
+    const form = await dialog();
+    const field = within(form).getByLabelText(/^Why\?/) as HTMLTextAreaElement;
+    await user.type(field, '写好的半句话');
+    fireEvent.keyDown(field, { key: 'Escape', ...composing });
+    expect(await dialog()).toBe(form);
+    expect(field.value).toBe('写好的半句话');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('can not be changed in a read-only project', async () => {

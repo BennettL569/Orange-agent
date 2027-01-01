@@ -169,6 +169,24 @@ def test_blind_rating(api: Any, ws_id: str, ow: Any, err: Any) -> None:
     err(api.post(f"{url}/ratings:skip", {"pid": "P0099"}), 404, "point.not_found")
 
 
+def test_a_new_target_leaves_the_set_open(api: Any, ws_id: str, ow: Any) -> None:
+    """The conclusions are computed anew in the user's name; the user has still not touched a point."""
+    url = f"/api/workspaces/{ws_id}"
+    for pid in _explored(ow, 3):  # the venue weighs novelty differently, so the composite score moves
+        judges = [{"model": f"{f}:m", "family": f, "value": 2} for f in "abc"]
+        novelty = {"value": 2, "evidence": ["doi:10.1/x"], "judges": judges}
+        PointService(ow.workspace).record_scores(pid, {"N": novelty}, actor=Actor.agent("judge"))
+    todo = api.get(f"{url}/ratings/next").json()
+    target = {"venues": {"targets": [{"id": "tier/ccf-a-ai-ml-conf", "priority": "primary"}]}}
+    assert api.patch(f"{url}/config", target, headers={"X-Orange-Client": "web"}).status_code == 200
+    concluded = [e for e in ow.workspace.events.iter_events() if e.type == "point.concluded"]
+    assert {e.actor.kind for e in concluded if e.subject == todo["pid"]} == {"user"}
+    assert api.get(f"{url}/ratings/next").json() == todo
+    body = {"answer": "worth", "digest": todo["digest"], "ticket": todo["ticket"], "seen_before": False}
+    answer = api.post(f"{url}/points/{todo['pid']}/rating", body).json()
+    assert answer["rating"]["not_blind"] is None and answer["orange"]["target"] == "tier/ccf-a-ai-ml-conf"
+
+
 def test_rating_from_the_point_page_is_not_blind(api: Any, ws_id: str, ow: Any, err: Any) -> None:
     url = f"/api/workspaces/{ws_id}/points"
     (pid,) = _explored(ow, 1)

@@ -103,7 +103,7 @@ export function createRatingsMock({
   const orangeView = (p: MockPoint): OrangeView => {
     const reasonKey = p.conclusion?.reason_key ?? 'points.reason.not_scored';
     const order = ['fatal', 'undecided', 'todo'];
-    const defects = [...(p.reasoning_check?.defects ?? [])].filter((d) => order.includes(d.state)).sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state));
+    const [worst] = (p.reasoning_check?.defects ?? []).filter((d) => order.includes(d.state) && !d.done).sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state));
     return {
       status: p.status,
       checked: p.evidence_type !== null || ['rejected', 'below_bar', 'inconclusive'].includes(p.status),
@@ -113,7 +113,7 @@ export function createRatingsMock({
       composite: p.composite ?? null,
       target: primaryTarget(p),
       rubric_version: p.rubric_version ?? null,
-      defect: defects[0]?.statement ?? null,
+      defect: worst ? { state: worst.state, statement: worst.statement } : null,
       closest_work: reasonKey.startsWith('points.reason.novelty') && p.closest_work[0] ? work(p.closest_work[0]) : null,
     };
   };

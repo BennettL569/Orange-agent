@@ -4487,6 +4487,19 @@ export interface components {
              */
             left_out?: number;
         };
+        /**
+         * OpenDefect
+         * @description A finding of the reasoning check that is still open.
+         */
+        OpenDefect: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "fatal" | "undecided" | "todo";
+            /** Statement */
+            statement: string;
+        };
         /** OpenWorkspaceRequest */
         OpenWorkspaceRequest: {
             /**
@@ -4526,8 +4539,7 @@ export interface components {
             target?: string | null;
             /** Rubric Version */
             rubric_version?: string | null;
-            /** Defect */
-            defect?: string | null;
+            defect?: components["schemas"]["OpenDefect"] | null;
             closest_work?: components["schemas"]["BlindWork"] | null;
         };
         /** OutlineRequest */

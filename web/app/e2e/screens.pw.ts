@@ -251,3 +251,29 @@ for (const sc of RELAY_SCENARIOS) {
     });
   });
 }
+
+/** An address pasted as the named work, and a reason without a space: the answer, the lists and the point page at phone width. */
+test('rating-long-words · zh-CN · 375', async ({ page }) => {
+  const LONG = `https://example.org/papers/${'Low-Resource_Active_Learning_'.repeat(5)}.pdf`;
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.addInitScript(() => localStorage.setItem('orange.locale', 'zh-CN'));
+  const check = async (name: string) => {
+    await page.waitForTimeout(300);
+    const rel = path.join('screens', 'zh-CN', '375', `${name}.png`);
+    await page.screenshot({ path: rel, fullPage: true });
+    await checkAndRecord(page, { name, locale: 'zh-CN', width: 375, rel, pseudo: false });
+  };
+  await page.goto(`/w/${WS}/points/rate`, { waitUntil: 'load' });
+  await settle(page);
+  await page.getByText('不值得', { exact: true }).click();
+  await page.getByRole('textbox', { name: /^为什么/ }).fill('x'.repeat(300));
+  await page.getByRole('textbox', { name: /^已经有人做过/ }).fill(LONG);
+  await page.getByRole('button', { name: '保存并显示 Orange 的看法' }).click();
+  await page.waitForSelector('[data-testid="rate-outcome"]');
+  for (const list of ['my-ratings', 'reasons']) await page.getByTestId(list).locator('summary').first().click();
+  await check('rate-long-words');
+  const open = page.getByRole('link', { name: /^打开 P/ });
+  await open.click();
+  await page.waitForSelector('[data-testid="my-rating"]');
+  await check('point-long-words');
+});
