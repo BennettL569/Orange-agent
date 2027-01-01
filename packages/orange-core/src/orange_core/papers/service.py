@@ -2002,11 +2002,19 @@ class PaperService:
 
     def _format_words(self, paper: Paper, facts: LayoutFacts) -> list[str | None]:
         """The caption or the first words of each issue, from the file that was built (``build/`` has the
-        lines the build reported), else from the paper's own."""
+        lines the build reported, unless it holds a later build that was rolled back), else from the
+        paper's own."""
+        if not any(i.file for i in facts.issues):
+            return [None] * len(facts.issues)
         folder = self.paper_dir(paper)
+        try:
+            self.pdf_bytes(paper.id)
+            places = (folder / BUILD_DIR, folder)
+        except PaperNotFound:
+            places = (folder,)
 
         def read(rel: str) -> str:
-            for path in (folder / BUILD_DIR / rel, folder / rel):
+            for path in (place / rel for place in places):
                 try:
                     return paper_files.read_text(folder, path, paper=paper.id)
                 except (PaperFileLink, OSError, ValueError):
@@ -2014,7 +2022,7 @@ class PaperService:
             return ""
 
         files = {i.file: read(i.file.removeprefix(f"{paper.dir}/")) for i in facts.issues if i.file}
-        numbers = layout.label_numbers(read("main.aux")) if files else {}
+        numbers = layout.label_numbers(read("main.aux"))
         return [layout.words_of(i, files[i.file], numbers) if i.file else None for i in facts.issues]
 
     # --- outline and proposed references (the writing job, docs/dev/WRITING.md part 2) ------------

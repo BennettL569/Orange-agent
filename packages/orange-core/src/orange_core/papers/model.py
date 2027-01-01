@@ -532,7 +532,7 @@ class LayoutPages(BaseModel):
     text_end: int | None = None
     """The page on which the text itself ends (a figure of it may stand later)."""
     used: float | None = None
-    """The share of page ``text_end`` above the end of the text (0 to 1)."""
+    """The share of page ``text_end`` above the end of the text (0 to 1); ``None``: not known, a break follows it."""
     columns: int | None = None
 
 
@@ -545,8 +545,9 @@ class LayoutIssue(BaseModel):
     code: str
     """``too_wide``, ``too_tall``, ``font_not_embedded``, ``font_type3``, ``low_resolution``, ``small_text``."""
     kind: str
-    """``figure``, ``table``, ``algorithm``, ``formula``, ``paragraph``, ``reference``, ``title``, ``page``,
-    ``picture`` (one of several files) or ``document``."""
+    """``figure``, ``table``, ``algorithm``, ``formula``, ``paragraph``, ``reference``, ``title``, ``statement``
+    (on the use of AI), ``page``, ``picture`` (a file that several places show, or one of several files) or
+    ``document``."""
     number: str | None = None
     key: str | None = None
     """The citekey of a ``reference``; the files a ``picture`` may be."""

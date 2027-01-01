@@ -91,7 +91,7 @@ export function PaperDetailPage() {
           <OutlinePanel ws={ws} paper={p} jobRunning={jobRunning} />
           <SectionsPanel ws={ws} paper={p} />
           <BuildPanel ws={ws} paper={p} canBuild={!CLOSED.has(p.status) && !jobActive} />
-          <PaperFormat paper={p} />
+          <PaperFormat ws={ws} paper={p} />
           <WordPanel ws={ws} paper={p} canExport={!CLOSED.has(p.status) && !jobActive} />
           <ChecksPanel ws={ws} paper={p} />
           <ValuesPanel ws={ws} paper={p} />

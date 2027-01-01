@@ -551,8 +551,8 @@ def _print_format(state: CliState, view: Any) -> None:
     if main:
         if main > text_end:
             state.text(msg("papers.format.float_after", page=text_end, main=main))
-        else:
-            state.text(msg("papers.format.page_used", page=text_end, percent=pages.get("used_percent")))
+        elif pages.get("used_percent"):
+            state.text(msg("papers.format.page_used", page=text_end, percent=pages["used_percent"]))
         state.text(
             msg("papers.format.counted", with_references=pages["with_references"], total=pages.get("total") or 0),
             style="dim",

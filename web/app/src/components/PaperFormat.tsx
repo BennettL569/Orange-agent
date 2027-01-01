@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router';
 import type { PaperDetail } from '@orange/sdk';
 import { useT } from '../i18n/useT';
 import { formatIssueText, where } from '../lib/paperText';
@@ -7,7 +8,7 @@ import { Section, TONE_CLASSES } from './ui';
 const SHOWN = 5;
 
 /** What the last build looks like: pages of the main text, what sticks out, figures and fonts (WRITING.md §6a). */
-export function PaperFormat({ paper }: { paper: PaperDetail }) {
+export function PaperFormat({ ws, paper }: { ws: string; paper: PaperDetail }) {
   const tr = useT();
   const { t } = tr;
   const [all, setAll] = useState(false);
@@ -29,11 +30,11 @@ export function PaperFormat({ paper }: { paper: PaperDetail }) {
         </p>
         {pages?.main != null && (
           <>
-            <p>
-              {pages.main > (pages.text_end ?? 0)
-                ? t('papers.format.float_after', { page: pages.text_end ?? 0, main: pages.main })
-                : t('papers.format.page_used', { page: pages.text_end ?? 0, percent: pages.used_percent ?? 0 })}
-            </p>
+            {pages.main > (pages.text_end ?? 0) ? (
+              <p>{t('papers.format.float_after', { page: pages.text_end ?? 0, main: pages.main })}</p>
+            ) : (
+              pages.used_percent != null && <p>{t('papers.format.page_used', { page: pages.text_end ?? 0, percent: pages.used_percent })}</p>
+            )}
             <p className="muted text-xs">{t('papers.format.counted', { with_references: pages.with_references ?? 0, total: pages.total ?? 0 })}</p>
           </>
         )}
@@ -45,6 +46,11 @@ export function PaperFormat({ paper }: { paper: PaperDetail }) {
                   <li key={n} className={`min-w-0 break-words rounded border px-2 py-1 ${TONE_CLASSES.warning}`}>
                     {formatIssueText(tr, i)}
                     {i.file && <span className="block font-mono opacity-80">{where(i)}</span>}
+                    {i.kind === 'reference' && i.key && (
+                      <Link to={`/w/${encodeURIComponent(ws)}/references`} className="block">
+                        {t('web.paper.refs.library_link')}
+                      </Link>
+                    )}
                   </li>
                 ))}
               </ul>

@@ -829,7 +829,7 @@ a copy of each cited item's URL and DOI, preserving printable ASCII and existing
 the line of the following `l.<n>`, `unknown_value_key`; warnings `undefined_reference`,
 `undefined_citation`, `duplicate_label`, `overfull_box` (with its amount, first and last line and whether
 the box holds words), `underfull_box`, `float_too_large`, `page_too_tall`, `undefined_references_summary` (the file of a warning comes from TeX's `(file … )` nesting, a
-heuristic); `.blg` of biber (`ERROR -`, `WARN -`) and BibTeX (`Warning--…`, `…---line N of file F`,
+heuristic; the words TeX prints below the message of a box are skipped, since they may hold parentheses); `.blg` of biber (`ERROR -`, `WARN -`) and BibTeX (`Warning--…`, `…---line N of file F`,
 `I couldn't open …`); the page count from `Output written on …`.
 
 A character no font can print is `missing_character`, recognised in LaTeX's `Unicode character …
@@ -865,46 +865,62 @@ exported project. A check that fails never fails the build; it is named in `unch
 **Pages.** `render_main(marks=True)` adds `layout.PAGE_MARKS` to the preamble, `\orangepart{back}` after the
 sections, `{refs}` before the references, `{appendix}` and `{done}`. Each ends the part before it with a mark
 `\orangemark{end|float}{<part>}{<page>}{x,y,top,left,\columnwidth,\textwidth,\textheight}` in `main.aux`, and
-every `figure`, `table` and `algorithm` writes one with the part it began in. `\pdfsavepos` and a delayed
+every float writes one with the part it began in: `\@endfloatbox`, which closes the box of every kind of float, is
+wrapped, so sideways floats and those a template defines (`\newfloat`) count too. `\pdfsavepos` and a delayed
 `\write` take the page and the position when the page is put out; the mark goes *before* the last vertical
 space (`\lastskip` is taken back and repeated), else a page that is just full carries it to the next one.
 Nothing on the page moves (`test_the_marks_change_nothing_on_the_page` compares the page contents); do not
 use `\protected@write` (it takes the page number too early) and keep the `\par` before a float's mark.
 `page_facts`: `text_end` is the page of the end of `main`, `main` the larger of it and the pages of its
 floats, `with_references` also the parts `back` and `refs`, `used` the share of page `text_end` above the
-end (two columns: half a page each). LaTeX before 2020-10 and LuaTeX have no marks: the pages are not
-counted. The sanitizer protects both names; the Word export has no marks.
+end (two columns: half a page each). A mark at the top of a page or column stands behind a break (`\clearpage`,
+or a page that is just full): the text ended on the page before, and `used` is left out, because how far down is not
+known. `\orangemark{on}` is written at the start: when a later mark is missing then, it was put out with no page,
+because nothing followed it, and that part ends on the last page. LaTeX before 2020-10 and LuaTeX have no marks: the
+pages are not counted. Not seen: a footnote of the last main page that runs on to the next one (the count is then
+one page too low), and the full-width floats of ACM's `sigchi-a` format, which close their box in their own way.
+The sanitizer protects both names; the Word export has no marks.
 
 **The end of a section.** In `build/`, every section file that `main.tex` reads, except the abstract, gets a
 last line `\par`: TeX reports a wide paragraph only where it ends, which would be in the next file. So a
-section that ends with a displayed formula has no empty line after it, and text cannot run on from one
-section file into the next. Line numbers after the user's last line are set back to it.
+section that ends with a displayed formula has no empty line after it, text cannot run on from one
+section file into the next, and a space that TeX used to put behind the last line of a section is gone (a nearly
+full last line is spaced a little wider). Line numbers after the user's last line are set back to it.
 
 **What sticks out.** A box that is at least 1 mm (`MIN_BOX_MM`) too wide, a float or a page that is too tall.
 `_Sources.issue` names it: the innermost float around the last line of the report, also through the file that
-`\input`s it (`tables/*.tex`), with the number `\newlabel` gives its last label; a display, numbered only when it
-has exactly one label; else the last paragraph between the two lines, or that of the file it `\input`s last. In `main.bbl` it is the `\bibitem`
-above the line (biblatex sets the list in `main.tex`: the entry is not known); in `main.tex` the title block,
-or the abstract, whose last paragraph ends there. A box with words inside a float is text that is too wide
+`\input`s it (`tables/*.tex`), with the number `\newlabel` gives its last label, or, when the float has several
+captions, the minipage, `subfigure` or `subtable` the box is in, with its own; a display, numbered only when it
+has exactly one label, and never when TeX says that the box is `in paragraph` (the words before a display end at its
+first line); else the last paragraph between the two lines, or that of the file it `\input`s last. A number is kept
+only when it looks like one: a `\tag` may hold a word. In `main.bbl` it is the `\bibitem`
+above the line (biblatex sets the list in `main.tex`: the entry is not known); in `main.tex` the title block, the
+AI-use statement (`statement`), text of the template, or the abstract, whose last paragraph ends there. A box with words inside a float is text that is too wide
 for its cell (`inner`), not the table for the page. One issue for each thing, the largest first, 30 kept
 (`LAYOUT_ISSUES_KEPT`). Such a box is no longer a warning of the build; a smaller one still is `overfull_box`.
 
 **Figures and fonts.** A walk over the page contents with pypdf. A PDF figure is recognized by the SHA-256 of
-its drawing commands (pdfTeX and XeTeX keep them), a PNG or JPEG by its pixels; files with the same number
-of pixels cannot be told apart, and the issue then names the page and all of them (`picture`). `small_text`:
+its drawing commands (pdfTeX and XeTeX keep them; every page of the file counts, for `page=2`), a PNG or JPEG by its
+pixels. The PDF does not say which file or place a drawing comes from: when a file is shown in several places, or files
+have the same drawing or number of pixels, the issue names the page and the files (`picture`). `small_text`:
 the font size times the scale on the page, below 6 pt for at least a tenth of the characters;
 `low_resolution`: below 150 dpi as printed; `font_not_embedded` and `font_type3` for the figure, or for the
-`document`. These limits are common values, not the rules of one venue. Drawings above 6 MB are not read.
+`document`. These limits are common values, not the rules of one venue. The walk reads at most `_MAX_STEPS` drawing
+commands, about 10 s (drawings nested in each other can ask for hours of work in a file of 2 KB), and no drawing above
+6 MB or nested deeper than 8; what was left out, and a PDF figure of the sources that is not found in the PDF, puts
+`figures` into `unchecked`.
 
-**Not checked**, and the page says so: overlaps, text inside pixel pictures, pictures inside a PDF figure,
-tables made smaller with `\resizebox`.
+**Not checked**, and the page says so: overlaps, things that TeX does not report because they are centred or moved with
+`\centerline`, `\makebox` or negative space, text inside pixel pictures, pictures inside a PDF figure, tables made
+smaller with `\resizebox`.
 
 **The view.** `PaperService.format_view` (`format` of `GET …/papers/{pid}` and of the build result) adds what is never
 stored: `layout.verdict` from the facts, the venue's page limit (`length.pages`) and the template of the
 build — `outdated` (no facts: a failed or an older build), `not_counted`, `no_venue`, `no_limit` (also when the
 profile cannot be read), `general_template`, `template_not_linked` (a template of the user's own: whether it is
 the venue's format is not known) — and `what` for each issue: the caption or the first 8 words (16 characters
-in Chinese), read from `build/`, whose lines the issue counts, else from the paper's own file. The texts are
+in Chinese), read from `build/`, whose lines the issue counts, as long as its PDF is the recorded one (after a
+rollback it is not), else from the paper's own file. The texts are
 `papers.format.*`, used by the CLI (`_print_format`) and the web (`PaperFormat.tsx`).
 
 ## 7. AI-use ledger, disclosure, figures
@@ -1072,9 +1088,9 @@ Vietnamese character in a section of an English paper), the incomplete zh-CN PDF
 submittable state following the sources and blocked by `??`, two builds of the same sources byte-identical with
 pdfLaTeX / XeLaTeX (English / Chinese template; the fixed `/ID`, `/CreationDate` and `\today` the
 paper's creation time) and with LuaLaTeX at the engine), `test_layout.py` (§6a: the page of the last text at 20 heights near the foot of a
-page, in one and two columns; the page contents with and without marks; floats after the references; every
-last paragraph with its file and line; each kind of thing named once; figures and fonts as printed; the
-verdicts; no word of the paper in the event; older and damaged events), `test_tex_recorder.py` (the recorder rules
+page, in one and two columns; the page contents with and without marks; what counts and what does not, with every kind
+of float; every last paragraph with its file and line; each kind of thing named once; figures and fonts as printed; what
+is too much to read; the verdicts; no word of the paper in the event; older and damaged events), `test_tex_recorder.py` (the recorder rules
 one by one: trees that are the root, the home folder or a parent of it, or hold the paper; whole-folder
 containment; real paths through links; every refused written suffix in any case; the font folders;
 records that cannot be checked — empty, `PWD` only, relative, missing or foreign `PWD`, unknown or NUL
@@ -2559,8 +2575,8 @@ own (the server refuses what is not allowed, and the page shows the refusal with
   own PDF viewer), with **Open in a new tab** (`target="_blank" rel="noopener noreferrer"`) next to the
   download link and a hint to use Download PDF if the browser downloads instead of showing it;
   **Format** (`PaperFormat.tsx`, the `format` of the paper; no box before the first build): the sentence of the
-  verdict, where the text ends, what was counted, the issues with file and line (five, the rest on
-  request), what was not checked (§6a of part 1);
+  verdict, where the text ends, what was counted, the issues with file and line, a reference with a link to the
+  library (five, the rest on request), what was not checked (§6a of part 1);
   **Numbers from the ledger** (`PaperValues.tsx`, the read-only `GET …/values`): every value with its key
   (a copy button for `\ov{key}`), printed text, metric · split · seed, run (link to the run page),
   experiment and "used in the text" (from `keys_used`; when it is `null`, `keys_error` is shown through

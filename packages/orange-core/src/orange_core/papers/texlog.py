@@ -7,7 +7,8 @@ the CJK fonts' ``No glyph`` / font-plane errors, and every ``Missing character:`
 also zh-CN papers): a lost character fails the build, never a PDF with a gap. A
 ``==> Fatal error occurred`` line is dropped when another error was already found.
 Warnings: undefined references and citations, multiply defined labels, overfull boxes with their amount
-(the file comes from TeX's ``(file`` … ``)`` nesting, a heuristic), floats and pages that are too tall,
+(the file comes from TeX's ``(file`` … ``)`` nesting, a heuristic; the words of the box, which TeX prints
+below its message, are not read: they may hold parentheses), floats and pages that are too tall,
 ``LaTeX Warning: There were undefined references``.
 ``.blg`` files of biber (``ERROR -`` / ``WARN -``) and BibTeX (``Warning--``, ``I couldn't open``) are
 read too. Paths of the build folder are mapped back to the paper's files with ``file_map``.
@@ -117,6 +118,8 @@ class LogIssue(BaseModel):
     end_line: int | None = None
     """The last line of the paragraph of a box (``at lines 11--13``); less than ``line`` when the
     paragraph began in another file."""
+    in_paragraph: bool = False
+    """The box is a line of running text, not a display, a table or a box of its own."""
     has_text: bool = False
     """The box holds words, not only other boxes: text in a table is too wide for its column, not the table."""
     page: int | None = None
@@ -326,7 +329,10 @@ def parse_log(text: str, *, file_map: Mapping[str, str] | None = None, truncated
             )
         )
 
+    words_end = -1
     for idx, line in enumerate(lines):
+        if idx <= words_end:
+            continue  # the words of a box
         if line.strip() == _HEAD_OVERFLOW_LINE:
             add(
                 LogIssue(
@@ -415,6 +421,8 @@ def parse_log(text: str, *, file_map: Mapping[str, str] | None = None, truncated
             )
         elif (w := _OVERFULL.match(line)) is not None:
             kind: Kind = "overfull_box" if w.group("kind") == "Overfull" else "underfull_box"
+            if w.group("box") == "h":  # TeX ends the words with a line " []"
+                words_end = next((n for n, x in enumerate(lines[idx + 1 : idx + 40], idx + 1) if x == " []"), idx)
             add(
                 LogIssue(
                     severity="warning",
@@ -425,6 +433,7 @@ def parse_log(text: str, *, file_map: Mapping[str, str] | None = None, truncated
                     points=float(pts["points"]) if (pts := _POINTS.match(w.group("amount"))) else None,
                     sideways=w.group("box") == "h",
                     end_line=int(w.group("end")) if w.group("end") else None,
+                    in_paragraph=") in paragraph at line" in line,
                     has_text=bool(_NOT_TEXT.sub("", lines[idx + 1])) if idx + 1 < len(lines) else False,
                 )
             )

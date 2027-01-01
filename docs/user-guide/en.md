@@ -2373,15 +2373,17 @@ orange paper mark W1 submittable                # only when every check passes
 - **What the last build looks like.** After a build, Orange says how many pages the main text has (with its
   figures and tables; without acknowledgements, AI-use statement, references and appendix), where the text
   ends, and what to look at, each with its name and its place in the section file:
-  `Table 2 “Runtime of all variants” sticks out 14.1 mm past the text width`. It finds everything that
-  sticks out by 1 mm or more, figures and tables that are taller than the page, text in a PDF figure that is
+  `Table 2 “Runtime of all variants” sticks out 14.1 mm past the text width`. It names everything that TeX
+  reports as sticking out by 1 mm or more, figures and tables that are taller than the page, text in a PDF figure that is
   printed smaller than 6 pt, pictures (PNG, JPEG) below 150 dpi as printed, and fonts that are not embedded or
   are Type 3, which some submission systems refuse. These are common values, not the rules of your venue.
   You need no target venue for this. With one, its page limit is named beside your pages, but not compared:
   Orange's two general templates set the text in another size and on another width than a venue's own format.
   The same is in `orange paper show W1` and on the paper's page (15.5). **Not checked**: overlaps, text inside
-  PNG and JPEG pictures, pictures inside a PDF figure, and tables made smaller with `\resizebox`; look
-  through the PDF yourself before you submit. Charts that Orange draws use a font that is not embedded,
+  PNG and JPEG pictures, pictures inside a PDF figure, tables made smaller with `\resizebox`, and wide things
+  that you centre or move with `\centerline`, `\makebox` or negative space: TeX reports nothing for those, even
+  when they run to the edge of the paper. A footnote on the last page of the main text that runs on to the next page is
+  not counted. Look through the PDF yourself before you submit. Charts that Orange draws use a font that is not embedded,
   and Orange says so: it cannot embed it yet.
 - **The same sources give the same PDF.** Building unchanged sources again gives a byte-identical
   `build/main.pdf`, so a writing or self-check job that has to repeat a build (after a crash, say)

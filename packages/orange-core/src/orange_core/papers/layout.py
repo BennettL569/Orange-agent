@@ -24,7 +24,7 @@ import math
 import re
 import struct
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -71,13 +71,16 @@ _MM = 25.4 / 72.27  # of a TeX point
 _MAX_AUX_BYTES = 16 * 1024 * 1024
 #: Larger drawings are not read (a scatter plot with a million points would take minutes).
 _MAX_STREAM_BYTES = 6 * 1024 * 1024
+#: Drawing commands read for one PDF, each use of a drawing counted again: about 10 s. Drawings nested in each other can ask
+#: for hours of work in a file of 2 KB.
+_MAX_STEPS = 2_500_000
 
-#: The preamble lines that write the marks. ``\orangepart{x}`` ends the current part and begins ``x``; a float writes a mark
-#: with the part it began in. A mark holds the page and, in sp, its position and the page's measures, all taken when the page
-#: is put out. It stands before the last vertical space, so nothing on the page moves. Without the page counter of LaTeX
-#: 2020-10 or ``\pdfsavepos`` (LuaTeX) there are no marks.
-PAGE_MARKS = (
-    r"""% marks in main.aux for counting pages; they print nothing
+#: The preamble lines that write the marks. ``\orangepart{x}`` ends the current part and begins ``x``; every float writes a mark
+#: with the part it began in (``\@endfloatbox`` closes the box of each kind of float, also of those a template defines). A mark
+#: holds the page and, in sp, its position and the page's measures, all taken when the page is put out. It stands before the
+#: last vertical space, so nothing on the page moves. ``on`` says that marks are written: one that is missing then was put out
+#: with no page, because nothing followed it. Without the page counter of LaTeX 2020-10 or ``\pdfsavepos`` (LuaTeX) there are none.
+PAGE_MARKS = r"""% marks in main.aux for counting pages; they print nothing
 \ifdefined\ReadonlyShipoutCounter\ifdefined\pdfsavepos
 \makeatletter
 \newdimen\orange@H
@@ -94,16 +97,12 @@ PAGE_MARKS = (
 \newcommand\orangepart[1]{\par\skip@\lastskip
   \ifdim\skip@=\z@\orange@mark{end}\else\vskip-\skip@\orange@mark{end}\nobreak\vskip\skip@\fi
   \gdef\orange@part{#1}}
-"""
-    + "".join(
-        f"\\AddToHook{{env/{name}/end}}{{\\par\\orange@mark{{float}}}}\n"
-        for name in ("figure", "figure*", "table", "table*", "algorithm", "algorithm*")
-    )
-    + r"""\makeatother
+\AddToHook{begindocument}{\immediate\write\@mainaux{\string\orangemark{on}{}{}{}}%
+  \let\orange@endfloatbox\@endfloatbox\def\@endfloatbox{\par\orange@mark{float}\orange@endfloatbox}}
+\makeatother
 \fi\fi
 \providecommand\orangepart[1]{\par}
 """
-)
 
 
 def part(name: str) -> str:
@@ -117,8 +116,9 @@ _MARK_RE = re.compile(r"^\\orangemark\{(end|float)\}\{(\w+)\}\{(\d+)\}\{(-?\d+(?
 
 
 def page_facts(aux: str, total: int | None) -> LayoutPages:
-    """The pages from the marks in ``main.aux`` (pure)."""
-    ends: dict[str, tuple[int, float]] = {}
+    """The pages from the marks in ``main.aux`` (pure). A mark at the top of a page or column stands behind a
+    break: the text before it ended on the page before, but not how far down."""
+    ends: dict[str, tuple[int, float | None]] = {}
     floats: dict[str, int] = {}
     columns = None
     for kind, name, page_text, numbers in _MARK_RE.findall(aux):
@@ -129,21 +129,25 @@ def page_facts(aux: str, total: int | None) -> LayoutPages:
         x, y, top, left, column, width, height = (int(n) for n in numbers.split(","))
         two = column < 0.75 * width
         second = two and x - left > column / 2
-        used = min(1.0, max(0.0, (top - y) / height)) if height > 0 else 0.0
-        if abs(y - top) < 65536 and not second and page > 1:
-            page, used = page - 1, 1.0  # the text before it fills the page before
-        elif two:
-            used = used / 2 + (0.5 if second else 0.0)
+        used: float | None = None
+        if abs(y - top) >= 65536 and height > 0:
+            used = min(1.0, max(0.0, (top - y) / height))
+            used = used / 2 + (0.5 if second else 0.0) if two else used
+        elif not second and page > 1:
+            page -= 1
         ends[name] = (page, used)
         if name == "main":
             columns = 2 if two else 1
+    if total and "\\orangemark{on}" in aux:
+        ends = dict.fromkeys(("main", "back", "refs"), (total, None)) | ends
     if "main" not in ends:
         return LayoutPages(total=total)
     text_end, used = ends["main"]
     main = max(text_end, floats.get("main", 0))
     rest = [ends[n][0] for n in ("back", "refs") if n in ends] + [floats.get(n, 0) for n in ("back", "refs")]
     return LayoutPages(
-        total=total, main=main, with_references=max(main, *rest), text_end=text_end, used=round(used, 3), columns=columns
+        total=total, main=main, with_references=max(main, *rest), text_end=text_end,
+        used=None if used is None else round(used, 3), columns=columns,
     )  # fmt: skip
 
 
@@ -168,9 +172,14 @@ _FLOATS = {"table": "table", "longtable": "table", "sidewaystable": "table", "fi
 _FORMULAS = frozenset(
     {"equation", "align", "gather", "multline", "flalign", "alignat", "eqnarray", "displaymath", "math", "\\["}
 )
+#: What a float with several captions is made of.
+_PARTS = frozenset({"minipage", "subfigure", "subtable"})
+_CAPTION_RE = re.compile(r"\\caption(?:\*|(?![A-Za-z]))")
 _LABEL_RE = re.compile(r"\\label\s*\{([^{}]*)\}")
-_NUMBER_RE = re.compile(r"[A-Za-z0-9.\-]{1,12}")
+#: ``3``, ``2.1a``, ``A.4``, ``S-2``, ``B``, ``XVII``: a ``\tag`` may hold a word, which must not get into the facts.
+_NUMBER_RE = re.compile(r"(?:[A-Za-z]{1,2}[.\-]?)?\d{1,4}(?:[.\-]\d{1,4}){0,4}[A-Za-z]?|[IVXLC]{1,8}|[A-Za-z]")
 _INPUT_LINE_RE = re.compile(r"^\\input\{(sections/[^{}]+)\}")
+_DISPLAY_END_RE = re.compile(r"\s*(?:\\end\s*\{[^{}]*\}|\\\])\s*")
 _TABULAR_RE = re.compile(r"\\begin\s*\{(?:tabular|longtable|array)")
 
 
@@ -216,27 +225,35 @@ class _Sources:
                     found.append((rel, index.position(offset)[0], name, group[0].strip()))
         return found
 
-    def around(self, rel: str, line: int, depth: int = 0) -> tuple[str, Environment] | None:
-        """The innermost float at a line, else the formula; for a file that is ``\\input``, also of the
-        file around it."""
+    def around(self, rel: str, line: int, text: bool, depth: int = 0) -> tuple[str, str, Environment] | None:
+        """``(kind, file, environment)``: the innermost float at a line, or its part with a caption of its own
+        (a minipage, a subfigure), else the formula, unless it is ``text`` that sticks out (the words before a
+        display end at its first line); for a file that is ``\\input``, also of the file around it."""
         if rel not in self._environments:
-            self._environments[rel] = [e for e in environments(self.texts[rel]) if _kind(e)]
+            self._environments[rel] = environments(self.texts[rel])
         inside = [e for e in self._environments[rel] if e.first <= line <= e.last]
-        inside.sort(key=lambda e: _kind(e) == "formula")  # stable: a formula in a table is the table
-        if inside:
-            return rel, inside[0]
+        kinds = [(kind, e) for e in inside if (kind := _kind(e)) and not (text and kind == "formula")]
+        kinds.sort(key=lambda found: found[0] == "formula")  # stable: a formula in a table is the table
+        if kinds:
+            kind, env = kinds[0]
+            code = code_view(self.texts[rel])
+            if len(_CAPTION_RE.findall(code, env.start, env.end)) > 1:
+                parts = (e for e in inside if e.name in _PARTS and _CAPTION_RE.search(code, e.start, e.end))
+                env = next((e for e in parts if env.start < e.start), env)
+            return kind, rel, env
         for parent, at, command, path in self.uses if depth < 8 else ():
             if command != "includegraphics" and path.removesuffix(".tex") + ".tex" == rel:
-                if (found := self.around(parent, at, depth + 1)) is not None:
+                if (found := self.around(parent, at, text, depth + 1)) is not None:
                     return found
         return None
 
-    def issue(self, code: str, rel: str, start: int, end: int, depth: int = 0, **amounts: Any) -> LayoutIssue:
+    def issue(
+        self, code: str, rel: str, start: int, end: int, *, text: bool = False, depth: int = 0, **amounts: Any
+    ) -> LayoutIssue:
         """The issue ``code`` for the thing whose paragraph began at ``start`` and ended at ``end``."""
-        found = self.around(rel, end)
+        found = self.around(rel, end, text)
         if found is not None:
-            rel, env = found
-            kind = _kind(env) or ""
+            kind, rel, env = found
             if kind == "formula":
                 amounts.pop("inner", None)
             keys = _LABEL_RE.findall(code_view(self.texts[rel])[env.start : env.end])
@@ -250,14 +267,16 @@ class _Sources:
             inner = path.removesuffix(".tex") + ".tex"
             if (parent, at) == (rel, last) and command != "includegraphics" and inner in self.texts and depth < 8:
                 # the paragraph is that of the file read there, which ended without an empty line
-                return self.issue(code, inner, start, self.texts[inner].count("\n") + 1, depth + 1, **amounts)
+                last = self.texts[inner].count("\n") + 1
+                return self.issue(code, inner, start, last, text=text, depth=depth + 1, **amounts)
         amounts.pop("inner", None)
         kind = "table" if _TABULAR_RE.search(block) else "figure" if "\\includegraphics" in block else "paragraph"
         return LayoutIssue(code=code, kind=kind, file=f"{self.rel_dir}/{rel}", line=line, **amounts)
 
 
 def _block(text: str, start: int, end: int) -> tuple[int, str]:
-    """First line and text of the last paragraph between two lines (both 1-based)."""
+    """First line and text of the last paragraph between two lines (both 1-based); one that goes on after a
+    display begins behind it."""
     lines = text.splitlines()
     last = min(end, len(lines))
     while last > 1 and not lines[last - 1].strip():
@@ -265,6 +284,8 @@ def _block(text: str, start: int, end: int) -> tuple[int, str]:
     first = last
     while first > max(1, start if start <= last else 1) and lines[first - 2].strip():
         first -= 1
+    while first < last and _DISPLAY_END_RE.fullmatch(lines[first - 1]):
+        first += 1
     return first, "\n".join(lines[first - 1 : last])
 
 
@@ -286,25 +307,27 @@ def _boxes(prepared: Prepared, report: LogReport, aux: str, bbl: str) -> Iterato
             start, end = box.line or 1, box.end_line or box.line or 1
             rel = (box.file or "").removeprefix(f"{prepared.rel_dir}/")
             if rel == "main.tex":
-                yield box, _in_main(sources, main, code, start, end, mm=mm)
+                yield box, _in_main(sources, main, code, start, end, text=box.in_paragraph, mm=mm)
             elif rel == "main.bbl":
                 yield box, LayoutIssue(code=code, kind="reference", key=_entry(bbl, start if start <= end else end), mm=mm)
-            elif rel not in sources.texts:  # the AI-use statement; a class file is not the user's
-                own = (box.file or "").startswith(f"{prepared.rel_dir}/")
-                yield box, LayoutIssue(code=code, kind="paragraph", file=box.file if own else None, line=start if own else None, mm=mm)
+            elif rel not in sources.texts:  # a file of the template or a class: not the user's
+                yield box, LayoutIssue(code=code, kind="paragraph", mm=mm)
             elif end < start and not any(f == rel and at <= end and cmd != "includegraphics" for f, at, cmd, _ in sources.uses):
                 yield box, LayoutIssue(code=code, kind="title", mm=mm)  # it began before the first section
             else:
-                yield box, sources.issue(code, rel, start, end, mm=mm, inner=box.has_text or None)
+                yield box, sources.issue(code, rel, start, end, text=box.in_paragraph, mm=mm, inner=box.has_text or None)
 
 
-def _in_main(sources: _Sources, main: list[str], code: str, start: int, end: int, *, mm: float) -> LayoutIssue:
+def _in_main(sources: _Sources, main: list[str], code: str, start: int, end: int, *, text: bool, mm: float) -> LayoutIssue:
     """A box that ended in the generated ``main.tex``: of the section before that line, when its paragraph
-    began there (the abstract ends in ``main.tex``); else of the title block or the reference list."""
+    began there (the abstract ends in ``main.tex``); else of the AI-use statement, the title block or the
+    reference list, or of text of the template."""
     before = [(n, m[1] + ".tex") for n, line in enumerate(main[:end], 1) if (m := _INPUT_LINE_RE.match(line))]
     if before and not before[-1][0] < start <= end and before[-1][1] in sources.texts:
         rel = before[-1][1]
-        return sources.issue(code, rel, start, len(sources.texts[rel].splitlines()), mm=mm)
+        return sources.issue(code, rel, start, len(sources.texts[rel].splitlines()), text=text, mm=mm)
+    if any(line.startswith("\\orangedisclosure") for line in main[start - 1 : end]):
+        return LayoutIssue(code=code, kind="statement", mm=mm)
     if any("\\printbibliography" in line for line in main[start - 1 : end]):
         return LayoutIssue(code=code, kind="reference", mm=mm)  # biblatex: the log does not say which
     if all(rel == "sections/abstract.tex" for _, rel in before):
@@ -373,7 +396,9 @@ def _pixels(data: bytes) -> tuple[int, int] | None:
 class _Shown:
     """A figure of the paper as one page shows it."""
 
-    path: str
+    paths: tuple[str, ...]
+    """The files it may be: two can hold the same drawing."""
+    page: int
     width: float
     """Printed width in big points (1/72 inch)."""
     sizes: Counter[float] = field(default_factory=Counter)
@@ -391,6 +416,10 @@ class _Shown:
         return None
 
 
+class _Enough(Exception):
+    """The PDF asks for more than :data:`_MAX_STEPS`."""
+
+
 class _Reader:
     """Walks over the pages of the PDF: the figures of the paper, its pictures and the fonts."""
 
@@ -398,34 +427,53 @@ class _Reader:
         from pypdf import PdfReader
 
         self.reader = PdfReader(io.BytesIO(pdf))
-        self.drawings: dict[str, str] = {}
-        for path, data in figures.items():
-            if path.lower().endswith(".pdf"):
-                contents = PdfReader(io.BytesIO(data)).pages[0].get_contents()
-                self.drawings.setdefault(_digest(contents.get_data() if contents is not None else b""), path)
+        self.steps = 0
+        self.drawings: dict[str, tuple[str, ...]] = {}
         self.shown: list[_Shown] = []
         self.pictures: list[tuple[int, tuple[int, int], float]] = []
         """``(page, pixels, printed width)`` of each picture."""
         self.fonts: list[Any] = []
         self.complete = True
-        for number, page in enumerate(self.reader.pages, 1):
-            resources = _resolved(page.get("/Resources"))
-            self._walk(page.get_contents(), resources, (1.0, 0.0, 0.0, 1.0), None, number, 0)
+        try:
+            for path, data in figures.items():  # each page: \includegraphics[page=2] shows another one
+                for page in PdfReader(io.BytesIO(data)).pages if path.lower().endswith(".pdf") else ():
+                    if (stream := self._data(page.get_contents())).strip():
+                        digest = _digest(stream)
+                        self.drawings[digest] = tuple(dict.fromkeys((*self.drawings.get(digest, ()), path)))
+            for number, page in enumerate(self.reader.pages, 1):
+                resources = _resolved(page.get("/Resources"))
+                self._walk(page.get_contents(), resources, (1.0, 0.0, 0.0, 1.0), None, number, 0)
+        except _Enough:
+            self.complete = False
+
+    def _data(self, stream: Any) -> bytes:
+        data: bytes = stream.get_data() if stream is not None else b""
+        self._count(5 + len(data) // 50)
+        return data
+
+    def _count(self, steps: int) -> None:
+        self.steps += steps
+        if self.steps > _MAX_STEPS:
+            raise _Enough
 
     def _walk(self, stream: Any, resources: Any, ctm: _Matrix, figure: _Shown | None, page: int, depth: int) -> None:
         from pypdf.generic import ContentStream
 
         fonts, objects = _entries(resources, "/Font"), _entries(resources, "/XObject")
+        self._count(len(fonts) + len(objects))
         if figure is None:
             self.fonts += fonts.values()
-        if stream is None or depth > 8:
-            return
-        if len(stream.get_data()) > _MAX_STREAM_BYTES:
+        data = self._data(stream)
+        if figure is not None and b"Tf" not in data and b"Do" not in data:
+            return  # no text and no other drawing, as the markers of a scatter plot
+        if len(data) > _MAX_STREAM_BYTES or depth > 8:
             self.complete = False
             return
         saved: list[tuple[_Matrix, float, Any, bool]] = []
         size, font, visible, text = 0.0, None, True, ctm
-        for operands, operator in ContentStream(stream, self.reader, "bytes").operations:
+        operations = ContentStream(stream, self.reader, "bytes").operations
+        self._count(len(operations))
+        for operands, operator in operations:
             if operator == b"q":
                 saved.append((ctm, size, font, visible))
             elif operator == b"Q" and saved:
@@ -440,12 +488,12 @@ class _Reader:
                 elif target.get("/Subtype") == "/Form":
                     matrix = _mul(tuple(_floats(target.get("/Matrix", (1, 0, 0, 1)))[:4]), ctm)  # type: ignore[arg-type]
                     inner = figure
-                    path = self.drawings.get(_digest(target.get_data())) if figure is None else None
-                    if path is not None:
+                    if figure is None and (paths := self.drawings.get(_digest(target.get_data()))):
                         x0, _, x1, _ = _floats(target["/BBox"])
-                        inner = _Shown(path, abs(x1 - x0) * math.hypot(matrix[0], matrix[1]))
-                        self.shown.append(inner)
+                        inner = _Shown(paths, page, abs(x1 - x0) * math.hypot(matrix[0], matrix[1]))
                     self._walk(target, _resolved(target.get("/Resources")) or resources, matrix, inner, page, depth + 1)
+                    if inner is not None and figure is None:
+                        self.shown.append(inner)
             elif figure is None:
                 continue
             elif operator == b"BT":
@@ -484,14 +532,14 @@ def _pictures(prepared: Prepared, pdf: bytes, aux: str) -> tuple[list[LayoutIssu
     read = _Reader(pdf, prepared.figure_data)
     found: list[LayoutIssue] = []
 
-    def add(code: str, path: str, **amounts: Any) -> None:
-        if code in ("small_text", "font_not_embedded") and b"/Producer (Orange chart" in prepared.figure_data[path]:
+    def add(code: str, paths: Sequence[str], page: int, **amounts: Any) -> None:
+        if code in ("small_text", "font_not_embedded") and b"/Producer (Orange chart" in prepared.figure_data[paths[0]]:
             amounts["orange"] = True
-        place = next(((rel, line) for rel, line, _, target in sources.uses if target == path), None)
-        if place is None:
-            found.append(LayoutIssue(code=code, kind="figure", file=f"{prepared.rel_dir}/{path}", **amounts))
-        else:
-            found.append(sources.issue(code, *place, place[1], **amounts))
+        places = [(rel, line) for rel, line, _, target in sources.uses if target in paths]
+        if len(places) == 1:
+            found.append(sources.issue(code, *places[0], places[0][1], **amounts))
+        else:  # the PDF does not say which of the places it is
+            found.append(LayoutIssue(code=code, kind="picture", key=", ".join(paths)[:200], page=page, **amounts))
 
     def fonts(items: list[Any], put: Callable[..., None]) -> None:
         problems = dict.fromkeys(p for f in {id(f): f for f in items}.values() if (p := _font_issue(f)))
@@ -501,21 +549,19 @@ def _pictures(prepared: Prepared, pdf: bytes, aux: str) -> tuple[list[LayoutIssu
 
     for figure in read.shown:
         if (size := figure.text_size) is not None and round(size, 1) < MIN_TEXT_PT:
-            add("small_text", figure.path, pt=round(size, 1), width_mm=round(figure.width * 25.4 / 72))
-        fonts(figure.fonts, lambda code, path=figure.path, **a: add(code, path, **a))
+            add("small_text", figure.paths, figure.page, pt=round(size, 1), width_mm=round(figure.width * 25.4 / 72))
+        fonts(figure.fonts, lambda code, figure=figure, **a: add(code, figure.paths, figure.page, **a))
     fonts(read.fonts, lambda code, **a: found.append(LayoutIssue(code=code, kind="document", **a)))
     files: dict[tuple[int, int], list[str]] = {}
     for path, data in prepared.figure_data.items():
         if not path.lower().endswith(".pdf") and (size_ := _pixels(data)) is not None:
             files.setdefault(size_, []).append(path)
     for page, pixels, width in read.pictures:
-        if pixels not in files or width <= 0 or (dpi := round(pixels[0] * 72 / width)) >= MIN_DPI:
-            continue
-        if len(paths := files[pixels]) == 1:
-            add("low_resolution", paths[0], dpi=dpi)
-        else:  # files with the same number of pixels cannot be told apart in the PDF
-            found.append(LayoutIssue(code="low_resolution", kind="picture", key=", ".join(paths)[:200], page=page, dpi=dpi))
-    return found, read.complete
+        if pixels in files and width > 0 and (dpi := round(pixels[0] * 72 / width)) < MIN_DPI:
+            add("low_resolution", files[pixels], page, dpi=dpi)
+    known = {path for figure in read.shown for path in figure.paths}
+    unseen = [p for _, _, _, p in sources.uses if p in prepared.figure_data and p.lower().endswith(".pdf") and p not in known]
+    return found, read.complete and not unseen
 
 
 # ---- together
@@ -579,6 +625,7 @@ def _read(path: Path) -> str:
 _REF_RE = re.compile(r"\\(?:eq|auto|c|C)?ref\*?\s*\{([^{}]*)\}")
 _VALUE_RE = re.compile(r"\\ovn?(?:\[[^\]]*\])?\{[^{}]*\}")
 _CITE_RE = re.compile(r"\[@[^\]]*\]|\\[A-Za-z]*cite[A-Za-z]*\*?(?:\[[^\]]*\])*\{[^{}]*\}")
+_MARKUP_RE = re.compile(r"\\(?:begin|end|orangepart)\s*\{[^{}]*\}(?:\[[^\]]*\]|\{[^{}]*\})*")
 _LEFT_RE = re.compile(r"\\[A-Za-z@]+\*?(?:\[[^\]]*\])?|\\.|[{}$~&]")
 _WORDS, _CHARACTERS, _LENGTH = 8, 16, 60
 
@@ -590,23 +637,29 @@ def words_of(issue: LayoutIssue, text: str, numbers: Mapping[str, str]) -> str |
     if issue.kind == "paragraph":
         lines = text.splitlines()
         stop = next((n for n in range(line, len(lines)) if not lines[n].strip()), len(lines))
-        plain = _plain("\n".join(lines[max(0, line - 1) : stop]), numbers)
+        text = "\n".join(lines[max(0, line - 1) : stop])
+        kept, at = [], 0
+        for env in sorted((e for e in environments(text) if _kind(e)), key=lambda e: e.start):
+            if env.start >= at:  # else it is part of the one before
+                kept += [text[at : env.start], "…" if _kind(env) == "formula" else ""]
+                at = env.end
+        plain = _plain(" ".join([*kept, text[at:]]), numbers)
         if CJK_RE.search(plain):
             return plain if len(plain) <= _CHARACTERS else plain[:_CHARACTERS] + "…"
         words = plain.split(" ")
         return _short(plain if len(words) <= _WORDS else " ".join(words[:_WORDS]) + " …")
-    env = next((e for e in environments(text) if e.first == line and _kind(e) == issue.kind), None)
-    if env is None or issue.kind == "formula":
+    if issue.kind == "formula":
         return None
-    body = code_view(text)[env.start : env.end]
-    captions = [i + len("\\caption") for i, name in control_words(body) if name == "caption"]
-    if not captions:
-        return None
-    i = skip_space(body, captions[-1])
-    if (option := read_group(body, i, "[")) is not None:
-        i = skip_space(body, option[1])
-    group = read_group(text[env.start : env.end], i)
-    return _short(_plain(group[0], numbers)) if group else None
+    code = code_view(text)
+    for env in environments(text):
+        captions = [m.end() for m in _CAPTION_RE.finditer(code, env.start, env.end)]
+        if env.first == line and captions and (_kind(env) == issue.kind or env.name in _PARTS):
+            i = skip_space(code, captions[-1])
+            if (option := read_group(code, i, "[")) is not None:
+                i = skip_space(code, option[1])
+            group = read_group(text, i)
+            return _short(_plain(group[0], numbers)) if group else None
+    return None
 
 
 def _short(plain: str) -> str | None:
@@ -617,5 +670,5 @@ def _plain(text: str, numbers: Mapping[str, str]) -> str:
     """LaTeX source as words: numbers for references, … for values of the ledger, no citations."""
     text = _REF_RE.sub(lambda m: numbers.get(m[1], "?"), text)
     text = _CITE_RE.sub("", _VALUE_RE.sub("…", printed_text(text)))
-    text = " ".join(_LEFT_RE.sub(" ", unescape_latex(text)).split())
+    text = " ".join(_LEFT_RE.sub(" ", unescape_latex(_MARKUP_RE.sub(" ", text))).split())
     return re.sub(r" ([.,;:!?)])", r"\1", text)

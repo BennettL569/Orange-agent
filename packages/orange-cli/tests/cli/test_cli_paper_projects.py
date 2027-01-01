@@ -345,6 +345,7 @@ FORMAT = {
         {"code": "small_text", "kind": "figure", "number": "1", "pt": 4.8, "width_mm": 88, "orange": True},
         {"code": "low_resolution", "kind": "picture", "key": "figures/a.png, figures/b.png", "page": 2, "dpi": 90},
         {"code": "font_not_embedded", "kind": "document"},
+        {"code": "too_wide", "kind": "statement", "mm": 16.4},
     ],
 }  # fmt: skip
 
@@ -380,6 +381,7 @@ def test_the_format_of_the_last_build(server: FakeServer, lang: str, command: st
         issue("small_text_orange", what=what("figure", number="1"), pt=4.8, width=88),
         issue("low_resolution", what=what("picture", key="figures/a.png, figures/b.png", page="2"), dpi=90),
         issue("font_not_embedded", what=what("document"), font="?"),
+        issue("too_wide", what=what("statement"), mm=16.4),
         t("papers.format.more", lang, count=2),
         t("papers.format.not_checked", lang),
     ):
@@ -392,6 +394,9 @@ def test_the_format_of_the_last_build(server: FakeServer, lang: str, command: st
     text = output(FORMAT | iclr | {"issues": [], "more": 0})
     assert t("papers.format.general_template", lang, main=12, venue="ICLR", limit=9) in text
     assert t("papers.format.float_after", lang, page=11, main=12) in text and t("papers.format.clean", lang) in text
+    text = output(FORMAT | {"pages": {**FORMAT["pages"], "used": None, "used_percent": None}})  # a page break ends the text
+    used = t("papers.format.page_used", lang, page=11, percent=77).split("77")[0]
+    assert t("papers.format.no_venue", lang, main=11) in text and used not in text
     text = output(FORMAT | {"issues": [], "more": 0, "unchecked": ["figures"]})
     assert t("papers.format.unchecked.figures", lang) in text and t("papers.format.clean", lang) not in text
     uncounted = {"verdict": "not_counted", "pages": {**pages, "main": None, "text_end": None}}

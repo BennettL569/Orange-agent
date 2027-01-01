@@ -279,7 +279,7 @@ export interface LayoutFacts {
 export interface LayoutIssue {
   /** ``too_wide``, ``too_tall``, ``font_not_embedded``, ``font_type3``, ``low_resolution``, ``small_text``. */
   code: string;
-  /** ``figure``, ``table``, ``algorithm``, ``formula``, ``paragraph``, ``reference``, ``title``, ``page``, ``picture`` (one of several files) or ``document``. */
+  /** ``figure``, ``table``, ``algorithm``, ``formula``, ``paragraph``, ``reference``, ``title``, ``statement`` (on the use of AI), ``page``, ``picture`` (a file that several places show, or one of several files) or ``document``. */
   kind: string;
   number?: string | null;
   /** The citekey of a ``reference``; the files a ``picture`` may be. */
@@ -312,7 +312,7 @@ export interface LayoutPages {
   with_references?: number | null;
   /** The page on which the text itself ends (a figure of it may stand later). */
   text_end?: number | null;
-  /** The share of page ``text_end`` above the end of the text (0 to 1). */
+  /** The share of page ``text_end`` above the end of the text (0 to 1); ``None``: not known, a break follows it. */
   used?: number | null;
   columns?: number | null;
   [key: string]: unknown;

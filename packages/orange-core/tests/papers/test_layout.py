@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import shutil
 import struct
 import subprocess
 import zlib
@@ -23,8 +24,10 @@ from orange_core.papers.engine import discover_engine
 from orange_core.papers.figures import write_provenance
 from orange_core.papers.layout import page_facts, verdict, words_of
 from orange_core.papers.model import LayoutFacts, LayoutIssue, LayoutPages, Paper
+from orange_core.papers.templates import DEFAULT_TEMPLATES
 from orange_core.papers.texlog import parse_log
 from orange_core.papers.texscan import environments
+from orange_core.resources import content_root
 from orange_core.results.draw import Canvas
 from orange_core.workspace import Workspace
 
@@ -70,6 +73,18 @@ class Sheet:
         return self.svc.detail(self.paper.id)["format"]
 
 
+def _own_template(workspace: Workspace, language: str = "en", *, columns: int = 1, packages: str = "", environments: tuple[str, ...] = ()) -> str:
+    """A template of the user's own, made from the general one of the language."""
+    folder = workspace.root / ".orange/templates/own"
+    shutil.copytree(content_root() / "templates" / DEFAULT_TEMPLATES[language], folder)  # type: ignore[index]
+    spec = (folder / "template.toml").read_text("utf-8")
+    spec = re.sub(r"(?m)^id = .*$", f'id = "own"\nenvironments = {json.dumps(list(environments))}', spec)
+    (folder / "template.toml").write_text(spec, encoding="utf-8")
+    main = (folder / "main.tex").read_text("utf-8").replace("\\documentclass[", "\\documentclass[twocolumn," if columns == 2 else "\\documentclass[", 1)
+    (folder / "main.tex").write_text(main.replace("@@ORANGE_PREAMBLE@@", packages + "\n@@ORANGE_PREAMBLE@@"), encoding="utf-8")
+    return "own"
+
+
 @pytest.fixture
 def sheet(workspace: Workspace) -> Callable[..., Sheet]:
     return lambda **settings: Sheet(workspace, **settings)
@@ -105,16 +120,20 @@ def test_page_facts() -> None:
     )
     # the references end on page 4, a figure of the text stands on page 5; the appendix never counts
     assert page_facts(marks, 8) == LayoutPages(total=8, main=5, with_references=5, text_end=3, used=0.2, columns=1)
-    # nothing but the mark fits on the page: the text ended at the foot of the page before
+    # a mark at the top of a page: the text ended on the page before, how far down is not known (\\clearpage)
     full = page_facts(_mark("end", "main", 3, y=671.5), 3)
-    assert (full.main, full.text_end, full.used) == (2, 2, 1.0)
+    assert (full.main, full.text_end, full.used) == (2, 2, None)
     assert page_facts(_mark("end", "main", 1, y=671.5), 1).main == 1
     # two columns: the first one ends at its foot, the second one begins at the top of the same page
     left = page_facts(_mark("end", "main", 2, column=160, y=372), 2)
     right = page_facts(_mark("end", "main", 2, column=160, x=260, y=672), 2)
     assert (left.main, left.used, left.columns) == (2, 0.25, 2)
-    assert (right.main, right.used, right.columns) == (2, 0.5, 2)
+    assert (right.main, right.used, right.columns) == (2, None, 2)
     assert page_facts("\\relax\n", 4) == LayoutPages(total=4)
+    # marks are on, but the last ones were put out with no page, since nothing followed: they belong to the last page
+    on = "\\orangemark{on}{}{}{}\n"
+    assert page_facts(on, 4) == LayoutPages(total=4, main=4, with_references=4, text_end=4)
+    assert page_facts(on + _mark("end", "main", 2), 4).with_references == 4
 
 
 _ENDS = {
@@ -218,13 +237,15 @@ See Figure~\ref{fig:last}.
 @pytest.mark.parametrize(
     "language", [pytest.param("en", marks=needs_tex), pytest.param("zh-CN", marks=needs_xetex)]
 )
-@pytest.mark.parametrize("thanks", [True, False])
+@pytest.mark.parametrize("columns", [1, 2])
 def test_the_marks_change_nothing_on_the_page(
-    sheet: Callable[..., Sheet], monkeypatch: pytest.MonkeyPatch, language: str, thanks: bool
+    workspace: Workspace, sheet: Callable[..., Sheet], monkeypatch: pytest.MonkeyPatch, language: str, columns: int
 ) -> None:
     from pypdf import PdfReader
 
-    s = sheet(paper_language=language)
+    thanks = columns == 1
+    own = {"template": _own_template(workspace, language, columns=columns)} if columns == 2 else {}
+    s = sheet(paper_language=language, **own)
     listed = ["abstract", "introduction", "method", *(["acknowledgements"] if thanks else [])]
     s.write(_RICH | {"figures/plot.png": _png(600, 300)}, sections=listed, appendix=("proofs",))
 
@@ -262,6 +283,58 @@ def test_a_float_after_the_references_still_belongs_to_the_main_text(sheet: Call
     assert pages.main is not None and pages.main > 1
     assert pages.total > pages.main
     assert s.view()["verdict"] == "no_venue"
+
+
+@needs_tex
+@pytest.mark.parametrize(
+    ("columns", "packages", "environment"),
+    [
+        (2, "", "table*[t]"),
+        (1, "\\usepackage{rotating}", "sidewaystable[p]"),
+        (1, "\\usepackage{float}\\newfloat{listing}{tbp}{lol}", "listing[p]"),
+    ],
+)
+def test_every_kind_of_float_of_the_main_text_counts(
+    workspace: Workspace, sheet: Callable[..., Sheet], columns: int, packages: str, environment: str
+) -> None:
+    name, _, place = environment.partition("[")
+    template = _own_template(workspace, columns=columns, packages=packages, environments=(name,) if "*" not in name else ())
+    s = sheet(template=template)
+    body = f"\\begin{{{name}}}[{place}\\caption{{Late}}\\begin{{tabular}}{{l}}a\\end{{tabular}}\\end{{{name}}}\n"
+    s.write(
+        {"sections/introduction.tex": f"\\section{{One}}\nWords.\n\n{body}", "sections/acknowledgements.tex": "Thanks.\n"},
+        sections=["introduction", "acknowledgements"],
+    )
+    pages = s.build().format.pages
+    assert (pages.text_end, pages.main, pages.total, pages.columns) == (1, 2, 2, columns)
+
+
+@needs_tex
+def test_acknowledgements_do_not_count_and_a_page_break_hides_how_far_the_text_goes(sheet: Callable[..., Sheet]) -> None:
+    s = sheet()
+    s.write(
+        {
+            "sections/introduction.tex": "\\section{One}\nWords.\n\\clearpage\n",
+            "sections/acknowledgements.tex": "We thank everybody.\n\\clearpage\nAnd all others.\n",
+        },
+        sections=["introduction", "acknowledgements"],
+    )
+    pages = s.build().format.pages
+    assert (pages.main, pages.text_end, pages.with_references, pages.total) == (1, 1, 3, 3)
+    assert pages.used is None and "used_percent" not in s.view()["pages"]
+
+
+@needs_tex
+def test_a_full_last_page_with_nothing_behind_it_is_counted(sheet: Callable[..., Sheet]) -> None:
+    """The mark moves to a next page that is never put out."""
+    s = sheet()
+    lines = "A short line of the paper.\n\n" * 39
+    s.write(
+        {"sections/introduction.tex": f"\\section{{One}}\n{lines}\\medskip\nThe loss is\n\\begin{{equation}}\na=b.\n\\end{{equation}}\n"},
+        sections=["introduction"],
+    )
+    pages = s.build().format.pages
+    assert pages.main == pages.text_end == pages.with_references == pages.total == 1
 
 
 # ============================================================================================
@@ -360,6 +433,61 @@ Text before
 
 
 @needs_tex
+def test_text_next_to_a_display_is_text(sheet: Callable[..., Sheet]) -> None:
+    s = sheet()
+    s.write(
+        {
+            "sections/introduction.tex": f"""\\section{{One}}
+The weights are {WIDE}
+\\begin{{equation}}\\label{{eq:w}}
+a = b
+\\end{{equation}}
+where the first part is {WIDE} again
+\\[ c = d \\]
+and so on.
+""",
+        },
+        sections=["introduction"],
+    )
+    assert _brief(s.build().format) == [
+        ("too_wide", "paragraph", None, "introduction.tex", 6), ("too_wide", "paragraph", None, "introduction.tex", 2),
+    ]  # fmt: skip
+    assert [i["what"][:23] for i in s.view()["issues"]] == ["where the first part is", "The weights are incompr"]
+
+
+@needs_tex
+def test_the_statement_on_the_use_of_ai_is_named(sheet: Callable[..., Sheet]) -> None:
+    s = sheet()
+    s.write({"sections/introduction.tex": "\\section{One}\nWords.\n"}, sections=["introduction"])
+    toml = s.folder / "paper.toml"
+    name = "incomprehensibilities" * 9
+    toml.write_text(f'{toml.read_text("utf-8")}\n[disclosure]\nstatement = "We used {name} to polish the text."\n', encoding="utf-8")
+    assert _brief(s.build().format) == [("too_wide", "statement", None, None, None)]
+
+
+@needs_tex
+def test_one_of_two_pictures_side_by_side_is_named_itself(sheet: Callable[..., Sheet]) -> None:
+    s = sheet()
+
+    def part(name: str, width: str) -> str:
+        return (
+            f"\\begin{{minipage}}{{.45\\linewidth}}\n\\includegraphics[width={width}\\linewidth]{{figures/a.png}}\n"
+            f"\\caption{{{name}}}\\label{{fig:{name}}}\n\\end{{minipage}}\n"
+        )
+
+    s.write(
+        {
+            "figures/a.png": _png(3000, 300),
+            "sections/introduction.tex": "\\section{One}\nWords.\n\n\\begin{figure}[t]\n" + part("Left", "1.5") + part("Right", "1")
+            + "\\end{figure}\n",
+        },
+        sections=["introduction"],
+    )  # fmt: skip
+    assert _brief(s.build().format) == [("too_wide", "figure", "1", "introduction.tex", 5)]
+    assert s.view()["issues"][0]["what"] == "Left"
+
+
+@needs_tex
 def test_a_file_within_a_section_is_named_itself(sheet: Callable[..., Sheet]) -> None:
     s = sheet()
     s.write(
@@ -452,6 +580,50 @@ Output written on main.pdf (2 pages, 1 bytes).
     ]
 
 
+def test_parentheses_in_the_words_of_a_box_do_not_lead_to_another_file() -> None:
+    log = r"""(./main.tex (./sections/one.tex
+Underfull \hbox (badness 10000) in paragraph at lines 1--2
+[]\OT1/cmr/m/n/10 (Wan2.2-5B, 30 blocks; all at
+ []
+
+
+Overfull \hbox (30.0pt too wide) in paragraph at lines 3--4
+\OT1/cmr/m/n/10 in our lab-o-ra-tory) and (the set-tings in) configs.yaml) (./sections/three.tex
+ []
+
+) (./sections/two.tex
+Overfull \hbox (40.0pt too wide) in alignment at lines 5--6
+[] [] []
+ []
+
+Overfull \vbox (60.0pt too high) detected at line 7
+ []
+
+) (./sections/four.tex
+Overfull \hbox (9.0pt too wide) detected at line 8
+
+ []
+
+) (./sections/five.tex
+Overfull \hbox (9.0pt too wide) detected at line 9
+a log that does not end as TeX ends it
+./sections/five.tex:10: Undefined control sequence.
+"""
+    boxes = [(w.file, w.line, w.in_paragraph, w.has_text) for w in parse_log(log).warnings]
+    assert boxes == [
+        ("sections/one.tex", 1, True, True), ("sections/one.tex", 3, True, True), ("sections/two.tex", 5, False, False),
+        ("sections/two.tex", 7, False, False), ("sections/four.tex", 8, False, False), ("sections/five.tex", 9, False, True),
+    ]  # fmt: skip
+    assert [(e.file, e.line) for e in parse_log(log).errors] == [("sections/five.tex", 10)]  # no error is lost
+
+
+def test_the_number_of_a_thing_is_no_word() -> None:
+    """A ``\\tag`` may hold anything; the facts hold no word of the paper."""
+    numbers = ["3", "2.1a", "A.4", "S-2", "B", "XVII", "Lovelace", "Ada", "C1a2b"]
+    aux = "".join(f"\\newlabel{{k{n}}}{{{{{number}}}{{1}}}}\n" for n, number in enumerate(numbers))
+    assert list(layout.label_numbers(aux).values()) == numbers[:6]
+
+
 def test_environments_ignore_comments_and_find_displays() -> None:
     text = "% \\begin{table}\n\\begin{figure}\n\\begin{center}\n\\[ a \\\\[2pt] b \\]\n\\end{center}\n\\end{figure}\n\\begin{open}\n"
     assert [(e.name, e.first, e.last) for e in environments(text)] == [("\\[", 4, 4), ("center", 3, 5), ("figure", 2, 6)]
@@ -468,6 +640,12 @@ def test_words_of_a_thing() -> None:
     assert words("这是一个很长的段落，用来检查中文的首字。") == "这是一个很长的段落，用来检查中文…"
     assert words("\\begin{table}\n\\caption{" + "word " * 30 + "}\n\\end{table}", "table") == ("word " * 30)[:59].rstrip() + "…"
     assert words("\\begin{table}\n\\end{table}", "table") is None
+    assert words("\\begin{figure}\\begin{minipage}{1cm}a\\end{minipage}\n\\caption*{Whole}\\end{figure}", "figure") == "Whole"
+    # no names of environments, no floats within the paragraph, … for a formula
+    assert words("\\end{equation} where\n\\begin{figure}[t]\\caption{No}\\end{figure}\n$a$ is\n\\begin{align*}b\\end{align*}\nso") == (
+        "where a is … so"
+    )
+    assert words("\\begin{theorem}[Hopf] All of \\[a\\] it.\n\\orangepart{done}\n\\end{document}") == "All of … it."
     assert words("", "table", 9) is None
 
 
@@ -562,6 +740,84 @@ def test_figures_as_they_are_printed(sheet: Callable[..., Sheet], language: str)
     ]  # fmt: skip
 
 
+def _pages(*pages: bytes) -> bytes:
+    from pypdf import PdfReader, PdfWriter
+
+    writer = PdfWriter()
+    for page in pages:
+        writer.append(PdfReader(io.BytesIO(page)))
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+@needs_tex
+def test_other_pages_and_other_uses_of_a_figure(sheet: Callable[..., Sheet]) -> None:
+    s = sheet()
+
+    def figure(name: str, option: str) -> str:
+        return f"\\begin{{figure}}[ht]\n\\includegraphics[{option}]{{figures/{name}}}\n\\caption{{F}}\\end{{figure}}\n\n"
+
+    s.write(
+        {
+            "figures/two.pdf": _pages(_chart(300, size=20, small=20), _chart(360)),
+            "figures/again.pdf": _chart(361),
+            "sections/introduction.tex": "\\section{One}\nText.\n\n"
+            + figure("two.pdf", "page=2,width=60mm")
+            + figure("again.pdf", "width=150mm")
+            + figure("again.pdf", "width=50mm"),
+        },
+        sections=["introduction"],
+    )
+    facts = s.build().format
+    assert facts is not None and facts.unchecked == ()
+    small = [(i.kind, i.key, i.line, i.width_mm) for i in facts.issues if i.code == "small_text"]
+    # the same file in two places: Orange does not know which of them is the small one, only its page
+    assert small == [("picture", "figures/again.pdf", None, 50), ("figure", None, 4, 60)]
+
+
+@needs_tex
+def test_a_figure_that_is_not_found_in_the_pdf_is_not_called_fine(
+    sheet: Callable[..., Sheet], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = sheet()
+    s.write(
+        {
+            "figures/a.pdf": _chart(),
+            "sections/introduction.tex": "\\section{One}\nText.\n\n\\includegraphics[width=50mm]{figures/a.pdf}\n",
+        },
+        sections=["introduction"],
+    )
+    assert s.build().format.unchecked == ()
+    unlike = iter(range(1000))
+    monkeypatch.setattr(layout, "_digest", lambda data: str(next(unlike)))
+    assert s.build().format.unchecked == ("figures",)
+
+
+def test_drawings_within_drawings_do_not_hold_up_the_build() -> None:
+    """A file of 2 KB can ask for hours of work: 20 uses of a drawing on each of 7 levels."""
+    from pypdf import PdfWriter
+    from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NumberObject, StreamObject
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(200, 200)
+    box = ArrayObject(NumberObject(n) for n in (0, 0, 200, 200))
+    inner = None
+    for _ in range(8):
+        form = StreamObject()
+        form._data = b"/X Do\n" * 20 if inner else b"0 0 1 1 re f /Tf\n"
+        names = {NameObject("/X"): inner} if inner else {}
+        form.update({NameObject("/Subtype"): NameObject("/Form"), NameObject("/BBox"): box,
+                     NameObject("/Resources"): DictionaryObject({NameObject("/XObject"): DictionaryObject(names)})})  # fmt: skip
+        inner = writer._add_object(form)
+    page[NameObject("/Contents")] = inner
+    page[NameObject("/Resources")] = inner.get_object()["/Resources"]  # type: ignore[union-attr]
+    out = io.BytesIO()
+    writer.write(out)
+    read = layout._Reader(out.getvalue(), {})
+    assert not read.complete and read.steps <= layout._MAX_STEPS + 1000
+
+
 @needs_tex
 def test_a_figure_that_cannot_be_read_does_not_fail_the_build(
     sheet: Callable[..., Sheet], monkeypatch: pytest.MonkeyPatch
@@ -642,8 +898,11 @@ Ada Lovelace wrote {WIDE} herself.
     # what is shown is read from the files that were built, else from the paper's own
     (s.folder / "sections/introduction.tex").write_text("\\section{One}\nOther words.\n", encoding="utf-8")
     assert s.view()["issues"] == view["issues"]
-    for path in (s.folder / "build/sections").iterdir():
-        path.unlink()
+    (s.folder / "build/sections/introduction.tex").unlink()
+    assert {i.get("what") for i in s.view()["issues"]} == {"Other words.", None}
+    # build/ still holds the later build after a rollback: its words are not those of this one
+    (s.folder / "build/sections/introduction.tex").write_text("\\section{One}\nLater words.\n", encoding="utf-8")
+    (s.folder / "build/main.pdf").write_bytes(b"a later build")
     assert {i.get("what") for i in s.view()["issues"]} == {"Other words.", None}
 
 

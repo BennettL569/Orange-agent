@@ -233,7 +233,7 @@ describe('paper page: sections, build, checks', () => {
     expect(within(found).getByText(/Table 2 “Error of all variants” sticks out 14\.1 mm past the text width/).textContent).toContain('sections/experiments.tex:21');
     expect(within(found).getByText(/The paragraph “The operator is trained on the mesh of …” sticks out 3\.2 mm/)).toBeTruthy();
     expect(within(box).getByText(/^Not checked: overlaps/)).toBeTruthy();
-    expect(within(box).queryByText(/^Nothing sticks out/)).toBeNull();
+    expect(within(box).queryByText(/^TeX reports nothing/)).toBeNull();
   });
 
   it('without a venue: says so, and what was and was not checked; no box before the first build', async () => {
@@ -245,8 +245,8 @@ describe('paper page: sections, build, checks', () => {
     await user.click(within(build).getByRole('button', { name: 'Build PDF' }));
     const box = await screen.findByRole('region', { name: 'Format' });
     expect(within(box).getByText('Main text: 5 pages. No venue is chosen yet, so there is no limit to compare with.')).toBeTruthy();
-    expect(within(box).getByText(/^Nothing sticks out by 1 mm or more, all fonts are embedded/)).toBeTruthy();
-    expect(within(box).getByText(/^Not checked: overlaps/)).toBeTruthy();
+    expect(within(box).getByText(/^TeX reports nothing that sticks out by 1 mm or more\. All fonts are embedded/)).toBeTruthy();
+    expect(within(box).getByText(/^Not checked: overlaps, wide things .* \\makebox or negative space \(TeX does not report them\)/)).toBeTruthy();
     expect(within(box).queryByRole('list')).toBeNull();
   });
 
@@ -281,15 +281,26 @@ describe('paper page: sections, build, checks', () => {
       `Table 1: text inside is 2 mm wider than its cell or box${file}:4`,
       'Something on page 3 is 9 mm taller than the page allows',
       'The PDF uses Type 3 fonts, which some publishers refuse. Export figures with TrueType fonts (matplotlib: pdf.fonttype = 42).',
-      'One of the pictures figures/a.png, figures/b.png (on page 2) has 90 dpi when printed; publishers usually ask for 300',
-      'Reference [smith2020] sticks out 4 mm past the text width',
+      'A picture on page 2 (figures/a.png, figures/b.png) has 90 dpi when printed; publishers usually ask for 300',
+      'Reference [smith2020] sticks out 4 mm past the text widthOpen the reference library',
     ]);
+    expect(within(found).getByRole('link', { name: 'Open the reference library' }).getAttribute('href')).toBe(wsPath('/references'));
     expect(within(box).queryByText(/3 more are not listed/)).toBeNull();
     await user.click(within(box).getByRole('button', { name: 'Show 2 more' }));
     expect(within(found).getByText(/^Figure 3 “Loss”: the text in the figure is printed at 4\.9 pt; .* draw it at that width\./)).toBeTruthy();
     expect(within(found).getByText(/^A figure: the font Helvetica is not embedded; .* Orange drew this chart/)).toBeTruthy();
     expect(within(box).getByText(/^3 more are not listed/)).toBeTruthy();
     expect(within(box).getByText(/^Not all figures could be read/)).toBeTruthy();
+  });
+
+  it('does not say how far down the text goes when a page break ends it', async () => {
+    const backend = createMockBackend();
+    const format = backend.state.papers[0]!.detail.format!;
+    format.pages = { ...format.pages!, used: null, used_percent: undefined };
+    renderApp(wsPath('/papers/W0001'), { backend });
+    const box = await screen.findByRole('region', { name: 'Format' });
+    expect(within(box).getByText(/^Main text: 7 pages\./)).toBeTruthy();
+    expect(within(box).queryByText(/^The text ends on page/)).toBeNull();
   });
 
   it('says in Chinese that an old build has to be repeated', async () => {

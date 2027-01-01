@@ -2860,10 +2860,10 @@ export interface PaperBuildRecord {
 /** One thing of the last build to look at; `what`: the caption of the float or the first words of the paragraph. */
 export interface PaperFormatIssue {
   code: 'too_wide' | 'too_tall' | 'font_not_embedded' | 'font_type3' | 'low_resolution' | 'small_text';
-  kind: 'figure' | 'table' | 'algorithm' | 'formula' | 'paragraph' | 'reference' | 'title' | 'page' | 'picture' | 'document';
+  kind: 'figure' | 'table' | 'algorithm' | 'formula' | 'paragraph' | 'reference' | 'title' | 'statement' | 'page' | 'picture' | 'document';
   number?: string;
   what?: string;
-  /** The citekey of a `reference`; the files a `picture` may be. */
+  /** The citekey of a `reference`; the file or files a `picture` may be. */
   key?: string;
   page?: number;
   file?: string;
@@ -2891,7 +2891,7 @@ export interface PaperFormatView {
     main: number | null;
     with_references: number | null;
     text_end: number | null;
-    /** How much of page `text_end` the text fills (0 to 1); `used_percent`: to 5 %. */
+    /** How much of page `text_end` the text fills (0 to 1); `used_percent`: to 5 %. Not known when a break ends the text. */
     used?: number | null;
     used_percent?: number;
     columns: number | null;

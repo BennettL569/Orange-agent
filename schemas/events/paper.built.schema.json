@@ -390,7 +390,7 @@
           "type": "string"
         },
         "kind": {
-          "description": "``figure``, ``table``, ``algorithm``, ``formula``, ``paragraph``, ``reference``, ``title``, ``page``,\n``picture`` (one of several files) or ``document``.",
+          "description": "``figure``, ``table``, ``algorithm``, ``formula``, ``paragraph``, ``reference``, ``title``, ``statement``\n(on the use of AI), ``page``, ``picture`` (a file that several places show, or one of several files) or\n``document``.",
           "title": "Kind",
           "type": "string"
         },
@@ -617,7 +617,7 @@
             }
           ],
           "default": null,
-          "description": "The share of page ``text_end`` above the end of the text (0 to 1).",
+          "description": "The share of page ``text_end`` above the end of the text (0 to 1); ``None``: not known, a break follows it.",
           "title": "Used"
         },
         "columns": {
