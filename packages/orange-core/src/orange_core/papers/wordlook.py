@@ -670,8 +670,8 @@ class _Reader:
             given = spec[column] if column < len(spec) else None
             first = behind_rules(body, a, b)
             if body.startswith("\\multicolumn", first) and (own := read_arguments(body, first + len("\\multicolumn"), "amm")) is not None:
-                # it has the width of its own column, if any, and not that of the first one it covers
-                given = next((width for width in _column_widths(own[0][1].text, self.template.types) if width != "X"), None)  # type: ignore[union-attr]
+                # it has the width of its own column, if any, and not that of the first one it covers (an X is as wide as the other X)
+                given = next((width for width in _column_widths(own[0][1].text, self.template.types) if width != "X" or "X" in spec), None)  # type: ignore[union-attr]
             yield start + a, start + b, enter(given, start + a, start + b)
 
     # ---- pictures

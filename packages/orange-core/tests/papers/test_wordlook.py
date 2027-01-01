@@ -232,6 +232,9 @@ def test_widths_the_template_names(main: str, files: list[str], given: str, widt
         ("\\begin{tabular}{*{3}{p{0.3\\linewidth}}}\\rowcolor{gray}\\multicolumn{2}{p{0.6\\linewidth}}{" + IMG + "}&z\\end{tabular}", [], 0.6),
         ("\\begin{tabular}{*{3}{p{0.3\\linewidth}}}\\multicolumn{2}{P}{" + IMG + "}&z\\end{tabular}", ["\\newcolumntype{P}{>{\\centering}p{0.6\\linewidth}}"], 0.6),
         ("\\begin{tabularx}{\\linewidth}{XX}\\multicolumn{2}{c}{\\includegraphics[width=0.8\\linewidth]{a.png}}\\\\x&y\\end{tabularx}", [], 0.8),
+        ("\\begin{tabularx}{\\linewidth}{XX}\\multicolumn{1}{X|}{" + IMG + "}&x\\end{tabularx}", [], 0.5 - 12 / 345),
+        ("\\begin{tabularx}{\\linewidth}{YY}\\multicolumn{1}{|Y|}{" + IMG + "}&x\\end{tabularx}", ["\\newcolumntype{Y}{>{\\centering}X}"], 0.5 - 12 / 345),
+        ("\\begin{tabular}{cc}\\multicolumn{2}{X}{" + IMG + "}\\end{tabular}", [], 1.0),  # no X to be as wide as
     ],
 )
 def test_macros_and_columns_of_the_template_around_a_picture(body: str, files: list[str], width: float) -> None:

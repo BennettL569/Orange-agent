@@ -2000,6 +2000,7 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   列格式里的文字都会保留；`r@{.}l` 会合成一列，显示 `3.14`。多栏嵌套表格会变成文字，并在报告里提示。`longtable` 的
   首个表头和最后一个表尾各出现一次；只写在重复表尾里的注释会列在报告里。行和单元格的颜色不会保留，每张表提示一次；
   `\textcolor` 和 `\color` 的文字颜色也不会保留，全文各提示一次。
+  在列格式里用计数器给各行编号的表格（`>{\stepcounter{…}\arabic{…}}c`），如果还用到 `\omit`、`\hiderowcolors` 或自己定义的横线命令，行号可能不对；这些命令会列在报告里，请对照 PDF。
 - **单位。** siunitx 的单位写成符号和幂的形式（W m⁻¹ K⁻¹），不受 `per-mode` 影响。siunitx 没有定义的单位会显示它的
   名称，并在报告里提示：请用 `\DeclareSIUnit` 声明。
 - **图片大小。** 图片占正文宽度的比例与 PDF 相同，在 `subfigure`、`minipage`、表格和双栏论文里也是如此，且不会超出正文宽度。同一个图的各个子图
@@ -2007,10 +2008,10 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   只写 `trim` 不写 `clip` 时不裁剪（PDF 也一样），并列在报告里：Word 里图片的宽度就是你写的宽度，PDF 里会更大一些。
   模板里定义的宽度（`\newcommand{\halfcol}{0.48\columnwidth}`、`\newlength`、`\newcolumntype` 定义的列）Orange 能识别。无法识别的长度和旋转会列在报告里：图片自己的宽度无法识别时，用文件自身的尺寸；图片所在的 `subfigure`、`minipage` 或表格列的宽度无法识别时，图片占满一行。带参数的宽度（`\newcommand{\part}[1]{#1\columnwidth}`）和在模板里有多种含义的名字就属于这种情况。用 `\resizebox` 把图片拉变形的，Word 里保持原来的宽高比。
   以厘米写的图片宽度要知道页面有多宽才能换算。Orange 从 `\documentclass`、`geometry` 的边距和 `\setlength` 读取页面宽度；`fullpage`、不写边距的 `geometry`、`\newgeometry`、`\textwidth=16cm` 以及它不认识的期刊文档类或宏包，它读不到，图片会偏宽或偏窄：
-  这时请把宽度写成 `\linewidth` 的比例。双栏论文里用 `em` 写宽度的图片，在 Word 里占一行的比例约为 PDF 里的一半。两行子图之间的小标题会排在上一行最后一个子图的下面。
+  这时请把宽度写成 `\linewidth` 的比例。双栏论文里用 `em` 写宽度的图片，在 Word 里占一行的比例约为 PDF 里的一半。两行子图之间的小标题会排在上一行最后一个子图的下面。`tabularx` 里如果还有文字列，`X` 列里的图片可能比 PDF 里大。
 - **版式。** 各有题注的图即使在 PDF 里并排，在 Word 里也上下排列；有多个题注的浮动体会拆成几个，`\captionof` 和
   `\captionsetup{type=table}` 按其类型编号；`\intertext` 会把公式分成两段。
-  字号和间距以 Word 模板为准。表格居中，保留 `\midrule` 和 `\cmidrule` 的横线，不保留竖线。表格里如果有一个比页面还宽的词（例如很长的序列），同一表格的其他列也会变窄，里面的词可能被拆开：请在这个词里加空格。列很多、刚好占满页宽的表格也会这样：把表格字号改小即可。页面为 A4 并带页码，你自己的模板另有设置时以模板为准。
+  字号和间距以 Word 模板为准。表格居中，保留 `\midrule` 和 `\cmidrule` 的横线，不保留竖线；`\specialrule` 的横线不会画出，只占上方合并单元格一部分宽度的 `\cmidrule` 也不会画出（后者没有报告条目）。表格里如果有一个比页面还宽的词（例如很长的序列），同一表格的其他列也会变窄，里面的词可能被拆开：请在这个词里加空格。列很多、刚好占满页宽的表格也会这样：把表格字号改小即可。页面为 A4 并带页码，你自己的模板另有设置时以模板为准。
 - **行内代码**按原样保留。由 `\lstMakeShortInline` 或 `\MakeShortVerb` 启用的简写形式无法识别。
 - **请看报告。** Word 丢失或改变的内容排在最前，论文检查的警告在后；命令行只显示 15 条，并给出完整列表的文件。Word 里显示得不一样或没有显示的内容都会列出文件和行号：无法转换或没有进入文件的图、以 LaTeX 源码显示的公式或
   算法、pandoc 跳过的命令、显示为 `??` 的引用、在 Word 文件里找不到的文字。报告同时保存在 `export/word-report.json`。
