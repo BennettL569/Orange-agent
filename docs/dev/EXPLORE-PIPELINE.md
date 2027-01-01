@@ -78,9 +78,9 @@ Each round `r`:
    with the job's `use_my_reasons` and, checked anew every round, `[explore] use_my_reasons`, the same step
    records `notes: {text, ids}`, the block `<researcher_notes>` of the three explorer prompts (version 2). One
    line per reason, newest first, at most 15 lines, 365 days and 300 characters of a reason; every part is
-   cleaned (`_part`: invisible characters, line breaks, quotes, angle brackets). Only what the user of this
-   project typed counts (`points.ratings.is_mine`; imported projects: see the end of this section), and not
-   what is held back (`point.note_withheld`). Before the calls the run records a finding `my_reasons` with the
+   cleaned (`_part`: invisible characters, line breaks, quotes, and every `<` that is not the sign of a
+   comparison with a number). Only what the user of this project typed counts (`points.ratings.is_mine`;
+   imported projects: see the end of this section), and not what is held back (`point.note_withheld`). Before the calls the run records a finding `my_reasons` with the
    point ids, once and again when they change; the report always shows it and the prompt block `findings` never
    does. No other role gets the notes: a judge that read them would score by them. A context recorded without
    `notes` (older runs) reads as "none".
@@ -184,7 +184,9 @@ answer can be changed, a further import asks again). Both facts live in the slic
 folding events a rollback voided, so a rollback to before the import does not turn a colleague's sentences into
 the user's. A folder copied by hand carries no import event: there Orange cannot tell. "Do not pass on"
 (`point.note_withheld {withheld}`) belongs to the point and is undone by a rollback, like the project setting;
-a new sentence lifts it.
+a new sentence lifts it. A kept reason stays whose it was ("never suggest again" alone does not adopt it). When
+the user types somebody else's sentence again word for word, `PointService.archive` writes two events, one that
+removes it and one with the user's, so that it counts as the user's from then on.
 
 **Own version of an explorer prompt** in `.orange/prompts`: it must declare and use `researcher_notes`. Without
 it the override is skipped and recorded in `PromptRegistry.problems`, as for any other variable.

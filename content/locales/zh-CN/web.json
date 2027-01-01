@@ -139,6 +139,7 @@
   "web.reasons.withheld": "不再传递。这句话仍保存在项目里。",
   "web.reasons.undo": "撤销",
   "web.reasons.undo_aria": "重新传关于 {ids} 的这一条",
+  "web.reasons.unsaved": "你改了一条理由，还没有保存。请先保存或取消修改，再继续。",
   "web.reasons.hint": "下一次探索会把这句话当作提示。启动探索的窗口里能看到原文。",
   "web.models_override.summary": "本次任务使用的模型（可选）",
   "web.models_override.label": "各角色的模型",

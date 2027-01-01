@@ -14,6 +14,7 @@ Whether anything is passed on at all: ``[explore] use_my_reasons`` of the projec
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -53,6 +54,8 @@ _HYPOTHESIS_CHARS = 120
 #: Ideas named in one line, and the length of their titles there.
 _GROUP_TITLES = 5
 _GROUP_TITLE_CHARS = 60
+#: Every opening angle bracket but the sign of a comparison (``< 5 %``, ``<= 3``): no tag starts like that.
+_TAG_START_RE = re.compile(r"[<＜﹤](?!\s*[-+=.\d])")
 
 
 class NoteLine(BaseModel):
@@ -110,6 +113,7 @@ class _Note:
 def _part(text: str, limit: int) -> str:
     """One part of a line: a single line of visible text that cannot close a quote or a prompt block."""
     clean = fence(" ".join(sanitize_text(text).split()).replace('"', "'"), empty="")
+    clean = _TAG_START_RE.sub("‹", clean)
     return clean if len(clean) <= limit else clean[:limit].rstrip() + " …"
 
 

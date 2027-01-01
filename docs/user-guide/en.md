@@ -934,7 +934,8 @@ judges never see it. Whether this leads to better ideas has not been tested.
 
 - **See the text.** The window that starts an exploration says how many research points it is about. **Show the
   text** shows what they are told, word for word. There you can edit a reason, choose **Do not pass on**, or tick **Not
-  this time**. In the terminal, `orange explore start` tells you first; for the text and a choice per point:
+  this time**. **Start** waits until a change to a reason is saved or cancelled. In the terminal, `orange explore
+  start` tells you first; for the text and a choice per point:
 
   ```sh
   orange point judgement                   # the text for the explorers, and what is held back
@@ -949,8 +950,9 @@ judges never see it. Whether this leads to better ideas has not been tested.
   round. If you turn the switch off meanwhile, nothing is passed on from the next round.
 - **Imported projects.** Reasons from before the import may be somebody else's. Orange does not use them until you
   say whose they are: **They are mine** or **Someone else's** in the start window, or `orange point judgement
-  --mine` / `--not-mine`. You can change the answer later. A folder that was simply copied has no record of an
-  import; Orange cannot tell whose the reasons are and takes them for yours.
+  --mine` / `--not-mine`. You can change the answer later. A reason you type yourself after the import is yours,
+  also when it repeats the old one word for word (`orange point archive P0009 --reason "…"`). A folder that was
+  simply copied has no record of an import; Orange cannot tell whose the reasons are and takes them for yours.
 
 The report lists the research points the explorers were told about. To turn this off for the project, see
 `explore.use_my_reasons` in section 12.

@@ -66,7 +66,7 @@ from orange_core.points.model import (
     revision_unchecked,
     verdict_outdated,
 )
-from orange_core.points.ratings import my_archive_reason
+from orange_core.points.ratings import my_archive_reason, typed_by_a_user
 from orange_core.points.scoring import (
     RUBRIC_VERSION,
     InvalidPanel,
@@ -1253,8 +1253,9 @@ class PointService:
         changes these two: a second ``point.archived`` (``from`` = ``archived``) with the new reason, else
         the old one; an empty ``reason`` removes what the user typed; a block is only ever added (a restore
         lifts it). Same values: no event, unless Orange had archived the point: then the event records that
-        the user does not want it either (``NegativeMemoryItem.by_user``). With nothing to change, the
-        point is already archived (:class:`InvalidTransition`)."""
+        the user does not want it either (``NegativeMemoryItem.by_user``), or the user typed the sentence
+        of somebody else again (an imported project, the chat): then it is the user's own from now on. With
+        nothing to change, the point is already archived (:class:`InvalidTransition`)."""
         return self._archive(
             pid, reason, negative_memory, expected_revision, actor or Actor.user(), idem, Action.ARCHIVE
         )
@@ -1286,11 +1287,18 @@ class PointService:
                 plan_transition(point.status, action, origin=point.origin)
             tried = point.archived_from if amend else point.status
             negative = bool(negative_memory) or tried in (PointStatus.REJECTED, PointStatus.BELOW_BAR)
+            retyped = False
             if amend:
+                retyped = (
+                    reason is not None
+                    and reason == point.archive_reason
+                    and typed_by_a_user(actor)
+                    and my_archive_reason(self.ws.state, point) is None
+                )
                 reason = None if remove else reason or point.archive_reason
                 negative = negative or point.negative_memory
                 same = (reason, negative) == (point.archive_reason, point.negative_memory)
-                if same and done_by_user(last_archiving(point)):
+                if same and not retyped and done_by_user(last_archiving(point)):
                     return self.get(pid)
             data: dict[str, Any] = {
                 "action": action.value,
@@ -1301,7 +1309,11 @@ class PointService:
                 data["reason"] = reason
             if action is Action.AGE_OUT:
                 data["rounds_unselected"] = point.rounds_unselected
-            self._commit([self._event(ev.ARCHIVED, pid, actor, data)], idem)
+            events = [self._event(ev.ARCHIVED, pid, actor, data)]
+            if retyped:  # the other's sentence goes first: a kept reason stays whose it was (archive_reason_entry)
+                gone = {k: v for k, v in data.items() if k != "reason"}
+                events.insert(0, self._event(ev.ARCHIVED, pid, actor, gone))
+            self._commit(events, idem)
         return self.get(pid)
 
     def restore(

@@ -1078,13 +1078,20 @@ def point_judgement(
 ) -> None:
     """What the next exploration tells the explorers about the user's opinions, word for word.
     ``--withhold`` / ``--pass-on`` decide per research point, ``--mine`` / ``--not-mine`` whose the reasons in
-    an imported project are."""
+    an imported project are. All ids are checked first, so an error means that nothing was changed."""
     state = get_state(ctx)
     client = state.client()
     view = None
+    changes = [([normalize_id(p, "P") for p in pids or []], away) for pids, away in ((withhold, True), (pass_on, False))]
+    (held_back, passed_on) = (pids for pids, _ in changes)
+    if twice := [pid for pid in held_back if pid in passed_on]:
+        raise CliError("cli.point.judgement_twice", "named in both options", details={"ids": ", ".join(twice)})
+    if named := [*held_back, *passed_on]:
+        known = {p.get("id") for p in state.ws_call(client.list_points, archived=True)}
+        if unknown := [pid for pid in named if pid not in known]:
+            raise CliError("cli.point.judgement_unknown", "no such point", details={"ids": ", ".join(unknown)})
     if mine is not None:
         view = state.ws_call(client.claim_judgement, mine)
-    changes = [([normalize_id(p, "P") for p in pids or []], away) for pids, away in ((withhold, True), (pass_on, False))]
     for pids, away in changes:
         if pids:
             view = state.ws_call(client.withhold_note, pids, away)

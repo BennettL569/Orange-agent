@@ -583,23 +583,29 @@ export function ApprovalCard({
   onSubmit: (decisions: ApprovalDecisions) => void;
 }) {
   const { t } = useT();
-  const [decisions, setDecisions] = useState<ApprovalDecisions>({});
+  const [decisions, setDecisions] = useState<Record<string, boolean>>({});
   const [withoutReasons, setWithoutReasons] = useState(false);
+  const [unsaved, setUnsaved] = useState(0);
   const callOf = (intr: Interrupt) => (intr.toolCallId ? calls.get(intr.toolCallId) : undefined);
-  const explores = interrupts.some((i) => callOf(i)?.name === 'start_exploration');
-  const judgement = useJudgement(ws, explores);
-  const decide = (id: string, approved: ApprovalDecisions[string]) => {
+  const explores = (intr: Interrupt) => callOf(intr)?.name === 'start_exploration';
+  const judgement = useJudgement(ws, interrupts.some(explores));
+  // the last answer sends them all: an approved exploration goes with what the card says at that moment
+  const answer = (intr: Interrupt): ApprovalDecisions[string] =>
+    explores(intr) ? explorationArgs(callOf(intr)!.args, passesOn(judgement.data, withoutReasons)) : true;
+  const decide = (id: string, approved: boolean) => {
     const next = { ...decisions, [id]: approved };
     setDecisions(next);
-    if (interrupts.every((i) => i.id in next)) onSubmit(next);
+    if (interrupts.every((i) => i.id in next)) onSubmit(Object.fromEntries(interrupts.map((i) => [i.id, next[i.id]! && answer(i)])));
   };
+  /** Whether this answer could start an exploration before its reasons are shown, or while one is being changed. */
+  const held = (id: string, approved: boolean) =>
+    (judgement.isPending || unsaved > 0) && interrupts.some((i) => explores(i) && (i.id === id ? approved : decisions[i.id]));
   return (
     <div className={`mt-4 grid gap-3 rounded-lg border p-4 ${TONE_CLASSES.warning}`} role="group" aria-label={t('web.chat.approval_title')} data-testid="approval">
       <p className="text-xs font-semibold tracking-wide">{t('web.chat.approval_title')}</p>
       {interrupts.map((intr) => {
         const call = callOf(intr);
-        const exploration = call?.name === 'start_exploration';
-        const decided = intr.id in decisions ? decisions[intr.id] !== false : undefined;
+        const decided = decisions[intr.id];
         return (
           <div key={intr.id} className="grid gap-2 text-sm">
             <p>{intr.message || t('web.chat.approval_default', { tool: call?.name ?? intr.reason })}</p>
@@ -608,14 +614,14 @@ export function ApprovalCard({
                 {call.name}({call.args})
               </pre>
             )}
-            {exploration && <ReasonsForStart ws={ws} notThisTime={withoutReasons} onNotThisTime={setWithoutReasons} />}
+            {explores(intr) && <ReasonsForStart ws={ws} notThisTime={withoutReasons} onNotThisTime={setWithoutReasons} unsaved={unsaved} setUnsaved={setUnsaved} />}
             <div className="flex gap-2">
               <button
                 type="button"
                 className={`btn btn-sm ${decided === true ? 'btn-primary' : ''}`}
                 aria-pressed={decided === true}
-                disabled={disabled || (exploration && judgement.isPending)}
-                onClick={() => decide(intr.id, exploration ? explorationArgs(call.args, passesOn(judgement.data, withoutReasons)) : true)}
+                disabled={disabled || held(intr.id, true)}
+                onClick={() => decide(intr.id, true)}
               >
                 {t('web.chat.approve')}
               </button>
@@ -623,7 +629,7 @@ export function ApprovalCard({
                 type="button"
                 className={`btn btn-sm ${decided === false ? 'btn-danger' : ''}`}
                 aria-pressed={decided === false}
-                disabled={disabled}
+                disabled={disabled || held(intr.id, false)}
                 onClick={() => decide(intr.id, false)}
               >
                 {t('web.chat.deny')}

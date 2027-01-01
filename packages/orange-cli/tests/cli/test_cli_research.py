@@ -1635,6 +1635,7 @@ def test_point_judgement_shows_the_text(server: FakeServer, lang: str) -> None:
 
 def test_point_judgement_changes_what_is_passed_on(server: FakeServer) -> None:
     line = {"text": NOTES[0][0], "ids": ["P0009"]}
+    server.json("GET", server.wpath("/points"), {"items": [{"id": "P0008"}, {"id": "P0009"}]})
     withhold = server.json("POST", server.wpath("/judgement:withhold"), judgement(withheld=[line]))
     result = run_cli(["point", "judgement", "--withhold", "9", "--withhold", "P0008", "--lang", "en"])
     assert result.exit_code == 0, result.output
@@ -1647,6 +1648,26 @@ def test_point_judgement_changes_what_is_passed_on(server: FakeServer) -> None:
     for option, mine in (("--mine", True), ("--not-mine", False)):
         assert run_cli(["point", "judgement", option]).exit_code == 0
         assert body(claim) == {"mine": mine}
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+@pytest.mark.parametrize(
+    ("options", "code", "ids"),
+    [
+        (["--withhold", "P0006", "--pass-on", "P0099", "--withhold", "98"], "judgement_unknown", "P0098, P0099"),
+        (["--mine", "--pass-on", "P0099"], "judgement_unknown", "P0099"),
+        (["--withhold", "P0006", "--pass-on", "6"], "judgement_twice", "P0006"),
+    ],
+)
+def test_point_judgement_changes_all_or_nothing(
+    server: FakeServer, lang: str, options: list[str], code: str, ids: str
+) -> None:
+    """A change is a request (none is allowed here: the test would fail); the ids are checked before the first."""
+    points = server.json("GET", server.wpath("/points"), {"items": [{"id": "P0006"}]})
+    result = run_cli(["point", "judgement", *options, "--lang", lang], env={"COLUMNS": "250"})
+    assert result.exit_code == 1 and t(f"errors.cli.point.{code}", lang, ids=ids) in result.output
+    if code == "judgement_unknown":
+        assert points.calls[-1].request.url.params["archived"] == "true"  # they are archived, after all
 
 
 @pytest.mark.parametrize("lang", LOCALES)

@@ -476,6 +476,7 @@ export function StartExploreDialog({
     withoutReasons: false,
   };
   const [form, setForm] = useState<typeof defaults | null>(null);
+  const [unsaved, setUnsaved] = useState(0);
   // (Re)initialise from the project config each time the dialog opens.
   useEffect(() => {
     if (!open) setForm(null);
@@ -484,10 +485,12 @@ export function StartExploreDialog({
   const update = (patch: Partial<typeof defaults>) => setForm({ ...values, ...patch });
   const currency = cfg?.budget.currency ?? 'CNY';
   const overrides = parseModelOverrides(values.models);
+  // the user's reasons are sent as they were shown: not before they are, and not while one is being changed
+  const held = readOnly || Boolean(overrides.invalid) || judgement.isPending || unsaved > 0;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (readOnly || overrides.invalid) return;
+    if (held) return;
     start.mutate(
       {
         kind: 'explore',
@@ -515,7 +518,7 @@ export function StartExploreDialog({
           <button type="button" className="btn" onClick={onClose}>
             {t('common.cancel')}
           </button>
-          <button type="submit" form="start-explore" className="btn btn-primary" disabled={start.isPending || judgement.isPending || Boolean(overrides.invalid) || readOnly} title={readOnly ? hint : undefined}>
+          <button type="submit" form="start-explore" className="btn btn-primary" disabled={start.isPending || held} title={readOnly ? hint : undefined}>
             {t('web.explore.dialog.submit')}
           </button>
         </>
@@ -560,7 +563,7 @@ export function StartExploreDialog({
       </form>
       {/* outside the form: it has one of its own */}
       <div className="mt-4">
-        <ReasonsForStart ws={ws} notThisTime={values.withoutReasons} onNotThisTime={(withoutReasons) => update({ withoutReasons })} onLeave={onClose} />
+        <ReasonsForStart ws={ws} notThisTime={values.withoutReasons} onNotThisTime={(withoutReasons) => update({ withoutReasons })} unsaved={unsaved} setUnsaved={setUnsaved} onLeave={onClose} />
       </div>
     </Dialog>
   );

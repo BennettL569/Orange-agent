@@ -1,21 +1,25 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react';
 import { Link } from 'react-router';
 import type { ImportedOpinions, JudgementView, NoteLine, ResearchPoint, WorkspaceId } from '@orange/sdk';
 import { useClaimJudgement, useJudgement, usePoint, usePointAction, useWithholdNotes } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { useT } from '../i18n/useT';
 import { REASON_MAX } from './ArchiveDialog';
-import { ErrorState, isStaleConflict, Loading, useErrorText } from './ui';
+import { ErrorState, isStaleConflict, Loading, NotCurrentNotice, useErrorText } from './ui';
 
 /** Whether an exploration started now passes the user's reasons on: only what was shown, and not when declined. */
 export const passesOn = (view: JudgementView | undefined, notThisTime: boolean): boolean =>
   Boolean(view?.enabled && view.passed_on.count > 0 && !notThisTime);
 
+/** Counts the sentences that are being edited and differ from what is saved: the saved one would be sent. */
+type SetUnsaved = Dispatch<SetStateAction<number>>;
+
 /**
  * What an exploration about to start tells the explorers: how many opinions, the text on demand, "not this
  * time". In the start window and on the chat's approval card. Contains a form: never put it into another one.
+ * Nothing may be started while there are `unsaved` edits.
  */
-export function ReasonsForStart({ ws, notThisTime, onNotThisTime, onLeave }: { ws: WorkspaceId; notThisTime: boolean; onNotThisTime: (value: boolean) => void; onLeave?: () => void }) {
+export function ReasonsForStart({ ws, notThisTime, onNotThisTime, unsaved, setUnsaved, onLeave }: { ws: WorkspaceId; notThisTime: boolean; onNotThisTime: (value: boolean) => void; unsaved: number; setUnsaved: SetUnsaved; onLeave?: () => void }) {
   const { t } = useT();
   const judgement = useJudgement(ws);
   const [shown, setShown] = useState(false);
@@ -59,10 +63,15 @@ export function ReasonsForStart({ ws, notThisTime, onNotThisTime, onLeave }: { w
               </label>
             )}
           </div>
-          {/* up to 15 lines: the buttons of the window stay near */}
+          {/* up to 15 lines: the buttons of the window stay near; hiding the text does not drop an edit */}
           <div id={`${id}-text`} hidden={!shown} className="max-h-[45vh] overflow-y-auto p-1">
-            {shown && <PassedOnText ws={ws} />}
+            {(shown || unsaved > 0) && <PassedOnText ws={ws} setUnsaved={setUnsaved} />}
           </div>
+          {unsaved > 0 && (
+            <p role="status" className="text-amber-800 dark:text-amber-300">
+              {t('web.reasons.unsaved')}
+            </p>
+          )}
         </>
       )}
     </div>
@@ -100,7 +109,7 @@ function ImportedReasons({ ws, imported }: { ws: WorkspaceId; imported: Imported
  * The text the explorers get about the user's opinions, word for word, with what is held back. A line can be
  * edited (one research point), held back, and passed on again.
  */
-export function PassedOnText({ ws }: { ws: WorkspaceId }) {
+export function PassedOnText({ ws, setUnsaved }: { ws: WorkspaceId; setUnsaved?: SetUnsaved }) {
   const { t } = useT();
   const judgement = useJudgement(ws);
   const withhold = useWithholdNotes(ws);
@@ -108,7 +117,8 @@ export function PassedOnText({ ws }: { ws: WorkspaceId }) {
   // the line whose button was just pressed: it moves to the other list, and the focus follows
   const [moved, setMoved] = useState<string | null>(null);
   if (judgement.isPending) return <Loading />;
-  if (judgement.isError) return <ErrorState error={judgement.error} onRetry={() => void judgement.refetch()} />;
+  const retry = () => void judgement.refetch();
+  if (!judgement.data) return <ErrorState error={judgement.error} onRetry={retry} />;
   const { enabled, passed_on: passedOn, withheld, imported } = judgement.data;
   const row = (line: NoteLine, held: boolean) => {
     const key = line.ids.join(',');
@@ -120,14 +130,16 @@ export function PassedOnText({ ws }: { ws: WorkspaceId }) {
         withheld={held}
         busy={withhold.isPending}
         focus={moved === key}
+        setUnsaved={setUnsaved}
         onToggle={() => withhold.mutate({ ids: line.ids, withheld: !held }, { onSuccess: () => setMoved(key) })}
       />
     );
   };
   return (
     <div className="grid gap-3 text-sm" data-testid="passed-on-text">
+      {judgement.isError && <NotCurrentNotice error={judgement.error} onRetry={retry} />}
       {enabled ? (
-        <p className="muted text-xs">{t('explore.judgement.intro')}</p>
+        passedOn.lines.length > 0 && <p className="muted text-xs">{t('explore.judgement.intro')}</p>
       ) : (
         <p>
           {t('web.reasons.off')} {passedOn.lines.length > 0 && t('explore.judgement.would_be')}
@@ -152,7 +164,7 @@ export function PassedOnText({ ws }: { ws: WorkspaceId }) {
   );
 }
 
-function NoteRow({ ws, line, withheld, busy, focus, onToggle }: { ws: WorkspaceId; line: NoteLine; withheld: boolean; busy: boolean; focus: boolean; onToggle: () => void }) {
+function NoteRow({ ws, line, withheld, busy, focus, setUnsaved, onToggle }: { ws: WorkspaceId; line: NoteLine; withheld: boolean; busy: boolean; focus: boolean; setUnsaved?: SetUnsaved; onToggle: () => void }) {
   const { t } = useT();
   const { readOnly, hint } = useReadOnly(ws);
   const [editing, setEditing] = useState(false);
@@ -167,7 +179,7 @@ function NoteRow({ ws, line, withheld, busy, focus, onToggle }: { ws: WorkspaceI
     <li className="grid gap-1.5">
       <p className={`font-mono text-xs break-words whitespace-pre-wrap ${withheld ? 'muted' : ''}`}>{line.text}</p>
       {editing && only ? (
-        <EditReason ws={ws} pid={only} onClose={() => setEditing(false)} />
+        <EditReason ws={ws} pid={only} setUnsaved={setUnsaved} onClose={() => setEditing(false)} />
       ) : (
         <div className="flex flex-wrap gap-2">
           {!withheld && line.ids.length === 1 && (
@@ -185,14 +197,14 @@ function NoteRow({ ws, line, withheld, busy, focus, onToggle }: { ws: WorkspaceI
 }
 
 /** Edit the sentence in place: a dialog would close together with the start window on Escape. */
-function EditReason({ ws, pid, onClose }: { ws: WorkspaceId; pid: string; onClose: () => void }) {
+function EditReason({ ws, pid, setUnsaved, onClose }: { ws: WorkspaceId; pid: string; setUnsaved?: SetUnsaved; onClose: () => void }) {
   const point = usePoint(ws, pid);
   if (point.isPending) return <Loading />;
-  if (point.isError) return <ErrorState error={point.error} onRetry={() => void point.refetch()} />;
-  return <EditReasonForm ws={ws} point={point.data} onClose={onClose} />;
+  if (!point.data) return <ErrorState error={point.error} onRetry={() => void point.refetch()} />;
+  return <EditReasonForm ws={ws} point={point.data} setUnsaved={setUnsaved} onClose={onClose} />;
 }
 
-function EditReasonForm({ ws, point, onClose }: { ws: WorkspaceId; point: ResearchPoint; onClose: () => void }) {
+function EditReasonForm({ ws, point, setUnsaved, onClose }: { ws: WorkspaceId; point: ResearchPoint; setUnsaved?: SetUnsaved; onClose: () => void }) {
   const { t } = useT();
   const errorText = useErrorText();
   const save = usePointAction(ws);
@@ -201,6 +213,12 @@ function EditReasonForm({ ws, point, onClose }: { ws: WorkspaceId; point: Resear
   const field = useRef<HTMLTextAreaElement>(null);
   const id = useId();
   useEffect(() => field.current?.focus(), []);
+  const changed = reason.trim() !== initial.trim();
+  useEffect(() => {
+    if (!changed || !setUnsaved) return;
+    setUnsaved((n) => n + 1);
+    return () => setUnsaved((n) => n - 1);
+  }, [changed, setUnsaved]);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     save.mutate({ point, action: 'archive', extra: { reason: reason.trim() } }, { onSuccess: onClose });
@@ -225,7 +243,7 @@ function EditReasonForm({ ws, point, onClose }: { ws: WorkspaceId; point: Resear
         </p>
       )}
       <div className="flex flex-wrap gap-2">
-        <button type="submit" className="btn btn-primary btn-sm" disabled={save.isPending || reason.trim() === initial.trim()}>
+        <button type="submit" className="btn btn-primary btn-sm" disabled={save.isPending || !changed}>
           {t('common.save')}
         </button>
         <button type="button" className="btn btn-sm" onClick={onClose}>

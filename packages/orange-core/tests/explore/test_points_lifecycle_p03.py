@@ -348,7 +348,8 @@ async def test_literature_watch_point_budget_skips_only_that_point(workspace: Wo
     s = _services(
         workspace,
         runtime=FakeRuntime(default=_screening(calls), usd_per_1k_tokens=0.05),
-        literature=demo_literature([_fresh_work()]),
+        # the points are verified now, and only a work of that year or later is new to them
+        literature=demo_literature([_fresh_work(year=datetime.now(UTC).year)]),
     )
     poor = _verified(s)
     rich = _verified(s, TITLE + " revisited")

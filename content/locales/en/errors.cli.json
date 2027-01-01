@@ -60,6 +60,8 @@
   "errors.cli.point.pdf_not_found": "There is no PDF file at {path}.",
   "errors.cli.point.edit_nothing": "Give at least one field to change (for example --title or --hypothesis).",
   "errors.cli.point.edit_conflict": "{id} was changed meanwhile. Run the command again to edit the current card.",
+  "errors.cli.point.judgement_twice": "{ids}: named after both --withhold and --pass-on. Nothing was changed.",
+  "errors.cli.point.judgement_unknown": "There is no research point {ids}. Nothing was changed.",
   "errors.cli.point.import_empty": "Nothing was read from stdin.",
   "errors.cli.point.import_missing": "There is no file at {path}.",
   "errors.cli.ref.fetch_selection": "Give the citekeys of the entries to fetch, or --all (not both).",

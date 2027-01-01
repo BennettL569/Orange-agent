@@ -1,9 +1,14 @@
 /** What the explorers are told about the user's opinions: the start window, the chat's approval card, the
  * settings, the archive dialogs and the point page. */
-import { screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
+import { describe, expect, it, vi } from 'vitest';
+import { createClient } from '@orange/sdk';
+import { AppProviders, createQueryClient } from '../AppProviders';
 import { createMockBackend } from '../mocks/backend';
-import { renderApp, requestsTo, wsPath } from '../test/renderApp';
+import { ApprovalCard } from '../pages/ChatPage';
+import { renderApp, requestsTo, WS_ID, wsPath } from '../test/renderApp';
 
 type Backend = ReturnType<typeof createMockBackend>;
 
@@ -20,6 +25,31 @@ function withReasons(also: string[] = [], reason = 'Too small'): Backend {
 
 const LINE = '- P0008 "Operator learning for creep in nickel superalloys" | archived by the researcher | why: "Too small"';
 const started = (backend: Backend) => requestsTo(backend, 'POST', /\/jobs$/).map((r) => (r.body as { params: Record<string, unknown> }).params.use_my_reasons);
+
+const button = (within_: HTMLElement, name: string | RegExp) => within(within_).getByRole('button', { name }) as HTMLButtonElement;
+const UNSAVED = 'You changed a reason and have not saved it yet. Save the change or cancel it, then go on.';
+
+/** The answers to `GET …/judgement` wait until the returned function is called. */
+function holdJudgement(backend: Backend): () => void {
+  const answer = backend.fetch;
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  backend.fetch = async (input, init) => {
+    if (/\/judgement$/.test(String(input))) await gate;
+    return answer(input, init);
+  };
+  return release;
+}
+
+/** Unfold the text, open the reason of P0008 for editing and change it, without saving. */
+async function changeReason(user: ReturnType<typeof renderApp>['user'], where: HTMLElement, text: string) {
+  await user.click(button(where, 'Show the text'));
+  await user.click(await within(where).findByRole('button', { name: 'Edit the archive reason of P0008' }));
+  const field = (await within(where).findByLabelText(/^Why is it archived/)) as HTMLTextAreaElement;
+  await user.clear(field);
+  await user.type(field, text);
+  return field;
+}
 
 async function openStart(backend: Backend, path = '/explore') {
   const app = renderApp(wsPath(path), { backend });
@@ -84,6 +114,61 @@ describe('start window: what the explorers are told', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('can not be started before the line is there', async () => {
+    const backend = withReasons();
+    const release = holdJudgement(backend);
+    const { user } = renderApp(wsPath('/explore'), { backend });
+    await user.click((await screen.findAllByRole('button', { name: 'Start exploration' }))[0]!);
+    const dialog = await screen.findByRole('dialog', { name: 'Start an exploration window' });
+    expect(button(dialog, 'Start').disabled).toBe(true);
+    release();
+    await waitFor(() => expect(button(dialog, 'Start').disabled).toBe(false));
+    expect(within(dialog).getByTestId('reasons-for-start')).toBeTruthy();
+  });
+
+  it('can not be started while a changed sentence is not saved', async () => {
+    const backend = withReasons();
+    const { user, dialog } = await openStart(backend);
+    const field = await changeReason(user, dialog, 'My secret plan');
+    expect(button(dialog, 'Start').disabled).toBe(true);
+    expect(within(dialog).getByText(UNSAVED)).toBeTruthy();
+    fireEvent.submit(document.getElementById('start-explore')!); // Enter in a field above
+    // hiding the text neither drops the sentence nor lets the old one go
+    await user.click(button(dialog, 'Hide the text'));
+    expect(button(dialog, 'Start').disabled).toBe(true);
+    await user.click(button(dialog, 'Show the text'));
+    expect(within(dialog).getByLabelText(/^Why is it archived/)).toBe(field);
+    expect(field.value).toBe('My secret plan');
+
+    await user.clear(field);
+    await user.type(field, 'Too small'); // as it was: nothing to save
+    expect(button(dialog, 'Start').disabled).toBe(false);
+    await user.type(field, ' a step');
+    expect(button(dialog, 'Start').disabled).toBe(true);
+    await user.click(button(within(dialog).getByTestId('passed-on-text'), 'Save'));
+    await waitFor(() => expect(button(dialog, 'Start').disabled).toBe(false));
+    expect(within(dialog).queryByText(UNSAVED)).toBeNull();
+    expect(started(backend)).toEqual([]);
+    await user.click(button(dialog, 'Start'));
+    await waitFor(() => expect(started(backend)).toEqual([true]));
+    expect(backend.state.points.find((p) => p.id === 'P0008')!.archive_reason).toBe('Too small a step');
+  });
+
+  it('can be started again after the change is cancelled, also with the whole window', async () => {
+    const backend = withReasons();
+    const { user, dialog } = await openStart(backend);
+    await changeReason(user, dialog, 'Other');
+    await user.click(button(within(dialog).getByTestId('passed-on-text'), 'Cancel'));
+    expect(button(dialog, 'Start').disabled).toBe(false);
+    await user.click(button(dialog, 'Edit the archive reason of P0008'));
+    await user.type(await within(dialog).findByLabelText(/^Why is it archived/), ' other');
+    expect(button(dialog, 'Start').disabled).toBe(true);
+    await user.click(within(dialog).getAllByRole('button', { name: 'Cancel' }).at(-1)!);
+    await user.click((await screen.findAllByRole('button', { name: 'Start exploration' }))[0]!);
+    const again = await screen.findByRole('dialog', { name: 'Start an exploration window' });
+    await waitFor(() => expect(button(again, 'Start').disabled).toBe(false));
+  });
+
   it('does not pass on what it could not show', async () => {
     const backend = withReasons();
     backend.failNext('GET', /\/judgement$/, 500, 'internal', 'broken');
@@ -127,6 +212,7 @@ describe('the text itself', () => {
     await waitFor(() => expect(document.activeElement).toBe(undo));
     expect(dialog.textContent).toContain('Not passed on. The sentence stays saved in the project.');
     expect(dialog.textContent).toContain('There is no reason of yours to pass on.');
+    expect(dialog.textContent).not.toContain('This exact text goes to'); // there is none
     expect(within(dialog).queryByLabelText('Not this time')).toBeNull();
     await user.click(undo);
     await within(dialog).findByRole('button', { name: /^Do not pass on/ });
@@ -157,6 +243,31 @@ describe('the text itself', () => {
     expect(await within(dialog).findByText(LINE.replace('Too small', 'Too costly'))).toBeTruthy();
     expect(point.archive_reason).toBe('Too costly');
     expect(started(backend)).toEqual([]); // saving a sentence starts nothing
+  });
+
+  it('keeps an open edit when the text can not be read again', async () => {
+    const backend = withReasons();
+    const { user, dialog, queryClient } = await openStart(backend);
+    const field = await changeReason(user, dialog, 'Other');
+    backend.failNext('GET', /\/judgement$/, 500, 'internal', 'broken');
+    backend.failNext('GET', /\/points\/P0008$/, 500, 'internal', 'broken');
+    await queryClient.invalidateQueries({ queryKey: ['ws', WS_ID] });
+    expect(await within(dialog).findByTestId('not-current-notice')).toBeTruthy();
+    expect(within(dialog).getByLabelText(/^Why is it archived/)).toBe(field);
+    expect(button(dialog, 'Start').disabled).toBe(true);
+  });
+
+  it('can not be changed in a read-only project', async () => {
+    const backend = createMockBackend({ readOnly: 'schema' });
+    Object.assign(backend.state.points.find((p) => p.id === 'P0008')!, { status: 'archived', archive_reason: 'Too small', archive_reason_typed: true });
+    backend.state.imported = { reasons: 1, mine: true };
+    const { user } = renderApp(wsPath('/settings'), { backend });
+    await screen.findByTestId('read-only-banner');
+    await user.click(await screen.findByText('What the explorers are told'));
+    const text = await screen.findByTestId('passed-on-text');
+    for (const name of ['Edit the archive reason of P0008', 'Do not pass on what you wrote about P0008', "Someone else's"]) {
+      expect(button(text, name).disabled, name).toBe(true);
+    }
   });
 });
 
@@ -208,6 +319,38 @@ describe('settings: the switch', () => {
     await waitFor(() => expect(text.textContent).toContain('Your reasons are not passed on in this project. When it is switched on, this is passed on:'));
     expect(text.textContent).not.toContain('This exact text goes to');
   });
+
+  it('shows what was saved also without the live connection', async () => {
+    const backend = withReasons();
+    const { user } = renderApp(wsPath('/settings'), { backend });
+    const box = await screen.findByLabelText(/^Tell the explorers my reasons/);
+    await user.click(screen.getByText('What the explorers are told'));
+    const text = await screen.findByTestId('passed-on-text');
+    for (const source of [...backend.sources]) source.close();
+    await user.click(box);
+    await user.click(button(screen.getByTestId('research-settings'), 'Save'));
+    await waitFor(() => expect(text.textContent).toContain('Your reasons are not passed on in this project.'));
+  });
+
+  it('follows a change made elsewhere, and saving something else does not undo it', async () => {
+    const backend = withReasons();
+    const { user } = renderApp(wsPath('/settings'), { backend });
+    const box = (await screen.findByLabelText(/^Tell the explorers my reasons/)) as HTMLInputElement;
+    const form = screen.getByTestId('research-settings');
+    await user.click(box);
+    await user.click(box); // taken back: no change
+    expect(button(form, 'Save').disabled).toBe(true);
+    await user.click(within(form).getByRole('radio', { name: /Strict/ }));
+    backend.state.config.explore!.use_my_reasons = false;
+    backend.emit('config.changed', null, { changed: ['explore'], source: 'api' });
+    await waitFor(() => expect(box.checked).toBe(false));
+    expect((within(form).getByRole('radio', { name: /Strict/ }) as HTMLInputElement).checked).toBe(true);
+    await user.click(button(form, 'Save'));
+    await waitFor(() => expect(backend.state.config.points?.ask_policy).toBe('strict'));
+    expect(requestsTo(backend, 'PATCH', /\/config$/).map((r) => r.body)).toEqual([{ points: { ask_policy: 'strict' } }]);
+    expect(backend.state.config.explore?.use_my_reasons).toBe(false);
+    await waitFor(() => expect(button(form, 'Save').disabled).toBe(true));
+  });
 });
 
 describe('chat: the approval card of an exploration', () => {
@@ -228,6 +371,54 @@ describe('chat: the approval card of an exploration', () => {
     expect(await within(card).findByText(LINE)).toBeTruthy();
     await user.click(within(card).getByRole('button', { name: 'Allow' }));
     await waitFor(() => expect(payload(backend)).toEqual({ approved: true, editedArgs: { hours: 4, use_my_reasons: true } }));
+  });
+
+  it('can not be allowed before the line is there', async () => {
+    const backend = withReasons();
+    const release = holdJudgement(backend);
+    const { user } = renderApp(wsPath('/chat'), { backend });
+    await user.type(await screen.findByLabelText('Message'), 'Ask me before you explore{Enter}');
+    const card = await screen.findByTestId('approval', {}, { timeout: 3000 });
+    await waitFor(() => expect(button(card, "Don't allow").disabled).toBe(false));
+    expect(button(card, 'Allow').disabled).toBe(true);
+    release();
+    await waitFor(() => expect(button(card, 'Allow').disabled).toBe(false));
+    expect(within(card).getByTestId('reasons-for-start')).toBeTruthy();
+  });
+
+  it('can be refused but not allowed while a changed sentence is not saved', async () => {
+    const { user, card } = await ask(withReasons());
+    await changeReason(user, card, 'My secret plan');
+    expect(within(card).getByText(UNSAVED)).toBeTruthy();
+    expect([button(card, 'Allow').disabled, button(card, "Don't allow").disabled]).toEqual([true, false]);
+    await user.click(button(card, 'Cancel'));
+    expect(button(card, 'Allow').disabled).toBe(false);
+  });
+
+  it('sends what the card says when the last of several requests is answered', async () => {
+    const backend = withReasons();
+    const onSubmit = vi.fn();
+    const interrupts = ['start_exploration', 'archive_point'].map((name) => ({ id: `int-${name}`, reason: 'tool_call', message: name, toolCallId: name }));
+    const calls = new Map(interrupts.map((i) => [i.toolCallId, { id: i.toolCallId, name: i.message, args: '{}', state: 'pending' as const }]));
+    render(
+      <AppProviders services={{ client: createClient({ fetch: backend.fetch }), eventSource: backend.eventSource }} queryClient={createQueryClient()} initialLocale="en">
+        <MemoryRouter>
+          <ApprovalCard ws={WS_ID} interrupts={interrupts} calls={calls} onSubmit={onSubmit} />
+        </MemoryRouter>
+      </AppProviders>,
+    );
+    const card = await screen.findByTestId('approval');
+    const user = userEvent.setup();
+    const both = (name: string) => within(card).getAllByRole('button', { name }) as HTMLButtonElement[];
+    await waitFor(() => expect(both('Allow')[0]!.disabled).toBe(false));
+    await user.click(both('Allow')[0]!); // the exploration
+    await changeReason(user, card, 'My secret plan');
+    // the other answer would send the exploration off with the old sentence
+    expect([both('Allow')[1]!.disabled, both("Don't allow")[1]!.disabled, both("Don't allow")[0]!.disabled]).toEqual([true, true, false]);
+    await user.click(button(card, 'Cancel'));
+    await user.click(within(card).getByLabelText('Not this time'));
+    await user.click(both("Don't allow")[1]!);
+    expect(onSubmit.mock.calls).toEqual([[{ 'int-start_exploration': { editedArgs: { use_my_reasons: false } }, 'int-archive_point': false }]]);
   });
 
   it.each(['not this time', 'nothing to pass on'])('sends a no for "%s"', async (why) => {

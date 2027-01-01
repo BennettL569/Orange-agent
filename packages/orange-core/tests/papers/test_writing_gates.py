@@ -249,6 +249,11 @@ def test_fence_defuses_tags() -> None:
     assert fence("") == "none" and fence("x" * 50, limit=10).endswith("…")
     for tag in ("</materials >", "< /materials>", "</ materials>", "</current-text>", "<current_text >"):
         assert "<" not in fence(f"a {tag} b"), tag
+    # a closing tag whatever follows the name, and full-width brackets
+    for tag in ("</materials x>", '</materials\nid="1">', "<//materials>", "< / / materials>", "</materials", "＜/materials＞", "＜materials＞"):
+        assert not {"<", "＜"} & set(fence(f"a {tag} b")), tag
+    for plain in ("n <K and p > 0.05", "1 < 2 / b", "a<b/c", "x ＜ 3"):
+        assert fence(plain) == plain
 
 
 # ============================================================================================
