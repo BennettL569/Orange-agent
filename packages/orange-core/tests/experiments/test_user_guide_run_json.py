@@ -69,6 +69,7 @@ def test_user_guide_helper_imports_complete_and_exports_the_lock(
     record = ExperimentService(workspace).run_record(out.run.id)
     assert record is not None and record.provenance_status == "complete"
     assert record.provenance.git_dirty is dirty
+    assert out.run.labels == {}  # no experiment plan, no labels
 
     pkg = build_repro(workspace, runs=[out.run.id])
     run = pkg.manifest.runs[0]
@@ -77,10 +78,8 @@ def test_user_guide_helper_imports_complete_and_exports_the_lock(
     assert f"`{run.env_lock_file}`" in pkg.files["README.md"].decode("utf-8")
 
 
-@pytest.mark.parametrize("lang", LANGS)
-def test_user_guide_helper_creates_a_missing_folder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str
-) -> None:
+def _ready(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str) -> Any:
+    """The helper of the guide, in a small git project with the files it reads."""
     if shutil.which("git") is None:
         pytest.skip("git is not installed")
     (tmp_path / "uv.lock").write_bytes(LOCK)
@@ -93,8 +92,28 @@ def test_user_guide_helper_creates_a_missing_folder(
     monkeypatch.chdir(tmp_path)
     ns: dict[str, Any] = {}
     exec(compile(_guide_code(lang), f"user-guide-{lang}", "exec"), ns)
-    ns["write_run_json"]("new/folder", seed=1, started=1700000000.0, config="config.yaml")
+    return ns["write_run_json"]
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_user_guide_helper_creates_a_missing_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str
+) -> None:
+    _ready(tmp_path, monkeypatch, lang)("new/folder", seed=1, started=1700000000.0, config="config.yaml")
     assert (tmp_path / "new" / "folder" / "run.json").is_file()
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_user_guide_helper_names_the_row_of_the_experiment_plan(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str
+) -> None:
+    write_run_json = _ready(tmp_path, monkeypatch, lang)
+    about = {"seed": 1, "started": 1700000000.0, "config": "config.yaml"}
+    write_run_json("one", **about, plan="Dense | \"official\"", dataset="CIFAR-100")
+    write_run_json("two", **about, plan="without the gate")
+    service = ExperimentService(workspace)
+    labels = [service.import_run(tmp_path / name, title="Guide").run.labels for name in ("one", "two")]
+    assert labels == [{"plan": 'Dense | "official"', "dataset": "CIFAR-100"}, {"plan": "without the gate"}]
 
 
 def test_both_guides_hold_the_same_code() -> None:

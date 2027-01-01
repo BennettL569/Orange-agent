@@ -69,12 +69,14 @@ General differences that every mapping must respect:
 | `type: "metric"` | `validation.success_threshold` | one rubric per pre-registered threshold; `description` is the threshold text; `id` a stable snake_case slug |
 | `type: "implementation"` | `method`, `claimed_delta` | "the program implements X"; at least one is required by the upstream contract |
 | `verification: source_contains` | — | upstream harness mode only; Orange has no static source checks |
-| — | `validation.kill_criteria` | **Orange-only** stop-loss rule: upstream rubrics are pass conditions only; keep it in Orange's contract, do not encode it as a rubric |
+| — | `validation.kill_criteria` | **Orange-only** stop-loss rule: upstream rubrics are pass conditions only; it is `stop` in the experiment plan (`contract.yaml`), do not encode it as a rubric |
 | — | `rigor` (`preregistered_metric`, `fair_baseline`, `no_leakage`, `sealed_evaluator`, `no_post_hoc_metric_swap`) | process checks, not per-idea rubrics |
 
-Recommendation for M1b: when `contract.yaml` is specified, represent its success criteria as a list
-shaped like `target_rubrics` (`id`, `description`, `type`) so the contract can be exported without
-loss, and keep kill criteria as a separate list.
+`contract.yaml` exists now: it is the locked experiment plan of a point (`orange_core.plans`, user guide 8.4). Its metrics,
+baselines, datasets, seeds and ablations are lists. `success` and `stop` are one free text each, not lists shaped like
+`target_rubrics`, as this note once recommended. Orange never evaluates them: the user gives the verdict, and no runner
+reads the file. An export as `target_rubrics.json` would therefore need the user to split the success text into
+rubrics. Nothing exports one today.
 
 ### Evidence ledger / E score ↔ `evaluation_evidence.json`
 

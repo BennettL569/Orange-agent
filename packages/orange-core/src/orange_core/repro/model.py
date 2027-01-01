@@ -68,8 +68,13 @@ class ReproRun(_Model):
     env_lock_file: str | None = None
     """Path in the package of the environment lock included for the run (``env/<sha12>/<name>`` or
     ``experiments/<E>/...``); ``None`` when no lock was included."""
-    contract: FileStatus | None = None
-    """``None`` (left out of the JSON) when neither the run nor the experiment folder has a contract."""
+    contract: FileStatus | Literal["excluded"] | None = None
+    """The experiment plan (``contract.yaml``): ``match`` when the run recorded the hash of any of its versions,
+    ``excluded`` when it was left out on request; ``None`` (left out of the JSON) when neither the run nor the
+    experiment folder has one."""
+    contract_file: str | None = None
+    """Path in the package of the plan version this status is about: the one the run recorded, else the one in
+    force; ``None`` when none was included."""
     code: ReproCode
     files: list[str] = Field(default_factory=list)
     """Files of the run copied into ``runs/<R>/``."""

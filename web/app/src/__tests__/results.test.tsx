@@ -278,10 +278,10 @@ describe('Data & figures: reproduction packages', () => {
     expect(warnings.textContent).toContain('The environment lock that run R0003 recorded is not in the package');
     expect(warnings.textContent).not.toContain('env_lock_missing');
     const [req] = requestsTo(backend, 'POST', /\/repro$/);
-    expect(req?.body).toEqual({ paper: 'W0001', zip: true, include_code: true });
+    expect(req?.body).toEqual({ paper: 'W0001', zip: true, include_code: true, include_plan: true });
   });
 
-  it('exports chosen runs as a folder without code', async () => {
+  it('exports chosen runs as a folder without code and without the experiment plan', async () => {
     const { user, backend } = renderApp(wsPath('/results'));
     const section = await screen.findByRole('region', { name: 'Reproduction package' });
     await user.click(within(section).getByRole('radio', { name: 'Chosen runs' }));
@@ -289,12 +289,13 @@ describe('Data & figures: reproduction packages', () => {
     await user.click(await within(runs).findByRole('checkbox', { name: /R0002/ }));
     await user.click(within(section).getByRole('checkbox', { name: 'One .zip file' }));
     await user.click(within(section).getByRole('checkbox', { name: 'Include code snapshots (git)' }));
+    await user.click(within(section).getByRole('checkbox', { name: 'Include the experiment plan (hypothesis, notes, budget)' }));
     await user.click(within(section).getByRole('button', { name: 'Export package' }));
     const result = await within(section).findByTestId('repro-result');
     expect(within(result).queryByRole('link', { name: 'Download' })).toBeNull();
     expect(result.textContent).toContain('1 item left out');
     const [req] = requestsTo(backend, 'POST', /\/repro$/);
-    expect(req?.body).toEqual({ runs: ['R0002'], zip: false, include_code: false });
+    expect(req?.body).toEqual({ runs: ['R0002'], zip: false, include_code: false, include_plan: false });
   });
 
   it('offers the package on the paper page', async () => {
@@ -303,7 +304,7 @@ describe('Data & figures: reproduction packages', () => {
     await user.click(within(section).getByRole('button', { name: 'Export reproduction package' }));
     expect((await within(section).findByTestId('repro-result')).textContent).toContain('repro-W0001-20261204-120000.zip');
     const [req] = requestsTo(backend, 'POST', /\/repro$/);
-    expect(req?.body).toEqual({ paper: 'W0001', zip: true, include_code: true });
+    expect(req?.body).toEqual({ paper: 'W0001', zip: true, include_code: true, include_plan: true });
   });
 });
 

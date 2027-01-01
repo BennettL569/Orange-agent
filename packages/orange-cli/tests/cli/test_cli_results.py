@@ -218,7 +218,7 @@ def test_repro_export(server: FakeServer, tmp_path: Path, lang: str) -> None:
     route = server.json("POST", server.wpath("/repro"), res, status=201)
     result = run_cli(["repro", "export", "--paper", "W1", "--zip", "--lang", lang])
     assert result.exit_code == 0, result.output
-    assert body(route) == {"paper": "W1", "runs": [], "zip": True, "include_code": True}
+    assert body(route) == {"paper": "W1", "runs": [], "zip": True, "include_code": True, "include_plan": True}
     assert route.calls[-1].request.extensions["timeout"]["read"] is None
     out = result.output
     assert t("cli.repro.written", lang, path="/x/repro-W0001.zip") in out
@@ -228,11 +228,11 @@ def test_repro_export(server: FakeServer, tmp_path: Path, lang: str) -> None:
     assert t("cli.repro.warning.env_lock_missing", lang, run="R0002") in out
     out_dir = tmp_path / "pkg"
     result = run_cli(
-        ["repro", "export", "--run", "R0001", "--run", "R0002", "--out", str(out_dir), "--no-code"]
+        ["repro", "export", "--run", "R0001", "--run", "R0002", "--out", str(out_dir), "--no-code", "--no-plan"]
     )
     assert result.exit_code == 0
     assert body(route) == {"runs": ["R0001", "R0002"], "out": str(out_dir.resolve()), "zip": False,
-                           "include_code": False}  # fmt: skip
+                           "include_code": False, "include_plan": False}  # fmt: skip
     result = run_cli(["repro", "export", "--lang", lang])
     assert result.exit_code == 1 and t("errors.cli.repro.paper_or_runs", lang) in result.output
 

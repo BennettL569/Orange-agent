@@ -499,6 +499,7 @@ def repro_export(
     out: Annotated[Path | None, typer.Option("--out")] = None,
     zip_file: Annotated[bool, typer.Option("--zip")] = False,
     no_code: Annotated[bool, typer.Option("--no-code")] = False,
+    no_plan: Annotated[bool, typer.Option("--no-plan")] = False,
 ) -> None:
     state = get_state(ctx)
     if not paper and not runs:
@@ -506,7 +507,7 @@ def repro_export(
     dest = out.expanduser().resolve() if out is not None else None
     res = state.ws_call(
         state.client().export_repro, paper=paper, runs=list(runs or []), out=dest, zip_file=zip_file,
-        include_code=not no_code,
+        include_code=not no_code, include_plan=not no_plan,
     )  # fmt: skip
 
     def show() -> None:

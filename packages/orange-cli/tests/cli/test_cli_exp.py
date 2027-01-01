@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import shlex
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -20,7 +25,7 @@ from fastapi.testclient import TestClient
 from orange_cli import sdk, state
 from orange_cli.commands import common
 from orange_cli.testing import BASE_URL, PORT, run_cli, write_server_json
-from orange_core.clock import FrozenClock, frozen_clock
+from orange_core.clock import FrozenClock, frozen_clock, utcnow
 from orange_core.testing import FakeRuntime
 from orange_server.app import create_app
 from orange_server.settings import ServerSettings
@@ -367,6 +372,86 @@ def test_from_seven_folders_to_evidence(project: Path, tmp_path: Path, clock: Fr
     assert "Recorded the experiment evidence of P0001." in text
     shown = out("--lang", "zh-CN", "point", "evidence", "P0001")
     assert "通过（依据实验计划书）" in shown and "标有“你的声明”的项目" in shown
+
+
+def guide_block(lang: str, language: str, start: str) -> str:
+    """The one block of the user guide that is in ``language`` and begins with ``start``."""
+    guide = Path(__file__).parents[4] / "docs" / "user-guide" / f"{lang}.md"
+    (block,) = re.findall(rf"```{language}\n({start}.*?)```", guide.read_text(encoding="utf-8"), re.DOTALL)
+    return block
+
+
+def guide_function(lang: str) -> Any:
+    """``write_run_json`` as the user guide prints it, on the clock of the test."""
+    names: dict[str, Any] = {}
+    exec(guide_block(lang, "python", "import"), names)
+    names["time"] = SimpleNamespace(time=lambda: utcnow().timestamp())
+    return names["write_run_json"]
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+@pytest.mark.parametrize("lang", ["en", "zh-CN"])
+def test_from_the_sheet_to_the_package(
+    project: Path, tmp_path: Path, clock: FrozenClock, monkeypatch: pytest.MonkeyPatch, lang: str
+) -> None:
+    """What the guide tells a user to do: the calls as the sheet prints them, with the function of the guide."""
+    first = locked(tmp_path, baselines=[{"name": 'Dense | "official"', "note": "100 epochs"}])["versions"][0]
+    sheet = out("--lang", lang, "exp", "export", "P0001", "-o", "-")
+    calls = re.findall(r"`write_run_json\(\.\.\., (.*?)\)`", sheet.replace("\\|", "|"))
+    assert len(calls) == 3
+
+    code = tmp_path / "code"
+    (code / "data").mkdir(parents=True)
+    for name in ("uv.lock", "config.yaml", "data/MANIFEST.sha256"):
+        (code / name).write_text(name, encoding="utf-8")
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "x"]):
+        git = ["git", "-c", "user.name=T", "-c", "user.email=t@x", *args]
+        subprocess.run(git, cwd=code, check=True, capture_output=True)
+    write_run_json, folders = guide_function(lang), []
+    with monkeypatch.context() as there:
+        there.chdir(code)
+        clock.set(LOCK + 25 * HOUR)
+        for row, (call, seeds) in enumerate(zip(calls, [(1, 2, 3), (1, 2, 3), (1,)], strict=True)):
+            for seed in seeds:
+                folder = tmp_path / f"run-{row}-{seed}"
+                started = (LOCK + 24 * HOUR).timestamp()
+                write_run_json(str(folder), seed=seed, started=started, config="config.yaml", **eval(f"dict({call})"))
+                values = {"accuracy": [0.93, 0.90, 0.91][row] + seed / 1000, "peak memory": [4, 8, 4][row] + seed / 100}
+                (folder / "metrics.json").write_text(json.dumps(values), encoding="utf-8")
+                folders.append(str(folder))
+
+    clock.set(LOCK + 48 * HOUR)
+    text = out("run", "import", *folders, "--point", "P0001")
+    assert "All planned results are in." in text and "needs your answer" not in text
+    assert {run["provenance"] for run in as_json("run", "list")["items"]} == {"complete"}
+    text = out("exp", "check", "P0001")
+    assert "Different from the plan" not in text and "needs your answer" not in text
+    printed = next(line for line in text.splitlines() if "orange point evidence" in line)
+    text = out(*shlex.split(printed)[1:], "--rigor", "all=yes", "--yes")
+    assert "Metric pre-registered: passed (from the experiment plan)" in text and "E 4/5" in text
+
+    out("exp", "edit", "P1", "--file", write_plan(tmp_path, seeds=5, budget="PRIVATE BUDGET"))
+    out("exp", "lock", "P1", "--reason", "more seeds", "--yes")
+    now = as_json("exp", "plan", "P0001")["current"]
+    assert now["version"] == 2 and now["file"] == "ok"
+    for option, plans in (([], {now["sha256"]}), (["--no-plan"], set())):
+        package = tmp_path / f"package{len(option)}"
+        out("repro", "export", "--run", "R0001", "--run", "R0004", "--out", str(package), *option)
+        found = package.glob("**/contract*.yaml")
+        assert {hashlib.sha256(path.read_bytes()).hexdigest() for path in found} == plans
+        everything = b"".join(path.read_bytes() for path in package.rglob("*") if path.is_file())
+        assert (b"PRIVATE BUDGET" in everything) == bool(plans)
+    earlier = (project / now["path"]).with_name("contract-v1.yaml").read_bytes()
+    assert hashlib.sha256(earlier).hexdigest() == first["sha256"]
+
+
+@pytest.mark.parametrize("lang", ["en", "zh-CN"])
+def test_the_plan_printed_in_the_guide_can_be_locked(project: Path, tmp_path: Path, lang: str) -> None:
+    (tmp_path / "plan.yaml").write_text(guide_block(lang, "yaml", "hypothesis:"), encoding="utf-8")
+    text = out("exp", "edit", "P0001", "--file", str(tmp_path / "plan.yaml"))
+    assert "This plan asks for 7 results" in text and "Ready to lock" in text
+    plan = as_json("exp", "lock", "P0001", "--yes")["current"]["plan"]
+    assert [m["better"] for m in plan["metrics"]] == ["lower", "higher"] and plan["seeds"] == 3
 
 
 def test_a_folder_that_cannot_be_imported_does_not_stop_the_others(

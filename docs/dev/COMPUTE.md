@@ -88,7 +88,7 @@ written by Orange only. Schema: `schemas/compute/run.schema.json` (generated, se
 | Field | Content |
 |---|---|
 | `schema_version`, `run_id`, `experiment_id`, `point_id`, `origin` (`import` / `executor`), `status` | identity |
-| `provenance.contract_sha256` | hash of the experiment's `contract.yaml`; optional (older and external records); not required |
+| `provenance.contract_sha256` | hash of the experiment plan (`contract.yaml`, §7) the run was made under, when its `run.json` says so; optional, never required |
 | `provenance.git_commit`, `git_dirty`, `git_dirty_sha256` | code commit; whether the tree was dirty; hash of `git diff HEAD` |
 | `provenance.config_sha256`, `env_lock_sha256` (+ `env_lock_path`), `data_manifest_sha256` | config, environment lock, the workspace's `data/MANIFEST.sha256` |
 | `provenance.seeds` | `{name: int}` |
@@ -263,6 +263,14 @@ run.marked          subject=R0003  {mark: none|for_paper|void, previous, reason,
 workspace-wide and allocated from the slice's `max_run_number` (like assumptions). Both imports and
 marks trigger a git snapshot.
 
+**The experiment plan of a point** (slice `plans`, `orange_core.plans`) lies in the folder of its experiment:
+`contract-v<n>.yaml` for every locked version and `contract.yaml` for the one in force
+(`schemas/experiments/contract.schema.json`). The first lock takes the point's only experiment, else it creates one. An
+import with a point but without experiment and title goes there too. The files are rendered from the log and written by
+`plans.files.subscribe_plan_files`; Orange does not read changes made in them, and a file with other content is never
+overwritten (`plans.file.changed`). What a run is in the plan comes from the user, else from the labels `plan` and
+`dataset` of its `run.json`.
+
 ### Import (`ExperimentService.import_run`, `POST …/runs:import`, `orange run import`)
 
 Accepted folder layout: `run.json` (Orange's format or a flat object with the same keys; aliases
@@ -309,6 +317,12 @@ the run lists the environment lock as missing). Otherwise the first candidate (f
 is recorded as `env_lock_path` (relative to the run folder, e.g. `artifacts/uv.lock`) and
 `env_lock_sha256`, with the information warning `env_lock_detected:<path>` (CLI dim, web run-import
 warning).
+
+**Start time.** `start_check` of `run.imported` (`experiments.model.check_start`) says what the start in `run.json` is worth:
+`zoned` (Unix time, or a time with its zone), `no_zone` (read as UTC), `date_only` (no minutes), or `impossible` (before
+2000, or start or end more than 10 minutes after the import, in whatever zone). Warnings: `time_without_zone`,
+`start_without_time`, `start_too_early`, `start_after_import`. Runs of an older Orange have none. Only the experiment plan
+uses it (`docs/dev/EVIDENCE.md`).
 
 **Duplicates.** `content_sha256` = SHA-256 over the sorted (path, size, SHA-256) of the stored files.
 An import whose fingerprint matches a run that is not void is refused with 409
@@ -574,7 +588,7 @@ it. An import of a run whose recorded hash differs from the current manifest suc
 
 ## 12. Reproduction packages (`orange_core.repro`, plan §5.10 "导出复现包")
 
-`orange repro export --paper W1 | --run R… [--out PATH] [--zip] [--no-code]` (`POST …/repro`, the web's
+`orange repro export --paper W1 | --run R… [--out PATH] [--zip] [--no-code] [--no-plan]` (`POST …/repro`, the web's
 Data & figures page and the paper page) writes, for one paper or for chosen runs, what someone needs to
 reproduce the results. Default destination `results/repro/` (git-ignored; derived data), as a zip by default
 (`GET …/repro/{name}` downloads it); `out` is an absolute folder or file. The writer is the writing package's
@@ -591,15 +605,17 @@ selected → 422 `repro.nothing_to_export`.
 
 * `README.md` — what is inside and, per run, the command, the code commit and its dirty state, the environment
   lock (the included file and its status: `match`, `differs`, `missing`, `not_recorded`, or `unchecked` when a
-  file was included without a recorded hash), the contract (only when the run or the experiment folder has one),
+  file was included without a recorded hash), the experiment plan (its file and status; only when the run recorded one or
+  the experiment folder has one),
   the data manifest, seeds and artifacts, with honesty notes (partial provenance, data that
   changed since the run, files that changed since the import, code snapshots that could not be made). Catalog
   strings in the workspace's agent language.
 * `manifest.json` — `schemas/repro/manifest.schema.json` (`ReproManifest`): scope, per run its provenance,
   `data_manifest` (`match|differs|not_recorded|no_manifest`), `env_lock`
   (`match|differs|missing|not_recorded`) and `env_lock_file` (the included lock's package path, optional),
-  `contract` (`match|differs|missing|not_recorded`; absent when neither the run nor the experiment folder has
-  one), code (`commit`, `dirty`, `snapshot`: `included|no_repo|missing_commit|
+  `contract` (`match|differs|missing|not_recorded|excluded`; absent when neither the run nor the experiment folder has
+  a plan; `match` also when the recorded hash is that of an earlier version) and `contract_file` (the plan's path in the
+  package, optional), code (`commit`, `dirty`, `snapshot`: `included|no_repo|missing_commit|
   too_large|excluded|failed|not_recorded`), `files_changed`, artifacts (path, size, SHA-256); the paper's values
   (key, entry, run), figures, tables, the number of datasets, the paper's last build (engine, image digest,
   `sources_sha256`, PDF SHA-256), what was left out and why, and the SHA-256 of every file.
@@ -610,7 +626,9 @@ selected → 422 `repro.nothing_to_export`.
   The copied `run.json` stays byte for byte and may still list `contract_sha256` in `missing_provenance` (an
   older import); `manifest.json`, `README.md` and the writing package's `evidence/runs.json` show the corrected
   list (`current_provenance`, §3) — nothing is rewritten.
-* `experiments/<E>/` — `contract.yaml`, `configs/**` (≤ 500 files, 20 MiB), the experiment's own `env/uv.lock` /
+* `experiments/<E>/` — the experiment plan: `contract.yaml` (the version in force) and each `contract-v<n>.yaml` whose
+  hash an included run recorded, unless `--no-plan` / `include_plan: false` (it holds the hypothesis, notes and budget);
+  `configs/**` (≤ 500 files, 20 MiB), the experiment's own `env/uv.lock` /
   `env/pixi.lock` / `pixi.lock` (copied **before** the runs, so a run whose lock is the experiment's points at
   this copy), and,
   when `experiments/<E>/code/` is a git repository that has the run's commit, `code-<commit12>.tar` unless

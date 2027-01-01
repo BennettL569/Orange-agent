@@ -24,6 +24,9 @@ from orange_core.experiments import ExperimentService
 from orange_core.experiments.errors import RunNotCitable
 from orange_core.i18n import t
 from orange_core.papers import PaperService
+from orange_core.plans import PlanService
+from orange_core.plans.files import write_plan_files
+from orange_core.points.service import PointService
 from orange_core.repro import (
     ReproDestinationExists,
     ReproNothingToExport,
@@ -903,6 +906,113 @@ def test_contract_is_optional(
     else:
         assert r.contract is not None
         assert t("repro.readme.contract", language) in readme
+
+
+# --- the experiment plan ------------------------------------------------------------------------
+
+
+def _lock_plan(ws: Workspace, pid: str, seeds: int, reason: str = "") -> Any:
+    """Lock the next version of the plan of ``pid`` and write its files, as the open project does."""
+    plans = PlanService(ws)
+    now = plans.get(pid)
+    content = {
+        "hypothesis": "HYPOTHESIS",
+        "metrics": [{"name": "acc", "better": "higher", "note": "PRIVATE NOTE"}],
+        "baselines": [{"name": "dense"}],
+        "datasets": [{"name": "CIFAR-100"}],
+        "seeds": seeds,
+        "success": "better",
+        "stop": "40 hours",
+        "budget": "200 CNY",
+    }
+    plans.lock(pid, plan=content, draft_seq=now.draft_seq, plan_seq=now.plan_seq, reason=reason)
+    write_plan_files(ws, pid)
+    return plans.get(pid).locked
+
+
+def _plan_run(ws: Workspace, tmp_path: Path, pid: str, version: Any, recorded: str | None) -> str:
+    """A run in the experiment of the plan whose script recorded ``recorded`` as the hash of the plan."""
+    folder = tmp_path / f"run-{ws.state.experiments.max_run_number}"
+    folder.mkdir()
+    run = {"exit_code": 0, "seed": 1, **({"contract_sha256": recorded} if recorded else {})}
+    (folder / "run.json").write_text(json.dumps(run), encoding="utf-8")
+    (folder / "metrics.json").write_text(json.dumps({"acc": 0.9}), encoding="utf-8")
+    (folder / "stdout.log").write_text(folder.name, encoding="utf-8")
+    exp = ExperimentService(ws)
+    return exp.import_run(folder, experiment_id=version.experiment_id, point_id=pid).run.id
+
+
+def _plan_line(pkg: Any, rid: str, language: str = "en") -> str:
+    """What the README says about the plan of a run."""
+    section = pkg.files["README.md"].decode("utf-8").split(f"### {rid} ")[1].split("###")[0]
+    head = f"- {t('repro.readme.contract', language)}: "
+    return next(line.removeprefix(head) for line in section.splitlines() if line.startswith(head))
+
+
+def test_a_run_of_an_earlier_plan_version_matches(workspace: Workspace, tmp_path: Path) -> None:
+    pid = PointService(workspace).add_user_point("sparse attention").id
+    first = _lock_plan(workspace, pid, 3)
+    old = _plan_run(workspace, tmp_path, pid, first, first.sha256)
+    assert build_repro(workspace, runs=[old]).manifest.runs[0].contract == "match"
+    second = _lock_plan(workspace, pid, 5, "more seeds")
+    third = _lock_plan(workspace, pid, 7, "even more seeds")
+    now = _plan_run(workspace, tmp_path, pid, third, "sha256:" + third.sha256.upper())
+    folder = f"experiments/{first.experiment_id}"
+
+    pkg = build_repro(workspace, runs=[old, now])
+    by_id = {r.id: r for r in pkg.manifest.runs}
+    assert (by_id[old].contract, by_id[old].contract_file) == ("match", f"{folder}/contract-v1.yaml")
+    assert (by_id[now].contract, by_id[now].contract_file) == ("match", f"{folder}/contract.yaml")
+    plans = {name.rsplit("/", 1)[1]: data for name, data in pkg.files.items() if "/contract" in name}
+    # the version in force and the one that a run recorded, not every version there ever was
+    assert {name: hashlib.sha256(data).hexdigest() for name, data in plans.items()} == {
+        "contract.yaml": third.sha256, "contract-v1.yaml": first.sha256,
+    }  # fmt: skip
+    assert second.sha256 not in {third.sha256, first.sha256}
+    assert _plan_line(pkg, old) == f"`{folder}/contract-v1.yaml` — included, same as when the run was made"
+
+
+@pytest.mark.parametrize("language", ["en", "zh-CN"])
+def test_the_locked_plan_is_in_the_package(workspace: Workspace, tmp_path: Path, language: str) -> None:
+    workspace.config.locale.agent_language = language  # type: ignore[misc]
+    pid = PointService(workspace).add_user_point("sparse attention").id
+    version = _lock_plan(workspace, pid, 3)
+    silent = _plan_run(workspace, tmp_path, pid, version, None)
+    other = _plan_run(workspace, tmp_path, pid, version, SHA)
+    pkg, result = export_repro(workspace, runs=[silent, other], now=NOW)
+    path = f"experiments/{version.experiment_id}/contract.yaml"
+    with zipfile.ZipFile(result.path) as archive:
+        name = next(n for n in archive.namelist() if n.endswith("/contract.yaml"))
+        assert hashlib.sha256(archive.read(name)).hexdigest() == version.sha256
+    readme = pkg.files["README.md"].decode("utf-8")
+    assert f"- {t('repro.readme.contents_plan', language)}" in readme.splitlines()
+    # the script of most runs records no hash: the plan is there, but nobody checked that it is the same
+    by_id = {r.id: (r.contract, r.contract_file) for r in pkg.manifest.runs}
+    assert by_id == {silent: ("not_recorded", path), other: ("differs", path)}
+    assert _plan_line(pkg, silent, language) == f"`{path}` — {t('repro.readme.status_unchecked', language)}"
+    assert _plan_line(pkg, other, language) == f"`{path}` — {t('repro.readme.status_differs', language)}"
+
+
+def test_the_plan_can_be_left_out(workspace: Workspace, tmp_path: Path) -> None:
+    pid = PointService(workspace).add_user_point("sparse attention").id
+    first = _lock_plan(workspace, pid, 3)
+    _lock_plan(workspace, pid, 5, "more seeds")
+    runs = [_plan_run(workspace, tmp_path, pid, first, sha) for sha in (None, first.sha256)]
+    pkg = build_repro(workspace, runs=runs, include_plan=False)
+    assert not any("contract" in name for name in pkg.files)
+    assert not any(word in data for data in pkg.all_files().values() for word in (b"HYPOTHESIS", b"PRIVATE", b"200 CNY"))
+    assert [(r.contract, r.contract_file) for r in pkg.manifest.runs] == [("excluded", None)] * 2
+    assert [_plan_line(pkg, rid) for rid in runs] == ["left out on request"] * 2
+    assert t("repro.readme.contents_plan", "en") not in pkg.files["README.md"].decode("utf-8")
+
+
+def test_a_recorded_plan_that_is_not_there(workspace: Workspace, tmp_path: Path) -> None:
+    """Nothing is said to be left out on request that was never there."""
+    rid = _lock_run(workspace, tmp_path, "gone", {}, {"exit_code": 0, "contract_sha256": SHA})
+    for include_plan in (True, False):
+        pkg = build_repro(workspace, runs=[rid], include_plan=include_plan)
+        assert [(r.contract, r.contract_file) for r in pkg.manifest.runs] == [("missing", None)]
+        assert _plan_line(pkg, rid) == "recorded by the run, but not found in the folder of its experiment"
 
 
 def test_two_exports_with_a_lock_are_byte_identical(workspace: Workspace, tmp_path: Path) -> None:

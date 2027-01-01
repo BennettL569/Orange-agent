@@ -300,11 +300,27 @@
               "type": "string"
             },
             {
+              "const": "excluded",
+              "type": "string"
+            },
+            {
               "type": "null"
             }
           ],
           "default": null,
           "title": "Contract"
+        },
+        "contract_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Contract File"
         },
         "code": {
           "$ref": "#/$defs/ReproCode"

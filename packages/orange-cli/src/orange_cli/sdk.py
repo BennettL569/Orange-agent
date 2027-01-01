@@ -1447,12 +1447,13 @@ class OrangeClient:
         out: str | Path | None = None,
         zip_file: bool = True,
         include_code: bool = True,
+        include_plan: bool = True,
     ) -> dict[str, Any]:
-        """``POST …/repro {paper?, runs?, out?, zip?, include_code?}`` → ``{name, path, zip, files, bytes,
-        manifest, warnings, …}``. No read timeout (code snapshots can take a while)."""
+        """``POST …/repro {paper?, runs?, out?, zip?, include_code?, include_plan?}`` → ``{name, path, zip,
+        files, bytes, manifest, warnings, …}``. No read timeout (code snapshots can take a while)."""
         body = _drop_none(
             {"paper": paper, "runs": list(runs or []), "out": str(out) if out is not None else None,
-             "zip": zip_file, "include_code": include_code}
+             "zip": zip_file, "include_code": include_code, "include_plan": include_plan}
         )  # fmt: skip
         return self._post(f"/workspaces/{_seg(ws)}/repro", body, timeout=IMPORT_TIMEOUT)
 

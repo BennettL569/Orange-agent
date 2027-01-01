@@ -11,7 +11,8 @@ results — never the data files, never third-party PDFs, never Orange's interna
 * ``runs/<R>/`` — ``run.json`` byte for byte, ``run.source.json``, ``cmd.sh``, ``metrics.json(l)``,
   ``stdout.log`` / ``stderr.log`` and the run's ``ledger.jsonl``; ``artifacts/`` are listed (size, SHA-256)
   but not copied;
-* ``experiments/<E>/`` — ``contract.yaml``, ``configs/``, ``env/uv.lock`` / ``pixi.lock`` and, when the
+* ``experiments/<E>/`` — the experiment plan (``contract.yaml`` and the earlier versions a run recorded;
+  not with ``include_plan=False``), ``configs/``, ``env/uv.lock`` / ``pixi.lock`` and, when the
   experiment's ``code/`` is a git repository that has the run's commit, ``code-<commit12>.tar`` — the
   commit's files as stored in git, read from the object database (``git ls-tree`` + ``git cat-file
   --batch``) and written by Orange, never through ``git archive``, which runs the repository's smudge
@@ -134,6 +135,8 @@ _READ_FLAGS = (
 )
 _NAME_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 _COMMIT_RE = re.compile(r"[0-9a-fA-F]{7,64}")
+PLAN_FILE = "contract.yaml"
+_PLAN_VERSION_RE = re.compile(r"contract-v([0-9]{1,6})\.yaml")
 _MAX_LINKS = 40
 _PATH_UNSAFE_RE = re.compile(r"[\x00-\x1f\x7f`]")
 
@@ -674,11 +677,12 @@ class _RunLock:
 
 
 class _Builder:
-    def __init__(self, ws: Workspace, *, include_code: bool) -> None:
+    def __init__(self, ws: Workspace, *, include_code: bool, include_plan: bool) -> None:
         self.ws = ws
         self.root = ws.paths.root.resolve()
         self.exp = ExperimentService(ws)
         self.include_code = include_code
+        self.include_plan = include_plan
         self.files: dict[str, _Member] = {}
         self.temps: list[Path] = []
         self.excluded: list[ReproExcluded] = []
@@ -688,6 +692,8 @@ class _Builder:
         self.run_locks: dict[str, _RunLock] = {}
         """Run id → what was found for its environment lock (decided in :meth:`finalize_locks`)."""
         self._private_dirs: set[tuple[int, int]] | None = None
+        self._plans: dict[str, dict[str, str]] = {}
+        """Experiment → file name → SHA-256 of its plan (:meth:`plan_files`)."""
         self._snapshots: dict[tuple[str, str], tuple[str, _Member | None]] = {}
         """Code snapshot per (experiment, commit): several runs of one commit read git once."""
 
@@ -919,6 +925,32 @@ class _Builder:
                 self.exclude(*lock.problem)
             repro_runs[i] = r.model_copy(update={"env_lock": status, "env_lock_file": dest})
 
+    def plan_files(self, eid: str, exp_dir: Path) -> dict[str, str]:
+        """``contract.yaml`` (the plan in force) and every ``contract-v<n>.yaml`` beside it, with their hashes."""
+        if eid not in self._plans:
+            versions: list[tuple[int, str]] = []
+            with contextlib.suppress(OSError):
+                names = (_PLAN_VERSION_RE.fullmatch(p.name) for p in exp_dir.iterdir())
+                versions = [(int(m[1]), m[0]) for m in names if m]
+            hashes = {
+                name: _hash_copy(exp_dir / name, self.root, MAX_SMALL_FILE_BYTES)[0]
+                for name in (PLAN_FILE, *(name for _, name in sorted(versions)))
+            }
+            self._plans[eid] = {name: sha for name, sha in hashes.items() if sha is not None}
+        return self._plans[eid]
+
+    def plan(self, eid: str, exp_dir: Path | None, recorded: str | None) -> tuple[str | None, str | None]:
+        """What the experiment's plan is for a run that recorded ``recorded``, and its file in the package: the
+        version with that hash, also when a later one is in force by now, else the one in force."""
+        files = self.plan_files(eid, exp_dir) if exp_dir else {}
+        name = next((n for n, sha in files.items() if _file_status(recorded, sha) == "match"), PLAN_FILE)
+        if exp_dir is None or name not in files:
+            return ("missing" if recorded else None), None
+        if not self.include_plan:
+            return "excluded", None
+        member = self.copy(exp_dir / name, f"experiments/{eid}/{name}")
+        return _file_status(recorded, files[name]), f"experiments/{eid}/{name}" if member else None
+
     def run(self, run: RunSummary) -> ReproRun:
         rid = run.id
         record = self.exp.run_record(rid)
@@ -955,12 +987,8 @@ class _Builder:
         prov = record.provenance if record else None
         exp_dir = self._experiment_dir(run.experiment_id)
         self.find_env_lock(run, record, folder, exp_dir)
-        contract_sha = (
-            _hash_copy(exp_dir / "contract.yaml", self.root, MAX_SMALL_FILE_BYTES)[0] if exp_dir else None
-        )
-        recorded_contract = prov.contract_sha256 if prov else None
-        contract = (
-            _file_status(recorded_contract, contract_sha) if (recorded_contract or contract_sha) else None
+        contract, contract_file = self.plan(
+            run.experiment_id, exp_dir, prov.contract_sha256 if prov else None
         )
         commit = prov.git_commit if prov else None
         snapshot, member = (
@@ -986,6 +1014,7 @@ class _Builder:
             env_lock="missing",  # decided for all runs together in finalize_locks
             env_lock_file=None,
             contract=contract,  # type: ignore[arg-type]
+            contract_file=contract_file,
             code=ReproCode(
                 commit=commit, dirty=prov.git_dirty if prov else None, snapshot=snapshot, file=code_file
             ),  # type: ignore[arg-type]
@@ -1023,7 +1052,8 @@ class _Builder:
             self.exclude(f"experiments/{eid}", "missing")
             return
         base = f"experiments/{eid}"
-        self.copy(folder / "contract.yaml", f"{base}/contract.yaml")
+        if self.include_plan:
+            self.copy(folder / PLAN_FILE, f"{base}/{PLAN_FILE}")
         configs = folder / "configs"
         if configs.is_symlink():
             self.exclude(f"{base}/configs", "link")
@@ -1217,9 +1247,10 @@ def _collect(
     paper: str | None,
     runs: Sequence[str],
     include_code: bool,
+    include_plan: bool,
     now: datetime,
 ) -> _Collection:
-    builder = _Builder(ws, include_code=include_code)
+    builder = _Builder(ws, include_code=include_code, include_plan=include_plan)
     try:
         explicit = _normalize_runs(builder.exp, runs)
         values: list[ReproValue] = []
@@ -1296,6 +1327,7 @@ def build_repro(
     paper: str | None = None,
     runs: Sequence[str] = (),
     include_code: bool = True,
+    include_plan: bool = True,
     now: datetime | None = None,
 ) -> ReproPackage:
     """Gather the package in memory (reads state and files only; see the module docstring). Each member is
@@ -1303,7 +1335,9 @@ def build_repro(
     and ``files`` always agree, even if a file changed while gathering. The export path streams instead;
     this stays for callers that need the whole package as bytes (a preview, tests)."""
     now = now or utcnow()
-    col = _collect(ws, paper=paper, runs=runs, include_code=include_code, now=now)
+    col = _collect(
+        ws, paper=paper, runs=runs, include_code=include_code, include_plan=include_plan, now=now
+    )
     try:
         files: dict[str, bytes] = {}
         members: dict[str, _Member] = {}
@@ -1360,6 +1394,8 @@ def _readme(manifest: ReproManifest, locale: str) -> str:
         lines += [tr("scope_paper", paper=manifest.scope.paper), ""]
     lines += [tr("scope_runs", runs=", ".join(r.id for r in manifest.runs)), "", f"## {tr('contents')}", ""]
     contents_keys = ["contents_runs", "contents_experiments"]
+    if any(r.contract_file for r in manifest.runs):
+        contents_keys.append("contents_plan")
     if any(r.env_lock_file and r.env_lock_file.startswith("env/") for r in manifest.runs):
         contents_keys.append("contents_env")
     contents_keys += ["contents_data", "contents_paper", "contents_figures", "contents_checksums"]
@@ -1386,7 +1422,9 @@ def _readme(manifest: ReproManifest, locale: str) -> str:
             status_key = "lock_missing" if run.env_lock == "missing" else f"status_{run.env_lock}"
             lines.append(f"- {tr('env_lock')}: {tr(status_key)}")
         if run.contract is not None:
-            lines.append(f"- {tr('contract')}: {tr('status_' + run.contract)}")
+            status_key = "status_unchecked" if run.contract == "not_recorded" else f"status_{run.contract}"
+            file = f"`{run.contract_file}` — " if run.contract_file else ""
+            lines.append(f"- {tr('contract')}: {file}{tr(status_key)}")
         lines.append(f"- {tr('data_manifest')}: {tr('data_' + run.data_manifest)}")
         if run.seeds:
             lines.append(f"- {tr('seeds')}: " + ", ".join(f"{k}={v}" for k, v in sorted(run.seeds.items())))
@@ -1445,6 +1483,7 @@ def export_repro(
     out: str | os.PathLike[str] | None = None,
     as_zip: bool = True,
     include_code: bool = True,
+    include_plan: bool = True,
     now: datetime | None = None,
 ) -> tuple[ReproPackage, PackWriteResult]:
     """Build and write a package as a stream; the default destination is ``results/repro/`` (git-ignored).
@@ -1452,7 +1491,9 @@ def export_repro(
     Peak memory is bounded by the streaming buffer, not the package size: members are gathered as sources
     with their hashes, then written one at a time. The returned package's ``files`` is a lazy view."""
     now = now or utcnow()
-    col = _collect(ws, paper=paper, runs=runs, include_code=include_code, now=now)
+    col = _collect(
+        ws, paper=paper, runs=runs, include_code=include_code, include_plan=include_plan, now=now
+    )
     try:
         default_dir = repro_dir(ws)
         if out is None or str(out) == "":

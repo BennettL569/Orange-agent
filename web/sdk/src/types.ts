@@ -4432,6 +4432,8 @@ export interface ReproRequest {
   out?: string | null;
   zip?: boolean;
   include_code?: boolean;
+  /** The experiment plans (`contract.yaml`: hypothesis, notes, budget). */
+  include_plan?: boolean;
 }
 
 /** A reproduction-package warning (args `run`, `detail`). */

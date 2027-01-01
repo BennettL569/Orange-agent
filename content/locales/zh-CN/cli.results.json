@@ -57,6 +57,7 @@
   "cli.opt.repro.export.out": "目标文件夹或文件（默认：项目的 results/repro/）。",
   "cli.opt.repro.export.zip_file": "写成一个 .zip 文件而不是文件夹。",
   "cli.opt.repro.export.no_code": "不包含实验代码的快照。",
+  "cli.opt.repro.export.no_plan": "不包含实验计划书（其中有假设、备注和预算）。",
   "cli.results.warning": "警告：{code}",
   "cli.data.none": "还没有登记任何数据集。用“orange data import <路径> --name …”复制一个进来。",
   "cli.data.col.kind": "类型",

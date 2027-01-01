@@ -24,6 +24,13 @@ download sources, compute servers), so the report cannot drift from the code:
 | `updates` | the release-list check (`orange self check`, the web "Check now"; about once a day only with `[updates] auto_check = true`; a local feed file contacts nothing: status `local`) and the download of an update (`orange self update`): the release files (the default feed: github.com and its file storage, `GITHUB_ASSET_HOSTS`; a custom feed: its host; a local feed: not listed) plus what the release's `install.sh` downloads — the package index (pypi.org and files.pythonhosted.org, or the mirror remembered in `install.toml`), uv and, when needed, a Python build (GitHub or the remembered mirrors) |
 | `telemetry` | usage statistics: never; crash reports: kept locally (§4) |
 
+The **experiment plan** of a research point (`orange_core.plans`) adds no destination and no model call. Its text (hypothesis
+as planned, steps, notes, success, stop, budget) is put into no prompt, and no chat tool reads it. What a model can learn
+is which rigor answers of recorded evidence came from a plan: the chat's point tool returns that as part of `project_text`.
+The plan lies in `.orange/events`, in `experiments/<E>/contract*.yaml`, in the project's git history and in an
+`orange export`. Deleting the point removes its files, not its events or earlier versions in the git history. A
+reproduction package, which is made for others, holds it unless the user leaves it out (`--no-plan`, the check box).
+
 A claimed fatal defect goes with the card and the supplied works to another model family on the
 configured judge panel for a second opinion, adding no new recipient.
 

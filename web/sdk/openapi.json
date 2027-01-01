@@ -18464,6 +18464,12 @@
             "title": "Include Code",
             "description": "Include git snapshots of the experiments' code",
             "default": true
+          },
+          "include_plan": {
+            "type": "boolean",
+            "title": "Include Plan",
+            "description": "Include the experiment plans (contract.yaml: hypothesis, notes, budget)",
+            "default": true
           }
         },
         "additionalProperties": false,

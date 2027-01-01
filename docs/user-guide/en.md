@@ -1208,9 +1208,10 @@ orange point purge P0009                       # archived points only; asks firs
 
 The stages are planning, experimenting, analyzing, writing and reviewing. The board shows the stage
 on each card in progress, and the point page has the same buttons (**Mark completed** asks first, as
-the CLI does: a completed point can be archived but never returns to a work stage). `purge` deletes an archived point
-for good: its folder and its row disappear, but the event log keeps its history. It cannot be
-undone, so it always asks (`--yes` skips the question). Orange then no longer uses your rating or your reason and may
+the CLI does: a completed point can be archived but never returns to a work stage). Planning is the time to write the
+experiment plan (8.4); after **Start working** the web app offers it. `purge` deletes an archived point
+for good: its folder, its experiment plan and its row disappear, but its experiments and runs stay and the event log
+keeps its history. It cannot be undone, so it always asks (`--yes` skips the question). Orange then no longer uses your rating or your reason and may
 suggest the idea again, also when you had archived it with **never suggest again**; to keep it away, leave the point in
 the archive.
 
@@ -1358,7 +1359,8 @@ orange point evidence P0007 --metric acc --better higher \
 ```
 
 In the web app, use **Record experiment evidence** on the point page: preview, then record. The values always come from
-the evidence ledger; you cannot type them in.
+the evidence ledger; you cannot type them in. If you wrote an experiment plan (8.4) before the runs, both offer the
+planned comparison and you need not pick the runs yourself.
 
 The evidence score E follows fixed rules (no model is called):
 
@@ -1378,8 +1380,9 @@ Note:
 - Orange uses the final value in `metrics.json` when available for a seed and counts each run once per seed.
 - If `run.json` names one seed but the logged values belong to others, Orange does not guess: the run does not count.
   Name the seed of each value and import the run again.
-- The rigor checklist (R) is **your statement**; Orange cannot check it. With any item failed or unanswered, the point
-  is not experiment-verified.
+- The rigor checklist (R) is **your statement**; Orange cannot check it. Two of its items are different when the point has
+  a locked experiment plan: Orange answers "Metric pre-registered" and "No post-hoc metric swap" from the dates where it
+  can (8.4), and every answer says who gave it. With any item failed or unanswered, the point is not experiment-verified.
 - Some tiers need E >= 4 (CCF-A, for example), so E = 3 is `Below` for them.
 - After recording, Orange assesses the venues again in the background (not with `venues.assess_on_select = false`).
 - Voiding a used run later (`orange run mark … void`) invalidates the evidence; record it again.
@@ -1388,6 +1391,129 @@ Note:
 - When the evidence changes, earlier venue verdicts are marked "made before the current evidence". They support no
   recommendation until the target is assessed again.
 - Recording again replaces the evidence (the event log keeps the history). A read-only workspace can only preview.
+
+### 8.4 The experiment plan
+
+Orange runs no experiments and writes no scripts for them. It can hold the plan: before the first run you write down
+what will be measured, against what, how often, and what counts as success. You, or somebody you hand the plan to,
+carries it out. Orange then shows the results you import beside the plan.
+
+Each research point has one plan. On the web it is a page of its own: open the point, section **Validation plan**,
+**Write the plan**. On the command line:
+
+```sh
+orange exp plan P0007      # the plan in force, or the draft and what it still needs
+orange exp edit P0007      # edit the draft in your editor; --file plan.yaml takes it from a file
+orange exp lock P0007      # shows the whole plan, asks, then locks it
+orange exp export P0007    # save it as Markdown: P0007-plan-v1.md
+```
+
+**Write it.** Orange fills in what the card of the point says. Look at every filled-in text: it becomes part of the plan.
+
+| Field | To lock | What to write |
+|---|---|---|
+| Hypothesis | needed | what the experiment tests |
+| Metrics | at least one | the name, and whether higher or lower is better; the note takes the unit, the data split and how it is measured |
+| Baselines | at least one | what your method is compared with |
+| Datasets or test cases | at least one | |
+| Random seeds | needed | the number per method and dataset (3 unless you change it), or **No randomness** |
+| What counts as success, When to stop | needed | your own words; Orange shows them beside the results and does not calculate with them |
+| Ablations, What to do, Budget, What the result will not show | optional | |
+
+The same as a file for `--file`, which replaces the whole draft:
+
+```yaml
+hypothesis: Top-k sparse attention keeps the accuracy of a dense transformer at half the memory.
+metrics:
+- {name: peak memory, better: lower, note: GB}
+- {name: accuracy, better: higher, note: '%, test set'}
+baselines:
+- {name: Dense transformer, note: official code}
+datasets:
+- {name: CIFAR-100}
+seeds: 3            # or none, when nothing is random
+ablations:
+- {name: without the gate}
+success: Accuracy at most 0.5 points below, with half the memory.
+stop: After 40 GPU hours.
+```
+
+- The evidence score (8.3) needs a metric on which your method should be **better**. If the claim is "not worse in A,
+  better in B", plan both and record the evidence on B.
+- Without randomness, one finished run per method and dataset fulfils the plan. The evidence score still stays at 2 or
+  lower without 3 seeds, so such a point does not count as verified by experiment.
+- The web page saves the draft while you write. If your login ends meanwhile, leave the tab open, run `orange web`, and
+  press **I signed in again — go on** in the old tab: the text is still there.
+
+**Lock it.** **Lock the plan…** shows the whole plan once more, then records the date and a checksum (SHA-256). Later you
+can still change it (**Change the plan**): that makes version 2, needs a reason, and version 1 stays readable. For a run,
+the version in force when it started counts. So lock before the first run.
+
+If the point has runs already, Orange leaves them out of the plan unless you choose to count them
+(`orange exp lock P0007 --count-earlier-runs`). For runs you count, the answer to "Metric pre-registered" is "Failed",
+because they are older than the plan.
+
+The locked plan is `contract.yaml` in the folder of the experiment, with each version as `contract-v1.yaml`,
+`contract-v2.yaml` … beside it. They are copies, and part of the version history (16.3). Orange does not read changes
+made there.
+
+**Hand it over.** **Print or save as PDF** and **Save as Markdown** give a sheet for somebody who has no Orange: one row
+per method and dataset with boxes for the seeds, how to hand in the results, and empty lines to note changes by hand.
+Each row has the call for the training script, for example
+`write_run_json(..., plan="Dense transformer", dataset="CIFAR-100")`. The function is in 14.2. With these two labels in
+`run.json` Orange knows which row a run belongs to. Without them it asks.
+
+**Compare the results with it.**
+
+```sh
+orange run import results/* --point P0007     # several folders at once
+orange exp check P0007                        # what is in, what is missing, what differs, the numbers
+orange exp assign R0004 R0005 --as "Dense transformer" --data CIFAR-100
+orange exp assign R0009 --not-in-plan --why "wrong learning rate"
+orange exp metric P0007 accuracy --is acc     # the planned metric is called acc in the files
+orange exp verdict P0007 reached --note "half the memory, 0.3 points below"   # or not-reached, unclear
+```
+
+On the plan page:
+
+- **Results so far** says which planned results are in and which are still to run. A missing result is not a deviation.
+- **Different from the plan** lists what is: a dataset that is not planned, a run older than the plan, a version locked
+  after runs had started, a planned metric without a value.
+- **Orange needs your answer** asks what only you can know: which entry of the plan a run is, which dataset it used, which
+  value in the files is the planned metric. Orange does not guess. With `accuracy` and `val_accuracy` in the same files it
+  asks, for each dataset on its own. Under **Which run is which** and **Which value is which metric** you can change an
+  answer. **Same for …** fills in other runs of the same experiment that had the same answer.
+- **Numbers** stand beside your own words about success. Whether the goal is reached is your verdict, not Orange's.
+
+**What it answers in the evidence.** When you record experiment evidence (8.3), **Record evidence…** on the plan page offers
+the planned comparisons under **Compare with**, and `orange exp check` ends with the command, ready to run. With a locked
+plan Orange answers two items of the rigor checklist, "Metric pre-registered" and "No post-hoc metric swap":
+
+| Answer | When | If you know better |
+|---|---|---|
+| Passed | every run used started after a version was locked that names the metric | answer "Failed": your "Failed" always counts |
+| Failed: none of the metrics of the plan | no version from before the runs were imported names the value | if it is a planned metric under another name: `orange exp metric P0007 accuracy --is acc`, or **Which value is which metric** |
+| Failed: older than the plan, or another version in force by the times in `run.json` | the plan came later than the runs | answer "Passed" with a note that says where and when you fixed the metric before, or what the right time is |
+| your own answer counts | Orange cannot tell, and says why: no start time, a start close to the lock without a time zone, another hypothesis on the card … | |
+
+On the command line the note goes with the answer:
+`--rigor preregistered_metric=yes --note "preregistered_metric=agreed with my supervisor on 3 May"`.
+
+A point keeps one evidence record. If you planned several metrics, choose one under **Metric**, or change `--metric` and
+`--better` in the command, which names the first planned metric that can be compared. The record lists the other planned metrics with their numbers in any case. It also names
+planned runs you did not use, runs you set aside (with the date and your reason), and baselines and datasets that came
+into the plan only after the runs had started.
+
+**What the plan cannot know.**
+
+- The start time comes from `run.json`, which your own script writes. **Orange can show that the times fit; it cannot prove
+  the order.** Whoever controls the computer can change its clock, `run.json` and the log. If others need proof, send the
+  checksum to a colleague when you lock the plan, or register the exported plan with a public registry yourself.
+- A local time written with a `Z` looks like a normal UTC time if it lies before the import. Orange then counts it as it is.
+- That a run does not count, or that `acc` is the planned accuracy, is your word. Orange shows it with its date.
+
+The plan of an archived point can be read; restore the point to change it. Deleting a point for good deletes its plan, and
+the experiments and runs stay. Orange puts the plan into no prompt to a model.
 
 ### 8.5 Rate new research points yourself
 
@@ -1591,6 +1717,7 @@ The web UI and the CLI share the same data, and SSE keeps the page up to date. P
 - **Rate research points blind**, opened by **My ratings** on the Research points page: new points without Orange's
   view, then your ratings, the table and what the explorers are told (8.5);
 - point detail, with **My rating** (8.5) and the **Export writing package** and **Start a paper** buttons (15);
+- **Experiment plan** of a point: write and lock the plan, then compare the imported results with it (8.4);
 - **Papers**: the paper projects and, for each paper, its outline, sections, build, checks, proposed
   references, AI-use statement, self-check rounds and the "ready to submit" checklist (15.5); a
   paper's page also has an **Export reproduction package** button (14.5);
@@ -1998,6 +2125,7 @@ Run the experiment on the server as you usually do, copy the run's folder back (
 ```sh
 orange run import ~/Downloads/run-42 --title "LoRA rank sweep" --point P0007 --backend gpu-box
 orange run import ~/Downloads/run-43 --experiment E0001 --label rank=16   # add to the same experiment
+orange run import ~/Downloads/sweep/* --point P0007                       # several folders, one run each
 orange run list
 orange run show R0001
 orange run mark R0001 for_paper
@@ -2008,21 +2136,23 @@ What the folder may contain:
 
 | File | Content |
 |---|---|
-| `run.json` | provenance: `git_commit`, `git_dirty` (+ `git_dirty_sha256`), `config_sha256`, `env_lock` (`{path, sha256}`), `data_manifest_sha256`, `seeds` (or `seed`), `hardware`, `started_at`, `ended_at`, `exit_code`, `cost`, `argv`, `labels`; other keys are kept as they are; `contract_sha256` is accepted but not needed |
+| `run.json` | provenance: `git_commit`, `git_dirty` (+ `git_dirty_sha256`), `config_sha256`, `env_lock` (`{path, sha256}`), `data_manifest_sha256`, `seeds` (or `seed`), `hardware`, `started_at`, `ended_at`, `exit_code`, `cost`, `argv`, `labels` (with an experiment plan: `plan` and `dataset`, see 8.4); other keys are kept as they are; `contract_sha256` (the checksum of the plan) is accepted but not needed |
 | `metrics.jsonl` | one JSON object per line: `{"name": "bleu", "value": 31.5, "split": "test", "seed": 7, "step": 200}` or `{"step": 200, "loss": 0.31, "acc": 0.92}` |
 | `metrics.json` | final values: `{"acc": 0.93}` or `{"acc": {"value": 0.93, "split": "test"}}` |
 | `stdout.log`, `stderr.log`, `cmd.sh` | logs and the command line |
 | `artifacts/…` and anything else | stored under `artifacts/` |
 
 A small helper for the end of a training script. Call it in your code's git repository with the run's
-folder; it fills in every field a **complete** run needs (times may be ISO strings or Unix seconds;
-`data/MANIFEST.sha256` is the project's data manifest, see 14.3):
+folder; it fills in every field a **complete** run needs. Give `started` in Unix seconds: call `time.time()` when the run
+begins (`time.perf_counter()` is no date). `plan` and `dataset` are the names from the experiment plan (8.4); leave them
+out if you have none. `data/MANIFEST.sha256` is the project's data manifest, see 14.3:
 
 ```python
 import hashlib, json, pathlib, platform, shutil, subprocess, sys, time
 
 def write_run_json(folder: str, *, seed: int, started: float, config: str, env_lock: str = "uv.lock",
-                   data_manifest: str = "data/MANIFEST.sha256", exit_code: int = 0) -> None:
+                   data_manifest: str = "data/MANIFEST.sha256", exit_code: int = 0,
+                   plan: str = "", dataset: str = "") -> None:
     git = lambda *a: subprocess.run(["git", *a], capture_output=True, check=True).stdout
     sha = lambda data: hashlib.sha256(data).hexdigest()
     file_sha = lambda path: sha(pathlib.Path(path).read_bytes())
@@ -2039,10 +2169,18 @@ def write_run_json(folder: str, *, seed: int, started: float, config: str, env_l
         "seed": seed, "argv": sys.argv, "started_at": started, "ended_at": time.time(),
         "exit_code": exit_code,
         "hardware": {"hostname": platform.node(), "os": platform.platform()},
+        "labels": {k: v for k, v in {"plan": plan, "dataset": dataset}.items() if v},
     }
     (out / "run.json").write_text(json.dumps(record, indent=2))
 ```
 
+- If you write `run.json` yourself, give `started_at` in Unix seconds or as a time with its zone, such as
+  `2027-01-02T09:00:00+08:00`. Orange reads a time without a zone as UTC. It says so when it imports the run, and also
+  when the time has no minutes, lies before the year 2000 or is later than the import (often a local time with a `Z`).
+- With several folders, one that cannot be imported does not stop the others. It is listed at the end, and the command
+  then ends with an error code. With `--title` they all go into that one new experiment.
+- For a point with a locked experiment plan, runs go into the experiment of the plan unless you name another one. Orange
+  then says what each run is in the plan and what is still to run.
 - Put your run folders in `.gitignore`, otherwise they count as uncommitted changes. Commit new code files
   (or at least `git add` them) before the run: `git diff HEAD` does not see files git does not know.
 - The folder is copied into `experiments/E0001-<title>/runs/R0001/`; your original is not changed.
@@ -2082,11 +2220,12 @@ def write_run_json(folder: str, *, seed: int, started: float, config: str, env_l
   and per seed; optional log y; a run without that curve is listed as "no curve logged"). Mark a run
   **for paper**, **remove** its mark, or **void** it (a reason is required; voiding is final — no paper
   can ever cite the run, and figures or tables showing it become invalid). **Import results…** imports a
-  folder on the computer where Orange runs (a new or existing experiment, a research point, where it ran,
-  labels, "mark for paper"); if the files were already imported it offers to open the existing run or
-  import a second copy anyway. After a successful import the new run opens; if the import had warnings
-  (a skipped link, a renamed file, partial provenance …) they are listed first, with a button to open the
-  new run. The page also lists the **experiments** and the **evidence ledger**
+  folder on the computer where Orange runs (a research point, a new or existing experiment, where it ran,
+  labels, "mark for paper"; a new experiment without a title is named after the folder); if the files were already imported it offers to open the existing run or
+  import a second copy anyway. After a successful import the new run opens. If there
+  were warnings (a skipped link, a renamed file, partial provenance …) or the point has a locked experiment plan, the
+  dialog stays open instead: it names the run and its experiment, lists the warnings, says what the run is in the plan
+  and what is still to run, and **Import another** takes the next folder. The page also lists the **experiments** and the **evidence ledger**
   (every imported value, oldest first, with its source file:line and whether it is citable). Each run
   links to its **run page**: facts (started / ended / duration, exit code, cost, where it ran, seeds,
   labels, notes, command), **provenance** (each field with its value — commit and hashes shortened, the
@@ -2097,7 +2236,8 @@ def write_run_json(folder: str, *, seed: int, started: float, config: str, env_l
   project's current `data/MANIFEST.sha256` (14.3) — "same data", "data changed since the run", "not recorded
   by the run". An import whose `run.json` records another manifest says so.
 
-Imported results can be recorded as a point's experiment evidence; see 8.3.
+Imported results can be compared with the experiment plan of their point (8.4) and recorded as its experiment evidence
+(8.3).
 
 ### 14.3 Datasets: where the data come from
 
@@ -2192,10 +2332,11 @@ orange table show main
 orange repro export --paper W0001                  # everything behind one paper
 orange repro export --run R0001 --run R0002 --zip  # chosen runs, as a .zip
 orange repro export --paper W0001 --out ~/Desktop/repro-W0001 --no-code
+orange repro export --paper W0001 --no-plan        # without the experiment plan
 ```
 
 A reproduction package is what someone needs to rerun your experiments: per run its `run.json`, command line,
-metrics, logs and ledger values; per experiment its configurations, environment lock and — when the
+metrics, logs and ledger values; per experiment its plan (`contract.yaml`, 8.4), configurations, environment lock and — when the
 experiment's `code/` is a git repository that has the run's commit — a snapshot of that commit's files as
 stored in git (Orange reads them from git itself and runs none of the repository's filters, so a Git LFS file
 stays a pointer; `--no-code` leaves the snapshot out); the dataset registry with `MANIFEST.sha256` and `DATASHEET.md`; for a paper also its
@@ -2210,6 +2351,10 @@ and `CHECKSUMS.sha256` (`sha256sum -c CHECKSUMS.sha256`) describe and check the 
   with the run any name counts; elsewhere in the project it must look like a lock (`uv.lock`, `*.lock`,
   `requirements*.txt` …). The README names the file for each run and says when it differs or was not found. Hidden files and
   folders (such as `.env` or `.aws/`), the folders that are never shared and files over 5 MiB are never included.
+- The experiment plan goes in as the version in force. An earlier version goes in too when a run recorded its checksum as
+  `contract_sha256`; the README then names it for that run. The function in 14.2 records no checksum, and the README says
+  that there is none to check. The plan holds your hypothesis, your notes and the budget, which others will read then.
+  `--no-plan` leaves it out; on the web, untick **Include the experiment plan (hypothesis, notes, budget)**.
 - **The data files themselves are not included**, nor large artifacts (checkpoints; they are listed with size and
   SHA-256) or the PDFs of your library: share data where their licence allows and point to them in the README.
 - The package goes to `results/repro/` (not in git) unless you give `--out`; Orange never overwrites an existing

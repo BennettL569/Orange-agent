@@ -5722,6 +5722,12 @@ export interface components {
              * @default true
              */
             include_code?: boolean;
+            /**
+             * Include Plan
+             * @description Include the experiment plans (contract.yaml: hypothesis, notes, budget)
+             * @default true
+             */
+            include_plan?: boolean;
         };
         /** RescoreRequest */
         RescoreRequest: {

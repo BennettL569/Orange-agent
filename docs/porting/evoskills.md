@@ -27,10 +27,10 @@ rules" section that overrides upstream text (verified citations only, no invente
 of guessing, no acceptance probabilities), and an Orange-authored `references/zh-CN.md`.
 
 **M1a availability.** `idea-tournament`, `adversarial-self-review` and `rebuttal-planning` are offered
-to the model now. `experiment-stages` and `paper-drafting` need M1b pieces (`contract.yaml`, the RunSpec
-runner, `results/ledger.jsonl`, `orange-values.tex` / `\ov{}`, `orange lint-numbers`, none of which
-exists in `packages/*/src` yet), so they carry `disable-model-invocation: true`: the chat agent's
-catalog leaves them out and a person can still open them. Every skill that names one of these pieces
+to the model now. `experiment-stages` and `paper-drafting` carry `disable-model-invocation: true`: the chat agent's
+catalog leaves them out and a person can still open them. Of the pieces they need, `contract.yaml` (the experiment
+plan, `orange_core.plans`), `results/ledger.jsonl`, `orange-values.tex` / `\ov{}` and `orange lint-numbers` exist by now.
+The RunSpec runner does not: Orange runs no experiments, by the user's decision, so `experiment-stages` stays closed. Every skill that names one of these pieces
 also has a "missing infrastructure" rule: tell the user which piece is missing, build no stand-in,
 report no result numbers.
 
@@ -77,7 +77,9 @@ the skills use are shipped inside them (`adversarial-self-review/references/pape
 - The seed-skill test change and the `jsonschema` dev dependency above.
 - When Orange gains a pairwise ranking (M2), revisit `idea-tournament` so the guidance and the code
   agree.
-- When `contract.yaml`, the ledger and `orange lint-numbers` exist (M1b), check that the names used in
-  `experiment-stages`, `paper-drafting`, `adversarial-self-review` and `rebuttal-planning` match the
-  implementation, then remove `disable-model-invocation: true` from the two held-back skills (and
-  update `HELD_BACK_UNTIL_M1B` in the porting test).
+- `contract.yaml`, the ledger and `orange lint-numbers` exist now. Check that the names used in `paper-drafting`,
+  `adversarial-self-review` and `rebuttal-planning` match the implementation, then decide about
+  `disable-model-invocation: true` of `paper-drafting` (and `HELD_BACK_UNTIL_M1B` in the porting test).
+- `experiment-stages` describes `contract.yaml` with gates and attempt budgets, which the experiment plan does not have,
+  and needs a runner. It stays closed as long as Orange runs no experiments. Its text was not changed: each skill's
+  checksum is part of the builtin manifest.
