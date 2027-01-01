@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "Orange command-line interface (Typer + Rich); talks to orange-server over HTTP."
 requires-python = ">=3.11"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 dependencies = [
     "orange-core",
     "orange-server",
@@ -19,7 +21,7 @@ testing = ["respx>=0.22"]
 orange = "orange_cli.main:app"
 
 [build-system]
-requires = ["hatchling>=1.25"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]

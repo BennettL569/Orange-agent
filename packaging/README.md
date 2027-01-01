@@ -47,6 +47,7 @@ The steps are:
    * `orange_core/papers/word_filter.lua` is present for the one-way Word export;
    * `orange_server/static/index.html` and `static/assets/*.js` are present and the mock backend is not;
    * the console script is `orange = orange_cli.main:app`;
+   * every wheel carries the repository's `LICENSE` (each package folder holds a copy of it);
    * no wheel contains `__pycache__`, `*.pyc`, tests or `.DS_Store`.
 7. `SHA256SUMS` is written (wheels, `requirements.txt`, `install.sh`).
 8. With `--smoke`, `packaging/smoke_test.sh dist` runs (see §5).

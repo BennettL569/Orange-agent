@@ -1301,6 +1301,9 @@ All notable changes to Orange are listed here. The format follows
 
 ### Changed
 
+- **Orange is open source under Apache-2.0, and its repository is public.** The five wheels carry the license, and
+  `packaging/verify_wheels.py` checks it. Installing from git needs no GitHub login (`--source git+https://…`); the
+  installer and the user guides no longer speak of a private repository. No release has been published yet.
 - **Reasoning checks no longer need every reviewer to say yes.** Reviewers of different model families list defects as
   fatal or fixable, and Orange decides from the list. A flaw is fatal only if it cannot be repaired without changing
   the claim, and it needs a proof: a counterexample, a derivation, or a sentence found word for word in a listed work.
