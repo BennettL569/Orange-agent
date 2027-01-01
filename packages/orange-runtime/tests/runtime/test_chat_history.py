@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from orange_core.cache_location import has_chats
 from orange_core.runtime_api import ModelRef, ToolContext, ToolSpec
 from orange_core.secrets import register_secret_value
 from orange_runtime.agui import dispatch_agui
@@ -145,6 +146,18 @@ async def test_two_turns_listed_newest_first_with_derived_titles(store: SqliteCo
     assert by_id["a"].title == "first question"
     assert by_id["b"].title == "second question"
     assert by_id["a"].requests > 0 and not by_id["a"].pending
+
+
+async def test_the_core_finds_the_chats_of_this_store(store: SqliteConversationStore, tmp_path: Path) -> None:
+    """``orange cache`` and ``orange doctor`` name cache folders with chats; the core reads the table for that."""
+    assert not has_chats(tmp_path)
+    await list_conversations(store)
+    assert not has_chats(tmp_path)  # an empty database
+    client = client_for(make_agent(note_script), store)
+    assert client.post("/chat", json=body(user("a question"), thread="a")).status_code == 200
+    assert has_chats(tmp_path)
+    await delete_conversation(store, "a")
+    assert not has_chats(tmp_path)
 
 
 async def test_view_has_user_assistant_tool_messages_with_args_and_results(

@@ -66,18 +66,19 @@ _ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.\-/]*$")
 
 
 #: Anything a model could read as the start or end of a data block: ``<name>``, ``</name>``, also with
-#: spaces (``</ materials >``, ``< /materials>``) and hyphens (``</current-text>``).
-_TAG_RE = re.compile(r"<\s*(/?)\s*([A-Za-z_][\w-]*)\s*>")
+#: spaces (``</ materials >``, ``< /materials>``), hyphens (``</current-text>``) and full-width brackets,
+#: and a closing tag whatever follows its name (``</materials x>``, ``<//materials>``, ``</materials``).
+_TAG_RE = re.compile(r"[<＜]\s*(?:(/)\s*)?([A-Za-z_][\w-]*)\s*[>＞]|[<＜](?=\s*/[\s/]*[A-Za-z_])")
 
 
 def fence(text: str | None, *, limit: int | None = None, empty: str = "none") -> str:
-    """Untrusted text for a prompt's data block: tag-like ``<name>`` / ``</name>`` sequences (also
-    with spaces or hyphens) are defused (``‹name›``) so the text can never close or open a block, and
-    it is cut at ``limit``."""
+    """Untrusted text for a prompt's data block: tag-like ``<name>`` / ``</name>`` sequences (see
+    ``_TAG_RE``) are defused (``‹name›``) so the text can never close or open a block, and it is cut at
+    ``limit``."""
     value = (text or "").strip()
     if not value:
         return empty
-    value = _TAG_RE.sub(lambda m: f"‹{m.group(1)}{m.group(2)}›", value)
+    value = _TAG_RE.sub(lambda m: f"‹{m[1] or ''}{m[2]}›" if m[2] else "‹", value)
     if limit is not None and len(value) > limit:
         value = value[:limit] + " …"
     return value

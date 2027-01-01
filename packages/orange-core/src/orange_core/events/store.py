@@ -41,8 +41,9 @@ Guarantees
 
 The store keeps a small in-memory index (last seq, idem keys, first seq per file, recent raw lines)
 and catches up with lines appended by other processes on every read/append. If a file shrinks
-underneath it (external rewrite), the index is rebuilt from scratch and :attr:`EventStore.generation`
-is incremented so projections know to replay.
+underneath it (external rewrite), or the last line it read is no longer where it was (another copy of the
+workspace was put in the place of this one, or an older one restored), the index is rebuilt from scratch and
+:attr:`EventStore.generation` is incremented so projections know to replay.
 """
 
 from __future__ import annotations
@@ -260,12 +261,15 @@ class EventStore:
         self._mutex = threading.RLock()  # guards the in-memory index; never held while waiting for _lock
         self._recent: deque[tuple[int, bytes]] = deque(maxlen=max(recent_size, 1))
         self.generation = 0
-        """Incremented whenever the in-memory index had to be rebuilt because the log shrank."""
+        """Incremented whenever the in-memory index had to be rebuilt because the log shrank or was replaced."""
         self._reset_index()
 
     def _reset_index(self) -> None:
         self._tail_name: str | None = None
         self._tail_offset = 0
+        # the last event line that was read: (file name, offset, line). Event ids are unique, so the same
+        # line at the same place means the same history
+        self._last_line: tuple[str, int, bytes] | None = None
         self._last_seq = 0
         self._max_event_version = ENVELOPE_VERSION
         # every event written with an idem key, per key in seq order: (seq, type, line)
@@ -417,6 +421,22 @@ class EventStore:
                 return line
         return None
 
+    def replaced(self) -> bool:
+        """Whether the log no longer holds what was read from it: another copy of the workspace (or an older
+        one) is in its place, or its last file is gone. Never raises; ``False`` when nobody can tell."""
+        with self._mutex:
+            if self._last_line is None:
+                return False
+            name, offset, line = self._last_line
+            try:
+                with open(self.root / name, "rb") as fh:
+                    fh.seek(offset)
+                    return fh.read(len(line)) != line
+            except FileNotFoundError:
+                return True
+            except OSError:
+                return False
+
     def refresh(self) -> list[Event]:
         """Read lines appended since the last call (by any process); returns the newly seen events."""
         if self.read_only:
@@ -427,6 +447,10 @@ class EventStore:
     def _refresh_index(self) -> list[Event]:
         with self._mutex:
             new: list[Event] = []
+            if self.replaced():
+                log.warning("event log %s was replaced by another one; re-reading the log", self.root)
+                self._reset_index()
+                self.generation += 1
             names = self._month_names()
             if self._tail_name is not None and self._tail_name not in names:
                 log.warning("event log %s disappeared; re-reading the log", self.root / self._tail_name)
@@ -466,6 +490,9 @@ class EventStore:
                 for event, line in items:
                     self._index(event.seq, event.type, event.idem, line, name, event.v)
                     new.append(event)
+                if items:
+                    last = items[-1][1]
+                    self._last_line = (name, start + chunk.rfind(last, 0, consumed), last)
                 self._tail_name = name
                 self._tail_offset = start + consumed
             return new
@@ -684,6 +711,8 @@ class EventStore:
                 )
                 for event, line in items:
                     self._index(event.seq, event.type, event.idem, line, name, event.v)
+                last = items[-1][1]
+                self._last_line = (name, self._tail_offset + fragment.rfind(last), last)
                 self._tail_offset = size + 1
                 return
         if fragment.strip():
@@ -725,6 +754,8 @@ class EventStore:
             _fsync_dir(self.root)
         self._tail_name = name
         self._tail_offset = start + len(payload)
+        last = items[-1][3]
+        self._last_line = (name, self._tail_offset - len(last) - 1, last)
         for seq, event_type, idem, line in items:
             # lines written by this process are always at the current envelope version
             self._index(seq, event_type, idem, line, name, ENVELOPE_VERSION)

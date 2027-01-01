@@ -13,8 +13,10 @@ from orange_core.events.payloads import register_payload
 
 __all__ = [
     "ConfigChangedData",
+    "WorkspaceIdChangedData",
     "WorkspaceImportedData",
     "WorkspaceInitializedData",
+    "WorkspaceJudgementClaimedData",
     "WorkspaceMigratedData",
     "WorkspaceRolledBackData",
 ]
@@ -79,6 +81,21 @@ class WorkspaceImportedData(BaseModel):
     """Older format version the archive was migrated from."""
 
 
+class WorkspaceIdChangedData(BaseModel):
+    """``data`` of ``workspace.id_changed`` (written by ``orange workspace new-id`` in a copied folder)."""
+
+    model_config = _CONFIG
+
+    workspace_id: str
+    """The new id of the copy."""
+    from_workspace_id: str
+    """The id it was copied with (the original keeps it)."""
+    jobs_marked: list[str]
+    """Ids of active jobs marked ``failed`` with ``jobs.needs_restart``."""
+    orange_version: str
+    """Orange version that gave the new id."""
+
+
 class WorkspaceMigratedData(BaseModel):
     """``data`` of ``workspace.migrated`` (written by ``orange migrate``)."""
 
@@ -111,9 +128,20 @@ class WorkspaceRolledBackData(BaseModel):
     """Inclusive ``[start_seq, end_seq]`` ranges of events that stay in effect."""
 
 
+class WorkspaceJudgementClaimedData(BaseModel):
+    """``data`` of ``workspace.judgement_claimed`` (the user says whose the opinions from before the import are)."""
+
+    model_config = _CONFIG
+
+    mine: bool
+    """``true``: the user wrote them; ``false``: somebody else did, and they are not used."""
+
+
 def register_payloads() -> None:
     register_payload("workspace.initialized", WorkspaceInitializedData)
     register_payload("config.changed", ConfigChangedData)
     register_payload("workspace.imported", WorkspaceImportedData)
+    register_payload("workspace.id_changed", WorkspaceIdChangedData)
     register_payload("workspace.migrated", WorkspaceMigratedData)
     register_payload("workspace.rolled_back", WorkspaceRolledBackData)
+    register_payload("workspace.judgement_claimed", WorkspaceJudgementClaimedData)

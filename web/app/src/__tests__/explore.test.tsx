@@ -56,7 +56,7 @@ describe('explore panel', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     const [req] = requestsTo(backend, 'POST', /\/jobs$/);
     expect(req?.body).toEqual({ kind: 'explore', params: { hours: 4, budget: 50, max_rounds: 10, depth: 'quick', prevent_sleep: false } });
-    expect(await screen.findByTestId('job-J0006')).toBeTruthy();
+    expect(await screen.findByTestId('job-J0007')).toBeTruthy();
   });
 
   it('renders the markdown report safely (no raw HTML)', async () => {

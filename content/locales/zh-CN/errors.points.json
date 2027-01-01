@@ -11,6 +11,8 @@
   "errors.point.score_review_refused": "这个分数不能复核。",
   "errors.point.revise_refused": "这个研究点无法修订。",
   "errors.point.purge_not_confirmed": "彻底删除研究点后无法恢复，请明确确认。",
+  "errors.point.rating_changed": "你阅读期间这个研究点被修改了。请看新的内容；你写的话还在。",
+  "errors.point.rating_refused": "草稿还不能评价。",
   "errors.point.evidence_refused": "当前状态下不能记录证据。请先等验证结束、确认草稿或恢复研究点。",
   "errors.point.evidence_runs_refused": "有些运行不能作为这个研究点的证据。",
   "errors.point.evidence_split_ambiguous": "这个指标在多个数据划分上都有值，请选择一个。",

@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import httpx
+from orange_core.workspace import folder_workspace_id
 from typer.testing import CliRunner
 
 from orange_cli.sdk import API_VERSION
@@ -100,11 +101,33 @@ def sse_frames(events: Sequence[dict[str, Any]], *, pings: bool = True) -> bytes
     return "".join(out).encode("utf-8")
 
 
+def judgement(*lines: tuple[str, list[str]], **fields: Any) -> dict[str, Any]:
+    """A ``GET …/judgement`` answer that passes ``lines`` (text, point ids) on; without ratings."""
+    passed_on = {
+        "lines": [{"text": text, "ids": ids, "source": "archive"} for text, ids in lines],
+        "count": sum(len(ids) for _, ids in lines),
+        "left_out": 0,
+    }
+    excluded = {"not_blind": 0, "older_rubric": 0, "other_target": 0}
+    table = {"target": None, "n": 0, "rows": [], "excluded": excluded}
+    view = {"enabled": True, "passed_on": passed_on, "withheld": [], "imported": None, "ratings": [], "table": table}
+    return {**view, **fields}
+
+
+def next_rating(**fields: Any) -> dict[str, Any]:
+    """A ``GET …/ratings/next`` answer; without ``fields``: nothing waits."""
+    nothing = {"job_id": None, "done": 0, "size": 0, "pid": None, "digest": None, "ticket": None, "card": None}
+    return {**nothing, **fields}
+
+
 class FakeServer:
     """A respx-mocked Orange server at :data:`BASE_URL` plus a matching ``server.json``.
 
-    ``GET /api/version`` answers ``api_version`` 1 by default. Register more routes with
-    :meth:`json` / :meth:`route`; unmatched requests fail the test (respx raises).
+    ``GET /api/version`` answers ``api_version`` 1 and ``POST /api/workspaces`` (the CLI opens the project's
+    folder before it uses the id) answers with the id in the folder's ``orange.toml`` by default;
+    ``GET …/judgement`` with nothing to pass on, ``GET …/ratings/next`` with nothing to rate. Register more routes with
+    :meth:`json` / :meth:`route` (the same method and path replaces a default); unmatched requests fail the
+    test (respx raises).
     """
 
     def __init__(self, home: Path, *, ws: str = WORKSPACE_ID, version: dict[str, Any] | None = None) -> None:
@@ -126,7 +149,14 @@ class FakeServer:
         self.version_route = self.router.get("/version").mock(
             return_value=httpx.Response(200, json=self._version)
         )
+        self.open_route = self.route("POST", "/workspaces").mock(side_effect=self._open)
+        self.json("GET", self.wpath("/judgement"), judgement())
+        self.json("GET", self.wpath("/ratings/next"), next_rating())
         return self
+
+    def _open(self, request: httpx.Request) -> httpx.Response:
+        path = json.loads(request.content)["path"]
+        return httpx.Response(200, json={"id": folder_workspace_id(path) or self.ws, "path": path})
 
     def __exit__(self, *exc: Any) -> None:
         self.router.__exit__(*exc)

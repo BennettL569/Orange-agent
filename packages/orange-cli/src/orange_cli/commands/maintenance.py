@@ -15,7 +15,7 @@ from typing import Annotated, Any
 import typer
 from orange_core.errors import OrangeError
 
-from orange_cli.commands.common import confirm, human_bytes
+from orange_cli.commands.common import confirm, human_bytes, other_chats_lines
 from orange_cli.state import (
     AppState,
     CliError,
@@ -335,6 +335,8 @@ def cache_show(ctx: typer.Context) -> None:
         _storage_lines(state, warnings)
         if kind == "workspace" and warnings:
             state.text(msg("cli.cache.hint_move"), style="dim")
+        for line in other_chats_lines(payload.get("other_chats", []), str(path)):
+            state.text(line)
 
     state.result(payload, show)
 
@@ -355,6 +357,9 @@ def cache_move(ctx: typer.Context, back: Annotated[bool, typer.Option("--back")]
             ),
             style="green",
         )
+        others = result.get("cache", {}).get("other_chats", [])
+        for line in other_chats_lines(others, str(result.get("to", ""))):
+            state.text(line)
 
     state.result(result, show)
 

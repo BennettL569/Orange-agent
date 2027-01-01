@@ -174,9 +174,35 @@ describe('batch actions on the list', () => {
     await user.click(within(screen.getByTestId('pack-selection')).getByTestId('batch-archive'));
     const dialog = await screen.findByRole('dialog', { name: 'Archive 1 point?' });
     expect(requestsTo(backend, 'POST', /\/archive$/)).toHaveLength(0);
-    await user.click(within(dialog).getByTestId('batch-archive-confirm'));
+    await user.click(within(dialog).getByRole('button', { name: 'Archive 1' }));
     await waitFor(() => expect(requestsTo(backend, 'POST', /\/points\/P0002\/archive$/)).toHaveLength(1));
     await waitFor(() => expect(backend.state.points.find((p) => p.id === 'P0002')!.status).toBe('archived'));
+    expect(await screen.findByText('1 point archived.')).toBeTruthy();
+  });
+
+  it('gives every ticked point the reason and the block', async () => {
+    const { user, backend } = renderApp(wsPath('/points?view=list'));
+    await screen.findByTestId('row-P0002');
+    // P0005 failed the check: one ordinary point among them is enough for the choice
+    for (const id of ['P0002', 'P0005']) await user.click(screen.getByRole('checkbox', { name: new RegExp(id) }));
+    await user.click(screen.getByTestId('batch-archive'));
+    const dialog = await screen.findByRole('dialog', { name: 'Archive 2 points?' });
+    await user.type(within(dialog).getByLabelText('Why? (one sentence, optional)'), 'not my direction');
+    await user.click(within(dialog).getByRole('button', { name: 'Archive, never suggest again' }));
+    await waitFor(() => expect(requestsTo(backend, 'POST', /\/archive$/)).toHaveLength(2));
+    for (const request of requestsTo(backend, 'POST', /\/archive$/)) expect(request.body).toMatchObject({ reason: 'not my direction', negative_memory: true });
+    await waitFor(() => expect(screen.queryByTestId('pack-selection')).toBeNull());
+    expect(await screen.findByText('2 points archived. They are not suggested again; the same idea in completely different words can still come up.')).toBeTruthy();
+  });
+
+  it('offers no block when every ticked point failed the check', async () => {
+    const { user } = renderApp(wsPath('/points?view=list'));
+    await screen.findByTestId('row-P0005');
+    for (const id of ['P0005', 'P0009']) await user.click(screen.getByRole('checkbox', { name: new RegExp(id) }));
+    await user.click(screen.getByTestId('batch-archive'));
+    const dialog = await screen.findByRole('dialog', { name: 'Archive 2 points?' });
+    expect(within(dialog).getByText(/^These research points did not pass Orange's check/)).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: 'Archive, never suggest again' })).toBeNull();
   });
 });
 

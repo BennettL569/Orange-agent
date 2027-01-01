@@ -10,6 +10,7 @@
   "errors.workspace.not_found": "No Orange workspace was found there.",
   "errors.config.invalid": "The configuration file contains invalid settings.",
   "errors.config.parse_error": "The configuration file is not valid TOML.",
+  "errors.config.unreadable": "Orange cannot read {path} ({error}). Check the permissions.",
   "errors.config.not_found": "The configuration file does not exist.",
   "errors.config.conflict": "orange.toml was changed outside Orange since it was loaded. Reload the settings and try again.",
   "errors.events.corrupted": "The workspace event log is damaged. Run “orange doctor” for help.",

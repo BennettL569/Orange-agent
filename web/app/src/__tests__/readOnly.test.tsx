@@ -1,6 +1,9 @@
 import { screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { createMockBackend } from '../mocks/backend';
+// The page is a chunk of its own (routes.tsx): loaded here, with the other modules, and not within the
+// one second a `findBy…` waits, which a busy machine needs for it alone.
+import '../pages/ChatPage';
 import { renderApp, wsPath } from '../test/renderApp';
 
 const HINT = 'Read-only: this workspace was written by a newer version of Orange. Upgrade Orange to make changes.';
@@ -46,6 +49,17 @@ describe('read-only workspace: write controls disabled, reads kept', () => {
     const archive = screen.getByRole('button', { name: /Archive P0001/ }) as HTMLButtonElement;
     expect(archive.disabled).toBe(true);
     expect(archive.getAttribute('title')).toBe(HINT);
+  });
+
+  it('disables the reason and the block of an archived point', async () => {
+    const backend = createMockBackend({ readOnly: 'schema' });
+    renderApp(wsPath('/points/P0008'), { backend });
+    const note = await screen.findByTestId('archived-note');
+    await screen.findByTestId('read-only-banner');
+    for (const button of within(note).getAllByRole('button') as HTMLButtonElement[]) {
+      expect(button.disabled).toBe(true);
+      expect(button.getAttribute('title')).toBe(HINT);
+    }
   });
 
   it('keeps filters, sorting and the view toggle enabled', async () => {

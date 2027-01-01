@@ -233,6 +233,108 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{ws}/ratings/next": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Next Rating */
+        get: operations["get_next_rating_api_workspaces__ws__ratings_next_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/ratings:skip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Skip Ratings */
+        post: operations["skip_ratings_api_workspaces__ws__ratings_skip_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/points/{pid}/rating": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rate Point */
+        post: operations["rate_point_api_workspaces__ws__points__pid__rating_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/judgement": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Judgement */
+        get: operations["get_judgement_api_workspaces__ws__judgement_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/judgement:withhold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Withhold Notes */
+        post: operations["withhold_notes_api_workspaces__ws__judgement_withhold_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/judgement:claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Claim Opinions */
+        post: operations["claim_opinions_api_workspaces__ws__judgement_claim_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{ws}/points": {
         parameters: {
             query?: never;
@@ -3267,6 +3369,19 @@ export interface components {
              */
             items?: string[] | null;
         };
+        /**
+         * Actor
+         * @description Who caused an event: ``user`` (via ``cli``/``web``), an ``agent`` role, or ``system``.
+         */
+        Actor: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "user" | "agent" | "system";
+            /** Id */
+            id: string;
+        };
         /** AddPackRequest */
         AddPackRequest: {
             /**
@@ -3539,6 +3654,49 @@ export interface components {
                 [key: string]: string | string[];
             } | null;
         };
+        /**
+         * BlindCard
+         * @description What a colleague would see of a research point. Filled field by field, so that a new field of
+         *     :class:`~orange_core.points.model.ResearchPoint` stays out until somebody decides about it.
+         */
+        BlindCard: {
+            /** Title */
+            title: string;
+            /** Problem */
+            problem: string;
+            /** Hypothesis */
+            hypothesis: string;
+            /** Motivation */
+            motivation: string;
+            /** Claimed Delta */
+            claimed_delta: string;
+            /** Method */
+            method: string;
+            /** Mve Plan */
+            mve_plan: string;
+            /** Datasets */
+            datasets: string[];
+            /** Compute */
+            compute: string;
+            /** Closest Work */
+            closest_work: components["schemas"]["BlindWork"][];
+        };
+        /**
+         * BlindWork
+         * @description An existing work as the blind card names it, without what the novelty critic wrote about it.
+         */
+        BlindWork: {
+            /** Key */
+            key: string;
+            /** Title */
+            title: string;
+            /** Year */
+            year: number | null;
+            /** Venue */
+            venue: string | null;
+            /** Url */
+            url: string | null;
+        };
         /** BuildRequest */
         BuildRequest: {
             /**
@@ -3668,6 +3826,14 @@ export interface components {
              */
             refresh?: boolean;
         };
+        /** ClaimRequest */
+        ClaimRequest: {
+            /**
+             * Mine
+             * @description Whether the opinions from before the import are the user's
+             */
+            mine: boolean;
+        };
         /** CodeResponse */
         CodeResponse: {
             /** Code */
@@ -3677,6 +3843,12 @@ export interface components {
             /** Url */
             url: string;
         };
+        /**
+         * Conclusion
+         * @description One-line card conclusion (plan §5.3.1).
+         * @enum {string}
+         */
+        Conclusion: "recommend" | "doable_with_gaps" | "not_recommended" | "not_assessed";
         /** ConfirmPointRequest */
         ConfirmPointRequest: {
             /**
@@ -4090,6 +4262,18 @@ export interface components {
              */
             allow_duplicate?: boolean;
         };
+        /**
+         * ImportedOpinions
+         * @description Opinions typed in an imported project before the import: not used until the user says whose they are.
+         */
+        ImportedOpinions: {
+            /** Ratings */
+            ratings: number;
+            /** Reasons */
+            reasons: number;
+            /** Mine */
+            mine?: boolean | null;
+        };
         /** InstallRequest */
         InstallRequest: {
             /**
@@ -4097,6 +4281,38 @@ export interface components {
              * @default false
              */
             accept_license?: boolean;
+        };
+        /**
+         * JudgementTable
+         * @description Blind answers next to Orange's conclusions. Counts only: no measure of agreement.
+         */
+        JudgementTable: {
+            /** Target */
+            target: string | null;
+            /**
+             * N
+             * @default 0
+             */
+            n?: number;
+            /** Rows */
+            rows?: components["schemas"]["TableRow"][];
+            excluded?: components["schemas"]["NotCounted"];
+        };
+        /**
+         * JudgementView
+         * @description ``GET …/judgement``: what the explorers of the next exploration are told and what is held back, the
+         *     user's ratings (newest first) and how they compare with Orange's conclusions.
+         */
+        JudgementView: {
+            /** Enabled */
+            enabled: boolean;
+            passed_on: components["schemas"]["Notes"];
+            /** Withheld */
+            withheld: components["schemas"]["NoteLine"][];
+            imported?: components["schemas"]["ImportedOpinions"] | null;
+            /** Ratings */
+            ratings: components["schemas"]["MyRating"][];
+            table: components["schemas"]["JudgementTable"];
         };
         /** KeepSkillRequest */
         KeepSkillRequest: {
@@ -4177,6 +4393,113 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * MyRating
+         * @description The user's present rating of one research point.
+         */
+        MyRating: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+            /** Changed */
+            changed: boolean;
+            rating: components["schemas"]["PointRating"];
+        };
+        /**
+         * NextToRate
+         * @description ``GET …/ratings/next``. ``job_id``: the exploration the set belongs to (``None``: none that brought
+         *     new research points has finished yet); ``done`` of ``size`` research points are rated or skipped. ``pid`` … ``card``
+         *     are ``None`` when nothing waits.
+         */
+        NextToRate: {
+            /** Job Id */
+            job_id?: string | null;
+            /**
+             * Done
+             * @default 0
+             */
+            done?: number;
+            /**
+             * Size
+             * @default 0
+             */
+            size?: number;
+            /** Pid */
+            pid?: string | null;
+            /** Digest */
+            digest?: string | null;
+            /** Ticket */
+            ticket?: string | null;
+            card?: components["schemas"]["BlindCard"] | null;
+        };
+        /**
+         * NotCounted
+         * @description Rated research points that are not in the table, by the first reason that applies.
+         */
+        NotCounted: {
+            /**
+             * Not Blind
+             * @default 0
+             */
+            not_blind?: number;
+            /**
+             * Older Rubric
+             * @default 0
+             */
+            older_rubric?: number;
+            /**
+             * Other Target
+             * @default 0
+             */
+            other_target?: number;
+        };
+        /**
+         * NoteLine
+         * @description One line of the text and the research points it speaks of (several with the same reason share one).
+         */
+        NoteLine: {
+            /** Text */
+            text: string;
+            /** Ids */
+            ids: string[];
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "rating" | "archive";
+        };
+        /**
+         * Notes
+         * @description The text passed on (``lines``), for how many research points, and how many lines the limits left out.
+         */
+        Notes: {
+            /** Lines */
+            lines?: components["schemas"]["NoteLine"][];
+            /**
+             * Count
+             * @default 0
+             */
+            count?: number;
+            /**
+             * Left Out
+             * @default 0
+             */
+            left_out?: number;
+        };
+        /**
+         * OpenDefect
+         * @description A finding of the reasoning check that is still open.
+         */
+        OpenDefect: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "fatal" | "undecided" | "todo";
+            /** Statement */
+            statement: string;
+        };
         /** OpenWorkspaceRequest */
         OpenWorkspaceRequest: {
             /**
@@ -4194,6 +4517,30 @@ export interface components {
             name?: string | null;
             /** Locale */
             locale?: ("en" | "zh-CN") | null;
+        };
+        /**
+         * OrangeView
+         * @description Orange's view at the time of a rating, with the worst present finding of its check.
+         */
+        OrangeView: {
+            status: components["schemas"]["PointStatus"];
+            /** Checked */
+            checked: boolean;
+            conclusion: components["schemas"]["Conclusion"];
+            /** Reason Key */
+            reason_key: string;
+            /** Args */
+            args?: {
+                [key: string]: string | number;
+            };
+            /** Composite */
+            composite?: number | null;
+            /** Target */
+            target?: string | null;
+            /** Rubric Version */
+            rubric_version?: string | null;
+            defect?: components["schemas"]["OpenDefect"] | null;
+            closest_work?: components["schemas"]["BlindWork"] | null;
         };
         /** OutlineRequest */
         OutlineRequest: {
@@ -4316,6 +4663,7 @@ export interface components {
             primary_venue?: string | null;
             /**
              * Negative Memory
+             * @description archive: never suggest this research point again
              * @default false
              */
             negative_memory?: boolean;
@@ -4375,6 +4723,35 @@ export interface components {
              */
             dry_run?: boolean;
         };
+        /**
+         * PointRating
+         * @description One answer of a user (``point.rated``). A changed answer is a new entry; the older ones stay.
+         */
+        PointRating: {
+            answer: components["schemas"]["RatingAnswer"];
+            /** Reason */
+            reason?: string | null;
+            /** Known Work */
+            known_work?: string | null;
+            /** Not Blind */
+            not_blind?: ("seen" | "picked") | null;
+            idea: components["schemas"]["RatedIdea"];
+            orange: components["schemas"]["RatedView"];
+            actor: components["schemas"]["Actor"];
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+            /** Seq */
+            seq: number;
+        };
+        /**
+         * PointStatus
+         * @description Main status of a research point (stable English values).
+         * @enum {string}
+         */
+        PointStatus: "draft" | "candidate" | "unverified" | "queued" | "verifying" | "verified" | "inconclusive" | "below_bar" | "rejected" | "selected" | "in_progress" | "completed" | "archived";
         /** PutDirectionRequest */
         PutDirectionRequest: {
             /** Text */
@@ -4430,6 +4807,97 @@ export interface components {
              * @description Job / point id for scope job / point
              */
             scope_id?: string | null;
+        };
+        /** RateRequest */
+        RateRequest: {
+            /** @description Is this worth a week of your work? */
+            answer: components["schemas"]["RatingAnswer"];
+            /**
+             * Reason
+             * @description Why (one sentence)
+             */
+            reason?: string | null;
+            /**
+             * Known Work
+             * @description Work that has done it already (never looked up)
+             */
+            known_work?: string | null;
+            /**
+             * Digest
+             * @description Digest of the text that was read
+             */
+            digest: string;
+            /**
+             * Ticket
+             * @description Of the blind card; without it: not blind
+             */
+            ticket?: string | null;
+            /**
+             * Seen Before
+             * @description The user had seen Orange's view of the point before
+             */
+            seen_before: boolean;
+        };
+        /**
+         * RatedIdea
+         * @description The text a rating is about, as it was then.
+         */
+        RatedIdea: {
+            /** Digest */
+            digest: string;
+            /** Title */
+            title: string;
+            /**
+             * Hypothesis
+             * @default
+             */
+            hypothesis?: string;
+        };
+        /** RatedPoint */
+        RatedPoint: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+            /** Revision */
+            revision: number;
+            status: components["schemas"]["PointStatus"];
+            /** Note Withheld */
+            note_withheld: boolean;
+        };
+        /**
+         * RatedView
+         * @description What Orange thought of a research point when the user rated it; a later re-score changes nothing here.
+         */
+        RatedView: {
+            status: components["schemas"]["PointStatus"];
+            /** Checked */
+            checked: boolean;
+            conclusion: components["schemas"]["Conclusion"];
+            /** Reason Key */
+            reason_key: string;
+            /** Args */
+            args?: {
+                [key: string]: string | number;
+            };
+            /** Composite */
+            composite?: number | null;
+            /** Target */
+            target?: string | null;
+            /** Rubric Version */
+            rubric_version?: string | null;
+        };
+        /**
+         * RatingAnswer
+         * @description The user's answer to "Is this worth a week of your work?".
+         * @enum {string}
+         */
+        RatingAnswer: "worth" | "not_worth" | "unsure";
+        /** RatingResult */
+        RatingResult: {
+            rating: components["schemas"]["PointRating"];
+            orange: components["schemas"]["OrangeView"];
+            point: components["schemas"]["RatedPoint"];
         };
         /** ReferencesFromPointsRequest */
         ReferencesFromPointsRequest: {
@@ -4785,6 +5253,24 @@ export interface components {
             api_key: string;
         };
         /**
+         * SkipRatingRequest
+         * @description Either ``pid`` or ``rest: true``.
+         */
+        SkipRatingRequest: {
+            /** Pid */
+            pid?: string | null;
+            /**
+             * Rest
+             * @default false
+             */
+            rest?: boolean;
+            /**
+             * Job Id
+             * @description With rest: the exploration whose set the user was shown
+             */
+            job_id?: string | null;
+        };
+        /**
          * Stage
          * @description Work stage while ``in_progress``.
          * @enum {string}
@@ -4838,6 +5324,30 @@ export interface components {
              * @default false
              */
             overwrite?: boolean;
+        };
+        /**
+         * TableRow
+         * @description How the user answered where Orange came to this conclusion.
+         */
+        TableRow: {
+            /** Checked */
+            checked: boolean;
+            conclusion: components["schemas"]["Conclusion"];
+            /**
+             * Worth
+             * @default 0
+             */
+            worth?: number;
+            /**
+             * Not Worth
+             * @default 0
+             */
+            not_worth?: number;
+            /**
+             * Unsure
+             * @default 0
+             */
+            unsure?: number;
         };
         /** TestProviderRequest */
         TestProviderRequest: {
@@ -4913,6 +5423,19 @@ export interface components {
             min_client_version: string;
             /** Core Version */
             core_version: string;
+        };
+        /** WithholdRequest */
+        WithholdRequest: {
+            /**
+             * Ids
+             * @description Research points
+             */
+            ids: string[];
+            /**
+             * Withheld
+             * @description true: do not pass on; false: pass on again
+             */
+            withheld: boolean;
         };
         /** WordRequest */
         WordRequest: {
@@ -5456,6 +5979,215 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_next_rating_api_workspaces__ws__ratings_next_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NextToRate"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    skip_ratings_api_workspaces__ws__ratings_skip_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkipRatingRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NextToRate"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rate_point_api_workspaces__ws__points__pid__rating_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RatingResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_judgement_api_workspaces__ws__judgement_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JudgementView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    withhold_notes_api_workspaces__ws__judgement_withhold_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WithholdRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JudgementView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    claim_opinions_api_workspaces__ws__judgement_claim_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClaimRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JudgementView"];
                 };
             };
             /** @description Validation Error */

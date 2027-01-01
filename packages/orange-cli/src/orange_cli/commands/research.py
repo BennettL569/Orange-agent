@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
+from orange_core.workspace import WorkspaceNotFound, match_registered_workspace
 from rich.live import Live
 from rich.markdown import Markdown
 from rich.panel import Panel
@@ -24,6 +26,7 @@ from orange_cli.commands.common import (
     parse_selection,
 )
 from orange_cli.commands.point_drafts import follow_draft, split_papers
+from orange_cli.commands.ratings import show_held_back, target_names
 from orange_cli.progress import (
     JobView,
     event_job_id,
@@ -422,6 +425,7 @@ def _after_hint(state: AppState, view: JobView) -> None:
     if view.state != "completed":
         return
     if view.kind == "explore":
+        _rate_hint(state, view.id)
         state.text(msg("cli.explore.report_hint", id=view.id), style="dim")
     elif view.kind == "scan":
         state.text(msg("cli.explore.scan_done_hint"), style="dim")
@@ -434,6 +438,16 @@ def _after_hint(state: AppState, view: JobView) -> None:
     elif view.kind == "review":
         paper = str(view.params.get("paper_id") or view.progress.get("paper_id") or "")
         state.text(msg("cli.paper.review.done_hint", id=view.id, paper=paper), style="dim")
+
+
+def _rate_hint(state: AppState, job_id: str) -> None:
+    """New research points of this exploration wait for the blind rating: best before its report is read."""
+    try:
+        waiting = state.ws_call(state.client().next_rating)
+    except OrangeApiError:
+        return  # a hint only
+    if waiting["pid"] is not None and waiting["job_id"] == job_id:
+        state.text(msg("cli.explore.rate_hint", count=waiting["size"] - waiting["done"]))
 
 
 def _verify_outcomes(state: AppState, view: JobView) -> None:
@@ -480,6 +494,7 @@ def explore_start(
     prevent_sleep: Annotated[bool, typer.Option("--prevent-sleep")] = False,
     follow: Annotated[bool, typer.Option("--follow")] = False,
     model: Annotated[list[str] | None, typer.Option("--model", "-m")] = None,
+    no_my_reasons: Annotated[bool, typer.Option("--no-my-reasons")] = False,
 ) -> None:
     state = get_state(ctx)
     client = state.client()
@@ -497,8 +512,11 @@ def explore_start(
             params[key] = value
     if depth is not None:
         params["depth"] = depth.value
+    my_reasons = 0 if no_my_reasons else _tell_my_reasons(state, client)
+    if my_reasons:
+        params["use_my_reasons"] = True
     since = _resume_point(state, client) if follow else None
-    job = state.ws_call(client.start_job, "explore", params)
+    job = {**state.ws_call(client.start_job, "explore", params), "my_reasons": my_reasons}
     if follow:
         if state.json_output:
             state.emit_json_line(job)
@@ -514,6 +532,21 @@ def explore_start(
         state.text(msg("cli.explore.follow_hint"), style="dim")
 
     state.result(job, show)
+
+
+def _tell_my_reasons(state: AppState, client: OrangeClient) -> int:
+    """Say what an exploration about to start tells the explorers; about how many points (0: nothing)."""
+    view = state.ws_call(client.judgement)
+    if not view.get("enabled"):
+        return 0
+    imported = view.get("imported")
+    if imported and imported.get("mine") is None:
+        counts = {kind: imported.get(kind) or 0 for kind in ("ratings", "reasons")}
+        state.text(msg("cli.explore.imported_reasons", **counts), style="yellow")
+    count = int(view["passed_on"]["count"])
+    if count:
+        state.text(msg("cli.explore.my_reasons", count=count))
+    return count
 
 
 def _control(ctx: typer.Context, control: str, job: str | None, *, yes: bool = True) -> None:
@@ -591,6 +624,21 @@ def explore_status(
     state.result(target, show)
 
 
+def _named_workspace_id(state: AppState) -> str | None:
+    """Id of the project the command runs in or was given with ``--workspace``; ``None`` outside a project.
+
+    A folder with a project counts once the server took it for that project (a copy is refused). An id, a
+    name or a folder that is gone means the entry of the list, whose folder need not be there or open: for an
+    orphaned job it often cannot."""
+    option = state.workspace_option
+    if option and not os.path.exists(Path(option).expanduser() / "orange.toml"):
+        try:
+            return match_registered_workspace(option).id
+        except WorkspaceNotFound:  # a folder inside a project
+            pass
+    return state.ws_id() if state.workspace(required=False) is not None else None
+
+
 @explore_app.command("orphaned", cls=LocalizedCommand)
 @cli_command
 def explore_orphaned(
@@ -611,11 +659,20 @@ def explore_orphaned(
         decision = "resume" if resume else "abandon"
         jid = normalize_id(chosen, "J")
         matches = [e for e in entries if e.get("job_id") == jid and not e.get("decision")]
-        if len(matches) > 1:  # job ids are per workspace: prefer the current one
-            handle = state.workspace(required=False)
-            matches = [e for e in matches if handle is not None and e.get("workspace_id") == handle.id] or matches
+        current = _named_workspace_id(state)
+        own = [e for e in matches if e.get("workspace_id") == current]
+        if own or state.workspace_option:
+            matches = own
         if not matches:
             raise CliError("cli.explore.no_orphan", f"no interrupted job {jid}", details={"id": jid})
+        # job ids are per project: never guess whose job is meant
+        if len(matches) > 1 or (current is not None and not own):
+            projects = "; ".join(str(e.get("workspace_path")) for e in matches)
+            raise CliError(
+                "cli.explore.orphan_ambiguous",
+                f"it is not clear whose interrupted job {jid} is meant: {projects}",
+                details={"id": jid, "projects": projects},
+            )
         entry = matches[0]
         result = client.decide_orphaned_job(str(entry.get("workspace_id")), jid, decision)
         state.result(
@@ -690,11 +747,13 @@ def _action(
         client.point_action, real_id, action, int(point.get("revision") or 0), reason=reason, **extra
     )
     after = result if isinstance(result, dict) else point
+    # what the server did, not what was asked: a rejected point is always kept from coming back
+    done = "archive_blocked" if action == "archive" and after.get("negative_memory") else action
 
     def show() -> None:
         state.print(
             Text(
-                msg(f"cli.point.{action}_done", id=real_id, status=render.status_label(after.get("status"))),
+                msg(f"cli.point.{done}_done", id=real_id, status=render.status_label(after.get("status"))),
                 style="green",
             )
         )
@@ -1002,8 +1061,116 @@ def point_archive(
     ctx: typer.Context,
     pid: Annotated[str, typer.Argument()],
     reason: Annotated[str | None, typer.Option("--reason")] = None,
+    never_again: Annotated[bool, typer.Option("--never-again")] = False,
 ) -> None:
-    _action(ctx, pid, "archive", reason=reason)
+    """Archive a point. On an archived point ``--reason`` / ``--never-again`` change its reason and its
+    block; no restore is needed."""
+    state = get_state(ctx)
+    hints = not state.json_output and state.console.is_terminal
+    held = bool(reason and hints and _get_point(state, state.client(), pid).get("note_withheld"))
+    point = _action(ctx, pid, "archive", reason=reason, negative_memory=never_again or None)
+    if hints and isinstance(point, dict):
+        _show_what_is_passed_on(state, point, reason, held=held)
+
+
+def _show_what_is_passed_on(state: AppState, point: dict[str, Any], reason: str | None, *, held: bool) -> None:
+    """What the explorers learn about a point that was just archived, or given another ``reason``. ``held``: the
+    user's words about it were held back before."""
+    from orange_core.points.ratings import MAX_REASON_CHARS  # slow to import
+
+    client, pid = state.client(), str(point.get("id"))
+    typed, now = bool(point.get("archive_reason_typed")), bool(point.get("note_withheld"))
+    show_held_back(state, client, pid, before=held, now=now)
+    if now or (typed and len(" ".join((reason or "").split())) <= MAX_REASON_CHARS):
+        return
+    view = state.ws_call(client.judgement)
+    if not view.get("enabled"):
+        return
+    if typed:
+        hint = msg("cli.point.archive_long_reason", count=MAX_REASON_CHARS)
+    elif any(pid in line["ids"] for line in view["passed_on"]["lines"]):  # the words of the rating are
+        rating = point["ratings"][-1]
+        words = " — ".join(filter(None, (rating["reason"], rating["known_work"])))
+        hint = msg("cli.point.archive_rating_passed_on", id=pid, text=render._printable(words))
+    else:
+        hint = msg("cli.point.archive_no_reason", id=pid)
+    state.text(hint, style="dim")
+
+
+@point_app.command("judgement", cls=LocalizedCommand)
+@cli_command
+def point_judgement(
+    ctx: typer.Context,
+    withhold: Annotated[list[str] | None, typer.Option("--withhold")] = None,
+    pass_on: Annotated[list[str] | None, typer.Option("--pass-on")] = None,
+    mine: Annotated[bool | None, typer.Option("--mine/--not-mine")] = None,
+) -> None:
+    """What the next exploration tells the explorers about the user's opinions, word for word; the user's
+    ratings, and the blind ones next to Orange's conclusions.
+    ``--withhold`` / ``--pass-on`` decide per research point, ``--mine`` / ``--not-mine`` whose the reasons in
+    an imported project are. All ids are checked first, so an error means that nothing was changed."""
+    state = get_state(ctx)
+    client = state.client()
+    view = None
+    changes = [([normalize_id(p, "P") for p in pids or []], away) for pids, away in ((withhold, True), (pass_on, False))]
+    (held_back, passed_on) = (pids for pids, _ in changes)
+    if twice := [pid for pid in held_back if pid in passed_on]:
+        raise CliError("cli.point.judgement_twice", "named in both options", details={"ids": ", ".join(twice)})
+    if named := [*held_back, *passed_on]:
+        known = {p.get("id") for p in state.ws_call(client.list_points, archived=True)}
+        if unknown := [pid for pid in named if pid not in known]:
+            raise CliError("cli.point.judgement_unknown", "no such point", details={"ids": ", ".join(unknown)})
+    if mine is not None:
+        view = state.ws_call(client.claim_judgement, mine)
+    for pids, away in changes:
+        if pids:
+            view = state.ws_call(client.withhold_note, pids, away)
+    view = view or state.ws_call(client.judgement)
+
+    def show() -> None:
+        if mine is not None and not view.get("imported"):
+            state.text(msg("cli.point.judgement.imported.none"), style="yellow")
+        for pids, away in changes:
+            lines = view["withheld"] if away else view["passed_on"]["lines"]
+            found = {pid for line in lines for pid in line["ids"]}
+            if missing := [pid for pid in pids if pid not in found]:
+                state.text(msg("cli.point.judgement.no_sentence", ids=", ".join(missing)), style="yellow")
+        _show_judgement(state, view)
+
+    state.result(view, show)
+
+
+def _show_judgement(state: AppState, view: dict[str, Any]) -> None:
+    passed_on = view["passed_on"]
+    if imported := view.get("imported"):
+        answer = {True: "mine", False: "not_mine"}.get(imported.get("mine"), "unanswered")
+        style = "yellow" if answer == "unanswered" else "dim"
+        counts = {kind: imported.get(kind) or 0 for kind in ("ratings", "reasons")}
+        state.text(msg(f"cli.point.judgement.imported.{answer}", **counts), style=style)
+    if not view.get("enabled"):
+        state.text(msg("cli.point.judgement.off"), style="yellow")
+    if passed_on["lines"]:
+        intro = "explore.judgement.intro" if view.get("enabled") else "explore.judgement.would_be"
+        state.text(msg(intro), style="dim")
+        for line in passed_on["lines"]:
+            state.text(line["text"])
+    else:
+        state.text(msg("explore.judgement.nothing"))
+    if passed_on["left_out"]:
+        state.text(msg("explore.judgement.left_out", count=passed_on["left_out"]), style="dim")
+    if view["withheld"]:
+        state.text(msg("cli.point.judgement.withheld"))
+        for line in view["withheld"]:
+            state.text(line["text"], style="dim")
+    state.text(msg("explore.judgement.scope"), style="dim")
+    if view["ratings"]:
+        state.text("\n" + msg("cli.point.judgement.ratings"), style="bold underline")
+        for row in view["ratings"]:
+            for line in render.rating_lines(row):
+                state.print(line)
+        state.text(msg("points.rating.in_project"), style="dim")
+        state.text("")
+        state.print(render.judgement_table(view["table"], target_names(state)))
 
 
 @point_app.command("restore", cls=LocalizedCommand)

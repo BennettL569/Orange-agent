@@ -93,6 +93,7 @@ def api_routers() -> list[APIRouter]:
         direction,
         doctor,
         history,
+        judgement,
         kb,
         meta,
         models,
@@ -120,6 +121,7 @@ def api_routers() -> list[APIRouter]:
         app_config.router,
         config.router,
         direction.router,
+        judgement.router,  # before ``/points/{pid}/{action}``, which would take ``/points/{pid}/rating``
         points.router,
         questions.router,
         venues.router,

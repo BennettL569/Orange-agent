@@ -746,19 +746,20 @@ def _id_known(workspace_id: str) -> bool:
     return home_paths(create=False).workspace_cache(workspace_id).exists()
 
 
-def _mark_jobs(ws: Any) -> list[str]:
-    """Every active job → failed (``jobs.needs_restart``); returns their ids."""
-    from orange_core.events import Actor
-
+def mark_active_jobs(ws: Any, *, actor: Any) -> list[str]:
+    """Every active job → failed (``jobs.needs_restart``) and its open questions withdrawn, since nothing waits
+    for the answers; returns the job ids."""
     try:
         from orange_core.explore.jobs import ACTIVE_STATES, JobService
+        from orange_core.questions import QuestionService
     except ModuleNotFoundError:  # pragma: no cover - the engine ships with orange-core
         return []
-    service = JobService(ws)
+    service, questions = JobService(ws), QuestionService(ws)
     marked: list[str] = []
     for job in service.list():
         if job.state in ACTIVE_STATES:
-            service.set_state(job.id, "failed", reason="jobs.needs_restart", actor=Actor.system("import"))
+            service.set_state(job.id, "failed", reason="jobs.needs_restart", actor=actor)
+            questions.cancel_open("job needs a restart", actor, job_id=job.id)
             marked.append(job.id)
     return sorted(marked)
 
@@ -915,7 +916,7 @@ def import_workspace(
             try:
                 result.name = ws.name
                 with ws.transaction():
-                    result.jobs_marked = _mark_jobs(ws)
+                    result.jobs_marked = mark_active_jobs(ws, actor=Actor.system("import"))
                     data: dict[str, Any] = {
                         "workspace_id": result.workspace_id,
                         "archive": path.name,

@@ -2,17 +2,19 @@ import { lazy, Suspense, useEffect, useState, type FormEvent, type ReactNode } f
 import { usePageTitle } from '../lib/usePageTitle';
 import { Link, NavLink, useNavigate, useParams } from 'react-router';
 import { ACTIVE_JOB_STATES, RESUMABLE_JOB_STATES, type ExploreDepth, type Job, type JobControl, type WorkspaceId } from '@orange/sdk';
-import { useConfig, useJob, useJobControl, useJobs, useReport, useStartJob, useSummary } from '../api/hooks';
+import { useConfig, useJob, useJobControl, useJobs, useJudgement, useNextRating, useReport, useStartJob, useSummary } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { JobStateBadge } from '../components/domain';
 import { JobContractPanel, JobQueuedNotice, StartedBy } from '../components/JobContract';
 import { DraftJobResult } from '../components/PointDrafts';
 import { ModelOverridesField, parseModelOverrides } from '../components/ModelOverridesField';
+import { passesOn, ReasonsForStart } from '../components/PassedOnText';
 import { RaiseBudgetDialog } from '../components/RaiseBudgetDialog';
 import { useToast } from '../components/Toasts';
 import { Dialog, EmptyState, ErrorState, Field, Loading, Meter, PageHeader, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useT } from '../i18n/useT';
 import { useJobText } from '../lib/jobText';
+import { useMarkScoresSeen } from '../lib/scoresSeen';
 
 const Markdown = lazy(() => import('../components/Markdown'));
 
@@ -387,6 +389,8 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
 
       <RaiseBudgetDialog ws={ws} open={raiseBudget} onClose={() => setRaiseBudget(false)} job={j} resume={budgetPaused} />
 
+      {j.kind === 'explore' && finished && <RateFirst ws={ws} jid={j.id} />}
+
       {/* only jobs that wrote one (failed explorations, scans and analyses have none: a 404) */}
       {j.has_report && (
         <Section
@@ -434,8 +438,24 @@ function JobParams({ job }: { job: Job }) {
   );
 }
 
+/** Before the user looks at the report: the new research points wait to be rated blind, until the set is done. */
+function RateFirst({ ws, jid }: { ws: WorkspaceId; jid: string }) {
+  const { t } = useT();
+  const next = useNextRating(ws).data;
+  if (!next?.pid || next.job_id !== jid) return null; // the set belongs to the latest exploration only
+  return (
+    <div className="card flex flex-wrap items-center justify-between gap-3 p-4 text-sm sm:px-5" data-testid="rate-first">
+      <p className="min-w-0 flex-1 basis-64">{t('web.rate.line', { count: next.size - next.done })}</p>
+      <Link className="btn btn-primary" to={`/w/${encodeURIComponent(ws)}/points/rate`}>
+        {t('web.rate.start')}
+      </Link>
+    </div>
+  );
+}
+
 function Report({ ws, jid }: { ws: WorkspaceId; jid: string }) {
   const report = useReport(ws, jid, true);
+  useMarkScoresSeen(ws, report.data?.match(/\bP\d{4,}\b/g) ?? []); // it tells the scores and conclusions
   if (report.isPending) return <Loading />;
   if (report.isError) return <ErrorState error={report.error} onRetry={() => void report.refetch()} />;
   return (
@@ -461,6 +481,7 @@ export function StartExploreDialog({
   const { t } = useT();
   const config = useConfig(ws);
   const start = useStartJob(ws);
+  const judgement = useJudgement(ws, open);
   const { readOnly, hint } = useReadOnly(ws);
   const errorText = useErrorText();
   const cfg = config.data;
@@ -471,8 +492,10 @@ export function StartExploreDialog({
     depth: (cfg?.points?.verify_depth ?? 'standard') as ExploreDepth,
     preventSleep: false,
     models: '',
+    withoutReasons: false,
   };
   const [form, setForm] = useState<typeof defaults | null>(null);
+  const [unsaved, setUnsaved] = useState(0);
   // (Re)initialise from the project config each time the dialog opens.
   useEffect(() => {
     if (!open) setForm(null);
@@ -481,10 +504,12 @@ export function StartExploreDialog({
   const update = (patch: Partial<typeof defaults>) => setForm({ ...values, ...patch });
   const currency = cfg?.budget.currency ?? 'CNY';
   const overrides = parseModelOverrides(values.models);
+  // the user's reasons are sent as they were shown: not before they are, and not while one is being changed
+  const held = readOnly || Boolean(overrides.invalid) || judgement.isPending || unsaved > 0;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (readOnly || overrides.invalid) return;
+    if (held) return;
     start.mutate(
       {
         kind: 'explore',
@@ -495,6 +520,7 @@ export function StartExploreDialog({
           depth: values.depth,
           prevent_sleep: values.preventSleep,
           ...(overrides.models ? { models: overrides.models } : {}),
+          ...(passesOn(judgement.data, values.withoutReasons) ? { use_my_reasons: true } : {}),
         },
       },
       { onSuccess: onStarted },
@@ -511,7 +537,7 @@ export function StartExploreDialog({
           <button type="button" className="btn" onClick={onClose}>
             {t('common.cancel')}
           </button>
-          <button type="submit" form="start-explore" className="btn btn-primary" disabled={start.isPending || Boolean(overrides.invalid) || readOnly} title={readOnly ? hint : undefined}>
+          <button type="submit" form="start-explore" className="btn btn-primary" disabled={start.isPending || held} title={readOnly ? hint : undefined}>
             {t('web.explore.dialog.submit')}
           </button>
         </>
@@ -554,6 +580,10 @@ export function StartExploreDialog({
           </p>
         )}
       </form>
+      {/* outside the form: it has one of its own */}
+      <div className="mt-4">
+        <ReasonsForStart ws={ws} notThisTime={values.withoutReasons} onNotThisTime={(withoutReasons) => update({ withoutReasons })} unsaved={unsaved} setUnsaved={setUnsaved} onLeave={onClose} />
+      </div>
     </Dialog>
   );
 }

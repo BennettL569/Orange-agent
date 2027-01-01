@@ -11,6 +11,8 @@
   "errors.point.score_review_refused": "This score cannot be reviewed.",
   "errors.point.revise_refused": "This research point cannot be revised.",
   "errors.point.purge_not_confirmed": "Deleting a research point for good cannot be undone: confirm it explicitly.",
+  "errors.point.rating_changed": "The research point was changed while you were reading. Read the new text; your sentence is kept.",
+  "errors.point.rating_refused": "A draft cannot be rated yet.",
   "errors.point.evidence_refused": "Evidence cannot be recorded in this status. Wait for the verification, confirm the draft, or restore the point first.",
   "errors.point.evidence_runs_refused": "Some runs cannot be used as evidence for this research point.",
   "errors.point.evidence_split_ambiguous": "The metric has values for several data splits. Choose one.",

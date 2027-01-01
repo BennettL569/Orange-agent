@@ -59,7 +59,7 @@ def _target(b: dict[str, Any]) -> str:
 def compute_list(ctx: typer.Context) -> None:
     state = get_state(ctx)
     client = state.client()
-    workspace = state.open_on_server() if state.workspace(required=False) is not None else None
+    workspace = state.ws_id() if state.workspace(required=False) is not None else None
     body = client.list_compute_backends(workspace)
     rows = [b for b in body.get("items", []) if isinstance(b, dict)]
 
@@ -212,7 +212,7 @@ def compute_test(ctx: typer.Context, backend_id: Annotated[str, typer.Argument()
 def compute_default(ctx: typer.Context, backend_id: Annotated[str, typer.Argument()]) -> None:
     state = get_state(ctx)
     state.require_workspace()
-    result = state.client().set_default_compute_backend(state.open_on_server(), backend_id)
+    result = state.client().set_default_compute_backend(state.ws_id(), backend_id)
     state.result(result, lambda: state.text(msg("cli.compute.default_set", id=backend_id), style="green"))
 
 

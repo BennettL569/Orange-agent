@@ -320,6 +320,7 @@ def test_history_reasons_are_localized(workspace: Workspace) -> None:
         assert "| below_bar |" not in below
         old = _critique(auto, aged.id, locale)
         assert f"| {t('points.archive_reason.aged_out', locale)} |" in old and "| aged_out |" not in old
+        assert not any(term in below + old for term in ("negative memory", "负面记忆"))  # an internal name
     assert "| duplicate of P0001 |" in _critique(auto, free.id, "zh-CN")
 
 

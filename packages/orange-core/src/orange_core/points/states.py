@@ -154,8 +154,8 @@ class InvalidTransition(OrangeError):
 
     ``reason`` is a stable code (also in ``details["reason"]``; localized as
     ``points.transition_error.<reason>``): ``not_confirmed``, ``not_allowed``, ``needs_input``, ``paused``,
-    ``missing_outcome``, ``invalid_outcome``, ``direction_not_confirmed``, ``primary_venue_missing``,
-    ``missing_origin``, ``stage_not_in_progress``, ``stage_missing``, ``stage_unchanged``,
+    ``already_archived``, ``missing_outcome``, ``invalid_outcome``, ``direction_not_confirmed``,
+    ``primary_venue_missing``, ``missing_origin``, ``stage_not_in_progress``, ``stage_missing``, ``stage_unchanged``,
     ``stage_backward_needs_reason``, ``restore_target_unknown``, ``invalid_stage``, ``invalid_origin``,
     ``not_stale`` (re-checking a concluded point that nothing has invalidated), ``revision_pending``
     (selecting a point whose card was revised after its last check).
@@ -266,7 +266,7 @@ def plan_transition(
 
     if action is A.ARCHIVE:
         if status is S.ARCHIVED:
-            raise InvalidTransition(status, action)
+            raise InvalidTransition(status, action, "already_archived")
         return TransitionResult(S.ARCHIVED)
 
     if action is A.APPLY_EVIDENCE:

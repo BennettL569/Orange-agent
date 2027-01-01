@@ -26,6 +26,7 @@ __all__ = [
     "is_interactive",
     "latest_job",
     "normalize_id",
+    "other_chats_lines",
     "parse_model_options",
     "parse_selection",
     "read_secret",
@@ -97,6 +98,19 @@ def confirm(state: AppState, question: str, *, yes: bool, aborted_key: str = "cl
     if not typer.confirm(question, default=False):
         state.note(msg(aborted_key))
         raise typer.Exit(1)
+
+
+def ask_yes_no(question: str, *, default: bool | None = None) -> bool:
+    """``question`` with "y" or "n" for an answer (Enter: ``default``; without one it must be typed). Like
+    ``typer.confirm``, but after anything else it says what to type in the user's language."""
+    hint = {None: "y/n", True: "Y/n", False: "y/N"}[default]
+    while True:
+        typed = typer.prompt(f"{question} [{hint}]", default="", show_default=False).strip().lower()
+        if typed in ("y", "yes", "n", "no"):
+            return typed.startswith("y")
+        if not typed and default is not None:
+            return default
+        typer.echo(msg("cli.type_yes_or_no"))
 
 
 def read_secret(state: AppState, *, from_stdin: bool, prompt_key: str, ask: bool = True) -> str | None:
@@ -171,6 +185,18 @@ def format_local_time(value: Any, *, empty: str = "") -> str:
     except ValueError:
         return text[:16].replace("T", " ")
     return moment.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def other_chats_lines(others: list[dict[str, Any]], cache: str) -> list[str]:
+    """Where chats are that the project's ``cache`` does not have, and how to get at them (``other_chats`` of
+    ``orange_core.cache_location``)."""
+    lines = []
+    for chats in others:
+        kind = "elsewhere" if not chats["used_by"] else "open" if chats["opens"] else "used_by"
+        lines.append(msg(f"cli.cache.other.{kind}", path=chats["path"], folder=chats["used_by"] or ""))
+    if any(not chats["opens"] for chats in others):
+        lines.append(msg("cli.cache.other.hint", cache=cache))
+    return lines
 
 
 def human_bytes(size: int) -> str:

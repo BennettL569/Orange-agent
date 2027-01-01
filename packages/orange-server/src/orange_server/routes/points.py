@@ -4,7 +4,8 @@
 * ``GET …/points/{pid}`` → the core ``ResearchPoint`` plus computed ``composite``, ``composites``,
   ``primary_target``, ``legacy_scores``, ``passes_gates``, ``needs_human_review``, ``revision_pending``,
   ``check_outdated`` (the last check judged another text), ``highest_target``, ``can_revise``, ``open_fixes``
-  (null without a check), ``earlier_review_rule``
+  (null without a check), ``earlier_review_rule``, ``ratings`` (only the user's own, oldest first) and
+  ``card_digest`` (names the text in ``POST …/points/{pid}/rating``, ``routes/judgement.py``)
 * ``POST …/points`` ``{idea, title?, hypothesis?, method?, dataset?, datasets?, papers?, pdfs?, venue?, draft?}``
   → 201 point (+ ``draft_job``). ``papers``: DOIs, arXiv ids, OpenAlex / DBLP keys or titles; ``pdfs``: at most 5,
   each one of ``{name, content_base64}`` (≤ 10 MiB), ``{path}`` (an absolute local path, ≤ 50 MiB) or
@@ -27,7 +28,11 @@
 * ``POST …/points/{pid}/{verify|select|archive|restore|pin|unpin|pause|resume}``
   ``{revision?, reason?, direction_confirmed?, primary_venue?, negative_memory?, revise?}``. A stale
   ``revision`` is 409 ``conflict``; refusals are 409 ``point.invalid_transition`` with
-  ``details.reason``. ``verify`` is ``enqueue`` (candidate) / ``request_verify`` (unverified) /
+  ``details.reason``. ``archive`` with ``negative_memory: true`` keeps explorations from suggesting the
+  idea again (always so for a rejected / below_bar point); on an archived point ``reason`` and / or
+  ``negative_memory: true`` change its reason and its block without a restore (``reason: ""`` removes a
+  typed one; nothing to change → 409 ``already_archived``).
+  ``verify`` is ``enqueue`` (candidate) / ``request_verify`` (unverified) /
   ``retry`` (inconclusive) / ``recheck`` (verified, below_bar, rejected - requires ``stale``,
   ``earlier_review_rule``, ``check_outdated``, ``revision_pending`` or an eligible ``revise`` request, else
   ``details.reason = not_stale``); a point already queued or verifying is returned
@@ -92,11 +97,15 @@ from orange_core.points import (
     PointStatus,
     PurgeNotConfirmed,
     ResearchPoint,
+    archive_reason_entry,
+    card_digest,
+    done_by_user,
     revision_pending,
 )
 from orange_core.points.drafting import confirm_draft
 from orange_core.points.experiment_evidence import EvidenceRequest
 from orange_core.points.model import ReferencePdf
+from orange_core.points.ratings import held_back, my_ratings, note_source, unwanted
 from orange_core.points.scoring import is_legacy, passes_ranking_gates
 from orange_core.points.service import VERIFY_ACTIONS, revise_refusal_reason
 from orange_core.points.states import Stage
@@ -183,7 +192,7 @@ class PointActionRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=2_000)
     direction_confirmed: bool = False
     primary_venue: str | None = Field(default=None, max_length=200)
-    negative_memory: bool = False
+    negative_memory: bool = Field(default=False, description="archive: never suggest this research point again")
     stage: Stage | None = Field(default=None, description="advance_stage: the stage to move to")
     confirm: bool = Field(default=False, description="purge: must be true (deleting cannot be undone)")
     revise: bool = Field(
@@ -265,6 +274,14 @@ def point_detail(ow: OpenWorkspace, point: ResearchPoint) -> dict[str, Any]:
     data["earlier_review_rule"] = summary.earlier_review_rule
     data["revision_pending"] = revision_pending(point)
     data["check_outdated"] = summary.check_outdated
+    # with ``negative_memory``, only the user's "no" (archived, or "not worth it") also keeps reworded versions away
+    data["archived_by_user"] = unwanted(ow.workspace.state, point)
+    data["archive_reason_typed"] = done_by_user(archive_reason_entry(point))
+    data["ratings"] = [r.model_dump(mode="json") for r in my_ratings(ow.workspace.state, point)]
+    data["note_withheld"] = held_back(ow.workspace.state, point)
+    data["note_source"] = note_source(ow.workspace.state, point)
+    del data["held_back"]
+    data["card_digest"] = card_digest(point)
     data["highest_target"] = (
         {"target_id": summary.best_target, "level": summary.best_level.value if summary.best_level else None}
         if summary.best_target

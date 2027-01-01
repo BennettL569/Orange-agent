@@ -15,9 +15,9 @@ Field groups:
   and judges), ``rigor`` (R checklist), ``rubric_version``, ``venue_fit``, ``evidence_type``,
   ``experiment_evidence``, ``reasoning_reviews``, ``reasoning_check``, ``refuted_by``, ``ethics_block``, ``conclusion``;
 * lifecycle — ``status`` (``draft`` until the user confirms the card of a point they added), ``stage``,
-  ``flags``, ``history``, archive bookkeeping, ``pinned``, ``draft`` (the card draft),
-  ``rounds_unselected``, ``revision`` (+1 per ``point.*`` event), ``created_at``/``updated_at``
-  (event timestamps);
+  ``flags``, ``history``, archive bookkeeping, ``pinned``, ``ratings`` (the user's answers),
+  ``draft`` (the card draft), ``rounds_unselected``, ``revision`` (+1 per ``point.*`` event),
+  ``created_at``/``updated_at`` (event timestamps);
 * accounting — ``cost_usd`` (sum of ``budget.charged`` events), ``provenance``, ``user_inputs``.
 """
 
@@ -63,9 +63,13 @@ __all__ = [
     "JudgeScore",
     "PointFlag",
     "PointFlags",
+    "PointRating",
     "PointRevision",
     "PointSummary",
     "Provenance",
+    "RatedIdea",
+    "RatedView",
+    "RatingAnswer",
     "ReasoningCheck",
     "ReasoningReview",
     "ReferenceKind",
@@ -82,10 +86,13 @@ __all__ = [
     "UserInputs",
     "ValidationKind",
     "ValidationPlan",
+    "archive_reason_entry",
     "card_digest",
     "check_outdated",
+    "done_by_user",
     "earlier_review_rule",
     "edit_undone",
+    "last_archiving",
     "open_fixes",
     "review_note",
     "revision_pending",
@@ -550,6 +557,64 @@ class Transition(BaseModel):
     """Event ``seq`` that recorded the transition."""
 
 
+class RatingAnswer(StrEnum):
+    """The user's answer to "Is this worth a week of your work?"."""
+
+    WORTH = "worth"
+    NOT_WORTH = "not_worth"
+    UNSURE = "unsure"
+
+
+class RatedIdea(BaseModel):
+    """The text a rating is about, as it was then."""
+
+    digest: str
+    """:func:`card_digest` of the card that was rated."""
+    title: str
+    hypothesis: str = ""
+
+
+class RatedView(BaseModel):
+    """What Orange thought of a research point when the user rated it; a later re-score changes nothing here."""
+
+    status: PointStatus
+    checked: bool
+    """A verification had a result (of an archived point: before it was archived); else early screening only."""
+    conclusion: Conclusion
+    reason_key: str
+    """i18n key (``points.reason.*``), formatted with ``args``."""
+    args: dict[str, str | int | float] = Field(default_factory=dict)
+    composite: float | None = None
+    """0-100 for ``target`` (standard weights without one); ``None``: not scored under the current rubric."""
+    target: str | None = None
+    rubric_version: str | None = None
+
+
+class PointRating(BaseModel):
+    """One answer of a user (``point.rated``). A changed answer is a new entry; the older ones stay."""
+
+    answer: RatingAnswer
+    reason: str | None = None
+    """Why, in the user's words."""
+    known_work: str | None = None
+    """Work that has done it already, as the user named it. Orange never looks it up."""
+    not_blind: Literal["seen", "picked"] | None = None
+    """``None``: answered on the blind card. ``seen``: there, but the user knew Orange's view already;
+    ``picked``: anywhere else, or after another action of the user on the point."""
+    idea: RatedIdea
+    orange: RatedView
+    actor: Actor
+    ts: datetime
+    seq: int
+
+
+class HeldBack(BaseModel):
+    """The user said "do not pass on" (``point.note_withheld``), about what was written about the point by ``seq``."""
+
+    actor: Actor
+    seq: int
+
+
 #: Fields the user may edit (``PointService.edit`` / ``orange point sync``).
 EDITABLE_FIELDS: frozenset[str] = frozenset(
     {
@@ -648,6 +713,11 @@ class ResearchPoint(BaseModel):
     """Archived as negative memory (used for de-duplication by the explorer, hidden from lists)."""
     archive_reason: str | None = None
     archived_from: PointStatus | None = None
+    held_back: HeldBack | None = None
+    """The user does not want passed on to the explorers what they had written about this point by then; whether
+    that applies to their present words: :func:`orange_core.points.ratings.held_back`."""
+    ratings: list[PointRating] = Field(default_factory=list)
+    """Every answer a user gave, oldest first; which of them count: :func:`orange_core.points.ratings.my_ratings`."""
     rounds_unselected: int = Field(default=0, ge=0)
     literature_checked_at: datetime | None = None
     """When an exploration last looked for new colliding literature (``point.literature_checked``)."""
@@ -696,6 +766,32 @@ def earlier_review_rule(point: ResearchPoint) -> bool:
             PointStatus.SELECTED, PointStatus.IN_PROGRESS, PointStatus.COMPLETED,
         )
     )
+
+
+def last_archiving(point: ResearchPoint) -> Transition | None:
+    """The last archive action of an archived point: who and when (``None``: not archived). Somebody else may
+    have written the reason: :func:`archive_reason_entry`."""
+    if not point.is_archived:
+        return None
+    return next((h for h in reversed(point.history) if h.to is PointStatus.ARCHIVED), None)
+
+
+def archive_reason_entry(point: ResearchPoint) -> Transition | None:
+    """The archive action that gave an archived point its present reason (``None``: it has none). The user's
+    holds what the user typed, every other one a code. "Never suggest again" keeps the reason, so a code
+    of Orange's stays a code although the last archive action is the user's."""
+    entry = None
+    if point.is_archived and point.archive_reason:
+        for h in reversed(point.history):
+            if h.to is not PointStatus.ARCHIVED or h.reason != point.archive_reason:
+                break
+            entry = h
+    return entry
+
+
+def done_by_user(entry: Transition | None) -> bool:
+    """Whether a history entry (if there is one) is an action of the user."""
+    return entry is not None and entry.actor.kind == "user"
 
 
 def revision_pending(point: ResearchPoint) -> bool:

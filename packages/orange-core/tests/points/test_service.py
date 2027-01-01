@@ -23,7 +23,13 @@ from orange_core.points import (
     PointStatus,
     Stage,
 )
-from orange_core.points.model import DimensionScore, JudgeScore
+from orange_core.points.model import (
+    DimensionScore,
+    JudgeScore,
+    archive_reason_entry,
+    done_by_user,
+    last_archiving,
+)
 from orange_core.points.scoring import RUBRIC_VERSION, aggregate_judges
 from orange_core.points.views import write_views
 from orange_core.shared_types import Conclusion, Dimension, EvidenceType, Origin, RigorItem, VerdictLevel
@@ -637,6 +643,93 @@ def test_archive_restore_purge(manual: PointService, workspace: Workspace) -> No
         manual.get(p.id)
 
 
+def test_archive_again_amends(manual: PointService, workspace: Workspace) -> None:
+    """The user can add a reason or a block to an archived point without restoring it."""
+    p = manual.add_user_point("idea")
+    manual.archive(p.id, actor=Actor.user("cli"))
+    for nothing in (None, "   "):
+        with pytest.raises(InvalidTransition) as refused:
+            manual.archive(p.id, nothing)
+        assert refused.value.reason == "already_archived"
+
+    named = manual.archive(p.id, " only a benchmark table ", actor=Actor.user("web"))
+    assert named.archive_reason == "only a benchmark table" and not named.negative_memory
+    blocked = manual.archive(p.id, negative_memory=True)
+    assert blocked.archive_reason == "only a benchmark table" and blocked.negative_memory
+    assert blocked.conclusion is not None and blocked.conclusion.next_step_key == "points.next_step.none"
+    again = manual.archive(p.id, "too small a step")  # a new reason does not lift the block
+    assert again.archive_reason == "too small a step" and again.negative_memory
+    assert again.status is PointStatus.ARCHIVED and again.archived_from is PointStatus.UNVERIFIED
+    assert [(h.from_, h.reason) for h in again.history[-2:]] == [
+        (PointStatus.ARCHIVED, "only a benchmark table"),
+        (PointStatus.ARCHIVED, "too small a step"),
+    ]
+    last = events_of(workspace, "point.archived")[-1]
+    assert (last.data["from"], last.data["action"]) == ("archived", "archive")
+
+    seq = workspace.events.last_seq
+    assert manual.archive(p.id, "too small a step", negative_memory=True).revision == again.revision
+    assert manual.archive(p.id, "too small a step").revision == again.revision
+    assert workspace.events.last_seq == seq  # nothing new to say, nothing written
+    with pytest.raises(ConflictError):
+        manual.archive(p.id, "other", expected_revision=again.revision - 1)
+    for actor in (Actor.agent("explorer"), Actor.system("points")):
+        with pytest.raises(InvalidTransition):
+            manual.archive(p.id, "other", negative_memory=True, actor=actor)
+
+    restored = manual.restore(p.id)
+    assert restored.status is PointStatus.UNVERIFIED
+    assert restored.archive_reason is None and not restored.negative_memory
+    assert manual.negative_memory() == []
+
+
+def test_archive_reason_can_be_removed(manual: PointService) -> None:
+    """A sentence typed by mistake goes away with an empty one; the block and Orange's codes stay."""
+    mine, aged = candidate(manual, "mine"), candidate(manual, "aged")
+    manual.archive(mine.id, "wrong window", negative_memory=True)
+    removed = manual.archive(mine.id, " ")
+    assert removed.archive_reason is None and removed.negative_memory
+    assert archive_reason_entry(removed) is None
+    manual.transition(aged.id, Action.AGE_OUT)
+    with pytest.raises(InvalidTransition):
+        manual.archive(aged.id, "")
+    assert manual.archive(aged.id, "", negative_memory=True).archive_reason == "aged_out"
+    assert manual.archive(aged.id, "not for me").archive_reason == "not for me"
+    assert manual.archive(aged.id, "").archive_reason is None
+
+
+@pytest.mark.parametrize("code", ["aged_out", "below_bar", "novelty_low,feasibility_low"])
+def test_never_again_for_a_point_orange_archived(manual: PointService, workspace: Workspace, code: str) -> None:
+    """Orange had set the block already, so the user's "never suggest again" changed nothing: no event, and
+    neither the place in the prompt nor the wording check that only the user's own blocks get."""
+    p = candidate(manual, "pool-based active learning")
+    if code == "aged_out":
+        manual.transition(p.id, Action.AGE_OUT)
+    elif code == "below_bar":
+        to_verifying(manual, p.id)
+        manual.finish_verification(p.id, "below_bar", evidence_type="experiment", scores={"E": measured(3)})
+    else:
+        manual.archive(p.id, code, negative_memory=True, actor=Actor.agent("explorer"))
+    before = manual.get(p.id)
+    assert (before.status, before.archive_reason, before.negative_memory) == (PointStatus.ARCHIVED, code, True)
+    assert [(i.by_user, i.reason) for i in manual.negative_memory()] == [(False, code)]
+    assert not done_by_user(last_archiving(before)) and not done_by_user(archive_reason_entry(before))
+
+    after = manual.archive(p.id, negative_memory=True, actor=Actor.user("cli"))
+    seq = workspace.events.last_seq
+    assert after.revision == before.revision + 1 and events_of(workspace)[-1].type == "point.archived"
+    assert after.archived_from is before.archived_from
+    assert [(i.by_user, i.reason, i.at_seq) for i in manual.negative_memory()] == [(True, None, seq)]
+    # Orange's code stays the reason, and it is still a code and not something the user typed
+    assert after.archive_reason == code and done_by_user(last_archiving(after))
+    assert archive_reason_entry(after) == archive_reason_entry(before) is not None
+    manual.archive(p.id, negative_memory=True)
+    assert workspace.events.last_seq == seq  # said once is enough
+
+    typed = manual.archive(p.id, "not my direction")
+    assert done_by_user(archive_reason_entry(typed)) and typed.negative_memory
+
+
 def test_age_candidates(manual: PointService, workspace: Workspace) -> None:
     assert workspace.config.explore.candidate_max_unselected_rounds == 3
     a, b, c, d = (candidate(manual, t) for t in "abcd")
@@ -819,10 +912,33 @@ def test_negative_memory(manual: PointService) -> None:
     to_verifying(manual, c.id)
     manual.finish_verification(c.id, "rejected", evidence_type="experiment", scores={"E": measured(0)})
     items = manual.negative_memory()
-    assert [(i.id, i.title, i.hypothesis, i.reason) for i in items] == [(a.id, "a", "h", "dup")]
+    assert [(i.id, i.title, i.hypothesis, i.reason) for i in items] == [(a.id, "a", "h", None)]
     with_rejected = manual.negative_memory(include_rejected=True)
     assert [i.id for i in with_rejected] == [a.id, c.id]
     assert with_rejected[1].reason == "evidence_refuted" and with_rejected[1].status is PointStatus.REJECTED
+
+
+def test_negative_memory_says_what_the_user_archived(manual: PointService) -> None:
+    mine = candidate(manual, "mine")
+    aged = candidate(manual, "aged")
+    failed = candidate(manual, "failed")
+    manual.archive(aged.id, "novelty_low", negative_memory=True, actor=Actor.agent("explorer"))
+    manual.archive(mine.id, "my own words", negative_memory=True)
+    to_verifying(manual, failed.id)
+    manual.finish_verification(failed.id, "rejected", evidence_type="experiment", scores={"E": measured(0)})
+
+    def view() -> dict[str, tuple[bool, str | None]]:
+        items = manual.negative_memory(include_rejected=True)
+        return {i.title: (i.by_user, i.reason) for i in items}
+
+    # what the user typed is not among the codes
+    assert view() == {"mine": (True, None), "aged": (False, "novelty_low"), "failed": (False, "evidence_refuted")}
+    seqs = {i.title: i.at_seq for i in manual.negative_memory(include_rejected=True)}
+    assert seqs["mine"] > seqs["aged"] > 0 == seqs["failed"]
+    # archived by the user: a rejected point keeps the code of its failure
+    manual.archive(failed.id, "I agree")
+    manual.archive(aged.id, "not for me")
+    assert view() == {"mine": (True, None), "aged": (True, None), "failed": (True, "evidence_refuted")}
 
 
 def test_get_returns_copies(manual: PointService) -> None:

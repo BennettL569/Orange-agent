@@ -39,7 +39,7 @@ from dbos import DBOS, SetWorkflowID
 from orange_core.clock import format_ts, utcnow
 from orange_core.errors import OrangeError
 from orange_core.events import Actor
-from orange_core.explore.jobs import InvalidJobTransition
+from orange_core.explore.jobs import InvalidJobTransition, JobNotFound, JobView
 from orange_core.jobs import Control, JobInfo, JobKind, JobState
 from orange_core.secrets import redact
 from starlette.concurrency import run_in_threadpool
@@ -152,6 +152,7 @@ async def jobs_lifespan(app_state: Any, *, reminders: bool = True) -> AsyncItera
     close_hooks = getattr(manager, "on_close", None)
 
     def on_close(ows: Any) -> None:
+        host.reconciled.discard(ows.id)
         host.unwatch_workspace(ows.workspace)
         if notifier is not None:
             notifier.unwatch(ows)
@@ -338,10 +339,7 @@ def _workspace_opened(host: JobHost, ows: Any) -> None:
 
 async def _after_open(host: JobHost, ows: Any) -> None:
     try:
-        entries = await run_in_threadpool(OrphanRegistry(host.home).for_workspace, ows.id)
-        for entry in entries:
-            if entry.decision == "abandon" and not await _live_runs(ows.id, entry.job_id):
-                await run_in_threadpool(_settle_abandoned, host, ows, entry.job_id)
+        await _settle_abandoned(host, ows)
     except Exception as exc:
         log.warning("cannot settle the abandoned jobs of %s: %s", ows.id, redact(str(exc))[:200])
     await redeliver_answers(host, ows)
@@ -402,6 +400,7 @@ async def _live_runs(workspace_id: str, job_id: str) -> list[Any]:
 
 
 async def _next_run(workspace_id: str, job_id: str) -> int:
+    """Run numbers belong to the Orange home. A restored folder can reuse a job number."""
     runs = await DBOS.list_workflows_async(
         workflow_id_prefix=workflow_prefix(workspace_id, job_id), load_input=False, load_output=False
     )
@@ -412,6 +411,9 @@ async def _next_run(workspace_id: str, job_id: str) -> int:
 async def _launch_run(host: JobHost, ows: Any, job: JobInfo, run: int) -> str:
     wf_id = workflow_id_for(ows.id, job.id, run)
     params_json = json.dumps(job.params or {}, sort_keys=True)
+    # The workflow checks the orphan registry before it runs. A decision left under this
+    # job number belongs to an earlier run, never to the one we are about to launch.
+    await run_in_threadpool(OrphanRegistry(host.home).remove, ows.id, job.id)
     with SetWorkflowID(wf_id):
         await DBOS.start_workflow_async(
             WORKFLOWS[job.kind.value], ows.id, str(ows.workspace.root), job.id, params_json
@@ -484,7 +486,8 @@ async def start_job(
         try:
             if job_kind is JobKind.EXPLORE:
                 await _supersede_analyses(host, ows)
-            await _launch_run(host, ows, job, 1)
+            run = await _next_run(ows.id, job.id)
+            await _launch_run(host, ows, job, run)
         except Exception as exc:
             log.exception("cannot start the workflow of job %s", job.id)
             await run_in_threadpool(
@@ -624,6 +627,8 @@ async def control_job(
     actor = actor or Actor.user("api")
     job = await run_in_threadpool(ows.jobs.get, job_id)
     orphan = await run_in_threadpool(OrphanRegistry(host.home).get, ows.id, job_id)
+    if orphan is not None and not await _orphan_matches(job, orphan):
+        orphan = None
     if action == "pause":
         await _pause(host, ows, job, actor, orphan)
     elif action == "cancel":
@@ -848,13 +853,17 @@ async def decide_orphan(state: Any, workspace_id: str, job_id: str, decision: st
     host = require_host()
     registry = OrphanRegistry(host.home)
     entry = registry.get(workspace_id, job_id)
-    if entry is None:
+    if decision not in ("resume", "abandon"):
+        raise InvalidJobTransition("decision must be resume or abandon", details={"decision": decision})
+    ows = (
+        await run_in_threadpool(try_open_workspace, host, workspace_id, entry.workspace_path)
+        if entry is not None
+        else None
+    )
+    if entry is None or (ows is not None and not await _workspace_has_orphan(ows, entry)):
         raise OrphanNotFound(
             "no orphaned job with this id", details={"workspace_id": workspace_id, "job_id": job_id}
         )
-    if decision not in ("resume", "abandon"):
-        raise InvalidJobTransition("decision must be resume or abandon", details={"decision": decision})
-    ows = await run_in_threadpool(try_open_workspace, host, workspace_id, entry.workspace_path)
     if decision == "resume":
         if ows is None:
             raise WorkspaceUnreachable(
@@ -878,8 +887,47 @@ async def decide_orphan(state: Any, workspace_id: str, job_id: str, decision: st
     return updated
 
 
-def _settle_abandoned(host: JobHost, ows: Any, job_id: str) -> None:
-    settle_orphan(host, ows, job_id, "abandon")
+def _matches_job(job: JobView, wf: Any) -> bool:
+    """Use the attachment in this folder's log. A crash can also leave a run started but not yet attached. Such a
+    run is not older than what started it: job.created, or the resume that no run was attached for since. (DBOS
+    records milliseconds.)"""
+    if job.workflow_id == wf.workflow_id:
+        return True
+    started = job.resumed_at if job.workflow_id else job.created_at
+    return (
+        started is not None
+        and wf.created_at is not None
+        and wf.created_at >= int(started.timestamp() * 1000)
+    )
+
+
+async def _orphan_matches(job: JobView, entry: OrphanEntry) -> bool:
+    if job.workflow_id == entry.workflow_id:
+        return True
+    wf = await DBOS.get_workflow_status_async(entry.workflow_id)
+    return wf is not None and _matches_job(job, wf)
+
+
+async def _workspace_has_orphan(ows: Any, entry: OrphanEntry) -> bool:
+    try:
+        job = await run_in_threadpool(ows.jobs.get, entry.job_id)
+    except JobNotFound:
+        return False
+    return await _orphan_matches(job, entry)
+
+
+async def _settle_abandoned(host: JobHost, ows: Any) -> None:
+    """An abandon decision follows a moved folder, but only for the run it named."""
+    registry = OrphanRegistry(host.home)
+    entries = await run_in_threadpool(registry.for_workspace, ows.id)
+    for entry in entries:
+        if entry.decision != "abandon":
+            continue
+        async with host.start_lock(ows.id):
+            if await run_in_threadpool(registry.get, ows.id, entry.job_id) != entry:
+                continue  # another open hook or a new run already handled this entry
+            if await _workspace_has_orphan(ows, entry) and not await _live_runs(ows.id, entry.job_id):
+                await run_in_threadpool(settle_orphan, host, ows, entry.job_id, "abandon")
 
 
 # --- reconcile ------------------------------------------------------------------------------------
@@ -895,13 +943,12 @@ async def reconcile_jobs(host: JobHost) -> None:
     await asyncio.sleep(0)  # let the lifespan finish first
     try:
         workflows = await DBOS.list_workflows_async(
-            name=list(WORKFLOW_NAMES.values()), load_input=True, load_output=False
+            name=list(WORKFLOW_NAMES.values()), load_input=False, load_output=False
         )
     except Exception as exc:
         log.warning("job reconciliation skipped: %s", redact(str(exc))[:200])
         return
     latest: dict[tuple[str, str], Any] = {}
-    paths: dict[str, str] = {}
     for wf in workflows:
         parsed = parse_workflow_id(wf.workflow_id)
         if parsed is None:
@@ -911,9 +958,6 @@ async def reconcile_jobs(host: JobHost) -> None:
         prev = latest.get(key)
         if prev is None or parse_workflow_id(prev.workflow_id)[2] < run:  # type: ignore[index]
             latest[key] = wf
-        inputs = getattr(wf, "input", None)
-        with contextlib.suppress(Exception):
-            paths.setdefault(ws_id, str(inputs["args"][1]))  # type: ignore[index]
     # A run that returned (SUCCESS) wrote its final job state before returning, and live runs of this
     # version are being recovered by DBOS: only workspaces with other runs (or orphans) need a look.
     # The snapshot only selects workspaces; each job is reconciled against fresh data.
@@ -923,19 +967,18 @@ async def reconcile_jobs(host: JobHost) -> None:
         if str(wf.status) != "SUCCESS"
         and not (str(wf.status) in _LIVE and wf.app_version == ORANGE_WF_VERSION)
     }
-    for entry in OrphanRegistry(host.home).list():
-        paths.setdefault(entry.workspace_id, entry.workspace_path)
-        attention.add(entry.workspace_id)
+    attention.update(entry.workspace_id for entry in OrphanRegistry(host.home).list())
     from orange_core.workspace import list_registered_workspaces
 
-    registered_ids = {w.id for w in await run_in_threadpool(list_registered_workspaces)}
-    for ws_id, path in paths.items():
+    # A recorded path can point back to a removed original when the listed copy is offline.
+    for workspace in await run_in_threadpool(list_registered_workspaces):
         if host.shutting_down:
             return
-        if ws_id not in attention or ws_id not in registered_ids:
+        ws_id = workspace.id
+        if ws_id not in attention:
             continue
         try:
-            ows = await run_in_threadpool(try_open_workspace, host, ws_id, path)
+            ows = await run_in_threadpool(try_open_workspace, host, ws_id, workspace.path)
             if ows is not None:
                 await reconcile_workspace(host, ows)
         except Exception as exc:
@@ -943,14 +986,16 @@ async def reconcile_jobs(host: JobHost) -> None:
 
 
 async def reconcile_workspace(host: JobHost, ows: Any, runs: dict[str, Any] | None = None) -> None:
-    """Fix the job states of one workspace against DBOS (once per server start per workspace).
+    """Fix job states against DBOS once per open workspace.
+
+    Use the run attached in this folder, or the latest run since job creation if none was attached.
 
     * latest run ``ERROR`` / ``MAX_RECOVERY_ATTEMPTS_EXCEEDED`` -> failed;
     * latest run ``CANCELLED`` -> paused if a pause was requested, else cancelled;
     * latest run ``SUCCESS`` -> the state the run reported;
     * latest run ``PENDING`` but from another workflow version (never recovered) -> the run is
       cancelled and the job paused (reason ``jobs.upgraded``; resume starts a new run);
-    * no run at all for an active job -> failed (reason ``jobs.lost``);
+    * no matching run for an active job -> failed (reason ``jobs.lost``);
     * orphan entries of this workspace whose decision is ``abandon`` -> cancelled.
 
     Each job is handled under the workspace's start lock (serialised with starts and resumes) with a
@@ -960,10 +1005,7 @@ async def reconcile_workspace(host: JobHost, ows: Any, runs: dict[str, Any] | No
     if ows.id in host.reconciled:
         return
     host.reconciled.add(ows.id)
-    registry = OrphanRegistry(host.home)
-    for entry in registry.for_workspace(ows.id):
-        if entry.decision == "abandon" and not await _live_runs(ows.id, entry.job_id):
-            await run_in_threadpool(_settle_abandoned, host, ows, entry.job_id)
+    await _settle_abandoned(host, ows)
     jobs = await run_in_threadpool(ows.jobs.list)
     for listed in jobs:
         if listed.state in TERMINAL_STATES:
@@ -979,8 +1021,10 @@ async def reconcile_workspace(host: JobHost, ows: Any, runs: dict[str, Any] | No
             )
             found = [w for w in found if parse_workflow_id(w.workflow_id)]
             wf = max(found, key=lambda w: parse_workflow_id(w.workflow_id)[2], default=None)  # type: ignore[index]
-            if wf is not None and job.workflow_id and job.workflow_id != wf.workflow_id:
-                continue  # a newer run is being attached right now
+            if wf is not None and job.workflow_id not in (None, wf.workflow_id) and str(wf.status) in _LIVE:
+                continue  # a newer run that Orange was stopped before attaching: it goes on
+            found = [w for w in found if _matches_job(job, w)]
+            wf = max(found, key=lambda w: parse_workflow_id(w.workflow_id)[2], default=None)  # type: ignore[index]
             await _reconcile_job(host, ows, job, wf)
 
 

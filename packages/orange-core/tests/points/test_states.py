@@ -85,7 +85,12 @@ def test_transition_table_is_exhaustive(status: PointStatus, action: Action, ori
             plan_transition(status, action, origin=origin, **FULL_CTX)
         assert info.value.status == status.value
         assert info.value.action == action.value
-        assert info.value.details["reason"] in {"not_allowed", "stage_not_in_progress", "not_confirmed"}
+        assert info.value.details["reason"] in {
+            "not_allowed",
+            "stage_not_in_progress",
+            "not_confirmed",
+            "already_archived",
+        }
     else:
         result = plan_transition(status, action, origin=origin, **FULL_CTX)
         assert result.status is want

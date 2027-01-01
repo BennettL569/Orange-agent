@@ -82,7 +82,7 @@ def _scope_workspace(state: AppState, scope: Scope) -> str | None:
     if scope is not Scope.project:
         return None
     state.require_workspace()
-    return state.open_on_server()
+    return state.ws_id()
 
 
 # ============================================================================================
@@ -227,7 +227,7 @@ def model_set(
     client = state.client()
     handle = state.workspace(required=False)
     scope = "app" if app_scope or handle is None else "project"
-    workspace = state.open_on_server() if scope == "project" else None
+    workspace = state.ws_id() if scope == "project" else None
     routing = client.put_routing(scope, {role: model}, workspace=workspace)
 
     def show() -> None:
@@ -251,7 +251,7 @@ def _model_scope(state: AppState, app_scope: bool) -> tuple[str, str | None, Any
     """``(scope, workspace, handle)`` exactly as ``model set``: project inside a workspace, else app."""
     handle = state.workspace(required=False)
     scope = "app" if app_scope or handle is None else "project"
-    workspace = state.open_on_server() if scope == "project" else None
+    workspace = state.ws_id() if scope == "project" else None
     return scope, workspace, handle
 
 
@@ -368,7 +368,7 @@ def model_fallbacks(
 def model_routing(ctx: typer.Context) -> None:
     state = get_state(ctx)
     client = state.client()
-    workspace = state.open_on_server() if state.workspace(required=False) is not None else None
+    workspace = state.ws_id() if state.workspace(required=False) is not None else None
     routing = client.get_routing(workspace)
 
     def show() -> None:
@@ -608,7 +608,7 @@ def provider_remove(
 ) -> None:
     state = get_state(ctx)
     client = state.client()
-    workspace = state.open_on_server() if state.workspace(required=False) is not None else None
+    workspace = state.ws_id() if state.workspace(required=False) is not None else None
     usage = client.provider_usage(provider_id, workspace)
     for scope in ("app", "project"):
         if roles := usage.get(scope):
@@ -1056,7 +1056,7 @@ def kb_add(
 def kb_list(ctx: typer.Context) -> None:
     state = get_state(ctx)
     client = state.client()
-    workspace = state.open_on_server() if state.workspace(required=False) is not None else None
+    workspace = state.ws_id() if state.workspace(required=False) is not None else None
     items = [i for i in client.list_kb(workspace) if isinstance(i, dict)]
 
     def show() -> None:
@@ -1086,7 +1086,7 @@ def kb_list(ctx: typer.Context) -> None:
 
 def _kb_workspace(state: AppState) -> str | None:
     """The server id of the current workspace, or ``None`` outside one (user + built-in layers)."""
-    return state.open_on_server() if state.workspace(required=False) is not None else None
+    return state.ws_id() if state.workspace(required=False) is not None else None
 
 
 def _model_line(kind: str, info: Any) -> str:
@@ -1224,7 +1224,7 @@ def skill_add(
 
 def _skill_workspace(state: AppState) -> str | None:
     """The current workspace's server id when there is one (for the project layer), else ``None``."""
-    return state.open_on_server() if state.workspace(required=False) is not None else None
+    return state.ws_id() if state.workspace(required=False) is not None else None
 
 
 def _builtin_flag(item: dict[str, Any]) -> str:

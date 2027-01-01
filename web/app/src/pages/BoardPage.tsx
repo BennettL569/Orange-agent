@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { POINT_STATUSES, type ExploreDepth, type PackResult, type PointOrigin, type PointRow, type PointStatus, type WorkspaceId } from '@orange/sdk';
-import { useAddPoint, useBatchArchive, useBatchVerify, useConfig, useConfirmPoints, useExportPack, usePoints, useVenues } from '../api/hooks';
+import { useAddPoint, useBatchArchive, useBatchVerify, useConfig, useConfirmPoints, useExportPack, usePoints, useVenues, type ArchiveChoice } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
+import { ArchiveDialog, ArchivePointDialog } from '../components/ArchiveDialog';
 import { RescoreDialog } from '../components/RescoreDialog';
 import {
   ConclusionBadge,
@@ -26,7 +27,8 @@ import { useVenueName } from '../components/venueNames';
 import { PACK_MAX_POINTS, PackResultView } from '../components/WritingPack';
 import { useT } from '../i18n/useT';
 import { MAX_POINT_PDFS, pointPdfProblem } from '../lib/files';
-import { batchVerifiable, BOARD_COLUMNS, confirmableDraft, filterPoints, needsRescore, sortPoints, type PointFilter, type SortKey } from '../lib/points';
+import { batchVerifiable, BOARD_COLUMNS, confirmableDraft, failedCheck, filterPoints, needsRescore, sortPoints, type PointFilter, type SortKey } from '../lib/points';
+import { showsOrangesView, useMarkScoresSeen } from '../lib/scoresSeen';
 import { useMoney } from '../lib/useMoney';
 import { usePageTitle } from '../lib/usePageTitle';
 
@@ -57,6 +59,8 @@ export function BoardPage() {
   const { readOnly, hint } = useReadOnly(ws);
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
+  // here and not in the card: a card moves to another column, or disappears, when its status changes
+  const [archiving, setArchiving] = useState<PointRow | null>(null);
   usePageTitle(t('web.points.title'), ws);
 
   const set = (key: string, value: string | null) => {
@@ -75,6 +79,9 @@ export function BoardPage() {
         subtitle={points.data ? t('web.points.count', { shown: visible.length, total: points.data.length }) : undefined}
         actions={
           <>
+          <Link to={`/w/${encodeURIComponent(ws)}/points/rate`} className="mr-1 text-sm">
+            {t('web.rate.mine')}
+          </Link>
           <button type="button" className="btn btn-primary" onClick={() => setAdding(true)} disabled={readOnly} title={readOnly ? hint : undefined}>
             {t('web.points.add.button')}
           </button>
@@ -163,15 +170,19 @@ export function BoardPage() {
       ) : points.data.length === 0 ? (
         <EmptyState>{t('web.points.empty')}</EmptyState>
       ) : f.view === 'list' ? (
-        <PointTable ws={ws} points={visible} />
+        <PointTable ws={ws} points={visible} onArchive={setArchiving} />
       ) : (
-        <Kanban ws={ws} points={visible} showArchived={f.showArchived} onlyStatus={f.status} />
+        <Kanban ws={ws} points={visible} showArchived={f.showArchived} onlyStatus={f.status} onArchive={setArchiving} />
       )}
+      {archiving && <ArchivePointDialog ws={ws} point={archiving} onClose={() => setArchiving(null)} />}
       {adding && <AddPointDialog ws={ws} onClose={() => setAdding(false)} />}
       {importing && <ImportPointsDialog ws={ws} onClose={() => setImporting(false)} />}
     </>
   );
 }
+
+/** The ids of the cards or rows that tell what Orange thinks: a later rating of them is not blind. */
+const withOrangesView = (points: PointRow[]) => points.filter((p) => showsOrangesView(p.composite, p.conclusion)).map((p) => p.id);
 
 /**
  * Scores of an older rubric are shown but never ranked (plan §5.20): offer to re-score those points,
@@ -193,11 +204,24 @@ function LegacyScoresNotice({ ws, points }: { ws: WorkspaceId; points: PointRow[
   );
 }
 
-function Kanban({ ws, points, showArchived, onlyStatus }: { ws: string; points: PointRow[]; showArchived: boolean; onlyStatus: PointStatus | 'all' }) {
+function Kanban({
+  ws,
+  points,
+  showArchived,
+  onlyStatus,
+  onArchive,
+}: {
+  ws: string;
+  points: PointRow[];
+  showArchived: boolean;
+  onlyStatus: PointStatus | 'all';
+  onArchive: (point: PointRow) => void;
+}) {
   const { t, label } = useT();
   const columns = BOARD_COLUMNS.filter((s) => (onlyStatus === 'all' ? showArchived || s !== 'archived' : s === onlyStatus));
   const byStatus = new Map<PointStatus, PointRow[]>();
   for (const p of points) byStatus.set(p.status, [...(byStatus.get(p.status) ?? []), p]);
+  useMarkScoresSeen(ws, withOrangesView(points));
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [scrollCue, setScrollCue] = useState({ left: false, right: false, ratio: 1, offset: 0 });
 
@@ -257,7 +281,7 @@ function Kanban({ ws, points, showArchived, onlyStatus }: { ws: string; points: 
                   {items.length === 0 && <li className="muted px-1 py-3 text-center text-xs">{t('web.points.column_empty')}</li>}
                   {items.map((p) => (
                     <li key={p.id}>
-                      <PointCard ws={ws} point={p} />
+                      <PointCard ws={ws} point={p} onArchive={onArchive} />
                     </li>
                   ))}
                 </ul>
@@ -308,7 +332,7 @@ function Pinned() {
   );
 }
 
-function PointCard({ ws, point }: { ws: string; point: PointRow }) {
+function PointCard({ ws, point, onArchive }: { ws: string; point: PointRow; onArchive: (point: PointRow) => void }) {
   const { t, formatScore } = useT();
   const venueName = useVenueName(ws);
   const money = useMoney(ws);
@@ -343,17 +367,18 @@ function PointCard({ ws, point }: { ws: string; point: PointRow }) {
         )}
         <span>{money.cost(point.cost_usd)}</span>
       </p>
-      <PointActions ws={ws} point={point} />
+      <PointActions ws={ws} point={point} onArchive={() => onArchive(point)} />
     </article>
   );
 }
 
 
-function PointTable({ ws, points }: { ws: string; points: PointRow[] }) {
+function PointTable({ ws, points, onArchive }: { ws: string; points: PointRow[]; onArchive: (point: PointRow) => void }) {
   const { t, formatScore } = useT();
   const venueName = useVenueName(ws);
   const money = useMoney(ws);
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  useMarkScoresSeen(ws, withOrangesView(points));
   if (points.length === 0) return <EmptyState>{t('web.points.no_match')}</EmptyState>;
   // only points that are shown count: a filter change never exports a hidden point
   const chosen = points.filter((p) => selected.has(p.id));
@@ -460,7 +485,7 @@ function PointTable({ ws, points }: { ws: string; points: PointRow[] }) {
                   </td>
                   <td className="text-right tabular-nums">{money.cost(p.cost_usd)}</td>
                   <td>
-                    <PointActions ws={ws} point={p} />
+                    <PointActions ws={ws} point={p} onArchive={() => onArchive(p)} />
                   </td>
                 </tr>
               );
@@ -534,14 +559,14 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
       },
     );
   };
-  const archive = () => {
+  const archive = (choice: ArchiveChoice) => {
     if (readOnly) return;
     setFailure(null);
     setConfirmArchive(false);
-    batchArchive.mutate(archivable, {
-      onSuccess: (failed) => {
+    batchArchive.mutate({ points: archivable, choice }, {
+      onSuccess: ({ failed, blocked }) => {
         if (failed.length) setFailure(t('web.points.batch.archive_failed', { ids: failed.join(', ') }));
-        else toast.push({ kind: 'success', message: t('web.points.batch.archived', { count: archivable.length }) });
+        else toast.push({ kind: 'success', message: t(blocked ? 'web.points.batch.archived_blocked' : 'web.points.batch.archived', { count: archivable.length }) });
         if (!failed.length) onClear();
       },
       onError: (err) => setFailure(errorText(err)),
@@ -657,23 +682,18 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
         </div>
       )}
       {confirmArchive && (
-        <Dialog
-          open
-          onClose={() => setConfirmArchive(false)}
+        <ArchiveDialog
+          ws={ws}
           title={t('web.points.batch.archive_title', { count: archivable.length })}
-          footer={
-            <>
-              <button type="button" className="btn" onClick={() => setConfirmArchive(false)}>
-                {t('common.cancel')}
-              </button>
-              <button type="button" className="btn btn-danger" onClick={archive} disabled={readOnly} title={readOnly ? hint : undefined} data-testid="batch-archive-confirm">
-                {t('web.points.batch.archive', { count: archivable.length })}
-              </button>
-            </>
-          }
+          submitLabel={t('web.points.batch.archive', { count: archivable.length })}
+          count={archivable.length}
+          notPassed={archivable.every((p) => failedCheck(p.status))}
+          busy={batchArchive.isPending || readOnly}
+          onClose={() => setConfirmArchive(false)}
+          onArchive={archive}
         >
-          <p className="text-sm">{t('web.points.batch.archive_body', { ids: archivable.map((p) => p.id).join(', ') })}</p>
-        </Dialog>
+          <p>{t('web.points.batch.archive_body', { ids: archivable.map((p) => p.id).join(', ') })}</p>
+        </ArchiveDialog>
       )}
       {result && <PackResultView ws={ws} result={result} />}
       {paper && (

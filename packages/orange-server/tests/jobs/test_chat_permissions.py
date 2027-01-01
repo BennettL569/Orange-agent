@@ -118,6 +118,44 @@ async def test_ask_interrupts_and_allow_runs(jobs_server: Any) -> None:
     assert any(pid in r for r in seen["results"])
 
 
+async def test_the_approval_card_passes_the_users_reasons_on(jobs_server: Any) -> None:
+    """The card shows what the explorers would be told; its answer comes with the approval (``editedArgs``).
+    Without an answer, and without a card, nothing is passed on - whatever the model wrote."""
+    seen: dict[str, Any] = {}
+    started: list[str] = []
+
+    def script(turn: Turn) -> Any:
+        if turn.index == 0:
+            return call_tool("start_exploration", max_rounds=1, **seen["args"])
+        seen["result"] = turn.tool_results[-1].content
+        return text("ok")
+
+    async def start(mode: str, args: dict[str, Any], payload: dict[str, Any] | None) -> Any:
+        ws = await jobs_server.new_workspace(f"ws{len(started)}")
+        started.append(ws)
+        points = jobs_server.ows(ws).points
+        points.archive(points.create_candidate(title="Idea", problem="p").id, "Already done")
+        _configure(jobs_server, script, {"mode": mode})
+        seen["args"] = args
+        url = f"/api/workspaces/{ws}/chat"
+        evs = events(await jobs_server.client.post(url, json=run_input("explore", thread=f"t-{ws}")))
+        if payload is not None:
+            assert evs[-1]["outcome"]["type"] == "interrupt", evs[-1]
+            resume = [{"interruptId": evs[-1]["outcome"]["interrupts"][0]["id"], "status": "resolved", "payload": payload}]
+            again = {**run_input("explore", thread=f"t-{ws}"), "messages": [], "resume": resume}
+            evs = events(await jobs_server.client.post(url, json=again))
+        assert evs[-1]["type"] == "RUN_FINISHED", evs[-1]
+        jobs = (await jobs_server.client.get(f"/api/workspaces/{ws}/jobs?kind=explore")).json()["items"]
+        return jobs[0]["params"].get("use_my_reasons"), seen["result"]["effective"]["my_reasons"]
+
+    yes = {"approved": True, "editedArgs": {"max_rounds": 1, "use_my_reasons": True}}
+    no = {"approved": True, "editedArgs": {"max_rounds": 1, "use_my_reasons": False}}
+    assert await start("default", {}, yes) == (True, 1)
+    assert await start("default", {"use_my_reasons": True}, no) == (None, 0)
+    assert await start("default", {}, {"approved": True}) == (None, 0)
+    assert await start("bypass", {"use_my_reasons": True}, None) == (None, 0)
+
+
 async def test_auto_review_approves_and_records_once(jobs_server: Any) -> None:
     ws = await jobs_server.new_workspace()
     pid = await _point(jobs_server, ws)

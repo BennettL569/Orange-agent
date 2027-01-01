@@ -351,6 +351,28 @@ def test_cache_show_and_move(server: FakeServer, ws: Path, orange_home: Path, la
     assert json.loads(move.calls[-1].request.content) == {"to": "workspace"}
 
 
+@pytest.mark.parametrize("lang", LOCALES)
+def test_cache_show_and_move_say_where_other_chats_are(
+    server: FakeServer, ws: Path, orange_home: Path, lang: str
+) -> None:
+    cache, home = str(ws / ".orange-cache"), str(orange_home / "workspaces" / server.ws)
+    places = [
+        ({"path": home, "used_by": "/a/copy", "opens": True}, "open"),
+        ({"path": home, "used_by": "/a/copy", "opens": False}, "used_by"),
+        ({"path": home, "used_by": None, "opens": False}, "elsewhere"),
+    ]
+    hint = t("cli.cache.other.hint", lang, cache=cache)
+    for place, key in places:
+        info = {"location": "workspace", "path": cache, "other_chats": [place]}
+        server.json("GET", server.wpath("/cache"), info)
+        moved = {"from": home, "to": cache, "bytes": 1, "cache": info}
+        server.json("POST", server.wpath("/cache/move"), moved)
+        for command in (["cache", "show"], ["cache", "move", "--back"]):
+            out = run_cli([*command, "--lang", lang]).output
+            assert t(f"cli.cache.other.{key}", lang, path=home, folder="/a/copy") in out
+            assert (hint in out) == (key != "open")
+
+
 def test_cache_move_refused_while_jobs_run(server: FakeServer) -> None:
     server.error(
         "POST", server.wpath("/cache/move"), "workspace.jobs_active", 409, jobs=["J0002"], ids="J0002"

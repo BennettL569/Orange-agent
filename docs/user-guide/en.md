@@ -911,13 +911,14 @@ orange explore start --hours 2 --budget 30 --max-rounds 10 --depth quick --follo
 | `--max-rounds` | maximum rounds (≤ 50) | `explore.max_rounds` = 10 |
 | `--depth` | verification depth `quick` / `standard` / `deep` | `points.verify_depth` = standard |
 | `--prevent-sleep` | keep the computer awake during the window | off |
+| `--no-my-reasons` | do not tell the explorers your reasons this time (see below) | off |
 | `--follow` | watch the progress after starting | off |
 
 Each round goes like this:
 
-1. Read the context: direction, existing points, negative memory, lessons learned.
+1. Read the context: direction, existing points, ideas that must not come back (section 8), lessons learned.
 2. Three explorers write idea cards in parallel: literature gaps, method transfer, new data or benchmarks.
-3. Deduplicate the cards.
+3. Drop cards that repeat an existing point, an idea that must not come back, or each other.
 4. Screen each card: a literature search and a novelty check.
 5. The judge panel scores N/S/F/V/C.
 6. A UCB rule picks the top k for verification.
@@ -926,6 +927,45 @@ Each round goes like this:
 
 The run stops when the time, the budget or the rounds are used up, or after 3 rounds without a new
 point, and then writes a report.
+
+**The explorers know what you think of earlier research points.** The reasons you typed when rating (section 8.5)
+or archiving (section 8) a point, and works you named as existing, go to the three explorers as a hint: avoid ideas
+that would earn the same objection, look for ideas that share what you praised. No score is changed, and the judges
+never see it. Whether this leads to better ideas has not been tested. A reason influences which *new* ideas are
+looked for; it does not hold back a research point that is already there.
+
+- **See the text.** The window that starts an exploration says how many research points it is about. **Show the
+  text** shows what they are told, word for word. There you can edit what you wrote when rating or archiving a
+  point, choose **Do not pass on**, or tick **Not this time**. **Start** waits until a change to
+  a reason is saved or cancelled. In the terminal, `orange explore start` tells you first; for the text and a choice
+  per point:
+
+  ```sh
+  orange point judgement                   # the text for the explorers, and what is held back
+  orange point judgement --withhold P0009  # hold this one back; --pass-on P0009 passes it on again
+  ```
+
+  What you hold back stays back until you pass it on again, whatever else you do with the point. If you write
+  something new about the point, only that is passed on. If the new text still contains a part you held back (the
+  same reason next to a newly named work), nothing is passed on. The page of the point, `orange point rate` and
+  `orange point archive` tell you which of the two applies.
+
+- **How much.** Only the newest 15 lines of the last 12 months, and for each point only the newest thing you wrote
+  about it. Points with the same reason share one line. At most 300 characters of a reason are passed on.
+- **What is not passed on.** A rating without a reason, the reason of a score review, stage reasons and answers to
+  questions about a single research point. Wishes that are not about one point belong in the research direction.
+- **During a run.** If the run passes your reasons on, a reason you type meanwhile is passed on from the next
+  round. If you turn the switch off meanwhile, nothing is passed on from the next round.
+- **Imported projects.** Ratings and reasons from before the import may be somebody else's. Orange does not use them
+  until you say whose they are: **They are mine** or **Someone else's** in the start window, or `orange point judgement
+  --mine` / `--not-mine`. You can change the answer later. A reason you type yourself after the import is yours,
+  also when it repeats the old one word for word (`orange point archive P0009 --reason "…"`). To read them before you
+  decide: an archive reason is on the page of its point; for the ratings choose **They are mine**, look at **My
+  ratings**, and change the answer if they are not. A folder that was simply copied has no record of an import; Orange
+  cannot tell whose the reasons are and takes them for yours.
+
+The report lists the research points the explorers were told about. To turn this off for the project, see
+`explore.use_my_reasons` in section 12.
 
 Verification depth:
 
@@ -970,7 +1010,8 @@ calls are not repeated. If the workspace folder cannot be found when a job is re
 an external disk is not mounted), the job becomes "orphaned". Once the folder is back, resume it with
 `orange explore resume` or cancel it. While the folder is still missing, `orange explore orphaned`
 lists such jobs (it needs no workspace) and `orange explore orphaned --abandon JOB` gives one up; the
-web Workspaces page shows them too.
+web Workspaces page shows them too. Every project numbers its own jobs: inside a project, JOB is a job of that
+project, and `--workspace` (folder, name or ID) names another one.
 
 **Who started a job, and did it do its job?** Every job records how it was started — by you, by the
 chat agent, by automatic verification, by the fine assessment that follows a selection, after one of
@@ -1030,6 +1071,8 @@ orange point pin P0007                     # pinned points are verified first
 orange point select P0007 --venue tier/ccf-b-ai-ml-conf --yes   # choose a point; confirms direction and primary target
 orange point assess P0007 --venue jcp     # fine assessment by the whole judge panel (section 5)
 orange point archive P0009 --reason "duplicates another project of the group"
+orange point archive P0009 --never-again   # and Orange does not suggest this idea again
+orange point rate                          # rate new points before you see Orange's view (section 8.5)
 orange point restore P0009
 ```
 
@@ -1093,8 +1136,36 @@ orange point restore P0009
   checked, the new text stays and is marked “Card changed, not checked again yet”. You cannot select such a
   point until you verify it again. Resuming a verification job skips points it already finished,
   even if their verdict was inconclusive.
-- Agent points that fail a gate are archived as negative memory with the reason, so they are never
-  proposed again.
+- Orange archives an agent point by itself, with the reason, when it fails a gate, ends below the bar of every
+  target, or is not picked for several rounds in a row. Orange drops a new card that repeats it in the same words,
+  and explorations are told not to propose the last 40 such ideas again. A reworded version can still come up.
+  **Never suggest again** on the page of the point (`--never-again` in the terminal) keeps lightly reworded
+  versions away too.
+- **Archiving a point: why, and may it come back?** **Archive** on the web page asks for one sentence, which you
+  can leave out, and has two buttons. If you rated the point *not worth it* and said why (section 8.5), that sentence
+  is filled in already. The dialog for several ticked points is the same.
+  - **Archive** puts the point away. A later exploration may suggest the idea again.
+  - **Archive, never suggest again** (`--never-again`) also keeps the idea from coming back. The next
+    explorations are told that you do not want it (the prompt lists the 100 newest such ideas; a rejected or
+    below-the-bar point that you archive yourself counts as one of them), and Orange drops new cards that say the
+    same in slightly other words, in Chinese too, however old the entry is. **The
+    same idea in completely different words is not recognised and can still come up;** neither is a translation,
+    for example a Chinese idea written in English. The other way round, a new idea that shares most of its words with
+    the archived one can be dropped by mistake. We checked this on ideas written for the test, not on cards of real
+    projects yet.
+
+  A rejected or below-the-bar point is not suggested again anyway, so its dialog has only **Archive**.
+
+  You can change your mind without restoring the point. The page of an archived point shows the reason, with
+  **Edit**, and **Never suggest again** unless that is settled already; `orange point show P0009` shows the reason
+  and the block as well. In the terminal, run the same command again: `orange point archive P0009 --reason "…"`
+  replaces the reason, `--reason ""` removes what you wrote, `--never-again` adds the block. A reason you gave when
+  rating the point (section 8.5) stays and is still passed on; change it under **My rating** on the same page or
+  with `orange point rate P0009`. Only `orange point restore P0009` lifts the block; it also clears the reason.
+
+  The sentence is kept in the project and shown on the point page and in the report of an exploration. The next
+  exploration tells it to the explorers as a hint; you can see the text before the start, and hold it back
+  (section 7). The chat model can read it too when you talk about the point, also when you hold it back (section 12.1).
 
 **Editing `point.md`.** The files `point.md`, `evidence.md`, `critique.md` and `venue-fit.md` in
 `points/P0007-<slug>/` (just `points/P0013/` for titles in Chinese or other non-Latin scripts) are
@@ -1139,7 +1210,9 @@ The stages are planning, experimenting, analyzing, writing and reviewing. The bo
 on each card in progress, and the point page has the same buttons (**Mark completed** asks first, as
 the CLI does: a completed point can be archived but never returns to a work stage). `purge` deletes an archived point
 for good: its folder and its row disappear, but the event log keeps its history. It cannot be
-undone, so it always asks (`--yes` skips the question).
+undone, so it always asks (`--yes` skips the question). Orange then no longer uses your rating or your reason and may
+suggest the idea again, also when you had archived it with **never suggest again**; to keep it away, leave the point in
+the archive.
 
 **Items to fix.** Find the current item ids with `orange point show P0007`. Tick items on the web card or run
 
@@ -1316,6 +1389,76 @@ Note:
   recommendation until the target is assessed again.
 - Recording again replaces the evidence (the event log keeps the history). A read-only workspace can only preview.
 
+### 8.5 Rate new research points yourself
+
+Is a new research point worth a week of your work? Answer before you look at Orange's scores, so that they do not
+influence you.
+
+- **In the web UI:** when an exploration has finished, its page says above the report how many new points you can rate
+  before you look at Orange's view; **Rate blind** opens them. **My ratings** at the top of **Research points** leads
+  to the same page at any time. To rate blind, do it before you open **Research points**: that page shows the scores
+  (see "When is an answer blind?" below).
+- **In the terminal:**
+
+  ```sh
+  orange point rate          # the new points of the latest exploration, one after the other
+  orange point rate P0007    # one point by its id, also to change an answer
+  orange point rate P0007 --answer not-worth --why "only another benchmark table" --known-work "Smith et al., 2024"
+  orange point judgement     # what the explorers are told, your ratings, and the table
+  ```
+
+**The blind rating.** Orange shows up to 5 points of the latest finished exploration, one at a time and in a random
+order. An exploration that brought no new point, or archived all its new points itself, does not count: the earlier
+set stays. You see what a colleague would see: the text of the card, the smallest experiment, the datasets and
+compute, and the closest works. You answer *worth a week*, *not worth it* or *cannot tell*, and can add why, and name
+a work that has done it already (Orange does not check that work). Only then does Orange show its conclusion, its
+score, the main reason and the most serious flaw its reasoning check still lists, if there is one. On the web page
+Cmd+Enter or Ctrl+Enter saves. After **Skip** (`s`) and **Skip the rest** (`e`) these points are not offered for blind
+rating again. To go on later, just close the page (`q` in the terminal): the rest stays until an exploration brings
+new research points, which then make a new set. Points that Orange archived, and points you have already done
+something with, are not offered.
+
+**What follows from an answer**
+
+- A reason, or a work you named, goes to the explorers of the next exploration as a hint (section 7). An answer without
+  either is saved, but the explorers do not learn why.
+- **Not worth it:** Orange does not choose the point for verification by itself, unless you pin it. You can still
+  verify it by hand. When Orange archives it later because it was not picked, lightly reworded versions stay away as
+  well, as with **never suggest again**. In the blind rating you can archive it at once, with the reason you just gave.
+- **Worth a week:** Orange does not archive the point for not being picked several rounds in a row. It may still
+  archive it, like any other, when a verification finds it below the bar of every target. On the web page you can also
+  pin it, so that it is verified first.
+- Scores, conclusions and the order of the points stay as they are, and the judges never see your answer. The chat
+  model is not shown your ratings either.
+
+**One research point of your choice.** Its page has the section **My rating**. You rate it there, or change your answer,
+with the scores in view, so such an answer is not blind.
+
+**The table**, below the card on the web page and in `orange point judgement`, puts your answers next to Orange's
+conclusions: what you said about the points that Orange recommended, and about the ones it did not. Checked points and
+points with an early screening only are counted separately. It holds counts and nothing else; with fewer than 30 blind
+ratings it says nothing reliable about how well you agree. You were asked about a week of your work, Orange judges how
+well a point suits your main target, so a difference does not mean that either is wrong. For each point your first
+blind answer counts, also when you change it later. Not counted are answers that were not blind, that belong to
+another main target than the present one, or that were given under an older scoring rubric. Two more limits: points
+that Orange archived itself are never shown in the blind rating, and only one target is looked at.
+
+**When is an answer blind?** When you gave it in the blind rating, said that you had not seen Orange's scores, and had
+not done anything else with the point before. In the terminal Orange asks once at the start whether you have seen the
+scores. The web page has the box **I have already seen Orange's view of this point** and ticks it in advance when this
+browser has shown the point with its score or conclusion: on the board or in the list, on its page, in a report you
+opened, or next to an earlier answer of yours (after a rollback the same point can be offered again). The board counts
+every card it shows, also one you did not scroll to; untick the box if you did not notice.
+These notes stay in this browser, so Orange does not know what you saw in another browser, in the terminal or in the
+chat. An answer that is not blind is used like any other, only not counted in the table.
+
+A rating is saved in the project like every other change: it appears in the version history (section 16.3), and whoever
+gets the project can read it. To change an answer, choose **Change** in the list **My ratings** or on the page of the
+point, or rate the point again in the terminal; the earlier answers are kept. Give the same answer to change only the
+reason or the named work: in the terminal Enter keeps the present text and `-` removes it, and in a script what you
+leave out stays as it is (`--why ""` removes it). With a different answer, the earlier reason and the named work no
+longer apply. In an imported project, earlier ratings are not used until you say that they are yours (section 7).
+
 ## 9. The inbox
 
 ```sh
@@ -1445,7 +1588,9 @@ The web UI and the CLI share the same data, and SSE keeps the page up to date. P
   project is removed while another browser tab is open on one of its pages, that tab replaces its view
   with a notice and a link back to the list;
 - overview and point board;
-- point detail, with the **Export writing package** and **Start a paper** buttons (15);
+- **Rate research points blind**, opened by **My ratings** on the Research points page: new points without Orange's
+  view, then your ratings, the table and what the explorers are told (8.5);
+- point detail, with **My rating** (8.5) and the **Export writing package** and **Start a paper** buttons (15);
 - **Papers**: the paper projects and, for each paper, its outline, sections, build, checks, proposed
   references, AI-use statement, self-check rounds and the "ready to submit" checklist (15.5); a
   paper's page also has an **Export reproduction package** button (14.5);
@@ -1512,6 +1657,7 @@ A value can be a number, `true`/`false`, `null` (back to the default), a JSON li
 | `points.ask_policy` | `balanced` or `strict` |
 | `points.revise_after_review` | `true` (default) / `false` — at `standard` or `deep` depth, revise an eligible agent point once and verify it again if a fatal flaw is confirmed or remains unsettled. Open fixes alone never trigger revision. |
 | `explore.max_rounds`, `explore.top_k`, `explore.idle_rounds_stop`, `explore.max_hours` | exploration limits |
+| `explore.use_my_reasons` | `true` (default) / `false`: tell the explorers your reasons for ratings and archived research points (section 7) |
 | `budget.currency`, `budget.usd_to_cny`, `budget.project_limit`, `budget.explore_window` | budget |
 | `budget.verify_cost_target` | target for the median cost of verifying one point, checked by `orange budget report` (10.1) |
 | `venues.save_threshold` | `borderline` or `meets` |
@@ -1546,7 +1692,8 @@ You can also edit `orange.toml` directly; it is the authoritative project config
 is `schemas/config/orange-toml.schema.json` in the Orange repository, so editors with TOML schema support
 can validate it. The web
 Settings page has a **Verification and questions** section for `points.verify_mode`, `verify_depth`,
-`ask_policy` and `revise_after_review` (with the honest depth hint and a pointer to the privacy modes). Download
+`ask_policy`, `revise_after_review` (with the honest depth hint and a pointer to the privacy modes) and
+`explore.use_my_reasons`; **What the explorers are told**, below them, shows the text at any time. Download
 mirrors (`mirrors.*`) are app settings; see [1.1 Mirrors](#11-mirrors-mainland-china). Update settings
 (`updates.*`: channel, automatic checks, reminders) are app settings too; see 16.5. The web Settings page
 has them under **Updates**: the installed version, the release channel, "Check for new versions
@@ -1566,6 +1713,18 @@ orange privacy dataflow --all    # also roles that have no model
 
 The web shows the same under Settings → Privacy. By default literature services receive only a few
 keywords (`literature.external_search = keywords_only`).
+
+**Your reasons for ratings and archived points**, and the works you named as existing. An exploration sends them to
+the model of the role "explorer", once per explorer and round (section 7). Literature services do not get them. But an
+idea proposed after reading them can reflect them, and the keywords of an idea are searched. The prompt tells the model
+not to copy your words; Orange cannot guarantee that it obeys. After "do not pass on", or with the switch off, the sentences stay in the project
+files, in the version history and in an `orange export`, also after you delete the point.
+"Do not pass on" and the switch are about explorations only: when you talk about a research point in the chat, the chat
+model can still read its archive reason. It does not get the reasons of your ratings or the works you named.
+A rollback (16.3) restores the settings and choices of that time: anything you held back or switched off since
+is undone, so look at the text again before the next exploration.
+If you keep your own version of an explorer prompt in `.orange/prompts`, add `researcher_notes` to its
+`variables` and a line `{{ researcher_notes }}` to its text. Without them Orange skips your version and uses its own.
 
 Two project modes restrict where prompts may go:
 
@@ -1628,6 +1787,10 @@ When the agent needs approval, the chat shows an approval card. With `auto_revie
 `approval_reviewer` role decides first; when it cannot decide (no model set, budget used up, a
 privacy mode refuses it, an error), the request comes to you — nothing runs without an approval. The
 web has the same under Settings → Agent permissions.
+
+When the agent wants to start an exploration, the card also says about how many research points the explorers
+are told your opinion, with the text and **Not this time** (section 7). An exploration that started without
+showing you a card (`bypass`, an allow rule or the automatic review) does not pass your reasons on.
 
 ### 12.3 Collaboration styles: how much Orange does on its own
 
@@ -2819,6 +2982,7 @@ orange ref remove hopper1987handbook
 orange doctor                # health check
 orange workspace list        # registered projects on this computer (16.6)
 orange workspace remove REF  # take a project off the list without touching its files (16.6)
+orange workspace new-id [FOLDER]  # give a copied project folder an ID of its own (16.6)
 orange server stop
 orange doctor --rebuild      # rebuild the state cache from the event log (server stopped)
 orange migrate --dry-run     # check the workspace format version
@@ -2854,7 +3018,8 @@ place at the end, so a failed import leaves nothing behind.
   copy is registered here). Then it gets a new ID, so both can be open at the same time. `--new-id`
   forces a new ID.
 - **Jobs.** Jobs that were still running when the archive was made cannot continue on another computer.
-  They are marked as failed with "needs restart" and listed; start them again when you need them.
+  They are marked as failed with "needs restart" and listed, and their open questions are withdrawn; start
+  them again when you need them.
 - **Older formats.** An archive from an older Orange is migrated during the import (16.4). An archive from
   a newer Orange is refused: update Orange first.
 - **Version history.** An archive made with `orange export --include-git` contains the version history.
@@ -2892,9 +3057,18 @@ orange cache move --back     # move it back into the workspace folder
 
 Your research data (events, points, papers, `orange.toml`) stays in the workspace folder; only the cache
 moves. If the drive is mounted under another name later, Orange still finds the cache. A copy of the
-workspace in another folder uses its own `.orange-cache/`. The move is refused while a job of the
-workspace is running, and while a chat answer is still being written (wait until it has finished). The
-server closes the workspace for a moment and opens it again, and open web pages reconnect by themselves.
+workspace in another folder uses its own `.orange-cache/`. That one cannot be moved to this computer while the
+cache of the original is there: give one of the two an ID of its own first (16.6). When `--back` finds a cache in
+the workspace folder already (another computer uses the same folder, or it is from a backup), it sets that one
+aside in `.orange-cache/stale/`.
+
+Your chats are in the cache. Orange never deletes them when it moves a cache or gives a project a new ID. If it
+knows of chats of this project, or of a copy of it, in another place than the cache in use, `orange cache show` and
+`orange doctor` name that place and say how to get at them.
+
+The move is refused while a job of the workspace is running, and while a chat answer is still being written
+(wait until it has finished). The server closes the workspace for a moment and opens it again, and open web
+pages reconnect by themselves.
 
 ### 16.3 Version history and rollback
 
@@ -3057,6 +3231,7 @@ orange workspace list                  # name, folder, ID, state (ok / folder mi
 orange workspace list --json           # machine-readable list (local; no server needed; ISO timestamps with offset)
 orange workspace remove REF            # REF: ID, unique ID prefix (4+ chars), unique name, or folder path
 orange workspace remove REF --yes      # skip confirmation (required with --json)
+orange workspace new-id [FOLDER]       # give a copied project an ID of its own (default: the project you are in; --yes as above)
 ```
 
 - **No project files are touched.** Removing only takes the entry off the list; nothing in the project
@@ -3085,6 +3260,45 @@ orange workspace remove REF --yes      # skip confirmation (required with --json
   works on the folder you are in. If another project now lives at a moved project's old path, opening that
   path opens the project that is actually there as itself, and removing the old entry writes nothing into it.
   Removed projects do not reappear after a server restart.
+
+**Copies of a project folder.** Every project has an ID in its `orange.toml`, and a copy of the folder made
+in Finder or with `cp` has the same one. The ID belongs to the folder on the list. While that folder is
+there, Orange opens no other folder with the same ID: a command in the copy, or opening it on the
+**Workspaces** page, is refused with a message that names both folders, and nothing is written in either of
+them. Then:
+
+- **To work on the copy as a separate project**, run `orange workspace new-id <copy>`. After you confirm,
+  the copy gets an ID of its own and goes on the list; the original is not touched. In the copy, jobs that
+  were unfinished when you copied the folder are marked as failed (they belong to the original) and their open
+  questions are withdrawn. Versions saved before the change stay in the history but can no longer be rolled
+  back to. Orange does not save a version first. Both projects still have the same name: use the folder or the
+  ID with `--workspace`, or rename one with `orange config set project.name NAME`. The copy keeps its settings, its research data and
+  what was spent so far. Its chats are in the folder and are copied with it. If the original's cache was moved to
+  this computer (`orange cache move`, 16.2), the chats stay with the original and the copy starts without them,
+  unless both have used that cache, or the original cannot be found: then both have the chats made so far, and
+  later chats are separate. The command says what happened and where other chats are.
+- **To keep the copy instead of the original**, take the original off the list with
+  `orange workspace remove <original>` and open the copy.
+- To move or copy a project to another computer, `orange export` and `orange import --new-id` (16.1) avoid
+  the question.
+
+**Moved and replaced folders.** A project you moved needs no new ID: run a command in the new folder (or
+open it once), and the list follows. `--workspace` with an ID or a name works only while the project is in
+the folder on the list. When the folder is gone, or another project is in its place, Orange says so and does
+nothing; it does not work on the other project. A folder given with `--workspace` always means the project
+that is in it.
+
+**A limit.** When the folder on the list cannot be found, for example because its drive is not connected,
+Orange cannot tell a copy from a project that was moved. A copy opened then takes over the place on the list,
+and later the original is the one that is refused. Its files are not changed; the same two commands sort it
+out. If the original's cache was moved to this computer (16.2), the copy also shows the original's chats from then
+on, and new ones are added there. The same happens when you open a copy before you open the original at its new
+place, or put a backup in the place of the project. Orange does not guess whose chats they are; it deletes none
+and says where they are: run `orange cache show` in the project that misses some, or `orange doctor` while Orange
+refuses to open that project. If the original is still in its old place, `orange workspace new-id <original>` gives
+both projects the chats; or take the copy off the list and open the original, which then has them again. Otherwise
+copy them as `orange cache show` describes. One case Orange cannot help with: chats that are in the folder of a copy
+which you renamed or moved afterwards. They are shown only there.
 
 ## 17. FAQ
 

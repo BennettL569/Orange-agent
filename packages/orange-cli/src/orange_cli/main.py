@@ -38,6 +38,7 @@ from orange_cli.commands import (
     point_drafts,
     privacy,
     project,
+    ratings,
     references,
     research,
     results,
@@ -237,6 +238,7 @@ app.add_typer(research.explore_app, name="explore")
 research.point_app.command("confirm", cls=LocalizedCommand)(point_drafts.point_confirm)
 research.point_app.command("edit", cls=LocalizedCommand)(point_drafts.point_edit)
 research.point_app.command("import", cls=LocalizedCommand)(point_drafts.point_import)
+research.point_app.command("rate", cls=LocalizedCommand)(ratings.point_rate)
 app.add_typer(research.point_app, name="point")
 app.command("inbox", cls=LocalizedCommand)(research.inbox_cmd)
 app.command("answer", cls=LocalizedCommand)(research.answer_cmd)

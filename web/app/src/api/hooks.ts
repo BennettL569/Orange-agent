@@ -48,6 +48,7 @@ import type {
   PutRoutingRequest,
   QuestionStatus,
   RaiseBudgetRequest,
+  RateRequest,
   ReferenceStatusFilter,
   ResearchPoint,
   ReviewPaperRequest,
@@ -55,6 +56,7 @@ import type {
   SaveComputeBackendRequest,
   ScoreDimension,
   SelectSubDirectionsRequest,
+  SkipRatingRequest,
   StartJobRequest,
   WorkspaceId,
   WritePaperRequest,
@@ -118,6 +120,13 @@ export const useDirection = (ws: WorkspaceId) => {
 export const useConfig = (ws: WorkspaceId) => {
   const client = useClient();
   return useQuery({ queryKey: qk.config(ws), queryFn: () => client.getConfig(ws) });
+};
+
+/** The configuration as far as another part of the page has fetched it ({@link useConfig}): follows it, and never
+ * asks for it itself. It names the same `queryFn`: observers share one query, and one without it is an error. */
+export const useFetchedConfig = (ws: WorkspaceId) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.config(ws), queryFn: () => client.getConfig(ws), enabled: false });
 };
 
 /** Cache location and size (`GET /workspaces/{ws}/cache`). */
@@ -702,6 +711,7 @@ export const usePointAction = (ws: WorkspaceId) => {
     },
     onSettled: (_data, _err, v) => {
       void qc.invalidateQueries({ queryKey: qk.points(ws) });
+      void qc.invalidateQueries({ queryKey: qk.judgement(ws) });
       void qc.invalidateQueries({ queryKey: qk.summary(ws) });
       if (v.action === 'verify') void qc.invalidateQueries({ queryKey: qk.jobs(ws) });
     },
@@ -805,25 +815,94 @@ export const useBatchVerify = (ws: WorkspaceId) => {
   });
 };
 
-/** Archive several points one after the other; returns the ids that could not be archived. */
+/** What the archive dialog sends: the user's sentence and "never suggest again". */
+export type ArchiveChoice = Pick<PointActionRequest, 'reason' | 'negative_memory'>;
+
+/** Archive several points one after the other: which could not be archived, and whether all others are never suggested again. */
 export const useBatchArchive = (ws: WorkspaceId) => {
   const client = useClient();
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (points: Pick<ResearchPoint, 'id' | 'revision'>[]) => {
+    mutationFn: async (v: { points: Pick<ResearchPoint, 'id' | 'revision'>[]; choice: ArchiveChoice }) => {
       const failed: string[] = [];
-      for (const p of points) {
+      let blocked = true;
+      for (const p of v.points) {
         try {
-          await client.pointAction(ws, p.id, 'archive', { revision: p.revision });
+          const archived = await client.pointAction(ws, p.id, 'archive', { revision: p.revision, ...v.choice });
+          blocked &&= Boolean(archived?.negative_memory);
         } catch {
           failed.push(p.id);
         }
       }
-      return failed;
+      return { failed, blocked };
     },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: qk.points(ws) });
+      void qc.invalidateQueries({ queryKey: qk.judgement(ws) });
       void qc.invalidateQueries({ queryKey: qk.summary(ws) });
+    },
+  });
+};
+
+/** What an exploration started now tells the explorers about the user's opinions. Always read anew: it is
+ * shown because it is about to be sent. */
+export const useJudgement = (ws: WorkspaceId, enabled = true) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.judgement(ws), queryFn: () => client.getJudgement(ws), staleTime: 0, enabled });
+};
+
+/** Do not pass on what the user wrote about these research points, or pass it on again. */
+export const useWithholdNotes = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { ids: string[]; withheld: boolean }) => client.withholdNotes(ws, v.ids, v.withheld),
+    onSuccess: (view) => qc.setQueryData(qk.judgement(ws), view),
+    onSettled: () => void qc.invalidateQueries({ queryKey: qk.points(ws) }),
+  });
+};
+
+/** Whose the opinions from before an import are. */
+export const useClaimJudgement = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (mine: boolean) => client.claimJudgement(ws, mine),
+    onSuccess: (view) => qc.setQueryData(qk.judgement(ws), view),
+  });
+};
+
+/** The next research point to rate blind. Read when a page that shows it opens, and again only on request. */
+export const useNextRating = (ws: WorkspaceId, enabled = true) => {
+  const client = useClient();
+  return useQuery({
+    queryKey: qk.nextRating(ws),
+    queryFn: () => client.getNextRating(ws),
+    enabled,
+    staleTime: 0,
+    refetchOnReconnect: false,
+  });
+};
+
+/** Skip one research point for good, or the rest of the set. */
+export const useSkipRating = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: SkipRatingRequest) => client.skipRating(ws, body),
+    onSuccess: (next) => qc.setQueryData(qk.nextRating(ws), next),
+  });
+};
+
+/** Save the user's answer about a research point; the result has Orange's view. */
+export const useRatePoint = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ pid, ...body }: RateRequest & { pid: string }) => client.ratePoint(ws, pid, body),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.points(ws) });
+      void qc.invalidateQueries({ queryKey: qk.judgement(ws) });
     },
   });
 };
@@ -1145,6 +1224,7 @@ export const usePatchConfig = (ws: WorkspaceId) => {
     mutationFn: (patch: ConfigPatch) => client.patchConfig(ws, patch),
     onSuccess: (cfg) => {
       qc.setQueryData(qk.config(ws), cfg);
+      void qc.invalidateQueries({ queryKey: qk.judgement(ws) });
       void qc.invalidateQueries({ queryKey: qk.budget(ws) });
       void qc.invalidateQueries({ queryKey: qk.summary(ws) });
       // targets and the evaluation basis change what GET …/venues returns

@@ -750,6 +750,8 @@ It is `top5_worth_a_week / n_top5_rated` (`null` if none of the group is rated).
 group is rated and fewer than 2 are, else `null` (incomplete). The summary reports `n_top5`,
 `n_top5_rated`, and `top_group_size` when the group has fewer than 5 (the ≥ 2 threshold is unchanged).
 With zero rated lines `score` writes nothing and exits 2 ("no ratings yet: fill ratings.jsonl first").
+These records never enter a project: the blind rating inside Orange (`orange point rate`, user guide 8.5) is a
+separate thing and does not read them, nor the other way round.
 
 ### provenance (activated 2026-11-29)
 

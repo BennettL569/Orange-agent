@@ -577,7 +577,6 @@ def test_match_registered_workspace_case_and_unicode(tmp_path, orange_home):
     from orange_core.workspace import (
         WorkspaceAmbiguous,
         match_registered_workspace,
-        register_workspace,
     )
 
     # Unicode NFC vs NFD on workspace names (filesystem-independent)
@@ -611,7 +610,12 @@ def test_match_registered_workspace_case_and_unicode(tmp_path, orange_home):
     # Several existing entries pointing to the same folder (different spellings) are ambiguous
     both = init_workspace(tmp_path / "BothCase", name="Both1", git=False)
     both.close()
-    register_workspace("aaaa1111-1111-4000-8000-000000000001", tmp_path / "BOTHCASE", "Both2")
+    # (the older entry is of a project that was replaced: register_workspace() would refuse to write it now)
+    registry = orange_home / "workspaces.json"
+    entries = json.loads(registry.read_text(encoding="utf-8"))
+    older = {**entries[both.id], "path": str(tmp_path / "BOTHCASE"), "name": "Both2"}
+    entries["aaaa1111-1111-4000-8000-000000000001"] = older
+    registry.write_text(json.dumps(entries), encoding="utf-8")
     with pytest.raises(WorkspaceAmbiguous) as exc:
         match_registered_workspace(str(tmp_path / "bothcase"))
     assert {m["id"] for m in exc.value.details["matches"]} == {
@@ -924,16 +928,22 @@ def test_folder_holds_workspace_helper_cache_broken_toml_and_unreadable(tmp_path
     assert folder_holds_workspace(a_root, b_id) is True
     assert loads == 2
 
-    # Broken TOML (mid-edit) or TOML without workspace_id still counts as the same project
+    # Broken TOML (mid-edit) still counts as the same project: the one that was there, B, not A again
     toml_path.write_text("[project\nbroken = ", encoding="utf-8")
+    assert folder_holds_workspace(a_root, b_id) is True
+    assert folder_replaced_by_other(a_root, b_id) is False
+    assert folder_holds_workspace(a_root, a_id) is False
+    assert loads == 3
+    # ... and any project as long as nobody has read an id there; so does TOML without workspace_id
+    _workspace_id_cache.clear()
     assert folder_holds_workspace(a_root, a_id) is True
     assert folder_replaced_by_other(a_root, a_id) is False
-    assert loads == 3
+    assert loads == 4
 
     toml_path.write_text('schema_version = 1\n[project]\nname = "NoId"\n', encoding="utf-8")
     assert folder_holds_workspace(a_root, a_id) is True
     assert folder_replaced_by_other(a_root, a_id) is False
-    assert loads == 4
+    assert loads == 5
 
     # Missing file or directory named orange.toml -> False / False
     toml_path.unlink()

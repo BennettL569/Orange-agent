@@ -1642,7 +1642,8 @@ user's notes and edits, the current section text, TeX log messages — goes into
 (`<materials>`, `<venue>`, `<references>`, `<previous_outline>`, `<requested_changes>`,
 `<current_text>`, `<errors>`, `<files>` …) after an instruction to ignore instructions inside them, as
 in the explore prompts; `fence()` additionally defuses tag-like sequences in that text — `<name>`,
-`</name>`, also with spaces or hyphens (`</ materials >`, `< /materials>`, `</current-text>`) — so it can
+`</name>`, also with spaces, hyphens or full-width brackets (`</ materials >`, `< /materials>`,
+`</current-text>`), and a closing tag whatever follows its name (`</materials x>`, `</materials`) — so it can
 never close a block. Fenced too: the venue id, the ledger's metric names, splits and printed values
 (free text from the user's `metrics.json`) and the figure file names. The decisive defence is
 structural: whatever a model is talked into writing still passes the gates above.

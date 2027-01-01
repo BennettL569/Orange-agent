@@ -1,4 +1,4 @@
-"""Registered workspaces: ``orange workspace list`` and ``orange workspace remove``."""
+"""Registered workspaces: ``orange workspace list``, ``remove`` and ``new-id`` (an id of its own for a copy)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import typer
+from orange_core.new_id import ensure_id_not_listed, give_new_id
 from orange_core.workspace import (
     WorkspaceAmbiguous,
     WorkspaceNotFound,
@@ -19,8 +20,17 @@ from rich.table import Table
 from rich.text import Text
 
 from orange_cli import render
-from orange_cli.commands.common import confirm, format_local_time
-from orange_cli.state import CliError, LocalizedCommand, LocalizedGroup, cli_command, get_state, msg
+from orange_cli.commands.common import confirm, format_local_time, other_chats_lines
+from orange_cli.state import (
+    CliError,
+    LocalizedCommand,
+    LocalizedGroup,
+    cli_command,
+    get_state,
+    msg,
+    read_workspace_handle,
+    workspace_around,
+)
 
 __all__ = ["workspace_app"]
 
@@ -124,3 +134,64 @@ def workspace_remove(
             state.text(msg("cli.workspace.remove.home_cache", path=str(home_cache)), style="dim")
 
     state.result(result, show)
+
+
+@workspace_app.command("new-id", cls=LocalizedCommand)
+@cli_command
+def workspace_new_id(
+    ctx: typer.Context,
+    folder: Annotated[Path | None, typer.Argument(metavar="[FOLDER]")] = None,
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+) -> None:
+    """Give a copied project folder a workspace id of its own (local; the server refuses to open the copy)."""
+    state = get_state(ctx)
+    if folder is None:
+        handle = state.require_workspace()
+    else:
+        root = workspace_around(folder)
+        if root is None:
+            raise CliError("cli.no_workspace", f"no workspace at {folder}", details={"path": str(folder)})
+        handle = read_workspace_handle(root)
+    ensure_id_not_listed(handle.root, handle.id)  # before the question
+    original = next((w.path for w in list_registered_workspaces() if w.id == handle.id and w.exists), None)
+    question = "cli.workspace.new_id.confirm" if original else "cli.workspace.new_id.confirm_alone"
+    confirm(
+        state,
+        msg(question, name=handle.name, path=str(handle.root), original=original),
+        yes=yes,
+        aborted_key="cli.workspace.new_id.aborted",
+    )
+    result = give_new_id(handle.root)
+
+    def show() -> None:
+        state.text(
+            msg("cli.workspace.new_id.done", name=result.name, path=result.path, id=result.workspace_id),
+            style="green",
+        )
+        if result.jobs_marked:
+            ids = ", ".join(result.jobs_marked)
+            state.text(
+                msg("cli.workspace.new_id.jobs_marked", count=len(result.jobs_marked), ids=ids),
+                style="yellow",
+            )
+        if result.chats_copied_from:
+            state.text(
+                msg(
+                    "cli.workspace.new_id.chats_copied",
+                    name=result.name,
+                    path=result.path,
+                    other=result.chats_copied_from,
+                    cache=str(workspace_home_cache(result.from_workspace_id)),
+                ),
+                style="dim",
+            )
+        if result.other_chats and not result.has_chats:
+            state.text(msg("cli.workspace.new_id.no_chats", name=result.name, path=result.path))
+        for line in other_chats_lines(result.other_chats, result.cache):
+            state.text(line)
+        if any(w.name == result.name and w.id != result.workspace_id for w in list_registered_workspaces()):
+            state.text(
+                msg("cli.workspace.new_id.same_name", name=result.name, path=result.path), style="dim"
+            )
+
+    state.result(result.as_json(), show)

@@ -64,7 +64,7 @@ _STYLE = {"allow": "green", "ask": "yellow", "deny": "red"}
 def _workspace(state: AppState, app_only: bool) -> str | None:
     if app_only or state.workspace(required=False) is None:
         return None
-    return state.open_on_server()
+    return state.ws_id()
 
 
 def _decision(value: Any) -> Text:

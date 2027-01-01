@@ -48,6 +48,7 @@ from orange_core.points.model import (
     PointFlag,
     PointSummary,
     Provenance,
+    RatingAnswer,
     ReasoningCheck,
     ReasoningReview,
     ReferencePdf,
@@ -55,13 +56,29 @@ from orange_core.points.model import (
     Resources,
     UserInputs,
     ValidationPlan,
+    archive_reason_entry,
+    card_digest,
     check_outdated,
+    done_by_user,
     earlier_review_rule,
     edit_undone,
+    last_archiving,
     open_fixes,
     revision_pending,
     revision_unchecked,
     verdict_outdated,
+)
+from orange_core.points.ratings import (
+    MAX_KNOWN_WORK_CHARS,
+    MAX_REASON_CHARS,
+    blind_ticket,
+    held_back,
+    my_archive_reason,
+    my_rating,
+    my_words,
+    touched_by_me,
+    typed_by_a_user,
+    unwanted,
 )
 from orange_core.points.scoring import (
     RUBRIC_VERSION,
@@ -77,6 +94,7 @@ from orange_core.points.scoring import (
 )
 from orange_core.points.states import (
     ACTIVE_WORK_STATUSES,
+    PRE_VERIFICATION_STATUSES,
     Action,
     InvalidTransition,
     PointStatus,
@@ -117,9 +135,12 @@ __all__ = [
     "PointService",
     "ProfileResolver",
     "PurgeNotConfirmed",
+    "RatingChanged",
+    "RatingRefused",
     "ScoreReviewRefused",
     "UnverifiedReference",
     "UpgradeExperimentMissing",
+    "project_target",
     "revise_refusal_reason",
     "single_line",
     "title_from_idea",
@@ -264,6 +285,18 @@ def revise_refusal_reason(point: ResearchPoint, *, allow_queued: bool = False) -
     return None
 
 
+class RatingRefused(ConflictError):
+    """A draft has no card to rate yet."""
+
+    code = "point.rating_refused"
+
+
+class RatingChanged(ConflictError):
+    """The research point is not the text that was rated any more; nothing was saved."""
+
+    code = "point.rating_changed"
+
+
 class PurgeNotConfirmed(ValidationFailed):
     """Deleting a point for good needs an explicit confirmation (``confirm: true``)."""
 
@@ -298,6 +331,13 @@ def single_line(text: str) -> str:
     """``text`` with all whitespace runs (newlines included) collapsed to one space, stripped. Titles
     are always stored in this form (they are rendered as a single Markdown heading line)."""
     return " ".join(text.split())
+
+
+def project_target(config: ProjectConfig) -> str | None:
+    """The target of the project: the first ``primary`` one of ``orange.toml`` (the first without priorities)."""
+    targets = config.venues.targets
+    chosen = [t for t in targets if t.priority == "primary"] or targets
+    return chosen[0].id if chosen else None
 
 
 def _check_work_refs(field: str, refs: Iterable[WorkRef | None]) -> None:
@@ -351,6 +391,11 @@ class NegativeMemoryItem(BaseModel):
     origin: Origin
     status: PointStatus
     """``archived`` (negative memory) or ``rejected`` (``include_rejected=True``)."""
+    by_user: bool = False
+    """The user does not want it: the last archive action was the user's ("never suggest again"), or the user
+    rated it "not worth it" (:func:`orange_core.points.ratings.unwanted`)."""
+    at_seq: int = 0
+    """``seq`` of the event that archived it (0: not archived)."""
 
 
 class EvidencePreview(BaseModel):
@@ -482,10 +527,7 @@ class PointService:
             return point.primary_venue
         if point.user_inputs is not None and point.user_inputs.venue:
             return point.user_inputs.venue
-        targets = self.ws.config.venues.targets
-        primaries = [t for t in targets if t.priority == "primary"]
-        chosen = primaries or targets
-        return chosen[0].id if chosen else None
+        return project_target(self.ws.config)
 
     def composite_for(self, point: ResearchPoint, target_id: str | None) -> float | None:
         """Composite 0–100 under the weights of ``target_id``'s profile (``standard`` without a
@@ -619,8 +661,8 @@ class PointService:
         """Archived negative-memory points (title, hypothesis, reason) for de-duplication — every
         archived point flagged as negative memory or archived from ``rejected`` / ``below_bar``
         (plan §5.5: every failed attempt is remembered); with ``include_rejected`` also points
-        currently ``rejected``. ``reason`` is the failure reason code when known, else the archive
-        reason."""
+        currently ``rejected``. ``reason`` is always a code, never what the user typed: the reason a
+        point was rejected for, else the one Orange archived it for (``None`` with ``by_user``)."""
         items: builtins.list[NegativeMemoryItem] = []
         failed = (PointStatus.REJECTED, PointStatus.BELOW_BAR)
         for pid in sorted(self._state.points):
@@ -630,7 +672,9 @@ class PointService:
             rejected = include_rejected and point.status is PointStatus.REJECTED
             if not (negative or rejected):
                 continue
-            reason = point.archive_reason
+            archiving = last_archiving(point)
+            by_user = unwanted(self.ws.state, point)
+            reason = None if by_user else point.archive_reason
             if (rejected or point.archived_from is PointStatus.REJECTED) and point.conclusion is not None:
                 reason = point.conclusion.reason_key.rsplit(".", 1)[-1]
             items.append(
@@ -641,6 +685,8 @@ class PointService:
                     reason=reason,
                     origin=point.origin,
                     status=point.status,
+                    by_user=by_user,
+                    at_seq=(archiving.seq or 0) if archiving is not None else 0,
                 )
             )
         return items
@@ -950,6 +996,8 @@ class PointService:
                 "experiment_evidence",
                 "outdated_verdicts",
                 "outdated_reasons",
+                "held_back",
+                "ratings",
             },
         )
 
@@ -1234,7 +1282,15 @@ class PointService:
         idem: str | None = None,
     ) -> ResearchPoint:
         """Soft-delete (any status except archived). ``negative_memory`` keeps it for de-duplication;
-        a ``rejected`` / ``below_bar`` point always becomes negative memory (plan §5.5)."""
+        a ``rejected`` / ``below_bar`` point always becomes negative memory (plan §5.5).
+
+        Called by the user on an **archived** point with a ``reason`` or ``negative_memory=True`` it
+        changes these two: a second ``point.archived`` (``from`` = ``archived``) with the new reason, else
+        the old one; an empty ``reason`` removes what the user typed; a block is only ever added (a restore
+        lifts it). Same values: no event, unless Orange had archived the point: then the event records that
+        the user does not want it either (``NegativeMemoryItem.by_user``), or the user typed the sentence
+        of somebody else again (an imported project, the chat): then it is the user's own from now on. With
+        nothing to change, the point is already archived (:class:`InvalidTransition`)."""
         return self._archive(
             pid, reason, negative_memory, expected_revision, actor or Actor.user(), idem, Action.ARCHIVE
         )
@@ -1254,18 +1310,45 @@ class PointService:
                 return self.get(pid)
             point = self._require(pid)
             self._check_revision(point, expected_revision)
-            plan_transition(point.status, action, origin=point.origin)
-            failed = point.status in (PointStatus.REJECTED, PointStatus.BELOW_BAR)
+            remove = reason is not None and not reason.strip() and done_by_user(archive_reason_entry(point))
+            reason = (reason or "").strip() or None
+            amend = (
+                action is Action.ARCHIVE
+                and point.is_archived
+                and actor.kind == "user"
+                and (reason is not None or remove or negative_memory)
+            )
+            if not amend:
+                plan_transition(point.status, action, origin=point.origin)
+            tried = point.archived_from if amend else point.status
+            negative = bool(negative_memory) or tried in (PointStatus.REJECTED, PointStatus.BELOW_BAR)
+            retyped = False
+            if amend:
+                retyped = (
+                    reason is not None
+                    and reason == point.archive_reason
+                    and typed_by_a_user(actor)
+                    and my_archive_reason(self.ws.state, point) is None
+                )
+                reason = None if remove else reason or point.archive_reason
+                negative = negative or point.negative_memory
+                same = (reason, negative) == (point.archive_reason, point.negative_memory)
+                if same and not retyped and done_by_user(last_archiving(point)):
+                    return self.get(pid)
             data: dict[str, Any] = {
                 "action": action.value,
                 "from": point.status.value,
-                "negative_memory": bool(negative_memory) or failed,
+                "negative_memory": negative,
             }
             if reason:
                 data["reason"] = reason
             if action is Action.AGE_OUT:
                 data["rounds_unselected"] = point.rounds_unselected
-            self._commit([self._event(ev.ARCHIVED, pid, actor, data)], idem)
+            events = [self._event(ev.ARCHIVED, pid, actor, data)]
+            if retyped:  # the other's sentence goes first: a kept reason stays whose it was (archive_reason_entry)
+                gone = {k: v for k, v in data.items() if k != "reason"}
+                events.insert(0, self._event(ev.ARCHIVED, pid, actor, gone))
+            self._commit(events, idem)
         return self.get(pid)
 
     def restore(
@@ -1324,10 +1407,10 @@ class PointService:
     def age_candidates(
         self, selected_ids: Iterable[str], *, actor: Actor | None = None, idem: str | None = None
     ) -> builtins.list[str]:
-        """Close one exploration round: every ``candidate`` not in ``selected_ids`` (and not pinned)
-        counts one more unselected round; at ``[explore] candidate_max_unselected_rounds`` rounds *in a
-        row* it is archived as negative memory (``age_out``). A selected candidate's count restarts at
-        0. Returns the ids archived by this call.
+        """Close one exploration round: every ``candidate`` not in ``selected_ids`` (and not pinned, nor
+        rated "worth a week" by the user) counts one more unselected round; at ``[explore]
+        candidate_max_unselected_rounds`` rounds *in a row* it is archived as negative memory
+        (``age_out``). A selected candidate's count restarts at 0. Returns the ids archived by this call.
 
         With ``idem`` every per-point event gets ``<idem>:<pid>``, so a replayed round changes nothing.
         """
@@ -1339,6 +1422,9 @@ class PointService:
             for pid in sorted(self._state.points):
                 point = self._state.points[pid]
                 if point.status is not PointStatus.CANDIDATE or point.pinned:
+                    continue
+                rating = my_rating(self.ws.state, point)
+                if rating is not None and rating.answer is RatingAnswer.WORTH:
                     continue
                 rounds = point.rounds_unselected + 1
                 if pid in selected:
@@ -1877,6 +1963,99 @@ class PointService:
             if point.pinned != pinned:
                 self._commit([self._event(ev.PINNED if pinned else ev.UNPINNED, pid, actor)])
         return self.get(pid)
+
+    def withhold_notes(
+        self, pids: Iterable[str], withheld: bool, *, actor: Actor | None = None
+    ) -> builtins.list[str]:
+        """Do not pass on to the explorers what the user has written about these points so far, or
+        (``withheld=False``) pass it on again; the sentences stay. Returns the ids this changed: a point without
+        a sentence of the user's has nothing to withhold and is left alone."""
+        actor = actor or Actor.user()
+        with self.ws.transaction():
+            points = [self._require(pid) for pid in dict.fromkeys(pids)]
+            events = [
+                self._event(ev.NOTE_WITHHELD, p.id, actor, {"withheld": withheld})
+                for p in points
+                if held_back(self.ws.state, p) != withheld and my_words(self.ws.state, p)
+            ]
+            self._commit(events)
+        return [e.subject for e in events if e.subject]
+
+    # --- the user's rating -----------------------------------------------------------------------
+    def rate(
+        self,
+        pid: str,
+        answer: RatingAnswer | str,
+        *,
+        digest: str,
+        seen_before: bool,
+        reason: str | None = None,
+        known_work: str | None = None,
+        ticket: str | None = None,
+        actor: Actor | None = None,
+    ) -> ResearchPoint:
+        """Record the user's answer to "Is this worth a week of your work?" (``point.rated``) with a snapshot
+        of the text and of Orange's view. ``digest`` names the text that was read (:func:`card_digest`); when
+        the card has another one now, nothing is saved (:class:`RatingChanged`). The answer counts as blind with
+        the ``ticket`` of the blind card, ``seen_before`` false and nothing done with the point before. The
+        answer that is the user's present one already is not written again. It changes neither status nor
+        scores; what follows from it are the two rules in :meth:`age_candidates` and the exploration's choice."""
+        try:
+            answer = RatingAnswer(answer)
+        except ValueError:
+            raise ValidationFailed(f"unknown answer {answer!r}", details={"fields": ["answer"]}) from None
+        reason, known_work = (single_line(text or "") or None for text in (reason, known_work))
+        for name, text, limit in (
+            ("reason", reason, MAX_REASON_CHARS), ("known_work", known_work, MAX_KNOWN_WORK_CHARS)
+        ):
+            if text and len(text) > limit:
+                raise ValidationFailed(f"{name} is longer than {limit} characters", details={"fields": [name]})
+        actor = actor or Actor.user()
+        with self.ws.transaction():
+            point = self._require(pid)
+            if point.status is PointStatus.DRAFT:
+                raise RatingRefused(f"research point {pid} is a draft", details={"point_id": pid})
+            last = my_rating(self.ws.state, point)
+            if last is not None and (last.answer, last.reason, last.known_work, last.idea.digest) == (
+                answer, reason, known_work, digest,
+            ):
+                return self.get(pid)
+            if digest != card_digest(point):
+                raise RatingChanged(f"research point {pid} was changed", details={"point_id": pid})
+            not_blind = "seen" if seen_before else None
+            if ticket != blind_ticket(self.ws.id, pid, digest) or pid in touched_by_me(self.ws):
+                not_blind = "picked"
+            data = {
+                "answer": answer.value,
+                "reason": reason,
+                "known_work": known_work,
+                "not_blind": not_blind,
+                "idea": {"digest": digest, "title": point.title, "hypothesis": point.hypothesis},
+                "orange": self._view(point),
+            }
+            self._commit([self._event(ev.RATED, pid, actor, data)])
+        return self.get(pid)
+
+    def _view(self, point: ResearchPoint) -> dict[str, Any]:
+        """Orange's present view of ``point`` (:class:`~orange_core.points.model.RatedView`)."""
+        conclusion, target = self.conclusion_for(point), self.primary_target(point)
+        status = (point.archived_from or point.status) if point.is_archived else point.status
+        return {
+            "status": point.status.value,
+            "checked": status not in (*PRE_VERIFICATION_STATUSES, PointStatus.ARCHIVED),
+            "conclusion": conclusion.value.value,
+            "reason_key": conclusion.reason_key,
+            "args": conclusion.args,
+            "composite": self.composite_for(point, target),
+            "target": target,
+            "rubric_version": point.rubric_version,
+        }
+
+    def skip_ratings(self, pids: Iterable[str], *, actor: Actor | None = None) -> None:
+        """Do not offer these points for blind rating again (``point.rating_skipped``)."""
+        actor = actor or Actor.user()
+        # nothing about the point changes, so no conclusion goes with it (:meth:`_commit`)
+        self.ws.commit([self._event(ev.RATING_SKIPPED, pid, actor) for pid in pids])
 
     def refresh_conclusions(
         self, pids: Iterable[str] | None = None, *, actor: Actor | None = None

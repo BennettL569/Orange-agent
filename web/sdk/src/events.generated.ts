@@ -344,6 +344,30 @@ export interface Provenance {
   [key: string]: unknown;
 }
 
+/** The text a rating is about, as it was then. */
+export interface RatedIdea {
+  digest: string;
+  title: string;
+  hypothesis?: string;
+  [key: string]: unknown;
+}
+
+/** What Orange thought of a research point when the user rated it; a later re-score changes nothing here. */
+export interface RatedView {
+  status: PointStatus;
+  checked: boolean;
+  conclusion: Conclusion;
+  reason_key: string;
+  args?: Record<string, string | number>;
+  composite?: number | null;
+  target?: string | null;
+  rubric_version?: string | null;
+  [key: string]: unknown;
+}
+
+/** The user's answer to "Is this worth a week of your work?". */
+export type RatingAnswer = 'worth' | 'not_worth' | 'unsure';
+
 /** The code's decision for a single pass, with the claims and second opinions behind it. */
 export interface ReasoningCheck {
   rule: string;
@@ -1276,7 +1300,7 @@ export interface PointArchivedData {
   conclusion?: CardConclusion | null;
   /** ``archive`` or ``age_out``. */
   action: string;
-  /** Status before archiving. */
+  /** Status before archiving; ``archived``: the user changed the reason or the block of an archived point. */
   from: PointStatus;
   /** Record the point as a negative lesson (older logs omitted it; the reducer defaults to False). */
   negative_memory?: boolean;
@@ -1347,6 +1371,15 @@ export interface PointLiteratureCheckedData {
   [key: string]: unknown;
 }
 
+/** ``data`` of ``point.note_withheld``. */
+export interface PointNoteWithheldData {
+  /** Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``. */
+  conclusion?: CardConclusion | null;
+  /** ``true``: what was written about the point until now is not passed on to the explorers. */
+  withheld: boolean;
+  [key: string]: unknown;
+}
+
 /** ``data`` of ``point.pinned`` (empty apart from an optional conclusion). */
 export interface PointPinnedData {
   /** Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``. */
@@ -1358,6 +1391,29 @@ export interface PointPinnedData {
 export interface PointPurgedData {
   /** Status before purging (always ``archived``). */
   from?: PointStatus | null;
+  [key: string]: unknown;
+}
+
+/** ``data`` of ``point.rated`` (the user's answer to "Is this worth a week of your work?"). */
+export interface PointRatedData {
+  /** Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``. */
+  conclusion?: CardConclusion | null;
+  answer: RatingAnswer;
+  /** Why (one sentence, at most 300 characters). */
+  reason?: string | null;
+  /** Work that has done it already, as the user named it (at most 200 characters; never looked up). */
+  known_work?: string | null;
+  /** ``null``: answered on the blind card; ``seen``: there, but the user had seen Orange's view before; ``picked``: anywhere else. */
+  not_blind?: 'seen' | 'picked' | null;
+  /** The text that was rated. */
+  idea: RatedIdea;
+  /** Orange's view at that moment. */
+  orange: RatedView;
+  [key: string]: unknown;
+}
+
+/** ``data`` of ``point.rating_skipped`` (empty: the point is not offered for blind rating again). */
+export interface PointRatingSkippedData {
   [key: string]: unknown;
 }
 
@@ -1696,6 +1752,19 @@ export interface VenueTargetsChangedData {
   [key: string]: unknown;
 }
 
+/** ``data`` of ``workspace.id_changed`` (written by ``orange workspace new-id`` in a copied folder). */
+export interface WorkspaceIdChangedData {
+  /** The new id of the copy. */
+  workspace_id: string;
+  /** The id it was copied with (the original keeps it). */
+  from_workspace_id: string;
+  /** Ids of active jobs marked ``failed`` with ``jobs.needs_restart``. */
+  jobs_marked: string[];
+  /** Orange version that gave the new id. */
+  orange_version: string;
+  [key: string]: unknown;
+}
+
 /** ``data`` of ``workspace.imported`` (written once by ``orange import``). */
 export interface WorkspaceImportedData {
   /** Id of the imported copy (a new one when this machine knew the archived id). */
@@ -1733,6 +1802,13 @@ export interface WorkspaceInitializedData {
   orange_version: string;
   /** Result of ``git init``: initialized / existing / unavailable / failed / skipped. */
   git?: string | null;
+  [key: string]: unknown;
+}
+
+/** ``data`` of ``workspace.judgement_claimed`` (the user says whose the opinions from before the import are). */
+export interface WorkspaceJudgementClaimedData {
+  /** ``true``: the user wrote them; ``false``: somebody else did, and they are not used. */
+  mine: boolean;
   [key: string]: unknown;
 }
 
@@ -1820,8 +1896,11 @@ export interface EventDataByType {
   'point.fix_marked': PointFixMarkedData;
   'point.flagged': PointFlaggedData;
   'point.literature_checked': PointLiteratureCheckedData;
+  'point.note_withheld': PointNoteWithheldData;
   'point.pinned': PointPinnedData;
   'point.purged': PointPurgedData;
+  'point.rated': PointRatedData;
+  'point.rating_skipped': PointRatingSkippedData;
   'point.restored': PointRestoredData;
   'point.score_reviewed': PointScoreReviewedData;
   'point.scored': PointScoredData;
@@ -1849,8 +1928,10 @@ export interface EventDataByType {
   'venue.imported': VenueImportedData;
   'venue.profile_changed': VenueProfileChangedData;
   'venue.targets_changed': VenueTargetsChangedData;
+  'workspace.id_changed': WorkspaceIdChangedData;
   'workspace.imported': WorkspaceImportedData;
   'workspace.initialized': WorkspaceInitializedData;
+  'workspace.judgement_claimed': WorkspaceJudgementClaimedData;
   'workspace.migrated': WorkspaceMigratedData;
   'workspace.rolled_back': WorkspaceRolledBackData;
 }
@@ -1912,8 +1993,11 @@ export const EVENT_TYPES = [
   'point.fix_marked',
   'point.flagged',
   'point.literature_checked',
+  'point.note_withheld',
   'point.pinned',
   'point.purged',
+  'point.rated',
+  'point.rating_skipped',
   'point.restored',
   'point.score_reviewed',
   'point.scored',
@@ -1941,8 +2025,10 @@ export const EVENT_TYPES = [
   'venue.imported',
   'venue.profile_changed',
   'venue.targets_changed',
+  'workspace.id_changed',
   'workspace.imported',
   'workspace.initialized',
+  'workspace.judgement_claimed',
   'workspace.migrated',
   'workspace.rolled_back',
 ] as const;

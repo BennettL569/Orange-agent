@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/workspace.id_changed.schema.json",
+  "$comment": "Generated from orange_core.events.foundation_payloads.WorkspaceIdChangedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event workspace.id_changed",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "workspace.id_changed"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``workspace.id_changed`` (written by ``orange workspace new-id`` in a copied folder).",
+      "properties": {
+        "workspace_id": {
+          "description": "The new id of the copy.",
+          "title": "Workspace Id",
+          "type": "string"
+        },
+        "from_workspace_id": {
+          "description": "The id it was copied with (the original keeps it).",
+          "title": "From Workspace Id",
+          "type": "string"
+        },
+        "jobs_marked": {
+          "description": "Ids of active jobs marked ``failed`` with ``jobs.needs_restart``.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Jobs Marked",
+          "type": "array"
+        },
+        "orange_version": {
+          "description": "Orange version that gave the new id.",
+          "title": "Orange Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "from_workspace_id",
+        "jobs_marked",
+        "orange_version"
+      ],
+      "title": "WorkspaceIdChangedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

@@ -6,7 +6,7 @@
   "errors.jobs.workspace_unreachable": "The workspace folder still cannot be reached. Connect the drive or folder and try again.",
   "errors.jobs.step_failed": "A step of the background job failed.",
   "errors.jobs.lost": "The job's background run was lost before it started. Start the job again.",
-  "errors.jobs.needs_restart": "This job was running when the workspace was exported or rolled back, and it was not carried over. Start it again.",
+  "errors.jobs.needs_restart": "This job was running when the workspace was exported, copied or rolled back, and it was not carried over. Start it again.",
   "errors.jobs.nondeterministic": "The job could not continue after an update of Orange changed its steps. Start the job again.",
   "errors.jobs.workflow_error": "The job's background run stopped with an error. The details are in the server log.",
   "errors.jobs.workflow_max_recovery_attempts_exceeded": "The job's background run failed again and again after restarts and was stopped.",

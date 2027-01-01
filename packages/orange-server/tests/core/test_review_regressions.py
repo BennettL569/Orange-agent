@@ -9,20 +9,29 @@ import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from orange_core.cache_location import MARKER_NAME, move_cache
 from orange_core.config import load_app_config, patch_config, save_app_config
-from orange_core.errors import ValidationFailed
+from orange_core.errors import OrangeError, ValidationFailed
 from orange_core.i18n import t
 from orange_core.jobs import JobState
+from orange_core.paths import home_paths
 from orange_core.testing import FakeRuntime
-from orange_core.workspace import list_registered_workspaces
+from orange_core.workspace import (
+    WorkspaceNotFound,
+    init_workspace,
+    list_registered_workspaces,
+    open_workspace,
+)
 from orange_server.app import MAX_BODY_BYTES, create_app
 from orange_server.auth import COOKIE_NAME
 from orange_server.errors import error_body
+from orange_server.jobs.workflows import try_open_workspace
 from orange_server.lifecycle import GRACEFUL_SHUTDOWN_S, ServerThread, read_server_json, server_status
 from orange_server.settings import ServerSettings
 from orange_server.workspaces import ServiceFactories, WorkspaceManager
@@ -164,7 +173,7 @@ def test_invalidation_during_a_build_is_not_lost(state: Any, ws_id: str) -> None
     assert ow.services is second
 
 
-# --- one copied workspace cannot shadow the open original ------------------------------------
+# --- one copied workspace cannot shadow the original ------------------------------------------
 def test_opening_a_copy_of_an_open_workspace_is_refused(api: Any, tmp_path: Path, err: Any) -> None:
     original = tmp_path / "projA"
     ws_id = api.post("/api/workspaces", {"path": str(original), "init": True}).json()["id"]
@@ -180,8 +189,113 @@ def test_opening_a_copy_of_an_open_workspace_is_refused(api: Any, tmp_path: Path
     assert summary["path"] == str(original.resolve())
     # the original itself still opens
     assert api.post("/api/workspaces", {"path": str(original)}).json()["id"] == ws_id
-    msg = t("errors.workspace.duplicate_id", "zh-CN", open_path="X")
-    assert "X" in msg and msg != "errors.workspace.duplicate_id"
+    for lang in ("en", "zh-CN"):  # the message names both folders and the way out
+        msg = t("errors.workspace.duplicate_id", lang, open_path="/X", requested_path="/Y", workspace_id="ID")
+        assert "/X" in msg and 'orange workspace new-id "/Y"' in msg and "orange workspace remove ID" in msg
+
+
+def test_a_copy_does_not_take_over_the_id_while_the_original_is_closed(
+    api: Any, state: Any, tmp_path: Path, err: Any
+) -> None:
+    """After a server restart no project is open: opening the copy moved the id to it, and every request
+    with the id (an open web tab, a script) then wrote into the copy."""
+    original = init_workspace(tmp_path / "projA", name="A", git=False)
+    original.close()
+    copy = tmp_path / "projB"
+    shutil.copytree(original.root, copy)
+
+    def files() -> dict[str, bytes]:
+        return {str(p): p.read_bytes() for p in copy.rglob("*") if p.is_file()}
+
+    before = files()
+    error = err(api.post("/api/workspaces", {"path": str(copy)}), 409, "workspace.duplicate_id")
+    assert error["details"]["open_path"] == str(original.root)
+    assert error["details"]["requested_path"] == str(copy.resolve())
+    assert state.workspaces.opened() == []
+
+    added = api.post(f"/api/workspaces/{original.id}/points", {"idea": "meant for A"})
+    assert added.status_code == 201, added.text
+    assert state.workspaces.get(original.id).root == original.root
+    assert files() == before
+    # a job of the original that was started when it lived where the copy is now
+    assert try_open_workspace(SimpleNamespace(state=state), original.id, str(copy)).root == original.root
+
+
+def test_a_job_of_a_removed_project_leaves_its_folder_alone(api: Any, state: Any, tmp_path: Path) -> None:
+    root = tmp_path / "proj"
+    ws_id = api.post("/api/workspaces", {"path": str(root), "init": True}).json()["id"]
+    assert api.delete(f"/api/workspaces/{ws_id}").status_code == 200
+    shutil.rmtree(root / "papers")
+    with pytest.raises(WorkspaceNotFound):
+        state.workspaces.open_or_init(root, init=False, for_job=True)
+    assert not (root / "papers").exists() and list_registered_workspaces() == []
+
+
+def test_a_job_is_not_continued_in_a_copy(state: Any, tmp_path: Path) -> None:
+    """The listed folder cannot be opened and the folder recorded with the job is a copy: the job waits."""
+    original = init_workspace(tmp_path / "projA", name="A", git=False)
+    original.close()
+    copy = tmp_path / "projB"
+    shutil.copytree(original.root, copy)
+    (original.root / "orange.toml").write_text("[project\n")
+    assert try_open_workspace(SimpleNamespace(state=state), original.id, str(copy)) is None
+    assert state.workspaces.opened() == []
+
+
+def test_the_same_folder_spelled_differently_is_no_copy(api: Any, state: Any, tmp_path: Path) -> None:
+    root = tmp_path / "Proj"
+    ws_id = api.post("/api/workspaces", {"path": str(root), "init": True}).json()["id"]
+    if not (tmp_path / "pROJ").exists():
+        pytest.skip("this file system tells upper and lower case apart")
+    again = api.post("/api/workspaces", {"path": str(tmp_path / "pROJ")})
+    assert again.status_code == 200 and again.json()["id"] == ws_id
+    assert len(state.workspaces.opened()) == 1
+
+    # maintenance has the folder closed: the other spelling must not open it meanwhile
+    def operation(folder: Path) -> dict[str, Any]:
+        shutil.rmtree(folder / ".orange-cache")
+        busy = api.post("/api/workspaces", {"path": str(tmp_path / "pROJ")})
+        return {"status": busy.status_code, "opened": (folder / ".orange-cache").exists()}
+
+    assert state.workspaces.maintenance(ws_id, operation) == {"status": 503, "opened": False}
+
+    # the list may have the other spelling: the project can still be taken off it
+    open_workspace(tmp_path / "pROJ").close()
+    listed = list_registered_workspaces()[0].path
+    assert listed.endswith("pROJ")
+    assert api.delete(f"/api/workspaces/{ws_id}?path={listed}").status_code == 200
+
+
+def test_a_refused_moved_project_is_left_as_it_is(api: Any, state: Any, tmp_path: Path, err: Any) -> None:
+    """A chat answer is still being written when the folder is moved: the new folder and the relocated cache
+    are not touched by the request that is refused."""
+    root = tmp_path / "here"
+    ws_id = api.post("/api/workspaces", {"path": str(root), "init": True}).json()["id"]
+    state.workspaces.maintenance(ws_id, lambda folder: move_cache(folder, ws_id, "home"))
+    marker = home_paths().workspace_cache(ws_id) / MARKER_NAME
+    before = marker.read_bytes()
+    state.workspaces.begin_chat(state.workspaces.get(ws_id))
+    moved = Path(shutil.move(root, tmp_path / "there"))
+    shutil.rmtree(moved / "papers")
+    err(api.post("/api/workspaces", {"path": str(moved)}), 409, "workspace.moved_busy")
+    assert marker.read_bytes() == before and not (moved / "papers").exists()
+
+
+def test_an_id_is_not_answered_by_the_project_open_in_its_folder(state: Any, tmp_path: Path) -> None:
+    """A's folder now holds B (open), and B's orange.toml is being edited by hand (not readable): the id of A
+    must not lead to B."""
+    a = init_workspace(tmp_path / "proj", name="A", git=False)
+    a.close()
+    shutil.move(a.root, tmp_path / "moved")
+    b = state.workspaces.open_or_init(a.root, init=True, name="B")
+    registry = home_paths().workspaces_json
+    entries = json.loads(registry.read_text())
+    registry.write_text(json.dumps({**entries, a.id: {**entries[b.id], "name": "A"}}))
+    toml = a.root / "orange.toml"
+    toml.write_text(toml.read_text() + "\n[broken")
+    with pytest.raises(OrangeError):
+        state.workspaces.get(a.id)
+    assert state.workspaces.get(b.id) is b
 
 
 # --- cookies set by other apps on localhost must not hide the session ------------------------
@@ -491,3 +605,151 @@ def test_connection_test_of_a_local_provider_bypasses_proxies(monkeypatch: pytes
     assert providers.run_probe("http://localhost:1234/v1/models", {})["ok"] is True
     assert providers.run_probe("https://api.example.com/v1/models", {})["ok"] is True
     assert seen == [False, False, True]
+
+
+# --- folder replaced in place by another folder with the same workspace id ---------------------
+
+
+def _copy_folder(source: Path, target: Path) -> Path:
+    """Without ``.git``: Orange may be saving a version there at this moment, and its lock files come and go."""
+    return Path(shutil.copytree(source, target, ignore=shutil.ignore_patterns(".git"))).resolve()
+
+
+def _swap_folders(a: Path, b: Path, tmp_path: Path) -> None:
+    holder = tmp_path / f"swap-{a.name}-{b.name}-{time.monotonic_ns()}"
+    shutil.move(str(a), str(holder))
+    shutil.move(str(b), str(a))
+    shutil.move(str(holder), str(b))
+
+
+def test_swapped_diverged_folders_with_same_id_reopen_cleanly(
+    api: Any, state: Any, tmp_path: Path
+) -> None:
+    from orange_core.events import Actor
+    from orange_core.points import PointService
+
+    folder_a = (tmp_path / "projA").resolve()
+    ws_id = api.post("/api/workspaces", {"path": str(folder_a), "init": True, "name": "Alpha"}).json()["id"]
+
+    # make two diverged copies with the same workspace id
+    folder_b = _copy_folder(folder_a, tmp_path / "projB")
+    folder_long = _copy_folder(folder_a, tmp_path / "projLong")
+
+    # A gets one point via the server
+    created_a = api.post(f"/api/workspaces/{ws_id}/points", {"idea": "Idea ONLY in A"})
+    assert created_a.status_code == 201, created_a.text
+    ow_a = state.workspaces.get(ws_id)
+    # no swap: the open object stays the exact same instance
+    assert state.workspaces.get(ws_id) is ow_a
+    assert state.workspaces.open_or_init(folder_a, init=False) is ow_a
+
+    # B gets one different point locally (same number of events as A)
+    ws_b = open_workspace(folder_b, register=False)
+    try:
+        PointService(ws_b).add_user_point("Idea ONLY in B", actor=Actor.user("cli"))
+    finally:
+        ws_b.close()
+
+    # Long copy gets several points locally (longer log than A/B)
+    ws_long = open_workspace(folder_long, register=False)
+    try:
+        svc = PointService(ws_long)
+        for i in range(1, 5):
+            svc.add_user_point(f"Long idea #{i}", actor=Actor.user("cli"))
+    finally:
+        ws_long.close()
+
+    # the other folder has as many events; A is open in the server
+    _swap_folders(folder_a, folder_b, tmp_path)
+    listed = api.get(f"/api/workspaces/{ws_id}/points")
+    assert listed.status_code == 200, listed.text
+    titles = [p["title"] for p in listed.json()["items"]]
+    assert titles == ["Idea ONLY in B"]
+    ow_b = state.workspaces.get(ws_id)
+    assert ow_b is not ow_a
+
+    # Editing P0001 changes the new folder's card and writes nothing from A into it
+    p1 = api.get(f"/api/workspaces/{ws_id}/points/P0001").json()
+    edited = api.patch(
+        f"/api/workspaces/{ws_id}/points/P0001",
+        {"revision": p1["revision"], "title": "Edited B title"},
+    )
+    assert edited.status_code == 200, edited.text
+    cards = list((folder_a / "points").glob("P0001*/point.md"))
+    assert len(cards) == 1
+    card_text = cards[0].read_text(encoding="utf-8")
+    assert "Edited B title" in card_text and "Idea ONLY in A" not in card_text
+    # No swap now: open object stays the same
+    assert state.workspaces.get(ws_id) is ow_b
+
+    # a longer log is no damaged log either
+    _swap_folders(folder_a, folder_long, tmp_path)
+    listed_long = api.get(f"/api/workspaces/{ws_id}/points")
+    assert listed_long.status_code == 200, listed_long.text
+    assert [p["title"] for p in listed_long.json()["items"]] == [f"Long idea #{i}" for i in range(1, 5)]
+    ow_long = state.workspaces.get(ws_id)
+    assert ow_long is not ow_b
+    assert state.workspaces.open_or_init(folder_a, init=False) is ow_long
+
+
+def test_swapped_folder_concurrent_requests_and_active_chat(
+    api: Any, state: Any, tmp_path: Path
+) -> None:
+    from orange_core.events import Actor
+    from orange_core.points import PointService
+
+    folder_a = (tmp_path / "projA").resolve()
+    ws_id = api.post("/api/workspaces", {"path": str(folder_a), "init": True, "name": "Alpha"}).json()["id"]
+    folder_b = _copy_folder(folder_a, tmp_path / "projB")
+    folder_c = _copy_folder(folder_a, tmp_path / "projC")
+
+    api.post(f"/api/workspaces/{ws_id}/points", {"idea": "Idea A"})
+    for folder, idea in ((folder_b, "Idea B"), (folder_c, "Idea C")):
+        ws = open_workspace(folder, register=False)
+        try:
+            PointService(ws).add_user_point(idea, actor=Actor.user("cli"))
+        finally:
+            ws.close()
+
+    # Active chat blocks closing/reopening; replayed state serves the new folder
+    ow_a = state.workspaces.get(ws_id)
+    end_chat = state.workspaces.begin_chat(ow_a)
+    try:
+        _swap_folders(folder_a, folder_b, tmp_path)
+        assert state.workspaces.get(ws_id) is ow_a
+        listed = api.get(f"/api/workspaces/{ws_id}/points")
+        assert listed.status_code == 200
+        assert [p["title"] for p in listed.json()["items"]] == ["Idea B"]
+    finally:
+        end_chat()
+    ow_b = state.workspaces.get(ws_id)
+    assert ow_b is not ow_a  # the chat is over
+
+    # Once idle, concurrent requests right after a swap both succeed without error
+    _swap_folders(folder_a, folder_c, tmp_path)
+    ow_b.workspace.refresh()  # the file watcher was first
+    barrier = threading.Barrier(2)
+    results: list[Any] = []
+    errors: list[BaseException] = []
+
+    def fetch(use_open: bool) -> None:
+        try:
+            barrier.wait(timeout=5)
+            ow = (
+                state.workspaces.open_or_init(folder_a, init=False)
+                if use_open
+                else state.workspaces.get(ws_id)
+            )
+            results.append(ow)
+        except BaseException as exc:
+            errors.append(exc)
+
+    t1 = threading.Thread(target=fetch, args=(False,))
+    t2 = threading.Thread(target=fetch, args=(True,))
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+    assert errors == [] and len(results) == 2
+    assert results[0] is results[1] and results[0] is not ow_b
+    assert [p.title for p in results[0].points.list()] == ["Idea C"]

@@ -274,6 +274,7 @@ orange venue target add neurips --priority secondary
 | `orange export [-o 路径] [--include-git]` / `orange import 压缩包 [文件夹] [--new-id] [--no-git]` | 导出工作空间 zip（不含缓存、PDF 和实验代码）/ 从压缩包恢复 |
 | `orange cache show` / `move [--back]` | 查看 / 移动工作空间缓存（同步盘、外接盘时放本机） |
 | `orange workspace list` / `remove 项目 [--yes]` | 查看项目列表；把项目移出列表（不删除、不改动项目文件） |
+| `orange workspace new-id [文件夹] [--yes]` | 给复制出来的项目文件夹换一个自己的 ID，使它成为独立的项目 |
 | `orange web [--no-open]` | 打开 Web 看板（使用一次性登录链接） |
 | `orange server start` / `stop [--force]` / `status` | 管理本地服务 |
 | `orange doctor [--rebuild]` | 检查安装、工作空间和服务；`--rebuild` 从事件日志重建状态 |

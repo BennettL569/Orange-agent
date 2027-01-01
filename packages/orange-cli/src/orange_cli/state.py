@@ -110,12 +110,36 @@ class WorkspaceHandle:
 
 
 def discover_workspace(start: Path | None = None) -> Path | None:
-    """Walk up from ``start`` (default: cwd) to the nearest directory containing ``orange.toml``."""
-    here = (start or Path.cwd()).resolve()
+    """Walk up from ``start`` (default: cwd) to the nearest directory containing ``orange.toml``.
+
+    A parent folder that cannot be read is passed over; ``start`` itself must be readable (``config.unreadable``).
+    """
+    from orange_core.config import ConfigUnreadable, has_config
+
+    try:
+        here = (start or Path.cwd()).resolve()
+    except OSError as exc:  # the current folder was deleted, or it is not readable
+        raise ConfigUnreadable(start or Path("."), exc) from exc
     for candidate in (here, *here.parents):
-        if (candidate / "orange.toml").is_file():
-            return candidate
+        try:
+            if has_config(candidate):
+                return candidate
+        except ConfigUnreadable:
+            if candidate == here:
+                raise
     return None
+
+
+def workspace_around(path: Path) -> Path | None:
+    """The project that a path given by the user is in; ``None`` when the path does not exist, too."""
+    from orange_core.config import ConfigUnreadable
+
+    path = path.expanduser()
+    try:
+        there = path.exists()
+    except OSError as exc:
+        raise ConfigUnreadable(path, exc) from exc
+    return discover_workspace(path) if there else None
 
 
 def _raw_toml(path: Path) -> dict[str, Any]:
@@ -135,7 +159,7 @@ def read_workspace_handle(root: Path) -> WorkspaceHandle:
     project = data.get("project") if isinstance(data.get("project"), dict) else {}
     locale = data.get("locale") if isinstance(data.get("locale"), dict) else {}
     ws_id = project.get("workspace_id")
-    if not isinstance(ws_id, str) or not ws_id:
+    if not isinstance(ws_id, str) or not ws_id.strip():
         raise CliError(
             "cli.workspace_invalid",
             f"{root}/orange.toml has no project.workspace_id",
@@ -153,13 +177,12 @@ def read_workspace_handle(root: Path) -> WorkspaceHandle:
 
 def _resolve_root(option: str | None) -> Path | None:
     if option:
-        from orange_core.workspace import resolve_workspace
+        from orange_core.workspace import WorkspaceNotFound, resolve_workspace
 
         try:
             return resolve_workspace(option)
-        except OrangeError:
-            path = Path(option).expanduser()
-            found = discover_workspace(path) if path.exists() else None
+        except WorkspaceNotFound:  # not on the list (an entry whose folder is gone or replaced is refused)
+            found = workspace_around(Path(option))
             if found is None:
                 raise CliError(
                     "cli.no_workspace", f"no workspace at {option}", details={"path": option}
@@ -194,13 +217,11 @@ def resolve_locale(cli_lang: str | None, workspace_root: Path | None) -> str:
             loc = _clamp_locale(locale.get("ui_locale"))
             if loc:
                 return loc
-    app_toml = orange_home(create=False) / "config.toml"
-    if app_toml.is_file():
-        locale = _raw_toml(app_toml).get("locale")
-        if isinstance(locale, dict):
-            loc = _clamp_locale(locale.get("ui_locale"))
-            if loc:
-                return loc
+    locale = _raw_toml(orange_home(create=False) / "config.toml").get("locale")
+    if isinstance(locale, dict):
+        loc = _clamp_locale(locale.get("ui_locale"))
+        if loc:
+            return loc
     return "en"
 
 
@@ -325,25 +346,33 @@ class AppState:
         return self._client
 
     def ws_id(self) -> str:
-        """Server-side id of the current workspace."""
-        return self._remote_id or self.require_workspace().id
+        """Server-side id of the current workspace, once the server has opened the current FOLDER.
 
-    def open_on_server(self) -> str:
-        """Make the server open (register) the current workspace; returns its id."""
-        handle = self.require_workspace()
-        ref = self.client().open_workspace(handle.root, init=False)
-        rid = ref.get("id") if isinstance(ref, dict) else None
-        self._remote_id = rid if isinstance(rid, str) and rid else handle.id
+        The id in ``orange.toml`` alone does not say which folder is meant: a copy has the id of its original,
+        and a request with that id would work on the original. The server refuses the copy when it is asked to
+        open its folder (``workspace.duplicate_id``), so no command gets as far as using the id. When the
+        folder holds another project by then, that is not the one the command was given for."""
+        if self._remote_id is None:
+            from orange_core.workspace import WorkspaceFolderReplaced
+
+            handle = self.require_workspace()
+            ref = self.client().open_workspace(handle.root, init=False)
+            if ref.get("id") != handle.id:
+                raise WorkspaceFolderReplaced(
+                    f"the folder of workspace {handle.id!r} holds another project",
+                    details={
+                        "workspace_id": handle.id,
+                        "name": handle.name,
+                        "path": str(handle.root),
+                        "other_name": str(ref.get("name") or handle.root.name),
+                    },
+                )
+            self._remote_id = handle.id
         return self._remote_id
 
     def ws_call(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-        """Call ``fn(ws_id, *args)``; when the server does not know the workspace yet, open it and retry."""
-        try:
-            return fn(self.ws_id(), *args, **kwargs)
-        except OrangeApiError as exc:
-            if exc.code != "workspace.not_found" or self._remote_id is not None:
-                raise
-        return fn(self.open_on_server(), *args, **kwargs)
+        """Call ``fn(ws_id, *args)`` for the current workspace (:meth:`ws_id`)."""
+        return fn(self.ws_id(), *args, **kwargs)
 
     def close(self) -> None:
         if self._client is not None:

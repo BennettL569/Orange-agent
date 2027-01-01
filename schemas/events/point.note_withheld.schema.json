@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/point.note_withheld.schema.json",
+  "$comment": "Generated from orange_core.points.event_payloads.PointNoteWithheldData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event point.note_withheld",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "point.note_withheld"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``point.note_withheld``.",
+      "properties": {
+        "conclusion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CardConclusion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``."
+        },
+        "withheld": {
+          "description": "``true``: what was written about the point until now is not passed on to the explorers.",
+          "title": "Withheld",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "withheld"
+      ],
+      "title": "PointNoteWithheldData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ],
+  "$defs": {
+    "CardConclusion": {
+      "description": "The one-line card conclusion of plan §5.3.1: verdict + reason + suggested next step.\n\n``reason_key`` / ``next_step_key`` are i18n keys (``points.reason.*`` / ``points.next_step.*``)\nformatted with ``args``; ``note`` is optional free text from an agent.",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/Conclusion"
+        },
+        "reason_key": {
+          "title": "Reason Key",
+          "type": "string"
+        },
+        "next_step_key": {
+          "title": "Next Step Key",
+          "type": "string"
+        },
+        "args": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "title": "Args",
+          "type": "object"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        }
+      },
+      "required": [
+        "value",
+        "reason_key",
+        "next_step_key"
+      ],
+      "title": "CardConclusion",
+      "type": "object"
+    },
+    "Conclusion": {
+      "description": "One-line card conclusion (plan §5.3.1).",
+      "enum": [
+        "recommend",
+        "doable_with_gaps",
+        "not_recommended",
+        "not_assessed"
+      ],
+      "title": "Conclusion",
+      "type": "string"
+    }
+  }
+}

@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 from orange_cli import sdk
-from orange_cli.testing import FakeServer, make_workspace, run_cli, sse_frames
+from orange_cli.testing import FakeServer, judgement, make_workspace, next_rating, run_cli, sse_frames
 from orange_core.i18n import t
 
 LOCALES = ["en", "zh-CN"]
@@ -854,6 +854,69 @@ def test_point_actions(
     )
 
 
+@pytest.mark.parametrize("lang", LOCALES)
+def test_point_archive_never_again(server: FakeServer, lang: str) -> None:
+    server.json("GET", server.wpath("/points/P0007"), POINT)
+    after = {**POINT, "status": "archived", "negative_memory": True, "revision": 5}
+    route = server.json("POST", server.wpath("/points/P0007/archive"), after)
+    blocked = t("cli.point.archive_blocked_done", lang, id="P0007")
+    result = run_cli(["point", "archive", "P0007", "--reason", "only a table", "--never-again", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(route) == {"revision": 4, "reason": "only a table", "negative_memory": True}
+    assert blocked in " ".join(result.output.split())
+    # the message follows the answer: a rejected point stays away without the option too
+    result = run_cli(["point", "archive", "P0007", "--lang", lang])
+    assert body(route) == {"revision": 4}
+    assert blocked in " ".join(result.output.split())
+    # ... and an ordinary archive promises nothing
+    server.json("POST", server.wpath("/points/P0007/archive"), {**after, "negative_memory": False})
+    result = run_cli(["point", "archive", "P0007", "--lang", lang])
+    assert t("cli.point.archive_done", lang, id="P0007") in result.output
+    assert blocked not in " ".join(result.output.split())
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_point_archive_twice_says_how_to_change_it(server: FakeServer, lang: str) -> None:
+    server.json("GET", server.wpath("/points/P0007"), {**POINT, "status": "archived"})
+    details = {"status": "archived", "action": "archive", "reason": "already_archived"}
+    error = {"code": "point.invalid_transition", "message": "not allowed", "details": details}
+    server.json("POST", server.wpath("/points/P0007/archive"), {"error": error}, status=409)
+    result = run_cli(["point", "archive", "P0007", "--lang", lang], env={"COLUMNS": "250"})
+    assert result.exit_code == 1
+    assert t("points.transition_error.already_archived", lang) in result.output
+    assert "--reason" in result.output and "--never-again" in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_point_show_says_why_it_is_archived_and_whether_it_comes_back(server: FakeServer, lang: str) -> None:
+    server.json("GET", server.wpath("/venues"), {"targets": []})
+
+    def show(**fields: Any) -> str:
+        server.json("GET", server.wpath("/points/P0007"), {**POINT, "status": "archived", **fields})
+        return run_cli(["point", "show", "7", "--lang", lang], env={"COLUMNS": "250"}).output
+
+    def reason(text: str) -> str:
+        return t("points.view.archive_reason", lang, reason=text)
+
+    away = t("cli.point.kept_away", lang)
+    same_words = t("cli.point.kept_away_same_words", lang, id="P0007")
+    # the user's own words are printed as typed, also when they look like a code
+    typed = show(
+        archive_reason="aged_out", archive_reason_typed=True, archived_by_user=True, negative_memory=True
+    )
+    assert reason("aged_out") in typed and away in typed and same_words not in typed
+    # archived by Orange: the codes in words, and no promise about reworded versions
+    codes = show(archive_reason="novelty_low,feasibility_low", archived_by_user=False, negative_memory=True)
+    words = [t(f"explore.gate.{c}", lang) for c in ("novelty_low", "feasibility_low")]
+    assert reason(t("points.view.list_separator", lang).join(words)) in codes
+    assert same_words in codes and away not in codes
+    # neither a reason nor a block; and nothing of this on a point that is not archived
+    plain = show(archive_reason=None, archived_by_user=True, negative_memory=False)
+    open_point = show(status="candidate", archive_reason=None, negative_memory=False)
+    for out in (plain, open_point):
+        assert out and reason("").strip() not in out and away not in out and same_words not in out
+
+
 def test_point_action_refused(server: FakeServer) -> None:
     server.json("GET", server.wpath("/points/P0007"), POINT)
     server.error(
@@ -1196,15 +1259,19 @@ def test_answer_with_text_and_missing(server: FakeServer) -> None:
     assert t("errors.cli.answer.missing", "en") in result.output
 
 
-def test_workspace_opened_on_server_when_unknown(server: FakeServer, ws: Path) -> None:
-    other = "99999999-2222-4333-8444-555555555555"
-    server.error("GET", server.wpath("/questions"), "workspace.not_found", 404)
-    opened = server.json("POST", "/workspaces", {"id": other, "name": "Demo", "path": str(ws)})
-    server.json("GET", f"/workspaces/{other}/questions", {"items": QUESTIONS[:1]})
+def test_the_folder_is_opened_on_the_server_before_its_id_is_used(server: FakeServer, ws: Path) -> None:
+    by_id = server.json("GET", server.wpath("/questions"), {"items": QUESTIONS[:1]})
     result = run_cli(["inbox"])
     assert result.exit_code == 0, result.output
-    assert body(opened) == {"path": str(ws), "init": False}
+    assert body(server.open_route) == {"path": str(ws), "init": False}
+    assert server.open_route.call_count == 1 and by_id.called
     assert "Q0003" in result.output
+
+    # the id of orange.toml alone is never trusted
+    refused = server.error("POST", "/workspaces", "workspace.duplicate_id", 409)
+    asked = by_id.call_count
+    assert run_cli(["inbox"]).exit_code == 1
+    assert refused.called and by_id.call_count == asked
 
 
 def test_follow_uses_live_panel_on_a_terminal(server: FakeServer, ws: Path) -> None:
@@ -1262,6 +1329,9 @@ def test_wait_for_receipt_polls_briefly_and_follow_prints_late_receipt(ws: Path)
             self.calls += 1
             return self._responses[idx]
 
+        def next_rating(self, ws_id: str) -> dict[str, Any]:
+            return next_rating()
+
         def stream_events(self, ws_id: str, *, since: int | None = None) -> Any:
             events = [
                 {"seq": 41, "type": "job.state_changed", "subject": "J0001", "data": {"to": "completed"}}
@@ -1291,6 +1361,7 @@ def test_wait_for_receipt_polls_briefly_and_follow_prints_late_receipt(ws: Path)
     state = AppState(workspace_option=str(ws))
     state._console = Console(file=buf, force_terminal=False, width=100, color_system=None)
     state._remote_id = "ws1"
+    state._client = late_follow  # type: ignore[assignment]
     view3 = JobView.from_job({**JOB, "state": "running"})
     _follow(state, late_follow, view3, 40)  # type: ignore[arg-type]
     out = buf.getvalue()
@@ -1489,3 +1560,189 @@ def test_point_show_renders_revisions(server: FakeServer, lang: str) -> None:
     assert "Switched to restarted Arnoldi." in out
     assert "Old hypothesis before revision." in out
 
+
+
+# --- what the explorers are told about the user's opinions ------------------------------------------------
+
+NOTES = (
+    ('- P0009 "Tables" | archived by the researcher | why: "Too small"', ["P0009"]),
+    ('- 2 ideas: P0004 "A"; P0003 "B" | archived by the researcher | why: "Done before"', ["P0004", "P0003"]),
+)
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_explore_start_says_what_the_explorers_are_told(server: FakeServer, lang: str) -> None:
+    route = server.json("POST", server.wpath("/jobs"), {**JOB, "state": "pending", "progress": None})
+
+    def start(view: dict[str, Any], *options: str) -> tuple[str, dict[str, Any]]:
+        server.json("GET", server.wpath("/judgement"), view)
+        result = run_cli(["explore", "start", *options, "--lang", lang])
+        assert result.exit_code == 0, result.output
+        return result.output, body(route)["params"]
+
+    told = t("cli.explore.my_reasons", lang, count=3)
+    output, params = start(judgement(*NOTES))
+    assert output.index(told) < output.index(t("cli.explore.started", lang, id="J0001"))
+    assert params == {"prevent_sleep": False, "use_my_reasons": True}
+    # nothing is sent that was not announced
+    for view, options in (
+        (judgement(*NOTES), ["--no-my-reasons"]),
+        (judgement(*NOTES, enabled=False), []),
+        (judgement(), []),
+    ):
+        output, params = start(view, *options)
+        assert told not in output and "use_my_reasons" not in params
+    output, params = start(judgement(imported={"ratings": 1, "reasons": 2, "mine": None}))
+    assert t("cli.explore.imported_reasons", lang, ratings=1, reasons=2) in output and "use_my_reasons" not in params
+    output, _ = start(judgement(*NOTES, imported={"ratings": 1, "reasons": 2, "mine": True}))
+    assert t("cli.explore.imported_reasons", lang, ratings=1, reasons=2) not in output
+
+    output, params = start(judgement(*NOTES), "--json")
+    assert json.loads(output)["my_reasons"] == 3 and params["use_my_reasons"] is True
+    output, params = start(judgement(*NOTES), "--json", "--no-my-reasons")
+    assert json.loads(output)["my_reasons"] == 0 and "use_my_reasons" not in params
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_point_judgement_shows_the_text(server: FakeServer, lang: str) -> None:
+    withheld = {"text": '- P0002 "Old" | archived by the researcher | why: "\x1b[31mNo"', "ids": ["P0002"]}
+    view = judgement(*NOTES, withheld=[withheld], imported={"ratings": 0, "reasons": 1, "mine": False})
+    view["passed_on"]["left_out"] = 4
+    server.json("GET", server.wpath("/judgement"), view)
+
+    def show(*options: str) -> str:
+        result = run_cli(["point", "judgement", *options, "--lang", lang])
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    output = show()
+    assert NOTES[0][0] + "\n" + NOTES[1][0] + "\n" in output  # word for word, one line each
+    for key, args in (
+        ("explore.judgement.intro", {}),
+        ("explore.judgement.left_out", {"count": 4}),
+        ("explore.judgement.scope", {}),
+        ("cli.point.judgement.withheld", {}),
+        ("cli.point.judgement.imported.not_mine", {"ratings": 0, "reasons": 1}),
+    ):
+        assert t(key, lang, **args) in output, key
+    assert "\x1b[31m" not in output and output.index(t("cli.point.judgement.withheld", lang)) < output.index("P0002")
+    assert json.loads(show("--json")) == view
+
+    server.json("GET", server.wpath("/judgement"), judgement(*NOTES, enabled=False))
+    output = show()
+    assert t("cli.point.judgement.off", lang) in output and t("explore.judgement.intro", lang) not in output
+    server.json("GET", server.wpath("/judgement"), judgement(imported={"ratings": 0, "reasons": 1, "mine": None}))
+    output = show()
+    assert t("explore.judgement.nothing", lang) in output
+    assert t("cli.point.judgement.imported.unanswered", lang, ratings=0, reasons=1) in output
+
+
+def test_point_judgement_changes_what_is_passed_on(server: FakeServer) -> None:
+    line = {"text": NOTES[0][0], "ids": ["P0009"]}
+    server.json("GET", server.wpath("/points"), {"items": [{"id": "P0008"}, {"id": "P0009"}]})
+    withhold = server.json("POST", server.wpath("/judgement:withhold"), judgement(withheld=[line]))
+    result = run_cli(["point", "judgement", "--withhold", "9", "--withhold", "P0008", "--lang", "en"])
+    assert result.exit_code == 0, result.output
+    assert body(withhold) == {"ids": ["P0009", "P0008"], "withheld": True}
+    assert t("cli.point.judgement.no_sentence", "en", ids="P0008") in result.output  # nothing to hold back
+    server.json("POST", server.wpath("/judgement:withhold"), judgement(NOTES[0]))
+    result = run_cli(["point", "judgement", "--pass-on", "P0009", "--lang", "en"])
+    assert body(withhold) == {"ids": ["P0009"], "withheld": False} and "no reason of yours" not in result.output
+    claim = server.json("POST", server.wpath("/judgement:claim"), judgement(imported={"ratings": 0, "reasons": 1, "mine": True}))
+    for option, mine in (("--mine", True), ("--not-mine", False)):
+        result = run_cli(["point", "judgement", option, "--lang", "en"])
+        assert result.exit_code == 0 and body(claim) == {"mine": mine}
+        assert t("cli.point.judgement.imported.none", "en") not in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+@pytest.mark.parametrize("option", ["--mine", "--not-mine"])
+def test_point_judgement_without_an_import_has_nothing_to_answer(server: FakeServer, lang: str, option: str) -> None:
+    server.json("POST", server.wpath("/judgement:claim"), judgement())
+    server.json("GET", server.wpath("/judgement"), judgement())
+    none = t("cli.point.judgement.imported.none", lang)
+    assert run_cli(["point", "judgement", option, "--lang", lang]).output.count(none) == 1
+    assert none not in run_cli(["point", "judgement", "--lang", lang]).output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+@pytest.mark.parametrize(
+    ("options", "code", "ids"),
+    [
+        (["--withhold", "P0006", "--pass-on", "P0099", "--withhold", "98"], "judgement_unknown", "P0098, P0099"),
+        (["--mine", "--pass-on", "P0099"], "judgement_unknown", "P0099"),
+        (["--withhold", "P0006", "--pass-on", "6"], "judgement_twice", "P0006"),
+    ],
+)
+def test_point_judgement_changes_all_or_nothing(
+    server: FakeServer, lang: str, options: list[str], code: str, ids: str
+) -> None:
+    """A change is a request (none is allowed here: the test would fail); the ids are checked before the first."""
+    points = server.json("GET", server.wpath("/points"), {"items": [{"id": "P0006"}]})
+    result = run_cli(["point", "judgement", *options, "--lang", lang], env={"COLUMNS": "250"})
+    assert result.exit_code == 1 and t(f"errors.cli.point.{code}", lang, ids=ids) in result.output
+    if code == "judgement_unknown":
+        assert points.calls[-1].request.url.params["archived"] == "true"  # they are archived, after all
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_point_archive_says_what_is_passed_on(
+    server: FakeServer, lang: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def archive(
+        *options: str, typed: bool, enabled: bool = True, rated: tuple[str | None, str | None] | None = None,
+        line: bool = True, held: bool = False, now: bool = False,
+    ) -> str:  # fmt: skip
+        ratings = [{"reason": "old", "known_work": None}, {"reason": rated[0], "known_work": rated[1]}] if rated else []
+        server.json("GET", server.wpath("/points/P0007"), {**POINT, "note_withheld": held})
+        after = {**POINT, "status": "archived", "archive_reason_typed": typed, "ratings": ratings, "note_withheld": now}
+        server.json("POST", server.wpath("/points/P0007/archive"), after)
+        lines = [("the line", ["P0009", "P0007"])] if (rated or typed) and line and not now else []
+        server.json("GET", server.wpath("/judgement"), judgement(*lines, enabled=enabled))
+        result = run_cli(["point", "archive", "P0007", *options, "--lang", lang], env={"COLUMNS": "250"})
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    no_reason = t("cli.point.archive_no_reason", lang, id="P0007")
+    too_long = t("cli.point.archive_long_reason", lang, count=300)
+    assert no_reason not in archive(typed=False)  # a script gets no hints
+    monkeypatch.setattr("rich.console.Console.is_terminal", property(lambda self: True))
+    assert no_reason in archive(typed=False)
+    assert no_reason not in archive(typed=False, enabled=False)
+    assert no_reason not in archive("--json", typed=False)
+    assert no_reason not in archive("--never-again", typed=True)  # the reason of before still stands
+    assert too_long in archive("--reason", "x" * 301, typed=True)
+    output = archive("--reason", "x" * 300, typed=True)
+    assert too_long not in output and no_reason not in output
+
+    # the words of a rating are passed on: after archiving without a reason, and after the reason was removed
+    def of_rating(text: str) -> str:
+        return t("cli.point.archive_rating_passed_on", lang, id="P0007", text=text)
+
+    for options in ([], ["--reason", ""]):
+        output = archive(*options, typed=False, rated=("too\x1b[2J small", "Smith 2024"))
+        assert of_rating("too\\x1b[2J small — Smith 2024") in output and no_reason not in output
+    assert of_rating("Smith 2024") in archive(typed=False, rated=(None, "Smith 2024"))
+    assert of_rating("too small") not in archive(typed=False, rated=("too small", None), enabled=False)
+    assert no_reason in archive(typed=False, rated=("too small", None), line=False)  # written too long ago
+    # held back before
+    kept = t("cli.point.not_passed_on", lang, id="P0007")
+    new = t("cli.point.new_words_passed_on", lang, id="P0007")
+    output = archive("--reason", "the same", typed=True, held=True, now=True)
+    assert kept in output and new not in output
+    output = archive("--reason", "", typed=False, rated=("too small", None), held=True, now=True)
+    assert kept in output and no_reason not in output and of_rating("too small") not in output
+    output = archive("--reason", "a new one", typed=True, held=True)
+    assert new in output and kept not in output
+    assert new not in archive("--never-again", typed=True, held=True)
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_point_show_says_a_reason_is_not_passed_on(server: FakeServer, lang: str) -> None:
+    server.json("GET", server.wpath("/venues"), {"targets": []})
+    held = t("cli.point.not_passed_on", lang, id="P0007")
+    for withheld in (True, False):
+        point = {**POINT, "status": "archived", "archive_reason": "Too small", "archive_reason_typed": True}
+        server.json("GET", server.wpath("/points/P0007"), {**point, "note_withheld": withheld})
+        output = run_cli(["point", "show", "7", "--lang", lang], env={"COLUMNS": "250"}).output
+        assert (held in output) is withheld

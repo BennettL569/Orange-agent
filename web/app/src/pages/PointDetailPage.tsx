@@ -12,7 +12,7 @@ import {
   type VenueFit,
   type WorkspaceId,
 } from '@orange/sdk';
-import { useExportPack, usePapers, usePoint, useReviewScore, useRuns, useVenues, useVenueProfile } from '../api/hooks';
+import { useExportPack, useJudgement, usePapers, usePoint, usePointAction, useReviewScore, useRuns, useVenues, useVenueProfile, useWithholdNotes, type ArchiveChoice } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
 import {
   ConclusionLine,
@@ -29,6 +29,7 @@ import {
   packVerified,
 } from '../components/domain';
 import { PaperStatusBadge } from '../components/domain';
+import { ArchiveReasonDialog } from '../components/ArchiveDialog';
 import { AssessVenuesDialog } from '../components/AssessVenuesDialog';
 import { evidenceExplanation, EvidenceSection } from '../components/EvidenceSection';
 import { NewPaperDialog } from '../components/NewPaperDialog';
@@ -36,14 +37,18 @@ import { PointActions } from '../components/PointActions';
 import { PointReview, ReviewDefectList } from '../components/PointReview';
 import { CardEditButtons, DraftPanel } from '../components/PointDrafts';
 import { RaiseBudgetDialog } from '../components/RaiseBudgetDialog';
+import { RatingDialog } from '../components/RatingDialog';
+import { RatingLines } from '../components/RatingOverview';
 import { RescoreDialog } from '../components/RescoreDialog';
+import { useToast } from '../components/Toasts';
 import { PackResultView } from '../components/WritingPack';
 import { Badge, Dialog, EmptyState, ErrorState, isStaleConflict, Loading, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useVenueName } from '../components/venueNames';
 import { useT, type Translator } from '../i18n/useT';
 import { fieldLabel } from '../lib/profileLabels';
-import { needsRescore, rigorSummary } from '../lib/points';
+import { failedCheck, needsRescore, rigorSummary } from '../lib/points';
 import { safeHttpUrl, workKeyUrl } from '../lib/safeUrl';
+import { showsOrangesView, useMarkScoresSeen } from '../lib/scoresSeen';
 import { useMoney } from '../lib/useMoney';
 import { usePageTitle } from '../lib/usePageTitle';
 
@@ -64,6 +69,7 @@ export function PointDetailPage() {
   const primaryTarget = usePrimaryTarget(ws, point.data);
   const { readOnly, hint } = useReadOnly(ws);
   const [raiseBudget, setRaiseBudget] = useState(false);
+  useMarkScoresSeen(ws, point.data && showsOrangesView(point.data.composite, point.data.conclusion?.value) ? [point.data.id] : []);
 
   if (point.isPending) return <Loading />;
   if (point.isError) return <ErrorState error={point.error} onRetry={() => void point.refetch()} />;
@@ -109,6 +115,7 @@ export function PointDetailPage() {
             </button>
           </div>
         )}
+        {p.status === 'archived' && <ArchivedNote ws={ws} point={p} />}
         <PointActions ws={ws} point={p} size="md" onPurged={() => void navigate(`${base}/points`)} />
         <CardEditButtons ws={ws} point={p} />
       </header>
@@ -117,6 +124,7 @@ export function PointDetailPage() {
         <div className="grid min-w-0 grid-cols-1 content-start gap-5 lg:col-span-3">
           {p.status === 'draft' && <DraftPanel ws={ws} point={p} />}
           <Overview ws={ws} point={p} />
+          {p.status !== 'draft' && <MyRating ws={ws} point={p} />}
           <Scores ws={ws} point={p} primaryTarget={primaryTarget} />
           <PointReview ws={ws} point={p} />
           <EvidenceSection ws={ws} point={p} />
@@ -135,6 +143,172 @@ export function PointDetailPage() {
       </div>
       <RaiseBudgetDialog ws={ws} open={raiseBudget} onClose={() => setRaiseBudget(false)} pointId={p.id} />
     </article>
+  );
+}
+
+/** The reason for archiving and the one of the rating say different things: the page says which one counts. */
+const hasTwoReasons = (p: ResearchPoint): boolean => {
+  const rated = p.ratings?.at(-1)?.reason;
+  return Boolean(p.archive_reason_typed && p.archive_reason && rated && p.archive_reason.trim() !== rated);
+};
+
+/** Why the point is archived and whether the idea may come back; both can be changed without a restore. */
+function ArchivedNote({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }) {
+  const tr = useT();
+  const { t } = tr;
+  const toast = useToast();
+  const errorText = useErrorText();
+  const archive = usePointAction(ws);
+  const { readOnly, hint } = useReadOnly(ws);
+  const [editing, setEditing] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const typed = p.archive_reason_typed ? (p.archive_reason ?? '') : '';
+  const reason = typed || (p.archive_reason ? historyReason(p.archive_reason, tr) : '');
+  // of this reason and the one of the rating the explorers are told the newer one
+  const rating = p.ratings?.at(-1);
+  const rated = p.note_source === 'rating' ? [rating?.reason, rating?.known_work].filter(Boolean).join(' — ') : '';
+  const two = hasTwoReasons(p);
+  const judgement = useJudgement(ws, rated !== '' || two).data;
+  const passedOn = judgement?.enabled && judgement.passed_on.lines.some((line) => line.ids.includes(p.id));
+  const kept = Boolean(p.negative_memory) || failedCheck(p.archived_from);
+  const blocked = kept && Boolean(p.archived_by_user);
+  const change = (choice: ArchiveChoice, done: string) => {
+    if (readOnly) return;
+    setFailure(null);
+    archive.mutate(
+      { point: p, action: 'archive', extra: choice },
+      {
+        onSuccess: () => {
+          setEditing(false);
+          toast.push({ kind: 'success', message: t(done, { id: p.id }) });
+        },
+        onError: (err) => setFailure(isStaleConflict(err) ? t(editing ? 'web.points.archive.edit_conflict' : 'web.points.conflict') : errorText(err)),
+      },
+    );
+  };
+  const button = { type: 'button', className: 'btn btn-sm', disabled: archive.isPending || readOnly, title: readOnly ? hint : undefined } as const;
+  return (
+    <div className="grid gap-1 rounded-md border border-stone-200 px-3 py-2 text-sm dark:border-stone-700" data-testid="archived-note">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="min-w-0 break-words">{reason ? t('web.points.archive.reason_line', { reason }) : t('web.points.archive.no_reason')}</span>
+        <button {...button} aria-label={t('web.points.archive.edit_aria', { id: p.id })} onClick={() => setEditing(true)}>
+          {t('web.points.archive.edit')}
+        </button>
+        {!blocked && (
+          <button {...button} onClick={() => change({ negative_memory: true }, 'web.points.archive.blocked')}>
+            {t('web.points.archive.block')}
+          </button>
+        )}
+      </div>
+      {p.note_source === 'archive' && p.note_withheld && <HeldBack ws={ws} pid={p.id} />}
+      {p.note_source === 'archive' && two && passedOn && <p>{t('web.points.archive.passed_on')}</p>}
+      {p.note_source === 'rating' && two && <p>{t('web.reasons.only_newest')}</p>}
+      {rated && passedOn && <p className="[overflow-wrap:anywhere]">{t('web.points.archive.rating_passed_on', { text: rated })}</p>}
+      {kept && <p className="muted text-xs">{t(blocked ? 'web.points.archive.blocked' : 'web.points.archive.same_words', { id: p.id })}</p>}
+      {failure && !editing && (
+        <p role="alert" className={`rounded-md border px-3 py-2 ${TONE_CLASSES.danger}`}>
+          {failure}
+        </p>
+      )}
+      {editing && (
+        <ArchiveReasonDialog
+          ws={ws}
+          pointId={p.id}
+          initial={typed}
+          busy={archive.isPending}
+          failure={failure}
+          onClose={() => {
+            setEditing(false);
+            setFailure(null);
+          }}
+          onSave={(text) => change({ reason: text }, text ? 'web.points.archive.saved' : 'web.points.archive.removed')}
+        />
+      )}
+    </div>
+  );
+}
+
+/** The user does not want the explorers to be told what they wrote about the point. */
+function HeldBack({ ws, pid }: { ws: WorkspaceId; pid: string }) {
+  const { t } = useT();
+  const errorText = useErrorText();
+  const withhold = useWithholdNotes(ws);
+  const { readOnly, hint } = useReadOnly(ws);
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span>{t('web.points.archive.not_passed_on')}</span>
+      <button
+        type="button"
+        className="btn btn-sm"
+        disabled={withhold.isPending || readOnly}
+        title={readOnly ? hint : undefined}
+        aria-label={t('web.reasons.undo_aria', { ids: pid })}
+        onClick={() => withhold.mutate({ ids: [pid], withheld: false })}
+      >
+        {t('web.reasons.undo')}
+      </button>
+      {withhold.isError && (
+        <p role="alert" className={`w-full rounded-md border px-3 py-2 ${TONE_CLASSES.danger}`}>
+          {errorText(withhold.error)}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** What the user thinks of the point; given here, next to the scores, it is never blind. */
+function MyRating({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }) {
+  const { t } = useT();
+  const { readOnly, hint } = useReadOnly(ws);
+  const [open, setOpen] = useState(false);
+  const ratings = [...(p.ratings ?? [])].reverse();
+  const [current, ...earlier] = ratings;
+  return (
+    <Section
+      title={t('web.rate.mine_one')}
+      actions={
+        // one button before and after the first answer: the focus comes back to it when the dialog closes
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={readOnly}
+          title={readOnly ? hint : undefined}
+          aria-label={current && t('web.rate.change_aria', { id: p.id })}
+          onClick={() => setOpen(true)}
+        >
+          {t(current ? 'web.rate.change' : 'web.rate.rate_point')}
+        </button>
+      }
+    >
+      <div className="grid gap-3 text-sm" data-testid="my-rating">
+        {current ? (
+          <>
+            <RatingLines rating={current} changed={current.idea.digest !== p.card_digest} />
+            {/* it stands at the sentence it is about, the newest one: else with the archive reason */}
+            {p.note_source === 'rating' && p.note_withheld && <HeldBack ws={ws} pid={p.id} />}
+            {p.note_source === 'archive' && hasTwoReasons(p) && <p>{t(current.known_work ? 'web.reasons.only_newest_work' : 'web.reasons.only_newest')}</p>}
+            {p.status === 'candidate' && current.answer !== 'unsure' && (
+              <p>{t(current.answer === 'worth' ? 'points.rating.not_retired' : 'points.rating.not_verified_alone')}</p>
+            )}
+            {earlier.length > 0 && (
+              <details>
+                <summary className="muted cursor-pointer">{t('web.rate.earlier', { count: earlier.length })}</summary>
+                <ul className="mt-3 grid gap-3">
+                  {earlier.map((rating) => (
+                    <li key={rating.seq} className="border-t border-stone-200/70 pt-3 dark:border-stone-800">
+                      <RatingLines rating={rating} />
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </>
+        ) : (
+          <p>{t('points.rating.question')}</p>
+        )}
+      </div>
+      {open && <RatingDialog ws={ws} pid={p.id} here onClose={() => setOpen(false)} />}
+    </Section>
   );
 }
 

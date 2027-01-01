@@ -12,7 +12,8 @@ Rules (ARCHITECTURE.md §5):
   ``from __future__ import annotations`` are fine). ``ToolSpec.description`` is the tool
   description the model sees.
 * If the first parameter is annotated :class:`~orange_core.runtime_api.ToolContext`, it receives
-  ``ToolContext(attribution=..., services=spec.services)`` and is hidden from the model.
+  ``ToolContext(attribution=..., services=spec.services)`` and is hidden from the model. Its
+  ``approved_by_user`` is true only when the user answered the approval request of this call.
 * Exceptions raised by the tool become a ``ModelRetry`` carrying a **redacted, length-bounded**
   message (the model may correct its arguments); a tool that keeps failing exhausts its retry budget
   (``max_retries``) and the call fails. Control-flow errors in :data:`PASSTHROUGH_ERRORS` (budget
@@ -207,9 +208,14 @@ def tool_from_spec(
             raise ToolFailed(APPROVAL_DENIED.format(name=name, reason=verdict.reason))
 
     async def invoke(*ctx_arg: Any, **kwargs: Any) -> Any:
-        await approve(ctx_arg[0] if ctx_arg else None, kwargs)
+        run_ctx = ctx_arg[0] if ctx_arg else None
+        await approve(run_ctx, kwargs)
         if inject_context:
-            ctx = ToolContext(attribution=attribution, services=services)
+            # without a RunContext a static flag was deferred by pydantic-ai itself: it runs once approved
+            approved = spec.requires_approval if run_ctx is None else run_ctx.tool_call_approved
+            ctx = ToolContext(
+                attribution=attribution, services=services, approved_by_user=honor_approval and approved
+            )
             call: Callable[[], Any] = functools.partial(func, ctx, **kwargs)
         else:
             call = functools.partial(func, **kwargs)

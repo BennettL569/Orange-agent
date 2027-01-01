@@ -13,7 +13,8 @@ Event types owned here (``subject`` is always the point id ``P0007``)::
     point.flagged          {"flag": "paused"|"failed"|"stale", "value": bool (strict), "reason"?}
     point.pinned / point.unpinned  {}
     point.archived         {"action": "archive"|"age_out", "from", "reason"?, "negative_memory": bool,
-                            "rounds_unselected"?}
+                            "rounds_unselected"?}                (from "archived": the user changed the reason
+                            or the block of an archived point; "archived_from" stays)
     point.restored         {"from": "archived", "to": <status>, "reason"?}
     point.purged           {}                                       (removes the point)
     point.concluded        {"conclusion": CardConclusion | null}
@@ -27,8 +28,14 @@ Event types owned here (``subject`` is always the point id ``P0007``)::
     point.literature_checked {"new_keys": [work keys], "collided": bool, "work"?: work key}
                            (an exploration looked for new colliding literature; sets
                            literature_checked_at)
+    point.note_withheld    {"withheld": bool}                        (what the user has written about the point so
+                           far is not passed on to the explorers, or passed on again)
+    point.rated            {"answer", "reason", "known_work", "not_blind", "idea", "orange"}   (PointRating without
+                           actor / ts / seq; only a user's counts; never touches status, scores or conclusion)
+    point.rating_skipped   {}                                        (not offered for rating again; no reducer:
+                           ``orange_core.explore.judgement`` reads it from the log)
 
-Every ``point.*`` event bumps ``revision`` and ``updated_at``; any of them may also carry
+Every ``point.*`` event but the last bumps ``revision`` and ``updated_at``; any of them may also carry
 ``"conclusion"`` (the card conclusion after the change), which the reducer stores.
 
 Cross-module events consumed (see :mod:`orange_core.shared_types`; they never bump ``revision``):
@@ -67,7 +74,9 @@ from orange_core.points.model import (
     CardConclusion,
     DimensionScore,
     ExperimentEvidence,
+    HeldBack,
     PointFlag,
+    PointRating,
     ResearchPoint,
     ScoreReview,
     Transition,
@@ -88,8 +97,11 @@ __all__ = [
     "FIX_MARKED",
     "FLAGGED",
     "LITERATURE_CHECKED",
+    "NOTE_WITHHELD",
     "PINNED",
     "PURGED",
+    "RATED",
+    "RATING_SKIPPED",
     "RESTORED",
     "SCORED",
     "SCORE_REVIEWED",
@@ -130,6 +142,9 @@ SCORE_REVIEWED = "point.score_reviewed"
 EVIDENCE_RECORDED = "point.evidence_recorded"
 LITERATURE_CHECKED = "point.literature_checked"
 VERDICTS_OUTDATED = "point.verdicts_outdated"
+NOTE_WITHHELD = "point.note_withheld"
+RATED = "point.rated"
+RATING_SKIPPED = "point.rating_skipped"
 
 #: All ``point.*`` event types handled by the slice.
 EVENT_TYPES: tuple[str, ...] = (
@@ -151,6 +166,8 @@ EVENT_TYPES: tuple[str, ...] = (
     EVIDENCE_RECORDED,
     LITERATURE_CHECKED,
     VERDICTS_OUTDATED,
+    NOTE_WITHHELD,
+    RATED,
 )
 
 
@@ -379,6 +396,8 @@ def _on_created(state: PointsState, event: Event) -> None:
         updated_at=event.ts,
         revision=1,
         history=[],
+        held_back=None,
+        ratings=[],
         flags={k: v for k, v in flags.items() if k != "needs_input"} if isinstance(flags, dict) else {},
     )
     try:
@@ -725,6 +744,33 @@ def _on_literature_checked(state: PointsState, event: Event) -> None:
     _bump(state, point, event)
 
 
+def _on_note_withheld(state: PointsState, event: Event) -> None:
+    point = _target(state, event)
+    if point is None:
+        return
+    withheld = event.data.get("withheld")
+    if not isinstance(withheld, bool):
+        _skip(event, f"withheld is not a boolean: {withheld!r}")
+        return
+    point.held_back = HeldBack(actor=event.actor, seq=event.seq) if withheld else None
+    _bump(state, point, event)
+
+
+def _on_rated(state: PointsState, event: Event) -> None:
+    point = _target(state, event)
+    if point is None or event.actor.kind != "user":
+        return
+    try:
+        rating = PointRating.model_validate(
+            {**event.data, "actor": event.actor, "ts": event.ts, "seq": event.seq}
+        )
+    except ValidationError as exc:
+        _skip(event, exc)
+        return
+    point.ratings.append(rating)
+    _bump(state, point, event)
+
+
 # --------------------------------------------------------------------------------------------
 # cross-module reducers
 # --------------------------------------------------------------------------------------------
@@ -858,6 +904,8 @@ _REDUCERS = {
     SCORE_REVIEWED: _on_score_reviewed,
     EVIDENCE_RECORDED: _on_evidence_recorded,
     LITERATURE_CHECKED: _on_literature_checked,
+    NOTE_WITHHELD: _on_note_withheld,
+    RATED: _on_rated,
     "question.created": _on_question_created,
     "question.answered": _on_question_closed,
     "question.cancelled": _on_question_closed,

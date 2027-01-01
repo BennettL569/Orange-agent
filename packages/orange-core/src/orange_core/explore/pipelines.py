@@ -25,6 +25,9 @@ import heapq
 import json
 import logging
 import math
+import re
+import unicodedata
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -35,6 +38,7 @@ from rapidfuzz import fuzz
 
 from orange_core.budget.events import LiteratureUseData
 from orange_core.budget.meter import in_durable_job, request_metering
+from orange_core.clock import utcnow
 from orange_core.errors import BudgetExceeded, OrangeError, PriceUnknown
 from orange_core.events import Actor, Event, NewEvent
 from orange_core.explore import events as xev
@@ -54,6 +58,7 @@ from orange_core.explore.contracts import (
 )
 from orange_core.explore.direction import CHECKLIST_ITEMS, sha256_text
 from orange_core.explore.jobs import ACTIVE_STATES, allowed_transition
+from orange_core.explore.judgement import plain_line, researcher_notes
 from orange_core.explore.reasoning_review import ReviewCall, ReviewInputs, review_by_reasoning
 from orange_core.explore.references import (
     PdfCache,
@@ -65,7 +70,7 @@ from orange_core.explore.references import (
     references_prompt_text,
     resolve_references,
 )
-from orange_core.explore.report import finding_text, render_explore_report, report_relpath
+from orange_core.explore.report import MY_REASONS, finding_text, render_explore_report, report_relpath
 from orange_core.explore.rescore import RESCORE_STAGE, rescore_plan
 from orange_core.explore.schemas import (
     MAX_CARDS_PER_EXPLORER,
@@ -116,7 +121,8 @@ from orange_core.points import (
 )
 from orange_core.points.events import project_point
 from orange_core.points.evidence import assessment_evidence
-from orange_core.points.model import EDITED_AFTER_VERIFICATION, REVERIFIABLE
+from orange_core.points.model import EDITED_AFTER_VERIFICATION, REVERIFIABLE, RatingAnswer
+from orange_core.points.ratings import my_rating
 from orange_core.points.scoring import (
     ANCHORS,
     RUBRIC_VERSION,
@@ -150,6 +156,7 @@ __all__ = [
     "METERED_SEARCHES",
     "NON_PERSPECTIVE_EXPLORERS",
     "PROGRESS_PHASES",
+    "SAME_WORDS_THRESHOLD",
     "VERIFY_QUERIES",
     "VERIFY_WORKS",
     "LlmSpec",
@@ -169,6 +176,7 @@ __all__ = [
     "point_budget_exhausted",
     "report_stopped_job",
     "rescore_pipeline",
+    "same_words",
     "sanitize_screen",
     "scan_pipeline",
     "scrub_keys",
@@ -178,6 +186,7 @@ __all__ = [
     "verify_pipeline",
     "verify_queries",
     "watch_candidates",
+    "word_pieces",
     "work_summary",
     "works_text",
 ]
@@ -237,6 +246,9 @@ ACTIVITY_KEYS: tuple[str, ...] = (
 )
 #: rapidfuzz ``token_set_ratio`` on title + hypothesis at or above this ⇒ duplicate (EXPLORE-PIPELINE §2.4).
 DEDUPE_THRESHOLD = 85.0
+#: :func:`same_words` of title + hypothesis at or above this ⇒ the same idea, lightly reworded. Only for
+#: ideas the user archived (EXPLORE-PIPELINE §2.4): there a card dropped by mistake costs little.
+SAME_WORDS_THRESHOLD = 45.0
 MAX_ROUNDS_CAP = 50
 LLM_ATTEMPTS = 2
 LONG_CALLS = frozenset({"judge.reasoning_review", "judge.defect_check"})
@@ -263,6 +275,8 @@ MAX_VERIFY_FAILURES = 3
 #: How often the scope question is asked when the answers name no sub-direction.
 MAX_SCOPE_ASKS = 3
 KNOWN_POINTS_IN_CONTEXT = 40
+#: Ideas the user archived for good that an explorer prompt lists (the newest), on top of the others.
+BLOCKED_IDEAS_IN_CONTEXT = 100
 FINDINGS_IN_CONTEXT = 20
 _DIMS = ("N", "S", "F", "V", "C")
 
@@ -299,6 +313,24 @@ def _dedupe_text(title: str, hypothesis: str) -> str:
     return f"{title} {hypothesis}".casefold()
 
 
+def word_pieces(text: str) -> Counter[str]:
+    """The words of ``text``; of Chinese text, which has no spaces, the pairs of neighbouring characters."""
+    out: Counter[str] = Counter()
+    normal = unicodedata.normalize("NFKC", text).casefold()
+    for run in re.findall(r"[\u3400-\u9fff]+|[^\W_\u3400-\u9fff]+", normal):
+        if "\u3400" <= run[0] <= "\u9fff" and len(run) > 1:
+            out.update(run[i : i + 2] for i in range(len(run) - 1))
+        else:
+            out[run] += 1
+    return out
+
+
+def same_words(a: Counter[str], b: Counter[str]) -> float:
+    """0-100: how much of two texts' :func:`word_pieces` is common (Dice)."""
+    total = a.total() + b.total()
+    return 200 * (a & b).total() / total if total else 0.0
+
+
 def dedupe_cards(
     cards: Sequence[dict[str, Any]],
     existing: Sequence[dict[str, Any]],
@@ -307,27 +339,34 @@ def dedupe_cards(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Drop cards whose ``title + hypothesis`` is a near duplicate (rapidfuzz ``token_set_ratio`` ≥
     ``threshold``) of an existing point / negative-memory item (``{id, title, hypothesis}``) or of an
-    earlier card of the same round. Returns ``(kept, dropped)``; dropped entries are
-    ``{"card", "duplicate_of", "similarity"}`` where ``duplicate_of`` is a point id or ``round:<n>``."""
-    pool = [
-        (str(e.get("id")), _dedupe_text(str(e.get("title", "")), str(e.get("hypothesis", ""))))
-        for e in existing
-    ]
+    earlier card of the same round. An item the user archived (``by_user``) also catches a card that says
+    the same in slightly other words, in Chinese too (:func:`same_words` ≥ ``SAME_WORDS_THRESHOLD``).
+    Returns ``(kept, dropped)``; dropped entries are ``{"card", "duplicate_of", "similarity"}`` where
+    ``duplicate_of`` is a point id or ``round:<n>``."""
+    pool: list[tuple[str, str, Counter[str] | None]] = []
+    for e in existing:
+        text = _dedupe_text(str(e.get("title", "")), str(e.get("hypothesis", "")))
+        pool.append((str(e.get("id")), text, word_pieces(text) if e.get("by_user") else None))
     kept: list[dict[str, Any]] = []
     dropped: list[dict[str, Any]] = []
     for index, entry in enumerate(cards):
         card = entry["card"]
         text = _dedupe_text(card.get("title", ""), card.get("hypothesis", ""))
+        pieces = word_pieces(text)
         best: tuple[float, str] | None = None
-        for ref, other in pool:
+        for ref, other, blocked in pool:
             score = fuzz.token_set_ratio(text, other)
-            if score >= threshold and (best is None or score > best[0]):
+            duplicate = score >= threshold
+            if not duplicate and blocked is not None:
+                score = same_words(pieces, blocked)
+                duplicate = score >= SAME_WORDS_THRESHOLD
+            if duplicate and (best is None or score > best[0]):
                 best = (score, ref)
         if best is not None:
             dropped.append({**entry, "duplicate_of": best[1], "similarity": round(best[0], 1)})
             continue
         kept.append(entry)
-        pool.append((f"round:{index}", text))
+        pool.append((f"round:{index}", text, None))
     return kept, dropped
 
 
@@ -1151,6 +1190,8 @@ def _explore_settings(
         "verify_mode": cfg.points.verify_mode,
         "watch_points": int(cfg.explore.literature_watch_points),
         "watch_days": int(cfg.explore.literature_watch_days),
+        # the client showed the user's reasons before the start (absent in older recordings: nothing is passed on)
+        "my_reasons": params.use_my_reasons is True,
         "start_round": start_round,
         # a cancel request is honoured between the paid stages of a round (absent in older recordings)
         "stage_cancel": True,
@@ -1289,10 +1330,18 @@ def _round_context(s: ExploreServices) -> dict[str, Any]:
         if p.status is not PointStatus.ARCHIVED
     ]
     negative = [
-        {"id": n.id, "title": n.title, "hypothesis": n.hypothesis, "reason": n.reason}
+        {
+            "id": n.id,
+            "title": n.title,
+            "hypothesis": n.hypothesis,
+            "reason": n.reason,
+            "by_user": n.by_user,
+            "at_seq": n.at_seq,
+        }
         for n in s.points.negative_memory(include_rejected=True)
     ]
-    findings = [f.text for f in s.workspace.state.memory.latest(FINDINGS_IN_CONTEXT)]
+    # what the explorers were told is for the report: here it would outlive the switch
+    findings = [f.text for f in s.workspace.state.memory.findings if f.kind != MY_REASONS][-FINDINGS_IN_CONTEXT:]
     return {
         "direction": view.text,
         "clarifications": s.direction.clarifications_text(),
@@ -1303,20 +1352,61 @@ def _round_context(s: ExploreServices) -> dict[str, Any]:
     }
 
 
+def _known_lines(known: Sequence[Mapping[str, Any]]) -> str:
+    """The ``known_points`` block of the explorer prompts."""
+    return "\n".join(f"- {p['id']}: {plain_line(p['title'])} | {plain_line(p['hypothesis'])}" for p in known) or "none"
+
+
+def _negative_lines(negative: Sequence[Mapping[str, Any]]) -> str:
+    """The ``negative_memory`` block of the explorer prompts: first the ideas the user archived, newest
+    first, so that newer failures never push them out; then the last ``KNOWN_POINTS_IN_CONTEXT`` others.
+    A context recorded without ``by_user`` has only others."""
+    blocked = sorted((n for n in negative if n.get("by_user")), key=lambda n: n["at_seq"], reverse=True)
+    others = [n for n in negative if not n.get("by_user")]
+
+    def why(n: Mapping[str, Any]) -> str:
+        return n["reason"] or ("the researcher does not want this idea" if n.get("by_user") else "unknown")
+
+    return (
+        "\n".join(
+            f"- {plain_line(n['title'])} | {plain_line(n['hypothesis'])} | reason: {plain_line(why(n))}"
+            for n in [*blocked[:BLOCKED_IDEAS_IN_CONTEXT], *others[-KNOWN_POINTS_IN_CONTEXT:]]
+        )
+        or "none"
+    )
+
+
+def _notes_for_round(s: ExploreServices, job_id: str, rnd: int, idem: str) -> dict[str, Any] | None:
+    """The user's reasons for the explorers of this round (``None``: the project's switch is off by now, or
+    there are none). Which points they speak of is recorded before anything is sent, once per job and again
+    when the points change: the report shows it."""
+    if not s.workspace.config.explore.use_my_reasons:
+        return None
+    notes = researcher_notes(s.workspace.state, utcnow())
+    if not notes.lines:
+        return None
+    told = [f for f in s.workspace.state.memory.findings if f.kind == MY_REASONS and f.job_id == job_id]
+    if not told or set(str(told[-1].data.get("ids")).split(", ")) != set(notes.ids):
+        _record_findings(s, job_id, rnd, [_finding(MY_REASONS, ids=", ".join(notes.ids))], f"{idem}:my_reasons")
+    return {"text": notes.text, "ids": notes.ids}
+
+
 async def _round_context_and_knowledge(
-    s: ExploreServices, metering: dict[str, Any] | None = None
+    s: ExploreServices, metering: dict[str, Any] | None = None, notes_for: dict[str, Any] | None = None
 ) -> dict[str, Any]:
-    """:func:`_round_context` plus the knowledge-base passages for the direction (``"knowledge"``).
+    """:func:`_round_context` plus the knowledge-base passages for the direction (``"knowledge"``) and, with
+    ``notes_for`` (the arguments of :func:`_notes_for_round`), the user's reasons (``"notes"``).
 
     One durable step, not two: the knowledge base used to be absent in every server, so a run recorded
-    then has no separate knowledge step, and adding one would shift the step sequence it replays.
-    A context recorded without ``"knowledge"`` reads as ``"none"``."""
+    then has no separate knowledge step, and adding one would shift the step sequence it replays. The same
+    holds for the reasons. A context recorded without ``"knowledge"`` or ``"notes"`` reads as ``"none"``."""
     usage = metering or {}
     attribution = s.attribution(
         "embedder", stage=str(usage.get("stage") or "explore"), job_id=usage.get("job_id")
     )
     with request_metering(attribution, idem=usage.get("idem")):
         context = _round_context(s)
+        context["notes"] = _notes_for_round(s, **notes_for) if notes_for else None
         context["knowledge"] = await _kb_snippets(s, context["direction"])
         return context
 
@@ -1661,6 +1751,9 @@ def _select_candidates(s: ExploreServices, rnd: int, top_k: int, c: float) -> di
     for p in s.points.all():
         if p.status is not PointStatus.CANDIDATE or not passes_ranking_gates(p):
             continue
+        rating = my_rating(s.workspace.state, p)
+        if rating is not None and rating.answer is RatingAnswer.NOT_WORTH and not p.pinned:
+            continue  # the user would not spend a week on it: verified only by hand
         score = ucb_score(s.points.primary_score(p), rnd, p.rounds_unselected, c)
         rows.append((0 if p.pinned else 1, -score, p.id))
     rows.sort()
@@ -2417,6 +2510,8 @@ def _cancel_dequeue_source(
                 left_after = True
                 archived_while_queued = False
         elif event.type == "point.archived":
+            if event.data.get("from") == PointStatus.ARCHIVED.value:
+                continue  # a new reason or a block for a point that is archived already
             archived_while_queued = last_queue is not None and not left_after
             left_after = True
         elif event.type == "point.restored":
@@ -4276,10 +4371,10 @@ async def _explore_generate(
             "stage": "explore",
             "idem": run.idem(f"{tag}:context"),
         },
+        {"job_id": run.job_id, "rnd": rnd, "idem": run.idem(f"{tag}:context")} if st.get("my_reasons") else None,
     )
     knowledge = str(context.get("knowledge") or "none")
     known = context["known"][-KNOWN_POINTS_IN_CONTEXT:]
-    negative = context["negative"][-KNOWN_POINTS_IN_CONTEXT:]
     common = {
         "direction": context["direction"],
         "clarifications": context["clarifications"],
@@ -4287,12 +4382,10 @@ async def _explore_generate(
             f"- {sd['id']}: {sd['title']} — {sd['summary']}" for sd in context["subdirections"]
         )
         or "none",
-        "known_points": "\n".join(f"- {p['id']}: {p['title']} | {p['hypothesis']}" for p in known) or "none",
-        "negative_memory": "\n".join(
-            f"- {n['title']} | {n['hypothesis']} | reason: {n['reason'] or 'unknown'}" for n in negative
-        )
-        or "none",
-        "findings": "\n".join(f"- {f}" for f in context["findings"]) or "none",
+        "known_points": _known_lines(known),
+        "negative_memory": _negative_lines(context["negative"]),
+        "researcher_notes": (context.get("notes") or {}).get("text") or "none",
+        "findings": "\n".join(f"- {plain_line(f)}" for f in context["findings"]) or "none",
         "knowledge": knowledge,
         "max_cards": str(st["cards_per_explorer"]),
         "round": str(rnd),

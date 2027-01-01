@@ -8,6 +8,10 @@ export const qk = {
   points: (ws: WorkspaceId) => ['ws', ws, 'points'] as const,
   pointList: (ws: WorkspaceId, archived: boolean) => ['ws', ws, 'points', 'list', { archived }] as const,
   point: (ws: WorkspaceId, pid: string) => ['ws', ws, 'points', 'detail', pid] as const,
+  /** What the explorers are told about the user's opinions (from points, the config and imports). */
+  judgement: (ws: WorkspaceId) => ['ws', ws, 'judgement'] as const,
+  /** The next research point to rate blind. No event refreshes it: the card must not change while the user reads. */
+  nextRating: (ws: WorkspaceId) => ['ws', ws, 'next-rating'] as const,
   questions: (ws: WorkspaceId) => ['ws', ws, 'questions'] as const,
   questionList: (ws: WorkspaceId, status: QuestionStatus | 'all') => ['ws', ws, 'questions', status] as const,
   jobs: (ws: WorkspaceId) => ['ws', ws, 'jobs'] as const,

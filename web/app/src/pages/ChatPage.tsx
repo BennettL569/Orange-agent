@@ -5,7 +5,8 @@
  * (`ask_user_question` tool call listed in `pendingToolCallIds`) is answered by appending a
  * `tool` message `{header: [labels]}` (or the harness's DECLINED sentence) and running again.
  * Tool approvals (`requires_approval=True` → RUN_FINISHED outcome `interrupt`) are answered with
- * `resume[]` entries `{approved}` (notes §6.2).
+ * `resume[]` entries `{approved, editedArgs?}` (notes §6.2; `editedArgs`: for an exploration, whether the
+ * explorers are told the user's reasons).
  *
  * The route is `chat/:thread?`: the conversation id is the URL's `thread`, or a fresh draft id when
  * there is none. The first message of a draft replaces the URL with `/chat/<id>`, so a reload reopens
@@ -23,7 +24,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { useNavigate, useParams } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { buildResumeArray, HttpAgent, randomUUID, type Message, type RunAgentParameters } from '@ag-ui/client';
-import { CLIENT_HEADER, CLIENT_ID, isApiError } from '@orange/sdk';
+import { CLIENT_HEADER, CLIENT_ID, isApiError, type WorkspaceId } from '@orange/sdk';
+import { useJudgement } from '../api/hooks';
 import { qk } from '../api/keys';
 import { useReadOnly } from '../api/useReadOnly';
 import { authStore } from '../auth/authStore';
@@ -31,6 +33,7 @@ import ChatAttachments from '../components/ChatAttachments';
 import ChatConversations from '../components/ChatConversations';
 import ChatToolCall, { type ToolCallState, type ToolCallView } from '../components/ChatToolCall';
 import Markdown from '../components/Markdown';
+import { passesOn, ReasonsForStart } from '../components/PassedOnText';
 import { ErrorState, Loading, PageHeader, TONE_CLASSES } from '../components/ui';
 import { useT } from '../i18n/useT';
 import { usePageTitle } from '../lib/usePageTitle';
@@ -238,11 +241,12 @@ export default function ChatPage() {
   };
 
   /** All interrupts of a run are answered together (resume[] with `int-<toolCallId>` ids). */
-  const resolveInterrupts = (decisions: Record<string, boolean>) => {
+  const resolveInterrupts = (decisions: ApprovalDecisions) => {
     const responses: Record<string, ResumeResponse> = {};
     for (const intr of interrupts) {
-      responses[intr.id] = decisions[intr.id]
-        ? { status: 'resolved', payload: { approved: true } }
+      const decision = decisions[intr.id];
+      responses[intr.id] = decision
+        ? { status: 'resolved', payload: { approved: true, ...(decision === true ? {} : decision) } }
         : { status: 'resolved', payload: { approved: false, reason: t('web.chat.denied_reason') } };
     }
     void run({ resume: buildResumeArray(interrupts, responses) });
@@ -382,7 +386,7 @@ export default function ChatPage() {
                 <AskUserCard key={c.id} args={c.args} disabled={running || readOnly} onSubmit={(a) => answer(c.id, a)} />
               ))}
               {interrupts.length > 0 && (
-                <ApprovalCard interrupts={interrupts} calls={calls} disabled={running || readOnly} onSubmit={resolveInterrupts} />
+                <ApprovalCard ws={ws} interrupts={interrupts} calls={calls} disabled={running || readOnly} onSubmit={resolveInterrupts} />
               )}
               {running && (
                 <p className="muted mt-3 text-sm" role="status">
@@ -547,30 +551,60 @@ export function AskUserCard({
   );
 }
 
+/** Refused, approved as it is, or approved with the arguments the user settled. */
+type ApprovalDecisions = Record<string, boolean | { editedArgs: Record<string, unknown> }>;
+
+/**
+ * What approving an exploration sends: only the user decides whether the explorers are told their reasons, so
+ * the answer goes along as an argument the model cannot see, and overwrites whatever it made up.
+ */
+function explorationArgs(args: string, useMyReasons: boolean): true | { editedArgs: Record<string, unknown> } {
+  try {
+    const given: unknown = JSON.parse(args || '{}');
+    if (given && typeof given === 'object' && !Array.isArray(given)) return { editedArgs: { ...given, use_my_reasons: useMyReasons } };
+  } catch {
+    // unreadable arguments are refused by the tool itself
+  }
+  return true;
+}
+
 /** Approval of tool calls the agent may not run on its own (`requires_approval`, outcome `interrupt`). */
 export function ApprovalCard({
+  ws,
   interrupts,
   calls,
   disabled,
   onSubmit,
 }: {
+  ws: WorkspaceId;
   interrupts: Interrupt[];
   calls: Map<string, ToolCallView>;
   disabled?: boolean;
-  onSubmit: (decisions: Record<string, boolean>) => void;
+  onSubmit: (decisions: ApprovalDecisions) => void;
 }) {
   const { t } = useT();
   const [decisions, setDecisions] = useState<Record<string, boolean>>({});
+  const [withoutReasons, setWithoutReasons] = useState(false);
+  const [unsaved, setUnsaved] = useState(0);
+  const callOf = (intr: Interrupt) => (intr.toolCallId ? calls.get(intr.toolCallId) : undefined);
+  const explores = (intr: Interrupt) => callOf(intr)?.name === 'start_exploration';
+  const judgement = useJudgement(ws, interrupts.some(explores));
+  // the last answer sends them all: an approved exploration goes with what the card says at that moment
+  const answer = (intr: Interrupt): ApprovalDecisions[string] =>
+    explores(intr) ? explorationArgs(callOf(intr)!.args, passesOn(judgement.data, withoutReasons)) : true;
   const decide = (id: string, approved: boolean) => {
     const next = { ...decisions, [id]: approved };
     setDecisions(next);
-    if (interrupts.every((i) => i.id in next)) onSubmit(next);
+    if (interrupts.every((i) => i.id in next)) onSubmit(Object.fromEntries(interrupts.map((i) => [i.id, next[i.id]! && answer(i)])));
   };
+  /** Whether this answer could start an exploration before its reasons are shown, or while one is being changed. */
+  const held = (id: string, approved: boolean) =>
+    (judgement.isPending || unsaved > 0) && interrupts.some((i) => explores(i) && (i.id === id ? approved : decisions[i.id]));
   return (
     <div className={`mt-4 grid gap-3 rounded-lg border p-4 ${TONE_CLASSES.warning}`} role="group" aria-label={t('web.chat.approval_title')} data-testid="approval">
       <p className="text-xs font-semibold tracking-wide">{t('web.chat.approval_title')}</p>
       {interrupts.map((intr) => {
-        const call = intr.toolCallId ? calls.get(intr.toolCallId) : undefined;
+        const call = callOf(intr);
         const decided = decisions[intr.id];
         return (
           <div key={intr.id} className="grid gap-2 text-sm">
@@ -580,12 +614,13 @@ export function ApprovalCard({
                 {call.name}({call.args})
               </pre>
             )}
+            {explores(intr) && <ReasonsForStart ws={ws} notThisTime={withoutReasons} onNotThisTime={setWithoutReasons} unsaved={unsaved} setUnsaved={setUnsaved} />}
             <div className="flex gap-2">
               <button
                 type="button"
                 className={`btn btn-sm ${decided === true ? 'btn-primary' : ''}`}
                 aria-pressed={decided === true}
-                disabled={disabled}
+                disabled={disabled || held(intr.id, true)}
                 onClick={() => decide(intr.id, true)}
               >
                 {t('web.chat.approve')}
@@ -594,7 +629,7 @@ export function ApprovalCard({
                 type="button"
                 className={`btn btn-sm ${decided === false ? 'btn-danger' : ''}`}
                 aria-pressed={decided === false}
-                disabled={disabled}
+                disabled={disabled || held(intr.id, false)}
                 onClick={() => decide(intr.id, false)}
               >
                 {t('web.chat.deny')}

@@ -13,11 +13,12 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from orange_core.i18n import t
-from orange_core.points import PointStatus, ResearchPoint
+from orange_core.points import PointStatus, ResearchPoint, archive_reason_entry, done_by_user
 from orange_core.points.views import status_text
 
 if TYPE_CHECKING:
     from orange_core.explore.services import ExploreServices
+    from orange_core.workspace import Workspace
 
 __all__ = [
     "collect_job_points",
@@ -79,17 +80,20 @@ def finding_text(kind: str, data: dict[str, Any], fallback: str, locale: str) ->
     return fallback if text == key else text
 
 
-def collect_job_points(services: ExploreServices, job_id: str) -> list[str]:
+def collect_job_points(ws: Workspace, job_id: str) -> list[str]:
     """Ids of the points created by ``job_id`` (their ``point.created`` idempotency key starts with the
     job id), in creation order."""
-    record = services.workspace.state.jobs.get(job_id)
+    record = ws.state.jobs.get(job_id)
     since = max(0, (record.created_seq if record else 1) - 1)
     out: list[str] = []
-    for event in services.workspace.events.effective_events(since):
+    for event in ws.events.effective_events(since):
         if event.type == "point.created" and event.subject and (event.idem or "").startswith(f"{job_id}:"):
             out.append(event.subject)
     return list(dict.fromkeys(out))
 
+
+#: Finding: which points' reasons the explorers were told (always in the report, never in a prompt).
+MY_REASONS = "my_reasons"
 
 #: Findings of ideas dropped before they became points (the report lists them by title).
 PRE_POINT_DROPS = ("duplicate", "screen_failed", "scoring_failed", "create_failed")
@@ -106,7 +110,7 @@ def job_outcome_counts(services: ExploreServices, job_id: str, locale: str = "en
       ``{title, reason, reason_text}``, from the job's findings memory;
     * ``points_added`` / ``points_dropped`` — the two counters."""
     points_svc = services.points
-    pids = [pid for pid in collect_job_points(services, job_id) if points_svc.exists(pid)]
+    pids = [pid for pid in collect_job_points(services.workspace, job_id) if points_svc.exists(pid)]
     points = [points_svc.get(pid) for pid in pids]
     live = [p for p in points if p.status is not PointStatus.ARCHIVED]
     archived = [p for p in points if p.status is PointStatus.ARCHIVED]
@@ -245,6 +249,8 @@ def render_explore_report(
         why = p.archive_reason or "-"
         if p.refuted_by is not None:
             why = t("explore.report.refuted_by", locale, title=p.refuted_by.title, key=p.refuted_by.key)
+        elif p.archive_reason and done_by_user(archive_reason_entry(p)):
+            why = _cell(p.archive_reason)  # typed, not a list of codes
         elif p.archive_reason:
             why = _codes_text(p.archive_reason, "explore.gate", locale)
         lines.append(f"- **{p.id}** {_cell(p.title)} — {why}")
@@ -286,7 +292,9 @@ def render_explore_report(
         lines.append("")
 
     # --- findings
-    findings = [f for f in ws.state.memory.findings if f.job_id == job_id][-30:]
+    findings = [f for f in ws.state.memory.findings if f.job_id == job_id]
+    told = [f for f in findings if f.kind == MY_REASONS]
+    findings = [*told, *[f for f in findings if f.kind != MY_REASONS][-30:]]
     lines += [f"## {t('explore.report.findings', locale)}", ""]
     if not findings:
         lines += [t("explore.report.none", locale), ""]

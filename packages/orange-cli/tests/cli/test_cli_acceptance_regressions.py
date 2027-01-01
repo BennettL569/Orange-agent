@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ import pytest
 from orange_cli import sdk
 from orange_cli.testing import FakeServer, make_workspace, run_cli, sse_frames
 from orange_core.i18n import t
+from orange_core.workspace import init_workspace
 
 LOCALES = ["en", "zh-CN"]
 
@@ -147,6 +149,43 @@ def test_orphaned_jobs_are_listed_and_abandoned_without_a_workspace(
         assert done.exit_code == 0, done.output
         assert decide.called
         assert t("cli.explore.orphan_abandon_done", "en", id="J0004") in done.output
+
+
+@pytest.mark.parametrize("lang", ["en", "zh-CN"])
+def test_an_orphaned_job_number_shared_by_projects_is_never_guessed(
+    orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ORANGE_LOCALE", lang)
+    a = init_workspace(tmp_path / "a", name="Alpha", git=False)
+    b = init_workspace(tmp_path / "b", name="Beta", git=False)
+    c = init_workspace(tmp_path / "c", name="Gamma", git=False)
+    for ws in (a, b, c):
+        ws.close()
+    shutil.rmtree(b.root)  # where an orphaned job usually is: its folder cannot be reached
+    entries = [
+        {"workspace_id": w.id, "job_id": "J0004", "workspace_path": str(w.root), "kind": "explore", "decision": None}
+        for w in (a, b)
+    ]
+    with FakeServer(orange_home, ws=a.id) as server:
+        server.json("GET", "/jobs/orphaned", {"items": entries})
+        abandon = {
+            w.id: server.json("POST", f"/jobs/orphaned/{w.id}/J0004/abandon", {"decision": "abandon"}) for w in (a, b)
+        }
+        guess = run_cli(["explore", "orphaned", "--abandon", "J0004"])
+        assert guess.exit_code == 1
+        projects = f"{a.root}; {b.root}"
+        assert t("errors.cli.explore.orphan_ambiguous", lang, id="J0004", projects=projects) in guess.output
+        other = run_cli(["-w", str(c.root), "explore", "orphaned", "--abandon", "J0004"])
+        assert other.exit_code == 1
+        assert t("errors.cli.explore.no_orphan", lang, id="J0004") in other.output  # not Alpha's, not Beta's
+        assert not abandon[a.id].called and not abandon[b.id].called
+        named = run_cli(["-w", "Beta", "explore", "orphaned", "--abandon", "J0004"])
+        assert named.exit_code == 0, named.output
+        assert abandon[b.id].call_count == 1
+        monkeypatch.chdir(a.root)
+        assert run_cli(["explore", "orphaned", "--abandon", "J0004"]).exit_code == 0
+        assert abandon[a.id].call_count == 1 and abandon[b.id].call_count == 1
 
 
 def test_zh_errors_do_not_show_the_english_server_detail(server: FakeServer) -> None:

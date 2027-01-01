@@ -109,6 +109,9 @@ class ToolContext(BaseModel):
 
     attribution: CallAttribution
     services: Any = None  # opaque bag (e.g. a Workspace) injected by the caller
+    approved_by_user: bool = False
+    """The user approved this very call (foreground chat). False when the permission policy lets the tool run
+    without asking and when an approval reviewer approved it."""
 
 
 class ApprovalRequest(BaseModel):

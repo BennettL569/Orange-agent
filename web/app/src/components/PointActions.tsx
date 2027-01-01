@@ -7,6 +7,7 @@ import { qk } from '../api/keys';
 import { useReadOnly } from '../api/useReadOnly';
 import { useT } from '../i18n/useT';
 import { allowedActions, blockedReason, isBackwardStage, WORK_STAGES } from '../lib/points';
+import { ArchivePointDialog } from './ArchiveDialog';
 import { useToast } from './Toasts';
 import { Dialog, isStaleConflict, Loading, TONE_CLASSES, useErrorText } from './ui';
 import { useOwnMark, useVenueName } from './venueNames';
@@ -19,7 +20,7 @@ type ActionPoint = Pick<PointRow, 'id' | 'title' | 'revision' | 'status' | 'pinn
 };
 
 /** Actions that open a dialog first instead of running at once. */
-const DIALOG_ACTIONS: ReadonlySet<PointAction> = new Set(['select', 'advance_stage', 'complete', 'purge']);
+const DIALOG_ACTIONS: ReadonlySet<PointAction> = new Set(['select', 'advance_stage', 'complete', 'archive', 'purge']);
 
 /**
  * Point action buttons → `POST /workspaces/{ws}/points/{pid}/{action}` with the point's `revision`.
@@ -27,17 +28,21 @@ const DIALOG_ACTIONS: ReadonlySet<PointAction> = new Set(['select', 'advance_sta
  * - any other refusal (409 `point.invalid_transition` …) shows the real reason;
  * - `select` first asks the user to confirm the direction and pick the primary target (plan §5.2);
  * - `advance_stage` asks for the stage (going back needs a reason), `complete` for a confirmation
- *   (completed is final: the point cannot return to a work stage), `purge` for the point id.
+ *   (completed is final: the point cannot return to a work stage), `archive` for the reason and
+ *   whether the idea may come back, `purge` for the point id.
  */
 export function PointActions({
   ws,
   point,
   size = 'sm',
+  onArchive,
   onPurged,
 }: {
   ws: WorkspaceId;
   point: ActionPoint;
   size?: 'sm' | 'md';
+  /** Opens the archive dialog outside this component: for a card that a change of status moves or hides. */
+  onArchive?: () => void;
   /** Called after a purge (the point no longer exists: a detail page navigates away). */
   onPurged?: () => void;
 }) {
@@ -168,7 +173,7 @@ export function PointActions({
               title={readOnly ? hint : undefined}
               aria-busy={pending === action}
               aria-label={t(`web.points.action_aria.${action}`, { id: point.id, title: point.title })}
-              onClick={() => (DIALOG_ACTIONS.has(action) ? setDialog(action) : run(action))}
+              onClick={() => (action === 'archive' && onArchive ? onArchive() : DIALOG_ACTIONS.has(action) ? setDialog(action) : run(action))}
             >
               {t(`web.points.action.${action}`)}
             </button>
@@ -227,6 +232,7 @@ export function PointActions({
       {dialog === 'complete' && (
         <CompleteDialog point={point} busy={mutation.isPending} onClose={() => setDialog(null)} onConfirm={() => run('complete')} />
       )}
+      {dialog === 'archive' && <ArchivePointDialog ws={ws} point={point} onClose={() => setDialog(null)} />}
       {dialog === 'purge' && (
         <PurgeDialog point={point} busy={mutation.isPending} onClose={() => setDialog(null)} onConfirm={() => run('purge', { confirm: true })} />
       )}

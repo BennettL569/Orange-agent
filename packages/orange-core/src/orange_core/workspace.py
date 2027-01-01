@@ -50,7 +50,7 @@ import threading
 import tomllib
 import unicodedata
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
@@ -72,6 +72,7 @@ from orange_core.config import (
     ProjectSection,
     changed_keys,
     config_schema_version,
+    has_config,
     read_toml,
     save_project_config,
     validate_project_config,
@@ -97,24 +98,33 @@ __all__ = [
     "PAPER_BUILD_GITIGNORE_LINE",
     "PAPER_EXPORT_GITIGNORE_LINE",
     "STORAGE_WARNING_CODES",
+    "DuplicateWorkspaceId",
     "RegisteredWorkspace",
     "Workspace",
     "WorkspaceAmbiguous",
     "WorkspaceClosed",
     "WorkspaceExists",
+    "WorkspaceFolderMissing",
+    "WorkspaceFolderReplaced",
     "WorkspaceJobsActive",
     "WorkspaceNeedsMigration",
     "WorkspaceNotFound",
     "detect_storage_warnings",
     "ensure_gitignore_line",
+    "ensure_not_a_copy",
     "folder_holds_workspace",
     "folder_replaced_by_other",
+    "folder_workspace_id",
     "init_workspace",
+    "is_listed_at",
     "list_registered_workspaces",
     "match_registered_workspace",
     "open_workspace",
     "register_workspace",
+    "relisting",
     "resolve_workspace",
+    "same_folder",
+    "still_holds",
     "unregister_workspace",
     "workspace_home_cache",
 ]
@@ -138,6 +148,26 @@ class WorkspaceAmbiguous(ConflictError):
     """More than one registered workspace matches a path, name or id prefix."""
 
     code = "workspace.ambiguous"
+
+
+class DuplicateWorkspaceId(ConflictError):
+    """The folder has the ``workspace_id`` of the project at another folder that is still there: one is a
+    copy of the other (``details``: ``workspace_id``, ``open_path`` the folder the id belongs to,
+    ``requested_path``). ``orange workspace new-id`` makes the copy a project of its own."""
+
+    code = "workspace.duplicate_id"
+
+
+class WorkspaceFolderMissing(NotFoundError):
+    """A project on the list was named, but its folder is gone (moved, deleted, drive not connected)."""
+
+    code = "workspace.folder_missing"
+
+
+class WorkspaceFolderReplaced(NotFoundError):
+    """A project on the list was named, but its folder now holds another project."""
+
+    code = "workspace.folder_replaced"
 
 
 class WorkspaceNeedsMigration(ConflictError):
@@ -493,7 +523,8 @@ def _probe_folder_workspace(root: str | os.PathLike[str]) -> tuple[bool, str | N
     ``has_toml`` is False on any ``OSError`` from ``stat`` (missing folder, ``PermissionError``, dead
     mount, …) or when ``orange.toml`` is not a regular file. When ``has_toml`` is True, ``workspace_id``
     is ``project.workspace_id`` from the TOML (cached by ``(st_dev, st_ino, st_size, st_mtime_ns,
-    st_ctime_ns)``), or ``None`` if the file cannot be read/parsed or names no id.
+    st_ctime_ns)``), or ``None`` if it names no id. A file that cannot be read/parsed (a hand edit in
+    progress) keeps the id it had when this process last read it, ``None`` if it never did.
     """
     toml_path = Path(root) / "orange.toml"
     try:
@@ -514,7 +545,7 @@ def _probe_folder_workspace(root: str | os.PathLike[str]) -> tuple[bool, str | N
     except FileNotFoundError:
         return False, None
     except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
-        found_id = None
+        found_id = cached[1] if cached is not None else None
     else:
         project = data.get("project") if isinstance(data, dict) else None
         raw_id = project.get("workspace_id") if isinstance(project, dict) else None
@@ -524,6 +555,11 @@ def _probe_folder_workspace(root: str | os.PathLike[str]) -> tuple[bool, str | N
             _workspace_id_cache.clear()
         _workspace_id_cache[key] = (sig, found_id)
     return True, found_id
+
+
+def folder_workspace_id(root: str | os.PathLike[str]) -> str | None:
+    """The workspace id ``root / "orange.toml"`` names (``None`` without a readable one)."""
+    return _probe_folder_workspace(root)[1]
 
 
 def folder_holds_workspace(root: str | os.PathLike[str], workspace_id: str) -> bool:
@@ -601,12 +637,111 @@ def _write_registry(path: Path, data: dict[str, dict[str, Any]]) -> None:
         raise
 
 
+def same_folder(a: str | os.PathLike[str], b: str | os.PathLike[str]) -> bool:
+    """Whether two paths name one folder: the same resolved path, or the same folder on disk under two
+    spellings (a file system that ignores case, a second mount point)."""
+    left, right = _safe_resolve_path(a), _safe_resolve_path(b)
+    if left is None or right is None:
+        return False
+    if left == right:
+        return True
+    try:
+        return os.path.samefile(left, right)
+    except (OSError, ValueError):
+        return False
+
+
+def still_holds(root: str | os.PathLike[str], workspace_id: str) -> bool:
+    """:func:`folder_holds_workspace`, but a folder that is there and cannot be read counts as holding the
+    project: nobody can tell that it was moved."""
+    if folder_holds_workspace(root, workspace_id):
+        return True
+    try:
+        os.stat(Path(root) / "orange.toml")
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return False
+    except OSError:
+        return True
+    return False
+
+
+def _refuse_copy(data: Mapping[str, Any], workspace_id: str, path: Path) -> None:
+    entry = data.get(workspace_id)
+    listed = entry.get("path") if isinstance(entry, dict) else None
+    if not isinstance(listed, str) or same_folder(listed, path) or not still_holds(listed, workspace_id):
+        return
+    raise DuplicateWorkspaceId(
+        f"two folders have the workspace id {workspace_id}",
+        details={"workspace_id": workspace_id, "open_path": listed, "requested_path": str(path)},
+    )
+
+
+def ensure_not_a_copy(workspace_id: str, path: Path) -> None:
+    """Raise :class:`DuplicateWorkspaceId` when the registry lists ``workspace_id`` at another folder that
+    still holds it.
+
+    A workspace id is copied with its folder, so it names one project only as long as one folder has it.
+    The folder on the list keeps it; ``path`` may take it over only when that folder is gone or holds
+    another project (the project was moved)."""
+    _refuse_copy(_read_registry(_registry_file()), workspace_id, path)
+
+
+def _registry_entry(path: Path, name: str | None) -> dict[str, Any]:
+    return {"path": str(path), "name": name, "last_opened": utcnow().isoformat()}
+
+
 def register_workspace(workspace_id: str, path: Path, name: str | None) -> None:
-    """Add or update a registry entry (``last_opened`` = now)."""
+    """Add or update a registry entry (``last_opened`` = now). A copy never takes the entry of the original
+    (:func:`ensure_not_a_copy`), and a folder is never listed under an id that its ``orange.toml`` does not
+    have (any more): :class:`WorkspaceNotFound`."""
     with _registry_locked() as reg:
+        if folder_replaced_by_other(path, workspace_id):
+            raise WorkspaceNotFound(
+                f"the folder no longer holds the workspace {workspace_id}",
+                details={"workspace_id": workspace_id, "path": str(path), "missing": True},
+            )
         data = _read_registry(reg, repair=True)
-        data[workspace_id] = {"path": str(path), "name": name, "last_opened": utcnow().isoformat()}
+        _refuse_copy(data, workspace_id, path)
+        data[workspace_id] = _registry_entry(path, name)
         _write_registry(reg, data)
+
+
+def is_listed_at(workspace_id: str, path: str | os.PathLike[str]) -> bool:
+    """Whether the registry lists ``workspace_id`` at this very folder."""
+    entry = _read_registry(_registry_file()).get(workspace_id)
+    return isinstance(entry, dict) and isinstance(entry.get("path"), str) and same_folder(entry["path"], path)
+
+
+@contextmanager
+def relisting() -> Iterator[Callable[[str, Path, str | None], None]]:
+    """Lock the registry while a folder gets another id, so that no other process lists it under its old id
+    between a check and the change; the function yielded enters it under the new one. When only that entry
+    cannot be written, the change stands: the folder is listed when it is opened next.
+    Take the event-log lock (:meth:`Workspace.transaction`) first, never inside."""
+    with _registry_locked() as reg:
+
+        def enlist(workspace_id: str, path: Path, name: str | None) -> None:
+            try:
+                data = _read_registry(reg, repair=True)
+                data[workspace_id] = _registry_entry(path, name)
+                _write_registry(reg, data)
+            except OSError as exc:
+                log.warning("cannot add %s (%s) to the workspace list: %s", workspace_id, path, exc)
+
+        yield enlist
+
+
+def _rename_listed(workspace_id: str, path: Path, name: str) -> None:
+    """The list shows, and ``--workspace`` finds, a project by its present name."""
+    try:
+        with _registry_locked() as reg:
+            data = _read_registry(reg, repair=True)
+            entry = data.get(workspace_id)
+            if entry is not None and entry.get("name") != name and same_folder(str(entry.get("path")), path):
+                entry["name"] = name
+                _write_registry(reg, data)
+    except (OSError, filelock.Timeout) as exc:  # the name is saved; the list follows at the next opening
+        log.warning("cannot update the name of %s in the workspace list: %s", workspace_id, exc)
 
 
 def unregister_workspace(workspace_id: str) -> bool:
@@ -655,15 +790,22 @@ def _ambiguous_workspace(query: str, matches: Sequence[RegisteredWorkspace]) -> 
     )
 
 
-def _is_same_existing_path(target: Path, candidate: str) -> bool:
-    """True when ``candidate`` exists on disk and refers to the same inode as ``target``."""
-    resolved = _safe_resolve_path(candidate)
-    if resolved is None:
-        return False
-    try:
-        return resolved.exists() and os.path.samefile(target, resolved)
-    except OSError:
-        return False
+def _match_name_or_prefix(
+    text: str, registered: Sequence[RegisteredWorkspace]
+) -> RegisteredWorkspace | None:
+    """The entry with this unique name or unique id prefix (>= 4 chars); :class:`WorkspaceAmbiguous` when
+    several match, ``None`` when none does."""
+    norm_text = unicodedata.normalize("NFC", text)
+    matches = [
+        w
+        for w in registered
+        if unicodedata.normalize("NFC", w.name or Path(w.path).name) == norm_text
+    ]
+    if not matches and len(text) >= 4:
+        matches = [w for w in registered if w.id.startswith(text)]
+    if len(matches) > 1:
+        raise _ambiguous_workspace(text, matches)
+    return matches[0] if matches else None
 
 
 def match_registered_workspace(id_or_path: str | os.PathLike[str]) -> RegisteredWorkspace:
@@ -686,48 +828,56 @@ def match_registered_workspace(id_or_path: str | os.PathLike[str]) -> Registered
             except OSError:
                 target_exists = False
             if target_exists:
-                by_path = [w for w in registered if _is_same_existing_path(target_path, w.path)]
+                by_path = [w for w in registered if same_folder(target_path, w.path)]
         if len(by_path) == 1:
             return by_path[0]
         if len(by_path) > 1:
             raise _ambiguous_workspace(text, by_path)
-    norm_text = unicodedata.normalize("NFC", text)
-    by_name = [
-        w
-        for w in registered
-        if unicodedata.normalize("NFC", w.name or Path(w.path).name) == norm_text
-    ]
-    if len(by_name) == 1:
-        return by_name[0]
-    if len(by_name) > 1:
-        raise _ambiguous_workspace(text, by_name)
-    if len(text) >= 4:
-        by_prefix = [w for w in registered if w.id.startswith(text)]
-        if len(by_prefix) == 1:
-            return by_prefix[0]
-        if len(by_prefix) > 1:
-            raise _ambiguous_workspace(text, by_prefix)
-    raise WorkspaceNotFound(f"no workspace matches {text!r}", details={"query": text})
+    entry = _match_name_or_prefix(text, registered)
+    if entry is None:
+        raise WorkspaceNotFound(f"no workspace matches {text!r}", details={"query": text})
+    return entry
+
+
+def _registered_root(entry: RegisteredWorkspace) -> Path:
+    """The folder of a registry entry, only while it holds that project."""
+    if entry.exists:
+        return Path(entry.path)
+    details = {"workspace_id": entry.id, "name": entry.name or Path(entry.path).name, "path": entry.path}
+    if not folder_replaced_by_other(entry.path, entry.id):
+        raise WorkspaceFolderMissing(
+            f"the folder of workspace {entry.id!r} cannot be found", details=details
+        )
+    project: Any = None
+    try:
+        project = read_toml(Path(entry.path) / "orange.toml").get("project")
+    except (OSError, ConfigError, ConfigNotFound):
+        pass
+    other = project.get("name") if isinstance(project, dict) else None
+    raise WorkspaceFolderReplaced(
+        f"the folder of workspace {entry.id!r} holds another project",
+        details={**details, "other_name": str(other or Path(entry.path).name)},
+    )
 
 
 def resolve_workspace(id_or_path: str | os.PathLike[str]) -> Path:
-    """Workspace root for a registry id, a path, a unique registered name, or a unique id prefix (≥ 4 chars)."""
+    """Workspace root for a registry id, a path, a unique registered name, or a unique id prefix (≥ 4 chars).
+
+    An entry of the list is used only while its folder holds that project: :class:`WorkspaceFolderMissing`
+    or :class:`WorkspaceFolderReplaced` otherwise, so ``-w <id>`` never works on the project that took the
+    place of the one named. Several matches raise :class:`WorkspaceAmbiguous`."""
     text = os.fspath(id_or_path)
     registered = list_registered_workspaces()
     for w in registered:
         if w.id == text:
-            return Path(w.path)
+            return _registered_root(w)
     candidate = Path(text).expanduser()
-    if (candidate / "orange.toml").is_file():
+    if has_config(candidate):
         return candidate.resolve()
-    by_name = [w for w in registered if w.name == text]
-    if len(by_name) == 1:
-        return Path(by_name[0].path)
-    if len(text) >= 4:
-        by_prefix = [w for w in registered if w.id.startswith(text)]
-        if len(by_prefix) == 1:
-            return Path(by_prefix[0].path)
-    raise WorkspaceNotFound(f"no workspace matches {text!r}", details={"query": text})
+    entry = _match_name_or_prefix(text, registered)
+    if entry is None:
+        raise WorkspaceNotFound(f"no workspace matches {text!r}", details={"query": text})
+    return _registered_root(entry)
 
 
 # ============================================================================================
@@ -745,10 +895,17 @@ class Workspace:
     """An opened workspace. Create with :func:`init_workspace` or :func:`open_workspace`."""
 
     def __init__(
-        self, root: Path, config: ProjectConfig, *, read_only: bool = False, strict_reducers: bool = False
+        self,
+        root: Path,
+        config: ProjectConfig,
+        *,
+        read_only: bool = False,
+        strict_reducers: bool = False,
+        cache_root: Path | None = None,
     ):
         self.root = root
-        self.paths = WorkspacePaths(root, cache_root=resolve_cache_dir(root, config.project.workspace_id))
+        cache = cache_root or resolve_cache_dir(root, config.project.workspace_id, adopt=not read_only)
+        self.paths = WorkspacePaths(root, cache_root=cache)
         self.config = config
         self.read_only = read_only
         self.read_only_reason: str | None = "schema" if read_only else None
@@ -994,11 +1151,12 @@ class Workspace:
         try:
             applied = self._projector.catch_up(self.state)
             if self.events.generation != self._log_generation:
-                # The log shrank underneath us (rewritten externally): the projection may contain events
-                # that no longer exist, so replay from scratch instead of trusting it.
+                # The log shrank or was replaced underneath us: replay from scratch and follow orange.toml
+                # (the folder may now be another copy of the same workspace).
                 log.warning("workspace %s: the event log was rewritten; replaying it", self.root)
                 self._log_generation = self.events.generation
                 self.state = self._projector.rebuild()
+                self._follow_config_file()
                 self._check_event_version()
                 return []
         except ReadOnlyWorkspace as exc:
@@ -1145,7 +1303,10 @@ class Workspace:
             save_project_config(self.paths.orange_toml, new_config)
             self.config = new_config
             self._config_sig = self._config_file_signature()
-            return self.commit(self._config_changed_event(keys, "api", actor))
+            events = self.commit(self._config_changed_event(keys, "api", actor))
+            if "project.name" in keys:
+                _rename_listed(self.id, self.root, self.name)
+            return events
 
     def reload_config(self, *, actor: Actor | None = None) -> list[str]:
         """Re-read ``orange.toml`` after a manual edit; commits ``config.changed`` (source ``file``) if it
@@ -1174,6 +1335,8 @@ class Workspace:
             self._config_sig = sig
             if keys and not self.read_only:
                 self.commit(self._config_changed_event(keys, "file", actor))
+                if "project.name" in keys:
+                    _rename_listed(self.id, self.root, self.name)
             return keys
 
     def _config_changed_event(self, keys: list[str], source: str, actor: Actor | None) -> NewEvent:
@@ -1278,18 +1441,24 @@ def init_workspace(
 
 
 def open_workspace(
-    path: str | os.PathLike[str], *, strict_reducers: bool | None = None, register: bool = True
+    path: str | os.PathLike[str],
+    *,
+    strict_reducers: bool | None = None,
+    register: bool = True,
+    cache_root: Path | None = None,
 ) -> Workspace:
     """Open an existing workspace: validate ``orange.toml``, import slice modules, replay the log.
 
     A workspace whose ``schema_version`` is newer than this program opens **read-only** (writes raise
     :class:`~orange_core.errors.ReadOnlyWorkspace`, no cache files are written); an older one raises
     :class:`WorkspaceNeedsMigration` (``orange migrate`` backs it up and migrates it, plan §5.19). The cache
-    is used where it lives (``<root>/.orange-cache`` or a relocated ``~/.orange/workspaces/<id>/``).
+    is used where it lives (``<root>/.orange-cache`` or a relocated ``~/.orange/workspaces/<id>/``), or in
+    ``cache_root``: the workspace's own cache is then neither opened nor created. With ``register`` a copy of a
+    listed workspace is refused (:class:`DuplicateWorkspaceId`).
     """
     root = Path(path).expanduser().resolve()
     paths = WorkspacePaths(root)
-    if not paths.orange_toml.is_file():
+    if not has_config(root):
         raise WorkspaceNotFound(
             f"{root} is not an Orange workspace (no orange.toml)", details={"path": str(root)}
         )
@@ -1309,6 +1478,12 @@ def open_workspace(
         reason = "events"
     try:
         config = validate_project_config(raw, paths.orange_toml)
+        if "workspace_id" not in raw.get("project", {}):  # the default is a new random id at every opening
+            error = {"loc": "project.workspace_id", "msg": "missing"}
+            raise ConfigError(
+                f"{paths.orange_toml}: project.workspace_id: missing",
+                details={"path": str(paths.orange_toml), "errors": [error]},
+            )
     except ConfigError as exc:
         if read_only and reason == "schema":
             raise ReadOnlyWorkspace(
@@ -1316,6 +1491,8 @@ def open_workspace(
                 details={"schema_version": version, "supported": SUPPORTED_SCHEMA_VERSION, **exc.details},
             ) from exc
         raise
+    if register:  # before anything is created in the folder
+        ensure_not_a_copy(config.project.workspace_id, root)
     if read_only:
         if reason == "events":
             log.warning(
@@ -1333,9 +1510,16 @@ def open_workspace(
             )
     else:
         # e.g. empty directories are not kept by git clones; a relocated cache is created where it lives
-        WorkspacePaths(root, cache_root=resolve_cache_dir(root, config.project.workspace_id)).ensure_layout()
+        cache = cache_root or resolve_cache_dir(root, config.project.workspace_id)
+        WorkspacePaths(root, cache_root=cache).ensure_layout()
     load_all_slices()
-    ws = Workspace(root, config, read_only=read_only, strict_reducers=_strict_default(strict_reducers))
+    ws = Workspace(
+        root,
+        config,
+        read_only=read_only,
+        strict_reducers=_strict_default(strict_reducers),
+        cache_root=cache_root,
+    )
     if reason is not None:
         ws.read_only_reason = reason
         if reason == "events":

@@ -79,6 +79,7 @@ describe('applyEvent: dependencies core defines', () => {
     ['workspace.rolled_back', [qk.ws('w'), qk.workspaces()]],
     ['workspace.imported', [qk.ws('w'), qk.workspaces()]],
     ['workspace.migrated', [qk.ws('w'), qk.workspaces()]],
+    ['workspace.id_changed', [qk.ws('w'), qk.workspaces()]],
   ] as const)('%s invalidates its dependants', (type, keys) => {
     const qc = new QueryClient();
     const spy = vi.spyOn(qc, 'invalidateQueries');
@@ -104,6 +105,27 @@ describe('applyEvent: verify job lifecycle refreshes point details', () => {
     params: {},
     progress: null,
     created_at: '2026-12-27T12:00:00Z',
+  });
+
+  it.each([
+    ['point.archived', 'P0001', { action: 'archive', from: 'candidate' }],
+    ['point.note_withheld', 'P0001', { withheld: true }],
+    ['config.changed', 'w', { changed: ['explore'], source: 'cli' }],
+    ['workspace.judgement_claimed', 'w', { mine: true }],
+  ] as const)('refreshes what the explorers are told on %s', (type, subject, data) => {
+    const qc = new QueryClient();
+    const spy = vi.spyOn(qc, 'invalidateQueries');
+    applyEvent(qc, 'w', ev(type, subject, { ...data }));
+    expect(spy).toHaveBeenCalledWith({ queryKey: qk.judgement('w') });
+  });
+
+  it.each(['point.rated', 'point.rating_skipped', 'point.updated', 'point.scored'])('%s does not change the card that is being rated blind', async (type) => {
+    const qc = new QueryClient();
+    qc.setQueryData(qk.nextRating('w'), { pid: 'P0001' });
+    qc.setQueryData(qk.judgement('w'), {});
+    applyEvent(qc, 'w', ev(type, 'P0001'));
+    expect(qc.getQueryState(qk.judgement('w'))?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(qk.nextRating('w'))?.isInvalidated).toBe(false);
   });
 
   it('invalidates points on job.created for verify jobs, but not for other job kinds', () => {

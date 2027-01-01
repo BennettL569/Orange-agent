@@ -44,7 +44,9 @@ are LLM calls** (plan §3 principle 2).
 ## 2. Explore job (rounds)
 
 Params: `hours, budget (display currency), max_rounds (<=50), depth quick|standard|deep, top_k,
-explorers, keep_awake`. Defaults from `[explore]`/`[budget]` in `orange.toml`.
+explorers, keep_awake, use_my_reasons`. Defaults from `[explore]`/`[budget]` in `orange.toml`, except
+`use_my_reasons`: only a client that showed the user the text (`GET …/judgement`) sends `true`; anything else
+passes nothing on.
 
 Each round `r`:
 
@@ -67,14 +69,42 @@ Each round `r`:
    direction-level question; paused = budget exhausted or user pause).
 2. **Context** (step): direction + clarifications + selected sub-directions, existing point titles &
    hypotheses, negative memory (archived negative points with reasons), findings memory (lessons
-   from previous rounds, max ~20 bullet lines).
+   from previous rounds, max ~20 bullet lines). A negative-memory entry says whether the user does not want it
+   (`by_user`: the last archive action was the user's, "never suggest again" on a point Orange had archived
+   included, or the user rated it "not worth it"; `at_seq`: of the last archive action). The prompt lists the newest 100 of those first, then the last 40 others, so newer failures of
+   Orange's never push out an idea the user does not want; failed points the user archives count among the 100.
+   The reason of an entry is a code; what the user typed is not recorded here (`_negative_lines` puts a fixed
+   text in its place). It reaches the explorers only as a **researcher note** (`orange_core.explore.judgement`):
+   with the job's `use_my_reasons` and, checked anew every round, `[explore] use_my_reasons`, the same step
+   records `notes: {text, ids}`, the block `<researcher_notes>` of the three explorer prompts (version 2). Per
+   point the newest sentence of the user's: the reason of the present rating or the one for archiving, and the
+   work named in the rating; an answer without either says nothing. A line quotes the title and hypothesis that
+   were rated, not the present ones. One
+   line per reason, newest first, at most 15 lines, 365 days and 300 characters of a reason; every part is
+   cleaned (`_part`: invisible characters, line breaks, quotes, and every `<` that could start a tag; formulas
+   like `α < β` stay). Titles, hypotheses and reasons in `<known_points>` and `<negative_memory>` and the lines of
+   `<findings_from_earlier_rounds>` get the same cleaning except for the quotes (`plain_line`), and no cut. Only what the user of this project typed counts (`points.ratings.is_mine`;
+   imported projects: see the end of this section), and not what is held back (`point.note_withheld`). Before the calls the run records a finding `my_reasons` with the
+   point ids, once and again when they change; the report always shows it and the prompt block `findings` never
+   does. No other role gets the notes: a judge that read them would score by them. (The chat's point tool has the
+   archive reason in the history of a point, whatever is held back: `docs/dev/PRIVACY.md`.) A context recorded without
+   `notes` (older runs) reads as "none".
 3. **Layer 1 — explorers** (parallel steps, `asyncio.gather` over `ctx.step`): perspectives
    `gap` (literature gaps), `transfer` (method transfer), `data` (new data / benchmark). Each runs
    with a clean context and returns `<= cards_per_explorer` `ExplorerCard`s (≤ ~2k tokens):
    `title, problem, hypothesis (falsifiable), motivation, method, datasets, claimed_delta,
    validation_idea, search_queries (2–4), risks`.
 4. **Dedupe** (pure code): against existing points, negative memory and the round itself
-   (rapidfuzz `token_set_ratio` on title + hypothesis ≥ 85 ⇒ drop with `duplicate_of`).
+   (rapidfuzz `token_set_ratio` on title + hypothesis ≥ 85 ⇒ drop with `duplicate_of`). Against an entry
+   with `by_user` a card is also dropped when `same_words` ≥ 45: the Dice coefficient of the two texts'
+   words, for Chinese text of its pairs of neighbouring characters (`token_set_ratio` splits at spaces, so a
+   Chinese sentence is one word to it and a small rewording passes). On the hand-written ideas of
+   `tests/explore/reworded_ideas.py` light rewordings lie at 52-73, other ideas of the same direction at most
+   at 31, and the same idea in completely different words at 8-36: that one is not recognised. Near neighbours
+   of a blocked idea are at risk: of 10 further hand-written ones (same data set, same measure, another mechanism)
+   5 were dropped although they are other ideas (`same_words` 35-78, median 48); both user guides warn about it.
+   Real cards have not been measured. The stricter rule is for `by_user` alone, because everywhere else a card dropped
+   by mistake is an idea lost.
 5. **Cheap novelty screen** per card: step = literature lookup with the card's queries
    (`pipelines.novelty_lookup`: an any-term query of the strongest of those keywords, the queries,
    OpenAlex citation-graph neighbours of the first hits by id, local BM25 ordering against the whole
@@ -153,6 +183,50 @@ idempotency keys — no new event payload fields, so older logs continue the sam
   attempts (`:r<rnd>:create:<i>` without `:archive`, or round-1 `progress.points_added` for old logs
   without those keys) count towards `new_live`, so a productive interrupted round keeps
   `idle_rounds = 0` on completion.
+
+**Whose opinion a sentence is** (`points/ratings.py`). An action of the user's own (actor kind `user`, but not
+`chat`: there the words are the model's) counts. In an imported project the sentences older than the last
+`workspace.imported` event count only after the user said "mine" (`workspace.judgement_claimed {mine}`; the
+answer can be changed, a further import asks again). Both facts live in the slice `authorship`, which keeps
+folding events a rollback voided, so a rollback to before the import does not turn a colleague's sentences into
+the user's. A folder copied by hand carries no import event: there Orange cannot tell. "Do not pass on"
+(`point.note_withheld {withheld}`) is about everything written about the point until then (`held_back` in
+`points/ratings.py` compares the words, not a flag): a new sentence is passed on, and one that was held back is not,
+also when it is saved again next to a newly named work, typed once more, or back because a newer sentence was removed.
+Only `withheld: false` passes it on. Like the project setting it is undone by a rollback. A kept reason stays whose it was ("never suggest again" alone does not adopt it). When
+the user types somebody else's sentence again word for word, `PointService.archive` writes two events, one that
+removes it and one with the user's, so that it counts as the user's from then on.
+
+**Blind rating** (`explore/judgement.py`, `PointService.rate`). `next_to_rate` offers the points of the latest
+finished exploration that brought new ones: made by an agent, scored under the present rubric, not archived, queued or
+being verified, and without an event of the user's own (`touched_by_me`; `point.concluded` is none: a new target
+rewrites the conclusions in the name of the user who set it; a verification or revision counts when its
+`job.created` has `delegation.via: user`, not when Orange starts it, also after an answer in the inbox). An exploration that created no point, or archived all of
+them itself (`point.archived` with its job id in the idempotency key; the report says "no new research points"), takes
+no earlier set away. What happens to its points after the run does not matter here: an older set never comes back. At
+most 5, in the order of a hash of workspace and point id, so a place says nothing about a score and a reload changes
+nothing. Nothing about the set is stored; rated and skipped (`point.rating_skipped`) points are counted in the log.
+`BlindCard` is filled field by field; the test `test_every_field_is_shown_or_hidden_on_purpose` stops a new field of
+`ResearchPoint` until somebody decides about it.
+An answer (`point.rated`, with a snapshot of the rated text and of Orange's view) is blind only with the `ticket` of
+that card, `seen_before: false`, and no earlier action of the user on the point; whatever is missing makes it
+`picked` or `seen`. The web page (`RatePage.tsx`) asks for nothing under `/points` and does not show the id
+before the answer; its box for `seen_before` is ticked in advance from `lib/scoresSeen.ts`, which keeps in
+`localStorage`, per project, the points this browser has rendered with a score or a conclusion (board, list,
+point page, every id in an opened report, the answer next to Orange's view, the open list of ratings). `point.*` events do not refresh `ratings/next`. The ticket is no
+secret: it guards against a client that forgets the rule, not against a user who wants to cheat. The open page still
+receives the event stream of the project, so when an exploration verifies the same point meanwhile, its verdict arrives
+there; the page shows nothing of it and the answer counts as blind (a verification the user starts is an action of
+theirs, so the answer is `picked`). `judgement_table` counts the first blind answer
+per point by Orange's conclusion at that time; a later change does not move it, which web and CLI say under the table.
+It reports counts only: a test repeated after every rating would claim agreement or disagreement by chance too often.
+
+Two rules of the loop follow a rating, without a model call and independent of `use_my_reasons`:
+`_select_candidates` passes over a candidate the user rated "not worth it" unless it is pinned, and
+`PointService.age_candidates` leaves one rated "worth a week" alone, like a pinned one.
+
+**Own version of an explorer prompt** in `.orange/prompts`: it must declare and use `researcher_notes`. Without
+it the override is skipped and recorded in `PromptRegistry.problems`, as for any other variable.
 
 ## 3. Verification (depths)
 

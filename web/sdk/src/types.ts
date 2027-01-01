@@ -104,10 +104,20 @@ export interface WorkspaceSummary extends WorkspaceRef {
 // Cache location & storage safety (plan §5.1, §7)
 // ---------------------------------------------------------------------------------------------
 
+/** A cache folder with chats that the cache in use does not have. */
+export interface OtherChats {
+  path: string;
+  /** The other project folder that uses it, or did last; null when no project does. */
+  used_by: string | null;
+  /** Whether `used_by` shows these chats when it is opened. */
+  opens: boolean;
+}
+
 /** GET /workspaces/{ws}/cache */
 export interface CacheInfo {
   location: CacheLocationKind;
   path: string;
+  other_chats?: OtherChats[];
   size_bytes: number | null;
   storage_warnings: string[];
 }
@@ -128,6 +138,7 @@ export interface CacheMoveResult {
   cache: {
     location: CacheLocationKind;
     path: string;
+    other_chats?: OtherChats[];
   };
 }
 
@@ -737,6 +748,11 @@ export interface ResearchPoint {
   revision: number;
   /** Last check against newly published literature (exploration's literature watch). */
   literature_checked_at?: Timestamp | null;
+  /** Archived and kept from being suggested again ("never suggest again", or it failed a check). */
+  negative_memory?: boolean;
+  /** Why it is archived: what the user typed, or a code (`below_bar`, `aged_out`, gate codes). */
+  archive_reason?: string | null;
+  archived_from?: PointStatus | null;
 
   // -- computed by the server for GET /points/{pid} (not stored on the core model) ------------
   /** 0–100 composite for the primary target (`PointService.primary_score`); null when unscored or legacy. */
@@ -769,6 +785,173 @@ export interface ResearchPoint {
   revision_pending?: boolean;
   /** The card's text was changed after its last check, by a revision or by the user (computed by the server). */
   check_outdated?: boolean;
+  /** Archived by the user, or rated "not worth it". With `negative_memory`: reworded versions of the idea stay away too. */
+  archived_by_user?: boolean;
+  /** `archive_reason` is what the user typed, not a code. */
+  archive_reason_typed?: boolean;
+  /** The user does not want their sentence about the point passed on to the explorers. */
+  note_withheld?: boolean;
+  /** Where that sentence was typed: of a reason for archiving and one of a rating it is the newer one. null: none. */
+  note_source?: NoteLine['source'] | null;
+  /** The user's own ratings, oldest first. */
+  ratings?: PointRating[];
+  /** Names the card's text in `POST …/points/{pid}/rating`. */
+  card_digest?: string;
+}
+
+/** Is this worth a week of your work? */
+export type RatingAnswer = 'worth' | 'not_worth' | 'unsure';
+
+/** What Orange thought of a research point when it was rated. */
+export interface RatedView {
+  status: PointStatus;
+  /** A verification had a result; false: early screening only. */
+  checked: boolean;
+  conclusion: ConclusionValue;
+  /** i18n key, formatted with `args`. */
+  reason_key: string;
+  args: Record<string, string | number>;
+  composite: number | null;
+  target: string | null;
+  rubric_version: string | null;
+}
+
+/** One answer of the user; a changed answer is a new entry. */
+export interface PointRating {
+  answer: RatingAnswer;
+  reason: string | null;
+  /** Work that has done it already, as the user named it; never looked up. */
+  known_work: string | null;
+  /** null: answered on the blind card; `seen`: there, but the user knew the score; `picked`: anywhere else. */
+  not_blind: 'seen' | 'picked' | null;
+  /** The text that was rated. */
+  idea: { digest: string; title: string; hypothesis: string };
+  orange: RatedView;
+  actor: EventActor;
+  ts: string;
+  seq: number;
+}
+
+/** One line of what the explorers are told, and the research points it speaks of. */
+export interface NoteLine {
+  text: string;
+  ids: string[];
+  /** Where the sentence was typed: a correction goes there. */
+  source: 'rating' | 'archive';
+}
+
+/** Opinions that came with an imported project; `mine`: the user's answer whose they are (null: none yet). */
+export interface ImportedOpinions {
+  ratings: number;
+  reasons: number;
+  mine: boolean | null;
+}
+
+/** The user's present rating of one research point; `changed`: the card's text is another one by now. */
+export interface MyRating {
+  id: string;
+  title: string;
+  changed: boolean;
+  rating: PointRating;
+}
+
+/** Blind answers next to Orange's conclusions, as counts; `target`: the project's primary target. */
+export interface JudgementTable {
+  target: string | null;
+  n: number;
+  /** Checked research points first, then the ones with an early screening only. */
+  rows: { checked: boolean; conclusion: ConclusionValue; worth: number; not_worth: number; unsure: number }[];
+  /** Rated research points that are not counted. */
+  excluded: { not_blind: number; older_rubric: number; other_target: number };
+}
+
+/**
+ * `GET …/judgement`: what an exploration started now would tell the explorers about the user's opinions, the
+ * user's ratings (newest first) and how the blind ones compare with Orange's conclusions.
+ */
+export interface JudgementView {
+  /** `[explore] use_my_reasons`; false: `passed_on` is what would be passed on. */
+  enabled: boolean;
+  passed_on: {
+    /** Word for word what the explorers get, newest first. */
+    lines: NoteLine[];
+    /** Research points these lines speak of. */
+    count: number;
+    /** Lines the limits leave out (the newest 15 of the last 12 months are passed on). */
+    left_out: number;
+  };
+  withheld: NoteLine[];
+  imported: ImportedOpinions | null;
+  ratings: MyRating[];
+  table: JudgementTable;
+}
+
+/** An existing work as the blind card names it, without what Orange wrote about it. */
+export interface BlindWork {
+  key: string;
+  title: string;
+  year: number | null;
+  venue: string | null;
+  url: string | null;
+}
+
+/** What a colleague would see of a research point: nothing of Orange's view. */
+export interface BlindCard {
+  title: string;
+  problem: string;
+  hypothesis: string;
+  motivation: string;
+  claimed_delta: string;
+  method: string;
+  /** The smallest experiment that would test it. */
+  mve_plan: string;
+  datasets: string[];
+  compute: string;
+  closest_work: BlindWork[];
+}
+
+/**
+ * `GET …/ratings/next`: the next research point to rate blind. `done` of `size` are rated or skipped; `pid` …
+ * `card` are null when nothing waits, `job_id` when no exploration has created research points yet.
+ */
+export interface NextToRate {
+  job_id: string | null;
+  done: number;
+  size: number;
+  pid: string | null;
+  digest: string | null;
+  ticket: string | null;
+  card: BlindCard | null;
+}
+
+/** Skip one research point for good, or the rest of the set the user was shown. */
+export type SkipRatingRequest = { pid: string } | { rest: true; job_id?: string };
+
+export interface RateRequest {
+  answer: RatingAnswer;
+  reason?: string;
+  known_work?: string;
+  /** Names the text that was read. */
+  digest: string;
+  /** Of the blind card; without it the answer is not blind. */
+  ticket?: string;
+  /** The user had seen Orange's view of the point before. */
+  seen_before: boolean;
+}
+
+/** Orange's view at the time of a rating, with the worst finding of its check that is still open. */
+export interface OrangeView extends RatedView {
+  defect: { state: 'fatal' | 'undecided' | 'todo'; statement: string } | null;
+  /** Only when the reason is about novelty. */
+  closest_work: BlindWork | null;
+}
+
+/** `POST …/points/{pid}/rating`: the saved answer and, now that it is given, Orange's view. */
+export interface RatingResult {
+  rating: PointRating;
+  orange: OrangeView;
+  /** `note_withheld`: the words just written were held back before, so they are not passed on. */
+  point: { id: string; title: string; revision: number; status: PointStatus; note_withheld: boolean };
 }
 
 /** What the server does after a select (`[venues] assess_on_select`). */
@@ -970,6 +1153,8 @@ export interface PointActionRequest {
   primary_venue?: string;
   /** `advance_stage` only: the stage to move to (going back needs `reason`). */
   stage?: PointStage;
+  /** `archive` only: never suggest this research point again. Like `reason` ('' removes it), also for an archived point. */
+  negative_memory?: boolean;
   /** `purge` only: must be true (deleting cannot be undone); the server answers 204. */
   confirm?: boolean;
   /** `verify` only: re-queue an eligible rejected / inconclusive / below_bar point for revision. */
@@ -1162,6 +1347,8 @@ export type ExploreParams = {
   prevent_sleep?: boolean;
   /** Task-level model routing of this window. */
   models?: TaskModels;
+  /** Tell the explorers the user's reasons ({@link JudgementView}); sent only when the client showed them. */
+  use_my_reasons?: boolean;
 };
 
 export interface Job {
@@ -1717,7 +1904,7 @@ export interface ProjectConfig {
     ask_policy: 'balanced' | 'strict';
     revise_after_review?: boolean;
   };
-  explore?: { max_rounds: number; max_hours: number; top_k: number };
+  explore?: { max_rounds: number; max_hours: number; top_k: number; use_my_reasons?: boolean };
   venues?: {
     systems: string[];
     save_threshold: 'borderline' | 'meets';

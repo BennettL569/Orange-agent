@@ -665,6 +665,17 @@ export const jobs: Job[] = [
     created_at: '2026-11-26T10:00:00Z',
     updated_at: '2026-11-26T12:00:00Z',
   },
+  {
+    // The latest finished exploration: its new research points wait to be rated blind (`ratingsMock.ts`).
+    id: 'J0006',
+    kind: 'explore',
+    state: 'completed',
+    params: { hours: 8, budget: 50, max_rounds: 3, depth: 'quick' },
+    progress: { round: 3, max_rounds: 3, phase: 'done', agents: [], points_added: 2, points_dropped: 1, spent: 12.4, budget: 50, open_questions: 0 },
+    has_report: true,
+    created_at: '2026-11-24T20:00:00Z',
+    updated_at: '2026-11-24T23:00:00Z',
+  },
 ];
 
 export const reports: Record<string, string> = {
@@ -686,6 +697,11 @@ Common datasets: synthetic FEM plates, public prognostics collections. Open prob
 
 - **P0001** — verified (reasoning). Next: 3-seed MVE.
 - **P0005** — rejected: novelty negated by [arXiv:2010.08895](https://arxiv.org/abs/2010.08895).
+`,
+  J0006: `# Exploration report
+
+- **P0002** — 51 of 100, doable with clear gaps.
+- **P0005** — 0 of 100, not recommended.
 `,
   J0003: `# Exploration report (in progress)
 
@@ -805,7 +821,7 @@ export const config: ProjectConfig = {
   locale: { ui_locale: 'en', agent_language: 'en', paper_language: 'en' },
   budget: { currency: 'CNY', usd_to_cny: 7.2, project_limit: 200, explore_window: 50, per_point_verify: 10, verify_cost_target: 5, contract_approval_over: 20 },
   points: { verify_mode: 'auto', verify_depth: 'standard', ask_policy: 'balanced', revise_after_review: true },
-  explore: { max_rounds: 10, max_hours: 8, top_k: 3 },
+  explore: { max_rounds: 10, max_hours: 8, top_k: 3, use_my_reasons: true },
   venues: {
     systems: ['ccf', 'cas'],
     save_threshold: 'borderline',

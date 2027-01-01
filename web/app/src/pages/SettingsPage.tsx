@@ -1,5 +1,4 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router';
 import {
   TARGET_PRIORITIES,
@@ -31,6 +30,7 @@ import {
   useComputeBackends,
   useConfig,
   useDownloadRankList,
+  useFetchedConfig,
   useImportCcfFile,
   useImportRankList,
   usePatchAppConfig,
@@ -46,7 +46,6 @@ import {
   useVenues,
 } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
-import { qk } from '../api/keys';
 import { useToast } from '../components/Toasts';
 import { Badge, Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, Section, TONE_CLASSES, useErrorText, type Tone } from '../components/ui';
 import { SUPPORTED_LOCALES, type Locale } from '../i18n/catalogs';
@@ -1293,12 +1292,10 @@ const API_GROUPS = ['source', 'helper', 'other'] as const;
 
 /** Literature services (search sources and identifier helpers) and other APIs, each with today's usage,
  * its rate-limit / back-off status, an on/off switch and a test button (`GET /apis`, refreshed every 30 s). */
-function ApiSettings({ ws }: { ws?: WorkspaceId }) {
+function ApiSettings({ ws }: { ws: WorkspaceId }) {
   const { t } = useT();
   const apis = useApis();
-  // Read the project's literature sources only when already fetched by the page; never issue a new request.
-  const projectConfig = useQuery<ProjectConfig>({ queryKey: qk.config(ws ?? ''), enabled: false });
-  const projectSources = projectConfig.data?.literature?.sources;
+  const projectSources = useFetchedConfig(ws).data?.literature?.sources;
   const rows = [...(apis.data ?? [])];
   for (const extra of EXTRA_APIS) if (!rows.some((a) => a.kind === extra.kind || a.id === extra.id)) rows.push(extra);
 

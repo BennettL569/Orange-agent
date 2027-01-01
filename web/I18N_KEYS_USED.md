@@ -33,6 +33,7 @@ Run `pnpm --dir web test` — `i18n.test.tsx` also checks that every static `web
 | `points.next_step.<code>` (full key in `conclusion.next_step_key`) | archive, rethink, retarget, rescore, score, verify, close_gap, select, start_work, … | ✓ | Conclusion line next step |
 | `points.transition_error.<reason>` | not_allowed, needs_input, paused, direction_not_confirmed, primary_venue_missing, … | ✓ | 409 `point.invalid_transition` messages (`details.reason`); `needs_input` / `paused` also explain hidden Verify/Select on the detail page |
 | `points.view.label.<x>` | datasets, compute, est_cost, rationale | ✓ | Resources block, venue-fit rationale |
+| `points.rating.*` | question, answer.<answer>, heading.{mve_plan,resources}, no_works, your_answer, orange_view, score, score_no_target, checked, early, defect.<state>, closest_work, not_verified_alone, not_retired, blind, not_blind.<code>, first_blind_stays, changed, in_project, set_done, nothing, table.* | ✓ | Blind rating page, the section and dialog "My rating" |
 
 ## Venues (`venues.*`, owner: venues)
 

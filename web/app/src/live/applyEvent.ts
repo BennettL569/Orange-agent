@@ -85,6 +85,7 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
   switch (aggregate) {
     case 'point':
       invalidate(qk.points(ws));
+      invalidate(qk.judgement(ws)); // archive reasons
       invalidate(qk.summary(ws));
       break;
     case 'venue':
@@ -189,6 +190,7 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
     case 'config':
       // orange.toml: [budget] limits/currency, [venues] targets, [models] routing, [locale].
       invalidate(qk.config(ws));
+      invalidate(qk.judgement(ws)); // [explore] use_my_reasons
       invalidate(qk.budget(ws));
       invalidate(qk.summary(ws));
       invalidate(qk.venues(ws));
@@ -201,7 +203,8 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
       if (
         event.type === 'workspace.rolled_back' ||
         event.type === 'workspace.imported' ||
-        event.type === 'workspace.migrated'
+        event.type === 'workspace.migrated' ||
+        event.type === 'workspace.id_changed'
       ) {
         // Whole research state may have changed: invalidate every query of this workspace.
         invalidate(qk.ws(ws));
@@ -209,6 +212,7 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
         invalidate(qk.routing(ws));
         invalidate(qk.compute(ws));
       } else {
+        if (event.type === 'workspace.judgement_claimed') invalidate(qk.judgement(ws));
         invalidate(qk.summary(ws));
         invalidate(qk.workspaces());
       }

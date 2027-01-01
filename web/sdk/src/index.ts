@@ -22,6 +22,8 @@ export type {
   JudgmentRecord,
   PointRevision,
   PointStatus,
+  RatedView,
+  RatingAnswer,
   ReasoningCheck,
   ReasoningReview,
   ReferencePdf,

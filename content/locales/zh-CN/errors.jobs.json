@@ -6,7 +6,7 @@
   "errors.jobs.workspace_unreachable": "仍然无法访问工作空间文件夹。请连接对应的磁盘或文件夹后再试。",
   "errors.jobs.step_failed": "后台任务中的某一步执行失败。",
   "errors.jobs.lost": "任务的后台运行在启动前丢失了。请重新开始这个任务。",
-  "errors.jobs.needs_restart": "导出或回滚工作空间时此作业正在运行，它没有被一并带过来。请重新启动它。",
+  "errors.jobs.needs_restart": "导出、复制或回滚工作空间时此作业正在运行，它没有被一并带过来。请重新启动它。",
   "errors.jobs.nondeterministic": "Orange 更新后任务的步骤发生了变化，任务无法继续。请重新开始这个任务。",
   "errors.jobs.workflow_error": "任务的后台运行出错停止了。详细信息见服务日志。",
   "errors.jobs.workflow_max_recovery_attempts_exceeded": "任务的后台运行在多次重启后仍然失败，已被停止。",

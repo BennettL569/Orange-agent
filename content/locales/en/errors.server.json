@@ -25,7 +25,7 @@
   "errors.apis.test_unsupported": "This API cannot be tested from Orange.",
   "errors.config.secret_not_allowed": "Secrets cannot be stored in the settings file. Add API keys on the model provider or API settings page instead.",
   "errors.config.read_only_key": "This setting is managed elsewhere: store API keys on the model provider or API settings page.",
-  "errors.workspace.duplicate_id": "This folder has the same workspace ID as the open workspace at {open_path}; it is probably a copy. A workspace and its copy cannot be open at the same time.",
+  "errors.workspace.duplicate_id": "{requested_path} and {open_path} have the same workspace ID: one is a copy of the other. The ID belongs to the second folder, the one on Orange's list, so Orange did nothing. To make the first a project of its own, run: orange workspace new-id \"{requested_path}\". To keep the first instead, take the second off the list: orange workspace remove {workspace_id}.",
   "errors.doctor.server": "Orange server {version} (API {api_version}), runtime: {runtime_mode}.",
   "errors.doctor.keyring_error": "The secure key storage cannot be used ({error}).",
   "errors.doctor.keyring_unavailable": "No secure key storage is available. Set keys with ORANGE_SECRET_* environment variables, or install a keyring backend.",

@@ -80,7 +80,7 @@ def _default_layer(state: AppState, layer: Layer | None) -> str:
 
 def _workspace(state: AppState) -> str | None:
     """The server's id of the current project (opening it there), ``None`` outside a project."""
-    return state.open_on_server() if state.workspace(required=False) is not None else None
+    return state.ws_id() if state.workspace(required=False) is not None else None
 
 
 def _registry(state: AppState) -> Any:

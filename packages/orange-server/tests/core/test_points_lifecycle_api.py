@@ -128,6 +128,41 @@ def test_purge_needs_confirmation_and_an_archived_point(api: Any, manual: str, o
     assert any(e.type == "point.purged" and e.subject == gone["id"] for e in ow.workspace.events.iter_events(0))
 
 
+# --- the reason and the block of an archived point ---------------------------------------------------------
+
+
+def test_archive_changes_an_archived_point(api: Any, manual: str, err: Any) -> None:
+    point = api.post(f"/api/workspaces/{manual}/points", {"idea": "Another benchmark table"}).json()
+    archived = _act(api, manual, point, "archive").json()
+    assert (archived["archive_reason"], archived["negative_memory"]) == (None, False)
+    refused = _act(api, manual, archived, "archive")
+    err(refused, 409, "point.invalid_transition")
+    assert refused.json()["error"]["details"]["reason"] == "already_archived"
+    named = _act(api, manual, archived, "archive", reason="only a table").json()
+    assert (named["archive_reason"], named["negative_memory"]) == ("only a table", False)
+    assert named["archived_by_user"] is True and named["archive_reason_typed"] is True
+    err(_act(api, manual, archived, "archive", reason="stale"), 409, "conflict")
+    blocked = _act(api, manual, named, "archive", negative_memory=True).json()
+    assert (blocked["archive_reason"], blocked["negative_memory"]) == ("only a table", True)
+    assert blocked["status"] == "archived" and blocked["archived_from"] == "unverified"
+    removed = _act(api, manual, blocked, "archive", reason="").json()
+    assert (removed["archive_reason"], removed["negative_memory"]) == (None, True)
+    assert removed["archive_reason_typed"] is False
+    restored = _act(api, manual, removed, "restore").json()
+    assert restored["status"] == "unverified" and restored["negative_memory"] is False
+    assert restored["archived_by_user"] is False
+
+
+def test_never_again_on_a_point_orange_archived(api: Any, manual: str, ow: Any) -> None:
+    pid = ow.points.create_candidate(title="Aged", problem="p", hypothesis="h").id
+    ow.points.archive(pid, "aged_out", negative_memory=True, actor=Actor.system("explore"))
+    point = api.get(f"/api/workspaces/{manual}/points/{pid}").json()
+    assert point["negative_memory"] is True and point["archived_by_user"] is False
+    blocked = _act(api, manual, point, "archive", negative_memory=True).json()
+    assert blocked["revision"] == point["revision"] + 1 and blocked["archived_by_user"] is True
+    assert (blocked["archive_reason"], blocked["archive_reason_typed"]) == ("aged_out", False)
+
+
 # --- score review (plan §5.3: judges more than 1 point apart) ------------------------------------------
 
 

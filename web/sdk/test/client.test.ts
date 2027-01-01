@@ -300,6 +300,15 @@ describe('client', () => {
     expect((await client.getPoint('w1', 'P0002')).outdated_verdicts).toEqual([]); // older answers
   });
 
+  it('keeps the reason and the block of an archived point, and sends both', async () => {
+    const { calls, fetch } = recorder(() =>
+      json({ id: 'P0007', title: 'T', origin: 'agent', status: 'archived', negative_memory: true, archive_reason: 'only a table', archived_from: 'candidate', archived_by_user: true, archive_reason_typed: true, note_withheld: true }),
+    );
+    const point = await createClient({ fetch }).pointAction('w1', 'P0007', 'archive', { revision: 3, reason: 'only a table', negative_memory: true });
+    expect(point).toMatchObject({ negative_memory: true, archive_reason: 'only a table', archived_from: 'candidate', archived_by_user: true, archive_reason_typed: true, note_withheld: true });
+    expect(JSON.parse(calls[0]!.init.body as string)).toEqual({ revision: 3, reason: 'only a table', negative_memory: true });
+  });
+
   it('normalises can_revise on point detail and sends depth and revise in batchVerify', async () => {
     const { calls, fetch } = recorder((call) =>
       call.url.endsWith('/points:verify')

@@ -8,6 +8,7 @@ import json
 import os
 import stat
 import webbrowser
+from collections import Counter
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import quote
@@ -19,7 +20,7 @@ from orange_core.paths import orange_home
 from rich.table import Table
 from rich.text import Text
 
-from orange_cli.commands.common import human_bytes
+from orange_cli.commands.common import human_bytes, other_chats_lines
 from orange_cli.export import EXCLUDED_PATTERNS, default_export_path, export_workspace, project_profiles
 from orange_cli.render import cell
 from orange_cli.sdk import (
@@ -194,7 +195,7 @@ def web_cmd(ctx: typer.Context, no_open: Annotated[bool, typer.Option("--no-open
         raise CliError("cli.web.no_port", "the server has no TCP port")
     path = "/"
     if state.workspace(required=False) is not None:
-        path = f"/w/{quote(state.open_on_server(), safe='')}"
+        path = f"/w/{quote(state.ws_id(), safe='')}"
     minted = client.create_auth_code()
     code = minted.get("code") if isinstance(minted, dict) else None
     if not isinstance(code, str) or not code:
@@ -610,7 +611,7 @@ def _mirrors_check(app_config: Any, home: Path) -> dict[str, Any]:
 
 
 def _local_checks(state: AppState) -> list[dict[str, Any]]:
-    from orange_core.cache_location import cache_location
+    from orange_core.cache_location import cache_location, other_chats
     from orange_core.config import (
         SUPPORTED_SCHEMA_VERSION,
         config_schema_version,
@@ -702,6 +703,9 @@ def _local_checks(state: AppState) -> list[dict[str, Any]]:
         checks.append(_check("cache", "warn", msg("cli.doctor.msg.cache_risky", path=str(where.path))))
     else:
         checks.append(_check("cache", "ok", msg("cli.doctor.msg.cache_workspace", path=str(where.path))))
+    others = [chats.as_json() for chats in other_chats(handle.root, handle.id, where.path)]
+    if others:
+        checks.append(_check("other_chats", "info", "\n".join(other_chats_lines(others, str(where.path)))))
     return checks
 
 
@@ -716,6 +720,11 @@ _STATUS_ALIASES = {
 }
 
 
+def _check_details(check: dict[str, Any]) -> dict[str, Any]:
+    details = check.get("details")
+    return details if isinstance(details, dict) else {}
+
+
 def _normalize_remote(check: dict[str, Any]) -> dict[str, Any]:
     status = check.get("status")
     if not isinstance(status, str):
@@ -724,8 +733,7 @@ def _normalize_remote(check: dict[str, Any]) -> dict[str, Any]:
     message = str(check.get("message") or check.get("detail") or "")
     code = check.get("code")
     if isinstance(code, str) and code and status != "ok":
-        details = check.get("details") if isinstance(check.get("details"), dict) else {}
-        message = localized_error(code, message, details)
+        message = localized_error(code, message, _check_details(check))
     check_id = str(check.get("id") or check.get("name") or check.get("check") or "server")
     return {**check, "id": check_id, "status": status, "message": message, "source": "server"}
 
@@ -738,30 +746,43 @@ _STATUS_TEXT = {
 }
 
 
-def _check_name(check: dict[str, Any], repeated: bool) -> str:
-    """Label of a check; a check the server runs both for the app and for the workspace (search
-    index, orphaned jobs) says which one it is."""
+def _check_name(
+    check: dict[str, Any], repeated: bool, workspace: str | None, shared_names: set[str]
+) -> str:
+    """Name other open projects even on a row that appears only once."""
     name = label(f"cli.doctor.check.{check['id']}", check["id"])
-    if not repeated or check.get("source") != "server":
+    if check.get("source") != "server":
         return name
-    details = check.get("details") if isinstance(check.get("details"), dict) else {}
-    scope = "project" if details.get("workspace_id") else "home"
-    return msg("cli.doctor.scoped", check=name, scope=msg(f"cli.doctor.scope.{scope}"))
+    details = _check_details(check)
+    ws_id = details.get("workspace_id")
+    if ws_id and ws_id != workspace:
+        scope = details.get("workspace_name") or ws_id
+        if scope in shared_names and details.get("path"):
+            scope = msg("cli.doctor.scope.named_path", name=scope, path=details["path"])
+    elif repeated:
+        scope = msg("cli.doctor.scope.project" if ws_id else "cli.doctor.scope.home")
+    else:
+        return name
+    return msg("cli.doctor.scoped", check=name, scope=scope)
 
 
-def _render_checks(state: AppState, checks: list[dict[str, Any]]) -> None:
+def _render_checks(state: AppState, checks: list[dict[str, Any]], workspace: str | None) -> None:
     table = Table(show_header=False, box=None, pad_edge=False)
     table.add_column(no_wrap=True)
-    table.add_column(no_wrap=True, style="bold")
+    table.add_column(overflow="fold", style="bold")
     table.add_column(overflow="fold")
-    counts: dict[str, int] = {}
+    counts = Counter(c["id"] for c in checks)
+    projects: dict[str, str] = {}
     for c in checks:
-        counts[c["id"]] = counts.get(c["id"], 0) + 1
+        details = _check_details(c)
+        if details.get("workspace_id") and details.get("workspace_name"):
+            projects[details["workspace_id"]] = details["workspace_name"]
+    shared_names = {name for name, count in Counter(projects.values()).items() if count > 1}
     for c in checks:
         mark, style = _STATUS_TEXT.get(c["status"], ("?", ""))
         table.add_row(
             Text(mark, style=style),
-            cell(_check_name(c, counts[c["id"]] > 1)),
+            cell(_check_name(c, counts[c["id"]] > 1, workspace, shared_names)),
             Text(str(c.get("message") or "")),
         )
     state.print(table)
@@ -786,9 +807,11 @@ def _rebuild(state: AppState) -> dict[str, Any]:
     return {"rebuilt": True, "last_seq": last_seq}
 
 
-def _server_checks(state: AppState, checks: list[dict[str, Any]]) -> None:
-    """Connection + the server's own checks. API errors (e.g. an invalid orange.toml the server
-    refuses to open) become failed checks so the rest of the report is still shown."""
+def _server_checks(state: AppState, checks: list[dict[str, Any]]) -> str | None:
+    """Collect server checks and return the id of the project the server actually checked.
+
+    A general report includes all open projects. Only show those when running outside a project.
+    """
     client = state.client()
     version = client.server_version or {}
     checks.append(
@@ -804,38 +827,39 @@ def _server_checks(state: AppState, checks: list[dict[str, Any]]) -> None:
     )
     try:
         handle = state.workspace(required=False)
+        outside = handle is None
     except (CliError, OrangeError):
         handle = None  # already reported by the local checks
+        outside = False
     workspace: str | None = None
     if handle is not None:
         try:
-            workspace = state.open_on_server()
+            workspace = state.ws_id()
         except (ServerUnavailable, ServerIncompatible):
             raise
-        except OrangeApiError as exc:
+        except (OrangeApiError, OrangeError) as exc:
             checks.append(
                 _check("workspace_server", "fail", localized_error(exc.code, exc.message, exc.details))
             )
-    remote: Any = None
     # the workspace-specific report first; if the server refuses it, at least its general checks
     for target in [workspace, None] if workspace is not None else [None]:
         try:
             remote = client.doctor(target, locale=state.locale)
-            break
         except (ServerUnavailable, ServerIncompatible):
             raise
         except OrangeApiError as exc:
             check_id = "workspace_server" if target is not None else "server"
             checks.append(_check(check_id, "fail", localized_error(exc.code, exc.message, exc.details)))
-    items = remote.get("checks") if isinstance(remote, dict) else remote
-    local_ok = {c["id"] for c in checks if c["status"] == "ok"}
-    for item in items if isinstance(items, list) else []:
-        if isinstance(item, dict):
-            remote_check = _normalize_remote(item)
-            # the same check passed locally (localized message): only repeat it if the server disagrees
-            if remote_check["id"] in local_ok and remote_check["status"] == "ok":
+            continue
+        items = remote.get("checks") if isinstance(remote, dict) else remote
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict):
                 continue
-            checks.append(remote_check)
+            if target is None and not outside and _check_details(item).get("workspace_id"):
+                continue
+            checks.append(_normalize_remote(item))
+        return target
+    return None
 
 
 @cli_command
@@ -850,13 +874,20 @@ def doctor_cmd(ctx: typer.Context, rebuild: Annotated[bool, typer.Option("--rebu
     # the server checks first: they may start the server, which creates the Orange home - the local
     # checks then describe the home as it is now (they are still listed first)
     server: list[dict[str, Any]] = []
+    workspace = None
     try:
-        _server_checks(state, server)
+        workspace = _server_checks(state, server)
     except (ServerUnavailable, ServerIncompatible) as exc:
         server.append(_check("connection", "fail", localized_error(exc.code, exc.message, exc.details)))
-    checks = [*_local_checks(state), *server]
+    checks = _local_checks(state)
+    local_ok = {c["id"] for c in checks if c["status"] == "ok"}
+    for check in server:
+        ws_id = _check_details(check).get("workspace_id")
+        if check["id"] in local_ok and check["status"] == "ok" and (not ws_id or ws_id == workspace):
+            continue
+        checks.append(check)
     ok = not any(c["status"] == "fail" for c in checks)
-    state.result({"ok": ok, "checks": checks}, lambda: _render_checks(state, checks))
+    state.result({"ok": ok, "checks": checks}, lambda: _render_checks(state, checks, workspace))
     if not ok:
         raise typer.Exit(1)
 
