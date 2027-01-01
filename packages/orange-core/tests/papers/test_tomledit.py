@@ -63,6 +63,13 @@ def test_removing_a_key_and_the_table_that_it_leaves_empty() -> None:
     assert one == text.replace("page_limit = 9\n", "")
     assert set_value(one, "format", "page_limit_counts", None) == TEXT + "\n# the end\n"
     assert set_value(TEXT, "format", "page_limit", None) == TEXT == set_value(TEXT, "review", "max_rounds", 3)
+    # set and removed again: the file is as it was; an empty line that something else needs stays
+    assert set_value(set_value(TEXT, "format", "page_limit", 9), "format", "page_limit", None) == TEXT
+    between = "a = 1\n\n[format]\npage_limit = 9\n\n[review]\nmax_rounds = 3\n"
+    assert set_value(between, "format", "page_limit", None) == "a = 1\n\n[review]\nmax_rounds = 3\n"
+    noted = "a = 1\n\n[format]\n# why: see the call\npage_limit = 9\n"
+    assert set_value(noted, "format", "page_limit", None) == "a = 1\n\n# why: see the call\n"
+    assert set_value("[format]\npage_limit = 9\n", "format", "page_limit", None) == ""
     assert set_value(TEXT, None, "venue", None) == TEXT.replace("\"venue\" = 'venue/iclr'   # decided in May\n", "")
 
 

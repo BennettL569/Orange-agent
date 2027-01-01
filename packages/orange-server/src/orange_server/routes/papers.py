@@ -10,14 +10,17 @@ Paper projects (``orange_core.papers.PaperService``):
   ``venues``: whose official template it is; with ``venue``: ``official`` says whether it is one of this venue
   for papers in ``language``, those first, the automatic choice at the top);
 * ``PATCH …/papers:templates/{tid}`` ``{venues: [id]}`` → the template: whose official template it is (only one
-  in the user's own folder, else 404 ``papers.template_not_found``);
+  in the user's own folder, else 404 ``papers.template_not_found``; a venue that is added needs a profile, else
+  404 ``venues.not_found``);
 * ``GET …/papers/{pid}`` → the paper plus ``toml`` (paper.toml), ``toml_file_sha256`` (of that file), ``page_limit``
   (``{pages, counts, own}``; ``own``: set for this paper, not by the venue's profile), ``files``, ``actions``
   and ``format``: what the last build looks like (``{verdict, state: passed | failed | not_compared, venue:
   {id, name, url}, limit, own_limit, profile_limit, counts, counted, template, template_name,
   template_layer, text_within, uncounted: [section title], pages: {total, main, with_references, text_end, used,
   columns}, issues: [{code, kind, number?, what?, file?, line?, …}], more, unchecked}``; ``null`` before the
-  first build; without ``pages``, ``issues``, ``counted`` … when the last build has no such facts);
+  first build; without ``pages``, ``issues``, ``counted`` … when the last build has no such facts; when no build can
+  use the template, also before the first one, ``verdict`` is ``template_missing | template_invalid |
+  template_language``, and ``problem`` (``{reason, file?, line?, …}``) or ``detail`` (the language) says why);
 * ``PUT …/papers/{pid}/format`` ``{venue?, template?, page_limit?, page_limit_counts?, toml_sha256?}`` → the
   paper: changes only these lines of paper.toml (``null`` removes one, a missing key stays as it is).
   ``toml_sha256`` is the file the client saw (a changed one → 409 ``conflict``); a file that Orange cannot
@@ -184,7 +187,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
 from orange_core.papers import MAX_POINTS, export_writing_pack, find_pack, packs_dir
 from orange_core.papers.engine import DEFAULT_TIMEOUT_S, MAX_TIMEOUT_S
-from orange_core.papers.templates import list_templates, set_venues
+from orange_core.papers.templates import list_templates
 from orange_core.shared_types import PageCount
 from pydantic import BaseModel, Field
 
@@ -343,7 +346,7 @@ class TemplateVenuesRequest(BaseModel):
 def paper_template_venues(
     ow: WorkspaceDep, tid: str, body: Annotated[TemplateVenuesRequest, Body()]
 ) -> dict[str, Any]:
-    template = set_venues(ow.workspace, tid, body.venues)
+    template = ow.papers.set_template_venues(tid, body.venues)
     return template.as_json(ow.workspace.config.locale.ui_locale)
 
 

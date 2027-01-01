@@ -329,6 +329,7 @@ describe('paper page: sections, build, checks', () => {
     };
     const not = { state: 'not_compared' as const };
     await shows({ ...not, verdict: 'no_venue', venue: null as never, limit: null as never }, 'Main text: 7 pages. No venue is chosen yet, so there is no limit to compare with.', 'Choose a venue…');
+    expect(within(box).getByRole('button', { name: 'Change…' })).toBeTruthy(); // always, next to what helps now
     await shows({ ...not, verdict: 'no_limit', limit: null as never }, 'Main text: 7 pages. No page limit is recorded for ICLR.', 'Set a limit for this paper…');
     await shows({ ...not, verdict: 'general_template' }, 'Not compared: general template. Main text: 7 pages; ICLR allows 9 in its own format.', 'Change…');
     expect(within(box).getByRole('link', { name: /^Where ICLR offers its official template/ }).getAttribute('href')).toBe('https://iclr.cc/style.zip');
@@ -349,9 +350,46 @@ describe('paper page: sections, build, checks', () => {
     const row = await shows({ verdict: 'within', state: 'passed', uncounted: ['Ethics', 'Reproducibility'] }, 'Main text: 7 pages. ICLR allows 9.');
     expect(within(box).getByText(/^Counted: the main text with its figures and tables\. Not counted: Ethics, Reproducibility, acknowledgements/)).toBeTruthy();
     expect(row.getByText('— passed', { exact: false })).toBeTruthy();
+    // a template that cannot be used comes first, also before the first build
+    const broken = { state: 'failed' as const, template_name: 'my-conf', pages: undefined as never };
+    await shows({ ...broken, verdict: 'template_missing' }, 'The template “my-conf” is not on this computer: add it again or choose another one.', 'Change…');
+    await shows({ ...broken, verdict: 'template_invalid', problem: { reason: 'file_missing', file: 'own.sty' } }, 'The template “my-conf” cannot be used: own.sty is listed in its template.toml, but is not there, cannot be read or is a link to another place.');
+    await shows({ ...broken, verdict: 'template_language', detail: 'zh-CN' }, 'The template “my-conf” is not made for papers in Simplified Chinese: choose another one.');
     detail.format = null;
     await queryClient.invalidateQueries();
     await within(box).findByText('Pages, figures and fonts are checked after the first build.');
+  });
+
+  it('says what the limit counts: as the venue does for a new limit, as it is otherwise, and nothing that nobody stated', async () => {
+    const backend = createMockBackend();
+    for (const [id, counts] of [['venue/whole', 'all'], ['venue/silent', undefined]] as const) {
+      const doc = { id, kind: 'venue', name: { en: id }, scope: { summary: { en: 'Things.' } }, length: { pages: 6, counts } };
+      backend.state.ownProfiles.docs.set(id, { layer: 'user', revision: 1, doc });
+      backend.state.venues.profiles.push({ id, name: id, kind: 'venue', layer: 'user', editable: true });
+    }
+    backend.state.papers[0]!.detail.page_limit = { pages: 8, counts: 'main_text', own: true };
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend });
+    await user.click(await screen.findByRole('button', { name: 'Change…' }));
+    const dialog = await screen.findByRole('dialog');
+    const counts = within(dialog).getByLabelText<HTMLSelectElement>('The limit counts');
+    const limit = within(dialog).getByLabelText<HTMLInputElement>('Page limit for this paper');
+    const save = within(dialog).getByRole('button', { name: 'Save' }) as HTMLButtonElement;
+    await user.selectOptions(within(dialog).getByLabelText('Venue'), 'venue/whole');
+    await waitFor(() => expect(save.disabled).toBe(false));
+    expect(counts.value).toBe('main_text'); // the limit of the paper stays as it is
+    await user.clear(limit);
+    await waitFor(() => expect(counts.value).toBe('all'));
+    expect(counts.disabled).toBe(true);
+    await user.type(limit, '1e1');
+    expect([limit.getAttribute('aria-invalid'), save.disabled]).toEqual(['true', true]);
+    await user.clear(limit);
+    await user.type(limit, '5');
+    expect(counts.value).toBe('all');
+    await user.clear(limit);
+    await user.selectOptions(within(dialog).getByLabelText('Venue'), 'venue/silent');
+    await waitFor(() => expect(counts.selectedOptions[0]!.textContent).toBe('Not stated'));
+    await user.type(limit, '5');
+    expect(counts.value).toBe('main_text');
   });
 
   it('proposes the template of the chosen venue and sends only what was changed', async () => {
@@ -574,13 +612,14 @@ describe('paper page: references, AI use, self-check, checklist, timeline', () =
     const entry = (seq: number, type: string, data: Record<string, unknown>) => ({ seq, type, data, ts: '2026-12-01T10:00:00Z', actor: { kind: 'user' as const, id: 'web' } });
     detail.history = [
       entry(1, 'updated', { changed: ['format.page_limit', 'template'], page_limit: 10 }),
-      entry(2, 'review_accepted', { round: 2, items: 0, cause: 'format_changed' }),
+      { ...entry(2, 'review_accepted', { round: 2, items: 0, reason: 'format_changed', cause: 'format_changed' }), actor: { kind: 'system' as const, id: 'papers' } },
     ];
     renderApp(wsPath('/papers/W0001'), { backend });
     const timeline = await screen.findByTestId('paper-timeline');
     expect(timeline.textContent).toContain('paper.toml changed (format.page_limit = 10, template)');
     expect(timeline.textContent).toContain('Self-check round 2 still counts: only the template or the page limit changed');
     expect(timeline.textContent).not.toContain('Blockers of round');
+    expect(timeline.textContent).not.toContain('format_changed');
   });
 
   it('shows the timeline and follows the SSE stream', async () => {

@@ -29,7 +29,7 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
 from orange_core.shared_types import Confidence, Dimension, PageCount
@@ -389,10 +389,14 @@ class Length(_Model):
 
     @field_validator("uncounted_sections")
     @classmethod
-    def _section_names(cls, v: list[str] | None) -> list[str] | None:
-        """As the files of a paper's sections are named; an empty list is not stored (an older Orange reads the file)."""
+    def _section_names(cls, v: list[str] | None, info: ValidationInfo) -> list[str] | None:
+        """As the files of a paper's sections are named; an empty list is not stored (an older Orange reads the file).
+        Refused with a limit that counts more than the main text: these sections stand before the references."""
         names = ["-".join(name.replace("_", " ").split()).lower() for name in v or []]
-        return list(dict.fromkeys(n for n in names if n)) or None
+        found = list(dict.fromkeys(n for n in names if n)) or None
+        if found and info.data.get("counts") in ("with_references", "all"):
+            raise PydanticCustomError("uncounted_sections", "only possible when the limit counts the main text only")
+        return found
 
 
 class ReviewCriterion(_Model):

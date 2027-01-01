@@ -439,7 +439,8 @@ def test_the_pages_and_the_limit_in_words(server: FakeServer, lang: str) -> None
 def test_format_shows_and_changes_the_settings(server: FakeServer, lang: str) -> None:
     paper = {**PAPER, "toml_file_sha256": "a" * 64, "page_limit": {"pages": 9, "counts": None, "own": False}, "format": None}
     server.json("GET", server.wpath("/papers/W0001"), paper)
-    put = server.json("PUT", server.wpath("/papers/W0001/format"), {**paper, "page_limit": {"pages": 10, "counts": "all", "own": True}})
+    changed = {**paper, "toml_file_sha256": "b" * 64, "page_limit": {"pages": 10, "counts": "all", "own": True}}
+    put = server.json("PUT", server.wpath("/papers/W0001/format"), changed)
     result = run_cli(["paper", "format", "1", "--lang", lang], env={"COLUMNS": "200"})
     assert result.exit_code == 0 and not put.calls
     limit = t("cli.paper.format.limit_profile", lang, limit=9, counts=t("venues.page_count.none", lang))
@@ -454,6 +455,8 @@ def test_format_shows_and_changes_the_settings(server: FakeServer, lang: str) ->
     assert t("cli.paper.format.saved", lang, id="W0001") in result.output
     run_cli(["paper", "format", "W0001", "--page-limit", "none", "--template", "none"])
     assert body(put) == {"page_limit": None, "template": None, "toml_sha256": "a" * 64}
+    alone = run_cli(["paper", "format", "W0001", "--counts", "all", "--lang", lang], env={"COLUMNS": "200"})
+    assert alone.exit_code == 2 and t("errors.cli.paper.format.counts_alone", lang) in alone.output
     for bad in ("0", "1001", "ten", "-3"):
         result = run_cli(["paper", "format", "W0001", f"--page-limit={bad}", "--lang", lang])
         assert result.exit_code == 2 and t("errors.cli.paper.format.bad_limit", lang)[:20] in result.output
@@ -468,6 +471,30 @@ def test_format_shows_and_changes_the_settings(server: FakeServer, lang: str) ->
     result = run_cli(["paper", "format", "W0001", "--venue", "none", "--json"])
     assert body(put) == {"venue": None, "toml_sha256": "a" * 64}
     assert json.loads(result.output)["page_limit"] == {"pages": 10, "counts": "all", "own": True}
+    # the same settings again
+    server.json("PUT", server.wpath("/papers/W0001/format"), paper)
+    result = run_cli(["paper", "format", "W0001", "--venue", "none", "--lang", lang], env={"COLUMNS": "200"})
+    assert t("cli.paper.format.unchanged", lang) in result.output
+    assert t("cli.paper.format.saved", lang, id="W0001") not in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_format_says_first_what_is_broken(server: FakeServer, lang: str) -> None:
+    details = {"path": "papers/W0001/paper.toml", "errors": [{"loc": "format.what", "msg": "not known"}]}
+    error = {"code": "papers.config_invalid", "message": "cannot read it", "details": details}
+    problem = {"reason": "file", "file": "own.sty", "line": 2, "token": "\\special", "code": "forbidden_command"}
+    view = {"verdict": "template_invalid", "state": "failed", "template_name": "my-conf", "problem": problem}
+    why = "own.sty, line 2: \\special is not allowed in a template" if lang == "en" else "own.sty 第 2 行：模板里不允许使用 \\special"
+    server.json("GET", server.wpath("/papers/W0001"), {**PAPER, "toml_error": error, "format": view})
+    for command in ("format", "show"):
+        text = " ".join(run_cli(["paper", command, "W0001", "--lang", lang], env={"COLUMNS": "200"}).output.split())
+        assert t("errors.papers.config_invalid", lang, path="papers/W0001/paper.toml") in text and "format.what: not known" in text
+        assert t("cli.paper.format.limit", lang) + " —" not in text
+        assert t("papers.format.template_invalid", lang, template="my-conf", detail=why) in text
+    view |= {"verdict": "template_language", "detail": "zh-CN", "problem": None}
+    server.json("GET", server.wpath("/papers/W0001"), {**PAPER, "format": view})
+    text = run_cli(["paper", "format", "W0001", "--lang", lang], env={"COLUMNS": "200"}).output
+    assert t("papers.format.template_language", lang, template="my-conf", detail=t("papers.language.zh-CN", lang)) in text
 
 
 def test_the_format_is_in_the_json_output(server: FakeServer) -> None:

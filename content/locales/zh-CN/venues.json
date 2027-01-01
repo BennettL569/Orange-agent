@@ -257,6 +257,7 @@
   "venues.profile.error.model_type": "必须是键值结构",
   "venues.profile.error.model_attributes_type": "必须是键值结构",
   "venues.profile.error.source_choice": "来源必须二选一：网页或你本人的声明",
+  "venues.profile.error.uncounted_sections": "只有当上限仅计正文或未说明包括什么时才能填写：这些章节排在参考文献之前",
   "venues.profile.error.id_kind_mismatch": "{kind, select, tier {级别画像的 id 必须以 tier/ 开头} venue {期刊/会议画像的 id 必须以 venue/ 开头} other {id 必须以类型开头（venue/ 或 tier/）}}",
   "venues.profile.error.copy_kind_mismatch": "{kind, select, tier {级别画像只能复制到以 tier/ 开头的 id} other {期刊/会议画像只能复制到以 venue/ 开头的 id}}",
   "venues.profile.error.system_twice": "同一评价体系出现了两次",

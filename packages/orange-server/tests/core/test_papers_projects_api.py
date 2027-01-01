@@ -107,8 +107,14 @@ def test_format_settings(api: Any, err: Any, ws_id: str, ow: Any) -> None:
     assert (listed[0]["id"], [t["official"] for t in listed].count(True)) == ("my-conf", 1) and listed[0]["official"]
     chinese = api.get(f"{base}/papers:templates?venue=venue/iclr&language=zh-CN").json()["items"]
     assert not any(t["official"] for t in chinese)
-    err(api.patch(f"{base}/papers:templates/my-conf", {"venues": ["no id"]}), 422, "papers.template_invalid")
-    assert api.get(f"{base}/papers:templates").json()["items"] != []
+    # a venue that nobody knows is refused and the file stays; one that lost its profile may stay
+    path = folder / "template.toml"
+    before = path.read_bytes()
+    for unknown in ("no id", "venue/not-there"):
+        err(api.patch(f"{base}/papers:templates/my-conf", {"venues": ["venue/iclr", unknown]}), 404, "venues.not_found")
+    assert path.read_bytes() == before
+    path.write_bytes(before.replace(b'"venue/iclr"', b'"venue/gone"'))
+    assert api.patch(f"{base}/papers:templates/my-conf", {"venues": ["venue/gone", "venue/iclr"]}).json()["venues"] == ["venue/gone", "venue/iclr"]
 
 
 def test_values_lint_cite(api: Any, ws_id: str, ow: Any) -> None:

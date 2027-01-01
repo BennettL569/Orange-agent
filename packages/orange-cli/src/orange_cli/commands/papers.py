@@ -186,13 +186,19 @@ def _issue_text(item: dict[str, Any]) -> str:
     return label(f"papers.build.{code}", args["message"] or code, **args)
 
 
+def _gate_detail(gate: dict[str, Any], name: str) -> str:
+    """What is wrong with the template of a paper: why no build can use it, or the language it is not for."""
+    detail = render.s(gate.get("detail") or "")
+    if isinstance(problem := gate.get("problem"), dict):
+        reason = render.s(problem.get("reason"))
+        return label(f"errors.papers.template_invalid.reason.{reason}", reason, **{k: v for k, v in problem.items() if k != "reason"})
+    return label(f"papers.language.{detail}", detail) if name == "template_language" else detail
+
+
 def _gate_text(gate: dict[str, Any]) -> str:
     name = render.s(gate.get("gate"))
-    detail = render.s(gate.get("detail") or "")
-    if name == "template_language":
-        detail = label(f"papers.language.{detail}", detail)
     return label(f"papers.gate.{name}", name, count=int(gate.get("count") or 0),
-                 items=", ".join(gate.get("items") or []), detail=detail, limit=int(gate.get("limit") or 0),
+                 items=", ".join(gate.get("items") or []), detail=_gate_detail(gate, name), limit=int(gate.get("limit") or 0),
                  counts=render.s(gate.get("counts") or "main_text"), own=bool(gate.get("own")))
 
 
@@ -341,22 +347,23 @@ def paper_show(ctx: typer.Context, paper: Annotated[str, typer.Argument()]) -> N
             state.text(msg(key, id=render.s(data.get("id"))), style="yellow")
             for gate in failing:
                 state.text("· " + _gate_text(gate), style="yellow")
-        if isinstance(data.get("toml_error"), dict):
-            state.text(
-                "⚠ "
-                + label(
-                    f"errors.{data['toml_error'].get('code')}",
-                    render.s(data["toml_error"].get("message")),
-                    **{
-                        k: v
-                        for k, v in (data["toml_error"].get("details") or {}).items()
-                        if isinstance(v, str)
-                    },
-                ),
-                style="yellow",
-            )
+        _print_toml_error(state, data)
 
     state.result(data, show)
+
+
+def _print_toml_error(state: CliState, data: dict[str, Any]) -> bool:
+    """Why the paper.toml of ``data`` cannot be read, if so."""
+    error = data.get("toml_error")
+    if not isinstance(error, dict):
+        return False
+    details = error.get("details") or {}
+    words = {k: v for k, v in details.items() if isinstance(v, str)}
+    state.text("⚠ " + label(f"errors.{error.get('code')}", render.s(error.get("message")), **words), style="yellow")
+    for entry in details.get("errors") or []:
+        if isinstance(entry, dict):
+            state.text(f"  {render.s(entry.get('loc'))}: {render.s(entry.get('msg'))}", style="dim")
+    return True
 
 
 def _review_text(data: dict[str, Any]) -> str:
@@ -554,6 +561,7 @@ def _format_sentence(view: dict[str, Any]) -> str:
         limit=view.get("limit") or 0,
         own=bool(view.get("own_limit")),
         template=render.s(view.get("template_name")),
+        detail=_gate_detail(view, render.s(view.get("verdict"))),
     )
 
 
@@ -643,28 +651,34 @@ def paper_format(
     if template is not None:
         changes["template"] = given(template)
     data = state.ws_call(client.get_paper, pid)
+    own = isinstance(data.get("page_limit"), dict) and data["page_limit"].get("own")
+    if counts is not None and not changes.get("page_limit", own) and not data.get("toml_error"):
+        raise CliError("cli.paper.format.counts_alone", "--counts needs --page-limit", exit_code=2)
     if venue is not None:
         changes["venue"] = given(venue)
         if template is None and changes["venue"]:
             found = state.ws_call(client.paper_templates, venue=changes["venue"], language=data.get("paper_language"))
             if found and found[0].get("official"):
                 changes["template"] = found[0]["id"]
+    before = data.get("toml_file_sha256")
     if changes:
-        data = state.ws_call(client.set_paper_format, pid, {**changes, "toml_sha256": data.get("toml_file_sha256")})
+        data = state.ws_call(client.set_paper_format, pid, {**changes, "toml_sha256": before})
 
     def show() -> None:
         view = data.get("format") if isinstance(data.get("format"), dict) else None
+        broken = _print_toml_error(state, data)
         state.print(
             render.kv_table(
                 [
                     (msg("cli.paper.col.venue"), render.s(data.get("venue") or "—")),
                     (msg("cli.paper.field.template"), render.s(data.get("template") or "—")),
-                    (msg("cli.paper.format.limit"), _limit_text(data)),
+                    *([] if broken else [(msg("cli.paper.format.limit"), _limit_text(data))]),
                 ]
             )
         )
         if changes:
-            state.text(msg("cli.paper.format.saved", id=pid), style="green")
+            saved = data.get("toml_file_sha256") != before
+            state.text(msg(f"cli.paper.format.{'saved' if saved else 'unchanged'}", id=pid), style="green" if saved else None)
         elif view is None:
             state.text(msg("cli.paper.format.no_build"), style="dim")
         else:

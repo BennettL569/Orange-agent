@@ -2906,7 +2906,24 @@ export interface PaperFormatRequest {
 
 /** `PaperDetail.format`: what the last build looks like. Without `pages`, `issues` … when that build has no such facts. */
 export interface PaperFormatView {
-  verdict: 'outdated' | 'not_counted' | 'no_venue' | 'no_limit' | 'general_template' | 'template_not_linked' | 'counts_unknown' | 'within' | 'over';
+  /** `template_*`: no build can use the paper's template; `pages` and `issues` are then those of the last build, if any. */
+  verdict:
+    | 'outdated'
+    | 'not_counted'
+    | 'no_venue'
+    | 'no_limit'
+    | 'general_template'
+    | 'template_not_linked'
+    | 'counts_unknown'
+    | 'within'
+    | 'over'
+    | 'template_missing'
+    | 'template_invalid'
+    | 'template_language';
+  /** `template_language`: the language of the paper. */
+  detail?: string;
+  /** `template_invalid`: see `PaperGate`. */
+  problem?: PaperGate['problem'];
   /** `not_compared`: there is nothing to compare the pages with; it never blocks "ready to submit". */
   state: 'passed' | 'failed' | 'not_compared';
   /** `url`: where the profile says the official template is. */
@@ -3153,6 +3170,8 @@ export interface PaperGate {
   round?: number;
   items?: string[];
   detail?: string;
+  /** `template_invalid`: `reason` (`errors.papers.template_invalid.reason.*`) and what it names (`file`, `line` …). */
+  problem?: { reason: string } & Record<string, string | number>;
   /** `pages_over_limit`: the limit, what it counts, and whether the user set it for this paper. */
   limit?: number;
   counts?: PageCount;

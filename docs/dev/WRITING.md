@@ -432,7 +432,8 @@ BibTeX package `gbt7714-numerical`, then `unsrtnat`, numeric but not GB/T 7714).
 when its program exists **and runs** and its `requires` files are found by `kpsewhich`; otherwise the
 next fallback, with the build warning `bibliography_fallback`. `template.toml` `environments = [...]`
 lists body environments the template's class or packages define (`acks`, `lstlisting` …): section
-text may use them in addition to the built-in list (§6). `venues = ["venue/…"]` says whose official template it
+text may use them in addition to the built-in list (§6). `files` lists the other files of the template; each must be
+there. `venues = ["venue/…"]` says whose official template it
 is (§6b). A template's files are read once (`Template.data`), and `Template.sha256` covers all of them. (On the development Mac, biber 2.20 of
 TeX Live 2026 is installed but cannot start — its self-extraction fails at `lipo` on macOS 27 —, so
 `biber --version` is probed and the Chinese template falls back to `gbt7714`; `orange doctor` says so
@@ -874,7 +875,7 @@ exported project. A check that fails never fails the build; it is named in `unch
 
 **Pages.** `render_main(marks=True)` adds `layout.PAGE_MARKS` to the preamble, `\orangepart{back}` after the
 sections, `{refs}` before the references, `{appendix}` and `{done}`. Each ends the part before it with a mark
-`\orangemark{end|float}{<part>}{<page>}{x,y,top,left,\columnwidth,\textwidth,\textheight}` in `main.aux`, and
+`\orangemark{end|break|float}{<part>}{<page>}{x,y,top,left,\columnwidth,\textwidth,\textheight}` in `main.aux`, and
 every float writes one with the part it began in: `\@endfloatbox`, which closes the box of every kind of float, is
 wrapped, so sideways floats and those a template defines (`\newfloat`) count too. `\pdfsavepos` and a delayed
 `\write` take the page and the position when the page is put out; the mark goes *before* the last vertical
@@ -883,12 +884,14 @@ Nothing on the page moves (`test_the_marks_change_nothing_on_the_page` compares 
 use `\protected@write` (it takes the page number too early) and keep the `\par` before a float's mark.
 `page_facts`: `text_end` is the page of the end of `main`, `main` the larger of it and the pages of its
 floats, `with_references` also the parts `back` and `refs`, `used` the share of page `text_end` above the
-end (two columns: half a page each). A mark at the top of a page or column stands behind a break (`\clearpage`,
-or a page that is just full): the text ended on the page before, and `used` is left out, because how far down is not
-known. `\orangemark{on}` is written at the start: when a later mark is missing then, it was put out with no page,
+end (two columns: half a page each). A mark `break` (the page or column was still empty: `\pagegoal=\maxdimen`), or one at
+the top of a page or column, stands behind a break (`\clearpage`, or a page that is just full): the text ended on the page
+before, and `used` is left out, because how far down is not known. The kind is needed besides the height: a float at the
+top of the new page pushes the mark down. `\orangemark{on}` is written at the start: when a later mark is missing then, it was put out with no page,
 because nothing followed it, and that part ends on the last page. LaTeX before 2020-10 and LuaTeX have no marks: the
 pages are not counted. Not seen: a footnote of the last main page that runs on to the next one (the count is then
-one page too low), and the full-width floats of ACM's `sigchi-a` format, which close their box in their own way.
+one page too low); a page that is just full behind a list or formula, when the next section has no heading and a
+float at the top (one page too high; with a heading it is right); and the full-width floats of ACM's `sigchi-a` format, which close their box in their own way.
 The sanitizer protects both names; the Word export has no marks.
 
 **The end of a section.** In `build/`, every section file that `main.tex` reads, except the abstract, gets a
@@ -960,14 +963,17 @@ Next to the verdict it gives `venue {id, name, url}` (`url`: where the profile s
 
 **Sections that do not count** (`build.uncounted_sections`): the last sections of the paper that the profile names, as
 long as no counted section stands behind them; `render_main` puts them behind the mark `back`. Recorded as
-`pages.uncounted`.
+`pages.uncounted`. They stand before the references, so a profile can name them only when its limit counts the main
+text or does not say what it counts (`venues.profile.error.uncounted_sections`).
 
 **Changing them** (`set_format`; `PUT …/format`): `venue`, `template`, `page_limit`, `page_limit_counts`, only the keys
 given; `null` removes one. `toml_sha256` of the file the client saw (`toml_file_sha256`) makes a later edit by hand
 a conflict (409). The venue must have a profile, the template must be there and fit the language. A limit is
-always written with what it counts: as given, else the profile's rule, else the main text. An older paper without the
-keys keeps its bytes. Only the user's own templates can be linked to a venue there (`PATCH …/papers:templates/{id}`
-`{venues}`, `set_venues`); a project's `template.toml` is edited by hand, because it is shared.
+always written with what it counts: as given, else the rule the paper's own limit had, when the venue stays, else the
+rule of the (new) venue's profile, else the main text. `page_limit_counts` without `page_limit` is refused, also in the
+file. An older paper without the keys keeps its bytes. Only the user's own templates can be linked to a venue there (`PATCH …/papers:templates/{id}`
+`{venues}`, `set_template_venues`; a venue that is added must have a profile, and nothing is written when the file would
+not be valid); a project's `template.toml` is edited by hand, because it is shared.
 
 **The self-check after such a change.** `sources_sha256` covers `paper.toml` and the template, but the reviewers judged
 the text, for a venue. So when the latest round stood for the sources before, the venue is the same, and
@@ -975,9 +981,14 @@ the text and the figures are byte for byte those of before, `set_format` records
 `cause: format_changed` for the new fingerprint: no round is paid again for a page limit. A reason the user gave
 earlier stays. A new venue, or a change made by hand in the file, makes the round outdated as before.
 
-**A template that is gone or broken** (`papers.template_not_found`, `template_invalid`, `template_language`). The paper
-still opens; its gates are `template_*` and those that need no template, and nothing else is shown as
-passed. The writing and the review job are refused before they exist (`check_writable`, `check_reviewable`): they would
+**A template that is gone or broken** (`papers.template_not_found`, `template_invalid`, `template_language`).
+`Template.check` decides it for the gates, the jobs and the view: `template.toml` and the main file can be used, every
+one of `files` is there, and the source check of a template (§6) finds nothing (`Template.findings`, which a build
+reports too). The details of `template_invalid` (`reason`, and `file`, `line` … it names) are also the `problem` of its gate; each
+client has the words for it in its language (`errors.papers.template_invalid.reason.<reason>`).
+The paper still opens; its gates are `template_*` and those that need no template, and nothing else is shown as
+passed. `format` is then there before the first build too, with the gate's name as the verdict, `state: failed` and
+`problem` or `detail`, next to the pages of the last build. A folder that cannot be read is broken only for the papers that use it. The writing and the review job are refused before they exist (`check_writable`, `check_reviewable`): they would
 pay for text and then fail to build it. An error of TeX in `main.tex` or in a file of the template is not
 given to the compile fixer, which can only change sections.
 
@@ -1084,10 +1095,9 @@ profiles (same source and review status as `ai_policy`).
 | `review_missing` | no pre-submission self-check round was finished and the user did not waive it (part 3) |
 | `review_blockers` | the latest finished self-check round has blockers the user did not accept (`items`, `round`) |
 | `review_outdated` | the sources changed since the latest finished self-check round reviewed them, and the user did not accept that round for the current sources (`round`) |
-
 | `pages_over_limit` | the verdict of §6b is `over` (`count`, `limit`, `counts`, `own`, `items`: the venue's name) |
 | `format_unchecked` | the pages could be compared with a limit, but the last build does not say them for the rules of now (not listed next to `build_outdated`, which asks for the same) |
-| `template_missing` / `template_invalid` / `template_language` | the paper's template is not on this computer / cannot be used / is not for the paper's language (`items`: the template id; `detail`). Citations, `\todo`, sources, disclosure and whether build and self-check are current are not checked then |
+| `template_missing` / `template_invalid` / `template_language` | the paper's template is not on this computer / cannot be used / is not for the paper's language (`items`: the template id; `problem`; `detail`: the language). Citations, `\todo`, sources, disclosure and whether build and self-check are current are not checked then |
 
 What was not compared with a limit does not block: the checklist, the message after marking and the CLI say so
 with the sentence of the verdict. `build_outdated` also covers changed files of the template (`template_sha256`).
@@ -1102,9 +1112,9 @@ moves it back to `revising`, `show` lists the gates it fails now).
 | GET `/workspaces/{ws}/papers?all=` | `orange paper list [--all]` | papers (archived only with `all`) |
 | POST `/workspaces/{ws}/papers` | `orange paper new "<title>" [--type] [--paper-lang] [--venue] [--template] [-p P7] [-e E1] [-r R3] [-a "<name>"] [-k kw] [--prefix W]` | create → 201 detail |
 | GET `/workspaces/{ws}/papers:templates?venue=&language=` | — | templates of all layers; with `venue` each has `official` (for papers in `language`), the automatic choice first |
-| PATCH `/workspaces/{ws}/papers:templates/{id}` `{venues}` | — | of which venues a template of the user's own folder is the official one (404 for a project's or built-in one) |
-| PUT `…/papers/{pid}/format` `{venue?, template?, page_limit?, page_limit_counts?, toml_sha256?}` | `orange paper format W1 [--venue V] [--template ID] [--page-limit N\|none] [--counts main_text\|with_references\|all]` | §6b → detail; the CLI shows the format and the limit without options, and takes a venue's official template along when `--template` is not given |
-| GET `/workspaces/{ws}/papers/{pid}` | `orange paper show W1` | paper, `toml` (or `toml_error`), `files`, `actions`; `toml_file_sha256`, `page_limit {pages, counts, own}`; `format` (what the last build looks like, §6a and §6b; `null` before the first build); `failing_gates` for a submittable paper (and failing venue-policy gates for active non-submittable papers; omitted for `cancelled` and `archived`); `ai_use_error` (`papers.file_link`, `ai_use_entries: 0`) when `ai-use.jsonl` is a link |
+| PATCH `/workspaces/{ws}/papers:templates/{id}` `{venues}` | — | of which venues a template of the user's own folder is the official one (404 for a project's or built-in one, and for an added venue without a profile) |
+| PUT `…/papers/{pid}/format` `{venue?, template?, page_limit?, page_limit_counts?, toml_sha256?}` | `orange paper format W1 [--venue V] [--template ID] [--page-limit N\|none] [--counts main_text\|with_references\|all]` | §6b → detail; the CLI shows the format and the limit without options, says when nothing changed, and takes a venue's official template along when `--template` is not given |
+| GET `/workspaces/{ws}/papers/{pid}` | `orange paper show W1` | paper, `toml` (or `toml_error`), `files`, `actions`; `toml_file_sha256`, `page_limit {pages, counts, own}`; `format` (what the last build looks like, §6a and §6b; `null` before the first build, unless the template cannot be used); `failing_gates` for a submittable paper (and failing venue-policy gates for active non-submittable papers; omitted for `cancelled` and `archived`); `ai_use_error` (`papers.file_link`, `ai_use_entries: 0`) when `ai-use.jsonl` is a link |
 | POST `…/papers/{pid}/values` | `orange paper values W1` | regenerate; `{values, runs, excluded, unused_formats, file}` |
 | POST `…/papers/{pid}/lint-numbers` | `orange paper lint-numbers W1`, `orange lint-numbers W1` | `{ok, files, findings, raw, keys_used}`; CLI exit 1 on findings |
 | POST `…/papers/{pid}/cite-check` `{recheck_retractions?: true}` | `orange paper cite-check W1 [--no-retraction-check]` | `{ok, submittable, cited, bib_keys, findings, errors, warnings, todos, bib, retractions, retractions_error?}` (the retraction re-check made first; `null` when nothing needed it; a re-check that could not run never fails the call); CLI exit 1 on errors |
@@ -2649,7 +2659,8 @@ own (the server refuses what is not allowed, and the page shows the refusal with
   **Format** (`PaperFormat.tsx`, the `format` of the paper): the sentence of the
   verdict, where the text ends, what was counted, the issues with file and line, a reference with a link to the
   library (five, the rest on request), what was not checked (§6a of part 1), and the button that fits the verdict
-  ("Choose a venue…", "Set a limit for this paper…", "This is the official template of …") next to "Change…". They open
+  ("Choose a venue…", "Set a limit for this paper…", "This is the official template of …") next to "Change…", which is
+  always there. They open
   `PaperFormatDialog.tsx` (venue, template, page limit and what it counts; part 1 §6b): a chosen venue
   proposes its official template; only what was changed is sent, with `toml_file_sha256`; the tick box "This is the
   official template of …" is a `PATCH` of the template, after the paper was saved. Disabled while a job of the

@@ -12,7 +12,20 @@ from typing import Any
 
 from orange_core.i18n import t
 
-__all__ = ["render_write_report"]
+__all__ = ["gate_text", "render_write_report"]
+
+
+def gate_text(gate: dict[str, Any], lang: str) -> str:
+    """A failing gate of the submittable state in words, for the report of a job."""
+    detail, problem = str(gate.get("detail") or ""), gate.get("problem")
+    if isinstance(problem, dict):
+        args = {k: v for k, v in problem.items() if k != "reason"}
+        detail = t(f"errors.papers.template_invalid.reason.{problem.get('reason')}", lang, **args)
+    elif gate.get("gate") == "template_language":
+        detail = t(f"papers.language.{detail}", lang)
+    return t(f"papers.gate.{gate.get('gate')}", lang, count=int(gate.get("count") or 0), items=", ".join(gate.get("items") or []),
+             detail=detail, limit=int(gate.get("limit") or 0), counts=str(gate.get("counts") or "main_text"),
+             own=bool(gate.get("own")))  # fmt: skip
 
 
 def _section_line(item: dict[str, Any], headings: dict[str, str], lang: str) -> str:
@@ -151,10 +164,7 @@ def render_write_report(settings: dict[str, Any], job_id: str, payload: dict[str
         gates = [g for g in checks.get("gates") or [] if isinstance(g, dict)]
         if gates:
             out.append(t("papers.writing.report.gates_failing", lang))
-            out += [
-                f"- {t('papers.gate.' + str(g.get('gate')), lang, count=int(g.get('count') or 0), items=', '.join(g.get('items') or []))}"
-                for g in gates
-            ]
+            out += [f"- {gate_text(g, lang)}" for g in gates]
         else:
             out.append(t("papers.writing.report.gates_pass", lang))
         out.append(t("papers.writing.report.status", lang, status=t("papers.status." + str(checks.get("status")), lang),

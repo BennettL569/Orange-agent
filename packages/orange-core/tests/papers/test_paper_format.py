@@ -1,10 +1,11 @@
-"""Venue, template and page limit of a paper (docs/dev/WRITING.md §6a): ``set_format``, the gates and the
-self-check that stays, official templates, a template that is gone or changed. Builds are recorded without TeX;
-two tests at the end build."""
+"""Venue, template and page limit of a paper (docs/dev/WRITING.md §6b): ``set_format``, the gates and the
+self-check that stays, official templates, a template that is gone, damaged or changed. Builds are recorded
+without TeX; the tests marked ``needs_tex`` build."""
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import tomllib
 from collections.abc import Callable
@@ -18,6 +19,7 @@ from orange_core.papers import PaperService
 from orange_core.papers import events as pevents
 from orange_core.papers.build import uncounted_sections
 from orange_core.papers.errors import (
+    PaperConfigInvalid,
     TemplateInvalid,
     TemplateLanguageMismatch,
     TemplateNotFound,
@@ -39,6 +41,18 @@ from orange_core.workspace import Workspace
 needs_tex = pytest.mark.needs_tex
 
 ICLR = "venue/iclr"  # 9 pages of main text; ethics and reproducibility do not count
+
+
+def _venue(name: str, **length: Any) -> str:
+    """A venue profile of the user's own with this page limit."""
+    import yaml
+
+    data = yaml.safe_load((content_root() / "kb-venues/venues/jcp.yaml").read_text("utf-8"))
+    data |= {"id": f"venue/{name}", "name": {"en": name.upper()}, "length": length, "schema_version": 3}
+    folder = home_paths(create=True).root / "venues"
+    folder.mkdir(exist_ok=True)
+    (folder / f"venue-{name}.yaml").write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+    return f"venue/{name}"
 
 
 def _user_template(name: str, *, venues: list[str] | None = None, language: str = "en") -> Path:
@@ -98,9 +112,10 @@ class Draft:
     def status(self, to: str) -> None:
         self.commit("paper.status_changed", {"from": self.svc.get(self.id).status, "to": to, "action": "test"})
 
-    def reviewed(self) -> None:
+    def reviewed(self, *open_blockers: str) -> None:
         prepared = self.svc._prepare(self.svc.get(self.id), self.svc.read_toml(self.id))
-        self.commit("paper.reviewed", {"round": 1, "blockers": 0, "open_blockers": [], "sources_sha256": prepared.sources_sha256})
+        data = {"round": 1, "blockers": len(open_blockers), "open_blockers": list(open_blockers)}
+        self.commit("paper.reviewed", data | {"sources_sha256": prepared.sources_sha256})
 
     def gates(self) -> list[str]:
         return [g["gate"] for g in self.svc.gates(self.id)]
@@ -206,6 +221,26 @@ def test_settings_by_hand_and_the_limit_that_applies(draft: Callable[..., Draft]
     assert d.svc.get(d.id).format == {"page_limit": 13, "page_limit_counts": "all"}
 
 
+def test_a_new_limit_for_a_new_venue_counts_as_that_venue_does(draft: Callable[..., Draft]) -> None:
+    whole, silent = _venue("whole", pages=6, counts="all"), _venue("silent", pages=6)
+    d = draft(venue=ICLR)
+    d.svc.set_format(d.id, {"page_limit": 8})
+    d.svc.set_format(d.id, {"venue": whole, "page_limit": 6})
+    assert d.svc.get(d.id).format == {"page_limit": 6, "page_limit_counts": "all"}
+    d.svc.set_format(d.id, {"venue": ICLR})  # the limit is the paper's own: it stays as it is
+    assert d.svc.get(d.id).format == {"page_limit": 6, "page_limit_counts": "all"}
+    d.svc.set_format(d.id, {"venue": silent, "page_limit": 7})  # its profile does not say
+    assert d.svc.get(d.id).format == {"page_limit": 7, "page_limit_counts": "main_text"}
+
+
+def test_what_a_limit_counts_is_not_accepted_without_the_limit(draft: Callable[..., Draft]) -> None:
+    d = draft(venue=ICLR)
+    d.toml.write_text(d.toml.read_text("utf-8") + '\n[format]\npage_limit_counts = "all"\n', encoding="utf-8")
+    with pytest.raises(PaperConfigInvalid, match="write page_limit too"):
+        d.svc.read_toml(d.id)
+    assert "write page_limit too" in d.svc.detail(d.id)["toml_error"]["details"]["errors"][0]["msg"]
+
+
 # --- the verdict and the gates ---------------------------------------------------------------------
 
 
@@ -223,7 +258,9 @@ def test_over_the_limit_of_a_linked_template_is_not_ready_to_submit(draft: Calla
     view = d.view()
     assert (view["verdict"], view["state"], view["counted"], view["limit"]) == ("over", "failed", 10, 9)
     assert view["text_within"] is False
-    # a figure that stands later than the text
+    d.built(11, format=LayoutFacts(pages=LayoutPages(total=14, main=11, with_references=12, text_end=10)).model_dump())
+    assert d.view()["text_within"] is False  # a figure stands later still, but the text is too long too
+    # only a figure that stands later than the text
     d.built(10, format=LayoutFacts(pages=LayoutPages(total=14, main=10, with_references=12, text_end=9)).model_dump())
     assert d.view()["text_within"] is True
     # an own limit for this paper, then within; the change of the limit alone asks for another build
@@ -233,6 +270,30 @@ def test_over_the_limit_of_a_linked_template_is_not_ready_to_submit(draft: Calla
     view = d.view()
     assert (view["state"], view["limit"], view["own_limit"], view["profile_limit"]) == ("passed", 10, True, 9)
     assert d.svc.mark(d.id, "submittable").status == "submittable"
+
+
+@pytest.mark.parametrize(
+    ("counts", "limit", "verdict", "counted", "shown"),
+    [
+        ("main_text", 7, "within", 7, "main_text"),
+        ("with_references", 11, "over", 12, "with_references"),
+        ("all", 13, "over", 14, "all"),
+        (None, 14, "within", 14, "all"),  # so by every rule: the number in the sentence is the strictest one
+        (None, 6, "over", 7, "main_text"),
+        (None, 10, "counts_unknown", 7, None),
+    ],
+)
+def test_the_number_that_is_compared_is_the_one_that_is_shown(
+    draft: Callable[..., Draft], counts: str | None, limit: int, verdict: str, counted: int, shown: str | None
+) -> None:
+    venue = _venue("conf", pages=limit, **({"counts": counts} if counts else {}))
+    _user_template("conf", venues=[venue])
+    d = draft(venue=venue)
+    d.built(7)  # 12 with the references, 14 in all
+    view = d.view()
+    assert (view["verdict"], view["counted"], view["counts"]) == (verdict, counted, shown)
+    if verdict == "over":
+        assert (d.gate("pages_over_limit")["count"], d.gate("pages_over_limit")["limit"]) == (counted, limit)
 
 
 @pytest.mark.parametrize(("venue", "own"), [(None, None), ("venue/jcp", None), (ICLR, None), (None, 5), (ICLR, 5)])
@@ -246,6 +307,12 @@ def test_a_general_template_never_blocks(draft: Callable[..., Draft], venue: str
     assert (d.view()["verdict"], d.view()["state"]) == (expected, "not_compared")
     assert d.gates() == []
     d.svc.mark(d.id, "submittable")
+
+
+def test_the_general_chinese_template_is_one_too(draft: Callable[..., Draft]) -> None:
+    d = draft(venue=ICLR, paper_language="zh-CN")
+    d.built(30)
+    assert (d.svc.get(d.id).template, d.view()["verdict"]) == ("article-zh-cn", "general_template")
 
 
 def test_an_own_template_that_is_not_marked_is_not_compared_until_it_is(draft: Callable[..., Draft]) -> None:
@@ -318,6 +385,30 @@ def test_a_change_of_template_or_limit_keeps_the_self_check_a_change_of_venue_do
     assert "review_outdated" in d.gates()
 
 
+def test_open_blockers_stay_open_after_a_change_of_the_format(draft: Callable[..., Draft]) -> None:
+    _user_template("conf")
+    d = draft()
+    d.built()
+    d.reviewed("K1", "K2")
+    d.svc.accept_review(d.id, items=["K1"], reason="K1 is wrong")
+    for changes in ({"page_limit": 8}, {"template": "conf"}):
+        d.svc.set_format(d.id, changes)
+        assert d.gate("review_blockers")["items"] == ["K2"] and "review_outdated" not in d.gates()
+    last = d.svc.get(d.id).last_review
+    assert last is not None and (last["accepted"], last["accepted_reason"]) == (["K1"], "K1 is wrong")
+
+
+def test_a_limit_that_is_removed_again_leaves_the_reviewed_file(draft: Callable[..., Draft]) -> None:
+    d = draft(venue=ICLR)
+    d.built()
+    d.reviewed()
+    before = d.toml.read_bytes()
+    for _ in range(2):
+        d.svc.set_format(d.id, {"page_limit": 8})
+        d.svc.set_format(d.id, {"page_limit": None})
+    assert d.toml.read_bytes() == before and d.gates() == []
+
+
 def test_a_hand_edit_is_not_hidden_behind_a_change_of_the_format(draft: Callable[..., Draft]) -> None:
     d = draft()
     d.built()
@@ -343,7 +434,9 @@ def test_a_paper_whose_template_is_gone_still_opens_and_says_so(draft: Callable[
     detail = d.svc.detail(d.id)
     assert [g["gate"] for g in detail["failing_gates"]] == ["template_missing"]
     assert detail["failing_gates"][0]["items"] == ["conf"]
-    assert detail["format"]["template_layer"] is None
+    view = detail["format"]
+    assert (view["template_layer"], view["verdict"], view["state"]) == (None, "template_missing", "failed")
+    assert view["pages"]["main"] == 8  # the last build is what it was
     assert d.svc.ai_use_view(d.id)["disclosure_error"]["code"] == "papers.template_not_found"
     # no job starts, and no PDF made with another template is reviewed
     d.status("revising")
@@ -364,11 +457,89 @@ def test_a_damaged_template_and_one_for_another_language_have_their_own_gates(dr
     d.svc.accept_review(d.id, reason="read by a colleague")
     spec = (folder / "template.toml").read_text("utf-8")
     (folder / "template.toml").write_text(spec + "\nwhat = 1\n", encoding="utf-8")
-    assert d.gates() == ["template_invalid"] and d.gate("template_invalid")["detail"]
+    assert d.gates() == ["template_invalid"]
+    assert d.gate("template_invalid")["problem"] == {"reason": "field", "field": "bibliography.what"}
     with pytest.raises(TemplateInvalid):
         d.svc.check_writable(d.id)
     (folder / "template.toml").write_text(spec.replace('languages = ["en"]', 'languages = ["zh-CN"]'), encoding="utf-8")
     assert d.gate("template_language") == {"gate": "template_language", "items": ["conf"], "detail": "en"}
+    assert (d.view()["verdict"], d.view()["detail"]) == ("template_language", "en")
+
+
+def _gone(style: Path) -> None:
+    style.unlink()
+
+
+def _link(style: Path) -> None:
+    outside = style.parents[2] / "outside.sty"
+    outside.write_text("% from another place\n", encoding="utf-8")
+    style.unlink()
+    style.symlink_to(outside)
+
+
+@pytest.mark.parametrize(
+    ("damage", "en", "zh"),
+    [
+        (_gone, "own.sty is listed in its template.toml, but is not there", "列出的 own.sty 不存在"),
+        (_link, "a link to another place", "指向别处的链接"),
+        (lambda f: f.write_bytes(b"% J\xf6rg\n"), "own.sty, line 1: the file is not UTF-8 text", "own.sty 第 1 行：文件不是 UTF-8 文本"),
+        (lambda f: f.write_text("%\n\\special{x}\n"), "own.sty, line 2: \\special is not allowed", "模板里不允许使用 \\special"),
+        (lambda f: (f.parent / "main.tex").unlink(), "main.tex is missing or cannot be read", "main.tex 不存在或无法读取"),
+        (lambda f: (f.parent / "main.tex").write_text("x"), "its main file lacks @@ORANGE_HEADER@@", "主文件里缺少 @@ORANGE_HEADER@@"),
+        (lambda f: (f.parent / "template.toml").write_text("id = "), "its template.toml cannot be read", "template.toml 无法读取"),
+    ],
+)
+def test_a_template_that_no_build_can_use_is_refused_before_a_model_is_paid(
+    draft: Callable[..., Draft], damage: Callable[[Path], Any], en: str, zh: str
+) -> None:
+    from orange_core.i18n import t
+
+    style = _style_file(_user_template("conf"))
+    d = draft(template="conf")
+    d.svc.check_writable(d.id)
+    d.status("drafting")
+    damage(style)
+    for check in (d.svc.check_writable, d.svc.check_reviewable):
+        with pytest.raises(TemplateInvalid) as caught:
+            check(d.id)
+    # its page says the same, before the first build too; what needs the template is not called checked
+    problem = d.gate("template_invalid")["problem"]
+    assert problem | {"template": "conf"} == dict(caught.value.details) and "sources" not in d.gates()
+    for locale, words in (("en", en), ("zh-CN", zh)):
+        assert words in t(f"errors.papers.template_invalid.reason.{problem['reason']}", locale, **problem)
+    view = d.view()
+    assert (view["verdict"], view["state"], view["problem"]) == ("template_invalid", "failed", problem)
+    assert "pages" not in view
+    # the build of a user who tries anyway names the file
+    if "own.sty" in en:
+        (error,) = [e for e in d.svc.build(d.id).errors if e.stage == "sanitize"]
+        assert (error.file, error.code.startswith("template_")) == ("template:conf/own.sty", True)
+
+
+def test_a_listed_file_that_is_no_tex_must_be_there_too(draft: Callable[..., Draft]) -> None:
+    folder = _user_template("conf")
+    spec = (folder / "template.toml").read_text("utf-8")
+    (folder / "template.toml").write_text(spec.replace("files = [", 'files = ["conf.bst", ', 1), encoding="utf-8")
+    with pytest.raises(TemplateInvalid) as caught:
+        get_template(None, "conf").check()
+    assert (caught.value.details["reason"], caught.value.details["file"]) == ("file_missing", "conf.bst")
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs file permissions")
+def test_an_unreadable_folder_concerns_only_the_papers_that_use_it(draft: Callable[..., Draft]) -> None:
+    other, mine = _user_template("other"), _user_template("mine")
+    d, own = draft(), draft(template="mine")
+    d.built()
+    for folder in (other, mine, other.parent):
+        folder.chmod(0)
+        try:
+            assert "article-en" in {t.id for t in list_templates(d.ws)}
+            assert d.view()["verdict"] == "no_venue" and draft()
+            expected = {other: None, mine: "template_invalid", other.parent: "template_missing"}[folder]
+            assert (own.view() or {}).get("verdict") == expected
+            assert expected is None or expected in own.gates()
+        finally:
+            folder.chmod(0o755)
 
 
 def test_a_changed_class_file_asks_for_another_build(draft: Callable[..., Draft]) -> None:
@@ -407,9 +578,20 @@ def test_official_templates_of_a_venue(workspace: Workspace) -> None:
     ]
     set_venues(workspace, "conf-2027", [])
     assert "venues" not in path.read_text("utf-8")
-    for name in ("article-en", "gone"):
+    # what the file may not say is refused before it is written
+    before = path.read_text("utf-8")
+    with pytest.raises(TemplateInvalid):
+        set_venues(workspace, "conf-2027", [ICLR, "ICLR 2027"])
+    assert path.read_text("utf-8") == before
+    # a template of the project is shared with others: nothing is written there
+    shared = workspace.root / ".orange/templates/shared"
+    shutil.copytree(path.parent, shared)
+    spec = (shared / "template.toml").read_text("utf-8").replace('id = "conf-2027"', 'id = "shared"')
+    (shared / "template.toml").write_text(spec, encoding="utf-8")
+    for name in ("article-en", "gone", "shared"):
         with pytest.raises(TemplateNotFound):
             set_venues(workspace, name, [ICLR])
+    assert (shared / "template.toml").read_text("utf-8") == spec
     assert {t.id for t in list_templates(workspace)} >= {"article-en", "conf-2026"}
 
 
@@ -433,6 +615,29 @@ def test_old_events_and_the_shape_of_the_new_ones(draft: Callable[..., Draft]) -
     d.svc.read_toml(d.id)
     assert d.svc.get(d.id).format is None
     assert d.events("paper.updated")[-1]["changed"] == ["format.page_limit", "format.page_limit_counts"]
+
+
+def test_settings_of_a_newer_orange_do_not_keep_the_paper_from_opening(draft: Callable[..., Draft]) -> None:
+    d = draft(venue=ICLR)
+    d.built()
+    d.svc.set_format(d.id, {"page_limit": 8})
+    newer = d.events("paper.updated")[-1] | {"format": {"page_limit": 8, "what": "is this"}}
+    d.commit("paper.updated", newer)
+    d.toml.write_text(d.toml.read_text("utf-8") + 'what = "is this"\n', encoding="utf-8")
+    detail = d.svc.detail(d.id)
+    assert detail["toml_error"]["code"] == "papers.config_invalid" and detail["format"]["verdict"] == "general_template"
+
+
+def test_what_was_hashed_and_checked_is_what_is_built(draft: Callable[..., Draft]) -> None:
+    from orange_core.papers.build import materialize
+
+    style = _style_file(_user_template("conf"))
+    d = draft(template="conf")
+    prepared = d.svc._prepare(d.svc.get(d.id), d.svc.read_toml(d.id))
+    sha = prepared.template.sha256
+    style.write_text("% replaced while the build prepares\n", encoding="utf-8")
+    assert (materialize(prepared) / "own.sty").read_text("utf-8") == "% one\n"
+    assert prepared.template.sha256 == sha
 
 
 # --- with TeX -----------------------------------------------------------------------------------------------
@@ -464,12 +669,49 @@ def test_a_section_that_does_not_count_is_not_in_the_main_text(draft: Callable[.
     (d.folder / "sections/ethics.tex").write_text("\\clearpage\n\\section{Ethics}\nWords.\n", encoding="utf-8")
     pages = d.svc.build(d.id).format.pages  # type: ignore[union-attr]
     assert (pages.main, pages.with_references, pages.total) == (1, 2, 2)
+    # the break at the end of the main text instead, and a table at the top of the next page
+    with (d.folder / "sections/introduction.tex").open("a", encoding="utf-8") as intro:
+        intro.write("\n\\clearpage\n")
+    table = "\\begin{table}[t]\\centering x\\caption{T}\\end{table}"
+    (d.folder / "sections/ethics.tex").write_text(f"\\section{{Ethics}}\nWords.\n{table}\n", encoding="utf-8")
+    pages = d.svc.build(d.id).format.pages  # type: ignore[union-attr]
+    assert (pages.main, pages.text_end, pages.with_references, pages.total) == (1, 1, 2, 2)
     d.svc.set_format(d.id, {"venue": "venue/neurips", "template": "conf"})
     pages = d.svc.build(d.id).format.pages  # type: ignore[union-attr]
     assert (pages.main, pages.uncounted) == (2, ())
 
 
-# --- the writing job ------------------------------------------------------------------------------------
+# --- the jobs --------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("gate", "en", "zh"),
+    [
+        (
+            {"gate": "pages_over_limit", "count": 11, "limit": 9, "counts": "main_text", "own": False, "items": ["ICLR"]},
+            "the main text ends on page 11, ICLR allows 9",
+            "ICLR 最多 9 页",
+        ),
+        (
+            {"gate": "template_invalid", "items": ["conf"], "problem": {"reason": "file_missing", "file": "own.sty"}},
+            "the template conf cannot be used: own.sty is listed in its template.toml",
+            "template.toml 里列出的 own.sty 不存在",
+        ),
+        ({"gate": "template_language", "items": ["conf"], "detail": "zh-CN"}, "papers in Simplified Chinese", "不支持简体中文论文"),
+        ({"gate": "authors"}, "no author", "作者"),
+    ],
+)
+def test_the_reports_of_the_jobs_say_what_fails_in_the_format(gate: dict[str, Any], en: str, zh: str) -> None:
+    from orange_core.papers.review_report import render_review_report
+    from orange_core.papers.writing_report import render_write_report
+
+    for locale, words in (("en", en), ("zh-CN", zh)):
+        settings = {"paper_id": "W1", "locale": locale, "sections": [], "dir": "papers/W1"}
+        for render in (render_write_report, render_review_report):
+            (line,) = [x for x in render(settings, "job", {"checks": {"gates": [gate]}}).splitlines() if words in x]
+            assert line.startswith("- ") and "{" not in line
+
+
 
 
 @pytest.mark.parametrize(("broken", "asked"), [("own.cls", 0), ("papers/W0001/main.tex", 0), (None, 1)])

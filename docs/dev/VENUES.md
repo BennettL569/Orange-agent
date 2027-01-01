@@ -17,7 +17,8 @@ and 3 for ICLR and NeurIPS); an own file is written as version 1 as long as it u
 **The page limit** (`length`): `pages`, what they count (`counts`: `main_text` with its figures and tables,
 `with_references`, `all`; absent when no source says it, never guessed) and `uncounted_sections`, names of
 sections at the end of the main text that do not count (`ethics`, `reproducibility`; each also matches with
-`-statement` and with `_` for `-`). How they are compared with a paper: `docs/dev/WRITING.md` §6b.
+`-statement` and with `_` for `-`), only when `counts` is `main_text` or not stated: the other two count what stands behind
+the main text. How they are compared with a paper: `docs/dev/WRITING.md` §6b.
 `author_names` (`hidden` / `shown` at submission) is read and kept but has no effect and no form field yet.
 
 Layers (`orange_core.venues.loader.VenueRegistry`): built-in < user (`~/.orange/venues/`) < project

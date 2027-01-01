@@ -22,6 +22,7 @@ records their fingerprint, a build of changed sources moves the paper back to ``
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import json
@@ -89,6 +90,7 @@ from orange_core.papers.model import (
     DEFAULT_SECTIONS,
     PAPER_PREFIX,
     BuildRecord,
+    FormatSettings,
     LayoutFacts,
     Paper,
     PaperAuthor,
@@ -113,6 +115,7 @@ from orange_core.papers.templates import (
     default_template_id,
     get_template,
     list_templates,
+    set_venues,
     venue_templates,
 )
 from orange_core.papers.tomledit import set_value
@@ -204,12 +207,14 @@ _TEMPLATE_ERRORS = (TemplateNotFound, TemplateInvalid, TemplateLanguageMismatch)
 
 
 def _template_gate(exc: OrangeError) -> dict[str, Any]:
-    """The gate of a paper whose template cannot be used."""
+    """The gate of a paper whose template cannot be used (``problem``: the details of :class:`TemplateInvalid`)."""
     gate: dict[str, Any] = {"gate": exc.code.removeprefix("papers."), "items": [str(exc.details.get("template") or "")]}
     if isinstance(exc, TemplateNotFound):
         gate["gate"] = "template_missing"
+    elif isinstance(exc, TemplateLanguageMismatch):
+        gate["detail"] = str(exc.details["language"])
     else:
-        gate["detail"] = str(exc.details["language"] if isinstance(exc, TemplateLanguageMismatch) else exc.message)[:300]
+        gate["problem"] = {k: v for k, v in exc.details.items() if k != "template"}
     return gate
 
 
@@ -433,8 +438,10 @@ class PaperService:
                 changes.setdefault("page_limit", before.format.page_limit)
                 if changes["page_limit"] is None and changes.get("page_limit_counts"):
                     raise ValidationFailed("page_limit_counts needs a page_limit of the paper's own")
-                wanted = before.model_copy(update={"venue": changes.get("venue", before.venue)})
-                counts = changes.get("page_limit_counts") or before.format.page_limit_counts or self.page_limit(wanted).counts
+                wanted = before
+                if (venue := changes.get("venue", before.venue)) != before.venue:  # it counts in its own way
+                    wanted = before.model_copy(update={"venue": venue, "format": FormatSettings()})
+                counts = changes.get("page_limit_counts") or wanted.format.page_limit_counts or self.page_limit(wanted).counts
                 changes["page_limit_counts"] = (counts or "main_text") if changes["page_limit"] is not None else None
             raw = paper_files.read_bytes(folder, path, paper=paper.id)
             text = raw.decode("utf-8")
@@ -822,6 +829,20 @@ class PaperService:
     def _template(self, toml: PaperToml) -> Template:
         return get_template(self.ws, self._template_id(toml), language=toml.paper_language)
 
+    def _template_problem(self, toml: PaperToml) -> dict[str, Any] | None:
+        """The gate ``template_*`` when no build can use the paper's template."""
+        try:
+            self._template(toml).check()
+        except _TEMPLATE_ERRORS as exc:
+            return _template_gate(exc)
+        return None
+
+    def set_template_venues(self, template_id: str, venues: Sequence[str]) -> Template:
+        """Say of which venues a template of the user's own folder is the official one. A venue that is added must
+        have a profile; one that lost it may stay."""
+        before = get_template(self.ws, template_id).spec.venues
+        return set_venues(self.ws, template_id, [v if v in before else self._check_venue(v) or v for v in venues])
+
     def venue_templates(self, venue: str | None, language: str) -> list[Template]:
         """The official templates of ``venue`` for papers in ``language``, the automatic choice first."""
         profile = self._profile(venue)
@@ -904,7 +925,7 @@ class PaperService:
                 return [{"gate": "ai_text_prohibited", "items": affected}]
         return []
 
-    def _prepare(self, paper: Paper, toml: PaperToml, *, engine: Any = None) -> Prepared:
+    def _prepare(self, paper: Paper, toml: PaperToml, *, engine: Any = None, template: Template | None = None) -> Prepared:
         policy, _ = self.venue_policy(toml)
         folder = self.paper_dir(paper)
         return prepare(
@@ -912,7 +933,7 @@ class PaperService:
             paper_dir=folder,
             rel_dir=paper.dir,
             toml=toml,
-            template=self._template(toml),
+            template=template or self._template(toml),
             values=self._collect(toml),
             library=Library.for_workspace(self.ws).list(),
             ai_entries=aiuse.read_entries(folder / aiuse.AI_USE_FILE, folder=folder, paper=paper.id),
@@ -1223,10 +1244,9 @@ class PaperService:
             failing.append({"gate": "lint_numbers", "count": len(lint.findings)})
         prepared: Prepared | None = None
         try:
-            self._template(toml).main_text()
-            prepared = self._prepare(paper, toml)
-        except _TEMPLATE_ERRORS as exc:
-            failing.append(_template_gate(exc))  # nothing below can be checked without it but the review and the build
+            prepared = self._prepare(paper, toml, template=self._template(toml).check())
+        except _TEMPLATE_ERRORS as exc:  # nothing below can be checked without it but the review and the build
+            failing.append(_template_gate(exc))
         if prepared is not None:
             if prepared.cite.errors:
                 failing.append({"gate": "citations", "count": prepared.cite.errors})
@@ -1680,7 +1700,7 @@ class PaperService:
         from orange_core.papers.review import REVIEWS_DIR
 
         self._check_job_files(paper, REVIEWS_DIR)  # its rounds, its report, the AI use of its revisions
-        self._template(toml).main_text()
+        self._template(toml).check()
         return toml
 
     def check_cite_support(self, paper_id: str) -> PaperToml:
@@ -2156,7 +2176,7 @@ class PaperService:
     def format_view(self, paper_id: str) -> dict[str, Any] | None:
         """What the last build looks like, for the user: the recorded facts, what its pages mean for the
         page limit (never stored: a corrected profile counts at once) and the words by which the user knows
-        each thing. ``None`` before the first build."""
+        each thing; above all, that the template cannot be used. ``None`` before the first build."""
         paper = self.get(paper_id)
         try:
             return self._format_view(paper, self.read_toml(paper.id, sync=False))
@@ -2165,16 +2185,19 @@ class PaperService:
 
     def _format_view(self, paper: Paper, toml: PaperToml | None) -> dict[str, Any] | None:
         build = paper.last_build
-        if build is None:
-            return None
         if toml is None:  # paper.toml cannot be read: as it was recorded last
             toml = PaperToml(
                 id=paper.id, title=paper.title or paper.id, paper_language=paper.paper_language, venue=paper.venue,
-                template=paper.template, sections=list(paper.sections or ()), format=paper.format or {},
+                template=paper.template, sections=list(paper.sections or ()),
             )  # fmt: skip
+            with contextlib.suppress(ValidationError):  # a key that only a newer Orange knows
+                toml.format = FormatSettings.model_validate(paper.format or {})
+        problem = self._template_problem(toml)
+        if build is None and problem is None:
+            return None
         locale = self.ws.config.locale.ui_locale
-        facts, limit, profile = build.format, self.page_limit(toml), self._profile(toml.venue)
-        verdict = self._verdict(toml, build, limit)
+        facts, limit, profile = build.format if build else None, self.page_limit(toml), self._profile(toml.venue)
+        verdict = self._verdict(toml, build, limit) if build else "outdated"
         template_id = self._template_id(toml)
         template = next((t for t in list_templates(self.ws) if t.id == template_id), None)
         source = profile.template if profile is not None else None  # a template id, or where its files are
@@ -2203,7 +2226,7 @@ class PaperService:
             view["counted"] = replace(limit, counts=view["counts"]).counted(facts.pages)
             view["uncounted"] = [section_title(name, locale) for name in facts.pages.uncounted]
             # over only by a figure or table that stands later than the text
-            view["text_within"] = verdict == "over" and view["counts"] == "main_text" and (facts.pages.text_end or 0) <= (limit.pages or 0)
+            view["text_within"] = not problem and verdict == "over" and view["counts"] == "main_text" and (facts.pages.text_end or 0) <= (limit.pages or 0)
             if facts.pages.used is not None:  # to 5 %: more would promise too much
                 view["pages"]["used_percent"] = max(5, 5 * round(facts.pages.used * 20))
             words = self._format_words(paper, facts)
@@ -2211,6 +2234,9 @@ class PaperService:
                 issue.model_dump(mode="json", exclude_none=True) | ({"what": what} if what else {})
                 for issue, what in zip(facts.issues, words, strict=True)
             ]
+        if problem:  # the pages are those of the last build, and no other build is possible
+            why = {key: problem[key] for key in ("problem", "detail") if key in problem}
+            view |= {"verdict": problem["gate"], "state": "failed"} | why
         return view
 
     def _format_words(self, paper: Paper, facts: LayoutFacts) -> list[str | None]:
@@ -2303,7 +2329,7 @@ class PaperService:
         for path in (folder / OUTLINE_FILE, *(folder / "sections" / f"{n}.tex" for n in (sections or names))):
             paper_files.check_file(folder, path, paper=paper.id)
         self._check_job_files(paper)  # the report and the AI-use ledger it writes
-        self._template(toml).main_text()
+        self._template(toml).check()
         return toml
 
     def outline_view(self, paper_id: str) -> dict[str, Any]:

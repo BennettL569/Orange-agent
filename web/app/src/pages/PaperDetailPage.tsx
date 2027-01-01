@@ -580,7 +580,7 @@ function actorText(actor: EventActor, { t, roleLabel }: Translator): string {
 /** A status change's reason: Orange's own reasons are codes (`papers.status_reason.<code>`), a user's are text. */
 function reasonText(tr: Translator, h: PaperHistoryEntry): string | null {
   const reason = h.data.reason;
-  if (typeof reason !== 'string' || !reason) return null;
+  if (typeof reason !== 'string' || !reason || h.data.cause) return null; // with a cause the entry itself says why
   return (h.actor.kind !== 'user' && tr.tryT(`papers.status_reason.${reason}`)) || reason;
 }
 

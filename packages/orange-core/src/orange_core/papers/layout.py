@@ -79,8 +79,10 @@ _MAX_STEPS = 2_500_000
 #: The preamble lines that write the marks. ``\orangepart{x}`` ends the current part and begins ``x``; every float writes a mark
 #: with the part it began in (``\@endfloatbox`` closes the box of each kind of float, also of those a template defines). A mark
 #: holds the page and, in sp, its position and the page's measures, all taken when the page is put out. It stands before the
-#: last vertical space, so nothing on the page moves. ``on`` says that marks are written: one that is missing then was put out
-#: with no page, because nothing followed it. Without the page counter of LaTeX 2020-10 or ``\pdfsavepos`` (LuaTeX) there are none.
+#: last vertical space, so nothing on the page moves. ``break`` instead of ``end``: the page (or column) was still empty, so
+#: the part ended with a page break; a float at the top may push such a mark down. ``on`` says that marks are written: one that
+#: is missing then was put out with no page, because nothing followed it. Without the page counter of LaTeX 2020-10 or
+#: ``\pdfsavepos`` (LuaTeX) there are none.
 PAGE_MARKS = r"""% marks in main.aux for counting pages; they print nothing
 \ifdefined\ReadonlyShipoutCounter\ifdefined\pdfsavepos
 \makeatletter
@@ -95,8 +97,9 @@ PAGE_MARKS = r"""% marks in main.aux for counting pages; they print nothing
     -1in-\noexpand\voffset-\noexpand\topmargin-\noexpand\headheight-\noexpand\headsep\relax,%
   \noexpand\number\noexpand\dimexpr1in+\noexpand\hoffset+\noexpand\oddsidemargin\relax,%
   \noexpand\number\noexpand\columnwidth,\noexpand\number\noexpand\textwidth,\noexpand\number\noexpand\textheight}}}\x}
+\newcommand\orange@end{\orange@mark{\ifdim\pagegoal=\maxdimen break\else end\fi}}
 \newcommand\orangepart[1]{\par\skip@\lastskip
-  \ifdim\skip@=\z@\orange@mark{end}\else\vskip-\skip@\orange@mark{end}\nobreak\vskip\skip@\fi
+  \ifdim\skip@=\z@\orange@end\else\vskip-\skip@\orange@end\nobreak\vskip\skip@\fi
   \gdef\orange@part{#1}}
 \AddToHook{begindocument}{\immediate\write\@mainaux{\string\orangemark{on}{}{}{}}%
   \let\orange@endfloatbox\@endfloatbox\def\@endfloatbox{\par\orange@mark{float}\orange@endfloatbox}}
@@ -113,12 +116,12 @@ def part(name: str) -> str:
 
 # ---- pages
 
-_MARK_RE = re.compile(r"^\\orangemark\{(end|float)\}\{(\w+)\}\{(\d+)\}\{(-?\d+(?:,-?\d+){6})\}", re.MULTILINE)
+_MARK_RE = re.compile(r"^\\orangemark\{(end|break|float)\}\{(\w+)\}\{(\d+)\}\{(-?\d+(?:,-?\d+){6})\}", re.MULTILINE)
 
 
 def page_facts(aux: str, total: int | None) -> LayoutPages:
-    """The pages from the marks in ``main.aux`` (pure). A mark at the top of a page or column stands behind a
-    break: the text before it ended on the page before, but not how far down."""
+    """The pages from the marks in ``main.aux`` (pure). A mark behind a page break, or at the top of a page or
+    column: the text before it ended on the page before, but not how far down."""
     ends: dict[str, tuple[int, float | None]] = {}
     floats: dict[str, int] = {}
     columns = None
@@ -131,7 +134,7 @@ def page_facts(aux: str, total: int | None) -> LayoutPages:
         two = column < 0.75 * width
         second = two and x - left > column / 2
         used: float | None = None
-        if abs(y - top) >= 65536 and height > 0:
+        if kind == "end" and abs(y - top) >= 65536 and height > 0:
             used = min(1.0, max(0.0, (top - y) / height))
             used = used / 2 + (0.5 if second else 0.0) if two else used
         elif not second and page > 1:

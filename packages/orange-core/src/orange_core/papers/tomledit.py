@@ -63,7 +63,12 @@ def _edited(lines: list[str], where: tuple[str, ...], value: Value | None, *, la
     for path, first, after in _statements(lines):
         if path == where:
             if value is None:
-                gone = {*range(first, after), *([header] if last and header is not None else [])}
+                gone = set(range(first, after))
+                if last and header is not None:
+                    gone.add(header)
+                    alone = header == first - 1 and not "".join(lines[after : after + 1]).strip()
+                    if alone and header and not lines[header - 1].strip():
+                        gone.add(header - 1)  # the empty line that sets a new table apart
                 return [line for n, line in enumerate(lines) if n not in gone]
             return [*lines[:first], _replaced("".join(lines[first:after]), value, newline), *lines[after:]]
         if path[:-1] == where[:-1]:  # the table itself (its header ends in "") or a key of it: a new one goes behind

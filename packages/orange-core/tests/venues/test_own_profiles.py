@@ -167,6 +167,15 @@ def test_a_profile_says_the_lowest_version_that_has_what_it_uses(reg: VenueRegis
     assert not again.changed
 
 
+@pytest.mark.parametrize("counts", ["with_references", "all"])
+def test_sections_cannot_be_left_out_of_a_limit_that_counts_the_references(reg: VenueRegistry, counts: str) -> None:
+    length = {"pages": 2, "counts": counts, "uncounted_sections": ["ethics"]}
+    with pytest.raises(ProfileInvalid) as info:
+        save(reg, data(length=length))
+    assert [(e["field"], e["code"]) for e in info.value.details["errors"]] == [("length.uncounted_sections", "uncounted_sections")]
+    assert not save(reg, data(length=length | {"uncounted_sections": []})).entry.profile.length.uncounted_sections
+
+
 def test_second_save_of_one_revision_and_a_hand_edit_conflict(reg: VenueRegistry) -> None:
     first = save(reg, data())
     save(reg, data(template="a"), expected_revision=first.revision)

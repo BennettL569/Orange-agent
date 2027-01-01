@@ -63,9 +63,9 @@ from orange_core.papers.engine import TexEngine, run_build
 from orange_core.papers.figures import FigureInputs, check_figure, provenance_path
 from orange_core.papers.lint import lint_text
 from orange_core.papers.model import LayoutFacts, PaperToml
-from orange_core.papers.sanitize import SanitizeReport, sanitize_paper, sanitize_template_files
+from orange_core.papers.sanitize import SanitizeReport, sanitize_paper
 from orange_core.papers.scaffold import section_title
-from orange_core.papers.templates import TEX_EXTENSIONS, BibConfig, Template, choose_bibliography
+from orange_core.papers.templates import BibConfig, Template, choose_bibliography
 from orange_core.papers.texlog import LogIssue, parse_blg, parse_log, read_log
 from orange_core.papers.texscan import code_view, printed_text, regions, strip_comments
 from orange_core.papers.values import (
@@ -753,11 +753,7 @@ def prepare(
     parts.append(("template-main", template_text.encode("utf-8")))
     prepared.sources_sha256 = _fingerprint(parts)
     if template_text:
-        tex_files = [
-            template.spec.main,
-            *(f for f in template.spec.files if f.lower().endswith(TEX_EXTENSIONS)),
-        ]
-        for f in sanitize_template_files({name: template.data.get(name) for name in tex_files}):
+        for f in template.findings:
             issues.append(
                 BuildIssue(
                     severity="error",

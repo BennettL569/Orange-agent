@@ -848,7 +848,7 @@ hand in the YAML counts only when it is a web address with a date. Without an ex
 given the highest confidence is medium, never high: the bar is your own estimate and is not calibrated.
 
 **Page limit.** In the part "Format" of the form you can also say what the limit counts (main text only, main text and references,
-everything) and which sections at the end do not count. Leave it at "Not stated" when the venue's page does not say
+everything) and which sections at the end do not count (not when the limit counts the references or everything). Leave it at "Not stated" when the venue's page does not say
 it: Orange then does not guess (15.1). A profile with these fields cannot be read by an older Orange.
 
 **Where the files are.** "This project" stores the profile in `<project>/.orange/venues/` (it travels with
@@ -2387,7 +2387,8 @@ orange paper mark W1 submittable                # only when every check passes
   PNG and JPEG pictures, pictures inside a PDF figure, tables made smaller with `\resizebox`, and wide things
   that you centre or move with `\centerline`, `\makebox` or negative space: TeX reports nothing for those, even
   when they run to the edge of the paper. A footnote on the last page of the main text that runs on to the next page is
-  not counted. Look through the PDF yourself before you submit. Charts that Orange draws use a font that is not embedded,
+  not counted. When the next section has no heading and begins a page with a figure or table at the top, the main text
+  can be counted one page too long. Look through the PDF yourself before you submit. Charts that Orange draws use a font that is not embedded,
   and Orange says so: it cannot embed it yet.
 - **The page limit.** A limit counts pages in the venue's own format. Orange's two general templates set the text in
   another size and on another width, so with them it names the limit beside your pages and says "Not compared".
@@ -2395,7 +2396,7 @@ orange paper mark W1 submittable                # only when every check passes
   the template into `~/.orange/templates/<id>/` and say whose it is: with the button **This is the official template of …**
   on the paper's page, or by hand with this line at the very top of its `template.toml`:
   `venues = ["venue/iclr"]`. (For a template in the project folder only by hand.) From then on a new paper for this venue
-  takes this template by itself; of two, for example for two years, the one whose id comes last in the alphabet.
+  takes this template by itself, and so does a paper whose template you left to Orange (`--template none`); of two, for example for two years, the one whose id comes last in the alphabet.
   ```sh
   orange paper format W1                          # show: pages, limit, what was compared
   orange paper format W1 --venue venue/iclr       # also takes the venue's official template, when you have one
@@ -2405,7 +2406,8 @@ orange paper mark W1 submittable                # only when every check passes
   These change `paper.toml` and nothing else; your comments in it stay, and your text is not touched. Build again
   afterwards. A **limit of your own** goes before the one of the profile, and works without a venue too, with any
   template of your own. `--counts` says what it counts: `main_text` (with its figures and tables), `with_references` or
-  `all`. In the file: `[format]`, `page_limit = 10`, `page_limit_counts = "main_text"`.
+  `all`; without it the limit counts as the venue's profile says, else the main text. In the file: `[format]`,
+  `page_limit = 10`, `page_limit_counts = "main_text"` (the second line only together with the first).
   The profiles of ICLR and NeurIPS say what their limit counts; ICLR does not count an ethics and a reproducibility
   section at the end of the text, and Orange leaves them out, as long as no other section comes after them. When a
   profile does not say what its limit counts, Orange says "over" or "within" only when that is true either way; you can add it in
@@ -2413,8 +2415,8 @@ orange paper mark W1 submittable                # only when every check passes
 - **After a new template or page limit** set this way, a finished self-check still counts: the reviewers read the text,
   and the text is the same. After a new venue it does not: they read the paper for the old one. When you
   change these lines in `paper.toml` by hand, the self-check is outdated as after any other change.
-- **A template that is missing or damaged** (on another computer, say) does not keep the paper from opening. Its page
-  says what is wrong, and a writing job or a self-check does not start, so that no model is paid for a paper that
+- **A template that is missing or damaged** (on another computer, say, or without a file that its `template.toml` lists
+  under `files`) does not keep the paper from opening. Its page and `orange paper show W1` say what is wrong, and a writing job or a self-check does not start, so that no model is paid for a paper that
   cannot be built. When you change the files of a template, Orange asks for a new build, and a paper that was ready to submit
   goes back to "revising" with it.
 - **The same sources give the same PDF.** Building unchanged sources again gives a byte-identical

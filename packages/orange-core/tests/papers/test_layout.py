@@ -12,6 +12,7 @@ import subprocess
 import zlib
 from collections.abc import Callable
 from dataclasses import replace
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -125,6 +126,10 @@ def test_page_facts() -> None:
     full = page_facts(_mark("end", "main", 3, y=671.5), 3)
     assert (full.main, full.text_end, full.used) == (2, 2, None)
     assert page_facts(_mark("end", "main", 1, y=671.5), 1).main == 1
+    # a float at the top of the new page pushes the mark down: TeX says that it stands behind a break
+    pushed = page_facts(_mark("break", "main", 3, y=500), 3)
+    assert (pushed.main, pushed.text_end, pushed.used) == (2, 2, None)
+    assert page_facts(_mark("break", "main", 3, column=160, x=260, y=500), 3).main == 3  # the second column of the page
     # two columns: the first one ends at its foot, the second one begins at the top of the same page
     left = page_facts(_mark("end", "main", 2, column=160, y=372), 2)
     right = page_facts(_mark("end", "main", 2, column=160, x=260, y=672), 2)
@@ -185,6 +190,33 @@ def test_the_page_of_the_last_main_text_is_right_at_every_height(tmp_path: Path,
         if not end_page == true_page == page_facts(case, None).text_end:  # a plain \\write is carried over
             wrong.append((n, true_page, end_page))
     assert not wrong
+
+
+@pytest.mark.parametrize("columns", [1, 2])
+@pytest.mark.parametrize(
+    "program", [pytest.param("pdflatex", marks=needs_tex), pytest.param("xelatex", marks=needs_xetex)]
+)
+def test_a_break_ends_the_main_text_also_when_the_next_page_begins_with_a_table(
+    tmp_path: Path, program: str, columns: int
+) -> None:
+    body = []
+    breaks = ("\\clearpage", "\\newpage", "\\pagebreak")
+    for text, command in product(("", "\\vspace*{.8\\textheight}", "\\vspace*{.95\\textheight}"), breaks):
+        for where in ("t", "h"):
+            body.append("\\clearpage\\makeatletter\\gdef\\orange@part{main}\\makeatother\n")
+            body.append(f"{text}\n{_ENDS['paragraph']}\n\n{command}\n{layout.part('back')}\\section{{Reproducibility}}\n")
+            body.append(f"Words.\n\\begin{{table}}[{where}]\\centering x\\caption{{T}}\\end{{table}}\nMore words.\n\n{layout.part('refs')}")
+    aux = _latex(
+        tmp_path,
+        program,
+        f"\\documentclass{'[twocolumn]' if columns == 2 else ''}{{article}}\n{layout.PAGE_MARKS}"
+        "\\makeatletter\\newcommand\\truth{\\orange@mark{truth}}\\makeatother\n"
+        f"\\begin{{document}}\n{''.join(body)}\\end{{document}}\n",
+    )
+    cases = re.findall(r"(?s)(.*?\\orangemark\{end\}\{back\}[^\n]*\n)", aux)
+    assert len(cases) == 18
+    true_pages = [int(re.findall(r"\\orangemark\{truth\}\{main\}\{(\d+)\}", case)[-1]) for case in cases]
+    assert [page_facts(case, None).main for case in cases] == true_pages
 
 
 @needs_tex

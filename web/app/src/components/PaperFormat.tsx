@@ -61,7 +61,9 @@ export function PaperFormat({ ws, paper, canChange }: { ws: string; paper: Paper
         )}
         <div className="flex flex-wrap items-center gap-2">
           {format?.verdict === 'template_not_linked' && format.template_layer === 'user' && open('link', t('web.paper.format.link', { venue }))}
-          {open('change', t(format?.verdict === 'no_venue' ? 'web.paper.format.choose_venue' : format?.verdict === 'no_limit' ? 'web.paper.format.set_limit' : 'web.paper.format.change'))}
+          {format?.verdict === 'no_venue' && open('change', t('web.paper.format.choose_venue'))}
+          {format?.verdict === 'no_limit' && open('change', t('web.paper.format.set_limit'))}
+          {open('change', t('web.paper.format.change'))}
           {format?.verdict === 'counts_unknown' && format.venue && (
             <Link to={`/w/${encodeURIComponent(ws)}/venues/${format.venue.id}`}>{t('web.paper.format.say_in_profile')}</Link>
           )}

@@ -257,6 +257,7 @@
   "venues.profile.error.model_type": "must be a set of named fields",
   "venues.profile.error.model_attributes_type": "must be a set of named fields",
   "venues.profile.error.source_choice": "needs exactly one source: a web page or your own statement",
+  "venues.profile.error.uncounted_sections": "only possible when the limit counts the main text only, or when that is not stated: these sections stand before the references",
   "venues.profile.error.id_kind_mismatch": "{kind, select, tier {a tier profile needs a tier/ id} venue {a venue profile needs a venue/ id} other {the id must start with the kind (venue/ or tier/)}}",
   "venues.profile.error.copy_kind_mismatch": "{kind, select, tier {a tier profile can only be copied to a tier/ id} other {a venue profile can only be copied to a venue/ id}}",
   "venues.profile.error.system_twice": "lists the same rating system twice",

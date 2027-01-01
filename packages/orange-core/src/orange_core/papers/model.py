@@ -388,6 +388,12 @@ class FormatSettings(BaseModel):
     page_limit_counts: PageCount | None = None
     """What it counts (default: as the profile says, else the main text)."""
 
+    @model_validator(mode="after")
+    def _of_a_limit(self) -> FormatSettings:
+        if self.page_limit_counts is not None and self.page_limit is None:
+            raise ValueError("page_limit_counts says what page_limit counts: write page_limit too, or leave both out")
+        return self
+
 
 class ReviewSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")

@@ -42,6 +42,8 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
+import os
 import re
 import tomllib
 from collections.abc import Callable
@@ -54,7 +56,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from orange_core.papers import files as paper_files
 from orange_core.papers.errors import TemplateInvalid, TemplateLanguageMismatch, TemplateNotFound
-from orange_core.papers.sanitize import check_environment_name, check_relative_path
+from orange_core.papers.sanitize import (
+    SourceFinding,
+    check_environment_name,
+    check_relative_path,
+    sanitize_template_files,
+)
 from orange_core.papers.tomledit import set_value
 
 if TYPE_CHECKING:
@@ -246,7 +253,7 @@ class Template:
         except (KeyError, UnicodeDecodeError) as exc:
             raise TemplateInvalid(
                 f"cannot read {self.spec.main} of template {self.id}",
-                details={"template": self.id, "reason": "main"},
+                details={"template": self.id, "reason": "main", "file": self.spec.main},
             ) from exc
         missing = [m for m in MARKERS if m not in text]
         if missing:
@@ -256,8 +263,27 @@ class Template:
             )
         return text
 
+    @cached_property
+    def findings(self) -> list[SourceFinding]:
+        """What keeps a build from using its files: one of ``files`` that is not there, and what the source check
+        of a template does not allow."""
+        found = [SourceFinding(file=rel, line=1, column=1, code="file_missing", detail=rel) for rel in self.spec.files if rel not in self.data]
+        read = {rel: data for rel, data in self.data.items() if rel == self.spec.main or rel.lower().endswith(TEX_EXTENSIONS)}
+        return found + sanitize_template_files(read)
+
+    def check(self) -> Template:
+        """The template when a build can use it, else :class:`TemplateInvalid` with the first reason."""
+        self.main_text()
+        for f in self.findings[:1]:
+            reason = f.code if f.code == "file_missing" else "file"
+            raise TemplateInvalid(
+                f"template {self.id}: {f.file}, line {f.line}: {f.code.replace('_', ' ')} {f.token or ''}".rstrip(),
+                details={"template": self.id, "reason": reason, "file": f.file, "line": f.line, "token": f.token or "", "code": f.code},
+            )
+        return self
+
     def tex_files(self) -> dict[str, str]:
-        """The text of its other TeX files, by name; one that cannot be read is left out (``sanitize_template_files`` reports it)."""
+        """The text of its other TeX files, by name; one that cannot be read is left out (:attr:`findings` has it)."""
         out: dict[str, str] = {}
         for rel in self.spec.files:
             if rel.lower().endswith(TEX_EXTENSIONS) and rel in self.data:
@@ -297,9 +323,18 @@ def template_roots(ws: Workspace | None) -> list[tuple[Literal["project", "user"
     return roots
 
 
-def _load(folder: Path, layer: Literal["project", "user", "builtin"]) -> Template:
+def _there(folder: Path) -> bool:
+    """Whether ``folder`` holds a template; one that cannot be looked into counts, and :func:`_load` says why."""
     try:
-        data = tomllib.loads((folder / TEMPLATE_FILE).read_text(encoding="utf-8"))
+        return (folder / TEMPLATE_FILE).is_file()
+    except OSError:
+        return os.path.isdir(folder)
+
+
+def _load(folder: Path, layer: Literal["project", "user", "builtin"], text: str | None = None) -> Template:
+    """The template in ``folder``, with ``text`` as its ``template.toml`` when given."""
+    try:
+        data = tomllib.loads((folder / TEMPLATE_FILE).read_text(encoding="utf-8") if text is None else text)
         spec = TemplateSpec.model_validate(data)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise TemplateInvalid(
@@ -310,7 +345,7 @@ def _load(folder: Path, layer: Literal["project", "user", "builtin"]) -> Templat
         first = exc.errors()[0]
         raise TemplateInvalid(
             f"{folder / TEMPLATE_FILE}: {first['msg']}",
-            details={"template": folder.name, "reason": ".".join(str(p) for p in first["loc"]) or "toml"},
+            details={"template": folder.name, "reason": "field", "field": ".".join(map(str, first["loc"])) or TEMPLATE_FILE},
         ) from exc
     if spec.id != folder.name:
         raise TemplateInvalid(
@@ -322,13 +357,14 @@ def _load(folder: Path, layer: Literal["project", "user", "builtin"]) -> Templat
 
 def list_templates(ws: Workspace | None = None) -> list[Template]:
     """Every template, the first layer winning for an id; broken folders are skipped (and logged)."""
-    import logging
-
     out: dict[str, Template] = {}
     for layer, root in template_roots(ws):
-        if not root.is_dir():
+        try:
+            folders = sorted(p for p in root.iterdir() if _there(p)) if root.is_dir() else []
+        except OSError as exc:
+            logging.getLogger(__name__).warning("cannot read the templates in %s: %s", root, exc)
             continue
-        for folder in sorted(p for p in root.iterdir() if p.is_dir() and (p / TEMPLATE_FILE).is_file()):
+        for folder in folders:
             if folder.name in out:
                 continue
             try:
@@ -344,7 +380,7 @@ def get_template(ws: Workspace | None, template_id: str, *, language: str | None
         raise TemplateNotFound(f"no template {template_id!r}", details={"template": template_id})
     for layer, root in template_roots(ws):
         folder = root / template_id
-        if (folder / TEMPLATE_FILE).is_file():
+        if _there(folder):
             tpl = _load(folder, layer)
             if language is not None and language not in tpl.spec.languages:
                 raise TemplateLanguageMismatch(
@@ -378,15 +414,17 @@ def default_template_id(
 
 def set_venues(ws: Workspace | None, template_id: str, venues: list[str]) -> Template:
     """Say of which venues a template of the user's own folder is the official one (``venues`` in its
-    ``template.toml``; the other bytes stay). A project's or built-in template is not changed here."""
+    ``template.toml``; the other bytes stay). A project's or built-in template is not changed here. What the file
+    may not say is refused before anything is written."""
     template = get_template(ws, template_id)
     if template.layer != "user":
         raise TemplateNotFound(f"{template_id!r} is not one of your own templates", details={"template": template_id})
     path = template.root / TEMPLATE_FILE
     text = paper_files.read_bytes(template.root, path).decode("utf-8")
     text = set_value(text, None, "venues", list(dict.fromkeys(venues)) or None, file=f"{template_id}/{TEMPLATE_FILE}")
+    changed = _load(template.root, template.layer, text)
     paper_files.write_text(template.root, path, text)
-    return get_template(ws, template_id)
+    return changed
 
 
 def choose_bibliography(

@@ -43,7 +43,7 @@ export function issueText(tr: Pick<Translator, 'tryT' | 't'>, item: BuildIssue):
 }
 
 /** The pages of the last build and the page limit, in one sentence: `papers.format.<verdict>`. */
-export function formatSentence(tr: Pick<Translator, 't'>, f: PaperFormatView): string {
+export function formatSentence(tr: Pick<Translator, 't' | 'tryT'>, f: PaperFormatView): string {
   return tr.t(`papers.format.${f.text_within ? 'over_float' : f.verdict}`, {
     main: f.pages?.main ?? 0,
     total: f.pages?.total ?? 0,
@@ -54,7 +54,14 @@ export function formatSentence(tr: Pick<Translator, 't'>, f: PaperFormatView): s
     limit: f.limit ?? 0,
     own: String(f.own_limit),
     template: f.template_name ?? '',
+    detail: gateDetail(tr, f.verdict, f),
   });
+}
+
+/** What is wrong with the template of a paper: why no build can use it, or the language it is not for. */
+function gateDetail(tr: Pick<Translator, 'tryT'>, gate: string, { detail = '', problem }: Pick<PaperGate, 'detail' | 'problem'>): string {
+  if (problem) return tr.tryT(`errors.papers.template_invalid.reason.${problem.reason}`, problem) ?? problem.reason;
+  return (gate === 'template_language' && tr.tryT(`papers.language.${detail}`)) || detail;
 }
 
 /** One thing the last build is to be looked at for: `papers.format.issue.<code>` about `papers.format.what.<kind>`. */
@@ -92,12 +99,11 @@ export function citeText(tr: Pick<Translator, 'tryT'>, f: CiteFinding): string {
 
 /** A failing gate of the submittable state (`papers.gate.<gate>`, with its count). */
 export function gateText(tr: Pick<Translator, 'tryT'>, gate: PaperGate): string {
-  const detail = gate.detail ?? '';
   return (
     tr.tryT(`papers.gate.${gate.gate}`, {
       count: gate.count ?? 0,
       items: gate.items?.join(', ') ?? '',
-      detail: (gate.gate === 'template_language' && tr.tryT(`papers.language.${detail}`)) || detail,
+      detail: gateDetail(tr, gate.gate, gate),
       limit: gate.limit ?? 0,
       counts: gate.counts ?? 'main_text',
       own: String(gate.own === true),

@@ -269,6 +269,7 @@ FindingCode = Literal[
     "file_too_large",
     "not_utf8",
     "file_link",
+    "file_missing",
 ]
 
 
@@ -654,14 +655,10 @@ def _at(
     return SourceFinding(file=file, line=line, column=col, code=code, token=token, detail=detail)
 
 
-def sanitize_template_files(files: Mapping[str, bytes | None]) -> list[SourceFinding]:
-    """Template mode over the template's TeX files (``main.tex``, ``.sty``, ``.cls``), by name; ``None``: a
-    listed file that is not in the template."""
+def sanitize_template_files(files: Mapping[str, bytes]) -> list[SourceFinding]:
+    """Template mode over the template's TeX files (``main.tex``, ``.sty``, ``.cls``), by name."""
     found: list[SourceFinding] = []
     for rel, data in files.items():
-        if data is None:
-            found.append(SourceFinding(file=rel, line=1, column=1, code="path_outside_paper", detail=rel))
-            continue
         try:
             text = _decode_source(data)
         except ValueError:

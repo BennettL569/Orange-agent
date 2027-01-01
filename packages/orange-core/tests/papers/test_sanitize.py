@@ -227,9 +227,7 @@ def test_template_mode() -> None:
         "\\documentclass{article}\\usepackage{x}\\makeatletter\\catcode`\\@=11\n"  # allowed in templates
         "\\immediate\\write18{id}\n\\input{/etc/passwd}\n\\graphicspath{{../}{figures/}}\n\\openin1=x\n"
     )
-    files = {"main.tex": main.encode(), "gone.sty": None}
-    found = [(f.line, f.code, f.token) for f in sanitize_template_files(files)]
-    assert found.pop() == (1, "path_outside_paper", None)  # listed, but not in the template
+    found = [(f.line, f.code, f.token) for f in sanitize_template_files({"main.tex": main.encode()})]
     assert (2, "forbidden_command", "\\write18") in found
     assert (3, "unsafe_path", "\\input") in found
     assert (4, "unsafe_path", "\\graphicspath") in found

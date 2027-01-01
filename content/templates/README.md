@@ -22,6 +22,9 @@ templates (for example with a venue's official class file) go into `~/.orange/te
 for one project, `.orange/templates/<id>/`; a project template wins over a user template, which wins
 over a built-in one.
 
+`files = ["conf.cls", "conf.sty"]` lists every other file of the template. Each must be in the folder; a template that
+lacks one cannot be used, and Orange says so before a model is paid for a text that no build could use.
+
 `template.toml` may list `environments = ["acks", "lstlisting"]`: body environments your template's
 class or packages define. Section text may use them besides the usual ones (`figure`, `table`,
 `tabular`, `itemize`, `equation`, `align`, theorem-like names …); any other environment is refused by

@@ -92,12 +92,12 @@ describe('own venue profiles', () => {
     const counts = await screen.findByLabelText<HTMLSelectElement>('The page limit counts');
     expect([...counts.options].map((o) => o.textContent)).toEqual(['Not stated', 'main text only', 'main text and references', 'everything']);
     expect(counts.value).toBe('');
-    await user.selectOptions(counts, 'with_references');
+    await user.selectOptions(counts, 'main_text');
     await user.type(screen.getByLabelText(/^Sections at the end that do not count/), 'ethics{Enter}reproducibility{Enter}');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     const shown = await screen.findByTestId('field-length');
-    expect(lastPut(backend).profile.length).toEqual({ pages: 9, counts: 'with_references', uncounted_sections: ['ethics', 'reproducibility'] });
-    expect(shown.textContent).toContain('The page limit counts: main text and references');
+    expect(lastPut(backend).profile.length).toEqual({ pages: 9, counts: 'main_text', uncounted_sections: ['ethics', 'reproducibility'] });
+    expect(shown.textContent).toContain('The page limit counts: main text only');
     expect(shown.textContent).toContain('ethics, reproducibility');
   });
 

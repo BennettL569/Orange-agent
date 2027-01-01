@@ -24,7 +24,7 @@ export function PaperFormatDialog({ ws, paper, link = false, onClose }: { ws: st
   const [picked, setPicked] = useState<string | null>(null);
   const [official, setOfficial] = useState(link);
   const [limit, setLimit] = useState(saved.limit);
-  const [counting, setCounting] = useState<PageCount | null>(own?.counts ?? null);
+  const [counting, setCounting] = useState<PageCount | null>(null);
   const ids = { venue: useId(), template: useId(), limit: useId(), counts: useId() };
 
   const templates = usePaperTemplates(ws, venue, paper.paper_language);
@@ -35,9 +35,13 @@ export function PaperFormatDialog({ ws, paper, link = false, onClose }: { ws: st
   const chosen = listed.find((x) => x.id === template);
   const canLink = Boolean(venue && chosen?.layer === 'user' && !chosen.official);
   const fromProfile = Number(getPath(profile.data?.profile, 'length.pages')) || null;
-  const counts = counting ?? (getPath(profile.data?.profile, 'length.counts') as PageCount | undefined) ?? 'main_text';
-  const pages = limit.trim() ? Number(limit) : null;
-  const badLimit = pages !== null && !(Number.isInteger(pages) && pages >= 1 && pages <= 1000);
+  const stated = (getPath(profile.data?.profile, 'length.counts') as PageCount | undefined) ?? null;
+  const pages = limit.trim() ? Number(/^\d+$/.test(limit.trim()) ? limit : NaN) : null;
+  const badLimit = pages !== null && !(pages >= 1 && pages <= 1000);
+  // the paper's own rule stays, but a new limit for a new venue counts as that venue does (so does the server)
+  const kept = venue === saved.venue || limit.trim() === saved.limit ? own?.counts : undefined;
+  const counts = counting ?? kept ?? stated ?? 'main_text';
+  const shown = pages === null ? (stated ?? '') : counts;
   const loading = templates.isPending || (Boolean(venue) && profile.isPending);
 
   const changes: PaperFormatRequest = {
@@ -131,7 +135,14 @@ export function PaperFormatDialog({ ws, paper, link = false, onClose }: { ws: st
             <input id={ids.limit} className="input" inputMode="numeric" value={limit} aria-invalid={badLimit} onChange={(e) => setLimit(e.target.value)} />
           </Field>
           <Field label={t('web.paper.format.counts')} htmlFor={ids.counts}>
-            <select id={ids.counts} className="input" value={counts} disabled={pages === null} onChange={(e) => setCounting(e.target.value as PageCount)}>
+            <select
+              id={ids.counts}
+              className="input disabled:opacity-60"
+              value={shown}
+              disabled={pages === null}
+              onChange={(e) => setCounting(e.target.value as PageCount)}
+            >
+              {shown === '' && <option value="">{t('web.venues.not_stated')}</option>}
               {PAGE_COUNTS.map((x) => (
                 <option key={x} value={x}>
                   {t(`venues.page_count.${x}`)}

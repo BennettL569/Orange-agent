@@ -13,6 +13,7 @@ from typing import Any
 from orange_core.i18n import t
 from orange_core.papers.review import md_text as _md
 from orange_core.papers.review import reviewer_label
+from orange_core.papers.writing_report import gate_text
 
 __all__ = ["render_review_report"]
 
@@ -99,11 +100,7 @@ def render_review_report(settings: dict[str, Any], job_id: str, payload: dict[st
     lines += [f"## {r('gates')}", ""]
     if checks:
         if gates:
-            for gate in gates:
-                lines.append(
-                    "- " + t(f"papers.gate.{gate.get('gate')}", locale, count=int(gate.get("count") or 0),
-                            items=", ".join(gate.get("items") or []))
-                )
+            lines += ["- " + gate_text(gate, locale) for gate in gates]
         else:
             lines.append(r("gates_clear"))
     else:
