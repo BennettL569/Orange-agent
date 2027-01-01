@@ -1,0 +1,11 @@
+{
+  "errors.plan.invalid": "The experiment plan was not saved: some entries need a correction.",
+  "errors.plan.incomplete": "The plan cannot be locked yet: some fields are still empty.",
+  "errors.plan.reason_required": "Say why the plan changes.",
+  "errors.plan.unchanged": "The plan says the same as the version in force, so there is nothing to lock.",
+  "errors.plan.not_locked": "Lock the experiment plan first.",
+  "errors.plan.version_not_found": "The experiment plan has no such version.",
+  "errors.plan.run_unknown": "A run named here does not exist or belongs to another research point.",
+  "errors.plan.metric_unknown": "No version of the experiment plan names this metric.",
+  "errors.plan.point_archived": "The research point is archived. Restore it before you change its experiment plan."
+}

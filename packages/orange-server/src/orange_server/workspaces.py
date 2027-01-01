@@ -63,6 +63,7 @@ from orange_core.errors import ConflictError, OrangeError, ValidationFailed
 from orange_core.events import Actor
 from orange_core.experiments import ExperimentService
 from orange_core.papers import PaperService
+from orange_core.plans.files import subscribe_plan_files, write_plan_files
 from orange_core.points import PointService
 from orange_core.points.views import subscribe_views, write_all_views
 from orange_core.questions import QuestionService
@@ -288,6 +289,7 @@ class OpenWorkspace:
         self._services_gen = 0
         self._services_gen_lock = threading.Lock()
         self._unsubscribe_views: Callable[[], None] | None = None
+        self._unsubscribe_plan_files: Callable[[], None] | None = None
         self._unsubscribe_snapshots: Callable[[], None] | None = None
         self._config_watch_lock = threading.Lock()
         self.log_generation = workspace.events.generation
@@ -513,8 +515,8 @@ class OpenWorkspace:
 
     # --- generated point views ----------------------------------------------------------------
     def start_views(self) -> None:
-        """Write the views of every point and keep them current (writable workspaces only; a failure
-        is logged and never prevents opening the workspace)."""
+        """Write the views of every point and the files of every experiment plan, and keep them current
+        (writable workspaces only; a failure is logged and never prevents opening the workspace)."""
         ws = self.workspace
         if ws.read_only or self._unsubscribe_views is not None:
             return
@@ -527,6 +529,11 @@ class OpenWorkspace:
             write_all_views(ws)
         except Exception:
             log.exception("cannot write the point views of %s", self.id)
+        try:
+            self._unsubscribe_plan_files = subscribe_plan_files(ws)
+            write_plan_files(ws)
+        except Exception:
+            log.exception("cannot keep the experiment plan files of %s current", self.id)
         try:
             # [git] auto_commit: a snapshot after each job, direction change and user point edit
             self._unsubscribe_snapshots = subscribe_snapshots(ws)
@@ -542,8 +549,8 @@ class OpenWorkspace:
         return service
 
     def stop_views(self) -> None:
-        """Unsubscribe generated point views and automatic git snapshots (idempotent)."""
-        for name in ("_unsubscribe_views", "_unsubscribe_snapshots"):
+        """Unsubscribe generated point views, plan files and automatic git snapshots (idempotent)."""
+        for name in ("_unsubscribe_views", "_unsubscribe_plan_files", "_unsubscribe_snapshots"):
             unsubscribe = getattr(self, name)
             setattr(self, name, None)
             if unsubscribe is not None:

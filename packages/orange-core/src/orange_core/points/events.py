@@ -112,6 +112,7 @@ __all__ = [
     "VENUE_ASSESSED",
     "VERDICTS_OUTDATED",
     "PointsState",
+    "claim_texts",
     "project_point",
     "simulate",
 ]
@@ -364,8 +365,9 @@ def _clear_stale_reasons(point: ResearchPoint, *gone: str) -> None:
 _CLAIM_FIELDS = ("hypothesis", "method")
 
 
-def _claim(point: ResearchPoint) -> tuple[str, ...]:
-    return tuple(" ".join(getattr(point, name).split()) for name in _CLAIM_FIELDS)
+def claim_texts(source: Any) -> tuple[str, ...]:
+    """The claim of a card (or of the card texts stored with an experiment plan), compared without line breaks."""
+    return tuple(" ".join(getattr(source, name).split()) for name in _CLAIM_FIELDS)
 
 
 # --------------------------------------------------------------------------------------------
@@ -429,7 +431,7 @@ def _on_updated(state: PointsState, event: Event) -> None:
     if not isinstance(patch, dict):
         _skip(event, "patch is not an object")
         return
-    claim, was_outdated = _claim(point), check_outdated(point)
+    claim, was_outdated = claim_texts(point), check_outdated(point)
     prev_rev_seqs = [rev.seq for rev in point.revisions]
     for name, value in patch.items():
         if name not in PATCHABLE_FIELDS:
@@ -444,7 +446,7 @@ def _on_updated(state: PointsState, event: Event) -> None:
                 rev.seq = prev_rev_seqs[idx] if idx < len(prev_rev_seqs) else event.seq
     evidence = point.experiment_evidence
     # filling an empty field completes the claim; any other new text replaces it
-    if evidence is not None and any(old and old != new for old, new in zip(claim, _claim(point), strict=True)):
+    if evidence is not None and any(old and old != new for old, new in zip(claim, claim_texts(point), strict=True)):
         evidence.card_changed = True
         _invalidate_evidence(point, "evidence_card_changed")
     else:

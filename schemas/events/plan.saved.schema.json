@@ -1,0 +1,196 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/plan.saved.schema.json",
+  "$comment": "Generated from orange_core.plans.event_payloads.PlanSavedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event plan.saved",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "plan.saved"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``plan.saved``.",
+      "properties": {
+        "plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanContent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The whole draft; ``null`` discards it."
+        }
+      },
+      "required": [
+        "plan"
+      ],
+      "title": "PlanSavedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ],
+  "$defs": {
+    "PlanContent": {
+      "description": "The plan as the user writes it.",
+      "properties": {
+        "hypothesis": {
+          "default": "",
+          "maxLength": 4000,
+          "title": "Hypothesis",
+          "type": "string"
+        },
+        "metrics": {
+          "description": "In no order of importance: every metric that was planned is planned.",
+          "items": {
+            "$ref": "#/$defs/PlannedMetric"
+          },
+          "maxItems": 10,
+          "title": "Metrics",
+          "type": "array"
+        },
+        "baselines": {
+          "items": {
+            "$ref": "#/$defs/PlannedItem"
+          },
+          "maxItems": 20,
+          "title": "Baselines",
+          "type": "array"
+        },
+        "datasets": {
+          "items": {
+            "$ref": "#/$defs/PlannedItem"
+          },
+          "maxItems": 20,
+          "title": "Datasets",
+          "type": "array"
+        },
+        "seeds": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "const": "none",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Random seeds per method and dataset; ``none``: the computation has no randomness.",
+          "title": "Seeds"
+        },
+        "ablations": {
+          "items": {
+            "$ref": "#/$defs/PlannedItem"
+          },
+          "maxItems": 20,
+          "title": "Ablations",
+          "type": "array"
+        },
+        "success": {
+          "default": "",
+          "maxLength": 2000,
+          "title": "Success",
+          "type": "string"
+        },
+        "stop": {
+          "default": "",
+          "maxLength": 2000,
+          "title": "Stop",
+          "type": "string"
+        },
+        "steps": {
+          "default": "",
+          "maxLength": 8000,
+          "title": "Steps",
+          "type": "string"
+        },
+        "budget": {
+          "default": "",
+          "maxLength": 1000,
+          "title": "Budget",
+          "type": "string"
+        },
+        "limits": {
+          "default": "",
+          "description": "What the result will not show.",
+          "maxLength": 2000,
+          "title": "Limits",
+          "type": "string"
+        }
+      },
+      "title": "PlanContent",
+      "type": "object"
+    },
+    "PlannedItem": {
+      "description": "A baseline, a dataset (or test case) or an ablation.",
+      "properties": {
+        "name": {
+          "default": "",
+          "maxLength": 120,
+          "title": "Name",
+          "type": "string"
+        },
+        "note": {
+          "default": "",
+          "maxLength": 500,
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "title": "PlannedItem",
+      "type": "object"
+    },
+    "PlannedMetric": {
+      "description": "A metric and its direction; unit, data split and the way it is measured go into the note.",
+      "properties": {
+        "name": {
+          "default": "",
+          "maxLength": 120,
+          "title": "Name",
+          "type": "string"
+        },
+        "better": {
+          "anyOf": [
+            {
+              "enum": [
+                "higher",
+                "lower"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Never guessed: ``null`` until the user has said it.",
+          "title": "Better"
+        },
+        "note": {
+          "default": "",
+          "maxLength": 500,
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "title": "PlannedMetric",
+      "type": "object"
+    }
+  }
+}

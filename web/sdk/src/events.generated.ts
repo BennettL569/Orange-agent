@@ -280,6 +280,72 @@ export interface PaperReviewSettingsData {
   [key: string]: unknown;
 }
 
+/** The card's own hypothesis and method at the moment of a lock. */
+export interface PlanClaim {
+  hypothesis?: string;
+  method?: string;
+  [key: string]: unknown;
+}
+
+/** The plan as the user writes it. */
+export interface PlanContent {
+  hypothesis?: string;
+  /** In no order of importance: every metric that was planned is planned. */
+  metrics?: PlannedMetric[];
+  baselines?: PlannedItem[];
+  datasets?: PlannedItem[];
+  /** Random seeds per method and dataset; ``none``: the computation has no randomness. */
+  seeds?: number | 'none' | null;
+  ablations?: PlannedItem[];
+  success?: string;
+  stop?: string;
+  steps?: string;
+  budget?: string;
+  /** What the result will not show. */
+  limits?: string;
+  [key: string]: unknown;
+}
+
+/** What the user says a run is. */
+export interface PlanRunItem {
+  /** ``none``: not part of the plan. */
+  kind: 'method' | 'baseline' | 'ablation' | 'none';
+  /** Name of the baseline or ablation. */
+  name?: string;
+  /** Planned datasets of the run; ``null``: as the run itself says. */
+  datasets?: string[] | null;
+  /** Why the run is not part of the plan (``before_plan``: left out when the plan was first locked). */
+  why?: string;
+  [key: string]: unknown;
+}
+
+/** A value of the result files that the user says is the planned metric. */
+export interface PlanValue {
+  /** As in the ledger. */
+  name: string;
+  /** ``null``: any split. */
+  split?: string | null;
+  /** Planned dataset of the value; ``null``: that of the run. */
+  dataset?: string | null;
+  [key: string]: unknown;
+}
+
+/** A baseline, a dataset (or test case) or an ablation. */
+export interface PlannedItem {
+  name?: string;
+  note?: string;
+  [key: string]: unknown;
+}
+
+/** A metric and its direction; unit, data split and the way it is measured go into the note. */
+export interface PlannedMetric {
+  name?: string;
+  /** Never guessed: ``null`` until the user has said it. */
+  better?: 'higher' | 'lower' | null;
+  note?: string;
+  [key: string]: unknown;
+}
+
 /** The research-point card of ``point.created`` (``ResearchPoint`` minus id / history / timestamps / revision / conclusion / flags / cost_usd, which the reducer assigns). */
 export interface PointCardData {
   slug?: string;
@@ -1285,6 +1351,53 @@ export interface PaperWordExportedData {
   [key: string]: unknown;
 }
 
+/** ``data`` of ``plan.judged``. */
+export interface PlanJudgedData {
+  version: number;
+  /** The user's own verdict; ``null`` takes it back. */
+  verdict: 'reached' | 'not_reached' | 'unclear' | null;
+  note?: string;
+  [key: string]: unknown;
+}
+
+/** ``data`` of ``plan.locked``. */
+export interface PlanLockedData {
+  version: number;
+  /** The card's title at the lock. */
+  title?: string;
+  claim: PlanClaim;
+  plan: PlanContent;
+  /** The exact text of ``contract.yaml``. */
+  contract: string;
+  /** Of the bytes of ``contract``. */
+  sha256: string;
+  locked_at: string;
+  /** Why the plan changes (from version 2). */
+  reason?: string;
+  experiment_id: string;
+  /** ``experiments/E0003-<slug>``: where the files are written. */
+  dir: string;
+  /** The draft that was locked: with ``count_earlier_runs`` it tells a repeated request from another one. */
+  draft_seq?: number;
+  /** As requested at the first lock: runs imported before count for the plan. */
+  count_earlier_runs?: boolean;
+  [key: string]: unknown;
+}
+
+/** ``data`` of ``plan.matched``: only the named runs and metrics change, ``null`` forgets what was said. */
+export interface PlanMatchedData {
+  runs?: Record<string, PlanRunItem | null>;
+  values?: Record<string, PlanValue[] | 'not_measured' | null>;
+  [key: string]: unknown;
+}
+
+/** ``data`` of ``plan.saved``. */
+export interface PlanSavedData {
+  /** The whole draft; ``null`` discards it. */
+  plan: PlanContent | null;
+  [key: string]: unknown;
+}
+
 /** ``data`` of ``point.aged``. */
 export interface PointAgedData {
   /** Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``. */
@@ -1888,6 +2001,10 @@ export interface EventDataByType {
   'paper.status_changed': PaperStatusChangedData;
   'paper.updated': PaperUpdatedData;
   'paper.word_exported': PaperWordExportedData;
+  'plan.judged': PlanJudgedData;
+  'plan.locked': PlanLockedData;
+  'plan.matched': PlanMatchedData;
+  'plan.saved': PlanSavedData;
   'point.aged': PointAgedData;
   'point.archived': PointArchivedData;
   'point.concluded': PointConcludedData;
@@ -1985,6 +2102,10 @@ export const EVENT_TYPES = [
   'paper.status_changed',
   'paper.updated',
   'paper.word_exported',
+  'plan.judged',
+  'plan.locked',
+  'plan.matched',
+  'plan.saved',
   'point.aged',
   'point.archived',
   'point.concluded',

@@ -1,0 +1,266 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/plan.locked.schema.json",
+  "$comment": "Generated from orange_core.plans.event_payloads.PlanLockedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event plan.locked",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "plan.locked"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``plan.locked``.",
+      "properties": {
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        },
+        "title": {
+          "default": "",
+          "description": "The card's title at the lock.",
+          "title": "Title",
+          "type": "string"
+        },
+        "claim": {
+          "$ref": "#/$defs/PlanClaim"
+        },
+        "plan": {
+          "$ref": "#/$defs/PlanContent"
+        },
+        "contract": {
+          "description": "The exact text of ``contract.yaml``.",
+          "title": "Contract",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "Of the bytes of ``contract``.",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "locked_at": {
+          "title": "Locked At",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "description": "Why the plan changes (from version 2).",
+          "title": "Reason",
+          "type": "string"
+        },
+        "experiment_id": {
+          "title": "Experiment Id",
+          "type": "string"
+        },
+        "dir": {
+          "description": "``experiments/E0003-<slug>``: where the files are written.",
+          "title": "Dir",
+          "type": "string"
+        },
+        "draft_seq": {
+          "default": 0,
+          "description": "The draft that was locked: with ``count_earlier_runs`` it tells a repeated request from another one.",
+          "title": "Draft Seq",
+          "type": "integer"
+        },
+        "count_earlier_runs": {
+          "default": false,
+          "description": "As requested at the first lock: runs imported before count for the plan.",
+          "title": "Count Earlier Runs",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "version",
+        "claim",
+        "plan",
+        "contract",
+        "sha256",
+        "locked_at",
+        "experiment_id",
+        "dir"
+      ],
+      "title": "PlanLockedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ],
+  "$defs": {
+    "PlanClaim": {
+      "description": "The card's own hypothesis and method at the moment of a lock.",
+      "properties": {
+        "hypothesis": {
+          "default": "",
+          "title": "Hypothesis",
+          "type": "string"
+        },
+        "method": {
+          "default": "",
+          "title": "Method",
+          "type": "string"
+        }
+      },
+      "title": "PlanClaim",
+      "type": "object"
+    },
+    "PlanContent": {
+      "description": "The plan as the user writes it.",
+      "properties": {
+        "hypothesis": {
+          "default": "",
+          "maxLength": 4000,
+          "title": "Hypothesis",
+          "type": "string"
+        },
+        "metrics": {
+          "description": "In no order of importance: every metric that was planned is planned.",
+          "items": {
+            "$ref": "#/$defs/PlannedMetric"
+          },
+          "maxItems": 10,
+          "title": "Metrics",
+          "type": "array"
+        },
+        "baselines": {
+          "items": {
+            "$ref": "#/$defs/PlannedItem"
+          },
+          "maxItems": 20,
+          "title": "Baselines",
+          "type": "array"
+        },
+        "datasets": {
+          "items": {
+            "$ref": "#/$defs/PlannedItem"
+          },
+          "maxItems": 20,
+          "title": "Datasets",
+          "type": "array"
+        },
+        "seeds": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "const": "none",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Random seeds per method and dataset; ``none``: the computation has no randomness.",
+          "title": "Seeds"
+        },
+        "ablations": {
+          "items": {
+            "$ref": "#/$defs/PlannedItem"
+          },
+          "maxItems": 20,
+          "title": "Ablations",
+          "type": "array"
+        },
+        "success": {
+          "default": "",
+          "maxLength": 2000,
+          "title": "Success",
+          "type": "string"
+        },
+        "stop": {
+          "default": "",
+          "maxLength": 2000,
+          "title": "Stop",
+          "type": "string"
+        },
+        "steps": {
+          "default": "",
+          "maxLength": 8000,
+          "title": "Steps",
+          "type": "string"
+        },
+        "budget": {
+          "default": "",
+          "maxLength": 1000,
+          "title": "Budget",
+          "type": "string"
+        },
+        "limits": {
+          "default": "",
+          "description": "What the result will not show.",
+          "maxLength": 2000,
+          "title": "Limits",
+          "type": "string"
+        }
+      },
+      "title": "PlanContent",
+      "type": "object"
+    },
+    "PlannedItem": {
+      "description": "A baseline, a dataset (or test case) or an ablation.",
+      "properties": {
+        "name": {
+          "default": "",
+          "maxLength": 120,
+          "title": "Name",
+          "type": "string"
+        },
+        "note": {
+          "default": "",
+          "maxLength": 500,
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "title": "PlannedItem",
+      "type": "object"
+    },
+    "PlannedMetric": {
+      "description": "A metric and its direction; unit, data split and the way it is measured go into the note.",
+      "properties": {
+        "name": {
+          "default": "",
+          "maxLength": 120,
+          "title": "Name",
+          "type": "string"
+        },
+        "better": {
+          "anyOf": [
+            {
+              "enum": [
+                "higher",
+                "lower"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Never guessed: ``null`` until the user has said it.",
+          "title": "Better"
+        },
+        "note": {
+          "default": "",
+          "maxLength": 500,
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "title": "PlannedMetric",
+      "type": "object"
+    }
+  }
+}

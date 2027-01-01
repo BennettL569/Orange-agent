@@ -456,6 +456,34 @@ class ExperimentService:
             )
         return key
 
+    def new_experiment(self, title: str, point_id: str | None) -> Experiment:
+        """An experiment that is not in the log yet: call this inside a transaction and commit its
+        :meth:`created_event`."""
+        eid = self.ws.allocate_display_id(EXPERIMENT_PREFIX)
+        slug = _slug(title)
+        return Experiment(
+            id=eid,
+            slug=slug,
+            title=title[:_TITLE_MAX],
+            point_id=point_id,
+            dir=f"experiments/{eid}-{slug}" if slug else f"experiments/{eid}",
+        )
+
+    @staticmethod
+    def created_event(exp: Experiment, actor: Actor) -> NewEvent:
+        return NewEvent(
+            type=xevents.EXPERIMENT_CREATED,
+            actor=actor,
+            subject=exp.id,
+            data={
+                "display_id": exp.id,
+                "slug": exp.slug,
+                "title": exp.title,
+                "point_id": exp.point_id,
+                "dir": exp.dir,
+            },
+        )
+
     def _allocate_run_id(self) -> str:
         candidate = self.ws.allocate_display_id(RUN_PREFIX)
         floor = self._state().max_run_number + 1
@@ -567,15 +595,7 @@ class ExperimentService:
                 if experiment_id:
                     exp = self.get_experiment(experiment_id)
                 else:
-                    eid = self.ws.allocate_display_id(EXPERIMENT_PREFIX)
-                    slug = _slug(clean_title or scan.root.name)
-                    exp = Experiment(
-                        id=eid,
-                        slug=slug,
-                        title=clean_title or scan.root.name[:_TITLE_MAX],
-                        point_id=point,
-                        dir=f"experiments/{eid}-{slug}" if slug else f"experiments/{eid}",
-                    )
+                    exp = self.new_experiment(clean_title or scan.root.name, point)
                     created = True
                 run_point = point or exp.point_id
                 rid = self._allocate_run_id()
@@ -711,20 +731,7 @@ class ExperimentService:
 
         batch: list[NewEvent] = []
         if created:
-            batch.append(
-                NewEvent(
-                    type=xevents.EXPERIMENT_CREATED,
-                    actor=actor,
-                    subject=exp.id,
-                    data={
-                        "display_id": exp.id,
-                        "slug": exp.slug,
-                        "title": exp.title,
-                        "point_id": exp.point_id,
-                        "dir": exp.dir,
-                    },
-                )
-            )
+            batch.append(self.created_event(exp, actor))
         seeds = record.provenance.seeds or {}
         cost = record.cost.model_dump(exclude_none=True) if record.cost is not None else {}
         batch.append(

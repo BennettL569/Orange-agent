@@ -13,6 +13,7 @@ any generated file.
 Folders:
 
 * ``schemas/compute/``   — ``run.json``, ``RunSpec``, one ``results/ledger.jsonl`` entry
+* ``schemas/experiments/`` — ``contract.yaml``, the locked experiment plan
 * ``schemas/papers/``    — writing-package manifest, ``paper.toml``, AI-use entry, figure provenance,
   review round / response, the reviewers' and reviser's strict JSON
 * ``schemas/venues/``    — a venue / tier profile YAML file
@@ -49,6 +50,7 @@ ID_BASE = "https://orange.local/schemas"
 #: Folders whose ``*.schema.json`` files are generated (``--check`` reports lingering extras here).
 GENERATED_DIRS = (
     "compute",
+    "experiments",
     "papers",
     "venues",
     "components",
@@ -85,6 +87,7 @@ def _targets() -> list[tuple[str, Any, str, str]]:
         ReviewRound,
         SectionRevision,
     )
+    from orange_core.plans.files import CONTRACT_VERSION, Contract
     from orange_core.repro import REPRO_VERSION, ReproManifest
     from orange_core.updates.backup import BACKUP_FORMAT, BackupManifest
     from orange_core.venues.schema import VENUE_PROFILE_SCHEMA_VERSION, VenueProfile
@@ -97,6 +100,12 @@ def _targets() -> list[tuple[str, Any, str, str]]:
             LedgerEntry,
             "Orange results/ledger.jsonl entry (one JSON object per line)",
             f"schema_version {LEDGER_VERSION}",
+        ),
+        (
+            "experiments/contract.schema.json",
+            Contract,
+            "Orange experiment plan (experiments/<E>/contract.yaml)",
+            f"schema_version {CONTRACT_VERSION}",
         ),
         (
             "papers/writing-pack-manifest.schema.json",

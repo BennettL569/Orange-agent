@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/plan.judged.schema.json",
+  "$comment": "Generated from orange_core.plans.event_payloads.PlanJudgedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event plan.judged",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "plan.judged"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``plan.judged``.",
+      "properties": {
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        },
+        "verdict": {
+          "anyOf": [
+            {
+              "enum": [
+                "reached",
+                "not_reached",
+                "unclear"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The user's own verdict; ``null`` takes it back.",
+          "title": "Verdict"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "verdict"
+      ],
+      "title": "PlanJudgedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

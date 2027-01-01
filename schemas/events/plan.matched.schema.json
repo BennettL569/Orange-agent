@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/plan.matched.schema.json",
+  "$comment": "Generated from orange_core.plans.event_payloads.PlanMatchedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event plan.matched",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "plan.matched"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``plan.matched``: only the named runs and metrics change, ``null`` forgets what was said.",
+      "properties": {
+        "runs": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PlanRunItem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Runs",
+          "type": "object"
+        },
+        "values": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/PlanValue"
+                },
+                "type": "array"
+              },
+              {
+                "const": "not_measured",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Values",
+          "type": "object"
+        }
+      },
+      "title": "PlanMatchedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ],
+  "$defs": {
+    "PlanRunItem": {
+      "description": "What the user says a run is.",
+      "properties": {
+        "kind": {
+          "description": "``none``: not part of the plan.",
+          "enum": [
+            "method",
+            "baseline",
+            "ablation",
+            "none"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "description": "Name of the baseline or ablation.",
+          "maxLength": 120,
+          "title": "Name",
+          "type": "string"
+        },
+        "datasets": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Planned datasets of the run; ``null``: as the run itself says.",
+          "title": "Datasets"
+        },
+        "why": {
+          "default": "",
+          "description": "Why the run is not part of the plan (``before_plan``: left out when the plan was first locked).",
+          "maxLength": 500,
+          "title": "Why",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "PlanRunItem",
+      "type": "object"
+    },
+    "PlanValue": {
+      "description": "A value of the result files that the user says is the planned metric.",
+      "properties": {
+        "name": {
+          "description": "As in the ledger.",
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "split": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "``null``: any split.",
+          "title": "Split"
+        },
+        "dataset": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Planned dataset of the value; ``null``: that of the run.",
+          "title": "Dataset"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "PlanValue",
+      "type": "object"
+    }
+  }
+}

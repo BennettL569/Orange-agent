@@ -365,6 +365,34 @@
       "event_type": "paper.word_exported"
     },
     {
+      "path": "events/plan.judged.schema.json",
+      "title": "Orange event plan.judged",
+      "model": "orange_core.plans.event_payloads.PlanJudgedData",
+      "version": "envelope v1",
+      "event_type": "plan.judged"
+    },
+    {
+      "path": "events/plan.locked.schema.json",
+      "title": "Orange event plan.locked",
+      "model": "orange_core.plans.event_payloads.PlanLockedData",
+      "version": "envelope v1",
+      "event_type": "plan.locked"
+    },
+    {
+      "path": "events/plan.matched.schema.json",
+      "title": "Orange event plan.matched",
+      "model": "orange_core.plans.event_payloads.PlanMatchedData",
+      "version": "envelope v1",
+      "event_type": "plan.matched"
+    },
+    {
+      "path": "events/plan.saved.schema.json",
+      "title": "Orange event plan.saved",
+      "model": "orange_core.plans.event_payloads.PlanSavedData",
+      "version": "envelope v1",
+      "event_type": "plan.saved"
+    },
+    {
       "path": "events/point.aged.schema.json",
       "title": "Orange event point.aged",
       "model": "orange_core.points.event_payloads.PointAgedData",
@@ -685,6 +713,12 @@
       "model": "orange_core.events.foundation_payloads.WorkspaceRolledBackData",
       "version": "envelope v1",
       "event_type": "workspace.rolled_back"
+    },
+    {
+      "path": "experiments/contract.schema.json",
+      "title": "Orange experiment plan (experiments/<E>/contract.yaml)",
+      "model": "orange_core.plans.files.Contract",
+      "version": "schema_version 1"
     },
     {
       "path": "kb/kb-lock.schema.json",

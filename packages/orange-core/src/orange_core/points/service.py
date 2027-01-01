@@ -1387,7 +1387,8 @@ class PointService:
     ) -> ResearchPoint | None:
         """Delete an archived point for good (its events stay in the log; the projection drops it).
         Returns the point as it was (``None`` when ``idem`` shows it was already purged by this
-        command). Generated view files are removed unless ``remove_files=False``."""
+        command). Generated view files and the files of its experiment plan are removed unless
+        ``remove_files=False``; its experiment and the imported runs stay."""
         actor = actor or Actor.user()
         with self.ws.transaction():
             if self._replayed(idem) is not None and pid not in self._state:
@@ -1396,7 +1397,12 @@ class PointService:
             self._check_revision(point, expected_revision)
             plan_transition(point.status, Action.PURGE)
             snapshot = point.model_copy(deep=True)
+            experiment_plan = self.ws.state.plans.of(pid)
             self._commit([self._event(ev.PURGED, pid, actor, {"from": point.status.value})], idem)
+            if remove_files:  # before the subscribers hear of it: the git version is without the files
+                from orange_core.plans.files import remove_plan_files  # plans reads points too
+
+                remove_plan_files(self.ws, experiment_plan)
         if remove_files:
             try:
                 remove_views(self.ws, snapshot)
