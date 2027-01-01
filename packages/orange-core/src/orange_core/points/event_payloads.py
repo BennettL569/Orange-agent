@@ -278,7 +278,7 @@ class PointNoteWithheldData(_PointEventData):
     """``data`` of ``point.note_withheld``."""
 
     withheld: bool
-    """``true``: the user's sentence about the point is not passed on to the explorers."""
+    """``true``: what was written about the point until now is not passed on to the explorers."""
 
 
 class PointRatedData(_PointEventData):

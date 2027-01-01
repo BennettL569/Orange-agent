@@ -72,9 +72,10 @@ from orange_core.points.ratings import (
     MAX_KNOWN_WORK_CHARS,
     MAX_REASON_CHARS,
     blind_ticket,
-    has_sentence,
+    held_back,
     my_archive_reason,
     my_rating,
+    my_words,
     touched_by_me,
     typed_by_a_user,
     unwanted,
@@ -995,7 +996,7 @@ class PointService:
                 "experiment_evidence",
                 "outdated_verdicts",
                 "outdated_reasons",
-                "note_withheld",
+                "held_back",
                 "ratings",
             },
         )
@@ -1966,16 +1967,16 @@ class PointService:
     def withhold_notes(
         self, pids: Iterable[str], withheld: bool, *, actor: Actor | None = None
     ) -> builtins.list[str]:
-        """Do not pass the user's sentences about these points on to the explorers, or (``withheld=False``)
-        pass them on again; the sentences stay. Returns the ids this changed: a point without a sentence of
-        the user's has nothing to withhold and is left alone."""
+        """Do not pass on to the explorers what the user has written about these points so far, or
+        (``withheld=False``) pass it on again; the sentences stay. Returns the ids this changed: a point without
+        a sentence of the user's has nothing to withhold and is left alone."""
         actor = actor or Actor.user()
         with self.ws.transaction():
             points = [self._require(pid) for pid in dict.fromkeys(pids)]
             events = [
                 self._event(ev.NOTE_WITHHELD, p.id, actor, {"withheld": withheld})
                 for p in points
-                if p.note_withheld != withheld and not (withheld and not has_sentence(self.ws.state, p))
+                if held_back(self.ws.state, p) != withheld and my_words(self.ws.state, p)
             ]
             self._commit(events)
         return [e.subject for e in events if e.subject]
@@ -2032,14 +2033,7 @@ class PointService:
                 "idea": {"digest": digest, "title": point.title, "hypothesis": point.hypothesis},
                 "orange": self._view(point),
             }
-            events = [self._event(ev.RATED, pid, actor, data)]
-            if (
-                (reason or known_work)
-                and not has_sentence(self.ws.state, point)
-                and self._after(events).points[pid].note_withheld
-            ):  # "do not pass on" was about somebody else's sentence, which the user has typed again
-                events.append(self._event(ev.NOTE_WITHHELD, pid, actor, {"withheld": False}))
-            self._commit(events)
+            self._commit([self._event(ev.RATED, pid, actor, data)])
         return self.get(pid)
 
     def _view(self, point: ResearchPoint) -> dict[str, Any]:

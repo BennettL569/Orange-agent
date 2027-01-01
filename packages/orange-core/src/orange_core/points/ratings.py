@@ -30,6 +30,7 @@ from orange_core.points.model import (
     done_by_user,
     last_archiving,
 )
+from orange_core.points.states import PointStatus
 
 if TYPE_CHECKING:
     from orange_core.workspace import Workspace
@@ -38,11 +39,13 @@ __all__ = [
     "MAX_KNOWN_WORK_CHARS",
     "MAX_REASON_CHARS",
     "blind_ticket",
-    "has_sentence",
+    "held_back",
     "is_mine",
     "my_archive_reason",
     "my_rating",
     "my_ratings",
+    "my_sentence",
+    "my_words",
     "touched_by_me",
     "typed_by_a_user",
     "unwanted",
@@ -80,10 +83,33 @@ def my_rating(state: StateContainer, point: ResearchPoint) -> PointRating | None
     return next(reversed(my_ratings(state, point)), None)
 
 
-def has_sentence(state: StateContainer, point: ResearchPoint) -> bool:
-    """Whether the user has said something about ``point`` that can be passed on (an answer alone is nothing)."""
-    rating = my_rating(state, point)
-    return bool(rating and (rating.reason or rating.known_work)) or my_archive_reason(state, point) is not None
+def my_sentence(state: StateContainer, point: ResearchPoint) -> PointRating | Transition | None:
+    """The newer one of the reason of the user's present rating and their reason for archiving ``point``."""
+    entries = (my_rating(state, point), my_archive_reason(state, point))
+    return max((e for e in entries if e and e.reason), key=lambda e: e.seq or 0, default=None)
+
+
+def my_words(state: StateContainer, point: ResearchPoint) -> list[str]:
+    """What can be passed on about ``point``: the user's present sentence and the work they named in their
+    present rating (an answer alone is nothing)."""
+    rating, sentence = my_rating(state, point), my_sentence(state, point)
+    return [text for text in (sentence and sentence.reason, rating and rating.known_work) if text]
+
+
+def held_back(state: StateContainer, point: ResearchPoint) -> bool:
+    """Whether the user's present words about ``point`` are not passed on: they said "do not pass on", and one of
+    these words was there already then. So a new sentence is passed on, and what was held back never is again
+    (kept next to a new word, typed once more, or back after a newer sentence was removed) until they say so."""
+    hold = point.held_back
+    if hold is None or not is_mine(state, hold.actor, hold.seq):
+        return False
+    then = [text for r in point.ratings if r.seq <= hold.seq for text in (r.reason, r.known_work)]
+    then += [h.reason for h in point.history if h.to is PointStatus.ARCHIVED and (h.seq or 0) <= hold.seq]
+
+    def same(text: str) -> str:
+        return " ".join(text.split()).casefold()[:MAX_REASON_CHARS]
+
+    return not {same(text) for text in then if text}.isdisjoint(map(same, my_words(state, point)))
 
 
 def unwanted(state: StateContainer, point: ResearchPoint) -> bool:

@@ -154,6 +154,9 @@ function ArchivedNote({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint 
   const [failure, setFailure] = useState<string | null>(null);
   const typed = p.archive_reason_typed ? (p.archive_reason ?? '') : '';
   const reason = typed || (p.archive_reason ? historyReason(p.archive_reason, tr) : '');
+  const rating = p.ratings?.at(-1);
+  // what the explorers are told without an archive reason, also after it was removed
+  const rated = typed ? '' : [rating?.reason, rating?.known_work].filter(Boolean).join(' — ');
   const kept = Boolean(p.negative_memory) || failedCheck(p.archived_from);
   const blocked = kept && Boolean(p.archived_by_user);
   const change = (choice: ArchiveChoice, done: string) => {
@@ -184,7 +187,8 @@ function ArchivedNote({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint 
           </button>
         )}
       </div>
-      {typed && p.note_withheld && (
+      {rated && <p className="break-words">{t('web.points.archive.rating_words', { id: p.id, text: rated })}</p>}
+      {(typed || rated) && p.note_withheld && (
         <div className="flex flex-wrap items-center gap-2">
           <span>{t('web.points.archive.not_passed_on')}</span>
           <button

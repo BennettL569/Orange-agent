@@ -1375,7 +1375,7 @@ export interface PointLiteratureCheckedData {
 export interface PointNoteWithheldData {
   /** Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``. */
   conclusion?: CardConclusion | null;
-  /** ``true``: the user's sentence about the point is not passed on to the explorers. */
+  /** ``true``: what was written about the point until now is not passed on to the explorers. */
   withheld: boolean;
   [key: string]: unknown;
 }

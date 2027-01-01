@@ -186,13 +186,15 @@ idempotency keys — no new event payload fields, so older logs continue the sam
 answer can be changed, a further import asks again). Both facts live in the slice `authorship`, which keeps
 folding events a rollback voided, so a rollback to before the import does not turn a colleague's sentences into
 the user's. A folder copied by hand carries no import event: there Orange cannot tell. "Do not pass on"
-(`point.note_withheld {withheld}`) belongs to the point and is undone by a rollback, like the project setting;
-a new sentence lifts it. A kept reason stays whose it was ("never suggest again" alone does not adopt it). When
+(`point.note_withheld {withheld}`) is about everything written about the point until then (`held_back` in
+`points/ratings.py` compares the words, not a flag): a new sentence is passed on, and one that was held back is not,
+also when it is saved again next to a newly named work, typed once more, or back because a newer sentence was removed.
+Only `withheld: false` passes it on. Like the project setting it is undone by a rollback. A kept reason stays whose it was ("never suggest again" alone does not adopt it). When
 the user types somebody else's sentence again word for word, `PointService.archive` writes two events, one that
 removes it and one with the user's, so that it counts as the user's from then on.
 
 **Blind rating** (`explore/judgement.py`, `PointService.rate`). `next_to_rate` offers the points of the latest
-finished exploration: made by an agent, scored under the present rubric, not archived, queued or being verified, and
+finished exploration that created some (one that failed at once takes nothing away): made by an agent, scored under the present rubric, not archived, queued or being verified, and
 without an event of the user's own. At most 5, in the order of a hash of workspace and point id, so a place says nothing
 about a score and a reload changes nothing. Nothing about the set is stored; rated and skipped
 (`point.rating_skipped`) points are counted in the log. `BlindCard` is filled field by field; the test

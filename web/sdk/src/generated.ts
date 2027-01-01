@@ -4408,8 +4408,9 @@ export interface components {
         };
         /**
          * NextToRate
-         * @description ``GET …/ratings/next``. ``job_id``: the exploration the set belongs to (``None``: none has finished yet);
-         *     ``done`` of ``size`` research points are rated or skipped. ``pid`` … ``card`` are ``None`` when nothing waits.
+         * @description ``GET …/ratings/next``. ``job_id``: the exploration the set belongs to (``None``: none that created
+         *     research points has finished yet); ``done`` of ``size`` research points are rated or skipped. ``pid`` … ``card``
+         *     are ``None`` when nothing waits.
          */
         NextToRate: {
             /** Job Id */
@@ -4849,6 +4850,8 @@ export interface components {
             /** Revision */
             revision: number;
             status: components["schemas"]["PointStatus"];
+            /** Note Withheld */
+            note_withheld: boolean;
         };
         /**
          * RatedView

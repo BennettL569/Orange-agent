@@ -12,8 +12,8 @@ get it. The judges, the novelty critic and the reviewers never do: scores must n
 Whether anything is passed on at all: ``[explore] use_my_reasons`` of the project **and** the exploration's own
 ``use_my_reasons`` (set by the client that showed the text before the start, ``pipelines._notes_for_round``).
 
-**Blind rating.** :func:`next_to_rate` offers the points of the latest finished exploration, at most
-:data:`RATING_SET` of them, one at a time and in an order that has nothing to do with Orange's. :class:`BlindCard` is
+**Blind rating.** :func:`next_to_rate` offers the points of the latest finished exploration that created some, at
+most :data:`RATING_SET` of them, one at a time and in an order that has nothing to do with Orange's. :class:`BlindCard` is
 what a colleague would see and holds nothing else. :func:`judgement_table` counts the blind answers next to
 Orange's conclusions. Nothing about a set is stored: it follows from the state and the log.
 """
@@ -51,10 +51,12 @@ from orange_core.points.model import (
 from orange_core.points.ratings import (
     MAX_REASON_CHARS,
     blind_ticket,
+    held_back,
     is_mine,
     my_archive_reason,
     my_rating,
     my_ratings,
+    my_sentence,
     touched_by_me,
     typed_by_a_user,
 )
@@ -227,10 +229,10 @@ def _notes(state: StateContainer, *, withheld: bool) -> list[_Note]:
     and their reason for archiving, and the work they named. An answer without either says nothing."""
     out = []
     for point in list(state["points"].values()):
-        if point.note_withheld != withheld:
+        if held_back(state, point) != withheld:
             continue
         rating, archiving = my_rating(state, point), my_archive_reason(state, point)
-        sentence = max((e for e in (rating, archiving) if e and e.reason), key=lambda e: e.seq or 0, default=None)
+        sentence = my_sentence(state, point)
         reason = _part(sentence.reason or "", MAX_REASON_CHARS) if sentence else ""
         work = _part(rating.known_work or "", _WORK_CHARS) if rating else ""
         if not (reason or work):
@@ -399,8 +401,9 @@ class BlindCard(BaseModel):
 
 
 class NextToRate(BaseModel):
-    """``GET …/ratings/next``. ``job_id``: the exploration the set belongs to (``None``: none has finished yet);
-    ``done`` of ``size`` research points are rated or skipped. ``pid`` … ``card`` are ``None`` when nothing waits."""
+    """``GET …/ratings/next``. ``job_id``: the exploration the set belongs to (``None``: none that created
+    research points has finished yet); ``done`` of ``size`` research points are rated or skipped. ``pid`` … ``card``
+    are ``None`` when nothing waits."""
 
     job_id: str | None = None
     done: int = 0
@@ -445,15 +448,16 @@ def _rating_order(workspace_id: str, pids: Iterable[str]) -> tuple[str, ...]:
 
 
 def _rating_set(ws: Workspace) -> _RatingSet:
-    """The set of the latest finished exploration: its points that are scored under the present rubric and that
-    the user has not done anything with."""
+    """The set of the latest finished exploration that created research points (one that failed at once takes
+    nothing away): those scored under the present rubric that the user has not done anything with."""
     state = ws.state
-    jobs = list(state.jobs.jobs.values())
-    finished = [j for j in jobs if j.kind == JobKind.EXPLORE and j.state in TERMINAL_STATES]
-    if not finished:
+    jobs = sorted(state.jobs.jobs.values(), key=lambda j: j.created_seq, reverse=True)
+    finished = (j for j in jobs if j.kind == JobKind.EXPLORE and j.state in TERMINAL_STATES)
+    created = ((j, frozenset(collect_job_points(ws, j.id))) for j in finished)
+    job, pids = next(((j, pids) for j, pids in created if pids), (None, frozenset()))
+    if job is None:
         return _RatingSet()
-    job = max(finished, key=lambda j: j.created_seq)
-    pids, touched = frozenset(collect_job_points(ws, job.id)), frozenset(touched_by_me(ws))
+    touched = frozenset(touched_by_me(ws))
     waiting = []
     for pid in pids - touched:
         point = state.points.get(pid)

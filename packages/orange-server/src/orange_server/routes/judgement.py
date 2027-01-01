@@ -1,13 +1,13 @@
 """The user's judgement of research points: the blind rating, and what the explorers are told about the user's
 opinions (``orange_core.explore.judgement``).
 
-* ``GET …/ratings/next`` → ``{job_id, done, size, pid, digest, ticket, card}``: the research point of the latest
-  finished exploration to rate next, as a colleague would see it. Nothing in it comes from Orange's judgement,
+* ``GET …/ratings/next`` → ``{job_id, done, size, pid, digest, ticket, card}``: the research point to rate next, of
+  the latest finished exploration that created some, as a colleague would see it. Nothing in it comes from Orange's judgement,
   and a client must show nothing else before the answer. ``pid`` … ``card`` are null when nothing waits.
 * ``POST …/ratings:skip`` ``{pid}`` (do not offer this point again) or ``{rest: true, job_id?}`` (the rest of
   the set; with ``job_id`` only while it is still the set of that exploration) → as ``GET …/ratings/next``.
 * ``POST …/points/{pid}/rating`` ``{answer: worth | not_worth | unsure, reason?, known_work?, digest, ticket?,
-  seen_before}`` → ``{rating, orange, point: {id, title, revision, status}}``. ``digest``: of the text the user
+  seen_before}`` → ``{rating, orange, point: {id, title, revision, status, note_withheld}}``. ``digest``: of the text the user
   read (from the blind card, or ``card_digest`` of ``GET …/points/{pid}``); another text by now → 409
   ``point.rating_changed`` and nothing is saved. The answer counts as blind (``rating.not_blind`` null) only
   with the ``ticket`` of the blind card, ``seen_before: false`` and nothing done with the point before. The
@@ -24,9 +24,10 @@ opinions (``orange_core.explore.judgement``).
   this before it starts an exploration sends ``use_my_reasons: true`` with the job; without it nothing is
   passed on. ``ratings``: the user's present answer per point, newest first. ``table``: the first blind answer
   per point next to Orange's conclusion then, for the project's present target and rubric.
-* ``POST …/judgement:withhold`` ``{ids, withheld}`` → the same view: do not pass on the sentences about these
-  research points, or pass them on again (404 ``point.not_found``). A point without a sentence of the
-  user's is left as it is. A new sentence about a point is passed on again.
+* ``POST …/judgement:withhold`` ``{ids, withheld}`` → the same view: do not pass on what the user has written about
+  these research points so far, or pass it on again (404 ``point.not_found``). A point without a sentence of the
+  user's is left as it is. A new sentence about a point is passed on; one that was held back never is until
+  ``withheld: false``, also when it is saved again next to a newly named work.
 * ``POST …/judgement:claim`` ``{mine}`` → the same view: whose the opinions from before an import are. The
   answer can be changed; a further import asks again. Without an import nothing is written.
 """
@@ -48,7 +49,7 @@ from orange_core.explore.judgement import (
 )
 from orange_core.points import PointStatus
 from orange_core.points.model import PointRating, RatingAnswer
-from orange_core.points.ratings import MAX_KNOWN_WORK_CHARS, MAX_REASON_CHARS, my_rating
+from orange_core.points.ratings import MAX_KNOWN_WORK_CHARS, MAX_REASON_CHARS, held_back, my_rating
 from pydantic import BaseModel, Field, model_validator
 
 from orange_server.routes import ActorDep, WorkspaceDep
@@ -95,6 +96,8 @@ class RatedPoint(BaseModel):
     title: str
     revision: int
     status: PointStatus
+    note_withheld: bool
+    """The user's words about the point are not passed on to the explorers."""
 
 
 class RatingResult(BaseModel):
@@ -117,12 +120,16 @@ def skip_ratings(ow: WorkspaceDep, body: SkipRatingRequest, actor: ActorDep) -> 
 @router.post("/workspaces/{ws}/points/{pid}/rating")
 def rate_point(ow: WorkspaceDep, pid: str, body: RateRequest, actor: ActorDep) -> RatingResult:
     point = ow.points.rate(pid, **body.model_dump(), actor=actor)
-    rating = my_rating(ow.workspace.state, point)
+    state = ow.workspace.state
+    rating = my_rating(state, point)
     assert rating is not None
     return RatingResult(
         rating=rating,
         orange=orange_view(point, rating),
-        point=RatedPoint(id=point.id, title=point.title, revision=point.revision, status=point.status),
+        point=RatedPoint(
+            id=point.id, title=point.title, revision=point.revision, status=point.status,
+            note_withheld=held_back(state, point),
+        ),
     )
 
 

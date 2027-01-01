@@ -20,14 +20,13 @@ from orange_cli.commands.common import (
     confirm,
     currency_info,
     edit_text,
-    format_local_time,
     latest_job,
     normalize_id,
     parse_model_options,
     parse_selection,
 )
 from orange_cli.commands.point_drafts import follow_draft, split_papers
-from orange_cli.commands.ratings import target_name
+from orange_cli.commands.ratings import show_held_back, target_names
 from orange_cli.progress import (
     JobView,
     event_job_id,
@@ -1066,20 +1065,36 @@ def point_archive(
 ) -> None:
     """Archive a point. On an archived point ``--reason`` / ``--never-again`` change its reason and its
     block; no restore is needed."""
-    point = _action(ctx, pid, "archive", reason=reason, negative_memory=never_again or None)
     state = get_state(ctx)
-    if state.json_output or not state.console.is_terminal or not isinstance(point, dict):
-        return
-    from orange_core.explore.judgement import MAX_REASON_CHARS  # slow to import
+    hints = not state.json_output and state.console.is_terminal
+    held = bool(reason and hints and _get_point(state, state.client(), pid).get("note_withheld"))
+    point = _action(ctx, pid, "archive", reason=reason, negative_memory=never_again or None)
+    if hints and isinstance(point, dict):
+        _show_what_is_passed_on(state, point, reason, held=held)
 
-    if not point.get("archive_reason_typed"):
-        hint = msg("cli.point.archive_no_reason", id=str(point.get("id")))
-    elif reason and len(" ".join(reason.split())) > MAX_REASON_CHARS:
-        hint = msg("cli.point.archive_long_reason", count=MAX_REASON_CHARS)
-    else:
+
+def _show_what_is_passed_on(state: AppState, point: dict[str, Any], reason: str | None, *, held: bool) -> None:
+    """What the explorers learn about a point that was just archived, or given another ``reason``. ``held``: the
+    user's words about it were held back before."""
+    from orange_core.points.ratings import MAX_REASON_CHARS  # slow to import
+
+    client, pid = state.client(), str(point.get("id"))
+    typed, now = bool(point.get("archive_reason_typed")), bool(point.get("note_withheld"))
+    show_held_back(state, client, pid, before=held, now=now)
+    if now or (typed and len(" ".join((reason or "").split())) <= MAX_REASON_CHARS):
         return
-    if state.ws_call(state.client().judgement).get("enabled"):
-        state.text(hint, style="dim")
+    view = state.ws_call(client.judgement)
+    if not view.get("enabled"):
+        return
+    if typed:
+        hint = msg("cli.point.archive_long_reason", count=MAX_REASON_CHARS)
+    elif any(pid in line["ids"] for line in view["passed_on"]["lines"]):  # the words of the rating are
+        rating = point["ratings"][-1]
+        words = " — ".join(filter(None, (rating["reason"], rating["known_work"])))
+        hint = msg("cli.point.archive_rating_passed_on", id=pid, text=render._printable(words))
+    else:
+        hint = msg("cli.point.archive_no_reason", id=pid)
+    state.text(hint, style="dim")
 
 
 @point_app.command("judgement", cls=LocalizedCommand)
@@ -1149,11 +1164,11 @@ def _show_judgement(state: AppState, view: dict[str, Any]) -> None:
     if view["ratings"]:
         state.text("\n" + msg("cli.point.judgement.ratings"), style="bold underline")
         for row in view["ratings"]:
-            for line in render.rating_lines(row, format_local_time(row["rating"]["ts"])[:10]):
+            for line in render.rating_lines(row):
                 state.print(line)
         state.text(msg("points.rating.in_project"), style="dim")
         state.text("")
-        state.print(render.judgement_table(view["table"], target_name(state, view["table"]["target"])))
+        state.print(render.judgement_table(view["table"], target_names(state)))
 
 
 @point_app.command("restore", cls=LocalizedCommand)

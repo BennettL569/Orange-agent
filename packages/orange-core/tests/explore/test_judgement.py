@@ -25,6 +25,7 @@ from orange_core.explore.testing import (
 from orange_core.history import list_snapshots, rollback
 from orange_core.literature.testing import FakeLiteratureService
 from orange_core.points import PointService, card_digest
+from orange_core.points.ratings import held_back
 from orange_core.runtime_api import AgentCall
 from orange_core.snapshots import snapshot
 from orange_core.testing import FakeRuntime
@@ -166,10 +167,10 @@ def test_withhold_and_undo(workspace: Workspace) -> None:
     view = judgement_view(workspace, NOW)
     assert [line.ids for line in view.passed_on.lines] == [[other]]
     assert [line.ids for line in view.withheld] == [pids[::-1]] and "too small" in view.withheld[0].text
-    assert ps.get(pids[0]).archive_reason == "too small" and not ps.get(silent).note_withheld
+    assert ps.get(pids[0]).archive_reason == "too small" and ps.get(silent).held_back is None
 
     ps.archive(pids[0], negative_memory=True)  # the same sentence
-    assert ps.get(pids[0]).note_withheld
+    assert held_back(workspace.state, ps.get(pids[0]))
     ps.archive(pids[0], "a new sentence")
     ps.withhold_notes([pids[1]], False)
     view = judgement_view(workspace, NOW)
@@ -184,17 +185,18 @@ def test_a_new_card_never_starts_withheld(workspace: Workspace) -> None:
     ps = PointService(workspace)
     pid = _add(ps, "Idea", "", "reason")
     ps.withhold_notes([pid], True)
-    assert "note_withheld" not in ps._card_json(ps.get(pid))
-    card = {"title": "t", "origin": "agent", "status": "candidate", "note_withheld": True}
+    hold = ps.get(pid).held_back
+    assert hold is not None and "held_back" not in ps._card_json(ps.get(pid))
+    card = {"title": "t", "origin": "agent", "status": "candidate", "held_back": hold.model_dump(mode="json")}
     workspace.commit(
         NewEvent(
             type="point.created", actor=Actor.system(), subject="P0002", data={"display_id": "P0002", "point": card}
         )
     )
-    assert not ps.get("P0002").note_withheld
+    assert ps.get("P0002").held_back is None
     malformed = {"withheld": "no"}
     workspace.commit(NewEvent(type="point.note_withheld", actor=Actor.user(), subject=pid, data=malformed))
-    assert ps.get(pid).note_withheld and ps.get(pid).revision == 3
+    assert ps.get(pid).held_back == hold and ps.get(pid).revision == 3
 
 
 # --- whose reasons ---------------------------------------------------------------------------------

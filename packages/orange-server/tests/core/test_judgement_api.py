@@ -67,19 +67,29 @@ def test_what_is_passed_on_and_what_is_not(api: Any, ws_id: str, ow: Any, err: A
 def test_whose_the_imported_reasons_are(api: Any, tmp_path: Path) -> None:
     theirs = init_workspace(tmp_path / "theirs", name="theirs", git=False, register=False)
     points = PointService(theirs)
+    rated = points.create_candidate(title="Rated", problem="p", hypothesis="h")
+    points.rate(rated.id, "worth", digest=card_digest(rated), seen_before=True, reason="a colleague's praise")
     points.archive(points.create_candidate(title="Theirs", problem="p", hypothesis="h").id, "a colleague's reason", actor=Actor.user())
     theirs.close()
     export_workspace(tmp_path / "theirs", tmp_path / "a.orange.zip")
     import_workspace(tmp_path / "a.orange.zip", tmp_path / "mine")
     opened = api.post("/api/workspaces", {"path": str(tmp_path / "mine")})
     assert opened.status_code in (200, 201), opened.text
-    url = f"/api/workspaces/{opened.json()['id']}/judgement"
+    base = f"/api/workspaces/{opened.json()['id']}"
+    url = f"{base}/judgement"
+
+    def ratings() -> list[str]:
+        return [r["reason"] for r in api.get(f"{base}/points/{rated.id}").json()["ratings"]]
+
     view = api.get(url).json()
-    assert view["imported"] == {"ratings": 0, "reasons": 1, "mine": None} and view["passed_on"]["count"] == 0
+    assert view["imported"] == {"ratings": 1, "reasons": 1, "mine": None} and view["passed_on"]["count"] == 0
+    assert ratings() == []  # a page would show it as "your rating"
     view = api.post(f"{url}:claim", {"mine": True}).json()
-    assert view["imported"] == {"ratings": 0, "reasons": 1, "mine": True} and view["passed_on"]["count"] == 1
+    assert view["imported"] == {"ratings": 1, "reasons": 1, "mine": True} and view["passed_on"]["count"] == 2
+    assert ratings() == ["a colleague's praise"]
     view = api.post(f"{url}:claim", {"mine": False}).json()
-    assert view["imported"] == {"ratings": 0, "reasons": 1, "mine": False} and view["passed_on"]["count"] == 0
+    assert view["imported"] == {"ratings": 1, "reasons": 1, "mine": False} and view["passed_on"]["count"] == 0
+    assert ratings() == []
 
 
 # --- the blind rating ------------------------------------------------------------------------------
@@ -121,15 +131,16 @@ def test_blind_rating(api: Any, ws_id: str, ow: Any, err: Any) -> None:
         assert api.post(rating, {"seen_before": False, **body, **bad}).status_code == 422
     body["seen_before"] = False
     err(api.post(rating, {**body, "digest": "another"}), 409, "point.rating_changed")
-    saved = api.post(rating, body)
+    saved = api.post(rating, body, headers={"X-Orange-Client": "web"})
     assert saved.status_code == 200, saved.text
     answer = saved.json()
     assert (answer["rating"]["answer"], answer["rating"]["not_blind"]) == ("not_worth", None)
-    assert answer["rating"]["actor"] == {"kind": "user", "id": "cli"}
+    assert answer["rating"]["actor"] == {"kind": "user", "id": "web"}
     orange = answer["orange"]
     assert (orange["conclusion"], orange["composite"], orange["checked"]) == ("recommend", 70, False)
     assert orange["defect"] is None and orange["closest_work"] is None
-    assert answer["point"] == {"id": todo["pid"], "title": todo["card"]["title"], "revision": 2, "status": "candidate"}
+    point = {"id": todo["pid"], "title": todo["card"]["title"], "revision": 2, "status": "candidate", "note_withheld": False}
+    assert answer["point"] == point
     seq = ow.workspace.events.last_seq
     assert api.post(rating, body).json() == answer and ow.workspace.events.last_seq == seq  # sent twice
 
@@ -145,7 +156,9 @@ def test_blind_rating(api: Any, ws_id: str, ow: Any, err: Any) -> None:
 
     after = api.get(f"{url}/ratings/next").json()
     assert after["done"] == 1 and after["pid"] != todo["pid"]
-    after = api.post(f"{url}/ratings:skip", {"pid": after["pid"]}).json()
+    after = api.post(f"{url}/ratings:skip", {"pid": after["pid"]}, headers={"X-Orange-Client": "web"}).json()
+    (skipped,) = [e for e in ow.workspace.events.iter_events() if e.type == "point.rating_skipped"]
+    assert skipped.actor.id == "web"
     assert after["done"] == 2 and after["pid"] is not None
     after = api.post(f"{url}/ratings:skip", {"rest": True, "job_id": "J0000"}).json()
     assert after["pid"] is not None  # "enough" for another set
@@ -165,6 +178,21 @@ def test_rating_from_the_point_page_is_not_blind(api: Any, ws_id: str, ow: Any, 
     err(api.post(f"{url}/P0099/rating", body), 404, "point.not_found")
     draft = PointService(ow.workspace).add_user_point("mine", draft=True)
     err(api.post(f"{url}/{draft.id}/rating", {**body, "digest": card_digest(draft)}), 409, "point.rating_refused")
+
+
+def test_an_answer_says_whether_its_words_are_held_back(api: Any, ws_id: str, ow: Any) -> None:
+    url = f"/api/workspaces/{ws_id}"
+    (pid,) = _explored(ow, 1)
+    digest = api.get(f"{url}/points/{pid}").json()["card_digest"]
+    body = {"answer": "worth", "digest": digest, "seen_before": True, "reason": "not public yet"}
+    api.post(f"{url}/points/{pid}/rating", body)
+    api.post(f"{url}/judgement:withhold", {"ids": [pid], "withheld": True})
+    for change, withheld in (({"known_work": "Smith 2025"}, True), ({"reason": "cheap"}, False)):
+        answer = api.post(f"{url}/points/{pid}/rating", {**body, **change}).json()
+        detail = api.get(f"{url}/points/{pid}").json()
+        assert answer["point"]["note_withheld"] is detail["note_withheld"] is withheld and "held_back" not in detail
+        lines = api.get(f"{url}/judgement").json()["passed_on"]["lines"]
+        assert ("not public yet" in str(lines), len(lines)) == (False, 0 if withheld else 1)
 
 
 def test_archived_by_orange_and_not_wanted_by_the_user(api: Any, ws_id: str, ow: Any) -> None:

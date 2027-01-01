@@ -15,7 +15,7 @@ from orange_cli.commands.common import is_interactive, normalize_id
 from orange_cli.sdk import OrangeApiError, OrangeClient
 from orange_cli.state import AppState, CliError, cli_command, get_state, localized_error, msg
 
-__all__ = ["point_rate", "target_name"]
+__all__ = ["point_rate", "show_held_back", "target_names"]
 
 
 class Answer(StrEnum):
@@ -27,17 +27,23 @@ class Answer(StrEnum):
 _ANSWERS = {"1": "worth", "2": "not_worth", "3": "unsure"}
 
 
-def target_name(state: AppState, target: Any) -> str | None:
-    """The venue ``target`` (an id) by its name; the id when the name cannot be had."""
+def target_names(state: AppState) -> dict[str, str]:
+    """The names of the venues by their ids; empty when they cannot be had."""
     from orange_cli.commands.venues import _catalog, _profiles
 
-    if not target:
-        return None
     try:
-        names = {p["id"]: p.get("name") for p in _profiles(_catalog(state))}
+        return {p["id"]: str(p["name"]) for p in _profiles(_catalog(state)) if p.get("name")}
     except (CliError, OrangeApiError):
-        names = {}
-    return str(names.get(target) or target)
+        return {}
+
+
+def show_held_back(state: AppState, client: OrangeClient, pid: str, *, before: bool, now: bool) -> None:
+    """After the user wrote something about ``pid``: it is not passed on, or it is although they had held back what
+    they wrote earlier (``note_withheld`` of the point before and now)."""
+    if now:
+        state.text(msg("cli.point.not_passed_on", id=pid), style="yellow")
+    elif before and state.ws_call(client.judgement).get("enabled"):
+        state.text(msg("cli.point.new_words_passed_on", id=pid), style="yellow")
 
 
 def _one_line(text: str | None) -> str | None:
@@ -53,32 +59,35 @@ def _limits() -> dict[str, int]:
 _QUESTIONS = {"reason": "why", "known_work": "known_work"}
 
 
-def _ask_answer(prompt_key: str, more: str = "") -> str:
+def _ask_answer(prompt_key: str, *more: str) -> str:
     while True:
         typed = typer.prompt(msg(prompt_key)).strip().lower()
-        if typed in _ANSWERS or (typed and typed in more):
+        if typed in _ANSWERS or typed in more:
             return _ANSWERS.get(typed, typed)
 
 
 def _ask_text(state: AppState, field: str, current: str | None = None) -> str | None:
-    """One optional sentence; Enter keeps ``current``."""
+    """One optional sentence; Enter keeps ``current``, and "-" is none."""
     key = f"cli.point.rate.{_QUESTIONS[field]}"
     question = msg(f"{key}_keep", text=render._printable(current)) if current else msg(key)
     limit = _limits()[field]
     while True:
         typed = _one_line(typer.prompt(question, default="", show_default=False))
-        if typed is None or (typed == "-" and current):
+        if typed is None or typed == "-":
             return None if typed else current
         if len(typed) <= limit:
             return typed
         state.text(msg("cli.point.rate.too_long", limit=limit, count=len(typed)), style="yellow")
 
 
-def _show_result(state: AppState, client: OrangeClient, result: dict[str, Any]) -> None:
-    """Orange's view, what follows from the answer, and the offer to archive a point that is not worth it."""
+def _show_result(state: AppState, client: OrangeClient, result: dict[str, Any], *, held: bool = False) -> None:
+    """Orange's view, what follows from the answer, and the offer to archive a point that is not worth it. ``held``:
+    the user's words about the point were held back before."""
     point, rating = result["point"], result["rating"]
     state.text(msg("cli.point.rate.saved"), style="green")
-    state.print(render.rating_result(result, target_name(state, result["orange"].get("target"))))
+    state.print(render.rating_result(result, target_names(state)))
+    if rating["reason"] or rating["known_work"]:
+        show_held_back(state, client, point["id"], before=held, now=point["note_withheld"])
     if point["status"] == "candidate" and rating["answer"] == "worth":
         state.text(msg("points.rating.not_retired"), style="dim")
         state.text(msg("cli.point.rate.pin_hint", id=point["id"]), style="dim")
@@ -112,7 +121,7 @@ def _rate_blind(state: AppState, client: OrangeClient) -> None:
         state.text("\n" + msg("cli.point.rate.progress", n=card["done"] + 1, size=card["size"]), style="dim")
         state.print(render.blind_card(card["card"]))
         state.text("")
-        answer = _ask_answer("cli.point.rate.prompt", "seq")
+        answer = _ask_answer("cli.point.rate.prompt", "s", "e", "q")
         if answer == "q":
             state.text(msg("cli.point.rate.stopped"), style="dim")
             return
@@ -160,8 +169,9 @@ def _rate_one(
     if ask:
         state.text(f"{pid}  {point.get('title') or ''}", style="bold")
         answer = answer or _ask_answer("cli.point.rate.prompt_one")
-        kept = current if current.get("answer") == answer else {}
-        texts = {f: _ask_text(state, f, kept.get(f)) if text is None else text for f, text in texts.items()}
+    kept = current if current.get("answer") == answer else {}  # the words belong to their answer
+    for field in [field for field, text in texts.items() if text is None]:
+        texts[field] = _ask_text(state, field, kept.get(field)) if ask else kept.get(field)
     try:
         result = state.ws_call(
             client.rate_point, pid, answer, digest=str(point["card_digest"]), seen_before=True,
@@ -171,7 +181,8 @@ def _rate_one(
         if exc.code != "point.rating_changed":
             raise
         raise CliError("cli.point.rate_changed", "the point was changed", details={"id": pid}) from exc
-    state.result(result, lambda: _show_result(state, client, result))
+    held = bool(point.get("note_withheld"))
+    state.result(result, lambda: _show_result(state, client, result, held=held))
 
 
 @cli_command
@@ -183,7 +194,8 @@ def point_rate(
     known_work: Annotated[str | None, typer.Option("--known-work")] = None,
 ) -> None:
     """Without ``pid``: the blind rating of the latest exploration's new points, in a terminal. With it: rate this
-    point or change the answer (never blind); in a terminal the parts that are not given are asked for."""
+    point or change the answer (never blind); in a terminal the parts that are not given are asked for, elsewhere
+    they stay as they are when the answer is the same (``""`` removes one)."""
     state = get_state(ctx)
     texts = {"reason": why, "known_work": known_work}
     if pid is not None:

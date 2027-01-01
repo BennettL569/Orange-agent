@@ -4,6 +4,7 @@ judgement``, and the hint after a followed exploration."""
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from orange_core.i18n import t
 LOCALES = ("en", "zh-CN")
 WIDE = {"COLUMNS": "250"}
 TARGET = "tier/ccf-b-ai-ml-conf"
+OTHER = "venue/neurips"
 CARD = {
     "title": "Tables and\x1b[31m noise",
     "problem": "the problem",
@@ -37,7 +39,7 @@ CARD = {
 def server(tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeServer]:
     monkeypatch.chdir(make_workspace(tmp_path / "ws"))
     with FakeServer(orange_home) as fake:
-        profiles = [{"id": TARGET, "kind": "tier", "name": "CCF-B 会议"}]
+        profiles = [{"id": TARGET, "kind": "tier", "name": "CCF-B 会议"}, {"id": OTHER, "kind": "venue", "name": "NeurIPS"}]
         fake.json("GET", fake.wpath("/venues"), {"profiles": profiles, "targets": [], "problems": []})
         yield fake
 
@@ -64,10 +66,13 @@ def rating(answer: str, **fields: Any) -> dict[str, Any]:
     }  # fmt: skip
 
 
-def saved(pid: str, answer: str, *, status: str = "candidate", orange: dict[str, Any] | None = None, **fields: Any) -> dict[str, Any]:
+def saved(
+    pid: str, answer: str, *, status: str = "candidate", orange: dict[str, Any] | None = None, held: bool = False, **fields: Any
+) -> dict[str, Any]:
     given = rating(answer, **fields)
     view = {**given["orange"], "defect": None, "closest_work": None, **(orange or {})}
-    return {"rating": given, "orange": view, "point": {"id": pid, "title": "Tables", "revision": 9, "status": status}}
+    point = {"id": pid, "title": "Tables", "revision": 9, "status": status, "note_withheld": held}
+    return {"rating": given, "orange": view, "point": point}
 
 
 def answers(server: FakeServer, method: str, path: str, *replies: Any) -> Any:
@@ -144,6 +149,36 @@ def test_seen_before_is_sent_with_every_answer(server: FakeServer, terminal: Non
     assert "Archive it" not in result.output
 
 
+def test_only_the_keys_of_the_question_answer_it(server: FakeServer, terminal: None) -> None:
+    """Anything else asks again, before a word is typed that would be lost."""
+    answers(server, "GET", "/ratings/next", todo("P0005"), next_rating(job_id="J0012", done=1, size=1))
+    route = answers(server, "POST", "/points/P0005/rating", saved("P0005", "unsure"))
+    wrong = ["se", "eq", "seq", "x", "12"]
+    result = run_cli(["point", "rate", "--lang", "en"], input="\n".join(["n", *wrong, "3", "", ""]) + "\n", env=WIDE)
+    assert result.exit_code == 0, result.output
+    assert result.output.count(t("cli.point.rate.prompt", "en")) == len(wrong) + 1 and len(route.calls) == 1
+    assert "Archive it" not in result.output  # only after "not worth it"
+
+
+def test_a_dash_is_no_reason_at_the_first_question_too(server: FakeServer, terminal: None) -> None:
+    answers(server, "GET", "/ratings/next", todo("P0005"), next_rating(job_id="J0012", done=1, size=1))
+    route = answers(server, "POST", "/points/P0005/rating", saved("P0005", "worth"))
+    assert run_cli(["point", "rate", "--lang", "en"], input="n\n1\n-\n - \n", env=WIDE).exit_code == 0
+    assert [(b["reason"], b["known_work"]) for b in sent(route)] == [(None, None)]
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_the_reason_names_the_venue_it_is_about(server: FakeServer, lang: str) -> None:
+    """Also when it is another one than that of the score."""
+    server.json("GET", server.wpath("/points/P0007"), {"id": "P0007", "title": "Tables", "card_digest": "d7", "ratings": []})
+    for target, name in ((TARGET, "CCF-B 会议"), (OTHER, "NeurIPS"), ("venue/unknown", "venue/unknown")):
+        orange = {"reason_key": "points.reason.borderline_target", "args": {"target": target, "gaps": 4}}
+        server.json("POST", server.wpath("/points/P0007/rating"), saved("P0007", "worth", orange=orange))
+        out = run_cli(["point", "rate", "P0007", "--answer", "worth", "--lang", lang], env=WIDE).output
+        assert t("points.reason.borderline_target", lang, target=name, gaps=4) in out
+        assert t("points.rating.score", lang, score=62, target="CCF-B 会议") in out and TARGET not in out
+
+
 def test_skip_enough_and_stop(server: FakeServer, terminal: None) -> None:
     skip = answers(server, "POST", "/ratings:skip", todo("P0009", 1, 3), next_rating(job_id="J0012", done=3, size=3))
     server.json("GET", server.wpath("/ratings/next"), todo("P0005", 0, 3))
@@ -199,6 +234,36 @@ def test_one_point_by_its_id(server: FakeServer) -> None:
     server.error("POST", server.wpath("/points/P0007/rating"), "point.rating_changed", 409)
     result = run_cli(["point", "rate", "P0007", "--answer", "worth", "--lang", "en"], env=WIDE)
     assert result.exit_code == 1 and t("errors.cli.point.rate_changed", "en", id="P0007") in result.output
+
+
+def test_what_is_not_given_stays_with_the_same_answer(server: FakeServer) -> None:
+    """Without a terminal, as in one; the words of another answer are not taken over."""
+    present = rating("worth", reason="cheap", known_work="Smith 2024")
+    server.json("GET", server.wpath("/points/P0007"), {"id": "P0007", "title": "T", "card_digest": "d7", "ratings": [rating("unsure", reason="old"), present]})
+    route = server.json("POST", server.wpath("/points/P0007/rating"), saved("P0007", "worth"))
+    for options in (["worth"], ["worth", "--known-work", "B"], ["worth", "--why", "fast"], ["worth", "--why", ""], ["unsure"]):
+        assert run_cli(["point", "rate", "P0007", "--answer", *options, "--json"]).exit_code == 0
+    assert [(b["reason"], b["known_work"]) for b in sent(route)] == [
+        ("cheap", "Smith 2024"), ("cheap", "B"), ("fast", "Smith 2024"), (None, "Smith 2024"), (None, None),
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_whether_held_back_words_go_out_is_said(server: FakeServer, lang: str) -> None:
+    kept = t("cli.point.not_passed_on", lang, id="P0007")
+    new = t("cli.point.new_words_passed_on", lang, id="P0007")
+
+    def rate(before: bool, now: bool, reason: str | None = "a", enabled: bool = True) -> str:
+        point = {"id": "P0007", "title": "T", "card_digest": "d7", "ratings": [], "note_withheld": before}
+        server.json("GET", server.wpath("/points/P0007"), point)
+        server.json("GET", server.wpath("/judgement"), judgement(enabled=enabled))
+        server.json("POST", server.wpath("/points/P0007/rating"), saved("P0007", "worth", held=now, reason=reason))
+        return run_cli(["point", "rate", "P0007", "--answer", "worth", "--why", "a", "--lang", lang], env=WIDE).output
+
+    assert kept in rate(True, True) and new not in rate(True, True)
+    assert new in rate(True, False) and kept not in rate(True, False)
+    for silent in (rate(False, False), rate(True, False, reason=None), rate(True, False, enabled=False)):
+        assert new not in silent and kept not in silent
 
 
 def test_changing_an_answer_in_a_terminal(server: FakeServer, terminal: None) -> None:
@@ -270,6 +335,23 @@ def test_ratings_and_table(server: FakeServer, lang: str) -> None:
     server.json("GET", server.wpath("/judgement"), judgement())
     out = run_cli(["point", "judgement", "--lang", lang], env=WIDE).output
     assert t("cli.point.judgement.ratings", lang) not in out and text("table.few") not in out
+
+
+def test_the_date_of_a_rating_is_the_users_day(server: FakeServer, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In both places: 20:00 UTC is the next day in China and the same day in California."""
+    given = rating("worth", ts="2026-12-31T20:00:00Z")
+    server.json("GET", server.wpath("/points/P0007"), {"id": "P0007", "title": "T", "status": "candidate", "ratings": [given]})
+    rows = [{"id": "P0007", "title": "T", "changed": False, "rating": given}]
+    server.json("GET", server.wpath("/judgement"), judgement(ratings=rows))
+    try:
+        with monkeypatch.context() as patch:
+            for zone, day in (("Asia/Shanghai", "2027-01-01"), ("America/Los_Angeles", "2026-12-31")):
+                patch.setenv("TZ", zone)
+                time.tzset()
+                for command in (["point", "show", "P0007"], ["point", "judgement"]):
+                    assert day in run_cli([*command, "--lang", "en"], env=WIDE).output, (zone, command)
+    finally:
+        time.tzset()
 
 
 def test_point_show_names_the_present_rating(server: FakeServer) -> None:

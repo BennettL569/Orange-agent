@@ -34,7 +34,7 @@ from orange_core.history import list_snapshots, rollback
 from orange_core.points import Action, PointNotFound, PointService, PointStatus
 from orange_core.points.events import EVENT_TYPES
 from orange_core.points.model import RatedView, ResearchPoint, card_digest
-from orange_core.points.ratings import blind_ticket, my_rating
+from orange_core.points.ratings import blind_ticket, held_back, my_rating
 from orange_core.points.scoring import RUBRIC_VERSION
 from orange_core.points.service import RatingChanged, RatingRefused
 from orange_core.snapshots import snapshot
@@ -77,6 +77,10 @@ def rate(ws: Workspace, pid: str, answer: str, *, blind: bool = True, **kw: Any)
     return PointService(ws).rate(pid, answer, **kw)
 
 
+def held(ws: Workspace, pid: str) -> bool:
+    return held_back(ws.state, PointService(ws).get(pid))
+
+
 def not_blind(ws: Workspace, pid: str) -> str | None:
     rating = my_rating(ws.state, PointService(ws).get(pid))
     assert rating is not None
@@ -102,7 +106,7 @@ HIDDEN = {
     "outdated_verdicts", "outdated_reasons", "primary_venue", "evidence_type", "experiment_evidence",
     "reasoning_check", "reasoning_reviews", "revisions", "refuted_by", "ethics_block", "conclusion", "status",
     "stage", "flags", "provenance", "cost_usd", "pinned", "draft", "user_inputs", "negative_memory",
-    "archive_reason", "archived_from", "note_withheld", "ratings", "rounds_unselected", "literature_checked_at",
+    "archive_reason", "archived_from", "held_back", "ratings", "rounds_unselected", "literature_checked_at",
     "history", "created_at", "updated_at", "revision",
 }
 
@@ -168,7 +172,7 @@ def test_blind_only_with_the_card_of_this_text(workspace: Workspace) -> None:
     assert not_blind(workspace, todo.pid) == "picked"
 
     (opened, others, seen, pinned, edited) = (pid for pid in pids if pid != todo.pid)
-    rate(workspace, opened, "worth", blind=False)
+    rate(workspace, opened, "worth", blind=False, seen_before=True)  # by its id: seen or not is not the question
     rate(workspace, others, "worth", ticket=blind_ticket(workspace.id, seen, card_digest(ps.get(seen))))
     rate(workspace, seen, "worth", seen_before=True)
     ps.pin(pinned)
@@ -196,6 +200,7 @@ def test_saving_twice_is_once(workspace: Workspace) -> None:
     (pid,) = exploration(workspace, 1)
     first = rate(workspace, pid, "not_worth", reason="  too\nsmall ", known_work="Smith 2024")
     assert (first.ratings[0].reason, first.ratings[0].known_work) == ("too small", "Smith 2024")
+    assert first.revision == 2  # a change of the point like every other, for a page that is open on it
     digest = first.ratings[0].idea.digest
     seq = workspace.events.last_seq
     assert rate(workspace, pid, "not_worth", reason="too small", known_work="Smith 2024") == first
@@ -274,6 +279,9 @@ def test_orange_view_names_the_worst_finding_and_the_work(workspace: Workspace, 
     view = orange_view(point, rating)
     assert view.defect == "is undecided"
     assert (view.closest_work.title if view.closest_work else None) == ("A work" if "novelty" in reason else None)
+    ps.update_fields(pid, {"refuted_by": {**work, "key": "doi:10.1/b", "title": "The work that did it"}})
+    view = orange_view(ps.get(pid), rating)  # the work the verdict speaks of, not the first of the list
+    assert (view.closest_work.title if view.closest_work else None) == ("The work that did it" if "novelty" in reason else None)
 
 
 # --- which research point is offered ---------------------------------------------------------------
@@ -335,19 +343,47 @@ def test_enough_for_this_time(workspace: Workspace) -> None:
 
 
 def test_a_newer_exploration_replaces_the_set(workspace: Workspace) -> None:
+    assert next_to_rate(workspace) == NextToRate()
+    exploration(workspace, 0, state="failed")
+    assert next_to_rate(workspace) == NextToRate()
     old = exploration(workspace, 3)
     ps = PointService(workspace)
-    exploration(workspace, 0, state="running")
-    assert next_to_rate(workspace).job_id == "J0001"  # not finished yet
-    JobService(workspace).set_state("J0002", "cancelled", actor=Actor.user())
-    assert next_to_rate(workspace) == NextToRate(job_id="J0002")  # it found nothing: nothing waits
-    new = exploration(workspace, 2)
+    first = next_to_rate(workspace)
+    assert (first.job_id, first.size) == ("J0002", 3)
+    for state in ("failed", "cancelled", "completed"):  # it brought nothing: the points still wait
+        exploration(workspace, 0, state=state)
+        assert next_to_rate(workspace) == first
+    new = exploration(workspace, 2, state="running")
+    assert next_to_rate(workspace) == first  # not finished yet
+    JobService(workspace).set_state("J0006", "cancelled", actor=Actor.user())
     todo = next_to_rate(workspace)
-    assert todo.pid in new and (todo.job_id, todo.size) == ("J0003", 2)
+    assert todo.pid in new and (todo.job_id, todo.size) == ("J0006", 2)
+    for pid in new:
+        ps.archive(pid, actor=Actor.system("explore"))
+    assert next_to_rate(workspace) == NextToRate(job_id="J0006")  # an older set does not come back
     seq = workspace.events.last_seq
-    skip_rating(ps, job_id="J0001")  # "enough" on a page that still shows the older set
+    skip_rating(ps, job_id="J0002")  # "enough" on a page that still shows the older set
     skip_rating(ps, old[0])
     assert workspace.events.last_seq == seq
+
+
+def test_what_a_rollback_took_back_is_offered_again(tmp_path: Path, orange_home: Path) -> None:
+    ws = init_workspace(tmp_path / "ws", name="ws", git=True, register=False)
+    try:
+        pids = exploration(ws, 7)
+        before = next_to_rate(ws)
+        snapshot(ws.root, "Orange snapshot: before the ratings")
+        rate(ws, before.pid or "", "worth")
+        skip_rating(PointService(ws), next_to_rate(ws).pid)
+        PointService(ws).pin(_rating_order(ws.id, pids)[2])
+        assert next_to_rate(ws).done == 2
+        target = next(s for s in list_snapshots(ws.root)[1] if "before the ratings" in s.subject)
+        rollback(ws, target.commit)
+        assert next_to_rate(ws) == before and (before.done, before.size) == (0, 5)
+        rate(ws, before.pid or "", "worth")
+        assert not_blind(ws, before.pid or "") is None  # the first answer there is
+    finally:
+        ws.close()
 
 
 @pytest.mark.parametrize(
@@ -459,21 +495,49 @@ def test_the_line_is_about_the_text_that_was_rated(workspace: Workspace) -> None
     assert '"New title — new"' in text(workspace)
 
 
-def test_held_back_until_there_is_a_new_sentence(workspace: Workspace) -> None:
+def test_what_is_held_back_stays_back(workspace: Workspace) -> None:
+    """Whatever is done with the point, until the user passes it on. Only a new sentence goes out."""
     (pid,) = exploration(workspace, 1)
     ps = PointService(workspace)
-    rate(workspace, pid, "not_worth", reason="too small", known_work="A work")
+    secret, new = "my colleague's unpublished data", "another reason"
+    rate(workspace, pid, "not_worth", reason=secret, known_work="A work")
     assert ps.withhold_notes([pid], True) == [pid] and text(workspace) == ""
     assert judgement_view(workspace, NOW).withheld[0].ids == [pid]
-    ps.archive(pid, "too small", negative_memory=True)  # the same sentence, used for archiving
-    rate(workspace, pid, "unsure", reason="too small", known_work="A work")
-    rate(workspace, pid, "unsure")
-    assert ps.get(pid).note_withheld
-    rate(workspace, pid, "unsure", reason="another reason")
-    assert not ps.get(pid).note_withheld and "another reason" in text(workspace)
+
+    def archive(reason: str | None) -> None:
+        ps.archive(pid, reason, negative_memory=True)
+
+    for change in (
+        lambda: rate(workspace, pid, "not_worth", reason=secret, known_work="Smith 2025"),  # only a work added
+        lambda: rate(workspace, pid, "unsure", reason=new, known_work="A work"),  # the work was held back too
+        lambda: archive(secret),  # the same sentence, used for archiving
+        lambda: rate(workspace, pid, "unsure"),
+        lambda: rate(workspace, pid, "worth", reason=f"  {secret.upper()}\n"),  # typed once more
+        lambda: ps.archive(pid, "the model's words", actor=Actor.user("chat")),
+    ):
+        change()
+        assert text(workspace) == "" and held(workspace, pid), change
+    archive(new)
+    assert f'why: "{new}"' in text(workspace) and secret not in text(workspace).lower() and not held(workspace, pid)
+    archive("")  # the new one is gone: the old one does not take its place
+    assert text(workspace) == "" and held(workspace, pid)
+    archive(new)
+    ps.restore(pid)
+    assert text(workspace) == "" and held(workspace, pid)
+    assert ps.withhold_notes([pid], True) == []
+    assert ps.withhold_notes([pid], False) == [pid] and secret.upper() in text(workspace)
+
+
+def test_a_sentence_written_later_is_held_back_by_itself(workspace: Workspace) -> None:
+    (pid,) = exploration(workspace, 1)
+    ps = PointService(workspace)
+    rate(workspace, pid, "worth", reason="first")
     ps.withhold_notes([pid], True)
-    rate(workspace, pid, "unsure", reason="another reason", known_work="Another work")
-    assert not ps.get(pid).note_withheld
+    rate(workspace, pid, "worth", reason="second", known_work="A work")
+    assert "second" in text(workspace)
+    assert ps.withhold_notes([pid], True) == [pid] and text(workspace) == ""
+    rate(workspace, pid, "worth", known_work="A work")
+    assert text(workspace) == ""
 
 
 # --- what follows from an answer -------------------------------------------------------------------
@@ -524,7 +588,8 @@ def test_not_worth_it_keeps_reworded_versions_away(workspace: Workspace) -> None
     ps.archive(pid, "aged_out", negative_memory=True, actor=Actor.system("explore"))
     (item,) = ps.negative_memory()
     assert (item.by_user, item.reason) == (False, "aged_out")
-    rate(workspace, pid, "not_worth", blind=False)
+    rate(workspace, pid, "not_worth", blind=False, reason="too small")
+    assert "| not worth a week of work | why:" in text(workspace)  # not "archived by the researcher": Orange did
     (item,) = ps.negative_memory()
     assert (item.by_user, item.reason) == (True, None)
     rate(workspace, pid, "worth", blind=False)
@@ -590,8 +655,6 @@ def test_the_same_answer_as_somebody_else_is_ones_own(imported: Workspace) -> No
     rate(imported, "P0001", "not_worth", reason="the colleague's reason")
     assert imported.events.last_seq == seq
     assert judgement_view(imported, NOW).imported.ratings == 1  # type: ignore[union-attr]
-    rate(imported, "P0002", "unsure")
-    assert ps.get("P0002").note_withheld  # no sentence yet
     rate(imported, "P0002", "worth", known_work="a work the colleague named")
     assert "P0002" in text(imported)
     claim(imported, True)  # they were mine after all: the first answer to the blind card counts

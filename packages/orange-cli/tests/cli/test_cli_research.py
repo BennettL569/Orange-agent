@@ -1678,12 +1678,16 @@ def test_point_judgement_changes_all_or_nothing(
 def test_point_archive_says_what_is_passed_on(
     server: FakeServer, lang: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    server.json("GET", server.wpath("/points/P0007"), POINT)
-
-    def archive(*options: str, typed: bool, enabled: bool = True) -> str:
-        after = {**POINT, "status": "archived", "archive_reason_typed": typed}
+    def archive(
+        *options: str, typed: bool, enabled: bool = True, rated: tuple[str | None, str | None] | None = None,
+        line: bool = True, held: bool = False, now: bool = False,
+    ) -> str:  # fmt: skip
+        ratings = [{"reason": "old", "known_work": None}, {"reason": rated[0], "known_work": rated[1]}] if rated else []
+        server.json("GET", server.wpath("/points/P0007"), {**POINT, "note_withheld": held})
+        after = {**POINT, "status": "archived", "archive_reason_typed": typed, "ratings": ratings, "note_withheld": now}
         server.json("POST", server.wpath("/points/P0007/archive"), after)
-        server.json("GET", server.wpath("/judgement"), judgement(enabled=enabled))
+        lines = [("the line", ["P0009", "P0007"])] if (rated or typed) and line and not now else []
+        server.json("GET", server.wpath("/judgement"), judgement(*lines, enabled=enabled))
         result = run_cli(["point", "archive", "P0007", *options, "--lang", lang], env={"COLUMNS": "250"})
         assert result.exit_code == 0, result.output
         return result.output
@@ -1699,6 +1703,27 @@ def test_point_archive_says_what_is_passed_on(
     assert too_long in archive("--reason", "x" * 301, typed=True)
     output = archive("--reason", "x" * 300, typed=True)
     assert too_long not in output and no_reason not in output
+
+    # the words of a rating are passed on: after archiving without a reason, and after the reason was removed
+    def of_rating(text: str) -> str:
+        return t("cli.point.archive_rating_passed_on", lang, id="P0007", text=text)
+
+    for options in ([], ["--reason", ""]):
+        output = archive(*options, typed=False, rated=("too\x1b[2J small", "Smith 2024"))
+        assert of_rating("too\\x1b[2J small — Smith 2024") in output and no_reason not in output
+    assert of_rating("Smith 2024") in archive(typed=False, rated=(None, "Smith 2024"))
+    assert of_rating("too small") not in archive(typed=False, rated=("too small", None), enabled=False)
+    assert no_reason in archive(typed=False, rated=("too small", None), line=False)  # written too long ago
+    # held back before
+    kept = t("cli.point.not_passed_on", lang, id="P0007")
+    new = t("cli.point.new_words_passed_on", lang, id="P0007")
+    output = archive("--reason", "the same", typed=True, held=True, now=True)
+    assert kept in output and new not in output
+    output = archive("--reason", "", typed=False, rated=("too small", None), held=True, now=True)
+    assert kept in output and no_reason not in output and of_rating("too small") not in output
+    output = archive("--reason", "a new one", typed=True, held=True)
+    assert new in output and kept not in output
+    assert new not in archive("--never-again", typed=True, held=True)
 
 
 @pytest.mark.parametrize("lang", LOCALES)

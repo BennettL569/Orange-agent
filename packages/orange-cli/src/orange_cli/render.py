@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
+from datetime import datetime
 from typing import Any
 
 from orange_core.points.model import REVERIFIABLE, dispute_key, review_note
@@ -786,10 +787,11 @@ def _work_line(work: Mapping[str, Any]) -> str:
     return s(work.get("title")) + (f" ({source})" if source else "") + f" · {s(work.get('url') or work.get('key'))}"
 
 
-def rating_result(result: Mapping[str, Any], target: str | None) -> RenderableType:
-    """The user's answer next to Orange's view (``POST …/points/{pid}/rating``); ``target``: its name."""
-    result = _printable(result)
+def rating_result(result: Mapping[str, Any], names: Mapping[str, str]) -> RenderableType:
+    """The user's answer next to Orange's view (``POST …/points/{pid}/rating``); ``names``: of the venues by id."""
+    result, names = _printable(result), _printable(names)
     orange, point = _dict(result.get("orange")), _dict(result.get("point"))
+    target = names.get(str(orange.get("target")), orange.get("target"))
     view = [conclusion_label(orange.get("conclusion"))]
     if (score := num(orange.get("composite"))) is not None:
         key = "points.rating.score" if target else "points.rating.score_no_target"
@@ -797,6 +799,8 @@ def rating_result(result: Mapping[str, Any], target: str | None) -> RenderableTy
     view.append(msg("points.rating.checked" if orange.get("checked") else "points.rating.early"))
     lines = [" · ".join([*view, s(point.get("id"))])]
     args = {k: v for k, v in _dict(orange.get("args")).items() if isinstance(v, (str, int, float)) and k != "locale"}
+    if "target" in args:  # the reason may be about another target than the score
+        args["target"] = names.get(str(args["target"]), args["target"])
     lines.append(label(str(orange.get("reason_key")), "", **args))
     lines.append(str(orange.get("defect") or ""))
     if work := orange.get("closest_work"):
@@ -809,12 +813,20 @@ def rating_result(result: Mapping[str, Any], target: str | None) -> RenderableTy
     )
 
 
-def rating_lines(row: Mapping[str, Any], date: str) -> list[Text]:
+def _day(ts: Any) -> str:
+    """The user's own day of a time in UTC."""
+    try:
+        return datetime.fromisoformat(str(ts).replace("Z", "+00:00")).astimezone().date().isoformat()
+    except ValueError:
+        return s(ts)[:10]
+
+
+def rating_lines(row: Mapping[str, Any]) -> list[Text]:
     """One of the user's ratings (an item of ``ratings`` in ``GET …/judgement``)."""
     row = _printable(row)
     rating = _dict(row.get("rating"))
     how = rating.get("not_blind")
-    facts = [date, answer_label(rating.get("answer"))]
+    facts = [_day(rating.get("ts")), answer_label(rating.get("answer"))]
     facts.append(msg(f"points.rating.not_blind.{how}") if how in ("seen", "picked") else msg("points.rating.blind"))
     if row.get("changed"):
         facts.append(msg("points.rating.changed"))
@@ -832,10 +844,11 @@ def rating_lines(row: Mapping[str, Any], date: str) -> list[Text]:
 ENOUGH_RATINGS = 30
 
 
-def judgement_table(table: Mapping[str, Any], target: str | None) -> RenderableType:
+def judgement_table(table: Mapping[str, Any], names: Mapping[str, str]) -> RenderableType:
     """The user's blind answers next to Orange's conclusions (``table`` of ``GET …/judgement``), as counts."""
+    target = table.get("target")
     suffix = "" if target else "_no_target"
-    name = {"target": s(_printable(target))} if target else {}
+    name = {"target": s(_printable(names.get(str(target), target)))} if target else {}
     parts: list[RenderableType] = [
         Text(msg(f"points.rating.table.heading{suffix}", **name), style="bold underline"),
         Text(msg(f"points.rating.table.compared{suffix}", **name), style="dim"),
@@ -911,7 +924,7 @@ def point_detail(
     if ratings:
         rating = ratings[-1]
         answer = " — ".join(filter(None, (answer_label(rating.get("answer")), rating.get("reason"), rating.get("known_work"))))
-        parts.append(Text(msg("cli.point.rated", date=s(rating.get("ts"))[:10], answer=answer)))
+        parts.append(Text(msg("cli.point.rated", date=_day(rating.get("ts")), answer=answer)))
     if point.get("note_withheld"):
         parts.append(Text(msg("cli.point.not_passed_on", id=s(point.get("id"))), style="dim"))
     point_flags = _dict(point.get("flags"))

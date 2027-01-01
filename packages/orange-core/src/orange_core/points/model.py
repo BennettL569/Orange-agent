@@ -608,6 +608,13 @@ class PointRating(BaseModel):
     seq: int
 
 
+class HeldBack(BaseModel):
+    """The user said "do not pass on" (``point.note_withheld``), about what was written about the point by ``seq``."""
+
+    actor: Actor
+    seq: int
+
+
 #: Fields the user may edit (``PointService.edit`` / ``orange point sync``).
 EDITABLE_FIELDS: frozenset[str] = frozenset(
     {
@@ -706,9 +713,9 @@ class ResearchPoint(BaseModel):
     """Archived as negative memory (used for de-duplication by the explorer, hidden from lists)."""
     archive_reason: str | None = None
     archived_from: PointStatus | None = None
-    note_withheld: bool = False
-    """The user does not want their sentence about this point passed on to the explorers
-    (``point.note_withheld``; a new sentence sets it back)."""
+    held_back: HeldBack | None = None
+    """The user does not want passed on to the explorers what they had written about this point by then; whether
+    that applies to their present words: :func:`orange_core.points.ratings.held_back`."""
     ratings: list[PointRating] = Field(default_factory=list)
     """Every answer a user gave, oldest first; which of them count: :func:`orange_core.points.ratings.my_ratings`."""
     rounds_unselected: int = Field(default=0, ge=0)

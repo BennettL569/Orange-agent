@@ -107,7 +107,8 @@ function ImportedReasons({ ws, imported }: { ws: WorkspaceId; imported: Imported
 
 /**
  * The text the explorers get about the user's opinions, word for word, with what is held back. A line can be
- * edited (one research point, and its reason for archiving), held back, and passed on again.
+ * edited (one research point, and its reason for archiving; of a rating it is said where), held back, and passed
+ * on again.
  */
 export function PassedOnText({ ws, setUnsaved }: { ws: WorkspaceId; setUnsaved?: SetUnsaved }) {
   const { t } = useT();
@@ -181,7 +182,8 @@ function NoteRow({ ws, line, withheld, busy, focus, setUnsaved, onToggle }: { ws
       {editing && only ? (
         <EditReason ws={ws} pid={only} setUnsaved={setUnsaved} onClose={() => setEditing(false)} />
       ) : (
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {!withheld && only && line.ids.length === 1 && line.source === 'rating' && <span>{t('web.reasons.from_rating', { id: only })}</span>}
           {!withheld && line.ids.length === 1 && line.source === 'archive' && (
             <button {...button} aria-label={t('web.points.archive.edit_aria', { id: only! })} onClick={() => setEditing(true)}>
               {t('web.points.archive.edit')}

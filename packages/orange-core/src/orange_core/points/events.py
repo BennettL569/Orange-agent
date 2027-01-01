@@ -28,8 +28,8 @@ Event types owned here (``subject`` is always the point id ``P0007``)::
     point.literature_checked {"new_keys": [work keys], "collided": bool, "work"?: work key}
                            (an exploration looked for new colliding literature; sets
                            literature_checked_at)
-    point.note_withheld    {"withheld": bool}                        (the user's sentence about the point is not
-                           passed on to the explorers, or passed on again)
+    point.note_withheld    {"withheld": bool}                        (what the user has written about the point so
+                           far is not passed on to the explorers, or passed on again)
     point.rated            {"answer", "reason", "known_work", "not_blind", "idea", "orange"}   (PointRating without
                            actor / ts / seq; only a user's counts; never touches status, scores or conclusion)
     point.rating_skipped   {}                                        (not offered for rating again; no reducer:
@@ -74,6 +74,7 @@ from orange_core.points.model import (
     CardConclusion,
     DimensionScore,
     ExperimentEvidence,
+    HeldBack,
     PointFlag,
     PointRating,
     ResearchPoint,
@@ -395,7 +396,7 @@ def _on_created(state: PointsState, event: Event) -> None:
         updated_at=event.ts,
         revision=1,
         history=[],
-        note_withheld=False,
+        held_back=None,
         ratings=[],
         flags={k: v for k, v in flags.items() if k != "needs_input"} if isinstance(flags, dict) else {},
     )
@@ -595,14 +596,6 @@ def _on_pinned(state: PointsState, event: Event) -> None:
     _bump(state, point, event)
 
 
-def _new_sentence(point: ResearchPoint, *texts: str | None) -> bool:
-    """One of ``texts`` is not what the user said about the point already: an earlier "do not pass on" was
-    about the old sentence."""
-    last = point.ratings[-1] if point.ratings else None
-    said = {point.archive_reason, *((last.reason, last.known_work) if last else ())}
-    return any(text and text not in said for text in texts)
-
-
 def _on_archived(state: PointsState, event: Event) -> None:
     point = _target(state, event)
     if point is None:
@@ -613,10 +606,7 @@ def _on_archived(state: PointsState, event: Event) -> None:
         point.archived_from = from_
     point.status = PointStatus.ARCHIVED
     reason = data.get("reason")
-    reason = reason if isinstance(reason, str) and reason else None
-    if event.actor.kind == "user" and _new_sentence(point, reason):
-        point.note_withheld = False
-    point.archive_reason = reason
+    point.archive_reason = reason if isinstance(reason, str) and reason else None
     point.negative_memory = bool(data.get("negative_memory", False))
     if isinstance(data.get("rounds_unselected"), int):
         point.rounds_unselected = data["rounds_unselected"]
@@ -762,7 +752,7 @@ def _on_note_withheld(state: PointsState, event: Event) -> None:
     if not isinstance(withheld, bool):
         _skip(event, f"withheld is not a boolean: {withheld!r}")
         return
-    point.note_withheld = withheld
+    point.held_back = HeldBack(actor=event.actor, seq=event.seq) if withheld else None
     _bump(state, point, event)
 
 
@@ -777,8 +767,6 @@ def _on_rated(state: PointsState, event: Event) -> None:
     except ValidationError as exc:
         _skip(event, exc)
         return
-    if _new_sentence(point, rating.reason, rating.known_work):
-        point.note_withheld = False
     point.ratings.append(rating)
     _bump(state, point, event)
 
