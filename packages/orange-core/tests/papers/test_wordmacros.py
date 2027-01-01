@@ -235,6 +235,12 @@ def expanded(text: str, main: str = "", files: dict[str, str] | None = None) -> 
         ("\\newif\\ifa\\atrue\\begin{longtable}{l}\\afalse\\endhead\\ifa y\\else n\\fi\\end{longtable}", "\\begin{longtable}{l}\\endhead y\\end{longtable}"),
         ("\\newif\\ifa\\newcommand{\\long}{\\atrue\\ifa y\\else n\\fi and more words}\\begin{tabular}{l}\\long\\end{tabular}", "\\begin{tabular}{l}yand more words\\end{tabular}"),
         ("\\newif\\ifa\\begin{tabular}{ll}\\atrue x\\\\\\ifa n\\else y\\fi&\\centering\\atrue z\\tabularnewline\\ifa n\\else y\\fi\\end{tabular}", "\\begin{tabular}{ll}x\\\\y&\\centering z\\tabularnewline y\\end{tabular}"),
+        # a body without braces is one token, and the setter in it is not carried out
+        ("\\newif\\ifa\\newcommand\\b\\atrue\\ifa n\\else y\\fi\\b\\ifa y\\else n\\fi", "yy"),
+        # a command of LaTeX changes no macro and keeps no setter; whether a macro is defined is certain behind any command that only gets it
+        ("\\newcommand{\\w}{}\\textbf{\\w}\\section{\\w}\\ifdefempty{\\w}{y}{n}", "\\textbf{}\\section{}y"),
+        ("\\newcommand{\\w}{R}$x\\in\\w$\\ifdefined\\w y\\else n\\fi", "$x\\in R$y"),
+        ("\\newif\\ifa\\global\\atrue\\ifa y\\else n\\fi", "\\global y"),
         # the form of a number
         ("\\newif\\ifa\\atrue\\renewcommand{\\thefigure}{\\ifa y\\else n\\fi\\arabic{figure}}\\newtoggle{b}\\renewcommand{\\labelenumi}{\\iftoggle{b}{n}{y}}", "\\renewcommand{\\thefigure}{y\\arabic{figure}}\\renewcommand{\\labelenumi}{y}"),
         # inline code with an argument inside
@@ -370,6 +376,19 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
         ("\\ifnum1>0 \\begin{x}\\fi b\\ifnum1>0 \\end{x}\\fi c", "\\ifnum1>0 \\begin{x}\\fi b\\ifnum1>0 \\end{x}\\fi c", ["\\ifnum", "\\ifnum"]),
         ("\\newenvironment{o}{\\begin{center}\\begin{small}}{\\end{center}}\\begin{o}a\\end{o}", "\\begin{center}\\begin{small}a\\end{small}\\end{center}", ["\\begin{small}"]),
         ("\\newif\\ifa\\ifnum1>0 \\atrue\\fi\\ifa x\\else y\\fi", "\\ifnum1>0 \\fi\\ifa x\\else y\\fi", ["\\ifnum", "\\ifa"]),
+        # a command that Orange does not know may change a macro that it gets, or that the body of a macro not expanded changes: no test of its text is decided behind it
+        ("\\newcommand{\\w}{}\\appto\\w{x}\\ifdefempty{\\w}{n}{y}", "\\appto{x}\\ifdefempty n\\else y\\fi", ["\\ifdefempty"]),
+        ("\\newcommand{\\w}{}{\\gappto\\w{x}}\\ifdefempty{\\w}{n}{y}", "{\\gappto{x}}\\ifdefempty n\\else y\\fi", ["\\ifdefempty"]),
+        ("\\newcommand{\\w}{}\\patchcmd{\\w}{a}{b}{}{}\\ifx\\w\\empty n\\else y\\fi", "\\patchcmd{}{a}{b}{}{}\\ifx\\w\\empty n\\else y\\fi", ["\\ifx"]),
+        ("\\newcommand{\\w}{}\\csappto{w}{x}\\ifdefempty{\\w}{n}{y}", "\\csappto{w}{x}\\ifdefempty n\\else y\\fi", ["\\ifdefempty"]),
+        ("\\newcommand{\\w}{}\\undef\\w\\ifdef{\\w}{n}{y}", "\\undef\\ifdef n\\else y\\fi", ["\\ifdef"]),
+        ("\\newcommand{\\w}{}\\StrLeft{abc}{1}[\\w]\\ifthenelse{\\equal{\\w}{a}}{y}{n}", "\\StrLeft{abc}{1}[]\\ifthenelse y\\else n\\fi", ["\\ifthenelse"]),
+        ("\\newcommand{\\w}{0}\\pgfmathsetmacro{\\w}{1+1}\\ifthenelse{\\equal{\\w}{2}}{y}{n}", "\\pgfmathsetmacro{0}{1+1}\\ifthenelse y\\else n\\fi", ["\\ifthenelse"]),
+        ("\\newcommand{\\w}{}\\newcommand{\\b}[1]{\\gappto\\w{#1}}\\forcsvlist{\\b}{x}\\ifdefempty{\\w}{n}{y}", "\\forcsvlist{\\texttt{\\textbackslash{}b}}{x}\\ifdefempty n\\else y\\fi", ["\\b", "\\ifdefempty"]),
+        # the same for a switch: a setter that such a command gets, or that is redefined
+        ("\\newif\\ifa{\\aftergroup\\atrue}\\ifa y\\else n\\fi", "{\\aftergroup}\\ifa y\\else n\\fi", ["\\ifa"]),
+        ("\\newif\\ifa\\renewcommand{\\atrue}{}\\atrue\\ifa n\\else y\\fi", "\\ifa n\\else y\\fi", ["\\ifa"]),
+        ("\\newif\\ifa\\renewcommand{\\ifa}{\\iftrue}\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
     ],
 )
 def test_what_cannot_be_expanded_is_reported_and_stays_visible(text: str, result: str, tokens: list[str]) -> None:
@@ -434,10 +453,35 @@ def test_switches_of_the_main_file_hold_in_the_sections(main: str, text: str, re
         ("\\newif\\ifa\\pgfkeys{/v/a/.is if=a}\\pgfkeys{/v/a=true}", "\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
         ("\\newtoggle{a}\\csname toggletrue\\endcsname{a}", "\\iftoggle{a}{y}{n}", "\\iftoggle y\\else n\\fi", ["\\iftoggle"]),
         ("\\newtoggle{a}\\newcommand{\\s}[1]{\\csuse{toggle#1}{a}}\\s{true}", "\\iftoggle{a}{y}{n}", "\\iftoggle y\\else n\\fi", ["\\iftoggle"]),
+        # it names the setter and does not run it, or makes it another command
+        ("\\newif\\ifa\\let\\b\\atrue", "\\ifa n\\else y\\fi", "\\ifa n\\else y\\fi", ["\\ifa"]),
+        ("\\newif\\ifa\\let\\b=\\atrue", "\\unless\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
+        ("\\newif\\ifa\\global\\let\\b\\atrue", "\\ifa n\\else y\\fi", "\\ifa n\\else y\\fi", ["\\ifa"]),
+        ("\\newif\\ifa\\AtBeginDocument{\\let\\b\\atrue}", "\\ifa n\\else y\\fi", "\\ifa n\\else y\\fi", ["\\ifa"]),
+        ("\\newif\\ifa\\newcommand\\b\\atrue", "\\ifa n\\else y\\fi", "\\ifa n\\else y\\fi", ["\\ifa"]),
+        ("\\newif\\ifa\\providecommand\\b\\atrue", "\\ifa n\\else y\\fi", "\\ifa n\\else y\\fi", ["\\ifa"]),
+        ("\\newif\\ifa\\NewCommandCopy\\b\\atrue", "\\ifa n\\else y\\fi", "\\ifa n\\else y\\fi", ["\\ifa"]),
+        ("\\newif\\ifa\\renewcommand{\\atrue}{}\\atrue", "\\ifa n\\else y\\fi", "\\ifa n\\else y\\fi", ["\\ifa"]),
+        ("\\newif\\ifa\\let\\atrue\\relax\\atrue", "\\ifa n\\else y\\fi", "\\ifa n\\else y\\fi", ["\\ifa"]),
+        # other spellings
+        ("\\newif\\ifa\\cslet{ifa}{\\iftrue}", "\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
+        ("\\newif\\ifa\\letcs{\\ifa}{iftrue}", "\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
+        ("\\newif\\ifa\\csletcs{ifa}{iftrue}", "\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
+        ("\\newif\\ifa\\cs_set_eq:NN\\ifa\\iftrue", "\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
+        ("\\newtoggle{a2}\\csname toggletrue\\endcsname{a2}", "\\iftoggle{a2}{y}{n}", "\\iftoggle y\\else n\\fi", ["\\iftoggle"]),
+        ("\\newbool{a2}\\pgfkeys{/v/a/.is if=a2}\\pgfkeys{/v/a=true}", "\\ifbool{a2}{y}{n}", "\\ifbool y\\else n\\fi", ["\\ifbool"]),
+        # these only look like one of them
+        ("\\newif\\ifa\\makeatletter\n\\atrue\n\\makeatother\\sloppy\\global\\atrue", "\\ifa y\\else n\\fi", "y", []),
         # a word there that is no name of a switch
         ("\\documentclass[a]{b}\\newif\\ifa\\atrue\\pagestyle{a}\\bibliography{a}", "\\ifa y\\else n\\fi", "y", []),
         # a macro of it that a section uses
         ("\\newbool{a}\\newcommand{\\s}{\\booltrue{a}}", "\\boolfalse{a}\\s\\ifa y\\else n\\fi", "\\s\\ifa y\\else n\\fi", ["\\ifa"]),
+        # one that may define a macro of the section anew, also through another or as an environment; not what it only defines before
+        ("\\newcommand{\\b}{\\renewcommand{\\w}{x}}", "\\newcommand{\\w}{}\\b\\ifdefempty{\\w}{n}{y}", "\\b\\ifdefempty n\\else y\\fi", ["\\ifdefempty"]),
+        ("\\newcommand{\\b}{\\renewcommand{\\w}{x}}\\newcommand{\\c}{\\b}", "\\newcommand{\\w}{}\\c\\ifdefempty{\\w}{n}{y}", "\\c\\ifdefempty n\\else y\\fi", ["\\ifdefempty"]),
+        ("\\def\\b{\\renewcommand{\\w}{x}}", "\\newcommand{\\w}{}\\b\\ifx\\w\\empty n\\else y\\fi", "\\b\\ifx\\w\\empty n\\else y\\fi", ["\\ifx"]),
+        ("\\newenvironment{e}{\\renewcommand{\\w}{x}}{}", "\\newcommand{\\w}{}\\begin{e}\\ifdefempty{\\w}{n}{y}\\end{e}", "\\begin{e}\\ifdefempty n\\else y\\fi\\end{e}", ["\\ifdefempty"]),
+        ("\\newcommand{\\w}{}\\author{\\w}", "\\renewcommand{\\w}{x}\\ifdefempty{\\w}{n}{y}", "y", []),
         ("\\newcommand{\\s}{a}", "\\newbool{a}\\newbool{b}\\booltrue{\\s}\\ifa y\\else n\\fi\\ifbool{\\s}{y}{n}\\ifb y\\else n\\fi", "\\booltrue{\\s}\\ifa y\\else n\\fi\\ifbool y\\else n\\fi\\ifb y\\else n\\fi", ["\\ifa", "\\ifbool", "\\ifb"]),
         ("\\newcommand{\\m}{x}", "\\expandafter\\ifstrequal\\expandafter{\\m}{x}{y}{n}", "\\ifstrequal y\\else n\\fi", ["\\ifstrequal"]),
         ("\\def\\m{x}", "\\expandafter\\ifstrequal\\expandafter{\\m}{x}{y}{n}", "\\ifstrequal y\\else n\\fi", ["\\ifstrequal"]),

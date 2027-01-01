@@ -859,11 +859,12 @@ def _captions(paper: Paper) -> None:
         if owner.name in SUBFLOATS or call.name == "subcaption" or (thing is not None and thing.part):
             subs.append((call, owner))
             continue
-        long, again = owner.name in LONGTABLES, any(o.start == owner.start for _, o in captions)
+        long = owner.name in LONGTABLES
+        again = long and any(o.start == owner.start for _, o in captions)
         prefix = ""
         if thing is not None:
             if thing.kind + "s" in paper.counts:
-                paper.counts[thing.kind + "s"] += not (long and again)
+                paper.counts[thing.kind + "s"] += not again
             prefix = t(f"papers.word.caption.{thing.kind}", paper.language, n=thing.shown)
         if parts.get(owner.start):  # pandoc would give it to one of the parts: it stands above or below them, or between those of two titles
             words, end = paper.source.part(start, title.end - 1), (_label_after(text, title.end) or [title])[0].end
@@ -878,7 +879,7 @@ def _captions(paper: Paper) -> None:
                 edits += [(call.start, end, ""), (at, at, whole)]
             continue
         captions.append((call, owner))
-        if long and again:  # pandoc knows one title: a further one is a row
+        if again:  # pandoc knows one title: a further one is a row
             spec = read_arguments(text, owner.body_start, "om")
             edits.append((call.start, start, f"\\multicolumn{{{column_count(spec[0][1].text) if spec else 1}}}{{c}}{{" + prefix))
         else:
@@ -1144,6 +1145,8 @@ def _formula_fonts(paper: Paper) -> None:
             if found[0] in ("}", "&", "\\\\", "") or name in ("end", "right"):
                 edits.append((at, at, "}" * groups[-1]))
                 groups[-1] = 0
+            if found[0] in ("\\(", "\\)"):  # of a formula in the text of this one: there pandoc would end this one, which \\( began
+                edits.append((at, found.end(), "$"))
             if found[0] == "{" or name in ("begin", "left"):
                 groups.append(0)
             elif (found[0] == "}" or name in ("end", "right")) and len(groups) > 1:
@@ -1335,6 +1338,7 @@ def _anchors(paper: Paper) -> None:
         if owner is not None:
             captions.setdefault(owner.start, []).append(call)
     floats = [e for e in envs if e.name in FLOATS or e.name in SUBFLOATS or e.start in captions]
+    reach = [*itertools.accumulate((e.body_end for e in floats), max)]  # no float from the first to this one goes further
     targets = _targets(text)
     offsets, formulas = [target.start for target in targets], {}  # a label in a formula -> where the formula starts
     for start, _, _, end in sorted(math_spans(text)):
@@ -1345,7 +1349,10 @@ def _anchors(paper: Paper) -> None:
             edits.append((label.start, label.end, ""))
         if last[label.args[0].text] is not label or label.name != "label":
             continue
-        around = [e for e in reversed(floats) if e.holds(label.start)]
+        around, n = [], bisect(floats, label.start, key=attrgetter("start"))  # the innermost first
+        while n and reach[n - 1] > label.start:
+            n -= 1
+            around += [floats[n]] if floats[n].holds(label.start) else []
         if (at := formulas.get(label.start)) is not None:
             edits += [(label.start, label.end, ""), (at, at, _anchor(label))]
             continue

@@ -1853,8 +1853,8 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   Word 里**：请把这些地方直接写出来，或对照 PDF 检查。
 - **条件判断。** Orange 能判断开关（`\newif`、`\newboolean`、`\newbool`、`\newtoggle`，包括模板主文件里设置的）、`\unless`、`\ifx` 和对文字的判断
   （`\ifthenelse{\equal{…}{…}}`、`\ifblank`、`\ifdef` 等）。以下几种无法判断：对数字的条件（`\ifnum`、`\ifthenelse{\value{…}>1}`）、投稿模板的
-  文档类自带的开关（`\ifanonymous`）、写在 Orange 不认识的命令（例如正文里的 `\AtBeginDocument{…}`）、公式、`[…]` 或表格列格式里的开关设置，以及名字被交给这类命令的开关（`\pgfkeys{/my/anon=true}`）。
-  模板的开关如果可能被模板的其他文件改成别的值，或者主文件用 `\let`、`\csname`、`\pgfkeys` 或以开关值为参数的自定义宏来设置它，也无法判断。对宏的文字判断，如果宏的内容不确定，同样无法判断：例如模板里定义的宏、用 `\DeclareRobustCommand` 定义的宏，
+  文档类自带的开关（`\ifanonymous`）、写在 Orange 不认识的命令（例如正文里的 `\AtBeginDocument{…}`）、公式、`[…]` 或表格列格式里的开关设置，以及名字或 `\anontrue` 被交给这类命令的开关（`\pgfkeys{/my/anon=true}`）。
+  模板的开关如果可能被模板的其他文件改成别的值，或者主文件把它的名字或 `\anontrue` 用在 `\let`、`\csname`、`\pgfkeys` 或以开关值为参数的自定义宏里，也无法判断。对宏的文字判断，如果宏的内容不确定，同样无法判断：例如模板里定义的宏、用 `\DeclareRobustCommand` 定义的宏、可能被 Orange 不认识的命令（`\appto`、`\StrLeft`、`\pgfmathsetmacro` 等）改过的宏，
   或者在 Orange 无法判断、无法跟踪的地方重新定义过的宏。这时 **Word 会把两个分支的文字都显示出来，包括 PDF 里隐藏的那一个**；在两个分支里都定义的宏以后一个定义为准。
   `\ifdefined` 后面是宏包命令时，Orange 按假定判断，只显示一个分支。以上每处都列在报告里，并写明是哪个条件（`condition_undecided`）：**提交匿名版本前，请逐处检查。**
 - **编号和引用。** 图、表、公式、定理、章节、列表项、子图、算法和代码清单的编号与 LaTeX 一致，包括 `\setcounter`、

@@ -56,7 +56,8 @@ _NUMBER_FORMS = re.compile(r"the[A-Za-z]+|labelenumi{1,3}v?")
 _LATEX = frozenset(
     "textbf textit emph texttt textrm textsc textsuperscript footnote footnotemark title author maketitle documentclass par cite ensuremath mathbf mathcal "
     "mathrm frac sqrt sum begin end section subsection subsubsection paragraph appendix label ref pageref caption item centering hspace vspace newpage "
-    "clearpage mbox parbox relax empty ov ovn orangeraw orangedisclosure orangedisclosuretext todo".split()
+    "clearpage mbox parbox relax empty global protect makeatletter makeatother sloppy raggedbottom flushbottom noindent small footnotesize normalsize large Large "
+    "bfseries itshape em bf it dots ldots ov ovn orangeraw orangedisclosure orangedisclosuretext todo".split()
 )
 _COMMON = _LATEX | frozenset("citep citet url href mathbb bm boldsymbol".split())
 # these fail when the name is taken: before them it was free
@@ -134,7 +135,8 @@ _NAMES = frozenset(
     "ExecuteOptions chapter date bibliography bibliographystyle pagestyle thispagestyle newcounter setcounter addtocounter newtheorem boolean ifbool notbool iftoggle nottoggle".split()
 )  # fmt: skip
 _COMMAND = re.compile(r"\\([A-Za-z@]+)\*?")
-_ALONE = re.compile(r"(?:^|[,=/]\s*\{?)\s*([A-Za-z]+)(?=\s*\}?\s*(?:$|[,=/]))")  # a word that is an argument, or a key or a value in one
+_ALONE = re.compile(r"(?:^|[,=/]\s*\{?)\s*([^\s,=/{}\\]+)(?=\s*\}?\s*(?:$|[,=/]))")  # a word that is an argument, or a key or a value in one
+_ONE_WORD = re.compile(r"\{\s*([A-Za-z]+)\s*\}")
 _OF_TEX = frozenset({"glyphtounicode"})  # what a main file reads that no template brings and that sets no switch
 _MAX_NESTING = 60
 _MAX_INSERTED = 1_000_000
@@ -188,10 +190,10 @@ def definition_at(text: str, i: int) -> Definition | None:
                 found.default, at = default
     bodies: list[str] = []
     for _ in range(2 if command in _ENVIRONMENTS or command == "DeclarePairedDelimiter" else 1):
-        body = read_group(text, skip_space(text, at))
+        body = _taken(text, at, 1)
         if body is None:
             return None
-        bodies.append(body[0])
+        bodies += body[0]
         at = body[1]
     found.body, found.end_body, found.end = bodies[0], bodies[-1] if len(bodies) > 1 else "", at
     if command == "DeclareMathOperator":
@@ -295,8 +297,9 @@ class Main:
     known: dict[tuple[str, str], object] = field(default_factory=dict)  # its switches; (None,): nobody knows how one is set
     macros: dict[str, Definition] = field(default_factory=dict)  # those it defines
     maybe: set[str] = field(default_factory=set)  # names it uses or defines in a way that is not followed (a condition, \\def)
+    named: set[str] = field(default_factory=set)  # these and those in the text of its macros and in other files: each may be defined anew there
     later: dict[tuple[str, str], set[str]] = field(default_factory=dict)  # what it or a macro of the template may set a switch to behind the first section, as ``_said`` has it
-    handed: set[str] = field(default_factory=set)  # the words that a command may take for the name of a switch: nobody knows how one of that name is set
+    handed: set[str] = field(default_factory=set)  # the names of switches a command that is not known may set or keep for later: nobody knows how one of that name is set
     written: str = ""  # as it is written
 
 
@@ -307,11 +310,15 @@ def expand(source: Source, handled: frozenset[str], report: Callable[[str, Origi
     main = main or Main()
     words = _conditions(source, handled, main)
     entries: list[tuple[str, Origin, str]] = []
-    reading = _Expansion(source, handled, lambda *entry: entries.append(entry), main, words)
-    out = reading.run()
-    if reading.switches and (handed := _handed_on(out.text, reading.defined) & reading.switches):  # what is left of the text tells: once more, with these not known
+    while True:
+        entries.clear()
+        reading = _Expansion(source, handled, lambda *entry: entries.append(entry), main, words)
+        out = reading.run()
+        handed = (reading.handed | _handed_on(out.text, reading.defined)) & reading.switches - main.handed if reading.switches else None
+        if not handed:
+            break
         known = {key: (None,) if _named(key) in handed else value for key, value in main.known.items()}
-        return _Expansion(source, handled, report, replace(main, known=known, handed=main.handed | handed), words).run()
+        main = replace(main, known=known, handed=main.handed | handed)  # the text tells it only when it is read: once more, with these not known
     for entry in entries:
         report(*entry)
     return out
@@ -344,19 +351,21 @@ def _named(key: tuple[str, str]) -> str:
 @lru_cache(maxsize=256)
 def _said(text: str, name: str) -> frozenset[str]:
     r"""What the commands of ``text`` may set a switch to, carried out or not: ``"true"``, ``"false"``, or ``"?"`` where that is not a word
-    (``\setbool{anon}{\x}``, ``\csname anon#1\endcsname``, ``\let\ifanon\x``)."""
+    (``\setbool{anon}{\x}``, ``\csname anon#1\endcsname``), or a command defines one of its words (``\let\ifanon\x``, ``\cslet{anontrue}{\x}``)."""
     plain = re.escape(name)
     given = rf"\s*\{{\s*(?:{plain}|#\d|\\[A-Za-z@]+)\s*\}}"
     value = "((?i:true|false))"
     ways = (
         rf"(?:(?<![A-Za-z@]){plain}|#\d|\\csname\s*\\[A-Za-z@]+\s*){value}(?![A-Za-z@])", rf"(?:bool|toggle){value}{given}",
-        rf"set(?:bool(?:ean)?|toggle){given}(?:\s*\{{\s*{value})?", rf"\\csname\s*{plain}\s*(?:#|\\(?!endcsname))", rf"(?:let|def|command)\s*\{{?\s*\\(?:csname\s*)?if{plain}(?![A-Za-z@])",
+        rf"set(?:bool(?:ean)?|toggle){given}(?:\s*\{{\s*{value})?", rf"\\csname\s*{plain}\s*(?:#|\\(?!endcsname))",
+        rf"\\(?!if|undefined)[A-Za-z@_:]*(?:let(?!ter)|def|ommand|Copy|cs_g?set)[A-Za-z@_:]*\s*\{{?\s*\\?(?:csname\s*)?(?:if{plain}|{plain}(?:true|false))(?![A-Za-z@])",
     )  # fmt: skip
     return frozenset((found[1] or found[2] or found[3] or "?").lower() for found in re.finditer("|".join(ways), text))
 
 
 def _handed_on(text: str, known: frozenset[str]) -> set[str]:
-    r"""The words that the commands of ``text`` get which are not ``known``: each may be a switch they set (``\pgfkeys{/v/anon=true}``, ``\csuse{toggletrue}{anon}``)."""
+    r"""The words that the commands of ``text`` get which are not ``known``: each may be a switch they set (``\pgfkeys{/v/anon=true}``, ``\csuse{toggletrue}{anon}``,
+    ``\csletcs{ifanon}{iftrue}``)."""
     known = known | _NAMES | _GROUPS | DEFINERS | TAKES.keys() | _SWITCHING.keys()
     out: set[str] = set()
     for command in _COMMAND.finditer(text):
@@ -364,7 +373,7 @@ def _handed_on(text: str, known: frozenset[str]) -> set[str]:
         while command[1] not in known and (at := skip_space(text, i)) < len(text) and text[at] in "{[" and (group := read_group(text, at, text[at])) is not None:
             i = group[1]
             out.update(_ALONE.findall(group[0]))
-    return out
+    return out | {re.sub("^if|(?:true|false)$", "", word) for word in out}
 
 
 def _known(text: str, key: tuple[str, str], value: object) -> object:
@@ -385,7 +394,7 @@ def read_main(main: str, store: Store, files: Mapping[str, str] | None = None) -
     found = Main(text if reading.front is None else reading.front, written=main)
     left = "\n".join([text, *(files or {}).values()])  # what is not carried out
     written = main + "\n" + left
-    found.handed = _handed_on(left, reading.defined)
+    found.handed = reading.handed | _handed_on(left, reading.defined)
     defined = definitions(main)
     bodies = "\n".join([left, *(d.body for d in defined)])
     given = {name.removeprefix("./").removesuffix(".tex") for name in re.findall(r"\\(?:input|include|InputIfFileExists)(?![A-Za-z])\s*\{?\s*([^\s{}]+)", main)}
@@ -400,6 +409,7 @@ def read_main(main: str, store: Store, files: Mapping[str, str] | None = None) -
             found.later[key] = reading.later.get(key, set()) | _said(bodies, _named(key))
     used = {d.name for d in defined} | set(_WORD.findall(main)) - {name for kind, name in reading.known if kind == "switch"}
     found.maybe = used - found.macros.keys() | {name for kind, name in reading.known if kind == "unsure" and reading.may_lack(name)}
+    found.named = found.maybe | set(_WORD.findall(bodies))
     return found
 
 
@@ -440,6 +450,8 @@ class _Expansion:
         self._report = report
         self.within = 0  # in the forms of so many numbers
         self.argument = -1  # so many characters are behind the last argument of an unknown command
+        self.named = -1  # and behind the last macro that such a command may have taken without braces
+        self.handed = set(main.handed)
         self.ahead = -1, ""  # so many are left at the format of a \multicolumn whose count is being read, or at the lines of a \makecell, and which of them
         # \X .. \endX is \begin{X} .. \end{X}: \newenvironment{mine}{\small\theorem}{\endtheorem}
         named = re.findall(r"\\(?:newtheorem|newenvironment)\*?\s*\{\s*([A-Za-z]+)\s*\}", source.text)
@@ -516,6 +528,38 @@ class _Expansion:
 
     # ---- what is in force
 
+    def hand_over(self, name: str, start: int, end: int) -> None:
+        r"""The macro ``name`` is used in ``text[start:end]``. A command that is not known here may take it there and change it (``\appto\who{x}``,
+        ``\StrLeft{abc}{1}[\who]``): then no test on it is decided from here on. The command has an entry of its own."""
+        before = self.before(start)
+        bracket = before.rfind("[")
+        at = bracket if bracket > before.rfind("]") else len(before.rstrip("{=\n\t "))  # where the [..] or {..} begins that it stands in
+        taker = self.taker(before)
+        if not taker and before[at:].strip():
+            taker = self.taker(before[:at]) or ("?" if self.is_argument(start - len(before) + at) else "")
+        if taker or (self.groups and self.groups[-1].kind == "{" and self.groups[-1].unsure):
+            self.named = len(self.text) - end
+            self.changed(name, lacks=self.is_main or "undef" in taker)
+
+    def unread(self, d: Definition, start: int) -> None:
+        """``d`` is used at ``start`` and not expanded: what its text sets or defines is not certain from here on."""
+        for key in [key for name in self.switches for key in (("switch", "if" + name), ("toggle", name)) if key in self.known]:
+            if _said(d.body, _named(key)) - {str(self.known[key][0]).lower()}:  # type: ignore[index]
+                self.turn(key, (None,), start)
+        for word in set(_WORD.findall(d.body)):
+            if ("macro", word) in self.known:
+                self.changed(word)
+
+    def changed(self, name: str, *, lacks: bool = False) -> None:
+        """Something else may have defined the macro ``name`` or, when it ``lacks``, taken it away, perhaps also behind this group. Its use needs no entry for that."""
+        key = ("unsure", name)
+        old = str(self.known.get(key) or "!")
+        new = ("name" if lacks or "name" in old else "text") + "!" * old.endswith("!")
+        if new != old:
+            self.known[key] = new
+            for group in self.groups:
+                group.saved.pop(key, None)
+
     def set(self, kind: str, name: str, value: object, level: int | None = None) -> None:
         """``level``: of the group to whose end that holds, when it is not the innermost one."""
         key = (kind, name)
@@ -562,14 +606,17 @@ class _Expansion:
     def define(self, d: Definition, start: int) -> str:
         """``d``, which stands at ``start``, holds from here on: ``"gone"``, or ``"kept"`` when a pass or the reader needs it."""
         known = ("macro", d.name) in self.known
+        if (switch := d.name if ("switch", d.name) in self.known else self.switch(d.name)) is not None:  # \renewcommand{\anontrue}{}
+            self.handed.add(_named(("switch", switch)))
+            self.turn(("switch", switch), (None,), start)
         if d.command == "renewcommand" and not known and _NUMBER_FORMS.fullmatch(d.name):
             return "kept"
         if d.command != "providecommand" or not (known or d.name in self.defined):
             level = self.astray(start)
             if not self.decided or level is not None or (d.command == "providecommand" and d.name in self.main.maybe):
                 self.doubt(d.name, level)
-            elif ("unsure", d.name) in self.known and d.command != "providecommand":
-                self.set("unsure", d.name, "")
+            elif (d.name in self.main.named or ("unsure", d.name) in self.known) and d.command != "providecommand":
+                self.set("unsure", d.name, "text!" if d.name in self.main.named else "")
             d = self.main.macros.get(d.name, d) if d.command == "providecommand" else d
             self.set("env" if d.command in _ENVIRONMENTS else "macro", d.name, d, level)
             if d.command in _NEW and not self.conditions and all(group.kind != "{" for group in self.groups):  # else it proves nothing
@@ -612,6 +659,8 @@ class _Expansion:
                 return self.table_format(read_arguments(self.text, start, "m")[0][0], self.groups[-1:])  # type: ignore[index,arg-type]
             if found[0] == "{":
                 self.groups.append(_Group("{", self.place(start), unsure=self.is_argument(start)))
+                if self.groups[-1].unsure and (word := _ONE_WORD.match(self.text, start)) is not None and ("macro", word[1]) in self.known:  # \csappto{who}{x}
+                    self.hand_over(word[1], end, end)
                 if ahead == "lines":
                     self.groups.append(_Group("cell"))
             elif found[0] == "}":
@@ -714,15 +763,18 @@ class _Expansion:
             return self.unit(start, end, name) if name in UNIT_COMMANDS else self.braced(end, name) if name in TAKES else end
         if d.foreign:
             self.report("\\" + name, start)
+            self.unread(d, start)
             return end
         arguments = self.arguments(d, end)
         if arguments is None or self.is_endless(name) or len(self.open) >= _MAX_NESTING or self.budget <= 0:
             self.report("\\" + name, start)
+            self.unread(d, start)
             shown = "\\texttt{\\textbackslash{}" + name + "}"
             return self.put(start, end, shown) + len(shown)
         if (unsure := self.known.get(("unsure", name))) in ("name", "text"):  # one entry, at the first use
             self.report("\\" + name, start)
             self.set("unsure", name, f"{unsure}!")
+        self.hand_over(name, start, arguments[1])
         body = self.filled(d.body, arguments[0])
         if body[:1] in ("^", "_") and (self.tail + self.text[self.at : start]).rstrip()[-1:] in ("^", "_"):  # K^\inv
             body = "{" + body + "}"
@@ -795,18 +847,28 @@ class _Expansion:
                 given, i = given + "{" + taken[0][0] + "}", taken[1]
         return end if self.text[end:i] == given else self.put(end, i, given)
 
-    def is_argument(self, start: int) -> bool:
-        """Whether the brace at ``start`` opens an argument of a command that is not known here."""
-        last = len(self.text) - self.argument
-        if self.argument >= 0 and 0 <= last <= start and not self.text[last:start].strip():
-            return True
-        before = (self.tail + self.text[max(self.at, start - 200) : start])[-200:].rstrip()
-        while before.endswith("]"):
-            before = before[: max(0, before.rfind("["))].rstrip()
-        before, command, word = before.removesuffix("*").rstrip().rpartition("\\")
+    def before(self, start: int) -> str:
+        """The last characters before ``start``."""
+        return (self.tail + self.text[max(self.at, start - 200) : start])[-200:] if start >= self.at else self.tail[: start - self.at]
+
+    def taker(self, before: str) -> str:
+        """The command at the end of ``before``, but for its star, its options and a name in braces, when it is not known here: what follows may be its argument."""
+        before = before.rstrip()
+        while (last := before[-1:]) and last in "]}*":
+            at = len(before) - 1 if last == "*" else before.rfind("[" if last == "]" else "{")
+            if at < 0 or (last == "}" and re.fullmatch(r"\{\s*\\[A-Za-z@]+\s*\}", before[at:]) is None):
+                return ""
+            before = before[:at].rstrip()
+        before, command, word = before.rpartition("\\")
         if not command or not word.isalpha() or (len(before) - len(before.rstrip("\\"))) % 2:  # text, also behind \\
-            return False
-        return word in _NO_GROUPS or (word not in self.defined and word not in TAKES and word not in _GROUPS)
+            return ""
+        known = word in self.defined or word in TAKES or word in _GROUPS or word in self.by_command
+        return word if not known or word in _NO_GROUPS else ""
+
+    def is_argument(self, start: int) -> bool:
+        """Whether what begins at ``start``, a group or a ``[..]``, is an argument of a command that is not known here."""
+        last = len(self.text) - self.argument
+        return (self.argument >= 0 and 0 <= last <= start and not self.text[last:start].strip()) or self.taker(self.before(start)) != ""
 
     def unit(self, start: int, end: int, name: str) -> int:
         found = read_arguments(self.text, end, UNIT_COMMANDS[name])
@@ -879,6 +941,7 @@ class _Expansion:
                 self.groups.append(_Group(name, self.place(start), d.end_body, command))
                 return self.put(start, arguments[1], self.source.store.mark("group", "begin") + self.filled(d.body, arguments[0]))
             self.report(name, start)
+            self.unread(d, start)
             for word in _branches(d.body, self.words.ends | CHOICES.keys()):  # its text shows, whatever they say
                 if word[1] not in ("else", "or", "fi"):
                     self.report(word[0], start, "condition_undecided")
@@ -994,7 +1057,7 @@ class _Expansion:
         """``value`` that a section gives a switch, unless the main file gives it another one between two sections or in a macro."""
         self.switches.add(name := _named(key))
         said = self.main.later[key] if key in self.main.later else _said(self.main.written, name)
-        return value if said <= {str(value[0]).lower()} and name not in self.main.handed else (None,)
+        return value if said <= {str(value[0]).lower()} and name not in self.handed else (None,)
 
     def astray(self, start: int) -> int | None:
         """Where Orange does not follow how long a setting at ``start`` holds, in a formula, the ``[..]`` of a command, the format of a table or an argument
@@ -1068,7 +1131,10 @@ class _Expansion:
                 return end
             return self.skip(start, end, other)
         if name not in self.words.ends:
-            self.turn(("switch", self.switch(name) or name), self.said(name), start)
+            switch = self.switch(name) or name
+            if self.named == len(self.text) - start or self.taker(self.before(start).rstrip("=\n\t ")):  # \let\blind=\anontrue: kept for later, or carried out?
+                self.handed.add(_named(("switch", switch)))
+            self.turn(("switch", switch), self.said(name), start)
             return self.drop_word(start, end)
         value, end = self.decide(name, end)
         value = value if value is None else value != unless

@@ -636,6 +636,11 @@ def test_a_box_in_the_text_of_a_formula_keeps_the_formula(tmp_path: Path) -> Non
     assert not warned(exported(tmp_path, body)[0], "math_as_tex", "command_skipped")
 
 
+def test_a_formula_in_the_text_of_a_formula_in_any_spelling(tmp_path: Path) -> None:
+    warnings, text, _, _ = exported(tmp_path, "Aa \\(x=\\text{\\(z\\) Bb}\\) cc \\[y=\\text{\\(u\\) Dd}\\] $v=\\text{\\(w\\) Ee}$ ff.\n")
+    assert all(word in text for word in ("Aa", "Bb", "cc", "Dd", "Ee", "ff")) and not warned(warnings, *ALL_LOST)
+
+
 @pytest.mark.parametrize(
     ("environment", "labels"),
     [("itemize", ["(RQ1)", "(RQ2)"]), ("enumerate", ["(a)", "(b)"])],
