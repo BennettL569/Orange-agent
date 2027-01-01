@@ -1410,7 +1410,7 @@ too low, while labels at it are reported; of a condition nobody can decide both 
 parts behind the caption, or without one, for the next figure, Orange for theirs; in an `eqnarray` a label
 does not see that an `\addtocounter` stands behind it, and a row that holds a formula of its own line counts; a label in the title of a run-in heading (`\paragraph`) takes what was counted last where the text behind it starts, and Orange takes the heading, so the two differ when something is counted between them; the `\ctexset` of a class file is not read;
 in LibreOffice aligned equations can show their `&` marks, and columns without a width are equally wide there, where Word fits them to the words. The output is checked by unpacking the DOCX and, where available,
-converting it with LibreOffice, not with Microsoft Word or WPS (in Word 16 two sample papers were opened before the step "The finished file" was written, and seven tables after it, where the columns of width 0 were seen; that they are gone was checked in the file and in LibreOffice only). No venue Word templates are
+converting it with LibreOffice. Microsoft Word 16.118 for Mac was looked at by hand, page by page (2027-01-01, two sample papers, sub-figures, 40 tables, 16 of them Chinese): LibreOffice does not show everything Word does, such as columns of width 0 or the space Word sets between Chinese and Latin letters, so look at new layouts there, too. Not checked with WPS. No venue Word templates are
 shipped, and Word numbers can differ from the venue class.
 
 Tests: `test_wordmacros.py` (what TeX would leave of the text), `test_wordnumbers.py` (the numbers of labels, as pdflatex prints them), `test_wordtex.py` (rewrites and line map),

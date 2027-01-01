@@ -2475,8 +2475,8 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   fields: they can differ from your venue's LaTeX class and do not update when you edit. No page
   references, table of contents or venue Word templates. The GB/T 7714 styles do not show the page or section of a citation (`[@key, p. 12]`); the report names each place. Algorithms and `tikzpicture` drawings are shown as
   source; a small drawing in the line (`\tikz …`, such as a circled number) and macros
-  with a star or an optional argument first in `\NewDocumentCommand` are left out, each with a report entry. The output was checked with LibreOffice, not with Microsoft Word or WPS; aligned equations can
-  show `&` marks in LibreOffice. Check the file before you send it.
+  with a star or an optional argument first in `\NewDocumentCommand` are left out, each with a report entry. The output was checked with LibreOffice and, on sample papers, with Microsoft Word 16 for Mac, not with WPS; aligned equations can
+  show `&` marks in LibreOffice, not in Word. Check the file before you send it.
 
 ### 15.2 The writing job: Orange drafts the paper, you decide
 

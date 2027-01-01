@@ -2013,7 +2013,7 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   编辑后也不会自动更新。不支持页码引用和目录，不提供期刊 Word 模板；GB/T 7714 样式不显示引用里的页码或章节（`[@key, p. 12]`），每处都列在报告里；算法和 `tikzpicture` 图以源码显示；行内的
   小图（`\tikz …`，例如带圈数字）以及 `\NewDocumentCommand` 中带星号参数或以可选参数开头的宏
   不会显示，每处都列在报告里。导出结果用
-  LibreOffice 检查过，没有用 Microsoft Word 或 WPS 测试；对齐公式在 LibreOffice 里可能显示出 `&`。投稿前请自己检查一遍。
+  LibreOffice 检查过，样稿也在 Mac 版 Microsoft Word 16 里看过，没有用 WPS 测试；对齐公式在 LibreOffice 里可能显示出 `&`，在 Word 里不会。投稿前请自己检查一遍。
 
 ### 15.2 写作任务：Orange 起草，你来决定
 

@@ -8,6 +8,26 @@ All notable changes to Orange are listed here. The format follows
 
 ### Added
 
+- **Orange learns what you think of its research points.** Three things belong together; none changes a score, and the
+  judges never see what you wrote. Tried in demo mode only: whether it leads to better ideas is not known yet.
+  - *Archive with a reason.* **Archive** asks why (one sentence, optional) and has a second button, **Archive, never
+    suggest again**, for one point and for several at once (`orange point archive P0009 --reason "…" --never-again`).
+    Such an idea is not proposed again, also in slightly other words. In completely different words or in another
+    language it is not recognised, and now and then a new idea that shares most of its words is dropped; the
+    exploration report names each one. Reason and block can be changed later without restoring the point.
+  - *Your reasons reach the explorers.* The next exploration gets them as a hint: at most 15 lines from the last 12
+    months, and of each point only what you wrote last. The window that starts it shows the exact text; you can edit or
+    hold back a reason, or choose **Not this time** (`orange point judgement`, `orange explore start
+    --no-my-reasons`). The switch is in Settings → Verification and questions (`explore.use_my_reasons`, on by
+    default). In an imported project Orange first asks whose reasons they are. The chat model can read the archive
+    reason of a point you talk about, as before, also when you hold it back.
+  - *Rate new points blind.* **Rate blind** above the report of an exploration, **My ratings** on the Research points page
+    or `orange point rate` show up to 5 new points, one at a time, without score, conclusion or id. You say whether a
+    point is worth a week of your work, then Orange shows its own view. A table compares your first blind answers
+    with Orange's conclusions; below 30 of them it says nothing reliable. Orange does not verify by itself what
+    you called not worth it (pin it to override).
+  - If you keep your own version of an explorer prompt in `.orange/prompts`, add `researcher_notes` to its `variables`
+    and a line `{{ researcher_notes }}` to its text; without them Orange uses its own prompt.
 - **Export a paper to Word.** `orange paper export-word W1` and "Export to Word" on the paper page write
   `export/W0001.docx` through your own pandoc (3.1 or newer; Orange does not ship it, and `orange doctor` shows
   whether it is found). The export runs the same checks as the PDF build, sets references in GB/T 7714-2015 (numeric
@@ -15,14 +35,47 @@ All notable changes to Orange are listed here. The format follows
   template (`--reference-doc`), and lists with file and line what Word shows differently or not at all. One way only:
   LaTeX stays the source, and edits made in Word do not come back. Known limits: numbers are plain text, not Word
   fields, and can differ from a venue class; no page references, table of contents or venue templates; algorithms and
-  `tikzpicture` drawings are shown as source; small `\tikz` drawings in the line and macros with `\ifthenelse` or with
-  a star or an optional argument first in `\NewDocumentCommand` are left out, each with a report entry; side-by-side
-  `minipage` figures are stacked; item labels Word cannot count (RQ1) stand behind a bullet; colours are lost, with a
-  report entry; units of siunitx are always written with powers, and an undeclared one shows its name; `\thesubfigure`
-  is not followed; captions say "Figure" and "Table" even when the paper renames them; theorem environments that only
-  the venue class defines get Orange's title and number; a nested table with several columns becomes text; a reference
-  to a second label of a heading, to a label further down in its text or before a `\nonumber` row prints ?? with a
-  report entry. Checked with pandoc 3.9 and LibreOffice, not with Microsoft Word or WPS.
+  `tikzpicture` drawings are shown as source; small `\tikz` drawings in the line and macros with
+  a star or an optional argument first in `\NewDocumentCommand` are left out, each with a report entry; colours are lost, with a
+  report entry; units of siunitx are always written
+  with powers, and an undeclared one shows its name; captions say "Figure" and "Table" even when the paper renames them; theorem environments that only
+  the venue class defines get Orange's title and number; a nested table with several columns becomes text. Checked with
+  pandoc 3.9, LibreOffice and, on sample papers, Microsoft Word 16 for Mac, not with WPS.
+- **Word export: numbers, conditions, tables and figures come out as in the PDF.**
+  - *References* show the number LaTeX prints, wherever the label stands (a second label of a heading, a later sentence, a
+    list, a row without a number). In the 32 whole papers used for measuring, all 1,672 references that have a number
+    in the PDF have the same one in Word. Your own counters, chapters, `secnumdepth`, and what your template's main file sets
+    (`\numberwithin`, `\renewcommand{\thefigure}{…}`) are followed.
+  - *Conditions.* Switches (`\newif`, `\newboolean`, `\newtoggle`), also those of the main file, `\unless`, `\ifx`,
+    `\ifdefined`, `\if0\blind` and `\ifthenelse{\equal{…}{…}}` are carried out, also behind `\expandafter`. **Before you send an anonymous version:** where Orange cannot
+    decide (a number, a switch of the venue's class, a switch that another file of the template or a command such as `\pgfkeys` or `\let` may set, the text of a macro of the template or of one that a package command such as `\appto` may have changed, a name that only a `\providecommand` or `\providebool` of your text defines), Word shows both texts, also the one the PDF hides. The report names each
+    such place (`condition_undecided`); look at all of them. Look also at the skipped commands (`command_skipped`) that may set a switch.
+    A `\providecommand` of a name that a file of your template mentions has an entry, too: the PDF may show the template's text.
+  - *Tables.* A `\\` after `\centering` in a cell is a line break and no longer a new row; text beside a `\multirow` or behind a
+    `\multicolumn` stays in its cell; formats without braces (`l*{3}c`) are read.
+  - *Figures and tables with several titles.* Each title stays with its own picture or table, with sub-figures too, and
+    `\captionof` is followed. A picture without a title no longer gets the one of its neighbour. A sub-figure without a title
+    shows no letter, as in the PDF.
+  - *Lists* within lists show the labels their references have. An environment that is never closed no longer stops the export.
+  - Long tables and papers with hundreds of figures export in seconds.
+  - *Limits.* References to pages and to lines of an algorithm show `??`. So does a label in an environment, or behind a command, that only
+    the venue's class or a package defines (`IEEEeqnarray`, theorems of `\declaretheorem`); what is counted there does not
+    count in Word, so check the numbers behind it. Each has a report entry. A note has the number Word gives it.
+    A figure's title always stands below its pictures.
+- **Word export: the file looks like the PDF.**
+  - Every picture takes the same share of the text width as in the PDF, also in sub-figures, `minipage`s, tables and
+    two-column papers. Parts of a figure stand side by side without lines around them, and `trim` with `clip` becomes a
+    crop (the Word file still holds the whole picture).
+  - Tables are centred, with the rules of the PDF; rows and short tables are not divided between pages, and notes stay
+    with their table. Columns beside a `p{0.5\linewidth}` are as wide as their words, in Chinese too; they were one
+    letter wide in Word.
+  - The braces of `\underbrace` and `\overbrace` span their formula, the box of a proof stands in its last line, and an
+    item with a label of its own (RQ1) has no bullet.
+  - A4 with page numbers, and Word no longer opens the file in Compatibility Mode. A template of your own keeps its
+    page and styles.
+  - A definition with an argument in the text (`\newtcolorbox`, `\titleformat`) is left out with a report entry; it
+    stopped the export.
+- **`orange workspace new-id [FOLDER]` gives a copied project an ID of its own**, so that you can use it next to the original.
 - **The reasoning check lists what to fix.** The card, `orange point show`, `evidence.md` and the writing package show
   each defect with its proof, the second opinion and the suggested repair, plus the reviewers' arguments and
   counterexamples. Items can be ticked off on the web page or with `orange point fix P0007 D3 [--undo]`; a tick
@@ -1508,6 +1561,28 @@ All notable changes to Orange are listed here. The format follows
 
 ### Fixed
 
+- **A copy of a project never writes into the original.** The ID stays with the folder on Orange's list; a copy is
+  refused with a message that names both folders and what to do. `--workspace` never works on another project than the
+  one you name. Known limit: while the folder on the list cannot be found (a drive that is not connected), a copy takes
+  its place.
+- **Orange never deletes chats when it moves a cache or changes an ID, and says where they are.** `orange cache show`
+  and `orange doctor` name chats of the project, or of a copy, that are in another cache. Known limit: when the cache
+  was moved to this computer, a copy opened while the original is away gets its chats; the guide (16.6) says how to get
+  them back.
+- **Jobs run in a copy you keep, in a backup put back in place, and after a resume that was interrupted.** `orange
+  import` withdraws the open questions of the jobs it marks as failed, and a folder exchanged while Orange is running is
+  noticed.
+- Clearer messages for a folder that cannot be read; `orange doctor` names the project and reports an ID edited by
+  hand; a new project name counts at once.
+- **Settings → Verification and questions saves only what you changed there.** It also wrote back the other options as
+  they were when the page was opened, and undid what had been changed elsewhere meanwhile.
+- A typed archive reason, and the titles and hypotheses of research points, are cleaned (line breaks, tags) before they
+  go into a prompt.
+- Dialogs in the web UI: Escape while a Chinese input method is still composing no longer closes the dialog and throws
+  away what you typed (checked with simulated input only). Tab stays inside a dialog while its content loads.
+- The settings page of the web console stays fast with thousands of models.
+- A `~` in the note of a citation (`[@key, Sec.~3]`) is a space that does not break, in the PDF and in Word; it was
+  printed.
 - `orange point show` shows terminal control characters in model or web text as escapes instead of sending them to the
   terminal.
 - The writing package's warning about a point marked for re-checking no longer names a wrong cause; the card lists the
