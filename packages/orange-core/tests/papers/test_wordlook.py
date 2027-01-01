@@ -108,6 +108,10 @@ CM = 72.27 / 2.54
         ("\\documentclass[twocolumn]{article}\\setlength{\\textwidth}{18cm}\\setlength{\\columnsep}{8mm}", 512.1, 244.7),
         ("\\documentclass[twocolumn]{article}\\usepackage[margin=2cm]{geometry}\\setlength{\\columnsep}{1cm}", 500.5, 236.0),
         ("\\documentclass[journal]{IEEEtran}\\addtolength{\\columnsep}{8pt}", 516.0, 248.0),
+        ("\\documentclass[twocolumn]{article}\\setlength{\\columnsep}{9mm}\\usepackage[a4paper,margin=2cm]{geometry}", 483.7, 229.0),
+        ("\\documentclass[twocolumn]{article}\\setlength{\\columnsep}{9mm}\\usepackage[a4paper,margin=2cm,columnsep=5mm]{geometry}", 483.7, 234.7),  # geometry sets it again
+        ("\\documentclass[twocolumn]{article}\\usepackage[a4paper,margin=2cm,columnsep=5mm]{geometry}\\setlength{\\columnsep}{9mm}", 483.7, 229.0),
+        ("\\documentclass[twocolumn]{article}\\usepackage[a4paper,margin=2cm,columnsep=5mm]{geometry}\\setlength{\\columnsep}{9mm}\\geometry{left=3cm}", 455.2, 220.5),
         (ONE_ELEVEN + "\\usepackage[a4paper,margin=2.5cm]{geometry}\\setlength{\\textwidth}{14cm}", 398.3, 398.3),
         (ONE_ELEVEN + "\\setlength{\\textwidth}{12cm}\\usepackage[a4paper,margin=2.5cm]{geometry}", 455.2, 455.2),  # geometry sets the page again
         (ONE_ELEVEN + "\\setlength{\\textwidth}{12cm}\\usepackage{geometry}\\geometry{a4paper,margin=2.5cm}", 455.2, 455.2),

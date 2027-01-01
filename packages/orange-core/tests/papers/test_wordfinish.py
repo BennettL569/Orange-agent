@@ -402,7 +402,49 @@ def test_a_table_beside_a_picture_has_its_share_of_its_own_box(tmp_path: Path) -
     assert inner[1] == pytest.approx(0.25 * TEXT + CELL, abs=2) and min(inner) > CELL and sum(inner) <= 0.5 * TEXT + 2 <= outer[1]
 
 
-# ---- sub-figures in a table
+@pytest.mark.parametrize(
+    "cells",  # with the width that they take, in em: letters of 12 pt in Courier New, Times New Roman and Cambria Math, where Word sets spaces around the signs
+    [
+        {name: 0.6 * len(name) for name in ("--learning_rate", "tile_limit", "filter(list)", "lit.it", "MAX_ITER")},
+        {"100\\%": 2.34, "\\textbf{100\\%}": 2.5, "f@1": 1.8, "R\\&D": 2.17},
+        {"$n=12$": 2.98, "$p<0.05$": 3.73, "$d\\leq 10$": 2.99, "$\\omega=1$": 2.59, "$x\\to y$": 2.49, "$a+b$": 2.29, "$5\\times 5$": 2.27},
+        {"$-0.12$": 2.61, "$\\pm 5\\%$": 2.19, "$<0.01$": 2.89, "$1/\\sqrt{n}$": 2.27, "$(0,1)$": 2.31, "$\\left(0.5\\right)$": 2.15, "$f=2$": 2.41},
+    ],
+    ids=["typewriter", "signs", "relations and operators", "signs of a number, roots, brackets"],
+)
+def test_a_column_without_a_share_does_not_break_its_widest_cell(tmp_path: Path, cells: dict[str, float]) -> None:
+    shown = [f"\\texttt{{{cell.replace('_', chr(92) + '_')}}}" if width == 0.6 * len(cell) else cell for cell, width in cells.items()]
+    root, _ = finished(tmp_path, "\n\n".join(f"\\begin{{tabular}}{{lp{{0.5\\linewidth}}}}I&Meaning\\\\{cell}&{LONG}\\end{{tabular}}" for cell in shown))
+    found = [(grid(table)[0] - CELL) / 240 for table in root.iter(w("tbl"))]
+    assert {cell: has for (cell, needs), has in zip(cells.items(), found, strict=True) if not needs <= has <= 1.4 * needs} == {}
+
+
+# ---- sub-figures in a table, and a table in a sub-figure
+
+
+def beside(content: str, width: str = "0.48") -> str:
+    boxes = (f"\\begin{{subfigure}}{{{share}\\linewidth}}\\centering\n{body}\n\\caption{{{title}}}\\end{{subfigure}}" for share, body, title in ((width, content, "Left"), ("0.4", IMG, "Right")))
+    return "\\begin{figure}" + "\\hfill\n".join(boxes) + "\\caption{All}\\end{figure}"
+
+
+@pytest.mark.parametrize("above", ["", "Input and output\n\n"])
+def test_a_table_of_pictures_in_a_sub_figure_is_as_wide_as_its_pictures(tmp_path: Path, above: str) -> None:
+    pictures = "\\begin{tabular}{cc}" + picture("0.45\\linewidth") + "&" + picture("0.45\\linewidth") + "\\\\ a&b\\end{tabular}"
+    root, _ = finished(tmp_path, beside(above + pictures))
+    outer, inner = root.iter(w("tbl"))  # and no third one around the inner one, as wide as one picture
+    assert [words(cell) for cell in outer.iterfind(w("tr/tc"))] == [above.strip() + "ab(a) Left", "(b) Right"]
+    assert widths(inner) == [pytest.approx(0.45 * 0.48, abs=0.002)] * 2
+    assert all(0.45 * 0.48 * TEXT <= column < 0.25 * TEXT for column in grid(inner)) and sum(grid(inner)) <= grid(outer)[0]
+    root, _ = finished(tmp_path, "\\begin{figure}\\begin{subfigure}{0.6\\linewidth}" + pictures + "\\caption{Only}\\end{subfigure}\\caption{All}\\end{figure}")
+    (table,) = root.iter(w("tbl"))
+    assert all(0.45 * 0.6 * TEXT <= column < 0.3 * TEXT for column in grid(table))
+
+
+@pytest.mark.parametrize("above", ["", "Values of the run\n\n"])
+def test_a_table_in_a_sub_figure_has_all_its_columns(tmp_path: Path, above: str) -> None:
+    root, _ = finished(tmp_path, beside(above + f"\\begin{{tabular}}{{lp{{0.5\\linewidth}}r}}\\toprule Name&Remark&Value\\\\\\midrule Ours&{LONG}&12\\\\\\bottomrule\\end{{tabular}}", "0.55"))
+    outer, inner = (grid(table) for table in root.iter(w("tbl")))
+    assert inner[1] == pytest.approx(0.5 * 0.55 * TEXT + CELL, abs=2) and min(inner) >= CELL + 2 * 240 and sum(inner) <= outer[0]
 
 
 def boxed(kind: str, title: str) -> str:

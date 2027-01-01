@@ -55,8 +55,12 @@ _ONE_LINE = 80  # characters
 _CELL_SPACE = 108  # twips: what Word leaves free at the left and the right of a cell
 _BLANK = 0.28  # em: a blank of Word, in the widest of the common letters
 _THIN = 0.36  # em: a thin letter or sign, also in bold
+_EVEN = 0.62  # em: each letter in typewriter, and at least each letter and digit of a formula
+_SIGNS = re.compile(r"[+<=>:\u00b1\u00b7\u00d7\u00f7\u2190-\u21ff\u2208-\u220d\u2212\u2213\u2217-\u2219\u221d\u2223-\u222a\u2236-\u22ff]")
+_DRAWN = {_M + "rad": "\u221a", _M + "d": "()"}  # what a formula shows and does not have as text
 _WIDE = r"\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef"
 _WORD = re.compile(rf"[{_WIDE}]{{1,4}}|[^\s{_WIDE}]+")  # Chinese breaks anywhere, but not into a column of single letters
+_LINE = re.compile(r"\S(?:[^\n]*\S)?")
 
 
 def _new(tag: str, *children: Element, **attributes: object) -> Element:
@@ -108,12 +112,51 @@ def _empty(paragraph: Element) -> bool:
         (node for node in paragraph.iter() if node.tag in (_WP + "inline", _W + "bookmarkStart", _W + "footnoteReference", _M + "oMath")), None) is None  # fmt: skip
 
 
-def _wide(text: str) -> float:
-    """The width of ``text`` in em, rather too much than too little: a column as wide does not break it."""
+def _parts(element: Element) -> list[Element]:
+    """The cells of pandoc's table around the content of a figure; none for anything else."""
+    figure = element.tag == _W + "tbl" and element.find(f"{_W}tblPr/{_W}tblStyle[@{_W}val='FigureTable']") is not None
+    return element.findall(f"{_W}tr/{_W}tc") if figure else []
+
+
+def _blocks(cell: Element) -> Iterator[Element]:
+    """What stands in a cell of it. A sub-figure with a table has one more around it, where nothing is as wide as it has to be."""
+    for child in cell:
+        inner = _parts(child)
+        if any(part.find(_W + "tbl") is not None for part in inner):
+            for part in inner:
+                yield from _blocks(part)
+        elif child.tag != _W + "tcPr" and not _empty(child):
+            yield child
+
+
+def _wide(text: str, least: float = 0.0) -> float:
+    """The width of ``text`` in em, rather too much than too little: a column as wide does not break it. No letter is narrower than ``least``."""
     return sum(
-        1.0 if ord(ch) >= 0x1100 and ch != "\u2009" else _BLANK if ch.isspace() else 0.95 if ch in "MW" else 0.84 if ch.isupper() or ch in "mw" else _THIN if ch in "fijlt.,:;!'()[]-" else 0.56
+        max(least, 1.0 if (ord(ch) >= 0x1100 and ch != "\u2009") or ch in "MW%@" else _BLANK if ch.isspace() else 0.84 if ch.isupper() or ch in "mw&\u03c6\u03c8\u03c9\u03d5" else _THIN if ch in "fijlt.,:;!'()[]-" else 0.56)
         for ch in text
     )
+
+
+def _in_formula(ch: str, before: str) -> float:
+    """What ``ch`` takes at least in a formula: Word sets spaces around a relation and an operator, but none behind the sign of a number."""
+    if _SIGNS.match(ch):
+        return 0.8 if ch in "+\u2212\u00b1\u2213" and not before.strip() else 1.4
+    return _EVEN if ch.isalnum() else 0.42
+
+
+def _measured(paragraph: Element) -> tuple[str, list[float]]:
+    """The text of ``paragraph`` and the width of each of its letters in em, as :func:`_wide` counts them, also in typewriter and in formulas."""
+    text, widths = "", []
+    for node in paragraph.iter():
+        shown = _DRAWN.get(node.tag, "")
+        if node.tag in (_W + "r", _M + "r"):
+            shown = "".join("\n" if part.tag == _W + "br" else part.text or "" for part in node if part.tag in (_W + "t", _M + "t", _W + "br"))
+        formula = node.tag.startswith(_M)
+        even = bool(shown) and node.find(f"{_M}rPr/{_M}scr[@{_M}val='monospace']" if formula else f"{_W}rPr/{_W}rStyle[@{_W}val='VerbatimChar']") is not None
+        for ch in shown:
+            widths.append(_wide(ch, _EVEN if even else _in_formula(ch, text[-1:]) if formula else 0.0))
+            text += ch
+    return text, widths
 
 
 @dataclass
@@ -247,16 +290,14 @@ class _Finish:
     def figures(self, root: Element) -> None:
         """pandoc's table around a figure of several pictures: rows of parts as in the PDF, or no table at all."""
         for parent in list(root.iter()):
-            for table in [child for child in parent if child.tag == _W + "tbl"]:
-                style = table.find(f"{_W}tblPr/{_W}tblStyle")
-                if style is not None and style.get(_W + "val") == "FigureTable":
-                    at = list(parent).index(table)
-                    parent.remove(table)
-                    for n, element in enumerate(self.arranged(table)):
-                        parent.insert(at + n, element)
+            for table in [child for child in parent if _parts(child)]:
+                at = list(parent).index(table)
+                parent.remove(table)
+                for n, element in enumerate(self.arranged(table)):
+                    parent.insert(at + n, element)
 
     def arranged(self, table: Element) -> list[Element]:
-        blocks = [[child for child in cell if child.tag != _W + "tcPr" and not _empty(child)] for cell in table.iterfind(f"{_W}tr/{_W}tc")]
+        blocks = [list(_blocks(cell)) for cell in _parts(table)]
         out: list[Element | _Row] = []
         waiting: list[Element] = []  # text above the first picture
         row, number, at = None, 0, 0
@@ -418,13 +459,13 @@ class _Finish:
         over: list[tuple[int, int, float, float, float]] = []  # what stands over several columns
         for column, span, cell in (place for row in table.iterfind(_W + "tr") for place in _cells(row) if sum(place[:2]) <= len(columns)):
             places = [place for picture in _pictures(cell) if (place := self.place(picture)) is not None and place.row]
-            box = max((place.cells[place.cell].width * self.width for place in places), default=0.0)  # a title in it is not wider
+            box = max((place.cells[place.cell].width * self.width for place in places if place.cells[place.cell].inside), default=0.0)  # a title in it is not wider
             for paragraph in cell.iter(_W + "p"):
                 lines = self.lines(paragraph)
-                text = "".join("\n" if node.tag == _W + "br" else node.text or "" for node in paragraph.iter() if node.tag in (_W + "t", _M + "t", _W + "br"))
+                text, letters = _measured(paragraph)
                 wide = max((self.taken(line) + blanks for line, blanks in lines), default=0.0)
-                word = max((_wide(word) * self.letter for word in _WORD.findall(text)), default=0.0)
-                full = box or wide + max(_wide(line.strip()) for line in text.split("\n")) * self.letter
+                word, all_ = (max((sum(letters[slice(*part.span())]) for part in parts.finditer(text)), default=0.0) * self.letter for parts in (_WORD, _LINE))
+                full = box or wide + all_
                 if span > 1:
                     over.append((span, column, wide, word, full))
                     continue

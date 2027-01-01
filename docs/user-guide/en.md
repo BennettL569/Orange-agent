@@ -2298,7 +2298,7 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   the share of the line it has in the PDF when the paper has two columns. A heading between two rows of sub-figures comes below the last part of the row above it.
 - **Layout.** Figures with a caption of their own come one below the other, also when the PDF has them side by side; a float with several captions becomes
   several, and `\captionof` and `\captionsetup{type=table}` are followed; `\intertext` divides its formula in two. Font sizes and spacing follow the Word template.
-  Tables stand in the middle, with the rules of `\midrule` and `\cmidrule`; vertical rules are left out. The page is A4 with page numbers, unless your template says otherwise.
+  Tables stand in the middle, with the rules of `\midrule` and `\cmidrule`; vertical rules are left out. A word that is wider than the page (a long sequence) makes the other columns of its table narrower, too, so words in them can break: put a space into it. The page is A4 with page numbers, unless your template says otherwise.
 - **Inline code** keeps its text as it is. Shorthands from `\lstMakeShortInline` or `\MakeShortVerb` are not
   recognized.
 - **Read the report.** What Word lost or shows differently comes first, before the warnings of the paper

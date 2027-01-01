@@ -99,6 +99,7 @@ class Cell:
     width: float  # share of the text width
     picture: bool  # whether it holds one
     align: str = "bottom"
+    inside: bool = False  # whether it stands in a cell of a table, not around one
 
 
 @dataclass(frozen=True)
@@ -254,7 +255,7 @@ def _page(main: str) -> Lengths:
         lengths["columnsep"] = read_length(given.get("columnsep", ""), lengths) or lengths["columnsep"]
     lengths |= {"textwidth": width, "textheight": height} | _columns_of(width)
     for at, *rest in _set_lengths(main):
-        if at > fixed or rest[1] not in ("textwidth", "textheight"):
+        if at > fixed or rest[1] not in ("textwidth", "textheight", *given):  # geometry sets what its options name once more
             _assign(lengths, *rest)
     column = (lengths["textwidth"] - lengths["columnsep"]) / 2 if two else lengths["textwidth"]  # as \begin{document} sets it
     return lengths | _columns_of(column if column > 0 else width)
@@ -395,6 +396,7 @@ class _Reader:
     pictures: list[_Picture] = field(default_factory=list)
     boxes: list[_Box] = field(default_factory=list)
     scaled: list[_Scaled] = field(default_factory=list)
+    tables: list[Env] = field(default_factory=list)
 
     def run(self) -> dict[int, Place]:
         self._walk()
@@ -429,6 +431,7 @@ class _Reader:
 
     def _walk(self) -> None:
         text, envs = self.text, environments(self.text)
+        self.tables = [env for env in envs if env.name in _TABLES]
         opened: list[tuple[int, int, Callable[[Lengths], Lengths]]] = []
         for env in envs:
             opened.append((env.start, env.body_end, self._opening(env)))
@@ -689,7 +692,8 @@ class _Reader:
     def _cell(self, thing: _Box | _Picture) -> Cell:
         width = thing.width if isinstance(thing, _Box) else thing.size[0]
         picture = isinstance(thing, _Picture) or bool(self._within(self.pictures, thing.start, thing.end))
-        return Cell(min(1.0, (width or 0.0) / thing.frame), picture, thing.align if isinstance(thing, _Box) else "bottom")
+        inside = any(env.start < thing.start < env.end for env in self.tables)
+        return Cell(min(1.0, (width or 0.0) / thing.frame), picture, thing.align if isinstance(thing, _Box) else "bottom", inside)
 
     def _rows_of(self, start: int, end: int, width: float | None) -> list[list[_Box | _Picture]]:
         """The boxes and bare pictures between ``start`` and ``end``, line by line. A line of one box that holds several is theirs."""
