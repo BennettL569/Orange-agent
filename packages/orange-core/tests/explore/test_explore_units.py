@@ -148,6 +148,7 @@ def test_blocked_ideas_come_first_and_are_not_pushed_out_of_the_prompt() -> None
         "F1 > 90 with < 5 % labels, n <= 3, p<.05",
         "Is α < β when a<b and c>d?",
         "$\\lambda<\\mu$ 且 $x > 0$ 时的稳定性，T<Tc",
+        "当T<Tc时超导薄膜的相变，当a<b时成立吗？|x|<|y|",
         "F1 < baseline, recall > chance",
         "“长尾”实体的《主动学习》：‘不确定性’还是「随机」？",
         '"Lost in the middle" revisited: what\'s next?',

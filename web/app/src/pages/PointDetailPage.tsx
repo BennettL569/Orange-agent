@@ -286,7 +286,7 @@ function MyRating({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }) {
             <RatingLines rating={current} changed={current.idea.digest !== p.card_digest} />
             {/* it stands at the sentence it is about, the newest one: else with the archive reason */}
             {p.note_source === 'rating' && p.note_withheld && <HeldBack ws={ws} pid={p.id} />}
-            {p.note_source === 'archive' && hasTwoReasons(p) && <p>{t('web.reasons.only_newest')}</p>}
+            {p.note_source === 'archive' && hasTwoReasons(p) && <p>{t(current.known_work ? 'web.reasons.only_newest_work' : 'web.reasons.only_newest')}</p>}
             {p.status === 'candidate' && current.answer !== 'unsure' && (
               <p>{t(current.answer === 'worth' ? 'points.rating.not_retired' : 'points.rating.not_verified_alone')}</p>
             )}

@@ -141,6 +141,7 @@
   "web.reasons.undo": "Undo",
   "web.reasons.undo_aria": "Pass on again what you wrote about {ids}",
   "web.reasons.only_newest": "Only your newest reason can be passed on to the explorers; this one is not.",
+  "web.reasons.only_newest_work": "Only your newest reason can be passed on to the explorers; this one is not. The existing work you named can go with the newest reason.",
   "web.reasons.unsaved": "You changed a reason and have not saved it yet. Save the change or cancel it, then go on.",
   "web.reasons.hint": "The next exploration gets this sentence as a hint. The window that starts it shows the exact text.",
   "web.rate.title": "Rate research points blind",

@@ -471,6 +471,16 @@ describe('a point page with an archive reason and another one of a rating', () =
     expect(within(newest === 'rating' ? archived : screen.getByTestId('my-rating')).getByText(ONLY)).toBeTruthy();
   });
 
+  it('does not say that the named work stays here, for it goes with the newest reason', async () => {
+    const { backend, unmount } = page('archive', false);
+    unmount();
+    backend.state.points.find((p) => p.id === 'P0008')!.ratings![0]!.known_work = 'Smith 2024';
+    renderApp(wsPath('/points/P0008'), { backend });
+    const rated = await screen.findByTestId('my-rating');
+    expect(within(rated).getByText(`${ONLY} The existing work you named can go with the newest reason.`)).toBeTruthy();
+    expect(within(rated).queryByText(ONLY)).toBeNull();
+  });
+
   it('says nothing twice when both are the same sentence', async () => {
     const { backend, unmount } = page('archive', false);
     unmount();

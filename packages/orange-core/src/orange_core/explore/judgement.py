@@ -105,9 +105,11 @@ _WORK_CHARS = 120
 #: Ideas named in one line, and the length of their titles there.
 _GROUP_TITLES = 5
 _GROUP_TITLE_CHARS = 60
-#: An opening angle bracket that could start a tag (``</x``, ``<!--``, ``<name``, ``< name a="b">``). Formulas stay
-#: as they are: ``< 5 %``, ``<= 3``, ``α < β``, ``a<b``.
-_TAG_START_RE = re.compile(r"[<＜﹤](?=\s*[/!?]|[A-Za-z_][\w-]{2}|\s*[A-Za-z_][\w-]*\s+[\w-]+\s*=)")
+#: An opening angle bracket that could start a tag (``</x``, ``<!--``, ``<name``, ``< name a="b">``, ``<|name|>``), also
+#: with the slash of another alphabet. Formulas stay as they are: ``< 5 %``, ``<= 3``, ``α < β``, ``a<b``, ``当T<Tc时``.
+_TAG_START_RE = re.compile(
+    r"[<＜﹤](?=\s*(?:[/!?／∕⁄！？]|\\\s*[/／∕⁄]|[|｜]\s*[A-Za-z_]+\s*[|｜]\s*[>＞])|[A-Za-z_][A-Za-z0-9_-]{2}|\s*[A-Za-z_][\w-]*\s+[\w-]+\s*=)"
+)
 _ANSWERS = {
     RatingAnswer.WORTH: "worth a week of work",
     RatingAnswer.NOT_WORTH: "not worth a week of work",
