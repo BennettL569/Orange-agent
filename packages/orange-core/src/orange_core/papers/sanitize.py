@@ -150,6 +150,8 @@ FORBIDDEN_STRICT: frozenset[str] = frozenset(
         # LaTeX2e hook manipulation (could remove orange-cjk hooks or patch \CJKsymbol)
         "AddToHook", "AddToHookNext", "RemoveFromHook", "DeclareHookRule",
         "ActivateGenericHook", "DisableGenericHook", "ClearHookCode", "SetHookCode",
+        # Orange's page marks (layout.PAGE_MARKS): a mark in a section would falsify the page count
+        "orangemark", "orangepart",
         # package commands that read files
         "pgfimage", "pgfdeclareimage", "pgfplotstableread", "DTLloaddb", "DTLloadrawdb", "csvreader",
         "csvautotabular", "csvautobooktabular", "externaldocument", "loadglsentries", "tikzexternalize",

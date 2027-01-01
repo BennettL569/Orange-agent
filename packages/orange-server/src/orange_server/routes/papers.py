@@ -7,7 +7,10 @@ Paper projects (``orange_core.papers.PaperService``):
   authors?: [{name, affiliation?, email?, orcid?, corresponding?}], keywords?, prefix?}`` → 201 the
   paper; an author that names Orange or a language model → 422 ``papers.ai_author_forbidden``;
 * ``GET …/papers:templates`` → ``{items: [template]}`` (project, user and built-in templates);
-* ``GET …/papers/{pid}`` → the paper plus ``toml`` (paper.toml), ``files``, ``actions``;
+* ``GET …/papers/{pid}`` → the paper plus ``toml`` (paper.toml), ``files``, ``actions`` and ``format``: what the
+  last build looks like (``{verdict, venue: {id, name}, limit, template, pages: {total, main, with_references,
+  text_end, used, columns}, issues: [{code, kind, number?, what?, file?, line?, …}], more, unchecked}``; ``null``
+  before the first build; only ``verdict`` … ``template`` when the last build has no such facts);
 * ``POST …/papers/{pid}/values`` → regenerates ``orange-values.tex`` → ``{values, runs, excluded}``;
 * ``GET …/papers/{pid}/values`` → the same shape read-only (nothing written, no event) plus
   ``keys_used`` (sorted ``\\ov`` / ``\\ovn`` keys the body uses), ``unknown_keys`` (used but no value of
@@ -377,9 +380,11 @@ async def paper_cite_check(
 def paper_build(
     ow: WorkspaceDep, actor: ActorDep, pid: str, body: Annotated[BuildRequest | None, Body()] = None
 ) -> dict[str, Any]:
-    """Build synchronously (up to ``timeout_s``); a failing build is a result, not an HTTP error."""
+    """Build synchronously (up to ``timeout_s``); a failing build is a result, not an HTTP error.
+    ``format`` is what the PDF looks like, as in ``GET …/papers/{pid}``."""
     req = body or BuildRequest()
-    return ow.papers.build(pid, engine=req.engine, timeout_s=req.timeout_s, actor=actor).as_json()
+    result = ow.papers.build(pid, engine=req.engine, timeout_s=req.timeout_s, actor=actor).as_json()
+    return {**result, "format": ow.papers.format_view(pid)}
 
 
 @router.post("/workspaces/{ws}/papers/{pid}/word")

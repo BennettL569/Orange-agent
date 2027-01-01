@@ -11,7 +11,8 @@ Event types owned here (``subject`` is the paper id)::
     paper.built            {ok, stage, engine, program, template, bibliography, errors, warnings, pages,
                             pdf, pdf_sha256, sources_sha256, duration_ms, undefined_citations?,
                             undefined_references?, issues?: [{severity, stage, code, file?, line?,
-                            column?, key?, token?, detail?, message?}]}
+                            column?, key?, token?, detail?, message?}], format?: {v, pages, issues, more,
+                            unchecked}}   format: facts about the PDF, without a word of the paper
     paper.word_exported    {ok, stage, file, sha256, bytes, pandoc_version, csl, reference_doc,
                             figure_converter, sources_sha256, equations, figures, tables, cited,
                             layout_ignored, timed_out, duration_ms, errors, warnings, issues}
@@ -77,6 +78,7 @@ from orange_core.papers.model import (
     BUILD_ISSUES_KEPT,
     HISTORY_KEPT,
     BuildRecord,
+    LayoutFacts,
     Paper,
     PaperType,
     WordRecord,
@@ -418,8 +420,17 @@ def build_record(data: dict[str, Any], at: datetime | None = None) -> BuildRecor
             undefined_citations=_int(data.get("undefined_citations")) or 0,
             undefined_references=_int(data.get("undefined_references")) or 0,
             issues=_issues(data.get("issues")),
+            format=_format(data.get("format")),
             at=at,
         )
+    except ValueError:
+        return None
+
+
+def _format(value: Any) -> LayoutFacts | None:
+    """The facts about the PDF (tolerant: unreadable ones are as if the build had none)."""
+    try:
+        return LayoutFacts.model_validate(value) if isinstance(value, dict) else None
     except ValueError:
         return None
 

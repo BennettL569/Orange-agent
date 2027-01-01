@@ -184,6 +184,18 @@
           },
           "title": "Issues",
           "type": "array"
+        },
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LayoutFacts"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What a successful build looks like (pages, what sticks out, figures, fonts)."
         }
       },
       "required": [
@@ -320,6 +332,308 @@
         "code"
       ],
       "title": "BuildIssueData",
+      "type": "object"
+    },
+    "LayoutFacts": {
+      "description": "``format`` of ``paper.built``: facts about the PDF, never a verdict (that depends on the venue).",
+      "properties": {
+        "v": {
+          "default": 1,
+          "title": "V",
+          "type": "integer"
+        },
+        "pages": {
+          "$ref": "#/$defs/LayoutPages",
+          "default": {
+            "total": null,
+            "main": null,
+            "with_references": null,
+            "text_end": null,
+            "used": null,
+            "columns": null
+          }
+        },
+        "issues": {
+          "default": [],
+          "description": "At most :data:`LAYOUT_ISSUES_KEPT`.",
+          "items": {
+            "$ref": "#/$defs/LayoutIssue"
+          },
+          "title": "Issues",
+          "type": "array"
+        },
+        "more": {
+          "default": 0,
+          "description": "Further issues that are not listed.",
+          "title": "More",
+          "type": "integer"
+        },
+        "unchecked": {
+          "default": [],
+          "description": "Checks that could not run: ``boxes``, ``figures``.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Unchecked",
+          "type": "array"
+        }
+      },
+      "title": "LayoutFacts",
+      "type": "object"
+    },
+    "LayoutIssue": {
+      "description": "One thing of the last build to look at. It names the thing by kind, number and place and holds no\nword of the paper: clients read caption and first words from the source when they show it.",
+      "properties": {
+        "code": {
+          "description": "``too_wide``, ``too_tall``, ``font_not_embedded``, ``font_type3``, ``low_resolution``, ``small_text``.",
+          "title": "Code",
+          "type": "string"
+        },
+        "kind": {
+          "description": "``figure``, ``table``, ``algorithm``, ``formula``, ``paragraph``, ``reference``, ``title``, ``page``,\n``picture`` (one of several files) or ``document``.",
+          "title": "Kind",
+          "type": "string"
+        },
+        "number": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Number"
+        },
+        "key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The citekey of a ``reference``; the files a ``picture`` may be.",
+          "title": "Key"
+        },
+        "page": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Page"
+        },
+        "file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Relative to the workspace.",
+          "title": "File"
+        },
+        "line": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where the thing begins.",
+          "title": "Line"
+        },
+        "mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mm"
+        },
+        "inner": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "``too_wide``: text inside the table or figure is wider than its column or box.",
+          "title": "Inner"
+        },
+        "pt": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pt"
+        },
+        "width_mm": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The printed width of the figure.",
+          "title": "Width Mm"
+        },
+        "dpi": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dpi"
+        },
+        "font": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Font"
+        },
+        "orange": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A chart that Orange drew.",
+          "title": "Orange"
+        }
+      },
+      "required": [
+        "code",
+        "kind"
+      ],
+      "title": "LayoutIssue",
+      "type": "object"
+    },
+    "LayoutPages": {
+      "description": "What a build counted (:func:`orange_core.papers.layout.page_facts`).",
+      "properties": {
+        "total": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Pages of the PDF.",
+          "title": "Total"
+        },
+        "main": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The last page with main text or one of its figures and tables; ``None``: not known.",
+          "title": "Main"
+        },
+        "with_references": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The same with acknowledgements, AI-use statement and references.",
+          "title": "With References"
+        },
+        "text_end": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The page on which the text itself ends (a figure of it may stand later).",
+          "title": "Text End"
+        },
+        "used": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The share of page ``text_end`` above the end of the text (0 to 1).",
+          "title": "Used"
+        },
+        "columns": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Columns"
+        }
+      },
+      "title": "LayoutPages",
       "type": "object"
     }
   }

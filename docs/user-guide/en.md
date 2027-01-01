@@ -2370,6 +2370,19 @@ orange paper mark W1 submittable                # only when every check passes
   and for papers in Chinese also `texlive-xetex texlive-lang-chinese texlive-bibtex-extra`; for Chinese
   (CJK) characters in an English paper also
   `latex-cjk-common latex-cjk-chinese-arphic-gbsn00lp latex-cjk-chinese-arphic-bsmi00lp`.
+- **What the last build looks like.** After a build, Orange says how many pages the main text has (with its
+  figures and tables; without acknowledgements, AI-use statement, references and appendix), where the text
+  ends, and what to look at, each with its name and its place in the section file:
+  `Table 2 “Runtime of all variants” sticks out 14.1 mm past the text width`. It finds everything that
+  sticks out by 1 mm or more, figures and tables that are taller than the page, text in a PDF figure that is
+  printed smaller than 6 pt, pictures (PNG, JPEG) below 150 dpi as printed, and fonts that are not embedded or
+  are Type 3, which some submission systems refuse. These are common values, not the rules of your venue.
+  You need no target venue for this. With one, its page limit is named beside your pages, but not compared:
+  Orange's two general templates set the text in another size and on another width than a venue's own format.
+  The same is in `orange paper show W1` and on the paper's page (15.5). **Not checked**: overlaps, text inside
+  PNG and JPEG pictures, pictures inside a PDF figure, and tables made smaller with `\resizebox`; look
+  through the PDF yourself before you submit. Charts that Orange draws use a font that is not embedded,
+  and Orange says so: it cannot embed it yet.
 - **The same sources give the same PDF.** Building unchanged sources again gives a byte-identical
   `build/main.pdf`, so a writing or self-check job that has to repeat a build (after a crash, say)
   still serves and reviews the PDF it recorded. For that, TeX takes every date from the time the paper
@@ -2846,7 +2859,10 @@ page show the same paper, and the page updates itself while a job runs.
    and line, and **Show TeX log** for the end of `build/main.log` (not while a build is running: the log
    of an unfinished build is not shown). **Download PDF** appears after a successful build, next to
    **Preview PDF** (the browser's own PDF viewer, in the page) and **Open in a new tab**. If your browser
-   downloads the file instead of showing it, use **Download PDF**.
+   downloads the file instead of showing it, use **Download PDF**. Below it, **Format** shows what the last
+   build looks like (15.1): the pages of the main text, and everything that sticks out, is too small to read
+   or has a font that is not embedded, with its place. After a failed build, or one from an older Orange, it
+   asks you to build again.
 6. **Numbers from the ledger.** This panel lists every number the paper may print: its key (with a copy
    button for `\ov{key}`), the printed text, the metric · split · seed, the run (a link to the run page),
    the experiment, and whether the text uses it. **Source** (or clicking the row) opens the ledger entry

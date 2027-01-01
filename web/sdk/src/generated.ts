@@ -1541,6 +1541,7 @@ export interface paths {
         /**
          * Paper Build
          * @description Build synchronously (up to ``timeout_s``); a failing build is a result, not an HTTP error.
+         *     ``format`` is what the PDF looks like, as in ``GET …/papers/{pid}``.
          */
         post: operations["paper_build_api_workspaces__ws__papers__pid__build_post"];
         delete?: never;

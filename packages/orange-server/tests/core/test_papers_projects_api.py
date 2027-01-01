@@ -143,6 +143,10 @@ def test_build_refused_before_tex(api: Any, ws_id: str, ow: Any) -> None:
         result["errors"][0]["code"] == "unsafe_path"
         and result["errors"][0]["file"] == f"{paper['dir']}/sections/method.tex"
     )
+    # a build that stopped says nothing about the page; before it there was nothing to say at all
+    nothing = {"verdict": "outdated", "venue": None, "limit": None, "template": "article-en"}
+    assert paper.get("format") is None and result["format"] == nothing
+    assert api.get(f"/api/workspaces/{ws_id}/papers/W0001").json()["format"] == nothing
     assert (
         api.post(f"/api/workspaces/{ws_id}/papers/W0001/build", {"timeout_s": 5}).status_code == 422
     )  # below 10 s
@@ -172,6 +176,10 @@ def test_build_and_download(api: Any, ws_id: str, ow: Any) -> None:
     assert result["pdf"] == f"{paper['dir']}/build/main.pdf" and result["engine"]["kind"] == "texlive"
     shown = api.get(f"/api/workspaces/{ws_id}/papers/W0001").json()
     assert shown["status"] == "built" and shown["last_build"]["ok"] and shown["files"]["build/main.pdf"]
+    view = shown["format"]
+    assert view == result["format"] and view["verdict"] == "no_venue" and view["venue"] is None
+    assert view["pages"]["main"] == view["pages"]["text_end"] == 1 and view["pages"]["total"] == result["pages"]
+    assert view["issues"] == [] and view["unchecked"] == []
     pdf = api.get(f"/api/workspaces/{ws_id}/papers/W0001/pdf")
     assert (
         pdf.status_code == 200

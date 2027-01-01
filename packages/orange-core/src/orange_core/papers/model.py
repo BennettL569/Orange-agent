@@ -515,6 +515,73 @@ class PaperToml(BaseModel):
 # ============================================================================================
 
 
+_LAYOUT = ConfigDict(frozen=True, extra="ignore", use_attribute_docstrings=True)
+
+
+class LayoutPages(BaseModel):
+    """What a build counted (:func:`orange_core.papers.layout.page_facts`)."""
+
+    model_config = _LAYOUT
+
+    total: int | None = None
+    """Pages of the PDF."""
+    main: int | None = None
+    """The last page with main text or one of its figures and tables; ``None``: not known."""
+    with_references: int | None = None
+    """The same with acknowledgements, AI-use statement and references."""
+    text_end: int | None = None
+    """The page on which the text itself ends (a figure of it may stand later)."""
+    used: float | None = None
+    """The share of page ``text_end`` above the end of the text (0 to 1)."""
+    columns: int | None = None
+
+
+class LayoutIssue(BaseModel):
+    """One thing of the last build to look at. It names the thing by kind, number and place and holds no
+    word of the paper: clients read caption and first words from the source when they show it."""
+
+    model_config = _LAYOUT
+
+    code: str
+    """``too_wide``, ``too_tall``, ``font_not_embedded``, ``font_type3``, ``low_resolution``, ``small_text``."""
+    kind: str
+    """``figure``, ``table``, ``algorithm``, ``formula``, ``paragraph``, ``reference``, ``title``, ``page``,
+    ``picture`` (one of several files) or ``document``."""
+    number: str | None = None
+    key: str | None = None
+    """The citekey of a ``reference``; the files a ``picture`` may be."""
+    page: int | None = None
+    file: str | None = None
+    """Relative to the workspace."""
+    line: int | None = None
+    """Where the thing begins."""
+    mm: float | None = None
+    inner: bool | None = None
+    """``too_wide``: text inside the table or figure is wider than its column or box."""
+    pt: float | None = None
+    width_mm: int | None = None
+    """The printed width of the figure."""
+    dpi: int | None = None
+    font: str | None = None
+    orange: bool | None = None
+    """A chart that Orange drew."""
+
+
+class LayoutFacts(BaseModel):
+    """``format`` of ``paper.built``: facts about the PDF, never a verdict (that depends on the venue)."""
+
+    model_config = _LAYOUT
+
+    v: int = 1
+    pages: LayoutPages = LayoutPages()
+    issues: tuple[LayoutIssue, ...] = ()
+    """At most :data:`LAYOUT_ISSUES_KEPT`."""
+    more: int = 0
+    """Further issues that are not listed."""
+    unchecked: tuple[str, ...] = ()
+    """Checks that could not run: ``boxes``, ``figures``."""
+
+
 class BuildRecord(BaseModel):
     """Outcome of the last build (``paper.built``)."""
 
@@ -547,6 +614,8 @@ class BuildRecord(BaseModel):
     """The first errors, then the first warnings of the build (``paper.built`` ``issues``, at most
     :data:`BUILD_ISSUES_KEPT` of each, text fields shortened): ``{severity, stage, code, file?, line?,
     column?, key?, token?, detail?, message?}``. ``errors`` / ``warnings`` keep the full counts."""
+    format: LayoutFacts | None = None
+    """What the PDF looks like; ``None`` for a failed build and for one from before this check."""
     at: datetime | None = None
 
 
@@ -580,6 +649,8 @@ class WordRecord(BaseModel):
 
 #: Errors and warnings of one build kept in ``paper.built`` (each kind; the counts are complete).
 BUILD_ISSUES_KEPT = 20
+#: Issues of :class:`LayoutFacts` kept in ``paper.built``.
+LAYOUT_ISSUES_KEPT = 30
 #: Entries of :attr:`Paper.history` kept (the oldest are dropped first; the event log keeps all).
 HISTORY_KEPT = 300
 

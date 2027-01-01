@@ -46,7 +46,7 @@ from pydantic import BaseModel, Field
 from orange_core.i18n import t
 from orange_core.literature.bibtex import escape_latex
 from orange_core.literature.library import LibraryEntry
-from orange_core.papers import aiuse, recorder
+from orange_core.papers import aiuse, layout, recorder
 from orange_core.papers import files as paper_files
 from orange_core.papers.cite import BIB_FILE, CiteReport, check_citations, convert_citations, render_bib
 from orange_core.papers.cjk import (
@@ -62,7 +62,7 @@ from orange_core.papers.cjk import (
 from orange_core.papers.engine import TexEngine, run_build
 from orange_core.papers.figures import FigureInputs, check_figure, provenance_path
 from orange_core.papers.lint import lint_text
-from orange_core.papers.model import PaperToml
+from orange_core.papers.model import LayoutFacts, PaperToml
 from orange_core.papers.sanitize import SanitizeReport, sanitize_paper, sanitize_template_files
 from orange_core.papers.scaffold import section_title
 from orange_core.papers.templates import TEX_EXTENSIONS, BibConfig, Template, choose_bibliography
@@ -148,6 +148,8 @@ class BuildResult(BaseModel):
     undefined_citations: int = 0
     undefined_references: int = 0
     disclosure: dict[str, object] | None = None
+    format: LayoutFacts | None = None
+    """What the PDF of a successful build looks like (:mod:`~orange_core.papers.layout`)."""
 
     def as_json(self) -> dict[str, object]:
         return self.model_dump(mode="json")
@@ -276,6 +278,7 @@ def render_main(
     present: Iterable[str],
     pdf_id_seed: str = "",
     cjk: bool = False,
+    marks: bool = False,
 ) -> str:
     """``main.tex`` from the template's marker text (pure).
 
@@ -284,7 +287,9 @@ def render_main(
     fingerprint: ``main.tex`` names the section files, it does not contain them) and of the rest of
     this ``main.tex``. Identical sources give the same ``/ID``; changed sources give another one.
     ``cjk``: load CJKutf8 with the Arphic fonts (:data:`~orange_core.papers.cjk.CJK_PREAMBLE`) before
-    the bibliography package, for an English pdfLaTeX paper that prints Chinese characters."""
+    the bibliography package, for an English pdfLaTeX paper that prints Chinese characters.
+    ``marks``: note in ``main.aux`` on which page each part of the paper ends
+    (:data:`~orange_core.papers.layout.PAGE_MARKS`; not for the Word export)."""
     lang = toml.paper_language
     have = set(present)
 
@@ -304,8 +309,10 @@ def render_main(
         + f"\\input{{{VALUES_FILE}}}\n"
         f"\\input{{{aiuse.DISCLOSURE_FILE}}}\n"
         + todo
+        + (layout.PAGE_MARKS if marks else "")
         + _bib_preamble(bib, has_citations)
     )
+    part = layout.part if marks else lambda name: ""
     abstract = ""
     if "abstract" in toml.sections and "sections/abstract.tex" in have:
         abstract = "\\begin{abstract}\n" + inp("abstract") + "\\end{abstract}\n"
@@ -320,6 +327,7 @@ def render_main(
     body = "".join(inp(name) for name in toml.sections if name not in SPECIAL_SECTIONS)
     if not toml.sections:
         body = "".join(f"\\input{{{rel.removesuffix('.tex')}}}\n" for rel in sorted(have))
+    body += part("back")
     back: list[str] = []
     ack_listed = "acknowledgements" in toml.sections and "sections/acknowledgements.tex" in have
     ack_disclosure = disclosure.include and "acknowledgements" in disclosure.in_paper
@@ -333,9 +341,10 @@ def render_main(
         back.append(
             "\\section*{" + escape_latex(t("papers.tex.ai_disclosure", lang)) + "}\n\\orangedisclosuretext\n"
         )
-    back.append(_bib_print(bib, has_citations))
+    back.append(part("refs") + _bib_print(bib, has_citations))
     if toml.appendix:
-        back.append("\\appendix\n" + "".join(inp(name) for name in toml.appendix))
+        back.append(part("appendix") + "\\appendix\n" + "".join(inp(name) for name in toml.appendix))
+    back.append(part("done"))
     replacements = {
         "@@ORANGE_HEADER@@": MAIN_HEADER.format(template=template_id, pid=paper_id).rstrip("\n"),
         "@@ORANGE_PREAMBLE@@": preamble.rstrip("\n"),
@@ -746,6 +755,7 @@ def prepare(
             present=present,
             pdf_id_seed=prepared.sources_sha256,
             cjk=first is not None,
+            marks=True,
         )
     return prepared
 
@@ -754,6 +764,16 @@ def _write_if_changed(path: Path, text: str, *, root: Path) -> bool:
     """Write a file of the paper folder ``root`` when its content changes (:func:`files.write_text`:
     never through a link, a planted temporary-file link or a folder outside ``root``)."""
     return paper_files.write_text(root, path, text)
+
+
+def _own_paragraphs(prepared: Prepared) -> set[str]:
+    """The section files that end their last paragraph in ``build/`` (a ``\\par`` after the last line), so
+    that TeX reports a wide one with its own file and lines: all that ``main.tex`` reads except the abstract."""
+    toml = prepared.toml
+    names = [*toml.sections, *toml.appendix]
+    if not names:
+        return {rel for rel in prepared.sources if rel.startswith("sections/") and rel.count("/") == 1}
+    return {f"sections/{name}.tex" for name in names} - ({"sections/abstract.tex"} if "abstract" in toml.sections else set())
 
 
 def materialize(prepared: Prepared, *, write_build: bool = True) -> Path:
@@ -782,10 +802,14 @@ def materialize(prepared: Prepared, *, write_build: bool = True) -> Path:
         target = build / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
+    ended = _own_paragraphs(prepared)
     for rel, text in prepared.sources.items():
         target = build / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(convert_citations(text, prepared.bib.cite_command), encoding="utf-8")
+        text = convert_citations(text, prepared.bib.cite_command)
+        if rel in ended:
+            text += ("" if text.endswith("\n") else "\n") + "\\par\n"
+        target.write_text(text, encoding="utf-8")
     for written, data in prepared.figure_data.items():
         target = build / written
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -968,8 +992,17 @@ def compile_build(prepared: Prepared, engine: TexEngine, build: Path, *, timeout
             extra = parse_blg(blg_text, file_map=file_map)
             report.errors += extra.errors
             report.warnings += extra.warnings
+    for name in _own_paragraphs(prepared) & prepared.sources.keys():
+        last = len(prepared.sources[name].splitlines())
+        for issue in (*report.errors, *report.warnings):
+            if issue.file == f"{rel}/{name}" and issue.line is not None and issue.line > last:
+                issue.line = last  # the line with the \par is not in the file the user has
     pdf = build / "main.pdf"
     ok = outcome.returncode == 0 and not outcome.timed_out and pdf.is_file() and not report.errors
+    facts = None
+    if ok:
+        facts, shown = layout.examine(prepared, build, report)
+        report.warnings = [w for w in report.warnings if not any(w is box for box in shown)]
     result = BuildResult(
         ok=ok,
         stage="done" if ok else "compile",
@@ -988,6 +1021,7 @@ def compile_build(prepared: Prepared, engine: TexEngine, build: Path, *, timeout
         cited=list(prepared.cite.cited),
         todos=prepared.cite.todos,
         disclosure=prepared.disclosure.as_json(),
+        format=facts,
     )
     result.warnings += [i for i in prepared.issues if i.severity == "warning"]
     kinds = [w.kind for w in report.warnings]

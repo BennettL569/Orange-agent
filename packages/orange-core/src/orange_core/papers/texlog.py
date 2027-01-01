@@ -6,8 +6,9 @@ A character no font can print is ``missing_character`` — LaTeX's ``Unicode cha
 the CJK fonts' ``No glyph`` / font-plane errors, and every ``Missing character:`` line (all engines,
 also zh-CN papers): a lost character fails the build, never a PDF with a gap. A
 ``==> Fatal error occurred`` line is dropped when another error was already found.
-Warnings: undefined references and citations, multiply defined labels, overfull boxes (the file comes
-from TeX's ``(file`` … ``)`` nesting, a heuristic), ``LaTeX Warning: There were undefined references``.
+Warnings: undefined references and citations, multiply defined labels, overfull boxes with their amount
+(the file comes from TeX's ``(file`` … ``)`` nesting, a heuristic), floats and pages that are too tall,
+``LaTeX Warning: There were undefined references``.
 ``.blg`` files of biber (``ERROR -`` / ``WARN -``) and BibTeX (``Warning--``, ``I couldn't open``) are
 read too. Paths of the build folder are mapped back to the paper's files with ``file_map``.
 """
@@ -53,8 +54,17 @@ _UNDEF_CITE = re.compile(
 )
 _MULTI_LABEL = re.compile(r"LaTeX Warning: Label [`'‘](?P<key>[^'’]+)['’] multiply defined")
 _OVERFULL = re.compile(
-    r"^(?P<kind>Overfull|Underfull) \\[hv]box \((?P<amount>[^)]*)\) .*?lines? (?P<line>\d+)"
+    r"^(?P<kind>Overfull|Underfull) \\(?P<box>[hv])box \((?P<amount>[^)]*)\) .*?lines? (?P<line>\d+)(?:--(?P<end>\d+))?"
 )
+_POINTS = re.compile(r"(?P<points>\d+(?:\.\d+)?)pt ")
+_FLOAT_TOO_LARGE = re.compile(
+    r"LaTeX Warning: Float too large for page by (?P<points>\d+(?:\.\d+)?)pt on input line (?P<line>\d+)"
+)
+_PAGE_TOO_TALL = re.compile(
+    r"^Overfull \\vbox \((?P<points>\d+(?:\.\d+)?)pt too high\) has occurred while \\output is active"
+)
+_PAGE_OUT = re.compile(r"\[(?P<page>\d+)")
+_NOT_TEXT = re.compile(r"\[\]|\\[^\s\\]+/\S+|[\s$|]")
 _UNDEF_SUMMARY = re.compile(r"LaTeX Warning: There were undefined references")
 _PAGES = re.compile(r"Output written on \S+ \((?P<pages>\d+) pages?")
 _FILE_OPEN = re.compile(
@@ -81,6 +91,8 @@ Kind = Literal[
     "duplicate_label",
     "overfull_box",
     "underfull_box",
+    "float_too_large",
+    "page_too_tall",
     "undefined_references_summary",
     "bibliography_error",
     "bibliography_warning",
@@ -98,6 +110,17 @@ class LogIssue(BaseModel):
     """The character TeX could not print (``missing_character``), when it is known."""
     plane: int | None = None
     """The CJK font plane of a ``not loadable`` font error (no single character)."""
+    points: float | None = None
+    """How much an overfull box is too wide or too high, in TeX points."""
+    sideways: bool = False
+    """An overfull ``\\hbox``: too wide, not too high."""
+    end_line: int | None = None
+    """The last line of the paragraph of a box (``at lines 11--13``); less than ``line`` when the
+    paragraph began in another file."""
+    has_text: bool = False
+    """The box holds words, not only other boxes: text in a table is too wide for its column, not the table."""
+    page: int | None = None
+    """The page being put out (``page_too_tall``)."""
 
 
 class LogReport(BaseModel):
@@ -399,6 +422,32 @@ def parse_log(text: str, *, file_map: Mapping[str, str] | None = None, truncated
                     message=line.strip()[:300],
                     file=current,
                     line=int(w.group("line")),
+                    points=float(pts["points"]) if (pts := _POINTS.match(w.group("amount"))) else None,
+                    sideways=w.group("box") == "h",
+                    end_line=int(w.group("end")) if w.group("end") else None,
+                    has_text=bool(_NOT_TEXT.sub("", lines[idx + 1])) if idx + 1 < len(lines) else False,
+                )
+            )
+        elif (w := _FLOAT_TOO_LARGE.search(line)) is not None:
+            add(
+                LogIssue(
+                    severity="warning",
+                    kind="float_too_large",
+                    message=line.strip()[:300],
+                    file=current,
+                    line=int(w.group("line")),
+                    points=float(w.group("points")),
+                )
+            )
+        elif (w := _PAGE_TOO_TALL.match(line)) is not None:
+            page = next((p for x in lines[idx + 1 : idx + 12] if (p := _PAGE_OUT.search(x))), None)
+            add(
+                LogIssue(
+                    severity="warning",
+                    kind="page_too_tall",
+                    message=line.strip()[:300],
+                    points=float(w.group("points")),
+                    page=int(page["page"]) if page else None,
                 )
             )
         elif _UNDEF_SUMMARY.search(line):

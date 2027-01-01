@@ -10,6 +10,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from orange_core.events.payloads import register_payload
+from orange_core.papers.model import LayoutFacts
 
 __all__ = [
     "BuildIssueData",
@@ -181,6 +182,8 @@ class PaperBuiltData(BaseModel):
     undefined_citations: int = 0
     undefined_references: int = 0
     issues: list[BuildIssueData] = Field(default_factory=list)
+    format: LayoutFacts | None = None
+    """What a successful build looks like (pages, what sticks out, figures, fonts)."""
 
 
 class PaperWordExportedData(BaseModel):

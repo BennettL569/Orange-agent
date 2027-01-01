@@ -223,6 +223,84 @@ describe('paper page: sections, build, checks', () => {
     expect(requestsTo(backend, 'POST', /\/papers\/W0001\/build$/)[0]?.body).toEqual({ engine: 'auto' });
   });
 
+  it('shows what the last build looks like: pages, and what sticks out with its name and place', async () => {
+    renderApp(wsPath('/papers/W0001'));
+    const box = await screen.findByRole('region', { name: 'Format' });
+    expect(within(box).getByText('Main text: 7 pages. No page limit is recorded for CCF-B AI / ML conferences.')).toBeTruthy();
+    expect(within(box).getByText('The text ends on page 7 and fills about 40 % of it.')).toBeTruthy();
+    expect(within(box).getByText(/With the references it is 8 pages, the whole PDF has 9\./)).toBeTruthy();
+    const found = within(box).getByRole('list', { name: 'What to look at' });
+    expect(within(found).getByText(/Table 2 “Error of all variants” sticks out 14\.1 mm past the text width/).textContent).toContain('sections/experiments.tex:21');
+    expect(within(found).getByText(/The paragraph “The operator is trained on the mesh of …” sticks out 3\.2 mm/)).toBeTruthy();
+    expect(within(box).getByText(/^Not checked: overlaps/)).toBeTruthy();
+    expect(within(box).queryByText(/^Nothing sticks out/)).toBeNull();
+  });
+
+  it('without a venue: says so, and what was and was not checked; no box before the first build', async () => {
+    const backend = createMockBackend();
+    backend.state.papers[1]!.detail.status = 'drafting';
+    const { user } = renderApp(wsPath('/papers/W0002'), { backend });
+    const build = await screen.findByRole('region', { name: 'Build' });
+    expect(screen.queryByRole('region', { name: 'Format' })).toBeNull();
+    await user.click(within(build).getByRole('button', { name: 'Build PDF' }));
+    const box = await screen.findByRole('region', { name: 'Format' });
+    expect(within(box).getByText('Main text: 5 pages. No venue is chosen yet, so there is no limit to compare with.')).toBeTruthy();
+    expect(within(box).getByText(/^Nothing sticks out by 1 mm or more, all fonts are embedded/)).toBeTruthy();
+    expect(within(box).getByText(/^Not checked: overlaps/)).toBeTruthy();
+    expect(within(box).queryByRole('list')).toBeNull();
+  });
+
+  it('shows five things to look at and the rest on request; an old build is to be built again', async () => {
+    const backend = createMockBackend();
+    const detail = backend.state.papers[0]!.detail;
+    const file = `${detail.dir}/sections/experiments.tex`;
+    detail.format = {
+      ...detail.format!,
+      verdict: 'general_template',
+      venue: { id: 'venue/iclr', name: 'ICLR' },
+      limit: 9,
+      pages: { ...detail.format!.pages!, main: 11, text_end: 9 },
+      issues: [
+        { code: 'too_wide', kind: 'table', number: '1', inner: true, file, line: 4, mm: 2 },
+        { code: 'too_tall', kind: 'page', page: 3, mm: 9 },
+        { code: 'font_type3', kind: 'document', font: 'F1' },
+        { code: 'low_resolution', kind: 'picture', key: 'figures/a.png, figures/b.png', page: 2, dpi: 90 },
+        { code: 'too_wide', kind: 'reference', key: 'smith2020', mm: 4 },
+        { code: 'small_text', kind: 'figure', number: '3', what: 'Loss', file, line: 9, pt: 4.9, width_mm: 88 },
+        { code: 'font_not_embedded', kind: 'figure', file, line: 30, font: 'Helvetica', orange: true },
+      ],
+      more: 3,
+      unchecked: ['figures'],
+    };
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend });
+    const box = await screen.findByRole('region', { name: 'Format' });
+    expect(within(box).getByText('Not compared: general template. Main text: 11 pages; ICLR allows 9 in its own format.')).toBeTruthy();
+    expect(within(box).getByText('The text ends on page 9, but a figure or table of the main text stands on page 11.')).toBeTruthy();
+    const found = within(box).getByRole('list', { name: 'What to look at' });
+    expect(within(found).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      `Table 1: text inside is 2 mm wider than its cell or box${file}:4`,
+      'Something on page 3 is 9 mm taller than the page allows',
+      'The PDF uses Type 3 fonts, which some publishers refuse. Export figures with TrueType fonts (matplotlib: pdf.fonttype = 42).',
+      'One of the pictures figures/a.png, figures/b.png (on page 2) has 90 dpi when printed; publishers usually ask for 300',
+      'Reference [smith2020] sticks out 4 mm past the text width',
+    ]);
+    expect(within(box).queryByText(/3 more are not listed/)).toBeNull();
+    await user.click(within(box).getByRole('button', { name: 'Show 2 more' }));
+    expect(within(found).getByText(/^Figure 3 “Loss”: the text in the figure is printed at 4\.9 pt; .* draw it at that width\./)).toBeTruthy();
+    expect(within(found).getByText(/^A figure: the font Helvetica is not embedded; .* Orange drew this chart/)).toBeTruthy();
+    expect(within(box).getByText(/^3 more are not listed/)).toBeTruthy();
+    expect(within(box).getByText(/^Not all figures could be read/)).toBeTruthy();
+  });
+
+  it('says in Chinese that an old build has to be repeated', async () => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    const backend = createMockBackend();
+    backend.state.papers[0]!.detail.format = { verdict: 'outdated', venue: null, limit: null, template: 'article-en' };
+    renderApp(wsPath('/papers/W0001'), { backend, locale: 'zh-CN' });
+    const box = await screen.findByRole('region', { name: '版式' });
+    expect(within(box).getByTestId('paper-format').textContent).toBe('请重新编译以检查版式。');
+  });
+
   it('runs lint-numbers and the citation gate and lists every finding with its location', async () => {
     const { user } = renderApp(wsPath('/papers/W0001'));
     const checks = await screen.findByRole('region', { name: 'Numbers and citations' });

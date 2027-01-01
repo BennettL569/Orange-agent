@@ -334,6 +334,79 @@ def test_build(server: FakeServer, lang: str) -> None:
     assert template_line in " ".join(result.output.split())
 
 
+FORMAT = {
+    "verdict": "no_venue", "venue": None, "limit": None, "template": "article-en", "more": 2, "unchecked": [],
+    "pages": {"total": 14, "main": 11, "with_references": 12, "text_end": 11, "used": 0.2, "used_percent": 20, "columns": 1},
+    "issues": [
+        {"code": "too_wide", "kind": "table", "number": "2", "what": "Runtime", "file": "papers/W0001/sections/a.tex", "line": 4, "mm": 14.1},
+        {"code": "too_wide", "kind": "table", "inner": True, "mm": 3.0},
+        {"code": "too_wide", "kind": "reference", "key": "smith2020", "mm": 2.5},
+        {"code": "too_tall", "kind": "page", "page": 3, "mm": 9.0},
+        {"code": "small_text", "kind": "figure", "number": "1", "pt": 4.8, "width_mm": 88, "orange": True},
+        {"code": "low_resolution", "kind": "picture", "key": "figures/a.png, figures/b.png", "page": 2, "dpi": 90},
+        {"code": "font_not_embedded", "kind": "document"},
+    ],
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+@pytest.mark.parametrize("command", ["build", "show"])
+def test_the_format_of_the_last_build(server: FakeServer, lang: str, command: str) -> None:
+    def output(view: Any) -> str:
+        if command == "build":
+            built = {"ok": True, "pdf": "papers/W0001/build/main.pdf", "pages": 14, "duration_ms": 1, "format": view}
+            server.json("POST", server.wpath("/papers/W0001/build"), built)
+        else:
+            server.json("GET", server.wpath("/papers/W0001"), {**PAPER, "files": {}, "actions": [], "format": view})
+        result = run_cli(["paper", command, "W0001", "--lang", lang], env={"COLUMNS": "400"})
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    def what(kind: str, **args: Any) -> str:
+        return t(f"papers.format.what.{kind}", lang, **{"number": "none", "words": "none", "key": "none", "page": "none"} | args)
+
+    def issue(code: str, **args: Any) -> str:
+        return t(f"papers.format.issue.{code}", lang, **args)
+
+    text = output(FORMAT)
+    for line in (
+        t("papers.format.no_venue", lang, main=11),
+        t("papers.format.page_used", lang, page=11, percent=20),
+        t("papers.format.counted", lang, with_references=12, total=14),
+        issue("too_wide", what=what("table", number="2", words="Runtime"), mm=14.1) + " (papers/W0001/sections/a.tex:4)",
+        issue("too_wide_inside", what=what("table"), mm=3.0),
+        issue("too_wide", what=what("reference", key="smith2020"), mm=2.5),
+        issue("too_tall", what=what("page", page="3"), mm=9.0),
+        issue("small_text_orange", what=what("figure", number="1"), pt=4.8, width=88),
+        issue("low_resolution", what=what("picture", key="figures/a.png, figures/b.png", page="2"), dpi=90),
+        issue("font_not_embedded", what=what("document"), font="?"),
+        t("papers.format.more", lang, count=2),
+        t("papers.format.not_checked", lang),
+    ):
+        assert line in text, line
+    shown = text[text.index(t("papers.format.no_venue", lang, main=11)) :]
+    assert "papers.format." not in shown and "none" not in shown and t("papers.format.clean", lang) not in shown
+
+    pages = {**FORMAT["pages"], "main": 12}
+    iclr = {"verdict": "general_template", "venue": {"id": "venue/iclr", "name": "ICLR"}, "limit": 9, "pages": pages}
+    text = output(FORMAT | iclr | {"issues": [], "more": 0})
+    assert t("papers.format.general_template", lang, main=12, venue="ICLR", limit=9) in text
+    assert t("papers.format.float_after", lang, page=11, main=12) in text and t("papers.format.clean", lang) in text
+    text = output(FORMAT | {"issues": [], "more": 0, "unchecked": ["figures"]})
+    assert t("papers.format.unchecked.figures", lang) in text and t("papers.format.clean", lang) not in text
+    uncounted = {"verdict": "not_counted", "pages": {**pages, "main": None, "text_end": None}}
+    assert t("papers.format.not_counted", lang, total=14) in output(FORMAT | uncounted)
+    old = output({"verdict": "outdated", "venue": None, "limit": None, "template": "article-en"})
+    assert t("papers.format.outdated", lang) in old and t("papers.format.not_checked", lang) not in old
+    assert t("papers.format.not_checked", lang) not in output(None)
+
+
+def test_the_format_is_in_the_json_output(server: FakeServer) -> None:
+    server.json("GET", server.wpath("/papers/W0001"), {**PAPER, "files": {}, "actions": [], "format": FORMAT})
+    result = run_cli(["paper", "show", "W0001", "--json"])
+    assert json.loads(result.output)["format"] == FORMAT
+
+
 def test_build_without_tex(server: FakeServer) -> None:
     server.error(
         "POST",

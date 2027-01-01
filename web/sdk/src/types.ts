@@ -2857,6 +2857,51 @@ export interface PaperBuildRecord {
   at?: string | null;
 }
 
+/** One thing of the last build to look at; `what`: the caption of the float or the first words of the paragraph. */
+export interface PaperFormatIssue {
+  code: 'too_wide' | 'too_tall' | 'font_not_embedded' | 'font_type3' | 'low_resolution' | 'small_text';
+  kind: 'figure' | 'table' | 'algorithm' | 'formula' | 'paragraph' | 'reference' | 'title' | 'page' | 'picture' | 'document';
+  number?: string;
+  what?: string;
+  /** The citekey of a `reference`; the files a `picture` may be. */
+  key?: string;
+  page?: number;
+  file?: string;
+  line?: number;
+  mm?: number;
+  /** Text inside the table or figure is wider than its cell or box. */
+  inner?: boolean;
+  pt?: number;
+  width_mm?: number;
+  dpi?: number;
+  font?: string;
+  /** A chart that Orange drew. */
+  orange?: boolean;
+}
+
+/** `PaperDetail.format`: what the last build looks like. Without `pages`, `issues` … when that build has no such facts. */
+export interface PaperFormatView {
+  verdict: 'outdated' | 'not_counted' | 'no_venue' | 'no_limit' | 'general_template' | 'template_not_linked';
+  venue: { id: string; name: string } | null;
+  limit: number | null;
+  template: string | null;
+  pages?: {
+    total: number | null;
+    /** The last page with main text or one of its figures and tables. */
+    main: number | null;
+    with_references: number | null;
+    text_end: number | null;
+    /** How much of page `text_end` the text fills (0 to 1); `used_percent`: to 5 %. */
+    used?: number | null;
+    used_percent?: number;
+    columns: number | null;
+  };
+  issues?: PaperFormatIssue[];
+  /** Further issues that are not listed. */
+  more?: number;
+  unchecked?: ('boxes' | 'figures')[];
+}
+
 /** `Paper.last_word` (`paper.word_exported`): the last one-way Word export. */
 export interface PaperWordRecord {
   ok: boolean;
@@ -3086,6 +3131,8 @@ export interface PaperDetail extends Paper {
   actions: PaperUserAction[];
   /** For a submittable paper: the gates it fails now (the sources changed since it was marked). */
   failing_gates?: PaperGate[];
+  /** What the last build looks like; `null` before the first one. */
+  format?: PaperFormatView | null;
 }
 
 export interface PaperAuthorInput {

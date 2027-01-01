@@ -17,6 +17,7 @@ import { useReadOnly } from '../api/useReadOnly';
 import { JobStateBadge, PaperStatusBadge } from '../components/domain';
 import { ModelOverridesField, parseModelOverrides } from '../components/ModelOverridesField';
 import { AiUsePanel, BuildPanel, ChecksPanel, OutlinePanel, ReferencesPanel, SectionsPanel } from '../components/PaperPanels';
+import { PaperFormat } from '../components/PaperFormat';
 import { ValuesPanel } from '../components/PaperValues';
 import { WordPanel } from '../components/PaperWord';
 import { ReviewsPanel } from '../components/PaperReviews';
@@ -90,6 +91,7 @@ export function PaperDetailPage() {
           <OutlinePanel ws={ws} paper={p} jobRunning={jobRunning} />
           <SectionsPanel ws={ws} paper={p} />
           <BuildPanel ws={ws} paper={p} canBuild={!CLOSED.has(p.status) && !jobActive} />
+          <PaperFormat paper={p} />
           <WordPanel ws={ws} paper={p} canExport={!CLOSED.has(p.status) && !jobActive} />
           <ChecksPanel ws={ws} paper={p} />
           <ValuesPanel ws={ws} paper={p} />

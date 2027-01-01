@@ -15,6 +15,7 @@ body, which the sanitizer enforces for section text (``\\catcode``, ``^^`` notat
   :func:`code_view` blanks comments, verbatim text and URL arguments. Both keep offsets, lines and
   columns intact (blanks are spaces, line breaks stay).
 * :class:`LineIndex` maps offsets to 1-based ``(line, column)``;
+* :func:`environments` lists the environments with their lines (a display ``\\[ … \\]`` is one too);
 * :func:`read_group` / :func:`skip_space` read balanced ``{…}`` / ``[…]`` arguments.
 
 Where the scanner and TeX could disagree (``\\verb`` inside another command's argument, a verbatim
@@ -34,11 +35,13 @@ __all__ = [
     "CONTROL_WORD_RE",
     "URL_COMMANDS",
     "VERBATIM_ENVS",
+    "Environment",
     "LineIndex",
     "Region",
     "code_view",
     "control_symbols",
     "control_words",
+    "environments",
     "printed_text",
     "read_group",
     "regions",
@@ -477,6 +480,47 @@ class LineIndex:
     def position(self, offset: int) -> tuple[int, int]:
         line = bisect.bisect_right(self.starts, offset) - 1
         return line + 1, offset - self.starts[line] + 1
+
+
+@dataclass(frozen=True)
+class Environment:
+    """``text[start:end]`` is the environment ``name`` from its ``\\begin`` to its ``\\end{name}``."""
+
+    name: str
+    start: int
+    end: int
+    first: int
+    """Its first line (1-based)."""
+    last: int
+
+
+def environments(text: str) -> list[Environment]:
+    """The environments of ``text`` that are closed, by their end (an inner one before the one around it);
+    a display ``\\[ … \\]`` is named ``\\[``."""
+    code = code_view(text)
+    index = LineIndex.of(text)
+    found: list[Environment] = []
+    open_: list[tuple[str, int]] = []
+    marks = [(i, name) for i, name in control_words(code) if name in ("begin", "end")]
+    marks += [(i, char) for i, char in control_symbols(code) if char in "[]"]
+    for i, mark in sorted(marks):
+        if mark in "[]":
+            name, stop = "\\[", i + 2
+        else:
+            group = read_group(code, skip_space(code, i + 1 + len(mark)))
+            if group is None:
+                continue
+            name, stop = group[0].strip(), group[1]
+        if mark in ("begin", "["):
+            open_.append((name, i))
+            continue
+        at = next((k for k in range(len(open_) - 1, -1, -1) if open_[k][0] == name), None)
+        if at is None:
+            continue
+        start = open_[at][1]
+        del open_[at:]  # what was opened inside and never closed
+        found.append(Environment(name, start, stop, index.position(start)[0], index.position(stop - 1)[0]))
+    return found
 
 
 def skip_space(text: str, i: int, *, newlines: bool = True) -> int:

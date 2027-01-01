@@ -47,7 +47,7 @@ from orange_core.experiments.model import RunMark
 from orange_core.experiments.service import ExperimentService
 from orange_core.ids import new_id
 from orange_core.literature.library import Library
-from orange_core.papers import aiuse
+from orange_core.papers import aiuse, layout
 from orange_core.papers import events as pevents
 from orange_core.papers import files as paper_files
 from orange_core.papers.build import (
@@ -83,6 +83,7 @@ from orange_core.papers.model import (
     DEFAULT_SECTIONS,
     PAPER_PREFIX,
     BuildRecord,
+    LayoutFacts,
     Paper,
     PaperAuthor,
     PaperToml,
@@ -100,7 +101,7 @@ from orange_core.papers.states import (
     PaperStatus,
     plan_transition,
 )
-from orange_core.papers.templates import Template, default_template_id, get_template
+from orange_core.papers.templates import DEFAULT_TEMPLATES, Template, default_template_id, get_template
 from orange_core.papers.values import (
     VALUES_FILE,
     VALUES_JSON,
@@ -848,6 +849,8 @@ class PaperService:
             "undefined_references": result.undefined_references,
             "issues": _issue_summaries(result),
         }
+        if result.format is not None:
+            data["format"] = result.format.model_dump(mode="json", exclude_none=True)
         if isinstance(engine.get("version"), str) and engine.get("version"):
             data["engine_version"] = str(engine["version"])[:200]
         if isinstance(engine.get("image_digest"), str) and engine.get("image_digest"):
@@ -1936,6 +1939,7 @@ class PaperService:
                 f"export/{paper.id}.docx",
             )
         }
+        out["format"] = self._format_view(shown)
         try:
             out["ai_use_entries"] = len(self.ai_use(paper.id))
         except PaperFileLink as exc:  # a linked ai-use.jsonl is not read; the paper is still shown
@@ -1957,6 +1961,61 @@ class PaperService:
 
         out["actions"] = [a.value for a in allowed_actions(paper.status, actions=sorted(USER_ACTIONS))]
         return out
+
+    def format_view(self, paper_id: str) -> dict[str, Any] | None:
+        """What the last build looks like, for the user: the recorded facts, what its pages mean for the
+        venue (never stored: a corrected profile counts at once) and the words by which the user knows
+        each thing. ``None`` before the first build."""
+        paper = self.get(paper_id)
+        try:
+            return self._format_view(pevents.overlay_metadata(paper, self.read_toml(paper.id, sync=False)))
+        except (PaperConfigInvalid, AiAuthorForbidden):
+            return self._format_view(paper)
+
+    def _format_view(self, paper: Paper) -> dict[str, Any] | None:
+        build = paper.last_build
+        if build is None:
+            return None
+        facts, profile = build.format, None
+        if paper.venue:
+            self.venues.refresh()
+            profile = self.venues.get(paper.venue) if self.venues.has(paper.venue) else None
+        limit = profile.length.pages if profile is not None and profile.length is not None else None
+        general = build.template in DEFAULT_TEMPLATES.values()
+        name = profile.name.get(self.ws.config.locale.ui_locale) if profile is not None else paper.venue
+        view: dict[str, Any] = {
+            "verdict": layout.verdict(facts, venue=paper.venue, limit=limit, general=general),
+            "venue": {"id": paper.venue, "name": name} if paper.venue else None,
+            "limit": limit,
+            "template": build.template,
+        }
+        if facts is not None:
+            view |= facts.model_dump(mode="json")
+            if facts.pages.used is not None:  # to 5 %: more would promise too much
+                view["pages"]["used_percent"] = max(5, 5 * round(facts.pages.used * 20))
+            words = self._format_words(paper, facts)
+            view["issues"] = [
+                issue.model_dump(mode="json", exclude_none=True) | ({"what": what} if what else {})
+                for issue, what in zip(facts.issues, words, strict=True)
+            ]
+        return view
+
+    def _format_words(self, paper: Paper, facts: LayoutFacts) -> list[str | None]:
+        """The caption or the first words of each issue, from the file that was built (``build/`` has the
+        lines the build reported), else from the paper's own."""
+        folder = self.paper_dir(paper)
+
+        def read(rel: str) -> str:
+            for path in (folder / BUILD_DIR / rel, folder / rel):
+                try:
+                    return paper_files.read_text(folder, path, paper=paper.id)
+                except (PaperFileLink, OSError, ValueError):
+                    continue
+            return ""
+
+        files = {i.file: read(i.file.removeprefix(f"{paper.dir}/")) for i in facts.issues if i.file}
+        numbers = layout.label_numbers(read("main.aux")) if files else {}
+        return [layout.words_of(i, files[i.file], numbers) if i.file else None for i in facts.issues]
 
     # --- outline and proposed references (the writing job, docs/dev/WRITING.md part 2) ------------
     def writing_policy_block(self, paper_id: str, *, toml: PaperToml | None = None) -> str | None:

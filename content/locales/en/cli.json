@@ -1116,6 +1116,7 @@
   "cli.paper.build.engine": "Engine: {engine} ({version}); references: {bibliography}.",
   "cli.paper.build.todos": "{count, plural, one {# \\todo is} other {# \\todo are}} still open (fine for a draft, blocks the submittable state).",
   "cli.paper.build.log": "Full log: {path}",
+  "cli.paper.format.title": "Format of the last build",
   "cli.paper.word.exporting": "Exporting {id} to Word …",
   "cli.paper.word.ok": "Wrote {path} ({bytes} bytes).",
   "cli.paper.word.failed": "The Word export stopped at: {stage}.",

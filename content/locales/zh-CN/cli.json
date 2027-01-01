@@ -1116,6 +1116,7 @@
   "cli.paper.build.engine": "引擎：{engine}（{version}）；参考文献：{bibliography}。",
   "cli.paper.build.todos": "还有 {count} 个 \\todo 没有处理（草稿阶段可以，但会阻止标为可投稿）。",
   "cli.paper.build.log": "完整日志：{path}",
+  "cli.paper.format.title": "上次编译的版式",
   "cli.paper.word.exporting": "正在将 {id} 导出为 Word ……",
   "cli.paper.word.ok": "已生成 {path}（{bytes} 字节）。",
   "cli.paper.word.failed": "Word 导出在这一步停止：{stage}。",

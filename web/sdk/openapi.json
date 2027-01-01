@@ -5896,7 +5896,7 @@
           "papers"
         ],
         "summary": "Paper Build",
-        "description": "Build synchronously (up to ``timeout_s``); a failing build is a result, not an HTTP error.",
+        "description": "Build synchronously (up to ``timeout_s``); a failing build is a result, not an HTTP error.\n``format`` is what the PDF looks like, as in ``GET …/papers/{pid}``.",
         "operationId": "paper_build_api_workspaces__ws__papers__pid__build_post",
         "parameters": [
           {

@@ -310,6 +310,9 @@ def paper_show(ctx: typer.Context, paper: Annotated[str, typer.Argument()]) -> N
         ]
         state.text(f"{render.s(data.get('id'))} · {render.s(data.get('title'))}", style="bold")
         state.print(render.kv_table(rows))
+        if isinstance(data.get("format"), dict):
+            state.text(msg("cli.paper.format.title"), style="bold")
+            _print_format(state, data["format"])
         failing = [g for g in data.get("failing_gates") or [] if isinstance(g, dict)]
         pending = [
             r
@@ -526,6 +529,56 @@ def _print_issues(state: CliState, issues: list[dict[str, Any]], style: str, lim
         state.text(msg("cli.paper.more", count=len(issues) - limit), style="dim")
 
 
+def _print_format(state: CliState, view: Any) -> None:
+    """What the last build looks like (``format`` of the paper): pages, then what to look at."""
+    if not isinstance(view, dict):
+        return
+    pages = view.get("pages") if isinstance(view.get("pages"), dict) else {}
+    venue = view.get("venue") if isinstance(view.get("venue"), dict) else {}
+    main, text_end = pages.get("main"), pages.get("text_end")
+    state.text(
+        msg(
+            f"papers.format.{view.get('verdict')}",
+            main=main or 0,
+            total=pages.get("total") or 0,
+            venue=render.s(venue.get("name")),
+            limit=view.get("limit") or 0,
+            template=render.s(view.get("template")),
+        )
+    )
+    if "issues" not in view:
+        return
+    if main:
+        if main > text_end:
+            state.text(msg("papers.format.float_after", page=text_end, main=main))
+        else:
+            state.text(msg("papers.format.page_used", page=text_end, percent=pages.get("used_percent")))
+        state.text(
+            msg("papers.format.counted", with_references=pages["with_references"], total=pages.get("total") or 0),
+            style="dim",
+        )
+    for item in view["issues"]:
+        where = _where(item)
+        state.text("· " + _format_text(item) + (f" ({where})" if where else ""), style="yellow")
+    if view.get("more"):
+        state.text(msg("papers.format.more", count=view["more"]), style="dim")
+    unchecked = view.get("unchecked") or []
+    for name in unchecked:
+        state.text(msg(f"papers.format.unchecked.{name}"), style="yellow")
+    if not view["issues"] and not unchecked:
+        state.text(msg("papers.format.clean"), style="green")
+    state.text(msg("papers.format.not_checked"), style="dim")
+
+
+def _format_text(item: dict[str, Any]) -> str:
+    """One thing the last build is to be looked at for (as the paper page says it)."""
+    args = {k: render.s(item[k]) if item.get(k) else "none" for k in ("number", "key", "page")}
+    what = msg(f"papers.format.what.{item.get('kind')}", words=render.s(item.get("what") or "none"), **args)
+    code = f"{item.get('code')}{'_inside' if item.get('inner') else '_orange' if item.get('orange') else ''}"
+    amounts = {"mm": item.get("mm"), "pt": item.get("pt"), "dpi": item.get("dpi"), "width": item.get("width_mm")}
+    return msg(f"papers.format.issue.{code}", what=what, font=render.s(item.get("font") or "?"), **amounts)
+
+
 @paper_app.command("build", cls=LocalizedCommand)
 @cli_command
 def paper_build(
@@ -570,6 +623,8 @@ def paper_build(
                 style="dim",
             )
         _print_issues(state, warnings, "yellow", limit=15)
+        if result.get("ok"):
+            _print_format(state, result.get("format"))
         if result.get("todos"):
             state.text(msg("cli.paper.build.todos", count=int(result["todos"])), style="cyan")
         if result.get("log") and not result.get("ok"):

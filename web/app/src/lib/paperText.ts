@@ -1,4 +1,4 @@
-import type { BuildIssue, CiteFinding, LintFinding, PaperGate, PaperHistoryEntry, ReviewItem } from '@orange/sdk';
+import type { BuildIssue, CiteFinding, LintFinding, PaperFormatIssue, PaperGate, PaperHistoryEntry, ReviewItem } from '@orange/sdk';
 import { humanizeKey, useT, type MessageValues, type Translator } from '../i18n/useT';
 
 /**
@@ -40,6 +40,18 @@ export function issueText(tr: Pick<Translator, 'tryT' | 't'>, item: BuildIssue):
   else if (item.stage === 'word') text = tr.tryT(`papers.word.${code}`, args);
   else text = tr.tryT(`papers.build.${code}`, args);
   return text ?? (item.message || humanizeKey(code));
+}
+
+/** One thing the last build is to be looked at for: `papers.format.issue.<code>` about `papers.format.what.<kind>`. */
+export function formatIssueText(tr: Pick<Translator, 't'>, i: PaperFormatIssue): string {
+  const what = tr.t(`papers.format.what.${i.kind}`, {
+    number: i.number ?? 'none',
+    words: i.what ?? 'none',
+    key: i.key ?? 'none',
+    page: i.page ?? 'none',
+  });
+  const form = i.inner ? '_inside' : i.orange ? '_orange' : '';
+  return tr.t(`papers.format.issue.${i.code}${form}`, { what, mm: i.mm ?? 0, pt: i.pt ?? 0, dpi: i.dpi ?? 0, width: i.width_mm ?? 0, font: i.font ?? '?' });
 }
 
 /** A finding of lint-numbers (with the suggestion, as the CLI prints it). */

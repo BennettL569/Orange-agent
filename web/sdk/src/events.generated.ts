@@ -262,6 +262,62 @@ export interface JudgmentRecord {
   [key: string]: unknown;
 }
 
+/** ``format`` of ``paper.built``: facts about the PDF, never a verdict (that depends on the venue). */
+export interface LayoutFacts {
+  v?: number;
+  pages?: LayoutPages;
+  /** At most :data:`LAYOUT_ISSUES_KEPT`. */
+  issues?: LayoutIssue[];
+  /** Further issues that are not listed. */
+  more?: number;
+  /** Checks that could not run: ``boxes``, ``figures``. */
+  unchecked?: string[];
+  [key: string]: unknown;
+}
+
+/** One thing of the last build to look at. It names the thing by kind, number and place and holds no word of the paper: clients read caption and first words from the source when they show it. */
+export interface LayoutIssue {
+  /** ``too_wide``, ``too_tall``, ``font_not_embedded``, ``font_type3``, ``low_resolution``, ``small_text``. */
+  code: string;
+  /** ``figure``, ``table``, ``algorithm``, ``formula``, ``paragraph``, ``reference``, ``title``, ``page``, ``picture`` (one of several files) or ``document``. */
+  kind: string;
+  number?: string | null;
+  /** The citekey of a ``reference``; the files a ``picture`` may be. */
+  key?: string | null;
+  page?: number | null;
+  /** Relative to the workspace. */
+  file?: string | null;
+  /** Where the thing begins. */
+  line?: number | null;
+  mm?: number | null;
+  /** ``too_wide``: text inside the table or figure is wider than its column or box. */
+  inner?: boolean | null;
+  pt?: number | null;
+  /** The printed width of the figure. */
+  width_mm?: number | null;
+  dpi?: number | null;
+  font?: string | null;
+  /** A chart that Orange drew. */
+  orange?: boolean | null;
+  [key: string]: unknown;
+}
+
+/** What a build counted (:func:`orange_core.papers.layout.page_facts`). */
+export interface LayoutPages {
+  /** Pages of the PDF. */
+  total?: number | null;
+  /** The last page with main text or one of its figures and tables; ``None``: not known. */
+  main?: number | null;
+  /** The same with acknowledgements, AI-use statement and references. */
+  with_references?: number | null;
+  /** The page on which the text itself ends (a figure of it may stand later). */
+  text_end?: number | null;
+  /** The share of page ``text_end`` above the end of the text (0 to 1). */
+  used?: number | null;
+  columns?: number | null;
+  [key: string]: unknown;
+}
+
 export type Origin = 'agent' | 'user';
 
 /** ``[disclosure]`` settings recorded in ``paper.created`` / ``paper.updated``. */
@@ -1069,6 +1125,8 @@ export interface PaperBuiltData {
   undefined_citations?: number;
   undefined_references?: number;
   issues?: BuildIssueData[];
+  /** What a successful build looks like (pages, what sticks out, figures, fonts). */
+  format?: LayoutFacts | null;
   [key: string]: unknown;
 }
 

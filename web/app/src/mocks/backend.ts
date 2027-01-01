@@ -1307,6 +1307,13 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         pages: ok ? (last?.pages ?? 6) : null,
         at: now(),
       } as MockPaper['detail']['last_build'];
+      if (!ok) p.detail.format = { verdict: 'outdated', venue: null, limit: null, template: 'article-en' };
+      else if (!p.detail.format?.pages)
+        p.detail.format = {
+          verdict: 'no_venue', venue: null, limit: null, template: 'article-en',
+          pages: { total: 6, main: 5, with_references: 6, text_end: 5, used: 0.5, used_percent: 50, columns: 1 },
+          issues: [], more: 0, unchecked: [],
+        };
       p.detail.files = { ...p.detail.files, 'build/main.pdf': ok };
       p.gates = p.gates.filter((g) => !['build', 'build_outdated'].includes(g.gate));
       paperHistory(p, 'built', { ok, stage: ok ? 'done' : 'compile', errors: 0, warnings: issues.length }, { kind: 'user', id: 'web' });
