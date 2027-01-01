@@ -1,5 +1,5 @@
 {
-  "errors.plan.invalid": "实验计划书没有保存：有几处需要改正。",
+  "errors.plan.invalid": "没有保存：有几处需要改正。",
   "errors.plan.incomplete": "还不能定稿：有几项没有填写。",
   "errors.plan.reason_required": "请写明为什么修改计划。",
   "errors.plan.unchanged": "计划和现行的版本相同，没有需要定稿的内容。",

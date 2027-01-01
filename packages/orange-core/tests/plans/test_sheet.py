@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 import pytest
 from orange_core.clock import frozen_clock
 from orange_core.plans import PlanService, PlanVersionNotFound
+from orange_core.points.service import PointService
 from orange_core.workspace import Workspace
 
 from .example_plan import PLAN, TITLE, add_point, lock, plan
@@ -71,13 +72,36 @@ def test_a_later_draft_does_not_replace_the_locked_sheet(workspace: Workspace) -
     service = PlanService(workspace)
     lock(workspace, pid)
     lock(workspace, pid, plan(seeds=12), reason="a reviewer\nasked")
-    service.save_draft(pid, plan(seeds=5), draft_seq=0)
+    assert service.export(pid, draft=True) == service.export(pid)  # no draft: the locked sheet, not marked as one
+    service.save_draft(pid, plan(seeds=5), draft_seq=service.get(pid).draft_seq)
     text = service.export(pid, locale="en")[1]
     assert "- Version: 2" in text and "- Why this version: a reviewer asked" in text
     assert "| 12 × [ ] |" in text and "1, 2, ..., 12" in text
-    assert "[ ] [ ] [ ] |" in service.export(pid, version=1, locale="en")[1]
+    old = service.export(pid, version=1, locale="en")[1]
+    assert "[ ] [ ] [ ] |" in old
+    # contract.yaml is another version by now: the checksum names the file it belongs to
+    sha256 = service.version(pid, 1).sha256
+    assert f"- Checksum (SHA-256 of contract-v1.yaml): `{sha256}`" in old
     name, draft = service.export(pid, draft=True, locale="en")
     assert name.endswith("-draft.md") and "DRAFT" in draft and "| [ ] [ ] [ ] [ ] [ ] |" in draft
+
+
+def test_the_hypothesis_of_the_card_is_shown_when_it_is_another_one(workspace: Workspace) -> None:
+    pid = add_point(workspace)
+    card = PointService(workspace)
+    service = PlanService(workspace)
+    card.update_fields(pid, {"hypothesis": f"{PLAN['hypothesis']}\n", "method": "Top-k keys."})
+    lock(workspace, pid)
+    assert "on the card" not in service.export(pid, locale="en")[1]
+    card.update_fields(pid, {"hypothesis": "Sparse loses at most two points."})
+    lock(workspace, pid, reason="the card says it differently now")
+    text = service.export(pid, locale="en")[1]
+    assert f"## Hypothesis\n\n{PLAN['hypothesis']}\n" in text
+    assert "## Hypothesis on the card of the research point\n\nSparse loses at most two points.\n" in text
+    assert "## Method\n\nTop-k keys.\n" in text
+    assert "## 研究点卡片里的假设" in service.export(pid, locale="zh-CN")[1]
+    assert "card_hypothesis: Sparse loses at most two points.\n" in service.version(pid).contract
+    assert "card_hypothesis" not in service.version(pid, 1).contract
 
 
 def test_special_characters_do_not_break_the_table(workspace: Workspace) -> None:

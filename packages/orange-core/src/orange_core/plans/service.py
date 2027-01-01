@@ -17,11 +17,12 @@ Files are written by :func:`orange_core.plans.files.subscribe_plan_files`, not h
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from orange_core.clock import utcnow
 from orange_core.errors import ConflictError
@@ -56,7 +57,6 @@ from orange_core.plans.model import (
     read_input,
 )
 from orange_core.plans.sheet import render_sheet
-from orange_core.points.events import claim_texts
 from orange_core.points.service import PointNotFound
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -75,17 +75,19 @@ __all__ = [
     "SuggestedMetric",
 ]
 
+log = logging.getLogger(__name__)
+
 #: ``why`` of the runs that were left out when the plan was first locked.
 BEFORE_PLAN = "before_plan"
 NOT_MEASURED = "not_measured"
 _DEFAULT_SEEDS = 3
 _MAX_SUGGESTIONS = 200
-_MAX_NOTE = 2000
 
 
 class PlanCard(BaseModel):
-    """What the card says about the test, to copy from."""
+    """What the card says about the claim and its test, to copy from."""
 
+    hypothesis: str
     method: str
     mve_plan: str
     upgrade_experiment: str
@@ -115,6 +117,8 @@ class PlanVersionRow(BaseModel):
     sha256: str
     changed: list[str]
     """Fields that differ from the version before (``plans.field.<name>``)."""
+    clock_back: bool
+    """An earlier version has a later date: the clock of the computer was changed in between."""
 
 
 class PlanCurrent(BaseModel):
@@ -143,6 +147,8 @@ class PlanView(BaseModel):
     """What the card says already, for a plan that has neither a draft nor a version."""
     prefill_from: list[str]
     """Fields of ``prefill`` that come from the card."""
+    prefill_cut: list[str]
+    """Those of them for which the card says more than fits."""
     card: PlanCard
     missing: list[str]
     """What locking the draft (or the prefilled plan) still needs."""
@@ -153,10 +159,18 @@ class PlanView(BaseModel):
     versions: list[PlanVersionRow]
     current: PlanCurrent | None
     claim_differs: bool
-    """The card has another hypothesis or method than when the version in force was locked."""
+    """The card has another hypothesis or method than when the version in force was locked
+    (:meth:`~orange_core.plans.events.PlanVersion.claim_differs`)."""
     runs: dict[str, SaidItem]
     values: dict[str, SaidValues]
     verdict: PlanVerdict | None
+
+
+class _Judgement(BaseModel):
+    """What the user sends as a verdict."""
+
+    verdict: Literal["reached", "not_reached", "unclear"] | None
+    note: str = Field(max_length=2000)
 
 
 class PlanService:
@@ -198,31 +212,38 @@ class PlanService:
             if (r.point_id or owner.get(r.experiment_id)) == pid and (void or r.mark is not RunMark.VOID)
         )
 
-    def prefill(self, pid: str) -> tuple[PlanContent, list[str]]:
-        """What the card says already, and the fields that come from it. Metrics and baselines stay open: an
-        invented one is worse than an empty field."""
+    def prefill(self, pid: str) -> tuple[PlanContent, list[str], list[str]]:
+        """What the card says already, the fields that come from it, and those for which it says more than fits.
+        Metrics and baselines stay open: an invented one is worse than an empty field."""
         card = self._point(pid)
+        cut: dict[str, None] = {}
+
+        def fit(name: str, value: Any, limit: int) -> Any:
+            if len(value) > limit:
+                cut[name] = None
+            return value[:limit]
+
         datasets: dict[str, dict[str, str]] = {}
         for text in card.resources.datasets:
             line = " ".join(text.split())
             short = len(line) <= 120
-            datasets.setdefault(norm(line), {"name": line} if short else {"note": line[:500]})
+            datasets.setdefault(norm(line), {"name": line} if short else {"note": fit("datasets", line, 500)})
         datasets.pop("", None)
-        budget = [card.resources.compute.strip()]
+        cost = ""
         if card.resources.est_cost_cny:
             locale = self.ws.config.locale.ui_locale
-            budget.append(t("plans.prefill.cost", locale, cost=card.resources.est_cost_cny))
+            cost = "\n" + t("plans.prefill.cost", locale, cost=card.resources.est_cost_cny)
         plan = card.validation
         found = {
-            "hypothesis": card.hypothesis[:4000],
-            "datasets": list(datasets.values())[:20],
-            "success": plan.success_threshold[:2000],
-            "stop": plan.kill_criteria[:2000],
-            "steps": (plan.mve_plan.strip() or plan.upgrade_experiment)[:8000],
-            "budget": "\n".join(part for part in budget if part)[:1000],
+            "hypothesis": fit("hypothesis", card.hypothesis.strip(), 4000),
+            "datasets": fit("datasets", list(datasets.values()), 20),
+            "success": fit("success", plan.success_threshold.strip(), 2000),
+            "stop": fit("stop", plan.kill_criteria.strip(), 2000),
+            "steps": fit("steps", plan.mve_plan.strip() or plan.upgrade_experiment.strip(), 8000),
+            "budget": fit("budget", card.resources.compute.strip(), 1000 - len(cost)) + cost,
         }
         content = PlanContent.model_validate({**found, "seeds": _DEFAULT_SEEDS})
-        return content, [name for name in found if getattr(content, name)]
+        return content, [name for name in found if getattr(content, name)], list(cut)
 
     def suggestions(self, pid: str) -> PlanSuggestions:
         better: dict[str, tuple[int, str]] = {}
@@ -245,8 +266,11 @@ class PlanService:
             evidence = point.experiment_evidence
             if evidence is not None:
                 used(evidence.metric, evidence.better, evidence.recorded_seq)
-        for entry in ExperimentService(self.ws).ledger(citable_only=True):
-            used(entry.name, None, 0)
+        try:
+            for entry in ExperimentService(self.ws).ledger(citable_only=True):
+                used(entry.name, None, 0)
+        except OSError as exc:  # only names to choose from: the plan is shown without them
+            log.warning("cannot read the names of the results: %s", exc)
         return PlanSuggestions(
             metrics=[
                 SuggestedMetric(name=name, better=better[key][1] if key in better else None)
@@ -262,13 +286,14 @@ class PlanService:
         card, plan = self._point(pid), self.get(pid)
         last = plan.locked
         shown = self.version(pid, version) if version is not None else last
-        prefill, source = (None, []) if plan.draft or last else self.prefill(pid)
+        prefill, source, cut = (None, [], []) if plan.draft or last else self.prefill(pid)
         open_plan = plan.draft or prefill
         rows = []
         for before, v in zip((None, *plan.versions), plan.versions, strict=False):
             rows.append(
                 PlanVersionRow(
                     changed=changed_fields((before.plan, before.claim), (v.plan, v.claim)) if before else [],
+                    clock_back=any(o.version < v.version and o.locked_at > v.locked_at for o in plan.versions),
                     **v.model_dump(include={"version", "locked_at", "locked_by", "reason", "sha256"}),
                 )
             )
@@ -279,7 +304,9 @@ class PlanService:
             draft_saved_at=plan.draft_saved_at,
             prefill=prefill,
             prefill_from=source,
+            prefill_cut=cut,
             card=PlanCard(
+                hypothesis=card.hypothesis,
                 method=card.method,
                 mve_plan=card.validation.mve_plan,
                 upgrade_experiment=card.validation.upgrade_experiment,
@@ -305,7 +332,7 @@ class PlanService:
                 path=contract_path(plan, shown),
                 file=file_state(self.ws, plan, shown),
             ),
-            claim_differs=last is not None and claim_texts(card) != claim_texts(last.claim),
+            claim_differs=last is not None and last.claim_differs(card),
             runs=plan.runs,
             values=plan.values,
             verdict=plan.verdict,
@@ -314,19 +341,19 @@ class PlanService:
     def export(
         self, pid: str, *, version: int | None = None, draft: bool = False, locale: str | None = None
     ) -> tuple[str, str]:
-        """``(file name, Markdown)`` of the sheet: of ``version``, else of the version in force, else (or with
-        ``draft``) of the draft, which may be what the card says already."""
+        """``(file name, Markdown)`` of the sheet: of ``version``, else of the version in force. With ``draft``, or
+        when nothing is locked yet, of the draft, which may be what the card says already; a locked plan without a
+        draft has no draft sheet."""
         card, plan = self._point(pid), self.get(pid)
         locale = locale or self.ws.config.locale.ui_locale
-        if draft or (version is None and not plan.versions):
-            last = plan.locked
-            content = plan.draft or (last.plan if last else self.prefill(pid)[0])
+        if version is None and (not plan.versions or (draft and plan.draft is not None)):
+            content = plan.draft or self.prefill(pid)[0]
             text = render_sheet(
-                content, point=pid, title=card.title, method=card.method, version=None, locale=locale
+                content, point=pid, title=card.title, claim=_claim(card), version=None, locale=locale
             )
             return f"{pid}-plan-draft.md", text
         v = self.version(pid, version)
-        text = render_sheet(v.plan, point=pid, title=v.title, method=v.claim.method, version=v, locale=locale)
+        text = render_sheet(v.plan, point=pid, title=v.title, claim=v.claim, version=v, locale=locale)
         return f"{pid}-plan-v{v.version}.md", text
 
     # --- writes --------------------------------------------------------------------------------
@@ -355,12 +382,14 @@ class PlanService:
     def save_draft(
         self, pid: str, raw: PlanContent | Mapping[str, Any] | None, *, draft_seq: int, actor: Actor | None = None
     ) -> PointPlan:
-        """Save the whole draft, complete or not; ``None`` discards it. Nothing new writes nothing."""
+        """Save the whole draft, complete or not; ``None`` discards it, and so does a draft that says what is
+        locked. Nothing new writes nothing."""
         content = None if raw is None else parse_plan(raw)
         with self.ws.transaction():
             plan = self._writable(pid)
-            last = plan.locked
-            if content == (plan.draft or (last.plan if last and content is not None else None)):
+            if plan.locked is not None and content == plan.locked.plan:
+                content = None
+            if content == plan.draft:
                 return plan
             if draft_seq != plan.draft_seq:
                 raise self._conflict(plan)
@@ -405,7 +434,7 @@ class PlanService:
             if needed := missing(content):
                 raise PlanIncomplete(f"the plan of {pid} is not complete", details={"missing": needed})
             card = self._point(pid)
-            claim = PlanClaim(hypothesis=card.hypothesis, method=card.method)
+            claim = _claim(card)
             if last is not None:
                 if not changed_fields((last.plan, last.claim), (content, claim)):
                     raise PlanUnchanged(f"version {last.version} says the same", details={"version": last.version})
@@ -544,17 +573,19 @@ class PlanService:
         actor: Actor | None = None,
     ) -> PointPlan:
         """The user's own verdict on what counts as success (``None`` takes it back)."""
-        note = note.strip()
-        if len(note) > _MAX_NOTE:
-            raise _refused("note", "too_long", limit=_MAX_NOTE)
+        said = read_input(_Judgement, {"verdict": verdict, "note": note.strip()})
         with self.ws.transaction():
             plan, last = self._locked(pid)
             old = plan.verdict.model_dump(include={"version", "verdict", "note"}) if plan.verdict else None
-            data = {"version": last.version, "verdict": verdict, "note": note if verdict else ""}
+            data = {"version": last.version, "verdict": verdict, "note": said.note if verdict else ""}
             if data == old or (verdict is None and old is None):
                 return plan
             self._commit(pid, ev.PLAN_JUDGED, data, actor)
         return self.get(pid)
+
+
+def _claim(card: ResearchPoint) -> PlanClaim:
+    return PlanClaim(hypothesis=card.hypothesis, method=card.method)
 
 
 def _refused(field: str, code: str, **params: Any) -> PlanInvalid:

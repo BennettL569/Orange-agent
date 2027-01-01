@@ -227,7 +227,9 @@ def _reasons(events: Iterable[Event]) -> list[str]:
         elif event.type == "plan.locked" and event.subject:
             reasons.append(f"plan {event.subject} locked")
         elif event.type in ("plan.matched", "plan.judged") and event.subject:
-            reasons.append(f"plan {event.subject} changed")
+            # the first lock leaves earlier runs out of the plan in the same commit: that is no answer of its own
+            if event.type == "plan.judged" or reasons[-1:] != [f"plan {event.subject} locked"]:
+                reasons.append(f"plan {event.subject} answered")
         elif event.type == "run.imported" and event.subject:
             reasons.append(f"run {event.subject} imported")
         elif event.type == "run.marked" and event.subject:

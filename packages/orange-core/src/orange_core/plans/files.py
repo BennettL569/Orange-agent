@@ -3,7 +3,8 @@
 Every version is ``contract-v<n>.yaml``; ``contract.yaml`` is the one in force. Run records
 (``contract_sha256``) and reproduction packages name this file. The event log is the truth and the files are
 copies: :func:`write_plan_files` renders them from the state, so it can run at any time. A file is replaced only
-when it holds the text of some version of this very plan; anything else (edited by hand, a link) is left alone.
+when it holds the text of some version of this very plan, be it with the line ends of Windows (git can convert
+them); anything else (edited by hand, a link) is left alone.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from orange_core.kb.files import atomic_write_text
 from orange_core.plans.events import PlanVersion, PointPlan
-from orange_core.plans.model import PlanClaim, PlanContent, PlannedItem, PlannedMetric
+from orange_core.plans.model import PlanClaim, PlanContent, PlannedItem, PlannedMetric, card_hypothesis
 
 if TYPE_CHECKING:  # pragma: no cover
     from orange_core.events import Event
@@ -62,6 +63,8 @@ class Contract(BaseModel):
     reason: str = ""
     """Why the plan changed (from version 2)."""
     hypothesis: str
+    card_hypothesis: str = ""
+    """The card's hypothesis at the lock, when the plan words it differently."""
     method: str = ""
     """The card's method at the lock."""
     steps: str = ""
@@ -96,6 +99,7 @@ def contract_text(
         version=version,
         locked_at=locked_at,
         reason=reason,
+        card_hypothesis=card_hypothesis(plan, claim),
         method=claim.method,
         **{name: getattr(plan, name) for name in PlanContent.model_fields},
     )
@@ -122,37 +126,45 @@ def contract_path(plan: PointPlan, version: PlanVersion) -> str:
 
 
 def _found(root: Path, rel: str) -> bytes | None:
-    """What lies at ``rel`` (``None``: nothing). A link, a folder or an unreadable file reads as empty, which
-    no version of a plan is."""
+    """What lies at ``rel`` (``None``: nothing). A link or a folder in its place reads as empty, which no version
+    of a plan is. Raises ``OSError`` where Orange cannot look or does not write: no permission, a linked folder."""
     path = root / rel
     try:
         if path.parent.resolve() != root.resolve() / Path(rel).parent:
-            return b""
+            raise OSError("its folder is a link")
         return path.read_bytes() if stat.S_ISREG(path.lstat().st_mode) else b""
     except FileNotFoundError:
         return None
-    except OSError:
-        return b""
 
 
-def _own(plan: PointPlan) -> set[bytes]:
-    return {v.contract.encode("utf-8") for v in plan.versions}
+def _is_own(plan: PointPlan, found: bytes) -> bool:
+    """Whether it is the text of a version of ``plan``."""
+    return _lf(found) in {v.contract.encode("utf-8") for v in plan.versions}
+
+
+def _lf(data: bytes) -> bytes:
+    return data.replace(b"\r\n", b"\n")
 
 
 def holds_contract(ws: Workspace, folder: str) -> bool:
     """Whether an experiment folder already holds such a file (or is a link)."""
-    return _found(ws.root, f"{folder}/{CONTRACT_FILE}") is not None or any(
-        (ws.root / folder).glob("contract-v*.yaml")
-    )
+    try:
+        found = _found(ws.root, f"{folder}/{CONTRACT_FILE}")
+    except OSError:
+        return True
+    return found is not None or any((ws.root / folder).glob("contract-v*.yaml"))
 
 
 def file_state(ws: Workspace, plan: PointPlan, version: PlanVersion) -> Literal["ok", "missing", "changed"]:
-    """Of the file of ``version``. ``missing``: it could not be written (an earlier version may still lie
-    there); ``changed``: it holds something else."""
-    found = _found(ws.root, contract_path(plan, version))
-    if found == version.contract.encode("utf-8"):
+    """Of the file of ``version``. ``missing``: it could not be written, or not be read (an earlier version may
+    still lie there); ``changed``: somebody put something else there."""
+    try:
+        found = _found(ws.root, contract_path(plan, version))
+    except OSError:
+        return "missing"
+    if found is not None and _lf(found) == version.contract.encode("utf-8"):
         return "ok"
-    return "missing" if found is None or found in _own(plan) else "changed"
+    return "missing" if found is None or _is_own(plan, found) else "changed"
 
 
 def write_plan_files(ws: Workspace, pid: str | None = None) -> None:
@@ -160,12 +172,11 @@ def write_plan_files(ws: Workspace, pid: str | None = None) -> None:
     A file that cannot be written is logged; the next call tries again."""
     plans = list(ws.state.plans.plans.values()) if pid is None else [ws.state.plans.of(pid)]
     for plan in plans:
-        own = _own(plan)
         for rel, text in _files(plan).items():
-            found = _found(ws.root, rel)
-            if found == text.encode("utf-8") or (found is not None and found not in own):
-                continue
             try:
+                found = _found(ws.root, rel)
+                if found == text.encode("utf-8") or (found is not None and not _is_own(plan, found)):
+                    continue
                 atomic_write_text(ws.root / rel, text)
                 (ws.root / rel).chmod(0o644)
             except OSError as exc:
@@ -174,13 +185,13 @@ def write_plan_files(ws: Workspace, pid: str | None = None) -> None:
 
 def remove_plan_files(ws: Workspace, plan: PointPlan) -> None:
     """Delete the files that still hold a version of ``plan`` (the research point was deleted for good)."""
-    own = _own(plan)
     for rel in _files(plan):
-        if _found(ws.root, rel) in own:
-            try:
+        try:
+            found = _found(ws.root, rel)
+            if found is not None and _is_own(plan, found):
                 (ws.root / rel).unlink()
-            except OSError as exc:
-                log.warning("cannot remove %s: %s", rel, exc)
+        except OSError as exc:
+            log.warning("cannot remove %s: %s", rel, exc)
 
 
 def subscribe_plan_files(ws: Workspace) -> Callable[[], None]:

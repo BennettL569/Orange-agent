@@ -326,7 +326,7 @@ def test_plan_reasons_are_translated():
 
     assert message("plan.saved") is None
     texts = set()
-    for type_, value in (("plan.locked", "locked"), ("plan.matched", "changed"), ("plan.judged", "changed")):
+    for type_, value in (("plan.locked", "locked"), ("plan.matched", "answered"), ("plan.judged", "answered")):
         said = message(type_)
         assert said == f"Orange snapshot: plan P0007 {value}"
         assert parse_reasons(said) == [{"kind": "plan", "subject": "P0007", "value": value}]
@@ -335,3 +335,6 @@ def test_plan_reasons_are_translated():
             assert "P0007" in text and "cli." not in text
             texts.add(text)
     assert len(texts) == 4
+    # leaving earlier runs out belongs to the lock; a verdict after it does not
+    assert message("plan.locked", "plan.matched") == "Orange snapshot: plan P0007 locked"
+    assert message("plan.locked", "plan.judged") == "Orange snapshot: plan P0007 locked, plan P0007 answered"

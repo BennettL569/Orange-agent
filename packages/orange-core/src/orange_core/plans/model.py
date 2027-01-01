@@ -26,6 +26,7 @@ __all__ = [
     "PlanValue",
     "PlannedItem",
     "PlannedMetric",
+    "card_hypothesis",
     "changed_fields",
     "missing",
     "norm",
@@ -42,10 +43,19 @@ _MAX_NOTE = 500
 #: How a run says that it is the method itself (label ``plan``), so no baseline or ablation may have the name.
 _METHOD_NAMES = ("method", "ours", "our method", "本文方法")
 
+_DASHES = dict.fromkeys(map(ord, "\u2010\u2011\u2012\u2013\u2014\u2212"), "-")
+#: A ``-`` joins (and then counts no more than a space) before a word, and before a number after a Latin letter or a
+#: digit, with the same spacing on both sides. Any other one is a sign: ``-5``, ``T = -10``, ``攻角-5``, ``1e-4``.
+_JOINER = re.compile(r"(?<=\w)(\s*)-\1(?=[^\W\d])|(?<=[a-z0-9])(?<!\de)(\s*)-\2(?=\d)")
+
 
 def norm(text: str | None) -> str:
-    """Names that differ only in case, white space, ``-`` or ``_`` are the same name."""
-    return re.sub(r"[\s_\-]+", "", unicodedata.normalize("NFKC", text or "").casefold())
+    """Names that differ only in case, white space, ``_`` or a joining ``-`` are the same name. Two numbers stay two
+    (``1-10`` is not ``11-0``). Empty for a text without a letter or digit, which is no name."""
+    key = unicodedata.normalize("NFKC", text or "").casefold().translate(_DASHES)
+    key = re.sub(r"[\s_]+", " ", _JOINER.sub(" ", key))
+    key = re.sub(r"(?<!\d) | (?!\d)", "", key)
+    return key if any(map(str.isalnum, key)) else ""
 
 
 METHOD_KEYS = frozenset(norm(name) for name in _METHOD_NAMES)
@@ -182,7 +192,7 @@ def read_input(model: type[_M], raw: Any, *, at: str = "") -> _M:
         return model.model_validate(raw, extra="forbid")
     except ValidationError as exc:
         errors = [{**e, "field": ".".join(part for part in (at, e["field"]) if part)} for e in _problems(exc)]
-        raise PlanInvalid("the experiment plan has entries that cannot be used", details={"errors": errors}) from None
+        raise PlanInvalid("some entries cannot be used", details={"errors": errors}) from None
 
 
 def parse_plan(raw: PlanContent | Mapping[str, Any]) -> PlanContent:
@@ -222,25 +232,31 @@ def missing(plan: PlanContent) -> list[str]:
     return out + [name for name in ("success", "stop") if not getattr(plan, name)]
 
 
+def card_hypothesis(plan: PlanContent, claim: PlanClaim) -> str:
+    """The card's hypothesis at the lock when the plan words it differently: the file and the sheet show both."""
+    return "" if claim_texts(claim)[0] == " ".join(plan.hypothesis.split()) else claim.hypothesis.strip()
+
+
 #: Order in which changes are named.
 _COMPARED = (
-    "hypothesis", "method", "metrics", "baselines", "ablations", "datasets", "seeds", "success", "stop", "steps",
-    "budget", "limits",
+    "hypothesis", "card_hypothesis", "method", "metrics", "baselines", "ablations", "datasets", "seeds", "success",
+    "stop", "steps", "budget", "limits",
 )  # fmt: skip
 
 
 def changed_fields(before: tuple[PlanContent, PlanClaim], after: tuple[PlanContent, PlanClaim]) -> list[str]:
-    """What two versions say differently. ``hypothesis`` and ``method`` also when the card's own text changed;
-    the order of a list does not count."""
+    """What the files of two versions say differently; the order of a list does not count. ``method`` and
+    ``card_hypothesis`` are texts of the card."""
 
     def values(plan: PlanContent, claim: PlanClaim) -> dict[str, Any]:
-        out: dict[str, Any] = {name: getattr(plan, name) for name in _COMPARED if name != "method"}
+        out: dict[str, Any] = {name: getattr(plan, name) for name in _COMPARED if name in PlanContent.model_fields}
         for name, value in out.items():
             if isinstance(value, list):
                 out[name] = sorted(value, key=lambda item: norm(item.name))
-        card_hypothesis, out["method"] = claim_texts(claim)
-        out["hypothesis"] = (plan.hypothesis, card_hypothesis)
+        out["card_hypothesis"], out["method"] = card_hypothesis(plan, claim).split(), claim_texts(claim)[1]
         return out
 
     old, new = values(*before), values(*after)
+    if claim_texts(before[1])[0] == claim_texts(after[1])[0]:
+        new["card_hypothesis"] = old["card_hypothesis"]  # the card did not change, whatever the plan says now
     return [name for name in _COMPARED if old[name] != new[name]]

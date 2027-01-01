@@ -7,7 +7,7 @@ import re
 
 from orange_core.i18n import t
 from orange_core.plans.events import PlanVersion
-from orange_core.plans.model import NO_RANDOMNESS, PlanContent, PlannedItem
+from orange_core.plans.model import NO_RANDOMNESS, PlanClaim, PlanContent, PlannedItem, card_hypothesis
 
 __all__ = ["render_sheet"]
 
@@ -36,7 +36,7 @@ def _call(plan: str, dataset: str = "") -> str:
 
 
 def render_sheet(
-    plan: PlanContent, *, point: str, title: str, method: str, version: PlanVersion | None, locale: str
+    plan: PlanContent, *, point: str, title: str, claim: PlanClaim, version: PlanVersion | None, locale: str
 ) -> str:
     """The sheet of ``version``, or of a draft (``version=None``), which says so and shows what is still open."""
 
@@ -64,10 +64,12 @@ def render_sheet(
         lines.append(f"- {tr('locked', time=f'{locked[:16]} (UTC{locked[16:]})')}")
         if version.reason:
             lines.append(f"- {tr('reason', reason=' '.join(version.reason.split()))}")
-        lines.append(f"- {tr('checksum', sha256=f'`{version.sha256}`')}")
+        file = f"contract-v{version.version}.yaml"  # contract.yaml holds the version in force, which may be another
+        lines.append(f"- {tr('checksum', file=file, sha256=f'`{version.sha256}`')}")
     lines.append("")
     lines += section("hypothesis", plan.hypothesis, needed=True)
-    lines += section("method", method)
+    lines += section("card_hypothesis", card_hypothesis(plan, claim))
+    lines += section("method", claim.method)
     lines += section("steps", plan.steps)
 
     comma = "、" if locale.lower().startswith("zh") else ", "

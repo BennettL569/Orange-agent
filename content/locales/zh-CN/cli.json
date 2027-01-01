@@ -515,7 +515,7 @@
   "cli.history.reason.reference_retractions": "参考文献撤稿状态已更新",
   "cli.history.reason.dataset": "{value, select, created {登记了数据集 {subject}} updated {更新了数据集 {subject}} rehashed {重新计算了数据集 {subject} 的校验和} removed {移除了数据集 {subject}} other {数据集 {subject}（{value}）}}",
   "cli.history.reason.venue_profile": "{value, select, created {创建了投稿目标画像 {subject}} updated {更新了投稿目标画像 {subject}} imported {导入了投稿目标画像 {subject}} deleted {删除了投稿目标画像 {subject}} other {投稿目标画像 {subject}（{value}）}}",
-  "cli.history.reason.plan": "{value, select, locked {{subject} 的实验计划书已定稿} other {{subject} 的实验计划书有改动}}",
+  "cli.history.reason.plan": "{value, select, locked {{subject} 的实验计划书已定稿} other {{subject} 的实验计划书：说明或结论有更新}}",
   "cli.history.reason.venue_targets": "投稿目标已更改",
   "cli.history.reason.changes": "{value} 处改动",
   "cli.history.reason.more": "另有 {value} 处",

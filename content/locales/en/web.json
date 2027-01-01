@@ -248,7 +248,7 @@
   "web.history.reason.reference_retractions": "Reference retraction status changed",
   "web.history.reason.dataset": "Dataset {subject} {value, select, created {created} updated {updated} rehashed {rehashed} removed {removed} other {{value}}}",
   "web.history.reason.venue_profile": "Venue profile {subject} {value, select, created {created} updated {updated} imported {imported} deleted {deleted} other {{value}}}",
-  "web.history.reason.plan": "Experiment plan of {subject} {value, select, locked {locked} other {changed}}",
+  "web.history.reason.plan": "{value, select, locked {Experiment plan of {subject} locked} other {Answers or verdict on the experiment plan of {subject} changed}}",
   "web.history.reason.venue_targets": "Target venues changed",
   "web.history.reason.point": "Research point {subject} changed",
   "web.history.reason.rolled_back": "Rolled back to an earlier version",

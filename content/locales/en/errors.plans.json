@@ -1,5 +1,5 @@
 {
-  "errors.plan.invalid": "The experiment plan was not saved: some entries need a correction.",
+  "errors.plan.invalid": "Nothing was saved: some entries need a correction.",
   "errors.plan.incomplete": "The plan cannot be locked yet: some fields are still empty.",
   "errors.plan.reason_required": "Say why the plan changes.",
   "errors.plan.unchanged": "The plan says the same as the version in force, so there is nothing to lock.",

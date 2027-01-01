@@ -515,7 +515,7 @@
   "cli.history.reason.reference_retractions": "reference retraction status changed",
   "cli.history.reason.dataset": "dataset {subject} {value, select, created {created} updated {updated} rehashed {rehashed} removed {removed} other {{value}}}",
   "cli.history.reason.venue_profile": "venue profile {subject} {value, select, created {created} updated {updated} imported {imported} deleted {deleted} other {{value}}}",
-  "cli.history.reason.plan": "experiment plan of {subject} {value, select, locked {locked} other {changed}}",
+  "cli.history.reason.plan": "{value, select, locked {experiment plan of {subject} locked} other {answers or verdict on the experiment plan of {subject} changed}}",
   "cli.history.reason.venue_targets": "target venues changed",
   "cli.history.reason.changes": "{value} changes",
   "cli.history.reason.more": "and {value} more",

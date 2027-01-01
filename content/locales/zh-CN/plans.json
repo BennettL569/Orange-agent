@@ -1,5 +1,6 @@
 {
   "plans.field.hypothesis": "假设",
+  "plans.field.card_hypothesis": "研究点卡片里的假设",
   "plans.field.method": "方法",
   "plans.field.steps": "具体做法",
   "plans.field.metrics": "指标",
@@ -17,7 +18,7 @@
   "plans.field.better": "越高越好还是越低越好",
 
   "plans.problem.better": "请填写 higher（越高越好）或 lower（越低越好）。",
-  "plans.problem.duplicate": "计划里有两项用了同一个名称，导入结果时无法区分。",
+  "plans.problem.duplicate": "计划里已有同名的一项，导入结果时无法区分。大小写、空格、连字符和下划线不算区别；负数请在负号前留一个空格，例如“攻角 -5”。",
   "plans.problem.invalid": "Orange 无法使用这一项。",
   "plans.problem.not_in_results": "这个研究点的结果里没有这个名称。",
   "plans.problem.not_mapping": "请写成字段的形式，例如“name: accuracy”。",
@@ -37,7 +38,7 @@
   "plans.sheet.version": "版本：第 {version} 版",
   "plans.sheet.locked": "定稿时间：{time}",
   "plans.sheet.reason": "这一版的修改原因：{reason}",
-  "plans.sheet.checksum": "校验值（contract.yaml 的 SHA-256）：{sha256}",
+  "plans.sheet.checksum": "校验值（{file} 的 SHA-256）：{sha256}",
   "plans.sheet.open": "（还没有填写）",
   "plans.sheet.what_to_run": "要做的运行",
   "plans.sheet.same_seeds": "各行使用相同的随机种子，例如 {seeds}。",

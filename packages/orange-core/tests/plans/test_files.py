@@ -126,11 +126,54 @@ def test_links_are_not_followed(ws: Workspace, pid: str, tmp_path: Path) -> None
     shutil.rmtree(folder)
     folder.symlink_to(outside, target_is_directory=True)
     write_plan_files(ws)
-    assert [p.name for p in outside.iterdir()] == ["contract.yaml"] and _state(ws, pid) == "changed"
+    assert [p.name for p in outside.iterdir()] == ["contract.yaml"] and _state(ws, pid) == "missing"
     points = PointService(ws)
     points.archive(pid)
     points.purge(pid)
     assert (outside / "contract.yaml").read_text("utf-8") == locked.versions[0].contract
+
+
+def test_line_ends_that_git_converted_are_no_change_by_hand(ws: Workspace, pid: str) -> None:
+    lock(ws, pid)
+    folder = _folder(ws, pid)
+    for file in folder.iterdir():
+        file.write_bytes(file.read_bytes().replace(b"\n", b"\r\n"))
+    assert _state(ws, pid) == "ok"
+    second = lock(ws, pid, plan(seeds=5), reason="more seeds").versions[1].contract
+    assert (folder / "contract.yaml").read_bytes() == second.encode("utf-8") and _state(ws, pid) == "ok"
+    assert b"\r" not in (folder / "contract-v1.yaml").read_bytes()
+    for file in folder.iterdir():
+        file.write_bytes(file.read_bytes().replace(b"\n", b"\r\n"))
+    points = PointService(ws)
+    points.archive(pid)
+    points.purge(pid)
+    assert list(folder.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs POSIX permissions, not root")
+def test_a_file_that_orange_cannot_reach_was_not_changed_by_hand(
+    ws: Workspace, pid: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    lock(ws, pid)
+    contract = _folder(ws, pid) / "contract.yaml"
+    contract.chmod(0)
+    try:
+        assert _state(ws, pid) == "missing"
+        write_plan_files(ws)
+        assert "contract.yaml" in caplog.text
+    finally:
+        contract.chmod(0o644)
+    assert _state(ws, pid) == "ok"
+
+    # the whole folder "experiments" lies on another disk: no file of the plan was ever written
+    elsewhere = tmp_path / "disk"
+    (ws.root / "experiments").rename(elsewhere)
+    (ws.root / "experiments").symlink_to(elsewhere, target_is_directory=True)
+    caplog.clear()
+    other = add_point(ws, "Another idea")
+    lock(ws, other)
+    assert _state(ws, other) == "missing" and "contract.yaml" in caplog.text
+    assert not _folder(ws, other).exists()
 
 
 def test_a_disk_error_keeps_the_lock_and_is_made_up_for(
@@ -203,7 +246,7 @@ def test_the_files_are_in_the_git_version_of_the_lock(tmp_path: Path, orange_hom
         assert list_snapshots(ws.root)[1][0].reasons == [{"kind": "plan", "subject": pid, "value": "locked"}]
         PlanService(ws).judge(pid, "reached")
         settle()
-        assert taken == [f"Orange snapshot: plan {pid} locked", f"Orange snapshot: plan {pid} changed"]
+        assert taken == [f"Orange snapshot: plan {pid} locked", f"Orange snapshot: plan {pid} answered"]
         points = PointService(ws)
         points.archive(pid)
         points.purge(pid)

@@ -95,6 +95,12 @@
       "title": "Hypothesis",
       "type": "string"
     },
+    "card_hypothesis": {
+      "default": "",
+      "description": "The card's hypothesis at the lock, when the plan words it differently.",
+      "title": "Card Hypothesis",
+      "type": "string"
+    },
     "method": {
       "default": "",
       "description": "The card's method at the lock.",

@@ -30,7 +30,7 @@ def test_replay_gives_the_same_state(workspace: Workspace, tmp_path: Path) -> No
     service.match(pid, plan_seq=seq, runs={rid: {"kind": "method"}}, values={"accuracy": [{"name": "acc"}]})
     service.judge(pid, "reached", note="clearly")
     lock(workspace, pid, plan(seeds=5), reason="more seeds")
-    service.save_draft(pid, plan(seeds=6), draft_seq=0)
+    service.save_draft(pid, plan(seeds=6), draft_seq=service.get(pid).draft_seq)
     before = service.get(pid)
     workspace.close()
 
@@ -39,6 +39,7 @@ def test_replay_gives_the_same_state(workspace: Workspace, tmp_path: Path) -> No
         after = again.state.plans.of(pid)
         assert after == before
         assert [v.version for v in after.versions] == [1, 2] and after.draft is not None
+        assert after.draft_seq > after.versions[1].seq and after.versions[1].locked_by == Actor.user().id
         assert after.runs[rid].kind == "method" and after.verdict is not None and after.verdict.version == 1
     finally:
         again.close()

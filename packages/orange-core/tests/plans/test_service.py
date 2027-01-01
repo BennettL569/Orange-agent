@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from orange_core.clock import frozen_clock
+from orange_core.datasets import DatasetService
 from orange_core.errors import ConflictError
 from orange_core.experiments import ExperimentService
 from orange_core.i18n import t
@@ -22,8 +24,11 @@ from orange_core.plans import (
     PlanService,
     PlanUnchanged,
     PlanVersionNotFound,
+    missing,
+    norm,
     parse_plan,
 )
+from orange_core.points.experiment_evidence import EvidenceRequest
 from orange_core.points.service import PointNotFound, PointService
 from orange_core.workspace import Workspace
 
@@ -66,11 +71,57 @@ def _problems(raw: Any) -> dict[str, str]:
         ({"ablations": [{"name": "本文方法"}]}, {"ablations.0.name": "reserved"}),
         ({"ablations": [{"name": "dense-TRANSFORMER"}]}, {"ablations.0.name": "duplicate"}),
         ({"metrics": [{"name": "F 1"}, {"name": "f_1"}]}, {"metrics.1.name": "duplicate"}),
+        ({"datasets": [{"name": "angle 5"}, {"name": "angle -5"}, {"name": "Angle −5"}]}, {"datasets.2.name": "duplicate"}),
     ],
     ids=lambda value: ascii(value)[:60],
 )
 def test_entries_that_cannot_be_used_are_named(changes: dict[str, Any], expected: dict[str, str]) -> None:
     assert _problems(plan(**changes)) == expected
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("CIFAR-100", "cifar 100", "CIFAR_100", "cifar100", "CIFAR - 100", "CIFAR–100", "ＣＩＦＡＲ－１００"),
+        ("angle of attack -5", "Angle of Attack  -5", "angle of attack −5"),
+        ("T = -10 C", "T=-10C", "T = - 10 C"),
+        ("mesh 1-10", "Mesh 1 - 10", "mesh 1_10"),
+        ("lr 1e-4", "LR 1E-4", "lr 1e−4"),
+        ("攻角 -5°", "攻角-5°"),
+        ("稀疏-注意力", "稀疏 注意力"),
+        ("x²", "x2"),
+    ],
+    ids=lambda names: ascii(names[0]),
+)
+def test_spellings_of_one_name(names: tuple[str, ...]) -> None:
+    assert len({norm(name) for name in names}) == 1
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("angle of attack -5", "angle of attack 5", "angle of attack +5"),
+        ("攻角 -5°", "攻角 5°"),
+        ("攻角-5°", "攻角5°"),
+        ("T = -10 C", "T = 10 C"),
+        ("(-5)", "(5)"),
+        ("lr 1e-4", "lr 1e4"),
+        ("mesh 1-10", "mesh 11-0", "mesh 110", "mesh 1 -10"),
+        ("CIFAR-10", "CIFAR-1 0"),
+        ("OH-", "OH"),
+        ("C", "C++"),
+    ],
+    ids=lambda names: ascii(names[0]),
+)
+def test_names_that_are_not_the_same(names: tuple[str, ...]) -> None:
+    assert len({norm(name) for name in names}) == len(names)
+    assert parse_plan({"datasets": [{"name": name} for name in names]})
+
+
+def test_a_dash_is_no_name() -> None:
+    assert missing(parse_plan(plan(baselines=[{"name": "-"}], ablations=[{"name": "—"}]))) == [
+        "baselines.0.name", "ablations.0.name",
+    ]  # fmt: skip
 
 
 def test_every_problem_and_field_has_a_text() -> None:
@@ -79,7 +130,7 @@ def test_every_problem_and_field_has_a_text() -> None:
             assert t(f"plans.problem.{code}", locale, limit=3) != f"plans.problem.{code}"
         for code in ("duplicate", "reserved", "invalid", "not_planned", "not_in_results"):
             assert t(f"plans.problem.{code}", locale) != f"plans.problem.{code}"
-        for field in (*PLAN, "method", "budget", "limits", "reason", "name", "note", "better"):
+        for field in (*PLAN, "card_hypothesis", "method", "budget", "limits", "reason", "name", "note", "better"):
             assert t(f"plans.field.{field}", locale) != f"plans.field.{field}"
 
 
@@ -87,7 +138,7 @@ def test_every_problem_and_field_has_a_text() -> None:
 def test_an_empty_card_fills_in_only_the_seeds(svc: PlanService, pid: str) -> None:
     view = svc.view(pid)
     assert view.draft is None and view.current is None and view.versions == []
-    assert view.prefill == parse_plan({"seeds": 3}) and view.prefill_from == []
+    assert view.prefill == parse_plan({"seeds": 3}) and view.prefill_from == view.prefill_cut == []
     assert view.missing == ["hypothesis", "metrics", "baselines", "datasets", "success", "stop"]
 
 
@@ -123,9 +174,25 @@ def test_a_full_card_is_copied_and_metric_and_baseline_stay_open(
     assert filled.budget.startswith("1 GPU\n") and "200" in filled.budget
     assert set(view.prefill_from) == {"hypothesis", "datasets", "success", "stop", "steps", "budget"}
     assert view.missing == ["metrics", "baselines", "datasets.1.name"]
-    assert view.card.method == "Top-k keys." and view.card.upgrade_experiment == "Train on all."
+    assert view.card.hypothesis == "Sparse is as good." and view.card.method == "Top-k keys."
+    assert view.card.upgrade_experiment == "Train on all." and view.prefill_cut == []
     # nothing of it was written: reading is no draft
     assert svc.get(pid).draft_seq == 0
+
+
+def test_what_does_not_fit_from_the_card_is_named(svc: PlanService, workspace: Workspace, pid: str) -> None:
+    card = {
+        "hypothesis": "h" * 4000,
+        "validation": {"upgrade_experiment": "u" * 8001, "success_threshold": "s" * 2001},
+        "resources": {"compute": "c" * 1200, "est_cost_cny": 300, "datasets": [f"Data {i}" for i in range(25)]},
+    }
+    PointService(workspace).update_fields(pid, card)
+    view = svc.view(pid)
+    assert view.prefill is not None and view.prefill.steps == "u" * 8000
+    assert set(view.prefill_cut) == {"steps", "success", "budget", "datasets"}
+    assert "\nabout 300 CNY" in view.prefill.budget or "\n约 300 元" in view.prefill.budget
+    PointService(workspace).update_fields(pid, {"resources": {"datasets": ["d" * 501]}})
+    assert "datasets" in svc.view(pid).prefill_cut
 
 
 def test_names_used_elsewhere_are_suggested(svc: PlanService, workspace: Workspace, pid: str) -> None:
@@ -135,6 +202,42 @@ def test_names_used_elsewhere_are_suggested(svc: PlanService, workspace: Workspa
     assert {(m.name, m.better) for m in suggest.metrics} == {("peak memory", "lower"), ("accuracy", "higher")}
     assert suggest.baselines == ["Dense transformer"]
     assert svc.view(pid).suggest.baselines == []
+
+
+def test_suggestions_come_from_results_evidence_and_datasets(
+    svc: PlanService, workspace: Workspace, pid: str, tmp_path: Path
+) -> None:
+    runs = [bring_run(workspace, tmp_path / name, pid) for name in ("method", "baseline")]
+    lock(workspace, pid, plan(metrics=[{"name": "loss", "better": "higher"}]))
+    lock(workspace, pid, plan(metrics=[{"name": "Loss", "better": "lower"}]), reason="the wrong way round")
+    data = workspace.root / "data" / "raw" / "wing"
+    data.mkdir(parents=True)
+    (data / "a.csv").write_text("1\n", encoding="utf-8")
+    DatasetService(workspace).register("data/raw/wing", {"name": "Wing tunnel 2026"})
+
+    def directions() -> dict[str, str | None]:
+        return {m.name: m.better for m in svc.view(pid).suggest.metrics}
+
+    assert directions() == {"loss": "lower", "acc": None}  # the last direction; results say nothing about it
+    assert svc.view(pid).suggest.datasets == ["Wing tunnel 2026"]
+    arms = EvidenceRequest(metric="acc", better="higher", method=runs[:1], baseline=runs[1:])
+    PointService(workspace).record_evidence(pid, arms)
+    assert directions() == {"loss": "lower", "acc": "higher"}
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs POSIX permissions, not root")
+def test_a_ledger_that_cannot_be_read_does_not_hide_the_plan(
+    svc: PlanService, workspace: Workspace, pid: str, tmp_path: Path
+) -> None:
+    bring_run(workspace, tmp_path / "a", pid)
+    lock(workspace, pid)
+    ledger = ExperimentService(workspace).ledger_path
+    ledger.chmod(0)
+    try:
+        view = svc.view(pid)
+    finally:
+        ledger.chmod(0o644)
+    assert view.current is not None and [m.name for m in view.suggest.metrics] == ["peak memory", "accuracy"]
 
 
 # --- the draft ----------------------------------------------------------------------------------------
@@ -167,6 +270,21 @@ def test_two_windows_edit_the_draft(svc: PlanService, workspace: Workspace, pid:
 def test_a_draft_that_says_what_is_locked_is_none(svc: PlanService, workspace: Workspace, pid: str) -> None:
     locked = lock(workspace, pid)
     assert svc.save_draft(pid, PLAN, draft_seq=locked.draft_seq) == locked
+    # going back to the locked text removes the draft: it could not be locked
+    draft = svc.save_draft(pid, plan(seeds=8), draft_seq=locked.draft_seq)
+    assert draft.draft is not None
+    assert svc.save_draft(pid, PLAN, draft_seq=draft.draft_seq).draft is None
+
+
+def test_a_window_from_before_the_lock_cannot_save_another_draft(
+    svc: PlanService, workspace: Workspace, pid: str
+) -> None:
+    saved = svc.save_draft(pid, PLAN, draft_seq=0)
+    locked = svc.lock(pid, draft_seq=saved.draft_seq, plan_seq=0)
+    assert svc.save_draft(pid, PLAN, draft_seq=saved.draft_seq) == locked  # a late save of the locked text
+    with pytest.raises(ConflictError):
+        svc.save_draft(pid, plan(seeds=4), draft_seq=saved.draft_seq)
+    assert svc.save_draft(pid, plan(seeds=4), draft_seq=locked.draft_seq).draft is not None
 
 
 # --- locking -----------------------------------------------------------------------------------------------
@@ -210,6 +328,7 @@ def test_a_change_needs_a_reason_and_a_difference(svc: PlanService, workspace: W
 
 
 def test_a_changed_card_is_reported_and_can_be_locked(svc: PlanService, workspace: Workspace, pid: str) -> None:
+    PointService(workspace).update_fields(pid, {"hypothesis": "As good.", "method": "Top-k keys."})
     lock(workspace, pid)
     assert svc.view(pid).claim_differs is False
     PointService(workspace).update_fields(pid, {"method": "Now with a learned k."})
@@ -217,6 +336,40 @@ def test_a_changed_card_is_reported_and_can_be_locked(svc: PlanService, workspac
     lock(workspace, pid, PLAN, reason="the method changed")
     view = svc.view(pid)
     assert view.claim_differs is False and view.versions[1].changed == ["method"]
+    PointService(workspace).update_fields(pid, {"hypothesis": "Two points worse."})
+    assert svc.view(pid).claim_differs is True
+    # the plan's own hypothesis is the same in both files; what changed is the text of the card beside it
+    lock(workspace, pid, PLAN, reason="the card changed")
+    view = svc.view(pid)
+    assert view.claim_differs is False and view.versions[2].changed == ["card_hypothesis"]
+    # card and plan now say the same: one change, not two
+    lock(workspace, pid, plan(hypothesis="Two points worse."), reason="taken from the card")
+    assert svc.view(pid).versions[3].changed == ["hypothesis"]
+
+
+def test_completing_the_card_is_no_other_claim(svc: PlanService, workspace: Workspace, pid: str) -> None:
+    cards = PointService(workspace)
+    lock(workspace, pid)
+    cards.update_fields(pid, {"hypothesis": PLAN["hypothesis"]})
+    assert svc.view(pid).claim_differs is False
+    with pytest.raises(PlanUnchanged):
+        lock(workspace, pid, reason="the card is complete now")
+    cards.update_fields(pid, {"method": "Top-k keys."})
+    assert svc.view(pid).claim_differs is False
+    # but the plan had a hypothesis, so another one on the card is another one
+    cards.update_fields(pid, {"hypothesis": "Sparse is worse."})
+    assert svc.view(pid).claim_differs is True
+    # a card that is corrected to what the plan says is none
+    lock(workspace, pid, reason="the card changed")
+    cards.update_fields(pid, {"hypothesis": PLAN["hypothesis"]})
+    assert svc.view(pid).claim_differs is False
+
+
+def test_a_clock_that_was_set_back_is_reported(svc: PlanService, workspace: Workspace, pid: str) -> None:
+    for version, day in ((1, 10), (2, 5), (3, 6), (4, 11)):
+        with frozen_clock(datetime(2027, 1, day, tzinfo=UTC)):
+            lock(workspace, pid, plan(seeds=version), reason="more seeds")
+    assert [v.clock_back for v in svc.view(pid).versions] == [False, True, True, False]
 
 
 def test_a_repeated_request_locks_once(svc: PlanService, workspace: Workspace, pid: str) -> None:
@@ -287,10 +440,12 @@ def test_earlier_runs_are_left_out_unless_the_user_counts_them(
     assert svc.view(pid).earlier_runs == [first, void]
     ExperimentService(workspace).mark_run(void, "void", reason="wrong data")
     assert svc.view(pid).earlier_runs == [first]
-    before = workspace.events.read_all()[-1].seq
+    commits: list[list[str]] = []
+    workspace.subscribe(lambda events: commits.append([e.type for e in events]))
     locked = lock(workspace, pid)
     assert {k: (v.kind, v.why) for k, v in locked.runs.items()} == {first: ("none", "before_plan")}
-    assert [e.type for e in workspace.events.read_all() if e.seq > before] == ["plan.locked", "plan.matched"]
+    # one commit: a crash in between would count the earlier runs
+    assert commits == [["plan.locked", "plan.matched"]]
     assert svc.view(pid).earlier_runs == []
 
     # a later version leaves nothing out by itself
@@ -386,7 +541,15 @@ def test_the_verdict_is_the_users_and_keeps_its_version(svc: PlanService, worksp
     assert workspace.events.read_all()[-1].seq == last
     lock(workspace, pid, plan(seeds=5), reason="more seeds")
     assert svc.view(pid).verdict == said.verdict
+    again = svc.judge(pid, "not_reached", note="0.6 points below").verdict
+    assert again is not None and again.version == 2  # the same words about another version are a new verdict
     assert svc.judge(pid, None).verdict is None
+    last = workspace.events.read_all()[-1].seq
+    for field, arguments in (("verdict", {"verdict": "maybe"}), ("note", {"verdict": "reached", "note": "x" * 2001})):
+        with pytest.raises(PlanInvalid) as caught:
+            svc.judge(pid, **arguments)
+        assert [e["field"] for e in caught.value.details["errors"]] == [field]
+    assert workspace.events.read_all()[-1].seq == last
 
 
 def test_an_archived_point_keeps_its_plan_and_takes_no_changes(

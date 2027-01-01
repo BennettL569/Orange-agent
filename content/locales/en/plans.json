@@ -1,5 +1,6 @@
 {
   "plans.field.hypothesis": "Hypothesis",
+  "plans.field.card_hypothesis": "Hypothesis on the card of the research point",
   "plans.field.method": "Method",
   "plans.field.steps": "What to do",
   "plans.field.metrics": "Metrics",
@@ -17,7 +18,7 @@
   "plans.field.better": "Better when higher or lower",
 
   "plans.problem.better": "Write higher or lower.",
-  "plans.problem.duplicate": "This name is in the plan twice. Results could not tell the two apart.",
+  "plans.problem.duplicate": "Another entry has the same name, and results could not tell the two apart. Case, spaces, hyphens and underscores do not count. Put a space before a minus sign, as in \"angle -5\".",
   "plans.problem.invalid": "Orange cannot use this entry.",
   "plans.problem.not_in_results": "No result of this research point has this name.",
   "plans.problem.not_mapping": "Write this as fields, for example \"name: accuracy\".",
@@ -37,7 +38,7 @@
   "plans.sheet.version": "Version: {version}",
   "plans.sheet.locked": "Locked: {time}",
   "plans.sheet.reason": "Why this version: {reason}",
-  "plans.sheet.checksum": "Checksum (SHA-256 of contract.yaml): {sha256}",
+  "plans.sheet.checksum": "Checksum (SHA-256 of {file}): {sha256}",
   "plans.sheet.open": "(not filled in yet)",
   "plans.sheet.what_to_run": "What to run",
   "plans.sheet.same_seeds": "Use the same seeds in every row, for example {seeds}.",

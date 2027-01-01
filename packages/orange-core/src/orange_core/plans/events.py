@@ -13,9 +13,10 @@ Event types owned here (``subject`` is always the point id ``P0007``)::
 
 Consumed: ``point.purged`` removes the plan of the point.
 
-Two counters, both log numbers: ``draft_seq`` (last ``plan.saved``) and ``plan_seq`` (last ``plan.locked`` or
-``plan.matched``). A plan is never part of the research point, so a saved draft does not raise its revision.
-Reducers are pure, skip what they cannot use and replace the published models instead of changing them.
+Two counters, both log numbers: ``draft_seq`` (last ``plan.saved`` or ``plan.locked``, which removes the draft) and
+``plan_seq`` (last ``plan.locked`` or ``plan.matched``). A plan is never part of the research point, so a saved
+draft does not raise its revision. Reducers are pure, skip what they cannot use and replace the published models
+instead of changing them.
 The comparison with the results is never stored.
 """
 
@@ -33,7 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from orange_core.events import EntityRow, Event, register_slice
 from orange_core.plans.model import PlanClaim, PlanContent, PlanRunItem, PlanValue, norm
-from orange_core.points.events import PURGED
+from orange_core.points.events import PURGED, claim_texts
 
 __all__ = [
     "EVENT_TYPES",
@@ -84,6 +85,13 @@ class PlanVersion(BaseModel):
     dir: str
     seq: int = 0
     """Log number of the lock."""
+
+    def claim_differs(self, card: Any) -> bool:
+        """Whether ``card``, as it is now, makes another claim than at this lock. Filling an empty method completes
+        the claim, as for recorded evidence; a card that says what the plan says makes no other claim either."""
+        (hypothesis, method), (new_hypothesis, new_method) = claim_texts(self.claim), claim_texts(card)
+        planned = " ".join(self.plan.hypothesis.split())
+        return new_hypothesis not in (planned, hypothesis) or bool(method and method != new_method)
 
 
 class SaidItem(PlanRunItem):
@@ -178,7 +186,8 @@ def _on_locked(state: PlansState, event: Event) -> None:
         return _skip(event, "unusable version number or folder")
     if hashlib.sha256(version.contract.encode("utf-8")).hexdigest() != version.sha256:
         return _skip(event, "the checksum is not that of the text")
-    _update(state, event, draft=None, draft_saved_at=None, versions=(*versions, version), plan_seq=event.seq)
+    no_draft = {"draft": None, "draft_saved_at": None, "draft_seq": event.seq}
+    _update(state, event, versions=(*versions, version), plan_seq=event.seq, **no_draft)
 
 
 def _on_matched(state: PlansState, event: Event) -> None:

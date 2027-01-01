@@ -25,6 +25,7 @@ from orange_core.plans import PlanService
 from orange_core.points import PointService
 from orange_core.points.views import parse_point_md
 from orange_core.workspace import init_workspace
+from orange_server import workspaces
 
 # --- (a) app-level settings ------------------------------------------------------------------------
 
@@ -215,21 +216,23 @@ def test_closing_the_workspace_stops_writing_views(state: Any, ws_id: str, ow: A
     assert len(workspace._subscribers) == subscribers - 3
 
 
+PLAN = {
+    "hypothesis": "Sparse is as good.",
+    "metrics": [{"name": "accuracy", "better": "higher"}],
+    "baselines": [{"name": "Dense"}],
+    "datasets": [{"name": "CIFAR-100"}],
+    "seeds": 3,
+    "success": "Within 0.5 points.",
+    "stop": "After 40 hours.",
+}
+
+
 def test_plan_files_are_written_on_opening_and_after_each_lock(api: Any, state: Any, tmp_path: Path) -> None:
-    plan = {
-        "hypothesis": "Sparse is as good.",
-        "metrics": [{"name": "accuracy", "better": "higher"}],
-        "baselines": [{"name": "Dense"}],
-        "datasets": [{"name": "CIFAR-100"}],
-        "seeds": 3,
-        "success": "Within 0.5 points.",
-        "stop": "After 40 hours.",
-    }
     root = tmp_path / "offline"
     ws = init_workspace(root, name="offline")
     try:
         pid = PointService(ws).add_user_point("Idea planned while the server was not running").id
-        PlanService(ws).lock(pid, plan=plan, draft_seq=0, plan_seq=0)
+        PlanService(ws).lock(pid, plan=PLAN, draft_seq=0, plan_seq=0)
         locked = ws.state.plans.of(pid)
     finally:
         ws.close()
@@ -240,9 +243,32 @@ def test_plan_files_are_written_on_opening_and_after_each_lock(api: Any, state: 
     assert (folder / "contract.yaml").read_text("utf-8") == locked.versions[0].contract
 
     live = state.workspaces.get(opened.json()["id"]).workspace
-    changed = {**plan, "seeds": 5}
-    PlanService(live).lock(pid, plan=changed, draft_seq=0, plan_seq=locked.plan_seq, reason="more seeds")
+    changed = {**PLAN, "seeds": 5}
+    PlanService(live).lock(
+        pid, plan=changed, draft_seq=locked.draft_seq, plan_seq=locked.plan_seq, reason="more seeds"
+    )
     assert (folder / "contract.yaml").read_text("utf-8") == live.state.plans.of(pid).versions[1].contract
+
+
+def test_plan_files_are_written_before_the_git_version_is_taken(
+    api: Any, state: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    there: list[bool] = []
+
+    def watch(ws: Any) -> Any:
+        return ws.subscribe(
+            lambda events: there.extend(
+                (ws.root / e.data["dir"] / "contract.yaml").is_file() for e in events if e.type == "plan.locked"
+            )
+        )
+
+    monkeypatch.setattr(workspaces, "subscribe_snapshots", watch)
+    opened = api.post("/api/workspaces", {"path": str(tmp_path / "new"), "init": True, "name": "new"})
+    assert opened.status_code in (200, 201), opened.text
+    live = state.workspaces.get(opened.json()["id"]).workspace
+    pid = PointService(live).add_user_point("Idea with a plan").id
+    PlanService(live).lock(pid, plan=PLAN, draft_seq=0, plan_seq=0)
+    assert there == [True]
 
 
 # --- budget by_day -----------------------------------------------------------------------------------
