@@ -374,6 +374,6 @@ scripts/build_release.sh --smoke               # 构建 5 个 wheel，并在沙�
 
 ## 许可
 
-Orange 尚未选定开源许可证。所有依赖都按“与 Apache-2.0 兼容”的标准挑选，并由
-`scripts/check_licenses.py` 在 CI 里检查（规则见 [docs/dev/CI.md](docs/dev/CI.md)）。从其他项目移植的代码记录在
-`third_party/` 和 [docs/porting/](docs/porting/) 中。模型目录数据来自 [models.dev](https://models.dev)（MIT）。
+Orange 采用 [Apache-2.0](LICENSE) 许可证。所有依赖都按“与 Apache-2.0 兼容”的标准挑选，并由
+`scripts/check_licenses.py` 在 CI 里检查（规则见 [docs/dev/CI.md](docs/dev/CI.md)）。从其他项目移植的代码和内容保留各自的
+许可证，记录在 `third_party/` 和 [docs/porting/](docs/porting/) 中。模型目录数据来自 [models.dev](https://models.dev)（MIT）。

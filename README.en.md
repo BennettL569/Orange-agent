@@ -406,8 +406,8 @@ Use a temporary `ORANGE_HOME` for tests and manual runs; never touch your real `
 
 ## License
 
-Orange has no open-source license yet. Every dependency is chosen to
+Orange is licensed under [Apache-2.0](LICENSE). Every dependency is chosen to
 be compatible with Apache-2.0, and `scripts/check_licenses.py` enforces this in CI (policy in
-[docs/dev/CI.md](docs/dev/CI.md)). Material ported from other projects is recorded in
+[docs/dev/CI.md](docs/dev/CI.md)). Material ported from other projects keeps its own license and is recorded in
 `third_party/` and [docs/porting/](docs/porting/). Model catalog data comes from
 [models.dev](https://models.dev) (MIT).
