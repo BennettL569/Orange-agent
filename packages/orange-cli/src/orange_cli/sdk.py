@@ -6,7 +6,7 @@ Connection
 ----------
 ``~/.orange/server.json`` (0600, written by the server) describes the running server::
 
-    {"pid": 4242, "port": 51234, "token": "...", "version": "0.1.0", "api_version": 1,
+    {"pid": 4242, "port": 51234, "token": "...", "version": "0.1.0", "api_version": 2,
      "socket": "/Users/me/.orange/server.sock"}
 
 Only ``pid``, ``port`` and ``token`` are required; ``socket`` defaults to ``~/.orange/server.sock``.
@@ -92,8 +92,10 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-#: API major version this client speaks (``GET /api/version`` → ``api_version``).
-API_VERSION = 1
+#: API major version this client speaks (``GET /api/version`` → ``api_version``), the same number as in
+#: ``orange_server`` and ``web/sdk/src/client.ts``. Raise all three in a release whose commands need something the
+#: server of the release before does not have: an update leaves a running server as it is.
+API_VERSION = 2
 CLIENT_ID = "cli"
 #: Base URL used over the unix socket (the host part is ignored by the transport).
 UDS_BASE_URL = "http://orange"
@@ -844,8 +846,9 @@ class OrangeClient:
         return self._post(f"/workspaces/{_seg(ws)}/judgement:claim", {"mine": mine})
 
     def next_rating(self, ws: str) -> dict[str, Any]:
-        """``GET /ratings/next`` → ``{job_id, done, size, pid, digest, ticket, card}``: the research point to
-        rate next, without anything Orange thinks of it (``pid`` … ``card`` are ``None``: nothing waits)."""
+        """``GET /ratings/next`` → ``{job_id, done, size, pid, digest, ticket, card, score_seen, seen_on}``: the
+        research point to rate next, without anything Orange thinks of it (``pid`` … ``seen_on`` are ``None``: nothing
+        waits)."""
         return self._get(f"/workspaces/{_seg(ws)}/ratings/next")
 
     def skip_rating(self, ws: str, pid: str | None = None, *, rest_of: str | None = None) -> dict[str, Any]:

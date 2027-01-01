@@ -1580,12 +1580,15 @@ that Orange archived itself are never shown in the blind rating, and only one ta
 
 **When is an answer blind?** When you gave it in the blind rating, said that you had not seen Orange's scores, and had
 not done anything else with the point before. In the terminal Orange asks once at the start whether you have seen the
-scores. The web page has the box **I have already seen Orange's view of this point** and ticks it in advance when this
-browser has shown the point with its score or conclusion: on the board or in the list, on its page, in a report you
-opened, or next to an earlier answer of yours (after a rollback the same point can be offered again). The board counts
-every card it shows, also one you did not scroll to; untick the box if you did not notice.
-These notes stay in this browser, so Orange does not know what you saw in another browser, in the terminal or in the
-chat. An answer that is not blind is used like any other, only not counted in the table.
+scores. The web page has the box **I have already seen Orange's view of this point** and ticks it in advance when a
+browser on this computer has shown the point with its score or conclusion: on the board or in the list, on its page, in
+a report you opened, or next to an earlier answer of yours (after a rollback the same point can be offered again). The
+board counts every card it shows, also one you did not scroll to; untick the box if you did not notice.
+Orange keeps this record in its own folder on this computer (`~/.orange/scores-seen/`), not in the project, and it
+begins when this version first opens the project. About a point that is older (after an update, or in an imported or
+copied project) Orange cannot know, so the page asks **Have you already seen Orange's view of this point?** and saves
+only after you have said it. What you saw in the terminal or in the chat is not recorded: tick the box yourself. An
+answer that is not blind is used like any other, only not counted in the table.
 
 A rating is saved in the project like every other change: it appears in the version history (section 16.3), and whoever
 gets the project can read it. To change an answer, choose **Change** in the list **My ratings** or on the page of the
@@ -1861,6 +1864,7 @@ A rollback (16.3) restores the settings and choices of that time: anything you h
 is undone, so look at the text again before the next exploration.
 If you keep your own version of an explorer prompt in `.orange/prompts`, add `researcher_notes` to its
 `variables` and a line `{{ researcher_notes }}` to its text. Without them Orange skips your version and uses its own.
+`orange doctor` names every prompt of yours that Orange does not use, and why.
 
 Two project modes restrict where prompts may go:
 
@@ -2588,30 +2592,48 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   (Poppler) or Ghostscript; on macOS `sips` is the last resort and gives low resolution. Without any of
   them the Word file shows a visible placeholder.
 - **Your own macros.** Macros and environments of your paper are carried out as LaTeX would: definitions
-  end with their group or table cell, and `\newif` switches count where they stand. What Orange cannot carry
-  out is listed in the report. A macro that calls itself shows its name, and a condition on a number (`\ifnum`)
-  shows both of its texts. A macro with `\ifthenelse`, or one of `\NewDocumentCommand` with a star or with an
-  optional argument first (`o m`), is **left out with its text**: write such a place out, or check it in the PDF.
-- **Numbers and references.** Figures, tables, equations, theorems, sections, items, sub-figures and
-  algorithms are numbered as in LaTeX, including `\setcounter`, `\renewcommand{\thetable}{S\arabic{table}}`,
-  `\numberwithin`, `subequations`, `\tag` and the appendix. A `\renewcommand{\thetable}` inside a group or environment ends with
-  it. Counters of your own (`\newcounter`) and `secnumdepth` are not followed; the report lists them. References show that number and link to the
-  target; inside a formula there is no link. A theorem, lemma or definition that only your venue's class
+  end with their group or table cell. For one inside a formula or a `[…]` Orange does not know where it ends: check the place the report names. What Orange cannot carry
+  out is listed in the report. A macro that calls itself shows its name. One of `\NewDocumentCommand` with a star or with an
+  optional argument first (`o m`) is **left out with its text**: write such a place out, or check it in the PDF.
+  A `\providecommand` changes nothing when your template has that command already: the PDF then shows the template's text. When a file of your template mentions the command, Word shows your text, with a report entry at the
+  first use. When only a class or a package defines it that is not among the files of your template (`\abstractname`), there is **no entry**: compare it with the PDF.
+- **Conditions.** Orange follows switches (`\newif`, `\newboolean`, `\newbool`, `\newtoggle`), also those your template's main file
+  sets, `\unless`, `\ifx`, `\if` on a letter or digit (`\if0\blind`), and tests of a text (`\ifthenelse{\equal{…}{…}}`, `\ifblank`, `\ifdef`, …). It cannot decide a condition on a number (`\ifnum`,
+  `\ifthenelse{\value{…}>1}`), a switch of your venue's class (`\ifanonymous`), a switch that is set inside a command it does not know (`\AtBeginDocument{…}` in a section), a formula, a `[…]` or the format of a table column,
+  or one whose name or `\anontrue` such a command gets (`\pgfkeys{/my/anon=true}`). A command Orange does not know directly before `\anontrue` (`\linenumbers\anontrue`) leaves the switch undecided, too: write `\anontrue` first. Nor can it decide a switch of your template that another file of the template may set differently, or whose name or `\anontrue` the main file uses with `\let`, `\csname`, `\pgfkeys` or a macro of its own that takes the value as an argument,
+  or a test of a macro whose text is not certain: one of the template, one made with `\DeclareRobustCommand`, one that a command Orange does not know may have changed (`\appto`, `\StrLeft`, `\pgfmathsetmacro`), or one that was redefined where Orange cannot decide or follow it. A `\providecommand`, `\providebool` or `\providetoggle` is not certain either, unless your text or the main file
+  defined that name before, for the template or a package may have it already: after it, set the switch, or define the command with `\renewcommand` (when another file of the template mentions that command, both texts still show). Nor can Orange tell whether a command is defined that another file of your template mentions (`\ifdefined`, `\ifdef`). Then **Word shows both texts, also the one the PDF hides**, and
+  a macro defined in both has its last meaning. For `\ifdefined` with a command of a package it assumes an answer and shows one text. Each of these places has a report entry that names the condition (`condition_undecided`): **before you send an anonymous version, look at each of them.**
+  Look also at each skipped command (`command_skipped`) that may set a switch: Orange does not notice when a command of a style file sets a switch that your text declares (`\newif`), or when a command it does not know takes the `\anontrue` behind its arguments (`\mycommand{x}\anontrue`). Word can then show the wrong text, without a `condition_undecided`.
+  A whole environment that the template hides, for example with `\excludecomment`, is shown in Word too, and the report only says that `\begin{…}` was skipped: in an anonymous version check each of them.
+- **Numbers and references.** Figures, tables, equations, theorems, sections, items, sub-figures,
+  algorithms and listings are numbered as in LaTeX, including `\setcounter`, `\renewcommand{\thetable}{S\arabic{table}}`,
+  `\numberwithin`, `subequations`, `\tag` and the appendix, also when your template's main file sets them before the first section. A `\renewcommand{\thetable}` inside a group or environment ends with
+  it. Counters of your own (`\newcounter`), chapters and `secnumdepth` count too. A reference shows the number LaTeX prints for that label, wherever the label stands, and links to the
+  target. It shows `??`, with a report entry, when the label is in an environment Orange does not know (one of your venue's class, of `\declaretheorem`, `IEEEeqnarray`) or behind a command
+  Orange does not know and that may count something: what is counted there does not count in Word, so also check the numbers behind it. Behind the caption of a figure or table such a command usually does no harm. A reference to a page or to a line of an algorithm shows `??` too, and one to a footnote the number Word gives the note; inside a formula there is no link. A theorem, lemma or definition that only your venue's class
   defines gets Orange's title and number, with a report entry: compare them with the PDF. `\cref` uses Orange's own names (“Figure 1”), not yours from `\crefname`;
-  captions also say “Figure” and “Table” when you renamed them, with a report entry.
+  captions also say “Figure” and “Table” when you renamed them or hid the label (`labelformat=empty`), with a report entry.
 - **Lists.** Word counts the usual numbers (1., (a), i), also with `start` and `resume`). A label of your own
-  (RQ1, “Step 1:”, 一、) is written at the start of the item, behind a bullet.
+  (RQ1, “Step 1:”, 一、) is text at the start of the item, without a bullet; an empty one (`\item[]`) leaves the bullet out, and a dash or a star becomes Word's bullet.
 - **Tables.** Line breaks in cells (`\makecell`, `\shortstack`, `\parbox`, `minipage`, a nested one-column
-  table), merged cells, table notes and text in the column format are kept; `r@{.}l` becomes one column with
+  table, `\\` after `\centering`), merged cells, table notes and text in the column format are kept; `r@{.}l` becomes one column with
   `3.14`. A nested table with more columns becomes text, with a report entry. A `longtable` shows its first
   head and last foot once; a note that stands only in a repeated foot is reported. Row and cell colours are
   lost, with one entry per table; the colours of `\textcolor` and `\color` are lost, with one entry each for the paper.
+  In a table whose column format counts the rows (`>{\stepcounter{…}\arabic{…}}c`), the numbers can be wrong when it also uses `\omit`, `\hiderowcolors` or a rule command of your own; the report names these commands: compare with the PDF.
 - **Units.** Units of siunitx are written with symbols and powers (W m⁻¹ K⁻¹), whatever `per-mode` says. A
   unit that siunitx does not define shows its name, with a report entry: declare it with `\DeclareSIUnit`.
-- **Layout.** Side-by-side `minipage`s come one below the other; a float with several captions becomes
+- **Pictures.** A picture takes the same share of the text width as in the PDF, also in a `subfigure`, a `minipage`, a table
+  or a paper of two columns, and never more than the text is wide. Parts of one figure stand side by side where they do in the PDF, also in the rows and columns of a `tabular`, but parts inside a `minipage` that has another
+  beside it come one below the other, and so do sub-tables. Pictures that fill the line get a little smaller, so that Word keeps them in it (by 3 % when there are five). `trim` with `clip` becomes
+  a crop, so the Word file still holds the whole picture: cut it before if the rest must not get out. `trim` without `clip` cuts nothing, as in the PDF, and is reported: the picture has the width you ask for, in the PDF it is larger. Widths that your template names (`\newcommand{\halfcol}{0.48\columnwidth}`, a `\newlength`, a column of `\newcolumntype`) are followed. A length Orange cannot read is reported, and so is a rotation: a picture with such a width of its own has the size of its file, and one in a `subfigure`, `minipage` or table column of such a width is as wide as the line. Among them are widths with an argument (`\newcommand{\part}[1]{#1\columnwidth}`) and names with more than one meaning in the template. A `\resizebox` that stretches a picture out of
+  its proportions is not followed. A size in centimetres needs the width of the page. Orange reads it from `\documentclass`, the margins of `geometry` and `\setlength`; it does not know that of `fullpage`, `geometry` without margins,
+  `\newgeometry`, `\textwidth=16cm` or a class or package of your venue that it has not learned, and the picture is then somewhat too wide or too narrow: write its width as a share of `\linewidth`. A picture sized in `em` takes about half
+  the share of the line it has in the PDF when the paper has two columns. A heading between two rows of sub-figures comes below the last part of the row above it. In a `tabularx` that also has columns of text, a picture in an `X` column can be larger than in the PDF.
+- **Layout.** Figures with a caption of their own come one below the other, also when the PDF has them side by side; a float with several captions becomes
   several, and `\captionof` and `\captionsetup{type=table}` are followed; `\intertext` divides its formula in two. Font sizes and spacing follow the Word template.
-  A picture size Word cannot take (a `\newlength`, a computed length, a share of the page height), cropping
-  and rotation are reported.
+  Tables stand in the middle, with the rules of `\midrule` and `\cmidrule`; vertical rules are left out, and so are the rules of `\specialrule` and a `\cmidrule` below only a part of a merged cell (the latter without a report entry). A word that is wider than the page (a long sequence) makes the other columns of its table narrower, too, so words in them can break: put a space into it. The same happens when many columns just fill the page: a smaller font in the table helps. The page is A4 with page numbers, unless your template says otherwise.
 - **Inline code** keeps its text as it is. Shorthands from `\lstMakeShortInline` or `\MakeShortVerb` are not
   recognized.
 - **Read the report.** What Word lost or shows differently comes first, before the warnings of the paper
@@ -2621,10 +2643,10 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   `export/word-report.json`.
 - **Limits.** Numbers (figures, tables, equations, theorems) are plain text that Orange assigns, not Word
   fields: they can differ from your venue's LaTeX class and do not update when you edit. No page
-  references, table of contents or venue Word templates. Algorithms and `tikzpicture` drawings are shown as
-  source; a small drawing in the line (`\tikz …`, such as a circled number) and macros with `\ifthenelse` or
-  with a star or an optional argument first in `\NewDocumentCommand` are left out, each with a report entry. The output was checked with LibreOffice, not with Microsoft Word or WPS; aligned equations can
-  show `&` marks in LibreOffice. Check the file before you send it.
+  references, table of contents or venue Word templates. The GB/T 7714 styles do not show the page or section of a citation (`[@key, p. 12]`); the report names each place. Algorithms and `tikzpicture` drawings are shown as
+  source; a small drawing in the line (`\tikz …`, such as a circled number) and macros
+  with a star or an optional argument first in `\NewDocumentCommand` are left out, each with a report entry. The output was checked with LibreOffice and, on sample papers, with Microsoft Word 16 for Mac, not with WPS; aligned equations can
+  show `&` marks in LibreOffice, not in Word. Check the file before you send it.
 
 ### 15.2 The writing job: Orange drafts the paper, you decide
 

@@ -62,6 +62,7 @@ from orange_core.datasets import DatasetService
 from orange_core.errors import ConflictError, OrangeError, ValidationFailed
 from orange_core.events import Actor
 from orange_core.experiments import ExperimentService
+from orange_core.explore.scores_seen import start_record
 from orange_core.papers import PaperService
 from orange_core.plans import PlanService
 from orange_core.plans.files import subscribe_plan_files, write_plan_files
@@ -727,6 +728,7 @@ class WorkspaceManager:
                 return existing
             ow = OpenWorkspace(workspace, self)
             self._open[workspace.id] = ow
+        start_record(workspace.id)
         ow.start_views()
         for callback in list(self.on_open):
             try:

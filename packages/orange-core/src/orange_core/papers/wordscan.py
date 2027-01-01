@@ -26,12 +26,13 @@ import sys
 from bisect import bisect_left
 from collections.abc import Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from orange_core.papers.texscan import URL_COMMANDS, VERBATIM_ENVS, read_group, skip_space
 
 __all__ = [
-    "DIMEN", "GLUE", "Argument", "Call", "Edit", "Env", "Origin", "Source", "Store", "between", "calls", "commands", "environments", "grows", "math_mask", "math_spans",
-    "normalised", "private_items", "read_arguments", "row_end", "separators",
+    "DIMEN", "GLUE", "PRIVATE", "Argument", "Call", "Edit", "Env", "Origin", "Source", "Store", "between", "calls", "commands", "environments", "group_end", "grows", "in_formula", "is_inside",
+    "math_mask", "math_spans", "normalised", "private_items", "read_arguments", "row_end", "separators",
 ]  # fmt: skip
 
 Origin = tuple[str | None, int | None]
@@ -39,8 +40,8 @@ Edit = tuple[int, int, "str | Source"]
 
 DIMEN = r"[+-]?\s*(?:\d+(?:\.\d*)?|\.\d+)?\s*(?:pt|cm|mm|in|bp|pc|em|ex|mu|sp|fil{1,3}|\\[A-Za-z]+)(?![A-Za-z])"
 GLUE = rf"{DIMEN}(?:\s*(?:plus|minus)\s*{DIMEN})*"
-_FIRST_PRIVATE = 0xF0000
-_PRIVATE = re.compile("[\U000f0000-\U0010ffff]")
+_FIRST_PRIVATE, _LAST_PRIVATE = 0x40000, 0xDFFFF  # planes 4 to 13, where Unicode has assigned nothing
+PRIVATE = re.compile(f"[{chr(_FIRST_PRIVATE)}-{chr(_LAST_PRIVATE)}]")
 _TOKEN = re.compile(r"\\(?:([A-Za-z]+)|.)|%", re.S)
 _COMMAND = re.compile(r"\\(?:([A-Za-z]+)|.)", re.S)
 _LAST_WORD = re.compile(r"\\[A-Za-z@]+$")
@@ -49,6 +50,7 @@ _EMPTY_END = re.compile(r"(?:^|\n)[ \t]*$")
 _EMPTY_START = re.compile(r"[ \t]*\n")
 _MATH_ENVS = frozenset({"equation", "align", "gather", "multline", "flalign", "alignat", "eqnarray", "math", "displaymath"})
 _MATH_MARK = re.compile(r"\$\$?|\\.", re.S)
+_INSIDE_TOKEN = re.compile(r"\\(?P<edge>begin|end)\s*\{\s*(?P<env>[A-Za-z]+)\*?\s*\}|\\[A-Za-z@]+\*?|\\.|\$\$?|[{}\[\]]", re.S)
 _SEPARATOR = re.compile(r"\\(begin|end)(?![A-Za-z])|\\\\|\\tabularnewline(?![A-Za-z])|\\.|[{}&]", re.S)
 _LENGTH = re.compile(rf"\s*{DIMEN}\s*")
 _INLINE_CODE = frozenset({"verb", "lstinline", "mintinline", "Verb"})
@@ -167,9 +169,9 @@ class Source:
 
 @dataclass
 class _Item:
-    kind: str  # "code", "url", "verbatim", "definition", "source", and marks for the passes: "ended", "xspace"
+    kind: str  # "code", "url", "verbatim", "literal" (such a character of the author's), "definition", "source", and marks for the passes: "group", "counted", "xspace", "list of", "condition"
     source: Source  # as it was written
-    words: str = ""  # of inline code
+    words: str = ""  # of inline code; the options of a listing as they are written; "begin" or "end" of a group; "if", "else" or "fi" of a condition; the environment that begins the next list
 
 
 @dataclass
@@ -180,38 +182,49 @@ class Store:
 
     def put(self, kind: str, source: Source, words: str = "") -> str:
         self.items.append(_Item(kind, source, words))
+        if len(self.items) >= _LAST_PRIVATE - _FIRST_PRIVATE:  # the last two are those of the macros
+            raise ValueError("a paper with more marks than there are characters for them")
         return chr(_FIRST_PRIVATE + len(self.items) - 1)
+
+    def mark(self, kind: str, words: str = "") -> str:
+        """A character that stands for nothing the author wrote."""
+        return self.put(kind, Source("", [(None, None)], self), words)
+
+    def item(self, char: str) -> _Item:
+        return self.items[ord(char) - _FIRST_PRIVATE]
 
     def written(self, text: str) -> str:
         """``text`` as the author wrote it (for messages and for what is shown as source)."""
 
-        def shown(found: re.Match[str]) -> str:
-            item = self.items[ord(found[0]) - _FIRST_PRIVATE]
-            return "" if item.kind == "ended" else self.written(item.source.text)
+        def back(found: re.Match[str]) -> str:
+            item = self.item(found[0])
+            return item.source.text if item.kind == "literal" else self.written(item.source.text)
 
-        return _PRIVATE.sub(shown, text)
+        return PRIVATE.sub(back, text)
 
     def opened(self, text: str) -> str:
         """The body ``text`` of a macro, with inline code and addresses that hold an argument as text again."""
 
         def shown(found: re.Match[str]) -> str:
-            item = self.items[ord(found[0]) - _FIRST_PRIVATE]
+            item = self.item(found[0])
             return item.source.text if item.kind in ("code", "url") and re.search("#[1-9]", item.source.text) else found[0]
 
-        return _PRIVATE.sub(shown, text)
+        return PRIVATE.sub(shown, text)
 
     def restored(self, source: Source) -> Source:
         """``source`` with everything put back in the form pandoc reads."""
         out = Source(source.text, source.lines, self)
         edits: list[Edit] = []
-        for found in _PRIVATE.finditer(source.text):
-            item = self.items[ord(found[0]) - _FIRST_PRIVATE]
-            if item.kind == "code":
-                edits.append((found.start(), found.end(), _code(item.words)))
+        for found in PRIVATE.finditer(source.text):
+            item = self.item(found[0])
+            if item.kind == "condition":  # in a copy of a text, as the title of a theorem: both branches print
+                edits.append((found.start(), found.end(), ""))
+            elif item.kind == "code":
+                edits.append((found.start(), found.end(), _code(self.written(item.words))))
             elif item.kind == "url":  # a bare % in a table cell would end the table
                 edits.append((found.start(), found.end(), re.sub(r"(?<!\\)%", r"\\%", self.written(item.source.text))))
             else:
-                written = Source(self.written(item.source.text), item.source.lines, self)
+                written = Source(self.written(found[0]), item.source.lines, self)
                 edits.append((found.start(), found.end(), written))
         out.edit(edits, comments=True)
         return out
@@ -253,13 +266,17 @@ def normalised(text: str, file: str | None, store: Store, *, origins: list[Origi
     source = Source.of(text.replace("\r\n", "\n").replace("\r", "\n"), file, store)
     if origins is not None:
         source.lines = origins
+    else:
+        source.edit([(m.start(), m.end(), store.put("literal", source.part(m.start(), m.end()))) for m in PRIVATE.finditer(source.text)])
     text = source.text
-    edits: list[Edit] = [
-        (m.start(), m.end(), store.put("verbatim", source.part(m.start(), m.end()))) for m in _PRIVATE.finditer(text)
-    ] if origins is None else []
+    edits: list[Edit] = []
     comments: list[Edit] = []
     i = 0
+    code_start = code_end = len(text)  # of the listing whose options are being read
     while (found := _TOKEN.search(text, i)) is not None:
+        if found.start() >= code_start:
+            i, code_start = code_end, len(text)
+            continue
         i = found.end()
         name = found[1]
         if name and name not in _INLINE_CODE and text[i : i + 1].isalpha():
@@ -287,17 +304,20 @@ def normalised(text: str, file: str | None, store: Store, *, origins: list[Origi
                 url = None if close < 0 else (text[at + 1 : close], close + 1)
             # a macro in an address without a %: read again after the expansion
             later = r"|\\[A-Za-z]" if origins is None and url is not None and "%" not in url[0] else ""
-            if url is not None and url[0] and re.search("^" + _PRIVATE.pattern + "$" + later, url[0]) is None:
+            if url is not None and url[0] and re.search("^" + PRIVATE.pattern + "$" + later, url[0]) is None:
                 edits.append((at, url[1], "{" + store.put("url", source.part(at + 1, url[1] - 1)) + "}"))
                 i = url[1]
         elif name == "begin":
             env = read_group(text, skip_space(text, i))
             if env is not None and env[0].strip() in VERBATIM_ENVS:
-                end = re.compile(r"\\end\s*\{" + re.escape(env[0].strip()) + r"\}").search(text, env[1])
+                start, words = env[1], ""
+                if env[0].strip() == "lstlisting" and (options := read_group(text, skip_space(text, start, newlines=False), "[")) is not None:
+                    start, words = options[1], text[start : options[1]]  # LaTeX reads them like any text: a caption can hold macros and citations
+                end = re.compile(r"\\end\s*\{" + re.escape(env[0].strip()) + r"\}").search(text, start)
                 stop = len(text) if end is None else end.start()
-                if stop > env[1] and _PRIVATE.fullmatch(text, env[1], stop) is None:
-                    edits.append((env[1], stop, store.put("verbatim", source.part(env[1], stop))))
-                i = len(text) if end is None else end.end()
+                if stop > start and PRIVATE.fullmatch(text, start, stop) is None:
+                    edits.append((start, stop, store.put("verbatim", source.part(start, stop), words)))
+                i, code_start, code_end = env[1], start, len(text) if end is None else end.end()
     source.edit(edits + comments, comments=True)
     return source
 
@@ -307,8 +327,8 @@ def normalised(text: str, file: str | None, store: Store, *, origins: list[Origi
 
 def private_items(source: Source, *kinds: str) -> Iterator[tuple[int, Source]]:
     """``(offset, what it stands for)`` of the private characters of ``kinds`` in ``source``."""
-    for found in _PRIVATE.finditer(source.text):
-        item = source.store.items[ord(found[0]) - _FIRST_PRIVATE]
+    for found in PRIVATE.finditer(source.text):
+        item = source.store.item(found[0])
         if item.kind in kinds:
             yield found.start(), item.source
 
@@ -369,6 +389,16 @@ def calls(text: str, shapes: Mapping[str, str], start: int = 0, end: int = sys.m
             yield Call(offset, name, *found)
 
 
+def group_end(text: str, i: int, end: int) -> int:
+    """Where the group around ``i`` ends: at its ``}``, or at ``end`` when it has none before that."""
+    depth = 0
+    for found in re.compile(r"\\.|[{}]", re.S).finditer(text, i, end):
+        depth += {"{": 1, "}": -1}.get(found[0], 0)
+        if depth < 0:
+            return found.start()
+    return end
+
+
 @dataclass(frozen=True)
 class Env:
     name: str
@@ -397,7 +427,8 @@ def environments(text: str, wanted: Container[str] | None = None) -> list[Env]:
     return sorted((e for e in out if wanted is None or e.name in wanted), key=lambda e: (e.start, -e.end))
 
 
-def math_spans(text: str) -> list[tuple[int, int, int, int]]:
+@lru_cache(maxsize=4)  # one pass after the other asks for the same text
+def math_spans(text: str) -> tuple[tuple[int, int, int, int], ...]:
     r"""``(start, body start, body end, end)`` of every formula, also of those in the ``\text`` of another one."""
     spans = [(e.start, e.body_start, e.body_end, e.end) for e in environments(text) if e.name.removesuffix("*") in _MATH_ENVS]
 
@@ -428,7 +459,7 @@ def math_spans(text: str) -> list[tuple[int, int, int, int]]:
                 i = stop + len(mark)
 
     scan(0, len(text))
-    return spans
+    return tuple(spans)
 
 
 def math_mask(text: str) -> bytearray:
@@ -437,6 +468,50 @@ def math_mask(text: str) -> bytearray:
     for _, start, end, _ in math_spans(text):
         out[start:end] = b"\1" * (end - start)
     return out
+
+
+def is_inside(before: str) -> bool:
+    r"""Whether a formula or the ``[..]`` of a command is open at the end of ``before``, a paragraph."""
+    formulas: list[tuple[str, str]] = []  # those that are open, one in the \text of the other: how each began, and what was open there
+    open_, after = "", 0  # "[", "{" for a group that is an argument and "(" for another one; where the last command with its arguments ends
+    for found in _INSIDE_TOKEN.finditer(before):
+        token, env = found[0], found["env"]
+        follows = after > 0 and not before[after : found.start()].strip(" \t")
+        if env or token[0] == "$" or token in ("\\(", "\\)", "\\[", "\\]"):
+            formula, around = formulas[-1] if formulas else ("", "")
+            if formula == "" or len(open_.replace("[", "")) > len(around.replace("[", "")):
+                if env is None or (env in _MATH_ENVS and found["edge"] == "begin"):
+                    formulas.append((env or token, open_))
+            elif token == {"\\(": "\\)", "\\[": "\\]"}.get(formula, formula) or (env == formula and found["edge"] == "end"):
+                formulas.pop()
+                open_ = around  # [0,1) in it opened nothing
+            after = found.end() if env else 0
+        elif token == "{" or (token == "[" and follows):
+            open_ += token if follows else "("
+        elif token == "}" and (at := max(open_.rfind("{"), open_.rfind("("))) >= 0:
+            open_, after = open_[:at], found.end() if open_[at] == "{" else 0
+        elif token == "]" and open_[-1:] == "[":
+            open_, after = open_[:-1], found.end()
+        elif token[1:2].isalpha():
+            after = found.end()
+    return bool(formulas) or "[" in open_
+
+
+def in_formula(box: str) -> str:
+    r"""The content of a box (``\mbox``, ``\multirow``) as a part of a formula: its words as ``\text{..}``, its own formulas beside them."""
+    shifts, depth = [], 0
+    for found in re.finditer(r"\\.|[{}$]", box, re.S):
+        depth += {"{": 1, "}": -1}.get(found[0], 0)
+        if found[0] in ("$", "\\(", "\\)") and depth == 0:
+            shifts.append(found.span())
+    words = box.strip()
+    if len(shifts) == 2 and words[0] == words[-1] == "$":  # only the formula
+        return "{" + words[1:-1] + "}"
+    new, last = "\\text{", 0
+    for n, (at, end) in enumerate(shifts):
+        new += box[last:at] + ("}{" if n % 2 == 0 else "}\\text{")
+        last = end
+    return new + box[last:] + "}"
 
 
 def row_end(text: str, i: int) -> int:

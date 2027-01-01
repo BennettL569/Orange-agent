@@ -15,7 +15,8 @@ Whether anything is passed on at all: ``[explore] use_my_reasons`` of the projec
 **Blind rating.** :func:`next_to_rate` offers the points of the latest finished exploration that brought new ones,
 at most :data:`RATING_SET` of them, one at a time and in an order that has nothing to do with Orange's. :class:`BlindCard` is
 what a colleague would see and holds nothing else. :func:`judgement_table` counts the blind answers next to
-Orange's conclusions. Nothing about a set is stored: it follows from the state and the log.
+Orange's conclusions. Nothing about a set is stored: it follows from the state and the log. Which points the web
+interface has shown with their score is kept outside the project (:mod:`orange_core.explore.scores_seen`).
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from orange_core.events.envelope import Actor, NewEvent
 from orange_core.events.slices import StateContainer
 from orange_core.explore.jobs import TERMINAL_STATES
 from orange_core.explore.report import collect_job_points
+from orange_core.explore.scores_seen import ScoreSeen, score_seen
 from orange_core.jobs import JobKind
 from orange_core.pdftext.chars import sanitize_text
 from orange_core.points.events import ARCHIVED, RATED, RATING_SKIPPED
@@ -412,7 +414,8 @@ class BlindCard(BaseModel):
 class NextToRate(BaseModel):
     """``GET …/ratings/next``. ``job_id``: the exploration the set belongs to (``None``: none that brought
     new research points has finished yet); ``done`` of ``size`` research points are rated or skipped. ``pid`` … ``card``
-    are ``None`` when nothing waits."""
+    are ``None`` when nothing waits. ``score_seen``: whether the web interface on this computer has shown the point
+    with Orange's view (``seen_on``: when first); ``unknown``: the point is older than that record."""
 
     job_id: str | None = None
     done: int = 0
@@ -421,6 +424,8 @@ class NextToRate(BaseModel):
     digest: str | None = None
     ticket: str | None = None
     card: BlindCard | None = None
+    score_seen: ScoreSeen | None = None
+    seen_on: datetime | None = None
 
 
 class OpenDefect(BaseModel):
@@ -531,7 +536,8 @@ def next_to_rate(ws: Workspace) -> NextToRate:
         return out
     digest = card_digest(point)
     card = {"pid": point.id, "digest": digest, "ticket": blind_ticket(ws.id, point.id, digest)}
-    return out.model_copy(update={**card, "card": _blind_card(point)})
+    seen, seen_on = score_seen(ws.id, point)
+    return out.model_copy(update={**card, "card": _blind_card(point), "score_seen": seen, "seen_on": seen_on})
 
 
 def skip_rating(

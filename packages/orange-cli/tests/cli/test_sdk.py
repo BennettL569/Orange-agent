@@ -18,6 +18,7 @@ import pytest
 import respx
 from orange_cli import sdk
 from orange_cli.sdk import (
+    API_VERSION,
     OrangeApiError,
     OrangeClient,
     ServerIncompatible,
@@ -117,14 +118,39 @@ def test_auth_hint_matches_server_code(
 
 
 def test_check_compatible() -> None:
-    check_compatible({"api_version": 1, "version": "0.1.0"})
+    check_compatible({"api_version": API_VERSION, "version": "0.1.0"})
     with pytest.raises(ServerIncompatible) as exc:
-        check_compatible({"api_version": 2, "version": "0.9.0"})
+        check_compatible({"api_version": API_VERSION + 1, "version": "0.9.0"})
     assert exc.value.code == "cli.server_incompatible"
-    assert exc.value.details == {"server_version": "0.9.0", "server_api": 2, "client_api": 1}
+    assert exc.value.details == {"server_version": "0.9.0", "server_api": API_VERSION + 1, "client_api": API_VERSION}
     with pytest.raises(ServerIncompatible) as too_old:
-        check_compatible({"api_version": 1, "version": "0.3.0", "min_client_version": "0.2.0"})
+        check_compatible({"api_version": API_VERSION, "version": "0.3.0", "min_client_version": "0.2.0"})
     assert too_old.value.code == "cli.client_too_old"
+
+
+def test_server_and_cli_speak_the_same_version() -> None:
+    import orange_server
+
+    assert orange_server.API_VERSION == API_VERSION
+
+
+@pytest.mark.parametrize("lang", ["en", "zh-CN"])
+@pytest.mark.parametrize(
+    "command", [["point", "archive", "P0005", "--never-again"], ["point", "rate", "P0005", "--answer", "worth"], ["point", "judgement"]]
+)
+def test_a_server_from_before_the_update_is_named(
+    orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str, command: list[str]
+) -> None:
+    """The new commands need what the old server does not have: no half-done confirmation, no traceback."""
+    from orange_cli.testing import make_workspace, run_cli
+    from orange_core.i18n import t
+
+    monkeypatch.chdir(make_workspace(tmp_path / "project"))
+    with FakeServer(orange_home, version={"api_version": 1, "version": "0.1.0"}) as server:
+        result = run_cli([*command, "--lang", lang])
+        asked = {call.request.url.path for call in server.router.calls}
+    assert result.exit_code == 3 and asked == {"/api/version"}
+    assert t("cli.hint.cli.server_incompatible", lang) in result.output and "Traceback" not in result.output
 
 
 # --------------------------------------------------------------------------------------------
@@ -197,10 +223,10 @@ def test_unix_socket_failure_falls_back_to_tcp(orange_home: Path) -> None:
     with respx.mock(assert_all_called=True) as router:
         router.get("http://orange/api/version").mock(side_effect=httpx.ConnectError("no listener"))
         tcp = router.get(BASE_URL + "/api/version").mock(
-            return_value=httpx.Response(200, json={"api_version": 1})
+            return_value=httpx.Response(200, json={"api_version": API_VERSION})
         )
         client = OrangeClient(orange_home)
-        assert client.version() == {"api_version": 1}
+        assert client.version() == {"api_version": API_VERSION}
         assert client.transport_kind == "tcp"
         assert tcp.calls.last.request.headers["Authorization"] == f"Bearer {TOKEN}"
 
@@ -220,7 +246,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         type(self).seen.append({"path": self.path, "auth": self.headers.get("Authorization", "")})
-        body = json.dumps({"name": "orange", "version": "0.1.0", "api_version": 1}).encode()
+        body = json.dumps({"name": "orange", "version": "0.1.0", "api_version": API_VERSION}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -239,7 +265,7 @@ def test_real_unix_socket_round_trip(orange_home: Path) -> None:
         write_server_json(orange_home, port=None, socket=sock_path)
         _Handler.seen.clear()
         with OrangeClient(orange_home) as client:
-            assert client.version()["api_version"] == 1
+            assert client.version()["api_version"] == API_VERSION
             assert client.transport_kind == "uds"
         assert _Handler.seen == [{"path": "/api/version", "auth": f"Bearer {TOKEN}"}]
     finally:
@@ -410,7 +436,7 @@ def test_ensure_server_uses_live_server(orange_home: Path, monkeypatch: pytest.M
     monkeypatch.setattr(sdk, "spawn_server", lambda home: pytest.fail("must not spawn"))
     with FakeServer(orange_home):
         client = ensure_server(orange_home)
-        assert client.server_version == {"name": "orange", "version": "0.1.0", "api_version": 1}
+        assert client.server_version == {"name": "orange", "version": "0.1.0", "api_version": API_VERSION}
 
 
 def test_ensure_server_spawns_and_waits(
@@ -431,7 +457,7 @@ def test_ensure_server_spawns_and_waits(
             calls["n"] += 1
             if calls["n"] < 3:
                 raise httpx.ConnectError("starting")
-            return httpx.Response(200, json={"api_version": 1, "version": "0.1.0"})
+            return httpx.Response(200, json={"api_version": API_VERSION, "version": "0.1.0"})
 
         router.get("/version").mock(side_effect=version)
         real_probe = sdk.probe_server
@@ -474,7 +500,7 @@ def test_ensure_server_timeout(
 def test_ensure_server_incompatible_never_spawns(orange_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sdk, "spawn_server", lambda home: pytest.fail("must not spawn"))
     with (
-        FakeServer(orange_home, version={"api_version": 2, "version": "9.0.0"}),
+        FakeServer(orange_home, version={"api_version": API_VERSION + 1, "version": "9.0.0"}),
         pytest.raises(ServerIncompatible),
     ):
         ensure_server(orange_home)
@@ -555,9 +581,9 @@ def test_ensure_server_waits_for_a_server_that_won_the_start_race(
     monkeypatch.setattr(sdk, "probe_server", probe)
     try:
         with respx.mock(base_url=BASE_URL + "/api") as router:
-            router.get("/version").mock(return_value=httpx.Response(200, json={"api_version": 1}))
+            router.get("/version").mock(return_value=httpx.Response(200, json={"api_version": API_VERSION}))
             client = ensure_server(orange_home)
-        assert client.server_version == {"api_version": 1}
+        assert client.server_version == {"api_version": API_VERSION}
         assert polls["n"] == 6 and fake_time[0] < 15
     finally:
         winner.release()
@@ -583,7 +609,7 @@ def test_concurrent_clis_spawn_only_one_server(orange_home: Path, monkeypatch: p
         def version(_request: httpx.Request) -> httpx.Response:
             if not up.is_set():
                 raise httpx.ConnectError("not yet")
-            return httpx.Response(200, json={"api_version": 1})
+            return httpx.Response(200, json={"api_version": API_VERSION})
 
         router.get("/version").mock(side_effect=version)
         write_server_json(orange_home)
@@ -602,7 +628,7 @@ def test_concurrent_clis_spawn_only_one_server(orange_home: Path, monkeypatch: p
         other_cli.release()  # … and it releases the lock
         thread.join(5)
     assert not thread.is_alive()
-    assert "error" not in result and result["client"].server_version == {"api_version": 1}
+    assert "error" not in result and result["client"].server_version == {"api_version": API_VERSION}
 
 
 def test_testing_helpers_import_without_respx() -> None:
@@ -634,9 +660,9 @@ def test_ensure_server_lost_start_race_uses_winner(
 
     monkeypatch.setattr(sdk, "spawn_server", spawn)
     with respx.mock(base_url=BASE_URL + "/api") as router:
-        router.get("/version").mock(return_value=httpx.Response(200, json={"api_version": 1}))
+        router.get("/version").mock(return_value=httpx.Response(200, json={"api_version": API_VERSION}))
         client = ensure_server(orange_home)
-    assert client.server_version == {"api_version": 1}
+    assert client.server_version == {"api_version": API_VERSION}
 
 
 def test_remove_workspace_uses_maintenance_timeout(orange_home: Path) -> None:

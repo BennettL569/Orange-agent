@@ -457,7 +457,7 @@
   "points.rating.defect.undecided": "Possibly fatal, the reasoning check could not settle it: {text}",
   "points.rating.defect.todo": "Still to fix, from the reasoning check: {text}",
   "points.rating.closest_work": "Closest existing work:",
-  "points.rating.not_verified_alone": "Orange will not verify it by itself.",
+  "points.rating.not_verified_alone": "Orange will not verify it by itself, unless you pin it.",
   "points.rating.not_retired": "Orange will not archive it for not being picked several rounds in a row. It may still archive it when a verification finds it below the bar of every target.",
   "points.rating.blind": "blind",
   "points.rating.not_blind.seen": "score seen before",

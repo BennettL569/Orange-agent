@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -151,6 +152,30 @@ def test_float_rewrites_captions_and_multicols(tmp_path: Path) -> None:
     assert result.counts["tables"] == 1
 
 
+@pytest.mark.parametrize(
+    ("body", "order"),
+    [  # "p": a picture, "t": a table, "|": the next float; pandoc puts the title below all pictures of its float
+        ("{P\\caption{A}}\\quad {P}", "pA|p"),
+        ("{\\caption{A}P}\\quad {P}", "Ap|p"),
+        ("\\caption{A}P\\quad {P}", "App"),
+        ("P\\quad P\\caption{A}P", "ppA|p"),
+        ("{P\\caption{A}}P{\\begin{center}P\\caption{B}\\end{center}}", "pA|p|pB"),
+        ("P\\caption{A}P{P\\caption{B}}", "pA|p|pB"),
+        ("P{\\caption{A}P}", "p|Ap"),
+        ("TP\\caption{A}", "tpA"),
+        ("PT\\captionof{table}{A}P", "p|tA|p"),
+        ("\\captionof{table}{A}TP\\captionof{figure}{B}", "At|pB"),
+        ("P\\caption{A}\\captionof{table}{B}T", "pA|Bt"),
+        ("{P\\caption{A}}\\subfloat[c]{P}{P\\caption{B}}", "pA|pcpB"),
+        ("P\\caption{A}\\subfloat[c]{P}", "pA|pc"),
+    ],
+)
+def test_a_title_stays_with_its_pictures(tmp_path: Path, body: str, order: str) -> None:
+    result = flatten(make_prepared(tmp_path, "\\begin{figure}" + body.replace("P", "\\includegraphics{a.png}").replace("T", tabular("x\\\\\n", "l")) + "\\end{figure}\n"))
+    found = re.findall(r"\\(includeg|begin\{tabular)|\\caption\{(?:(?:Figure|Table)~\d: |\([a-z]\) )(\w)|\\end\{(?:figure|table)\}\s*(\\begin\{(?:figure|table)\})", result.tex)
+    assert "".join(title or ("|" if cut else "p" if thing == "includeg" else "t") for thing, title, cut in found) == order
+
+
 def test_caption_of_float_without_content_becomes_a_paragraph(tmp_path: Path) -> None:
     result = flatten(make_prepared(tmp_path, "\\begin{figure}\nOnly prose\n\\caption{Caption text}\n\\end{figure}\n"))
     assert "\\begin{figure}" not in result.tex
@@ -171,9 +196,43 @@ def test_includegraphics_options_and_figure_record(tmp_path: Path) -> None:
     assert result.figures[0].file == "fig-1"
     assert "\\includegraphics[width=0.5\\linewidth,keepaspectratio]{fig-1.png}" in result.tex
     warning = next(i for i in result.issues if i.code == "figure_option_ignored")
-    assert warning.detail == "trim=1 2 3 4, angle=90"
+    assert warning.detail == "trim=1 2 3 4, angle=90"  # the size of this picture is not known
     assert warning.file == "papers/W0001/sections/main.tex"
     assert warning.line == 1
+
+
+def test_a_width_nobody_can_read_has_one_entry(tmp_path: Path) -> None:
+    part = "\\begin{subfigure}{\\halfcol}\\includegraphics[width=\\linewidth]{figures/a.pdf}\\end{subfigure}\n"
+    prepared = make_prepared(tmp_path, "\\begin{figure}\n" + part * 2 + "\\begin{minipage}{\\w}\\includegraphics{b.pdf}\\end{minipage}\\end{figure}\n")
+    found = [(i.line, i.token, i.detail) for i in flatten(prepared).issues if i.code == "width_unknown"]
+    assert found == [(2, "figures/a.pdf", "\\halfcol"), (4, "b.pdf", "\\w")]
+    prepared.template_files = {"conf.sty": "% \\newcommand{\\halfcol}{5cm}\n\\newcommand{\\halfcol}{0.48\\linewidth}\n\\newlength{\\w}\\setlength{\\w}{3cm}\n"}
+    result = flatten(prepared)
+    assert not [i for i in result.issues if i.code == "width_unknown"] and [round(f.place.width or 0, 2) for f in result.figures[:2]] == [0.48, 0.48]
+
+
+def test_a_table_that_counts_its_rows_keeps_the_width_of_its_columns(tmp_path: Path) -> None:
+    def widths(first: str) -> list[float | None]:
+        rows = "\\begin{tabularx}{\\linewidth}{" + first + "XX>{\\raggedright}m{0.2\\linewidth}}" + "&\\includegraphics[width=\\linewidth]{a.pdf}" * 3 + "\\end{tabularx}\n"
+        return [figure.place.width for figure in flatten(make_prepared(tmp_path, "\\newcounter{r}" + rows)).figures]
+
+    counted, plain = widths(">{\\stepcounter{r}\\ther}l"), widths("l")
+    assert counted == [pytest.approx(width, abs=0.01) for width in plain] and counted[2] == pytest.approx(0.2)
+
+
+@pytest.mark.parametrize(
+    ("parts", "partial"),
+    [
+        ("A&B&C\\\\\\cmidrule{2-3}D&E&F\\\\\\midrule\\endfirsthead G&H&I\\\\\\cmidrule{1-2}\\endhead\\bottomrule\\endlastfoot ", ((1, 2, 3), (3, 1, 2))),
+        ("A&B&C\\\\\\midrule\\endhead ", ((2, 1, 2),)),
+        ("A&B&C\\\\\\midrule\\endhead\\cline{2-2}Sum&1&2\\\\\\cmidrule{3-3}Note&&\\\\\\endfoot ", ((2, 1, 2), (4, 2, 2), (5, 3, 3))),  # the foot comes last
+        ("", ((1, 1, 2),)),
+    ],
+)
+def test_partial_rules_in_a_longtable_with_a_head(tmp_path: Path, parts: str, partial: tuple) -> None:
+    body = "\\begin{longtable}{lll}\\caption{T}\\\\" + parts + "a&b&c\\\\\\cmidrule(lr){1-2}d&e&f\\\\g&h&i\\\\\\end{longtable}\n"
+    (rules,) = flatten(make_prepared(tmp_path, body), marked=True).rules
+    assert rules.partial == partial
 
 
 def test_equation_numbers_tags_nonumber_and_references(tmp_path: Path) -> None:
@@ -447,7 +506,7 @@ def printed_body(result) -> str:
         ),
         (
             "\\begin{itemize}\\item[] a\\item[--] b\\item[$\\bullet$] c\\item[{[1]}] d\\item[\\textbf{RQ1:}] e\\end{itemize}",
-            "\\begin{itemize}\\item{}a\\item{}b\\item{}c\\item {{[1]}} d\\item {\\textbf{RQ1:}} e\\end{itemize}",
+            "\\begin{itemize}\\item {}a\\item{}b\\item{}c\\item {{[1]}} d\\item {\\textbf{RQ1:}} e\\end{itemize}",
         ),
         (
             "\\begin{itemize}\\item[(i)] a\\begin{description}\\item[T] d\\end{description}\\end{itemize}",
@@ -461,6 +520,55 @@ def printed_body(result) -> str:
 )
 def test_item_labels_become_text(tmp_path: Path, source: str, expected: str) -> None:
     assert expected in printed_body(flatten(make_prepared(tmp_path, source + "\n")))
+
+
+@pytest.mark.parametrize(("name", "part"), [("figure", "subfigure"), ("figure*", "subfigure"), ("table", "subtable"), ("wrapfigure", "subfigure")])
+def test_a_subcaptionblock_is_a_part_of_its_float(tmp_path: Path, name: str, part: str) -> None:
+    block = "\\begin{subcaptionblock}[b]{.4\\textwidth}\\includegraphics{a.png}\\caption{One}\\label{one}\\end{subcaptionblock}"
+    arguments = "{r}{0.5\\textwidth}" if name == "wrapfigure" else ""
+    result = flatten(make_prepared(tmp_path, f"\\begin{{{name}}}{arguments}{block}\\hfill\n{block.replace('one', 'two')}\\caption{{All}}\\end{{{name}}}\nSee \\ref{{two}}.\n"))
+    assert "subcaptionblock" not in result.tex and ".4" not in printed_body(result)
+    assert "(a) One" in result.tex and "1b" in result.tex.split("See ")[1]
+
+
+def test_the_margins_of_adjustwidth_are_no_text(tmp_path: Path) -> None:
+    result = flatten(make_prepared(tmp_path, "\\begin{adjustwidth}{-1cm}{-1cm}Words.\\end{adjustwidth}\n\\begin{adjustwidth*}{}{-2cm}More.\\end{adjustwidth*}\n"))
+    assert "Words." in result.tex and "More." in result.tex and "cm" not in printed_body(result) and "adjustwidth" not in result.tex
+    assert not codes(result)
+
+
+@pytest.mark.parametrize(
+    ("source", "token"),
+    [
+        ("\\newtcolorbox{mybox}[2][]{colback=red,title=#2,#1}", "\\newtcolorbox"),
+        ("\\titleformat{\\section}{\\large}{}{0pt}{\\MakeUppercase{#1}}", "\\titleformat"),
+    ],
+)
+def test_a_definition_with_an_argument_is_dropped_and_told(tmp_path: Path, source: str, token: str) -> None:
+    result = flatten(make_prepared(tmp_path, "Before.\n\n" + source + "\nAfter \\#1 and \\url{https://example.org/a#1} and \\href{https://example.org/b#2}{it}.\n"))
+    body = printed_body(result)
+    assert token not in body and "Before." in body and "a#1" in body and "b#2" in body and "\\#1" in body
+    assert [issue.token for issue in result.issues if issue.code == "command_skipped"] == [token]
+
+
+def test_a_style_with_an_argument_does_not_take_the_drawing_away(tmp_path: Path) -> None:
+    drawing = "\\begin{tikzpicture}[box/.style={draw=#1}]\\node[box=red]{Words};\\end{tikzpicture}"
+    result = flatten(make_prepared(tmp_path, "\\begin{figure}\\resizebox{\\linewidth}{!}{" + drawing + "}\\caption{One}\\end{figure}\n"))
+    assert "draw=#1" in result.tex and codes(result) == ["environment_as_source"]
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [
+        ("\\[\\mathop{\\underbrace{a+b}}\\limits_{c}\\]", "{\\underbrace{a+b}}\\limits_{c}"),
+        ("\\[\\mathop{\\underbrace{a+b}}_{c}\\]", "{\\underbrace{a+b}}\\limits_{c}"),
+        ("$\\mathop{x_1}_{c}$", "${x_1}_{c}$"),
+        ("\\[\\mathop{\\mathrm{argmin}}_{c}\\]", "\\mathop{\\mathrm{argmin}}\\limits_{c}"),
+    ],
+)
+def test_what_stands_in_a_mathop_is_kept(tmp_path: Path, formula: str, expected: str) -> None:
+    body = printed_body(flatten(make_prepared(tmp_path, formula + "\n")))
+    assert expected in body and ("\\mathop" in body) == ("\\mathop" in expected)
 
 
 @pytest.mark.parametrize(
@@ -503,7 +611,7 @@ def test_longtable_parts_are_printed_once_and_lines_keep_their_numbers(tmp_path:
 def test_stacked_cell_commands_become_newlines(tmp_path: Path, command: str) -> None:
     body = "\\begin{tabular}{c}\\" + command + "{A\\\\B\\\\*[2pt]{C\\\\D}}\\end{tabular}\n"
     result = flatten(make_prepared(tmp_path, body))
-    assert "\\begin{tabular}{c}{A\\newline B\\newline {C\\\\D}}\\end{tabular}" in result.tex
+    assert "\\begin{tabular}{c}{A\\newline B\\newline {C\\newline D}}\\end{tabular}" in result.tex
     assert "\\" + command.split("*")[0].split("[")[0] not in result.tex
 
 
@@ -664,3 +772,12 @@ def test_column_text_of_a_merged_cell_is_printed(tmp_path: Path) -> None:
 )
 def test_counters_that_name_each_other_end(tmp_path: Path, body: str) -> None:
     assert "\\the" not in flatten(make_prepared(tmp_path, body)).tex
+
+
+def test_a_long_table_of_ragged_cells_takes_no_time(tmp_path: Path) -> None:
+    rows = "".join(f"Item {n} & \\raggedright one {n}\\\\two & {n}\\tabularnewline\n\\multirow{{2}}{{*}}{{M{n}}}$^a$ & x & y\\\\ & z & {n}\\\\\n" for n in range(1500))
+    prepared = make_prepared(tmp_path, "\\begin{longtable}{lp{4cm}l}\n" + rows + "\\end{longtable}\n")
+    start = time.perf_counter()
+    result = flatten(prepared)
+    assert time.perf_counter() - start < 5
+    assert result.tex.count("\\newline two & ") == 1500 and result.tex.count("\\multirow{2}{*}{{M") == 1500

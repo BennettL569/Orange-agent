@@ -47,5 +47,10 @@
   "server.doctor.components": "可选组件",
   "server.doctor.msg.components_ok": "已安装或正在安装的组件：{names}。",
   "server.doctor.skill_overrides": "复制的内置 Skill",
-  "server.doctor.msg.skill_overrides_ok": "你复制的内置 Skill 与当前 Orange 版本一致。"
+  "server.doctor.msg.skill_overrides_ok": "你复制的内置 Skill 与当前 Orange 版本一致。",
+  "server.doctor.own_prompts": "你自己的提示词",
+  "server.doctor.prompt.missing": "variables 和正文里缺少 {names}",
+  "server.doctor.prompt.unknown": "Orange 不会填入 {names}",
+  "server.doctor.prompt.half": "{names} 要同时写在 variables 和正文里",
+  "server.doctor.prompt.unreadable": "无法读取，或者放错了文件夹"
 }

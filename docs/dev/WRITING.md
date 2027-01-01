@@ -45,6 +45,8 @@ orange_core.papers
   .worddoc    stdlib DOCX style patching, validation, text and coverage checks
   .word       pandoc discovery, figure conversion, CSL options, sandboxed export and report
   .word_filter.lua  Orange's own Lua filter (media bag, references, citation script, CJK joins)
+  .wordlook   how wide LaTeX prints each picture, which parts stand side by side, the rules in a table
+  .wordfinish the finished DOCX: picture sizes, rows of parts, tables, braces, ends of proofs
   .cjk        CJK characters in an English paper: when to load CJKutf8, the preamble, the files it needs
   .engine     TeX engine discovery (D10 order), argv, environment, limits, run
   .recorder   the recorder check: what TeX, BibTeX / biber and xdvipdfmx read and wrote, every pass
@@ -388,7 +390,8 @@ with a locator. A locator is a label and one page or part, or a range of them �
 with integers or roman numerals (`[@a, p. 12]`, `[@a, pp. 3–5]`), `sec.`, `§`, `ch.`, `fig.`, `tab.`,
 `eq.`, `thm.`, `lem.`, `prop.`, `cor.`, `def.`, `alg.`, `app.`, `line`, `vol.`, `no.` … with a part number
 such as `3`, `3.2`, `A.1`, `IV` (`[@a, sec. 3.2]`), `第 3 页`, `第 2 章`, `第 4.1 节` —, nothing else
-(`cite.locator_ok`): `[@a, accuracy of 95.3 on test]` is malformed, so no result hides in a locator.
+(`cite.locator_ok`): `[@a, accuracy of 95.3 on test]` is malformed, so no result hides in a locator. A `~` in it is a
+space that does not break, as in LaTeX (`[@a, Sec.~3]`), in the PDF and in Word; without one the first blank is.
 The gate runs on the code view of the body (`texscan.code_view`: comments, verbatim text and URL
 arguments left out, so a `[@key]` or `\cite` in a code listing is printed, not checked) and resolves
 every key against `references/library.json` (`Library.list()`):
@@ -1091,7 +1094,8 @@ without pandoc.
    killed with its process group on timeout. The temporary folder is removed on success, failure
    and timeout.
 5. `check_reference_docx` requires a ZIP with `word/document.xml` and `word/styles.xml`, at most
-   20 MiB packed / 100 MiB unpacked and no macro part. `missing_passages` then compares the source's
+   20 MiB packed / 100 MiB unpacked and no macro part. `wordfinish.finish` then puts right what pandoc cannot
+   write ("The finished file" below); the checks that follow see its result. `missing_passages` compares the source's
    printed token n-grams with `document.xml` and `footnotes.xml`: dropped sentences, cells and
    captions become `text_missing` warnings (at most 50, then `text_missing_more`). Words inside a command
    that pandoc's log already names as skipped get no second entry. The warnings of stage `word` come first
@@ -1111,36 +1115,68 @@ in the event, report or DOCX: those record `csl: custom` and `reference_doc: cus
 ### Rewrites before pandoc
 
 pandoc drops much of what it does not know without a word. Orange therefore makes the structure
-explicit itself, in five modules:
+explicit itself, in six modules:
 
 | Module | Task |
 |---|---|
 | `wordscan` | One text with the origin of every line. Comments go; verbatim text, inline code, addresses and kept definitions become one private character each, so no rewrite can see into them. `Source.edit` is the only way to change the text: it keeps neighbours apart (`\bf` + `words` or `在`, `\\` or `\item` + `[95\% CI]`), makes no blank line and keeps the lines right. All reading (arguments, calls, environments, formulas, cell and row ends) is here too. |
-| `wordmacros` | One pass from left to right over the macros, as TeX reads them, with groups, table cells and conditions. |
+| `wordmacros` | One pass from left to right over the macros, as TeX reads them, with groups, table cells and conditions; before it, trial passes that tell which words are conditions. |
 | `wordunits` | The units of siunitx as symbols. |
+| `wordnumbers` | One walk that counts as LaTeX does, gives every `\label` the thing it stands for and leaves a private character at each counted thing. |
 | `wordtables` | Each outermost table is taken out, worked on alone and put back. |
-| `wordtex` | The passes (`_PASSES`, in the order they run), each of which makes one kind of construct explicit, and the numbers. |
+| `wordtex` | The passes (`_PASSES`, in the order they run), each of which makes one kind of construct explicit and prints the numbers `wordnumbers` found. |
 
 A pass describes its changes as edits and never pads them. **A rare construct gets a report entry, not a
 case of its own**: what no pass knows stays as it is, and pandoc's log or the coverage check names it.
 
 * **Macros.** All of them are expanded and their definitions removed: macros, own environments,
   `\newcolumntype` (also inside `*{n}{…}`), `\DeclareMathOperator`, `\DeclarePairedDelimiter`, and `\NewDocumentCommand` and its kin
-  with plain arguments (`m`, and one `O{…}` in front). None is left to pandoc, so no pass has to know what a
-  macro may hide. Only the forms of numbers (`\thetable`, `\labelenumi`) stay, for the passes that count, and a second
-  private character stands where their group ends (`Definition.ended`). A
+  with plain arguments (`m`, and one `O{…}` in front), for environments too. An environment started by its commands (`\theorem … \endtheorem`,
+  the usual recipe for one of a theorem with a number of its own) is read as `\begin{theorem} … \end{theorem}`, but only when an `\endtheorem` ends it in the
+  same group: a loose `\center` stays a command. None is left to pandoc, so no pass has to know what a
+  macro may hide. Only the forms of numbers (`\thetable`, `\labelenumi`) stay, for `wordnumbers`, with their conditions decided (`form`), and two private
+  characters show it where the group of an own environment begins and ends. A
   definition holds to the end of its group, environment or cell. The space of `\xspace` is a private character too, until the
-  formulas are known: in one it is nothing. `\newif` switches, `\iftrue`, `\iffalse`,
-  `\ifdefined` and `\ifx` of two known macros are decided where they stand or, inside a macro, where it is
-  used; the branch that does not print goes. `\ifdefined` with a name the paper does not define and Orange
-  does not know, also one of a class (`\IEEEPARstart`), counts as false and is reported. Every other condition, a missing argument,
-  other argument kinds of `\NewDocumentCommand` and endless macros are reported as `macro_not_expanded` and stay
-  in the text: both branches of an `\ifnum` print and an endless macro shows its name, but pandoc drops a macro
-  with arguments of another kind (`s m`, `o m`) and `\ifthenelse{…}{…}{…}` with their words (`command_skipped`). `\def`, `\let` and names with `@` do not occur: the sanitizer refuses them. A macro that is the
+  formulas are known: in one it is nothing. The lines of a `\makecell` and its kin are cells, too. Behind a `\centering` a `\\` may end a line of its cell or the row: what was set in the
+  cell before it is unsure from there on. A `\provide…` (`define`, `set_switch`, `declare`) leaves alone what the text or the main file defined before it. Any other name is certainly
+  defined behind it, but the class, a package or a file of the template may have defined it before, and LaTeX keeps that: its text is `unsure`, unless the main file defines it and nothing else names it (`Main.sure`), and a switch is unknown until something sets it.
+  Such a macro is expanded all the same, for `\providecommand{\R}{\mathbb{R}}` is common. Only when another file of the template names it (`_brought`: `\x`, `\csname x`, `\csdef{x}`, an environment, the commands of a switch) does its first use get `macro_not_expanded` (`first_use`); one whose whole text is an `\if…` is an undecided condition. `\else`, `\or` and `\fi` are never an argument. `\expandafter` is carried out (`expand_after`) when the
+  text of the macro behind it is certain. It is not for a macro of the main file, a robust one, one with an optional argument, one that something may have changed (`unsure`), and a command Orange does not know: such a command is a private character (`waits`) until it is read itself, and a condition that tests it is undecided.
+* **Conditions** are decided in one place (`_Expansion.condition` and `choose`), where they stand or, inside a macro, where it is used, turned round behind `\unless`; the branch that does not print goes.
+  Two forms: those that end with `\fi` (`\newif` switches, `\iftrue`, `\iffalse`, `\ifdefined`, `\ifx`), and those whose branches are arguments (`CHOICES`: ifthen, etoolbox, xstring, xparse, babel): `\ifthenelse` with `\equal` or
+  `\boolean`, `\ifbool`, `\iftoggle`, `\ifdef`, `\ifundef`, `\ifdefempty`, `\ifblank`, `\ifstrempty`, `\ifstrequal`, `\IfBlankTF`, `\IfStrEq` and their opposites. Any other, such as one on a number, is undecided.
+  `\if` is decided for two characters that are certain, one of them a digit or a letter, each written out or the whole text of a macro without arguments (`\if0\blind{…}`, `character`). When the text of the macro is not certain, the two are still the test, so the group behind them is text of the branch and not an argument of `\blind`.
+  * **Switches** (`\anontrue`, `\setboolean{anon}{true}`, `\booltrue{anon}`, `\toggletrue{anon}`) hold until the group ends; a value only the template knows makes one unknown.
+    Those of the main file hold in the sections. `read_main` expands it like the text, with `\AtEndPreamble` and `\AtBeginDocument` where the document begins; a switch is known only when it has the same
+    value at every `\input` and at the end, and no command says something else that LaTeX may not carry out (another hook, an undecided condition, the body of a macro) or that stands in another TeX file of the template (`Prepared.template_files`).
+    For this `_said` looks at the words alone: a command that defines the switch or its `\anontrue` (`\let`, `\def`, `\cslet`, …) and a value it cannot read (`\setbool{anon}{#1}`, `\csname anon#1\endcsname`) say something else, too. So does every command Orange does not know that gets the name of the switch, as an argument or as a key or value in one
+    (`_handed_on`: `\pgfkeys{/v/anon=true}`, `\csuse{toggletrue}{anon}`), or that stands directly before its setter (`taker`), for nobody can tell whether the setter is carried out (`\let\blind\anontrue`, `\aftergroup\anontrue`); in the text such a command makes the switch unknown in all of it. A macro may stand for the name or the value (`\setbool{\n}{\v}`): when its text is not certain, every switch of that kind is unknown from there on, or the one that gets the value. When the main file reads a file that neither the template nor Orange brings, all its switches are unknown.
+    What it sets between two sections, or in the body of a macro, counts against what a section sets (`lasting`). Whether a command Orange does not know (`\IfFileExists`, `\AtBeginDocument` in the text) runs its argument
+    nobody can tell: a switch set in it is unknown from there on, a macro defined in it is so for `\ifdefined` and `\ifx`, and one redefined in it is expanded as it was before, with an entry. One set within a formula, a `[…]`, an argument of an environment (`\begin{list}{}{…}`) or of `\texorpdfstring`, or the format of a column is unknown from there on, too, until the group or the table ends (`astray`): how far it holds is not followed; a macro defined there is unsure.
+  * **Texts.** A test of the text of a macro is decided only when nothing else can have defined it (`certain`). A command Orange does not know may change a macro that it gets (`hand_over`: `\appto\who{x}`, `\StrLeft{abc}{1}[\who]`, `\pgfmathsetmacro{\n}{1+1}`, bare behind its arguments in `\StrCut{a-b}{-}\who\x`, and by its name in `\csappto{who}{x}`; when the text defines a `\do`, it may run that, `\docsvlist{a,b}`),
+    so no such test is decided behind it, also behind the group; `\ifdefined` still is, unless the command is an `\undef`. The same holds behind a macro that stays unexpanded, for what its text sets or defines (`unread`), and for every macro whose name stands in what Orange does not follow of the main file (`Main.named`: the text of its macros, a `\def`, another file); a test in the main file itself is undecided when it asks for a macro that another TeX file of the template names.
+    So is what is set in a group that begins or ends in an undecided condition, when that group ends. The arguments of `_GROUPS` (`\textcolor`, `\centerline`, …) are groups; `\center … \endcenter` without `\begin` is none.
+  * **Which words are conditions.** TeX's own, those of the engines (`\ifpdf`, …) and the switches that the text or the main file declares are. For any other `\if…` word a trial tells (`_conditions`): the text is expanded without them, and when an `\else` or a `\fi` is left over, the nearest such word before it is one. Only the expansion can tell, for a macro may open
+    (`\newcommand{\blind}{\ifanon}`), divide or end a condition as often as it is used. A word that is only named (`\ifdefined\iffinal`) and a macro of the paper or the main file with such a name are none. One with two groups or more behind it is taken for one that ends with `\fi` only when there is no other, and a branch that is dropped with such a word in it is always reported, for its `\else` may be the one that ended the branch;
+    else its last two groups are its branches (`\ifmine{A}{B}`). Both kinds belong to the class or a package and are undecided.
+    In a branch that is passed over, a condition that is only named counts, as in TeX (`\iffalse \ifdefined\iffinal … \fi\fi`), but not inside an undecided one.
+  * **`\ifdefined`** is certain for what the paper or its main file defines (undefined before a `\newcommand` that stands in no condition and in no braces; the trial tells that, too) and for LaTeX's own
+    commands (`_LATEX`). It is undecided for a name that the main file defines only under a condition, with `\def` or `\let`, or uses without defining it, and for one that another TeX file of the template names. Any other name belongs to the template or a package, which Orange does not read: one Orange knows counts as defined, another
+    (`\IEEEPARstart`) not, and either is reported, for the other branch may hold what the author hides.
+  * **`\ifx`** compares two tokens by what TeX stores: number of arguments, `\long` and the text of a macro (`tokens`); a macro with an optional argument, a robust one and one of
+    `\NewDocumentCommand` are like no other; `\undefined` asks as `\ifdefined` does. With a command Orange cannot know, and for two commands of LaTeX (`\le` is `\leq`), it is undecided. The tests of a text compare in the same way, and one with a command whose text is not known or not certain (a robust macro, one that an undecided branch or a formula may have changed) leaves the condition open.
+  * **An undecided condition never picks a branch in silence**, for the other one may be what the PDF hides (a name in an anonymous version). Both branches stay in the text and print, with a `condition_undecided` that names the condition; of a macro that they define the last definition holds.
+    The `\if…` with its test, the `\else` and the `\fi` are private characters (`condition`) until `wordnumbers` has read them, never commands in the text, for pandoc refuses `\iftoggle` of a toggle it does not know, and drops what stands behind a switch as its argument (`\ifpdf{…}`, `\ifpdf 2026`); in a copy of a text (a short title, `label=`) `restored` drops them.
+    What `\ifdefined` assumes has the same entry, and so have the conditions in an environment that is not expanded (`+b`), for its text shows whatever they say. When each branch begins an environment, that of the last branch goes on and the ones before it end at once (`group_not_closed`).
+* **What cannot be carried out.** A missing argument,
+  other argument kinds of `\NewDocumentCommand` and endless macros are reported as `macro_not_expanded` (as is a macro that is expanded, but may have another text in the PDF) and stay
+  in the text: an endless macro shows its name, but pandoc drops a macro
+  with arguments of another kind (`s m`, `o m`) with its words (`command_skipped`). `\def`, `\let` and names with `@` do not occur: the sanitizer refuses them. A macro that is the
   argument of an accent, a font or a fraction without braces (`\hat\vx`, `\frac\cD2`, `\textbf\ours`) gets
-  them (`_TAKES`). An entry about a place in a long argument (`\revise{…}`) has the line of that place. A `{`
-  still open at the end of the paper is closed there, as LaTeX does; it and an environment without its end are
-  reported as `group_not_closed` with their place.
+  them (`TAKES`); so do the single tokens after `\multicolumn` and `\multirow` (whose counts may be macros; one that TeX would compute, `\numexpr…`, is reported and counts as one) and in the specification of a table (`l*{3}c`, `>\centering p{3cm}`), which pandoc cannot read. A space behind a control
+  word that a macro leaves there prints, so `{}` goes between them (`_STOP`), but not behind the end of a row or a rule, and at the start of an argument (`\caption#1`) only before a word: a brace or a bracket may belong to the command. An entry about a place in a long argument (`\revise{…}`) has the line of that place.
+  Groups and environments fit together afterwards, for pandoc makes no file otherwise: a `{` or an environment
+  still open at the end of the paper is closed there, an environment still open where the one around it ends is closed there, each reported as `group_not_closed` with its place, and an `\end` or a `}` that ends nothing, because it began in a branch that is gone, goes (`command_skipped`).
 * **Units.** pandoc knows only some units of siunitx, so the unit of `\SI`, `\qty`, `\si`, `\unit` and the range
   and list forms is written in symbols (`W~m^{-1}~K^{-1}`, always with powers, whatever `per-mode` says), with
   the paper's `\DeclareSIUnit` and macros. A unit nobody knows shows its name, with `unit_unknown`.
@@ -1149,16 +1185,16 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
   no `abstract`, `note` or `custom`, and a language inferred from the title when absent (Han → `zh-CN`,
   kana → `ja`, otherwise `en-US`).
 * **Shown as source.** Algorithms, TikZ, listings and the like become `verbatim` below their caption
-  (algorithms are numbered), with `environment_as_source`. A formula pandoc cannot convert stays as TeX
+  (algorithms and listings are numbered, a listing by its options `caption=` and `label=`, which are read as text and not as code, but shown as they are written), with `environment_as_source`. A formula pandoc cannot convert stays as TeX
   with `math_as_tex`.
-* **Pictures.** Width, height, `scale` and `keepaspectratio` stay when pandoc can read them (`\columnwidth`
-  → `\linewidth`, `bp` → `pt`); other options are named by `figure_option_ignored`. PNG and JPEG bytes come
+* **Pictures.** `wordlook.picture_places` notes for each picture how wide LaTeX prints it (below); what it cannot read
+  (rotation, a length nobody defines, `trim` without `clip`) is named by `figure_option_ignored`. PNG and JPEG bytes come
   from `Prepared.figure_data`; the first page of a PDF is converted at 300 dpi by the first of
   `pdftocairo`, `pdftoppm`, Ghostscript and macOS `sips` (`figure_low_resolution`). A failure leaves a visible
   placeholder and `figure_not_converted`. The Lua filter admits only `fig-N.<ext>` into pandoc's media bag.
 * **Layout and boxes.** Lengths, vertical space, page breaks and the like go and are counted in
   `layout_ignored`. Boxes (`\resizebox`, `\fbox`, `\parbox`, `\colorbox`, …) become their content, `\text{…}` in a
-  formula; a `minipage` outside of a float becomes paragraphs. `\text{…}` outside of a formula is such a box too, opened
+  formula; a `\setbox` goes with its text when no box is used, with a `command_skipped`, for that is a way to hide text; a `minipage` outside of a float becomes paragraphs. `\text{…}` outside of a formula is such a box too, opened
   after the tables are read, for only then a column of formulas (`>{$}c<{$}`) is one. The star of `\\*` goes with
   its length, everywhere at once. Horizontal space outside formulas becomes a
   real space; zero and negative space joins. Common symbols pandoc drops become characters. After a command
@@ -1169,44 +1205,90 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
 * **Formulas.** `\ensuremath` becomes `$…$` first (a group in a formula or in a cell of a column `>{$}c<{$}`), so that the passes see the formula. Old font switches and names
   pandoc does not know are rewritten; lengths, layout commands and the position of `aligned`, `alignedat`, `gathered`
   and `array` (`[t]`) go. `split` has no such option: LaTeX prints it, and so does Word. Text in a formula (`\text{…}`) can only be plain in pandoc:
-  a `\textbf` or `\emph` in it is reported as `command_skipped`, its words stay.
+  a `\textbf` or `\emph` in it, or in a `\tag`, is reported as `command_skipped`, its words stay. A `\mbox` in a column of formulas is not opened: the cell is `math_as_tex`.
 * **Lists.** `enumerate` keeps Word's own numbers for the labels Word can count (`1.`, `(a)`, `i)`, …), with
-  `start`, `resume` and `\setcounter`; other labels (`label=RQ\arabic*`, `[Step 1:]`, `\chinese*`, an own
+  `start`, `resume` and `\setcounter`, in a list within a list too; other labels (`label=RQ\arabic*`, `[Step 1:]`, `\chinese*`, an own
   `\item[…]` everywhere) become the first words of bulleted items. An own label in a numbered list becomes a
   paragraph of the item before, for LaTeX does not count it. `\ref` prints what enumitem prints: the label,
   or `ref=`; at an `\item[…]` the item counted before it. `label*=` starts with the label of the item around it. Lists in the line become text.
+  The items of `list` and `trivlist` become paragraphs, each with its label in front; `\usecounter` says what the items count.
 * **Tables.** Stacked text (`\makecell`, `\thead`, `\shortstack`, …, also outside of tables), boxes and one-column tables in a cell become
-  lines; a nested table with more columns becomes text, with `nested_table_as_text`. `\multirow`
-  that fills its cell (or the `\multicolumn` it stands in) is cut to the empty cells below it, and a negative
-  one moves up as far as the cells are empty; any other becomes plain text in its row, reported as `command_skipped`. A `\noalign` that is no
-  plain rule or space goes, with one entry per table. After `\centering` or `\raggedright` in a cell of a table with `\tabularnewline`, `\\` ends a line of the cell. Printed text of the column specification
-  goes into the cells; `@{text}` joins its two columns (`r@{.}l` prints `3.14`) unless a cell spans the seam,
-  and an unknown command there is reported once. Rules other than the `booktabs` ones and `\hline` go; colours
+  lines; a nested table with more columns becomes text, with `nested_table_as_text`. A cell with a `\multirow` (also in the
+  `\multicolumn` it stands in) is a merged one with all its text, also what stands beside the command and what the format of that `\multicolumn` prints (`_Table.beside`). It is cut to the empty cells below it, and a negative
+  one moves up as far as the cells are empty; an empty `\multicolumn` below it that is wider becomes single cells, for pandoc takes away every cell it covers. A negative one behind other words (`Next \multirow{-2}{*}{x}`) becomes plain text in its row, for those words stand there, reported as `command_skipped`. A `\noalign` that is no
+  plain rule or space goes, with one entry per table. After `\centering`, `\raggedright`, `\raggedleft`, `\justifying`, or `\center` and its kin used as commands, in a cell or in the `>{…}` of its column, `\\` ends a line and no row, until the cell or
+  the group ends or `\arraybackslash` comes; so does each `\\` in braces or in `\begin{small}` and its kin. `line_ends` settles that in one early pass, so that all others, the numbers too, agree on where a row ends. `\RaggedRight`, `\Centering` and `\RaggedLeft` of ragged2e leave the
+  `\\` of a table alone. In a last cell without
+  `\arraybackslash` LaTeX stops at the next `&` or rule; there the `\\` before it ends the row, as it was meant. A cell of a column `>{$}c<{$}` that brings its own dollars gets none; those in a `\text{…}` and `\$` do not count. Printed text of the column specification
+  goes into the cells, but not into an empty one, where LaTeX prints it (`>{(}l<{)}` gives `()`); `@{text}` joins its two columns (`r@{.}l` prints `3.14`) unless a cell spans the seam,
+  and an unknown command there is reported once. A column that counts (`>{\refstepcounter{row}\therow}l`) is written into its cells before the
+  numbers are given (`counting_columns`), because LaTeX carries it out in each of them; not into the row of a `\caption`, which has none. Rules other than the `booktabs` ones and `\hline` go; colours
   go with one `command_skipped` per table.
 * **`longtable`.** The first head and the last foot stay; what is repeated on each page goes. A repeated row
   with words of its own that is not just a continuation mark is reported as `text_missing`. It takes one number
   even without a caption (`longtable*` takes none), and further captions become rows.
-* **Floats.** Starred, wrapped and rotated floats become plain ones; `minipage`s in them stand one below
-  the other. A float with several captions or tables is split, because pandoc keeps one. `\captionof` turns its
-  box into a float, with all its captions of that kind; a `\caption` after `\captionsetup{type=table}` is one. Labels move into the caption: beside it they would halve the picture. A float without
+* **Floats.** Starred, wrapped and rotated floats become plain ones. Pictures and boxes of one caption stand side by side
+  where they do in the PDF, figures with captions of their own one below the other. A float with several captions or tables is split, because pandoc keeps one: behind the boxes that hold only the
+  first of two captions, so the order stays. Where the first caption of the float stands above its picture or table it is before the boxes of the second, for what stands between is that of the first, unless
+  a picture or table stands before the first, too, or only the first is in a box with its own. A `center` or a group around both is closed there and opened again (`_cut`); `minipage` and `threeparttable` (`_FLOAT_BOXES`) go only then, for their borders tell what belongs together. A picture or table outside the box of a caption is not what the
+  caption is for and gets a float of its own, and so does a picture behind the last caption, for pandoc sets the caption of a figure below all its pictures; a sub-figure stays, for it has the number of the next caption. Without a box the kinds tell: a `\captionof` of the other kind keeps the pictures or tables of its kind that stand next to it. Of several
+  tables one caption gets one: that in its box, else the next one behind it, else the last. `\captionof` turns its box into a float, with all its captions of that kind. In
+  a float of the other kind its box is the smallest one (`minipage`, `center`, `{…}`) that holds what the caption stands for, with the `minipage` around it if nothing of the float is there; it moves before or behind that float,
+  so that the captions stay in the order of their numbers, and stays between two captions of its kind that have no box. A box with a caption in another such box
+  goes with that one. A group that is the argument of a command leaves `{}` there, and a `\textcolor` around a caption goes before. A sub-figure in the box, before the caption that sets the kind, is one of the float around, as in LaTeX, and
+  only what follows it moves. A `\caption` after `\captionof{table}` or `\captionsetup{type=table}` is one too, until the group or the environment ends. A `\captionsetup` that hides or renames the label
+  (`labelformat=empty`, `name=`) is not followed and reported as `command_skipped`. `\subcaptionbox` takes its short title and its star;
+  a `\subfloat` without `[…]` counts and prints no letter, one with an empty `[]` only the letter, as in LaTeX. Labels move into the caption: beside it they would halve the picture. A float without
   picture or table is its text and its caption, and a table without rows its title. The caption of a table
-  with sub-tables stands above or below all of them. A `minipage` with a `\subcaption` is a sub-figure.
+  with sub-tables stands above, below or between them, as in the source, that of a figure with sub-figures always below, for pandoc takes the last one. The innermost `minipage` around a `\subcaption` is a sub-figure.
+  Space at the end of a float or a box goes, for beside it pandoc halves the picture.
   A float with captions only in its parts takes a number, as in LaTeX, and `\caption*` of a part no letter.
 * **Theorems.** Environments of `\newtheorem` get their title and number. The usual names (`theorem`, `lemma`,
   `definition`, …) without a `\newtheorem` in the text belong to the venue class, which Orange does not read:
   they get Orange's own title and a counter each, with one `theorem_of_template` per name.
-* **Numbers.** Orange numbers sections, figures, tables, equations, theorems, items and algorithms itself.
-  `_Numbers` reads headings, `\appendix`, `\setcounter`, `\addtocounter`, `\stepcounter`, `\refstepcounter`,
-  `\numberwithin`, `\counterwithin` and `\renewcommand{\thetable}{…}` in the order of the document: each holds from
-  its place on, a form until its group ends. `\appendix` gives sections their letters whatever `\thesection` was before. Theorems that
-  share the counter of the equations are counted with them. A row of a formula is counted at its end, also an empty one after a last `\\`; `\theequation` in a `\tag` is the number at that place
-  (`\addtocounter{equation}{1}\tag{\theequation}`), as `\thetable` and `\thefigure` are anywhere, and `subequations` have a counter of their own as in amsmath. pandoc counts
-  the headings; one whose LaTeX number differs (appendix, `\setcounter{section}`, `\renewcommand{\thesection}`)
-  gets its number as text. A sub-figure is `1a` in a reference and `a` for `\subref`, or `(a)` with
-  `\subfloat`. Lines of an algorithm have no numbers in Word, so a reference to one is unresolved. Rows of a formula end in `\qquad\text{(n)}`; `\intertext` divides the formula in two, with the
+* **Numbers.** Orange numbers everything itself, in one place: `wordnumbers` runs before any other pass takes the text apart and
+  walks over it once, as TeX reads it. It keeps what LaTeX keeps: the counters with what each resets (`\setcounter`, `\addtocounter`,
+  `\stepcounter`, `\refstepcounter`, `\newcounter`, `\numberwithin`, `\counterwithin`, `\counterwithout`, `\newaliascnt`, `secnumdepth`), the form
+  of each number (`\renewcommand{\thetable}{…}`, enumitem's `label=` and `ref=`; until its group ends), and **the thing that was counted
+  last**. A `\label` belongs to that thing, wherever it stands: behind a heading, in a later sentence, in an `itemize`. The end of a group
+  (`}`, `\end{…}`, a cell, a row of a formula, an own environment) brings back the thing from before it, so a `\label` behind
+  `\end{equation}` has the number of the section. No pass looks for labels or counts.
+  Each counted thing (`Counted`) stands in the text as a private character (`paper.mark`): in the title of a heading or a caption, behind
+  `\begin{theorem}[…]` and `\item`, at the start of a row. The pass that rewrites the thing takes its number from there, so a float can be
+  moved or split. The words at a number (the title of a theorem, `label=`, a `\tag`) are out of the text until then; `_words_of_numbers` runs the
+  passes for text on them. What only prints elsewhere counts nothing: the short title of a heading or a caption, the second argument of `\texorpdfstring`.
+  **What the walk does not know may count.** Behind the `\begin` of an environment that it neither counts nor finds in `_PLAIN`, the list of those that
+  count nothing, nothing is the thing counted last: a label in there is unresolved and reported, never the number of the section. An environment that
+  only sets the page belongs into that list. The same holds behind a command that no pass handles and that is not in `_SILENT`, the list of commands that count
+  nothing (`\textbf`, `\cite`, …): a class may define `\tbl{…}{…}` or `\problem{…}` with a number. What such a command or environment counts, Word does not count.
+  A new command that prints or sets something belongs into `_SILENT`, or labels behind it lose their number, unless its name is of a family that never counts (`_SILENT_NAMES`: `\text…`, `\math…`, `…skip`,
+  checked against the sources of TeX Live) or `\newlength`, `\newsavebox` and the like declare it. A command of the main file counts nothing when nothing in its body and its arguments does. The settings in `[…]`
+  and the note of a theorem stand in a box, so what is counted there does not last. A float is counted once, by its caption: an unknown command behind the caption leaves its number alone, unless its name says
+  `sub` or `cap` or the main file defines it with a `\refstepcounter` or the like (`_LABELLING`).
+  Of a condition nobody can decide all branches print, but they count once: each starts from what was set before the condition (`_State`), and behind the `\fi` what the last one set holds;
+  what was counted last is known there only when it is the same whichever branch LaTeX takes.
+  What `\ref` prints is a form of its own (`refsubfigure`: `\thefigure\thesubfigure`; `\labelformat` sets it); without one it is `\thetable`.
+  In a class with chapters (`report`, `book`, `ctexbook`, … or a `\chapter` in the text) sections, figures, tables, equations and listings count within the
+  chapter; `ctexbook` and `ctexrep` print a chapter as 第二章, and so do heading and reference unless the main file says `scheme=plain`. `number=` and `name=` of `\ctexset`, in the main file and in the text, set
+  what headings and references print, until the group ends. How the main file counts is read as well (`read_front`: `\setcounter`, `\newcounter`, `\numberwithin`, `\renewcommand{\thetable}` and the others of
+  `_SETTINGS` that it carries out before its first section, but nothing in a group or in an undecided condition, and there is no entry for these), but not what its class sets.
+  Outside the `\mainmatter` of a book a chapter has no number. The options `[section]` of `algorithm` and `algosection` of `algorithm2e` (and those for chapters) are followed.
+  Rules that are easy to get wrong, all measured with pdflatex:
+  a row of a formula is counted at its end, also an empty one after a last `\\`; a label in an `align` or `multline` waits for the next row with a
+  number, also one of the next such formula, one in a `gather` does not; `\theequation` in a `\tag` is the number at that place;
+  a float takes its number with its first caption or part, and a second caption takes a further one, as does with the package `caption` the first caption or part behind the `\begin` of a `threeparttable`; the content of a `\subcaptionbox` without a width or of a `\subfloat` is set before its part is counted, so counters in it stand as before the box (not followed with the package `subfig`); a label before the caption is `??` with
+  the package `caption` and has the number of the section without; `algorithm2e` counts an algorithm where it begins, and a label before the caption has that number, with the package `caption` only behind `[H]`; a float of `subfig` without a `\caption`
+  takes no number; with `cleveref` the end of `subequations` in `subequations` sets the equations back to 0; a row of an `align` or `gather` that holds a formula of its own line has none; with `thmtools` the label of a starred theorem has no number and
+  a theorem that shares a counter keeps the form it had; the package `enumerate` leaves a reference without what is around the number, and its labels follow a later `\renewcommand{\theenumi}` (packages are looked for in
+  the main file, and in what the text could not do without them); `resume` goes on from the last list of the same group that was begun by the same name (`\enumerate[resume]` in an own environment goes on from that environment, `\begin{enumerate}[resume]` in one from every `enumerate`), a named series from the whole paper, and of `start=` and `resume` the later option holds; with the
+  package `enumitem` a list fixes its label where it begins, and a later `\renewcommand{\theenumi}` changes only references; a `longtable` is counted where it begins; `\numberwithin`, `\appendix` and `\newtheorem` hold for the whole paper.
+  pandoc counts the headings; one whose LaTeX number differs (appendix, `\setcounter{section}`, `\renewcommand{\thesection}`)
+  gets its number as text, also a `\subsection` before the first `\section` (`0.1`). A sub-figure is `1a` in a reference and `a` for `\subref`, or `(a)` with
+  `\subfloat`, and `1(a)` with the old package `subfigure`. Lines of an algorithm have no numbers in Word, so a reference to one is unresolved. A note has the number Word gives it, whatever `\thefootnote` says. Rows of a formula end in `\qquad\text{(n)}`; `\intertext` divides the formula in two, with the
   words as a paragraph between them.
 * **References** (`\ref`, `\eqref`, `\autoref`, `\cref`, `\subref`, `\nameref`, …) become links whose text
-  is the number, name or title; in a formula, text without a link. A number or title that holds a reference itself
+  is the number, name or title; in a formula, or when the label is in a part Word does not show, text without a link (what pandoc itself left out, the Lua filter knows). A label in a formula
+  becomes a target before it, and of two labels with one name the last one counts. A number or title that holds a reference itself
   (`\tag{\ref{a}$'$}`, `label=(\ref{t}.\arabic*)`, a heading) is resolved before it is printed; one that leads back
   to itself shows `??`. Page forms show `??` (`page_reference`), as do
   labels without a number and `\nameref` to something without a title (`reference_unresolved`). The names are Orange's, not those of `\crefname`; so are those of captions: a `\renewcommand{\figurename}`
@@ -1218,11 +1300,44 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
 The Lua filter also moves the reference list to `orange-refs` (therefore before the appendix),
 makes “et al.” / “等” follow the author's script for the two bundled GB/T styles, joins Chinese
 source lines (also after —— and …… in a Chinese paper) without inserting a space, and removes citeproc metadata so no local style/library
-path ends in the DOCX properties. What pandoc itself drops or cannot read is
+path ends in the DOCX properties. In a citation the space of `sec. 3` does not break. What pandoc itself drops or cannot read is
 reported from its JSON log and from the coverage check. The check compares words outside formulas: it
 does not see a change inside a formula or a missing single letter or two. Purely presentational skips are
 counted in `layout_ignored`. Every picture Orange handed to pandoc must appear in the text or a footnote of
 the result, or it is `figure_missing`.
+
+### The finished file
+
+pandoc shrinks the pictures of a figure with parts to a fraction of the page, puts all parts into one row of a table with
+rules, leaves tables at the left margin and writes the brace of an `\underbrace` as a small letter. So `wordlook` reads these
+things from the LaTeX text and `wordfinish` sets them in `document.xml` and `footnotes.xml`; all other parts stay byte for byte. It
+sets properties of paragraphs, tables and cells, never a style, so it does the same with a template of the user.
+
+* **Widths.** `picture_places` walks through the text while its boxes are still there and follows the lengths as LaTeX does. What the template names is read from its main file and its style files (`_Template`): macros without an argument, lengths and column types; a name that two files define differently counts as unknown. A width of a box or a column that cannot be read leaves the whole line, with a `width_unknown` for the pictures in it. In a `minipage` and
+  a `subfigure` `\textwidth`, `\columnwidth` and `\linewidth` are the width of the box, in a `sidewaysfigure` the text height of the page; in a `\parbox`, a `\subcaptionbox` with a width (which is a `\parbox`), a `p`, `m`, `b` or
+  `X` column and a `wrapfigure` only `\linewidth` is; in a `\subfloat` none. `figure*`, `multicols`, lists, `\setlength` (to the end of its
+  group), `\dimexpr` and sums, `\resizebox`, `\scalebox` and `adjustbox` count too. The page is that of the template's main file (`geometry`,
+  a `\setlength` or `\addtolength` of `\textwidth` or `\columnsep` behind it, the class, two columns: the width of a column is counted last, as `\begin{document}` does; `wordlook._PAGES` has width, column and height of the common venue classes). What a `\resizebox` around a table does to a picture in it is an estimate from the widest line in the cells of each column (letters are counted; a few per cent off, more where words alone make the table wide). A picture without a size has that of its file (`natural_size`). The result is a share of the text width, of the
+  column in a paper of two, and Word gets that share of its own text width, at most all of it and at most 95 % of the page height. A picture sized in
+  `em` or `ex` keeps its points. `trim` or `viewport` with `clip` becomes a crop of Word (`a:srcRect`), so the file still holds the whole picture; without `clip` it is not followed
+  (`figure_option_ignored`): the picture keeps its shape and has the width that is asked for, where LaTeX draws it larger, over what stands around it.
+* **Lines.** `_goes_on` adds up boxes and the blanks between them and breaks where TeX does: blanks behind a command that is a word (`\hfill`, `\quad`) do not count, no line breaks at `~`, `\hspace*` or a kern, nor in a box as wide as its content
+  (`\subfloat`, a `c` column). Bare pictures that LaTeX sets in one line (`Place.line`) get so much smaller that Word's blanks between them fit, too: by 0.7 % for each blank when they fill the line.
+* **Parts.** Boxes that LaTeX sets in one line are one row of a table without rules (style `FigureTable`, and the rules set to none
+  at the table itself for a template that has no such style), each column as wide as its box; boxes one below the other are paragraphs, their pictures in the style `Captioned Figure`. Two boxes that run over the
+  margin in the PDF are made to fit. Parts in a box that has a box beside it stand one below the other in their cell; boxes in a `subfigure` are parts of it, not of the figure. Sub-figures in a `tabular` stay in its rows and columns (pandoc reads them in cells; a `\\` behind one ends the row, so `_space_behind` leaves it there), and a title in a cell breaks at the width of its box. The other way round, pandoc puts the table in a sub-figure into one more table, as wide as one picture; that one goes (`_blocks`). A table of pictures keeps its cells and loses only the rules of the style, unless it has some of its own.
+  The columns of a table with pictures (`fit_columns`) hold the widest line of pictures and the longest word; where the table is too wide, first the space between the columns goes, then words break between two of them, and only then the pictures get smaller.
+* **Tables.** They stand in the middle, unless the table style of the template says where. Columns without a width are at most as wide as the text of the template together (pandoc writes 7920 twips for any page); Word fits them to their words.
+  A table with a share of the line for some column (`p{0.3\linewidth}`) is fixed, and pandoc gives the columns without one the width 0, where Word prints one letter below the other. So `fit_columns` sets all of them: a column with a share is as wide as in LaTeX, the others as wide as what they hold (`_shared`).
+  How wide that is is counted by kinds of letters, not measured, and rather too much (`_wide`, `_measured`): for Times New Roman, for typewriter as wide as Courier New, and for formulas with the spaces Word sets around `=`, `<` or `+`. In a template with a wider font a long word can still break.
+  Where the line is too narrow for both, the columns with a share give way, down to half of their width, so that the others stay in one line; what would need more is a paragraph, as in an `X` column, and breaks instead. What stands over several columns widens the last one without a share, as far as there is room.
+  The marks `orange-table-N` (link targets that `flatten(…, marked=True)` puts into
+  a cell) tell which LaTeX table is which: a head of up to four rows, known by its `\multicolumn`, `\multirow` or `\cmidrule`, is repeated on each page with the rule
+  below its last row; `\cmidrule` and `\cline` are thin rules under their columns, `\midrule` and `\hline` between rows are drawn. A row never goes over two pages, nor does
+  a table with a caption and at most 15 rows. Text behind the last table of a `table` float has the style `Table Note`; a single short note is centred.
+  Sub-tables stand one below the other, their titles where they are in the LaTeX: above the table in the style `Table Caption`, below it in `Image Caption`, which has the space of a title below. An empty paragraph divides two tables that meet, for Word would make one of them.
+* **The rest.** `m:limLow` / `m:limUpp` with a brace as text becomes `m:groupChr`, which Word stretches, with or without a label. The box at the end of a proof stands at the right margin of the last
+  line, behind a formula, a list or a table in a line of its own. An item with a label of its own has no bullet (`orange-label-N`). Neither mark reaches the file or the report (`word._unmarked`). What pandoc writes twice (the alignment, bold in bold) is written once. A style the template does not have is not named (`_only_known_styles`): Word takes its default for it anyway, but LibreOffice takes a table apart whose paragraphs name one.
 
 ### Citation styles and the reference DOCX
 
@@ -1235,9 +1350,11 @@ including for an English paper using a GB/T style. An English paper with no `--c
 author-date references.
 
 The default reference document is generated at export time from `pandoc
---print-default-data-file reference.docx`; only `word/styles.xml` is changed, and ZIP timestamps
-are preserved. Text uses Times New Roman / 宋体, headings Times New Roman / 黑体 in black, Title
-18 pt, Heading 1 14 pt, Heading 2/3 12 pt. Captions are upright and centred, figures centred, and
+--print-default-data-file reference.docx`; its styles, page and settings are changed, and ZIP timestamps
+are preserved. The page is A4 with margins of 2.5 cm and its number at the foot (pandoc's file names no page, so Word took Letter), and
+`compatibilityMode` 15 keeps Word from opening the file in "Compatibility Mode". Text uses Times New Roman / 宋体, headings Times New Roman / 黑体 in black, Title
+18 pt, Heading 1 14 pt, Heading 2/3 12 pt, headings of an English paper bold. Text of a Chinese paper is justified; that of an English one is not, for
+its words are not divided. Captions are upright and centred, figures centred, and
 the table style has top, bottom and header rules plus non-splitting rows where the format allows
 it. Missing styles in another pandoc version are skipped without failing. No binary template is in
 the repository or wheel. To use a custom template, edit the styles of an exported DOCX and pass it
@@ -1263,33 +1380,50 @@ git-ignored in new workspaces and added on paper creation/export in existing one
 | `figure_not_converted` | the named figure could not be embedded; install a listed converter or use PNG/JPEG |
 | `figure_missing` | pandoc dropped a picture (for example inside `\subfloat`); simplify the command around it |
 | `figure_low_resolution` | `sips` supplied the PDF raster; install Poppler / Ghostscript for 300 dpi |
-| `figure_option_ignored` | a crop, rotation or other image option was ignored; change the LaTeX options if needed |
+| `figure_option_ignored` | a rotation, a length Orange cannot read or another image option was ignored; change the LaTeX options if needed |
+| `width_unknown` | a `subfigure`, `minipage`, table column or other box around a picture has a width Orange cannot read, so the picture is as wide as the line; write the width as a share of `\linewidth`, or define it once, without an argument |
 | `math_as_tex` | the formula is shown as LaTeX source; simplify the unsupported math |
 | `environment_as_source` | the named environment is shown as source; replace it if a typeset result is required |
 | `nested_table_as_text` | a nested table is text in its cell, with columns joined by spaces and rows by line breaks; make it a separate table if the columns matter |
-| `command_skipped` | pandoc skipped a non-layout command; check and simplify that construct |
-| `macro_not_expanded` | a user macro or environment with structure was not expanded; write it out at that place |
+| `command_skipped` | pandoc skipped a non-layout command, or Orange a definition with a `#1` in it (`\newtcolorbox`, `\titleformat`), at which pandoc would stop; check and simplify that construct |
+| `macro_not_expanded` | a user macro or environment with structure was not expanded, or the template or an undecided place may have given it another text; compare the place with the PDF, or write it out |
+| `condition_undecided` | Orange cannot tell which branch of a condition LaTeX takes, so all of them print and the last definition in them holds, also when the PDF hides it, or, for a command of a package asked for with `\ifdefined`, which one it assumed; compare the place with the PDF, delete what does not belong there, or write the text out |
 | `unit_unknown` | a unit is none of siunitx and shows its name; check the number, or declare it with `\DeclareSIUnit` in the text |
-| `group_not_closed` | a `{` or `\begin` is never closed; close it where it should end (an open environment stops the export) |
+| `group_not_closed` | a `{` or `\begin` is never closed; close it where it should end. Orange ends it with the environment around it, or else with the paper |
 | `reference_unresolved` | a label has no number Orange can print; reference a numbered target instead |
 | `page_reference` | Word has no fixed PDF page number; use a normal cross-reference |
 | `text_missing` / `text_missing_more` | a printed source passage is absent; inspect it and simplify its LaTeX |
 | `pandoc_message` | another pandoc warning; follow its message |
 
 Known limits: no Word-to-LaTeX path, tracked changes, comments, automatic Word fields, table of
-contents or page references; algorithms and `tikzpicture` are source listings, inline `\tikz` is left out; items with a label Word cannot count
-show a bullet before it; text and cell colours are lost, with report entries; SVG is not used;
-first-line indent is not reproduced; without an entry: a caption after `\captionsetup{type=algorithm}` in a figure counts as a figure, a title shown by
-`\nameref` has the macros as they were at the title, a
-`\label` behind `\end{equation}` gets the number of the equation (LaTeX: of the section), and a note in a `minipage` can take the mark of a `\footnotemark[n]`;
-in LibreOffice aligned equations can show their `&` marks. The output is checked by unpacking the DOCX and, where available,
-converting it with LibreOffice, not with Microsoft Word or WPS. No venue Word templates are
+contents or page references; algorithms and `tikzpicture` are source listings, inline `\tikz` is left out; the size of a picture in centimetres or as a share of the text height is wrong where Orange does not know the page: a class or package of the venue
+that sets its own and is not in `wordlook._PAGES`, or an option that changes it (`compsoc`, `onecolumn`, `acmsmall`), a page set by `fullpage`, by `geometry` without margins or with its option `twocolumn`, by `\newgeometry` or by an assignment without `\setlength` (`\textwidth=16cm`), and that of a file that names no size of its own; a picture sized in `em` or `ex` keeps its points, so in a paper of two columns it takes about half the share of the line it has in the PDF;
+a heading between two rows of sub-figures stands in the last cell of the row above it, below its part; a word wider than the line (a sequence of 60 letters) and many columns that are too wide together make every column of their table narrower, so words and numbers in it can break; a length only TeX can compute (`\ht\mybox`) leaves a picture the size of its file, up to the text width, with `figure_option_ignored`; a `\resizebox{6cm}{3cm}` that distorts its content keeps the proportions, without an entry; the text beside a picture in a `wrapfigure`
+stands below it, figures with captions of their own that LaTeX sets side by side stand one below the other; pictures and words of a row of a table start at its top, where LaTeX puts them on one line at their foot; boxes that fill the line to the last point with an `\hspace` between them can break in the PDF, where TeX rounds, and not in Word;
+the width of a `p` column given as `\textwidth`, in `cm` or as `.3\linewidth` without the 0 is not read by pandoc, so Word chooses it; `\item[--]` and an item with another dash, dot or star as its label have the bullet of Word; the two bundled GB/T styles have no place for the page or section of a citation (`[@key, p. 12]`), so it is left out, with `text_missing`; vertical rules, the short ends of `\cmidrule(lr)` and the colour of rules are lost; the number of an equation stands beside the formula, not at the margin; the title of a
+`\paragraph` stands in a line of its own; notes of a table start at the text margin, not at that of the table; text and cell colours are lost, with report entries; SVG is not used;
+first-line indent is not reproduced; without an entry: a title shown by
+`\nameref` has the macros as they were at the title, and a note in a `minipage` can take the mark of a `\footnotemark[n]`; enumitem's `\setlist`, a
+`start=` that is no number, sum or `\value` and the `\name*` that repeats a `restatable` theorem are reported, not followed; a label in the head of
+a `longtable` that is not shown has a number where LaTeX prints `??`; so has a second label in the content of a `\subfloat`, and one at a counted thing in there (an item, a row) has
+the number of that thing where LaTeX prints that of the part;
+a `longtable` whose last row is its `\caption` has an empty row at the end;
+a condition of the class that takes its branches as arguments (`\ifmine{A}{B}`) is given all groups behind it, and the last two count as its branches: with more groups there than it takes, the text of the first ones is missing, and the entry names `\ifmine`;
+without an entry: a `\providecommand` of a name that only a class or a package outside the template's files defines prints the text of the paper, unless a test asks for it (then both branches print), and so does one of a name that a style file builds in a way `_brought` does not read; a switch that is set behind the closed arguments
+of a command Orange does not know (`\foo{x}\anontrue`) counts as set, also when the command takes the setter; a macro of a style file that sets a switch which a section declares is only a `command_skipped`, and the switch keeps its value;
+what an unknown environment or command counts (`IEEEeqnarray`, theorems of `\declaretheorem` or of the venue class under other names, a `\tbl` of the class) is not counted, so an equation behind it can have a number
+too low, while labels at it are reported; of a condition nobody can decide both branches print and the second one counts, so numbers behind it can be wrong when the branches count differently; the old package `subfigure` counts
+parts behind the caption, or without one, for the next figure, Orange for theirs; in an `eqnarray` a label
+does not see that an `\addtocounter` stands behind it, and a row that holds a formula of its own line counts; a label in the title of a run-in heading (`\paragraph`) takes what was counted last where the text behind it starts, and Orange takes the heading, so the two differ when something is counted between them; the `\ctexset` of a class file is not read;
+in LibreOffice aligned equations can show their `&` marks, and columns without a width are equally wide there, where Word fits them to the words. The output is checked by unpacking the DOCX and, where available,
+converting it with LibreOffice. Microsoft Word 16.118 for Mac was looked at by hand, page by page (2027-01-01, two sample papers, sub-figures, 40 tables, 16 of them Chinese): LibreOffice does not show everything Word does, such as columns of width 0 or the space Word sets between Chinese and Latin letters, so look at new layouts there, too. Not checked with WPS. No venue Word templates are
 shipped, and Word numbers can differ from the venue class.
 
-Tests: `test_wordmacros.py` (what TeX would leave of the text), `test_wordtex.py` (rewrites and line map),
+Tests: `test_wordmacros.py` (what TeX would leave of the text), `test_wordnumbers.py` (the numbers of labels, as pdflatex prints them), `test_wordtex.py` (rewrites and line map),
 `test_wordunits.py` (units), `test_word_random.py` (random papers with known words, numbers and cells), `test_worddoc.py` (synthetic DOCX styles,
 package checks and coverage), `test_word.py` (fake programs, options, logs, figures and process
 failures), `test_word_service.py` (gates, event, idempotency, links and ignore rules),
+`test_wordlook.py` (lengths, widths, rows of parts, sizes of files), `test_wordfinish.py` (`needs_pandoc`: the look of the finished file, also with templates),
 `test_word_pandoc.py` (`needs_pandoc`: real unpacked DOCX content, styles, links, media, both GB/T
 styles and reproducibility; an optional LibreOffice-to-PDF step). `orange_core.testing_pandoc`
 skips `needs_pandoc` when no usable pandoc exists; `ORANGE_REQUIRE_PANDOC=1` makes that absence a

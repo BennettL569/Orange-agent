@@ -135,9 +135,11 @@ function RateCard({ ws, next, focus, loading, onNext, onOutdated }: { ws: Worksp
   const rate = useRatePoint(ws);
   const skip = useSkipRating(ws);
   const [draft, setDraft] = useState<RatingDraft>({ answer: null, reason: '', known_work: '' });
-  const seenOn = useScoreSeen(ws, next.pid);
+  const seenHere = useScoreSeen(ws, next.pid);
+  const seenOn = next.seen_on ?? seenHere;
   const [said, setSaid] = useState<boolean | null>(null); // the user's own word about it
-  const seen = said ?? seenOn !== null;
+  const unknown = seenOn === null && next.score_seen === 'unknown'; // then the user has to say it
+  const seen = said ?? (unknown ? null : seenOn !== null);
   const heading = useRef<HTMLHeadingElement>(null);
   const id = useId();
   useEffect(() => {
@@ -147,7 +149,7 @@ function RateCard({ ws, next, focus, loading, onNext, onOutdated }: { ws: Worksp
   const result = rate.data;
   const busy = rate.isPending || skip.isPending || loading;
   const save = () => {
-    if (!draft.answer || busy || readOnly) return;
+    if (!draft.answer || seen === null || busy || readOnly) return;
     rate.mutate(
       { pid: next.pid, answer: draft.answer, ...ratingWords(draft), digest: next.digest, ticket: next.ticket, seen_before: seen },
       {
@@ -190,23 +192,40 @@ function RateCard({ ws, next, focus, loading, onNext, onOutdated }: { ws: Worksp
             }}
           >
             <RatingFields ws={ws} value={draft} onChange={setDraft} />
-            <div className="mb-4">
-              <label className="flex items-start gap-2">
-                <input type="checkbox" className="mt-0.5" checked={seen} onChange={(e) => setSaid(e.target.checked)} aria-describedby={`${id}-seen`} />
-                {t('web.rate.seen')}
-              </label>
-              <p id={`${id}-seen`} className="muted mt-1 ml-5 text-xs">
-                {seenOn && <span className="block">{t('web.rate.seen_on', { date: formatDate(seenOn, { year: 'numeric', month: 'short', day: 'numeric' }) })}</span>}
-                <span className="block">{t('web.rate.seen_hint')}</span>
-              </p>
-            </div>
+            {unknown ? (
+              <fieldset className="mb-4" aria-describedby={`${id}-seen`}>
+                <legend className="mb-1 font-medium">{t('web.rate.seen_question')}</legend>
+                <div className="flex flex-wrap gap-x-5 gap-y-1">
+                  {([true, false] as const).map((value) => (
+                    <label key={String(value)} className="flex items-center gap-2">
+                      <input type="radio" name={`${id}-seen`} checked={said === value} onChange={() => setSaid(value)} />
+                      {t(value ? 'web.rate.seen_yes' : 'web.rate.seen_no')}
+                    </label>
+                  ))}
+                </div>
+                <p id={`${id}-seen`} className="muted mt-1 text-xs">
+                  {t('web.rate.seen_unknown')}
+                </p>
+              </fieldset>
+            ) : (
+              <div className="mb-4">
+                <label className="flex items-start gap-2">
+                  <input type="checkbox" className="mt-0.5" checked={seen ?? false} onChange={(e) => setSaid(e.target.checked)} aria-describedby={`${id}-seen`} />
+                  {t('web.rate.seen')}
+                </label>
+                <p id={`${id}-seen`} className="muted mt-1 ml-5 text-xs">
+                  {seenOn && <span className="block">{t('web.rate.seen_on', { date: formatDate(seenOn, { year: 'numeric', month: 'short', day: 'numeric' }) })}</span>}
+                  <span className="block">{t('web.rate.seen_hint')}</span>
+                </p>
+              </div>
+            )}
             {failure && (
               <p role="alert" className={`mb-3 rounded-md border px-3 py-2 ${TONE_CLASSES.danger}`}>
                 {errorText(failure)}
               </p>
             )}
             <div className="flex flex-wrap gap-2">
-              <button {...button} type="submit" className="btn btn-primary" disabled={!draft.answer || busy || readOnly}>
+              <button {...button} type="submit" className="btn btn-primary" disabled={!draft.answer || seen === null || busy || readOnly}>
                 {t('web.rate.save')}
               </button>
               <button {...button} aria-describedby={`${id}-skip`} onClick={() => pass({ pid: next.pid })}>

@@ -24,7 +24,8 @@ Layers (highest first): ``extra_roots`` passed to the constructor (e.g. the work
 a higher layer replaces the lower one entirely — but only if it keeps the same ``role`` and exactly
 the same ``variables`` (code always renders an id with the variables of the built-in prompt, so an
 override that adds or drops one would make every render fail). Broken built-in prompts raise; broken
-or incompatible overrides are logged and skipped (recorded in :attr:`PromptRegistry.problems`).
+or incompatible overrides are logged and skipped (recorded in :attr:`PromptRegistry.refused`; ``orange doctor``
+names them).
 """
 
 from __future__ import annotations
@@ -231,7 +232,9 @@ class PromptRegistry:
         self._user_root = user_root
         self._builtin_root = builtin_root
         self._templates: dict[str, PromptTemplate] | None = None
-        self.problems: list[str] = []
+        self.refused: list[PromptInvalid] = []
+        """The overrides the last load skipped; ``details``: ``path`` and, when only the variables differ,
+        ``variables`` and ``expected_variables``."""
 
     @classmethod
     def for_workspace(cls, workspace_prompts_dir: Path, **kwargs: Any) -> PromptRegistry:
@@ -262,7 +265,7 @@ class PromptRegistry:
         if self._templates is not None:
             return self._templates
         templates: dict[str, PromptTemplate] = {}
-        self.problems = []
+        self.refused = []
         for layer, root in self._layers():
             if not root.is_dir():
                 continue
@@ -293,12 +296,16 @@ class PromptRegistry:
                     if layer == "builtin":
                         raise
                     log.warning("ignoring invalid prompt override: %s", exc.message)
-                    self.problems.append(exc.message)
+                    self.refused.append(exc)
                     continue
                 seen_here[tpl.id] = str(path)
                 templates[tpl.id] = tpl
         self._templates = templates
         return templates
+
+    @property
+    def problems(self) -> list[str]:
+        return [exc.message for exc in self.refused]
 
     def reload(self) -> None:
         self._templates = None

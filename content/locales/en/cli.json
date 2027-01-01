@@ -1261,6 +1261,7 @@
   "cli.opt.component.status.check": "Run the installed component’s self-test.",
   "cli.doctor.check.components": "Optional components",
   "cli.doctor.check.skill_overrides": "Copied built-in skills",
+  "cli.doctor.check.own_prompts": "Your own prompts",
   "cli.model.local_installed": "Installed locally",
   "cli.model.local_missing": "Install {component}",
   "cli.model.local_hint": "Use “orange component list” for local model downloads and licences.",

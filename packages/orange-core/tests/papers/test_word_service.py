@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 from pathlib import Path
 
 import pytest
+from orange_core.papers import service as service_mod
 from orange_core.papers.errors import PaperNotFound, WordRunning
 from orange_core.papers.service import PaperService
+from orange_core.papers.templates import get_template
 from orange_core.papers.word import PandocInfo, WordResult
 from orange_core.papers.worddoc import docx_text
+from orange_core.papers.wordtex import flatten
 from orange_core.workspace import PAPER_EXPORT_GITIGNORE_LINE, Workspace
 
 
@@ -78,6 +82,30 @@ def test_word_export_uses_the_build_gates(workspace: Workspace, paper_ws: dict, 
     assert built.ok is False
     assert built.stage == result.stage
     assert [issue.code for issue in built.errors] == [issue.code for issue in result.errors]
+
+
+@pytest.mark.parametrize(("config", "shown"), [("\\anontrue % \\anonfalse\n", ["Ada", "Anonymous"]), ("\\newcommand{\\x}{} % \\anontrue\n", ["Ada"])])
+def test_word_export_reads_the_files_of_the_template(workspace: Workspace, monkeypatch: pytest.MonkeyPatch, config: str, shown: list[str]) -> None:
+    """What they may set is not taken for what the main file alone says: LaTeX prints ``Anonymous`` here."""
+    fake_pandoc(monkeypatch)
+    fake_export(monkeypatch)
+    seen = []
+    run = service_mod.run_word_export
+    monkeypatch.setattr(service_mod, "run_word_export", lambda prepared, **kwargs: seen.append(flatten(prepared)) or run(prepared, **kwargs))
+    standard = get_template(None, "article-en")
+    folder = workspace.root / ".orange" / "templates" / "own"
+    shutil.copytree(standard.root, folder)
+    text = (folder / "template.toml").read_text(encoding="utf-8").replace('id = "article-en"', 'id = "own"')
+    (folder / "template.toml").write_text(text.replace("files = []", 'files = ["config.tex"]'), encoding="utf-8")
+    (folder / "config.tex").write_text(config, encoding="utf-8")
+    main = (folder / "main.tex").read_text(encoding="utf-8").replace("\\begin{document}", "\\newif\\ifanon\\input{config}\\begin{document}")
+    (folder / "main.tex").write_text(main, encoding="utf-8")
+    svc = PaperService(workspace)
+    paper = make_paper(svc, template="own")
+    write_section(workspace, svc, paper.id, "By \\ifanon Anonymous\\else Ada\\fi.\n")
+    svc.export_word(paper.id)
+    assert [name for name in ("Ada", "Anonymous") if name in seen[0].tex.partition("By ")[2]] == shown
+    assert [issue.token for issue in seen[0].issues if issue.code == "condition_undecided"] == ["\\ifanon"] * (len(shown) - 1)
 
 
 def test_word_export_figure_gate_and_build_warnings(workspace: Workspace, paper_ws: dict, monkeypatch: pytest.MonkeyPatch) -> None:

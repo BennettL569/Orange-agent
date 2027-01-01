@@ -151,7 +151,8 @@ routing, locale), `durable.sqlite` (DBOS), `server.json` (0600: pid, port, token
 `server.sock`, `server.lock` (held by the running server), `server.port` (the port of the last start, taken again when
 it is free, so that an open page finds the server after a restart), `workspaces.json` (registry id → path: the folder
 an id belongs to; another folder with the id is a copy and refused, `docs/dev/WORKSPACE.md` §6),
-`jobs_orphaned.json` (jobs whose workspace was unreachable at recovery), `skills/`, `knowledge/`,
+`jobs_orphaned.json` (jobs whose workspace was unreachable at recovery), `scores-seen/` (per project, the research
+points the web page has shown with their score: `docs/dev/EXPLORE-PIPELINE.md`), `skills/`, `knowledge/`,
 `memory/`, `venues/imports/`, `cache/` (incl. `server-start.log` of a CLI-spawned server and
 `update-check.json`, the last update check and the reminder bookkeeping), `backups/` (one folder per
 `orange self backup` / pre-update backup: `orange-home.tar.gz` + `manifest.json`), `runtime/` (written by
@@ -457,7 +458,7 @@ inside `data` survive (the payload schemas accept both).
 
 | Method & path | Purpose |
 |---|---|
-| GET `/version` | `{name, version, api_version: 1, min_client_version}` (no auth) |
+| GET `/version` | `{name, version, api_version: 2, min_client_version}` (no auth). `api_version` is the same number in `orange_server`, `orange_cli.sdk` and `web/sdk/src/client.ts`; raise it when a release's commands need something the server of the release before does not have, since the program is replaced while that server may still run (the CLI then says how to stop it) |
 | POST `/auth/code` | bearer only: mint a one-time code (120 s, single use) for `orange web` |
 | POST / DELETE `/auth/session` | exchange one-time code for cookie / sign out |
 | GET/PATCH `/config` | app settings (`~/.orange/config.toml`, `AppConfig`) as JSON, never secrets; PATCH is a deep merge (`null` resets), saved with `save_app_config`, then the server refreshes its state and provider resolver. Refuses `key_ref`, secret-looking keys and keys that are not `AppConfig` settings (`config.unknown_key`). Includes `[notifications] os` (desktop notifications when a question is waiting; off by default). Used by `orange config set --app` and web Settings |
@@ -477,7 +478,7 @@ inside `data` survive (the payload schemas accept both).
 | POST `/workspaces/{ws}/points/{pid}/scores/{dimension}/review` | `{revision?, value?, note}`: settle a score flagged `needs_human_review` (keep the mean or set 0–5); `point.score_reviewed`; refusals 409 `point.score_review_refused` (`not_scored`, `not_flagged`, `legacy_scores`) |
 | POST `/workspaces/{ws}/points/{pid}/sync` | import edits of the generated `point.md` |
 | GET `/workspaces/{ws}/judgement`, POST `…/judgement:withhold`, POST `…/judgement:claim` | what the explorers of an exploration started now are told about the user's opinions, word for word, and what is held back / hold back or pass on again `{ids, withheld}` / whose the opinions in an imported project are `{mine}`. All three answer `{enabled, passed_on: {lines: [{text, ids, source}], count, left_out}, withheld, imported, ratings, table}` (`routes/judgement.py`) |
-| GET `/workspaces/{ws}/ratings/next`, POST `…/ratings:skip` | the blind card to rate next `{job_id, done, size, pid, digest, ticket, card}` (nothing of Orange's judgement) / do not offer `{pid}` again, or `{rest: true, job_id?}` the rest of the set |
+| GET `/workspaces/{ws}/ratings/next`, POST `…/ratings:seen`, POST `…/ratings:skip` | the blind card to rate next `{job_id, done, size, pid, digest, ticket, card, score_seen, seen_on}` (nothing of Orange's judgement; `score_seen`: `yes`, `no` or `unknown`, whether the web page has shown its score on this computer) / `{ids}` are on the screen with their score (204; kept in the Orange home, also for a read-only project) / do not offer `{pid}` again, or `{rest: true, job_id?}` the rest of the set |
 | POST `/workspaces/{ws}/points/{pid}/rating` | `{answer, reason?, known_work?, digest, ticket?, seen_before}` → `{rating, orange, point: {id, title, revision, status, note_withheld}}`; `point.rated`. Registered before `…/{action}`. 409 `point.rating_changed` (another text by now), `point.rating_refused` (a draft); the same answer again writes nothing |
 | POST `/workspaces/{ws}/points:verify` | batch verify `{ids, depth?}` → `verify` job (route lives with the job routes) |
 | POST `/workspaces/{ws}/points:import` | `{name?, content_base64? \| path? \| text?, venue?, max_points? (1–30, default 10), models?}`: notes (`.md`, `.markdown`, `.txt`, ≤ 2 MiB) or a PDF (≤ 10 MiB uploaded, 50 MiB by path) stored in the workspace cache (`imports/`) → 202 `draft` job; refusals 422 `points.import_rejected` (`details.reason`: `no_source`, `two_sources`, `unsupported_type`, `too_large`, `empty`, `not_utf8`, `not_pdf`, …); the job fails with `points.import_source_missing` (409) when the stored file is gone and `points.import_failed` (502) when the extraction call fails (route lives with the job routes) |

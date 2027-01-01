@@ -30,6 +30,7 @@ import logging
 import os
 import shutil
 import time
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query
@@ -39,6 +40,7 @@ from orange_core.config import SUPPORTED_SCHEMA_VERSION
 from orange_core.events.envelope import ENVELOPE_VERSION
 from orange_core.i18n import t
 from orange_core.kb import KbLayer, KnowledgeBase
+from orange_core.paths import home_paths
 from orange_core.secrets import UnavailableBackend
 
 from orange_server import API_VERSION, __version__
@@ -371,6 +373,7 @@ def machine_checks(
     if reserved is not None:
         out.append(reserved)
     out.append(_skill_overrides_check(None, locale))
+    out.extend(_own_prompts_check(home_paths(create=False).prompts, locale))
     return out
 
 
@@ -556,6 +559,33 @@ def _skill_overrides_check(
     return _check("skill_overrides", "ok", locale, key="skill_overrides_ok", **base)
 
 
+def _own_prompts_check(folder: Path, locale: str, *, project: bool = False, **base: Any) -> list[dict[str, Any]]:
+    """Own prompts in ``folder`` that Orange does not use, mostly because its own text has got another variable since
+    (the built-in one is used then); nothing when there are none."""
+    from orange_core.prompts import PromptRegistry
+
+    registry = PromptRegistry.for_workspace(folder) if project else PromptRegistry(user_root=folder)
+    registry.ids()
+    lines = []
+    for problem in registry.refused:
+        path = Path(str(problem.details.get("path") or folder))
+        if not path.is_relative_to(folder):
+            continue  # the same prompt for every project: the check of this computer names it
+        keys = ("variables", "expected_variables", "declared", "used")
+        given, wanted, declared, used = (set(problem.details.get(k) or ()) for k in keys)
+        why = [
+            t(f"server.doctor.prompt.{key}", locale, names=", ".join(sorted(names)))
+            for key, names in (("missing", wanted - given), ("unknown", given - wanted), ("half", declared ^ used))
+            if names
+        ]
+        name = path.relative_to(folder).as_posix()
+        lines.append(f"{name}: {'; '.join(why) or t('server.doctor.prompt.unreadable', locale)}")
+    if not lines:
+        return []
+    return [_check("own_prompts", "warn", locale, code="doctor.own_prompts_ignored", count=len(lines),
+                   folder=str(folder), files="; ".join(lines), problems=lines, **base)]
+
+
 # --- workspaces -------------------------------------------------------------------------------
 def _state_mirror_check(ow: OpenWorkspace, locale: str, base: dict[str, Any]) -> dict[str, Any]:
     ws = ow.workspace
@@ -673,6 +703,7 @@ def workspace_checks(
     out.append(_state_mirror_check(ow, locale, base))
     out.append(_index_check(_workspace_kb(ow), [KbLayer.PROJECT], locale, **base))
     out.append(_skill_overrides_check(ow.workspace, locale, project_only=True, **base))
+    out.extend(_own_prompts_check(ws.paths.prompts_dir, locale, project=True, **base))
     out.append(_orphaned_jobs_check(ow, locale, base, orphans))
     warnings = list(ws.storage_warnings)
     if warnings:

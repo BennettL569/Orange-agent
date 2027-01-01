@@ -966,7 +966,7 @@ export interface BlindCard {
 
 /**
  * `GET …/ratings/next`: the next research point to rate blind. `done` of `size` are rated or skipped; `pid` …
- * `card` are null when nothing waits, `job_id` when no exploration has created research points yet.
+ * `seen_on` are null when nothing waits, `job_id` when no exploration has created research points yet.
  */
 export interface NextToRate {
   job_id: string | null;
@@ -976,6 +976,10 @@ export interface NextToRate {
   digest: string | null;
   ticket: string | null;
   card: BlindCard | null;
+  /** Whether a browser on this computer has shown the point with Orange's view; `unknown`: it is older than the record. */
+  score_seen: 'yes' | 'no' | 'unknown' | null;
+  /** With `yes`: when first. */
+  seen_on: string | null;
 }
 
 /** Skip one research point for good, or the rest of the set the user was shown. */

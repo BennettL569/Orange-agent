@@ -57,6 +57,7 @@ The step-by-step tutorial is the [user guide](docs/user-guide/en.md).
 **Direction and exploration**
 - Direction clarification (a 6-item checklist), a domain scan to pick sub-directions; autonomous exploration in rounds: idea cards are deduplicated, screened for novelty against the literature, scored by a judge panel, and a UCB rule picks the top k for verification. Time, budget and round limits stop it, and it ends with an exploration report.
 - Each exploration first re-checks selected points against newly published work (a collision marks the point stale); jobs record acceptance criteria and a receipt, and a machine-wide limit caps concurrent jobs.
+- It learns what you think: archive with a reason and "never suggest again"; rate new points blind before you see Orange's view. Your reasons go to the next exploration as a hint (the exact text is shown before it starts, and can be held back or switched off) and change no score.
 
 **Research points and verification**
 - Adding a point drafts a card first (with papers, PDFs, or ideas imported from notes). Verification starts after you confirm it. Quick, standard and deep all support reasoning checks. Standard and deep can automatically revise an eligible agent point once if a fatal flaw is confirmed or remains unsettled.
@@ -114,7 +115,7 @@ The step-by-step tutorial is the [user guide](docs/user-guide/en.md).
 - The fields of the 3 venue profiles have not been checked by a person yet; the evidence bars of the tier profiles are Orange's estimates.
 - The OpenAlex source ids of NeurIPS and ICLR await confirmation.
 
-Quality gates: about 10,300 automated Python tests plus the web tests; CI on ubuntu and macOS; offline eval gates on every PR that touches prompts or scoring; hard-coded UI string checks and pseudo-locale layout screenshots; real-model evals are run by hand on the maintainer's computer, not in CI.
+Quality gates: about 11,600 automated Python tests plus the web tests; CI on ubuntu and macOS; offline eval gates on every PR that touches prompts or scoring; hard-coded UI string checks and pseudo-locale layout screenshots; real-model evals are run by hand on the maintainer's computer, not in CI.
 
 ## Install
 
@@ -263,6 +264,7 @@ Global options: `-w/--workspace PATH|ID`, `--json` (machine-readable output), `-
 | `orange point list [--status] [--origin agent\|user] [--all] [--sort]` / `show P0007` | list and show points |
 | `orange point verify P0007 …` / `select P0007 --venue …` / `archive` / `restore` / `pin` / `unpin` | verify, select, archive, restore, pin |
 | `orange point fix P0007 D3 [--undo]` | tick off a defect listed by the reasoning check (changes only the count, never the verdict) |
+| `orange point rate [P0007]` / `orange point archive P0007 --reason "…" [--never-again]` / `orange point judgement` | rate points (blind without an ID), archive with a reason, see what the explorers are told |
 | `orange point start P0007` / `stage` / `complete` / `pause` / `resume` / `purge` | work stages after selection, completion, pause, permanently delete an archived point |
 | `orange point rescore [P0007 …] [--budget] [--yes]` / `review-score P0007 C --note …` / `assess P0007 --venue …` | re-score under the current rubric, settle a disputed score, fine venue assessment |
 | `orange point sync P0007` | import your edits of `points/P0007-*/point.md` |

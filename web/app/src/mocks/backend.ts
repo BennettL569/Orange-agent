@@ -7,6 +7,7 @@
 import {
   ACTIVE_JOB_STATES,
   RESUMABLE_JOB_STATES,
+  SUPPORTED_API_VERSION,
   type AnswerRequest,
   type CacheLocationKind,
   type ChecklistEntry,
@@ -1733,7 +1734,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     const ws = `/workspaces/${fx.WS_ID}`;
     let m: RegExpMatchArray | null;
 
-    if (path === '/version') return json({ name: 'orange', version: '0.1.0-mock', api_version: 1, min_client_version: '0.1.0' });
+    if (path === '/version') return json({ name: 'orange', version: '0.1.0-mock', api_version: SUPPORTED_API_VERSION, min_client_version: '0.1.0' });
     if (path === '/auth/session' && method === 'POST') {
       const code = (body as { code?: string })?.code;
       if (code === 'expired' || code === 'used') {
@@ -2652,6 +2653,10 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       return json(ratings.judgement());
     }
     if (sub === '/ratings/next' && method === 'GET') return json(ratings.next());
+    if (sub === '/ratings:seen' && method === 'POST') {
+      for (const id of (body as { ids: string[] }).ids) if (!state.ratings.seen.has(id)) state.ratings.seen.set(id, new Date().toISOString());
+      return new Response(null, { status: 204 });
+    }
     if (sub === '/ratings:skip' && method === 'POST') return json(ratings.skip(body as SkipRatingRequest));
     if ((m = sub.match(/^\/points\/([^/]+)\/rating$/)) && method === 'POST') {
       const p = state.points.find((x) => x.id === decodeURIComponent(m![1]!));

@@ -223,8 +223,8 @@ type RawPointAction = JsonResponse<'/api/workspaces/{ws}/points/{pid}/{action}',
 export const CLIENT_HEADER = 'X-Orange-Client';
 export const CLIENT_ID = 'web';
 export const DEFAULT_BASE_URL = '/api';
-/** API major version this client was written for (`GET /version` → `api_version`). */
-export const SUPPORTED_API_VERSION = 1;
+/** API major version this client was written for (`GET /version` → `api_version`); raised together with the server's. */
+export const SUPPORTED_API_VERSION = 2;
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -523,6 +523,8 @@ export function createClient(options: ClientOptions = {}) {
       request<JudgementView>('POST', `${ws(id)}/judgement:claim`, { body: { mine } }),
     /** The next research point to rate blind: nothing in the answer tells Orange's view. */
     getNextRating: (id: WorkspaceId) => request<NextToRate>('GET', `${ws(id)}/ratings/next`),
+    /** These research points are on the screen with Orange's score or conclusion. */
+    markScoresSeen: (id: WorkspaceId, ids: string[]) => request<void>('POST', `${ws(id)}/ratings:seen`, { body: { ids } }),
     /** Skip one point for good, or the rest of the set; returns what is next. */
     skipRating: (id: WorkspaceId, body: SkipRatingRequest) => request<NextToRate>('POST', `${ws(id)}/ratings:skip`, { body }),
     /** Save the user's answer about a point; the response has Orange's view. */

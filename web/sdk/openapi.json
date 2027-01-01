@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Orange",
-    "summary": "Orange local server API (api_version 1)",
+    "summary": "Orange local server API (api_version 2)",
     "version": "0.1.0"
   },
   "paths": {
@@ -692,6 +692,53 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/ratings:seen": {
+      "post": {
+        "tags": [
+          "judgement"
+        ],
+        "summary": "Scores Seen",
+        "operationId": "scores_seen_api_workspaces__ws__ratings_seen_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScoresSeenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
           },
           "422": {
             "description": "Validation Error",
@@ -16190,11 +16237,39 @@
                 "type": "null"
               }
             ]
+          },
+          "score_seen": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "yes",
+                  "no",
+                  "unknown"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score Seen"
+          },
+          "seen_on": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seen On"
           }
         },
         "type": "object",
         "title": "NextToRate",
-        "description": "``GET …/ratings/next``. ``job_id``: the exploration the set belongs to (``None``: none that brought\nnew research points has finished yet); ``done`` of ``size`` research points are rated or skipped. ``pid`` … ``card``\nare ``None`` when nothing waits."
+        "description": "``GET …/ratings/next``. ``job_id``: the exploration the set belongs to (``None``: none that brought\nnew research points has finished yet); ``done`` of ``size`` research points are rated or skipped. ``pid`` … ``card``\nare ``None`` when nothing waits. ``score_seen``: whether the web interface on this computer has shown the point\nwith Orange's view (``seen_on``: when first); ``unknown``: the point is older than that record."
       },
       "NotCounted": {
         "properties": {
@@ -19234,6 +19309,25 @@
           "note"
         ],
         "title": "ScoreReviewRequest"
+      },
+      "ScoresSeenRequest": {
+        "properties": {
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 5000,
+            "minItems": 1,
+            "title": "Ids",
+            "description": "Research points shown with Orange's view"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ids"
+        ],
+        "title": "ScoresSeenRequest"
       },
       "SelectSubdirectionsRequest": {
         "properties": {

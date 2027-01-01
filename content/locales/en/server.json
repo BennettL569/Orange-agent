@@ -47,5 +47,10 @@
   "server.doctor.components": "Optional components",
   "server.doctor.msg.components_ok": "Local components in use or being installed: {names}.",
   "server.doctor.skill_overrides": "Copied built-in skills",
-  "server.doctor.msg.skill_overrides_ok": "The built-in skills you copied are up to date with this version of Orange."
+  "server.doctor.msg.skill_overrides_ok": "The built-in skills you copied are up to date with this version of Orange.",
+  "server.doctor.own_prompts": "Your own prompts",
+  "server.doctor.prompt.missing": "{names} is missing in its variables and its text",
+  "server.doctor.prompt.unknown": "Orange does not fill in {names}",
+  "server.doctor.prompt.half": "{names} must stand both in its variables and in its text",
+  "server.doctor.prompt.unreadable": "it cannot be read, or it is in the wrong folder"
 }

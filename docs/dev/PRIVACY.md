@@ -112,6 +112,11 @@ desktop notification when a question is created and at the 12-hour reminders
 the first line of the question, truncated — never answers, paths, prompts or other workspace content.
 The text is passed as `argv`, never interpolated into a script. Nothing is sent anywhere.
 
+**Scores already shown** (`~/.orange/scores-seen/<project id>.json`, `orange_core/explore/scores_seen.py`). For the
+blind rating Orange keeps which research points its web page has shown with their score on this computer: point ids and
+the date of the first time, nothing else. The file is not part of the project, its history or an `orange export`; an
+`orange self backup` holds it. Nothing sends it anywhere. Deleting it is safe: Orange then asks.
+
 ## 5. Permissions of the chat agent
 
 `[permissions]` (app config) and its project override (`orange_capabilities/permissions.py`, a

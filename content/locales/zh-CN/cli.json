@@ -1261,6 +1261,7 @@
   "cli.opt.component.status.check": "运行已安装组件的自检。",
   "cli.doctor.check.components": "可选组件",
   "cli.doctor.check.skill_overrides": "复制的内置 Skill",
+  "cli.doctor.check.own_prompts": "你自己的提示词",
   "cli.model.local_installed": "本机已安装",
   "cli.model.local_missing": "待安装：{component}",
   "cli.model.local_hint": "运行“orange component list”查看本地模型的下载大小和许可。",

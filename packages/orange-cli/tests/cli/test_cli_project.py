@@ -167,7 +167,7 @@ def test_server_status_incompatible(
     orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    with FakeServer(orange_home, version={"api_version": 2, "version": "2.0.0"}):
+    with FakeServer(orange_home, version={"api_version": sdk.API_VERSION + 1, "version": "2.0.0"}):
         result = run_cli(["--json", "server", "status"])
     assert result.exit_code == 3
     data = json.loads(result.stdout)
@@ -194,7 +194,7 @@ def test_server_start_existing_and_spawned(
     monkeypatch.setattr(sdk, "_sleep", lambda s: None)
     with respx.mock(base_url=BASE_URL + "/api") as router:
         router.get("/version").mock(
-            return_value=httpx.Response(200, json={"api_version": 1, "version": "0.1.0"})
+            return_value=httpx.Response(200, json={"api_version": sdk.API_VERSION, "version": "0.1.0"})
         )
         result = run_cli(["server", "start", "--lang", "zh-CN"])
     assert result.exit_code == 0, result.output

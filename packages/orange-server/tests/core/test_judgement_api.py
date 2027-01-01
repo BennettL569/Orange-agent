@@ -3,6 +3,8 @@ are."""
 
 from __future__ import annotations
 
+import json
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -112,7 +114,10 @@ def _explored(ow: Any, count: int) -> list[str]:
 
 def test_blind_rating(api: Any, ws_id: str, ow: Any, err: Any) -> None:
     url = f"/api/workspaces/{ws_id}"
-    nothing = {"job_id": None, "done": 0, "size": 0, "pid": None, "digest": None, "ticket": None, "card": None}
+    nothing = {
+        "job_id": None, "done": 0, "size": 0, "pid": None, "digest": None, "ticket": None, "card": None,
+        "score_seen": None, "seen_on": None,
+    }  # fmt: skip
     assert api.get(f"{url}/ratings/next").json() == nothing
     pids = _explored(ow, 3)
     todo = api.get(f"{url}/ratings/next").json()
@@ -167,6 +172,44 @@ def test_blind_rating(api: Any, ws_id: str, ow: Any, err: Any) -> None:
     for bad in ({}, {"rest": False}, {"pid": pids[0], "rest": True}):
         assert api.post(f"{url}/ratings:skip", bad).status_code == 422
     err(api.post(f"{url}/ratings:skip", {"pid": "P0099"}), 404, "point.not_found")
+
+
+def test_a_restart_does_not_forget_what_was_shown(
+    api: Any, ws_id: str, ow: Any, state: Any, tmp_path: Path, orange_home: Path, monkeypatch: Any
+) -> None:
+    """The browser cannot keep it: a restarted server has another port."""
+    url = f"/api/workspaces/{ws_id}"
+    first, second = _explored(ow, 2)
+    todo = api.get(f"{url}/ratings/next").json()
+    assert (todo["score_seen"], todo["seen_on"]) == ("no", None)
+    seq = ow.workspace.events.last_seq
+    for bad in ({}, {"ids": []}, {"ids": "P0001"}):
+        assert api.post(f"{url}/ratings:seen", bad).status_code == 422
+    with monkeypatch.context() as patch:
+        patch.setattr(ow.workspace, "read_only_reason", "events")  # looking at a score changes no project
+        assert api.post(f"{url}/ratings:seen", {"ids": [first, second, "P0099", "../x"]}).status_code == 204
+    assert ow.workspace.events.last_seq == seq and not list((tmp_path / "proj").rglob("scores-seen*"))
+    kept = json.loads((orange_home / "scores-seen" / f"{ws_id}.json").read_text())
+    assert set(kept["seen"]) == {first, second}
+
+    state.workspaces.close_all()
+    assert api.post("/api/workspaces", {"path": str(tmp_path / "proj")}).status_code in (200, 201)
+    again = api.get(f"{url}/ratings/next").json()
+    assert again["pid"] == todo["pid"] and again["score_seen"] == "yes"
+    assert datetime.fromisoformat(again["seen_on"]) == datetime.fromisoformat(kept["seen"][todo["pid"]])
+
+
+def test_what_was_shown_before_the_record_is_not_known(api: Any, tmp_path: Path) -> None:
+    """A project from before an upgrade, or from somebody else: Orange says so and the page asks."""
+    from types import SimpleNamespace
+
+    with init_workspace(tmp_path / "old", name="old", git=False, register=False) as ws:
+        _explored(SimpleNamespace(workspace=ws), 1)
+    opened = api.post("/api/workspaces", {"path": str(tmp_path / "old")}).json()
+    url = f"/api/workspaces/{opened['id']}"
+    assert api.get(f"{url}/ratings/next").json()["score_seen"] == "unknown"
+    api.post(f"{url}/ratings:seen", {"ids": ["P0001"]})
+    assert api.get(f"{url}/ratings/next").json()["score_seen"] == "yes"
 
 
 def test_a_new_target_leaves_the_set_open(api: Any, ws_id: str, ow: Any) -> None:

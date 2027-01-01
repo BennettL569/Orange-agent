@@ -211,9 +211,13 @@ nothing. Nothing about the set is stored; rated and skipped (`point.rating_skipp
 An answer (`point.rated`, with a snapshot of the rated text and of Orange's view) is blind only with the `ticket` of
 that card, `seen_before: false`, and no earlier action of the user on the point; whatever is missing makes it
 `picked` or `seen`. The web page (`RatePage.tsx`) asks for nothing under `/points` and does not show the id
-before the answer; its box for `seen_before` is ticked in advance from `lib/scoresSeen.ts`, which keeps in
-`localStorage`, per project, the points this browser has rendered with a score or a conclusion (board, list,
-point page, every id in an opened report, the answer next to Orange's view, the open list of ratings). `point.*` events do not refresh `ratings/next`. The ticket is no
+before the answer; its box for `seen_before` is ticked in advance from `score_seen` of `ratings/next`. The pages report
+the points they have rendered with a score or a conclusion (board, list, point page, every id in an opened report, the
+answer next to Orange's view, the open list of ratings) with `POST …/ratings:seen` (`lib/scoresSeen.ts`), and the server
+keeps them per project in `~/.orange/scores-seen/<id>.json` (`explore/scores_seen.py`): outside the project, so neither
+its history nor an export has them. A browser alone would forget them with every restart of the server, which takes a
+new port; its `localStorage` only tells another open tab at once. The record starts when a server first opens the
+project (`start_record`). A point created before is `unknown`, and the page asks instead of assuming. `point.*` events do not refresh `ratings/next`. The ticket is no
 secret: it guards against a client that forgets the rule, not against a user who wants to cheat. The open page still
 receives the event stream of the project, so when an exploration verifies the same point meanwhile, its verdict arrives
 there; the page shows nothing of it and the answer counts as blind (a verification the user starts is an action of

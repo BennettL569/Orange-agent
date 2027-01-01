@@ -304,7 +304,9 @@ def convert_citations(text: str, cite_command: str) -> str:
         if span.problem is not None or not span.keys:
             continue
         out.append(text[last : span.start])
-        opt = f"[{escape_latex(span.locator).replace(' ', '~', 1)}]" if span.locator else ""
+        # a ~ is the no-break space it is in LaTeX, not a character to print; without one the first blank becomes one
+        locator = escape_latex((span.locator or "").replace("~", "\u00a0"))
+        opt = f"[{locator if '~' in locator else locator.replace(' ', '~', 1)}]" if locator else ""
         out.append(f"{cite_command}{opt}{{{','.join(span.keys)}}}")
         last = span.end
     out.append(text[last:])
