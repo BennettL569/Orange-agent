@@ -435,7 +435,7 @@ def test_from_the_sheet_to_the_package(
     assert "Different from the plan" not in text and "needs your answer" not in text
     printed = next(line for line in text.splitlines() if "orange point evidence" in line)
     text = out(*shlex.split(printed)[1:], "--rigor", "all=yes", "--yes")
-    assert "Metric pre-registered: passed (from the experiment plan)" in text and "E 4/5" in text
+    assert "Metric pre-registered: passed (from the experiment plan)" in text and "Evidence strength 4/5" in text
 
     out("exp", "edit", "P1", "--file", write_plan(tmp_path, seeds=5, budget="PRIVATE BUDGET"))
     out("exp", "lock", "P1", "--reason", "more seeds", "--yes")
@@ -962,12 +962,100 @@ def test_a_value_of_a_run_on_two_datasets_gets_its_command(project: Path, tmp_pa
     labels = {"plan": "method", "dataset": "CIFAR-100; ImageNet"}
     out("run", "import", results(tmp_path, "a", None, 1, {"Accuracy": 0.9}, labels=labels), "--point", "P0001")
     text = out("exp", "check", "P1")
-    assert "accuracy (CIFAR-100): R0001 used several datasets, and it is not clear which one their value is from." in text
+    assert "accuracy (CIFAR-100): it is not clear which dataset the value of R0001 is from, so it is left out here." in text
     command = printed(text, "orange exp metric")
     assert command == ["exp", "metric", "P0001", "accuracy", "--is", "Accuracy", "--data", "CIFAR-100"]
     out(*command)
     text = out("exp", "check", "P1")
-    assert "several datasets" not in text and "0.9 (1)" in text
+    assert "it is not clear which dataset" not in text and "0.9 (1)" in text
+
+
+def test_later_runs_on_another_dataset_are_asked_about(project: Path, tmp_path: Path, clock: FrozenClock) -> None:
+    """The results name no dataset, and the metric is called alike in both batches. The commands are those printed."""
+    datasets = [{"name": "CIFAR-100"}, {"name": "SVHN"}]
+    locked(tmp_path, metrics=[{"name": "accuracy", "better": "higher"}], datasets=datasets, ablations=[])
+    sides = (("method", 0.93), ("dense transformer", 0.9))
+
+    def batch(name: str, minus: float) -> list[str]:
+        made = [(p, s, {"acc": v - minus + s / 1000}) for p, v in sides for s in (1, 2, 3)]
+        return [results(tmp_path, f"{name}-{p[0]}-{s}", p, s, v, labels={"plan": p}) for p, s, v in made]
+
+    clock.set(LOCK + 48 * HOUR)
+    out("run", "import", *batch("first", 0), "--point", "P0001")
+    first = [f"R000{n}" for n in range(1, 7)]
+    out("exp", "assign", *first, "--data", "CIFAR-100")
+    command = [part.replace("NAME", "acc") for part in printed(out("exp", "check", "P1"), "orange exp metric")]
+    assert command == ["exp", "metric", "P0001", "accuracy", "--is", "acc", "--data", "CIFAR-100"]
+    out(*command)
+    before = as_json("exp", "check", "P1")["comparison"]
+    assert before["got"] == 6 and before["questions"] == []
+    clock.set(LOCK + 168 * HOUR)
+    text = out("run", "import", *batch("later", 0.3), "--point", "P0001")
+    assert "Which dataset did these runs use: R0007" in text
+    after = as_json("exp", "check", "P1")["comparison"]
+    assert after["got"] == 6 and after["numbers"][0]["rows"] == before["numbers"][0]["rows"]
+    assert [q["runs"] for q in after["questions"] if q["kind"] == "dataset_not_said"] == [[f"R{n:04d}" for n in range(7, 13)]]
+
+
+def test_a_run_of_the_record_that_was_set_aside_later_is_named(
+    project: Path, tmp_path: Path, clock: FrozenClock
+) -> None:
+    locked(tmp_path, metrics=[{"name": "accuracy", "better": "higher"}], ablations=[])
+    clock.set(LOCK + 48 * HOUR)
+    sides = (("method", 0.93), ("dense transformer", 0.9))
+    folders = [results(tmp_path, f"{p[0]}-{s}", p, s, {"accuracy": v + s / 1000}) for p, v in sides for s in (1, 2, 3)]
+    out("run", "import", *folders, "--point", "P0001")
+    out(*printed(out("exp", "check", "P1"), "orange point evidence"), "--rigor", "all=yes", "--yes")
+    said, enough = "Since the recording you have said something else about runs that it uses: R0002", "This is enough for"
+    for command in (["exp", "check", "P1"], ["point", "show", "P1"], ["point", "evidence", "P1"]):
+        assert said not in out(*command)
+    assert enough in out("point", "show", "P1") and enough in out("point", "evidence", "P1")
+    clock.set(LOCK + 72 * HOUR)
+    text = " ".join(out("exp", "assign", "R0002", "--not-in-plan", "--why", "wrong learning rate").split())
+    assert said in text and "wrong learning rate). The record has not changed. Record the evidence again" in text
+    for command in (["exp", "check", "P1"], ["point", "show", "P1"], ["point", "evidence", "P1"]):
+        text = " ".join(out(*command).split())
+        assert said in text and enough not in text
+
+
+def test_the_answers_about_a_value_also_say_what_they_do_to_the_record(
+    project: Path, tmp_path: Path, clock: FrozenClock
+) -> None:
+    locked(tmp_path, metrics=[{"name": "accuracy", "better": "higher"}], ablations=[])
+    clock.set(LOCK + 48 * HOUR)
+    sides = (("method", 0.93), ("dense transformer", 0.9))
+    values = [(p, s, {"acc": v + s / 1000, "top1": 0.5}) for p, v in sides for s in (1, 2, 3)]
+    out("run", "import", *(results(tmp_path, f"{p[0]}-{s}", p, s, v) for p, s, v in values), "--point", "P0001")
+    out("exp", "metric", "P1", "accuracy", "--is", "acc")
+    out(*printed(out("exp", "check", "P1"), "orange point evidence"), "--yes")
+    clock.set(LOCK + 72 * HOUR)
+    text = " ".join(out("exp", "metric", "P1", "accuracy", "--is", "top1").split())
+    assert "R0001, R0002, R0003, R0004, R0005, R0006 (you have named another value as the planned metric)" in text
+
+
+@pytest.mark.parametrize(("other", "named"), [("val", "val"), (None, "no data split named")])
+def test_evidence_names_the_split_of_runs_that_have_another_one(
+    ow: Any, tmp_path: Path, clock: FrozenClock, other: str | None, named: str
+) -> None:
+    locked(tmp_path, metrics=[{"name": "accuracy", "better": "higher"}], ablations=[])
+    clock.set(LOCK + 48 * HOUR)
+    sides = (("method", 0.93, {"split": "test"}), ("dense transformer", 0.9, {"split": other} if other else {}))
+    values = [(p, s, {"accuracy": {"value": v + s / 1000, **split}}) for p, v, split in sides for s in (1, 2, 3)]
+    out("run", "import", *(results(tmp_path, f"{p[0]}-{s}", p, s, v) for p, s, v in values), "--point", "P0001")
+    said = [{"name": "accuracy", "split": split} for split in ("test", other or "")]
+    ow.plans.match("P0001", plan_seq=ow.plans.get("P0001").plan_seq, values={"accuracy": said})
+    text = " ".join(out(*printed(out("exp", "check", "P1"), "orange point evidence"), "--dry-run").split())
+    assert "accuracy · higher is better · test (not in every run)" in text and text.count(f"as accuracy ({named})") == 3
+    assert "Not all values are from the same data split" in text
+
+
+def test_void_runs_are_named_in_a_way_that_fits_several(project: Path, tmp_path: Path, clock: FrozenClock) -> None:
+    locked(tmp_path)
+    clock.set(LOCK + 48 * HOUR)
+    out("run", "import", *(results(tmp_path, f"{s}", "method", s, {"accuracy": 0.9}) for s in (1, 2)), "--point", "P1")
+    for run in ("R0001", "R0002"):
+        out("run", "mark", run, "void", "--reason", "x")
+    assert "Not counted: R0001, R0002 (void)." in out("exp", "check", "P1")
 
 
 def test_a_fraction_beside_a_percentage_is_named(project: Path, tmp_path: Path, clock: FrozenClock) -> None:

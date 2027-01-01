@@ -233,6 +233,12 @@ def web_cmd(ctx: typer.Context, no_open: Annotated[bool, typer.Option("--no-open
 # ============================================================================================
 
 
+def _incompatible(exc: ServerIncompatible) -> str:
+    """That the running server is from another version of Orange, and what to do about it."""
+    text, hint = localized_error(exc.code, exc.message, exc.details), label(f"cli.hint.{exc.code}", "")
+    return f"{text}\n{hint}" if hint else text
+
+
 def _status_payload(client: Any, info: Any) -> dict[str, Any]:
     version = getattr(client, "server_version", None) or {}
     return {
@@ -318,9 +324,7 @@ def server_status(ctx: typer.Context) -> None:
         client = probe_server(home)
     except ServerIncompatible as exc:
         client = None
-        payload.update(
-            running=True, compatible=False, error=localized_error(exc.code, exc.message, exc.details)
-        )
+        payload.update(running=True, compatible=False, error=_incompatible(exc))
     if client is not None:
         try:
             payload = {**_status_payload(client, info), "compatible": True}
@@ -877,7 +881,9 @@ def doctor_cmd(ctx: typer.Context, rebuild: Annotated[bool, typer.Option("--rebu
     workspace = None
     try:
         workspace = _server_checks(state, server)
-    except (ServerUnavailable, ServerIncompatible) as exc:
+    except ServerIncompatible as exc:
+        server.append(_check("connection", "fail", _incompatible(exc)))
+    except ServerUnavailable as exc:
         server.append(_check("connection", "fail", localized_error(exc.code, exc.message, exc.details)))
     checks = _local_checks(state)
     local_ok = {c["id"] for c in checks if c["status"] == "ok"}

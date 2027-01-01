@@ -5,11 +5,14 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from orange_core.i18n import t
 from orange_core.plans.model import mentions
 from orange_core.points.evidence import fraction_and_percent
 from orange_core.points.model import ExperimentEvidence
+from orange_core.points.plan_text import plan_lines, split_text, value_text
+from orange_core.points.views import render_views
 
-from .lab import HOUR, IMPORT, LOCK, START, Lab, acc, metric
+from .lab import HOUR, IMPORT, LOCK, PRE, START, Lab, acc, metric
 
 ACCURACY = {"metrics": [metric("accuracy")]}
 
@@ -353,6 +356,13 @@ def per_dataset(seed: int, ours: bool) -> Any:
         ("验证集acc", "acc", True),
         ("验证集准确率", "准确率", True),
         ("top1准确率", "准确率", True),
+        ("cifar100/acc", "CIFAR-100", True),
+        ("CIFAR_100_acc", "CIFAR-100", True),
+        ("acc_cifar 100", "cifar100", True),
+        ("数据集A准确率", "数据集 A", True),
+        ("cifar100/acc", "CIFAR-10", False),
+        ("cifar10/acc", "CIFAR-100", False),
+        ("v21", "v2 1", False),
         ("vaccine", "acc", False),
         ("f10", "f1", False),
         ("accuracy", "val accuracy", False),
@@ -532,6 +542,121 @@ def test_a_run_without_a_dataset_opens_no_question_that_other_runs_have_answered
     assert _asked(lab) == [("name_open", "accuracy", ["accuracy", "val_accuracy"], ["SVHN"])]
 
 
+def test_a_value_name_without_the_dataset_never_places_a_run(lab: Lab) -> None:
+    """``acc`` was explained for the runs on CIFAR-100. A week later runs on SVHN come in, and they hold ``acc`` too."""
+    lab.lock(datasets=TWO, ablations=[], **ACCURACY)
+    first = _six(lab, dataset=None)
+    lab.say(runs={r: {"kind": "method"} | {"datasets": ["CIFAR-100"]} for r in first[:3]})
+    lab.say(runs={r: {"kind": "baseline", "name": DENSE, "datasets": ["CIFAR-100"]} for r in first[3:]})
+    lab.say(values={"accuracy": [{"name": "acc", "dataset": "CIFAR-100"}]})
+    before = lab.page()
+    assert before.got == 6 and before.questions == []
+    later = _six(lab, lambda seed, ours: {"acc": acc(seed, ours)["acc"] - 0.3}, dataset=None, imported=IMPORT + 168 * HOUR)
+    page = lab.page()
+    assert page.got == 6 and [(q.kind, q.runs) for q in page.questions if not q.metric] == [("dataset_not_said", later)]
+    assert [row.mean for row in page.numbers[0].rows] == [row.mean for row in before.numbers[0].rows]
+    assert all(run not in later for pair in page.pairs for run in (*pair.method, *pair.baseline))
+    assert _reasons(lab.evidence()) == OPEN  # all twelve, chosen by hand
+
+
+def test_a_run_with_a_value_of_a_further_dataset_is_asked_about(lab: Lab) -> None:
+    """The name of one explained value carries its dataset, that of the other does not."""
+    lab.lock(datasets=TWO, ablations=[], **ACCURACY)
+    lab.run("method", 1, {"cifar100/acc": 0.9, "second": 0.8}, dataset=None)
+    words = [{"name": "cifar100/acc", "dataset": "CIFAR-100"}]
+    lab.say(values={"accuracy": words})
+    assert [q.kind for q in lab.page().questions if not q.metric] == []
+    lab.say(values={"accuracy": [*words, {"name": "second", "dataset": "SVHN"}]})
+    assert [q.kind for q in lab.page().questions if not q.metric] == ["dataset_not_said"]
+
+
+def test_the_name_of_one_value_says_nothing_about_the_others_of_its_run(lab: Lab) -> None:
+    """Both datasets in one run, and a joint ``memory``. Only the first value is explained so far."""
+    lab.lock(datasets=TWO, ablations=[], metrics=[metric("accuracy"), metric("memory", "lower")])
+
+    def values(seed: int, ours: bool) -> Any:
+        return {**per_dataset(seed, ours), "memory": (4 if ours else 8) + seed / 100}
+
+    runs = _six(lab, values, dataset=None)
+    cifar = {"name": "cifar100/acc", "dataset": "CIFAR-100"}
+    lab.say(values={"accuracy": [cifar]})
+    assert _asked(lab) == [("name_open", "accuracy", ["svhn/acc"], ["SVHN"])]
+    numbers = {(t.metric, t.dataset): (t.open, t.rows[0].n) for t in lab.page().numbers}
+    assert numbers["accuracy", "CIFAR-100"] == (None, 3)
+    assert numbers["memory", "CIFAR-100"] == ("dataset_open", 0)
+    assert [(p.planned_metric, p.dataset) for p in lab.page().pairs] == [("accuracy", "CIFAR-100")]
+    joint = lab.evidence("memory", "lower")
+    assert joint.plan is not None and {r.why for r in joint.plan.answers[PRE].runs} == {"dataset_open"}
+    assert (joint.plan.compared.datasets, joint.plan.compared.dataset_open) == ([], runs)
+    lab.say(values={"accuracy": [cifar, {"name": "svhn/acc", "dataset": "SVHN"}]})
+    assert _asked(lab) == [] and lab.page().got == 12
+
+
+@pytest.mark.parametrize("label", ["CIFAR-100; SVHN", None])
+def test_only_what_both_sides_have_is_compared(lab: Lab, label: str | None) -> None:
+    lab.lock(datasets=TWO, ablations=[])
+    if label is None:  # the method on one dataset, the baseline on the other
+        runs = [lab.run("method", s, acc(s, True), dataset="CIFAR-100") for s in (1, 2, 3)]
+        runs += [lab.run(DENSE, s, acc(s, False), dataset="SVHN") for s in (1, 2, 3)]
+    else:  # nobody has said which one the value is from
+        runs = _six(lab, lambda seed, ours: {"svhn/acc": acc(seed, ours)["acc"]}, dataset=label)
+    evidence = lab.evidence("acc" if label is None else "svhn/acc")
+    assert evidence.plan is not None
+    did = evidence.plan.compared
+    assert did.datasets == [] and did.datasets_planned == 2
+    assert (did.one_side, did.dataset_open) == ((["CIFAR-100", "SVHN"], []) if label is None else ([], runs))
+    text = " ".join(plan_lines(evidence.plan, "en"))
+    assert ("on 0 of 2 planned datasets" in text and "Nothing is compared on CIFAR-100, SVHN" in text) is (label is None)
+    assert ("Orange cannot tell on which datasets" in text) is (label is not None)
+
+
+def test_a_dataset_of_one_side_only_is_named_beside_what_was_compared(lab: Lab) -> None:
+    lab.lock(datasets=TWO, ablations=[])
+    _six(lab, dataset="CIFAR-100")
+    for seed in (4, 5, 6):
+        lab.run("method", seed, acc(seed, True), dataset="SVHN")
+    evidence = lab.evidence()
+    assert evidence.plan is not None
+    assert (evidence.plan.compared.datasets, evidence.plan.compared.one_side) == (["CIFAR-100"], ["SVHN"])
+
+
+def test_no_side_is_called_missing_while_the_data_of_a_run_are_open(lab: Lab) -> None:
+    lab.lock(datasets=TWO, ablations=[])
+    for seed in (1, 2, 3):
+        lab.run("method", seed, acc(seed, True), dataset="CIFAR-100")
+        lab.run(DENSE, seed, acc(seed, False), dataset="CIFAR-100; SVHN")  # the value may well be from CIFAR-100
+    evidence = lab.evidence()
+    assert evidence.plan is not None
+    did = evidence.plan.compared
+    assert (did.datasets, did.one_side, did.dataset_open) == ([], [], ["R0002", "R0004", "R0006"])
+
+
+@pytest.mark.parametrize("label", ["CIFAR-100", "CIFAR-100; SVHN"])
+def test_an_ablation_without_a_dataset_is_looked_at_where_the_evidence_is(lab: Lab, label: str) -> None:
+    """Nobody has to name the dataset of an ablation. What its value is on a dataset that the evidence says nothing
+    about is no open question of this evidence."""
+    lab.lock(datasets=TWO, **ACCURACY)
+    _six(lab, dataset=label)
+    ablation = lab.run("without the gate", 1, acc(0, True), dataset=None)
+    lab.say(values={"accuracy": [{"name": "acc", "dataset": "CIFAR-100"}]})
+    (pair,) = lab.page().pairs
+    assert pair.ablation == [ablation]
+    evidence = lab.evidence()
+    assert evidence.plan is not None and ablation in [run.run_id for run in evidence.runs if run.used]
+    assert (evidence.plan.answers[PRE].answer, evidence.plan.answers[PRE].reason) == ("yes", "planned_before_runs")
+
+
+def test_one_value_is_not_two_planned_metrics_without_a_word(lab: Lab) -> None:
+    """``loss`` is planned, and the user said that ``loss`` is the planned ``error``."""
+    lab.lock(ablations=[], metrics=[metric("error", "lower"), metric("loss", "lower")])
+    _six(lab, lambda seed, ours: {"loss": 0.4 if ours else 0.5})
+    lab.say(values={"error": [{"name": "loss"}]})
+    assert _asked(lab) == [("name_open", "loss", ["loss"], ["CIFAR-100"])]
+    assert [(t.metric, t.open) for t in lab.page().numbers] == [("error", None), ("loss", "name_open")]
+    lab.say(values={"loss": [{"name": "loss"}]})
+    assert _asked(lab) == [] and [t.open for t in lab.page().numbers] == [None, None]
+
+
 ONE = [{"name": "CIFAR-100"}]
 OPEN = {("cannot_tell", "runs_not_in_plan")}
 
@@ -666,6 +791,44 @@ def test_two_splits_that_the_user_named_one_by_one_are_one_value(lab: Lab) -> No
     assert page.questions == [] and [row.n for row in page.numbers[0].rows] == [1, 1]
     lab.run("method", 2, [{"name": "acc", "value": 0.9, "split": split} for split in ("val", "validation")])
     assert [q.kind for q in lab.page().questions] == ["split_open"]
+
+
+@pytest.mark.parametrize("split", ["val", None])
+def test_evidence_names_the_split_of_each_run_that_has_another_one(lab: Lab, split: str | None) -> None:
+    lab.lock(ablations=[], **ACCURACY)
+
+    def values(seed: int, ours: bool) -> Any:
+        return [{"name": "accuracy", "value": acc(seed, ours)["acc"], "split": "test" if ours else split}]
+
+    runs = _six(lab, values)
+    lab.say(values={"accuracy": [{"name": "accuracy", "split": "test"}, {"name": "accuracy", "split": split}]})
+    (pair,) = lab.page().pairs
+    evidence = lab.evidence(pair.metric, split=pair.split)
+    assert (pair.split, evidence.split, evidence.e_score) == ("test", "test", 3)
+    assert _reasons(evidence) == {("yes", "planned_before_runs")}
+    assert {r.run_id: (r.metric, r.split) for r in evidence.runs if r.metric} == dict.fromkeys(runs[3:], ("accuracy", split))
+    assert "other_split" in evidence.notes
+    named = {value_text(evidence, run, "en") for run in evidence.runs}
+    assert named == {"", f"accuracy ({split or 'no data split named'})"}
+    assert split_text(evidence, "en") == "test (not in every run)"
+    lab.points.record_evidence(lab.pid, lab.request(pair.metric, split=pair.split))
+    for locale in ("en", "zh-CN"):
+        text = render_views(lab.points.get(lab.pid), locale)["evidence.md"]
+        assert t("points.evidence.note.other_split", locale) in text and split_text(evidence, locale) in text
+        assert text.count(t("points.evidence.other_name", locale, value=value_text(evidence, evidence.runs[-1], locale))) == 3
+
+
+def test_ready_evidence_says_that_it_means_the_value_without_a_split(lab: Lab) -> None:
+    """The method names no split, the baseline has two. Without a word about it, recording would ask which one."""
+    lab.lock(ablations=[], **ACCURACY)
+
+    def values(seed: int, ours: bool) -> Any:
+        return [{"name": "accuracy", "value": acc(seed, ours)["acc"], "split": None if ours else "val"}]
+
+    _six(lab, values)
+    lab.say(values={"accuracy": [{"name": "accuracy"}, {"name": "accuracy", "split": "val"}]})
+    (pair,) = lab.page().pairs
+    assert pair.split == "" and lab.evidence(pair.metric, split=pair.split).e_score == 3
 
 
 def test_an_ablation_on_another_split_does_not_lift_the_evidence(lab: Lab) -> None:

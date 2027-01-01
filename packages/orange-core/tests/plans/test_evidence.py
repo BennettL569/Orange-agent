@@ -10,6 +10,7 @@ import pytest
 from orange_core.errors import ConflictError
 from orange_core.experiments import LedgerUnreadable
 from orange_core.i18n import t
+from orange_core.points.experiment_evidence import EvidenceRequest
 from orange_core.points.model import ExperimentEvidence
 from orange_core.points.plan_text import answer_text, plan_lines
 from orange_core.points.views import render_views
@@ -366,6 +367,119 @@ def test_what_else_was_planned_is_shown_whatever_came_of_it(lab: Lab) -> None:
     assert [(said.metric, said.name) for said in lab.evidence("acc").plan.said] == [("accuracy", "acc"), ("speed", None)]
 
 
+def test_a_fraction_beside_a_percentage_is_named_for_the_other_planned_metrics_too(lab: Lab) -> None:
+    lab.lock(metrics=[metric("accuracy"), metric("memory", "lower")])
+
+    def values(unit: str | None) -> Any:
+        return lambda seed, ours: [
+            {"name": "accuracy", "value": 92.2 if ours else 0.902, "unit": unit if ours else unit and "1"},
+            {"name": "memory", "value": 4 if ours else 8},
+        ]
+
+    lab.all(values(None))
+    evidence = lab.evidence("memory", "lower")
+    assert evidence.plan is not None
+    (other,) = evidence.plan.other_metrics
+    assert other.looks_percent and other.difference == pytest.approx(91.298)
+    hint = t("plans.numbers.looks_percent", "en", metric="accuracy", dataset="CIFAR-100", names="Dense transformer")
+    assert hint in plan_lines(evidence.plan, "en")
+
+
+def test_values_of_another_planned_metric_with_two_units_are_not_compared(lab: Lab) -> None:
+    """As on the plan page, and as evidence on this metric, which is refused."""
+    lab.lock(metrics=[metric("accuracy"), metric("memory", "lower")])
+    lab.all(
+        lambda seed, ours: [
+            {"name": "accuracy", "value": 92.2 if ours else 0.902, "unit": "%" if ours else "1"},
+            {"name": "memory", "value": 4 if ours else 8},
+        ]
+    )
+    evidence = lab.evidence("memory", "lower")
+    assert evidence.plan is not None
+    assert [(o.difference, o.looks_percent) for o in evidence.plan.other_metrics] == [(None, False)]
+
+
+def _since(lab: Lab) -> list[tuple[str, str, str]]:
+    return [(run.run, run.why, run.said) for run in lab.plans.view(lab.pid).evidence_since]
+
+
+def _recorded(lab: Lab, **changes: Any) -> list[str]:
+    lab.lock(**changes)
+    runs = lab.all()
+    lab.points.record_evidence(lab.pid, lab.request())
+    assert _since(lab) == []
+    lab.clock.set(IMPORT + HOUR)
+    return runs
+
+
+def test_what_the_user_says_about_runs_after_the_recording_is_named(lab: Lab) -> None:
+    runs = _recorded(lab)
+    ours, theirs = runs[:3], runs[3:6]
+    dense = {"kind": "baseline", "name": "Dense transformer"}
+    lab.say(runs={theirs[0]: dense})  # what it was already
+    spare = lab.run("method", 4, {"acc": 0.1})
+    lab.say(runs={spare: {"kind": "none"}})  # not used
+    assert _since(lab) == []
+    lab.say(runs={ours[1]: {"kind": "none", "why": "wrong learning rate"}, theirs[2]: {"kind": "none"}})
+    assert _since(lab) == [(ours[1], "set_aside", "wrong learning rate"), (theirs[2], "set_aside", "")]
+    lab.say(runs={ours[1]: {"kind": "method"}, theirs[2]: {"kind": "method"}})
+    assert _since(lab) == [(theirs[2], "other_item", "")]
+    lab.say(runs={theirs[2]: dense})
+    assert _since(lab) == []
+    evidence = lab.points.get(lab.pid).experiment_evidence
+    assert evidence is not None and evidence.valid and evidence.passes  # the record itself stays as it was
+
+
+def test_another_dataset_or_baseline_after_the_recording_is_named_too(lab: Lab) -> None:
+    two, both = [{"name": "CIFAR-100"}, {"name": "SVHN"}], [{"name": "Dense transformer"}, {"name": "Linear attention"}]
+    runs = _recorded(lab, datasets=two, baselines=both)
+    dense = {"kind": "baseline", "name": "Dense transformer"}
+    lab.say(runs={runs[3]: {**dense, "datasets": ["SVHN"]}, runs[4]: {"kind": "baseline", "name": "Linear attention"}})
+    assert _since(lab) == [(runs[3], "other_data", ""), (runs[4], "other_item", "")]
+    lab.say(runs={runs[3]: None, runs[4]: None})
+    assert _since(lab) == []
+
+
+def test_another_value_for_the_metric_after_the_recording_is_named_too(lab: Lab) -> None:
+    lab.lock(metrics=[metric("accuracy")])
+    runs = lab.all(lambda seed, ours: {"acc": 0.9 + ours / 50 + seed / 1000, "top1": 0.8})
+    lab.say(values={"accuracy": [{"name": "acc"}]})
+    lab.points.record_evidence(lab.pid, lab.request())
+    lab.clock.set(IMPORT + HOUR)
+    lab.say(values={"accuracy": [{"name": "acc", "dataset": "CIFAR-100"}]})  # no other value
+    assert _since(lab) == []
+    lab.say(values={"accuracy": [{"name": "top1"}]})
+    assert _since(lab) == [(run, "other_value", "") for run in runs]
+
+
+def test_a_later_version_or_what_was_known_at_the_recording_is_not_something_said_since(lab: Lab) -> None:
+    lab.lock(datasets=[{"name": "CIFAR-100"}, {"name": "SVHN"}])
+    runs = lab.all()
+    lab.say(runs={runs[1]: {"kind": "none", "why": "broken"}})
+    lab.points.record_evidence(lab.pid, lab.request(method=runs[:3]))  # the user takes it all the same, and is told
+    assert _since(lab) == []
+    lab.lock(IMPORT + HOUR, baselines=[{"name": "Linear attention"}], datasets=[{"name": "SVHN"}])
+    assert _since(lab) == []
+
+
+def test_a_baseline_with_a_new_name_is_not_another_one(lab: Lab) -> None:
+    runs = _recorded(lab)
+    lab.lock(IMPORT + HOUR, baselines=[{"name": "Dense model"}])
+    lab.say(runs={rid: {"kind": "baseline", "name": "Dense model"} for rid in runs[3:6]})
+    assert _since(lab) == []
+
+
+def test_a_record_from_before_the_plan_says_nothing_about_it(lab: Lab) -> None:
+    runs = lab.all()
+    asked = EvidenceRequest(metric="acc", better="higher", method=runs[:3], baseline=runs[3:6], rigor=YES)
+    lab.points.record_evidence(lab.pid, asked)
+    evidence = lab.points.get(lab.pid).experiment_evidence
+    assert evidence is not None and evidence.plan is None
+    lab.lock(IMPORT + HOUR)
+    lab.say(runs={runs[0]: {"kind": "none", "why": "too early"}})
+    assert _since(lab) == []
+
+
 @pytest.mark.parametrize("locale", LOCALES)
 def test_the_sheet_says_where_each_answer_comes_from(lab: Lab, locale: str) -> None:
     lab.lock(metrics=[metric("accuracy"), metric("memory", "lower")])
@@ -401,7 +515,7 @@ def test_every_code_has_its_words(lab: Lab, locale: str) -> None:
     ).split()
     whys = (
         "not_said set_aside before_plan other_item other_dataset dataset_not_said no_start start_impossible close"
-        " no_zone date_only zone_not_noted clock_back imported_before started_before"
+        " no_zone date_only zone_not_noted clock_back imported_before started_before dataset_open other_data other_value"
     ).split()
     runs = [{"run": f"R{n:04d}", "why": why} for n, why in enumerate([*whys, ""], 1)]
     for reason in reasons:

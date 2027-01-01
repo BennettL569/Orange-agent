@@ -11,6 +11,7 @@ import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
+from itertools import pairwise
 from typing import Annotated, Any, Literal, TypeVar
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
@@ -66,15 +67,17 @@ def norm(text: str | None) -> str:
 
 @lru_cache(maxsize=8192)
 def mentions(text: str, name: str) -> bool:
-    """``name`` is a word of ``text``: ``accuracy`` of ``val_accuracy``, ``acc`` of ``svhn/acc``, but not of
-    ``vaccine``. So ``text`` may mean the same; only the user knows."""
-    whole, part = (
-        re.sub(r"[\W_]+", " ", unicodedata.normalize("NFKC", t).casefold()).strip() for t in (text, name)
-    )
-    if not part:
+    """``name`` is a word of ``text``: ``accuracy`` of ``val_accuracy``, ``acc`` of ``svhn/acc``, ``CIFAR-100`` of
+    ``cifar100/acc``, but not ``acc`` of ``vaccine``. So ``text`` may mean the same; only the user knows."""
+    whole, part = (unicodedata.normalize("NFKC", t).casefold() for t in (text, name))
+    words = re.findall(r"[^\W\d_]+|\d+", part)
+    if not words:
         return False
-    before, after = (edge if char.isascii() else "" for edge, char in ((r"(?<![a-z0-9])", part[0]), (r"(?![a-z0-9])", part[-1])))
-    return re.search(f"{before}{re.escape(part)}{after}", whole) is not None
+    pattern = words[0]
+    for last, word in pairwise(words):  # two numbers stay two, as in ``norm``
+        pattern += (r"[\W_]+" if last.isdigit() and word.isdigit() else r"[\W_]*") + word
+    before, after = (edge if char.isascii() else "" for edge, char in ((r"(?<![a-z0-9])", words[0][0]), (r"(?![a-z0-9])", words[-1][-1])))
+    return re.search(before + pattern + after, whole) is not None
 
 
 METHOD_KEYS = frozenset(norm(name) for name in _METHOD_NAMES)

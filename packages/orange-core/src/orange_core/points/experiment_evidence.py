@@ -74,10 +74,11 @@ def _split_key(value: str | None) -> str:
     return value or ""
 
 
-def _renamed(entries: list[LedgerEntry], metric: str) -> dict[str, str | None]:
-    """How the value is called in a run that has it under another name than ``metric``."""
-    other = next((entry for entry in entries if entry.name != metric), None)
-    return {"metric": other.name, "split": other.split} if other is not None else {}
+def _renamed(entries: list[LedgerEntry], metric: str, split: str | None) -> dict[str, str | None]:
+    """Name and data split of the value in a run that has another one than ``metric`` and ``split``."""
+    own = (metric, _split_key(split))
+    other = next((entry for entry in entries if (entry.name, _split_key(entry.split)) != own), None)
+    return {"metric": other.name, "split": other.split or None} if other is not None else {}
 
 
 def run_observations(
@@ -215,7 +216,7 @@ def collect_evidence(ws: Workspace, point: ResearchPoint, request: EvidenceReque
                     f"none of the named runs has the metric {request.metric!r} for this split",
                     details={"metric": request.metric, "available": available},
                 )
-            elif check is not None:  # a run may have the same planned metric under another name
+            elif check is not None:  # a run may have the same planned metric under another name or split
                 selected = {k: v or check.reading(k, request.metric, split) for k, v in selected.items()}
     if metric_error is not None and not refused:
         raise metric_error
@@ -308,11 +309,13 @@ def collect_evidence(ws: Workspace, point: ResearchPoint, request: EvidenceReque
             arm=arm,
             used=used[key],
             reason=reasons[key],
-            **_renamed(selected[key], request.metric),
+            **_renamed(selected[key], request.metric, split),
         )
         for arm in _ARMS
         for key in sorted(arms[arm])
     ]
+    if any(run.used and run.metric and run.split != split for run in runs):
+        notes.append("other_split")
     evidence = ExperimentEvidence(
         metric=request.metric,
         split=split,

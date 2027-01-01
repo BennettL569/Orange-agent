@@ -175,8 +175,9 @@ class EvidencePair(BaseModel):
     metric: str
     """As in the results: the name in the first run of the method."""
     split: str | None
+    """``""``: the value without a data split, where the runs have others of this name with one."""
     renamed: dict[str, FoundValue]
-    """The runs that have it under another name, which evidence on ``metric`` uses too."""
+    """The runs that have it under another name or split, which evidence on ``metric`` uses too."""
     better: Literal["higher", "lower"]
     method: list[str]
     baseline: list[str]

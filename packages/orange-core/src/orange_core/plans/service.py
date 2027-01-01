@@ -61,6 +61,7 @@ from orange_core.plans.model import (
 )
 from orange_core.plans.rules import PlanCheck
 from orange_core.plans.sheet import render_sheet
+from orange_core.points.model import PlanAnswerRun
 from orange_core.points.service import PointNotFound
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -170,6 +171,9 @@ class PlanView(BaseModel):
     ``results_unreadable``."""
     results_unreadable: bool
     """``results/ledger.jsonl`` could not be read, so nothing was compared."""
+    evidence_since: list[PlanAnswerRun]
+    """Runs of the recorded evidence of which the user has said something else since
+    (:meth:`~orange_core.plans.rules.PlanCheck.since`)."""
     runs: dict[str, SaidItem]
     values: dict[str, SaidValues]
     verdict: PlanVerdict | None
@@ -368,6 +372,7 @@ class PlanService:
             claim_differs=last is not None and last.claim_differs(card),
             comparison=check.compare() if check else None,
             results_unreadable=ledger is None,
+            evidence_since=check.since(card.experiment_evidence) if check and card.experiment_evidence else [],
             runs=plan.runs,
             values=plan.values,
             verdict=plan.verdict,

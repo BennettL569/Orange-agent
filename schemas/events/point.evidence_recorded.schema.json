@@ -616,6 +616,20 @@
           "title": "Datasets Planned",
           "type": "integer"
         },
+        "one_side": {
+          "items": {
+            "type": "string"
+          },
+          "title": "One Side",
+          "type": "array"
+        },
+        "dataset_open": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Dataset Open",
+          "type": "array"
+        },
         "added_later": {
           "items": {
             "type": "string"
@@ -780,6 +794,11 @@
             }
           ],
           "title": "Difference"
+        },
+        "looks_percent": {
+          "default": false,
+          "title": "Looks Percent",
+          "type": "boolean"
         }
       },
       "required": [

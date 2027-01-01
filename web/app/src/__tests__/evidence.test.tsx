@@ -58,7 +58,7 @@ describe('experiment evidence on the point page', () => {
     await user.selectOptions(within(dialog).getByLabelText('Fair baseline'), 'yes');
     await user.click(within(dialog).getByRole('button', { name: 'Preview' }));
     expect(await within(dialog).findByTestId('evidence-preview')).toBeTruthy();
-    expect(within(dialog).getByTestId('evidence-summary').textContent).toContain('E 3/5');
+    expect(within(dialog).getByTestId('evidence-summary').textContent).toContain('Evidence strength 3/5');
     const sent = evidencePosts(backend)[0]!;
     expect(sent).toMatchObject({ metric: 'rel_l2', better: 'lower', method: ['R0002'], baseline: ['R0003'], ablation: [], dry_run: true });
     expect(sent.rigor).toMatchObject({ fair_baseline: true, no_leakage: null });
@@ -569,6 +569,95 @@ describe('experiment evidence with an experiment plan', () => {
     const row = async (id: string) => (await screen.findByRole('link', { name: id })).closest('li')!.textContent;
     expect(await row('R0003')).toContain('R0003, as l2_err (test)');
     expect(await row('R0002')).not.toContain(', as');
+  });
+
+  it('says of which data split the value of a run is, when it is not the one of the evidence', async () => {
+    const backend = createMockBackend();
+    const arm = { seeds: [1, 2, 3], n: 3, mean: 0.5, std: 0.1 };
+    const run = { experiment_id: 'E0001', used: true, reason: null, arm: 'baseline' as const };
+    backend.state.points.find((p) => p.id === 'P0001')!.experiment_evidence = {
+      metric: 'rel_l2', better: 'lower', split: 'test',
+      runs: [{ ...run, run_id: 'R0002', arm: 'method' }, { ...run, run_id: 'R0003', metric: 'rel_l2', split: 'val' }, { ...run, run_id: 'R0004', metric: 'rel_l2' }],
+      values: [], method: arm, baseline: arm, difference: 0.1, paired: true, stable: true,
+      p_value: null, seeds: 3, e_score: 3, reason: 'stable', notes: ['other_split'], rule_version: 'experiment-evidence-1', rigor: {},
+      recorded_at: '2026-12-20T10:00:00Z', void_runs: [],
+    };
+    renderApp(wsPath('/points/P0001'), { backend });
+    const row = async (id: string) => (await screen.findByRole('link', { name: id })).closest('li')!.textContent;
+    expect(await row('R0003')).toContain('R0003, as rel_l2 (val)');
+    expect(await row('R0004')).toContain('R0004, as rel_l2 (no data split named)');
+    const summary = screen.getByTestId('evidence-summary').textContent;
+    expect(summary).toContain('lower is better · test (not in every run)');
+    expect(summary).toContain('Not all values are from the same data split');
+  });
+
+  it('shows the data split of a run that has the metric from another one, when choosing the runs', async () => {
+    const backend = setup();
+    for (const e of backend.state.ledger.filter((x) => x.name === 'accuracy' && x.run_id.startsWith('R001'))) e.split = ['R0013', 'R0014'].includes(e.run_id) ? 'val' : 'test';
+    changeView(backend, (view) => ({
+      comparison: { ...view.comparison!, pairs: view.comparison!.pairs.map((p) => (p.metric === 'accuracy' ? { ...p, split: 'test', renamed: { R0013: { name: 'accuracy', split: 'val' }, R0014: { name: 'accuracy', split: 'val' } } } : p)) },
+    }));
+    const { user, dialog } = await open(backend);
+    await user.selectOptions(dialog.getByLabelText('Metric'), 'accuracy');
+    const about = (id: string) => dialog.getByLabelText(id).closest('label')!.textContent;
+    expect(about('R0014')).toContain('accuracy (val) = 0.9');
+    expect(about('R0011')).toContain('accuracy = 0.91');
+  });
+
+  it('names a planned comparison that it cannot offer yet, and where the reason is', async () => {
+    const backend = setup();
+    const more = { ...PLAN, datasets: [...PLAN.datasets, { name: 'Plate B', note: '' }, { name: 'Plate C', note: '' }] };
+    backend.state.plans.plans.P0006!.versions[0]!.plan = more;
+    addRun(backend, 'R0018', { role: 'CNN', dataset: 'Plate C' }, { err: 0.1 }); // no result of the method there: still to run
+    for (const [id, role] of [['R0016', 'method'], ['R0017', 'CNN']] as const) addRun(backend, id, { role, dataset: 'Plate B' }, { err: 0.1 });
+    changeView(backend, (view) => ({ comparison: { ...view.comparison!, pairs: view.comparison!.pairs.filter((p) => p.dataset === 'Plate A') } }));
+    const { dialog } = await open(backend, 'R0018');
+    expect([...(dialog.getByLabelText('Compare with') as HTMLSelectElement).options].map((o) => o.text)).toEqual(['Choose by hand', 'CNN, Plate A']);
+    const note = dialog.getByTestId('evidence-not-offered');
+    expect(note.textContent).toContain('Not in this list: CNN (Plate B).');
+    expect(within(note).getByRole('link').getAttribute('href')).toBe(wsPath('/points/P0006/plan'));
+  });
+
+  it('says on the point page that a run of the record was set aside since, and no longer once it is recorded again', async () => {
+    const backend = setup();
+    addRun(backend, 'R0016', { role: 'CNN', dataset: 'Plate A' }, { accuracy: 0.8, memory: 9 });
+    const arm = { seeds: [1], n: 1, mean: 0.9, std: null };
+    const run = { experiment_id: 'E0001', used: true, reason: null };
+    backend.state.points.find((p) => p.id === 'P0006')!.experiment_evidence = {
+      metric: 'accuracy', better: 'higher', runs: [{ ...run, run_id: 'R0011', arm: 'method' }, { ...run, run_id: 'R0013', arm: 'baseline' }], values: [], method: arm, baseline: arm,
+      difference: 0, paired: true, stable: false, p_value: null, seeds: 1, e_score: 1, reason: 'no_advantage', notes: [], rule_version: 'experiment-evidence-1', rigor: {}, recorded_at: '2026-12-20T10:00:00Z', void_runs: [],
+    };
+    changeView(backend, () => ({ evidence_since: [{ run: 'R0013', why: 'set_aside', said: '', at: '2026-12-22T10:00:00Z' }] }));
+    // the answer about the new record never comes: what was said since the old one must not stay with it
+    const { fetch } = backend;
+    let silent = false;
+    backend.fetch = (input, init) => (silent && /\/plan$/.test(input) ? new Promise(() => {}) : fetch(input, init));
+    const { user } = renderApp(wsPath('/points/P0006'), { backend });
+    expect((await screen.findByTestId('evidence-since')).textContent).toContain('R0013 (set aside from the plan on Dec 22, 2026). The record has not changed.');
+    silent = true;
+    await user.click(screen.getByTestId('record-evidence'));
+    const dialog = within(await screen.findByRole('dialog'));
+    await user.selectOptions(await dialog.findByLabelText('Metric'), 'accuracy');
+    await user.click(dialog.getByRole('button', { name: 'Preview' }));
+    await dialog.findByTestId('evidence-preview');
+    await user.click(dialog.getByRole('button', { name: 'Record evidence' }));
+    await screen.findByText(/^Evidence recorded: /);
+    expect(screen.queryByTestId('evidence-since')).toBeNull();
+  });
+
+  it('says on which datasets nothing is compared, where that is not known, and where two values look like a fraction and a percentage', () => {
+    const tr = { t: (key: string, params?: object) => JSON.stringify([key, params]), label: (key: string) => key, formatDate: String, formatNumber: String } as unknown as Parameters<typeof planLines>[0];
+    const lines = (compared: object, rest: object = {}) =>
+      planLines(tr, { plan: { version: 1, locked_at: '', compared: { baselines: ['CNN'], baselines_planned: 1, datasets: [], datasets_planned: 2, ...compared }, ...rest } } as unknown as Parameters<typeof planLines>[1]).map((l) => JSON.parse(l) as [string, Record<string, string>]);
+    const find = (all: [string, Record<string, string>][], key: string) => all.find(([k]) => k === key)?.[1];
+    expect(find(lines({ one_side: ['A'] }), 'plans.evidence.one_side')).toEqual({ datasets: 'A' });
+    expect(find(lines({}), 'plans.evidence.one_side')).toBeUndefined();
+    const open = lines({ dataset_open: ['R0001'] });
+    expect(find(open, 'plans.evidence.compared_open')).toMatchObject({ runs: 'R0001' });
+    expect(find(open, 'plans.evidence.compared')).toBeUndefined();
+    const other = { metric: 'f1', better: 'higher', dataset: 'A', method_mean: 92, baseline_mean: 0.9, difference: 91 };
+    expect(find(lines({}, { other_metrics: [{ ...other, looks_percent: true }] }), 'plans.numbers.looks_percent')).toMatchObject({ metric: 'f1', names: 'CNN' });
+    expect(find(lines({}, { other_metrics: [other] }), 'plans.numbers.looks_percent')).toBeUndefined();
   });
 
   it('names what left the plan, in recorded evidence', () => {

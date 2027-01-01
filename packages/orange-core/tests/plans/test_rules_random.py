@@ -98,11 +98,20 @@ class OtherDatasetIgnored(PlanCheck):
         return ""
 
 
+class PlacedByAnyName(PlanCheck):
+    """A value that was explained for one dataset says where every run was that holds it."""
+
+    def _told_by_values(self, run: Any) -> list[str]:
+        held = {entry.name for entry in self._entries(run)}
+        return list(dict.fromkeys(word.dataset or "" for word in self._placing if word.name in held))
+
+
 @pytest.mark.parametrize(
     "rules",
     [
         ZoneIgnored, DateIsMidnight, ImpossibleAccepted, UsedRunsNotMatched, FirstVersionOnly, UnknownIsAfter, DatesTrusted,
         NamesMixed, NoOtherCandidate, SplitsMixed, OnlyDatasetOfToday, OtherDatasetIgnored,
+        PlacedByAnyName,
     ],
 )  # fmt: skip
 def test_wrong_rules_are_noticed(rules: type[PlanCheck]) -> None:

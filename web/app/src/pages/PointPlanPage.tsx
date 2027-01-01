@@ -13,7 +13,7 @@ import { PlanSheet } from '../components/plan/PlanSheet';
 import { useToast } from '../components/Toasts';
 import { EmptyState, ErrorState, Loading, NotCurrentNotice, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useT } from '../i18n/useT';
-import { evidenceLine, evidenceStanding, listed, sentences } from '../lib/plan';
+import { evidenceLine, evidenceStanding, listed, sentences, sinceText } from '../lib/plan';
 import { usePageTitle } from '../lib/usePageTitle';
 import { useClient } from '../services';
 
@@ -101,7 +101,7 @@ function Locked({ ws, point: p, view, writes, base, onEdit }: { ws: WorkspaceId;
     <>
       <div className="grid gap-3 text-sm print:hidden">
         <p>{t('web.plan.version_line', { version: current.version, date: formatDate(current.locked_at) })}</p>
-        {p.experiment_evidence && <Recorded evidence={p.experiment_evidence} to={`/w/${encodeURIComponent(ws)}/points/${p.id}`} />}
+        {p.experiment_evidence && <Recorded evidence={p.experiment_evidence} view={view} to={`/w/${encodeURIComponent(ws)}/points/${p.id}`} />}
         <div className="flex flex-wrap gap-2">
           {!view.archived && (
             <>
@@ -149,15 +149,18 @@ function Locked({ ws, point: p, view, writes, base, onEdit }: { ws: WorkspaceId;
 }
 
 /** The one evidence record of the point: which comparison, how strong, whether it still holds, and what it lacks. */
-function Recorded({ evidence: e, to }: { evidence: ExperimentEvidence; to: string }) {
+function Recorded({ evidence: e, view, to }: { evidence: ExperimentEvidence; view: PlanPage; to: string }) {
   const tr = useT();
   const { t } = tr;
   const invalid = [...(e.void_runs?.length ? [t('points.evidence.void', { runs: listed(tr, e.void_runs) })] : []), ...(e.card_changed ? [t('points.evidence.card_changed')] : [])];
-  const state = invalid.length ? invalid : [t('web.plan.evidence_valid'), t(`points.evidence.${evidenceStanding(e)}`)];
+  const since = sinceText(tr, view.evidence_since);
+  const state = invalid.length ? invalid : since ? [since] : [t('web.plan.evidence_valid'), t(`points.evidence.${evidenceStanding(e)}`)];
+  const earlier = e.plan && e.plan.version !== view.current?.version && t('plans.evidence.recorded_under', { version: e.plan.version });
+  const tone = invalid.length ? 'text-red-700 dark:text-red-300' : since ? 'text-amber-800 dark:text-amber-200' : '';
   return (
     <p data-testid="plan-evidence">
-      {t('web.plan.evidence_recorded', { evidence: evidenceLine(tr, e) })} <span className={invalid.length ? 'text-red-700 dark:text-red-300' : ''}>{sentences(tr, state)}</span>{' '}
-      <Link to={to}>{t('web.plan.evidence_open')}</Link>
+      {sentences(tr, [t('web.plan.evidence_recorded', { evidence: evidenceLine(tr, e) }), ...(earlier ? [earlier] : [])])} <span className={tone}>{sentences(tr, state)}</span>{' '}
+      <Link className="underline" to={to}>{t('web.plan.evidence_open')}</Link>
     </p>
   );
 }

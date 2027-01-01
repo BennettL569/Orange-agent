@@ -42,6 +42,7 @@ import type {
   OrangeClient,
   OutlineActionRequest,
   PackRequest,
+  PlanPage,
   PointAction,
   PointActionRequest,
   PointPatch,
@@ -951,7 +952,11 @@ export const useRecordEvidence = (ws: WorkspaceId, pid: string) => {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: EvidenceRequest) => client.recordEvidence(ws, pid, body),
-    onSuccess: ({ point }) => qc.setQueryData(qk.point(ws, point.id), point),
+    onSuccess: ({ point }) => {
+      qc.setQueryData(qk.point(ws, point.id), point);
+      // what was said since belongs to the record that this one replaces
+      qc.setQueryData<PlanPage>(qk.planView(ws, point.id), (view) => view && { ...view, evidence_since: [] });
+    },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: qk.points(ws) });
       void qc.invalidateQueries({ queryKey: qk.jobs(ws) });

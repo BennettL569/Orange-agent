@@ -329,6 +329,8 @@ export interface PlanCompared {
   baselines_planned: number;
   datasets: string[];
   datasets_planned: number;
+  one_side?: string[];
+  dataset_open?: string[];
   added_later?: string[];
   dropped_later?: string[];
   [key: string]: unknown;
@@ -380,6 +382,7 @@ export interface PlanOtherMetric {
   method_mean: number | null;
   baseline_mean: number | null;
   difference: number | null;
+  looks_percent?: boolean;
   [key: string]: unknown;
 }
 

@@ -877,7 +877,18 @@ def point_show(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> Non
     # a verdict stored without a judgment record predates the per-verdict flags: take its target's
     old_verdicts = any(isinstance(f, dict) and not f.get("record") for f in point.get("venue_fit") or [])
     targets = _target_info(state, client) if old_verdicts and not state.json_output else {}
-    state.result(point, lambda: state.print(render.point_detail(point, currency_info(state), targets=targets)))
+    since = [] if state.json_output else _evidence_since(state, client, point)
+    state.result(point, lambda: state.print(render.point_detail(point, currency_info(state), targets=targets, since=since)))
+
+
+def _evidence_since(state: AppState, client: OrangeClient, point: dict[str, Any]) -> list[dict[str, Any]]:
+    """The runs of the recorded evidence of which the user has said something else since. Best effort."""
+    if not (point.get("experiment_evidence") or {}).get("plan"):
+        return []
+    try:
+        return state.ws_call(client.get_plan, str(point.get("id"))).get("evidence_since") or []
+    except OrangeApiError:
+        return []
 
 
 def _target_info(state: AppState, client: OrangeClient) -> dict[str, dict[str, Any]]:
@@ -1651,10 +1662,11 @@ def _show_evidence(state: AppState, client: OrangeClient, point: dict[str, Any],
         metrics.setdefault(str(entry.get("run_id")), set()).add(str(entry.get("name")))
     listed = [{**run, "metric_names": sorted(metrics.get(str(run.get("id")), set()))} for run in runs]
     evidence = point.get("experiment_evidence")
+    since = [] if state.json_output else _evidence_since(state, client, point)
 
     def show() -> None:
         if evidence:
-            state.print(render.evidence_block(evidence))
+            state.print(render.evidence_block(evidence, since))
         else:
             state.text(msg("points.evidence.none"), style="dim")
         if not listed:

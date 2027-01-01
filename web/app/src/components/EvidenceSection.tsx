@@ -4,7 +4,7 @@ import { RIGOR_ITEMS, type ExperimentEvidence, type ResearchPoint, type Workspac
 import { usePlan } from '../api/planHooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { useT, type Translator } from '../i18n/useT';
-import { answerText, evidenceStanding, OPEN_ON_PLAN, planLines, valueText } from '../lib/plan';
+import { answerText, evidenceStanding, OPEN_ON_PLAN, ownValueText, planLines, sinceText, splitText } from '../lib/plan';
 import { EvidenceDialog } from './EvidenceDialog';
 import { Badge, Section, TONE_CLASSES } from './ui';
 
@@ -27,7 +27,7 @@ export function EvidenceSummary({ ws, pid, evidence: e }: { ws: WorkspaceId; pid
       </p>
       <p className="muted text-xs">
         <span className="font-mono">{e.metric}</span> · {label(`points.evidence.better.${e.better}`)}
-        {e.split ? ` · ${e.split}` : ''}
+        {e.split ? ` · ${splitText(tr, e)}` : ''}
         {e.unit ? ` · ${e.unit}` : ''}
         {e.p_value !== null ? ` · ${t('web.point.evidence_record.p_value', { p: stat(e.p_value) })}` : ''}
       </p>
@@ -44,7 +44,7 @@ export function EvidenceSummary({ ws, pid, evidence: e }: { ws: WorkspaceId; pid
               {r.run_id}
             </Link>
             {!r.used && <span className="muted"> — {label(`points.evidence.run_reason.${r.reason}`)}</span>}
-            {r.metric && <span className="muted">{t('points.evidence.other_name', { value: valueText(tr, r.metric, r.split) })}</span>}
+            {r.metric && <span className="muted">{t('points.evidence.other_name', { value: ownValueText(tr, e, r) })}</span>}
           </li>
         ))}
       </ul>
@@ -89,7 +89,8 @@ function FromPlan({ ws, pid, evidence: e }: { ws: WorkspaceId; pid: string; evid
 }
 
 export function EvidenceSection({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }) {
-  const { t, label, roleLabel, formatDate } = useT();
+  const tr = useT();
+  const { t, label, roleLabel, formatDate } = tr;
   const { readOnly, hint } = useReadOnly(ws);
   const [open, setOpen] = useState(false);
   const e = p.experiment_evidence;
@@ -98,6 +99,7 @@ export function EvidenceSection({ ws, point: p }: { ws: WorkspaceId; point: Rese
   // where somebody works on the point and nothing is locked yet
   const atWork = e != null || ['selected', 'in_progress', 'completed'].includes(p.status);
   const plan = usePlan(ws, p.id, atWork).data;
+  const since = e ? sinceText(tr, plan?.evidence_since) : '';
   const date = e?.recorded_at ? formatDate(e.recorded_at) : '';
   const actor = e?.recorded_by;
   const actorName = !actor ? '—' : actor.kind === 'user' ? t('common.actor.user') : actor.kind === 'agent' ? t('common.actor.agent', { name: roleLabel(actor.id) }) : t('common.actor.system');
@@ -121,6 +123,11 @@ export function EvidenceSection({ ws, point: p }: { ws: WorkspaceId; point: Rese
               {hasVoid && <p>{label('points.evidence.void', { runs: e.void_runs!.join(', ') })}</p>}
               {cardChanged && <p>{label('points.evidence.card_changed')}</p>}
             </div>
+          )}
+          {since && (
+            <p role="alert" className={`rounded border px-3 py-1.5 text-sm ${TONE_CLASSES.warning}`} data-testid="evidence-since">
+              {since} <Link className="underline" to={`/w/${encodeURIComponent(ws)}/points/${p.id}/plan`}>{t('web.point.evidence_record.open_plan')}</Link>
+            </p>
           )}
           <EvidenceSummary ws={ws} pid={p.id} evidence={e} />
           <div className="text-sm" data-testid="evidence-statement">

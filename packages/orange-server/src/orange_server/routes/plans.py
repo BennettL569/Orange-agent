@@ -3,7 +3,8 @@ runs nothing of it, and nothing here starts a job.
 
 * ``GET …/points/{pid}/plan?version=&locale=`` → the view (:class:`PlanPage`): draft, what the card says already
   (``prefill``), what locking still needs (``missing``), the versions, ``current`` (the one in force, or ``version``),
-  and ``comparison``, the plan beside the imported results. Writes nothing, so it works in a read-only project.
+  and ``comparison``, the plan beside the imported results. ``evidence_since``: runs of the recorded evidence of which
+  the user has said something else since. Writes nothing, so it works in a read-only project.
   ``target``: what the point's target venue expects of evidence, null when it expects none.
 * ``PUT …/points/{pid}/plan`` ``{plan | null, draft_seq}`` → the view. The whole draft, complete or not; ``null``
   discards it.

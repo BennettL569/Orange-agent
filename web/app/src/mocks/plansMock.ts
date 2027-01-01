@@ -236,6 +236,7 @@ export function createPlansMock({
       claim_differs: false,
       comparison: compare(p.id),
       results_unreadable: state.comparison[p.id] === null,
+      evidence_since: [],
       runs: k.runs,
       values: k.values,
       verdict: k.verdict,

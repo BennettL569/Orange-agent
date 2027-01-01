@@ -17245,6 +17245,13 @@
             "type": "boolean",
             "title": "Results Unreadable"
           },
+          "evidence_since": {
+            "items": {
+              "$ref": "#/components/schemas/PlanAnswerRun"
+            },
+            "type": "array",
+            "title": "Evidence Since"
+          },
           "runs": {
             "additionalProperties": {
               "$ref": "#/components/schemas/SaidItem"
@@ -17300,6 +17307,7 @@
           "claim_differs",
           "comparison",
           "results_unreadable",
+          "evidence_since",
           "runs",
           "values",
           "verdict",

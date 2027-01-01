@@ -5206,6 +5206,8 @@ export interface components {
             comparison: components["schemas"]["Comparison"] | null;
             /** Results Unreadable */
             results_unreadable: boolean;
+            /** Evidence Since */
+            evidence_since: components["schemas"]["PlanAnswerRun"][];
             /** Runs */
             runs: {
                 [key: string]: components["schemas"]["SaidItem"];

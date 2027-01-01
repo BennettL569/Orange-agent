@@ -248,4 +248,12 @@ def test_evidence_records_what_was_previewed(
     assert done.status_code == 200, done.text
     recorded = api.get(f"/api/workspaces/{ws_id}/points/{pid}").json()["experiment_evidence"]
     assert recorded["plan"]["version"] == 2 and recorded["rigor"]["preregistered_metric"] is True
+
+    view = api.get(url).json()
+    assert view["evidence_since"] == []
+    aside = {arms["method"][0]: {"kind": "none", "why": "wrong learning rate"}}
+    after = api.post(f"{url}/match", {"runs": aside, "plan_seq": view["plan_seq"]}).json()
+    (run,) = after["evidence_since"]
+    assert (run["run"], run["why"], run["said"]) == (arms["method"][0], "set_aside", "wrong learning rate")
+    assert api.get(f"/api/workspaces/{ws_id}/points/{pid}").json()["experiment_evidence"] == recorded
     assert [(r["run"], r["reason"]) for r in recorded["plan"]["left_out"]] == [("R0007", "not_selected")]

@@ -58,7 +58,7 @@ from orange_core.points.model import (
     open_fixes,
     review_note,
 )
-from orange_core.points.plan_text import answer_text, plan_lines
+from orange_core.points.plan_text import answer_text, plan_lines, split_text, value_text
 from orange_core.points.scoring import is_legacy
 from orange_core.points.states import PointStatus
 from orange_core.shared_types import PRE_DIMENSIONS, Dimension, EvidenceType, RigorItem
@@ -458,7 +458,7 @@ def evidence_lines(evidence: ExperimentEvidence, locale: str) -> list[str]:
         ]
     line = f"{_cell(evidence.metric)} · {r(f'points.evidence.better.{evidence.better}')}"
     if evidence.split:
-        line += f" · {_cell(evidence.split)}"
+        line += f" · {_cell(split_text(evidence, r.locale))}"
     if evidence.unit:
         line += f" · {_cell(evidence.unit)}"
     out += [line, "", f"E = {evidence.e_score}/5 — {_evidence_reason(r, evidence)}", ""]
@@ -483,8 +483,7 @@ def evidence_lines(evidence: ExperimentEvidence, locale: str) -> list[str]:
             state = r("points.evidence.used")
         else:
             state = r(f"points.evidence.run_reason.{run.reason}") if run.reason else r("points.view.no")
-        if run.metric:
-            value = f"{run.metric} ({run.split})" if run.split else run.metric
+        if value := value_text(evidence, run, r.locale):
             state += r("points.evidence.other_name", value=_cell(value))
         out.append(f"- {arm}: `{_cell(run.run_id)}` — {state}")
     out.append("")

@@ -106,7 +106,7 @@ export function deviationText(tr: Tr, d: PlanDeviation): string {
 
 /** Why a run is no result of the plan. */
 export const notCounted = ({ label }: Pick<Tr, 'label'>, reason: string) =>
-  label(`${reason === 'other_dataset' ? 'plans.why' : 'points.evidence.run_reason'}.${reason}`);
+  label(`${['other_dataset', 'void'].includes(reason) ? 'plans.why' : 'points.evidence.run_reason'}.${reason}`);
 
 /** Runs with the same reason together: `R0001, R0002 (no start time); R0003 (...)`. */
 export function grouped(tr: Pick<Tr, 't'>, runs: readonly { run: string; why: string }[]): string {
@@ -182,6 +182,17 @@ export function evidenceLine(tr: Pick<Tr, 't'>, e: ExperimentEvidence): string {
   return tr.t('points.evidence.line', { metric: valueText(tr, e.metric, e.split), baseline: against, score: e.e_score });
 }
 
+/** The data split of the evidence; some of its runs may have their value from another one. */
+export const splitText = ({ t }: Pick<Tr, 't'>, e: Pick<ExperimentEvidence, 'split' | 'notes'>): string =>
+  e.split && e.notes.includes('other_split') ? t('points.evidence.split_some', { split: e.split }) : e.split ?? '';
+
+/** Which value a run has where it is another one than that of the evidence: `accuracy (val)`. */
+export const ownValueText = (tr: Pick<Tr, 't'>, e: Pick<ExperimentEvidence, 'split'>, run: { metric?: string | null; split?: string | null }): string =>
+  run.metric ? valueText(tr, run.metric, run.split || (e.split && tr.t('points.evidence.no_split'))) : '';
+
+/** That the user has said something else about runs of the recorded evidence since; empty when not. */
+export const sinceText = (tr: Tr, runs: readonly NamedRun[] | undefined): string => (runs?.length ? tr.t('plans.evidence.since', { runs: runsText(tr, runs) }) : '');
+
 /** What the evidence lacks to count as verified by experiment, or that it is enough (`points.evidence.<code>`). */
 export function evidenceStanding(e: Pick<ExperimentEvidence, 'e_score' | 'rigor'>): 'enough' | 'score_open' | 'rigor_open' | 'both_open' {
   const rigor = RIGOR_ITEMS.every((item) => e.rigor[item] === true);
@@ -204,13 +215,15 @@ export function planLines(tr: Tr, e: ExperimentEvidence): string[] {
     );
   const did = plan.compared;
   out.push(
-    t('plans.evidence.compared', {
+    t(did.dataset_open?.length ? 'plans.evidence.compared_open' : 'plans.evidence.compared', {
+      runs: listed(tr, did.dataset_open ?? []),
       baselines: did.baselines.length,
       baselines_planned: did.baselines_planned,
       datasets: did.datasets.length,
       datasets_planned: did.datasets_planned,
     }),
   );
+  if (did.one_side?.length) out.push(t('plans.evidence.one_side', { datasets: listed(tr, did.one_side) }));
   if (did.added_later?.length) out.push(t('plans.evidence.added_later', { names: listed(tr, did.added_later) }));
   if (did.dropped_later?.length) out.push(t('plans.evidence.dropped_later', { names: listed(tr, did.dropped_later) }));
   for (const [key, reasons] of [
@@ -223,7 +236,7 @@ export function planLines(tr: Tr, e: ExperimentEvidence): string[] {
     if (here.length) out.push(t(`plans.evidence.${key}`, { runs: grouped(tr, here.map((r) => ({ run: r.run, why: why(r) }))) }));
   }
   if (plan.still_to_run?.length) out.push(t('plans.evidence.still_to_run', { items: parts(tr, plan.still_to_run.map((i) => openItem(tr, i))) }));
-  for (const o of plan.other_metrics ?? [])
+  for (const o of plan.other_metrics ?? []) {
     out.push(
       t(`plans.evidence.other_metric${o.difference === null ? '_open' : ''}`, {
         metric: o.metric,
@@ -234,6 +247,8 @@ export function planLines(tr: Tr, e: ExperimentEvidence): string[] {
         difference: num(o.difference),
       }),
     );
+    if (o.looks_percent) out.push(t('plans.numbers.looks_percent', { metric: o.metric, dataset: o.dataset, names: listed(tr, did.baselines) || t('points.evidence.arm.baseline') }));
+  }
   return [...out, t('plans.evidence.limit')];
 }
 

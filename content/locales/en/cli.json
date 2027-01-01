@@ -1764,7 +1764,7 @@
   "cli.point.evidence.no_targets": "no target venue or tier is configured",
   "cli.point.evidence.no_runs": "{id} has no runs yet; import them first (orange run import --point {id}).",
   "cli.point.evidence.run_line": "{run}  {status}  {metrics}",
-  "cli.point.evidence.score_line": "E {score}/5 — {explanation}",
+  "cli.point.evidence.score_line": "Evidence strength {score}/5 — {explanation}",
   "cli.point.evidence.p_value": "p = {p}",
   "cli.point.evidence.used": "used",
   "cli.point.evidence.arm_stats": "{arm}: mean {mean}, standard deviation {std}",

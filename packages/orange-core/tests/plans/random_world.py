@@ -136,7 +136,7 @@ def make(rng: random.Random) -> World:
             elif kind < 0.63:
                 noted = datetime(1970, 1, 1, tzinfo=UTC) + rng.uniform(0, 400) * HOUR  # time.perf_counter()
             arm, name = rng.choice([("method", "ours"), ("baseline", "b1"), ("baseline", "b2"), ("ablation", "a1")])
-            datasets = rng.choice([["D1"], ["D1"], ["D2"], ["D1", "D2"], ["ImageNet"], []])
+            datasets = rng.choice([["D1"], ["D1"], ["D2"], ["D1", "D2"], ["ImageNet"], [], []])
             labelled = rng.random() < 0.95
             values = [
                 (metric, split)
@@ -171,7 +171,8 @@ def make(rng: random.Random) -> World:
         if false_z and check == "zoned":
             world.untraceable.add(rid)
     said: dict[str, Any] = {}
-    if world.also or world.meant == "acc2" or rng.random() < 0.3:  # the user said so, now and then for one dataset only
+    # the user said so, now and then for one dataset only
+    if world.also or world.meant == "acc2" or rng.random() < (0.8 if world.meant == "val_acc" else 0.3):
         apart = all(is_ is None or len(is_[1]) < 2 for is_ in world.is_.values())
         where = rng.choice(["D1", "D2"])
         only = {"dataset": where} if apart and world.meant == "val_acc" and not world.also and rng.random() < 0.5 else {}
@@ -197,14 +198,11 @@ def _near(world: World, rid: str) -> list[PlanVersion | None]:
 
 
 def _really(world: World, rid: str, arm: str) -> bool:
-    """The run is that item of the plan, and its value is from a planned dataset."""
+    """The run is that item of the plan, and its value is from a planned dataset. No value name here carries a dataset, so
+    what the user said about a value on one dataset does not tell where a run was."""
     if world.is_[rid] is None or rid in world.plan.runs:
         return False
     kind, datasets = world.is_[rid] or ("", [])
-    if not datasets:  # a value that the user explained for one dataset says where the run was
-        said = world.plan.said_values("acc")
-        held = {entry.name for entry in world.entries[rid]}
-        datasets = [v.dataset for v in said.values if v.dataset and v.name in held] if said else []  # type: ignore[union-attr]
     planned = {d.name for d in world.plan.versions[-1].plan.datasets}
     # without a word the run used what was planned when it started; that may have left the plan since
     then = [{d.name for d in (v or world.plan.versions[0]).plan.datasets} for v in _near(world, rid)]

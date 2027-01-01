@@ -53,6 +53,8 @@ function runDetails(
   other: { name: string; split: string | null } | undefined,
 ): string {
   const value = other ? { name: other.name, split: other.split ?? '' } : { name: metric, split };
+  // only where its split is another one than the chosen one
+  const named = other && value.split !== (split ?? '') ? valueText({ t }, value.name, value.split || t('points.evidence.no_split')) : value.name;
   const own = entries.filter((e) => e.run_id === run.id && e.name === value.name && (value.split === undefined || (e.split ?? '') === value.split));
   const seeds = [...new Set([...Object.values(run.seeds), ...own.map((e) => e.seed)].filter((s): s is number => typeof s === 'number'))].sort((a, b) => a - b);
   const values = own.slice(0, MAX_VALUES).map((e) => String(e.value));
@@ -61,7 +63,7 @@ function runDetails(
     run.folder ? t('plans.question.folder', { folder: run.folder }) : '',
     title ? `${run.experiment_id} ${title}` : run.experiment_id,
     seeds.length > 0 ? t('web.point.evidence_record.run_seeds', { seeds: seeds.join(', ') }) : '',
-    metric === '' ? '' : own.length > 0 ? `${value.name} = ${values.join(', ')}` : t('web.point.evidence_record.run_no_metric'),
+    metric === '' ? '' : own.length > 0 ? `${named} = ${values.join(', ')}` : t('web.point.evidence_record.run_no_metric'),
   ]
     .filter(Boolean)
     .join(' · ');
@@ -106,6 +108,11 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
   const renamed = Object.assign({}, ...pairs.filter((p) => p.metric === metric).map((p) => p.renamed)) as PlanPair['renamed'];
   /** Runs without a value of the chosen planned metric: perhaps only the name is another one. */
   const absent = plan?.comparison?.deviations.filter((d) => d.kind === 'metric_absent' && d.metric === planned.get(metric)) ?? [];
+  /** Planned comparisons with results on both sides and no value to compare: not in the list, and the plan page says why. */
+  const has = (kind: string, name: string, dataset: string | null) => plan?.comparison?.items.some((i) => i.kind === kind && i.name === name && i.dataset === dataset && i.got > 0);
+  const notOffered = (plan?.comparison?.items ?? []).filter(
+    (i) => i.kind === 'baseline' && i.got > 0 && has('method', '', i.dataset) && !pairs.some((p) => p.planned_baseline === i.name && p.dataset === i.dataset),
+  );
   const metrics = [...planned.keys(), ...[...new Set(entries.map((e) => e.name))].sort().filter((m) => !planned.has(m))];
   const splits = [...new Set(entries.filter((e) => e.name === metric).map((e) => e.split ?? ''))].sort();
   const split = splits.length > 1 ? selectedSplit : undefined;
@@ -247,6 +254,12 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
               <p id={`${id}-where-hint`} className="muted text-xs">{t('web.point.evidence_record.compare_hint')}</p>
             </div>
           )}
+          {notOffered.length > 0 && (
+            <p className="text-xs" data-testid="evidence-not-offered">
+              {t('web.point.evidence_record.not_offered', { pairs: notOffered.map((i) => valueText(tr, i.name, i.dataset)).join(t('plans.answer.runs_separator')) })}{' '}
+              <Link className="underline" to={`/w/${encodeURIComponent(ws)}/points/${point.id}/plan`} onClick={onClose}>{t('web.point.evidence_record.open_plan')}</Link>
+            </p>
+          )}
           <label className="grid gap-1">
             <span className="label">{t('web.point.evidence_record.metric')}</span>
             <select className="input" value={metric} onChange={(e) => chooseMetric(e.target.value)}>
@@ -289,7 +302,7 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
                     {runDetails(tr, r, experiments.data?.find((e) => e.id === r.experiment_id)?.title, entries, metric, split, renamed[r.id])}
                   </span>
                 </span>
-                <select className="input w-40 shrink-0" aria-label={r.id} aria-describedby={`${id}-${r.id}`} value={roles[r.id] ?? ''} disabled={r.mark === 'void'} onChange={(e) => { setWhere(''); changed(setRoles)({ ...roles, [r.id]: e.target.value as Role }); }}>
+                <select className="input w-auto max-w-[60%] shrink-0" aria-label={r.id} aria-describedby={`${id}-${r.id}`} value={roles[r.id] ?? ''} disabled={r.mark === 'void'} onChange={(e) => { setWhere(''); changed(setRoles)({ ...roles, [r.id]: e.target.value as Role }); }}>
                   <option value="">{t(r.mark === 'void' ? 'web.point.evidence_record.void' : 'web.point.evidence_record.unused')}</option>
                   {(['method', 'baseline', 'ablation'] as const).map((role) => (
                     <option key={role} value={role}>

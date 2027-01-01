@@ -314,10 +314,10 @@ class EvidenceRun(BaseModel):
     reason: str | None = None
     """Exclusion reason code (``points.evidence.run_reason.<code>``); ``None`` when used."""
     metric: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    """Name of the value in this run when it has the metric of the evidence under another name: both are the same
-    metric of the experiment plan."""
+    """Name of the value in this run when it has the metric of the evidence under another name or from another data
+    split: both are the same metric of the experiment plan, as the user said."""
     split: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    """Data split of that value."""
+    """Data split of that value; ``null`` with a ``metric``: the results name none."""
 
 
 class EvidenceArm(BaseModel):
@@ -363,7 +363,12 @@ class PlanCompared(BaseModel):
     baselines: list[str]
     baselines_planned: int
     datasets: list[str]
+    """Of which both sides have values here."""
     datasets_planned: int
+    one_side: list[str] = Field(default_factory=list)
+    """Planned datasets of which only the method or only the baselines have values here: nothing is compared there."""
+    dataset_open: list[str] = Field(default_factory=list)
+    """Runs of which nobody said from which dataset the value is."""
     added_later: list[str] = Field(default_factory=list)
     """Those of ``baselines`` and ``datasets`` that came into the plan only after runs used here had started."""
     dropped_later: list[str] = Field(default_factory=list)
@@ -414,6 +419,8 @@ class PlanOtherMetric(BaseModel):
     baseline_mean: float | None
     difference: float | None
     """Method minus baseline."""
+    looks_percent: bool = False
+    """A hint: the two means look like a fraction and a percentage."""
 
 
 class EvidencePlan(BaseModel):

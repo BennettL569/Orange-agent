@@ -9,10 +9,16 @@ from collections.abc import Iterable
 from datetime import datetime
 
 from orange_core.i18n import t
-from orange_core.points.model import EvidencePlan, ExperimentEvidenceData, PlanAnswerRun, PlanLeftOut
+from orange_core.points.model import (
+    EvidencePlan,
+    EvidenceRun,
+    ExperimentEvidenceData,
+    PlanAnswerRun,
+    PlanLeftOut,
+)
 from orange_core.shared_types import RigorItem
 
-__all__ = ["answer_text", "plan_lines", "runs_text"]
+__all__ = ["answer_text", "plan_lines", "runs_text", "split_text", "value_text"]
 
 #: Reasons with an answer of their own that the user's may replace; then the sentence is ``<reason>_user``.
 _OVERRULED = ("planned_before_runs", "locked_after_runs", "other_version")
@@ -66,6 +72,20 @@ def runs_text(runs: Iterable[PlanAnswerRun], locale: str) -> str:
     return _grouped(((run.run, _why(run, locale)) for run in runs), locale)
 
 
+def split_text(evidence: ExperimentEvidenceData, locale: str) -> str:
+    """The data split of ``evidence``; some of its runs may have their value from another one."""
+    some = evidence.split and "other_split" in evidence.notes
+    return t("points.evidence.split_some", locale, split=evidence.split) if some else evidence.split or ""
+
+
+def value_text(evidence: ExperimentEvidenceData, run: EvidenceRun, locale: str) -> str:
+    """Which value ``run`` has where it is another one than that of ``evidence``: ``accuracy (val)``."""
+    if not run.metric:
+        return ""
+    split = run.split or (t("points.evidence.no_split", locale) if evidence.split else "")
+    return t("plans.answer.runs", locale, runs=run.metric, why=split) if split else run.metric
+
+
 def answer_text(evidence: ExperimentEvidenceData, item: RigorItem, locale: str) -> str:
     """What the plan says about ``item``; empty for an item it does not speak about."""
     answer = evidence.plan.answers.get(item) if evidence.plan is not None else None
@@ -117,13 +137,16 @@ def plan_lines(plan: EvidencePlan, locale: str) -> list[str]:
     did = plan.compared
     out.append(
         tr(
-            "compared",
+            "compared_open" if did.dataset_open else "compared",
+            runs=_comma(locale).join(did.dataset_open),
             baselines=len(did.baselines),
             baselines_planned=did.baselines_planned,
             datasets=len(did.datasets),
             datasets_planned=did.datasets_planned,
         )
     )
+    if did.one_side:
+        out.append(tr("one_side", datasets=_comma(locale).join(did.one_side)))
     if did.added_later:
         out.append(tr("added_later", names=_comma(locale).join(did.added_later)))
     if did.dropped_later:
@@ -154,4 +177,7 @@ def plan_lines(plan: EvidencePlan, locale: str) -> list[str]:
                 difference=_num(other.difference),
             )
         )
+        if other.looks_percent:
+            names = _comma(locale).join(did.baselines) or t("points.evidence.arm.baseline", locale)
+            out.append(t("plans.numbers.looks_percent", locale, metric=other.metric, dataset=other.dataset, names=names))
     return [*out, tr("limit")]

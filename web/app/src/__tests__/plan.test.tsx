@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { OrangeEvent, PlanContent } from '@orange/sdk';
 import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
@@ -517,7 +517,7 @@ describe('experiment plan: the results', () => {
     };
     const { user } = renderApp(PAGE, { backend });
     const open = within(await screen.findByTestId('plan-numbers-open'));
-    expect(await text('plan-numbers-open')).toContain('R0011 used several datasets, and it is not clear which one their value is from.');
+    expect(await text('plan-numbers-open')).toContain('accuracy (Plate A): it is not clear which dataset the value of R0011 is from, so it is left out here.');
     await user.click(open.getByRole('button', { name: 'Say which value is accuracy' }));
     const values = within(screen.getByTestId('plan-values'));
     await user.selectOptions(await values.findByLabelText('Value 1 for accuracy'), 'acc');
@@ -603,6 +603,58 @@ describe('experiment plan: the results', () => {
     expect(line).toContain('No longer valid: R0011');
     expect(line).not.toContain('It is valid');
     expect(line).not.toContain('Not verified by experiment yet');
+  });
+
+  /** A record under version 1 that passes, as the server keeps it. */
+  const passing = (backend: MockBackend, over: object = {}) => {
+    const arm = { seeds: [1, 2, 3], n: 3, mean: 0.9, std: 0.01 };
+    const run = { experiment_id: 'E0001', used: true, reason: null };
+    const rigor = Object.fromEntries(['preregistered_metric', 'fair_baseline', 'no_leakage', 'sealed_evaluator', 'no_post_hoc_metric_swap'].map((i) => [i, true]));
+    const compared = { baselines: ['CNN'], baselines_planned: 1, datasets: ['Plate A'], datasets_planned: 1 };
+    backend.state.points.find((p) => p.id === 'P0006')!.experiment_evidence = {
+      metric: 'accuracy', better: 'higher', runs: [{ ...run, run_id: 'R0011', arm: 'method' }, { ...run, run_id: 'R0013', arm: 'baseline' }], values: [], method: arm, baseline: arm,
+      difference: 0.1, paired: true, stable: true, p_value: null, seeds: 3, e_score: 3, reason: 'stable', notes: [], rule_version: 'experiment-evidence-1', rigor, recorded_at: '2026-12-20T10:00:00Z', void_runs: [],
+      plan: { version: 1, sha256: '1'.repeat(64), locked_at: '2026-12-01T08:00:00Z', answers: {}, compared, left_out: [], said: [], still_to_run: [], other_metrics: [] }, ...over,
+    };
+  };
+  const SINCE = [{ run: 'R0011', why: 'set_aside', said: 'wrong learning rate', at: '2026-12-22T10:00:00Z' }];
+
+  it('does not call recorded evidence valid after a run of it was set aside', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend);
+    passing(backend);
+    renderApp(PAGE, { backend });
+    expect(await text('plan-evidence')).toContain('It is valid. This is enough for "verified by experiment"');
+    cleanup();
+    changeView(backend, () => ({ evidence_since: SINCE }));
+    renderApp(PAGE, { backend });
+    const line = await text('plan-evidence');
+    expect(line).toContain('Since the recording you have said something else about runs that it uses: R0011 (set aside from the plan on Dec 22, 2026: wrong learning rate).');
+    expect(line).not.toContain('It is valid');
+    expect(line).not.toContain('This is enough');
+  });
+
+  it('says under which version of the plan the evidence was recorded, when another one is in force', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend);
+    passing(backend);
+    renderApp(PAGE, { backend });
+    expect(await text('plan-evidence')).not.toContain('recorded under');
+    cleanup();
+    changeView(backend, (view) => ({ current: { ...view.current!, version: 2 } }));
+    renderApp(PAGE, { backend });
+    expect(await text('plan-evidence')).toContain('evidence strength 3/5. It was recorded under version 1 of the plan. It is valid.');
+  });
+
+  it('names void runs in a way that fits several of them', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend);
+    for (const run of backend.state.runs.filter((r) => ['R0013', 'R0014'].includes(r.id))) run.mark = 'void';
+    renderApp(PAGE, { backend });
+    expect(await screen.findByText(/Not counted: R0013, R0014 \(void\)\./)).toBeTruthy();
   });
 
   it('gives the runs of an experiment that nobody has named yet one answer at once, and sends them with one Save', async () => {

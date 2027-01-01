@@ -162,6 +162,11 @@ def _question_text(question: Question) -> str:
     )
 
 
+def _not_counted(reason: str) -> str:
+    """Why runs are no result of the plan."""
+    return msg(f"{'plans.why' if reason in ('other_dataset', 'void') else 'points.evidence.run_reason'}.{reason}")
+
+
 def run_line(raw: ComparisonRun | Mapping[str, Any]) -> tuple[str, str]:
     """What a run is in the plan, and why it is no result of it; with the style of the line."""
     from orange_core.plans.comparison import ComparisonRun
@@ -174,8 +179,7 @@ def run_line(raw: ComparisonRun | Mapping[str, Any]) -> tuple[str, str]:
         text = msg(key, run=row.run, item=_item_text(row.kind, row.name), datasets=_list(row.datasets))
     if row.not_counted is None:
         return text, "green"
-    group = "plans.why" if row.not_counted == "other_dataset" else "points.evidence.run_reason"
-    return msg("cli.exp.run_not_counted", run=text, why=msg(f"{group}.{row.not_counted}")), "yellow"
+    return msg("cli.exp.run_not_counted", run=text, why=_not_counted(row.not_counted)), "yellow"
 
 
 def after_import(pid: str, plan: Mapping[str, Any]) -> list[tuple[str, str]]:
@@ -304,7 +308,7 @@ def _aside(found: Comparison, locale: str) -> list[str]:
         for r in found.not_counted:
             groups.setdefault(r.reason, []).append(r.run)
         parts = [
-            msg("plans.answer.runs", runs=_list(ids), why=msg(f"points.evidence.run_reason.{reason}"))
+            msg("plans.answer.runs", runs=_list(ids), why=_not_counted(reason))
             for reason, ids in groups.items()
         ]
         out.append(msg("plans.compare.not_counted", runs=_parts(parts)))
@@ -824,6 +828,8 @@ def exp_check(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> None
         _show_archived(state, view)
         if view.claim_differs:
             state.text(msg("plans.note.claim_differs"), style="yellow")
+        if view.evidence_since:
+            state.text(render.since_line(raw["evidence_since"]), style="yellow")
         block("plans.deviation.title", _deviations(view, found))
         asked = []
         for question in found.questions:
@@ -958,6 +964,8 @@ def exp_assign(
             state.text(_question_text(question), style="yellow")
         if found.questions:
             state.text(msg("cli.exp.questions", id=pid), style="dim")
+        if after.get("evidence_since"):
+            state.text(render.since_line(after["evidence_since"]), style="yellow")
 
     state.result(after, show)
 
@@ -1030,6 +1038,8 @@ def exp_metric(
                 state.text(_question_text(question), style="yellow")
                 for line in _how_to_answer(now, question):
                     state.text("  " + line)
+        if after.get("evidence_since"):
+            state.text(render.since_line(after["evidence_since"]), style="yellow")
 
     state.result(after, show)
 
