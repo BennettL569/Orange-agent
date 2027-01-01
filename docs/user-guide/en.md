@@ -1389,6 +1389,8 @@ Note:
 - Voiding a used run later (`orange run mark … void`) invalidates the evidence; record it again.
 - Changing the hypothesis or the method invalidates the evidence too, because the runs tested the old claim. If they
   still apply, record the evidence again.
+- Each value keeps its data split. When a run has its value from another split than the rest, or names none, the list of
+  runs says so.
 - When the evidence changes, earlier venue verdicts are marked "made before the current evidence". They support no
   recommendation until the target is assessed again.
 - A point keeps one evidence record. Recording again replaces it (the event log keeps the history): the dialog and the
@@ -1487,8 +1489,10 @@ orange exp verdict P0007 reached --note "half the memory, 0.3 points below"   # 
 On the plan page:
 
 - **Results so far** says how many planned results are in, and for each entry how many are missing. A missing result is
-  not a deviation. Above it stands the recorded evidence, if there is any: what was compared, its strength, whether it is
-  still valid, and a link to the point.
+  not a deviation. Above it stands the recorded evidence, if there is any: what was compared, its strength, the version of
+  the plan it was recorded under when a newer one is in force, whether it is still valid, and a link to the point. When you
+  say something else about a run that the evidence uses, for example set it aside, this line and the page of the point name
+  the run and ask you to record the evidence again. The record itself stays as you made it, also in the files of the point.
 - **Different from the plan** lists what is: a dataset that is not planned, a run older than the plan, a version locked
   after runs had started, a planned metric without a value. If only the name differs, press **Say which value is …** beside
   it.
@@ -1502,15 +1506,21 @@ On the plan page:
 
 Orange takes nothing for granted here. What it does not know gives no number, no comparison and no "Passed":
 
-- **Several data splits.** Results on `test` and on `val` are never put together, also when one side writes `accuracy` and the
-  other `Accuracy`. Say which split the plan means. An ablation on another split does not raise the evidence strength.
+- **Several data splits.** Orange does not put results on `test` and on `val` together, also when one side writes `accuracy` and
+  the other `Accuracy`. Say which split the plan means. Only when you name several splits for the metric yourself (one script
+  writes `val`, the other `validation`) does it use them together, and the evidence then says which run has which. An ablation
+  on another split does not raise the evidence strength.
+- **Runs that name no dataset**, when the plan has several: say which one each run used. That `acc` is the accuracy on
+  CIFAR-100 says nothing about runs you import later; they may be from SVHN and hold `acc` too, so Orange asks. Only a name
+  with the dataset in it, such as `cifar100/acc`, tells where its value is from, and then only for this value.
 - **A dataset that left the plan.** When version 2 has only CIFAR-100, the results on SVHN are not counted for it. Runs from
   the time when both were planned and that do not name their dataset become a question.
 - **A run on a planned and another dataset.** Say which dataset the value is from; until then it is left out.
 - **Values with different units** under one metric give no number. Use one unit in the files and import them again.
 
 **What it answers in the evidence.** When you record experiment evidence (8.3), **Record evidence…** on the plan page offers
-the planned comparisons under **Compare with**, and `orange exp check` ends with the command, ready to run. When some runs
+the planned comparisons under **Compare with**, and `orange exp check` ends with the command, ready to run. In the browser,
+a comparison that has results on both sides but no value to compare yet is named below the list. When some runs
 call the planned metric `accuracy` and others `acc`, say so once as above: the evidence then uses both, and names the runs
 with the other name. With a locked
 plan Orange answers two items of the rigor checklist, "Metric pre-registered" and "No post-hoc metric swap":
@@ -1529,7 +1539,7 @@ A point keeps one evidence record, and the next one replaces it (8.3). If you pl
 choose it under **Metric**, or use its command; `orange exp check` prints one for each metric. The record lists the other
 planned metrics with their numbers in any case. It also names planned runs you did not use, runs you set aside (with the
 date and your reason), baselines and datasets that came into the plan only after the runs had started, and those that were
-in the plan then and were taken out later.
+in the plan then and were taken out later. A dataset counts as compared only when both sides have a value from it.
 
 **What the plan cannot know.**
 

@@ -118,8 +118,14 @@ For each used run it takes every version that may have been in force at its star
 
 **A run may have the metric under another name.** Where the user said that `acc` is the planned `accuracy`, evidence on
 `accuracy` also uses the runs that have only `acc`, and the other way round (`PlanCheck.reading`): a run is read under its
-own name first, and `EvidenceRun.metric` / `.split` name the value when it is another one. Without such a word, or where
-two values of a run would fit, the run is not used. The evidence is what it would be with the files renamed.
+own name first, and `EvidenceRun.metric` / `.split` name the value when its name or its data split is another one (note
+`other_split` when a split is). Without such a word, or where two values of a run would fit, the run is not used. The
+evidence is what it would be with the files renamed.
+
+**Which dataset a run used** comes from the user, its label, or else the names of explained values that carry a planned
+dataset (`cifar100/acc`). A name such as `acc` places no run, also when the user explained it for one dataset: later runs
+may hold it too. Where only names of values tell the dataset, each tells it for its own value; the other values of the run
+stay open (`dataset_open`). An ablation may leave its dataset out; its value is judged where the values of the others are from.
 
 **Before or after a lock.** An import is compared with a lock by log number: what was imported before a lock started
 before it. Everything else rests on the start time in `run.json` and its `start_check` (`docs/dev/COMPUTE.md` §7): a
@@ -127,11 +133,17 @@ before it. Everything else rests on the start time in `run.json` and its `start_
 impossible start is unknown, and so is every start when the dates of locks and imports do not rise as the log does (the
 clock was changed). Where the possible versions disagree the answer is *cannot tell*.
 
-`evidence.plan` also lists what a reader should know: how many planned baselines and datasets were compared, those put
+`evidence.plan` also lists what a reader should know: how many planned baselines and datasets were compared (a dataset
+only when both sides have a value from it; else it is in `one_side`, or the runs are in `dataset_open`), those put
 into the plan only after the runs (`added_later`) and those taken out of it after a used run had started
 (`dropped_later`), usable runs that were not used or set aside (date and words of the
 user), the user's word on the metric, what was still to run, and the other planned metrics with the means of the same
 runs. None of this changes E.
+
+**After the recording** the record is a dated snapshot. `PlanCheck.since` compares it with what the user says now about the
+runs it uses: set aside, another entry, another dataset, another value as the metric. The plan view has these runs as
+`evidence_since`; the pages and the command line name them and ask to record again. `valid`, the status and the files of
+the point do not change, and a later version of the plan is no such change.
 
 **Limits.** The times come from a file that the user's own script writes: they can fit, the order is never proven. Who
 controls the computer can change the clock, `run.json` and the log. A local time with a false `Z` is not noticed when it
