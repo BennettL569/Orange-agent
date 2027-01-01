@@ -201,7 +201,7 @@
   "web.results.repro.runs_legend": "运行",
   "web.results.repro.zip": "打包成一个 .zip 文件",
   "web.results.repro.include_code": "包含代码快照（git）",
-  "web.results.repro.include_plan": "包含实验计划书（含假设、备注和预算）",
+  "web.results.repro.include_plan": "包含实验计划书的所有版本（含假设、备注和预算）",
   "web.results.repro.export": "导出复现包",
   "web.results.repro.export_paper": "导出复现包",
   "web.results.repro.written": "已写入 {path}。",

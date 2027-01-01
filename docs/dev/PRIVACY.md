@@ -28,8 +28,11 @@ The **experiment plan** of a research point (`orange_core.plans`) adds no destin
 as planned, steps, notes, success, stop, budget) is put into no prompt, and no chat tool reads it. What a model can learn
 is which rigor answers of recorded evidence came from a plan: the chat's point tool returns that as part of `project_text`.
 The plan lies in `.orange/events`, in `experiments/<E>/contract*.yaml`, in the project's git history and in an
-`orange export`. Deleting the point removes its files, not its events or earlier versions in the git history. A
-reproduction package, which is made for others, holds it unless the user leaves it out (`--no-plan`, the check box).
+`orange export`. Deleting the point removes its files, not its events or earlier versions in the git history. Two exports
+are made for others. A reproduction package holds every version unless the user leaves the plan out (`--no-plan`, the
+check box). A writing package holds what recorded evidence says about the plan (`points/<P>/card.json`,
+`docs/dev/EVIDENCE.md`): version, checksum and date, the names of planned metrics, baselines and datasets, and the user's
+words on a run that was set aside; not the plan's own text.
 
 A claimed fatal defect goes with the card and the supplied works to another model family on the
 configured judge panel for a second opinion, adding no new recipient.

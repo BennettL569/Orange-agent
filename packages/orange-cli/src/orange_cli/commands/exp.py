@@ -874,6 +874,8 @@ def exp_assign(
                 text, style = run_line(row)
                 state.text(text, style=style)
         state.text(_progress_text(found.got, found.wanted, found.to_run))
+        for question in found.questions:
+            state.text(_question_text(question), style="yellow")
         if found.questions:
             state.text(msg("cli.exp.questions", id=pid), style="dim")
 

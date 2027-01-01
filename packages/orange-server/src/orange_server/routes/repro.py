@@ -32,7 +32,7 @@ class ReproRequest(BaseModel):
     zip: bool = Field(default=True, description="One .zip file (default) instead of a folder")
     include_code: bool = Field(default=True, description="Include git snapshots of the experiments' code")
     include_plan: bool = Field(
-        default=True, description="Include the experiment plans (contract.yaml: hypothesis, notes, budget)"
+        default=True, description="Include the experiment plans, all versions (hypothesis, notes, budget)"
     )
 
 

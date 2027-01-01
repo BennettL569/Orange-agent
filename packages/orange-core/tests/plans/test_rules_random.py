@@ -42,8 +42,8 @@ class UsedRunsNotMatched(PlanCheck):
 
 
 class FirstVersionOnly(PlanCheck):
-    def _in_force(self, run: Any) -> range:
-        return range(min(super()._in_force(run).start, 1), 2)
+    def in_force(self, run: Any) -> range:
+        return range(min(super().in_force(run).start, 1), 2)
 
 
 class UnknownIsAfter(PlanCheck):

@@ -1359,8 +1359,9 @@ orange point evidence P0007 --metric acc --better higher \
 ```
 
 In the web app, use **Record experiment evidence** on the point page: preview, then record. The values always come from
-the evidence ledger; you cannot type them in. If you wrote an experiment plan (8.4) before the runs, both offer the
-planned comparison and you need not pick the runs yourself.
+the evidence ledger; you cannot type them in. If you wrote an experiment plan (8.4) before the runs, you need not pick
+them yourself: `orange exp check P0007` ends with this command filled in, and the dialog in the web app offers the planned
+comparisons.
 
 The evidence score E follows fixed rules (no model is called):
 
@@ -2351,10 +2352,13 @@ and `CHECKSUMS.sha256` (`sha256sum -c CHECKSUMS.sha256`) describe and check the 
   with the run any name counts; elsewhere in the project it must look like a lock (`uv.lock`, `*.lock`,
   `requirements*.txt` …). The README names the file for each run and says when it differs or was not found. Hidden files and
   folders (such as `.env` or `.aws/`), the folders that are never shared and files over 5 MiB are never included.
-- The experiment plan goes in as the version in force. An earlier version goes in too when a run recorded its checksum as
-  `contract_sha256`; the README then names it for that run. The function in 14.2 records no checksum, and the README says
-  that there is none to check. The plan holds your hypothesis, your notes and the budget, which others will read then.
-  `--no-plan` leaves it out; on the web, untick **Include the experiment plan (hypothesis, notes, budget)**.
+- The experiment plan of the research point goes in with every version, as you locked it; changes that somebody made in
+  `contract.yaml` do not. The README lists the versions with their dates and says for each run which one was in force when
+  it started, by the time in `run.json`, and whether you left the run out of the plan. Others can see that the times fit;
+  the order is not proven by that. For a point without a plan in Orange, a `contract.yaml` in the folder of the experiment
+  goes in, and the README says that it was not locked in Orange.
+  The plan holds your hypothesis, your notes and the budget, which others will read then. `--no-plan` leaves it out; on the
+  web, untick **Include the experiment plan, all versions (hypothesis, notes, budget)**.
 - **The data files themselves are not included**, nor large artifacts (checkpoints; they are listed with size and
   SHA-256) or the PDFs of your library: share data where their licence allows and point to them in the README.
 - The package goes to `results/repro/` (not in git) unless you give `--out`; Orange never overwrites an existing

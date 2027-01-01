@@ -11,9 +11,9 @@ results — never the data files, never third-party PDFs, never Orange's interna
 * ``runs/<R>/`` — ``run.json`` byte for byte, ``run.source.json``, ``cmd.sh``, ``metrics.json(l)``,
   ``stdout.log`` / ``stderr.log`` and the run's ``ledger.jsonl``; ``artifacts/`` are listed (size, SHA-256)
   but not copied;
-* ``experiments/<E>/`` — the experiment plan (``contract.yaml`` and the earlier versions a run recorded;
-  not with ``include_plan=False``), ``configs/``, ``env/uv.lock`` / ``pixi.lock`` and, when the
-  experiment's ``code/`` is a git repository that has the run's commit, ``code-<commit12>.tar`` — the
+* ``experiments/<E>/`` — the experiment plans of the runs' research points (``contract.yaml`` and the earlier
+  versions, as locked; not with ``include_plan=False``), ``configs/``, ``env/uv.lock`` / ``pixi.lock`` and, when
+  the experiment's ``code/`` is a git repository that has the run's commit, ``code-<commit12>.tar`` — the
   commit's files as stored in git, read from the object database (``git ls-tree`` + ``git cat-file
   --batch``) and written by Orange, never through ``git archive``, which runs the repository's smudge
   filters (a command named by that repository's ``.git/config``); once per experiment and commit;
@@ -73,6 +73,9 @@ from orange_core.experiments.importer import destination_name
 from orange_core.experiments.model import RunSummary
 from orange_core.i18n import normalize_locale, t
 from orange_core.papers.pack import PackErrors, PackWriteResult, resolve_destination, write_pack
+from orange_core.plans import PlanService, PlanVersion, PointPlan
+from orange_core.plans.files import CONTRACT_FILE, contract_path
+from orange_core.plans.rules import PlanCheck
 from orange_core.repro.errors import (
     ReproDestinationExists,
     ReproDestinationInvalid,
@@ -86,6 +89,7 @@ from orange_core.repro.model import (
     ReproExcluded,
     ReproFigure,
     ReproManifest,
+    ReproPlan,
     ReproRun,
     ReproScope,
     ReproTable,
@@ -135,8 +139,6 @@ _READ_FLAGS = (
 )
 _NAME_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 _COMMIT_RE = re.compile(r"[0-9a-fA-F]{7,64}")
-PLAN_FILE = "contract.yaml"
-_PLAN_VERSION_RE = re.compile(r"contract-v([0-9]{1,6})\.yaml")
 _MAX_LINKS = 40
 _PATH_UNSAFE_RE = re.compile(r"[\x00-\x1f\x7f`]")
 
@@ -643,12 +645,10 @@ def _code_snapshot(code: Path, commit: str | None, *, include: bool) -> tuple[st
     return _tree_tar(code, commit)
 
 
-def _file_status(recorded: str | None, sha: str | None) -> str:
-    if not recorded:
-        return "not_recorded"
-    if sha is None:
-        return "missing"
-    return "match" if sha == recorded.lower().removeprefix("sha256:") else "differs"
+def _plan_path(plan: PointPlan, version: PlanVersion) -> str:
+    """Where a version goes in the package: as in the project, in the folder named by the experiment's id."""
+    folder, name = contract_path(plan, version).rsplit("/", 1)
+    return f"{folder.partition('-')[0]}/{name}"
 
 
 @dataclass(frozen=True)
@@ -692,8 +692,12 @@ class _Builder:
         self.run_locks: dict[str, _RunLock] = {}
         """Run id → what was found for its environment lock (decided in :meth:`finalize_locks`)."""
         self._private_dirs: set[tuple[int, int]] | None = None
-        self._plans: dict[str, dict[str, str]] = {}
-        """Experiment → file name → SHA-256 of its plan (:meth:`plan_files`)."""
+        self.plan_service = PlanService(ws)
+        every = tuple(ws.state.plans.plans.values())
+        self.plan_files = {_plan_path(plan, version) for plan in every for version in plan.versions}
+        """Where a plan that was locked in Orange goes, whatever lies there in the project."""
+        self.plans: dict[str, PlanCheck] = {}
+        """Research point → its locked experiment plan (:meth:`point_plans`)."""
         self._snapshots: dict[tuple[str, str], tuple[str, _Member | None]] = {}
         """Code snapshot per (experiment, commit): several runs of one commit read git once."""
 
@@ -925,31 +929,61 @@ class _Builder:
                 self.exclude(*lock.problem)
             repro_runs[i] = r.model_copy(update={"env_lock": status, "env_lock_file": dest})
 
-    def plan_files(self, eid: str, exp_dir: Path) -> dict[str, str]:
-        """``contract.yaml`` (the plan in force) and every ``contract-v<n>.yaml`` beside it, with their hashes."""
-        if eid not in self._plans:
-            versions: list[tuple[int, str]] = []
-            with contextlib.suppress(OSError):
-                names = (_PLAN_VERSION_RE.fullmatch(p.name) for p in exp_dir.iterdir())
-                versions = [(int(m[1]), m[0]) for m in names if m]
-            hashes = {
-                name: _hash_copy(exp_dir / name, self.root, MAX_SMALL_FILE_BYTES)[0]
-                for name in (PLAN_FILE, *(name for _, name in sorted(versions)))
-            }
-            self._plans[eid] = {name: sha for name, sha in hashes.items() if sha is not None}
-        return self._plans[eid]
+    def point_plans(self, runs: Iterable[RunSummary]) -> list[ReproPlan]:
+        """Add every version of the experiment plans of the research points that ``runs`` belong to, as locked. The
+        text comes from the log: the files in the project are copies, which may be edited, old or missing."""
+        out = []
+        for pid in sorted({pid for run in runs if (pid := self.plan_service.point_of(run))}):
+            card = self.ws.state.points.get(pid)
+            check = self.plan_service.check(card, ()) if card is not None else None
+            if check is None:
+                continue
+            self.plans[pid] = check
+            for v in check.plan.versions if self.include_plan else ():
+                path = _plan_path(check.plan, v)
+                self.add(path, v.contract.encode("utf-8"))
+                out.append(
+                    ReproPlan(point=pid, version=v.version, locked_at=v.locked_at, sha256=v.sha256, file=path)
+                )
+        return out
 
-    def plan(self, eid: str, exp_dir: Path | None, recorded: str | None) -> tuple[str | None, str | None]:
-        """What the experiment's plan is for a run that recorded ``recorded``, and its file in the package: the
-        version with that hash, also when a later one is in force by now, else the one in force."""
-        files = self.plan_files(eid, exp_dir) if exp_dir else {}
-        name = next((n for n, sha in files.items() if _file_status(recorded, sha) == "match"), PLAN_FILE)
-        if exp_dir is None or name not in files:
-            return ("missing" if recorded else None), None
+    def plan(self, run: RunSummary, exp_dir: Path | None, recorded: str | None) -> dict[str, Any]:
+        """What the manifest says about the experiment plan of ``run``: that of its research point, else a
+        ``contract.yaml`` that did not come from Orange and lies in the folder of its experiment. A hash that the
+        run recorded decides between them, and between the versions."""
+        files: dict[str, str] = {}
+        """SHA-256 → path in the package."""
+        file, about = None, {}
+        check = self.plans.get(self.plan_service.point_of(run) or "")
+        if check is not None:
+            versions, at_start = check.plan.versions, list(check.in_force(run))
+            files = {v.sha256: _plan_path(check.plan, v) for v in versions}
+            number = at_start[0] if len(at_start) == 1 else 0
+            file = _plan_path(check.plan, versions[(number or len(versions)) - 1])
+            said = check.plan.runs.get(run.id)
+            left_out = said is not None and said.kind == "none"
+            about = {"plan_at_start": at_start, "plan_left_out": True if left_out else None}
+        other = f"experiments/{run.experiment_id}/{CONTRACT_FILE}"
+        if exp_dir is not None and other not in self.plan_files:
+            sha, _, reason = _hash_copy(exp_dir / CONTRACT_FILE, self.root, MAX_SMALL_FILE_BYTES)
+            if sha is not None:
+                files.setdefault(sha, other)
+                file = file or other
+            elif reason != "missing":
+                self.exclude(other, reason or "unreadable")
+        found = files.get(recorded or "")
+        file = found or file
+        if file is None:
+            return {"contract": "missing"} if recorded else {}
         if not self.include_plan:
-            return "excluded", None
-        member = self.copy(exp_dir / name, f"experiments/{eid}/{name}")
-        return _file_status(recorded, files[name]), f"experiments/{eid}/{name}" if member else None
+            return {"contract": "excluded"}
+        if exp_dir is not None and file not in self.files:  # not from Orange: a file of the project
+            self.copy(exp_dir / CONTRACT_FILE, file)
+        return {
+            "contract": "match" if found else "differs" if recorded else "not_recorded",
+            "contract_file": file,
+            **about,
+        }
 
     def run(self, run: RunSummary) -> ReproRun:
         rid = run.id
@@ -987,9 +1021,6 @@ class _Builder:
         prov = record.provenance if record else None
         exp_dir = self._experiment_dir(run.experiment_id)
         self.find_env_lock(run, record, folder, exp_dir)
-        contract, contract_file = self.plan(
-            run.experiment_id, exp_dir, prov.contract_sha256 if prov else None
-        )
         commit = prov.git_commit if prov else None
         snapshot, member = (
             self.code_snapshot(run.experiment_id, exp_dir, commit) if exp_dir else ("no_repo", None)
@@ -1013,8 +1044,7 @@ class _Builder:
             data_manifest=data_status,
             env_lock="missing",  # decided for all runs together in finalize_locks
             env_lock_file=None,
-            contract=contract,  # type: ignore[arg-type]
-            contract_file=contract_file,
+            **self.plan(run, exp_dir, prov.contract_sha256 if prov else None),
             code=ReproCode(
                 commit=commit, dirty=prov.git_dirty if prov else None, snapshot=snapshot, file=code_file
             ),  # type: ignore[arg-type]
@@ -1052,8 +1082,6 @@ class _Builder:
             self.exclude(f"experiments/{eid}", "missing")
             return
         base = f"experiments/{eid}"
-        if self.include_plan:
-            self.copy(folder / PLAN_FILE, f"{base}/{PLAN_FILE}")
         configs = folder / "configs"
         if configs.is_symlink():
             self.exclude(f"{base}/configs", "link")
@@ -1279,6 +1307,7 @@ def _collect(
             )
         for eid in sorted({r.experiment_id for r in chosen}):
             builder.experiment_locks(eid)
+        plans = builder.point_plans(chosen)
         repro_runs = [builder.run(r) for r in chosen]
         for eid in sorted({r.experiment_id for r in chosen}):
             builder.experiment(eid)
@@ -1292,6 +1321,7 @@ def _collect(
             language=language,
             scope=ReproScope(paper=paper_obj.id if paper_obj else None, runs=[r.id for r in explicit]),
             runs=repro_runs,
+            plans=plans,
             values=values,
             figures=figures,
             tables=tables,
@@ -1394,14 +1424,22 @@ def _readme(manifest: ReproManifest, locale: str) -> str:
         lines += [tr("scope_paper", paper=manifest.scope.paper), ""]
     lines += [tr("scope_runs", runs=", ".join(r.id for r in manifest.runs)), "", f"## {tr('contents')}", ""]
     contents_keys = ["contents_runs", "contents_experiments"]
-    if any(r.contract_file for r in manifest.runs):
+    if manifest.plans:
         contents_keys.append("contents_plan")
     if any(r.env_lock_file and r.env_lock_file.startswith("env/") for r in manifest.runs):
         contents_keys.append("contents_env")
     contents_keys += ["contents_data", "contents_paper", "contents_figures", "contents_checksums"]
     for key in contents_keys:
         lines.append(f"- {tr(key)}")
-    lines += ["", tr("no_data"), "", f"## {tr('how')}", ""]
+    lines += ["", tr("no_data"), ""]
+    if manifest.plans:
+        lines += [f"## {tr('plan')}", "", tr("plan_about"), ""]
+        for plan in manifest.plans:
+            date = f"{plan.locked_at:%Y-%m-%d %H:%M:%S} UTC"
+            named = tr("plan_version", point=plan.point, version=plan.version, date=date)
+            lines.append(f"- {named}: `{plan.file}`")
+        lines.append("")
+    lines += [f"## {tr('how')}", ""]
     for run in manifest.runs:
         lines += [f"### {run.id} ({run.experiment})", ""]
         command = " ".join(run.command) if run.command else tr("no_command")
@@ -1422,9 +1460,16 @@ def _readme(manifest: ReproManifest, locale: str) -> str:
             status_key = "lock_missing" if run.env_lock == "missing" else f"status_{run.env_lock}"
             lines.append(f"- {tr('env_lock')}: {tr(status_key)}")
         if run.contract is not None:
-            status_key = "status_unchecked" if run.contract == "not_recorded" else f"status_{run.contract}"
             file = f"`{run.contract_file}` — " if run.contract_file else ""
-            lines.append(f"- {tr('contract')}: {file}{tr(status_key)}")
+            lines.append(f"- {tr('contract')}: {file}{tr(f'plan_{run.contract}')}")
+            if file and all(plan.file != run.contract_file for plan in manifest.plans):
+                lines.append(f"- {tr('plan_not_orange')}")
+        if run.plan_at_start:
+            first, *more = run.plan_at_start
+            when = tr("plan_start_unknown" if more else "plan_start_version" if first else "plan_start_before", version=first)
+            lines.append(f"- {tr('plan_start')}: {when}")
+        if run.plan_left_out:
+            lines.append(f"- {tr('plan_left_out')}")
         lines.append(f"- {tr('data_manifest')}: {tr('data_' + run.data_manifest)}")
         if run.seeds:
             lines.append(f"- {tr('seeds')}: " + ", ".join(f"{k}={v}" for k, v in sorted(run.seeds.items())))

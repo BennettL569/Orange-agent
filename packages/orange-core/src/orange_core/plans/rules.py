@@ -277,7 +277,7 @@ class PlanCheck:
         """Log number of the first import of the same files."""
         return self._first_import[run.content_sha256 or run.id]
 
-    def _in_force(self, run: RunSummary) -> range:
+    def in_force(self, run: RunSummary) -> range:
         """The versions that may have been in force when ``run`` started; 0 stands for none."""
         orders = [self.order(run, version)[0] for version in self.plan.versions]
         after = [number for number, order in enumerate(orders, 1) if order == "after"]
@@ -617,7 +617,7 @@ class PlanCheck:
             return Finding("cannot_tell", "cannot_tell", "no_run_used", [])
         if outside := [(run.id, why) for run in runs if (why := self._outside(run, arms[run.id]))]:
             return Finding("cannot_tell", "cannot_tell", "runs_not_in_plan", outside)
-        in_force = {run.id: self._in_force(run) for run in runs}
+        in_force = {run.id: self.in_force(run) for run in runs}
         says = {v.version: self._says(v, runs, (metric, split or ""), better) for v in self.plan.versions}
         says[0] = dict.fromkeys(arms, "no_plan")
         words = {rid: {says[number][rid] for number in numbers} for rid, numbers in in_force.items()}
@@ -648,7 +648,7 @@ class PlanCheck:
         return Finding("cannot_tell", "cannot_tell", "start_unknown", list(unknown.items()))
 
     def _in_question(self, runs: Iterable[RunSummary]) -> list[PlanVersion]:
-        numbers = {number for run in runs for number in self._in_force(run)}
+        numbers = {number for run in runs for number in self.in_force(run)}
         return [version for version in self.plan.versions if version.version in numbers]
 
     def evidence(self, evidence: ExperimentEvidence) -> ExperimentEvidence:

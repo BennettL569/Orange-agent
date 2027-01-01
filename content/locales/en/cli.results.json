@@ -57,7 +57,7 @@
   "cli.opt.repro.export.out": "Destination folder or file (default: results/repro/ of the project).",
   "cli.opt.repro.export.zip_file": "Write one .zip file instead of a folder.",
   "cli.opt.repro.export.no_code": "Leave out the snapshots of the experiments' code.",
-  "cli.opt.repro.export.no_plan": "Leave out the experiment plan (it holds the hypothesis, notes and budget).",
+  "cli.opt.repro.export.no_plan": "Leave out the experiment plan (all its versions go in otherwise, with the hypothesis, notes and budget).",
   "cli.results.warning": "Warning: {code}",
   "cli.data.none": "No dataset is registered yet. Copy one in with “orange data import <path> --name …”.",
   "cli.data.col.kind": "Kind",

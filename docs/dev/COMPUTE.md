@@ -605,17 +605,17 @@ selected → 422 `repro.nothing_to_export`.
 
 * `README.md` — what is inside and, per run, the command, the code commit and its dirty state, the environment
   lock (the included file and its status: `match`, `differs`, `missing`, `not_recorded`, or `unchecked` when a
-  file was included without a recorded hash), the experiment plan (its file and status; only when the run recorded one or
-  the experiment folder has one),
-  the data manifest, seeds and artifacts, with honesty notes (partial provenance, data that
-  changed since the run, files that changed since the import, code snapshots that could not be made). Catalog
-  strings in the workspace's agent language.
+  file was included without a recorded hash), the experiment plan (its file, whether the run recorded its hash, which
+  version was in force when the run started, and whether the user left the run out), the versions of the plans with their
+  dates, the data manifest, seeds and artifacts, with honesty notes (partial provenance, data that changed since the run,
+  files that changed since the import, code snapshots that could not be made). Catalog strings in the workspace's agent language.
 * `manifest.json` — `schemas/repro/manifest.schema.json` (`ReproManifest`): scope, per run its provenance,
   `data_manifest` (`match|differs|not_recorded|no_manifest`), `env_lock`
   (`match|differs|missing|not_recorded`) and `env_lock_file` (the included lock's package path, optional),
-  `contract` (`match|differs|missing|not_recorded|excluded`; absent when neither the run nor the experiment folder has
-  a plan; `match` also when the recorded hash is that of an earlier version) and `contract_file` (the plan's path in the
-  package, optional), code (`commit`, `dirty`, `snapshot`: `included|no_repo|missing_commit|
+  `contract` (`match|differs|missing|not_recorded|excluded`: the recorded hash beside every version of the plan; absent
+  without a plan and a hash), `contract_file` (the plan's path in the package, optional), `plan_at_start` (the versions
+  that may have been in force at the start by `plans.rules.PlanCheck.in_force`; 0: none yet; optional) and
+  `plan_left_out` (optional), code (`commit`, `dirty`, `snapshot`: `included|no_repo|missing_commit|
   too_large|excluded|failed|not_recorded`), `files_changed`, artifacts (path, size, SHA-256); the paper's values
   (key, entry, run), figures, tables, the number of datasets, the paper's last build (engine, image digest,
   `sources_sha256`, PDF SHA-256), what was left out and why, and the SHA-256 of every file.
@@ -626,8 +626,11 @@ selected → 422 `repro.nothing_to_export`.
   The copied `run.json` stays byte for byte and may still list `contract_sha256` in `missing_provenance` (an
   older import); `manifest.json`, `README.md` and the writing package's `evidence/runs.json` show the corrected
   list (`current_provenance`, §3) — nothing is rewritten.
-* `experiments/<E>/` — the experiment plan: `contract.yaml` (the version in force) and each `contract-v<n>.yaml` whose
-  hash an included run recorded, unless `--no-plan` / `include_plan: false` (it holds the hypothesis, notes and budget);
+* `experiments/<E>/` — the experiment plans of the runs' research points, unless `--no-plan` / `include_plan: false` (they
+  hold the hypothesis, notes and budget): `contract.yaml` (the version in force) and `contract-v<n>.yaml` (each earlier
+  one), in the folder of the plan's experiment, which may hold none of the runs. The text comes from the log; the files in
+  the project may be edited or old. Listed in `plans` of the manifest. A `contract.yaml` that is no plan of Orange goes in
+  for the runs of its experiment when their point has no plan, or when a run recorded its hash, and is named as such;
   `configs/**` (≤ 500 files, 20 MiB), the experiment's own `env/uv.lock` /
   `env/pixi.lock` / `pixi.lock` (copied **before** the runs, so a run whose lock is the experiment's points at
   this copy), and,

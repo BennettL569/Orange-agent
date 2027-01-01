@@ -28,6 +28,7 @@ from orange_core.clock import utcnow
 from orange_core.errors import ConflictError
 from orange_core.events import Actor, NewEvent
 from orange_core.experiments import ExperimentService, LedgerUnreadable, RunMark, normalize_display_id
+from orange_core.experiments.model import RunSummary
 from orange_core.i18n import t
 from orange_core.plans import events as ev
 from orange_core.plans.comparison import Comparison
@@ -212,13 +213,13 @@ class PlanService:
 
     def runs_of(self, pid: str, *, void: bool = False) -> list[str]:
         """Runs imported for the point; void ones only with ``void``."""
-        state = self.ws.state.experiments
-        owner = {e.id: e.point_id for e in tuple(state.experiments.values())}
-        return sorted(
-            r.id
-            for r in tuple(state.runs.values())
-            if (r.point_id or owner.get(r.experiment_id)) == pid and (void or r.mark is not RunMark.VOID)
-        )
+        runs = tuple(self.ws.state.experiments.runs.values())
+        return sorted(r.id for r in runs if self.point_of(r) == pid and (void or r.mark is not RunMark.VOID))
+
+    def point_of(self, run: RunSummary) -> str | None:
+        """The research point that a run, or else its experiment, was made for."""
+        experiment = self.ws.state.experiments.experiments.get(run.experiment_id)
+        return run.point_id or (experiment.point_id if experiment is not None else None)
 
     def prefill(self, pid: str) -> tuple[PlanContent, list[str], list[str]]:
         """What the card says already, the fields that come from it, and those for which it says more than fits.

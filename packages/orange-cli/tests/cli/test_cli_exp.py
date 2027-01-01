@@ -434,15 +434,15 @@ def test_from_the_sheet_to_the_package(
     out("exp", "lock", "P1", "--reason", "more seeds", "--yes")
     now = as_json("exp", "plan", "P0001")["current"]
     assert now["version"] == 2 and now["file"] == "ok"
-    for option, plans in (([], {now["sha256"]}), (["--no-plan"], set())):
+    for option, plans in (([], {first["sha256"], now["sha256"]}), (["--no-plan"], set())):
         package = tmp_path / f"package{len(option)}"
         out("repro", "export", "--run", "R0001", "--run", "R0004", "--out", str(package), *option)
         found = package.glob("**/contract*.yaml")
         assert {hashlib.sha256(path.read_bytes()).hexdigest() for path in found} == plans
         everything = b"".join(path.read_bytes() for path in package.rglob("*") if path.is_file())
         assert (b"PRIVATE BUDGET" in everything) == bool(plans)
-    earlier = (project / now["path"]).with_name("contract-v1.yaml").read_bytes()
-    assert hashlib.sha256(earlier).hexdigest() == first["sha256"]
+        readme = (package / "README.md").read_text(encoding="utf-8")
+        assert readme.count("version 1, by the start time in run.json") == (2 if plans else 0)
 
 
 @pytest.mark.parametrize("lang", ["en", "zh-CN"])
@@ -487,7 +487,10 @@ def test_say_what_runs_are(project: Path, tmp_path: Path, clock: FrozenClock) ->
 
     text = out("exp", "assign", "R1", "R2", "--as", "dense", code=1)
     assert "The plan has no “dense”. It has: method, Dense transformer, without the gate." in text
-    assert "R0001: Dense transformer\n" in out("exp", "assign", "R1", "R2", "--as", "dense-transformer")
+    text = out("exp", "assign", "R1", "R2", "--as", "dense-transformer")
+    assert "R0001: Dense transformer\n" in text
+    assert "\nWhich dataset did these runs use: R0001, R0002?\n" in text  # not only how to answer it
+    assert text.endswith("\nHow to answer: orange exp check P0001\n")
     text = out("exp", "check", "P0001")
     assert "orange exp assign R0001 R0002 --data NAME" in text and "NAME is one of: CIFAR-100, SVHN." in text
     text = out("exp", "assign", "R1", "--data", "svhn")

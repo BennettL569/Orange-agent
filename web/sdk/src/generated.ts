@@ -5724,7 +5724,7 @@ export interface components {
             include_code?: boolean;
             /**
              * Include Plan
-             * @description Include the experiment plans (contract.yaml: hypothesis, notes, budget)
+             * @description Include the experiment plans, all versions (hypothesis, notes, budget)
              * @default true
              */
             include_plan?: boolean;

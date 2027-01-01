@@ -289,7 +289,7 @@ describe('Data & figures: reproduction packages', () => {
     await user.click(await within(runs).findByRole('checkbox', { name: /R0002/ }));
     await user.click(within(section).getByRole('checkbox', { name: 'One .zip file' }));
     await user.click(within(section).getByRole('checkbox', { name: 'Include code snapshots (git)' }));
-    await user.click(within(section).getByRole('checkbox', { name: 'Include the experiment plan (hypothesis, notes, budget)' }));
+    await user.click(within(section).getByRole('checkbox', { name: 'Include the experiment plan, all versions (hypothesis, notes, budget)' }));
     await user.click(within(section).getByRole('button', { name: 'Export package' }));
     const result = await within(section).findByTestId('repro-result');
     expect(within(result).queryByRole('link', { name: 'Download' })).toBeNull();

@@ -15,6 +15,7 @@ __all__ = [
     "ReproExcluded",
     "ReproFigure",
     "ReproManifest",
+    "ReproPlan",
     "ReproRun",
     "ReproScope",
     "ReproTable",
@@ -69,12 +70,18 @@ class ReproRun(_Model):
     """Path in the package of the environment lock included for the run (``env/<sha12>/<name>`` or
     ``experiments/<E>/...``); ``None`` when no lock was included."""
     contract: FileStatus | Literal["excluded"] | None = None
-    """The experiment plan (``contract.yaml``): ``match`` when the run recorded the hash of any of its versions,
-    ``excluded`` when it was left out on request; ``None`` (left out of the JSON) when neither the run nor the
-    experiment folder has one."""
+    """Whether the run recorded the hash of its experiment plan: ``match`` for any version, ``excluded`` when the
+    plan was left out on request; ``None`` (left out of the JSON) when there is neither a plan nor a hash. It says
+    nothing about the order: a script may write the hash at its end."""
     contract_file: str | None = None
-    """Path in the package of the plan version this status is about: the one the run recorded, else the one in
-    force; ``None`` when none was included."""
+    """Path in the package of the plan: the version whose hash the run recorded, else the one in force when it
+    started, else the latest. Not one of ``plans``: a ``contract.yaml`` in the folder of the experiment that was not
+    locked in Orange. ``None`` when none was included."""
+    plan_at_start: list[int] | None = None
+    """The versions that may have been in force when the run started, by its start time in ``run.json`` and the log
+    number of its import; 0: none was locked yet. More than one: it cannot be told."""
+    plan_left_out: Literal[True] | None = None
+    """The user said that the run is not part of the plan."""
     code: ReproCode
     files: list[str] = Field(default_factory=list)
     """Files of the run copied into ``runs/<R>/``."""
@@ -82,6 +89,17 @@ class ReproRun(_Model):
     """Copied files whose SHA-256 is no longer the one ``run.json`` records."""
     artifacts: list[ReproArtifact] = Field(default_factory=list)
     """Files under ``artifacts/`` (not copied: verify them with these sizes and hashes)."""
+
+
+class ReproPlan(_Model):
+    """One locked version of the experiment plan of a research point."""
+
+    point: str
+    version: int
+    locked_at: datetime
+    sha256: str
+    file: str
+    """``experiments/<E>/contract.yaml`` for the latest version, else ``contract-v<n>.yaml``."""
 
 
 class ReproValue(_Model):
@@ -124,6 +142,7 @@ class ReproManifest(_Model):
     language: str
     scope: ReproScope
     runs: list[ReproRun] = Field(default_factory=list)
+    plans: list[ReproPlan] = Field(default_factory=list)
     values: list[ReproValue] = Field(default_factory=list)
     figures: list[ReproFigure] = Field(default_factory=list)
     tables: list[ReproTable] = Field(default_factory=list)
