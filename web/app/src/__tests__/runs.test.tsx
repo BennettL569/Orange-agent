@@ -2,6 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
 import { createMockBackend } from '../mocks/backend';
+import { lockPlan } from '../test/plans';
 import { renderApp, requestsTo, wsPath } from '../test/renderApp';
 
 afterEach(() => localStorage.removeItem(LOCALE_STORAGE_KEY));
@@ -195,6 +196,57 @@ describe('Experiments page: import', () => {
     expect(warnings2.textContent).toContain('second copy of R0004');
     const imports = requestsTo(backend, 'POST', /\/runs:import$/);
     expect(imports.at(-1)?.body).toMatchObject({ allow_duplicate: true });
+  });
+});
+
+describe('Experiments page: import for an experiment plan', () => {
+  const pathLabel = 'Folder on the computer where Orange runs (absolute path)';
+
+  it('takes the point from the filter and the experiment from its plan, says what is still to run, and keeps both for the next folder', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    const { user } = renderApp(wsPath('/runs?point=P0006'), { backend });
+    await user.click(await screen.findByRole('button', { name: 'Import results…' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Import results' }));
+    const point = dialog.getByLabelText('Research point') as HTMLSelectElement;
+    // the point comes first, because the rest follows from it
+    expect(point.compareDocumentPosition(dialog.getByLabelText(pathLabel)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await waitFor(() => expect(point.value).toBe('P0006'));
+    await waitFor(() => expect((dialog.getByLabelText('Experiment') as HTMLSelectElement).value).toBe('E0001'));
+    await user.type(dialog.getByLabelText(pathLabel), '/home/me/ours-1');
+    await user.type(dialog.getByLabelText(/^Labels/), 'role=method');
+    await user.click(dialog.getByRole('button', { name: 'Import' }));
+    const result = await dialog.findByTestId('import-plan');
+    expect(result.textContent).toContain('In the experiment plan: Our method (Plate A).');
+    expect(result.textContent).toContain('1 of 4 results in. Still to run: Our method, Plate A: 1 of 2; CNN, Plate A: 0 of 2.');
+    expect(result.textContent).toContain('Which value in the results is the planned metric');
+    expect(within(result).getByRole('link').getAttribute('href')).toBe(wsPath('/points/P0006/plan'));
+
+    await user.click(dialog.getByRole('button', { name: 'Import another' }));
+    const path = dialog.getByLabelText(pathLabel) as HTMLInputElement;
+    expect(path.value).toBe('');
+    expect(document.activeElement).toBe(path);
+    await user.type(path, '/home/me/ours-2');
+    await user.click(dialog.getByRole('button', { name: 'Import' }));
+    await waitFor(() => expect(dialog.getByTestId('import-plan').textContent).toContain('Still to run: CNN, Plate A: 0 of 2.'));
+    const sent = requestsTo(backend, 'POST', /\/runs:import$/).map((r) => r.body);
+    expect(sent).toHaveLength(2);
+    for (const body of sent) expect(body).toMatchObject({ point: 'P0006', experiment: 'E0001', labels: { role: 'method' } });
+  });
+
+  it('puts the next folders of a new experiment into that experiment', async () => {
+    const { user, backend } = renderApp(wsPath('/runs'));
+    await user.click(await screen.findByRole('button', { name: 'Import results…' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Import results' }));
+    await user.type(dialog.getByLabelText(pathLabel), '/home/me/links/a');
+    await user.click(dialog.getByRole('button', { name: 'Import' }));
+    await user.click(await dialog.findByRole('button', { name: 'Import another' }));
+    await user.type(dialog.getByLabelText(pathLabel), '/home/me/links/b');
+    await user.click(dialog.getByRole('button', { name: 'Import' }));
+    await waitFor(() => expect(requestsTo(backend, 'POST', /\/runs:import$/)).toHaveLength(2));
+    const [first, second] = requestsTo(backend, 'POST', /\/runs:import$/).map((r) => r.body as { experiment?: string });
+    expect(first!.experiment).toBeUndefined();
+    expect(second!.experiment).toBe(backend.state.experiments.at(-1)!.id);
   });
 });
 

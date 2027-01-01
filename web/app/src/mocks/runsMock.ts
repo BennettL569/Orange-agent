@@ -10,6 +10,7 @@ import type {
   Experiment,
   ExternalReviewPlan,
   ExternalReviewResult,
+  ImportRunPlan,
   LedgerEntry,
   LedgerItem,
   OrangeEvent,
@@ -45,6 +46,8 @@ export interface RunsMockDeps {
   /** The shared "Data & figures" state, so a run's data manifest matches the datasets page. */
   resultsState: () => { runsDataDiffers: string[]; manifest: { sha256: string | null } };
   wsId: string;
+  /** `plan` of an import answer: what the run is in the experiment plan of its point. */
+  plan: (run: RunSummary) => ImportRunPlan | null;
 }
 
 const slug = (text: string) => {
@@ -174,7 +177,7 @@ export function createRunsMock(deps: RunsMockDeps) {
     ];
     state.importedPaths.set(path, rid);
     deps.emit('run.imported', rid, { display_id: rid, experiment_id: eid, point_id: point, mark: run.mark }, USER);
-    return json({ run, experiment: exp, experiment_created: created, ledger_entries: 1, warnings }, 201);
+    return json({ run, experiment: exp, experiment_created: created, ledger_entries: 1, warnings, plan: deps.plan(run) }, 201);
   };
 
   const ledgerView = (query: URLSearchParams): Response => {

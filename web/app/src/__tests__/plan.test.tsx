@@ -1,0 +1,491 @@
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { PlanContent } from '@orange/sdk';
+import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
+import { createMockBackend, type MockBackend } from '../mocks/backend';
+import { addResults, addRun, lockPlan, PLAN } from '../test/plans';
+import { renderApp, requestsTo, wsPath } from '../test/renderApp';
+
+const PAGE = wsPath('/points/P0006/plan');
+const PLAN_PATH = /\/points\/P0006\/plan$/;
+const puts = (backend: MockBackend) => requestsTo(backend, 'PUT', PLAN_PATH).map((r) => r.body as { plan: PlanContent | null; draft_seq: number });
+const matches = (backend: MockBackend) => requestsTo(backend, 'POST', /\/plan\/match$/).map((r) => r.body);
+const field = (name: string) => screen.findByLabelText(name) as Promise<HTMLTextAreaElement>;
+const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
+const text = async (testId: string) => (await screen.findByTestId(testId)).textContent;
+const isOpen = (testId: string) => (screen.getByTestId(testId) as HTMLDetailsElement).open;
+
+/** A card that says everything about the test, as exploration writes it. */
+function fullCard(backend: MockBackend) {
+  const point = backend.state.points.find((p) => p.id === 'P0006')!;
+  Object.assign(point, { hypothesis: 'It works on any mesh.', method: 'A neural operator.' });
+  Object.assign(point.validation, { mve_plan: 'Train on three plates.', success_threshold: '', kill_criteria: '' });
+  Object.assign(point.resources, { datasets: ['Plate A'], compute: '40 GPU hours' });
+  return point;
+}
+
+/** A complete draft that somebody saved before. */
+function draft(backend: MockBackend, plan: Partial<PlanContent> = {}) {
+  backend.state.plans.plans.P0006 = { draft: { ...PLAN, ...plan }, draftAt: '2026-12-02T08:00:00Z', draftSeq: 3, planSeq: 0, versions: [], runs: {}, values: {}, verdict: null };
+}
+
+/** Somebody else saves, without an event on this page. */
+function savedElsewhere(backend: MockBackend, plan: Partial<PlanContent>) {
+  const kept = backend.state.plans.plans.P0006!;
+  kept.draft = { ...kept.draft!, ...plan };
+  kept.draftSeq += 1;
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  localStorage.removeItem(LOCALE_STORAGE_KEY);
+});
+
+describe('experiment plan: the form', () => {
+  it('shows what the card says, fills in what it can and opens a fold that holds text', async () => {
+    const backend = createMockBackend();
+    fullCard(backend);
+    renderApp(PAGE, { backend });
+    const card = await screen.findByTestId('plan-card');
+    expect((card as HTMLDetailsElement).open).toBe(true);
+    expect(card.textContent).toContain('A neural operator.');
+    expect(card.textContent).toContain('Train on three plates.');
+    expect(screen.getByText('Orange never runs the experiment. You, or somebody you hand this to, carries it out.')).toBeTruthy();
+    expect((await field('Hypothesis')).value).toBe('It works on any mesh.');
+    expect((await field('What to do')).value).toBe('Train on three plates.');
+    expect((await field('Datasets or test cases, entry 1: Name')).value).toBe('Plate A');
+    // never guessed
+    expect((await field('Metrics, entry 1: Name')).value).toBe('');
+    expect((await field('Metrics, entry 1: Better when higher or lower')).value).toBe('');
+    // nothing that would be locked is hidden
+    const budget = await field('Budget');
+    expect(budget.value).toBe('40 GPU hours');
+    expect(budget.closest('[hidden]')).toBeNull();
+    expect(screen.getAllByText('from the card')).toHaveLength(4);
+  });
+
+  it('keeps the fold closed when it holds nothing, and drops the tag of an edited text', async () => {
+    const backend = createMockBackend();
+    Object.assign(fullCard(backend).resources, { compute: '' });
+    const { user } = renderApp(PAGE, { backend });
+    expect((await field('Budget')).closest('[hidden]')).not.toBeNull();
+    expect(screen.getAllByText('from the card')).toHaveLength(3);
+    await user.type(await field('Hypothesis'), ' Even so.');
+    expect(screen.getAllByText('from the card')).toHaveLength(2);
+  });
+
+  it('goes to the first missing field and names all of them before anything can be locked', async () => {
+    const backend = createMockBackend();
+    fullCard(backend);
+    const { user } = renderApp(PAGE, { backend });
+    await screen.findByTestId('plan-form');
+    await user.click(button('Lock the plan…'));
+    await waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe('Metrics, entry 1: Name'));
+    // metrics, baselines, success, stop
+    expect(screen.getAllByText('Needed before you can lock the plan')).toHaveLength(4);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(puts(backend)).toHaveLength(0); // nothing was changed
+    await user.type(await field('Metrics, entry 1: Name'), 'accuracy');
+    expect(screen.getAllByText('Needed before you can lock the plan')).toHaveLength(3);
+  });
+
+  it('saves 3 s after a field is left, not again without a change, and again after one', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const backend = createMockBackend();
+    draft(backend);
+    renderApp(PAGE, { backend });
+    const stop = await field('When to stop');
+    fireEvent.change(stop, { target: { value: 'After three weeks.' } });
+    expect(await text('plan-saved')).toBe('Not saved yet');
+    fireEvent.blur(stop);
+    await act(() => vi.advanceTimersByTimeAsync(2_500));
+    expect(puts(backend)).toHaveLength(0);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(puts(backend)).toHaveLength(1);
+    expect(puts(backend)[0]).toMatchObject({ plan: { stop: 'After three weeks.', success: PLAN.success }, draft_seq: 3 });
+    await waitFor(async () => expect(await text('plan-saved')).toMatch(/^Saved /));
+
+    fireEvent.blur(stop);
+    await act(() => vi.advanceTimersByTimeAsync(70_000));
+    expect(puts(backend)).toHaveLength(1);
+
+    fireEvent.change(stop, { target: { value: 'After four weeks.' } });
+    fireEvent.blur(stop);
+    await act(() => vi.advanceTimersByTimeAsync(3_500));
+    expect(puts(backend)).toHaveLength(2);
+    // written from the draft that was just saved, so it is no conflict
+    expect(puts(backend)[1]!.draft_seq).toBe(backend.state.plans.plans.P0006!.draftSeq - 1);
+    expect(screen.queryByTestId('plan-conflict')).toBeNull();
+  });
+
+  it('does not conflict with itself when somebody types on while a save is under way', async () => {
+    const backend = createMockBackend();
+    draft(backend);
+    let answer!: () => void;
+    const gate = new Promise<void>((resolve) => { answer = resolve; });
+    const { fetch } = backend;
+    backend.fetch = async (input, init) => {
+      const response = await fetch(input, init);
+      if (init?.method === 'PUT' && puts(backend).length === 1) await gate;
+      return response;
+    };
+    const { user } = renderApp(PAGE, { backend });
+    const stop = await field('When to stop');
+    await user.type(stop, ' One.');
+    await user.click(button('Save now'));
+    expect(await text('plan-saved')).toBe('Saving…');
+    await user.type(stop, ' Two.');
+    await act(async () => answer());
+    await user.click(await screen.findByRole('button', { name: 'Save now' }));
+    await waitFor(() => expect(backend.state.plans.plans.P0006!.draft!.stop).toBe('After two weeks. One. Two.'));
+    expect(stop.value).toBe('After two weeks. One. Two.');
+    expect(screen.queryByTestId('plan-conflict')).toBeNull();
+  });
+
+  it('saves once a minute while somebody types on in one field', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const backend = createMockBackend();
+    draft(backend);
+    renderApp(PAGE, { backend });
+    const stop = await field('When to stop');
+    for (let n = 1; n <= 10; n += 1) {
+      fireEvent.change(stop, { target: { value: `After ${n} weeks.` } });
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+    }
+    expect(puts(backend)).toHaveLength(1);
+  });
+
+  it('saves before the page is left, and asks when that fails', async () => {
+    const backend = createMockBackend();
+    draft(backend);
+    const { user, router } = renderApp(PAGE, { backend });
+    await user.type(await field('When to stop'), ' Or earlier.');
+    await user.click(screen.getByRole('link', { name: /^← P0006/ }));
+    await waitFor(() => expect(router.state.location.pathname).toBe(wsPath('/points/P0006')));
+    expect(backend.state.plans.plans.P0006!.draft!.stop).toBe('After two weeks. Or earlier.');
+
+    await act(() => router.navigate(PAGE));
+    await user.type(await field('When to stop'), ' Really.');
+    backend.failNext('PUT', PLAN_PATH, 500, 'internal', 'boom');
+    await user.click(screen.getByRole('link', { name: /^← P0006/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Your last changes are not saved' });
+    expect(router.state.location.pathname).toBe(PAGE);
+    await user.click(within(dialog).getByRole('button', { name: 'Stay here' }));
+    expect((await field('When to stop')).value).toBe('After two weeks. Or earlier. Really.');
+  });
+
+  it('keeps the text in a conflict and offers the saved version', async () => {
+    const backend = createMockBackend();
+    draft(backend);
+    const { user } = renderApp(PAGE, { backend });
+    await user.type(await field('When to stop'), ' Mine.');
+    savedElsewhere(backend, { stop: 'Theirs.' });
+    await user.click(button('Save now'));
+    const box = await screen.findByTestId('plan-conflict');
+    expect(box.textContent).toContain('Your text is still here, and nothing was overwritten.');
+    expect(await text('plan-saved')).toBe('Not saved. The plan was changed elsewhere in the meantime.');
+    expect((await field('When to stop')).value).toBe('After two weeks. Mine.');
+    expect(backend.state.plans.plans.P0006!.draft!.stop).toBe('Theirs.');
+    await user.click(within(box).getByRole('button', { name: 'Load the saved version' }));
+    await waitFor(async () => expect((await field('When to stop')).value).toBe('Theirs.'));
+    expect(screen.queryByTestId('plan-conflict')).toBeNull();
+
+    await user.type(await field('When to stop'), ' Mine again.');
+    savedElsewhere(backend, { stop: 'Theirs again.' });
+    await user.click(button('Save now'));
+    await user.click(within(await screen.findByTestId('plan-conflict')).getByRole('button', { name: 'Save my text instead' }));
+    await waitFor(() => expect(backend.state.plans.plans.P0006!.draft!.stop).toBe('Theirs. Mine again.'));
+  });
+
+  it('marks a refused entry at its field and in its own words', async () => {
+    const backend = createMockBackend();
+    draft(backend);
+    const { user } = renderApp(PAGE, { backend });
+    await user.type(await field('When to stop'), '!');
+    backend.failNext('PUT', PLAN_PATH, 422, 'plan.invalid', 'the plan has invalid entries', { errors: [{ field: 'metrics.1.name', code: 'too_long', limit: 120 }] });
+    await user.click(button('Save now'));
+    const name = await field('Metrics, entry 2: Name');
+    await waitFor(() => expect(name.getAttribute('aria-invalid')).toBe('true'));
+    expect(document.getElementById(name.getAttribute('aria-describedby')!)!.textContent).toContain('120');
+    expect(await text('plan-saved')).toBe('Not saved. Some entries need a correction.');
+    expect(screen.queryByText(/invalid entries/)).toBeNull();
+  });
+
+  it('offers the direction that a metric had before, and says so', async () => {
+    const backend = createMockBackend();
+    fullCard(backend);
+    const { user } = renderApp(PAGE, { backend });
+    const row = within(await screen.findByTestId('plan-metrics-row'));
+    await user.type(await field('Metrics, entry 1: Name'), 'accuracy');
+    expect((await field('Metrics, entry 1: Better when higher or lower')).value).toBe('');
+    await user.tab();
+    expect((await field('Metrics, entry 1: Better when higher or lower')).value).toBe('higher');
+    expect(row.getByText('As last used for this name')).toBeTruthy();
+  });
+
+  it('counts the results, and says what the target venue expects beyond the plan', async () => {
+    const backend = createMockBackend();
+    draft(backend);
+    backend.state.plans.target = { id: 'ccf-b', name: 'ICLR', E_min: 4, min_seeds: 3, ablation: true };
+    const { user } = renderApp(PAGE, { backend });
+    expect(await text('plan-count')).toBe('This plan asks for 4 results: 2 methods x 1 dataset x 2 seeds. One run may hold several.');
+    expect(screen.getByText(/This plan has no ablation\./).textContent).toMatch(/expects evidence 4: at least 3 seeds and one ablation\. This plan has 2 seeds\./);
+    await user.click(button('Add an ablation'));
+    await user.type(await field('Ablations, entry 1: Name'), 'no gate');
+    const seeds = await field('Random seeds per method and dataset');
+    await user.clear(seeds);
+    await user.type(seeds, '3');
+    expect(screen.queryByText(/expects evidence/)).toBeNull();
+    expect(await text('plan-count')).toContain('7 results');
+    await user.click(screen.getByLabelText('No randomness'));
+    expect(screen.getByText(/Orange's evidence score stays at 2 or lower without 3 seeds/)).toBeTruthy();
+  });
+
+  it('discards a draft only after a question', async () => {
+    const backend = createMockBackend();
+    fullCard(backend);
+    draft(backend);
+    const { user } = renderApp(PAGE, { backend });
+    await user.click(await screen.findByRole('button', { name: 'Discard the draft' }));
+    expect(puts(backend)).toHaveLength(0);
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Discard the draft' }));
+    await waitFor(async () => expect((await field('Hypothesis')).value).toBe('It works on any mesh.'));
+    expect(puts(backend)).toEqual([{ plan: null, draft_seq: 3 }]);
+  });
+});
+
+describe('experiment plan: locking', () => {
+  it('shows the whole sheet and both choices for the runs that are there already', async () => {
+    const backend = createMockBackend();
+    draft(backend);
+    addRun(backend, 'R0011', { role: 'method' });
+    addRun(backend, 'R0012', {});
+    const { user } = renderApp(PAGE, { backend });
+    await user.click(await screen.findByRole('button', { name: 'Lock the plan…' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Lock version 1' }));
+    const sheet = await dialog.findByTestId('plan-sheet');
+    for (const part of [PLAN.hypothesis, 'accuracy', 'memory', 'CNN', 'Plate A', PLAN.success, PLAN.stop]) expect(sheet.textContent).toContain(part);
+    const [leave, count] = dialog.getAllByRole('radio') as HTMLInputElement[];
+    expect(leave!.checked).toBe(true);
+    expect(leave!.closest('label')!.textContent).toMatch(/^Leave these 2 runs out of the plan\./);
+    expect(count!.closest('label')!.textContent).toMatch(/^Count them\./);
+    expect(dialog.queryByLabelText('Why does the plan change?')).toBeNull();
+    await user.click(count!);
+    await user.click(dialog.getByRole('button', { name: 'Lock version 1' }));
+    await screen.findByText(/^Version 1, locked/);
+    expect(requestsTo(backend, 'POST', /\/plan\/lock$/)[0]!.body).toEqual({ reason: '', count_earlier_runs: true, draft_seq: 3, plan_seq: 0 });
+    expect(screen.queryByTestId('plan-form')).toBeNull();
+  });
+
+  it('leaves earlier runs out unless asked, and then offers the next stage', async () => {
+    const backend = createMockBackend();
+    draft(backend);
+    Object.assign(backend.state.points.find((p) => p.id === 'P0006')!, { status: 'in_progress', stage: 'planning' });
+    addRun(backend, 'R0011', { role: 'method' });
+    const { user } = renderApp(PAGE, { backend });
+    await user.click(await screen.findByRole('button', { name: 'Lock the plan…' }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Lock version 1' }));
+    await user.click(await screen.findByRole('button', { name: 'Move to the stage Experimenting' }));
+    await waitFor(() => expect(backend.state.points.find((p) => p.id === 'P0006')!.stage).toBe('experimenting'));
+    expect(requestsTo(backend, 'POST', /\/plan\/lock$/)[0]!.body).toMatchObject({ count_earlier_runs: false });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Move to the stage Experimenting' })).toBeNull());
+  });
+
+  it('asks for a reason from version 2 and says which version counts for runs that are there', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend);
+    const { user } = renderApp(PAGE, { backend });
+    await user.click(await screen.findByRole('button', { name: 'Change the plan' }));
+    const seeds = await field('Random seeds per method and dataset');
+    await user.clear(seeds);
+    await user.type(seeds, '5');
+    await user.click(button('Lock the plan…'));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Lock version 2' }));
+    expect(dialog.getByText(/4 runs are there already: R0011, R0012, R0013, R0014/)).toBeTruthy();
+    expect((await dialog.findByTestId('plan-sheet')).textContent).toContain('P0006, draft'); // what would be locked now, not version 1
+    expect(dialog.queryAllByRole('radio')).toHaveLength(0);
+    const lock = dialog.getByRole('button', { name: 'Lock version 2' }) as HTMLButtonElement;
+    expect(lock.disabled).toBe(true);
+    await user.type(dialog.getByLabelText('Why does the plan change?'), 'Two seeds scatter.');
+    await waitFor(() => expect(lock.disabled).toBe(false));
+    await user.click(lock);
+    await screen.findByText(/^Version 2, locked/);
+    const versions = screen.getByTestId('plan-versions');
+    expect(versions.textContent).toContain('Changed: Random seeds');
+    expect(versions.textContent).toContain('Reason: Two seeds scatter.');
+    await user.click(within(versions).getByRole('link', { name: /^Version 1/, hidden: true }));
+    expect(await screen.findByText(/This is version 1\. Version 2 is in force\./)).toBeTruthy();
+    await waitFor(async () => expect(await text('plan-sheet')).toContain('v1'));
+  });
+
+  it('locks nothing when the plan changed elsewhere, and keeps the dialog open', async () => {
+    const backend = createMockBackend();
+    draft(backend);
+    const { user } = renderApp(PAGE, { backend });
+    await user.click(await screen.findByRole('button', { name: 'Lock the plan…' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    await dialog.findByTestId('plan-sheet');
+    savedElsewhere(backend, { success: 'Something else.' });
+    await user.click(dialog.getByRole('button', { name: 'Lock version 1' }));
+    expect((await dialog.findByRole('alert')).textContent).toContain('so nothing was locked');
+    await waitFor(() => expect(dialog.getByTestId('plan-sheet').textContent).toContain('Something else.'));
+    expect(backend.state.plans.plans.P0006!.versions).toHaveLength(0);
+  });
+});
+
+describe('experiment plan: the results', () => {
+  it('calls missing results progress, never "different from the plan"', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addRun(backend, 'R0011', { role: 'method', dataset: 'Plate A' }, { accuracy: 0.91, memory: 4 });
+    renderApp(PAGE, { backend });
+    expect(await text('plan-progress')).toBe('1 of 4 results in. Still to run: Our method, Plate A: 1 of 2; CNN, Plate A: 0 of 2.');
+    expect(screen.queryByText('Different from the plan')).toBeNull();
+    expect(screen.queryByTestId('plan-questions')).toBeNull();
+    expect(await text('plan-times')).toMatch(/^Times fit\..*it cannot prove the order\.$/);
+  });
+
+  it('shows the numbers with their distance, and takes the verdict only from the user', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend);
+    const { user } = renderApp(PAGE, { backend });
+    const numbers = await screen.findByTestId('plan-numbers');
+    expect(within(numbers).getByRole('columnheader', { name: 'memory (lower is better)' })).toBeTruthy();
+    expect(within(numbers).getByRole('row', { name: /^CNN/ }).textContent).toContain('0.9 ± 0.01 (2)our method minus this: +0.02');
+    const verdict = within(screen.getByTestId('plan-verdict'));
+    expect((verdict.getAllByRole('radio') as HTMLInputElement[]).some((r) => r.checked)).toBe(false);
+    await user.click(verdict.getByLabelText('Not reached'));
+    await user.type(verdict.getByLabelText('Note (optional)'), 'memory only');
+    await user.click(verdict.getByRole('button', { name: 'Save the verdict' }));
+    await waitFor(() => expect(backend.state.plans.plans.P0006!.verdict).toMatchObject({ verdict: 'not_reached', note: 'memory only' }));
+  });
+
+  it('asks which value is the planned metric', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend, { accuracy: 'acc', memory: 'memory' });
+    const { user } = renderApp(PAGE, { backend });
+    const questions = within(await screen.findByTestId('plan-questions'));
+    expect(questions.getByText('Which value in the results is the planned metric accuracy (on Plate A)?')).toBeTruthy();
+    expect((questions.getByRole('button', { name: 'Save the answer' }) as HTMLButtonElement).disabled).toBe(true);
+    await user.selectOptions(questions.getByLabelText('Value 1 for accuracy'), 'acc');
+    await user.click(questions.getByRole('button', { name: 'Save the answer' }));
+    await waitFor(() => expect(screen.queryByTestId('plan-questions')).toBeNull());
+    expect(matches(backend)).toEqual([{ values: { accuracy: [{ name: 'acc', split: null, dataset: null }] }, plan_seq: 7 }]);
+    expect(within(screen.getByTestId('plan-numbers')).getByRole('columnheader', { name: 'accuracy (higher is better)' })).toBeTruthy();
+    expect(await text('plan-values')).toContain('accuracyaccChange');
+  });
+
+  it('assigns all runs of an experiment at once, and sends them with one Save', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    for (const id of ['R0011', 'R0012', 'R0013']) addRun(backend, id, {}, { accuracy: 0.9, memory: 4 });
+    const { user } = renderApp(PAGE, { backend });
+    expect(await text('plan-questions')).toContain('What are these runs in the plan: R0011, R0012, R0013?');
+    expect(isOpen('plan-runs')).toBe(true);
+    await user.selectOptions(screen.getByLabelText('What R0011 is in the plan'), 'Baseline: CNN');
+    await user.click(await within(screen.getByTestId('plan-run-R0011')).findByRole('button', { name: 'Same for all runs of this experiment' }));
+    await user.selectOptions(screen.getByLabelText('What R0013 is in the plan'), 'Not part of this plan');
+    await user.type(screen.getByLabelText('Why R0013 is not part of the plan'), 'a pilot');
+    expect(matches(backend)).toHaveLength(0);
+    await user.click(button('Save'));
+    await waitFor(() => expect(screen.queryByTestId('plan-questions')).toBeNull());
+    const cnn = { kind: 'baseline', name: 'CNN', datasets: null };
+    expect(matches(backend)).toEqual([{ runs: { R0011: cnn, R0012: cnn, R0013: { kind: 'none', why: 'a pilot' } }, plan_seq: 7 }]);
+    expect(screen.getByText(/^Set aside from the plan: R0013 .*a pilot/)).toBeTruthy();
+  });
+
+  it('asks again when the plan changed before an answer was saved', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend, { accuracy: 'acc', memory: 'memory' });
+    const { user } = renderApp(PAGE, { backend });
+    const questions = within(await screen.findByTestId('plan-questions'));
+    backend.failNext('POST', /\/plan\/match$/, 409, 'conflict', 'the plan changed', {});
+    await user.click(questions.getByRole('button', { name: 'It was not measured' }));
+    expect((await questions.findByRole('alert')).textContent).toContain('please answer again');
+  });
+
+  it('shows a start without a time zone as it stands in run.json', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addRun(backend, 'R0011', { role: 'method', dataset: 'Plate A' }, { accuracy: 0.9, memory: 4 }, { started_at: '2026-12-03T23:30:00Z', start_check: 'no_zone' });
+    const before = process.env.TZ;
+    process.env.TZ = 'Asia/Shanghai';
+    try {
+      renderApp(PAGE, { backend });
+      const times = await text('plan-times');
+      expect(times).toContain('Version 1 was locked Dec 1, 2026, 04:00 PM.'); // the clock of this computer
+      expect(times).toContain('Dec 3, 2026, 11:30 PM');
+      expect(times).toContain('run.json names no time zone');
+    } finally {
+      process.env.TZ = before;
+    }
+  });
+
+  it('still shows the plan when the results cannot be read', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    backend.state.plans.comparison.P0006 = null;
+    renderApp(PAGE, { backend });
+    expect(await text('plan-sheet')).toContain(PLAN.hypothesis);
+    expect(screen.getByText(/^Orange cannot read the results/)).toBeTruthy();
+    expect(screen.queryByTestId('plan-progress')).toBeNull();
+  });
+
+  it('shows the plan of an archived point without anything that would be refused', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend, 'P0006', {}, { draft: { ...PLAN, seeds: 9 } });
+    addRun(backend, 'R0011', {}, { acc: 0.9 });
+    backend.state.points.find((p) => p.id === 'P0006')!.status = 'archived';
+    renderApp(`${PAGE}?edit=1`, { backend });
+    expect(await text('plan-progress')).toContain('0 of 4 results in');
+    expect(screen.getByText(/^The research point is archived\./)).toBeTruthy();
+    for (const name of ['Import a result…', 'Record evidence…', 'Change the plan', 'Go on changing the plan', 'Save', 'Save the verdict', 'Lock the plan…']) expect(screen.queryByRole('button', { name })).toBeNull();
+    expect(screen.queryByTestId('plan-form')).toBeNull();
+    expect(screen.queryByTestId('plan-questions')).toBeNull();
+    expect(button('Print or save as PDF')).toBeTruthy();
+  });
+
+  it('says that a changed plan counts only once it is locked', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend, 'P0006', {}, { draft: { ...PLAN, seeds: 9 } });
+    const { user } = renderApp(PAGE, { backend });
+    expect(await screen.findByText(/Until you lock it, version 1 stays in force\./)).toBeTruthy();
+    await user.click(button('Go on changing the plan'));
+    expect((await field('Random seeds per method and dataset')).value).toBe('9');
+    await user.click(button('Back to the plan in force'));
+    expect(await text('plan-progress')).toBe('No results yet.');
+  });
+
+  it('prints the sheet and nothing else, also while it is folded', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend);
+    const { user } = renderApp(PAGE, { backend });
+    const sheet = await screen.findByTestId('plan-sheet');
+    expect(button('The whole plan').getAttribute('aria-expanded')).toBe('false');
+    const onPaper = (el: Element | null): boolean => !el || (!el.classList.contains('print:hidden') && onPaper(el.parentElement));
+    expect(onPaper(sheet)).toBe(true);
+    for (const el of [...screen.getAllByRole('banner'), screen.getByRole('heading', { level: 1, name: 'Experiment plan' }), screen.getByTestId('plan-progress'), screen.getByTestId('plan-versions'), button('The whole plan')]) expect(onPaper(el)).toBe(false);
+    expect(sheet.closest('.hidden')!.classList.contains('print:block')).toBe(true);
+    const print = vi.spyOn(window, 'print').mockImplementation(() => {});
+    await user.click(button('Print or save as PDF'));
+    expect(print).toHaveBeenCalledOnce();
+    expect(screen.getByRole('link', { name: 'Save as Markdown' }).getAttribute('href')).toBe(`/api/workspaces/${PAGE.split('/')[2]}/points/P0006/plan/export?version=1&locale=en`);
+  });
+
+  it('works in Chinese', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend, { accuracy: 'acc', memory: 'memory' });
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    renderApp(PAGE, { backend, locale: 'zh-CN' });
+    expect(await text('plan-progress')).toBe('计划中的结果都有了。');
+    expect(await text('plan-questions')).toContain('结果里哪个值是计划的指标 accuracy（Plate A）？');
+    expect(button('导入结果…')).toBeTruthy();
+    expect(screen.getAllByText('与它同名的值')).toHaveLength(2);
+  });
+});

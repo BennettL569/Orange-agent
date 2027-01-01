@@ -10,7 +10,7 @@
  * Enum values are stable English keys (plan §5.13); labels come from `content/locales`.
  */
 import type { components } from './generated';
-import { EVENT_TYPES } from './events.generated';
+import { EVENT_TYPES, type EvidencePlan } from './events.generated';
 
 // ---------------------------------------------------------------------------------------------
 // Shared primitives
@@ -608,10 +608,58 @@ export interface ExperimentEvidence {
   void_runs?: string[];
   /** Hypothesis or method changed after the recording (`valid` is then false). */
   card_changed?: boolean;
+  /** What the experiment plan said at the recording; `null` without a locked plan. */
+  plan?: EvidencePlan | null;
   /** Computed by the server for GET /points/{pid}. */
   valid?: boolean;
   passes?: boolean;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Experiment plan (written only: Orange runs nothing of it)
+// ---------------------------------------------------------------------------------------------
+
+/** A response as it arrives: the server writes every field, also those the schema gives a default. */
+type Filled<T> = T extends readonly (infer U)[] ? Filled<U>[] : T extends object ? { [K in keyof T]-?: Filled<Exclude<T[K], undefined>> } : T;
+
+/** `GET …/points/{pid}/plan`, and the answer of every change to it. */
+export type PlanPage = Filled<components['schemas']['PlanPage']>;
+/** The plan as the user writes it. */
+export type PlanContent = NonNullable<PlanPage['draft']>;
+export type PlannedMetric = PlanContent['metrics'][number];
+export type PlannedItem = PlanContent['baselines'][number];
+/** The plan beside the imported results. */
+export type PlanComparison = NonNullable<PlanPage['comparison']>;
+export type PlanItem = PlanComparison['items'][number];
+export type PlanQuestion = PlanComparison['questions'][number];
+export type PlanDeviation = PlanComparison['deviations'][number];
+export type PlanRun = PlanComparison['runs'][number];
+/** Ready input for evidence: one planned metric, baseline and dataset. */
+export type PlanPair = PlanComparison['pairs'][number];
+/** A value of the result files that the user calls a planned metric; `split: null` is any split, `''` the values without one. */
+export type PlanValue = Exclude<PlanPage['values'][string]['values'], string>[number];
+
+export interface SavePlanRequest {
+  plan: PlanContent | null;
+  draft_seq: number;
+}
+
+export interface LockPlanRequest {
+  reason?: string;
+  count_earlier_runs?: boolean;
+  draft_seq: number;
+  plan_seq: number;
+}
+
+export interface MatchPlanRequest {
+  /** What a run is in the plan; `null` forgets it. */
+  runs?: Record<string, { kind: 'method' | 'baseline' | 'ablation' | 'none'; name?: string; datasets?: string[] | null; why?: string } | null>;
+  /** Which values of the results a planned metric is: the whole list; `null` forgets it. */
+  values?: Record<string, PlanValue[] | 'not_measured' | null>;
+  plan_seq: number;
+}
+
+export type PlanVerdictRequest = components['schemas']['PlanVerdictRequest'];
 
 export interface EvidenceRequest {
   revision?: number;
@@ -2470,6 +2518,8 @@ export interface RunSummary {
   status: string;
   exit_code?: number | null;
   started_at?: string | null;
+  /** How run.json writes the start; absent for runs that an older Orange imported. */
+  start_check?: 'zoned' | 'no_zone' | 'date_only' | 'impossible' | null;
   ended_at?: string | null;
   backend_id?: string | null;
   backend_host?: string | null;
@@ -2545,13 +2595,13 @@ export interface ImportRunResult {
 /** What an imported run is in the experiment plan of its research point, and what is still to run. */
 export interface ImportRunPlan {
   version: number;
-  item: Pick<components['schemas']['ComparisonRun'], 'kind' | 'name' | 'source'>;
+  item: Pick<PlanRun, 'kind' | 'name' | 'source'>;
   datasets: string[];
-  not_counted: components['schemas']['ComparisonRun']['not_counted'];
+  not_counted: PlanRun['not_counted'];
   got: number;
   wanted: number;
-  to_run: components['schemas']['ComparisonItem'][];
-  questions: components['schemas']['Question'][];
+  to_run: PlanItem[];
+  questions: PlanQuestion[];
 }
 
 /** Where a ledger value comes from (the copy inside the run directory). */

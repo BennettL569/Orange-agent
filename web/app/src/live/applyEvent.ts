@@ -85,13 +85,18 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
   switch (aggregate) {
     case 'point':
       invalidate(qk.points(ws));
+      invalidate(qk.plans(ws)); // the card beside the plan, and whether the point is archived
       invalidate(qk.judgement(ws)); // archive reasons
       invalidate(qk.summary(ws));
+      break;
+    case 'plan':
+      invalidate(qk.plans(ws));
       break;
     case 'venue':
       // Imported profiles / changed targets: names, priorities and verdict-derived columns.
       invalidate(qk.venues(ws));
       invalidate(qk.points(ws));
+      invalidate(qk.plans(ws)); // what the target venue expects of evidence
       invalidate(qk.summary(ws));
       invalidate(qk.config(ws));
       if (event.type === 'venue.imported') invalidate(qk.rankLists());
@@ -175,6 +180,7 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
       // Imported runs and their marks (point detail page lists the runs of a point); a paper's
       // ledger values and number check follow the marks.
       invalidate(qk.runs(ws));
+      invalidate(qk.plans(ws)); // the plan is compared with the runs
       // voiding a run used as evidence changes the point (no point.* event of its own)
       invalidate(qk.points(ws));
       invalidate(qk.papers(ws));
@@ -190,6 +196,7 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
     case 'config':
       // orange.toml: [budget] limits/currency, [venues] targets, [models] routing, [locale].
       invalidate(qk.config(ws));
+      invalidate(qk.plans(ws)); // [venues] targets
       invalidate(qk.judgement(ws)); // [explore] use_my_reasons
       invalidate(qk.budget(ws));
       invalidate(qk.summary(ws));

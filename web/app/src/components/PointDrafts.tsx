@@ -4,7 +4,7 @@
  * (`draft` → `unverified`). Also: importing ideas from notes / a PDF as drafts, editing a card with
  * the revision the form was opened on, and syncing the user's edits of `point.md`.
  */
-import { useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { Fragment, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { ACTIVE_JOB_STATES, type DraftJobProgress, type ImportPointsRequest, type Job, type PointPatch, type ResearchPoint, type WorkspaceId } from '@orange/sdk';
 import { useConfirmPoints, useDraftJob, useEditPoint, useImportPoints, usePoint, usePoints, useRedraftPoint, useSyncPoint, useVenues } from '../api/hooks';
@@ -13,6 +13,7 @@ import { useT } from '../i18n/useT';
 import { IMPORT_ACCEPT, importFileProblem, isPdfName } from '../lib/files';
 import { draftState } from '../lib/points';
 import { safeHttpUrl, workKeyUrl } from '../lib/safeUrl';
+import { ReplacedByPlan } from './plan/PlanStatus';
 import { useToast } from './Toasts';
 import { Badge, Dialog, Field, isStaleConflict, Section, TONE_CLASSES, useErrorText } from './ui';
 import { useVenueName } from './venueNames';
@@ -296,9 +297,16 @@ export function EditCardDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
           <input id={`${ids}-compute`} className="input" value={form.compute} onChange={set('compute')} />
         </Field>
         {VALIDATION_FIELDS.map((k) => (
-          <Field key={k} label={fieldLabel(k)} htmlFor={`${ids}-${k}`}>
-            <textarea id={`${ids}-${k}`} className="input" rows={2} value={form[k]} onChange={set(k)} />
-          </Field>
+          <Fragment key={k}>
+            {k === 'success_threshold' && (
+              <p className="text-sm empty:hidden">
+                <ReplacedByPlan ws={ws} pid={point.id} />
+              </p>
+            )}
+            <Field label={fieldLabel(k)} htmlFor={`${ids}-${k}`}>
+              <textarea id={`${ids}-${k}`} className="input" rows={2} value={form[k]} onChange={set(k)} />
+            </Field>
+          </Fragment>
         ))}
         <Field label={t('web.point.field.risks')} htmlFor={`${ids}-risks`} hint={t('web.point.edit.one_per_line')}>
           <textarea id={`${ids}-risks`} className="input" rows={2} value={form.risks} onChange={set('risks')} />

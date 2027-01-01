@@ -79,6 +79,12 @@ const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   reviewScore: (c) => c.reviewScore('w1', 'P0001', 'N', { revision: 1, note: 'checked the closest work' }),
   markFix: (c) => c.markFix('w1', 'P0001', 'D1', { done: true, revision: 1 }),
   previewEvidence: (c) => c.previewEvidence('w1', 'P0001', { metric: 'acc', better: 'higher', method: ['R0001'], baseline: ['R0002'] }),
+  getPlan: (c) => c.getPlan('w1', 'P0001'),
+  savePlan: (c) => c.savePlan('w1', 'P0001', { plan: null, draft_seq: 0 }),
+  lockPlan: (c) => c.lockPlan('w1', 'P0001', { draft_seq: 1, plan_seq: 0 }),
+  matchPlan: (c) => c.matchPlan('w1', 'P0001', { runs: { R0001: null }, plan_seq: 1 }),
+  judgePlan: (c) => c.judgePlan('w1', 'P0001', { verdict: null }),
+  getPlanSheet: (c) => c.getPlanSheet('w1', 'P0001', { locale: 'en' }),
   recordEvidence: (c) => c.recordEvidence('w1', 'P0001', { metric: 'acc', better: 'higher', method: ['R0001'], baseline: ['R0002'], revision: 1 }),
   assessPlan: (c) => c.assessPlan('w1', ['P0001'], ['venue/jcp']),
   assessPoints: (c) => c.assessPoints('w1', { ids: ['P0001'] }),
@@ -236,7 +242,7 @@ describe('client endpoints vs openapi.json', () => {
       .filter(
         ([name, v]) =>
           typeof v === 'function' &&
-          !['request', 'chatUrl', 'packDownloadUrl', 'paperPdfUrl', 'paperWordUrl', 'figurePreviewUrl', 'reproDownloadUrl'].includes(name),
+          !['request', 'chatUrl', 'packDownloadUrl', 'paperPdfUrl', 'paperWordUrl', 'figurePreviewUrl', 'reproDownloadUrl', 'planSheetUrl'].includes(name),
       )
       .map(([name]) => name)
       .sort();
@@ -256,6 +262,7 @@ describe('client endpoints vs openapi.json', () => {
     expect(findOperation('GET', client.packDownloadUrl('w1', 'writing-pack-P0001-20261128-120000.zip'))).not.toBeNull();
     expect(findOperation('GET', client.paperPdfUrl('w1', 'W0001'))).not.toBeNull();
     expect(findOperation('GET', client.paperWordUrl('w1', 'W0001'))).not.toBeNull();
+    expect(findOperation('GET', client.planSheetUrl('w1', 'P0001', { locale: 'en' }))).not.toBeNull();
     // figure previews and reproduction-package downloads are plain links / images
     expect(findOperation('GET', client.figurePreviewUrl('w1', 'acc.pdf'))).not.toBeNull();
     expect(findOperation('GET', client.reproDownloadUrl('w1', 'repro-W0001-20261204-120000.zip'))).not.toBeNull();

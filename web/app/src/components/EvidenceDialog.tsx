@@ -1,9 +1,12 @@
-import { useId, useState, type FormEvent } from 'react';
-import { isApiError, RIGOR_ITEMS, type EvidenceAssessment, type EvidenceRequest, type LedgerItem, type Rigor, type ResearchPoint, type RunSummary, type WorkspaceId } from '@orange/sdk';
+import { useEffect, useId, useState, type FormEvent } from 'react';
+import { Link } from 'react-router';
+import { isApiError, RIGOR_ITEMS, type EvidenceAssessment, type EvidenceRequest, type LedgerItem, type PlanPair, type Rigor, type ResearchPoint, type RunSummary, type WorkspaceId } from '@orange/sdk';
 import { usePointLedger, usePreviewEvidence, useRecordEvidence, useRuns } from '../api/hooks';
+import { usePlan, usePlanEvidence } from '../api/planHooks';
 import { useExperiments } from '../api/runsHooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { useT, type Translator } from '../i18n/useT';
+import { answerText, listed, NOTE_COUNTS, OPEN_ON_PLAN, valueText } from '../lib/plan';
 import { EvidenceSummary } from './EvidenceSection';
 import { useToast } from './Toasts';
 import { Dialog, ErrorState, isStaleConflict, Loading, TONE_CLASSES, useErrorText } from './ui';
@@ -17,6 +20,24 @@ function notPlannedReason({ t, tryT }: Pick<Translator, 't' | 'tryT'>, reason: s
 }
 
 const MAX_VALUES = 4;
+/** How long after the last change the plan is asked. */
+const ASK_PLAN_MS = 400;
+
+/** The items of the rigor checklist that an experiment plan answers. */
+const ASKED_OF_PLAN: ReadonlySet<keyof Rigor> = new Set(['preregistered_metric', 'no_post_hoc_metric_swap']);
+
+/** What a planned comparison is about, besides its metric. */
+const whereOf = (pair: PlanPair) => JSON.stringify([pair.planned_baseline, pair.dataset]);
+
+/** `value` once it has not changed for a while, else `null`. */
+function useSettled(value: string | null): string | null {
+  const [settled, setSettled] = useState<string | null>(null);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(value), ASK_PLAN_MS);
+    return () => clearTimeout(timer);
+  }, [value]);
+  return settled === value ? settled : null;
+}
 
 /**
  * What tells one run from another when choosing its role: the experiment, the seeds and, once a metric is
@@ -58,13 +79,20 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
   const [roles, setRoles] = useState<Record<string, Role>>({});
   const [answers, setAnswers] = useState<Partial<Record<keyof Rigor, Answer>>>({});
   const [notes, setNotes] = useState<Partial<Record<keyof Rigor, string>>>({});
+  const [where, setWhere] = useState('');
+  /** Items the user answers although the plan has an answer. */
+  const [own, setOwn] = useState<Partial<Record<keyof Rigor, boolean>>>({});
+  const view = usePlan(ws, point.id).data;
+  const plan = view?.current && !view.archived ? view : null;
+  const pairs = plan?.comparison?.pairs ?? [];
   const snapshot = preview.data;
   const result = snapshot?.result;
   const failure = preview.error ?? record.error;
   const id = useId();
 
   const entries = ledger.data?.items ?? [];
-  const metrics = [...new Set(entries.map((e) => e.name))].sort();
+  const planned = new Map(pairs.filter((p) => where === '' || whereOf(p) === where).map((p) => [p.metric, p.planned_metric]));
+  const metrics = [...planned.keys(), ...[...new Set(entries.map((e) => e.name))].sort().filter((m) => !planned.has(m))];
   const splits = [...new Set(entries.filter((e) => e.name === metric).map((e) => e.split ?? ''))].sort();
   const split = splits.length > 1 ? selectedSplit : undefined;
   const picked = (role: Role) => Object.keys(roles).filter((r) => roles[r] === role).sort();
@@ -74,6 +102,20 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
     set(v);
     preview.reset();
     if (record.isError) record.reset();
+  };
+
+  /** A planned comparison fills in the direction, the data split and the role of each run; all of it can be changed. */
+  const choose = (nextWhere: string, nextMetric: string) => {
+    const here = pairs.filter((p) => whereOf(p) === nextWhere);
+    const name = pairs.find((p) => p.metric === nextMetric)?.planned_metric;
+    const pair = here.find((p) => p.metric === nextMetric) ?? here.find((p) => p.planned_metric === name) ?? (here.length === 1 ? here[0] : undefined);
+    setWhere(nextWhere);
+    changed(setMetric)(pair?.metric ?? nextMetric);
+    setSplit(pair?.split ?? undefined);
+    if (pair) setBetter(pair.better);
+    // without a planned metric the roles are those of this comparison all the same
+    const runs = pair ?? here[0];
+    if (runs) setRoles(Object.fromEntries((['method', 'baseline', 'ablation'] as const).flatMap((role) => runs[role].map((run) => [run, role]))));
   };
 
   const body = (): EvidenceRequest => ({
@@ -87,6 +129,12 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
     rigor_notes: Object.fromEntries(RIGOR_ITEMS.filter((i) => notes[i]?.trim()).map((i) => [i, notes[i]!.trim()])),
   });
   const ready = metric !== '' && better !== '' && picked('method').length > 0 && picked('baseline').length > 0;
+  // what the plan itself says, without the user's answers: it stands in their place as soon as the runs are chosen
+  const asked = ready && plan ? JSON.stringify({ ...body(), rigor: {}, rigor_notes: {} }) : null;
+  const settled = useSettled(asked);
+  const early = usePlanEvidence(ws, point.id, settled === null ? null : (JSON.parse(settled) as EvidenceRequest));
+  const fromPlan = settled !== null && !early.isError ? early.data?.evidence : undefined;
+  const asking = asked !== null && !fromPlan && !early.isError;
 
   const submitPreview = (e: FormEvent) => {
     e.preventDefault();
@@ -105,7 +153,7 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
   const save = () => {
     if (readOnly || !snapshot || preview.isPending || record.isPending) return;
     record.mutate(
-      { ...snapshot.request, revision: snapshot.revision },
+      { ...snapshot.request, revision: snapshot.revision, plan_seq: snapshot.plan_seq },
       {
         onSuccess: ({ assessment }) => {
           announce(assessment);
@@ -148,13 +196,27 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
       ) : (
         <form id={id} onSubmit={submitPreview} className="grid gap-3 text-sm">
           <p className="muted">{t('web.point.evidence_record.intro')}</p>
+          {pairs.length > 0 && (
+            <div className="grid gap-1">
+              <label className="label" htmlFor={`${id}-where`}>{t('web.point.evidence_record.compare_with')}</label>
+              <select id={`${id}-where`} className="input" aria-describedby={`${id}-where-hint`} value={where} onChange={(e) => choose(e.target.value, metric)}>
+                <option value="">{t('web.point.evidence_record.by_hand')}</option>
+                {[...new Map(pairs.map((p) => [whereOf(p), listed(tr, [p.planned_baseline, p.dataset])]))].map(([value, text]) => (
+                  <option key={value} value={value}>
+                    {text}
+                  </option>
+                ))}
+              </select>
+              <p id={`${id}-where-hint`} className="muted text-xs">{t('web.point.evidence_record.compare_hint')}</p>
+            </div>
+          )}
           <label className="grid gap-1">
             <span className="label">{t('web.point.evidence_record.metric')}</span>
-            <select className="input" value={metric} onChange={(e) => { changed(setMetric)(e.target.value); setSplit(undefined); }}>
+            <select className="input" value={metric} onChange={(e) => choose(where, e.target.value)}>
               <option value="">—</option>
               {metrics.map((m) => (
                 <option key={m} value={m}>
-                  {m}
+                  {planned.has(m) ? t('web.point.evidence_record.planned_metric', { metric: valueText(tr, planned.get(m)!, planned.get(m) !== m && m) }) : m}
                 </option>
               ))}
             </select>
@@ -190,7 +252,7 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
                     {runDetails(tr, r, experiments.data?.find((e) => e.id === r.experiment_id)?.title, entries, metric, split)}
                   </span>
                 </span>
-                <select className="input w-40 shrink-0" aria-label={r.id} aria-describedby={`${id}-${r.id}`} value={roles[r.id] ?? ''} disabled={r.mark === 'void'} onChange={(e) => changed(setRoles)({ ...roles, [r.id]: e.target.value as Role })}>
+                <select className="input w-40 shrink-0" aria-label={r.id} aria-describedby={`${id}-${r.id}`} value={roles[r.id] ?? ''} disabled={r.mark === 'void'} onChange={(e) => { setWhere(''); changed(setRoles)({ ...roles, [r.id]: e.target.value as Role }); }}>
                   <option value="">{t(r.mark === 'void' ? 'web.point.evidence_record.void' : 'web.point.evidence_record.unused')}</option>
                   {(['method', 'baseline', 'ablation'] as const).map((role) => (
                     <option key={role} value={role}>
@@ -203,30 +265,57 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
           </fieldset>
           <fieldset className="grid gap-2">
             <legend className="label">{label('points.view.heading.rigor')}</legend>
-            {RIGOR_ITEMS.map((item) => (
-              <div key={item} className="grid gap-1">
-                <label className="flex items-center justify-between gap-2">
-                  <span>{label(`points.rigor.${item}`)}</span>
-                  <select className="input w-40" value={answers[item] ?? ''} onChange={(e) => changed(setAnswers)({ ...answers, [item]: e.target.value as Answer })}>
-                    <option value="">{t('web.point.evidence_record.unanswered')}</option>
-                    <option value="yes">{t('web.point.evidence_record.passed')}</option>
-                    <option value="no">{t('web.point.evidence_record.failed')}</option>
-                  </select>
-                </label>
-                <input
-                  className="input w-full text-xs"
-                  aria-label={t('web.point.evidence_record.note', { item: label(`points.rigor.${item}`) })}
-                  placeholder={t('web.point.evidence_record.note', { item: label(`points.rigor.${item}`) })}
-                  maxLength={500}
-                  value={notes[item] ?? ''}
-                  onChange={(e) => changed(setNotes)({ ...notes, [item]: e.target.value })}
-                />
-              </div>
-            ))}
+            {RIGOR_ITEMS.map((item) => {
+              const answer = fromPlan?.plan?.answers[item];
+              // the user's answer counts where the plan cannot tell, with a note against some of its "no", and as a "no" against its "yes"
+              const firm = answer?.answer === 'no' && !NOTE_COUNTS.includes(answer.reason);
+              const noteText = t(`web.point.evidence_record.note${answer?.answer === 'no' && !firm ? '_needed' : ''}`, { item: label(`points.rigor.${item}`) });
+              const mine = !firm && (!answer || answer.answer !== 'yes' || own[item] || Boolean(answers[item] || notes[item]));
+              return (
+                <div key={item} className="grid gap-1" data-testid={`rigor-${item}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor={`${id}-${item}`}>{label(`points.rigor.${item}`)}</label>
+                    {mine && (
+                      <select id={`${id}-${item}`} className="input w-40" value={answers[item] ?? ''} onChange={(e) => changed(setAnswers)({ ...answers, [item]: e.target.value as Answer })}>
+                        <option value="">{t('web.point.evidence_record.unanswered')}</option>
+                        <option value="yes">{t('web.point.evidence_record.passed')}</option>
+                        <option value="no">{t('web.point.evidence_record.failed')}</option>
+                      </select>
+                    )}
+                  </div>
+                  {answer && fromPlan && (
+                    <p className="text-xs" data-testid={`plan-answer-${item}`}>
+                      {answerText(tr, fromPlan, item)}{' '}
+                      {OPEN_ON_PLAN.includes(answer.reason) && (
+                        <Link to={`/w/${encodeURIComponent(ws)}/points/${point.id}/plan${answer.reason === 'metric_not_in_plan' ? '#values' : ''}`} onClick={onClose}>
+                          {t('web.point.evidence_record.open_plan')}
+                        </Link>
+                      )}
+                      {!firm && !mine && (
+                        <button type="button" className="btn btn-sm btn-ghost" onClick={() => setOwn({ ...own, [item]: true })}>
+                          {t('web.point.evidence_record.answer_myself')}
+                        </button>
+                      )}
+                    </p>
+                  )}
+                  {asking && ASKED_OF_PLAN.has(item) && <p className="muted text-xs">{t('web.point.evidence_record.asking_plan')}</p>}
+                  {mine && (
+                    <input
+                      className="input w-full text-xs"
+                      aria-label={noteText}
+                      placeholder={noteText}
+                      maxLength={500}
+                      value={notes[item] ?? ''}
+                      onChange={(e) => changed(setNotes)({ ...notes, [item]: e.target.value })}
+                    />
+                  )}
+                </div>
+              );
+            })}
           </fieldset>
           {result && (
             <div className="grid gap-2 rounded-md border border-line p-3" data-testid="evidence-preview">
-              <EvidenceSummary ws={ws} evidence={result.evidence} />
+              <EvidenceSummary ws={ws} pid={point.id} evidence={result.evidence} />
               <p>
                 {result.status.from === result.status.to
                   ? t('web.point.evidence_record.status_same', { status: status(result.status.from) })

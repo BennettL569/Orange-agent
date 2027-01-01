@@ -1,7 +1,14 @@
 @import 'tailwindcss';
 
-/* Dark mode follows the `.dark` class on <html> (set by theme-init.js / ThemeProvider). */
-@custom-variant dark (&:where(.dark, .dark *));
+/* Dark mode follows the `.dark` class on <html> (set by theme-init.js / ThemeProvider). Paper is always
+   light: browsers leave backgrounds out when printing, and light text on white cannot be read. */
+@custom-variant dark {
+  @media screen {
+    &:where(.dark, .dark *) {
+      @slot;
+    }
+  }
+}
 
 @theme {
   /* System fonts only: nothing is fetched from a CDN (plan §5.18). */
@@ -30,8 +37,10 @@
   html {
     color-scheme: light;
   }
-  html.dark {
-    color-scheme: dark;
+  @media screen {
+    html.dark {
+      color-scheme: dark;
+    }
   }
   body {
     @apply bg-paper text-ink font-sans antialiased dark:bg-stone-950 dark:text-stone-100;
@@ -141,6 +150,32 @@
   }
   .prose-orange pre {
     @apply overflow-x-auto rounded bg-stone-100 p-3 dark:bg-stone-800;
+  }
+  /* The experiment plan: words stay whole (on a narrow screen the table scrolls), the boxes for the seeds
+     stay together, and the empty table has room for handwriting. */
+  .plan-sheet :is(th, td) {
+    overflow-wrap: break-word;
+  }
+  .plan-sheet td:nth-child(3) {
+    white-space: nowrap;
+  }
+  .plan-sheet td:empty {
+    height: 2.25rem;
+  }
+  .plan-sheet tr {
+    break-inside: avoid;
+  }
+  .plan-sheet :is(h1, h2) {
+    break-after: avoid;
+  }
+  @media print {
+    body {
+      @apply bg-white;
+    }
+    /* lines to write on */
+    .plan-sheet td {
+      @apply border-stone-400;
+    }
   }
 }
 

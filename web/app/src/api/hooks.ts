@@ -706,11 +706,12 @@ export const usePointAction = (ws: WorkspaceId) => {
     },
     onSuccess: (updated, v) => {
       if (updated) qc.setQueryData(qk.point(ws, updated.id), updated);
-      // purge answers 204: the point is gone
-      if (v.action === 'purge') qc.removeQueries({ queryKey: qk.point(ws, v.point.id) });
+      // purge answers 204: the point is gone, and its plan with it
+      if (v.action === 'purge') for (const queryKey of [qk.point(ws, v.point.id), qk.plan(ws, v.point.id)]) qc.removeQueries({ queryKey });
     },
     onSettled: (_data, _err, v) => {
       void qc.invalidateQueries({ queryKey: qk.points(ws) });
+      void qc.invalidateQueries({ queryKey: qk.plans(ws) });
       void qc.invalidateQueries({ queryKey: qk.judgement(ws) });
       void qc.invalidateQueries({ queryKey: qk.summary(ws) });
       if (v.action === 'verify') void qc.invalidateQueries({ queryKey: qk.jobs(ws) });
@@ -937,10 +938,10 @@ export const useMarkFix = (ws: WorkspaceId) => {
 export const usePreviewEvidence = (ws: WorkspaceId, pid: string) => {
   const client = useClient();
   return useMutation({
-    // the answer stays tied to the request and the revision it was made for: only that may be recorded
+    // the answer stays tied to the request and to the card and plan it was made for: only that may be recorded
     mutationFn: async (request: EvidenceRequest) => {
       const result = await client.previewEvidence(ws, pid, request);
-      return { request, revision: result.revision, result };
+      return { request, revision: result.revision, plan_seq: result.plan_seq, result };
     },
   });
 };
@@ -959,7 +960,7 @@ export const useRecordEvidence = (ws: WorkspaceId, pid: string) => {
 };
 
 /** The ledger entries of a point's runs (metric names for the evidence dialog). */
-export const usePointLedger = (ws: WorkspaceId, point: string) => {
+export const usePointLedger = (ws: WorkspaceId, point: string, enabled = true) => {
   const client = useClient();
   return useQuery({
     queryKey: [...qk.runs(ws), 'ledger', point],
@@ -971,6 +972,7 @@ export const usePointLedger = (ws: WorkspaceId, point: string) => {
         if (!page.items.length || items.length >= page.total) return { items, total: page.total };
       }
     },
+    enabled,
   });
 };
 
