@@ -81,8 +81,9 @@ Each round `r`:
    work named in the rating; an answer without either says nothing. A line quotes the title and hypothesis that
    were rated, not the present ones. One
    line per reason, newest first, at most 15 lines, 365 days and 300 characters of a reason; every part is
-   cleaned (`_part`: invisible characters, line breaks, quotes, and every `<` that is not the sign of a
-   comparison with a number). Only what the user of this project typed counts (`points.ratings.is_mine`;
+   cleaned (`_part`: invisible characters, line breaks, quotes, and every `<` that could start a tag; formulas
+   like `α < β` stay). Titles, hypotheses and reasons in `<known_points>` and `<negative_memory>` and the lines of
+   `<findings_from_earlier_rounds>` get the same cleaning except for the quotes (`plain_line`), and no cut. Only what the user of this project typed counts (`points.ratings.is_mine`;
    imported projects: see the end of this section), and not what is held back (`point.note_withheld`). Before the calls the run records a finding `my_reasons` with the
    point ids, once and again when they change; the report always shows it and the prompt block `findings` never
    does. No other role gets the notes: a judge that read them would score by them. (The chat's point tool has the
@@ -99,8 +100,10 @@ Each round `r`:
    words, for Chinese text of its pairs of neighbouring characters (`token_set_ratio` splits at spaces, so a
    Chinese sentence is one word to it and a small rewording passes). On the hand-written ideas of
    `tests/explore/reworded_ideas.py` light rewordings lie at 52-73, other ideas of the same direction at most
-   at 31, and the same idea in completely different words at 8-36: that one is not recognised. Real cards
-   have not been measured. The stricter rule is for `by_user` alone, because everywhere else a card dropped
+   at 31, and the same idea in completely different words at 8-36: that one is not recognised. Near neighbours
+   of a blocked idea are at risk: of 10 further hand-written ones (same data set, same measure, another mechanism)
+   5 were dropped although they are other ideas (`same_words` 35-78, median 48); both user guides warn about it.
+   Real cards have not been measured. The stricter rule is for `by_user` alone, because everywhere else a card dropped
    by mistake is an idea lost.
 5. **Cheap novelty screen** per card: step = literature lookup with the card's queries
    (`pipelines.novelty_lookup`: an any-term query of the strongest of those keywords, the queries,
@@ -197,7 +200,8 @@ removes it and one with the user's, so that it counts as the user's from then on
 **Blind rating** (`explore/judgement.py`, `PointService.rate`). `next_to_rate` offers the points of the latest
 finished exploration that brought new ones: made by an agent, scored under the present rubric, not archived, queued or
 being verified, and without an event of the user's own (`touched_by_me`; `point.concluded` is none: a new target
-rewrites the conclusions in the name of the user who set it). An exploration that created no point, or archived all of
+rewrites the conclusions in the name of the user who set it; a verification or revision counts when its
+`job.created` has `delegation.via: user`, not when Orange starts it, also after an answer in the inbox). An exploration that created no point, or archived all of
 them itself (`point.archived` with its job id in the idempotency key; the report says "no new research points"), takes
 no earlier set away. What happens to its points after the run does not matter here: an older set never comes back. At
 most 5, in the order of a hash of workspace and point id, so a place says nothing about a score and a reload changes

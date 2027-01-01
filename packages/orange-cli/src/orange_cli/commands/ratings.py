@@ -11,7 +11,7 @@ from typing import Annotated, Any
 import typer
 
 from orange_cli import render
-from orange_cli.commands.common import is_interactive, normalize_id
+from orange_cli.commands.common import ask_yes_no, is_interactive, normalize_id
 from orange_cli.sdk import OrangeApiError, OrangeClient
 from orange_cli.state import AppState, CliError, cli_command, get_state, localized_error, msg
 
@@ -98,7 +98,7 @@ def _show_result(state: AppState, client: OrangeClient, result: dict[str, Any], 
     if point["status"] == "archived" or not is_interactive():
         return
     question = "cli.point.rate.archive" if rating["reason"] else "cli.point.rate.archive_no_reason"
-    if typer.confirm(msg(question), default=False):
+    if ask_yes_no(msg(question), default=False):
         state.ws_call(
             client.point_action, point["id"], "archive", int(point["revision"]), reason=rating["reason"],
             negative_memory=True,
@@ -112,7 +112,7 @@ def _rate_blind(state: AppState, client: OrangeClient) -> None:
     if card["pid"] is None:
         state.text(msg("points.rating.nothing"))
         return
-    seen = typer.confirm(msg("cli.point.rate.seen_before", job=job), default=None)
+    seen = ask_yes_no(msg("cli.point.rate.seen_before", job=job))
     if seen:
         state.text(msg("cli.point.rate.seen_note"), style="dim")
     state.text(msg("cli.point.rate.skip_hint"), style="dim")
@@ -166,9 +166,13 @@ def _rate_one(
             raise CliError("cli.point.rate_too_long", f"{field} is too long", details=details, exit_code=2)
     point = state.ws_call(client.get_point, pid)
     pid = str(point.get("id") or pid)
-    current = next(reversed(point.get("ratings") or []), {})
+    ratings = point.get("ratings") or []
+    current = next(reversed(ratings), {})
     if ask:
         state.text(f"{pid}  {point.get('title') or ''}", style="bold")
+        state.text(msg("cli.point.rate.not_blind"), style="dim")
+        if any(rating.get("not_blind") is None for rating in ratings):
+            state.text(msg("points.rating.first_blind_stays"), style="dim")
         answer = answer or _ask_answer("cli.point.rate.prompt_one")
     kept = current if current.get("answer") == answer else {}  # the words belong to their answer
     for field in [field for field, text in texts.items() if text is None]:

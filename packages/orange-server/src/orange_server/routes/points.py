@@ -105,7 +105,7 @@ from orange_core.points import (
 from orange_core.points.drafting import confirm_draft
 from orange_core.points.experiment_evidence import EvidenceRequest
 from orange_core.points.model import ReferencePdf
-from orange_core.points.ratings import held_back, my_ratings, unwanted
+from orange_core.points.ratings import held_back, my_ratings, note_source, unwanted
 from orange_core.points.scoring import is_legacy, passes_ranking_gates
 from orange_core.points.service import VERIFY_ACTIONS, revise_refusal_reason
 from orange_core.points.states import Stage
@@ -279,6 +279,7 @@ def point_detail(ow: OpenWorkspace, point: ResearchPoint) -> dict[str, Any]:
     data["archive_reason_typed"] = done_by_user(archive_reason_entry(point))
     data["ratings"] = [r.model_dump(mode="json") for r in my_ratings(ow.workspace.state, point)]
     data["note_withheld"] = held_back(ow.workspace.state, point)
+    data["note_source"] = note_source(ow.workspace.state, point)
     del data["held_back"]
     data["card_digest"] = card_digest(point)
     data["highest_target"] = (

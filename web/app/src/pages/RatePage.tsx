@@ -17,6 +17,9 @@ import { usePageTitle } from '../lib/usePageTitle';
 type OpenCard = NextToRate & { pid: string; digest: string; ticket: string; card: BlindCard };
 const isOpen = (next: NextToRate | null | undefined): next is OpenCard => Boolean(next?.pid && next.card);
 
+/** What was typed about a research point that could not be rated any more. */
+type Left = { card: OpenCard; draft: RatingDraft; deleted: boolean };
+
 /**
  * Blind rating (`/w/:ws/points/rate`): one new research point after the other as a colleague would see it. Until
  * the answer is saved the page shows neither its id nor anything Orange thinks of it, and asks the server for
@@ -28,8 +31,11 @@ export function RatePage() {
   const next = useNextRating(ws);
   // the card on the screen: whatever is loaded meanwhile, it stays until the user goes on
   const [card, setCard] = useState<OpenCard | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<'changed' | Left | null>(null);
   const [moved, setMoved] = useState(false);
+  const noticed = useRef<HTMLDivElement>(null);
+  // the heading of a new card takes the focus, and may push the notice above it out of view
+  useEffect(() => noticed.current?.scrollIntoView?.({ block: 'nearest' }), [notice, card]);
   usePageTitle(t('web.rate.title'), ws);
   if (!card && isOpen(next.data) && !next.isFetching) setCard(next.data);
 
@@ -50,10 +56,9 @@ export function RatePage() {
     else void load();
   };
   /** The point was changed or deleted while it was read. */
-  const outdated = async () => {
-    const before = card?.pid;
+  const outdated = async (left: Left) => {
     const now = await load();
-    if (now) setNotice(t(now.pid === before ? 'errors.point.rating_changed' : 'web.rate.left_set'));
+    if (now) setNotice(now.pid === left.card.pid ? 'changed' : left);
   };
 
   return (
@@ -64,19 +69,45 @@ export function RatePage() {
       <div>
         <PageHeader title={t('web.rate.title')} subtitle={card ? t('web.rate.intro') : undefined} />
         {notice && (
-          <p role="alert" className={`mb-4 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`}>
-            {notice}
-          </p>
+          <div role="alert" ref={noticed} className={`mb-4 scroll-mt-5 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`}>
+            {notice === 'changed' ? t('errors.point.rating_changed') : <LeftSet ws={ws} left={notice} />}
+          </div>
         )}
         {next.isError && (card ? <NotCurrentNotice className="mb-4" error={next.error} onRetry={() => goOn()} /> : <ErrorState error={next.error} onRetry={() => void next.refetch()} />)}
         {card ? (
           // the words typed about a point stay when its text changed
-          <RateCard key={card.pid} ws={ws} next={card} focus={moved} loading={next.isFetching} onNext={goOn} onOutdated={() => void outdated()} />
+          <RateCard key={card.pid} ws={ws} next={card} focus={moved} loading={next.isFetching} onNext={goOn} onOutdated={(draft, deleted) => void outdated({ card, draft, deleted })} />
         ) : (
           !next.isError && (next.data && !next.isFetching ? <NothingWaits next={next.data} focus={moved} /> : <Loading />)
         )}
       </div>
       <Overview ws={ws} folded={card !== null || next.isPending || isOpen(next.data)} />
+    </div>
+  );
+}
+
+/** The point is not in the set any more: its name and the user's own words, to copy. */
+function LeftSet({ ws, left: { card, draft, deleted } }: { ws: WorkspaceId; left: Left }) {
+  const { t } = useT();
+  const words = Object.values(ratingWords(draft));
+  return (
+    <div className="grid gap-2 [overflow-wrap:anywhere]">
+      <p>{t(deleted ? 'web.rate.left_deleted' : 'web.rate.left_set', { title: card.card.title })}</p>
+      {words.length > 0 && <p>{t('web.rate.left_words')}</p>}
+      {words.map((text, i) => (
+        <p key={i} className="border-l-2 pl-3 whitespace-pre-wrap select-all">
+          {text}
+        </p>
+      ))}
+      {!deleted && (
+        <p>
+          {words.length > 0 && t('web.rate.left_keep')}{' '}
+          {/* in a new tab: the words stay here */}
+          <a href={`/w/${encodeURIComponent(ws)}/points/${card.pid}`} target="_blank" rel="noopener noreferrer">
+            {t('web.rate.open', { id: card.pid })}
+          </a>
+        </p>
+      )}
     </div>
   );
 }
@@ -94,7 +125,7 @@ function NothingWaits({ next, focus }: { next: NextToRate; focus: boolean }) {
   );
 }
 
-function RateCard({ ws, next, focus, loading, onNext, onOutdated }: { ws: WorkspaceId; next: OpenCard; focus: boolean; loading: boolean; onNext: (following?: NextToRate) => void; onOutdated: () => void }) {
+function RateCard({ ws, next, focus, loading, onNext, onOutdated }: { ws: WorkspaceId; next: OpenCard; focus: boolean; loading: boolean; onNext: (following?: NextToRate) => void; onOutdated: (draft: RatingDraft, deleted: boolean) => void }) {
   const { t, formatDate } = useT();
   const errorText = useErrorText();
   const { readOnly, hint } = useReadOnly(ws);
@@ -121,7 +152,7 @@ function RateCard({ ws, next, focus, loading, onNext, onOutdated }: { ws: Worksp
           if (!isApiError(error) || (error.code !== 'point.rating_changed' && error.code !== 'point.not_found')) return;
           setDraft((now) => ({ ...now, answer: null })); // about a text that is gone: the new one is asked for
           rate.reset();
-          onOutdated();
+          onOutdated(draft, error.code === 'point.not_found');
         },
       },
     );

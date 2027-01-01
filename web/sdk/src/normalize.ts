@@ -436,6 +436,7 @@ export function normalizePoint(input: unknown): ResearchPoint {
     archived_by_user: bool(raw.archived_by_user),
     archive_reason_typed: bool(raw.archive_reason_typed),
     note_withheld: bool(raw.note_withheld),
+    note_source: strOrNull(raw.note_source) as ResearchPoint['note_source'],
     ratings: arr(raw.ratings).filter(isObj) as unknown as PointRating[],
     card_digest: str(raw.card_digest),
     revision_pending: bool(raw.revision_pending),

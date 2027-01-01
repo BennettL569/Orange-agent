@@ -475,6 +475,31 @@ def test_what_is_never_offered(workspace: Workspace, case: str) -> None:
     assert next_to_rate(workspace).pid == (pid if case in ("verified", "pinned_in_chat") else None)
 
 
+@pytest.mark.parametrize(
+    ("actor", "via", "mine"),
+    [
+        (Actor.user("cli"), None, True),
+        (Actor.user("web"), None, True),
+        (Actor.user("chat"), "chat", False),
+        (Actor.user("api"), "answer", False),  # Orange goes on after an answer of the user's
+        (Actor.system("auto_verify"), "auto_verify", False),
+    ],
+)
+def test_a_verification_the_user_starts_is_an_action_of_theirs(
+    workspace: Workspace, actor: Actor, via: str | None, mine: bool
+) -> None:
+    """A revision is started as a job: the job's own steps change the point in Orange's name."""
+    exploration(workspace, 2)
+    first = next_to_rate(workspace)
+    assert first.pid is not None
+    params = {"point_ids": [first.pid], "revise": True}
+    JobService(workspace).create("verify", params, actor=actor, delegation={"via": via} if via else None)
+    todo = next_to_rate(workspace)
+    assert (todo.pid == first.pid, todo.size) == ((False, 1) if mine else (True, 2))
+    rate(workspace, first.pid, "worth")  # the card was open already
+    assert not_blind(workspace, first.pid) == ("picked" if mine else None)
+
+
 # --- what is passed on -----------------------------------------------------------------------------
 
 

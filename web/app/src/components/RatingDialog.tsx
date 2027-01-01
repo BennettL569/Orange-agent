@@ -206,7 +206,7 @@ export function RatingDialog({ ws, pid, here = false, onClose }: { ws: Workspace
               </p>
             )}
             <p className="muted text-xs">
-              {t('web.rate.dialog_hint')} {p.ratings?.some((r) => r.not_blind === null) && t('web.rate.dialog_hint_first')}
+              {t('web.rate.dialog_hint')} {p.ratings?.some((r) => r.not_blind === null) && t('points.rating.first_blind_stays')}
             </p>
           </div>
           <RatingForm ws={ws} point={p} onClose={onClose} />

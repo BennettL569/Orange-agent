@@ -320,10 +320,26 @@ describe('the blind page when something changes', () => {
       point(backend, 'P0002').hypothesis = 'My own hypothesis';
       backend.state.ratings.touched.add('P0002');
     }
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled(this.getAttribute('role'), document.activeElement?.textContent);
+    };
     await user.click(button(SAVE));
     await screen.findByRole('heading', { level: 2, name: P5 });
-    expect(screen.getByRole('alert').textContent).toContain('is no longer in this set. Nothing was saved.');
+    const notice = screen.getByRole('alert');
+    await waitFor(() => expect(scrolled).toHaveBeenLastCalledWith('alert', P5)); // after the focus went to the next card
+    Reflect.deleteProperty(Element.prototype, 'scrollIntoView'); // jsdom has none
+    expect(notice.textContent).toContain(how === 'deleted' ? `“${P2}” was deleted elsewhere.` : `“${P2}” was changed elsewhere and is no longer in this set.`);
+    expect(notice.textContent).toContain('Your answer was not saved.');
+    expect(within(notice).getByText('Too close to FNO')).toBeTruthy();
     expect(reason().value).toBe('');
+    const link = within(notice).queryByRole('link', { name: 'Open P0002' });
+    if (how === 'deleted') expect(link).toBeNull();
+    else expect([link!.getAttribute('href'), link!.getAttribute('target')]).toEqual([wsPath('/points/P0002'), '_blank']); // the words stay here
+    await rate(user); // the notice is still there next to the answer, and goes with the next card
+    expect(within(screen.getByRole('alert')).getByText('Too close to FNO')).toBeTruthy();
+    await user.click(button('Next'));
+    await waitFor(() => expect(screen.queryByText('Too close to FNO')).toBeNull());
   });
 
   it('loses nothing when the connection fails, and can be sent again', async () => {

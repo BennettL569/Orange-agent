@@ -177,6 +177,7 @@ describe('batch actions on the list', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Archive 1' }));
     await waitFor(() => expect(requestsTo(backend, 'POST', /\/points\/P0002\/archive$/)).toHaveLength(1));
     await waitFor(() => expect(backend.state.points.find((p) => p.id === 'P0002')!.status).toBe('archived'));
+    expect(await screen.findByText('1 point archived.')).toBeTruthy();
   });
 
   it('gives every ticked point the reason and the block', async () => {
@@ -191,6 +192,7 @@ describe('batch actions on the list', () => {
     await waitFor(() => expect(requestsTo(backend, 'POST', /\/archive$/)).toHaveLength(2));
     for (const request of requestsTo(backend, 'POST', /\/archive$/)) expect(request.body).toMatchObject({ reason: 'not my direction', negative_memory: true });
     await waitFor(() => expect(screen.queryByTestId('pack-selection')).toBeNull());
+    expect(await screen.findByText('2 points archived. They are not suggested again; the same idea in completely different words can still come up.')).toBeTruthy();
   });
 
   it('offers no block when every ticked point failed the check', async () => {

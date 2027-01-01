@@ -223,3 +223,32 @@ def test_archived_by_orange_and_not_wanted_by_the_user(api: Any, ws_id: str, ow:
     assert detail["archived_by_user"] is False
     api.post(f"{url}/rating", {"answer": "not_worth", "digest": detail["card_digest"], "seen_before": True})
     assert api.get(url).json()["archived_by_user"] is points.negative_memory()[0].by_user is True
+
+
+def test_the_page_learns_which_sentence_is_the_present_one(api: Any, ws_id: str, ow: Any) -> None:
+    """Of a reason for archiving and a reason of a rating the newer one is passed on, or held back."""
+    (pid,) = _explored(ow, 1)
+    url = f"/api/workspaces/{ws_id}/points/{pid}"
+
+    def rate(**words: str) -> None:
+        digest = api.get(url).json()["card_digest"]
+        response = api.post(f"{url}/rating", {"answer": "not_worth", "digest": digest, "seen_before": True, **words})
+        assert response.status_code == 200, response.text
+
+    def source() -> str | None:
+        source = api.get(url).json()["note_source"]
+        lines = api.get(f"/api/workspaces/{ws_id}/judgement").json()["passed_on"]["lines"]
+        assert [line["source"] for line in lines] == ([source] if source else [])
+        return source
+
+    assert source() is None
+    rate()
+    assert source() is None  # an answer alone is no sentence
+    rate(known_work="Smith 2024")
+    assert source() == "rating"
+    api.post(f"{url}/archive", {"revision": api.get(url).json()["revision"], "reason": "too small"})
+    assert source() == "archive"
+    rate(known_work="Jones 2025")
+    assert source() == "archive"  # a named work is no reason: the one for archiving is still the newest
+    rate(reason="done before")
+    assert source() == "rating"
