@@ -18,7 +18,7 @@ const LiveContext = createContext<ConnectionState>('closed');
  * - A seq gap (missed or unknown event type) or a re-open without a known seq refetches the workspace.
  * - When the browser closes the stream (EventSource hides the status) refetching the summary probes
  *   both an expired session (401 → auth gate) and a removed / missing workspace (404 → layout panel).
- *   After the next sign-in a new stream opens.
+ * - While the session has ended the page is still there, and no stream is open; the next sign-in opens one.
  */
 export function WorkspaceLive({ ws, children }: { ws: WorkspaceId; children: ReactNode }) {
   const { client, eventSource } = useServices();
@@ -26,8 +26,9 @@ export function WorkspaceLive({ ws, children }: { ws: WorkspaceId; children: Rea
   const [state, setState] = useState<ConnectionState>('connecting');
   const summary = useSummary(ws);
   const notFound = summary.isError && isApiError(summary.error) && summary.error.code === 'workspace.not_found';
-  const session = useSyncExternalStore(authStore.subscribe, () => authStore.session);
-  const ready = (summary.isSuccess || summary.isError) && !notFound;
+  const session = useSyncExternalStore(authStore.subscribe, () => (authStore.unauthorized ? null : authStore.session));
+  // answered once, with data or an error: a summary that is asked for again must not open another stream at once
+  const ready = summary.isFetched && !notFound && session !== null;
 
   useEffect(() => {
     if (!ready) return;

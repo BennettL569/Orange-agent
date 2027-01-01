@@ -130,13 +130,17 @@ export function usePlanDraft(view: PlanPage, writes: PlanWrites) {
     }
   }, [view, base, dirty, state, load, rebase, save]);
 
-  // no connection, or the login ended: the text goes out as soon as it can, also while nobody types
+  // no connection, or the login ended: the text goes out as soon as it can, also while nobody types;
+  // at once after a sign-in, else after a longer wait each time
   const session = useSyncExternalStore(authStore.subscribe, () => authStore.session);
-  const triedIn = useRef(session);
+  const tried = useRef({ session, wait: 0 });
   useEffect(() => {
+    if (state === 'idle') tried.current.wait = 0;
     if (state !== 'failed' || view.archived || planProblems(failure).length) return;
-    const timer = setTimeout(() => void save(), triedIn.current === session ? WHILE_TYPING_MS : 0);
-    triedIn.current = session;
+    const last = tried.current;
+    const wait = last.session === session ? Math.min(last.wait * 2 || WHILE_TYPING_MS, WHILE_TYPING_MS * 16) : 0;
+    tried.current = { session, wait };
+    const timer = setTimeout(() => void save(), wait);
     return () => clearTimeout(timer);
   }, [state, failure, view.archived, session, save]);
 

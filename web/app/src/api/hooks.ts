@@ -62,10 +62,18 @@ import type {
   WorkspaceId,
   WritePaperRequest,
 } from '@orange/sdk';
+import { authStore } from '../auth/authStore';
 import { readAsBase64 } from '../lib/files';
 import type { OneTimeSecret } from '../lib/secret';
 import { useClient } from '../services';
 import { qk } from './keys';
+
+/**
+ * When to ask again for something that is polled every `ms`: never while the session has ended (the next
+ * sign-in loads everything again), and after a longer wait each time that no answer came.
+ */
+const pollAfter = (ms: number, { state }: { state: { data?: unknown; dataUpdatedAt: number; errorUpdatedAt: number } }): number | false =>
+  state.data !== undefined && !authStore.unauthorized && Math.min(Math.max(ms, state.errorUpdatedAt - state.dataUpdatedAt), ms * 16);
 
 // -- queries ------------------------------------------------------------------------------------
 
@@ -433,7 +441,7 @@ export const usePermissions = (ws?: WorkspaceId) => {
 /** Non-model APIs with today's usage and rate-limit status (refreshed every 30 s while shown). */
 export const useApis = () => {
   const client = useClient();
-  return useQuery({ queryKey: qk.apis(), queryFn: () => client.listApis(), refetchInterval: 30_000 });
+  return useQuery({ queryKey: qk.apis(), queryFn: () => client.listApis(), refetchInterval: (q) => pollAfter(30_000, q) });
 };
 
 /** Compute servers; with `ws` the project's default backend is marked. */
@@ -1075,7 +1083,7 @@ export const useDraftJob = (ws: WorkspaceId, jid: string | undefined, pid: strin
       return job;
     },
     enabled: Boolean(jid),
-    refetchInterval: (q) => (q.state.data && ACTIVE_JOB_STATES.includes(q.state.data.state) ? 2000 : false),
+    refetchInterval: (q) => (q.state.data && ACTIVE_JOB_STATES.includes(q.state.data.state) ? pollAfter(2000, q) : false),
   });
 };
 

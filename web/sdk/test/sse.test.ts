@@ -90,6 +90,34 @@ describe('subscribeEvents', () => {
     expect(sub.state).toBe('open');
   });
 
+  it('waits longer each time when nothing answers, and starts again with a short wait once something did', () => {
+    const onFatalClose = vi.fn();
+    const sub = subscribeEvents('ws-1', () => {}, { eventSource: factory, since: 7, onFatalClose });
+    const all = FakeEventSource.instances;
+    all[0]!.open();
+    all[0]!.fail(false); // the connection is gone; the browser tries once more by itself
+    vi.advanceTimersByTime(60_000);
+    expect(all).toHaveLength(1);
+    const waits: number[] = [];
+    for (let n = 0; n < 6; n += 1) {
+      all.at(-1)!.fail(false); // connection refused: the browser would go on every 3 s
+      expect(all.at(-1)!.closed).toBe(true);
+      const [before, from] = [all.length, Date.now()];
+      while (all.length === before) vi.advanceTimersByTime(500);
+      waits.push((Date.now() - from) / 1000);
+    }
+    expect(waits).toEqual([2, 4, 8, 16, 30, 30]);
+    expect(onFatalClose).not.toHaveBeenCalled(); // no server refused anything
+    expect(all.at(-1)!.url).toBe('/api/workspaces/ws-1/events?since=7');
+    all.at(-1)!.open();
+    expect(sub.state).toBe('open');
+    all.at(-1)!.fail(true);
+    const before = all.length;
+    vi.advanceTimersByTime(1_000);
+    expect(all).toHaveLength(before + 1);
+    sub.close();
+  });
+
   it('reopens with ?since=<last seq> after a fatal close and drops replayed events', () => {
     const seen: number[] = [];
     const sub = subscribeEvents('ws-1', (e) => seen.push(e.seq), {

@@ -61,7 +61,7 @@ export function MetricValues({
   for (const name of [...new Set(found.map((v) => v.name))]) {
     const splits = splitsOf(name);
     if (question?.kind !== 'split_open') options.set(keyOf(name, null), valueText(tr, name, splits.length > 1 && t('web.plan.values.any_split')));
-    if (question?.kind === 'split_open' || splits.length > 1) for (const s of splits) options.set(keyOf(name, s), valueText(tr, name, s || t('web.point.evidence_record.no_split')));
+    if (question?.kind === 'split_open' || splits.length > 1) for (const s of splits) options.set(keyOf(name, s), valueText(tr, name, s || t('points.evidence.no_split')));
   }
   for (const { value } of rows)
     if (value && !options.has(value)) {

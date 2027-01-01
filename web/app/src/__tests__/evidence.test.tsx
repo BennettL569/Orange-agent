@@ -445,6 +445,8 @@ describe('one evidence record per point', () => {
     const plan = { compared: { baselines: ['CNN'], datasets: ['Plate A'] } } as unknown as NonNullable<Parameters<typeof evidenceLine>[1]['plan']>;
     expect(evidenceLine(tr, { ...RECORDED, split: null, plan })).toContain('CNN');
     expect(evidenceLine(tr, { ...RECORDED, split: null, plan })).not.toContain('R0003');
+    expect(evidenceLine(tr, { ...RECORDED, split: 'test', notes: [], plan })).not.toContain('split_some');
+    expect(evidenceLine(tr, { ...RECORDED, split: 'test', notes: ['other_split'], plan })).toContain('split_some'); // the values of CNN are from another one
   });
 });
 

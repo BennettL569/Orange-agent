@@ -858,11 +858,11 @@ describe('experiment plan: the results', () => {
     lockPlan(backend, 'P0006', two);
     addResults(backend);
     backend.state.plans.plans.P0006!.values.accuracy = { values: [{ name: 'acc', split: null, dataset: null }], at: '2026-12-04T08:00:00Z' };
-    backend.state.plans.comparison.P0006 = asked('split_open', ['Plate A', 'Plate B'], [{ name: 'acc', split: 'val' }, { name: 'acc', split: 'test' }]);
+    backend.state.plans.comparison.P0006 = asked('split_open', ['Plate A', 'Plate B'], [{ name: 'acc', split: 'val' }, { name: 'acc', split: 'test' }, { name: 'acc', split: null }]);
     const { user } = renderApp(PAGE, { backend });
     const box = within(await screen.findByTestId('plan-questions'));
     const value = box.getByLabelText('Value 1 for accuracy') as HTMLSelectElement;
-    expect([...value.options].map((o) => o.text)).toEqual(['Choose a value', 'acc (val)', 'acc (test)']);
+    expect([...value.options].map((o) => o.text)).toEqual(['Choose a value', 'acc (val)', 'acc (test)', 'acc (no data split named)']);
     expect(value.value).toBe(''); // "acc" alone is what the question is about
     await user.selectOptions(value, 'acc (test)');
     await user.click(box.getByRole('button', { name: 'Save the answer' }));

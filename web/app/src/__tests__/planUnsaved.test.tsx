@@ -185,6 +185,25 @@ describe('experiment plan: text that is not saved yet', () => {
     expect(await status()).toMatch(/^Saved /);
   });
 
+  it('waits longer each time while the server cannot be reached', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const backend = createMockBackend();
+    draft(backend);
+    const { fetch } = backend;
+    const at: number[] = [];
+    backend.fetch = async (input, init) => {
+      if (init?.method !== 'PUT') return fetch(input, init);
+      at.push(Date.now());
+      throw new TypeError('Failed to fetch');
+    };
+    renderApp(PAGE, { backend });
+    fireEvent.change(await stop(), { target: { value: 'Mine.' } });
+    fireEvent.blur(await stop());
+    for (let n = 0; n < 65; n += 1) await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(at.slice(1).map((t, n) => Math.round((t - at[n]!) / 60_000))).toEqual([1, 2, 4, 8]);
+    expect((await stop()).value).toBe('Mine.');
+  });
+
   it('is saved before the sign-out; when that fails, the page asks and nobody is signed out', async () => {
     const backend = createMockBackend();
     draft(backend);

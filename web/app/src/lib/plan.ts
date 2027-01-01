@@ -179,7 +179,7 @@ export function answerText(tr: Tr, e: ExperimentEvidence, item: keyof Rigor): st
 export function evidenceLine(tr: Pick<Tr, 't'>, e: ExperimentEvidence): string {
   const did = e.plan?.compared;
   const against = did?.baselines.length ? valueText(tr, listed(tr, did.baselines), listed(tr, did.datasets)) : listed(tr, e.runs.filter((r) => r.arm === 'baseline').map((r) => r.run_id));
-  return tr.t('points.evidence.line', { metric: valueText(tr, e.metric, e.split), baseline: against, score: e.e_score });
+  return tr.t('points.evidence.line', { metric: valueText(tr, e.metric, splitText(tr, e)), baseline: against, score: e.e_score });
 }
 
 /** The data split of the evidence; some of its runs may have their value from another one. */
