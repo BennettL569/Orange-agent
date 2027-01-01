@@ -5571,6 +5571,36 @@
               "title": "Ws"
             },
             "description": "Workspace id (registry UUID)"
+          },
+          {
+            "name": "venue",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Mark and list first its official ones",
+              "title": "Venue"
+            },
+            "description": "Mark and list first its official ones"
+          },
+          {
+            "name": "language",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 16,
+              "default": "en",
+              "title": "Language"
+            }
           }
         ],
         "responses": {
@@ -5582,6 +5612,71 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Paper Templates Api Workspaces  Ws  Papers Templates Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers:templates/{tid}": {
+      "patch": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Paper Template Venues",
+        "operationId": "paper_template_venues_api_workspaces__ws__papers_templates__tid__patch",
+        "parameters": [
+          {
+            "name": "tid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Tid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TemplateVenuesRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Paper Template Venues Api Workspaces  Ws  Papers Templates  Tid  Patch"
                 }
               }
             }
@@ -5637,6 +5732,72 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Get Paper Api Workspaces  Ws  Papers  Pid  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/format": {
+      "put": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Set Paper Format",
+        "description": "Venue, template and page limit of the paper (see the module docstring).",
+        "operationId": "set_paper_format_api_workspaces__ws__papers__pid__format_put",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PaperFormatRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Set Paper Format Api Workspaces  Ws  Papers  Pid  Format Put"
                 }
               }
             }
@@ -15558,6 +15719,81 @@
         ],
         "title": "PackRequest"
       },
+      "PaperFormatRequest": {
+        "properties": {
+          "venue": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Venue"
+          },
+          "template": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template",
+            "description": "null: the template is chosen by Orange"
+          },
+          "page_limit": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Limit",
+            "description": "null: as the venue's profile says"
+          },
+          "page_limit_counts": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "main_text",
+                  "with_references",
+                  "all"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Limit Counts"
+          },
+          "toml_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Toml Sha256",
+            "description": "Of the paper.toml the client saw (stale → 409)"
+          }
+        },
+        "type": "object",
+        "title": "PaperFormatRequest"
+      },
       "PatchPointRequest": {
         "properties": {
           "revision": {
@@ -17398,6 +17634,26 @@
         ],
         "title": "TableRow",
         "description": "How the user answered where Orange came to this conclusion."
+      },
+      "TemplateVenuesRequest": {
+        "properties": {
+          "venues": {
+            "items": {
+              "type": "string",
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Venues",
+            "description": "The venues whose official template this is"
+          }
+        },
+        "type": "object",
+        "required": [
+          "venues"
+        ],
+        "title": "TemplateVenuesRequest"
       },
       "TestProviderRequest": {
         "properties": {

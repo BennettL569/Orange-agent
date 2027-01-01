@@ -1410,11 +1410,19 @@ class OrangeClient:
         runs?, authors?, keywords?, prefix?}`` → the new paper."""
         return self._post(f"/workspaces/{_seg(ws)}/papers", _drop_none(dict(fields)))
 
-    def paper_templates(self, ws: str) -> list[dict[str, Any]]:
-        return unwrap_items(self._get(f"/workspaces/{_seg(ws)}/papers:templates"))
+    def paper_templates(
+        self, ws: str, *, venue: str | None = None, language: str | None = None
+    ) -> list[dict[str, Any]]:
+        """With ``venue``: its official templates for papers in ``language`` first (``official: true``)."""
+        return unwrap_items(self._get(f"/workspaces/{_seg(ws)}/papers:templates", venue=venue, language=language))
 
     def get_paper(self, ws: str, pid: str) -> dict[str, Any]:
         return self._get(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}")
+
+    def set_paper_format(self, ws: str, pid: str, changes: dict[str, Any]) -> dict[str, Any]:
+        """``PUT …/papers/{pid}/format {venue?, template?, page_limit?, page_limit_counts?, toml_sha256?}`` → the
+        paper (``null`` removes a setting, a missing key keeps it)."""
+        return self.request("PUT", f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/format", json_body=dict(changes))
 
     def paper_values(self, ws: str, pid: str) -> dict[str, Any]:
         return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/values")

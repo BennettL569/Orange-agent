@@ -53,6 +53,10 @@ class VerifyDepth(StrEnum):
     DEEP = "deep"
 
 
+PageCount = Literal["main_text", "with_references", "all"]
+"""What a page limit counts: the main text, the main text with its references, or every page."""
+
+
 class WorkRef(BaseModel):
     """Reference to an existing published work. ``key`` is canonical and must come from a real
     literature lookup (never from model memory): ``doi:<doi>``, ``arxiv:<id>``, ``openalex:<W-id>``,

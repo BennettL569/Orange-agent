@@ -420,8 +420,11 @@ def test_builtin_profiles_carry_schema_version():
 
     for path in sorted(venues_root().rglob("*.yaml")):
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-        assert raw.get("schema_version") == 1, path
-    assert {p.schema_version for p in builtin().list()} == {1} and VENUE_PROFILE_SCHEMA_VERSION == 2
+        # a file says the lowest version that has all it uses: two say what their page limit counts
+        assert raw.get("schema_version") == (3 if "counts" in (raw["length"] or {}) else 1), path
+    assert VENUE_PROFILE_SCHEMA_VERSION == 3
+    limits = {i: (p.length.pages, p.length.counts, p.length.uncounted_sections) for i in ("iclr", "neurips") if (p := builtin().get(f"venue/{i}")).length}
+    assert limits == {"iclr": (9, "main_text", ["ethics", "reproducibility"]), "neurips": (9, "main_text", None)}
 
 
 def test_newer_schema_version_is_refused(tmp_path, orange_home):

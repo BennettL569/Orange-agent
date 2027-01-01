@@ -1456,6 +1456,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{ws}/papers:templates/{tid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Paper Template Venues */
+        patch: operations["paper_template_venues_api_workspaces__ws__papers_templates__tid__patch"];
+        trace?: never;
+    };
     "/api/workspaces/{ws}/papers/{pid}": {
         parameters: {
             query?: never;
@@ -1466,6 +1483,26 @@ export interface paths {
         /** Get Paper */
         get: operations["get_paper_api_workspaces__ws__papers__pid__get"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/papers/{pid}/format": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Paper Format
+         * @description Venue, template and page limit of the paper (see the module docstring).
+         */
+        put: operations["set_paper_format_api_workspaces__ws__papers__pid__format_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -4636,6 +4673,28 @@ export interface components {
              */
             zip?: boolean;
         };
+        /** PaperFormatRequest */
+        PaperFormatRequest: {
+            /** Venue */
+            venue?: string | null;
+            /**
+             * Template
+             * @description null: the template is chosen by Orange
+             */
+            template?: string | null;
+            /**
+             * Page Limit
+             * @description null: as the venue's profile says
+             */
+            page_limit?: number | null;
+            /** Page Limit Counts */
+            page_limit_counts?: ("main_text" | "with_references" | "all") | null;
+            /**
+             * Toml Sha256
+             * @description Of the paper.toml the client saw (stale → 409)
+             */
+            toml_sha256?: string | null;
+        };
         /** PatchPointRequest */
         PatchPointRequest: {
             /** Revision */
@@ -5379,6 +5438,14 @@ export interface components {
              * @default 0
              */
             unsure?: number;
+        };
+        /** TemplateVenuesRequest */
+        TemplateVenuesRequest: {
+            /**
+             * Venues
+             * @description The venues whose official template this is
+             */
+            venues: string[];
         };
         /** TestProviderRequest */
         TestProviderRequest: {
@@ -8756,7 +8823,11 @@ export interface operations {
     };
     paper_templates_api_workspaces__ws__papers_templates_get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Mark and list first its official ones */
+                venue?: string | null;
+                language?: string;
+            };
             header?: never;
             path: {
                 /** @description Workspace id (registry UUID) */
@@ -8765,6 +8836,45 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    paper_template_venues_api_workspaces__ws__papers_templates__tid__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TemplateVenuesRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -8800,6 +8910,45 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_paper_format_api_workspaces__ws__papers__pid__format_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PaperFormatRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

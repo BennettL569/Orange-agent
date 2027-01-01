@@ -42,6 +42,7 @@ import type {
   OrangeClient,
   OutlineActionRequest,
   PackRequest,
+  PaperFormatRequest,
   PointAction,
   PointActionRequest,
   PointPatch,
@@ -568,6 +569,34 @@ export const useMarkPaper = (ws: WorkspaceId, pid: string) => {
     mutationFn: (body: MarkPaperRequest) => client.markPaper(ws, pid, body),
     onSuccess: (paper) => qc.setQueryData(qk.paper(ws, paper.id), paper),
     onSettled: () => settled(true),
+  });
+};
+
+/** LaTeX templates, the official ones of `venue` first. */
+export const usePaperTemplates = (ws: WorkspaceId, venue: string, language: string) => {
+  const client = useClient();
+  return useQuery({
+    queryKey: [...qk.papers(ws), 'templates', venue, language] as const,
+    queryFn: () => client.listPaperTemplates(ws, { venue: venue || undefined, language }),
+  });
+};
+
+/** What the format dialog saves: the changed settings of the paper, and whose official template one is. */
+export interface SetPaperFormat {
+  changes?: PaperFormatRequest;
+  link?: { template: string; venues: string[] };
+}
+
+export const useSetPaperFormat = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  const settled = usePaperSettled(ws);
+  return useMutation({
+    mutationFn: async ({ changes, link }: SetPaperFormat) => {
+      if (changes) qc.setQueryData(qk.paper(ws, pid), await client.setPaperFormat(ws, pid, changes));
+      if (link) await client.setTemplateVenues(ws, link.template, link.venues);
+    },
+    onSettled: () => settled(),
   });
 };
 

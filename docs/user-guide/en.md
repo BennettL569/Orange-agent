@@ -847,6 +847,10 @@ hand in the YAML counts only when it is a web address with a date. Without an ex
 6 months (AI policy), 12 months (conference) or 24 months (journal) after the date checked. With all sources
 given the highest confidence is medium, never high: the bar is your own estimate and is not calibrated.
 
+**Page limit.** In the part "Format" of the form you can also say what the limit counts (main text only, main text and references,
+everything) and which sections at the end do not count. Leave it at "Not stated" when the venue's page does not say
+it: Orange then does not guess (15.1). A profile with these fields cannot be read by an older Orange.
+
 **Where the files are.** "This project" stores the profile in `<project>/.orange/venues/` (it travels with
 `orange export` and git). "All my projects" stores it in `~/.orange/venues/` (it does not). You may edit the
 YAML by hand (without anchors such as `&name` / `*name` and without repeating a key: a file that uses them, even
@@ -2282,6 +2286,7 @@ orange paper values W1                          # orange-values.tex from the led
 orange paper lint-numbers W1                    # numbers not taken from the ledger (also: orange lint-numbers W1)
 orange paper cite-check W1                      # the citation gate; writes library.bib (re-checks retractions first)
 orange paper build W1                           # checks, then LaTeX → papers/W0001-neurips/build/main.pdf
+orange paper format W1                          # pages against the limit; options change venue, template, limit
 orange paper export-word W1                     # the same checks, then Word → papers/W0001-neurips/export/W0001.docx (one-way)
 orange paper mark W1 confirm-outline            # after you filled in outline.md
 orange paper mark W1 submittable                # only when every check passes
@@ -2377,14 +2382,41 @@ orange paper mark W1 submittable                # only when every check passes
   reports as sticking out by 1 mm or more, figures and tables that are taller than the page, text in a PDF figure that is
   printed smaller than 6 pt, pictures (PNG, JPEG) below 150 dpi as printed, and fonts that are not embedded or
   are Type 3, which some submission systems refuse. These are common values, not the rules of your venue.
-  You need no target venue for this. With one, its page limit is named beside your pages, but not compared:
-  Orange's two general templates set the text in another size and on another width than a venue's own format.
+  You need no target venue for this.
   The same is in `orange paper show W1` and on the paper's page (15.5). **Not checked**: overlaps, text inside
   PNG and JPEG pictures, pictures inside a PDF figure, tables made smaller with `\resizebox`, and wide things
   that you centre or move with `\centerline`, `\makebox` or negative space: TeX reports nothing for those, even
   when they run to the edge of the paper. A footnote on the last page of the main text that runs on to the next page is
   not counted. Look through the PDF yourself before you submit. Charts that Orange draws use a font that is not embedded,
   and Orange says so: it cannot embed it yet.
+- **The page limit.** A limit counts pages in the venue's own format. Orange's two general templates set the text in
+  another size and on another width, so with them it names the limit beside your pages and says "Not compared".
+  It compares once the paper uses the venue's official template. Orange brings none along and downloads none. Put
+  the template into `~/.orange/templates/<id>/` and say whose it is: with the button **This is the official template of …**
+  on the paper's page, or by hand with this line at the very top of its `template.toml`:
+  `venues = ["venue/iclr"]`. (For a template in the project folder only by hand.) From then on a new paper for this venue
+  takes this template by itself; of two, for example for two years, the one whose id comes last in the alphabet.
+  ```sh
+  orange paper format W1                          # show: pages, limit, what was compared
+  orange paper format W1 --venue venue/iclr       # also takes the venue's official template, when you have one
+  orange paper format W1 --template my-conf --page-limit 10 --counts main_text
+  orange paper format W1 --page-limit none        # back to the limit in the venue's profile
+  ```
+  These change `paper.toml` and nothing else; your comments in it stay, and your text is not touched. Build again
+  afterwards. A **limit of your own** goes before the one of the profile, and works without a venue too, with any
+  template of your own. `--counts` says what it counts: `main_text` (with its figures and tables), `with_references` or
+  `all`. In the file: `[format]`, `page_limit = 10`, `page_limit_counts = "main_text"`.
+  The profiles of ICLR and NeurIPS say what their limit counts; ICLR does not count an ethics and a reproducibility
+  section at the end of the text, and Orange leaves them out, as long as no other section comes after them. When a
+  profile does not say what its limit counts, Orange says "over" or "within" only when that is true either way; you can add it in
+  your own profile (5.2).
+- **After a new template or page limit** set this way, a finished self-check still counts: the reviewers read the text,
+  and the text is the same. After a new venue it does not: they read the paper for the old one. When you
+  change these lines in `paper.toml` by hand, the self-check is outdated as after any other change.
+- **A template that is missing or damaged** (on another computer, say) does not keep the paper from opening. Its page
+  says what is wrong, and a writing job or a self-check does not start, so that no model is paid for a paper that
+  cannot be built. When you change the files of a template, Orange asks for a new build, and a paper that was ready to submit
+  goes back to "revising" with it.
 - **The same sources give the same PDF.** Building unchanged sources again gives a byte-identical
   `build/main.pdf`, so a writing or self-check job that has to repeat a build (after a crash, say)
   still serves and reviews the PDF it recorded. For that, TeX takes every date from the time the paper
@@ -2408,7 +2440,8 @@ orange paper mark W1 submittable                # only when every check passes
   accepted as a declaration, and recording it does not invalidate
   a finished review), the statement where the venue wants it (and
   written, if the venue requires one), a successful build of the current sources without `[?]`
-  or `??` in the PDF, and a pre-submission self-check of the current text without open blockers (15.3). If you change the
+  or `??` in the PDF, no more pages than the limit where Orange can compare them (where it cannot, it says so, and you may
+  go on: count yourself), and a pre-submission self-check of the current text without open blockers (15.3). If you change the
   sources afterwards, `paper show` lists what fails now, and the next build moves the paper back to
   "revising".
 
@@ -2864,7 +2897,9 @@ page show the same paper, and the page updates itself while a job runs.
    downloads the file instead of showing it, use **Download PDF**. Below it, **Format** shows what the last
    build looks like (15.1): the pages of the main text, and everything that sticks out, is too small to read
    or has a font that is not embedded, with its place. After a failed build, or one from an older Orange, it
-   asks you to build again.
+   asks you to build again. **Change…** opens venue, template and page limit of this paper: when you choose a venue, its
+   official template is proposed, if you have one. Next to it stands the step that helps now, for example
+   **Choose a venue…** or **Set a limit for this paper…**.
 6. **Numbers from the ledger.** This panel lists every number the paper may print: its key (with a copy
    button for `\ov{key}`), the printed text, the metric · split · seed, the run (a link to the run page),
    the experiment, and whether the text uses it. **Source** (or clicking the row) opens the ledger entry
@@ -2901,8 +2936,10 @@ page show the same paper, and the page updates itself while a job runs.
     the self-check with a reason. Every reason stays with the paper.
 11. **Ready to submit?** The checklist shows each gate with ✓ or ✗ and why it fails: authors, numbers
     from the ledger, citations (and open `\todo`), safe sources, the AI-use statement, a current build
-    without `[?]` or `??`, and a self-check of the current text without open blockers. **Mark ready to
-    submit** works only when every gate passes. If you change the sources afterwards, the next build moves
+    without `[?]` or `??`, the format of the venue, and a self-check of the current text without open blockers.
+    The format has a third state, **–** "not compared": nobody has checked your pages against a limit. It does not stop you; the
+    reason stands above the button and in the message after it. **Mark ready to
+    submit** works only when no gate fails. If you change the sources afterwards, the next build moves
     the paper back to "revising" and the checklist shows what fails now.
 12. **Timeline.** Every step of the paper — created, outline, sections, builds, checks, self-check
     rounds, acceptances, status changes — with who did it and when, and the reason of a status change
@@ -2912,7 +2949,8 @@ page show the same paper, and the page updates itself while a job runs.
 If `paper.toml` is not valid, the top of the page says so, with each place in the file that is wrong; the
 checklist is not shown as passed and the writing job cannot be started until the file is fixed.
 
-The page does not edit `paper.toml` or the sections (use your editor) and does not export LaTeX sources.
+Of `paper.toml` the page changes only venue, template and page limit. It does not edit the rest or the sections (use
+your editor) and does not export LaTeX sources.
 Reviewing someone else's manuscript is on the **Papers** page (15.4). Clicking numbers inside the PDF
 itself is not offered (it would need a PDF text layer and an extra component); the click-through is from the LaTeX source and the
 **Numbers from the ledger** panel.

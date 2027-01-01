@@ -3,13 +3,13 @@
 Event types owned here (``subject`` is the paper id)::
 
     paper.created          {display_id, dir, title, type, paper_language, venue, template, points,
-                            experiments, runs, authors, toml_sha256}
+                            experiments, runs, authors, format?, toml_sha256}   format: the keys set in [format]
     paper.updated          {changed: [keys], toml_sha256, + the same metadata}   paper.toml was edited
     paper.outline_proposed {sha256}
     paper.outline_confirmed {sha256}
     paper.section_written  {section, sha256}
     paper.built            {ok, stage, engine, program, template, bibliography, errors, warnings, pages,
-                            pdf, pdf_sha256, sources_sha256, duration_ms, undefined_citations?,
+                            pdf, pdf_sha256, sources_sha256, template_sha256?, duration_ms, undefined_citations?,
                             undefined_references?, issues?: [{severity, stage, code, file?, line?,
                             column?, key?, token?, detail?, message?}], format?: {v, pages, issues, more,
                             unchecked}}   format: facts about the PDF, without a word of the paper
@@ -24,7 +24,8 @@ Event types owned here (``subject`` is the paper id)::
     paper.reviewed         {round, job_id?, aborted?, blockers, majors, minors, open_blockers, dropped,
                             downgraded, hidden_pieces, failed_reviewers, sources_sha256, pdf_sha256, path}
                            (hidden_pieces: pieces of the hidden_text blocker, clipped_figure not counted)
-    paper.review_accepted  {round, items, reason, sources_sha256?}   round 0: no self-check at all (a waiver)
+    paper.review_accepted  {round, items, reason, cause?, sources_sha256?}   round 0: no self-check at all (a waiver)
+                           (cause format_changed: only the format was changed, the round stands for the new paper.toml)
     paper.ai_use_recorded  {entry_id, target, ref, action, model}
     paper.status_changed   {from, to, action, status_before?, status_before_cancel?, sources_sha256?,
                             reason?}
@@ -191,6 +192,7 @@ def _authors_sha256(authors: list[Any]) -> str:
 def metadata_data(toml: Any) -> dict[str, Any]:
     """The metadata part of ``paper.created`` / ``paper.updated`` from a :class:`PaperToml`."""
     rewritten = toml.disclosure.ai_text_rewritten_on
+    settings = toml.format.model_dump(mode="json", exclude_none=True)
     return {
         "title": toml.title,
         "type": toml.type.value,
@@ -211,6 +213,7 @@ def metadata_data(toml: Any) -> dict[str, Any]:
             "ai_text_rewritten_on": rewritten.isoformat() if rewritten is not None else None,
             "statement": toml.disclosure.statement,
         },
+        **({"format": settings} if settings else {}),
     }
 
 
@@ -254,6 +257,7 @@ def _metadata(data: dict[str, Any]) -> dict[str, Any]:
             "ai_text_rewritten_on": _str(disc.get("ai_text_rewritten_on")),
             "statement": _str(disc.get("statement")),
         }
+    out["format"] = dict(data["format"]) if isinstance(data.get("format"), dict) else None
     if _str(data.get("toml_sha256")):
         out["toml_sha256"] = data["toml_sha256"]
     return out
@@ -299,7 +303,7 @@ _HISTORY_KEYS: dict[str, tuple[str, ...]] = {
     ),
     "paper.review_started": ("round", "job_id"),
     "paper.reviewed": ("round", "job_id", "aborted", "blockers", "majors", "minors"),
-    "paper.review_accepted": ("round", "reason"),
+    "paper.review_accepted": ("round", "reason", "cause"),
     "paper.status_changed": ("from", "to", "action", "reason"),
     "paper.references_proposed": ("job_id",),
     "paper.reference_accepted": ("proposal_id", "citekey"),
@@ -325,6 +329,8 @@ def _history_entry(event: Event) -> dict[str, Any] | None:
     data = {k: _history_value(event.data[k]) for k in keys if k in event.data}
     if event.type == "paper.references_proposed" and isinstance(event.data.get("proposals"), list):
         data["count"] = len(event.data["proposals"])
+    if event.type == "paper.updated" and isinstance(event.data.get("format"), dict):
+        data["page_limit"] = _int(event.data["format"].get("page_limit"))
     if event.type == "paper.review_accepted" and isinstance(event.data.get("items"), list):
         data["items"] = len(event.data["items"])
     return {
@@ -416,6 +422,7 @@ def build_record(data: dict[str, Any], at: datetime | None = None) -> BuildRecor
             pdf=_str(data.get("pdf")),
             pdf_sha256=_str(data.get("pdf_sha256")),
             sources_sha256=_str(data.get("sources_sha256")),
+            template_sha256=_str(data.get("template_sha256")),
             duration_ms=_int(data.get("duration_ms")),
             undefined_citations=_int(data.get("undefined_citations")) or 0,
             undefined_references=_int(data.get("undefined_references")) or 0,
@@ -597,6 +604,8 @@ def _on_review_accepted(state: PapersState, event: Event) -> None:
     for item in _strs(event.data.get("items")):
         if item in last.get("open_blockers", []) and item not in accepted:
             accepted.append(item)
+    if _str(event.data.get("cause")):  # by Orange: the user's own reason stays
+        reason = last.get("accepted_reason")
     update = {**last, "accepted": accepted, "accepted_reason": reason}
     sources = _str(event.data.get("sources_sha256"))
     if sources:

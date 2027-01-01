@@ -26,3 +26,7 @@ over a built-in one.
 class or packages define. Section text may use them besides the usual ones (`figure`, `table`,
 `tabular`, `itemize`, `equation`, `align`, theorem-like names …); any other environment is refused by
 the build's source check.
+
+`venues = ["venue/iclr"]` (at the top, before the first table) says that the template is the official one of
+these venues. Only then does Orange compare the pages of a paper with the venue's page limit, and new papers for
+the venue take it by themselves (`docs/dev/WRITING.md` §6b).

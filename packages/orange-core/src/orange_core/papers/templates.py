@@ -12,6 +12,8 @@ A template is a folder with ``template.toml`` and a ``main.tex`` containing Oran
     files = []                            # extra files copied into the build (.sty, .cls, .bst, logos …)
     environments = []                     # body environments the template defines (e.g. "acks",
                                           # "lstlisting"), allowed in section text besides the usual ones
+    venues = []                           # it is the official template of these venues ("venue/iclr"): only
+                                          # then are the pages of a paper compared with a venue's limit
 
     [bibliography]                        # preferred bibliography setup
     backend = "bibtex"                    # bibtex | biber
@@ -32,23 +34,28 @@ disclosure, ``\\todo``, bibliography package — before ``hyperref``), ``@@ORANG
 Layers: the project's ``.orange/templates/<id>/`` wins over the user's ``~/.orange/templates/<id>/``,
 which wins over the built-in ``content/templates/<id>/`` (written for Orange, Apache-2.0; no
 third-party conference style files are bundled — a venue's official class goes into a user or
-project template). A venue profile's ``template`` field may name a template id; a URL there (where
-to get the official style files) is only shown.
+project template). A venue profile's ``template`` field may name a template id, which is then its official
+template as well (:func:`venue_templates`); a URL there (where to get the official style files) is only shown.
 """
 
 from __future__ import annotations
 
+import hashlib
+import io
 import re
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from orange_core.papers import files as paper_files
 from orange_core.papers.errors import TemplateInvalid, TemplateLanguageMismatch, TemplateNotFound
 from orange_core.papers.sanitize import check_environment_name, check_relative_path
+from orange_core.papers.tomledit import set_value
 
 if TYPE_CHECKING:
     from orange_core.workspace import Workspace
@@ -63,7 +70,9 @@ __all__ = [
     "default_template_id",
     "get_template",
     "list_templates",
+    "set_venues",
     "template_roots",
+    "venue_templates",
 ]
 
 TEMPLATE_FILE = "template.toml"
@@ -79,6 +88,7 @@ MARKERS = (
 )
 OPTIONAL_MARKERS = ("@@ORANGE_KEYWORDS@@",)
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+_VENUE_RE = re.compile(r"^(?:tier|venue)/[a-z0-9-]{1,80}$")
 _FILE_EXTENSIONS = (
     ".tex",
     ".sty",
@@ -134,6 +144,8 @@ class TemplateSpec(BaseModel):
     environments: list[str] = Field(default_factory=list, max_length=200)
     """Environments the template (its class or packages) defines for the body, allowed in section
     text in addition to :data:`~orange_core.papers.sanitize.BODY_ENVIRONMENTS`."""
+    venues: list[str] = Field(default_factory=list, max_length=50)
+    """The venues (profile ids) whose official template it is."""
     bibliography: BibConfig
     fallbacks: list[BibConfig] = Field(default_factory=list)
 
@@ -177,10 +189,23 @@ class TemplateSpec(BaseModel):
                 raise ValueError(f"not an environment section text may use ({reason}): {name!r}")
         return value
 
+    @field_validator("venues")
+    @classmethod
+    def _venues(cls, value: list[str]) -> list[str]:
+        for venue in value:
+            if not _VENUE_RE.match(venue):
+                raise ValueError(f"venues are profile ids, for example venue/iclr: {venue!r}")
+        return list(dict.fromkeys(value))
+
     def display_name(self, locale: str) -> str:
         if locale.startswith("zh") and self.name.get("zh"):
             return self.name["zh"]
         return self.name.get("en") or self.id
+
+
+def _text(data: bytes) -> str:
+    """UTF-8 text with universal newlines (as :meth:`Path.read_text`)."""
+    return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read()
 
 
 @dataclass(frozen=True)
@@ -193,15 +218,32 @@ class Template:
     def id(self) -> str:
         return self.spec.id
 
+    @cached_property
+    def data(self) -> dict[str, bytes]:
+        """The bytes of its main file and of ``files``, read once: what was hashed and checked is what is built,
+        even when somebody replaces the template meanwhile. A file that cannot be read is left out."""
+        out: dict[str, bytes] = {}
+        for rel in (self.spec.main, *self.spec.files):
+            path = (self.root / rel).resolve()
+            try:
+                if self.root.resolve() in path.parents and path.is_file():
+                    out[rel] = path.read_bytes()
+            except OSError:
+                continue
+        return out
+
+    @cached_property
+    def sha256(self) -> str:
+        """SHA-256 over these files (name, length, bytes; sorted by name)."""
+        digest = hashlib.sha256()
+        for rel, data in sorted(self.data.items()):
+            digest.update(f"{rel}\0{len(data)}\0".encode() + data)
+        return digest.hexdigest()
+
     def main_text(self) -> str:
-        path = (self.root / self.spec.main).resolve()
-        if self.root.resolve() not in path.parents:
-            raise TemplateInvalid(
-                "the template's main file is outside it", details={"template": self.id, "reason": "main"}
-            )
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
+            text = _text(self.data[self.spec.main])
+        except (KeyError, UnicodeDecodeError) as exc:
             raise TemplateInvalid(
                 f"cannot read {self.spec.main} of template {self.id}",
                 details={"template": self.id, "reason": "main"},
@@ -218,11 +260,10 @@ class Template:
         """The text of its other TeX files, by name; one that cannot be read is left out (``sanitize_template_files`` reports it)."""
         out: dict[str, str] = {}
         for rel in self.spec.files:
-            path = (self.root / rel).resolve()
-            if rel.lower().endswith(TEX_EXTENSIONS) and self.root.resolve() in path.parents:
+            if rel.lower().endswith(TEX_EXTENSIONS) and rel in self.data:
                 try:
-                    out[rel] = path.read_text(encoding="utf-8")
-                except (OSError, UnicodeDecodeError):
+                    out[rel] = _text(self.data[rel])
+                except UnicodeDecodeError:
                     continue
         return out
 
@@ -236,6 +277,7 @@ class Template:
             "languages": list(self.spec.languages),
             "bibliography": self.spec.bibliography.label,
             "license": self.spec.license,
+            "venues": list(self.spec.venues),
         }
 
 
@@ -317,16 +359,34 @@ def get_template(ws: Workspace | None, template_id: str, *, language: str | None
     raise TemplateNotFound(f"no template {template_id!r}", details={"template": template_id})
 
 
-def default_template_id(language: str, venue_template: str | None = None, ws: Workspace | None = None) -> str:
-    """The venue profile's template when it names a template that supports ``language``, else the
-    built-in article for the language."""
-    if venue_template and _ID_RE.match(venue_template):
-        try:
-            get_template(ws, venue_template, language=language)
-            return venue_template
-        except (TemplateNotFound, TemplateLanguageMismatch, TemplateInvalid):
-            pass
-    return DEFAULT_TEMPLATES.get(language, DEFAULT_TEMPLATES["en"])
+def venue_templates(ws: Workspace | None, venue: str, language: str, named: str | None = None) -> list[Template]:
+    """The official templates of ``venue`` for papers in ``language``: the one its profile names (``named``),
+    then those that name the venue, the later id first (``conf-2027`` before ``conf-2026``). The first is the
+    automatic choice; only the pages of a paper built with one of them are compared with the venue's limit."""
+    found = [t for t in list_templates(ws) if language in t.spec.languages and (t.id == named or venue in t.spec.venues)]
+    return sorted(reversed(found), key=lambda t: t.id != named)
+
+
+def default_template_id(
+    language: str, venue_template: str | None = None, ws: Workspace | None = None, venue: str | None = None
+) -> str:
+    """The first official template of ``venue`` (``venue_template``: what its profile names) for ``language``,
+    else the built-in article for the language."""
+    found = venue_templates(ws, venue or "", language, venue_template)
+    return found[0].id if found else DEFAULT_TEMPLATES.get(language, DEFAULT_TEMPLATES["en"])
+
+
+def set_venues(ws: Workspace | None, template_id: str, venues: list[str]) -> Template:
+    """Say of which venues a template of the user's own folder is the official one (``venues`` in its
+    ``template.toml``; the other bytes stay). A project's or built-in template is not changed here."""
+    template = get_template(ws, template_id)
+    if template.layer != "user":
+        raise TemplateNotFound(f"{template_id!r} is not one of your own templates", details={"template": template_id})
+    path = template.root / TEMPLATE_FILE
+    text = paper_files.read_bytes(template.root, path).decode("utf-8")
+    text = set_value(text, None, "venues", list(dict.fromkeys(venues)) or None, file=f"{template_id}/{TEMPLATE_FILE}")
+    paper_files.write_text(template.root, path, text)
+    return get_template(ws, template_id)
 
 
 def choose_bibliography(

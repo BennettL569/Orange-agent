@@ -11,6 +11,7 @@ import struct
 import subprocess
 import zlib
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -22,7 +23,7 @@ from orange_core.papers import build as build_mod
 from orange_core.papers import events as pevents
 from orange_core.papers.engine import discover_engine
 from orange_core.papers.figures import write_provenance
-from orange_core.papers.layout import page_facts, verdict, words_of
+from orange_core.papers.layout import PageLimit, page_facts, verdict, words_of
 from orange_core.papers.model import LayoutFacts, LayoutIssue, LayoutPages, Paper
 from orange_core.papers.templates import DEFAULT_TEMPLATES
 from orange_core.papers.texlog import parse_log
@@ -197,7 +198,7 @@ def test_old_latex_has_no_marks_and_the_pages_are_not_counted(tmp_path: Path) ->
     assert "\\end{document}" not in aux and "orangemark" not in aux
     pages = page_facts(aux, 1)
     assert pages == LayoutPages(total=1)
-    assert verdict(LayoutFacts(pages=pages), venue=None, limit=None, general=True) == "not_counted"
+    assert verdict(LayoutFacts(pages=pages), PageLimit(general=True)) == "not_counted"
     assert (tmp_path / "main.pdf").is_file()
 
 
@@ -852,22 +853,44 @@ def test_pixels_of_a_picture() -> None:
 # ============================================================================================
 
 
+_PAGES = LayoutPages(total=14, main=10, with_references=12, text_end=10)
+_ICLR = PageLimit(pages=9, counts="main_text", venue="venue/iclr", official=True)
+
+
 @pytest.mark.parametrize(
-    ("facts", "venue", "limit", "general", "expected"),
+    ("pages", "limit", "expected"),
     [
-        (None, None, None, True, "outdated"),
-        (None, "venue/iclr", 9, True, "outdated"),
-        (LayoutPages(total=3), "venue/iclr", 9, True, "not_counted"),
-        (LayoutPages(total=3, main=2), None, None, True, "no_venue"),
-        (LayoutPages(total=3, main=2), None, None, False, "no_venue"),
-        (LayoutPages(total=3, main=2), "venue/jcp", None, True, "no_limit"),
-        (LayoutPages(total=3, main=12), "venue/iclr", 9, True, "general_template"),
-        (LayoutPages(total=3, main=2), "venue/iclr", 9, False, "template_not_linked"),
+        (None, _ICLR, "outdated"),
+        (None, PageLimit(general=True), "outdated"),
+        (LayoutPages(total=14), _ICLR, "not_counted"),
+        (LayoutPages(total=14), PageLimit(), "not_counted"),
+        (_PAGES, PageLimit(), "no_venue"),
+        (_PAGES, PageLimit(general=True), "no_venue"),
+        (_PAGES, replace(_ICLR, pages=None), "no_limit"),
+        (_PAGES, replace(_ICLR, pages=None, general=True, official=False), "no_limit"),
+        (_PAGES, replace(_ICLR, general=True, official=False), "general_template"),
+        (_PAGES, PageLimit(pages=20, counts="main_text", own=True, general=True), "general_template"),  # an own limit too
+        (_PAGES, replace(_ICLR, official=False), "template_not_linked"),
+        (_PAGES, replace(_ICLR, official=False, own=True), "over"),  # the user's own limit needs no venue's template
+        (_PAGES, PageLimit(pages=10, counts="main_text", own=True), "within"),
+        (_PAGES, _ICLR, "over"),
+        (_PAGES, replace(_ICLR, pages=10), "within"),
+        (_PAGES, replace(_ICLR, pages=11, counts="with_references"), "over"),
+        (_PAGES, replace(_ICLR, pages=12, counts="with_references"), "within"),
+        (_PAGES, replace(_ICLR, pages=13, counts="all"), "over"),
+        (_PAGES, replace(_ICLR, pages=14, counts="all"), "within"),
+        (LayoutPages(main=10), replace(_ICLR, pages=14, counts="all"), "not_counted"),
+        # the profile does not say what the limit counts: only what is so by every rule is said
+        (_PAGES, replace(_ICLR, pages=14, counts=None), "within"),
+        (_PAGES, replace(_ICLR, pages=9, counts=None), "over"),
+        (_PAGES, replace(_ICLR, pages=10, counts=None), "counts_unknown"),
+        (_PAGES, replace(_ICLR, pages=13, counts=None), "counts_unknown"),
     ],
-)
-def test_verdict(facts: LayoutPages | None, venue: str | None, limit: int | None, general: bool, expected: str) -> None:
-    given = LayoutFacts(pages=facts) if facts else None
-    assert verdict(given, venue=venue, limit=limit, general=general) == expected
+)  # fmt: skip
+def test_verdict(pages: LayoutPages | None, limit: PageLimit, expected: str) -> None:
+    facts = LayoutFacts(pages=pages) if pages else None
+    assert verdict(facts, limit) == expected
+    assert verdict(facts, limit, current=False) == "outdated"
 
 
 @needs_tex
@@ -894,7 +917,7 @@ Ada Lovelace wrote {WIDE} herself.
     view = s.view()
     assert {i["what"] for i in view["issues"]} == {"Lovelace's runs", "Ada Lovelace wrote incomprehensibilitiesincomprehensibiliti…"}
     assert (view["verdict"], view["limit"], view["venue"]["id"]) == ("general_template", 9, "venue/iclr")
-    assert "ICLR" in view["venue"]["name"]
+    assert "ICLR" in view["venue"]["name"] and view["venue"]["url"].startswith("https://media.iclr.cc/")
     # what is shown is read from the files that were built, else from the paper's own
     (s.folder / "sections/introduction.tex").write_text("\\section{One}\nOther words.\n", encoding="utf-8")
     assert s.view()["issues"] == view["issues"]
@@ -913,7 +936,9 @@ def test_builds_from_before_this_check_and_damaged_facts(sheet: Callable[..., Sh
     assert s.view() is None
     old = {"ok": True, "stage": "done", "template": "article-en", "errors": 0, "warnings": 0, "pages": 3}
     s.ws.commit([NewEvent(type="paper.built", actor=Actor.user(), subject=s.paper.id, data=old)])
-    assert s.view() == {"verdict": "outdated", "venue": None, "limit": None, "template": "article-en"}
+    view = s.view()
+    assert (view["verdict"], view["state"], view["venue"], view["limit"]) == ("outdated", "not_compared", None, None)
+    assert "pages" not in view and "issues" not in view
     for damaged in ("x", {"pages": 3}, {"issues": [{"kind": "table"}]}):
         built = pevents.build_record(old | {"format": damaged})
         assert built is not None and built.format is None and built.ok
@@ -926,12 +951,16 @@ def test_a_venue_without_a_limit_or_without_a_profile_has_no_limit(sheet: Callab
     facts = LayoutFacts(pages=LayoutPages(total=3, main=2, with_references=3, text_end=2, used=0.413, columns=1))
     built = pevents.build_record({"ok": True, "stage": "done", "template": "article-en", "format": facts.model_dump()})
     paper: Paper = s.svc.get(s.paper.id).model_copy(update={"last_build": built})
-    view = s.svc._format_view(paper)
+    toml = s.svc.read_toml(s.paper.id)
+    view = s.svc._format_view(paper, toml)
     assert view is not None
     assert (view["verdict"], view["venue"]["name"]) == ("no_limit", "Journal of Computational Physics")
+    assert view["venue"]["url"] is None  # its profile names no place for a template
     assert view["pages"]["used_percent"] == 40
-    gone = s.svc._format_view(paper.model_copy(update={"venue": "venue/gone"}))
-    assert gone is not None and (gone["verdict"], gone["venue"]) == ("no_limit", {"id": "venue/gone", "name": "venue/gone"})
+    # paper.toml cannot be read: the venue that was recorded last
+    gone = s.svc._format_view(paper.model_copy(update={"venue": "venue/gone"}), None)
+    assert gone is not None and gone["verdict"] == "no_limit"
+    assert gone["venue"] == {"id": "venue/gone", "name": "venue/gone", "url": None}
 
 
 @needs_tex

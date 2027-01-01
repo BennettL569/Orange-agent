@@ -30,6 +30,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from orange_core.shared_types import PageCount
+
 __all__ = [
     "BUILD_ISSUES_KEPT",
     "DEFAULT_SECTIONS",
@@ -42,6 +44,7 @@ __all__ = [
     "VALUE_KEY_RE",
     "BuildRecord",
     "DisclosureSettings",
+    "FormatSettings",
     "Paper",
     "PaperAuthor",
     "PaperToml",
@@ -375,6 +378,17 @@ class DisclosureSettings(BaseModel):
         return text or None
 
 
+class FormatSettings(BaseModel):
+    """``[format]``, written only when the user sets something: what differs from the venue's profile."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    page_limit: int | None = Field(default=None, ge=1, le=1000)
+    """This paper's own page limit, instead of the one in the profile."""
+    page_limit_counts: PageCount | None = None
+    """What it counts (default: as the profile says, else the main text)."""
+
+
 class ReviewSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -431,6 +445,7 @@ class PaperToml(BaseModel):
     values: dict[str, ValueFormat] = Field(default_factory=dict)
     review: ReviewSettings = Field(default_factory=ReviewSettings)
     disclosure: DisclosureSettings = Field(default_factory=DisclosureSettings)
+    format: FormatSettings = Field(default_factory=FormatSettings)
 
     @field_validator("schema_version")
     @classmethod
@@ -534,6 +549,8 @@ class LayoutPages(BaseModel):
     used: float | None = None
     """The share of page ``text_end`` above the end of the text (0 to 1); ``None``: not known, a break follows it."""
     columns: int | None = None
+    uncounted: tuple[str, ...] = ()
+    """Sections after the main text that are not in ``main``: the venue does not count them."""
 
 
 class LayoutIssue(BaseModel):
@@ -606,6 +623,8 @@ class BuildRecord(BaseModel):
     """Path relative to the workspace."""
     pdf_sha256: str | None = None
     sources_sha256: str | None = None
+    template_sha256: str | None = None
+    """SHA-256 over the files of the template; ``None`` for a build from before it was recorded."""
     duration_ms: int | None = None
     undefined_citations: int = 0
     """Citations TeX could not resolve (``[?]`` in the PDF): they block the submittable state."""
@@ -681,6 +700,8 @@ class Paper(BaseModel):
     values: dict[str, dict[str, Any]] | None = Field(default=None, exclude=True)
     review: dict[str, Any] | None = Field(default=None, exclude=True)
     disclosure: dict[str, Any] | None = Field(default=None, exclude=True)
+    format: dict[str, Any] | None = Field(default=None, exclude=True)
+    """The keys of ``[format]`` that are set."""
     status: str = "draft"
     status_before: str | None = None
     """Status before ``cancelled`` / ``archived`` (what ``resume`` / ``restore`` return to)."""

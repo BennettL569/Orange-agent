@@ -555,3 +555,25 @@ async def test_waiting_outline_confirm_refuses_ban_and_missing_profile(
         f"/api/workspaces/{ws}/papers/{own_pid}/mark", json={"action": "confirm_outline"}
     )
     assert r.status_code == 200 and r.json()["status"] == "outline_confirmed", r.text
+
+
+async def test_writing_and_self_check_are_refused_without_the_template(demo_server: Any, tmp_path: Path) -> None:
+    """Before a job exists, so before any model is paid; the paper itself still opens and names the template."""
+    from orange_core.events import Actor, NewEvent
+
+    ws = await demo_server.new_workspace()
+    pid = await _paper(demo_server, ws, tmp_path)
+    ows = demo_server.ows(ws)
+    toml = Path(ows.workspace.root) / ows.papers.get(pid).dir / "paper.toml"
+    toml.write_text(toml.read_text("utf-8").replace('template = "article-en"', 'template = "gone"'), encoding="utf-8")
+    status = {"from": "draft", "to": "built", "action": "build"}
+    ows.workspace.commit([NewEvent(type="paper.status_changed", actor=Actor.system("test"), subject=pid, data=status)])
+    base = f"/api/workspaces/{ws}/papers/{pid}"
+    for job in ("write", "review"):
+        r = await demo_server.client.post(f"{base}/{job}", json={})
+        assert r.status_code == 404 and r.json()["error"]["code"] == "papers.template_not_found", r.text
+    jobs = (await demo_server.client.get(f"/api/workspaces/{ws}/jobs")).json()["items"]
+    assert [j for j in jobs if j["kind"] in ("write", "review")] == []
+    assert (await demo_server.client.get(base)).status_code == 200
+    gates = (await demo_server.client.get(f"{base}/gates")).json()["items"]
+    assert {"gate": "template_missing", "items": ["gone"]} in gates

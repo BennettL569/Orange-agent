@@ -315,6 +315,8 @@ export interface LayoutPages {
   /** The share of page ``text_end`` above the end of the text (0 to 1); ``None``: not known, a break follows it. */
   used?: number | null;
   columns?: number | null;
+  /** Sections after the main text that are not in ``main``: the venue does not count them. */
+  uncounted?: string[];
   [key: string]: unknown;
 }
 
@@ -326,6 +328,13 @@ export interface PaperDisclosureData {
   ai_text_rewritten_on?: string | null;
   /** The authors' own AI-use disclosure statement (if any). */
   statement?: string | null;
+  [key: string]: unknown;
+}
+
+/** The keys of ``[format]`` that are set, recorded in ``paper.created`` / ``paper.updated``. */
+export interface PaperFormatSettingsData {
+  page_limit?: number | null;
+  page_limit_counts?: string | null;
   [key: string]: unknown;
 }
 
@@ -1121,6 +1130,7 @@ export interface PaperBuiltData {
   pdf?: string | null;
   pdf_sha256?: string | null;
   sources_sha256?: string | null;
+  template_sha256?: string | null;
   duration_ms?: number | null;
   undefined_citations?: number;
   undefined_references?: number;
@@ -1180,6 +1190,8 @@ export interface PaperCreatedData {
   values?: Record<string, Record<string, unknown>> | null;
   review?: PaperReviewSettingsData | null;
   disclosure?: PaperDisclosureData | null;
+  /** Absent: nothing is set. */
+  format?: PaperFormatSettingsData | null;
   /** Paper id (``W0001``). */
   display_id: string;
   dir?: string | null;
@@ -1236,6 +1248,8 @@ export interface PaperReviewAcceptedData {
   round: number;
   items?: string[];
   reason: string;
+  /** ``format_changed``: written by Orange with a change of the template or the page limit. */
+  cause?: string | null;
   sources_sha256?: string | null;
   [key: string]: unknown;
 }
@@ -1312,6 +1326,8 @@ export interface PaperUpdatedData {
   values?: Record<string, Record<string, unknown>> | null;
   review?: PaperReviewSettingsData | null;
   disclosure?: PaperDisclosureData | null;
+  /** Absent: nothing is set. */
+  format?: PaperFormatSettingsData | null;
   /** Metadata keys whose value changed. */
   changed?: string[];
   toml_sha256?: string | null;

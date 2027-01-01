@@ -461,9 +461,12 @@ def _detail_rows(detail: Any, locale: str) -> list[tuple[str, Any]]:
     if length is not None and (length.pages or length.words or length.notes):
         bits = []
         if length.pages:
-            bits.append(msg("cli.venue.show.pages", count=length.pages))
+            counts = f" ({msg(f'venues.page_count.{length.counts}')})" if length.counts else ""
+            bits.append(msg("cli.venue.show.pages", count=length.pages) + counts)
         if length.words:
             bits.append(msg("cli.venue.show.words", count=length.words))
+        if length.uncounted_sections:
+            bits.append(msg("cli.venue.show.uncounted", sections=", ".join(length.uncounted_sections)))
         if length.notes:
             bits.append(length.notes)
         rows.append((msg("cli.venue.show.length"), Text("; ".join(bits))))

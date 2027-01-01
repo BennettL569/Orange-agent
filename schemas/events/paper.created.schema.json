@@ -201,6 +201,18 @@
           ],
           "default": null
         },
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PaperFormatSettingsData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Absent: nothing is set."
+        },
         "display_id": {
           "description": "Paper id (``W0001``).",
           "title": "Display Id",
@@ -275,6 +287,38 @@
         }
       },
       "title": "PaperDisclosureData",
+      "type": "object"
+    },
+    "PaperFormatSettingsData": {
+      "additionalProperties": true,
+      "description": "The keys of ``[format]`` that are set, recorded in ``paper.created`` / ``paper.updated``.",
+      "properties": {
+        "page_limit": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Page Limit"
+        },
+        "page_limit_counts": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Page Limit Counts"
+        }
+      },
+      "title": "PaperFormatSettingsData",
       "type": "object"
     },
     "PaperReviewSettingsData": {

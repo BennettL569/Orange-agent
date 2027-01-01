@@ -156,6 +156,18 @@
           "default": null,
           "title": "Sources Sha256"
         },
+        "template_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Template Sha256"
+        },
         "duration_ms": {
           "anyOf": [
             {
@@ -350,7 +362,8 @@
             "with_references": null,
             "text_end": null,
             "used": null,
-            "columns": null
+            "columns": null,
+            "uncounted": []
           }
         },
         "issues": {
@@ -631,6 +644,15 @@
           ],
           "default": null,
           "title": "Columns"
+        },
+        "uncounted": {
+          "default": [],
+          "description": "Sections after the main text that are not in ``main``: the venue does not count them.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Uncounted",
+          "type": "array"
         }
       },
       "title": "LayoutPages",

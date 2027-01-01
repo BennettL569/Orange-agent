@@ -1,4 +1,4 @@
-import type { BuildIssue, CiteFinding, LintFinding, PaperFormatIssue, PaperGate, PaperHistoryEntry, ReviewItem } from '@orange/sdk';
+import type { BuildIssue, CiteFinding, LintFinding, PaperFormatIssue, PaperFormatView, PaperGate, PaperHistoryEntry, ReviewItem } from '@orange/sdk';
 import { humanizeKey, useT, type MessageValues, type Translator } from '../i18n/useT';
 
 /**
@@ -42,6 +42,21 @@ export function issueText(tr: Pick<Translator, 'tryT' | 't'>, item: BuildIssue):
   return text ?? (item.message || humanizeKey(code));
 }
 
+/** The pages of the last build and the page limit, in one sentence: `papers.format.<verdict>`. */
+export function formatSentence(tr: Pick<Translator, 't'>, f: PaperFormatView): string {
+  return tr.t(`papers.format.${f.text_within ? 'over_float' : f.verdict}`, {
+    main: f.pages?.main ?? 0,
+    total: f.pages?.total ?? 0,
+    page: f.pages?.text_end ?? 0,
+    counted: f.counted ?? 0,
+    counts: f.counts ?? 'main_text',
+    venue: f.venue?.name ?? '',
+    limit: f.limit ?? 0,
+    own: String(f.own_limit),
+    template: f.template_name ?? '',
+  });
+}
+
 /** One thing the last build is to be looked at for: `papers.format.issue.<code>` about `papers.format.what.<kind>`. */
 export function formatIssueText(tr: Pick<Translator, 't'>, i: PaperFormatIssue): string {
   const what = tr.t(`papers.format.what.${i.kind}`, {
@@ -77,7 +92,17 @@ export function citeText(tr: Pick<Translator, 'tryT'>, f: CiteFinding): string {
 
 /** A failing gate of the submittable state (`papers.gate.<gate>`, with its count). */
 export function gateText(tr: Pick<Translator, 'tryT'>, gate: PaperGate): string {
-  return tr.tryT(`papers.gate.${gate.gate}`, { count: gate.count ?? 0, items: gate.items?.join(', ') ?? '' }) ?? humanizeKey(gate.gate);
+  const detail = gate.detail ?? '';
+  return (
+    tr.tryT(`papers.gate.${gate.gate}`, {
+      count: gate.count ?? 0,
+      items: gate.items?.join(', ') ?? '',
+      detail: (gate.gate === 'template_language' && tr.tryT(`papers.language.${detail}`)) || detail,
+      limit: gate.limit ?? 0,
+      counts: gate.counts ?? 'main_text',
+      own: String(gate.own === true),
+    }) ?? humanizeKey(gate.gate)
+  );
 }
 
 /** Section heading: `papers.section.<name>` (built-in names), else the name itself. */
@@ -155,6 +180,7 @@ export function historyText(tr: Translator, h: PaperHistoryEntry, sectionLabel: 
       values.count = Number(d.count ?? 0);
       break;
     case 'review_accepted':
+      if (d.cause === 'format_changed') return tr.t('web.paper.history.review_kept', { round: Number(d.round ?? 0) });
       values.round = Number(d.round ?? 0);
       values.items = Number(d.items ?? 0);
       break;
@@ -162,6 +188,9 @@ export function historyText(tr: Translator, h: PaperHistoryEntry, sectionLabel: 
       break;
   }
   if (h.type === 'updated') {
+    if (Array.isArray(d.changed) && typeof d.page_limit === 'number') {
+      values.changed = d.changed.map((key) => (key === 'format.page_limit' ? `${key} = ${s(d.page_limit)}` : s(key))).join(', ');
+    }
     const changed = typeof values.changed === 'string' ? values.changed.trim() : '';
     if (!changed) return tr.tryT('web.paper.history.updated_empty') ?? humanizeKey(h.type);
   }

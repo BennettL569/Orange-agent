@@ -12,6 +12,7 @@ import {
 } from '@orange/sdk';
 import { useProfilesChanged, useVenueProfile, useVenues } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
+import { PAGE_COUNTS } from '../components/PaperFormatDialog';
 import { Dialog, ErrorState, Loading, PageHeader, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useT } from '../i18n/useT';
 import { useClient } from '../services';
@@ -369,6 +370,13 @@ function Fields({ editing }: { editing: boolean }) {
         <div className={`${grid} mt-4`}>
           <Text path="length.pages" label={field('pages')} />
           <Text path="length.words" label={field('words')} />
+          <Choose
+            path="length.counts"
+            label={field('length_counts')}
+            empty={t('web.venues.not_stated')}
+            options={PAGE_COUNTS.map((v) => [v, t(`venues.page_count.${v}`)])}
+          />
+          <Lines path="length.uncounted_sections" label={field('uncounted_sections')} />
           <Text path="length.notes" label={field('length_notes')} />
         </div>
         <Source field="length" />

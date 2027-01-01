@@ -207,7 +207,7 @@ async def test_no_revision_for_a_venue_that_prohibits_ai_text(
     services, pid = await _written(workspace, tmp_path)
     policy = SimpleNamespace(ai_text_allowed=False, disclosure_placement=[])
     monkeypatch.setattr(services.venues, "has", lambda _v: True)
-    monkeypatch.setattr(services.venues, "get", lambda _v: SimpleNamespace(ai_policy=policy, template=None))
+    monkeypatch.setattr(services.venues, "get", lambda _v: SimpleNamespace(ai_policy=policy, template=None, length=None))
     toml = PaperService(workspace).read_toml(pid)
     path = _paper_dir(workspace, pid) / "paper.toml"
     text = path.read_text(encoding="utf-8")

@@ -8,9 +8,17 @@ verdict is recorded. User-facing description: `docs/user-guide/en.md` §5.1.
 `content/kb-venues/{tiers,venues}/*.yaml` are the built-in profiles (L0 knowledge, read-only). The
 format is `orange_core.venues.schema.VenueProfile`; its JSON Schema is exported to
 `schemas/venues/profile.schema.json` (`uv run python scripts/export_schemas.py`; the test suite runs it
-with `--check`). Every file carries `schema_version` (`VENUE_PROFILE_SCHEMA_VERSION`, currently 2; version
-2 added `own_statement` sources and acceptance rates without one, and built-in files stay at 1): a file
-written for a newer format is refused with a clear message instead of being half-read.
+with `--check`). Every file carries `schema_version` (`VENUE_PROFILE_SCHEMA_VERSION`, currently 3): a file
+written for a newer format is refused with a clear message instead of being half-read. Version 2 added
+`own_statement` sources and acceptance rates without one; version 3 added `length.counts`,
+`length.uncounted_sections` and `author_names`. A built-in file states the version whose fields it uses (1,
+and 3 for ICLR and NeurIPS); an own file is written as version 1 as long as it uses none of the newer fields.
+
+**The page limit** (`length`): `pages`, what they count (`counts`: `main_text` with its figures and tables,
+`with_references`, `all`; absent when no source says it, never guessed) and `uncounted_sections`, names of
+sections at the end of the main text that do not count (`ethics`, `reproducibility`; each also matches with
+`-statement` and with `_` for `-`). How they are compared with a paper: `docs/dev/WRITING.md` §6b.
+`author_names` (`hidden` / `shown` at submission) is read and kept but has no effect and no form field yet.
 
 Layers (`orange_core.venues.loader.VenueRegistry`): built-in < user (`~/.orange/venues/`) < project
 (`<workspace>/.orange/venues/`). A later layer replaces a profile with the same id; the entry records

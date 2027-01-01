@@ -263,7 +263,7 @@ def test_venues(api: Any, ws_id: str, ow: Any, err: Any) -> None:
         "low_confidence_only": False,
     }
     assert body["targets"][1]["profile_id"] is None
-    assert neurips["schema_version"] == 1 and neurips["verified"] is True and neurips["imported_ranks"] == []
+    assert neurips["schema_version"] == 3 and neurips["verified"] is True and neurips["imported_ranks"] == []
     assert {"ccf", "jcr", "sjr", "cssci"} <= {s["id"] for s in body["available_systems"]}
     zh = api.get(f"/api/workspaces/{ws_id}/venues", params={"locale": "zh-CN"}).json()
     workshop = next(p for p in zh["profiles"] if p["id"] == "tier/workshop-preprint")

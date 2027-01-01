@@ -13,6 +13,7 @@
   "errors.papers.template_not_found": "没有论文模板 {template}。",
   "errors.papers.template_invalid": "论文模板 {template} 有问题。",
   "errors.papers.template_language": "模板 {template} 不支持 {language}。",
+  "errors.papers.toml_not_editable": "Orange 无法安全地修改 {file}，请自己动手：{action, select, remove {删去} other {写上}} {line}",
   "errors.papers.tex_not_found": "没有找到可用的 TeX（已尝试：{tried}）。请安装 TeX Live（自带 latexmk），或用“orange component install texlive”安装 TeX Live Docker 镜像，或安装 Tectonic。",
   "errors.papers.build_running": "论文 {paper} 正在编译，请等这次编译结束。",
   "errors.papers.pandoc_not_found": "导出 Word 需要 pandoc 3.1 或更新版本，并且必须支持 Lua（{reason, select, missing {没有找到 pandoc} too_old {当前版本为 {version}，最低要求为 {minimum}} no_lua {这个 pandoc 不支持 Lua} other {{reason}}}）。请用“brew install pandoc”（macOS）、“sudo apt install pandoc”（Debian/Ubuntu）或“winget install --id JohnMacFarlane.Pandoc”（Windows）安装，也可以查看 https://pandoc.org/installing.html。",

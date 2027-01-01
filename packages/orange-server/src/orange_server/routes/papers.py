@@ -6,11 +6,22 @@ Paper projects (``orange_core.papers.PaperService``):
 * ``POST …/papers`` ``{title, type?, paper_language?, venue?, template?, points?, experiments?, runs?,
   authors?: [{name, affiliation?, email?, orcid?, corresponding?}], keywords?, prefix?}`` → 201 the
   paper; an author that names Orange or a language model → 422 ``papers.ai_author_forbidden``;
-* ``GET …/papers:templates`` → ``{items: [template]}`` (project, user and built-in templates);
-* ``GET …/papers/{pid}`` → the paper plus ``toml`` (paper.toml), ``files``, ``actions`` and ``format``: what the
-  last build looks like (``{verdict, venue: {id, name}, limit, template, pages: {total, main, with_references,
-  text_end, used, columns}, issues: [{code, kind, number?, what?, file?, line?, …}], more, unchecked}``; ``null``
-  before the first build; only ``verdict`` … ``template`` when the last build has no such facts);
+* ``GET …/papers:templates?venue=&language=`` → ``{items: [template]}`` (project, user and built-in templates;
+  ``venues``: whose official template it is; with ``venue``: ``official`` says whether it is one of this venue
+  for papers in ``language``, those first, the automatic choice at the top);
+* ``PATCH …/papers:templates/{tid}`` ``{venues: [id]}`` → the template: whose official template it is (only one
+  in the user's own folder, else 404 ``papers.template_not_found``);
+* ``GET …/papers/{pid}`` → the paper plus ``toml`` (paper.toml), ``toml_file_sha256`` (of that file), ``page_limit``
+  (``{pages, counts, own}``; ``own``: set for this paper, not by the venue's profile), ``files``, ``actions``
+  and ``format``: what the last build looks like (``{verdict, state: passed | failed | not_compared, venue:
+  {id, name, url}, limit, own_limit, profile_limit, counts, counted, template, template_name,
+  template_layer, text_within, uncounted: [section title], pages: {total, main, with_references, text_end, used,
+  columns}, issues: [{code, kind, number?, what?, file?, line?, …}], more, unchecked}``; ``null`` before the
+  first build; without ``pages``, ``issues``, ``counted`` … when the last build has no such facts);
+* ``PUT …/papers/{pid}/format`` ``{venue?, template?, page_limit?, page_limit_counts?, toml_sha256?}`` → the
+  paper: changes only these lines of paper.toml (``null`` removes one, a missing key stays as it is).
+  ``toml_sha256`` is the file the client saw (a changed one → 409 ``conflict``); a file that Orange cannot
+  change safely → 422 ``papers.toml_not_editable`` with the line to write by hand;
 * ``POST …/papers/{pid}/values`` → regenerates ``orange-values.tex`` → ``{values, runs, excluded}``;
 * ``GET …/papers/{pid}/values`` → the same shape read-only (nothing written, no event) plus
   ``keys_used`` (sorted ``\\ov`` / ``\\ovn`` keys the body uses), ``unknown_keys`` (used but no value of
@@ -173,7 +184,8 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
 from orange_core.papers import MAX_POINTS, export_writing_pack, find_pack, packs_dir
 from orange_core.papers.engine import DEFAULT_TIMEOUT_S, MAX_TIMEOUT_S
-from orange_core.papers.templates import list_templates
+from orange_core.papers.templates import list_templates, set_venues
+from orange_core.shared_types import PageCount
 from pydantic import BaseModel, Field
 
 from orange_server.routes import ActorDep, LocalPath, StateDep, WorkspaceDep, items
@@ -307,13 +319,56 @@ def create_paper(
 
 
 @router.get("/workspaces/{ws}/papers:templates")
-def paper_templates(ow: WorkspaceDep) -> dict[str, Any]:
+def paper_templates(
+    ow: WorkspaceDep,
+    venue: Annotated[str | None, Query(max_length=128, description="Mark and list first its official ones")] = None,
+    language: Annotated[str, Query(max_length=16)] = "en",
+) -> dict[str, Any]:
     locale = ow.workspace.config.locale.ui_locale
-    return items([t.as_json(locale) for t in list_templates(ow.workspace)])
+    templates = list_templates(ow.workspace)
+    if not venue:
+        return items([t.as_json(locale) for t in templates])
+    official = [t.id for t in ow.papers.venue_templates(venue, language)]
+    templates.sort(key=lambda t: official.index(t.id) if t.id in official else len(official))
+    return items([{**t.as_json(locale), "official": t.id in official} for t in templates])
+
+
+class TemplateVenuesRequest(BaseModel):
+    venues: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(
+        max_length=50, description="The venues whose official template this is"
+    )
+
+
+@router.patch("/workspaces/{ws}/papers:templates/{tid}")
+def paper_template_venues(
+    ow: WorkspaceDep, tid: str, body: Annotated[TemplateVenuesRequest, Body()]
+) -> dict[str, Any]:
+    template = set_venues(ow.workspace, tid, body.venues)
+    return template.as_json(ow.workspace.config.locale.ui_locale)
 
 
 @router.get("/workspaces/{ws}/papers/{pid}")
 def get_paper(ow: WorkspaceDep, pid: str) -> dict[str, Any]:
+    return ow.papers.detail(pid)
+
+
+class PaperFormatRequest(BaseModel):
+    venue: str | None = Field(default=None, max_length=128)
+    template: str | None = Field(default=None, max_length=64, description="null: the template is chosen by Orange")
+    page_limit: int | None = Field(default=None, ge=1, le=1000, description="null: as the venue's profile says")
+    page_limit_counts: PageCount | None = None
+    toml_sha256: str | None = Field(
+        default=None, min_length=64, max_length=64, description="Of the paper.toml the client saw (stale → 409)"
+    )
+
+
+@router.put("/workspaces/{ws}/papers/{pid}/format")
+def set_paper_format(
+    ow: WorkspaceDep, actor: ActorDep, pid: str, body: Annotated[PaperFormatRequest, Body()]
+) -> dict[str, Any]:
+    """Venue, template and page limit of the paper (see the module docstring)."""
+    changes = body.model_dump(include=body.model_fields_set - {"toml_sha256"})
+    ow.papers.set_format(pid, changes, toml_sha256=body.toml_sha256, actor=actor)
     return ow.papers.detail(pid)
 
 

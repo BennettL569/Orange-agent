@@ -52,6 +52,7 @@
   "errors.cli.paper.write.no_job": "Paper {id} has no writing job yet. Start one with orange paper write {id}.",
   "errors.cli.paper.outline.one_action": "Give either --confirm or --revise, not both.",
   "errors.cli.paper.outline.note_required": "--revise needs a note that says what to change.",
+  "errors.cli.paper.format.bad_limit": "--page-limit needs a whole number of pages from 1 to 1000, or none.",
   "errors.cli.import.bad_size": "{value} is not a size. Use a number with an optional unit, for example 500M or 50G.",
   "errors.cli.budget.job_or_point": "Give --job or --point, not both.",
   "errors.cli.point.review_note_required": "Write a note with --note: it says why you settled on this score.",

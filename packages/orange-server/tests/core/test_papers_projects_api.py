@@ -67,6 +67,50 @@ def test_create_list_show(api: Any, err: Any, ws_id: str, ow: Any) -> None:
     assert plain.status_code == 403
 
 
+def test_format_settings(api: Any, err: Any, ws_id: str, ow: Any) -> None:
+    import shutil
+
+    from orange_core.paths import home_paths
+    from orange_core.resources import content_root
+
+    base = f"/api/workspaces/{ws_id}"
+    folder = home_paths(create=True).root / "templates" / "my-conf"
+    shutil.copytree(content_root() / "templates" / "article-en", folder)
+    spec = (folder / "template.toml").read_text("utf-8").replace('id = "article-en"', 'id = "my-conf"')
+    (folder / "template.toml").write_text(spec, encoding="utf-8")
+
+    paper = _create(api, ws_id)
+    assert paper["page_limit"] == {"pages": None, "counts": None, "own": False} and paper["format"] is None
+    url = f"{base}/papers/W0001/format"
+    sent = {"venue": "venue/iclr", "page_limit": 10, "toml_sha256": paper["toml_file_sha256"]}
+    body = api.put(url, sent).json()
+    assert (body["venue"], body["template"]) == ("venue/iclr", "article-en")  # a missing key stays
+    assert body["page_limit"] == {"pages": 10, "counts": "main_text", "own": True}
+    assert body["toml"]["format"] == {"page_limit": 10, "page_limit_counts": "main_text"}
+    err(api.put(url, sent), 409, "conflict")
+    err(api.put(url, {"template": "gone"}), 404, "papers.template_not_found")
+    err(api.put(url, {"venue": "venue/nope"}), 404, "venues.not_found")
+    for bad in ({"page_limit": 0}, {"page_limit": 1001}, {"page_limit_counts": "words"}):
+        err(api.put(url, bad), 422, "validation_failed")
+    err(api.put(f"{base}/papers/W0042/format", {"page_limit": 3}), 404, "papers.not_found")
+    body = api.put(url, {"page_limit": None}).json()  # null removes it: the profile's limit applies
+    assert body["page_limit"] == {"pages": 9, "counts": "main_text", "own": False} and "format" not in {
+        k for k, v in body["toml"].items() if v
+    }
+
+    # whose official template it is
+    plain = api.get(f"{base}/papers:templates").json()["items"]
+    assert all("official" not in t and t["venues"] == [] for t in plain)
+    err(api.patch(f"{base}/papers:templates/article-en", {"venues": ["venue/iclr"]}), 404, "papers.template_not_found")
+    assert api.patch(f"{base}/papers:templates/my-conf", {"venues": ["venue/iclr"]}).json()["venues"] == ["venue/iclr"]
+    listed = api.get(f"{base}/papers:templates?venue=venue/iclr&language=en").json()["items"]
+    assert (listed[0]["id"], [t["official"] for t in listed].count(True)) == ("my-conf", 1) and listed[0]["official"]
+    chinese = api.get(f"{base}/papers:templates?venue=venue/iclr&language=zh-CN").json()["items"]
+    assert not any(t["official"] for t in chinese)
+    err(api.patch(f"{base}/papers:templates/my-conf", {"venues": ["no id"]}), 422, "papers.template_invalid")
+    assert api.get(f"{base}/papers:templates").json()["items"] != []
+
+
 def test_values_lint_cite(api: Any, ws_id: str, ow: Any) -> None:
     paper = _create(api, ws_id)
     folder = Path(ow.workspace.root) / paper["dir"]
@@ -144,8 +188,9 @@ def test_build_refused_before_tex(api: Any, ws_id: str, ow: Any) -> None:
         and result["errors"][0]["file"] == f"{paper['dir']}/sections/method.tex"
     )
     # a build that stopped says nothing about the page; before it there was nothing to say at all
-    nothing = {"verdict": "outdated", "venue": None, "limit": None, "template": "article-en"}
-    assert paper.get("format") is None and result["format"] == nothing
+    nothing = result["format"]
+    assert (nothing["verdict"], nothing["state"], nothing["venue"]) == ("outdated", "not_compared", None)
+    assert paper.get("format") is None and "pages" not in nothing and "issues" not in nothing
     assert api.get(f"/api/workspaces/{ws_id}/papers/W0001").json()["format"] == nothing
     assert (
         api.post(f"/api/workspaces/{ws_id}/papers/W0001/build", {"timeout_s": 5}).status_code == 422

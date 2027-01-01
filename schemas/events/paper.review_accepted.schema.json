@@ -32,6 +32,19 @@
           "title": "Reason",
           "type": "string"
         },
+        "cause": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "``format_changed``: written by Orange with a change of the template or the page limit.",
+          "title": "Cause"
+        },
         "sources_sha256": {
           "anyOf": [
             {

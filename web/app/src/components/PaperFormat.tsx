@@ -2,42 +2,75 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import type { PaperDetail } from '@orange/sdk';
 import { useT } from '../i18n/useT';
-import { formatIssueText, where } from '../lib/paperText';
+import { useReadOnly } from '../api/useReadOnly';
+import { formatIssueText, formatSentence, where } from '../lib/paperText';
+import { PaperFormatDialog } from './PaperFormatDialog';
 import { Section, TONE_CLASSES } from './ui';
 
 const SHOWN = 5;
 
-/** What the last build looks like: pages of the main text, what sticks out, figures and fonts (WRITING.md §6a). */
-export function PaperFormat({ ws, paper }: { ws: string; paper: PaperDetail }) {
+/**
+ * What the last build looks like: its pages and the page limit, what sticks out, figures and fonts, and the
+ * dialog that changes venue, template and limit (WRITING.md §6a, §6b). `canChange`: no job of the paper runs.
+ */
+export function PaperFormat({ ws, paper, canChange }: { ws: string; paper: PaperDetail; canChange: boolean }) {
   const tr = useT();
   const { t } = tr;
+  const { readOnly, hint } = useReadOnly(ws);
   const [all, setAll] = useState(false);
+  const [dialog, setDialog] = useState<'change' | 'link' | null>(null);
   const format = paper.format;
-  if (!format) return null;
-  const { pages, issues = [], unchecked = [], more = 0 } = format;
+  const { pages, issues = [], unchecked = [], more = 0 } = format ?? {};
   const shown = all ? issues : issues.slice(0, SHOWN);
+  const venue = format?.venue?.name ?? '';
+  // without a readable paper.toml there is nothing to change safely
+  const disabled = readOnly || !canChange || Boolean(paper.toml_error);
+  const open = (what: 'change' | 'link', text: string) => (
+    <button type="button" className="btn btn-sm" disabled={disabled} title={readOnly ? hint : undefined} onClick={() => setDialog(what)}>
+      {text}
+    </button>
+  );
   return (
     <Section title={t('web.paper.format.title')} id="paper-format">
       <div className="grid min-w-0 grid-cols-1 gap-2 text-sm" data-testid="paper-format">
-        <p>
-          {t(`papers.format.${format.verdict}`, {
-            main: pages?.main ?? 0,
-            total: pages?.total ?? 0,
-            venue: format.venue?.name ?? '',
-            limit: format.limit ?? 0,
-            template: format.template ?? '',
-          })}
-        </p>
+        {format ? (
+          <p className={format.state === 'failed' ? 'font-semibold text-red-700 dark:text-red-300' : undefined}>{formatSentence(tr, format)}</p>
+        ) : (
+          <p className="muted">{t('web.paper.format.not_built')}</p>
+        )}
+        {format?.own_limit && (
+          <p>{t('papers.format.own_limit', { limit: format.limit ?? 0, venue, profile: format.profile_limit ?? 'none' })}</p>
+        )}
+        {format?.verdict === 'template_not_linked' && format.template_layer === 'project' && (
+          <p>{t('papers.format.link_by_hand', { venue, id: format.venue?.id ?? '' })}</p>
+        )}
         {pages?.main != null && (
           <>
-            {pages.main > (pages.text_end ?? 0) ? (
-              <p>{t('papers.format.float_after', { page: pages.text_end ?? 0, main: pages.main })}</p>
-            ) : (
-              pages.used_percent != null && <p>{t('papers.format.page_used', { page: pages.text_end ?? 0, percent: pages.used_percent })}</p>
-            )}
-            <p className="muted text-xs">{t('papers.format.counted', { with_references: pages.with_references ?? 0, total: pages.total ?? 0 })}</p>
+            {pages.main > (pages.text_end ?? 0)
+              ? !format?.text_within && <p>{t('papers.format.float_after', { page: pages.text_end ?? 0, main: pages.main })}</p>
+              : pages.used_percent != null && <p>{t('papers.format.page_used', { page: pages.text_end ?? 0, percent: pages.used_percent })}</p>}
+            <p className="muted text-xs">
+              {t('papers.format.counted', {
+                with_references: pages.with_references ?? 0,
+                total: pages.total ?? 0,
+                counts: format?.counts ?? 'main_text',
+                uncounted: format?.uncounted?.join(t('points.view.list_separator')) || 'none',
+              })}
+            </p>
           </>
         )}
+        <div className="flex flex-wrap items-center gap-2">
+          {format?.verdict === 'template_not_linked' && format.template_layer === 'user' && open('link', t('web.paper.format.link', { venue }))}
+          {open('change', t(format?.verdict === 'no_venue' ? 'web.paper.format.choose_venue' : format?.verdict === 'no_limit' ? 'web.paper.format.set_limit' : 'web.paper.format.change'))}
+          {format?.verdict === 'counts_unknown' && format.venue && (
+            <Link to={`/w/${encodeURIComponent(ws)}/venues/${format.venue.id}`}>{t('web.paper.format.say_in_profile')}</Link>
+          )}
+          {format?.verdict === 'general_template' && format.venue?.url && (
+            <a href={format.venue.url} target="_blank" rel="noreferrer noopener" className="text-xs">
+              {t('web.paper.format.template_source', { venue })}
+            </a>
+          )}
+        </div>
         {pages && (
           <>
             {shown.length > 0 && (
@@ -73,6 +106,7 @@ export function PaperFormat({ ws, paper }: { ws: string; paper: PaperDetail }) {
           </>
         )}
       </div>
+      {dialog && <PaperFormatDialog ws={ws} paper={paper} link={dialog === 'link'} onClose={() => setDialog(null)} />}
     </Section>
   );
 }

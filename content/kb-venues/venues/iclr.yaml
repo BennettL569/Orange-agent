@@ -1,7 +1,7 @@
 # Venue profile venue/iclr. Every factual field has field_provenance (fetched 2026-11-27).
 # Schema: orange_core.venues.schema.VenueProfile (JSON Schema: schemas/venues/profile.schema.json).
 id: venue/iclr
-schema_version: 1
+schema_version: 3
 kind: venue
 profile_version: 2026.11.0
 name:
@@ -55,6 +55,8 @@ length:
     do not count; appendices after the bibliography are unlimited. Reproducibility and ethics statements and the
     required AI-use statement do not count toward the limit. Double-blind: identifying information leads to desk
     rejection.'
+  counts: main_text
+  uncounted_sections: [ethics, reproducibility]
 template: https://media.iclr.cc/Conferences/ICLR2027/iclr-2027-style-files.zip
 languages: []
 review_criteria:

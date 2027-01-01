@@ -121,6 +121,7 @@ _PLAIN_FIELDS = (
     "weights",
     "acceptance_rate",
     "review_cycle",
+    "author_names",
     "apc",
     "ai_policy",
     "warnings",
@@ -187,6 +188,7 @@ _LIST_LIMITS = {
     "review_criteria": 20,
     "article_types": 20,
     "contribution_types": 20,
+    "length.uncounted_sections": 20,
     "warnings": 10,
     "languages": 20,
     "systems": 30,
@@ -205,6 +207,8 @@ def _text_limit(path: Sequence[str]) -> int:
         return 500
     if top == "scope" and "topics" in path:
         return 120
+    if top == "length" and last == "uncounted_sections":
+        return 80
     if top == "scope" and "topic_distribution" in path:
         return 120
     if top == "review_criteria":
@@ -522,6 +526,9 @@ def _normalise(data: Any) -> Any:
 
 
 def _schema_version(profile: VenueProfile) -> int:
+    length = profile.length
+    if profile.author_names or (length is not None and (length.counts or length.uncounted_sections)):
+        return 3
     needs = any(p.own_statement for p in profile.field_provenance.values()) or (
         profile.acceptance_rate is not None and profile.acceptance_rate.source is None
     )

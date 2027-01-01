@@ -81,6 +81,7 @@ CASES: dict[str, tuple[Any, list[str]]] = {
     "weights": ({"N": 1, "S": 2}, ["N", "S"]),
     "acceptance_rate": ({"value": 0.2}, []),
     "review_cycle": ("3 months", []),
+    "author_names": ("hidden", []),
     "apc": ({"amount": 10, "currency": "EUR"}, ["amount", "currency"]),
     "ai_policy": ({"summary": "Disclose."}, []),
     "warnings": ([{"code": "discontinued"}], []),
@@ -141,6 +142,29 @@ def test_create_update_unchanged(reg: VenueRegistry) -> None:
     second = save(reg, changed, expected_revision=first.revision)
     assert (second.action, second.previous_version) == ("updated", "2026.12.0")
     assert (second.entry.profile.profile_version, second.entry.profile.schema_version) == ("2026.12.1", 2)
+
+
+@pytest.mark.parametrize(
+    ("more", "version"),
+    [
+        ({"length": {"pages": 9, "uncounted_sections": []}}, 1),
+        ({"length": {"pages": 9}, "field_provenance": {"scope": OWN}}, 2),
+        ({"length": {"pages": 9, "counts": "with_references"}, "field_provenance": {"scope": OWN}}, 3),
+        ({"length": {"pages": 9, "uncounted_sections": ["Ethics Statement", "data_availability", " "]}}, 3),
+        ({"author_names": "hidden"}, 3),
+    ],
+)
+def test_a_profile_says_the_lowest_version_that_has_what_it_uses(reg: VenueRegistry, more: dict[str, Any], version: int) -> None:
+    """An older Orange still reads a file that uses nothing newer: no trace of the fields that are not set."""
+    first = save(reg, data(**more))
+    raw = yaml.safe_load((folder(reg) / first.file).read_text("utf-8"))
+    assert raw["schema_version"] == version
+    assert version == 3 or not {"counts", "uncounted_sections", "author_names"} & {*raw, *raw["length"]}
+    profile = first.entry.profile
+    if (names := more.get("length", {}).get("uncounted_sections")) is not None:
+        assert profile.length.uncounted_sections == (["ethics-statement", "data-availability"] if names else None)
+    again = save(reg, profile.model_dump(mode="json"), expected_revision=first.revision)
+    assert not again.changed
 
 
 def test_second_save_of_one_revision_and_a_hand_edit_conflict(reg: VenueRegistry) -> None:

@@ -335,7 +335,8 @@ def test_build(server: FakeServer, lang: str) -> None:
 
 
 FORMAT = {
-    "verdict": "no_venue", "venue": None, "limit": None, "template": "article-en", "more": 2, "unchecked": [],
+    "verdict": "no_venue", "state": "not_compared", "venue": None, "limit": None, "own_limit": False, "profile_limit": None,
+    "counts": None, "counted": 11, "template": "article-en", "template_name": "General article", "more": 2, "unchecked": [],
     "pages": {"total": 14, "main": 11, "with_references": 12, "text_end": 11, "used": 0.2, "used_percent": 20, "columns": 1},
     "issues": [
         {"code": "too_wide", "kind": "table", "number": "2", "what": "Runtime", "file": "papers/W0001/sections/a.tex", "line": 4, "mm": 14.1},
@@ -373,7 +374,7 @@ def test_the_format_of_the_last_build(server: FakeServer, lang: str, command: st
     for line in (
         t("papers.format.no_venue", lang, main=11),
         t("papers.format.page_used", lang, page=11, percent=20),
-        t("papers.format.counted", lang, with_references=12, total=14),
+        t("papers.format.counted", lang, with_references=12, total=14, counts="main_text", uncounted="none"),
         issue("too_wide", what=what("table", number="2", words="Runtime"), mm=14.1) + " (papers/W0001/sections/a.tex:4)",
         issue("too_wide_inside", what=what("table"), mm=3.0),
         issue("too_wide", what=what("reference", key="smith2020"), mm=2.5),
@@ -392,7 +393,7 @@ def test_the_format_of_the_last_build(server: FakeServer, lang: str, command: st
     pages = {**FORMAT["pages"], "main": 12}
     iclr = {"verdict": "general_template", "venue": {"id": "venue/iclr", "name": "ICLR"}, "limit": 9, "pages": pages}
     text = output(FORMAT | iclr | {"issues": [], "more": 0})
-    assert t("papers.format.general_template", lang, main=12, venue="ICLR", limit=9) in text
+    assert t("papers.format.general_template", lang, main=12, venue="ICLR", limit=9, own=False) in text
     assert t("papers.format.float_after", lang, page=11, main=12) in text and t("papers.format.clean", lang) in text
     text = output(FORMAT | {"pages": {**FORMAT["pages"], "used": None, "used_percent": None}})  # a page break ends the text
     used = t("papers.format.page_used", lang, page=11, percent=77).split("77")[0]
@@ -404,6 +405,69 @@ def test_the_format_of_the_last_build(server: FakeServer, lang: str, command: st
     old = output({"verdict": "outdated", "venue": None, "limit": None, "template": "article-en"})
     assert t("papers.format.outdated", lang) in old and t("papers.format.not_checked", lang) not in old
     assert t("papers.format.not_checked", lang) not in output(None)
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_the_pages_and_the_limit_in_words(server: FakeServer, lang: str) -> None:
+    def output(**view: Any) -> str:
+        shown = FORMAT | {"venue": {"id": "venue/iclr", "name": "ICLR"}, "limit": 9, "counts": "main_text", "issues": [], "more": 0} | view
+        server.json("GET", server.wpath("/papers/W0001"), {**PAPER, "files": {}, "actions": [], "format": shown})
+        result = run_cli(["paper", "show", "W0001", "--lang", lang], env={"COLUMNS": "400"})
+        assert result.exit_code == 0 and "papers.format." not in result.output, result.output
+        return result.output
+
+    en = lang == "en"
+    text = output(verdict="over", state="failed", uncounted=["Ethics", "Reproducibility"])
+    assert ("The main text ends on page 11. ICLR allows 9." if en else "正文结束在第 11 页，ICLR 最多 9 页。") in text
+    assert ("Not counted: Ethics, Reproducibility, acknowledgements" if en else "不计入：Ethics、Reproducibility、致谢") in text
+    text = output(verdict="over", state="failed", text_within=True, pages={**FORMAT["pages"], "text_end": 9})
+    late = "The text ends on page 9, but a figure or table of the main text stands on page 11. ICLR allows 9." if en else (
+        "正文文字结束在第 9 页，但第 11 页上还有正文的图或表。ICLR 最多 9 页。"
+    )  # fmt: skip
+    assert late in text and text.count(late[:20]) == 1
+    text = output(verdict="within", state="passed", own_limit=True, limit=12, profile_limit=9, counts="with_references", counted=12)
+    assert ("Main text and references: 12 pages. Your limit: 12." if en else "正文和参考文献共 12 页，你设定的上限是 12 页。") in text
+    assert ("set by you for this paper; the ICLR profile says 9." if en else "你为这篇论文设定；ICLR 画像为 9 页。") in text
+    text = output(verdict="template_not_linked", template_name="Ours", template_layer="user")
+    assert ("the template “Ours” is not marked as the format of ICLR" if en else "模板“Ours”还没有标为 ICLR 的格式") in text
+    assert 'venues = ["venue/iclr"]' in text
+    text = output(verdict="counts_unknown", counts=None)
+    assert ("Main text: 11 pages, 14 with everything; the limit is 9." if en else "正文 11 页，全部共 14 页，上限 9 页。") in text
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_format_shows_and_changes_the_settings(server: FakeServer, lang: str) -> None:
+    paper = {**PAPER, "toml_file_sha256": "a" * 64, "page_limit": {"pages": 9, "counts": None, "own": False}, "format": None}
+    server.json("GET", server.wpath("/papers/W0001"), paper)
+    put = server.json("PUT", server.wpath("/papers/W0001/format"), {**paper, "page_limit": {"pages": 10, "counts": "all", "own": True}})
+    result = run_cli(["paper", "format", "1", "--lang", lang], env={"COLUMNS": "200"})
+    assert result.exit_code == 0 and not put.calls
+    limit = t("cli.paper.format.limit_profile", lang, limit=9, counts=t("venues.page_count.none", lang))
+    assert limit in result.output and t("cli.paper.format.no_build", lang) in result.output
+    server.json("GET", server.wpath("/papers/W0001"), {**paper, "format": FORMAT})
+    assert t("papers.format.no_venue", lang, main=11) in run_cli(["paper", "format", "W0001", "--lang", lang], env={"COLUMNS": "200"}).output
+
+    result = run_cli(["paper", "format", "W0001", "--page-limit", "10", "--counts", "all", "--lang", lang], env={"COLUMNS": "200"})
+    assert result.exit_code == 0, result.output
+    assert body(put) == {"page_limit": 10, "page_limit_counts": "all", "toml_sha256": "a" * 64}
+    assert t("cli.paper.format.limit_own", lang, limit=10, counts=t("venues.page_count.all", lang)) in result.output
+    assert t("cli.paper.format.saved", lang, id="W0001") in result.output
+    run_cli(["paper", "format", "W0001", "--page-limit", "none", "--template", "none"])
+    assert body(put) == {"page_limit": None, "template": None, "toml_sha256": "a" * 64}
+    for bad in ("0", "1001", "ten", "-3"):
+        result = run_cli(["paper", "format", "W0001", f"--page-limit={bad}", "--lang", lang])
+        assert result.exit_code == 2 and t("errors.cli.paper.format.bad_limit", lang)[:20] in result.output
+    # a venue takes its official template along, when there is one and none is named
+    templates = server.json("GET", server.wpath("/papers:templates"), {"items": [{"id": "iclr-2027", "official": True}, {"id": "article-en", "official": False}]})
+    run_cli(["paper", "format", "W0001", "--venue", "venue/iclr"])
+    assert dict(templates.calls[-1].request.url.params) == {"venue": "venue/iclr", "language": "en"}
+    assert body(put) == {"venue": "venue/iclr", "template": "iclr-2027", "toml_sha256": "a" * 64}
+    server.json("GET", server.wpath("/papers:templates"), {"items": [{"id": "article-en", "official": False}]})
+    run_cli(["paper", "format", "W0001", "--venue", "venue/jcp"])
+    assert body(put) == {"venue": "venue/jcp", "toml_sha256": "a" * 64}
+    result = run_cli(["paper", "format", "W0001", "--venue", "none", "--json"])
+    assert body(put) == {"venue": None, "toml_sha256": "a" * 64}
+    assert json.loads(result.output)["page_limit"] == {"pages": 10, "counts": "all", "own": True}
 
 
 def test_the_format_is_in_the_json_output(server: FakeServer) -> None:
@@ -453,6 +517,37 @@ def test_mark(server: FakeServer, lang: str) -> None:
         t("papers.gate.lint_numbers", lang, count=2) in result.output
         and t("papers.gate.build", lang) in result.output
     )
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_the_gates_of_the_format_and_what_was_not_compared(server: FakeServer, lang: str) -> None:
+    over = {"gate": "pages_over_limit", "count": 12, "limit": 9, "items": ["ICLR"]}
+    failing = [
+        over | {"counts": "main_text", "own": False}, over | {"counts": "with_references", "own": True},
+        {"gate": "format_unchecked"}, {"gate": "template_missing", "items": ["iclr-2027"]},
+        {"gate": "template_invalid", "items": ["iclr-2027"], "detail": "template.toml: unknown key"},
+        {"gate": "template_language", "items": ["iclr-2027"], "detail": "zh-CN"},
+    ]  # fmt: skip
+    details = {"status": "built", "action": "mark_submittable", "reason": "gates_failed", "failing": failing}
+    server.router.route(method="POST", path=server.wpath("/papers/W0001/mark")).mock(
+        return_value=httpx.Response(409, json={"error": {"code": "papers.invalid_transition", "message": "no", "details": details}})
+    )
+    text = run_cli(["paper", "mark", "W0001", "submittable", "--lang", lang], env={"COLUMNS": "300"}).output
+    en = lang == "en"
+    for line in (
+        "the main text ends on page 12, ICLR allows 9" if en else "正文结束在第 12 页，ICLR 最多 9 页",
+        "the main text and the references end on page 12, your limit is 9" if en else "正文和参考文献结束在第 12 页，你设定的上限是 9 页",
+        t("papers.gate.format_unchecked", lang),
+        "the template iclr-2027 is not on this computer" if en else "本机没有模板 iclr-2027",
+        "the template iclr-2027 cannot be used: template.toml: unknown key" if en else "模板 iclr-2027 无法使用：template.toml: unknown key",
+        "the template iclr-2027 is not made for papers in Simplified Chinese" if en else "模板 iclr-2027 不支持简体中文论文",
+    ):
+        assert line in text, line
+    for state, said in (("not_compared", True), ("passed", False)):
+        view = FORMAT | {"state": state}
+        server.json("POST", server.wpath("/papers/W0001/mark"), {**PAPER, "status": "submittable", "format": view})
+        text = run_cli(["paper", "mark", "W0001", "submittable", "--lang", lang], env={"COLUMNS": "300"}).output
+        assert (t("papers.format.no_venue", lang, main=11) in text) is said
 
 
 def test_help_is_localized() -> None:

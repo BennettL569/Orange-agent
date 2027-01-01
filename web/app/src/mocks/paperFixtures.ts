@@ -10,6 +10,7 @@ import type {
   LintReport,
   OutlineView,
   PaperDetail,
+  PaperFormatView,
   PaperGate,
   PaperSection,
   PaperStatus,
@@ -70,6 +71,20 @@ const outlineW1 = `# Physics-consistent neural operators for fatigue crack growt
 - **C1** (quantitative): the operator lowers the prediction error against the FNO baseline — support: \`\\ov{R0003.mae.test.s1}\`
 - **C2** (comparative, weakened): it generalises to unseen loading spectra.
 `;
+
+/** `PaperDetail.format` of a build without facts: what the other views start from. */
+export const NO_BUILD_FACTS: PaperFormatView = {
+  verdict: 'outdated',
+  state: 'not_compared',
+  venue: null,
+  limit: null,
+  own_limit: false,
+  profile_limit: null,
+  counts: null,
+  template: 'article-en',
+  template_name: 'General article',
+  template_layer: 'builtin',
+};
 
 const outlineW2 = `# Graph surrogates for topology optimisation {#outline}
 
@@ -138,11 +153,13 @@ export function createMockPapers(): MockPaper[] {
         ],
         at: '2026-11-28T10:05:00Z',
       },
+      toml_file_sha256: 'c'.repeat(64),
+      page_limit: { pages: null, counts: null, own: false },
       format: {
+        ...NO_BUILD_FACTS,
         verdict: 'no_limit',
         venue: { id: 'ccf-b', name: 'CCF-B AI / ML conferences' },
-        limit: null,
-        template: 'article-en',
+        counted: 7,
         pages: { total: 9, main: 7, with_references: 8, text_end: 7, used: 0.412, used_percent: 40, columns: 1 },
         issues: [
           { code: 'too_wide', kind: 'table', number: '2', what: 'Error of all variants', file: `${W1}/sections/experiments.tex`, line: 21, mm: 14.1 },

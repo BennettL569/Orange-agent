@@ -124,9 +124,11 @@ import type {
   PackResult,
   Paper,
   PaperDetail,
+  PaperFormatRequest,
   PaperGate,
   PaperSection,
   PaperSectionSource,
+  PaperTemplate,
   PaperValuesView,
   PaperWordResult,
   ExportPaperWordRequest,
@@ -653,6 +655,15 @@ export function createClient(options: ClientOptions = {}) {
     /** New paper project from research points (`orange paper new`); returns the detail. */
     createPaper: (id: WorkspaceId, body: CreatePaperRequest) => request<PaperDetail>('POST', `${ws(id)}/papers`, { body }),
     getPaper: (id: WorkspaceId, pid: string) => request<PaperDetail>('GET', `${ws(id)}/papers/${seg(pid)}`),
+    /** LaTeX templates; with `venue`: its official ones for papers in `language` come first. */
+    listPaperTemplates: async (id: WorkspaceId, query: { venue?: string; language?: string } = {}) =>
+      unwrapList(await request<ListResponse<PaperTemplate>>('GET', `${ws(id)}/papers:templates`, { query })),
+    /** Say of which venues a template of the user's own folder is the official one. */
+    setTemplateVenues: (id: WorkspaceId, template: string, venues: string[]) =>
+      request<PaperTemplate>('PATCH', `${ws(id)}/papers:templates/${seg(template)}`, { body: { venues } }),
+    /** Venue, template and page limit of a paper; only these lines of paper.toml change. */
+    setPaperFormat: (id: WorkspaceId, pid: string, body: PaperFormatRequest) =>
+      request<PaperDetail>('PUT', `${ws(id)}/papers/${seg(pid)}/format`, { body }),
     /** A user status action (confirm the outline, mark ready to submit, reopen, cancel, resume, archive, restore). */
     markPaper: (id: WorkspaceId, pid: string, body: MarkPaperRequest) =>
       request<PaperDetail>('POST', `${ws(id)}/papers/${seg(pid)}/mark`, { body }),

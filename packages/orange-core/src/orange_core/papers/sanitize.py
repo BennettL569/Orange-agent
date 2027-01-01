@@ -69,7 +69,7 @@ inclusion primitives and unsafe paths in ``\\input`` / ``\\include`` / ``\\inclu
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -492,10 +492,6 @@ def _inside(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
 
 
-def _read_source(path: Path) -> str | None:
-    return _decode_source(path.read_bytes())
-
-
 def _decode_source(data: bytes) -> str | None:
     if len(data) > MAX_SOURCE_BYTES:
         raise ValueError("too_large")
@@ -658,18 +654,17 @@ def _at(
     return SourceFinding(file=file, line=line, column=col, code=code, token=token, detail=detail)
 
 
-def sanitize_template_files(root: Path, files: Iterable[str]) -> list[SourceFinding]:
-    """Template mode over the template's TeX files (``main.tex``, ``.sty``, ``.cls``)."""
+def sanitize_template_files(files: Mapping[str, bytes | None]) -> list[SourceFinding]:
+    """Template mode over the template's TeX files (``main.tex``, ``.sty``, ``.cls``), by name; ``None``: a
+    listed file that is not in the template."""
     found: list[SourceFinding] = []
-    base = root.resolve()
-    for rel in files:
-        path = (base / rel).resolve()
-        if not _inside(path, base) or not path.is_file():
+    for rel, data in files.items():
+        if data is None:
             found.append(SourceFinding(file=rel, line=1, column=1, code="path_outside_paper", detail=rel))
             continue
         try:
-            text = _read_source(path)
-        except (ValueError, OSError):
+            text = _decode_source(data)
+        except ValueError:
             found.append(SourceFinding(file=rel, line=1, column=1, code="file_too_large"))
             continue
         if text is None:

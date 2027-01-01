@@ -90,6 +90,7 @@ __all__ = [
     "prepare",
     "refused",
     "render_main",
+    "uncounted_sections",
 ]
 
 BUILD_DIR = "build"
@@ -142,6 +143,7 @@ class BuildResult(BaseModel):
     timed_out: bool = False
     duration_ms: int | None = None
     sources_sha256: str | None = None
+    template_sha256: str | None = None
     values: int = 0
     cited: list[str] = Field(default_factory=list)
     todos: int = 0
@@ -182,6 +184,8 @@ class Prepared:
     stage: Stage = "done"
     sources_sha256: str = ""
     missing_sections: list[str] = field(default_factory=list)
+    uncounted: tuple[str, ...] = ()
+    """Sections at the end of the main text that the venue does not count (:func:`uncounted_sections`)."""
     source_date_epoch: int = DEFAULT_SOURCE_DATE_EPOCH
     """The fixed time TeX and pandoc use (``SOURCE_DATE_EPOCH``): reproducible PDF and DOCX output."""
 
@@ -214,6 +218,23 @@ def body_files(paper_dir: Path, toml: PaperToml) -> tuple[list[str], list[str]]:
         path = paper_dir / rel
         (present if path.is_symlink() or path.is_file() else missing).append(rel)
     return present, missing
+
+
+def uncounted_sections(toml: PaperToml, names: Iterable[str]) -> tuple[str, ...]:
+    """The sections at the end of the main text that a venue does not count (``names``: how its profile calls
+    them, each also with ``-statement``). One with a counted section behind it counts: the pages of it cannot
+    be told from those of the others."""
+
+    def stem(name: str) -> str:
+        return name.replace("_", "-").removesuffix("-statement")
+
+    wanted = {stem(name) for name in names}
+    found: list[str] = []
+    for name in reversed([s for s in toml.sections if s not in SPECIAL_SECTIONS]):
+        if stem(name) not in wanted:
+            break
+        found.append(name)
+    return tuple(reversed(found))
 
 
 def _authors_tex(toml: PaperToml, language: str) -> str:
@@ -279,6 +300,7 @@ def render_main(
     pdf_id_seed: str = "",
     cjk: bool = False,
     marks: bool = False,
+    uncounted: Iterable[str] = (),
 ) -> str:
     """``main.tex`` from the template's marker text (pure).
 
@@ -289,7 +311,8 @@ def render_main(
     ``cjk``: load CJKutf8 with the Arphic fonts (:data:`~orange_core.papers.cjk.CJK_PREAMBLE`) before
     the bibliography package, for an English pdfLaTeX paper that prints Chinese characters.
     ``marks``: note in ``main.aux`` on which page each part of the paper ends
-    (:data:`~orange_core.papers.layout.PAGE_MARKS`; not for the Word export)."""
+    (:data:`~orange_core.papers.layout.PAGE_MARKS`; not for the Word export); the last sections, ``uncounted``,
+    stand behind the end of the main text."""
     lang = toml.paper_language
     have = set(present)
 
@@ -324,10 +347,11 @@ def render_main(
             + escape_latex(t("papers.tex.list_sep", lang).join(toml.keywords))
             + "\n"
         )
-    body = "".join(inp(name) for name in toml.sections if name not in SPECIAL_SECTIONS)
+    after = set(uncounted)
+    body = "".join(inp(name) for name in toml.sections if name not in SPECIAL_SECTIONS and name not in after)
     if not toml.sections:
         body = "".join(f"\\input{{{rel.removesuffix('.tex')}}}\n" for rel in sorted(have))
-    body += part("back")
+    body += part("back") + "".join(inp(name) for name in toml.sections if name in after)
     back: list[str] = []
     ack_listed = "acknowledgements" in toml.sections and "sections/acknowledgements.tex" in have
     ack_disclosure = disclosure.include and "acknowledgements" in disclosure.in_paper
@@ -514,9 +538,11 @@ def prepare(
     figure_inputs: FigureInputs,
     engine: TexEngine | None = None,
     source_date_epoch: int | None = None,
+    uncounted: tuple[str, ...] = (),
 ) -> Prepared:
     """Everything a build needs, in memory (see the module docstring). ``source_date_epoch``: the
-    fixed time of the build (``SOURCE_DATE_EPOCH``; default :data:`DEFAULT_SOURCE_DATE_EPOCH`)."""
+    fixed time of the build (``SOURCE_DATE_EPOCH``; default :data:`DEFAULT_SOURCE_DATE_EPOCH`);
+    ``uncounted``: sections the venue does not count."""
     lang = toml.paper_language
 
     def ws_rel(rel: str | None) -> str | None:
@@ -557,6 +583,7 @@ def prepare(
         disclosure=disclosure,
         sources=sources,
         missing_sections=missing,
+        uncounted=uncounted,
         source_date_epoch=DEFAULT_SOURCE_DATE_EPOCH if source_date_epoch is None else source_date_epoch,
     )
     issues = prepared.issues
@@ -730,7 +757,7 @@ def prepare(
             template.spec.main,
             *(f for f in template.spec.files if f.lower().endswith(TEX_EXTENSIONS)),
         ]
-        for f in sanitize_template_files(template.root, tex_files):
+        for f in sanitize_template_files({name: template.data.get(name) for name in tex_files}):
             issues.append(
                 BuildIssue(
                     severity="error",
@@ -756,6 +783,7 @@ def prepare(
             pdf_id_seed=prepared.sources_sha256,
             cjk=first is not None,
             marks=True,
+            uncounted=uncounted,
         )
     return prepared
 
@@ -816,11 +844,10 @@ def materialize(prepared: Prepared, *, write_build: bool = True) -> Path:
         target.write_bytes(data)
     tpl = prepared.template
     for rel in tpl.spec.files:
-        src = (tpl.root / rel).resolve()
-        if tpl.root.resolve() in src.parents and src.is_file():
+        if rel in tpl.data:
             target = build / rel
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(src, target)
+            target.write_bytes(tpl.data[rel])
     return build
 
 
@@ -835,6 +862,7 @@ def _base_result(prepared: Prepared, engine: TexEngine) -> BuildResult:
         bibliography=prepared.bib.label,
         bibliography_fallback=prepared.bib_fallback,
         sources_sha256=prepared.sources_sha256,
+        template_sha256=prepared.template.sha256,
         values=len(prepared.values.values),
         cited=list(prepared.cite.cited),
         todos=prepared.cite.todos,
@@ -1017,6 +1045,7 @@ def compile_build(prepared: Prepared, engine: TexEngine, build: Path, *, timeout
         timed_out=outcome.timed_out,
         duration_ms=int(outcome.duration_s * 1000),
         sources_sha256=prepared.sources_sha256,
+        template_sha256=prepared.template.sha256,
         values=len(prepared.values.values),
         cited=list(prepared.cite.cited),
         todos=prepared.cite.todos,
@@ -1100,6 +1129,7 @@ def refused(prepared: Prepared) -> BuildResult:
         errors=[i for i in prepared.issues if i.severity == "error"],
         warnings=[i for i in prepared.issues if i.severity == "warning"],
         sources_sha256=prepared.sources_sha256,
+        template_sha256=prepared.template.sha256,
         values=len(prepared.values.values),
         cited=list(prepared.cite.cited),
         todos=prepared.cite.todos,

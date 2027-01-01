@@ -307,10 +307,7 @@ def _w_settings(s: ExploreServices, params: WriteParams, job_id: str) -> dict[st
                 "job", job_id, float(params.budget), s.workspace.config.budget.currency,
                 actor=Actor.user(), idem=f"{job_id}:budget",
             )  # fmt: skip
-    try:
-        environments = list(papers._template(toml).spec.environments)
-    except OrangeError:
-        environments = []
+    template = papers._template(toml).spec  # check_writable made sure that it can be used
     placement = list(getattr(policy, "disclosure_placement", []) or []) if policy else []
     return {
         "paper_id": paper.id,
@@ -324,7 +321,8 @@ def _w_settings(s: ExploreServices, params: WriteParams, job_id: str) -> dict[st
         "points": list(toml.points),
         "sections": [list(x) for x in sections],
         "targets": targets,
-        "environments": environments,
+        "environments": list(template.environments),
+        "template_files": ["main.tex", *template.files],
         "figures": _available_figures(papers, paper),
         "disclosure_in_methods": "methods" in [str(getattr(p, "value", p)) for p in placement],
         "done": _sections_done_by(s, paper, job_id),
@@ -1629,6 +1627,9 @@ async def _build_phase(
         errors = build.get("errors") or []
         if any(e.get("code") in _RECORDER_CODES for e in errors):
             return  # a read or write outside build/: never handed to a model
+        own = set(st.get("template_files") or ())
+        if any(e.get("stage") == "compile" and str(e.get("file") or "").rpartition("/")[2] in own for e in errors):
+            return  # the template itself is broken: no change of a section helps
         fixable = []
         for e in errors:
             rel = str(e.get("file") or "").removeprefix(prefix)

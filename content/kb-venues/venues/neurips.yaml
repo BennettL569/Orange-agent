@@ -1,7 +1,7 @@
 # Venue profile venue/neurips. Every factual field has field_provenance (fetched 2026-11-27).
 # Schema: orange_core.venues.schema.VenueProfile (JSON Schema: schemas/venues/profile.schema.json).
 id: venue/neurips
-schema_version: 1
+schema_version: 3
 kind: venue
 profile_version: 2026.11.1
 name:
@@ -62,6 +62,7 @@ length:
   notes: Main text limited to nine content pages including figures and tables; references, optional technical appendices
     and the mandatory paper checklist do not count; one additional content page for the camera-ready version. Submissions
     must be anonymized (desk rejection otherwise).
+  counts: main_text
 template: https://media.neurips.cc/Conferences/NeurIPS2026/Formatting_Instructions_For_NeurIPS_2026.zip
 languages: []
 review_criteria:

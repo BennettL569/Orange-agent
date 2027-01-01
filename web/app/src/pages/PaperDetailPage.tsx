@@ -28,7 +28,7 @@ import { Badge, Dialog, EmptyState, ErrorState, Loading, NotCurrentNotice, Secti
 import { useVenueName } from '../components/venueNames';
 import { useT, type Translator } from '../i18n/useT';
 import { useJobText } from '../lib/jobText';
-import { gateText, historyText, useSectionLabel } from '../lib/paperText';
+import { formatSentence, gateText, historyText, useSectionLabel } from '../lib/paperText';
 import { usePageTitle } from '../lib/usePageTitle';
 
 /** Statuses in which no build or writing job is possible. */
@@ -91,7 +91,7 @@ export function PaperDetailPage() {
           <OutlinePanel ws={ws} paper={p} jobRunning={jobRunning} />
           <SectionsPanel ws={ws} paper={p} />
           <BuildPanel ws={ws} paper={p} canBuild={!CLOSED.has(p.status) && !jobActive} />
-          <PaperFormat ws={ws} paper={p} />
+          <PaperFormat ws={ws} paper={p} canChange={!CLOSED.has(p.status) && !jobActive} />
           <WordPanel ws={ws} paper={p} canExport={!CLOSED.has(p.status) && !jobActive} />
           <ChecksPanel ws={ws} paper={p} />
           <ValuesPanel ws={ws} paper={p} />
@@ -436,9 +436,12 @@ const CHECKLIST: { id: string; gates: string[] }[] = [
   { id: 'policy', gates: ['venue_profile_missing', 'ai_text_prohibited', 'ai_text_rewrite_future'] },
   { id: 'disclosure', gates: ['disclosure_not_placed', 'disclosure_missing'] },
   { id: 'build', gates: ['build', 'build_outdated', 'undefined_citations', 'undefined_references'] },
+  { id: 'format', gates: ['pages_over_limit', 'format_unchecked', 'template_missing', 'template_invalid', 'template_language'] },
   { id: 'review', gates: ['review_missing', 'review_blockers', 'review_outdated'] },
 ];
 const KNOWN_GATES = new Set(CHECKLIST.flatMap((c) => c.gates));
+/** Rows that cannot be checked while the template cannot be used. */
+const NEED_TEMPLATE = new Set(['citations', 'sources', 'disclosure', 'build', 'review']);
 
 function Checklist({
   ws,
@@ -468,6 +471,15 @@ function Checklist({
   const failing = known ?? [];
   const other = failing.filter((g) => !KNOWN_GATES.has(g.gate));
   const can = p.actions.includes('mark_submittable') && gates !== undefined && gates.length === 0;
+  const noTemplate = failing.some((g) => g.gate.startsWith('template_'));
+  // nobody compared the pages with a limit: this never blocks, but it is never shown as passed either
+  const notCompared = (f: PaperDetail['format']) => (f?.state === 'not_compared' ? formatSentence(tr, f) : '');
+  const MARKS = {
+    passed: ['✓', 'text-emerald-700 dark:text-emerald-400'],
+    failed: ['✗', 'text-red-700 dark:text-red-400'],
+    not_compared: ['–', 'muted'],
+    not_checked: ['–', 'muted'],
+  } as const;
   return (
     <Section title={t('web.paper.gates.title')} id="paper-gates">
       <p className="mb-3 text-xs leading-relaxed">{t('web.paper.gates.intro')}</p>
@@ -486,18 +498,28 @@ function Checklist({
           {CHECKLIST.map((row) => {
             const fails = failing.filter((g) => row.gates.includes(g.gate));
             const ok = fails.length === 0;
+            const format = row.id === 'format';
+            const state = !ok ? 'failed' : noTemplate && NEED_TEMPLATE.has(row.id) ? 'not_checked' : format && p.format?.state !== 'passed' ? 'not_compared' : 'passed';
+            const note =
+              state === 'not_checked'
+                ? t('web.paper.gates.needs_template')
+                : format
+                  ? p.format
+                    ? formatSentence(tr, p.format)
+                    : t('web.paper.format.not_built')
+                  : t(`web.paper.gates.${row.id}_hint`);
             return (
-              <li key={row.id} className="flex gap-2" data-testid={`gate-${row.id}`} data-ok={ok}>
-                <span aria-hidden="true" className={ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-700 dark:text-red-400'}>
-                  {ok ? '✓' : '✗'}
+              <li key={row.id} className="flex gap-2" data-testid={`gate-${row.id}`} data-ok={ok} data-state={state}>
+                <span aria-hidden="true" className={`w-3 shrink-0 text-center ${MARKS[state][1]}`}>
+                  {MARKS[state][0]}
                 </span>
                 <div className="min-w-0">
                   <p className="font-medium">
                     {t(`web.paper.gates.${row.id}`)}
-                    <span className="sr-only"> — {ok ? t('web.paper.gates.passed') : t('web.paper.gates.failed')}</span>
+                    <span className="sr-only"> — {t(`web.paper.gates.${state}`)}</span>
                   </p>
                   {ok ? (
-                    <p className="muted text-xs">{t(`web.paper.gates.${row.id}_hint`)}</p>
+                    <p className="muted text-xs">{note}</p>
                   ) : (
                     <ul className="text-xs text-red-700 dark:text-red-300">
                       {fails.map((g) => (
@@ -517,6 +539,11 @@ function Checklist({
           ))}
         </ul>
       )}
+      {known !== undefined && p.status !== 'submittable' && notCompared(p.format) && (
+        <p className="mt-4 text-xs" data-testid="mark-not-compared">
+          {notCompared(p.format)}
+        </p>
+      )}
       {p.status !== 'submittable' && (
         <button
           type="button"
@@ -527,7 +554,8 @@ function Checklist({
             mark.mutate(
               { action: 'mark_submittable', revision: p.revision },
               {
-                onSuccess: () => toast.push({ kind: 'success', message: t('web.paper.gates.marked') }),
+                onSuccess: (paper) =>
+                  toast.push({ kind: 'success', message: [t('web.paper.gates.marked'), notCompared(paper.format)].filter(Boolean).join(' ') }),
                 onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
               },
             )

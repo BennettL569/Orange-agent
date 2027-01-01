@@ -37,6 +37,45 @@
       "title": "DisclosureSettings",
       "type": "object"
     },
+    "FormatSettings": {
+      "additionalProperties": false,
+      "description": "``[format]``, written only when the user sets something: what differs from the venue's profile.",
+      "properties": {
+        "page_limit": {
+          "anyOf": [
+            {
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Page Limit"
+        },
+        "page_limit_counts": {
+          "anyOf": [
+            {
+              "enum": [
+                "main_text",
+                "with_references",
+                "all"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Page Limit Counts"
+        }
+      },
+      "title": "FormatSettings",
+      "type": "object"
+    },
     "PaperAuthor": {
       "additionalProperties": false,
       "description": "A human author as the user gives it. The data stays on this computer (it is typeset into the\nPDF only); it is never part of a network request.",
@@ -297,6 +336,9 @@
     },
     "disclosure": {
       "$ref": "#/$defs/DisclosureSettings"
+    },
+    "format": {
+      "$ref": "#/$defs/FormatSettings"
     }
   },
   "required": [

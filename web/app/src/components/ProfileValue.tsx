@@ -12,10 +12,12 @@ const CODES: Record<string, string> = {
   article_types: 'web.venues.article_type.',
   disclosure_placement: 'web.venues.placement.',
   default_confidence: 'venues.confidence.',
+  counts: 'venues.page_count.',
 };
 
 /** Inside a group, names that differ from the form's field names. */
 const RENAMED: Record<string, string> = {
+  'length.counts': 'length_counts',
   'length.notes': 'length_notes',
   'scope.url': 'scope_url',
   'evidence_bar.notes': 'bar_notes',

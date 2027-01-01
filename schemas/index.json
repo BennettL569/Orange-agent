@@ -786,7 +786,7 @@
       "path": "venues/profile.schema.json",
       "title": "Orange venue / tier profile (content/kb-venues/**/*.yaml, ~/.orange/venues/*.yaml, <ws>/.orange/venues/*.yaml; YAML: one profile or a list of profiles)",
       "model": "orange_core.venues.schema.VenueProfile",
-      "version": "schema_version 2"
+      "version": "schema_version 3"
     }
   ]
 }

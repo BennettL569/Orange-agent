@@ -2879,12 +2879,53 @@ export interface PaperFormatIssue {
   orange?: boolean;
 }
 
+/** What a page limit counts. */
+export type PageCount = 'main_text' | 'with_references' | 'all';
+
+/** `GET …/papers:templates`: a LaTeX template of the project, the user or Orange. */
+export interface PaperTemplate {
+  id: string;
+  name: string;
+  layer: 'project' | 'user' | 'builtin';
+  languages: string[];
+  /** The venues whose official template it is. */
+  venues: string[];
+  /** With `venue` in the request: one of that venue (the automatic choice comes first). */
+  official?: boolean;
+}
+
+/** `PUT …/papers/{pid}/format`: `null` removes a setting, a missing key keeps it. */
+export interface PaperFormatRequest {
+  venue?: string | null;
+  template?: string | null;
+  page_limit?: number | null;
+  page_limit_counts?: PageCount | null;
+  /** The `toml_file_sha256` of the paper that was shown (a changed file → 409). */
+  toml_sha256?: string | null;
+}
+
 /** `PaperDetail.format`: what the last build looks like. Without `pages`, `issues` … when that build has no such facts. */
 export interface PaperFormatView {
-  verdict: 'outdated' | 'not_counted' | 'no_venue' | 'no_limit' | 'general_template' | 'template_not_linked';
-  venue: { id: string; name: string } | null;
+  verdict: 'outdated' | 'not_counted' | 'no_venue' | 'no_limit' | 'general_template' | 'template_not_linked' | 'counts_unknown' | 'within' | 'over';
+  /** `not_compared`: there is nothing to compare the pages with; it never blocks "ready to submit". */
+  state: 'passed' | 'failed' | 'not_compared';
+  /** `url`: where the profile says the official template is. */
+  venue: { id: string; name: string; url?: string | null } | null;
+  /** The page limit that applies: the paper's own (`own_limit`), else the one of the venue's profile. */
   limit: number | null;
+  own_limit: boolean;
+  profile_limit: number | null;
+  /** What the limit counts; `null`: the profile does not say. */
+  counts: PageCount | null;
+  /** The pages that the limit counts. */
+  counted?: number | null;
+  /** Over the limit only by a figure or table that stands later than the text. */
+  text_within?: boolean;
+  /** Titles of the last sections that the venue does not count. */
+  uncounted?: string[];
   template: string | null;
+  template_name: string | null;
+  template_layer: 'project' | 'user' | 'builtin' | null;
   pages?: {
     total: number | null;
     /** The last page with main text or one of its figures and tables. */
@@ -3111,6 +3152,11 @@ export interface PaperGate {
   count?: number;
   round?: number;
   items?: string[];
+  detail?: string;
+  /** `pages_over_limit`: the limit, what it counts, and whether the user set it for this paper. */
+  limit?: number;
+  counts?: PageCount;
+  own?: boolean;
 }
 
 /** `GET …/papers/{pid}`: the paper plus paper.toml, files and the user actions allowed now. */
@@ -3125,6 +3171,10 @@ export interface PaperDetail extends Paper {
     [key: string]: unknown;
   };
   toml_error?: { code: string; message?: string; details?: Record<string, unknown> };
+  /** SHA-256 of `paper.toml` as it is now (`toml_sha256`: as it was recorded last). */
+  toml_file_sha256?: string;
+  /** The page limit that applies (`own`: set for this paper); missing when `paper.toml` is invalid. */
+  page_limit?: { pages: number | null; counts: PageCount | null; own: boolean };
   /** `ai-use.jsonl` is a link (`papers.file_link`): it is not read, and `ai_use_entries` is 0. */
   ai_use_error?: { code: string; message?: string; details?: Record<string, unknown> };
   files: Record<string, boolean>;

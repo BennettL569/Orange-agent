@@ -38,6 +38,8 @@ import {
   type PointActionRequest,
   type PointStatus,
   type PointSummary,
+  type PaperFormatRequest,
+  type PaperTemplate,
   type PaperWordRecord,
   type ProviderInfo,
   type ProviderKind,
@@ -65,7 +67,7 @@ import {
   type VenueLevel,
 } from '@orange/sdk';
 import * as fx from './fixtures';
-import { PAPER_ACTIONS, createMockPapers, fakeSha, outlineView, roundSummaries, scaffoldOutline, type MockPaper } from './paperFixtures';
+import { NO_BUILD_FACTS, PAPER_ACTIONS, createMockPapers, fakeSha, outlineView, roundSummaries, scaffoldOutline, type MockPaper } from './paperFixtures';
 import { MOCK_FULLTEXTS, createMockReferences, entry as referenceEntry, referenceCounts } from './referenceFixtures';
 import { createChatSkillsMock } from './chatSkillsMock';
 import { createRatingsMock, createRatingsState } from './ratingsMock';
@@ -254,6 +256,12 @@ function createState() {
     imported: null as ImportedOpinions | null,
     ratings: createRatingsState(),
     papers: createMockPapers(),
+    templates: [
+      { id: 'article-en', name: 'General article', layer: 'builtin', languages: ['en'], venues: [] },
+      { id: 'article-zh-cn', name: 'General article (Chinese)', layer: 'builtin', languages: ['zh-CN'], venues: [] },
+      { id: 'neurips-2027', name: 'NeurIPS 2027', layer: 'user', languages: ['en'], venues: ['neurips'] },
+      { id: 'my-conf', name: 'My conference', layer: 'user', languages: ['en'], venues: [] },
+    ] as PaperTemplate[],
     references: createMockReferences(),
     history: {
       status: 'ok' as HistoryStatus,
@@ -1295,6 +1303,16 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       else setPaperStatus(p, p.detail.status_before ?? 'draft', action);
       return json(p.detail);
     }
+    if (rest === '/format' && method === 'PUT') {
+      if (closed) return invalid('build');
+      const b = body as PaperFormatRequest;
+      if (b.toml_sha256 && b.toml_sha256 !== p.detail.toml_file_sha256) return error(409, 'conflict', 'paper.toml changed', { paper: p.detail.id });
+      if (b.venue !== undefined) p.detail.venue = b.venue;
+      if (b.template !== undefined) p.detail.template = b.template;
+      if (b.page_limit !== undefined) p.detail.page_limit = { pages: b.page_limit, counts: b.page_limit ? (b.page_limit_counts ?? 'main_text') : null, own: b.page_limit !== null };
+      p.detail.toml_file_sha256 = fakeSha(JSON.stringify(b));
+      return json(p.detail);
+    }
     if (rest === '/build' && method === 'POST') {
       if (closed) return invalid('build');
       const last = p.detail.last_build;
@@ -1307,10 +1325,11 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         pages: ok ? (last?.pages ?? 6) : null,
         at: now(),
       } as MockPaper['detail']['last_build'];
-      if (!ok) p.detail.format = { verdict: 'outdated', venue: null, limit: null, template: 'article-en' };
+      if (!ok) p.detail.format = NO_BUILD_FACTS;
       else if (!p.detail.format?.pages)
         p.detail.format = {
-          verdict: 'no_venue', venue: null, limit: null, template: 'article-en',
+          ...NO_BUILD_FACTS,
+          verdict: 'no_venue',
           pages: { total: 6, main: 5, with_references: 6, text_end: 5, used: 0.5, used_percent: 50, columns: 1 },
           issues: [], more: 0, unchecked: [],
         };
@@ -2764,6 +2783,17 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     if (sub.startsWith('/references')) {
       const res = handleReferences(method, sub, query, body);
       if (res) return res;
+    }
+    if (sub === '/papers:templates' && method === 'GET') {
+      const venue = query.get('venue');
+      const items = state.templates.map((x) => (venue ? { ...x, official: x.venues.includes(venue) && x.languages.includes(query.get('language') ?? 'en') } : x));
+      return json({ items: items.sort((a, b) => Number('official' in b && b.official) - Number('official' in a && a.official)) });
+    }
+    if (sub.startsWith('/papers:templates/') && method === 'PATCH') {
+      const found = state.templates.find((x) => x.id === decodeURIComponent(sub.split('/')[2]!) && x.layer === 'user');
+      if (!found) return error(404, 'papers.template_not_found', 'not one of your own templates', { template: sub.split('/')[2] });
+      found.venues = (body as { venues: string[] }).venues;
+      return json(found);
     }
     if (sub.startsWith('/papers') && !sub.startsWith('/papers:')) {
       const res = handlePapers(method, sub, query, body);

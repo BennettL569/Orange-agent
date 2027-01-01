@@ -1,5 +1,5 @@
 """``orange paper …``: writing packages (``pack``, plan M1a node 2) and paper projects (``new``,
-``list``, ``show``, ``values``, ``lint-numbers``, ``cite-check``, ``build``, ``export-word``, ``mark``;
+``list``, ``show``, ``values``, ``lint-numbers``, ``cite-check``, ``format``, ``build``, ``export-word``, ``mark``;
 ``docs/dev/WRITING.md``), the writing job (``write``, ``progress``, ``outline``, ``refs`` …), the review
 stage (``review``, ``reviews``, ``accept-review``, ``review-external``; part 3) and the citation support
 check (``cite-support``; part 5). Everything goes through the HTTP SDK; the server does the work.
@@ -107,6 +107,12 @@ class Engine(StrEnum):
     tectonic = "tectonic"
 
 
+class PageCounts(StrEnum):
+    main_text = "main_text"
+    with_references = "with_references"
+    all = "all"
+
+
 class PaperMark(StrEnum):
     confirm_outline = "confirm-outline"
     submittable = "submittable"
@@ -182,8 +188,12 @@ def _issue_text(item: dict[str, Any]) -> str:
 
 def _gate_text(gate: dict[str, Any]) -> str:
     name = render.s(gate.get("gate"))
+    detail = render.s(gate.get("detail") or "")
+    if name == "template_language":
+        detail = label(f"papers.language.{detail}", detail)
     return label(f"papers.gate.{name}", name, count=int(gate.get("count") or 0),
-                 items=", ".join(gate.get("items") or []))
+                 items=", ".join(gate.get("items") or []), detail=detail, limit=int(gate.get("limit") or 0),
+                 counts=render.s(gate.get("counts") or "main_text"), own=bool(gate.get("own")))
 
 
 @paper_app.command("new", cls=LocalizedCommand)
@@ -529,6 +539,24 @@ def _print_issues(state: CliState, issues: list[dict[str, Any]], style: str, lim
         state.text(msg("cli.paper.more", count=len(issues) - limit), style="dim")
 
 
+def _format_sentence(view: dict[str, Any]) -> str:
+    """The pages of the last build and the page limit, in one sentence (``papers.format.<verdict>``)."""
+    pages = view.get("pages") if isinstance(view.get("pages"), dict) else {}
+    venue = view.get("venue") if isinstance(view.get("venue"), dict) else {}
+    return msg(
+        f"papers.format.{'over_float' if view.get('text_within') else view.get('verdict')}",
+        main=pages.get("main") or 0,
+        total=pages.get("total") or 0,
+        page=pages.get("text_end") or 0,
+        counted=view.get("counted") or 0,
+        counts=render.s(view.get("counts") or "main_text"),
+        venue=render.s(venue.get("name")),
+        limit=view.get("limit") or 0,
+        own=bool(view.get("own_limit")),
+        template=render.s(view.get("template_name")),
+    )
+
+
 def _print_format(state: CliState, view: Any) -> None:
     """What the last build looks like (``format`` of the paper): pages, then what to look at."""
     if not isinstance(view, dict):
@@ -536,25 +564,32 @@ def _print_format(state: CliState, view: Any) -> None:
     pages = view.get("pages") if isinstance(view.get("pages"), dict) else {}
     venue = view.get("venue") if isinstance(view.get("venue"), dict) else {}
     main, text_end = pages.get("main"), pages.get("text_end")
-    state.text(
-        msg(
-            f"papers.format.{view.get('verdict')}",
-            main=main or 0,
-            total=pages.get("total") or 0,
-            venue=render.s(venue.get("name")),
-            limit=view.get("limit") or 0,
-            template=render.s(view.get("template")),
+    state.text(_format_sentence(view), style="bold red" if view.get("state") == "failed" else None)
+    if view.get("own_limit"):
+        profile = render.s(view.get("profile_limit") or "none")
+        state.text(
+            msg("papers.format.own_limit", limit=view.get("limit") or 0, venue=render.s(venue.get("name")), profile=profile)
         )
-    )
+    if view.get("verdict") == "template_not_linked" and view.get("template_layer"):  # it is there
+        state.text(
+            msg("papers.format.link_by_hand", venue=render.s(venue.get("name")), id=render.s(venue.get("id"))), style="dim"
+        )
     if "issues" not in view:
         return
     if main:
         if main > text_end:
-            state.text(msg("papers.format.float_after", page=text_end, main=main))
+            if not view.get("text_within"):  # the sentence above says it
+                state.text(msg("papers.format.float_after", page=text_end, main=main))
         elif pages.get("used_percent"):
             state.text(msg("papers.format.page_used", page=text_end, percent=pages["used_percent"]))
         state.text(
-            msg("papers.format.counted", with_references=pages["with_references"], total=pages.get("total") or 0),
+            msg(
+                "papers.format.counted",
+                with_references=pages["with_references"],
+                total=pages.get("total") or 0,
+                counts=render.s(view.get("counts") or "main_text"),
+                uncounted=msg("points.view.list_separator").join(render.s(n) for n in view.get("uncounted") or []) or "none",
+            ),
             style="dim",
         )
     for item in view["issues"]:
@@ -577,6 +612,73 @@ def _format_text(item: dict[str, Any]) -> str:
     code = f"{item.get('code')}{'_inside' if item.get('inner') else '_orange' if item.get('orange') else ''}"
     amounts = {"mm": item.get("mm"), "pt": item.get("pt"), "dpi": item.get("dpi"), "width": item.get("width_mm")}
     return msg(f"papers.format.issue.{code}", what=what, font=render.s(item.get("font") or "?"), **amounts)
+
+
+@paper_app.command("format", cls=LocalizedCommand)
+@cli_command
+def paper_format(
+    ctx: typer.Context,
+    paper: Annotated[str, typer.Argument()],
+    venue: Annotated[str | None, typer.Option("--venue")] = None,
+    template: Annotated[str | None, typer.Option("--template")] = None,
+    page_limit: Annotated[str | None, typer.Option("--page-limit")] = None,
+    counts: Annotated[PageCounts | None, typer.Option("--counts")] = None,
+) -> None:
+    from orange_cli.state import CliError
+
+    def given(value: str) -> str | None:
+        return None if value.strip().lower() == "none" else value.strip()
+
+    state = get_state(ctx)
+    pid = paper_id(paper)
+    client = state.client()
+    changes: dict[str, Any] = {}
+    if page_limit is not None:
+        limit = given(page_limit)
+        if limit is not None and not (limit.isascii() and limit.isdigit() and 1 <= int(limit[:5]) <= 1000):
+            raise CliError("cli.paper.format.bad_limit", "--page-limit needs 1 to 1000 pages, or none", exit_code=2)
+        changes["page_limit"] = int(limit) if limit is not None else None
+    if counts is not None:
+        changes["page_limit_counts"] = counts.value
+    if template is not None:
+        changes["template"] = given(template)
+    data = state.ws_call(client.get_paper, pid)
+    if venue is not None:
+        changes["venue"] = given(venue)
+        if template is None and changes["venue"]:
+            found = state.ws_call(client.paper_templates, venue=changes["venue"], language=data.get("paper_language"))
+            if found and found[0].get("official"):
+                changes["template"] = found[0]["id"]
+    if changes:
+        data = state.ws_call(client.set_paper_format, pid, {**changes, "toml_sha256": data.get("toml_file_sha256")})
+
+    def show() -> None:
+        view = data.get("format") if isinstance(data.get("format"), dict) else None
+        state.print(
+            render.kv_table(
+                [
+                    (msg("cli.paper.col.venue"), render.s(data.get("venue") or "—")),
+                    (msg("cli.paper.field.template"), render.s(data.get("template") or "—")),
+                    (msg("cli.paper.format.limit"), _limit_text(data)),
+                ]
+            )
+        )
+        if changes:
+            state.text(msg("cli.paper.format.saved", id=pid), style="green")
+        elif view is None:
+            state.text(msg("cli.paper.format.no_build"), style="dim")
+        else:
+            _print_format(state, view)
+
+    state.result(data, show)
+
+
+def _limit_text(data: dict[str, Any]) -> str:
+    limit = data.get("page_limit") if isinstance(data.get("page_limit"), dict) else {}
+    if not limit.get("pages"):
+        return "—"
+    counts = msg(f"venues.page_count.{limit.get('counts') or 'none'}")
+    return msg(f"cli.paper.format.limit_{'own' if limit.get('own') else 'profile'}", limit=limit["pages"], counts=counts)
 
 
 @paper_app.command("build", cls=LocalizedCommand)
@@ -715,6 +817,9 @@ def paper_mark(
             msg("cli.paper.marked", id=render.s(data.get("id")), status=_status(data.get("status"))),
             style="green",
         )
+        view = data.get("format") if isinstance(data.get("format"), dict) else {}
+        if data.get("status") == "submittable" and view.get("state") == "not_compared":
+            state.text(_format_sentence(view), style="yellow")  # nobody compared the pages with a limit
 
     state.result(data, show)
 

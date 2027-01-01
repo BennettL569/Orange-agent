@@ -1,0 +1,153 @@
+import { useId, useState, type FormEvent } from 'react';
+import type { PageCount, PaperDetail, PaperFormatRequest } from '@orange/sdk';
+import { usePaperTemplates, useSetPaperFormat, useVenueProfile, useVenues } from '../api/hooks';
+import { useT } from '../i18n/useT';
+import { getPath } from '../lib/profileForm';
+import { useToast } from './Toasts';
+import { Dialog, Field, TONE_CLASSES, useErrorText } from './ui';
+
+export const PAGE_COUNTS: PageCount[] = ['main_text', 'with_references', 'all'];
+
+/**
+ * Venue, template and page limit of a paper (`PUT …/papers/{pid}/format`). Only what was changed is sent, with
+ * the hash of the paper.toml that was shown. `link`: opened to mark the template as the official one.
+ */
+export function PaperFormatDialog({ ws, paper, link = false, onClose }: { ws: string; paper: PaperDetail; link?: boolean; onClose: () => void }) {
+  const { t } = useT();
+  const venues = useVenues(ws);
+  const save = useSetPaperFormat(ws, paper.id);
+  const toast = useToast();
+  const errorText = useErrorText();
+  const own = paper.page_limit?.own ? paper.page_limit : undefined;
+  const saved = { venue: paper.venue ?? '', template: paper.template ?? '', limit: own?.pages ? String(own.pages) : '' };
+  const [venue, setVenue] = useState(saved.venue);
+  const [picked, setPicked] = useState<string | null>(null);
+  const [official, setOfficial] = useState(link);
+  const [limit, setLimit] = useState(saved.limit);
+  const [counting, setCounting] = useState<PageCount | null>(own?.counts ?? null);
+  const ids = { venue: useId(), template: useId(), limit: useId(), counts: useId() };
+
+  const templates = usePaperTemplates(ws, venue, paper.paper_language);
+  const profile = useVenueProfile(ws, venue || null);
+  const listed = templates.data ?? [];
+  // another venue proposes its own template; otherwise the paper keeps the one it has
+  const template = picked ?? (venue !== saved.venue ? listed.find((x) => x.official)?.id : undefined) ?? saved.template;
+  const chosen = listed.find((x) => x.id === template);
+  const canLink = Boolean(venue && chosen?.layer === 'user' && !chosen.official);
+  const fromProfile = Number(getPath(profile.data?.profile, 'length.pages')) || null;
+  const counts = counting ?? (getPath(profile.data?.profile, 'length.counts') as PageCount | undefined) ?? 'main_text';
+  const pages = limit.trim() ? Number(limit) : null;
+  const badLimit = pages !== null && !(Number.isInteger(pages) && pages >= 1 && pages <= 1000);
+  const loading = templates.isPending || (Boolean(venue) && profile.isPending);
+
+  const changes: PaperFormatRequest = {
+    ...(venue !== saved.venue ? { venue: venue || null } : {}),
+    ...(template !== saved.template ? { template: template || null } : {}),
+    ...(limit.trim() !== saved.limit || (pages !== null && counts !== own?.counts)
+      ? { page_limit: pages, ...(pages !== null ? { page_limit_counts: counts } : {}) }
+      : {}),
+  };
+  const linking = canLink && official;
+  const changed = Object.keys(changes).length > 0;
+  const nothing = !linking && !changed;
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (badLimit || loading || nothing) return;
+    save.mutate(
+      {
+        changes: changed ? { ...changes, toml_sha256: paper.toml_file_sha256 } : undefined,
+        link: linking && chosen ? { template: chosen.id, venues: [...chosen.venues, venue] } : undefined,
+      },
+      {
+        onSuccess: () => {
+          toast.push({ kind: 'success', message: t(changed ? 'web.paper.format.saved' : 'web.paper.format.linked') });
+          onClose();
+        },
+      },
+    );
+  };
+
+  const profiles = venues.data?.profiles ?? [];
+  const venueName = profiles.find((p) => p.id === venue)?.name ?? venue;
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={t('web.paper.format.dialog')}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            {t('common.cancel')}
+          </button>
+          <button type="submit" form="paper-format-form" className="btn btn-primary" disabled={badLimit || loading || nothing || save.isPending} aria-busy={save.isPending}>
+            {t('common.save')}
+          </button>
+        </>
+      }
+    >
+      <form id="paper-format-form" onSubmit={submit}>
+        <Field label={t('web.paper.format.venue')} htmlFor={ids.venue}>
+          <select
+            id={ids.venue}
+            className="input"
+            value={venue}
+            onChange={(e) => {
+              setVenue(e.target.value);
+              setPicked(null);
+            }}
+          >
+            <option value="">{t('web.paper.new.venue_none')}</option>
+            {venue && !profiles.some((p) => p.id === venue) && <option value={venue}>{venue}</option>}
+            {profiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label={t('web.paper.format.template')} htmlFor={ids.template}>
+          <select id={ids.template} className="input" value={template} onChange={(e) => setPicked(e.target.value)}>
+            {!chosen && <option value={template}>{template ? t('web.paper.format.template_missing', { template }) : t('web.paper.format.template_auto')}</option>}
+            {listed.map((x) => (
+              <option key={x.id} value={x.id} disabled={!x.languages.includes(paper.paper_language)}>
+                {x.official ? t('web.paper.format.template_for', { name: x.name, venue: venueName }) : x.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        {canLink && (
+          <label className="mb-3 inline-flex items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-1" checked={official} onChange={(e) => setOfficial(e.target.checked)} />
+            {t('web.paper.format.link', { venue: venueName })}
+          </label>
+        )}
+        <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-2">
+          <Field
+            label={t('web.paper.format.limit')}
+            htmlFor={ids.limit}
+            hint={badLimit ? t('web.paper.format.limit_bad') : t('web.paper.format.limit_hint', { pages: fromProfile ?? 'none', venue: venue ? 'yes' : 'none' })}
+          >
+            <input id={ids.limit} className="input" inputMode="numeric" value={limit} aria-invalid={badLimit} onChange={(e) => setLimit(e.target.value)} />
+          </Field>
+          <Field label={t('web.paper.format.counts')} htmlFor={ids.counts}>
+            <select id={ids.counts} className="input" value={counts} disabled={pages === null} onChange={(e) => setCounting(e.target.value as PageCount)}>
+              {PAGE_COUNTS.map((x) => (
+                <option key={x} value={x}>
+                  {t(`venues.page_count.${x}`)}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+        <p className="muted text-xs">{t('web.paper.format.note')}</p>
+        {venue !== saved.venue && paper.last_review && <p className="mt-1 text-xs">{t('web.paper.format.review_note')}</p>}
+        {save.isError && (
+          <p role="alert" className={`mt-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.danger}`}>
+            {errorText(save.error)}
+          </p>
+        )}
+      </form>
+    </Dialog>
+  );
+}

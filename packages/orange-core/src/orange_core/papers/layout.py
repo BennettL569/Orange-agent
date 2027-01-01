@@ -11,7 +11,7 @@
 * *figures and fonts* from the PDF: the size of the text in a figure as it is printed, the resolution of
   a picture, fonts that are not embedded.
 
-Whether the facts are good enough depends on the venue and is never stored: :func:`verdict` says it on
+Whether the facts are good enough depends on the page limit and is never stored: :func:`verdict` says it on
 reading. :func:`words_of` reads a caption or the first words of a paragraph for the clients.
 """
 
@@ -53,6 +53,7 @@ __all__ = [
     "MIN_DPI",
     "MIN_TEXT_PT",
     "PAGE_MARKS",
+    "PageLimit",
     "examine",
     "label_numbers",
     "page_facts",
@@ -151,18 +152,55 @@ def page_facts(aux: str, total: int | None) -> LayoutPages:
     )  # fmt: skip
 
 
-def verdict(facts: LayoutFacts | None, *, venue: str | None, limit: int | None, general: bool) -> str:
-    """What the pages mean for the venue (pure). ``venue``: one whose profile can be read; ``general``:
-    the paper was built with one of Orange's two general templates."""
-    if facts is None:
+@dataclass(frozen=True)
+class PageLimit:
+    """The page limit of a paper, and what decides whether the pages of its last build can be compared with it."""
+
+    pages: int | None = None
+    counts: str | None = None
+    """``main_text``, ``with_references``, ``all``; ``None``: the profile does not say."""
+    own: bool = False
+    """Set for this paper (``[format] page_limit``), not by the venue's profile."""
+    venue: str | None = None
+    general: bool = False
+    """The paper uses one of Orange's two general templates."""
+    official: bool = False
+    """Its template is an official one of the venue."""
+
+    @property
+    def obstacle(self) -> str | None:
+        """Why no build of the paper can be compared with the limit."""
+        if not self.own and self.venue is None:
+            return "no_venue"
+        if self.pages is None:
+            return "no_limit"
+        if self.general:
+            return "general_template"
+        return None if self.own or self.official else "template_not_linked"
+
+    def counted(self, pages: LayoutPages) -> int | None:
+        """The pages that the limit counts (the main text when it is not stated)."""
+        return {"with_references": pages.with_references, "all": pages.total}.get(self.counts or "", pages.main)
+
+
+def verdict(facts: LayoutFacts | None, limit: PageLimit, *, current: bool = True) -> str:
+    """What the pages mean for the limit (pure; never stored). ``current``: the facts were counted with the
+    template and the sections that the paper and its venue ask for now."""
+    if facts is None or not current:
         return "outdated"
-    if facts.pages.main is None:
+    pages = facts.pages
+    if pages.main is None:
         return "not_counted"
-    if venue is None:
-        return "no_venue"
-    if limit is None:
-        return "no_limit"
-    return "general_template" if general else "template_not_linked"
+    if limit.obstacle is not None or limit.pages is None:
+        return limit.obstacle or "no_limit"
+    if limit.counts is None:  # within or over by every rule, or nobody can tell
+        if pages.total is not None and pages.total <= limit.pages:
+            return "within"
+        return "over" if pages.main > limit.pages else "counts_unknown"
+    counted = limit.counted(pages)
+    if counted is None:
+        return "not_counted"
+    return "within" if counted <= limit.pages else "over"
 
 
 # ---- things in the sources
@@ -606,7 +644,7 @@ def examine(prepared: Prepared, build: Path, report: LogReport) -> tuple[LayoutF
         unchecked.append("figures")
     issues = _once(issues)
     facts = LayoutFacts(
-        pages=page_facts(aux, report.pages), issues=tuple(issues[:LAYOUT_ISSUES_KEPT]),
+        pages=page_facts(aux, report.pages).model_copy(update={"uncounted": prepared.uncounted}), issues=tuple(issues[:LAYOUT_ISSUES_KEPT]),
         more=max(0, len(issues) - LAYOUT_ISSUES_KEPT), unchecked=tuple(unchecked),
     )  # fmt: skip
     return facts, taken

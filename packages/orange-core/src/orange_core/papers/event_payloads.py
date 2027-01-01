@@ -20,6 +20,7 @@ __all__ = [
     "PaperCiteSupportCheckedData",
     "PaperCreatedData",
     "PaperDisclosureData",
+    "PaperFormatSettingsData",
     "PaperLintedData",
     "PaperOutlineConfirmedData",
     "PaperOutlineProposedData",
@@ -62,6 +63,15 @@ class PaperDisclosureData(BaseModel):
     """The authors' own AI-use disclosure statement (if any)."""
 
 
+class PaperFormatSettingsData(BaseModel):
+    """The keys of ``[format]`` that are set, recorded in ``paper.created`` / ``paper.updated``."""
+
+    model_config = _CONFIG
+
+    page_limit: int | None = None
+    page_limit_counts: str | None = None
+
+
 class _PaperMetadata(BaseModel):
     """The ``paper.toml`` metadata shared by ``paper.created`` / ``paper.updated``."""
 
@@ -86,6 +96,8 @@ class _PaperMetadata(BaseModel):
     values: dict[str, dict[str, Any]] | None = None
     review: PaperReviewSettingsData | None = None
     disclosure: PaperDisclosureData | None = None
+    format: PaperFormatSettingsData | None = None
+    """Absent: nothing is set."""
 
 
 class PaperCreatedData(_PaperMetadata):
@@ -178,6 +190,7 @@ class PaperBuiltData(BaseModel):
     pdf: str | None = None
     pdf_sha256: str | None = None
     sources_sha256: str | None = None
+    template_sha256: str | None = None
     duration_ms: int | None = None
     undefined_citations: int = 0
     undefined_references: int = 0
@@ -299,6 +312,8 @@ class PaperReviewAcceptedData(BaseModel):
     round: int
     items: list[str] = Field(default_factory=list)
     reason: str
+    cause: str | None = None
+    """``format_changed``: written by Orange with a change of the template or the page limit."""
     sources_sha256: str | None = None
 
 

@@ -27,12 +27,12 @@ from __future__ import annotations
 import re
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
-from orange_core.shared_types import Confidence, Dimension
+from orange_core.shared_types import Confidence, Dimension, PageCount
 from orange_core.venues.errors import InvalidTier
 from orange_core.venues.systems import SYSTEMS, canonical_system_id, normalize_tier
 
@@ -77,8 +77,10 @@ __all__ = [
 
 #: Format version of venue profile files (plan §5.19). A file written for a newer format is refused
 #: ("upgrade Orange") instead of being half-read; the JSON Schema is ``schemas/venues/profile.schema.json``.
-#: 2 added "my own statement" as a source and acceptance rates without one; built-in files stay at 1.
-VENUE_PROFILE_SCHEMA_VERSION = 2
+#: 2 added "my own statement" as a source and acceptance rates without one; 3 what the page limit counts and
+#: whether reviewers see the names (``length.counts``, ``length.uncounted_sections``, ``author_names``). A file
+#: says the lowest version that has all it uses.
+VENUE_PROFILE_SCHEMA_VERSION = 3
 
 CONFERENCE_EXPIRY_MONTHS = 12
 JOURNAL_EXPIRY_MONTHS = 24
@@ -380,6 +382,17 @@ class Length(_Model):
     pages: int | None = Field(default=None, ge=1)
     words: int | None = Field(default=None, ge=1)
     notes: str | None = None
+    counts: PageCount | None = None
+    """What ``pages`` counts; ``None``: not stated."""
+    uncounted_sections: list[str] | None = None
+    """Sections at the end of the main text that do not count (``ethics``; also when called ``ethics-statement``)."""
+
+    @field_validator("uncounted_sections")
+    @classmethod
+    def _section_names(cls, v: list[str] | None) -> list[str] | None:
+        """As the files of a paper's sections are named; an empty list is not stored (an older Orange reads the file)."""
+        names = ["-".join(name.replace("_", " ").split()).lower() for name in v or []]
+        return list(dict.fromkeys(n for n in names if n)) or None
 
 
 class ReviewCriterion(_Model):
@@ -516,6 +529,8 @@ class VenueProfile(_Model):
     weights: dict[Dimension, float] = Field(default_factory=dict)
     acceptance_rate: AcceptanceRate | None = None
     review_cycle: str | None = None
+    author_names: Literal["shown", "hidden"] | None = None
+    """Whether the reviewers see who the authors are (``hidden``: double-blind); ``None``: not stated."""
     apc: Apc | None = None
     ai_policy: AiPolicy | None = None
     warnings: list[ProfileWarning] = Field(default_factory=list)

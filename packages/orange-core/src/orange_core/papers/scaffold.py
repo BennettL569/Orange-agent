@@ -20,7 +20,7 @@ def section_title(name: str, language: str) -> str:
 
 def paper_toml_text(toml: PaperToml) -> str:
     data = toml.model_dump(mode="python", exclude_none=True)
-    for table in ("values", "disclosure"):
+    for table in ("values", "disclosure", "format"):
         if not data.get(table):
             data.pop(table, None)
     header = t("papers.scaffold.toml_header", toml.paper_language, paper=toml.id)

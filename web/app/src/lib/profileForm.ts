@@ -119,7 +119,7 @@ export function toProfile(form: Obj): ProfileDocument {
   }
   const lines = (v: unknown) => list(v).map((x) => text(x).trim()).filter(Boolean);
   let doc: Obj = { ...form, systems, field_provenance: sources };
-  for (const path of ['languages', 'contribution_types', 'scope.topics']) {
+  for (const path of ['languages', 'contribution_types', 'scope.topics', 'length.uncounted_sections']) {
     if (getPath(doc, path) !== undefined) doc = setPath(doc, path, lines(getPath(doc, path)));
   }
   const out = obj(clean(doc, ''));
@@ -160,6 +160,7 @@ export const SOURCED_FIELDS = [
   'article_types',
   'contribution_types',
   'length',
+  'author_names',
   'languages',
   'template',
   'review_criteria',

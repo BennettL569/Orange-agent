@@ -44,6 +44,7 @@ __all__ = [
     "TemplateLanguageMismatch",
     "TemplateNotFound",
     "TexEngineNotFound",
+    "TomlNotEditable",
     "VenueProfileMissing",
     "WordOptionInvalid",
     "WordRunning",
@@ -143,6 +144,13 @@ class TemplateLanguageMismatch(ValidationFailed):
     ``languages``)."""
 
     code = "papers.template_language"
+
+
+class TomlNotEditable(ValidationFailed):
+    """``paper.toml`` (``details.file``) has a form in which Orange cannot change this one key (``line``,
+    ``action``: ``set`` or ``remove``): the file is left as it is."""
+
+    code = "papers.toml_not_editable"
 
 
 class TexEngineNotFound(OrangeError):

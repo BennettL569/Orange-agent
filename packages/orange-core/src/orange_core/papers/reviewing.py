@@ -261,10 +261,7 @@ def _r_settings(s: ExploreServices, params: ReviewParams, job_id: str) -> dict[s
             )  # fmt: skip
     lang = toml.paper_language
     sections = [(name, section_title(name, lang)) for name in [*toml.sections, *toml.appendix]]
-    try:
-        environments = list(papers._template(toml).spec.environments)
-    except OrangeError:
-        environments = []
+    template = papers._template(toml).spec  # check_reviewable made sure that it can be used
     placement = list(getattr(policy, "disclosure_placement", []) or []) if policy else []
     return {
         "paper_id": paper.id,
@@ -278,7 +275,8 @@ def _r_settings(s: ExploreServices, params: ReviewParams, job_id: str) -> dict[s
         "points": list(toml.points),
         "sections": [list(x) for x in sections],
         "targets": [n for n, _ in sections],
-        "environments": environments,
+        "environments": list(template.environments),
+        "template_files": ["main.tex", *template.files],
         "figures": _available_figures(papers, paper),
         "disclosure_in_methods": "methods" in [str(getattr(p, "value", p)) for p in placement],
         "done": [],
@@ -336,12 +334,13 @@ def _r_job_rounds(s: ExploreServices, st: dict[str, Any], job_id: str) -> dict[s
 
 def _r_build_current(s: ExploreServices, st: dict[str, Any]) -> dict[str, Any]:
     """Whether the last successful build is of the current sources (then its PDF is reviewed)."""
-    gates = {g.get("gate") for g in _papers(s).gates(st["paper_id"])}
+    gates = {str(g.get("gate")) for g in _papers(s).gates(st["paper_id"])}
     paper = _papers(s).get(st["paper_id"])
     last = paper.last_build
     # a paper still marked as being drafted is built again: the build moves it to "built"
     reviewable = paper.status in ("built", "revising", "reviewing")
-    return {"current": reviewable and last is not None and last.ok and not ({"build", "build_outdated"} & gates)}
+    stale = any(g in ("build", "build_outdated") or g.startswith("template_") for g in gates)
+    return {"current": reviewable and last is not None and last.ok and not stale}
 
 
 def author_tokens(toml: Any) -> list[str]:
