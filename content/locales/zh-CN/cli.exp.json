@@ -94,7 +94,7 @@
   "cli.exp.verdict_hint": "记下结论：orange exp verdict {id} reached|not-reached|unclear",
   "cli.exp.evidence": "记录证据（会先显示预览）：",
   "cli.exp.evidence_pair": "{n, plural, =1 {上面这条命令} other {上面这 # 条命令}}的对比对象：{pairs}。其他计划的对比各用一条自己的命令，里面的运行换成第一个表格里对应基线和数据集的运行。",
-  "cli.exp.evidence_which":"计划了几个指标：请用你的方法应当更好的那个指标的命令。无论用哪个，证据里都会列出其他计划的指标。",
+  "cli.exp.evidence_which": "计划了几个指标：请用你的方法应当更好的那个指标的命令。无论用哪个，证据里都会列出其他计划的指标。",
   "cli.exp.evidence_rest": "严谨性清单的其余各项，请用 --rigor ITEM=yes|no 回答。",
   "cli.exp.evidence_one": "每个研究点只保留一条证据，新的会替换旧的。",
   "cli.exp.evidence_open": "哪些还不清楚、怎样说明：orange exp check {id}",
