@@ -87,6 +87,15 @@ def test_from_an_empty_page_to_a_verdict(api: Any, ow: Any, url: str, pid: str, 
     assert judged["verdict"]["verdict"] == "unclear" and judged["verdict"]["version"] == 1
     assert api.post(f"{url}/verdict", {"verdict": None}).json()["verdict"] is None
 
+    # what was said about a run or a metric since the page was read: a lock or an answer from the old page is refused
+    old = api.get(url).json()
+    answer = {"values": {"accuracy": "not_measured"}, "plan_seq": old["plan_seq"]}
+    assert api.post(f"{url}/match", answer).json()["plan_seq"] > old["plan_seq"]
+    err(api.post(f"{url}/match", {"values": {"accuracy": None}, "plan_seq": old["plan_seq"]}), 409, "conflict")
+    seqs = {"draft_seq": old["draft_seq"], "plan_seq": old["plan_seq"]}
+    err(api.post(f"{url}/lock", {"plan": {**PLAN, "seeds": 5}, "reason": "more", **seqs}), 409, "conflict")
+    assert api.get(url).json()["current"]["version"] == 1
+
     dropped = api.put(url, {"plan": {**PLAN, "seeds": 5}, "draft_seq": view["draft_seq"]}).json()
     assert dropped["draft"]["seeds"] == 5
     assert api.put(url, {"plan": None, "draft_seq": dropped["draft_seq"]}).json()["draft"] is None
@@ -157,7 +166,7 @@ def test_the_target_says_what_the_plan_must_provide(api: Any, ow: Any, ws_id: st
     strict = target("venue/iclr")
     assert strict["id"] == "venue/iclr" and strict["name"]
     assert (strict["E_min"], strict["min_seeds"], strict["ablation"]) == (4, 3, True)
-    easier = target("tier/ccf-b-ai-ml-conf")  # names no number of seeds, but evidence above 2 needs three
+    easier = target("tier/ccf-c-ai-ml-conf")  # names no number of seeds, but evidence above 2 needs three
     assert (easier["E_min"], easier["min_seeds"], easier["ablation"]) == (3, 3, False)
     assert target("tier/workshop-preprint") is None  # expects no experiment
     own = ow.points.add_user_point("Another idea", venue="A journal that Orange does not know").id

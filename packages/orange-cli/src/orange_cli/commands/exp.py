@@ -847,7 +847,7 @@ def exp_metric(
         with _worded(state, said):
             after = state.ws_call(client.match_plan, pid, plan_seq=view.plan_seq, values={metric: said})
     except CliError as exc:
-        if any(e.get("code") == "not_in_results" for e in exc.details["errors"]):
+        if any(e.get("code") == "not_in_results" for e in exc.details.get("errors") or []):
             names = sorted({str(e.get("name")) for e in state.ws_call(client.list_ledger, point=pid)})
             state.note("  " + msg("cli.exp.metric.in_results", id=pid, names=_list(names)))
         raise
