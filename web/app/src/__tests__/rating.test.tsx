@@ -1,6 +1,6 @@
 /** Blind rating: the page, the marks of scores already seen, the line on the exploration, the point page. */
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { JudgementTable } from '@orange/sdk';
 import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
 import { createMockBackend } from '../mocks/backend';
@@ -292,6 +292,19 @@ describe('the blind page', () => {
 });
 
 describe('the blind page when something changes', () => {
+  const scrolled = vi.fn();
+  /** jsdom has no scrollIntoView; the one of Chrome returns a promise. */
+  const withScrolling = () => {
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled(this.getAttribute('role'), document.activeElement?.textContent);
+      return Promise.resolve();
+    };
+  };
+  afterEach(() => {
+    Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+    scrolled.mockClear();
+  });
+
   it('keeps the sentence and asks again when the text was changed', async () => {
     const backend = createMockBackend();
     const { user } = renderApp(RATE, { backend });
@@ -320,15 +333,11 @@ describe('the blind page when something changes', () => {
       point(backend, 'P0002').hypothesis = 'My own hypothesis';
       backend.state.ratings.touched.add('P0002');
     }
-    const scrolled = vi.fn();
-    Element.prototype.scrollIntoView = function (this: Element) {
-      scrolled(this.getAttribute('role'), document.activeElement?.textContent);
-    };
+    withScrolling();
     await user.click(button(SAVE));
     await screen.findByRole('heading', { level: 2, name: P5 });
     const notice = screen.getByRole('alert');
     await waitFor(() => expect(scrolled).toHaveBeenLastCalledWith('alert', P5)); // after the focus went to the next card
-    Reflect.deleteProperty(Element.prototype, 'scrollIntoView'); // jsdom has none
     expect(notice.textContent).toContain(how === 'deleted' ? `“${P2}” was deleted elsewhere.` : `“${P2}” was changed elsewhere and is no longer in this set.`);
     expect(notice.textContent).toContain('Your answer was not saved.');
     expect(within(notice).getByText('Too close to FNO')).toBeTruthy();
@@ -340,6 +349,38 @@ describe('the blind page when something changes', () => {
     expect(within(screen.getByRole('alert')).getByText('Too close to FNO')).toBeTruthy();
     await user.click(button('Next'));
     await waitFor(() => expect(screen.queryByText('Too close to FNO')).toBeNull());
+    expect(screen.getByTestId('nothing-waits')).toBeTruthy(); // the page itself is still there
+  });
+
+  it('shows the words about a second research point that leaves the set, and lets the user go to another page', async () => {
+    withScrolling();
+    const backend = createMockBackend();
+    const { user } = renderApp(RATE, { backend });
+    for (const [id, title, words] of [['P0002', P2, 'Too close to FNO'], ['P0005', P5, 'Only 2D']] as const) {
+      await screen.findByRole('heading', { level: 2, name: title });
+      await user.click(radio('Not worth it'));
+      await user.type(reason(), words);
+      backend.state.points = backend.state.points.filter((p) => p.id !== id);
+      await user.click(button(SAVE));
+      await waitFor(() => expect(within(screen.getByRole('alert')).getByText(words)).toBeTruthy());
+    }
+    expect(screen.getByTestId('nothing-waits')).toBeTruthy();
+    await user.click(screen.getByRole('link', { name: /^Inbox/ }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Inbox' })).toBeTruthy();
+  });
+
+  it('goes on after the notice that the text was changed', async () => {
+    withScrolling();
+    const backend = createMockBackend();
+    const { user } = renderApp(RATE, { backend });
+    await card();
+    await user.click(radio('Not worth it'));
+    point(backend, 'P0002').hypothesis = 'A REVISED HYPOTHESIS';
+    await user.click(button(SAVE));
+    await screen.findByText('A REVISED HYPOTHESIS');
+    await user.click(button('Skip'));
+    await screen.findByRole('heading', { level: 2, name: P5 });
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('loses nothing when the connection fails, and can be sent again', async () => {

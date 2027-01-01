@@ -35,7 +35,10 @@ export function RatePage() {
   const [moved, setMoved] = useState(false);
   const noticed = useRef<HTMLDivElement>(null);
   // the heading of a new card takes the focus, and may push the notice above it out of view
-  useEffect(() => noticed.current?.scrollIntoView?.({ block: 'nearest' }), [notice, card]);
+  useEffect(() => {
+    // nothing is returned: Chrome answers with a promise, which React would call as the clean-up
+    noticed.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [notice, card]);
   usePageTitle(t('web.rate.title'), ws);
   if (!card && isOpen(next.data) && !next.isFetching) setCard(next.data);
 
