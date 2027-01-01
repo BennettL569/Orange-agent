@@ -35,6 +35,8 @@ from orange_core.papers.worddoc import (
     missing_passages,
     strip_reference_media,
 )
+from orange_core.papers.wordfinish import finish
+from orange_core.papers.wordlook import LABEL_MARK, TABLE_MARK
 from orange_core.papers.wordscan import calls
 from orange_core.papers.wordtex import WordFigure, WordSource, flatten
 from orange_core.resources import content_root
@@ -243,9 +245,9 @@ def prepare_figures(
             pdf.write_bytes(data)
             output = folder / f"{figure.file}.png"
             if converter.name in ("pdftocairo", "pdftoppm"):
-                argv = [converter.path, "-png", "-r", "300", "-singlefile", pdf.name, figure.file]
+                argv = [converter.path, "-png", "-r", "300", "-singlefile", "-cropbox", pdf.name, figure.file]
             elif converter.name == "gs":
-                argv = [converter.path, "-q", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-dFirstPage=1", "-dLastPage=1", "-sDEVICE=png16m", "-r300", f"-sOutputFile={output.name}", pdf.name]
+                argv = [converter.path, "-q", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-dFirstPage=1", "-dLastPage=1", "-dUseCropBox", "-sDEVICE=png16m", "-r300", f"-sOutputFile={output.name}", pdf.name]
             else:
                 argv = [converter.path, "-s", "format", "png", pdf.name, "--out", str(output)]
                 low_resolution = True
@@ -380,8 +382,16 @@ _LAYOUT = re.compile(
     r"\\(?:tiny|scriptsize|footnotesize|small|normalsize|[lL]arge|LARGE|[hH]uge|normalfont|selectfont|mdseries|upshape|(?:rm|sf|tt)family|s[cf]|normalcolor|"
     r"boldmath|unboldmath|(?:top|mid|bottom)rule|hline|vrule|maketitle|sloppy|fussy|(?:flush|ragged)bottom|frenchspacing|(?:single|onehalf|double)spacing|"
     r"allowbreak|nobreak|leavevmode|null|protect|hfil|hss|vss|balance|FloatBarrier|onecolumn|twocolumn|justifying|"
-    r"(?:this)?pagestyle\s*\{[^{}]*\}|linespread\s*\{[^{}]*\}|fontsize\s*\{[^{}]*\}\s*\{[^{}]*\}|(?:begin|end)\s*\{(?:flush(?:left|right)|orangecaption)\})|\\[,;:!\\]"
+    r"(?:this)?pagestyle\s*\{[^{}]*\}|linespread\s*\{[^{}]*\}|fontsize\s*\{[^{}]*\}\s*\{[^{}]*\}|(?:begin|end)\s*\{(?:flush(?:left|right)|orangecaption|orangebelow|orangenote)\})|\\[,;:!\\]"
 )
+
+
+_MARKS = re.compile(rf"\\hypertarget\s*\{{(?:{TABLE_MARK}|{LABEL_MARK})\d+\}}\s*\{{\}}")
+
+
+def _unmarked(value: object) -> str:
+    """What pandoc says about the text, without the link targets that only ``wordfinish`` needs."""
+    return _MARKS.sub("", str(value or ""))
 
 
 def _find_contents(tex: str, contents: str, after: int) -> int:
@@ -450,13 +460,13 @@ def read_log(text: str, source: WordSource | None = None) -> tuple[list[BuildIss
         file, line = _log_place(item, source, seen_at)
         base = {"severity": "warning", "stage": "word", "file": file, "line": line}
         if kind == "CouldNotConvertTeXMath":
-            issues.append(BuildIssue(**base, code="math_as_tex", detail=str(contents or "")[:120]))
+            issues.append(BuildIssue(**base, code="math_as_tex", detail=_unmarked(contents)[:120]))
         elif kind == "SkippedContent":
-            issues.append(BuildIssue(**base, code="command_skipped", token=str(contents or "")[:_TOKEN_LENGTH]))
+            issues.append(BuildIssue(**base, code="command_skipped", token=_unmarked(contents)[:_TOKEN_LENGTH]))
         elif kind == "CouldNotFetchResource":
             issues.append(BuildIssue(**base, code="figure_not_converted", token=str(item.get("path") or contents or "")[:300], detail=str(item.get("message") or "")[:300]))
         elif kind:
-            message = str(item.get("pretty") or item.get("message") or contents or kind)[:500]
+            message = _unmarked(item.get("pretty") or item.get("message") or contents or kind)[:500]
             issues.append(BuildIssue(**base, code="pandoc_message", message=message))
     return issues, layout
 
@@ -467,7 +477,7 @@ def _named_in_log(text: str) -> list[tuple[int, str]]:
         items = [item for item in json.loads(text or "[]") if isinstance(item, dict) and item.get("type") == "SkippedContent"]
     except (TypeError, ValueError):
         return []
-    return [(item["line"], str(item.get("contents") or "")[:_TOKEN_LENGTH]) for item in items if isinstance(item.get("line"), int)]
+    return [(item["line"], _unmarked(item.get("contents"))[:_TOKEN_LENGTH]) for item in items if isinstance(item.get("line"), int)]
 
 
 def _kill_process(process: subprocess.Popen[bytes]) -> None:
@@ -578,7 +588,7 @@ def export(
     folder = Path(tempfile.mkdtemp(prefix="orange-word-"))
     os.chmod(folder, 0o700)
     try:
-        source = flatten(prepared)
+        source = flatten(prepared, marked=True)
         converter = prepare_figures(source, prepared, folder)
         result.figure_converter = converter
         result.equations = source.counts["equations"]
@@ -621,7 +631,7 @@ def export(
             result.errors.append(BuildIssue(severity="error", stage="word", code="timeout", detail=str(int(timeout_s))))
             return result, None
         if outcome.returncode != 0:
-            message = outcome.stderr.replace(str(folder), "")[-500:]
+            message = _unmarked(outcome.stderr.replace(str(folder), ""))[-500:]
             place = re.search(r"\(line (\d+), column \d+\)", message)
             file, line = (None, None)
             if place is not None and 1 <= int(place[1]) <= len(source.line_map):
@@ -633,6 +643,7 @@ def export(
             reason = check_reference_docx(data)
             if reason is not None:
                 raise ValueError(reason)
+            data = finish(data, source)
             paragraphs = docx_text(data)
         except (OSError, ValueError, zipfile.BadZipFile, ElementTree.ParseError) as exc:
             result.errors.append(BuildIssue(severity="error", stage="word", code="output_invalid", detail=str(exc)[:200]))

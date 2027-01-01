@@ -160,31 +160,116 @@ def _table_patch(style: str) -> str:
     return _ordered(style)
 
 
-def _heading(style: str, size: int) -> str:
+def _heading(style: str, size: int, bold: bool) -> str:
     style = _child(style, "rPr")
-    style = re.sub(r"<w:(?:i|iCs|color)\b[^>]*/>", "", _font_patch(style, _HEAD_FONT))
+    style = re.sub(r"<w:(?:b|bCs|i|iCs|color)\b[^>]*/>" if bold else r"<w:(?:i|iCs|color)\b[^>]*/>", "", _font_patch(style, _HEAD_FONT))
     start, _ = _run_properties(style)
-    style = style[:start] + '<w:i w:val="0"/><w:iCs w:val="0"/><w:color w:val="000000"/>' + style[start:]
+    style = style[:start] + ("<w:b/><w:bCs/>" if bold else "") + '<w:i w:val="0"/><w:iCs w:val="0"/><w:color w:val="000000"/>' + style[start:]
     return _size_patch(style, size)
 
 
+# what pandoc writes a name of and its file has no style for: the pictures side by side, and the notes below a table
+_OWN_STYLES = (
+    '<w:style w:type="table" w:customStyle="1" w:styleId="FigureTable"><w:name w:val="Figure Table"/><w:semiHidden/>'
+    '<w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/>'
+    '<w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>'
+    '<w:style w:type="paragraph" w:customStyle="1" w:styleId="TableNote"><w:name w:val="Table Note"/><w:basedOn w:val="BodyText"/>'
+    '<w:qFormat/><w:pPr><w:spacing w:before="60" w:after="60"/></w:pPr><w:rPr><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr></w:style>'
+)
+
+
+def _spaced(style: str, before: int, after: int) -> str:
+    style = re.sub(r"<w:spacing\b[^>]*/>", "", _child(style, "pPr"), count=1)
+    return style.replace("</w:pPr>", f'<w:spacing w:before="{before}" w:after="{after}"/></w:pPr>', 1)
+
+
+def _justified(style: str) -> str:
+    style = re.sub(r"<w:jc\b[^>]*/>", "", _child(style, "pPr"))
+    return style.replace("</w:pPr>", '<w:jc w:val="both"/></w:pPr>', 1)
+
+
 def _styles_xml(data: bytes, language: str) -> bytes:
-    text = data.decode("utf-8")
+    text, chinese = data.decode("utf-8"), language.startswith("zh")
     text = re.sub(r"<w:rFonts\b[^>]*majorEastAsia[^>]*/>", _HEAD_FONT, text)
     text = re.sub(r"<w:rFonts\b[^>]*minorEastAsia[^>]*/>", _BODY_FONT, text)
     sizes = (("Title", 36), ("Heading1", 28), ("Heading2", 24), ("Heading3", 24))
     for style_id, size in (*sizes, ("Heading4", 24), ("Heading5", 24), ("Heading6", 24)):
-        text = _style(text, style_id, lambda s, size=size: _ordered(_heading(s, size)))
+        bold = not chinese and style_id != "Title"  # as in the PDF; the font of Chinese headings is a bold one
+        text = _style(text, style_id, lambda s, size=size, bold=bold: _ordered(_heading(s, size, bold)))
     text = _style(text, "Normal", lambda s: _font_patch(s, _BODY_FONT))
-    for style_id in ("ImageCaption", "TableCaption"):
-        text = _style(text, style_id, lambda s: _ordered(_centred(s, upright=True)))
-    text = _style(text, "CaptionedFigure", lambda s: _ordered(_centred(s)))
+    for style_id, before, after in (("ImageCaption", 0, 240), ("TableCaption", 240, 120)):  # a table and a figure may follow each other
+        text = _style(text, style_id, lambda s, before=before, after=after: _ordered(_spaced(_centred(s, upright=True), before, after)))
+    for style_id in ("BodyText", "Abstract", "FootnoteText") if chinese else ():  # words are not divided: English lines would get gaps
+        text = _style(text, style_id, lambda s: _ordered(_justified(s)))
+    text = _style(text, "CaptionedFigure", lambda s: _ordered(_spaced(_centred(s), 180, 60)))
     text = _style(text, "Table", _table_patch)
+    if 'w:styleId="FigureTable"' not in text:
+        text = text.replace("</w:styles>", _OWN_STYLES + "</w:styles>")
     return text.encode("utf-8")
 
 
+# A4 with margins of 2.5 cm, as in Orange's LaTeX templates: pandoc's file names no page, and Word then takes US Letter
+_PAGE = (
+    '<w:pgSz w:w="11906" w:h="16838"/>'
+    '<w:pgMar w:top="1417" w:right="1417" w:bottom="1417" w:left="1417" w:header="709" w:footer="709" w:gutter="0"/>'
+)
+# without it Word opens the file in "Compatibility Mode"; the switches are those of a new file of Word 2013 and later
+_COMPATIBILITY = "<w:compat>" + "".join(
+    f'<w:compatSetting w:name="{name}" w:uri="http://schemas.microsoft.com/office/word" w:val="{value}"/>'
+    for name, value in (
+        ("compatibilityMode", 15), ("overrideTableStyleFontSizeAndJustification", 1), ("enableOpenTypeFeatures", 1),
+        ("doNotFlipMirrorIndents", 1), ("differentiateMultirowTableHeaders", 1), ("useWord2013TrackBottomHyphenation", 0),
+    )
+) + "</w:compat>"
+
+
+# the number of the page, as below each page of the PDF
+_FOOTER_ID = "rIdOrangeFooter"
+_FOOTER = (
+    f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:ftr xmlns:w="{_W}"><w:p><w:pPr><w:jc w:val="center"/></w:pPr>'
+    '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>'
+    '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:ftr>'
+)
+_FOOTER_LINKS = {
+    "[Content_Types].xml": (
+        "</Types>",
+        '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>',
+    ),
+    "word/_rels/document.xml.rels": (
+        "</Relationships>",
+        f'<Relationship Id="{_FOOTER_ID}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>',
+    ),
+}
+
+
+def _document_xml(data: bytes, footer: bool) -> bytes:
+    """The page and its footer in the last section of the reference document."""
+    text = data.decode("utf-8")
+    if "<w:pgSz" in text:
+        return data
+    text = re.sub(r"<w:sectPr\b([^>]*?)\s*/>", r"<w:sectPr\1></w:sectPr>", text)
+    if "<w:sectPr" not in text:
+        text = text.replace("</w:body>", "<w:sectPr></w:sectPr></w:body>")
+    # the notes come before the page in the schema
+    text = re.sub(r"(<w:sectPr\b[^>]*>(?:\s*<w:(footnotePr|endnotePr)\b.*?</w:\2>)*)", lambda m: m[1] + _PAGE, text, flags=re.DOTALL)
+    if footer:
+        link = f'<w:footerReference xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" w:type="default" r:id="{_FOOTER_ID}"/>'
+        text = re.sub(r"<w:sectPr\b[^>]*>", lambda m: m[0] + link, text)
+    return text.encode("utf-8")
+
+
+def _settings_xml(data: bytes) -> bytes:
+    text = data.decode("utf-8")
+    if "compatibilityMode" in text:
+        return data
+    text = re.sub(r"<w:compat\s*/>|<w:compat>.*?</w:compat>", "", text, flags=re.DOTALL)
+    # the schema wants it before these
+    at = min((found.start() for found in re.finditer(r"<w:(?:docVars|rsids|themeFontLang|clrSchemeMapping|shapeDefaults|decimalSymbol|listSeparator)\b|<m:mathPr\b|</w:settings>", text)), default=-1)
+    return data if at < 0 else (text[:at] + _COMPATIBILITY + text[at:]).encode("utf-8")
+
+
 def build_reference_docx(default: bytes, language: str) -> bytes:
-    """Patch only ``word/styles.xml`` of pandoc's default reference document.
+    """Patch the styles, the page and the settings of pandoc's default reference document.
 
     Zip entry metadata (including timestamps) is retained. A style absent in another pandoc release
     is skipped; a malformed reference document raises the zip/XML error to the caller's output check.
@@ -192,11 +277,24 @@ def build_reference_docx(default: bytes, language: str) -> bytes:
     source = zipfile.ZipFile(io.BytesIO(default))
     output = io.BytesIO()
     with source, zipfile.ZipFile(output, "w") as target:
+        names = source.namelist()
+        footer = names.count("word/footer1.xml") == 0 and all(name in names for name in _FOOTER_LINKS)
         for info in source.infolist():
             data = source.read(info)
             if info.filename == "word/styles.xml":
                 data = _styles_xml(data, language)
+            elif info.filename == "word/document.xml":
+                data = _document_xml(data, footer)
+            elif info.filename == "word/settings.xml":
+                data = _settings_xml(data)
+            elif footer and info.filename in _FOOTER_LINKS:
+                end, link = _FOOTER_LINKS[info.filename]
+                data = data.replace(end.encode(), (link + end).encode())
             target.writestr(info, data)
+        if footer:
+            info = zipfile.ZipInfo("word/footer1.xml", source.getinfo("word/document.xml").date_time)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            target.writestr(info, _FOOTER)
     return output.getvalue()
 
 

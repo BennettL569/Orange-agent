@@ -41,7 +41,7 @@ from orange_core.papers.wordscan import (
 if TYPE_CHECKING:
     from orange_core.papers.wordtex import Paper
 
-__all__ = ["ALIGNED", "CELL_BOXES", "LONGTABLES", "STACKED", "TABLES", "TABLE_COMMANDS", "column_argument", "column_count", "counting_columns", "formula_cells", "line_ends", "tables"]
+__all__ = ["ALIGNED", "CELL_BOXES", "LONGTABLES", "STACKED", "TABLES", "TABLE_COMMANDS", "behind_rules", "column_argument", "column_count", "counting_columns", "formula_cells", "line_ends", "tables"]
 
 LONGTABLES = frozenset({"longtable", "longtable*"})
 TABLES = frozenset({"tabular", "tabular*", "tabularx", "array"}) | LONGTABLES
@@ -236,7 +236,7 @@ def counting_columns(paper: Paper) -> None:
         for row in _rows(body):
             column = 0
             for a, end, _ in row:
-                start = min(_behind_rules(body, a, end), end)
+                start = min(behind_rules(body, a, end), end)
                 if (len(row) == 1 and start == end) or body.startswith("\\caption", start):  # behind the last row, or a title, which is no cell
                     break
                 span = read_arguments(body, start + len("\\multicolumn"), "amm") if body.startswith("\\multicolumn", start) else None
@@ -248,7 +248,7 @@ def counting_columns(paper: Paper) -> None:
     paper.edit(edits)
 
 
-def _behind_rules(body: str, start: int, end: int) -> int:
+def behind_rules(body: str, start: int, end: int) -> int:
     """Where the text of a cell at ``start`` begins: behind the rules and the marks of a ``longtable`` that stand before its row."""
     for call in calls(body, _LAYOUT | _RULES | _PARTS, start, end):
         if body[start : call.start].strip():

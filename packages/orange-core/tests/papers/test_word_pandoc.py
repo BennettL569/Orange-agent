@@ -461,6 +461,10 @@ def exported(tmp_path: Path, body: str, **options: object) -> tuple[list, str, s
     return result.warnings, "\n".join(docx_text(data)).replace("\xa0", " "), unpacked(data)[0], data
 
 
+# the text is 345 pt of TeX wide in the PDF of the test template and 9072 twips (16.0 cm) in Word
+WIDER = 9072 / 20 / (345 * 72 / 72.27)
+
+
 def shape(document: str) -> tuple[list[str], int]:
     """The widths of the pictures and the number of table columns."""
     return re.findall(r'<wp:extent cx="(\d+)"', document), document.count("<w:gridCol")
@@ -717,8 +721,8 @@ def test_column_widths_are_read(tmp_path: Path, environment: str) -> None:
         assert extents(width, str(n)) == half, width
 
 
-@pytest.mark.parametrize("option", ["width=\\dimexpr\\linewidth-2cm\\relax", "width=\\mylength", "height=0.3\\textheight"])
-def test_a_length_pandoc_cannot_read_is_reported(tmp_path: Path, option: str) -> None:
+@pytest.mark.parametrize("option", ["width=\\mylength", "height=0.3\\myheight", "width=\\dimexpr\\linewidth-\\mylength\\relax"])
+def test_a_length_nobody_knows_is_reported(tmp_path: Path, option: str) -> None:
     warnings = exported(tmp_path, f"\\includegraphics[{option}]{{figures/result.png}}\n")[0]
     assert [detail for _, detail, _ in warned(warnings, "figure_option_ignored")] == [option]
 
@@ -1227,15 +1231,15 @@ def test_relation_arrow_stays_a_relation(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("body", "width"),
     [
-        ("\\newcommand{\\plotwidth}{0.5\\linewidth}\\includegraphics[width=\\plotwidth]{figures/result.png}", 2667000),
-        ("\\newcommand{\\plotwidth}{2cm}\\includegraphics[width=\\plotwidth]{figures/result.png}", 719999),
-        ("\\includegraphics[width=.5in]{figures/result.png}", 457200),
-        ("\\begin{figure}\\begin{minipage}{5cm}\\includegraphics[width=.5in]{figures/result.png}\\caption{A}\\hfill\\end{minipage}\\quad~\\end{figure}", 457200),  # the space beside it is none
+        ("\\newcommand{\\plotwidth}{0.5\\linewidth}\\includegraphics[width=\\plotwidth]{figures/result.png}", 9072 * 635 / 2),
+        ("\\newcommand{\\plotwidth}{2cm}\\includegraphics[width=\\plotwidth]{figures/result.png}", 720_000 * WIDER),
+        ("\\includegraphics[width=.5in]{figures/result.png}", 457_200 * WIDER),
+        ("\\begin{figure}\\begin{minipage}{5cm}\\includegraphics[width=.5in]{figures/result.png}\\caption{A}\\hfill\\end{minipage}\\quad~\\end{figure}", 457_200 * WIDER),  # the space beside it is none
     ],
 )
-def test_picture_width(tmp_path: Path, body: str, width: int) -> None:
+def test_picture_width(tmp_path: Path, body: str, width: float) -> None:
     warnings, _, document, _ = exported(tmp_path, body + "\n")
-    assert shape(document)[0] == [str(width)]
+    assert [int(x) for x in shape(document)[0]] == [pytest.approx(width, rel=1e-4)]
     assert not warned(warnings, "figure_option_ignored")
 
 
@@ -1433,14 +1437,14 @@ PICTURE = "\\includegraphics[width=\\pw]{figures/result.png}"
 @pytest.mark.parametrize(
     ("body", "widths"),
     [
-        (WIDTH + "\\providecommand{\\pw}{2cm}" + PICTURE, ["359999"]),
-        (WIDTH + "{\\renewcommand{\\pw}{2cm}}" + PICTURE, ["359999"]),
-        (WIDTH + "{\\renewcommand{\\pw}{2cm}" + PICTURE + "}" + PICTURE, ["719999", "359999"]),
+        (WIDTH + "\\providecommand{\\pw}{2cm}" + PICTURE, [1]),
+        (WIDTH + "{\\renewcommand{\\pw}{2cm}}" + PICTURE, [1]),
+        (WIDTH + "{\\renewcommand{\\pw}{2cm}" + PICTURE + "}" + PICTURE, [2, 1]),
     ],
 )
-def test_picture_width_of_the_definition_in_force(tmp_path: Path, body: str, widths: list[str]) -> None:
+def test_picture_width_of_the_definition_in_force(tmp_path: Path, body: str, widths: list[int]) -> None:
     _, _, document, _ = exported(tmp_path, body + "\n")
-    assert shape(document)[0] == widths
+    assert pictures_and_titles(document) == widths
 
 
 @pytest.mark.parametrize(
@@ -1521,9 +1525,9 @@ def test_picture_beside_captionof_has_no_empty_float(tmp_path: Path) -> None:
 
 
 def pictures_and_titles(document: str) -> list:
-    """The widths of the pictures in cm and the numbers of the titles (``Title 1``), in their order."""
+    """The widths of the pictures in cm of the PDF and the numbers of the titles (``Title 1``), in their order."""
     found = re.findall(r'<wp:extent cx="(\d+)"|Title (\d)', re.sub(r'(?:descr|title)="[^"]*"', "", document))
-    return [round(int(width) / 360_000, 2) if width else title for width, title in found]
+    return [round(int(width) / 360_000 / WIDER, 2) if width else title for width, title in found]
 
 
 @pytest.mark.parametrize("box", ["\\begin{minipage}[t]{4cm}%s\\end{minipage}", "\\begin{center}%s\\end{center}", "{%s}"])
@@ -2086,7 +2090,7 @@ SHOWN = {
         "\\begin{center}\\captionof{figure}{B}\\end{center}\\end{minipage}\\end{table}\n\nThen.\n\n"
         "\\begin{figure}" + IMG + "\\begin{center}\\begin{minipage}{4cm}\\begin{tabular}{l}y\\end{tabular}\\captionof{table}{C}\\end{minipage}\\begin{minipage}{4cm}Legend.\\end{minipage}\\end{center}"
         "\\caption{D}\\end{figure}",
-        ["Table 1: A", "x", " | key | key | ", "Figure 1: B", "Then.", " | Legend.", "Figure 2: D", "Table 2: C", "y"],
+        ["Table 1: A", "x", "key", "Figure 1: B", "Then.", "Legend.", "Figure 2: D", "Table 2: C", "y"],
     ),
     "parts of a figure without a float": (
         "\\begin{minipage}{9cm}\\captionsetup{type=figure}\\subcaptionbox{L\\label{l}}{" + IMG + "}\\subcaptionbox{R\\label{r}}{" + IMG + "}\\caption{A}\\label{a}\\end{minipage}"
@@ -2156,7 +2160,7 @@ SHOWN = {
         "\\newtoggle{anon}\\toggletrue{anon}\\renewcommand{\\thetable}{\\iftoggle{anon}{A}{B}\\arabic{table}}\\renewcommand{\\labelenumi}{\\iftoggle{anon}{C}{D}}\\begin{table}\\caption{T}\\label{t}\\begin{tabular}{l}x\\end{tabular}\\end{table}\\begin{enumerate}\\item One\\end{enumerate}\\ref{t}",
         ["Table A1: T", "x", "*C One", "A1"],
     ),
-    "the end of a proof": ("\\begin{proof}[Proof of it]Easy.\\qedhere\\end{proof}", ["Proof of it. Easy.", "□"]),
+    "the end of a proof": ("\\begin{proof}[Proof of it]Easy.\\qedhere\\end{proof}", ["Proof of it. Easy.□"]),
 }
 
 

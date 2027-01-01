@@ -312,6 +312,7 @@ NOT_REQUESTS: dict[tuple[str, str], str] = {
     ("orange_core/papers/worddoc.py", "_W"): "XML namespace of WordprocessingML, never requested",
     ("orange_core/papers/worddoc.py", "_M"): "XML namespace of Office math, never requested",
     ("orange_core/papers/worddoc.py", "_PIC"): "XML namespace of DrawingML pictures, never requested",
+    ("orange_core/papers/wordfinish.py", "_NS"): "XML namespaces of a DOCX, never requested",
 }
 
 

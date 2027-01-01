@@ -68,6 +68,7 @@ def test_conversion_keeps_lines() -> None:
     out = convert_citations(text, "\\citep")
     assert out == "A \\citep{a}.\nB \\citep{b,c} and \\citep[p.~12]{d} and \\citep[sec.~3]{e}.\n[@] stays.\n"
     assert convert_citations("x [@a, @b] y", "\\cite") == "x \\cite{a,b} y"
+    assert convert_citations("[@a, Sec.~3] [@b, pp.~1--2] [@c, p.\u00a07]", "\\citep") == "\\citep[Sec.~3]{a} \\citep[pp.~1--2]{b} \\citep[p.~7]{c}"
     assert [s.keys for s in find_citations("% [@hidden]\n[@shown.] and \\[@notacite]")] == [["shown"]]
 
 

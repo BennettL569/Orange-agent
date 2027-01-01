@@ -45,6 +45,8 @@ orange_core.papers
   .worddoc    stdlib DOCX style patching, validation, text and coverage checks
   .word       pandoc discovery, figure conversion, CSL options, sandboxed export and report
   .word_filter.lua  Orange's own Lua filter (media bag, references, citation script, CJK joins)
+  .wordlook   how wide LaTeX prints each picture, which parts stand side by side, the rules in a table
+  .wordfinish the finished DOCX: picture sizes, rows of parts, tables, braces, ends of proofs
   .cjk        CJK characters in an English paper: when to load CJKutf8, the preamble, the files it needs
   .engine     TeX engine discovery (D10 order), argv, environment, limits, run
   .recorder   the recorder check: what TeX, BibTeX / biber and xdvipdfmx read and wrote, every pass
@@ -388,7 +390,8 @@ with a locator. A locator is a label and one page or part, or a range of them �
 with integers or roman numerals (`[@a, p. 12]`, `[@a, pp. 3–5]`), `sec.`, `§`, `ch.`, `fig.`, `tab.`,
 `eq.`, `thm.`, `lem.`, `prop.`, `cor.`, `def.`, `alg.`, `app.`, `line`, `vol.`, `no.` … with a part number
 such as `3`, `3.2`, `A.1`, `IV` (`[@a, sec. 3.2]`), `第 3 页`, `第 2 章`, `第 4.1 节` —, nothing else
-(`cite.locator_ok`): `[@a, accuracy of 95.3 on test]` is malformed, so no result hides in a locator.
+(`cite.locator_ok`): `[@a, accuracy of 95.3 on test]` is malformed, so no result hides in a locator. A `~` in it is a
+space that does not break, as in LaTeX (`[@a, Sec.~3]`), in the PDF and in Word; without one the first blank is.
 The gate runs on the code view of the body (`texscan.code_view`: comments, verbatim text and URL
 arguments left out, so a `[@key]` or `\cite` in a code listing is printed, not checked) and resolves
 every key against `references/library.json` (`Library.list()`):
@@ -1091,7 +1094,8 @@ without pandoc.
    killed with its process group on timeout. The temporary folder is removed on success, failure
    and timeout.
 5. `check_reference_docx` requires a ZIP with `word/document.xml` and `word/styles.xml`, at most
-   20 MiB packed / 100 MiB unpacked and no macro part. `missing_passages` then compares the source's
+   20 MiB packed / 100 MiB unpacked and no macro part. `wordfinish.finish` then puts right what pandoc cannot
+   write ("The finished file" below); the checks that follow see its result. `missing_passages` compares the source's
    printed token n-grams with `document.xml` and `footnotes.xml`: dropped sentences, cells and
    captions become `text_missing` warnings (at most 50, then `text_missing_more`). Words inside a command
    that pandoc's log already names as skipped get no second entry. The warnings of stage `word` come first
@@ -1180,8 +1184,8 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
 * **Shown as source.** Algorithms, TikZ, listings and the like become `verbatim` below their caption
   (algorithms and listings are numbered, a listing by its options `caption=` and `label=`, which are read as text and not as code, but shown as they are written), with `environment_as_source`. A formula pandoc cannot convert stays as TeX
   with `math_as_tex`.
-* **Pictures.** Width, height, `scale` and `keepaspectratio` stay when pandoc can read them (`\columnwidth`
-  → `\linewidth`, `bp` → `pt`); other options are named by `figure_option_ignored`. PNG and JPEG bytes come
+* **Pictures.** `wordlook.picture_places` notes for each picture how wide LaTeX prints it (below); what it cannot read
+  (rotation, a length nobody defines, `trim` without `clip`) is named by `figure_option_ignored`. PNG and JPEG bytes come
   from `Prepared.figure_data`; the first page of a PDF is converted at 300 dpi by the first of
   `pdftocairo`, `pdftoppm`, Ghostscript and macOS `sips` (`figure_low_resolution`). A failure leaves a visible
   placeholder and `figure_not_converted`. The Lua filter admits only `fig-N.<ext>` into pandoc's media bag.
@@ -1220,8 +1224,8 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
 * **`longtable`.** The first head and the last foot stay; what is repeated on each page goes. A repeated row
   with words of its own that is not just a continuation mark is reported as `text_missing`. It takes one number
   even without a caption (`longtable*` takes none), and further captions become rows.
-* **Floats.** Starred, wrapped and rotated floats become plain ones; `minipage`s in them stand one below
-  the other. A float with several captions or tables is split, because pandoc keeps one: behind the boxes that hold only the
+* **Floats.** Starred, wrapped and rotated floats become plain ones. Pictures and boxes of one caption stand side by side
+  where they do in the PDF, figures with captions of their own one below the other. A float with several captions or tables is split, because pandoc keeps one: behind the boxes that hold only the
   first of two captions, so the order stays. Where the first caption of the float stands above its picture or table it is before the boxes of the second, for what stands between is that of the first, unless
   a picture or table stands before the first, too, or only the first is in a box with its own. A `center` or a group around both is closed there and opened again (`_cut`); `minipage` and `threeparttable` (`_FLOAT_BOXES`) go only then, for their borders tell what belongs together. A picture or table outside the box of a caption is not what the
   caption is for and gets a float of its own, and so does a picture behind the last caption, for pandoc sets the caption of a figure below all its pictures; a sub-figure stays, for it has the number of the next caption. Without a box the kinds tell: a `\captionof` of the other kind keeps the pictures or tables of its kind that stand next to it. Of several
@@ -1293,11 +1297,44 @@ case of its own**: what no pass knows stays as it is, and pandoc's log or the co
 The Lua filter also moves the reference list to `orange-refs` (therefore before the appendix),
 makes “et al.” / “等” follow the author's script for the two bundled GB/T styles, joins Chinese
 source lines (also after —— and …… in a Chinese paper) without inserting a space, and removes citeproc metadata so no local style/library
-path ends in the DOCX properties. What pandoc itself drops or cannot read is
+path ends in the DOCX properties. In a citation the space of `sec. 3` does not break. What pandoc itself drops or cannot read is
 reported from its JSON log and from the coverage check. The check compares words outside formulas: it
 does not see a change inside a formula or a missing single letter or two. Purely presentational skips are
 counted in `layout_ignored`. Every picture Orange handed to pandoc must appear in the text or a footnote of
 the result, or it is `figure_missing`.
+
+### The finished file
+
+pandoc shrinks the pictures of a figure with parts to a fraction of the page, puts all parts into one row of a table with
+rules, leaves tables at the left margin and writes the brace of an `\underbrace` as a small letter. So `wordlook` reads these
+things from the LaTeX text and `wordfinish` sets them in `document.xml` and `footnotes.xml`; all other parts stay byte for byte. It
+sets properties of paragraphs, tables and cells, never a style, so it does the same with a template of the user.
+
+* **Widths.** `picture_places` walks through the text while its boxes are still there and follows the lengths as LaTeX does. In a `minipage` and
+  a `subfigure` `\textwidth`, `\columnwidth` and `\linewidth` are the width of the box, in a `sidewaysfigure` the text height of the page; in a `\parbox`, a `\subcaptionbox` with a width (which is a `\parbox`), a `p`, `m`, `b` or
+  `X` column and a `wrapfigure` only `\linewidth` is; in a `\subfloat` none. `figure*`, `multicols`, lists, `\setlength` (to the end of its
+  group), `\dimexpr` and sums, `\resizebox`, `\scalebox` and `adjustbox` count too. The page is that of the template's main file (`geometry`,
+  a `\setlength` or `\addtolength` of `\textwidth` or `\columnsep` behind it, the class, two columns: the width of a column is counted last, as `\begin{document}` does; `wordlook._PAGES` has width, column and height of the common venue classes). What a `\resizebox` around a table does to a picture in it is an estimate from the widest cell of each column (letters are counted; a few per cent off). A picture without a size has that of its file (`natural_size`). The result is a share of the text width, of the
+  column in a paper of two, and Word gets that share of its own text width, at most all of it and at most 95 % of the page height. A picture sized in
+  `em` or `ex` keeps its points. `trim` or `viewport` with `clip` becomes a crop of Word (`a:srcRect`), so the file still holds the whole picture; without `clip` it is not followed
+  (`figure_option_ignored`): the picture keeps its shape and has the width that is asked for, where LaTeX draws it larger, over what stands around it.
+* **Lines.** `_goes_on` adds up boxes and the blanks between them and breaks where TeX does: blanks behind a command that is a word (`\hfill`, `\quad`) do not count, no line breaks at `~`, `\hspace*` or a kern, nor in a box as wide as its content
+  (`\subfloat`, a `c` column). Bare pictures that LaTeX sets in one line (`Place.line`) get so much smaller that Word's blanks between them fit, too: by 0.7 % for each blank when they fill the line.
+* **Parts.** Boxes that LaTeX sets in one line are one row of a table without rules (style `FigureTable`, and the rules set to none
+  at the table itself for a template that has no such style), each column as wide as its box; boxes one below the other are paragraphs, their pictures in the style `Captioned Figure`. Two boxes that run over the
+  margin in the PDF are made to fit. Parts in a box that has a box beside it stand one below the other in their cell; boxes in a `subfigure` are parts of it, not of the figure. Sub-figures in a `tabular` stay in its rows and columns (pandoc reads them in cells; a `\\` behind one ends the row, so `_space_behind` leaves it there), and a title in a cell breaks at the width of its box. The other way round, pandoc puts the table in a sub-figure into one more table, as wide as one picture; that one goes (`_blocks`). A table of pictures keeps its cells and loses only the rules of the style, unless it has some of its own.
+  The columns of a table with pictures (`fit_columns`) hold the widest line of pictures and the longest word; where the table is too wide, first the space between the columns goes, then words break between two of them, and only then the pictures get smaller.
+* **Tables.** They stand in the middle, unless the table style of the template says where. Columns without a width are at most as wide as the text of the template together (pandoc writes 7920 twips for any page); Word fits them to their words.
+  A table with a share of the line for some column (`p{0.3\linewidth}`) is fixed, and pandoc gives the columns without one the width 0, where Word prints one letter below the other. So `fit_columns` sets all of them: a column with a share is as wide as in LaTeX, the others as wide as what they hold (`_shared`).
+  How wide that is is counted by kinds of letters, not measured, and rather too much (`_wide`, `_measured`): for Times New Roman, for typewriter as wide as Courier New, and for formulas with the spaces Word sets around `=`, `<` or `+`. In a template with a wider font a long word can still break.
+  Where the line is too narrow for both, the columns with a share give way, down to half of their width, so that the others stay in one line; what would need more is a paragraph, as in an `X` column, and breaks instead. What stands over several columns widens the last one without a share, as far as there is room.
+  The marks `orange-table-N` (link targets that `flatten(…, marked=True)` puts into
+  a cell) tell which LaTeX table is which: a head of up to four rows, known by its `\multicolumn`, `\multirow` or `\cmidrule`, is repeated on each page with the rule
+  below its last row; `\cmidrule` and `\cline` are thin rules under their columns, `\midrule` and `\hline` between rows are drawn. A row never goes over two pages, nor does
+  a table with a caption and at most 15 rows. Text behind the last table of a `table` float has the style `Table Note`; a single short note is centred.
+  Sub-tables stand one below the other, their titles where they are in the LaTeX: above the table in the style `Table Caption`, below it in `Image Caption`, which has the space of a title below. An empty paragraph divides two tables that meet, for Word would make one of them.
+* **The rest.** `m:limLow` / `m:limUpp` with a brace as text becomes `m:groupChr`, which Word stretches, with or without a label. The box at the end of a proof stands at the right margin of the last
+  line, behind a formula, a list or a table in a line of its own. An item with a label of its own has no bullet (`orange-label-N`). Neither mark reaches the file or the report (`word._unmarked`). What pandoc writes twice (the alignment, bold in bold) is written once. A style the template does not have is not named (`_only_known_styles`): Word takes its default for it anyway, but LibreOffice takes a table apart whose paragraphs name one.
 
 ### Citation styles and the reference DOCX
 
@@ -1310,9 +1347,11 @@ including for an English paper using a GB/T style. An English paper with no `--c
 author-date references.
 
 The default reference document is generated at export time from `pandoc
---print-default-data-file reference.docx`; only `word/styles.xml` is changed, and ZIP timestamps
-are preserved. Text uses Times New Roman / 宋体, headings Times New Roman / 黑体 in black, Title
-18 pt, Heading 1 14 pt, Heading 2/3 12 pt. Captions are upright and centred, figures centred, and
+--print-default-data-file reference.docx`; its styles, page and settings are changed, and ZIP timestamps
+are preserved. The page is A4 with margins of 2.5 cm and its number at the foot (pandoc's file names no page, so Word took Letter), and
+`compatibilityMode` 15 keeps Word from opening the file in "Compatibility Mode". Text uses Times New Roman / 宋体, headings Times New Roman / 黑体 in black, Title
+18 pt, Heading 1 14 pt, Heading 2/3 12 pt, headings of an English paper bold. Text of a Chinese paper is justified; that of an English one is not, for
+its words are not divided. Captions are upright and centred, figures centred, and
 the table style has top, bottom and header rules plus non-splitting rows where the format allows
 it. Missing styles in another pandoc version are skipped without failing. No binary template is in
 the repository or wheel. To use a custom template, edit the styles of an exported DOCX and pass it
@@ -1338,11 +1377,11 @@ git-ignored in new workspaces and added on paper creation/export in existing one
 | `figure_not_converted` | the named figure could not be embedded; install a listed converter or use PNG/JPEG |
 | `figure_missing` | pandoc dropped a picture (for example inside `\subfloat`); simplify the command around it |
 | `figure_low_resolution` | `sips` supplied the PDF raster; install Poppler / Ghostscript for 300 dpi |
-| `figure_option_ignored` | a crop, rotation or other image option was ignored; change the LaTeX options if needed |
+| `figure_option_ignored` | a rotation, a length Orange cannot read or another image option was ignored; change the LaTeX options if needed |
 | `math_as_tex` | the formula is shown as LaTeX source; simplify the unsupported math |
 | `environment_as_source` | the named environment is shown as source; replace it if a typeset result is required |
 | `nested_table_as_text` | a nested table is text in its cell, with columns joined by spaces and rows by line breaks; make it a separate table if the columns matter |
-| `command_skipped` | pandoc skipped a non-layout command; check and simplify that construct |
+| `command_skipped` | pandoc skipped a non-layout command, or Orange a definition with a `#1` in it (`\newtcolorbox`, `\titleformat`), at which pandoc would stop; check and simplify that construct |
 | `macro_not_expanded` | a user macro or environment with structure was not expanded; write it out at that place |
 | `condition_undecided` | Orange cannot tell which branch of a condition LaTeX takes, so all of them print and the last definition in them holds, also when the PDF hides it, or, for a command of a package asked for with `\ifdefined`, which one it assumed; compare the place with the PDF, delete what does not belong there, or write the text out |
 | `unit_unknown` | a unit is none of siunitx and shows its name; check the number, or declare it with `\DeclareSIUnit` in the text |
@@ -1353,8 +1392,12 @@ git-ignored in new workspaces and added on paper creation/export in existing one
 | `pandoc_message` | another pandoc warning; follow its message |
 
 Known limits: no Word-to-LaTeX path, tracked changes, comments, automatic Word fields, table of
-contents or page references; algorithms and `tikzpicture` are source listings, inline `\tikz` is left out; items with a label Word cannot count
-show a bullet before it; text and cell colours are lost, with report entries; SVG is not used;
+contents or page references; algorithms and `tikzpicture` are source listings, inline `\tikz` is left out; the size of a picture in centimetres or as a share of the text height is wrong where Orange does not know the page: a class or package of the venue
+that sets its own and is not in `wordlook._PAGES`, or an option that changes it (`compsoc`, `onecolumn`, `acmsmall`), a page set by `fullpage`, by `geometry` without margins or with its option `twocolumn`, by `\newgeometry` or by an assignment without `\setlength` (`\textwidth=16cm`), and that of a file that names no size of its own; a picture sized in `em` or `ex` keeps its points, so in a paper of two columns it takes about half the share of the line it has in the PDF;
+a heading between two rows of sub-figures stands in the last cell of the row above it, below its part; a word wider than the line (a sequence of 60 letters) and many columns that are too wide together make every column of their table narrower, so words and numbers in it can break; a length only TeX can compute (`\ht\mybox`) leaves a picture the size of its file, up to the text width, with `figure_option_ignored`; a `\resizebox{6cm}{3cm}` that distorts its content keeps the proportions, without an entry; the text beside a picture in a `wrapfigure`
+stands below it, figures with captions of their own that LaTeX sets side by side stand one below the other; pictures and words of a row of a table start at its top, where LaTeX puts them on one line at their foot; boxes that fill the line to the last point with an `\hspace` between them can break in the PDF, where TeX rounds, and not in Word;
+the width of a `p` column given as `\textwidth`, in `cm` or as `.3\linewidth` without the 0 is not read by pandoc, so Word chooses it; `\item[--]` and an item with another dash, dot or star as its label have the bullet of Word; the two bundled GB/T styles have no place for the page or section of a citation (`[@key, p. 12]`), so it is left out, with `text_missing`; vertical rules, the short ends of `\cmidrule(lr)` and the colour of rules are lost; the number of an equation stands beside the formula, not at the margin; the title of a
+`\paragraph` stands in a line of its own; notes of a table start at the text margin, not at that of the table; text and cell colours are lost, with report entries; SVG is not used;
 first-line indent is not reproduced; without an entry: a title shown by
 `\nameref` has the macros as they were at the title, and a note in a `minipage` can take the mark of a `\footnotemark[n]`; enumitem's `\setlist`, a
 `start=` that is no number, sum or `\value` and the `\name*` that repeats a `restatable` theorem are reported, not followed; a label in the head of
@@ -1366,14 +1409,15 @@ what an unknown environment or command counts (`IEEEeqnarray`, theorems of `\dec
 too low, while labels at it are reported; of a condition nobody can decide both branches print and the second one counts, so numbers behind it can be wrong when the branches count differently; the old package `subfigure` counts
 parts behind the caption, or without one, for the next figure, Orange for theirs; in an `eqnarray` a label
 does not see that an `\addtocounter` stands behind it, and a row that holds a formula of its own line counts; a label in the title of a run-in heading (`\paragraph`) takes what was counted last where the text behind it starts, and Orange takes the heading, so the two differ when something is counted between them; the `\ctexset` of a class file is not read;
-in LibreOffice aligned equations can show their `&` marks. The output is checked by unpacking the DOCX and, where available,
-converting it with LibreOffice, not with Microsoft Word or WPS. No venue Word templates are
+in LibreOffice aligned equations can show their `&` marks, and columns without a width are equally wide there, where Word fits them to the words. The output is checked by unpacking the DOCX and, where available,
+converting it with LibreOffice, not with Microsoft Word or WPS (in Word 16 two sample papers were opened before the step "The finished file" was written, and seven tables after it, where the columns of width 0 were seen; that they are gone was checked in the file and in LibreOffice only). No venue Word templates are
 shipped, and Word numbers can differ from the venue class.
 
 Tests: `test_wordmacros.py` (what TeX would leave of the text), `test_wordnumbers.py` (the numbers of labels, as pdflatex prints them), `test_wordtex.py` (rewrites and line map),
 `test_wordunits.py` (units), `test_word_random.py` (random papers with known words, numbers and cells), `test_worddoc.py` (synthetic DOCX styles,
 package checks and coverage), `test_word.py` (fake programs, options, logs, figures and process
 failures), `test_word_service.py` (gates, event, idempotency, links and ignore rules),
+`test_wordlook.py` (lengths, widths, rows of parts, sizes of files), `test_wordfinish.py` (`needs_pandoc`: the look of the finished file, also with templates),
 `test_word_pandoc.py` (`needs_pandoc`: real unpacked DOCX content, styles, links, media, both GB/T
 styles and reproducibility; an optional LibreOffice-to-PDF step). `orange_core.testing_pandoc`
 skips `needs_pandoc` when no usable pandoc exists; `ORANGE_REQUIRE_PANDOC=1` makes that absence a
