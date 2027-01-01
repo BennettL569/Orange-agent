@@ -615,6 +615,7 @@ export interface ExperimentEvidence {
 
 export interface EvidenceRequest {
   revision?: number;
+  plan_seq?: number;
   metric: string;
   split?: string;
   better: 'higher' | 'lower';
@@ -635,6 +636,8 @@ export interface EvidencePreview {
   dry_run: true;
   /** Point revision used for this preview. Send it unchanged when recording. */
   revision: number;
+  /** State of the experiment plan used for this preview. Send it unchanged when recording. */
+  plan_seq: number;
   evidence: ExperimentEvidence;
   passes: boolean;
   status: { from: PointStatus; to: PointStatus };
@@ -2534,6 +2537,18 @@ export interface ImportRunResult {
   ledger_entries: number;
   /** Codes (`compute.provenance.field.*` for missing fields, `duplicate_of:<run>`, …). */
   warnings: string[];
+  plan: ImportRunPlan | null;
+}
+
+/** What an imported run is in the experiment plan of its research point, and what is still to run. */
+export interface ImportRunPlan {
+  version: number;
+  item: Pick<components['schemas']['ComparisonRun'], 'kind' | 'name' | 'source'>;
+  datasets: string[];
+  got: number;
+  wanted: number;
+  to_run: components['schemas']['ComparisonItem'][];
+  questions: components['schemas']['Question'][];
 }
 
 /** Where a ledger value comes from (the copy inside the run directory). */

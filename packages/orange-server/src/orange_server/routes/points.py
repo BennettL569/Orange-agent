@@ -59,12 +59,13 @@
   to-do item. Stale revision → 409 ``conflict``; refused → 409 ``point.fix_refused`` (``details.reason``
   = ``no_check`` / ``no_such_item`` / ``not_a_fix`` / ``busy``: queued or being verified).
 * ``POST …/points/{pid}/evidence`` ``{metric, split?, better, method, baseline, ablation?, rigor?,
-  rigor_notes?, revision?, dry_run?}`` — record experiment evidence from imported runs (design §8.1).
-  ``dry_run``: 200 ``{dry_run, evidence, passes, status: {from, to}, conclusion, assessment}``, writes
-  nothing (works read-only, ignores ``revision``); else the point detail plus ``assessment: {targets,
-  planned, reason}`` (``unavailable`` without a job host). Refusals: 422 ``point.evidence_runs_refused``
-  / ``point.evidence_split_ambiguous`` / ``point.evidence_metric_unknown``, 409
-  ``point.evidence_refused`` (a status that cannot record), 409 ``conflict`` (stale ``revision``).
+  rigor_notes?, revision?, plan_seq?, dry_run?}`` — record experiment evidence from imported runs (design §8.1).
+  ``dry_run``: 200 ``{dry_run, revision, plan_seq, evidence, passes, status: {from, to}, conclusion, assessment}``,
+  writes nothing (works read-only, ignores ``revision`` and ``plan_seq``); else the point detail plus ``assessment:
+  {targets, planned, reason}`` (``unavailable`` without a job host). With a locked experiment plan ``evidence.plan``
+  holds what it says about two of the rigor items (``routes/plans.py``). Refusals: 422
+  ``point.evidence_runs_refused`` / ``point.evidence_split_ambiguous`` / ``point.evidence_metric_unknown``, 409
+  ``point.evidence_refused`` (a status that cannot record), 409 ``conflict`` (stale ``revision`` or ``plan_seq``).
 * ``POST …/points/{pid}/sync`` — import hand edits of ``points/<id>-<slug>/point.md``.
 """
 
@@ -215,11 +216,12 @@ class ScoreReviewRequest(BaseModel):
 
 
 class PointEvidenceRequest(EvidenceRequest):
-    """Body of ``POST …/points/{pid}/evidence``: the evidence request (design §2) plus ``revision``
-    and ``dry_run``. Unknown rigor items are a validation error (422)."""
+    """Body of ``POST …/points/{pid}/evidence``: the evidence request (design §2) plus ``revision``,
+    ``plan_seq`` and ``dry_run``. Unknown rigor items are a validation error (422)."""
 
     revision: int | None = Field(default=None, ge=0, description="Revision the client last saw (stale → 409)")
-    dry_run: bool = Field(default=False, description="Preview only: writes nothing, ignores revision")
+    plan_seq: int | None = Field(default=None, ge=0, description="plan_seq of the preview (stale → 409)")
+    dry_run: bool = Field(default=False, description="Preview only: writes nothing, ignores revision and plan_seq")
 
 
 class PatchPointRequest(BaseModel):
@@ -631,13 +633,14 @@ async def record_evidence(
     ow: WorkspaceDep, actor: ActorDep, pid: str, body: Annotated[PointEvidenceRequest, Body()]
 ) -> dict[str, Any]:
     """Record experiment evidence from imported runs (design §8.1); ``dry_run`` previews without
-    writing (works in a read-only workspace, ignores ``revision``) and answers with the ``revision`` it
-    was computed from: send that one to record exactly what was previewed."""
+    writing (works in a read-only workspace, ignores ``revision`` and ``plan_seq``) and answers with the two
+    it was computed from: send those to record exactly what was previewed."""
     if body.dry_run:
         preview = await run_in_threadpool(ow.points.preview_evidence, pid, body)
         return {
             "dry_run": True,
             "revision": preview.revision,
+            "plan_seq": preview.plan_seq,
             "evidence": preview.evidence.model_dump(mode="json"),
             "passes": preview.evidence.passes,
             "status": {"from": preview.status_from.value, "to": preview.status_to.value},
@@ -645,7 +648,12 @@ async def record_evidence(
             "assessment": await run_in_threadpool(_evidence_assessment, ow, preview.point),
         }
     point = await run_in_threadpool(
-        ow.points.record_evidence, pid, body, expected_revision=body.revision, actor=actor
+        ow.points.record_evidence,
+        pid,
+        body,
+        expected_revision=body.revision,
+        plan_seq=body.plan_seq,
+        actor=actor,
     )
     data = await run_in_threadpool(lambda: point_detail(ow, point))
     data["assessment"] = await run_in_threadpool(_evidence_assessment, ow, point)

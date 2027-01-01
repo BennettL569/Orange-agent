@@ -8,7 +8,6 @@ resolving which layer and file an id lives in, and ``check``, read the profile f
 from __future__ import annotations
 
 import re
-import tempfile
 from datetime import date
 from enum import StrEnum
 from pathlib import Path
@@ -161,15 +160,6 @@ def _put_profile(state: AppState, ref: str, body: dict[str, Any]) -> Any:
         raise
 
 
-def _keep(state: AppState, text: str) -> None:
-    """The user's text is never lost: it is written to a file whose path is printed."""
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", prefix="orange-venue-", suffix=".yaml", delete=False
-    ) as handle:
-        handle.write(text)
-    state.note(msg("cli.venue.profile.kept", path=handle.name), style="yellow")
-
-
 def _saved(state: AppState, detail: dict[str, Any]) -> None:
     summary = detail.get("summary") or {}
     pid = summary.get("id")
@@ -217,45 +207,35 @@ def _wire_values(value: Any) -> Any:
 
 
 def _edit_until_saved(state: AppState, text: str, save: Any, *, edit: bool, unchanged_ok: bool) -> Any:
-    """Open the editor on ``text`` and ``save`` the result; invalid text is shown with its field errors
-    and can be edited again. On every way out without a save (an error, Ctrl-C, "no" or an abort at the
-    question) the text is kept in a file."""
+    """:func:`common.edit_until_saved` for the text of a profile; ``save`` gets the text and what it says."""
     from orange_core.venues.reader import ProfileReadError, field_error_text, strict_load
 
-    current = text
-    first = True
-    try:
-        while True:
-            if edit:
-                changed = common.edit_text(current, suffix=".yaml")
-                if first and changed is None and unchanged_ok:
-                    state.result({"changed": False}, lambda: state.text(msg("cli.venue.profile.unchanged")))
-                    return None
-                current = current if changed is None else changed
-            first = False
-            try:
-                try:
-                    return save(current, strict_load(current))
-                except ProfileReadError as exc:
-                    errors = [
-                        {**e.model_dump(mode="json"), "message": field_error_text(e, state.locale)}
-                        for e in exc.errors
-                    ]
-                    raise OrangeApiError(
-                        "venues.profile_invalid",
-                        msg("errors.venues.profile_invalid"),
-                        details={"errors": errors},
-                    ) from None
-            except OrangeApiError as exc:
-                errors = _api_errors(exc)
-                if errors:
-                    _print_errors(state, errors)
-                    if edit and common.is_interactive() and typer.confirm(msg("cli.venue.profile.edit_again")):
-                        continue
-                raise
-    except BaseException:
-        _keep(state, current)
-        raise
+    def attempt(current: str) -> Any:
+        try:
+            profile = strict_load(current)
+        except ProfileReadError as exc:
+            errors = [
+                {**e.model_dump(mode="json"), "message": field_error_text(e, state.locale)} for e in exc.errors
+            ]
+            raise OrangeApiError(
+                "venues.profile_invalid", msg("errors.venues.profile_invalid"), details={"errors": errors}
+            ) from None
+        return save(current, profile)
+
+    def show_errors(exc: Exception) -> bool:
+        errors = _api_errors(exc) if isinstance(exc, OrangeApiError) else []
+        _print_errors(state, errors)
+        return bool(errors)
+
+    return common.edit_until_saved(
+        state,
+        text,
+        attempt,
+        prefix="orange-venue-",
+        show_errors=show_errors,
+        edit=edit,
+        unchanged_ok=unchanged_ok,
+    )
 
 
 def _dump(profile: dict[str, Any]) -> str:

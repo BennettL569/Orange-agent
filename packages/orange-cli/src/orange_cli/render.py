@@ -607,15 +607,22 @@ def evidence_block(evidence: Mapping[str, Any]) -> RenderableType:
                 )
             )
         )
-        parts.append(Text(msg("points.evidence.statement", date=date), style="italic"))
+        statement = "points.evidence.statement_plan" if evidence.get("plan") else "points.evidence.statement"
+        parts.append(Text(msg(statement, date=date), style="italic"))
+    said, lines = _plan_of_evidence(evidence)
     rigor = _dict(evidence.get("rigor"))
     notes = _dict(evidence.get("rigor_notes"))
     for item in RIGOR_ITEMS:
         answer = {True: "passed", False: "failed"}.get(rigor.get(item), "unanswered")
-        line = f"  {label(f'points.rigor.{item}', item)}: {msg(f'cli.point.evidence.answer.{answer}')}"
+        state, (source, text) = msg(f"cli.point.evidence.answer.{answer}"), said.get(item, ("", ""))
+        if source and answer != "unanswered":
+            state = msg("plans.evidence.state", state=state, source=msg(f"plans.evidence.by_{source}"))
+        line = f"  {label(f'points.rigor.{item}', item)}: {state}"
         if notes.get(item):
             line += f" — {notes[item]}"
         parts.append(Text(line))
+        if text:
+            parts.append(Text(f"    {text}", style="dim"))
     if any(rigor.get(item) is not True for item in RIGOR_ITEMS):
         parts.append(Text(msg("points.evidence.rigor_open"), style="yellow"))
     void = _items(evidence.get("void_runs"))
@@ -623,7 +630,33 @@ def evidence_block(evidence: Mapping[str, Any]) -> RenderableType:
         parts.append(Text(msg("points.evidence.void", runs=", ".join(map(str, void))), style="red"))
     if evidence.get("card_changed"):
         parts.append(Text(msg("points.evidence.card_changed"), style="red"))
+    if lines:
+        parts.append(Text(msg("plans.evidence.title"), style="bold"))
+        parts += [Text(f"  {line}") for line in lines]
     return Group(*parts)
+
+
+def _plan_of_evidence(evidence: Mapping[str, Any]) -> tuple[dict[str, tuple[str, str]], list[str]]:
+    """What the experiment plan says about recorded evidence: for every rigor item whose answer counts (``plan`` or
+    ``user``) and the sentence of the plan, then what a reader has to know besides. Empty without a plan."""
+    from orange_core.i18n import get_locale
+    from orange_core.points.model import ExperimentEvidence
+    from orange_core.points.plan_text import answer_text, plan_lines
+    from orange_core.shared_types import RigorItem
+
+    if not evidence.get("plan"):
+        return {}, []
+    found, locale = ExperimentEvidence.model_validate(evidence), get_locale()
+    assert found.plan is not None
+    said = {i.value: (found.answered_by(i), answer_text(found, i, locale)) for i in RigorItem}
+    return said, plan_lines(found.plan, locale)
+
+
+def evidence_is_open(evidence: Mapping[str, Any]) -> bool:
+    """An answer about the results (which value is the planned metric) would change what the plan says."""
+    answers = _dict(_dict(evidence.get("plan")).get("answers"))
+    reasons = {_dict(answer).get("reason") for answer in answers.values()}
+    return bool(reasons & {"name_open", "split_open", "metric_not_in_plan", "runs_not_in_plan"})
 
 
 def _stat(value: Any) -> str:

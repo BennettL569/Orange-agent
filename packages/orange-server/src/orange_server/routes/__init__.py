@@ -98,6 +98,7 @@ def api_routers() -> list[APIRouter]:
         meta,
         models,
         papers,
+        plans,
         points,
         privacy,
         providers,
@@ -123,6 +124,7 @@ def api_routers() -> list[APIRouter]:
         direction.router,
         judgement.router,  # before ``/points/{pid}/{action}``, which would take ``/points/{pid}/rating``
         points.router,
+        plans.router,  # two segments after the point: ``/points/{pid}/{action}`` does not take them
         questions.router,
         venues.router,
         venue_profiles.router,

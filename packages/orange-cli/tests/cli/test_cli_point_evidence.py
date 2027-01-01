@@ -35,6 +35,8 @@ EVIDENCE = {
 POINT = {"id": "P0007", "title": "Neural operators", "status": "verified", "revision": 4}
 PREVIEW = {
     "dry_run": True,
+    "revision": 6,  # the point changed after it was read
+    "plan_seq": 12,
     "evidence": EVIDENCE,
     "passes": False,
     "status": {"from": "verified", "to": "verified"},
@@ -87,7 +89,7 @@ def test_preview_then_confirm(server: FakeServer, lang: str) -> None:
     result = run_cli(["point", "evidence", "7", *ARGS, *answers, "--yes", "--lang", lang])
     assert result.exit_code == 0, result.output
     sent = _body(route)
-    assert sent["revision"] == 4 and "dry_run" not in sent
+    assert (sent["revision"], sent["plan_seq"]) == (6, 12) and "dry_run" not in sent
     assert sent["method"] == ["R0001"] and sent["baseline"] == ["R0002"]
     assert sent["rigor"]["no_leakage"] is False and sent["rigor"]["fair_baseline"] is True
     assert sent["rigor_notes"] == {"no_leakage": "held out"}

@@ -111,5 +111,63 @@
   "plans.sheet.date": "日期",
   "plans.sheet.what": "改了什么",
   "plans.sheet.why": "原因",
-  "plans.sheet.changes_text": "这里记下的改动，要在 Orange 里做成新版本才算进计划。"
+  "plans.sheet.changes_text": "这里记下的改动，要在 Orange 里做成新版本才算进计划。",
+
+  "plans.compare.progress": "已有 {got, number}/{wanted, number} 个结果。还没跑：{items}。",
+  "plans.compare.all_in": "计划中的结果都有了。",
+  "plans.compare.more": "另有 {n, number} 项",
+  "plans.compare.no_seed": "{item}：有 {n, number} 次运行看不出唯一的种子，各算一个结果。",
+  "plans.compare.not_counted": "未计入：{runs}。",
+  "plans.compare.numbers": "数值",
+
+  "plans.time.fit": "时间对得上",
+  "plans.time.no_fit": "时间对不上",
+  "plans.time.cannot_tell": "无法判断",
+  "plans.time.first": "{state}。第 1 版在 {locked} 定稿。依据 run.json 里的时间，最早的运行（{run}）在 {started} 开始。",
+  "plans.time.no_start": "{state}。第 1 版在 {locked} 定稿。所有运行的 run.json 里都没有可用的开始时间。",
+  "plans.time.unknown": "无法判断在定稿之前还是之后开始：{runs}。",
+
+  "plans.deviation.title": "与计划不同",
+  "plans.deviation.other_dataset": "{runs}：用了计划外的数据集 {datasets}。{counted, select, yes {它们在计划内数据集上的结果照常计入。} other {不计入。}}",
+  "plans.deviation.started_before_lock": "{runs}：早于计划。它们在定稿之前就已导入，或者依据 run.json 里的时间，在定稿之前开始。",
+  "plans.deviation.changed_after_start": "第 {version} 版定稿时，{runs} 已经开始（依据 run.json 里的时间，或者在那之前已导入）。这一版修改了：{fields}。原因：{reason}",
+  "plans.deviation.metric_absent": "{runs}：没有 {metric} 的值。如果只是名称不同，请把那个名称也说明为 {metric} 的值。",
+  "plans.deviation.not_measured": "你说明过：没有测量 {metric}。",
+
+  "plans.question.title": "需要你说明",
+  "plans.question.run_not_said": "这些运行对应计划里的哪一项：{runs}？",
+  "plans.question.dataset_not_said": "这些运行用的是哪个数据集：{runs}？",
+  "plans.question.name_open": "结果里哪个值是计划的指标 {metric}（{datasets}）？",
+  "plans.question.split_open": "计划的 {metric} 指的是哪个数据划分（{datasets}）？",
+  "plans.question.values": "结果里有：{values}。",
+  "plans.question.no_values": "这些运行没有任何数值。",
+
+  "plans.verdict.title": "你的结论",
+  "plans.verdict.reached": "达到",
+  "plans.verdict.not_reached": "没达到",
+  "plans.verdict.unclear": "不确定",
+  "plans.verdict.open": "还没有给出",
+  "plans.verdict.version": "{verdict}（第 {version} 版）",
+
+  "plans.file.changed": "{path} 被手工改过，Orange 里的计划没有变。",
+  "plans.file.missing": "{path} 没能写出或读取。计划照样已定稿。",
+
+  "plans.note.claim_differs": "卡片的假设或方法和定稿时不同。如果实验要检验的是新的说法，请定稿新的一版。",
+  "plans.note.clock_back": "各版本的日期先后不一致，说明这台电脑的时钟在中间改动过。因此只能根据保存的顺序判断先后。",
+
+  "plans.target.expects": "你的目标 {name} 要求证据分达到 {e, number}：至少 {seeds, number} 个种子{ablation, select, yes {和一个消融实验} other {}}。",
+  "plans.target.no_ablation": "这份计划没有消融实验。",
+  "plans.target.seeds": "这份计划{seeds, plural, =0 {没有随机种子} other {只有 # 个种子}}。",
+
+  "plans.count": "这份计划需要 {total, number} 个结果：{methods, number} 个方法 × {datasets, number} 个数据集 × {seeds, number} 个种子{ablations, plural, =0 {} other {，另加 # 个消融实验}}。一次运行可以包含多个结果。",
+
+  "plans.count_fixed": "这份计划需要 {total, number} 个结果：{methods, number} 个方法 × {datasets, number} 个数据集{ablations, plural, =0 {} other {，另加 # 个消融实验}}。一次运行可以包含多个结果。",
+
+  "plans.never_runs": "Orange 不会运行实验，由你或你委托的人来完成。",
+
+  "plans.lock.question": "将第 {version} 版定稿？Orange 会记录日期和校验值。以后仍可修改：修改会产生第 {next} 版并需要写明原因，第 {version} 版仍可查看。",
+  "plans.lock.why": "为什么修改计划？",
+  "plans.lock.runs_before": "已有 {n, number} 次运行是在之前的版本下开始的。对它们来说，以那一版的指标为准。",
+  "plans.lock.leave_out": "这 {n, number} 次运行不计入计划。计划书不对它们作判断，仍以你自己的回答为准。",
+  "plans.lock.count": "计入计划。对它们，“预先注册了指标”会被判为“未通过”。仅凭这些运行，这个研究点不能算“实验验证”，除非你写明之前在哪里、什么时候定过指标。以后的新运行不受影响。"
 }

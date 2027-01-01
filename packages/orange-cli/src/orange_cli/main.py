@@ -32,6 +32,7 @@ from orange_cli.commands import (
     chat,
     components,
     compute,
+    exp,
     maintenance,
     papers,
     permissions,
@@ -260,6 +261,7 @@ app.add_typer(permissions.permissions_app, name="permissions")
 app.add_typer(compute.compute_app, name="compute")
 app.add_typer(components.component_app, name="component")
 app.add_typer(compute.run_app, name="run")
+app.add_typer(exp.exp_app, name="exp")
 # --- data, figures, tables, reproduction packages -----------------------------------------------
 app.add_typer(results.data_app, name="data")
 app.add_typer(results.figure_app, name="figure")

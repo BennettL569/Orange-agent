@@ -111,5 +111,63 @@
   "plans.sheet.date": "Date",
   "plans.sheet.what": "What",
   "plans.sheet.why": "Why",
-  "plans.sheet.changes_text": "Changes noted here become part of the plan only when they are entered in Orange as a new version."
+  "plans.sheet.changes_text": "Changes noted here become part of the plan only when they are entered in Orange as a new version.",
+
+  "plans.compare.progress": "{got, number} of {wanted, number} results in. Still to run: {items}.",
+  "plans.compare.all_in": "All planned results are in.",
+  "plans.compare.more": "and {n, number} more",
+  "plans.compare.no_seed": "{item}: {n, plural, one {# run has} other {# runs have}} no single known seed. Each counts as one result.",
+  "plans.compare.not_counted": "Not counted: {runs}.",
+  "plans.compare.numbers": "Numbers",
+
+  "plans.time.fit": "Times fit",
+  "plans.time.no_fit": "Times do not fit",
+  "plans.time.cannot_tell": "Cannot tell",
+  "plans.time.first": "{state}. Version 1 was locked {locked}. By the times in run.json, the first run ({run}) started {started}.",
+  "plans.time.no_start": "{state}. Version 1 was locked {locked}. No run has a usable start time in run.json.",
+  "plans.time.unknown": "Before or after the lock is open for {runs}.",
+
+  "plans.deviation.title": "Different from the plan",
+  "plans.deviation.other_dataset": "{runs}: dataset not in the plan, {datasets}. {counted, select, yes {Their results on planned datasets count.} other {Not counted.}}",
+  "plans.deviation.started_before_lock": "{runs}: older than the plan. They were imported before it was locked, or started before that by the times in run.json.",
+  "plans.deviation.changed_after_start": "{runs} had started when version {version} was locked, by the times in run.json or because they were imported before. It changed: {fields}. Reason: {reason}",
+  "plans.deviation.metric_absent": "{runs}: no value for {metric}. If these runs have it under another name, add that name as a further value of {metric}.",
+  "plans.deviation.not_measured": "{metric} was not measured, as you said.",
+
+  "plans.question.title": "Orange needs your answer",
+  "plans.question.run_not_said": "What are these runs in the plan: {runs}?",
+  "plans.question.dataset_not_said": "Which dataset did these runs use: {runs}?",
+  "plans.question.name_open": "Which value in the results is the planned metric {metric} (on {datasets})?",
+  "plans.question.split_open": "Which data split of {metric} is the planned one (on {datasets})?",
+  "plans.question.values": "In the results: {values}.",
+  "plans.question.no_values": "These runs have no values at all.",
+
+  "plans.verdict.title": "Your verdict",
+  "plans.verdict.reached": "Reached",
+  "plans.verdict.not_reached": "Not reached",
+  "plans.verdict.unclear": "Unclear",
+  "plans.verdict.open": "not given yet",
+  "plans.verdict.version": "{verdict} (version {version})",
+
+  "plans.file.changed": "{path} was changed by hand; the plan in Orange is unchanged.",
+  "plans.file.missing": "{path} could not be written or read. The plan is locked all the same.",
+
+  "plans.note.claim_differs": "The card has another hypothesis or method than when the plan was locked. If the experiment should test that, lock a new version.",
+  "plans.note.clock_back": "The dates of the versions do not rise, so the clock of this computer was changed in between. What came first is then only known from the order in which things were saved.",
+
+  "plans.target.expects": "Your target {name} expects evidence {e, number}: at least {seeds, plural, one {# seed} other {# seeds}}{ablation, select, yes { and one ablation} other {}}.",
+  "plans.target.no_ablation": "This plan has no ablation.",
+  "plans.target.seeds": "This plan has {seeds, plural, =0 {no random seeds} one {# seed} other {# seeds}}.",
+
+  "plans.count": "This plan asks for {total, plural, one {# result} other {# results}}: {methods, number} methods x {datasets, plural, one {# dataset} other {# datasets}} x {seeds, plural, one {# seed} other {# seeds}}{ablations, plural, =0 {} one {, plus # ablation} other {, plus # ablations}}. One run may hold several.",
+
+  "plans.count_fixed": "This plan asks for {total, plural, one {# result} other {# results}}: {methods, number} methods x {datasets, plural, one {# dataset} other {# datasets}}{ablations, plural, =0 {} one {, plus # ablation} other {, plus # ablations}}. One run may hold several.",
+
+  "plans.never_runs": "Orange never runs the experiment. You, or somebody you hand this to, carries it out.",
+
+  "plans.lock.question": "Lock version {version}? Orange records the date and a checksum. You can change the plan later: that makes version {next}, with a reason, and version {version} stays readable.",
+  "plans.lock.why": "Why does the plan change?",
+  "plans.lock.runs_before": "{n, plural, one {# run was started under an earlier version. For it} other {# runs were started under an earlier version. For them}} the metric of that version counts.",
+  "plans.lock.leave_out": "Leave {n, plural, one {this run} other {these # runs}} out of the plan. The plan says nothing about them; your own answers count for them, as today.",
+  "plans.lock.count": "Count them. For them Orange then answers \"Metric pre-registered\" with no. With these runs alone the point does not count as verified by experiment, unless you state where and when you fixed the metric before. New runs are not affected."
 }

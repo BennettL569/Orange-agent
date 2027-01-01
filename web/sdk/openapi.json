@@ -1605,7 +1605,7 @@
           "points"
         ],
         "summary": "Record Evidence",
-        "description": "Record experiment evidence from imported runs (design §8.1); ``dry_run`` previews without\nwriting (works in a read-only workspace, ignores ``revision``) and answers with the ``revision`` it\nwas computed from: send that one to record exactly what was previewed.",
+        "description": "Record experiment evidence from imported runs (design §8.1); ``dry_run`` previews without\nwriting (works in a read-only workspace, ignores ``revision`` and ``plan_seq``) and answers with the two\nit was computed from: send those to record exactly what was previewed.",
         "operationId": "record_evidence_api_workspaces__ws__points__pid__evidence_post",
         "parameters": [
           {
@@ -1729,6 +1729,519 @@
                 "schema": {}
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/points/{pid}/plan": {
+      "get": {
+        "tags": [
+          "plans"
+        ],
+        "summary": "Get Plan",
+        "operationId": "get_plan_api_workspaces__ws__points__pid__plan_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Show this version; default: the one in force",
+              "title": "Version"
+            },
+            "description": "Show this version; default: the one in force"
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 32
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Language of texts; default: the project's",
+              "title": "Locale"
+            },
+            "description": "Language of texts; default: the project's"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "plans"
+        ],
+        "summary": "Save Plan",
+        "operationId": "save_plan_api_workspaces__ws__points__pid__plan_put",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 32
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Language of texts; default: the project's",
+              "title": "Locale"
+            },
+            "description": "Language of texts; default: the project's"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SavePlanRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/points/{pid}/plan/lock": {
+      "post": {
+        "tags": [
+          "plans"
+        ],
+        "summary": "Lock Plan",
+        "operationId": "lock_plan_api_workspaces__ws__points__pid__plan_lock_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 32
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Language of texts; default: the project's",
+              "title": "Locale"
+            },
+            "description": "Language of texts; default: the project's"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LockPlanRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/points/{pid}/plan/match": {
+      "post": {
+        "tags": [
+          "plans"
+        ],
+        "summary": "Match Plan",
+        "operationId": "match_plan_api_workspaces__ws__points__pid__plan_match_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 32
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Language of texts; default: the project's",
+              "title": "Locale"
+            },
+            "description": "Language of texts; default: the project's"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MatchPlanRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/points/{pid}/plan/verdict": {
+      "post": {
+        "tags": [
+          "plans"
+        ],
+        "summary": "Judge Plan",
+        "operationId": "judge_plan_api_workspaces__ws__points__pid__plan_verdict_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 32
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Language of texts; default: the project's",
+              "title": "Locale"
+            },
+            "description": "Language of texts; default: the project's"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanVerdictRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/points/{pid}/plan/export": {
+      "get": {
+        "tags": [
+          "plans"
+        ],
+        "summary": "Export Plan",
+        "operationId": "export_plan_api_workspaces__ws__points__pid__plan_export_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Show this version; default: the one in force",
+              "title": "Version"
+            },
+            "description": "Show this version; default: the one in force"
+          },
+          {
+            "name": "draft",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "The draft, although a version is locked",
+              "default": false,
+              "title": "Draft"
+            },
+            "description": "The draft, although a version is locked"
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 32
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Language of texts; default: the project's",
+              "title": "Locale"
+            },
+            "description": "Language of texts; default: the project's"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
           },
           "422": {
             "description": "Validation Error",
@@ -13548,6 +14061,282 @@
         ],
         "title": "CodeResponse"
       },
+      "Comparison": {
+        "properties": {
+          "got": {
+            "type": "integer",
+            "title": "Got"
+          },
+          "wanted": {
+            "type": "integer",
+            "title": "Wanted"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "time": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComparisonTime"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deviations": {
+            "items": {
+              "$ref": "#/components/schemas/Deviation"
+            },
+            "type": "array",
+            "title": "Deviations"
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/Question"
+            },
+            "type": "array",
+            "title": "Questions"
+          },
+          "numbers": {
+            "items": {
+              "$ref": "#/components/schemas/NumberTable"
+            },
+            "type": "array",
+            "title": "Numbers"
+          },
+          "set_aside": {
+            "items": {
+              "$ref": "#/components/schemas/RunAside"
+            },
+            "type": "array",
+            "title": "Set Aside"
+          },
+          "not_counted": {
+            "items": {
+              "$ref": "#/components/schemas/RunAside"
+            },
+            "type": "array",
+            "title": "Not Counted"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonRun"
+            },
+            "type": "array",
+            "title": "Runs"
+          },
+          "pairs": {
+            "items": {
+              "$ref": "#/components/schemas/EvidencePair"
+            },
+            "type": "array",
+            "title": "Pairs"
+          },
+          "to_run": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonItem"
+            },
+            "type": "array",
+            "title": "To Run",
+            "description": "What is missing. This is progress, not a deviation.",
+            "readOnly": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "got",
+          "wanted",
+          "items",
+          "time",
+          "deviations",
+          "questions",
+          "numbers",
+          "set_aside",
+          "not_counted",
+          "runs",
+          "pairs",
+          "to_run"
+        ],
+        "title": "Comparison",
+        "description": "The plan in force beside the results of the point."
+      },
+      "ComparisonItem": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "method",
+              "baseline",
+              "ablation"
+            ],
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "dataset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset"
+          },
+          "got": {
+            "type": "integer",
+            "title": "Got"
+          },
+          "wanted": {
+            "type": "integer",
+            "title": "Wanted"
+          },
+          "runs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Runs"
+          },
+          "without_seed": {
+            "type": "integer",
+            "title": "Without Seed",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "name",
+          "dataset",
+          "got",
+          "wanted",
+          "runs"
+        ],
+        "title": "ComparisonItem",
+        "description": "One line of the plan: an item on one dataset (``null`` for an ablation, which may use any)."
+      },
+      "ComparisonRun": {
+        "properties": {
+          "run": {
+            "type": "string",
+            "title": "Run"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "method",
+                  "baseline",
+                  "ablation",
+                  "none"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "datasets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Datasets"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "user",
+              "label",
+              "none"
+            ],
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run",
+          "kind",
+          "name",
+          "datasets",
+          "source"
+        ],
+        "title": "ComparisonRun",
+        "description": "What a run of the point is in the plan."
+      },
+      "ComparisonTime": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "fit",
+              "no_fit",
+              "cannot_tell"
+            ],
+            "title": "State"
+          },
+          "locked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Locked At"
+          },
+          "first_run": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Run"
+          },
+          "first_started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Started At"
+          },
+          "unknown": {
+            "items": {
+              "$ref": "#/components/schemas/PlanAnswerRun"
+            },
+            "type": "array",
+            "title": "Unknown"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "locked_at",
+          "first_run",
+          "first_started_at",
+          "unknown"
+        ],
+        "title": "ComparisonTime",
+        "description": "Whether the runs that count started after the plan was locked first. Never a proof."
+      },
       "Conclusion": {
         "type": "string",
         "enum": [
@@ -13793,6 +14582,80 @@
           "backend"
         ],
         "title": "DefaultBackendRequest"
+      },
+      "Deviation": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "other_dataset",
+              "started_before_lock",
+              "changed_after_start",
+              "metric_absent",
+              "not_measured"
+            ],
+            "title": "Kind"
+          },
+          "runs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Runs"
+          },
+          "datasets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Datasets"
+          },
+          "counted": {
+            "type": "boolean",
+            "title": "Counted",
+            "default": true
+          },
+          "metric": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metric"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "changed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Changed"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "Deviation",
+        "description": "Something that is not as planned. Results that are still missing are none."
       },
       "DownloadRequest": {
         "properties": {
@@ -14059,6 +14922,80 @@
         ],
         "title": "EnableRequest"
       },
+      "EvidencePair": {
+        "properties": {
+          "planned_metric": {
+            "type": "string",
+            "title": "Planned Metric"
+          },
+          "dataset": {
+            "type": "string",
+            "title": "Dataset"
+          },
+          "planned_baseline": {
+            "type": "string",
+            "title": "Planned Baseline"
+          },
+          "metric": {
+            "type": "string",
+            "title": "Metric"
+          },
+          "split": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split"
+          },
+          "better": {
+            "type": "string",
+            "enum": [
+              "higher",
+              "lower"
+            ],
+            "title": "Better"
+          },
+          "method": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Method"
+          },
+          "baseline": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Baseline"
+          },
+          "ablation": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Ablation"
+          }
+        },
+        "type": "object",
+        "required": [
+          "planned_metric",
+          "dataset",
+          "planned_baseline",
+          "metric",
+          "split",
+          "better",
+          "method",
+          "baseline",
+          "ablation"
+        ],
+        "title": "EvidencePair",
+        "description": "Ready input for recording evidence on one planned metric, dataset and baseline."
+      },
       "ExternalReviewRequest": {
         "properties": {
           "path": {
@@ -14145,6 +15082,32 @@
         },
         "type": "object",
         "title": "FetchFulltextRequest"
+      },
+      "FoundValue": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "split": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "split"
+        ],
+        "title": "FoundValue",
+        "description": "A value of the results, by name and data split."
       },
       "HTTPValidationError": {
         "properties": {
@@ -14836,6 +15799,53 @@
         "type": "object",
         "title": "KeepSkillRequest"
       },
+      "LockPlanRequest": {
+        "properties": {
+          "plan": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan",
+            "description": "Without it the draft is locked"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "description": "Why the plan changes (needed from version 2)",
+            "default": ""
+          },
+          "count_earlier_runs": {
+            "type": "boolean",
+            "title": "Count Earlier Runs",
+            "description": "First lock: runs from before count",
+            "default": false
+          },
+          "draft_seq": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Draft Seq",
+            "description": "draft_seq of the view (another one by now → 409)"
+          },
+          "plan_seq": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Plan Seq",
+            "description": "plan_seq of the view (another one by now → 409)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "draft_seq",
+          "plan_seq"
+        ],
+        "title": "LockPlanRequest"
+      },
       "MarkFixRequest": {
         "properties": {
           "done": {
@@ -14942,6 +15952,35 @@
           "mark"
         ],
         "title": "MarkRunRequest"
+      },
+      "MatchPlanRequest": {
+        "properties": {
+          "runs": {
+            "additionalProperties": true,
+            "type": "object",
+            "maxProperties": 2000,
+            "title": "Runs",
+            "description": "What a run is in the plan"
+          },
+          "values": {
+            "additionalProperties": true,
+            "type": "object",
+            "maxProperties": 100,
+            "title": "Values",
+            "description": "Which values a metric is"
+          },
+          "plan_seq": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Plan Seq",
+            "description": "plan_seq of the view (another one by now → 409)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "plan_seq"
+        ],
+        "title": "MatchPlanRequest"
       },
       "ModelPrice": {
         "properties": {
@@ -15178,6 +16217,105 @@
         "type": "object",
         "title": "Notes",
         "description": "The text passed on (``lines``), for how many research points, and how many lines the limits left out."
+      },
+      "NumberRow": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "method",
+              "baseline"
+            ],
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "mean": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean"
+          },
+          "std": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Std"
+          },
+          "n": {
+            "type": "integer",
+            "title": "N"
+          },
+          "difference": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Difference"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "name",
+          "mean",
+          "std",
+          "n",
+          "difference"
+        ],
+        "title": "NumberRow"
+      },
+      "NumberTable": {
+        "properties": {
+          "metric": {
+            "type": "string",
+            "title": "Metric"
+          },
+          "better": {
+            "type": "string",
+            "enum": [
+              "higher",
+              "lower"
+            ],
+            "title": "Better"
+          },
+          "dataset": {
+            "type": "string",
+            "title": "Dataset"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/NumberRow"
+            },
+            "type": "array",
+            "title": "Rows"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metric",
+          "better",
+          "dataset",
+          "rows"
+        ],
+        "title": "NumberTable",
+        "description": "A planned metric on a planned dataset; empty rows while it is open which value the metric is."
       },
       "OpenDefect": {
         "properties": {
@@ -15567,6 +16705,707 @@
         "title": "PdfUpload",
         "description": "A PDF given with a point: its content (``name`` + ``content_base64``), a file on this machine, or a\nPDF uploaded before (``stored``). Exactly one of the three."
       },
+      "PlanAnswerRun": {
+        "properties": {
+          "run": {
+            "type": "string",
+            "title": "Run"
+          },
+          "why": {
+            "type": "string",
+            "title": "Why",
+            "default": ""
+          },
+          "said": {
+            "type": "string",
+            "title": "Said",
+            "default": ""
+          },
+          "at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run"
+        ],
+        "title": "PlanAnswerRun",
+        "description": "A run an answer is about."
+      },
+      "PlanCard": {
+        "properties": {
+          "hypothesis": {
+            "type": "string",
+            "title": "Hypothesis"
+          },
+          "method": {
+            "type": "string",
+            "title": "Method"
+          },
+          "mve_plan": {
+            "type": "string",
+            "title": "Mve Plan"
+          },
+          "upgrade_experiment": {
+            "type": "string",
+            "title": "Upgrade Experiment"
+          },
+          "success": {
+            "type": "string",
+            "title": "Success"
+          },
+          "stop": {
+            "type": "string",
+            "title": "Stop"
+          }
+        },
+        "type": "object",
+        "required": [
+          "hypothesis",
+          "method",
+          "mve_plan",
+          "upgrade_experiment",
+          "success",
+          "stop"
+        ],
+        "title": "PlanCard",
+        "description": "What the card says about the claim and its test, to copy from."
+      },
+      "PlanClaim": {
+        "properties": {
+          "hypothesis": {
+            "type": "string",
+            "title": "Hypothesis",
+            "default": ""
+          },
+          "method": {
+            "type": "string",
+            "title": "Method",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "PlanClaim",
+        "description": "The card's own hypothesis and method at the moment of a lock."
+      },
+      "PlanContent": {
+        "properties": {
+          "hypothesis": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Hypothesis",
+            "default": ""
+          },
+          "metrics": {
+            "items": {
+              "$ref": "#/components/schemas/PlannedMetric"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Metrics",
+            "description": "In no order of importance: every metric that was planned is planned."
+          },
+          "baselines": {
+            "items": {
+              "$ref": "#/components/schemas/PlannedItem"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Baselines"
+          },
+          "datasets": {
+            "items": {
+              "$ref": "#/components/schemas/PlannedItem"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Datasets"
+          },
+          "seeds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "string",
+                "const": "none"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seeds",
+            "description": "Random seeds per method and dataset; ``none``: the computation has no randomness."
+          },
+          "ablations": {
+            "items": {
+              "$ref": "#/components/schemas/PlannedItem"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Ablations"
+          },
+          "success": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Success",
+            "default": ""
+          },
+          "stop": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Stop",
+            "default": ""
+          },
+          "steps": {
+            "type": "string",
+            "maxLength": 8000,
+            "title": "Steps",
+            "default": ""
+          },
+          "budget": {
+            "type": "string",
+            "maxLength": 1000,
+            "title": "Budget",
+            "default": ""
+          },
+          "limits": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Limits",
+            "description": "What the result will not show.",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "PlanContent",
+        "description": "The plan as the user writes it."
+      },
+      "PlanCurrent": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/PlanContent"
+          },
+          "claim": {
+            "$ref": "#/components/schemas/PlanClaim"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "locked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Locked At"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "experiment_id": {
+            "type": "string",
+            "title": "Experiment Id"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "file": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "missing",
+              "changed"
+            ],
+            "title": "File"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "title",
+          "plan",
+          "claim",
+          "reason",
+          "locked_at",
+          "sha256",
+          "experiment_id",
+          "path",
+          "file"
+        ],
+        "title": "PlanCurrent",
+        "description": "The version in force, or the one that was asked for."
+      },
+      "PlanPage": {
+        "properties": {
+          "point_id": {
+            "type": "string",
+            "title": "Point Id"
+          },
+          "draft": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanContent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "draft_seq": {
+            "type": "integer",
+            "title": "Draft Seq"
+          },
+          "draft_saved_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft Saved At"
+          },
+          "prefill": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanContent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "prefill_from": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Prefill From"
+          },
+          "prefill_cut": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Prefill Cut"
+          },
+          "card": {
+            "$ref": "#/components/schemas/PlanCard"
+          },
+          "missing": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missing"
+          },
+          "suggest": {
+            "$ref": "#/components/schemas/PlanSuggestions"
+          },
+          "earlier_runs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Earlier Runs"
+          },
+          "plan_seq": {
+            "type": "integer",
+            "title": "Plan Seq"
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/PlanVersionRow"
+            },
+            "type": "array",
+            "title": "Versions"
+          },
+          "current": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanCurrent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "claim_differs": {
+            "type": "boolean",
+            "title": "Claim Differs"
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Comparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "results_unreadable": {
+            "type": "boolean",
+            "title": "Results Unreadable"
+          },
+          "runs": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SaidItem"
+            },
+            "type": "object",
+            "title": "Runs"
+          },
+          "values": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SaidValues"
+            },
+            "type": "object",
+            "title": "Values"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanVerdict"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "point_id",
+          "draft",
+          "draft_seq",
+          "draft_saved_at",
+          "prefill",
+          "prefill_from",
+          "prefill_cut",
+          "card",
+          "missing",
+          "suggest",
+          "earlier_runs",
+          "plan_seq",
+          "versions",
+          "current",
+          "claim_differs",
+          "comparison",
+          "results_unreadable",
+          "runs",
+          "values",
+          "verdict",
+          "target"
+        ],
+        "title": "PlanPage"
+      },
+      "PlanSuggestions": {
+        "properties": {
+          "metrics": {
+            "items": {
+              "$ref": "#/components/schemas/SuggestedMetric"
+            },
+            "type": "array",
+            "title": "Metrics"
+          },
+          "baselines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Baselines"
+          },
+          "datasets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Datasets"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metrics",
+          "baselines",
+          "datasets"
+        ],
+        "title": "PlanSuggestions",
+        "description": "Names used elsewhere in the project. Nothing of it is filled in by itself."
+      },
+      "PlanTarget": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "E_min": {
+            "type": "number",
+            "title": "E Min"
+          },
+          "min_seeds": {
+            "type": "integer",
+            "title": "Min Seeds"
+          },
+          "ablation": {
+            "type": "boolean",
+            "title": "Ablation"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "E_min",
+          "min_seeds",
+          "ablation"
+        ],
+        "title": "PlanTarget",
+        "description": "What the target venue of the point expects of experiment evidence, as a plan has to provide for it."
+      },
+      "PlanValue": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "description": "As in the ledger."
+          },
+          "split": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split",
+            "description": "``null``: any split."
+          },
+          "dataset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset",
+            "description": "Planned dataset of the value; ``null``: that of the run."
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "PlanValue",
+        "description": "A value of the result files that the user says is the planned metric."
+      },
+      "PlanVerdict": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "reached",
+              "not_reached",
+              "unclear"
+            ],
+            "title": "Verdict"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "verdict",
+          "at"
+        ],
+        "title": "PlanVerdict",
+        "description": "The user's own verdict on what counts as success. Orange never judges that."
+      },
+      "PlanVerdictRequest": {
+        "properties": {
+          "verdict": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "reached",
+                  "not_reached",
+                  "unclear"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verdict"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "verdict"
+        ],
+        "title": "PlanVerdictRequest"
+      },
+      "PlanVersionRow": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "locked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Locked At"
+          },
+          "locked_by": {
+            "type": "string",
+            "title": "Locked By"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "changed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Changed"
+          },
+          "clock_back": {
+            "type": "boolean",
+            "title": "Clock Back"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "locked_at",
+          "locked_by",
+          "reason",
+          "sha256",
+          "changed",
+          "clock_back"
+        ],
+        "title": "PlanVersionRow"
+      },
+      "PlannedItem": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "title": "Name",
+            "default": ""
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "PlannedItem",
+        "description": "A baseline, a dataset (or test case) or an ablation."
+      },
+      "PlannedMetric": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "title": "Name",
+            "default": ""
+          },
+          "better": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "higher",
+                  "lower"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Better",
+            "description": "Never guessed: ``null`` until the user has said it."
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "PlannedMetric",
+        "description": "A metric and its direction; unit, data split and the way it is measured go into the note."
+      },
       "PointActionRequest": {
         "properties": {
           "revision": {
@@ -15735,10 +17574,23 @@
             "title": "Revision",
             "description": "Revision the client last saw (stale → 409)"
           },
+          "plan_seq": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Seq",
+            "description": "plan_seq of the preview (stale → 409)"
+          },
           "dry_run": {
             "type": "boolean",
             "title": "Dry Run",
-            "description": "Preview only: writes nothing, ignores revision",
+            "description": "Preview only: writes nothing, ignores revision and plan_seq",
             "default": false
           }
         },
@@ -15751,7 +17603,7 @@
           "baseline"
         ],
         "title": "PointEvidenceRequest",
-        "description": "Body of ``POST …/points/{pid}/evidence``: the evidence request (design §2) plus ``revision``\nand ``dry_run``. Unknown rigor items are a validation error (422)."
+        "description": "Body of ``POST …/points/{pid}/evidence``: the evidence request (design §2) plus ``revision``,\n``plan_seq`` and ``dry_run``. Unknown rigor items are a validation error (422)."
       },
       "PointRating": {
         "properties": {
@@ -15957,6 +17809,58 @@
           "scope"
         ],
         "title": "PutRoutingRequest"
+      },
+      "Question": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "run_not_said",
+              "dataset_not_said",
+              "name_open",
+              "split_open"
+            ],
+            "title": "Kind"
+          },
+          "runs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Runs"
+          },
+          "metric": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metric"
+          },
+          "values": {
+            "items": {
+              "$ref": "#/components/schemas/FoundValue"
+            },
+            "type": "array",
+            "title": "Values"
+          },
+          "datasets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Datasets"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "Question",
+        "description": "Something only the user can say (:meth:`orange_core.plans.service.PlanService.match`)."
       },
       "RaiseRequest": {
         "properties": {
@@ -16676,6 +18580,151 @@
         ],
         "title": "RollbackRequest"
       },
+      "RunAside": {
+        "properties": {
+          "run": {
+            "type": "string",
+            "title": "Run"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "set_aside",
+              "void",
+              "not_succeeded",
+              "duplicate_files"
+            ],
+            "title": "Reason"
+          },
+          "why": {
+            "type": "string",
+            "title": "Why",
+            "default": ""
+          },
+          "started": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "before",
+                  "after",
+                  "unknown"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started"
+          },
+          "at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run",
+          "reason"
+        ],
+        "title": "RunAside",
+        "description": "A run that the user set aside, or that cannot count."
+      },
+      "SaidItem": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "method",
+              "baseline",
+              "ablation",
+              "none"
+            ],
+            "title": "Kind",
+            "description": "``none``: not part of the plan."
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "title": "Name",
+            "description": "Name of the baseline or ablation.",
+            "default": ""
+          },
+          "datasets": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Datasets",
+            "description": "Planned datasets of the run; ``null``: as the run itself says."
+          },
+          "why": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Why",
+            "description": "Why the run is not part of the plan (``before_plan``: left out when the plan was first locked).",
+            "default": ""
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "at"
+        ],
+        "title": "SaidItem",
+        "description": "What the user said a run is, and when."
+      },
+      "SaidValues": {
+        "properties": {
+          "values": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PlanValue"
+                },
+                "type": "array"
+              },
+              {
+                "type": "string",
+                "const": "not_measured"
+              }
+            ],
+            "title": "Values"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "values",
+          "at"
+        ],
+        "title": "SaidValues",
+        "description": "Which values the user said are a planned metric, and when."
+      },
       "SaveApiRequest": {
         "properties": {
           "id": {
@@ -16921,6 +18970,35 @@
           "yaml"
         ],
         "title": "SaveFileRequest"
+      },
+      "SavePlanRequest": {
+        "properties": {
+          "plan": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan",
+            "description": "The whole draft (as draft in the view); null discards it"
+          },
+          "draft_seq": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Draft Seq",
+            "description": "draft_seq of the view (another one by now → 409)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "plan",
+          "draft_seq"
+        ],
+        "title": "SavePlanRequest"
       },
       "SaveProfileRequest": {
         "properties": {
@@ -17202,6 +19280,34 @@
         ],
         "title": "StoredPdf",
         "description": "A PDF stored before with ``POST …/points:pdf`` (its answer's ``path`` and ``sha256``)."
+      },
+      "SuggestedMetric": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "better": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "higher",
+                  "lower"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Better"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "SuggestedMetric"
       },
       "TableRequest": {
         "properties": {

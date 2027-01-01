@@ -91,5 +91,12 @@
   "errors.cli.venue.profile.unreadable": "无法使用文件 {path}（不存在、不是 UTF-8 或过大）。",
   "errors.cli.venue.profile.no_edit_needs_source": "--no-edit 需要配合 --from 或 --openalex 使用（空白草稿有必填项，需要在编辑器中填写）。",
   "errors.cli.paper.cite_support.one_mode": "--estimate 和 --show 不能同时使用。",
-  "errors.cli.paper.cite_support.confirm_required": "启动这项引用支持度检查需要确认（传入 --yes 可在不询问的情况下直接启动）。"
+  "errors.cli.paper.cite_support.confirm_required": "启动这项引用支持度检查需要确认（传入 --yes 可在不询问的情况下直接启动）。",
+  "errors.cli.exp.unreadable": "Orange 读不了结果（results/ledger.jsonl），所以无法与计划对照。计划书本身不受影响。",
+  "errors.cli.exp.exists": "{path} 已存在，不会覆盖。",
+  "errors.cli.exp.cannot_write": "无法写入 {path}。",
+  "errors.cli.exp.no_item": "计划里没有“{name}”。计划里有：{names}。",
+  "errors.cli.exp.one_point": "这些运行不属于同一个研究点：{runs}。",
+  "errors.cli.exp.no_point": "这些运行不属于任何研究点：{runs}。",
+  "errors.cli.exp.item_first": "请先用 --as 说明这些运行是什么：{runs}。"
 }

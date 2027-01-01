@@ -492,8 +492,8 @@ export interface paths {
         /**
          * Record Evidence
          * @description Record experiment evidence from imported runs (design §8.1); ``dry_run`` previews without
-         *     writing (works in a read-only workspace, ignores ``revision``) and answers with the ``revision`` it
-         *     was computed from: send that one to record exactly what was previewed.
+         *     writing (works in a read-only workspace, ignores ``revision`` and ``plan_seq``) and answers with the two
+         *     it was computed from: send those to record exactly what was previewed.
          */
         post: operations["record_evidence_api_workspaces__ws__points__pid__evidence_post"];
         delete?: never;
@@ -517,6 +517,92 @@ export interface paths {
          *     pause, resume`` (see module docstring).
          */
         post: operations["point_action_api_workspaces__ws__points__pid___action__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/points/{pid}/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Plan */
+        get: operations["get_plan_api_workspaces__ws__points__pid__plan_get"];
+        /** Save Plan */
+        put: operations["save_plan_api_workspaces__ws__points__pid__plan_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/points/{pid}/plan/lock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Lock Plan */
+        post: operations["lock_plan_api_workspaces__ws__points__pid__plan_lock_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/points/{pid}/plan/match": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Match Plan */
+        post: operations["match_plan_api_workspaces__ws__points__pid__plan_match_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/points/{pid}/plan/verdict": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Judge Plan */
+        post: operations["judge_plan_api_workspaces__ws__points__pid__plan_verdict_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/points/{pid}/plan/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Export Plan */
+        get: operations["export_plan_api_workspaces__ws__points__pid__plan_export_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3844,6 +3930,105 @@ export interface components {
             url: string;
         };
         /**
+         * Comparison
+         * @description The plan in force beside the results of the point.
+         */
+        Comparison: {
+            /** Got */
+            got: number;
+            /** Wanted */
+            wanted: number;
+            /** Items */
+            items: components["schemas"]["ComparisonItem"][];
+            time: components["schemas"]["ComparisonTime"] | null;
+            /** Deviations */
+            deviations: components["schemas"]["Deviation"][];
+            /** Questions */
+            questions: components["schemas"]["Question"][];
+            /** Numbers */
+            numbers: components["schemas"]["NumberTable"][];
+            /** Set Aside */
+            set_aside: components["schemas"]["RunAside"][];
+            /** Not Counted */
+            not_counted: components["schemas"]["RunAside"][];
+            /** Runs */
+            runs: components["schemas"]["ComparisonRun"][];
+            /** Pairs */
+            pairs: components["schemas"]["EvidencePair"][];
+            /**
+             * To Run
+             * @description What is missing. This is progress, not a deviation.
+             */
+            readonly to_run: components["schemas"]["ComparisonItem"][];
+        };
+        /**
+         * ComparisonItem
+         * @description One line of the plan: an item on one dataset (``null`` for an ablation, which may use any).
+         */
+        ComparisonItem: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "method" | "baseline" | "ablation";
+            /** Name */
+            name: string;
+            /** Dataset */
+            dataset: string | null;
+            /** Got */
+            got: number;
+            /** Wanted */
+            wanted: number;
+            /** Runs */
+            runs: string[];
+            /**
+             * Without Seed
+             * @default 0
+             */
+            without_seed?: number;
+        };
+        /**
+         * ComparisonRun
+         * @description What a run of the point is in the plan.
+         */
+        ComparisonRun: {
+            /** Run */
+            run: string;
+            /** Kind */
+            kind: ("method" | "baseline" | "ablation" | "none") | null;
+            /** Name */
+            name: string;
+            /** Datasets */
+            datasets: string[];
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "user" | "label" | "none";
+        };
+        /**
+         * ComparisonTime
+         * @description Whether the runs that count started after the plan was locked first. Never a proof.
+         */
+        ComparisonTime: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "fit" | "no_fit" | "cannot_tell";
+            /**
+             * Locked At
+             * Format: date-time
+             */
+            locked_at: string;
+            /** First Run */
+            first_run: string | null;
+            /** First Started At */
+            first_started_at: string | null;
+            /** Unknown */
+            unknown: components["schemas"]["PlanAnswerRun"][];
+        };
+        /**
          * Conclusion
          * @description One-line card conclusion (plan §5.3.1).
          * @enum {string}
@@ -3922,6 +4107,37 @@ export interface components {
         DefaultBackendRequest: {
             /** Backend */
             backend: string;
+        };
+        /**
+         * Deviation
+         * @description Something that is not as planned. Results that are still missing are none.
+         */
+        Deviation: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "other_dataset" | "started_before_lock" | "changed_after_start" | "metric_absent" | "not_measured";
+            /** Runs */
+            runs?: string[];
+            /** Datasets */
+            datasets?: string[];
+            /**
+             * Counted
+             * @default true
+             */
+            counted?: boolean;
+            /** Metric */
+            metric?: string | null;
+            /** Version */
+            version?: number | null;
+            /** Changed */
+            changed?: string[];
+            /**
+             * Reason
+             * @default
+             */
+            reason?: string;
         };
         /** DownloadRequest */
         DownloadRequest: {
@@ -4010,6 +4226,33 @@ export interface components {
             /** Enabled */
             enabled: boolean;
         };
+        /**
+         * EvidencePair
+         * @description Ready input for recording evidence on one planned metric, dataset and baseline.
+         */
+        EvidencePair: {
+            /** Planned Metric */
+            planned_metric: string;
+            /** Dataset */
+            dataset: string;
+            /** Planned Baseline */
+            planned_baseline: string;
+            /** Metric */
+            metric: string;
+            /** Split */
+            split: string | null;
+            /**
+             * Better
+             * @enum {string}
+             */
+            better: "higher" | "lower";
+            /** Method */
+            method: string[];
+            /** Baseline */
+            baseline: string[];
+            /** Ablation */
+            ablation: string[];
+        };
         /** ExternalReviewRequest */
         ExternalReviewRequest: {
             /**
@@ -4052,6 +4295,16 @@ export interface components {
              * @default false
              */
             refresh?: boolean;
+        };
+        /**
+         * FoundValue
+         * @description A value of the results, by name and data split.
+         */
+        FoundValue: {
+            /** Name */
+            name: string;
+            /** Split */
+            split: string | null;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -4321,6 +4574,38 @@ export interface components {
             /** Workspace */
             workspace?: string | null;
         };
+        /** LockPlanRequest */
+        LockPlanRequest: {
+            /**
+             * Plan
+             * @description Without it the draft is locked
+             */
+            plan?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Reason
+             * @description Why the plan changes (needed from version 2)
+             * @default
+             */
+            reason?: string;
+            /**
+             * Count Earlier Runs
+             * @description First lock: runs from before count
+             * @default false
+             */
+            count_earlier_runs?: boolean;
+            /**
+             * Draft Seq
+             * @description draft_seq of the view (another one by now → 409)
+             */
+            draft_seq: number;
+            /**
+             * Plan Seq
+             * @description plan_seq of the view (another one by now → 409)
+             */
+            plan_seq: number;
+        };
         /** MarkFixRequest */
         MarkFixRequest: {
             /** Done */
@@ -4357,6 +4642,28 @@ export interface components {
              * @description Revision the client last saw (stale → 409)
              */
             revision?: number | null;
+        };
+        /** MatchPlanRequest */
+        MatchPlanRequest: {
+            /**
+             * Runs
+             * @description What a run is in the plan
+             */
+            runs?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Values
+             * @description Which values a metric is
+             */
+            values?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Plan Seq
+             * @description plan_seq of the view (another one by now → 409)
+             */
+            plan_seq: number;
         };
         /**
          * ModelPrice
@@ -4486,6 +4793,41 @@ export interface components {
              * @default 0
              */
             left_out?: number;
+        };
+        /** NumberRow */
+        NumberRow: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "method" | "baseline";
+            /** Name */
+            name: string;
+            /** Mean */
+            mean: number | null;
+            /** Std */
+            std: number | null;
+            /** N */
+            n: number;
+            /** Difference */
+            difference: number | null;
+        };
+        /**
+         * NumberTable
+         * @description A planned metric on a planned dataset; empty rows while it is open which value the metric is.
+         */
+        NumberTable: {
+            /** Metric */
+            metric: string;
+            /**
+             * Better
+             * @enum {string}
+             */
+            better: "higher" | "lower";
+            /** Dataset */
+            dataset: string;
+            /** Rows */
+            rows: components["schemas"]["NumberRow"][];
         };
         /**
          * OpenDefect
@@ -4645,6 +4987,323 @@ export interface components {
             /** @description Or a PDF uploaded with POST …/points:pdf */
             stored?: components["schemas"]["StoredPdf"] | null;
         };
+        /**
+         * PlanAnswerRun
+         * @description A run an answer is about.
+         */
+        PlanAnswerRun: {
+            /** Run */
+            run: string;
+            /**
+             * Why
+             * @default
+             */
+            why?: string;
+            /**
+             * Said
+             * @default
+             */
+            said?: string;
+            /** At */
+            at?: string | null;
+        };
+        /**
+         * PlanCard
+         * @description What the card says about the claim and its test, to copy from.
+         */
+        PlanCard: {
+            /** Hypothesis */
+            hypothesis: string;
+            /** Method */
+            method: string;
+            /** Mve Plan */
+            mve_plan: string;
+            /** Upgrade Experiment */
+            upgrade_experiment: string;
+            /** Success */
+            success: string;
+            /** Stop */
+            stop: string;
+        };
+        /**
+         * PlanClaim
+         * @description The card's own hypothesis and method at the moment of a lock.
+         */
+        PlanClaim: {
+            /**
+             * Hypothesis
+             * @default
+             */
+            hypothesis?: string;
+            /**
+             * Method
+             * @default
+             */
+            method?: string;
+        };
+        /**
+         * PlanContent
+         * @description The plan as the user writes it.
+         */
+        PlanContent: {
+            /**
+             * Hypothesis
+             * @default
+             */
+            hypothesis?: string;
+            /**
+             * Metrics
+             * @description In no order of importance: every metric that was planned is planned.
+             */
+            metrics?: components["schemas"]["PlannedMetric"][];
+            /** Baselines */
+            baselines?: components["schemas"]["PlannedItem"][];
+            /** Datasets */
+            datasets?: components["schemas"]["PlannedItem"][];
+            /**
+             * Seeds
+             * @description Random seeds per method and dataset; ``none``: the computation has no randomness.
+             */
+            seeds?: number | "none" | null;
+            /** Ablations */
+            ablations?: components["schemas"]["PlannedItem"][];
+            /**
+             * Success
+             * @default
+             */
+            success?: string;
+            /**
+             * Stop
+             * @default
+             */
+            stop?: string;
+            /**
+             * Steps
+             * @default
+             */
+            steps?: string;
+            /**
+             * Budget
+             * @default
+             */
+            budget?: string;
+            /**
+             * Limits
+             * @description What the result will not show.
+             * @default
+             */
+            limits?: string;
+        };
+        /**
+         * PlanCurrent
+         * @description The version in force, or the one that was asked for.
+         */
+        PlanCurrent: {
+            /** Version */
+            version: number;
+            /** Title */
+            title: string;
+            plan: components["schemas"]["PlanContent"];
+            claim: components["schemas"]["PlanClaim"];
+            /** Reason */
+            reason: string;
+            /**
+             * Locked At
+             * Format: date-time
+             */
+            locked_at: string;
+            /** Sha256 */
+            sha256: string;
+            /** Experiment Id */
+            experiment_id: string;
+            /** Path */
+            path: string;
+            /**
+             * File
+             * @enum {string}
+             */
+            file: "ok" | "missing" | "changed";
+        };
+        /** PlanPage */
+        PlanPage: {
+            /** Point Id */
+            point_id: string;
+            draft: components["schemas"]["PlanContent"] | null;
+            /** Draft Seq */
+            draft_seq: number;
+            /** Draft Saved At */
+            draft_saved_at: string | null;
+            prefill: components["schemas"]["PlanContent"] | null;
+            /** Prefill From */
+            prefill_from: string[];
+            /** Prefill Cut */
+            prefill_cut: string[];
+            card: components["schemas"]["PlanCard"];
+            /** Missing */
+            missing: string[];
+            suggest: components["schemas"]["PlanSuggestions"];
+            /** Earlier Runs */
+            earlier_runs: string[];
+            /** Plan Seq */
+            plan_seq: number;
+            /** Versions */
+            versions: components["schemas"]["PlanVersionRow"][];
+            current: components["schemas"]["PlanCurrent"] | null;
+            /** Claim Differs */
+            claim_differs: boolean;
+            comparison: components["schemas"]["Comparison"] | null;
+            /** Results Unreadable */
+            results_unreadable: boolean;
+            /** Runs */
+            runs: {
+                [key: string]: components["schemas"]["SaidItem"];
+            };
+            /** Values */
+            values: {
+                [key: string]: components["schemas"]["SaidValues"];
+            };
+            verdict: components["schemas"]["PlanVerdict"] | null;
+            target: components["schemas"]["PlanTarget"] | null;
+        };
+        /**
+         * PlanSuggestions
+         * @description Names used elsewhere in the project. Nothing of it is filled in by itself.
+         */
+        PlanSuggestions: {
+            /** Metrics */
+            metrics: components["schemas"]["SuggestedMetric"][];
+            /** Baselines */
+            baselines: string[];
+            /** Datasets */
+            datasets: string[];
+        };
+        /**
+         * PlanTarget
+         * @description What the target venue of the point expects of experiment evidence, as a plan has to provide for it.
+         */
+        PlanTarget: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** E Min */
+            E_min: number;
+            /** Min Seeds */
+            min_seeds: number;
+            /** Ablation */
+            ablation: boolean;
+        };
+        /**
+         * PlanValue
+         * @description A value of the result files that the user says is the planned metric.
+         */
+        PlanValue: {
+            /**
+             * Name
+             * @description As in the ledger.
+             */
+            name: string;
+            /**
+             * Split
+             * @description ``null``: any split.
+             */
+            split?: string | null;
+            /**
+             * Dataset
+             * @description Planned dataset of the value; ``null``: that of the run.
+             */
+            dataset?: string | null;
+        };
+        /**
+         * PlanVerdict
+         * @description The user's own verdict on what counts as success. Orange never judges that.
+         */
+        PlanVerdict: {
+            /** Version */
+            version: number;
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "reached" | "not_reached" | "unclear";
+            /**
+             * Note
+             * @default
+             */
+            note?: string;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+        };
+        /** PlanVerdictRequest */
+        PlanVerdictRequest: {
+            /** Verdict */
+            verdict: ("reached" | "not_reached" | "unclear") | null;
+            /**
+             * Note
+             * @default
+             */
+            note?: string;
+        };
+        /** PlanVersionRow */
+        PlanVersionRow: {
+            /** Version */
+            version: number;
+            /**
+             * Locked At
+             * Format: date-time
+             */
+            locked_at: string;
+            /** Locked By */
+            locked_by: string;
+            /** Reason */
+            reason: string;
+            /** Sha256 */
+            sha256: string;
+            /** Changed */
+            changed: string[];
+            /** Clock Back */
+            clock_back: boolean;
+        };
+        /**
+         * PlannedItem
+         * @description A baseline, a dataset (or test case) or an ablation.
+         */
+        PlannedItem: {
+            /**
+             * Name
+             * @default
+             */
+            name?: string;
+            /**
+             * Note
+             * @default
+             */
+            note?: string;
+        };
+        /**
+         * PlannedMetric
+         * @description A metric and its direction; unit, data split and the way it is measured go into the note.
+         */
+        PlannedMetric: {
+            /**
+             * Name
+             * @default
+             */
+            name?: string;
+            /**
+             * Better
+             * @description Never guessed: ``null`` until the user has said it.
+             */
+            better?: ("higher" | "lower") | null;
+            /**
+             * Note
+             * @default
+             */
+            note?: string;
+        };
         /** PointActionRequest */
         PointActionRequest: {
             /**
@@ -4684,8 +5343,8 @@ export interface components {
         };
         /**
          * PointEvidenceRequest
-         * @description Body of ``POST …/points/{pid}/evidence``: the evidence request (design §2) plus ``revision``
-         *     and ``dry_run``. Unknown rigor items are a validation error (422).
+         * @description Body of ``POST …/points/{pid}/evidence``: the evidence request (design §2) plus ``revision``,
+         *     ``plan_seq`` and ``dry_run``. Unknown rigor items are a validation error (422).
          */
         PointEvidenceRequest: {
             /** Metric */
@@ -4717,8 +5376,13 @@ export interface components {
              */
             revision?: number | null;
             /**
+             * Plan Seq
+             * @description plan_seq of the preview (stale → 409)
+             */
+            plan_seq?: number | null;
+            /**
              * Dry Run
-             * @description Preview only: writes nothing, ignores revision
+             * @description Preview only: writes nothing, ignores revision and plan_seq
              * @default false
              */
             dry_run?: boolean;
@@ -4786,6 +5450,25 @@ export interface components {
             panels?: {
                 [key: string]: string[] | null;
             } | null;
+        };
+        /**
+         * Question
+         * @description Something only the user can say (:meth:`orange_core.plans.service.PlanService.match`).
+         */
+        Question: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "run_not_said" | "dataset_not_said" | "name_open" | "split_open";
+            /** Runs */
+            runs?: string[];
+            /** Metric */
+            metric?: string | null;
+            /** Values */
+            values?: components["schemas"]["FoundValue"][];
+            /** Datasets */
+            datasets?: string[];
         };
         /** RaiseRequest */
         RaiseRequest: {
@@ -5106,6 +5789,75 @@ export interface components {
              */
             confirm: boolean;
         };
+        /**
+         * RunAside
+         * @description A run that the user set aside, or that cannot count.
+         */
+        RunAside: {
+            /** Run */
+            run: string;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "set_aside" | "void" | "not_succeeded" | "duplicate_files";
+            /**
+             * Why
+             * @default
+             */
+            why?: string;
+            /** Started */
+            started?: ("before" | "after" | "unknown") | null;
+            /** At */
+            at?: string | null;
+        };
+        /**
+         * SaidItem
+         * @description What the user said a run is, and when.
+         */
+        SaidItem: {
+            /**
+             * Kind
+             * @description ``none``: not part of the plan.
+             * @enum {string}
+             */
+            kind: "method" | "baseline" | "ablation" | "none";
+            /**
+             * Name
+             * @description Name of the baseline or ablation.
+             * @default
+             */
+            name?: string;
+            /**
+             * Datasets
+             * @description Planned datasets of the run; ``null``: as the run itself says.
+             */
+            datasets?: string[] | null;
+            /**
+             * Why
+             * @description Why the run is not part of the plan (``before_plan``: left out when the plan was first locked).
+             * @default
+             */
+            why?: string;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+        };
+        /**
+         * SaidValues
+         * @description Which values the user said are a planned metric, and when.
+         */
+        SaidValues: {
+            /** Values */
+            values: components["schemas"]["PlanValue"][] | "not_measured";
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+        };
         /** SaveApiRequest */
         SaveApiRequest: {
             /** Id */
@@ -5171,6 +5923,21 @@ export interface components {
              * @default false
              */
             replace?: boolean;
+        };
+        /** SavePlanRequest */
+        SavePlanRequest: {
+            /**
+             * Plan
+             * @description The whole draft (as draft in the view); null discards it
+             */
+            plan: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Draft Seq
+             * @description draft_seq of the view (another one by now → 409)
+             */
+            draft_seq: number;
         };
         /** SaveProfileRequest */
         SaveProfileRequest: {
@@ -5300,6 +6067,13 @@ export interface components {
             path: string;
             /** Sha256 */
             sha256: string;
+        };
+        /** SuggestedMetric */
+        SuggestedMetric: {
+            /** Name */
+            name: string;
+            /** Better */
+            better?: ("higher" | "lower") | null;
         };
         /** TableRequest */
         TableRequest: {
@@ -6611,6 +7385,242 @@ export interface operations {
                 content: {
                     "application/json": unknown;
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_plan_api_workspaces__ws__points__pid__plan_get: {
+        parameters: {
+            query?: {
+                /** @description Show this version; default: the one in force */
+                version?: number | null;
+                /** @description Language of texts; default: the project's */
+                locale?: string | null;
+            };
+            header?: never;
+            path: {
+                pid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_plan_api_workspaces__ws__points__pid__plan_put: {
+        parameters: {
+            query?: {
+                /** @description Language of texts; default: the project's */
+                locale?: string | null;
+            };
+            header?: never;
+            path: {
+                pid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SavePlanRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    lock_plan_api_workspaces__ws__points__pid__plan_lock_post: {
+        parameters: {
+            query?: {
+                /** @description Language of texts; default: the project's */
+                locale?: string | null;
+            };
+            header?: never;
+            path: {
+                pid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LockPlanRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    match_plan_api_workspaces__ws__points__pid__plan_match_post: {
+        parameters: {
+            query?: {
+                /** @description Language of texts; default: the project's */
+                locale?: string | null;
+            };
+            header?: never;
+            path: {
+                pid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MatchPlanRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    judge_plan_api_workspaces__ws__points__pid__plan_verdict_post: {
+        parameters: {
+            query?: {
+                /** @description Language of texts; default: the project's */
+                locale?: string | null;
+            };
+            header?: never;
+            path: {
+                pid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanVerdictRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_plan_api_workspaces__ws__points__pid__plan_export_get: {
+        parameters: {
+            query?: {
+                /** @description Show this version; default: the one in force */
+                version?: number | null;
+                /** @description The draft, although a version is locked */
+                draft?: boolean;
+                /** @description Language of texts; default: the project's */
+                locale?: string | null;
+            };
+            header?: never;
+            path: {
+                pid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

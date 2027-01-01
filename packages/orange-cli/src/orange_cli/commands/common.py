@@ -8,22 +8,25 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import typer
 
-from orange_cli.sdk import ACTIVE_JOB_STATES
+from orange_cli.sdk import ACTIVE_JOB_STATES, OrangeApiError
 from orange_cli.state import AppState, CliError, msg
 
 __all__ = [
     "confirm",
     "currency_info",
     "edit_text",
+    "edit_until_saved",
     "format_local_time",
     "human_bytes",
     "is_interactive",
+    "keep_text",
     "latest_job",
     "normalize_id",
     "other_chats_lines",
@@ -160,6 +163,50 @@ def edit_text(initial: str, *, suffix: str = ".md") -> str | None:
     finally:
         path.unlink(missing_ok=True)
     return None if text == initial else text
+
+
+def keep_text(state: AppState, text: str, *, prefix: str) -> str:
+    """The user's text is never lost: it is written to a file whose path is printed."""
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", prefix=prefix, suffix=".yaml", delete=False) as handle:
+        handle.write(text)
+    state.note(msg("cli.venue.profile.kept", path=handle.name), style="yellow")
+    return handle.name
+
+
+def edit_until_saved(
+    state: AppState,
+    text: str,
+    save: Callable[[str], Any],
+    *,
+    prefix: str,
+    show_errors: Callable[[Exception], bool],
+    edit: bool = True,
+    unchanged_ok: bool = True,
+) -> Any:
+    """Open the editor on ``text`` and ``save`` the result; when ``show_errors`` says that the text needs a
+    correction, it can be edited again. On every way out without a save (an error, Ctrl-C, "no" or an abort at the
+    question) the text is kept in a file."""
+    current = text
+    first = True
+    try:
+        while True:
+            if edit:
+                changed = edit_text(current, suffix=".yaml")
+                if first and changed is None and unchanged_ok:
+                    state.result({"changed": False}, lambda: state.text(msg("cli.venue.profile.unchanged")))
+                    return None
+                current = current if changed is None else changed
+            first = False
+            try:
+                return save(current)
+            except (OrangeApiError, CliError) as exc:
+                again = show_errors(exc) and edit and is_interactive()
+                if again and typer.confirm(msg("cli.venue.profile.edit_again")):
+                    continue
+                raise
+    except BaseException:
+        keep_text(state, current, prefix=prefix)
+        raise
 
 
 def format_local_time(value: Any, *, empty: str = "") -> str:

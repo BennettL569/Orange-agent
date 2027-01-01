@@ -5,8 +5,8 @@ The server opens each workspace once and shares the :class:`~orange_core.workspa
 jobs. Domain services are built once per workspace:
 
 * ``points`` (:class:`~orange_core.points.PointService`, target weights from the venue registry),
-  ``questions``, ``budget``, ``experiments`` (imported runs and the ledger), ``papers`` (paper
-  projects) — always available;
+  ``questions``, ``budget``, ``experiments`` (imported runs and the ledger), ``plans`` (experiment plans),
+  ``papers`` (paper projects) — always available;
 * ``jobs`` / ``direction`` — from the exploration engine (``orange_core.explore.jobs`` /
   ``.direction``); ``None`` while that engine is not installed;
 * ``kb`` — the knowledge base (:mod:`orange_server.knowledge`: embedder / reranker roles, kept
@@ -63,6 +63,7 @@ from orange_core.errors import ConflictError, OrangeError, ValidationFailed
 from orange_core.events import Actor
 from orange_core.experiments import ExperimentService
 from orange_core.papers import PaperService
+from orange_core.plans import PlanService
 from orange_core.plans.files import subscribe_plan_files, write_plan_files
 from orange_core.points import PointService
 from orange_core.points.views import subscribe_views, write_all_views
@@ -280,6 +281,7 @@ class OpenWorkspace:
         self.questions = QuestionService(workspace)
         self.budget = BudgetService(workspace)
         self.experiments = ExperimentService(workspace)
+        self.plans = PlanService(workspace)
         self.datasets = DatasetService(workspace)
         self.papers = PaperService(workspace, venues=self.venues)
         self._jobs: Any = _UNSET

@@ -445,7 +445,7 @@ from the Pydantic models; `--check` fails when they are stale
 | GET `/workspaces/{ws}/runs/{rid}` | summary + `record` (run.json) + `ledger` + `data_manifest` `{recorded, current, status}` (§11) |
 | GET `/workspaces/{ws}/runs/{rid}/curves?metric=` | metric curves of the run's own `metrics.jsonl` (read-only; §10.1); `metric` optional, repeatable |
 | GET `/workspaces/{ws}/ledger?experiment=&point=&run=&metric=&citable=&mark=&limit=&offset=` | the evidence ledger oldest first (`ExperimentService.ledger_view`): `{items: [entry + citable, mark, experiment_id, point_id], total}`; `limit` default 200, max 2 000; `mark` (`for_paper`/`none`/`void`) only entries of runs with that mark |
-| POST `/workspaces/{ws}/runs:import` | `{path, experiment?, title?, point?, backend?, labels?, mark?, mark_reason?, allow_duplicate?}` → 201; same files again → 409 `run.already_imported`; warning `data_manifest_differs` (§11) |
+| POST `/workspaces/{ws}/runs:import` | `{path, experiment?, title?, point?, backend?, labels?, mark?, mark_reason?, allow_duplicate?}` → 201; `point` without `experiment` and `title` uses the experiment of its locked experiment plan, and `plan` in the answer says how far that plan is; same files again → 409 `run.already_imported`; warning `data_manifest_differs` (§11) |
 | POST `/workspaces/{ws}/runs/{rid}/mark` | `{mark, reason?, revision?}` (stale `revision` → 409 `conflict`) |
 | POST `/providers` `{…, self_hosted}`, PUT `/providers/{id}/self_hosted` | the self-hosted flag |
 | `…/datasets`, `…/datasets:import`, `…/datasets/{did}`, `…/datasets/{did}/rehash`, `…/data/manifest`, `…/data/manifest:check` | the dataset registry (§11) |

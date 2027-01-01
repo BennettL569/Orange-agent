@@ -12,7 +12,7 @@ from orange_core.i18n import t
 from orange_core.points.model import EvidencePlan, ExperimentEvidenceData, PlanAnswerRun, PlanLeftOut
 from orange_core.shared_types import RigorItem
 
-__all__ = ["answer_text", "plan_lines"]
+__all__ = ["answer_text", "plan_lines", "runs_text"]
 
 #: Reasons with an answer of their own that the user's may replace; then the sentence is ``<reason>_user``.
 _OVERRULED = ("planned_before_runs", "locked_after_runs", "other_version")
@@ -61,6 +61,11 @@ def _why(run: PlanAnswerRun, locale: str) -> str:
     return t(f"plans.why.{run.why}", locale) if run.why else ""
 
 
+def runs_text(runs: Iterable[PlanAnswerRun], locale: str) -> str:
+    """The runs, those with the same reason together and the reason once."""
+    return _grouped(((run.run, _why(run, locale)) for run in runs), locale)
+
+
 def answer_text(evidence: ExperimentEvidenceData, item: RigorItem, locale: str) -> str:
     """What the plan says about ``item``; empty for an item it does not speak about."""
     answer = evidence.plan.answers.get(item) if evidence.plan is not None else None
@@ -71,7 +76,7 @@ def answer_text(evidence: ExperimentEvidenceData, item: RigorItem, locale: str) 
     return t(
         f"plans.answer.{answer.reason}{user}",
         locale,
-        runs=_grouped(((run.run, _why(run, locale)) for run in answer.runs), locale),
+        runs=runs_text(answer.runs, locale),
         metric=evidence.metric,
         version=answer.version or 0,
         planned=other if answer.reason == "direction_differs" else evidence.better,

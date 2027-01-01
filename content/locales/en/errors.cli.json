@@ -91,5 +91,12 @@
   "errors.cli.venue.profile.unreadable": "Cannot use the file {path} (missing, not UTF-8 or too large).",
   "errors.cli.venue.profile.no_edit_needs_source": "--no-edit needs --from or --openalex (a blank draft has empty required fields to fill in an editor).",
   "errors.cli.paper.cite_support.one_mode": "Give either --estimate or --show (not both).",
-  "errors.cli.paper.cite_support.confirm_required": "Starting this citation support check needs confirmation (pass --yes to run without prompting)."
+  "errors.cli.paper.cite_support.confirm_required": "Starting this citation support check needs confirmation (pass --yes to run without prompting).",
+  "errors.cli.exp.unreadable": "Orange cannot read the results (results/ledger.jsonl), so it cannot compare them with the plan. The plan itself is not affected.",
+  "errors.cli.exp.exists": "{path} already exists; it is not overwritten.",
+  "errors.cli.exp.cannot_write": "{path} cannot be written.",
+  "errors.cli.exp.no_item": "The plan has no “{name}”. It has: {names}.",
+  "errors.cli.exp.one_point": "These runs do not all belong to one research point: {runs}.",
+  "errors.cli.exp.no_point": "These runs belong to no research point: {runs}.",
+  "errors.cli.exp.item_first": "Say with --as what these runs are: {runs}."
 }
