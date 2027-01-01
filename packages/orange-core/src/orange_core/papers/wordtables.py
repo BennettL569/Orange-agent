@@ -100,7 +100,7 @@ _COLUMN_WORDS = frozenset(
     "textendash textemdash ldots dots slash quad qquad enspace thinspace hspace hskip space pm ensuremath".split()
 )
 _FONT_SWITCH = re.compile(r"\\(?:bf|bfseries|it|itshape|em|small|footnotesize|scriptsize|tiny|large|Large|LARGE|color)(?![A-Za-z])")
-_RULE = re.compile(r"\\(?:hline|toprule|midrule|bottomrule)(?![A-Za-z])")
+_RULE = re.compile(r"\\(?:hline(?![A-Za-z])|(?:top|mid|bottom)rule(?![A-Za-z])(?:\s*\[[^\[\]]*\])?)")  # with its thickness
 _CONTINUED = re.compile(
     r"(?i)continue[ds]?|continuation|continuing|contd?|carried|next|previous|preceding|"
     r"[续接转承见未完待继上下前一页表格附0-9]*[续接转继页][续接转承见未完待继上下前一页表格附0-9]*"
@@ -250,8 +250,8 @@ def counting_columns(paper: Paper) -> None:
 
 
 def behind_rules(body: str, start: int, end: int) -> int:
-    """Where the text of a cell at ``start`` begins: behind the rules and the marks of a ``longtable`` that stand before its row."""
-    for call in calls(body, _LAYOUT | _RULES | _PARTS, start, end):
+    """Where the text of a cell at ``start`` begins: behind the rules, the colour of the row and the marks of a ``longtable`` before it."""
+    for call in calls(body, _LAYOUT | _RULES | _PARTS | {"rowcolor": _COLOURS["rowcolor"]}, start, end):
         if body[start : call.start].strip():
             break
         start = call.end

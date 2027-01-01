@@ -227,6 +227,11 @@ def test_widths_the_template_names(main: str, files: list[str], given: str, widt
         ("\\begin{tabular}{p{\\pw}l}" + IMG + "&x\\end{tabular}", ["\\newcommand{\\pw}{0.3\\linewidth}"], 0.3),
         ("\\begin{tabular}{l*{2}{P{0.3\\linewidth}}}x&" + IMG + "&y\\end{tabular}", ["\\newcolumntype{P}[1]{>{\\centering}p{#1}}"], 0.3),
         ("\\begin{tabularx}{\\linewidth}{@{}YY@{}}" + IMG + "&x\\end{tabularx}", ["\\newcolumntype{Y}{>{\\centering}X}"], 0.5 - 12 / 345),
+        # a cell over several columns has a width of its own, or that of the line, and not that of the first column
+        ("\\begin{tabular}{*{3}{p{0.3\\linewidth}}}x&y&z\\\\\\midrule[1pt]\\multicolumn{3}{c}{\\includegraphics[width=0.8\\linewidth]{a.png}}\\end{tabular}", [], 0.8),
+        ("\\begin{tabular}{*{3}{p{0.3\\linewidth}}}\\rowcolor{gray}\\multicolumn{2}{p{0.6\\linewidth}}{" + IMG + "}&z\\end{tabular}", [], 0.6),
+        ("\\begin{tabular}{*{3}{p{0.3\\linewidth}}}\\multicolumn{2}{P}{" + IMG + "}&z\\end{tabular}", ["\\newcolumntype{P}{>{\\centering}p{0.6\\linewidth}}"], 0.6),
+        ("\\begin{tabularx}{\\linewidth}{XX}\\multicolumn{2}{c}{\\includegraphics[width=0.8\\linewidth]{a.png}}\\\\x&y\\end{tabularx}", [], 0.8),
     ],
 )
 def test_macros_and_columns_of_the_template_around_a_picture(body: str, files: list[str], width: float) -> None:

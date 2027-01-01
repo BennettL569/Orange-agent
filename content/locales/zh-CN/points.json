@@ -455,7 +455,7 @@
   "points.rating.defect.undecided": "可能致命，推理检查未能判定：{text}",
   "points.rating.defect.todo": "推理检查列出的待修正项：{text}",
   "points.rating.closest_work": "最接近的已有工作：",
-  "points.rating.not_verified_alone": "Orange 不会自动验证它。",
+  "points.rating.not_verified_alone": "Orange 不会自动验证它，除非你把它置顶。",
   "points.rating.not_retired": "Orange 不会因为连续几轮没选中就归档它；但验证后如果没有达到任何目标，仍可能归档。",
   "points.rating.blind": "盲评",
   "points.rating.not_blind.seen": "评之前看过分数",

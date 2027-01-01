@@ -2132,6 +2132,18 @@ SHOWN = {
         "\\newcounter{row}\\begin{longtable}{>{\\stepcounter{row}\\therow}ll}A & b\\\\\\endlastfoot X & c\\\\ Y & d\\\\\\end{longtable}",
         ["2X | c", "3Y | d", "1A | b"],
     ),
+    "rows counted below rules with a thickness": (
+        "\\newcounter{row}\\begin{tabular}{>{\\refstepcounter{row}\\therow}cl}\\toprule[1.5pt]\\multicolumn{1}{c}{No.} & A\\\\ \\midrule [0.75pt] & a\\\\ \\label{b}& b\\\\ \\bottomrule[1.5pt]\\end{tabular}\\ref{b}",
+        ["No. | A", "1 | a", "2 | b", "2"],
+    ),
+    "rows counted below coloured titles of groups": (
+        "\\newcounter{row}\\begin{tabular}{>{\\refstepcounter{row}R\\therow}cl}\\toprule\\rowcolor{gray!25}\\multicolumn{1}{c}{Run} & A\\\\ \\midrule\\rowcolor[gray]{0.9}[2pt][2pt]\\multicolumn{2}{l}{In air}\\\\ & a\\\\ \\addlinespace\\rowcolor{gray!10}\\multicolumn{2}{l}{In water}\\\\ \\rowcolor{red}\\label{b} & b\\\\ \\end{tabular}\\ref{b}",
+        ["Run | A", "In air", "R1 | a", "In water", "R2 | b", "2"],
+    ),
+    "titles of groups in a column of formulas": (
+        "\\begin{tabular}{>{$}l<{$}l}\\toprule[1pt]\\rowcolor{gray}\\multicolumn{2}{l}{In air}\\\\ \\midrule[1pt]\\addlinespace\\multicolumn{2}{l}{In water}\\\\ x^2 & b\\\\ \\end{tabular}",
+        ["In air", "In water", "x2 | b"],
+    ),
     "a counting column joined to the next": (
         "\\newcounter{row}\\begin{tabular}{>{\\refstepcounter{row}\\therow}l@{.}ll} &2 & a\\\\ &4 & b\\\\\\end{tabular}",
         ["1.2 | a", "2.4 | b"],
@@ -2192,7 +2204,7 @@ def test_word_shows_what_latex_prints(tmp_path: Path, name: str) -> None:
     body, expected = SHOWN[name]
     warnings, _, _, data = exported(tmp_path, "ZZZ\n\n" + body + "\n\nZZZ\n")
     assert lines(data) == expected
-    assert not warned(warnings, *ALL_LOST)
+    assert not [lost for lost in warned(warnings, *ALL_LOST) if lost[2] != "\\rowcolor"]  # a colour is always told
 
 
 @pytest.mark.parametrize(

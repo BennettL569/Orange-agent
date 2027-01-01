@@ -63,7 +63,7 @@ describe('the blind page', () => {
     expect(view.textContent).toMatch(/judges/i); // Orange's reason in words
     expect(outcome.textContent).toContain('Why: Only another surrogate');
     expect(outcome.textContent).toContain('Named as existing work, not checked by Orange: Smith 2024');
-    expect(outcome.textContent).toContain('Orange will not verify it by itself.');
+    expect(outcome.textContent).toContain('Orange will not verify it by itself, unless you pin it.');
     expect(within(outcome).getByRole('link', { name: 'Open P0002' }).getAttribute('href')).toBe(wsPath('/points/P0002'));
     expect(within(outcome).getByText("Saved. Your answer next to Orange's view:")).toBe(document.activeElement);
     expect(within(shown).getByRole('heading', { level: 2 }).textContent).toBe(P2); // the card stays
@@ -842,7 +842,7 @@ describe('the page of a research point', () => {
     expect(point(backend, 'P0002').ratings?.[0]?.not_blind).toBe('picked');
     await waitFor(async () => expect((await mine()).textContent).toContain('Why: Too small'));
     expect(document.activeElement).toBe(button('Change your rating of P0002')); // where the dialog was opened
-    expect((await mine()).textContent).toContain('Orange will not verify it by itself.');
+    expect((await mine()).textContent).toContain('Orange will not verify it by itself, unless you pin it.');
     expect((await mine()).textContent).not.toContain('the text was changed since');
   });
 

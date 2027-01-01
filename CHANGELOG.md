@@ -1577,10 +1577,10 @@ All notable changes to Orange are listed here. The format follows
 - **Jobs run in a copy you keep, in a backup put back in place, and after a resume that was interrupted.** `orange
   import` withdraws the open questions of the jobs it marks as failed, and a folder exchanged while Orange is running is
   noticed.
-- When the server from before an update is still running, every command says so and how to stop it, instead of failing
-  halfway.
-- Clearer messages for a folder that cannot be read; `orange doctor` names the project and reports an ID edited by
-  hand; a new project name counts at once.
+- When the server from before an update is still running, commands that need the server say so and how to stop it,
+  instead of failing halfway.
+- Clearer messages for a folder that cannot be read; `orange doctor` names the project and no longer stops at
+  an ID that is not valid; a new project name counts at once.
 - **Settings → Verification and questions saves only what you changed there.** It also wrote back the other options as
   they were when the page was opened, and undid what had been changed elsewhere meanwhile.
 - A typed archive reason, and the titles and hypotheses of research points, are cleaned (line breaks, tags) before they

@@ -652,22 +652,27 @@ class _Reader:
             if "\\includegraphics" in body[a:b]:
                 cells.append((column, a, b))
 
-        def enter(column: int, a: int, b: int) -> Callable[[Lengths], Lengths]:
+        def enter(given: str | None, a: int, b: int) -> Callable[[Lengths], Lengths]:
             def inside(here: Lengths) -> Lengths:
                 width = None
-                if column < len(spec) and spec[column] == "X":
+                if given == "X":
                     whole = self._length(total, here, a, b)
                     widths = [self._length(kind, here, a, b) if kind else 0.0 if kind is None else 0.45 * here["em"] * texts[n] for n, kind in enumerate(spec) if kind != "X"]
                     if whole:
                         width = (whole - sum(w or 0.0 for w in widths) - 2 * here["tabcolsep"] * len(spec)) / spec.count("X")
-                elif column < len(spec) and spec[column]:
-                    width = self._length(spec[column], here, a, b)  # type: ignore[arg-type]
+                elif given:
+                    width = self._length(given, here, a, b)
                 return here | ({"hsize": width, "linewidth": width, " unbroken": 0.0} if width and width > 0 else _UNBROKEN)
 
             return inside
 
         for column, a, b in cells:
-            yield start + a, start + b, enter(column, start + a, start + b)
+            given = spec[column] if column < len(spec) else None
+            first = behind_rules(body, a, b)
+            if body.startswith("\\multicolumn", first) and (own := read_arguments(body, first + len("\\multicolumn"), "amm")) is not None:
+                # it has the width of its own column, if any, and not that of the first one it covers
+                given = next((width for width in _column_widths(own[0][1].text, self.template.types) if width != "X"), None)  # type: ignore[union-attr]
+            yield start + a, start + b, enter(given, start + a, start + b)
 
     # ---- pictures
 
