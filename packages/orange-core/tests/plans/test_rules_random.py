@@ -15,7 +15,7 @@ from .random_world import violations, wrong
 def test_no_answer_contradicts_what_really_happened(seed: int) -> None:
     found = violations(PlanCheck, seed, 5000)
     assert wrong(found) == {}
-    assert found["yes"] > 30 and found["no"] > 300 and found["cannot_tell"] > 1000
+    assert found["yes"] > 30 and found["no"] > 300 and found["cannot_tell"] > 1000 and found["another name"] > 50
 
 
 class ZoneIgnored(PlanCheck):
@@ -60,6 +60,13 @@ class DatesTrusted(PlanCheck):
         self._clock_changed = False
 
 
+class NamesMixed(PlanCheck):
+    """A run without the value counts with whatever else it holds."""
+
+    def reading(self, rid: str, metric: str, split: str | None) -> Any:
+        return super().reading(rid, metric, split) or self._entries(self.runs[rid])[:1]
+
+
 class NoOtherCandidate(PlanCheck):
     """A value with the planned name is the metric, whatever else the results hold."""
 
@@ -73,7 +80,7 @@ class NoOtherCandidate(PlanCheck):
     "rules",
     [
         ZoneIgnored, DateIsMidnight, ImpossibleAccepted, UsedRunsNotMatched, FirstVersionOnly, UnknownIsAfter, DatesTrusted,
-        NoOtherCandidate,
+        NamesMixed, NoOtherCandidate,
     ],
 )  # fmt: skip
 def test_wrong_rules_are_noticed(rules: type[PlanCheck]) -> None:

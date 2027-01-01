@@ -129,6 +129,8 @@
   "cli.run.start_without_time": "The start time in run.json is not given to the minute. Close to the lock of an experiment plan, Orange cannot tell which came first.",
   "cli.run.start_after_import": "The start or end time in run.json is later than the import. A local time was probably written with a Z.",
   "cli.run.start_too_early": "The start time in run.json is before the year 2000, so it cannot be right. Write Unix seconds (time.time() in Python) or a time with its zone.",
+  "cli.run.run_json_unreadable": "run.json could not be read: it is not valid JSON. So Orange knows no seed, no times and no labels of this run. Repair the file, import the folder again, and set this run to void.",
+  "cli.run.run_json_not_object": "run.json holds no JSON object (name and value pairs in curly braces). So Orange knows no seed, no times and no labels of this run. Repair the file, import the folder again, and set this run to void.",
   "cli.run.field.data": "Data",
   "cli.opt.data.import.name": "Name of the dataset.",
   "cli.opt.data.import.source": "Where the data come from: a URL, a DOI or a description (Orange never downloads it).",

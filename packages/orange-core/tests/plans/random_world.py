@@ -42,6 +42,8 @@ class World:
     meant: str = "acc"
     """The value that the user means by the planned ``acc``. Another one than ``acc`` shows when the results hold both
     ``acc`` and ``val_acc``, or when the user said so."""
+    also: str | None = None
+    """Another name for the same value, in some of the runs; the user said so."""
     untraceable: set[str] = field(default_factory=set)
     """Runs whose start is wrong in a way nothing shows: a local time written with a Z, imported much later."""
 
@@ -113,6 +115,9 @@ def make(rng: random.Random) -> World:
         versions.append(_version(rng, i + 1, dated(at), number["lock", i], versions[-1] if versions else None))
 
     world = World(PointPlan(point_id="P0001", versions=tuple(versions)), locks, [], {}, {}, {})
+    world.meant = rng.choice(["acc", "acc", "val_acc", "acc2"])
+    if rng.random() < 0.3:
+        world.also = rng.choice([name for name in ("acc", "val_acc", "acc2") if name != world.meant])
     written: dict[str, tuple[Any, ...]] = {}
     for i, run in enumerate(made):
         rid, start, imported = f"R{i + 1:04d}", run["start"], dated(run["imported"])
@@ -138,6 +143,9 @@ def make(rng: random.Random) -> World:
                 for metric in rng.sample(VALUES, rng.randint(1, 3))
                 for split in rng.choice([[None], ["test"], ["test", "val"]])
             ]
+            if world.also and rng.random() < 0.8:  # one script calls it so, another one so
+                beside = [value for value in values if value[0] in ("f1", "loss")]
+                values = [(rng.choice([world.meant, world.also]), "test"), *beside]
             written[run["files"]] = (exact, noted, arm, name, datasets, labelled, values, 0.3 <= kind < 0.45)
         exact, noted, arm, name, datasets, labelled, values, false_z = written[run["files"]]
         ended = noted + run["length"] if noted else None
@@ -161,18 +169,19 @@ def make(rng: random.Random) -> World:
         if false_z and check == "zoned":
             world.untraceable.add(rid)
     said: dict[str, Any] = {}
-    world.meant = rng.choice(["acc", "acc", "val_acc", "acc2"])
-    if world.meant == "acc2" or rng.random() < 0.3:  # the user said so, now and then for one dataset only
+    if world.also or world.meant == "acc2" or rng.random() < 0.3:  # the user said so, now and then for one dataset only
         apart = all(is_ is None or len(is_[1]) < 2 for is_ in world.is_.values())
-        only = {"dataset": "D1"} if apart and world.meant == "val_acc" and rng.random() < 0.5 else {}
-        said["values"] = {"acc": {"values": [{"name": world.meant, **only}], "at": BEGIN}}
+        only = {"dataset": "D1"} if apart and world.meant == "val_acc" and not world.also and rng.random() < 0.5 else {}
+        names = [{"name": name, **only} for name in (world.meant, world.also) if name]
+        said["values"] = {"acc": {"values": names, "at": BEGIN}}
     said["runs"] = {r.id: {"kind": "none", "at": BEGIN} for r in world.runs if rng.random() < 0.05}
     world.plan = PointPlan.model_validate({**world.plan.model_dump(), **said})
     return world
 
 
 def _names(world: World, version: PlanVersion, value: str) -> bool:
-    return value in {world.meant if m.name == "acc" else m.name for m in version.plan.metrics}
+    names = {m.name for m in version.plan.metrics}
+    return value in (names - {"acc"}) | ({world.meant, world.also} if "acc" in names else set())
 
 
 def _near(world: World, rid: str) -> list[PlanVersion | None]:
@@ -211,38 +220,45 @@ def violations(rules: type[PlanCheck], seed: int, cases: int, *, first: bool = F
             break
         world = make(rng)
         entry = rng.choice([entry for run in world.runs for entry in world.entries[run.id]])
+        check = world.check(rules)
+        # the value of each run, as evidence on the value ``entry`` reads it
+        read = {run.id: check.reading(run.id, entry.name, entry.split) for run in world.runs if run.citable}
         arms = {
-            run.id: rng.choice(["method", "baseline", "ablation"]) if rng.random() < 0.1 else (world.is_[run.id] or ("method",))[0]
-            for run in world.runs
-            if run.citable and any((e.name, e.split) == (entry.name, entry.split) for e in world.entries[run.id])
-            if rng.random() < 0.7
+            rid: rng.choice(["method", "baseline", "ablation"]) if rng.random() < 0.1 else (world.is_[rid] or ("method",))[0]
+            for rid, values in read.items()
+            if values and rng.random() < 0.7
         }  # fmt: skip
         if not arms:
             continue
-        entries = [e for rid in arms for e in world.entries[rid]]
-        found = world.check(rules).answers(arms, entry.name, entry.split, "higher")
+        keys = {rid: (read[rid][0].name, read[rid][0].split or "") for rid in arms}
+        names, meant = {name for name, _ in keys.values()} | {entry.name}, {world.meant, world.also}
+        out["another name"] += len(names) > 1
+        found = check.answers(arms, keys, "higher")
         out[found.preregistered] += 1
         if found.no_swap == "yes" and found.preregistered != "yes":
             out["wrong: no swap without a plan before"] += 1
         in_force = {rid: _near(world, rid) for rid in arms}
         if found.reason == "metric_not_in_plan":  # nobody can overrule it, so no wrong time may lead to it
-            named = all(v is not None and _names(world, v, entry.name) for rid in arms for v in in_force[rid])
+            named = all(v is not None and _names(world, v, keys[rid][0]) for rid in arms for v in in_force[rid])
             out["wrong: a final no"] += named
         if any(rid in world.untraceable for rid in arms):
             out["nothing shows the false Z"] += 1
             continue
-        if entry.name == "acc" != world.meant and not any(e.name == world.meant for e in entries):
+        held = [{e.name for e in world.entries[rid]} for rid in (arms if len(names) == 1 else world.entries)]
+        shown = any(world.meant in here and ("acc" in here or len(names) == 1) for here in held)
+        if "acc" in names and "acc" not in meant and not shown:
             out["nothing shows what is meant"] += 1
             continue
+        out["wrong: two metrics in one"] += len(names) > 1 and not names <= meant
         if found.preregistered == "yes":
             fine = all(
                 _really(world, rid, arm)
-                and any(v and _names(world, v, entry.name) and v.claim.hypothesis == "H1" for v in in_force[rid])
+                and any(v and _names(world, v, keys[rid][0]) and v.claim.hypothesis == "H1" for v in in_force[rid])
                 for rid, arm in arms.items()
             )
             out["wrong: yes"] += not fine
         elif found.reason in ("metric_not_in_plan", "other_version"):
-            named = all(v is None or _names(world, v, entry.name) for rid in arms for v in in_force[rid])
+            named = all(v is None or _names(world, v, keys[rid][0]) for rid in arms for v in in_force[rid])
             out["wrong: no, not in the plan"] += named
         elif found.reason == "locked_after_runs":
             out["wrong: no, locked after the runs"] += all(None not in in_force[rid] for rid in arms)
@@ -251,6 +267,6 @@ def violations(rules: type[PlanCheck], seed: int, cases: int, *, first: bool = F
             *earlier, last = world.plan.versions
             if last.plan.datasets == earlier[-1].plan.datasets and found.preregistered == "yes":
                 before = world.check(rules, world.plan.model_copy(update={"versions": tuple(earlier)}))
-                helped = before.answers(arms, entry.name, entry.split, "higher").preregistered != "yes"
+                helped = before.answers(arms, keys, "higher").preregistered != "yes"
                 out["wrong: a later version helped"] += helped
     return out

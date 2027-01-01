@@ -559,6 +559,9 @@ def evidence_block(evidence: Mapping[str, Any]) -> RenderableType:
         else:
             reason = str(run.get("reason"))
             used = label(f"points.evidence.run_reason.{reason}", reason)
+        if run.get("metric"):
+            value = s(run["metric"]) + (f" ({s(run['split'])})" if run.get("split") else "")
+            used += msg("points.evidence.other_name", value=value)
         for row in rows:
             table.add_row(
                 cell(label(f"points.evidence.arm.{arm}", arm)),

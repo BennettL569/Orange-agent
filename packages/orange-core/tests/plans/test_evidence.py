@@ -159,6 +159,30 @@ def test_what_came_into_the_plan_after_the_runs_is_named(lab: Lab, locale: str) 
     assert not any(t("plans.evidence.added_later", locale, names="")[:-1] in line for line in plan_lines(evidence.plan, locale))
 
 
+@pytest.mark.parametrize("locale", LOCALES)
+def test_what_was_taken_out_of_the_plan_after_the_runs_is_named(lab: Lab, locale: str) -> None:
+    two = [{"name": "CIFAR-100"}, {"name": "ImageNet-100"}]
+    lab.lock(datasets=two, baselines=[{"name": "Dense transformer"}, {"name": "Linear attention"}])
+    lab.all()
+    plan = lab.evidence().plan
+    assert plan is not None and plan.compared.dropped_later == []
+    lab.lock(IMPORT + HOUR, datasets=two[:1], baselines=[{"name": "Dense transformer"}], ablations=[])
+    evidence = lab.evidence(ablation=[])
+    assert evidence.plan is not None and {answer for answer, *_ in _answers(evidence)} == {"yes"}
+    gone = ["Linear attention", "ImageNet-100", "without the gate"]
+    assert evidence.plan.compared.dropped_later == gone and evidence.plan.compared.added_later == []
+    line = t("plans.evidence.dropped_later", locale, names=t("points.view.list_separator", locale).join(gone))
+    assert line in plan_lines(evidence.plan, locale)
+
+
+def test_what_left_the_plan_before_the_runs_is_not_named(lab: Lab) -> None:
+    lab.lock(LOCK - 24 * HOUR, datasets=[{"name": "CIFAR-100"}, {"name": "SVHN"}])
+    lab.lock(datasets=[{"name": "CIFAR-100"}])
+    lab.all()
+    plan = lab.evidence().plan
+    assert plan is not None and plan.compared.dropped_later == []
+
+
 def test_runs_from_before_the_whole_plan_are_measured_by_its_first_version(lab: Lab) -> None:
     """The answer says already that the plan is later; only what version 2 brought is named besides."""
     days = {"start": LOCK - 5 * HOUR, "imported": LOCK - HOUR}
@@ -253,6 +277,43 @@ def test_only_a_planned_metric_passes(lab: Lab) -> None:
     lab.all(lambda seed, ours: {"acc": 0.9 + ours / 50 + seed / 1000, "f1": 0.8 + ours / 50 + seed / 1000})
     assert lab.points.preview_evidence(lab.pid, lab.request()).evidence.passes
     assert not lab.points.preview_evidence(lab.pid, lab.request("f1")).evidence.passes
+
+
+@pytest.mark.parametrize("locale", LOCALES)
+def test_runs_that_call_the_metric_by_another_name_are_used_as_the_user_said(lab: Lab, locale: str) -> None:
+    """Two baseline runs log ``acc``, as the code of other people does: the seeds are there, so the evidence has them."""
+    lab.lock(metrics=[metric("accuracy"), metric("peak memory", "lower")], ablations=[])
+    ours = [lab.run("method", seed, {"accuracy": 0.93 + seed / 1000, "peak memory": 4}) for seed in (1, 2, 3)]
+    theirs = [lab.run("Dense transformer", 1, {"accuracy": 0.901, "peak memory": 8})]
+    theirs += [lab.run("Dense transformer", seed, {"acc": 0.9 + seed / 1000, "mem": 8}) for seed in (2, 3)]
+
+    def used() -> dict[str, str | None]:
+        runs = lab.evidence("accuracy").runs
+        return {run.run_id: run.metric or "accuracy" for run in runs if run.used}
+
+    assert list(used()) == [*ours, theirs[0]]  # nobody has said yet what ``acc`` is
+    assert lab.page().pairs[0].renamed == {} and lab.page().pairs[0].baseline == theirs[:1]
+    lab.say(values={"accuracy": [{"name": "accuracy"}, {"name": "acc"}]})
+    assert used() == {**dict.fromkeys([*ours, theirs[0]], "accuracy"), **dict.fromkeys(theirs[1:], "acc")}
+    page = lab.page()
+    pairs = {pair.planned_metric: pair for pair in page.pairs}
+    assert pairs["accuracy"].baseline == theirs and [*pairs["accuracy"].renamed] == theirs[1:]
+    assert pairs["peak memory"].baseline == theirs[:1]  # its other name is not explained yet
+    evidence = lab.evidence("accuracy", baseline=pairs["accuracy"].baseline)
+    assert evidence.baseline.seeds == [1, 2, 3] and evidence.plan is not None
+    assert evidence.difference == pytest.approx(page.numbers[0].rows[1].difference)  # the same number on both pages
+    assert {(answer, reason) for answer, reason, *_ in _answers(evidence)} == {("yes", "planned_before_runs")}
+    assert {said.name for said in evidence.plan.said} == {"accuracy", "acc"} and evidence.plan.left_out == []
+    assert evidence.plan.other_metrics[0].metric == "peak memory" and evidence.passes
+    lab.points.record_evidence(lab.pid, lab.request("accuracy"))
+    text = render_views(lab.points.get(lab.pid), locale)["evidence.md"]
+    other = t("points.evidence.other_name", locale, value="acc")
+    assert [line for line in text.splitlines() if line.endswith(other)] == [
+        line for line in text.splitlines() if any(f"`{run}`" in line for run in theirs[1:])
+    ]
+    # the same the other way round, and nothing else the runs hold is ever taken for it
+    assert lab.evidence("acc").method.seeds == [1, 2, 3]
+    assert [run.reason for run in lab.evidence("mem", "lower").runs if run.arm == "method"] == ["metric_missing"] * 3
 
 
 def test_picking_the_best_runs_shows(lab: Lab) -> None:

@@ -563,7 +563,8 @@ describe('point detail: the experiment plan', () => {
     expect(section.textContent).toContain('3-seed MVE on the synthetic 2D plate dataset'); // the other texts stay
     await user.click(screen.getByRole('button', { name: 'Edit card' }));
     const dialog = within(await screen.findByRole('dialog'));
-    expect(dialog.getByRole('link', { name: 'Replaced by the experiment plan, version 1' })).toBeTruthy();
+    // both fields can still be changed here: the sentence says which ones no longer count
+    expect(dialog.getByRole('link', { name: 'The next two fields (Success threshold, Stop criteria) are replaced by the experiment plan, version 1' })).toBeTruthy();
     expect((dialog.getByLabelText(/^Success/) as HTMLTextAreaElement).value).toContain('≥20% lower relative L2 error'); // nothing is deleted
   });
 

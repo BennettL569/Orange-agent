@@ -14998,6 +14998,13 @@
             ],
             "title": "Split"
           },
+          "renamed": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FoundValue"
+            },
+            "type": "object",
+            "title": "Renamed"
+          },
           "better": {
             "type": "string",
             "enum": [
@@ -15035,13 +15042,14 @@
           "planned_baseline",
           "metric",
           "split",
+          "renamed",
           "better",
           "method",
           "baseline",
           "ablation"
         ],
         "title": "EvidencePair",
-        "description": "Ready input for recording evidence on one planned metric, dataset and baseline."
+        "description": "Ready input for recording evidence on one planned metric, dataset and baseline: one for each of them that both\nsides have results for."
       },
       "ExternalReviewRequest": {
         "properties": {
@@ -17881,6 +17889,13 @@
             "type": "array",
             "title": "Runs"
           },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/RunFolder"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
           "metric": {
             "anyOf": [
               {
@@ -17898,6 +17913,11 @@
             },
             "type": "array",
             "title": "Values"
+          },
+          "taken": {
+            "type": "boolean",
+            "title": "Taken",
+            "default": false
           },
           "datasets": {
             "items": {
@@ -18702,6 +18722,30 @@
         ],
         "title": "RunAside",
         "description": "A run that the user set aside, or that cannot count."
+      },
+      "RunFolder": {
+        "properties": {
+          "run": {
+            "type": "string",
+            "title": "Run"
+          },
+          "folder": {
+            "type": "string",
+            "title": "Folder"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run",
+          "folder",
+          "label"
+        ],
+        "title": "RunFolder",
+        "description": "Where a run came from, for somebody who knows the folders and not the numbers of the runs."
       },
       "SaidItem": {
         "properties": {

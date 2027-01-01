@@ -208,6 +208,7 @@ function RunsTable({ ws, runs, ticked, onToggle, onVoid }: { ws: string; runs: R
                 </td>
                 <td className="font-mono text-xs whitespace-nowrap">
                   <Link to={`${base}/runs/${encodeURIComponent(r.id)}`} className={r.citable ? '' : 'line-through'}>{r.id}</Link>
+                  {r.folder && <span className="muted block max-w-40 truncate font-sans" title={r.folder}>{r.folder}</span>}
                 </td>
                 <td className="font-mono text-xs">{r.experiment_id}</td>
                 <td className="font-mono text-xs">{r.point_id ? <Link to={`${base}/points/${encodeURIComponent(r.point_id)}`}>{r.point_id}</Link> : '—'}</td>

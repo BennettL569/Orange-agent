@@ -114,6 +114,11 @@ For each used run it takes every version that may have been in force at its star
 * `metric_not_in_plan` stays *no*. The way out is the user's word that the value is a planned metric under another name
   (`plan.matched`), which changes the answer itself.
 
+**A run may have the metric under another name.** Where the user said that `acc` is the planned `accuracy`, evidence on
+`accuracy` also uses the runs that have only `acc`, and the other way round (`PlanCheck.reading`): a run is read under its
+own name first, and `EvidenceRun.metric` / `.split` name the value when it is another one. Without such a word, or where
+two values of a run would fit, the run is not used. The evidence is what it would be with the files renamed.
+
 **Before or after a lock.** An import is compared with a lock by log number: what was imported before a lock started
 before it. Everything else rests on the start time in `run.json` and its `start_check` (`docs/dev/COMPUTE.md` §7): a
 `zoned` start is exact to 10 minutes, `no_zone` leaves 14 hours before and 12 after, `date_only` another day. A missing or
@@ -121,7 +126,8 @@ impossible start is unknown, and so is every start when the dates of locks and i
 clock was changed). Where the possible versions disagree the answer is *cannot tell*.
 
 `evidence.plan` also lists what a reader should know: how many planned baselines and datasets were compared, those put
-into the plan only after the runs (`added_later`), usable runs that were not used or set aside (date and words of the
+into the plan only after the runs (`added_later`) and those taken out of it after a used run had started
+(`dropped_later`), usable runs that were not used or set aside (date and words of the
 user), the user's word on the metric, what was still to run, and the other planned metrics with the means of the same
 runs. None of this changes E.
 

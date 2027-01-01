@@ -313,6 +313,11 @@ class EvidenceRun(BaseModel):
     used: bool
     reason: str | None = None
     """Exclusion reason code (``points.evidence.run_reason.<code>``); ``None`` when used."""
+    metric: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Name of the value in this run when it has the metric of the evidence under another name: both are the same
+    metric of the experiment plan."""
+    split: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Data split of that value."""
 
 
 class EvidenceArm(BaseModel):
@@ -361,6 +366,8 @@ class PlanCompared(BaseModel):
     datasets_planned: int
     added_later: list[str] = Field(default_factory=list)
     """Those of ``baselines`` and ``datasets`` that came into the plan only after runs used here had started."""
+    dropped_later: list[str] = Field(default_factory=list)
+    """Baselines, datasets and ablations that were in the plan when runs used here started, and no longer are."""
 
 
 class PlanLeftOut(BaseModel):

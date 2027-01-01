@@ -3,7 +3,7 @@
 Event types owned here (``subject`` is the display id)::
 
     experiment.created  subject=E0001  data={display_id, slug, title, point_id, dir}
-    run.imported        subject=R0003  data={display_id, experiment_id, point_id, dir, import_id,
+    run.imported        subject=R0003  data={display_id, experiment_id, point_id, dir, folder?, import_id,
                                              status, exit_code, started_at, ended_at, start_check?,
                                              backend: {id, kind, host}, provenance, missing_provenance,
                                              seeds, labels, metrics, cost?: {amount?, currency?, gpu_hours?},
@@ -11,9 +11,7 @@ Event types owned here (``subject`` is the display id)::
     run.marked          subject=R0003  data={mark: none|for_paper|void, previous, reason,
                                              experiment_id, point_id}
 
-``experiment.created`` is a ``*.created`` event, so the foundation ``counters`` slice allocates
-``E`` ids. ``run.imported`` is not; the slice tracks ``max_run_number`` and the service allocates
-``R`` ids from it (like assumptions). A run that executes inside Orange will later get its own
+The foundation ``counters`` slice counts the ids of both. A run that executes inside Orange will later get its own
 ``run.*`` events; imported runs never change except for their mark.
 
 Reducers are tolerant (unknown runs, a second ``imported`` for the same id, unknown marks are
@@ -32,8 +30,7 @@ from typing import Any, get_args
 from orange_core.clock import parse_ts
 from orange_core.compute.record import RunCost, current_provenance
 from orange_core.events import EntityRow, Event, register_slice
-from orange_core.experiments.model import RUN_PREFIX, Experiment, RunMark, RunSummary, StartCheck
-from orange_core.ids import DISPLAY_ID_RE
+from orange_core.experiments.model import Experiment, RunMark, RunSummary, StartCheck
 
 __all__ = [
     "EVENT_TYPES",
@@ -59,8 +56,6 @@ class ExperimentsState:
 
     experiments: dict[str, Experiment] = field(default_factory=dict)
     runs: dict[str, RunSummary] = field(default_factory=dict)
-    max_run_number: int = 0
-    """Highest ``R`` number seen (``run.imported`` does not bump the foundation counters)."""
 
 
 def _str(value: Any) -> str | None:
@@ -120,9 +115,6 @@ def _on_run_imported(state: ExperimentsState, event: Event) -> None:
     rid = _str(data.get("display_id")) or _str(event.subject)
     if not rid or rid in state.runs:
         return
-    m = DISPLAY_ID_RE.match(rid)
-    if m is not None and m.group("prefix") == RUN_PREFIX:
-        state.max_run_number = max(state.max_run_number, int(m.group("number")))
     eid = _str(data.get("experiment_id")) or ""
     backend = data.get("backend") if isinstance(data.get("backend"), dict) else {}
     missing = data.get("missing_provenance")
@@ -138,6 +130,7 @@ def _on_run_imported(state: ExperimentsState, event: Event) -> None:
             experiment_id=eid,
             point_id=_str(data.get("point_id")),
             dir=_str(data.get("dir")) or "",
+            folder=_str(data.get("folder")) or "",
             origin="import",
             import_id=_str(data.get("import_id")),
             status=_str(data.get("status")) or "unknown",

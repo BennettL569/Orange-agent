@@ -17,10 +17,12 @@ __all__ = ["render_sheet"]
 
 _MAX_BOXES = 10
 
-#: What a Markdown reader would take for more than text. ``_`` inside a word, ``5 < 6`` and ``R&D`` are just text.
+#: What a Markdown reader would take for more than text. ``_`` inside a word, ``5 < 6``, ``R&D`` and ``[DEMO]`` are just
+#: text; a link needs the ``]`` directly before what it links to.
 _INLINE = re.compile(
     r"""\\(?=[!-/:-@\[-`{-~]|$)  # a backslash that escapes something, or breaks the line
-    | [*`\[|]
+    | [*`|]
+    | \](?=[(\[:])
     | (?<![^\W_])_ | _(?![^\W_])
     | <(?=[A-Za-z/!?])
     | &(?=\#?\w+;)
@@ -29,8 +31,8 @@ _INLINE = re.compile(
     """,
     re.VERBOSE,
 )
-#: What would make a line a heading, a quote, a list, a rule or a table.
-_BLOCK = re.compile(r"^(?:(?=\#{1,6}(?:\s|$)|>|[-+](?:\s|$)|[-=:| ]+$)|\d{1,9}(?=[.)](?:\s|$)))")
+#: What would make a line a heading, a quote, a list, a check box, a rule or a table.
+_BLOCK = re.compile(r"^(?:(?=\#{1,6}(?:\s|$)|>|[-+](?:\s|$)|\[[ xX]\](?:\s|$)|[-=:| ]+$)|\d{1,9}(?=[.)](?:\s|$)))")
 #: Characters that move the cursor of a terminal or change the order of the text on the screen.
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 
@@ -145,8 +147,12 @@ def render_sheet(
     lines += section("limits", _lines(plan.limits))
 
     labels = {"plan": "method", **({"dataset": plan.datasets[0].name} if plan.datasets else {})}
-    lines += [f"## {tr('hand_in')}", ""]
-    lines += [tr("hand_in_text", labels=_code(f'"labels": {json.dumps(labels, ensure_ascii=False)}')), ""]
+    run = {} if fixed else {"seed": 1}
+    run |= {"started_at": "2027-01-02T09:00:00+08:00", "exit_code": 0, "labels": labels}
+    values = {m.name or "...": n + 0.5 for n, m in enumerate(plan.metrics, start=1)} or {"...": 1.5}
+    lines += [f"## {tr('hand_in')}", "", tr("hand_in_text"), ""]
+    lines += [f"- `{file}`: {_code(json.dumps(data, ensure_ascii=False))}" for file, data in (("run.json", run), ("metrics.json", values))]
+    lines += ["", tr("hand_in_plan"), "", tr("hand_in_function"), ""]
     lines += [f"## {tr('changes')}", "", f"| {tr('date')} | {tr('what')} | {tr('why')} |", "|---|---|---|"]
     lines += ["| | | |"] * 4 + ["", tr("changes_text"), ""]
     return _CONTROL.sub("\ufffd", "\n".join(lines))

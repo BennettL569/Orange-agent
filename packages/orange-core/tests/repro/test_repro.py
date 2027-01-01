@@ -946,7 +946,7 @@ def _plan_run(
 ) -> str:
     """A run of ``pid``, in the experiment of its plan unless ``where`` says otherwise, whose script recorded
     ``recorded`` as the hash of the plan."""
-    folder = tmp_path / f"run-{ws.state.experiments.max_run_number}"
+    folder = tmp_path / f"run-{len(ws.state.experiments.runs)}"
     folder.mkdir()
     run: dict[str, Any] = {"exit_code": 0, "seed": 1}
     if recorded:

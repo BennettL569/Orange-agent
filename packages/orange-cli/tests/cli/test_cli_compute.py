@@ -33,6 +33,7 @@ RUN = {
     "dir": "experiments/E0001-sweep/runs/R0001",
     "status": "succeeded",
     "exit_code": 0,
+    "folder": "sweep 1",
     "provenance": "partial",
     "missing_provenance": ["git_commit", "git_dirty"],
     "mark": "for_paper",
@@ -228,7 +229,8 @@ def test_run_import(server: FakeServer, tmp_path: Path, lang: str) -> None:
         "mark": "for_paper",
     }
     out = result.output
-    assert t("cli.run.imported_new", lang, run="R0001", experiment="E0001", title="Rank sweep") in out
+    named = {"run": "R0001", "folder": "sweep 1", "experiment": "E0001", "title": "Rank sweep"}
+    assert t("cli.run.imported_new", lang, **named) in out
     assert t("cli.run.ledger_count", lang, count=2) in out
     assert t("compute.provenance.field.git_commit", lang) in out
     assert t("compute.provenance.field.git_dirty", lang) in out

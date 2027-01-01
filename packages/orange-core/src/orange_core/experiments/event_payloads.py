@@ -48,6 +48,8 @@ class RunImportedData(BaseModel):
     experiment_id: str = ""
     point_id: str | None = None
     dir: str = ""
+    folder: str = ""
+    """Name of the folder it was imported from."""
     import_id: str | None = None
     status: str = "unknown"
     """``succeeded`` / ``failed`` / ``cancelled`` / ``unknown``."""

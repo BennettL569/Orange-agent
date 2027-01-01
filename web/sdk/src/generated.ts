@@ -4235,7 +4235,8 @@ export interface components {
         };
         /**
          * EvidencePair
-         * @description Ready input for recording evidence on one planned metric, dataset and baseline.
+         * @description Ready input for recording evidence on one planned metric, dataset and baseline: one for each of them that both
+         *     sides have results for.
          */
         EvidencePair: {
             /** Planned Metric */
@@ -4248,6 +4249,10 @@ export interface components {
             metric: string;
             /** Split */
             split: string | null;
+            /** Renamed */
+            renamed: {
+                [key: string]: components["schemas"]["FoundValue"];
+            };
             /**
              * Better
              * @enum {string}
@@ -5472,10 +5477,17 @@ export interface components {
             kind: "run_not_said" | "dataset_not_said" | "name_open" | "split_open";
             /** Runs */
             runs?: string[];
+            /** Sources */
+            sources?: components["schemas"]["RunFolder"][];
             /** Metric */
             metric?: string | null;
             /** Values */
             values?: components["schemas"]["FoundValue"][];
+            /**
+             * Taken
+             * @default false
+             */
+            taken?: boolean;
             /** Datasets */
             datasets?: string[];
         };
@@ -5822,6 +5834,18 @@ export interface components {
             started?: ("before" | "after" | "unknown") | null;
             /** At */
             at?: string | null;
+        };
+        /**
+         * RunFolder
+         * @description Where a run came from, for somebody who knows the folders and not the numbers of the runs.
+         */
+        RunFolder: {
+            /** Run */
+            run: string;
+            /** Folder */
+            folder: string;
+            /** Label */
+            label: string;
         };
         /**
          * SaidItem

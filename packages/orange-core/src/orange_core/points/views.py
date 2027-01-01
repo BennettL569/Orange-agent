@@ -483,6 +483,9 @@ def evidence_lines(evidence: ExperimentEvidence, locale: str) -> list[str]:
             state = r("points.evidence.used")
         else:
             state = r(f"points.evidence.run_reason.{run.reason}") if run.reason else r("points.view.no")
+        if run.metric:
+            value = f"{run.metric} ({run.split})" if run.split else run.metric
+            state += r("points.evidence.other_name", value=_cell(value))
         out.append(f"- {arm}: `{_cell(run.run_id)}` — {state}")
     out.append("")
     if evidence.notes:

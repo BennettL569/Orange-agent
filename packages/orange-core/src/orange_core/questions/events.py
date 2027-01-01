@@ -41,9 +41,7 @@ from pydantic import ValidationError
 
 from orange_core.clock import parse_ts
 from orange_core.events import EntityRow, Event, register_slice
-from orange_core.ids import DISPLAY_ID_RE
 from orange_core.questions.model import (
-    ASSUMPTION_PREFIX,
     AskPolicy,
     Assumption,
     Basis,
@@ -96,9 +94,6 @@ class QuestionsState:
 
     questions: dict[str, Question] = field(default_factory=dict)
     assumptions: dict[str, Assumption] = field(default_factory=dict)
-    max_assumption_number: int = 0
-    """Highest ``A`` number seen (``assumption.recorded`` is not a ``*.created`` event, so the
-    foundation ``counters`` slice does not count assumptions; allocation uses this instead)."""
     updated_seq: dict[str, int] = field(default_factory=dict)
     """Entity id → seq of the event that last changed it (exact ``state.db`` stamps)."""
 
@@ -296,9 +291,6 @@ def _on_assumption(state: QuestionsState, event: Event) -> None:
         recorded_by=str(data.get("recorded_by") or event.actor.id),
         created_at=event.ts,
     )
-    m = DISPLAY_ID_RE.match(aid)
-    if m is not None and m.group("prefix") == ASSUMPTION_PREFIX:
-        state.max_assumption_number = max(state.max_assumption_number, int(m.group("number")))
     state.updated_seq[aid] = event.seq
 
 

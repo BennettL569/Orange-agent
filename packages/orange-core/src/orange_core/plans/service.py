@@ -579,10 +579,12 @@ class PlanService:
         unknown = [name for name in raw if norm(name) not in metrics]
         if unknown:
             raise PlanMetricUnknown(f"{', '.join(unknown)}: not in the plan", details={"metrics": unknown})
-        names: set[str] = set()
+        there: dict[str, set[str]] = {}
         if any(isinstance(value, list) for value in raw.values()):
             runs = set(self.runs_of(pid))
-            names = {e.name for e in ExperimentService(self.ws).ledger() if e.run_id in runs}
+            for e in ExperimentService(self.ws).ledger():
+                if e.run_id in runs:
+                    there.setdefault(e.name, set()).add(e.split or "")
         datasets = [d for v in reversed(plan.versions) for d in v.plan.datasets]
         out: dict[str, Any] = {}
         for metric, value in raw.items():
@@ -597,8 +599,11 @@ class PlanService:
             for i, entry in enumerate(value):
                 at = f"values.{name}.{i}"
                 said = read_input(PlanValue, entry, at=at)
-                if said.name not in names and said not in before:
-                    raise _refused(f"{at}.name", "not_in_results")
+                if said not in before:
+                    if said.name not in there:
+                        raise _refused(f"{at}.name", "not_in_results")
+                    if said.split is not None and said.split not in there[said.name]:
+                        raise _refused(f"{at}.split", "split_not_in_results")
                 data = None if said.dataset is None else _planned(said.dataset, datasets, f"{at}.dataset")
                 out[name].append({"name": said.name, "split": said.split, "dataset": data})
         return out

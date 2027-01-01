@@ -129,6 +129,8 @@
   "cli.run.start_without_time": "run.json 里的开始时间没有写到分钟。如果它和实验计划书定稿的时间相近，Orange 无法判断先后。",
   "cli.run.start_after_import": "run.json 里的开始或结束时间晚于导入时间，可能是把本地时间写成了带 Z 的 UTC 时间。",
   "cli.run.start_too_early": "run.json 里的开始时间早于 2000 年，不可能正确。请写 Unix 秒数（Python 的 time.time()）或带时区的时间。",
+  "cli.run.run_json_unreadable": "读不了 run.json：它不是有效的 JSON。所以 Orange 不知道这次运行的种子、时间和标签。请修好文件，重新导入这个文件夹，并把这次运行作废。",
+  "cli.run.run_json_not_object": "run.json 的内容不是 JSON 对象（花括号里的名称和值）。所以 Orange 不知道这次运行的种子、时间和标签。请修好文件，重新导入这个文件夹，并把这次运行作废。",
   "cli.run.field.data": "数据",
   "cli.opt.data.import.name": "数据集名称。",
   "cli.opt.data.import.source": "数据来源：URL、DOI 或一段说明（Orange 从不下载它）。",

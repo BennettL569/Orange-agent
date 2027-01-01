@@ -128,7 +128,7 @@ def test_every_problem_and_field_has_a_text() -> None:
     for locale in ("en", "zh-CN"):
         for code in ("unknown_field", "not_text", "too_long", "too_many", "not_mapping", "seeds", "better"):
             assert t(f"plans.problem.{code}", locale, limit=3) != f"plans.problem.{code}"
-        for code in ("duplicate", "reserved", "invalid", "not_planned", "not_in_results"):
+        for code in ("duplicate", "reserved", "invalid", "not_planned", "not_in_results", "split_not_in_results"):
             assert t(f"plans.problem.{code}", locale) != f"plans.problem.{code}"
         for field in (*PLAN, "card_hypothesis", "method", "budget", "limits", "reason", "name", "note", "better"):
             assert t(f"plans.field.{field}", locale) != f"plans.field.{field}"
@@ -514,6 +514,8 @@ def test_answers_that_fit_nothing_are_refused(
     assert code(runs={rid: {"kind": "method", "datasets": ["MNIST"]}}) == (f"runs.{rid}.datasets", "not_planned")
     assert code(runs={rid: {"kind": "method", "at": "2020-01-01"}}) == (f"runs.{rid}.at", "unknown_field")
     assert code(values={"accuracy": [{"name": "f1"}]}) == ("values.accuracy.0.name", "not_in_results")
+    wrong_split = {"name": "acc", "split": "tset"}
+    assert code(values={"accuracy": [wrong_split]}) == ("values.accuracy.0.split", "split_not_in_results")
     assert code(values={"accuracy": []}) == ("values.accuracy", "invalid")
     assert svc.get(pid).plan_seq == seq
 

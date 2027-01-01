@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { isApiError, RIGOR_ITEMS, type EvidenceAssessment, type EvidenceRequest, type LedgerItem, type PlanPair, type Rigor, type ResearchPoint, type RunSummary, type WorkspaceId } from '@orange/sdk';
 import { usePointLedger, usePreviewEvidence, useRecordEvidence, useRuns } from '../api/hooks';
@@ -6,7 +6,7 @@ import { usePlan, usePlanEvidence } from '../api/planHooks';
 import { useExperiments } from '../api/runsHooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { useT, type Translator } from '../i18n/useT';
-import { answerText, listed, NOTE_COUNTS, OPEN_ON_PLAN, valueText } from '../lib/plan';
+import { answerText, deviationText, listed, NOTE_COUNTS, OPEN_ON_PLAN, valueText } from '../lib/plan';
 import { EvidenceSummary } from './EvidenceSection';
 import { useToast } from './Toasts';
 import { Dialog, ErrorState, isStaleConflict, Loading, TONE_CLASSES, useErrorText } from './ui';
@@ -40,18 +40,28 @@ function useSettled(value: string | null): string | null {
 }
 
 /**
- * What tells one run from another when choosing its role: the experiment, the seeds and, once a metric is
- * chosen, its values in the ledger (`R0003` alone says nothing).
+ * What tells one run from another when choosing its role: the folder, the experiment, the seeds and, once a metric is
+ * chosen, its values in the ledger (`R0003` alone says nothing). `other`: this run has the metric under another name.
  */
-function runDetails({ t }: Pick<Translator, 't'>, run: RunSummary, title: string | undefined, entries: LedgerItem[], metric: string, split: string | undefined): string {
-  const own = entries.filter((e) => e.run_id === run.id && e.name === metric && (split === undefined || (e.split ?? '') === split));
+function runDetails(
+  { t }: Pick<Translator, 't'>,
+  run: RunSummary,
+  title: string | undefined,
+  entries: LedgerItem[],
+  metric: string,
+  split: string | undefined,
+  other: { name: string; split: string | null } | undefined,
+): string {
+  const value = other ? { name: other.name, split: other.split ?? '' } : { name: metric, split };
+  const own = entries.filter((e) => e.run_id === run.id && e.name === value.name && (value.split === undefined || (e.split ?? '') === value.split));
   const seeds = [...new Set([...Object.values(run.seeds), ...own.map((e) => e.seed)].filter((s): s is number => typeof s === 'number'))].sort((a, b) => a - b);
   const values = own.slice(0, MAX_VALUES).map((e) => String(e.value));
   if (own.length > MAX_VALUES) values.push('…');
   return [
+    run.folder ? t('plans.question.folder', { folder: run.folder }) : '',
     title ? `${run.experiment_id} ${title}` : run.experiment_id,
     seeds.length > 0 ? t('web.point.evidence_record.run_seeds', { seeds: seeds.join(', ') }) : '',
-    metric === '' ? '' : own.length > 0 ? `${metric} = ${values.join(', ')}` : t('web.point.evidence_record.run_no_metric'),
+    metric === '' ? '' : own.length > 0 ? `${value.name} = ${values.join(', ')}` : t('web.point.evidence_record.run_no_metric'),
   ]
     .filter(Boolean)
     .join(' · ');
@@ -92,6 +102,10 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
 
   const entries = ledger.data?.items ?? [];
   const planned = new Map(pairs.filter((p) => where === '' || whereOf(p) === where).map((p) => [p.metric, p.planned_metric]));
+  /** Runs that have the chosen metric under another name: the evidence uses them too, as the user said. */
+  const renamed = Object.assign({}, ...pairs.filter((p) => p.metric === metric).map((p) => p.renamed)) as PlanPair['renamed'];
+  /** Runs without a value of the chosen planned metric: perhaps only the name is another one. */
+  const absent = plan?.comparison?.deviations.filter((d) => d.kind === 'metric_absent' && d.metric === planned.get(metric)) ?? [];
   const metrics = [...planned.keys(), ...[...new Set(entries.map((e) => e.name))].sort().filter((m) => !planned.has(m))];
   const splits = [...new Set(entries.filter((e) => e.name === metric).map((e) => e.split ?? ''))].sort();
   const split = splits.length > 1 ? selectedSplit : undefined;
@@ -121,6 +135,14 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
     setWhere(next);
     fillIn(here, metric, here.find((p) => p.metric === metric) ?? here.find((p) => p.planned_metric === name) ?? (metric === '' && here.length === 1 ? here[0] : undefined));
   };
+  // the only planned comparison is what the evidence is about; once, and not over something already chosen
+  const only = new Set(pairs.map(whereOf)).size === 1 ? whereOf(pairs[0]!) : null;
+  const started = useRef(false);
+  useEffect(() => {
+    if (only === null || started.current) return;
+    started.current = true;
+    if (metric === '' && where === '' && Object.keys(roles).length === 0) compareWith(only);
+  });
   const chooseMetric = (next: string) => {
     const here = pairs.filter((p) => whereOf(p) === where);
     fillIn(here, next, here.find((p) => p.metric === next));
@@ -257,7 +279,7 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
                 <span className="min-w-0">
                   <span className="font-mono">{r.id}</span>
                   <span id={`${id}-${r.id}`} className="muted block break-words text-xs">
-                    {runDetails(tr, r, experiments.data?.find((e) => e.id === r.experiment_id)?.title, entries, metric, split)}
+                    {runDetails(tr, r, experiments.data?.find((e) => e.id === r.experiment_id)?.title, entries, metric, split, renamed[r.id])}
                   </span>
                 </span>
                 <select className="input w-40 shrink-0" aria-label={r.id} aria-describedby={`${id}-${r.id}`} value={roles[r.id] ?? ''} disabled={r.mark === 'void'} onChange={(e) => { setWhere(''); changed(setRoles)({ ...roles, [r.id]: e.target.value as Role }); }}>
@@ -269,6 +291,12 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
                   ))}
                 </select>
               </label>
+            ))}
+            {absent.map((d) => (
+              <p key={d.runs.join()} className="text-xs" data-testid="evidence-absent">
+                {deviationText(tr, d)}{' '}
+                <Link to={`/w/${encodeURIComponent(ws)}/points/${point.id}/plan#values`} onClick={onClose}>{t('web.plan.values.say', { metric: d.metric })}</Link>
+              </p>
             ))}
           </fieldset>
           <fieldset className="grid gap-2">

@@ -806,7 +806,7 @@
       "properties": {
         "port": {
           "default": 0,
-          "description": "Local HTTP port; 0 picks a free port at start-up.",
+          "description": "Local HTTP port; 0 picks the port of the last start, or a free one, at start-up.",
           "maximum": 65535,
           "minimum": 0,
           "title": "Port",

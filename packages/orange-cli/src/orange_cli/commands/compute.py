@@ -40,6 +40,8 @@ _PLAIN_WARNINGS = (
     "start_without_time",
     "start_after_import",
     "start_too_early",
+    "run_json_unreadable",
+    "run_json_not_object",
 )
 
 compute_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
@@ -350,6 +352,7 @@ def _show_import(state: CliState, out: dict[str, Any]) -> None:
         msg(
             key,
             run=render.s(run.get("id")),
+            folder=render.s(run.get("folder")),
             experiment=render.s(experiment.get("id")),
             title=render.s(experiment.get("title")),
         ),
@@ -404,6 +407,7 @@ def run_list(
             return
         table = _table(
             (msg("cli.col.id"), {}),
+            (msg("cli.run.col.folder"), {"overflow": "fold"}),
             (msg("cli.run.col.experiment"), {}),
             (msg("cli.run.col.point"), {}),
             (msg("cli.run.col.status"), {}),
@@ -414,6 +418,7 @@ def run_list(
         for r in rows:
             table.add_row(
                 render.cell(r.get("id")),
+                render.cell(r.get("folder") or "—"),
                 render.cell(r.get("experiment_id")),
                 render.cell(r.get("point_id") or "—"),
                 render.cell(label(f"compute.run_status.{r.get('status')}", render.s(r.get("status")))),
@@ -441,7 +446,9 @@ def run_show(ctx: typer.Context, rid: Annotated[str, typer.Argument()]) -> None:
         seeds = run.get("seeds") if isinstance(run.get("seeds"), dict) else {}
         ledger = run.get("ledger") if isinstance(run.get("ledger"), list) else []
         files = record.get("files") if isinstance(record.get("files"), list) else []
+        source = record.get("source") if isinstance(record.get("source"), dict) else {}
         rows: list[tuple[str, Any]] = [
+            (msg("cli.run.col.folder"), render.s(source.get("original_name") or run.get("folder") or "—")),
             (msg("cli.run.col.experiment"), render.s(run.get("experiment_id"))),
             (msg("cli.run.col.point"), render.s(run.get("point_id") or "—")),
             (
@@ -473,7 +480,7 @@ def run_show(ctx: typer.Context, rid: Annotated[str, typer.Argument()]) -> None:
                                                  style="yellow" if status == "differs" else ""))
             )  # fmt: skip
         if run.get("mark_reason"):
-            rows.insert(9, (msg("cli.run.field.reason"), render.s(run.get("mark_reason"))))
+            rows.insert(10, (msg("cli.run.field.reason"), render.s(run.get("mark_reason"))))
         state.print(render.titled(msg("cli.run.title", id=render.s(run.get("id"))), render.kv_table(rows)))
         if run.get("provenance") != "complete":
             state.text(msg("cli.run.partial", fields=_missing_text(run)), style="yellow")

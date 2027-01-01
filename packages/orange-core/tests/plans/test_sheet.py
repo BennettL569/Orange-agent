@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import UTC, datetime
 
@@ -38,7 +39,10 @@ def test_the_sheet_has_everything_in_order(workspace: Workspace) -> None:
     assert f"| Our method | CIFAR-100 | [ ] [ ] [ ] | {call} |" in text
     assert '| Ablation: without the gate | any | [ ] | `write_run_json(..., plan="without the gate")` |' in text
     assert "- peak memory: lower is better; GB, training" in text
-    assert '`"labels": {"plan": "method", "dataset": "CIFAR-100"}`' in text
+    files = {name: json.loads(data) for name, data in re.findall(r"^- `(\w+\.json)`: `(.+)`$", text, re.M)}
+    assert files["run.json"]["labels"] == {"plan": "method", "dataset": "CIFAR-100"} and files["run.json"]["seed"] == 1
+    assert sorted(files["metrics.json"]) == ["accuracy", "peak memory"]
+    assert "`plan` is the name in the row of the table: `method` for our method" in text
     assert str(workspace.root) not in text and str(workspace.root.parent) not in text
 
 
@@ -123,7 +127,9 @@ def test_without_a_draft_the_sheet_to_lock_has_the_card_as_it_is_now(workspace: 
     [
         ("latency<baseline and accuracy>0.9, p < 0.05", "latency\\<baseline and accuracy>0.9, p < 0.05"),
         ("a*b*c of val_acc, _all_ of `k`", "a\\*b\\*c of val_acc, \\_all\\_ of \\`k\\`"),
-        ("[x](y) ~~no~~ ~5 &lt; R&D |x|", "\\[x](y) ~\\~no\\~\\~ ~5 \\&lt; R&D \\|x\\|"),
+        ("[x](y) ~~no~~ ~5 &lt; R&D |x|", "[x\\](y) ~\\~no\\~\\~ ~5 \\&lt; R&D \\|x\\|"),
+        ("[DEMO] a[1] [b][c] [d]: e", "[DEMO] a[1] [b\\][c] [d\\]: e"),
+        ("[x] done", "\\[x] done"),
         ("C:\\data \\* \\", "C:\\data \\\\\\* \\\\"),
         ("# 1", "\\# 1"),
         ("- 0.5 points", "\\- 0.5 points"),
@@ -145,7 +151,7 @@ def test_what_the_user_wrote_stays_text(workspace: Workspace, written: str, esca
     first, second = (PlanService(workspace).export(pid, version=version, locale="en")[1] for version in (1, 2))
     assert first.startswith(f"# Experiment plan: {escaped}\n") and first.count(f"\n\n{escaped}\n\n") == 6
     inside = escaped.replace("\\#", "#") if written.startswith("#") else escaped
-    name = inside if written[0] not in "-3>=" else written
+    name = written if re.match(r"[-3>=]|\[x\] ", written) else inside
     assert f"- m {name}: lower is better; {escaped}\n" in first and f"| b {name} ({escaped}) |" in first
     assert f"- Why this version: {escaped}\n" in second
 
@@ -161,7 +167,7 @@ def test_the_sheet_holds_no_control_characters(workspace: Workspace) -> None:
     pid = add_point(workspace)
     lock(workspace, pid, plan(success="a\x1b[2Jb \u202ec", baselines=[{"name": "x\x1by"}]))
     sheet = PlanService(workspace).export(pid, locale="en")[1]
-    assert "a\ufffd\\[2Jb \ufffdc" in sheet and "x\ufffdy" in sheet and '"x\\u001by"' in sheet
+    assert "a\ufffd[2Jb \ufffdc" in sheet and "x\ufffdy" in sheet and '"x\\u001by"' in sheet
     assert not re.search("[\x00-\x08\x0b-\x1f\u202e]", sheet)
 
 

@@ -42,7 +42,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="orange-server", description="Orange local server")
     parser.add_argument("--host", default="127.0.0.1", help="address to listen on (default 127.0.0.1)")
     parser.add_argument(
-        "--port", type=int, default=None, help="TCP port (default: [server] port, 0 = free port)"
+        "--port", type=int, default=None, help="TCP port (default: [server] port, 0 = the last one or a free one)"
     )
     parser.add_argument(
         "--insecure-remote",

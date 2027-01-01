@@ -126,6 +126,8 @@ def plan_lines(plan: EvidencePlan, locale: str) -> list[str]:
     )
     if did.added_later:
         out.append(tr("added_later", names=_comma(locale).join(did.added_later)))
+    if did.dropped_later:
+        out.append(tr("dropped_later", names=_comma(locale).join(did.dropped_later)))
     out += _left_out(plan.left_out, locale)
     if plan.still_to_run:
         items = [
@@ -133,6 +135,7 @@ def plan_lines(plan: EvidencePlan, locale: str) -> list[str]:
                 "item_on" if item.dataset else "item",
                 name=item.name or t("plans.sheet.our_method", locale),
                 dataset=item.dataset or "",
+                missing=item.wanted - item.got,
                 got=item.got,
                 wanted=item.wanted,
             )

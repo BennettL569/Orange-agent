@@ -72,10 +72,23 @@ export function progressText(tr: Tr, got: number, wanted: number, toRun: readonl
 }
 
 const openItem = (tr: Tr, i: Pick<PlanItem, 'kind' | 'name' | 'dataset' | 'got' | 'wanted'>) =>
-  tr.t(i.dataset ? 'plans.evidence.item_on' : 'plans.evidence.item', { name: itemText(tr, i.kind, i.name), dataset: i.dataset, got: i.got, wanted: i.wanted });
+  tr.t(i.dataset ? 'plans.evidence.item_on' : 'plans.evidence.item', { name: itemText(tr, i.kind, i.name), dataset: i.dataset, missing: i.wanted - i.got, got: i.got, wanted: i.wanted });
+
+/** `3.97900 ± 0.00071`: the mean with as many digits behind the point as its spread. */
+export function spreadText({ formatNumber }: Pick<Tr, 'formatNumber'>, mean: number, std: number | null): string {
+  const places = std ? Math.max(1 - Math.floor(Math.log10(std)), 0) : null;
+  if (std === null || places === null || places > 6) {
+    const text = formatNumber(mean, { maximumSignificantDigits: 4 });
+    return std === null ? text : `${text} ± ${formatNumber(std, { maximumSignificantDigits: 2 })}`;
+  }
+  const digits = { minimumFractionDigits: places, maximumFractionDigits: places };
+  return `${formatNumber(mean, digits)} ± ${formatNumber(std, digits)}`;
+}
 
 export function questionText(tr: Tr, q: PlanQuestion): string {
-  return tr.t(`plans.question.${q.kind}`, { runs: listed(tr, q.runs), metric: q.metric, datasets: listed(tr, q.datasets) });
+  // the number of a run with what the user knows it by
+  const runs = q.sources.map((s) => valueText(tr, s.run, s.folder && tr.t('plans.question.folder', { folder: s.folder }), s.label && tr.t('plans.question.label', { label: s.label })));
+  return tr.t(`plans.question.${q.kind}`, { runs: listed(tr, runs), metric: q.metric, datasets: listed(tr, q.datasets) });
 }
 
 export function deviationText(tr: Tr, d: PlanDeviation): string {
@@ -184,6 +197,7 @@ export function planLines(tr: Tr, e: ExperimentEvidence): string[] {
     }),
   );
   if (did.added_later?.length) out.push(t('plans.evidence.added_later', { names: listed(tr, did.added_later) }));
+  if (did.dropped_later?.length) out.push(t('plans.evidence.dropped_later', { names: listed(tr, did.dropped_later) }));
   for (const [key, reasons] of [
     ['left_out', ['before_lock', 'not_selected']],
     ['set_aside', ['set_aside']],

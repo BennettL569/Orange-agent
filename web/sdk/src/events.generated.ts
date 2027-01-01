@@ -139,6 +139,8 @@ export interface EvidenceRun {
   arm: 'method' | 'baseline' | 'ablation';
   used: boolean;
   reason?: string | null;
+  metric?: string | null;
+  split?: string | null;
   [key: string]: unknown;
 }
 
@@ -328,6 +330,7 @@ export interface PlanCompared {
   datasets: string[];
   datasets_planned: number;
   added_later?: string[];
+  dropped_later?: string[];
   [key: string]: unknown;
 }
 
@@ -1879,6 +1882,8 @@ export interface RunImportedData {
   experiment_id?: string;
   point_id?: string | null;
   dir?: string;
+  /** Name of the folder it was imported from. */
+  folder?: string;
   import_id?: string | null;
   /** ``succeeded`` / ``failed`` / ``cancelled`` / ``unknown``. */
   status?: string;

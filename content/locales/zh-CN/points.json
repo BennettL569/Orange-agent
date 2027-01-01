@@ -194,6 +194,7 @@
   "points.evidence.arm_stats": "{arm}：种子 {seeds}；均值 {mean}；标准差 {std}",
   "points.evidence.p_value": "p = {p}",
   "points.evidence.used": "已使用",
+  "points.evidence.other_name": "，在这次运行里叫 {value}",
   "points.evidence.better.higher": "越高越好",
   "points.evidence.better.lower": "越低越好",
   "points.evidence.statement": "这是你在 {date} 做出的声明。实验不是 Orange 运行的，Orange 无法核实这些项目。",

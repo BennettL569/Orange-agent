@@ -4,7 +4,7 @@ import { RIGOR_ITEMS, type ExperimentEvidence, type ResearchPoint, type Workspac
 import { usePlan } from '../api/planHooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { useT, type Translator } from '../i18n/useT';
-import { answerText, OPEN_ON_PLAN, planLines } from '../lib/plan';
+import { answerText, OPEN_ON_PLAN, planLines, valueText } from '../lib/plan';
 import { EvidenceDialog } from './EvidenceDialog';
 import { Badge, Section, TONE_CLASSES } from './ui';
 
@@ -44,6 +44,7 @@ export function EvidenceSummary({ ws, pid, evidence: e }: { ws: WorkspaceId; pid
               {r.run_id}
             </Link>
             {!r.used && <span className="muted"> — {label(`points.evidence.run_reason.${r.reason}`)}</span>}
+            {r.metric && <span className="muted">{t('points.evidence.other_name', { value: valueText(tr, r.metric, r.split) })}</span>}
           </li>
         ))}
       </ul>

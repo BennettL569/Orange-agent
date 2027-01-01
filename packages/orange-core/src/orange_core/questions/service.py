@@ -42,7 +42,7 @@ from pydantic import ValidationError
 from orange_core.clock import format_ts, utcnow
 from orange_core.errors import ConflictError, NotFoundError, OrangeError, PermissionDenied, ValidationFailed
 from orange_core.events import Actor, NewEvent
-from orange_core.ids import format_display_id, parse_display_id
+from orange_core.ids import parse_display_id
 from orange_core.questions import events as qevents
 from orange_core.questions.model import (
     ASSUMPTION_PREFIX,
@@ -756,7 +756,7 @@ class QuestionService:
                 )
             assert parsed_basis is not None  # guaranteed by may_assume
             parsed_basis = self._check_prior_answer(parsed_basis, details)
-            aid = self._allocate_assumption_id()
+            aid = self._ws.allocate_display_id(ASSUMPTION_PREFIX)
             written = self._ws.commit(
                 NewEvent(
                     type=qevents.ASSUMPTION_RECORDED,
@@ -882,14 +882,6 @@ class QuestionService:
         if q is None or q.status != QuestionStatus.ANSWERED or q.answered_by != "user":
             raise AssumptionNotAllowed(f"basis {qid} is not a question the user answered", details=refused)
         return basis if basis.ref == qid else basis.model_copy(update={"ref": qid})
-
-    def _allocate_assumption_id(self) -> str:
-        """Next ``A`` id. ``assumption.recorded`` is not a ``*.created`` event, so the foundation
-        counter is combined with the slice's own high-water mark (we are inside the transaction)."""
-        candidate = self._ws.allocate_display_id(ASSUMPTION_PREFIX)
-        _, number = parse_display_id(candidate)
-        floor = self._state().max_assumption_number + 1
-        return candidate if number >= floor else format_display_id(ASSUMPTION_PREFIX, floor)
 
 
 def _parse_basis(basis: Basis | Mapping[str, Any] | None) -> Basis | None:

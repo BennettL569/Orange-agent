@@ -98,7 +98,7 @@ from orange_core.experiments.model import (
     RunSummary,
     check_start,
 )
-from orange_core.ids import DISPLAY_ID_RE, format_display_id, new_id, new_ulid
+from orange_core.ids import format_display_id, new_id, new_ulid
 from orange_core.workspace import ARTIFACTS_GITIGNORE_LINE, ensure_gitignore_line
 
 if TYPE_CHECKING:
@@ -492,12 +492,6 @@ class ExperimentService:
             },
         )
 
-    def _allocate_run_id(self) -> str:
-        candidate = self.ws.allocate_display_id(RUN_PREFIX)
-        floor = self._state().max_run_number + 1
-        number = int(DISPLAY_ID_RE.match(candidate).group("number"))  # type: ignore[union-attr]
-        return candidate if number >= floor else format_display_id(RUN_PREFIX, floor)
-
     def _staging_dir(self) -> Path:
         base = self.ws.paths.cache_dir / "staging"
         base.mkdir(parents=True, exist_ok=True)
@@ -606,7 +600,7 @@ class ExperimentService:
                     exp = self.new_experiment(clean_title or scan.root.name, point)
                     created = True
                 run_point = point or exp.point_id
-                rid = self._allocate_run_id()
+                rid = self.ws.allocate_display_id(RUN_PREFIX)
                 run_rel = f"{exp.dir}/runs/{rid}"
                 run_dir = self.ws.paths.resolve_inside(run_rel)
                 if run_dir.exists():
@@ -759,6 +753,7 @@ class ExperimentService:
                     "experiment_id": exp.id,
                     "point_id": run_point,
                     "dir": run_rel,
+                    "folder": original_name[:255],
                     "import_id": import_id,
                     "status": record.status,
                     "exit_code": record.exit_code,

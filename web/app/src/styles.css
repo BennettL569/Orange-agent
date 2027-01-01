@@ -89,7 +89,7 @@
     @apply mb-1 block font-sans text-xs font-medium tracking-wide text-stone-600 uppercase dark:text-stone-400;
   }
   .badge {
-    @apply inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-sans text-xs leading-5 font-medium whitespace-nowrap;
+    @apply inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-sans text-xs leading-5 font-medium tracking-normal normal-case whitespace-nowrap;
   }
   .muted {
     @apply text-stone-600 dark:text-stone-400;

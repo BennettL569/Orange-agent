@@ -10,6 +10,8 @@ import { useToast } from '../Toasts';
 import { LockDialog } from './LockDialog';
 import { usePlanDraft } from './usePlanDraft';
 
+/** A plan can be locked without these. */
+const OPTIONAL: ReadonlySet<string> = new Set(['ablations', 'steps', 'budget', 'limits']);
 const CARD_TEXTS = ['hypothesis', 'method', 'mve_plan', 'upgrade_experiment', 'success', 'stop'] as const;
 
 /** Write the plan: the draft saves itself, and locking it is the only step that asks. */
@@ -145,8 +147,9 @@ export function PlanForm({
     return text.trim() !== '' && source.some((s) => s.trim() === text.trim());
   };
   const tag = (field: PlanText | 'datasets') => isFromCard(field) && <Badge tone="info">{t('web.plan.form.from_card')}</Badge>;
+  const need = (field: PlanText | PlanList | 'seeds') => <span className="muted font-sans text-xs font-normal tracking-normal normal-case">{t(OPTIONAL.has(field) ? 'web.plan.form.optional' : 'web.plan.form.required')}</span>;
   const textField = (field: PlanText, hint?: string) => (
-    <Entry id={`${ids}-${field}`} label={label(`plans.field.${field}`)} tag={tag(field)} hint={hint} mark={mark(field)}>
+    <Entry id={`${ids}-${field}`} label={label(`plans.field.${field}`)} tag={<>{need(field)}{tag(field)}</>} hint={hint} mark={mark(field)}>
       {(props) => <textarea {...props} className="input field-sizing-content min-h-16" rows={field === 'steps' ? 4 : 2} value={form[field]} onChange={(e) => edit({ [field]: e.target.value }, field)} />}
     </Entry>
   );
@@ -154,7 +157,7 @@ export function PlanForm({
   const rows = (list: PlanList, hints: { top?: string; note?: string } = {}) => (
     <fieldset className="grid min-w-0 gap-2">
       <legend className="label">
-        {nameOf(list)} {list === 'datasets' && tag('datasets')}
+        {nameOf(list)} {need(list)} {list === 'datasets' && tag('datasets')}
       </legend>
       {hints.top && <p className="muted text-xs">{hints.top}</p>}
       {mark(list) && <Mark>{mark(list)}</Mark>}
@@ -223,7 +226,8 @@ export function PlanForm({
   return (
     <div className="grid grid-cols-1 gap-5">
       <CardBox ws={ws} view={view} hypothesis={form.hypothesis} />
-      <Section title={t('web.plan.form.title')}>
+      <Section title={t(view.current ? 'web.plan.form.title_change' : 'web.plan.form.title')}>
+        {view.current && <p className="mb-4 text-sm">{t('web.plan.form.in_force', { version: view.current.version })}</p>}
         <form ref={formBox} className="grid min-w-0 gap-4" onSubmit={(e) => e.preventDefault()} onBlur={draft.left} data-testid="plan-form">
           {view.prefill_cut.length > 0 && <Note>{t('web.plan.form.cut', { fields: fieldsText(tr, view.prefill_cut) })}</Note>}
           {textField('hypothesis')}
@@ -231,7 +235,7 @@ export function PlanForm({
           {rows('baselines')}
           {rows('datasets')}
           <div>
-            <Entry id={`${ids}-seeds`} label={t('web.plan.form.seeds')} mark={mark('seeds')}>
+            <Entry id={`${ids}-seeds`} label={t('web.plan.form.seeds')} tag={need('seeds')} mark={mark('seeds')}>
               {(props) => <input {...props} className="input w-24" inputMode="numeric" value={form.noRandomness ? '' : form.seeds} disabled={form.noRandomness} onChange={(e) => edit({ seeds: e.target.value }, 'seeds')} />}
             </Entry>
             <label className="mt-2 inline-flex items-center gap-2 text-sm">

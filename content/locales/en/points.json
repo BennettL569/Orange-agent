@@ -194,6 +194,7 @@
   "points.evidence.arm_stats": "{arm}: seeds {seeds}; mean {mean}; standard deviation {std}",
   "points.evidence.p_value": "p = {p}",
   "points.evidence.used": "used",
+  "points.evidence.other_name": ", as {value}",
   "points.evidence.better.higher": "higher is better",
   "points.evidence.better.lower": "lower is better",
   "points.evidence.statement": "Your statement, {date}. Orange did not run this experiment and cannot check these items.",

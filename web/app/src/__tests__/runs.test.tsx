@@ -147,6 +147,8 @@ describe('Experiments page: import', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Import' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Import results' })).toBeNull());
     expect(router.state.location.pathname).toBe(wsPath('/runs/R0004'));
+    // the page of the run says which folder it is
+    expect((await screen.findByText('Imported from')).parentElement!.textContent).toContain('run-new');
   });
 
   it('an import with warnings shows them after success, and Open run goes to the run', async () => {
@@ -167,7 +169,7 @@ describe('Experiments page: import', () => {
     expect(warnings.textContent).toContain('The start time in run.json is not given to the minute.');
     expect(warnings.textContent).toContain('The start or end time in run.json is later than the import.');
     expect(warnings.textContent).toContain('The start time in run.json is before the year 2000');
-    expect(within(dialog).getByTestId('import-done').textContent).toContain('Imported as R0004');
+    expect(within(dialog).getByTestId('import-done').textContent).toContain('Imported run-x as R0004');
     await user.click(within(dialog).getByTestId('import-open-run'));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Import results' })).toBeNull());
     expect(router.state.location.pathname).toBe(wsPath('/runs/R0004'));
@@ -217,8 +219,11 @@ describe('Experiments page: import for an experiment plan', () => {
     await user.type(dialog.getByLabelText(/^Labels/), 'role=method');
     await user.click(dialog.getByRole('button', { name: 'Import' }));
     const result = await dialog.findByTestId('import-plan');
+    const made = backend.state.runs.find((r) => r.point_id === 'P0006')!;
+    expect(dialog.getByTestId('import-done').textContent).toBe(`Imported ours-1 as ${made.id}.`);
+    expect((await screen.findByTestId(`run-row-${made.id}`)).textContent).toContain('ours-1');
     expect(result.textContent).toContain('In the experiment plan: Our method (Plate A).');
-    expect(result.textContent).toContain('1 of 4 results in. Still to run: Our method, Plate A: 1 of 2; CNN, Plate A: 0 of 2.');
+    expect(result.textContent).toContain('1 of 4 results in. Still missing: Our method, Plate A: 1 (1 of 2 in); CNN, Plate A: 2 (0 of 2 in).');
     expect(result.textContent).toContain('Which value in the results is the planned metric');
     expect(within(result).getByRole('link').getAttribute('href')).toBe(wsPath('/points/P0006/plan'));
 
@@ -228,7 +233,7 @@ describe('Experiments page: import for an experiment plan', () => {
     expect(document.activeElement).toBe(path);
     await user.type(path, '/home/me/ours-2');
     await user.click(dialog.getByRole('button', { name: 'Import' }));
-    await waitFor(() => expect(dialog.getByTestId('import-plan').textContent).toContain('Still to run: CNN, Plate A: 0 of 2.'));
+    await waitFor(() => expect(dialog.getByTestId('import-plan').textContent).toContain('Still missing: CNN, Plate A: 2 (0 of 2 in).'));
     const sent = requestsTo(backend, 'POST', /\/runs:import$/).map((r) => r.body);
     expect(sent).toHaveLength(2);
     for (const body of sent) expect(body).toMatchObject({ point: 'P0006', experiment: 'E0001', labels: { role: 'method' } });

@@ -148,7 +148,8 @@ GitHub release; a human publishes it. Updates: `orange_core.updates` + `orange s
 
 Orange home (`ORANGE_HOME`, default `~/.orange`): `config.toml` (app defaults: providers, model
 routing, locale), `durable.sqlite` (DBOS), `server.json` (0600: pid, port, token, version),
-`server.sock`, `server.lock` (held by the running server), `workspaces.json` (registry id → path: the folder
+`server.sock`, `server.lock` (held by the running server), `server.port` (the port of the last start, taken again when
+it is free, so that an open page finds the server after a restart), `workspaces.json` (registry id → path: the folder
 an id belongs to; another folder with the id is a copy and refused, `docs/dev/WORKSPACE.md` §6),
 `jobs_orphaned.json` (jobs whose workspace was unreachable at recovery), `skills/`, `knowledge/`,
 `memory/`, `venues/imports/`, `cache/` (incl. `server-start.log` of a CLI-spawned server and

@@ -15,6 +15,7 @@ from orange_core.events.rollback import (
     merge_ranges,
     parse_ranges,
 )
+from orange_core.experiments import ExperimentService
 from orange_core.points import PointService
 from orange_core.workspace import open_workspace
 
@@ -71,6 +72,20 @@ def test_rollback_voids_later_events_but_keeps_counters(workspace):
         assert again.state.workspace.last_rollback["to_seq"] == seq
     finally:
         again.close()
+
+
+def test_the_number_of_an_imported_run_is_not_used_again_after_a_rollback(workspace, tmp_path):
+    runs = []
+    for n in range(3):
+        (folder := tmp_path / f"run-{n}").mkdir()
+        (folder / "metrics.json").write_text(json.dumps({"acc": n}), encoding="utf-8")
+        runs.append(ExperimentService(workspace).import_run(folder, title="t").run.id)
+        if n == 0:
+            seq = workspace.state.last_seq
+        if n == 1:
+            _rollback(workspace, seq)
+    assert runs == ["R0001", "R0002", "R0003"]
+    assert set(workspace.state.experiments.runs) == {"R0001", "R0003"}
 
 
 def test_budget_survives_a_rollback(workspace):

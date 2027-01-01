@@ -70,7 +70,7 @@ export function ImportRunDialog({ ws, point: preset = '', onClose }: { ws: strin
       {
         onSuccess: (res) => {
           if (res.warnings.length === 0 && !res.plan) {
-            toast.push({ kind: 'success', message: t('web.runs.import.done', { id: res.run.id }) });
+            toast.push({ kind: 'success', message: t('web.runs.import.done', { folder: res.run.folder, id: res.run.id }) });
             onClose();
             navigate(`${base}/runs/${encodeURIComponent(res.run.id)}`);
           } else {
@@ -122,7 +122,7 @@ export function ImportRunDialog({ ws, point: preset = '', onClose }: { ws: strin
         }
       >
         <p className={`mb-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.success}`} data-testid="import-done">
-          {t('web.runs.import.done', { id: result.run.id })}
+          {t('web.runs.import.done', { folder: result.run.folder, id: result.run.id })}
         </p>
         <p className="mb-3 text-sm">{t('web.runs.import.into', { experiment: `${result.experiment.id} · ${result.experiment.title}` })}</p>
         {result.plan && <AfterImport plan={result.plan} to={`${base}/points/${result.run.point_id}/plan`} onLeave={onClose} />}

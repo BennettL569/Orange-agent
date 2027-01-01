@@ -106,6 +106,8 @@ class RunSummary(BaseModel):
     point_id: str | None = None
     dir: str
     """Path relative to the workspace root, ``experiments/E0012-<slug>/runs/R0003``."""
+    folder: str = ""
+    """Name of the folder it was imported from (empty: an older Orange imported it; ``run.json`` has the name)."""
     origin: Literal["import", "executor"] = "import"
     import_id: str | None = None
     """Opaque id shared by the run's ledger entries (entries of a failed import are ignored)."""

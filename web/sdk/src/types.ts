@@ -572,6 +572,9 @@ export interface EvidenceRunRow {
   used: boolean;
   /** `points.evidence.run_reason.<code>`; null when used. */
   reason?: string | null;
+  /** Name of the value in this run when it has the metric under another name, and its data split. */
+  metric?: string | null;
+  split?: string | null;
 }
 
 export interface EvidenceArmStats {
@@ -2514,6 +2517,8 @@ export interface RunSummary {
   experiment_id: string;
   point_id?: string | null;
   dir: string;
+  /** Name of the folder it was imported from; empty for runs that an older Orange imported. */
+  folder?: string;
   origin: 'import' | 'executor';
   status: string;
   exit_code?: number | null;
@@ -2734,6 +2739,7 @@ export interface RunRecord {
   metrics_summary?: Record<string, number>;
   labels?: Record<string, string>;
   notes?: string | null;
+  source?: { kind?: string; original_name?: string | null };
   files?: RunFileEntry[];
   provenance_status?: 'complete' | 'partial';
   missing_provenance?: string[];

@@ -30,9 +30,9 @@ Event types owned here (ARCHITECTURE.md §4):
 The ``counters`` slice keeps folding events a rollback voided (``keep_on_rollback``): a display id is
 never handed out twice.
 
-Counters: every event whose type ends in ``.created`` and whose ``data.display_id`` is a display id
-(``P0007``) raises ``counters["P"]`` to at least 7. Allocation itself happens in
-``Workspace.allocate_display_id``.
+Counters: every event whose type ends in ``.created`` (or is one of ``_ALSO_NEW``) and whose
+``data.display_id`` is a display id (``P0007``) raises ``counters["P"]`` to at least 7. Allocation itself
+happens in ``Workspace.allocate_display_id``.
 """
 
 from __future__ import annotations
@@ -153,8 +153,12 @@ def _workspace_rows(state: WorkspaceMeta) -> Iterator[EntityRow]:
         )
 
 
+#: Events that bring something with a new id and are not called ``*.created``.
+_ALSO_NEW = ("run.imported", "assumption.recorded")
+
+
 def _bump_counter(counters: dict[str, int], event: Event) -> None:
-    if not event.type.endswith(".created"):
+    if not event.type.endswith(".created") and event.type not in _ALSO_NEW:
         return
     display_id = event.data.get("display_id")
     if not isinstance(display_id, str):

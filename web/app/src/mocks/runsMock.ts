@@ -142,6 +142,7 @@ export function createRunsMock(deps: RunsMockDeps) {
       experiment_id: eid,
       point_id: point,
       dir: `${exp.dir}/runs/${rid}`,
+      folder: path.replace(/\/+$/, '').split('/').pop()!,
       origin: 'import',
       status: 'succeeded',
       exit_code: 0,

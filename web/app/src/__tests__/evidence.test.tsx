@@ -1,9 +1,9 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { qk } from '../api/keys';
 import { createMockBackend } from '../mocks/backend';
-import { answerText } from '../lib/plan';
-import { addResults, addRun, lockPlan, PLAN } from '../test/plans';
+import { answerText, planLines } from '../lib/plan';
+import { addResults, addRun, changeView, lockPlan, PLAN } from '../test/plans';
 import { renderApp, requestsTo, WS_ID, wsPath } from '../test/renderApp';
 
 const evidencePosts = (backend: ReturnType<typeof createMockBackend>) =>
@@ -463,6 +463,68 @@ describe('experiment evidence with an experiment plan', () => {
     expect(metric.value).toBe('loss');
   });
 
+  it('starts on the only planned comparison, and never over a choice that was made', async () => {
+    const { dialog } = await open(setup());
+    await waitFor(() => expect((dialog.getByLabelText('Compare with') as HTMLSelectElement).selectedOptions[0]!.text).toBe('CNN, Plate A'));
+    expect(roles(dialog)).toEqual(['method', 'method', 'baseline', 'baseline', '']);
+    cleanup();
+    const backend = setup();
+    backend.state.plans.plans.P0006!.versions[0]!.plan.baselines.push({ name: 'FNO', note: '' });
+    addRun(backend, 'R0016', { role: 'FNO', dataset: 'Plate A' }, { accuracy: 0.9, memory: 8 });
+    const two = await open(backend, 'R0016');
+    expect((two.dialog.getByLabelText('Compare with') as HTMLSelectElement).value).toBe('');
+    expect(roles(two.dialog)).toEqual(['', '', '', '', '']);
+  });
+
+  it('uses runs with another name for the metric, and says so', async () => {
+    const backend = setup();
+    const entry = backend.state.ledger.find((e) => e.run_id === 'R0014' && e.name === 'accuracy')!;
+    entry.name = 'acc';
+    changeView(backend, (view) => ({
+      comparison: { ...view.comparison!, pairs: view.comparison!.pairs.map((p) => ({ ...p, renamed: (p.metric === 'accuracy' ? { R0014: { name: 'acc', split: null } } : {}) as typeof p.renamed })) },
+    }));
+    const { user, dialog } = await open(backend);
+    await user.selectOptions(dialog.getByLabelText('Metric'), 'accuracy');
+    const about = (id: string) => dialog.getByLabelText(id).closest('label')!.textContent;
+    expect(about('R0014')).toContain('acc = 0.9');
+    expect(about('R0013')).toContain('accuracy = 0.9');
+    expect(dialog.queryByTestId('evidence-absent')).toBeNull();
+  });
+
+  it('says why planned runs are not used while nobody has said how they call the metric', async () => {
+    const backend = setup();
+    backend.state.plans.comparison.P0006 = { deviations: [{ kind: 'metric_absent', runs: ['R0014'], datasets: [], counted: true, metric: 'accuracy', version: null, changed: [], reason: '' }] };
+    const { user, dialog } = await open(backend);
+    expect(dialog.queryByTestId('evidence-absent')).toBeNull();
+    await user.selectOptions(dialog.getByLabelText('Metric'), 'accuracy');
+    const absent = dialog.getByTestId('evidence-absent');
+    expect(absent.textContent).toContain('R0014: no value for accuracy.');
+    expect(within(absent).getByRole('link').getAttribute('href')).toBe(wsPath('/points/P0006/plan#values'));
+  });
+
+  it('says under which name a run of the recorded evidence has the metric', async () => {
+    const backend = createMockBackend();
+    const arm = { seeds: [1, 2, 3], n: 3, mean: 0.5, std: 0.1 };
+    const run = { experiment_id: 'E0001', used: true, reason: null };
+    backend.state.points.find((p) => p.id === 'P0001')!.experiment_evidence = {
+      metric: 'rel_l2', better: 'lower', runs: [{ ...run, run_id: 'R0002', arm: 'method' }, { ...run, run_id: 'R0003', arm: 'baseline', metric: 'l2_err', split: 'test' }],
+      values: [], method: arm, baseline: arm, difference: 0.1, paired: true, stable: true,
+      p_value: null, seeds: 3, e_score: 3, reason: 'stable', notes: [], rule_version: 'experiment-evidence-1', rigor: {},
+      recorded_at: '2026-12-20T10:00:00Z', void_runs: [],
+    };
+    renderApp(wsPath('/points/P0001'), { backend });
+    const row = async (id: string) => (await screen.findByRole('link', { name: id })).closest('li')!.textContent;
+    expect(await row('R0003')).toContain('R0003, as l2_err (test)');
+    expect(await row('R0002')).not.toContain(', as');
+  });
+
+  it('names what left the plan, in recorded evidence', () => {
+    const tr = { t: (key: string, params?: object) => JSON.stringify([key, params]), label: (key: string) => key, formatDate: String, formatNumber: String } as unknown as Parameters<typeof planLines>[0];
+    const compared = { baselines: [], baselines_planned: 1, datasets: [], datasets_planned: 1, added_later: [], dropped_later: ['SVHN'] };
+    const lines = planLines(tr, { plan: { version: 2, locked_at: '', compared } } as unknown as Parameters<typeof planLines>[1]);
+    expect(lines).toContain(JSON.stringify(['plans.evidence.dropped_later', { names: 'SVHN' }]));
+  });
+
   it('takes the data split of the planned comparison', async () => {
     const backend = setup();
     const { ledger, plans } = backend.state;
@@ -625,7 +687,7 @@ describe('experiment evidence with an experiment plan', () => {
 
   it('suggests a plan in one muted line where there is none', async () => {
     renderApp(wsPath('/points/P0006'));
-    const line = await screen.findByText(/Write an experiment plan before the next runs, and Orange can answer the first and the last item from dates\./);
+    const line = await screen.findByText(/Write an experiment plan before the next runs, and Orange can answer “Metric pre-registered” and “No post-hoc metric swap” in the rigor checklist from dates\./);
     expect(within(line).getByRole('link').getAttribute('href')).toBe(wsPath('/points/P0006/plan'));
   });
 });

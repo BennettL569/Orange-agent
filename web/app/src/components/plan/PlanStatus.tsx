@@ -4,7 +4,7 @@ import { useRuns } from '../../api/hooks';
 import { usePlan } from '../../api/planHooks';
 import { useReadOnly } from '../../api/useReadOnly';
 import { useT } from '../../i18n/useT';
-import { fieldsText, sentences } from '../../lib/plan';
+import { fieldsText, listed, sentences } from '../../lib/plan';
 import { ErrorState } from '../ui';
 
 /** From here on somebody works on the point, so a plan is offered in a sentence and not only as a link. */
@@ -57,9 +57,12 @@ export function PlanStatus({ ws, point: p }: { ws: WorkspaceId; point: ResearchP
   );
 }
 
-/** Where the card's own success and stop criteria stood: the plan in force says it now. */
-export function ReplacedByPlan({ ws, pid }: { ws: WorkspaceId; pid: string }) {
-  const { t } = useT();
+/** Where the card's own success and stop criteria stood: the plan in force says it now. `fields`: they can still be
+ * edited here, so the sentence says which ones it means. */
+export function ReplacedByPlan({ ws, pid, fields }: { ws: WorkspaceId; pid: string; fields?: readonly string[] }) {
+  const tr = useT();
   const version = usePlan(ws, pid).data?.current?.version;
-  return version === undefined ? null : <Link to={`/w/${encodeURIComponent(ws)}/points/${pid}/plan`}>{t('web.plan.status.replaced', { version })}</Link>;
+  if (version === undefined) return null;
+  const text = fields ? tr.t('web.plan.status.replaced_here', { fields: listed(tr, fields), version }) : tr.t('web.plan.status.replaced', { version });
+  return <Link to={`/w/${encodeURIComponent(ws)}/points/${pid}/plan`}>{text}</Link>;
 }

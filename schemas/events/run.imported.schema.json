@@ -44,6 +44,12 @@
           "title": "Dir",
           "type": "string"
         },
+        "folder": {
+          "default": "",
+          "description": "Name of the folder it was imported from.",
+          "title": "Folder",
+          "type": "string"
+        },
         "import_id": {
           "anyOf": [
             {

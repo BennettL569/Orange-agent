@@ -22,6 +22,7 @@ __all__ = [
     "NumberTable",
     "Question",
     "RunAside",
+    "RunFolder",
     "Unusable",
 ]
 
@@ -93,14 +94,29 @@ class FoundValue(BaseModel):
     split: str | None
 
 
+class RunFolder(BaseModel):
+    """Where a run came from, for somebody who knows the folders and not the numbers of the runs."""
+
+    run: str
+    folder: str
+    """Name of the imported folder; empty for a run that an older Orange imported."""
+    label: str
+    """``plan`` in ``run.json`` when the plan has no such entry, else empty."""
+
+
 class Question(BaseModel):
     """Something only the user can say (:meth:`orange_core.plans.service.PlanService.match`)."""
 
     kind: Literal["run_not_said", "dataset_not_said", "name_open", "split_open"]
     runs: list[str] = Field(default_factory=list)
+    sources: list[RunFolder] = Field(default_factory=list)
+    """Of ``runs``, in their order."""
     metric: str | None = None
     values: list[FoundValue] = Field(default_factory=list)
     """What to choose from."""
+    taken: bool = False
+    """Why there are no ``values``: the runs have some, but each belongs to another planned metric, or to this one on
+    another dataset."""
     datasets: list[str] = Field(default_factory=list)
     """``name_open``, ``split_open``: where it is open. An answer for one dataset leaves the question for the others."""
 
@@ -139,14 +155,17 @@ class RunAside(BaseModel):
 
 
 class EvidencePair(BaseModel):
-    """Ready input for recording evidence on one planned metric, dataset and baseline."""
+    """Ready input for recording evidence on one planned metric, dataset and baseline: one for each of them that both
+    sides have results for."""
 
     planned_metric: str
     dataset: str
     planned_baseline: str
     metric: str
-    """As in the results."""
+    """As in the results: the name in the first run of the method."""
     split: str | None
+    renamed: dict[str, FoundValue]
+    """The runs that have it under another name, which evidence on ``metric`` uses too."""
     better: Literal["higher", "lower"]
     method: list[str]
     baseline: list[str]

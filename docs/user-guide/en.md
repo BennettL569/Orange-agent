@@ -1363,7 +1363,7 @@ the evidence ledger; you cannot type them in. If you wrote an experiment plan (8
 them yourself: `orange exp check P0007` ends with this command filled in, and the dialog in the web app offers the planned
 comparisons.
 
-The evidence score E follows fixed rules (no model is called):
+The evidence strength E follows fixed rules (no model is called):
 
 | E | What it needs |
 |---|---|
@@ -1439,12 +1439,13 @@ success: Accuracy at most 0.5 points below, with half the memory.
 stop: After 40 GPU hours.
 ```
 
-- The evidence score (8.3) needs a metric on which your method should be **better**. If the claim is "not worse in A,
+- Evidence strength (8.3) needs a metric on which your method should be **better**. If the claim is "not worse in A,
   better in B", plan both and record the evidence on B.
-- Without randomness, one finished run per method and dataset fulfils the plan. The evidence score still stays at 2 or
+- Without randomness, one finished run per method and dataset fulfils the plan. Evidence strength still stays at 2 or
   lower without 3 seeds, so such a point does not count as verified by experiment.
-- The web page saves the draft while you write. If your login ends meanwhile, leave the tab open, run `orange web`, and
-  press **I signed in again — go on** in the old tab: the text is still there.
+- The web page saves the draft while you write. If your login ends meanwhile, or Orange was restarted, leave the tab open,
+  run `orange web`, and press **I signed in again — go on** in the old tab: the text is still there. A restart keeps the
+  address unless another program has taken the port. Then the old tab cannot save: copy the text into the new page.
 
 **Lock it.** **Lock the plan…** shows the whole plan once more, then records the date and a checksum (SHA-256). Later you
 can still change it (**Change the plan**): that makes version 2, needs a reason, and version 1 stays readable. For a run,
@@ -1462,7 +1463,8 @@ made there.
 per method and dataset with boxes for the seeds, how to hand in the results, and empty lines to note changes by hand.
 Each row has the call for the training script, for example
 `write_run_json(..., plan="Dense transformer", dataset="CIFAR-100")`. The function is in 14.2. With these two labels in
-`run.json` Orange knows which row a run belongs to. Without them it asks.
+`run.json` Orange knows which row a run belongs to. Without them it asks. The sheet also has an example of `run.json` and of
+`metrics.json`, for people who have neither the function nor this guide.
 
 **Compare the results with it.**
 
@@ -1477,17 +1479,22 @@ orange exp verdict P0007 reached --note "half the memory, 0.3 points below"   # 
 
 On the plan page:
 
-- **Results so far** says which planned results are in and which are still to run. A missing result is not a deviation.
+- **Results so far** says how many planned results are in, and for each entry how many are missing. A missing result is
+  not a deviation.
 - **Different from the plan** lists what is: a dataset that is not planned, a run older than the plan, a version locked
-  after runs had started, a planned metric without a value.
+  after runs had started, a planned metric without a value. If only the name differs, press **Say which value is …** beside
+  it.
 - **Orange needs your answer** asks what only you can know: which entry of the plan a run is, which dataset it used, which
-  value in the files is the planned metric. Orange does not guess. With `accuracy` and `val_accuracy` in the same files it
+  value in the files is the planned metric. It names the folder each run came from, and the label of a run when the plan
+  does not have it. Orange does not guess. With `accuracy` and `val_accuracy` in the same files it
   asks, for each dataset on its own. Under **Which run is which** and **Which value is which metric** you can change an
   answer. **Same for …** fills in other runs of the same experiment that had the same answer.
 - **Numbers** stand beside your own words about success. Whether the goal is reached is your verdict, not Orange's.
 
 **What it answers in the evidence.** When you record experiment evidence (8.3), **Record evidence…** on the plan page offers
-the planned comparisons under **Compare with**, and `orange exp check` ends with the command, ready to run. With a locked
+the planned comparisons under **Compare with**, and `orange exp check` ends with the command, ready to run. When some runs
+call the planned metric `accuracy` and others `acc`, say so once as above: the evidence then uses both, and names the runs
+with the other name. With a locked
 plan Orange answers two items of the rigor checklist, "Metric pre-registered" and "No post-hoc metric swap":
 
 | Answer | When | If you know better |
@@ -1500,10 +1507,11 @@ plan Orange answers two items of the rigor checklist, "Metric pre-registered" an
 On the command line the note goes with the answer:
 `--rigor preregistered_metric=yes --note "preregistered_metric=agreed with my supervisor on 3 May"`.
 
-A point keeps one evidence record. If you planned several metrics, choose one under **Metric**, or change `--metric` and
-`--better` in the command, which names the first planned metric that can be compared. The record lists the other planned metrics with their numbers in any case. It also names
-planned runs you did not use, runs you set aside (with the date and your reason), and baselines and datasets that came
-into the plan only after the runs had started.
+A point keeps one evidence record. If you planned several metrics, take the one on which your method should be **better**:
+choose it under **Metric**, or use its command; `orange exp check` prints one for each metric. The record lists the other
+planned metrics with their numbers in any case. It also names planned runs you did not use, runs you set aside (with the
+date and your reason), baselines and datasets that came into the plan only after the runs had started, and those that were
+in the plan then and were taken out later.
 
 **What the plan cannot know.**
 
@@ -2179,9 +2187,12 @@ def write_run_json(folder: str, *, seed: int, started: float, config: str, env_l
   `2027-01-02T09:00:00+08:00`. Orange reads a time without a zone as UTC. It says so when it imports the run, and also
   when the time has no minutes, lies before the year 2000 or is later than the import (often a local time with a `Z`).
 - With several folders, one that cannot be imported does not stop the others. It is listed at the end, and the command
-  then ends with an error code. With `--title` they all go into that one new experiment.
+  then ends with an error code. With `--title` they all go into that one new experiment. The import says which folder
+  became which run; `orange run list` and the Experiments page show it later.
+- A `run.json` with a syntax error does not stop the import, but the run has no seed, times or labels then. Orange says so:
+  repair the file, import the folder again, and void this run.
 - For a point with a locked experiment plan, runs go into the experiment of the plan unless you name another one. Orange
-  then says what each run is in the plan and what is still to run.
+  then says what each run is in the plan and which results are still missing.
 - Put your run folders in `.gitignore`, otherwise they count as uncommitted changes. Commit new code files
   (or at least `git add` them) before the run: `git diff HEAD` does not see files git does not know.
 - The folder is copied into `experiments/E0001-<title>/runs/R0001/`; your original is not changed.
@@ -2226,9 +2237,9 @@ def write_run_json(folder: str, *, seed: int, started: float, config: str, env_l
   import a second copy anyway. After a successful import the new run opens. If there
   were warnings (a skipped link, a renamed file, partial provenance …) or the point has a locked experiment plan, the
   dialog stays open instead: it names the run and its experiment, lists the warnings, says what the run is in the plan
-  and what is still to run, and **Import another** takes the next folder. The page also lists the **experiments** and the **evidence ledger**
+  and which results are still missing, and **Import another** takes the next folder. The page also lists the **experiments** and the **evidence ledger**
   (every imported value, oldest first, with its source file:line and whether it is citable). Each run
-  links to its **run page**: facts (started / ended / duration, exit code, cost, where it ran, seeds,
+  links to its **run page**: facts (the folder it was imported from, started / ended / duration, exit code, cost, where it ran, seeds,
   labels, notes, command), **provenance** (each field with its value — commit and hashes shortened, the
   full value in the tooltip and a copy button — or "missing"; hardware; the data-manifest check),
   **metrics**, **curves**, **ledger entries** and **files**. A research point's page still shows its runs

@@ -74,6 +74,12 @@ def _split_key(value: str | None) -> str:
     return value or ""
 
 
+def _renamed(entries: list[LedgerEntry], metric: str) -> dict[str, str | None]:
+    """How the value is called in a run that has it under another name than ``metric``."""
+    other = next((entry for entry in entries if entry.name != metric), None)
+    return {"metric": other.name, "split": other.split} if other is not None else {}
+
+
 def run_observations(
     run: RunSummary, entries: list[LedgerEntry]
 ) -> list[tuple[LedgerEntry, int | None]] | None:
@@ -114,6 +120,8 @@ def collect_evidence(ws: Workspace, point: ResearchPoint, request: EvidenceReque
     from orange_core.plans.service import PlanService
 
     svc = ExperimentService(ws)
+    ledger = svc.ledger()
+    check = PlanService(ws).check(point, ledger)
     arms: dict[str, list[str]] = {}
     membership: dict[str, set[str]] = {}
     for arm in _ARMS:
@@ -169,7 +177,6 @@ def collect_evidence(ws: Workspace, point: ResearchPoint, request: EvidenceReque
     # resolved over the non-refused runs only (design §2: report all refused runs, compute nothing).
     ok_keys = [key for key in unique if key not in refused]
     entries_by_run: dict[str, list[LedgerEntry]] = {key: [] for key in ok_keys}
-    ledger = svc.ledger()
     for entry in ledger:
         if entry.run_id in entries_by_run:
             entries_by_run[entry.run_id].append(entry)
@@ -208,6 +215,8 @@ def collect_evidence(ws: Workspace, point: ResearchPoint, request: EvidenceReque
                     f"none of the named runs has the metric {request.metric!r} for this split",
                     details={"metric": request.metric, "available": available},
                 )
+            elif check is not None:  # a run may have the same planned metric under another name
+                selected = {k: v or check.reading(k, request.metric, split) for k, v in selected.items()}
     if metric_error is not None and not refused:
         raise metric_error
     if metric_error is None:
@@ -297,6 +306,7 @@ def collect_evidence(ws: Workspace, point: ResearchPoint, request: EvidenceReque
             arm=arm,
             used=used[key],
             reason=reasons[key],
+            **_renamed(selected[key], request.metric),
         )
         for arm in _ARMS
         for key in sorted(arms[arm])
@@ -326,5 +336,4 @@ def collect_evidence(ws: Workspace, point: ResearchPoint, request: EvidenceReque
         rigor={item: request.rigor.get(item) for item in RigorItem},
         rigor_notes=dict(request.rigor_notes),
     )
-    check = PlanService(ws).check(point, ledger)
     return evidence if check is None else check.evidence(evidence)

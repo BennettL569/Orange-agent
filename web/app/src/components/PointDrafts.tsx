@@ -300,7 +300,7 @@ export function EditCardDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
           <Fragment key={k}>
             {k === 'success_threshold' && (
               <p className="text-sm empty:hidden">
-                <ReplacedByPlan ws={ws} pid={point.id} />
+                <ReplacedByPlan ws={ws} pid={point.id} fields={[fieldLabel('success_threshold'), fieldLabel('kill_criteria')]} />
               </p>
             )}
             <Field label={fieldLabel(k)} htmlFor={`${ids}-${k}`}>

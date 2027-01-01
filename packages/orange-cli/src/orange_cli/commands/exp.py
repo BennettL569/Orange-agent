@@ -7,6 +7,7 @@ Orange runs nothing of it and writes no scripts: the plan is a document that a p
 
 from __future__ import annotations
 
+import math
 import shlex
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -36,7 +37,7 @@ from orange_cli.state import (
 
 if TYPE_CHECKING:
     from orange_core.plans import PlanContent, PlanView
-    from orange_core.plans.comparison import Comparison, ComparisonRun, EvidencePair, Question
+    from orange_core.plans.comparison import Comparison, ComparisonRun, EvidencePair, Question, RunFolder
     from orange_core.points.model import PlanOpenItem
 
 __all__ = ["after_import", "evidence_hints", "exp_app", "run_line"]
@@ -125,7 +126,8 @@ def _item_text(kind: str | None, name: str) -> str:
 def _open_item(item: PlanOpenItem) -> str:
     key = "plans.evidence.item_on" if item.dataset else "plans.evidence.item"
     name = _item_text(item.kind, item.name)
-    return msg(key, name=name, dataset=item.dataset or "", got=item.got, wanted=item.wanted)
+    open_ = item.wanted - item.got
+    return msg(key, name=name, dataset=item.dataset or "", missing=open_, got=item.got, wanted=item.wanted)
 
 
 def _progress_text(got: int, wanted: int, to_run: Sequence[PlanOpenItem]) -> str:
@@ -144,10 +146,16 @@ def _value(name: str, *where: str | None) -> str:
     return msg("plans.answer.runs", runs=name, why=about) if about else name
 
 
+def _named_run(source: RunFolder) -> str:
+    """The number of a run with what the user knows it by."""
+    folder = msg("plans.question.folder", folder=source.folder) if source.folder else None
+    return _value(source.run, folder, msg("plans.question.label", label=source.label) if source.label else None)
+
+
 def _question_text(question: Question) -> str:
     return msg(
         f"plans.question.{question.kind}",
-        runs=_list(question.runs),
+        runs=_list(map(_named_run, question.sources)),
         metric=question.metric or "",
         datasets=_list(question.datasets),
     )
@@ -202,10 +210,12 @@ def _how_to_answer(view: PlanView, question: Question) -> list[str]:
         out.append(msg("cli.exp.answer", command=_command("exp", "assign", *question.runs, option, "NAME")))
         shown = names if what == "items" else [d.name for d in plan.datasets]
         return [*out, msg(f"cli.exp.answer.{what}", names=_list(shown))]
-    if not question.values:
-        out.append(msg("plans.question.no_values"))
-    else:
-        out.append(msg("plans.question.values", values=_list(_value(v.name, v.split) for v in question.values)))
+    if not question.values:  # nothing to choose from; but it may be known that nobody measured it
+        out.append(msg(f"plans.question.{'values_taken' if question.taken else 'no_values'}"))
+        if question.metric and question.metric not in view.values:
+            out.append(msg("cli.exp.answer.none", command=_metric_command(view.point_id, question.metric, "--none")))
+        return out
+    out.append(msg("plans.question.values", values=_list(_value(v.name, v.split) for v in question.values)))
     names = list(dict.fromkeys(v.name for v in question.values))
     if question.kind == "split_open":
         args = ["--is", names[0] if len(names) == 1 else "NAME", "--split", "SPLIT"]
@@ -304,18 +314,28 @@ def _items_table(found: Comparison) -> Table:
     return table
 
 
+def _spread(mean: float, std: float | None) -> str:
+    """``3.97900 ± 0.00071``: the mean with as many digits behind the point as its spread."""
+    if not std:
+        return f"{mean:.4g}" + ("" if std is None else " ± 0")
+    places = 1 - math.floor(math.log10(std))
+    if places > 6:
+        return f"{mean:.4g} ± {std:.2g}"
+    return f"{mean:.{max(places, 0)}f} ± {std:.{max(places, 0)}f}"
+
+
 def _numbers_table(found: Comparison) -> Table | None:
     table = _table("metric", "dataset", "item", "mean", "difference")
     for block in found.numbers:
         if not any(row.n for row in block.rows):
             continue
         for row in block.rows:
-            spread = "" if row.std is None else f" ± {row.std:.3g}"
+            mean = "—" if row.mean is None else f"{_spread(row.mean, row.std)} ({row.n})"
             table.add_row(
                 render.cell(msg("plans.answer.runs", runs=block.metric, why=msg(f"plans.sheet.{block.better}"))),
                 render.cell(block.dataset),
                 render.cell(_item_text(row.kind, row.name)),
-                render.cell("—" if row.mean is None else f"{row.mean:.4g}{spread} ({row.n})"),
+                render.cell(mean),
                 render.cell("" if row.kind == "method" else "—" if row.difference is None else f"{row.difference:+.3g}"),
             )
     return table if table.rows else None
@@ -766,9 +786,13 @@ def exp_check(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> None
             return
         if found.pairs:
             state.text("\n" + msg("cli.exp.evidence"))
-            state.text("  " + _evidence_command(pid, found.pairs[0]))
+            first: dict[str, EvidencePair] = {}
+            for pair in found.pairs:
+                first.setdefault(pair.planned_metric, pair)
+            for pair in first.values():
+                state.text("  " + _evidence_command(pid, pair))
             if len(plan.plan.metrics) > 1:
-                state.text(msg("cli.exp.evidence_first", metric=found.pairs[0].planned_metric), style="dim")
+                state.text(msg("cli.exp.evidence_which"), style="dim")
             state.text(msg("cli.exp.evidence_rest"), style="dim")
             state.text(msg("cli.exp.evidence_one"), style="dim")
         elif not found.runs:
@@ -916,9 +940,10 @@ def exp_metric(
         with _worded(state, said):
             after = state.ws_call(client.match_plan, pid, plan_seq=view.plan_seq, values={metric: said})
     except CliError as exc:
-        if any(e.get("code") == "not_in_results" for e in exc.details.get("errors") or []):
-            names = sorted({str(e.get("name")) for e in state.ws_call(client.list_ledger, point=pid)})
-            state.note("  " + msg("cli.exp.metric.in_results", id=pid, names=_list(names)))
+        if any(str(e.get("code")).endswith("not_in_results") for e in exc.details.get("errors") or []):
+            there = {(str(e.get("name")), e.get("split") or "") for e in state.ws_call(client.list_ledger, point=pid)}
+            names = _list(_value(name, where) for name, where in sorted(there))
+            state.note("  " + msg("cli.exp.metric.in_results", id=pid, names=names))
         raise
     now = _view(after)
 

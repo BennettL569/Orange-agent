@@ -1,10 +1,10 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Link, useLocation } from 'react-router';
 import type { PlanComparison, PlanPage, WorkspaceId } from '@orange/sdk';
 import { usePointLedger } from '../../api/hooks';
 import type { PlanWrites } from '../../api/planHooks';
 import { useT } from '../../i18n/useT';
-import { deviationText, fieldsText, grouped, itemText, listed, notCounted, progressText, questionText, runsText, saidAbout, timeLines, valueText } from '../../lib/plan';
+import { deviationText, fieldsText, grouped, itemText, listed, notCounted, progressText, questionText, runsText, saidAbout, spreadText, timeLines, valueText } from '../../lib/plan';
 import { ErrorState, Loading, Section, TONE_CLASSES, type Tone } from '../ui';
 import { MetricValues } from './MetricValues';
 import { PlanFailure, useChange } from './PlanFailure';
@@ -18,6 +18,9 @@ export function PlanResults({ ws, view, writes, disabled }: { ws: WorkspaceId; v
   const tr = useT();
   const { t } = tr;
   const runItems = useRef<HTMLDetailsElement>(null);
+  const values = useRef<HTMLDetailsElement>(null);
+  /** The planned metric whose values are being chosen in the section on all metrics. */
+  const [editing, setEditing] = useState<string | null>(null);
   const current = view.current!;
   const found = view.comparison;
   const unsaid = found?.questions.some((q) => q.kind === 'run_not_said' || q.kind === 'dataset_not_said') ?? false;
@@ -51,6 +54,13 @@ export function PlanResults({ ws, view, writes, disabled }: { ws: WorkspaceId; v
     box.scrollIntoView?.({ block: 'start' });
     (box.querySelector<HTMLElement>('select[data-open]') ?? box.querySelector<HTMLElement>('select'))?.focus();
   };
+  const openValues = (metric: string) => {
+    if (!values.current) return;
+    setEditing(metric);
+    values.current.open = true;
+    values.current.scrollIntoView?.({ block: 'start' });
+    values.current.querySelector('summary')?.focus();
+  };
 
   return (
     <>
@@ -77,8 +87,8 @@ export function PlanResults({ ws, view, writes, disabled }: { ws: WorkspaceId; v
                     !disabled && <div><button type="button" className="btn btn-sm" onClick={openRuns}>{t('web.plan.questions.say_runs')}</button></div>
                   ) : (
                     <>
-                      {q.values.length === 0 && <p className="muted">{t('plans.question.no_values')}</p>}
-                      <MetricValues key={JSON.stringify([q, view.values])} view={view} metric={q.metric!} question={q} found={q.values} writes={writes} disabled={disabled} />
+                      {q.values.length === 0 && <p className="muted">{t(`plans.question.${q.taken ? 'values_taken' : 'no_values'}`)}</p>}
+                      <MetricValues key={JSON.stringify(saidAbout(view, q.metric!))} view={view} metric={q.metric!} question={q} found={q.values} writes={writes} disabled={disabled} />
                     </>
                   )}
                 </li>
@@ -88,7 +98,12 @@ export function PlanResults({ ws, view, writes, disabled }: { ws: WorkspaceId; v
           {found.deviations.length > 0 && (
             <Block title={t('plans.deviation.title')} testId="plan-deviations">
               {found.deviations.map((d) => (
-                <li key={JSON.stringify(d)}>{deviationText(tr, d)}</li>
+                <li key={JSON.stringify(d)}>
+                  {deviationText(tr, d)}
+                  {d.kind === 'metric_absent' && !disabled && (
+                    <button type="button" className="btn btn-sm mt-1 block" onClick={() => openValues(d.metric!)}>{t('web.plan.values.say', { metric: d.metric })}</button>
+                  )}
+                </li>
               ))}
             </Block>
           )}
@@ -114,7 +129,7 @@ export function PlanResults({ ws, view, writes, disabled }: { ws: WorkspaceId; v
           <div className="mt-3"><RunItems ws={ws} view={view} writes={writes} disabled={disabled} /></div>
         </details>
       )}
-      {found.runs.length > 0 && <SaidMetrics ws={ws} view={view} writes={writes} disabled={disabled} />}
+      {found.runs.length > 0 && <SaidMetrics ws={ws} view={view} writes={writes} disabled={disabled} box={values} editing={editing} setEditing={setEditing} />}
     </>
   );
 }
@@ -134,7 +149,6 @@ function Numbers({ found }: { found: PlanComparison }) {
   const { t, formatNumber } = tr;
   const filled = found.numbers.filter((block) => block.rows.some((r) => r.n > 0));
   if (!filled.length) return null;
-  const num = (v: number, more?: object) => formatNumber(v, { maximumSignificantDigits: 4, ...more });
   return (
     <div data-testid="plan-numbers">
       <h3 className="mb-1 text-base">{t('plans.compare.numbers')}</h3>
@@ -159,9 +173,9 @@ function Numbers({ found }: { found: PlanComparison }) {
                       const cell = b.rows.find((r) => r.kind === row.kind && r.name === row.name);
                       return (
                         <td key={b.metric}>
-                          {cell == null || cell.mean === null ? '—' : `${num(cell.mean)}${cell.std === null ? '' : ` ± ${num(cell.std, { maximumSignificantDigits: 2 })}`} (${cell.n})`}
+                          {cell == null || cell.mean === null ? '—' : `${spreadText(tr, cell.mean, cell.std)} (${cell.n})`}
                           {cell != null && cell.difference !== null && row.kind === 'baseline' && (
-                            <span className="muted block text-xs">{t('web.plan.numbers.difference', { value: num(cell.difference, { signDisplay: 'exceptZero', maximumSignificantDigits: 3 }) })}</span>
+                            <span className="muted block text-xs">{t('web.plan.numbers.difference', { value: formatNumber(cell.difference, { signDisplay: 'exceptZero', maximumSignificantDigits: 3 }) })}</span>
                           )}
                         </td>
                       );
@@ -224,16 +238,30 @@ function Verdict({ view, writes, disabled }: { view: PlanPage; writes: PlanWrite
 }
 
 /** What was said about each planned metric, and where to change it: a value may also be missing without a question. */
-function SaidMetrics({ ws, view, writes, disabled }: { ws: WorkspaceId; view: PlanPage; writes: PlanWrites; disabled: boolean }) {
+function SaidMetrics({
+  ws,
+  view,
+  writes,
+  disabled,
+  box,
+  editing,
+  setEditing,
+}: {
+  ws: WorkspaceId;
+  view: PlanPage;
+  writes: PlanWrites;
+  disabled: boolean;
+  box: RefObject<HTMLDetailsElement | null>;
+  editing: string | null;
+  setEditing: (metric: string | null) => void;
+}) {
   const tr = useT();
   const { t } = tr;
-  const [editing, setEditing] = useState<string | null>(null);
   const ledger = usePointLedger(ws, view.point_id, editing !== null);
   const linked = useLocation().hash === '#values';
-  const box = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     if (linked) box.current?.scrollIntoView?.({ block: 'start' });
-  }, [linked]);
+  }, [linked, box]);
   return (
     <details ref={box} open={linked} className="card min-w-0 p-4 sm:p-5" id="values" data-testid="plan-values">
       <summary className="cursor-pointer font-serif text-lg">{t('web.plan.values.title')}</summary>
@@ -247,7 +275,7 @@ function SaidMetrics({ ws, view, writes, disabled }: { ws: WorkspaceId; view: Pl
                 <span className="font-medium">{name}</span>
                 <span className="muted">{text}</span>
                 {!view.archived && (
-                  <button type="button" className="btn btn-sm" aria-expanded={editing === name} aria-label={t('web.plan.values.change_aria', { metric: name })} disabled={disabled} onClick={() => setEditing(editing === name ? null : name)}>
+                  <button type="button" className="btn btn-sm" aria-expanded={editing === name} aria-label={t('web.plan.values.say', { metric: name })} disabled={disabled} onClick={() => setEditing(editing === name ? null : name)}>
                     {t('web.plan.values.change')}
                   </button>
                 )}

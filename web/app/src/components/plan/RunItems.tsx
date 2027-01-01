@@ -37,6 +37,7 @@ export function RunItems({ ws, view, writes, disabled }: { ws: WorkspaceId; view
   const datasets = plan.datasets.map((d) => d.name);
   // a run that cannot count whatever it is (void, failed, a second copy) is not asked about
   const shown = view.comparison!.runs.filter((r) => r.not_counted === null || r.not_counted === 'other_dataset');
+  const sources = new Map(view.comparison!.questions.flatMap((q) => q.sources).map((s) => [s.run, s]));
   const experimentOf = (rid: string) => runs?.find((r) => r.id === rid)?.experiment_id;
   const off = disabled || change.busy;
 
@@ -121,11 +122,13 @@ export function RunItems({ ws, view, writes, disabled }: { ws: WorkspaceId; view
                     <Link className="font-mono" to={`/w/${encodeURIComponent(ws)}/runs/${r.run}`}>{r.run}</Link>
                     <span className="muted block text-xs">
                       {[
+                        run?.folder && t('plans.question.folder', { folder: run.folder }),
                         run && [run.experiment_id, title].filter(Boolean).join(' '),
                         seeds.length > 0 && t('web.point.evidence_record.run_seeds', { seeds: seeds.join(', ') }),
                         run?.started_at && startText(tr, run.started_at, run.start_check),
                       ].filter(Boolean).join(' · ')}
                     </span>
+                    {sources.get(r.run)?.label && !(r.run in changed) && <span className="block text-xs text-amber-800 dark:text-amber-200">{t('plans.question.label', { label: sources.get(r.run)!.label })}</span>}
                     {r.not_counted && !(r.run in changed) && <span className="block text-xs text-amber-800 dark:text-amber-200">{t('web.plan.runs.not_counted', { why: notCounted(tr, r.not_counted) })}</span>}
                   </th>
                   <td>

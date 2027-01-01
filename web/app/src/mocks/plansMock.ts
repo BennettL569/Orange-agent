@@ -139,6 +139,10 @@ export function createPlansMock({
     const values = (ids: string[], metric: PlanValue) => ledger().filter((e) => ids.includes(e.run_id) && e.name === metric.name && (metric.split === null || (e.split ?? '') === metric.split)).map((e) => e.value);
     const open = plan.metrics.filter((m) => counted.length > 0 && names(m.name) === null);
     const found = [...new Map(ledger().filter((e) => counted.some((r) => r.run === e.run_id)).map((e) => [`${e.name}|${e.split}`, { name: e.name, split: e.split ?? null }])).values()];
+    const source = (rid: string) => {
+      const run = runs().find((x) => x.id === rid)!;
+      return { run: rid, folder: run.folder ?? '', label: rows.find((r) => r.run === rid)!.kind === null ? (run.labels?.role ?? '') : '' };
+    };
     const unsaid = rows.filter((r) => r.kind === null && !r.not_counted).map((r) => r.run);
     const homeless = counted.filter((r) => r.kind !== 'ablation' && !r.datasets.length).map((r) => r.run);
     const tables = plan.metrics.flatMap((m) => {
@@ -157,9 +161,9 @@ export function createPlansMock({
         : null,
       deviations: early.length ? [{ kind: 'started_before_lock', runs: early, datasets: [], counted: true, metric: null, version: null, changed: [], reason: '' }] : [],
       questions: [
-        ...(unsaid.length ? [{ kind: 'run_not_said' as const, runs: unsaid, metric: null, values: [], datasets: [] }] : []),
-        ...(homeless.length ? [{ kind: 'dataset_not_said' as const, runs: homeless, metric: null, values: [], datasets: [] }] : []),
-        ...open.map((m) => ({ kind: 'name_open' as const, runs: counted.map((r) => r.run), metric: m.name, values: found, datasets: plan.datasets.map((d) => d.name) })),
+        ...(unsaid.length ? [{ kind: 'run_not_said' as const, runs: unsaid, sources: unsaid.map(source), metric: null, values: [], taken: false, datasets: [] }] : []),
+        ...(homeless.length ? [{ kind: 'dataset_not_said' as const, runs: homeless, sources: homeless.map(source), metric: null, values: [], taken: false, datasets: [] }] : []),
+        ...open.map((m) => ({ kind: 'name_open' as const, runs: counted.map((r) => r.run), sources: [], metric: m.name, values: found, taken: false, datasets: plan.datasets.map((d) => d.name) })),
       ],
       numbers: tables.map(({ m, d, value }) => {
         const ours = mean(values(of('method', '', d), value));
@@ -180,7 +184,7 @@ export function createPlansMock({
       started: rows.filter((r) => r.kind !== 'none' && !r.not_counted && !early.includes(r.run)).map((r) => r.run),
       pairs: tables.flatMap(({ m, d, value }) =>
         plan.baselines
-          .map((b) => ({ planned_metric: m.name, dataset: d, planned_baseline: b.name, metric: value.name, split: value.split, better: m.better!, method: of('method', '', d), baseline: of('baseline', b.name, d), ablation: of('ablation', '', null) }))
+          .map((b) => ({ planned_metric: m.name, dataset: d, planned_baseline: b.name, metric: value.name, split: value.split, renamed: {}, better: m.better!, method: of('method', '', d), baseline: of('baseline', b.name, d), ablation: of('ablation', '', null) }))
           .filter((pair) => pair.method.length && pair.baseline.length),
       ),
       to_run: items.filter((i) => i.got < i.wanted),

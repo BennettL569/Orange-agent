@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { OrangeEvent, PlanContent } from '@orange/sdk';
 import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
+import { spreadText } from '../lib/plan';
 import { createMockBackend, type MockBackend } from '../mocks/backend';
 import { addResults, addRun, changeView, holdAnswer, lockPlan, PLAN } from '../test/plans';
 import { renderApp, requestsTo, wsPath } from '../test/renderApp';
@@ -62,6 +63,15 @@ describe('experiment plan: the form', () => {
     expect(budget.value).toBe('40 GPU hours');
     expect(budget.closest('[hidden]')).toBeNull();
     expect(screen.getAllByText('from the card')).toHaveLength(4);
+  });
+
+  it('marks what is needed and what may stay empty', async () => {
+    renderApp(PAGE, { backend: createMockBackend() });
+    const mark = async (name: string) => (await field(name)).closest('div')!.textContent;
+    for (const name of ['Hypothesis', 'Random seeds per method and dataset', 'What counts as success', 'When to stop']) expect(await mark(name)).toContain('needed');
+    for (const name of ['What to do', 'Budget', 'What the result will not show']) expect(await mark(name)).toContain('optional');
+    const groups = ['Metrics', 'Baselines', 'Datasets or test cases', 'Ablations'].map((name) => screen.getByRole('group', { name: new RegExp(`^${name}`) }).querySelector('legend')!.textContent);
+    expect(groups).toEqual(['Metrics needed ', 'Baselines needed ', 'Datasets or test cases needed ', 'Ablations optional ']);
   });
 
   it('keeps the fold closed when it holds nothing, and drops the tag of an edited text', async () => {
@@ -254,7 +264,7 @@ describe('experiment plan: the form', () => {
     backend.state.plans.target = { id: 'ccf-b', name: 'ICLR', E_min: 4, min_seeds: 3, ablation: true };
     const { user } = renderApp(PAGE, { backend });
     expect(await text('plan-count')).toBe('This plan asks for 4 results: 2 methods x 1 dataset x 2 seeds. One run may hold several.');
-    expect(screen.getByText(/This plan has no ablation\./).textContent).toMatch(/expects evidence 4: at least 3 seeds and one ablation\. This plan has 2 seeds\./);
+    expect(screen.getByText(/This plan has no ablation\./).textContent).toMatch(/expects an evidence strength of 4: at least 3 seeds and one ablation\. This plan has 2 seeds\./);
     await user.click(button('Add an ablation'));
     await user.type(await field('Ablations, entry 1: Name'), 'no gate');
     const seeds = await field('Random seeds per method and dataset');
@@ -263,7 +273,7 @@ describe('experiment plan: the form', () => {
     expect(screen.queryByText(/expects evidence/)).toBeNull();
     expect(await text('plan-count')).toContain('7 results');
     await user.click(screen.getByLabelText('No randomness'));
-    expect(screen.getByText(/Orange's evidence score stays at 2 or lower without 3 seeds/)).toBeTruthy();
+    expect(screen.getByText(/Evidence strength stays at 2 or lower without 3 seeds/)).toBeTruthy();
   });
 
   it('discards a draft only after a question', async () => {
@@ -380,7 +390,7 @@ describe('experiment plan: the results', () => {
     lockPlan(backend);
     addRun(backend, 'R0011', { role: 'method', dataset: 'Plate A' }, { accuracy: 0.91, memory: 4 });
     renderApp(PAGE, { backend });
-    expect(await text('plan-progress')).toBe('1 of 4 results in. Still to run: Our method, Plate A: 1 of 2; CNN, Plate A: 0 of 2.');
+    expect(await text('plan-progress')).toBe('1 of 4 results in. Still missing: Our method, Plate A: 1 (1 of 2 in); CNN, Plate A: 2 (0 of 2 in).');
     expect(screen.queryByText('Different from the plan')).toBeNull();
     expect(screen.queryByTestId('plan-questions')).toBeNull();
     expect(await text('plan-times')).toMatch(/^Times fit\..*it cannot prove the order\.$/);
@@ -393,13 +403,79 @@ describe('experiment plan: the results', () => {
     const { user } = renderApp(PAGE, { backend });
     const numbers = await screen.findByTestId('plan-numbers');
     expect(within(numbers).getByRole('columnheader', { name: 'memory (lower is better)' })).toBeTruthy();
-    expect(within(numbers).getByRole('row', { name: /^CNN/ }).textContent).toContain('0.9 ± 0.01 (2)our method minus this: +0.02');
+    expect(within(numbers).getByRole('row', { name: /^CNN/ }).textContent).toContain('0.900 ± 0.010 (2)our method minus this: +0.02');
     const verdict = within(screen.getByTestId('plan-verdict'));
     expect((verdict.getAllByRole('radio') as HTMLInputElement[]).some((r) => r.checked)).toBe(false);
     await user.click(verdict.getByLabelText('Not reached'));
     await user.type(verdict.getByLabelText('Note (optional)'), 'memory only');
     await user.click(verdict.getByRole('button', { name: 'Save the verdict' }));
     await waitFor(() => expect(backend.state.plans.plans.P0006!.verdict).toMatchObject({ verdict: 'not_reached', note: 'memory only' }));
+  });
+
+  it('keeps what was chosen for one metric when the answer for another is saved', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend, { accuracy: 'acc', memory: 'mem' });
+    const { user } = renderApp(PAGE, { backend });
+    const questions = within(await screen.findByTestId('plan-questions'));
+    await user.selectOptions(questions.getByLabelText('Value 1 for accuracy'), 'acc');
+    await user.selectOptions(questions.getByLabelText('Value 1 for memory'), 'mem');
+    await user.click(questions.getAllByRole('button', { name: 'Save the answer' })[0]!);
+    await waitFor(() => expect(questions.queryByLabelText('Value 1 for accuracy')).toBeNull());
+    expect((questions.getByLabelText('Value 1 for memory') as HTMLSelectElement).selectedOptions[0]!.text).toBe('mem');
+  });
+
+  it('leads from a run without the metric to the place where its name can be said', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend);
+    addRun(backend, 'R0015', { role: 'CNN', dataset: 'Plate A' }, { acc: 0.9, memory: 8 });
+    backend.state.plans.comparison.P0006 = { deviations: [{ kind: 'metric_absent', runs: ['R0015'], datasets: [], counted: true, metric: 'accuracy', version: null, changed: [], reason: '' }] };
+    const { user } = renderApp(PAGE, { backend });
+    const deviations = within(await screen.findByTestId('plan-deviations'));
+    expect(isOpen('plan-values')).toBe(false);
+    await user.click(deviations.getByRole('button', { name: 'Say which value is accuracy' }));
+    expect(isOpen('plan-values')).toBe(true);
+    const values = within(screen.getByTestId('plan-values'));
+    await user.selectOptions(await values.findByLabelText('Value 1 for accuracy'), 'acc');
+    await user.click(values.getByRole('button', { name: 'Save the answer' }));
+    await waitFor(() => expect(matches(backend)).toHaveLength(1));
+    expect(matches(backend)[0]).toMatchObject({ values: { accuracy: [{ name: 'acc' }] } });
+  });
+
+  it('says why there is no value to choose from', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend);
+    const { questions } = asked('name_open', ['Plate A'], []);
+    backend.state.plans.comparison.P0006 = { questions: [{ ...questions[0]!, taken: true }, { ...questions[0]!, metric: 'memory' }] };
+    renderApp(PAGE, { backend });
+    const box = within(await screen.findByTestId('plan-questions'));
+    expect(box.getByText('Every value in these runs already belongs to another planned metric or dataset.')).toBeTruthy();
+    expect(box.getByText('There are no values in the metrics files of these runs.')).toBeTruthy();
+    expect(box.getAllByRole('button', { name: 'It was not measured' })).toHaveLength(2);
+  });
+
+  it('names the folder of a run, and a label that the plan does not have', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addRun(backend, 'R0011', { role: 'dense' }, { accuracy: 0.9, memory: 4 }, { folder: 'seed-7' });
+    renderApp(PAGE, { backend });
+    const named = 'What are these runs in the plan: R0011 (folder seed-7, its label “dense” is not in the plan)?';
+    expect(await text('plan-questions')).toContain(named);
+    const row = await text('plan-run-R0011');
+    expect(row).toContain('folder seed-7');
+    expect(row).toContain('its label “dense” is not in the plan');
+  });
+
+  it('shows a mean with as many digits as its spread', () => {
+    const tr = { formatNumber: (v: number, o?: Intl.NumberFormatOptions) => new Intl.NumberFormat('en', o).format(v) } as Parameters<typeof spreadText>[0];
+    expect(spreadText(tr, 3.979, 0.000707)).toBe('3.97900 ± 0.00071');
+    expect(spreadText(tr, 81.234, 1.26)).toBe('81.2 ± 1.3');
+    expect(spreadText(tr, 4567.8, 123)).toBe('4,568 ± 123');
+    expect(spreadText(tr, 0.9, 0)).toBe('0.9 ± 0');
+    expect(spreadText(tr, 0.00000123, 0.00000001)).toBe('0.00000123 ± 0.00000001');
+    expect(spreadText(tr, 0.93, null)).toBe('0.93');
   });
 
   it('asks which value is the planned metric', async () => {
@@ -595,7 +671,7 @@ describe('experiment plan: the results', () => {
   });
 
   const two = { metrics: [PLAN.metrics[0]!], datasets: [{ name: 'Plate A', note: '' }, { name: 'Plate B', note: '' }] };
-  const asked = (kind: 'name_open' | 'split_open', datasets: string[], values: { name: string; split: string | null }[]) => ({ questions: [{ kind, runs: ['R0011'], metric: 'accuracy', values, datasets }] });
+  const asked = (kind: 'name_open' | 'split_open', datasets: string[], values: { name: string; split: string | null }[]) => ({ questions: [{ kind, runs: ['R0011'], sources: [], metric: 'accuracy', values, taken: false, datasets }] });
 
   it('asks for the value on one dataset and keeps what was said about the other', async () => {
     const backend = createMockBackend();
@@ -717,7 +793,10 @@ describe('experiment plan: the results', () => {
     lockPlan(backend, 'P0006', {}, { draft: { ...PLAN, seeds: 9 } });
     const { user } = renderApp(PAGE, { backend });
     expect(await screen.findByText(/Until you lock it, version 1 stays in force\./)).toBeTruthy();
+    expect(screen.queryByText('Version 1 stays in force until you lock the new one.')).toBeNull();
     await user.click(button('Go on changing the plan'));
+    expect(screen.getByRole('heading', { name: 'Change the plan' })).toBeTruthy();
+    expect(screen.getByText('Version 1 stays in force until you lock the new one.')).toBeTruthy();
     expect((await field('Random seeds per method and dataset')).value).toBe('9');
     await user.click(button('Back to the plan in force'));
     expect(await text('plan-progress')).toBe('No results yet.');

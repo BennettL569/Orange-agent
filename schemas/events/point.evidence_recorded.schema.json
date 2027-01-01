@@ -258,6 +258,30 @@
           ],
           "default": null,
           "title": "Reason"
+        },
+        "metric": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric"
+        },
+        "split": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Split"
         }
       },
       "required": [
@@ -597,6 +621,13 @@
             "type": "string"
           },
           "title": "Added Later",
+          "type": "array"
+        },
+        "dropped_later": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Dropped Later",
           "type": "array"
         }
       },

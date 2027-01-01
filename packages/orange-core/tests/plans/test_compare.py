@@ -402,6 +402,40 @@ def test_a_planned_metric_is_no_other_candidate(lab: Lab) -> None:
     assert _reasons(lab.evidence("val_accuracy")) == {("yes", "planned_before_runs")}
 
 
+def test_values_that_all_belong_to_another_metric_are_not_called_no_values(lab: Lab) -> None:
+    lab.lock(metrics=[metric("accuracy"), metric("f1")])
+    lab.run("method", 1, {"f1": 0.9})
+    assert [(q.metric, q.values, q.taken) for q in lab.page().questions] == [("accuracy", [], True)]
+    empty = lab.run("method", 2, {})
+    lab.say(runs={"R0001": {"kind": "none"}})
+    assert {(q.metric, q.taken) for q in lab.page().questions} == {("accuracy", False), ("f1", False)}
+    lab.say(runs={empty: {"kind": "none"}})
+    assert lab.page().questions == []
+
+
+@pytest.mark.parametrize("datasets", [("CIFAR-100", "CIFAR-100, SVHN"), ("CIFAR-100, SVHN", "CIFAR-100")])
+def test_the_values_offered_do_not_depend_on_the_order_of_the_runs(lab: Lab, datasets: tuple[str, str]) -> None:
+    """In the run on both datasets ``acc`` is a value on SVHN, so it may be the accuracy on CIFAR-100. In the other one it
+    is the planned ``acc``."""
+    lab.lock(metrics=[metric("accuracy"), metric("acc")], datasets=TWO)
+    for dataset, plan in zip(datasets, ("method", DENSE), strict=True):
+        lab.run(plan, 1, {"acc": 0.9}, dataset=dataset)
+    lab.say(values={"acc": [{"name": "acc", "dataset": "SVHN"}]})
+    assert _asked(lab) == [("name_open", "accuracy", ["acc"], ["CIFAR-100", "SVHN"])]
+
+
+def test_a_question_about_a_run_names_its_folder_and_its_unknown_label(lab: Lab) -> None:
+    lab.lock(datasets=TWO)
+    lab.run("dense", 1, {"acc": 0.9})
+    lab.run("method", 1, {"acc": 0.9}, dataset=None)
+    asked = {q.kind: [(s.run, s.folder, s.label) for s in q.sources] for q in lab.page().questions}
+    assert asked == {
+        "run_not_said": [("R0001", "result-1", "dense")],
+        "dataset_not_said": [("R0002", "result-2", "")],
+    }
+    assert {run.id: run.folder for run in lab.experiments.list_runs()} == {"R0001": "result-1", "R0002": "result-2"}
+
+
 def test_another_candidate_beside_a_name_with_several_splits(lab: Lab) -> None:
     lab.lock()
 

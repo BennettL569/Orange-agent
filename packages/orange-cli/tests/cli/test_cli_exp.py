@@ -344,8 +344,9 @@ def test_from_seven_folders_to_evidence(project: Path, tmp_path: Path, clock: Fr
     assert "All planned results are in." in text and "Times fit. Version 1 was locked" in text
     assert "it cannot prove the order" in text and "Different from the plan" not in text
     assert "In the results: acc" in text and "orange exp metric P0001 accuracy --is NAME" in text
-    assert "4.02 ± 0.01 (3)" in text and "-4" in text
-    assert "This is for peak memory, the first planned metric that can be compared." in text
+    assert "4.020 ± 0.010 (3)" in text and "-4" in text
+    assert "orange point evidence P0001 --metric peak_memory --better lower" in text
+    assert "take the command for the one on which your method should be better" in text
     zh = out("--lang", "zh-CN", "exp", "check", "P0001")
     assert "需要你说明" in zh and "时间对得上" in zh and "每个研究点只保留一条证据，新的会替换旧的。" in zh
 
@@ -354,7 +355,12 @@ def test_from_seven_folders_to_evidence(project: Path, tmp_path: Path, clock: Fr
     text = out("exp", "metric", "P0001", "Accuracy", "--is", "acc")
     assert "accuracy in the results: acc." in text and "?" not in text
     text = out("exp", "check", "P0001")
-    assert "Orange needs your answer" not in text and "0.932 ± 0.001 (3)" in text and "+0.03" in text
+    assert "Orange needs your answer" not in text and "0.9320 ± 0.0010 (3)" in text and "+0.03" in text
+    commands = [line.split(" --method")[0].strip() for line in text.splitlines() if "orange point evidence" in line]
+    assert commands == [  # one for each planned metric: only the user knows where the method should be better
+        "orange point evidence P0001 --metric peak_memory --better lower",
+        "orange point evidence P0001 --metric acc --better higher",
+    ]
 
     assert "Your verdict: not given yet" in text
     out("exp", "verdict", "P0001", "not-reached", "--note", "memory only")
@@ -480,7 +486,8 @@ def test_say_what_runs_are(project: Path, tmp_path: Path, clock: FrozenClock) ->
     clock.set(LOCK + 48 * HOUR)
     folders = [results(tmp_path, f"r{s}", None, s, {"accuracy": 0.9}) for s in (1, 2)]
     text = out("run", "import", *folders, "--point", "P0001")
-    assert "R0001: not yet matched to the plan" in text and "What are these runs in the plan: R0001, R0002?" in text
+    assert "R0001: not yet matched to the plan" in text and "(folder r1)" in text
+    assert "What are these runs in the plan: R0001 (folder r1), R0002 (folder r2)?" in text
     text = out("exp", "check", "P0001")
     assert "orange exp assign R0001 R0002 --as NAME" in text
     assert "NAME is one of: method, Dense transformer, without the gate." in text
@@ -489,7 +496,8 @@ def test_say_what_runs_are(project: Path, tmp_path: Path, clock: FrozenClock) ->
     assert "The plan has no “dense”. It has: method, Dense transformer, without the gate." in text
     text = out("exp", "assign", "R1", "R2", "--as", "dense-transformer")
     assert "R0001: Dense transformer\n" in text
-    assert "\nWhich dataset did these runs use: R0001, R0002?\n" in text  # not only how to answer it
+    asked = "Which dataset did these runs use: R0001 (folder r1), R0002 (folder r2)?"
+    assert f"\n{asked}\n" in text  # not only how to answer it
     assert text.endswith("\nHow to answer: orange exp check P0001\n")
     text = out("exp", "check", "P0001")
     assert "orange exp assign R0001 R0002 --data NAME" in text and "NAME is one of: CIFAR-100, SVHN." in text
@@ -569,10 +577,11 @@ def test_what_differs_from_the_plan(project: Path, tmp_path: Path, clock: Frozen
 def test_the_plan_of_the_target(project: Path, tmp_path: Path) -> None:
     out("venue", "target", "add", "venue/iclr", "--priority", "primary")
     text = out("exp", "edit", "P0001", "--file", write_plan(tmp_path, seeds=2, ablations=[]))
-    assert "expects evidence 4: at least 3 seeds and one ablation. This plan has 2 seeds. This plan has no ablation." in text
+    expected = "expects an evidence strength of 4: at least 3 seeds and one ablation. This plan has 2 seeds. This plan has"
+    assert f"{expected} no ablation." in text
     zh = out("--lang", "zh-CN", "exp", "edit", "P0001", "--file", write_plan(tmp_path, seeds="none"))
     assert "至少 3 个种子和一个消融实验。这份计划没有随机种子。\n" in zh and "一次运行可以包含多个结果" in zh
-    assert "expects evidence" not in out("exp", "edit", "P0001", "--file", write_plan(tmp_path))
+    assert "expects an evidence" not in out("exp", "edit", "P0001", "--file", write_plan(tmp_path))
 
 
 def test_the_sheet_as_a_file(project: Path, tmp_path: Path) -> None:
@@ -638,7 +647,7 @@ def test_a_terminal_shows_the_texts_as_they_were_written(
         stream = sys.stderr if stderr else sys.stdout
         return Console(file=stream, force_terminal=True, color_system=None, width=300, markup=False, highlight=False)
 
-    written = ["Reached when latency<baseline and accuracy>0.9", "a*b*c, _all_, `k`, [x](y) &lt; 1", "- 0.5 points", "2. x"]
+    written = ["[DEMO] when latency<baseline and accuracy>0.9", "a*b*c, _all_, `k`, [x](y) &lt; 1", "- 0.5 points", "2. x"]
     text, name = "\n".join(written), "acc<top1> *b*"
     ow.points.update_fields("P0001", {"method": text})
     plan = {"success": text, "stop": f"{text}\x1b[2J", "metrics": [{"name": name, "better": "higher", "note": "<b>"}]}
@@ -741,7 +750,7 @@ def test_an_archived_point_gets_no_commands_that_are_refused(
         assert "The research point is archived. Its plan can be read" in text
         assert "orange exp " not in text and "orange point evidence" not in text and "orange run import" not in text
     text = out("exp", "check", "P1")
-    assert "What are these runs in the plan: R0008?" in text and "4.02 ± 0.01 (3)" in text
+    assert "What are these runs in the plan: R0008 (folder unsaid)?" in text and "4.020 ± 0.010 (3)" in text
     for args in (["edit", "P1"], ["edit", "P1", "--discard"], ["lock", "P1"]):
         text = out("exp", *args, code=1)
         assert "Restore it before you change its experiment plan." in text and "Lock version" not in text
@@ -886,13 +895,83 @@ def test_the_command_for_a_missing_value_keeps_the_answers(project: Path, tmp_pa
     assert "R0002: no value for accuracy." in text and "orange exp metric" not in text
 
 
+def test_runs_with_another_name_for_the_metric_reach_the_evidence(
+    project: Path, tmp_path: Path, clock: FrozenClock
+) -> None:
+    locked(tmp_path, metrics=[{"name": "accuracy", "better": "higher"}], ablations=[])
+    clock.set(LOCK + 48 * HOUR)
+    runs = [("method", s, {"accuracy": 0.93 + s / 1000}) for s in (1, 2, 3)]
+    runs += [("dense transformer", s, {"accuracy" if s == 1 else "acc": 0.9 + s / 1000}) for s in (1, 2, 3)]
+    out("run", "import", *(results(tmp_path, f"{p[0]}-{s}", p, s, v) for p, s, v in runs), "--point", "P0001")
+    text = out("exp", "check", "P1")
+    assert "R0005, R0006: no value for accuracy." in text and "--baseline R0004\n" in text
+    command = [part.replace("NAME", "acc") for part in printed(text, "orange exp metric")]
+    out(*command[:-2], "--is", "accuracy", *command[-2:])
+    command = printed(out("exp", "check", "P1"), "orange point evidence")
+    assert command[command.index("--baseline") + 1] == "R0004,R0005,R0006"
+    text = " ".join(out(*command, "--rigor", "all=yes", "--dry-run").split())
+    assert "Metric pre-registered: passed (from the experiment plan)" in text and text.count("as acc") == 2
+
+
+def test_an_answer_that_no_result_fits_is_refused_with_what_is_there(
+    project: Path, tmp_path: Path, clock: FrozenClock
+) -> None:
+    locked(tmp_path, metrics=[{"name": "accuracy", "better": "higher"}])
+    clock.set(LOCK + 48 * HOUR)
+    folder = Path(results(tmp_path, "a", "method", 1, {"accuracy": 0.9}))
+    rows = [{"name": "top5", "value": 0.99, "split": "val"}, {"name": "top5", "value": 0.98}]
+    (folder / "metrics.jsonl").write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    out("run", "import", str(folder), "--point", "P0001")
+    text = out("exp", "metric", "P1", "accuracy", "--is", "top5", "--split", "test", code=1)
+    assert "No result of this research point has this name with this data split." in text
+    assert "In the results of P0001: accuracy, top5, top5 (val)" in text
+    assert "values" not in text.split("In the results")[0]  # no internal path of the field
+    assert as_json("exp", "plan", "P1")["values"] == {}
+
+
+def test_values_of_another_metric_are_not_called_no_values(project: Path, tmp_path: Path, clock: FrozenClock) -> None:
+    locked(tmp_path, metrics=[{"name": n, "better": "higher"} for n in ("accuracy", "f1")])
+    clock.set(LOCK + 48 * HOUR)
+    out("run", "import", results(tmp_path, "a", "method", 1, {"f1": 0.9}), "--point", "P0001")
+    text = out("exp", "check", "P1")
+    assert "Every value in these runs already belongs to another planned metric or dataset." in text
+    assert "no values" not in text and "NAME" not in text
+    out(*printed(text, "orange exp metric"))
+    text = out("exp", "check", "P1")
+    assert "accuracy was not measured, as you said." in text and "needs your answer" not in text
+
+
+def test_an_unknown_label_is_named_with_the_question(project: Path, tmp_path: Path, clock: FrozenClock) -> None:
+    locked(tmp_path)
+    clock.set(LOCK + 48 * HOUR)
+    text = out("run", "import", results(tmp_path, "seed 7", "dense", 7, {"acc": 0.9}), "--point", "P0001")
+    assert "Imported run R0001 (folder seed 7)" in text
+    assert "R0001 (folder seed 7, its label “dense” is not in the plan)?" in text
+    assert "seed 7" in out("run", "list") and "seed 7" in out("run", "show", "R1")
+
+
+def test_an_unreadable_run_json_is_named(project: Path, tmp_path: Path, clock: FrozenClock) -> None:
+    clock.set(LOCK + 48 * HOUR)
+    folder = Path(results(tmp_path, "a", "method", 1, {"acc": 0.9}))
+    good = (folder / "run.json").read_text(encoding="utf-8")
+    (folder / "run.json").write_text("{" + good, encoding="utf-8")
+    assert "run.json could not be read: it is not valid JSON." in out("run", "import", str(folder), "--point", "P0001")
+    (folder / "run.json").write_text("[]", encoding="utf-8")
+    assert "run.json holds no JSON object" in out("run", "import", str(folder), "--point", "P0001")
+    (folder / "run.json").write_text(good, encoding="utf-8")  # as the message says: repaired, it can be imported again
+    assert "run.json" not in out("run", "import", str(folder), "--point", "P0001").split("Provenance")[0]
+
+
 def test_what_the_page_adds_when_something_is_odd(project: Path, tmp_path: Path, clock: FrozenClock) -> None:
     ablations = [{"name": f"without part {n}"} for n in range(1, 12)]
     locked(tmp_path, ablations=ablations)
-    assert "without part 8: 0 of 1; and 3 more." in out("exp", "check", "P1")
+    assert "without part 8: 1 (0 of 1 in); and 3 more." in out("exp", "check", "P1")
     clock.set(LOCK + 48 * HOUR)
     out("run", "import", results(tmp_path, "a", "method", {"data": 1, "model": 2}, {"acc": 1}), "--point", "P1")
-    assert "Our method (CIFAR-100): 1 run has no single known seed." in out("exp", "check", "P1")
+    text = out("exp", "check", "P1")
+    assert "Our method (CIFAR-100): 1 run has no single known seed." in text
+    assert "1 of 17 results in. Still missing: Our method, CIFAR-100: 2 (1 of 3 in);" in text
+    assert "还差：本文方法，CIFAR-100，2 个（已有 1/3）" in out("--lang", "zh-CN", "exp", "check", "P1")
     clock.set(LOCK - 48 * HOUR)
     out("exp", "edit", "P1", "--file", write_plan(tmp_path, seeds=5))
     out("exp", "lock", "P1", "--yes", "--reason", "more")

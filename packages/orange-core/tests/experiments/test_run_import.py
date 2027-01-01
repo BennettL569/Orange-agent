@@ -389,7 +389,6 @@ def test_state_survives_a_replay(svc: ExperimentService, workspace: Workspace, t
         svc2 = ExperimentService(again)
         run = svc2.get_run("R0001")
         assert run.mark.value == "for_paper" and run.ledger_count == 2
-        assert again.state.experiments.max_run_number == 1
         nxt = svc2.import_run(make_source(tmp_path / "b"), title="Next")
         assert nxt.run.id == "R0002" and nxt.experiment.id == "E0002"
         assert {r["id"] for r in again.query_entities("run")} == {"R0001", "R0002"}

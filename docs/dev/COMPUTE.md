@@ -252,16 +252,16 @@ Slice `experiments` (event log + projection, ARCHITECTURE.md §4):
 
 ```
 experiment.created  subject=E0001  {display_id, slug, title, point_id, dir}
-run.imported        subject=R0003  {display_id, experiment_id, point_id, dir, import_id, status,
+run.imported        subject=R0003  {display_id, experiment_id, point_id, dir, folder, import_id, status,
                                     exit_code, started_at, ended_at, backend, provenance,
                                     missing_provenance, seeds, labels, metrics,
                                     cost?: {amount?, currency?, gpu_hours?}, ledger_count, …}
 run.marked          subject=R0003  {mark: none|for_paper|void, previous, reason, experiment_id, point_id}
 ```
 
-`E` ids come from the foundation counters (`experiment.created` is a `*.created` event); `R` ids are
-workspace-wide and allocated from the slice's `max_run_number` (like assumptions). Both imports and
-marks trigger a git snapshot.
+`E` and `R` ids are workspace-wide and come from the foundation counters, which a rollback does not turn back: no id is
+given twice. `folder` is the name of the imported folder (not its path), so that somebody recognises the run; runs of an
+older Orange have it only in `run.json`. Both imports and marks trigger a git snapshot.
 
 **The experiment plan of a point** (slice `plans`, `orange_core.plans`) lies in the folder of its experiment:
 `contract-v<n>.yaml` for every locked version and `contract.yaml` for the one in force
