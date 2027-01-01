@@ -68,27 +68,26 @@ Versions: all five `packages/*/pyproject.toml` carry the same version (0.1.0), a
    --draft=false`). The workflow never publishes: publishing, like the repository's visibility, is the
    owner's decision. Without the workflow: `gh release create vX.Y.Z --draft --verify-tag dist/*`.
 
-Once a release is published in a public repository, the one-line install is
+Once a release is published, the one-line install is
 
 ```sh
 curl -LsSf https://github.com/BennettL569/Orange-agent/releases/latest/download/install.sh | sh
 ```
 
 (`releases/latest` skips drafts and pre-releases), and `orange self check` / `orange self update` find it.
-While the repository is private, GitHub answers release downloads and the release list with 404 without a
-login: the installer then explains the alternatives (§1.2), and `orange self check` reports
-`updates.feed_not_found` with the same hint.
+Until then, GitHub answers release downloads with 404: the installer then explains the alternatives (§1.2),
+and `orange self check` reports that the channel has no release yet.
 
 ### 1.2 Installing without a published release
 
-Until a release is public (on 2026-12-04 no release exists and the repository is private), install with
+Until a release is published (on 2027-01-02 the repository is public, but no release exists), install with
 `--source`:
 
 | Source | Command | Needs |
 |---|---|---|
 | A source checkout | `sh packaging/install.sh --source .` (in the checkout) | uv only (the installer downloads it); the web UI only if `scripts/build_web.sh` ran in the checkout (Node + pnpm) |
 | Release files you were given | `sh install.sh --source <folder, or https URL of a folder>` | the files `scripts/build_release.sh` makes (with `SHA256SUMS` and `requirements.txt`) |
-| git, with access to the repository | `sh install.sh --source git+ssh://git@github.com/BennettL569/Orange-agent[@ref]` | git and your git login (SSH key, or a credential helper for `git+https://…`); no web UI |
+| git | `sh install.sh --source git+https://github.com/BennettL569/Orange-agent[@ref]` | git (no login: the repository is public); no web UI |
 
 The checkout and git sources build the wheels with uv and export `requirements.txt` with hashes from the
 checkout's `uv.lock`, so they are installed exactly like a release (§2.3). When the default release cannot
@@ -191,10 +190,10 @@ or tag gets a full clone and a checkout) into a temporary folder and then built 
 wheels with `uv build --all-packages --wheel`, `requirements.txt` with hashes from the clone's `uv.lock`.
 A `#subdirectory=` suffix is ignored. A git install is therefore hash-checked like a release and needs no
 `--exclude-newer` of its own (installers before 2026-12 ran `uv tool install git+…` with
-`--exclude-newer`, because uv then resolved without the lock). The web UI is not included (§2.1). While
-the repository is private, git needs your credentials (`git+ssh://git@github.com/…` with an SSH key, or a
-credential helper for `git+https://…`); a user name or password in the URL is never printed or written
-down.
+`--exclude-newer`, because uv then resolved without the lock). The web UI is not included (§2.1). The
+public repository needs no login; for a private one, git needs your credentials (`git+ssh://git@github.com/…`
+with an SSH key, or a credential helper for `git+https://…`). A user name or password in the URL is never
+printed or written down.
 
 Avoid `uv tool install ./packages/orange-cli` from a checkout: uv installs the workspace siblings
 **editable** (they point into the checkout), so the tool breaks when the checkout moves or changes.
@@ -462,9 +461,8 @@ SQLAlchemy (19.4 MiB, unused with SQLite but hard dependencies of `dbos`), and t
 
 ## 7. Open items
 
-* **No public release yet.** No version tag exists and the repository is private, so the installer's
-  default source and the release list of `orange self check` answer 404 (§1.2). Publishing a release
-  (§1.1) and the repository's visibility are the owner's decision.
+* **No release yet.** The repository is public, but no version tag or release exists, so the installer's
+  default source answers 404 (§1.2). Publishing a release (§1.1) is the owner's decision.
 * `release.yml` and the `self_update` step of the installation test have not run on GitHub yet (both are
   new on 2026-12-04; actionlint and zizmor pass, and the same steps pass locally).
 

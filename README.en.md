@@ -9,7 +9,7 @@ checks each point against the literature and the reasoning of several model fami
 honestly against your target venues or venue tiers. When something is unclear, it puts a question in
 your inbox instead of guessing.
 
-> **Version 0.1.0 is an early build for personal use; no public release exists yet.** The research-point
+> **Version 0.1.0 is an early build: the source is public, but no release has been published yet.** The research-point
 > engine (M1a nodes 1 and 2) and writing, citations and review (M1b) work. Orange does not run experiments:
 > you run them on your own computer or servers and import the results with `orange run import`. See "Status" below.
 
@@ -106,7 +106,7 @@ The step-by-step tutorial is the [user guide](docs/user-guide/en.md).
 - Running experiments (a decision, see above); Docker / SSH experiment executors, Snakemake pipelines, MLflow.
 - Elo tournament ranking of ideas; reading edits back from Word (Word is export only); Zotero sync.
 - The Electron desktop shell, interactive terminal chat (TUI), native Windows (use WSL2); the plugin API, ACP.
-- A public release: none exists yet (install from a source checkout or release files, see "Install").
+- A published GitHub release: none exists yet (install from a source checkout, git or release files, see "Install").
 
 **Known open items**:
 
@@ -128,13 +128,13 @@ need Python or Node. If no uv is installed, the installer downloads a pinned
 | Published release (recommended, once one exists) | `curl -LsSf https://github.com/BennettL569/Orange-agent/releases/latest/download/install.sh \| sh`, or `sh packaging/install.sh` (GitHub release v0.1.0) | everyday use | includes the web UI |
 | Release files you built or were given | `scripts/build_release.sh`, then `sh packaging/install.sh --source dist` | your own builds | building the web UI needs pnpm; installing does not |
 | Source checkout | `sh packaging/install.sh --source /path/to/Orange-agent` | following local code | built with uv only; includes the web UI only if `scripts/build_web.sh` ran in the checkout |
-| git | `sh packaging/install.sh --source git+ssh://git@github.com/BennettL569/Orange-agent[@REF]` | developers | cloned with your git login, then built like a checkout: **no web UI** (build output is not committed) |
+| git | `sh packaging/install.sh --source git+https://github.com/BennettL569/Orange-agent[@REF]` | developers | cloned with git (the repository is public, no login needed), then built like a checkout: **no web UI** (build output is not committed) |
 
 Every method installs the same way: Orange gets its own environment in `~/.orange/runtime/env` (with its
 Python in `~/.orange/runtime/python`), every third-party package is checked against the sha256 recorded in
 `uv.lock`, and `orange` is linked into `~/.local/bin`. Nothing else on the system changes.
 
-**No public release yet.** The default source is the GitHub release v0.1.0, which has not been
+**No GitHub release yet.** The default source is the GitHub release v0.1.0, which has not been
 published yet. Until then, `sh packaging/install.sh` stops with a message that
 names the alternatives: a source checkout or release files (`--source`). Details:
 [packaging/README.md, "Installing without a published release"](packaging/README.md#12-installing-without-a-published-release).
@@ -406,7 +406,7 @@ Use a temporary `ORANGE_HOME` for tests and manual runs; never touch your real `
 
 ## License
 
-Orange is for personal use for now and has no open-source license yet. Every dependency is chosen to
+Orange has no open-source license yet. Every dependency is chosen to
 be compatible with Apache-2.0, and `scripts/check_licenses.py` enforces this in CI (policy in
 [docs/dev/CI.md](docs/dev/CI.md)). Material ported from other projects is recorded in
 `third_party/` and [docs/porting/](docs/porting/). Model catalog data comes from
