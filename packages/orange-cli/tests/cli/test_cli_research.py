@@ -1650,8 +1650,19 @@ def test_point_judgement_changes_what_is_passed_on(server: FakeServer) -> None:
     assert body(withhold) == {"ids": ["P0009"], "withheld": False} and "no reason of yours" not in result.output
     claim = server.json("POST", server.wpath("/judgement:claim"), judgement(imported={"ratings": 0, "reasons": 1, "mine": True}))
     for option, mine in (("--mine", True), ("--not-mine", False)):
-        assert run_cli(["point", "judgement", option]).exit_code == 0
-        assert body(claim) == {"mine": mine}
+        result = run_cli(["point", "judgement", option, "--lang", "en"])
+        assert result.exit_code == 0 and body(claim) == {"mine": mine}
+        assert t("cli.point.judgement.imported.none", "en") not in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+@pytest.mark.parametrize("option", ["--mine", "--not-mine"])
+def test_point_judgement_without_an_import_has_nothing_to_answer(server: FakeServer, lang: str, option: str) -> None:
+    server.json("POST", server.wpath("/judgement:claim"), judgement())
+    server.json("GET", server.wpath("/judgement"), judgement())
+    none = t("cli.point.judgement.imported.none", lang)
+    assert run_cli(["point", "judgement", option, "--lang", lang]).output.count(none) == 1
+    assert none not in run_cli(["point", "judgement", "--lang", lang]).output
 
 
 @pytest.mark.parametrize("lang", LOCALES)

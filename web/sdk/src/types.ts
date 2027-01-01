@@ -794,6 +794,8 @@ export interface ResearchPoint {
   archive_reason_typed?: boolean;
   /** The user does not want their sentence about the point passed on to the explorers. */
   note_withheld?: boolean;
+  /** Where that sentence was typed: of a reason for archiving and one of a rating it is the newer one. null: none. */
+  note_source?: NoteLine['source'] | null;
   /** The user's own ratings, oldest first. */
   ratings?: PointRating[];
   /** Names the card's text in `POST …/points/{pid}/rating`. */

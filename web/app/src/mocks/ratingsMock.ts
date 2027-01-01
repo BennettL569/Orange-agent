@@ -152,7 +152,9 @@ export function createRatingsMock({
     const rating = p.ratings?.at(-1);
     const archive = p.status === 'archived' && p.archive_reason_typed ? (p.archive_reason ?? null) : null;
     const rated = Boolean(rating?.reason) && (!archive || (rating?.seq ?? 0) > (state.archived.get(p.id) ?? 0));
-    return { rating, rated, reason: rated ? rating!.reason : archive, work: rating?.known_work ?? null };
+    const work = rating?.known_work ?? null;
+    const source = rated ? ('rating' as const) : archive ? ('archive' as const) : work ? ('rating' as const) : null;
+    return { rating, source, reason: rated ? rating!.reason : archive, work };
   };
   const withheld = (p: MockPoint): boolean => {
     const { reason, work: named } = words(p);
@@ -195,10 +197,9 @@ export function createRatingsMock({
     const lines = (away: boolean) => {
       const groups = new Map<string, { p: MockPoint; label: string; reason: string | null; work: string | null; source: 'rating' | 'archive' }[]>();
       for (const p of [...points()].reverse()) {
-        const { rating, rated, reason, work: named } = words(p);
-        if (!(reason || named) || withheld(p) !== away) continue;
+        const { rating, source, reason, work: named } = words(p);
+        if (!source || withheld(p) !== away) continue;
         const label = [...(rating ? [LABELS[rating.answer]] : []), ...(p.status === 'archived' ? ['archived by the researcher'] : [])].join(' and ');
-        const source = rated || !reason ? ('rating' as const) : ('archive' as const);
         const key = [label, reason, named ? p.id : ''].join('|');
         groups.set(key, [...(groups.get(key) ?? []), { p, label, reason, work: named, source }]);
       }
@@ -226,5 +227,5 @@ export function createRatingsMock({
     };
   };
 
-  return { next, skip, rate, judgement, digest, withheld, withhold };
+  return { next, skip, rate, judgement, digest, source: (p: MockPoint) => words(p).source, withheld, withhold };
 }

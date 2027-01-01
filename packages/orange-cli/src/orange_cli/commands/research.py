@@ -1129,6 +1129,8 @@ def point_judgement(
     view = view or state.ws_call(client.judgement)
 
     def show() -> None:
+        if mine is not None and not view.get("imported"):
+            state.text(msg("cli.point.judgement.imported.none"), style="yellow")
         for pids, away in changes:
             lines = view["withheld"] if away else view["passed_on"]["lines"]
             found = {pid for line in lines for pid in line["ids"]}

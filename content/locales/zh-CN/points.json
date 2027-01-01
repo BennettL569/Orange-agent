@@ -461,6 +461,7 @@
   "points.rating.blind": "盲评",
   "points.rating.not_blind.seen": "评之前看过分数",
   "points.rating.not_blind.picked": "不是盲评",
+  "points.rating.first_blind_stays": "统计表仍用你第一次盲评的回答。",
   "points.rating.changed": "之后内容改过",
   "points.rating.in_project": "评价保存在项目里。拿到这个项目的人都能看到。",
   "points.rating.set_done": "{job} 的这一组结束了。下一次探索带来新研究点后，会有新的一组。",

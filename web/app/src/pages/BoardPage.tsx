@@ -564,9 +564,9 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
     setFailure(null);
     setConfirmArchive(false);
     batchArchive.mutate({ points: archivable, choice }, {
-      onSuccess: (failed) => {
+      onSuccess: ({ failed, blocked }) => {
         if (failed.length) setFailure(t('web.points.batch.archive_failed', { ids: failed.join(', ') }));
-        else toast.push({ kind: 'success', message: t('web.points.batch.archived', { count: archivable.length }) });
+        else toast.push({ kind: 'success', message: t(blocked ? 'web.points.batch.archived_blocked' : 'web.points.batch.archived', { count: archivable.length }) });
         if (!failed.length) onClear();
       },
       onError: (err) => setFailure(errorText(err)),

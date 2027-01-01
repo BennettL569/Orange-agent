@@ -818,21 +818,23 @@ export const useBatchVerify = (ws: WorkspaceId) => {
 /** What the archive dialog sends: the user's sentence and "never suggest again". */
 export type ArchiveChoice = Pick<PointActionRequest, 'reason' | 'negative_memory'>;
 
-/** Archive several points one after the other; returns the ids that could not be archived. */
+/** Archive several points one after the other: which could not be archived, and whether all others are never suggested again. */
 export const useBatchArchive = (ws: WorkspaceId) => {
   const client = useClient();
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (v: { points: Pick<ResearchPoint, 'id' | 'revision'>[]; choice: ArchiveChoice }) => {
       const failed: string[] = [];
+      let blocked = true;
       for (const p of v.points) {
         try {
-          await client.pointAction(ws, p.id, 'archive', { revision: p.revision, ...v.choice });
+          const archived = await client.pointAction(ws, p.id, 'archive', { revision: p.revision, ...v.choice });
+          blocked &&= Boolean(archived?.negative_memory);
         } catch {
           failed.push(p.id);
         }
       }
-      return failed;
+      return { failed, blocked };
     },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: qk.points(ws) });

@@ -57,6 +57,7 @@ from orange_core.points.ratings import (
     my_rating,
     my_ratings,
     my_sentence,
+    note_source,
     touched_by_me,
     typed_by_a_user,
 )
@@ -89,6 +90,7 @@ __all__ = [
     "judgement_view",
     "next_to_rate",
     "orange_view",
+    "plain_line",
     "researcher_notes",
     "skip_rating",
 ]
@@ -103,8 +105,11 @@ _WORK_CHARS = 120
 #: Ideas named in one line, and the length of their titles there.
 _GROUP_TITLES = 5
 _GROUP_TITLE_CHARS = 60
-#: Every opening angle bracket but the sign of a comparison (``< 5 %``, ``<= 3``): no tag starts like that.
-_TAG_START_RE = re.compile(r"[<＜﹤](?!\s*[-+=.\d])")
+#: An opening angle bracket that could start a tag (``</x``, ``<!--``, ``<name``, ``< name a="b">``, ``<|name|>``), also
+#: with the slash of another alphabet. Formulas stay as they are: ``< 5 %``, ``<= 3``, ``α < β``, ``a<b``, ``当T<Tc时``.
+_TAG_START_RE = re.compile(
+    r"[<＜﹤](?=\s*(?:[/!?／∕⁄！？]|\\\s*[/／∕⁄]|[|｜]\s*[A-Za-z_]+\s*[|｜]\s*[>＞])|[A-Za-z_][A-Za-z0-9_-]{2}|\s*[A-Za-z_][\w-]*\s+[\w-]+\s*=)"
+)
 _ANSWERS = {
     RatingAnswer.WORTH: "worth a week of work",
     RatingAnswer.NOT_WORTH: "not worth a week of work",
@@ -218,10 +223,14 @@ class _Note:
     ts: datetime
 
 
+def plain_line(text: str) -> str:
+    """``text`` as a single line of visible text that can neither open nor close a prompt block."""
+    return _TAG_START_RE.sub("‹", fence(" ".join(sanitize_text(text).split()), empty=""))
+
+
 def _part(text: str, limit: int) -> str:
-    """One part of a line: a single line of visible text that cannot close a quote or a prompt block."""
-    clean = fence(" ".join(sanitize_text(text).split()).replace('"', "'"), empty="")
-    clean = _TAG_START_RE.sub("‹", clean)
+    """One part of a line: a :func:`plain_line` that cannot close the quotes around it, cut at ``limit``."""
+    clean = plain_line(text.replace('"', "'"))
     return clean if len(clean) <= limit else clean[:limit].rstrip() + " …"
 
 
@@ -230,7 +239,8 @@ def _notes(state: StateContainer, *, withheld: bool) -> list[_Note]:
     and their reason for archiving, and the work they named. An answer without either says nothing."""
     out = []
     for point in list(state["points"].values()):
-        if held_back(state, point) != withheld:
+        source = note_source(state, point)
+        if source is None or held_back(state, point) != withheld:
             continue
         rating, archiving = my_rating(state, point), my_archive_reason(state, point)
         sentence = my_sentence(state, point)
@@ -243,9 +253,7 @@ def _notes(state: StateContainer, *, withheld: bool) -> list[_Note]:
         if archiving or (last and is_mine(state, last.actor, last.seq or 0)):
             labels.append("archived by the researcher")
         newest = max((e for e in (sentence, rating if work else None) if e), key=lambda e: e.seq or 0)
-        rated = rating if sentence in (None, rating) else None
-        source: Literal["rating", "archive"] = "rating" if rated else "archive"
-        idea = rated.idea if rated else point
+        idea = rating.idea if rating and source == "rating" else point
         out.append(_Note(point.id, idea, " and ".join(labels), reason, work, source, newest.seq or 0, newest.ts))
     return sorted(out, key=lambda n: n.seq, reverse=True)
 

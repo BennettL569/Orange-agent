@@ -103,6 +103,19 @@ def confirm(state: AppState, question: str, *, yes: bool, aborted_key: str = "cl
         raise typer.Exit(1)
 
 
+def ask_yes_no(question: str, *, default: bool | None = None) -> bool:
+    """``question`` with "y" or "n" for an answer (Enter: ``default``; without one it must be typed). Like
+    ``typer.confirm``, but after anything else it says what to type in the user's language."""
+    hint = {None: "y/n", True: "Y/n", False: "y/N"}[default]
+    while True:
+        typed = typer.prompt(f"{question} [{hint}]", default="", show_default=False).strip().lower()
+        if typed in ("y", "yes", "n", "no"):
+            return typed.startswith("y")
+        if not typed and default is not None:
+            return default
+        typer.echo(msg("cli.type_yes_or_no"))
+
+
 def read_secret(state: AppState, *, from_stdin: bool, prompt_key: str, ask: bool = True) -> str | None:
     """Read an API key from stdin (``--key-stdin``) or a hidden prompt. Never echoed, never logged."""
     if from_stdin:

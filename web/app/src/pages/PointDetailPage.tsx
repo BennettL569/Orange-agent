@@ -146,6 +146,12 @@ export function PointDetailPage() {
   );
 }
 
+/** The reason for archiving and the one of the rating say different things: the page says which one counts. */
+const hasTwoReasons = (p: ResearchPoint): boolean => {
+  const rated = p.ratings?.at(-1)?.reason;
+  return Boolean(p.archive_reason_typed && p.archive_reason && rated && p.archive_reason.trim() !== rated);
+};
+
 /** Why the point is archived and whether the idea may come back; both can be changed without a restore. */
 function ArchivedNote({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }) {
   const tr = useT();
@@ -158,11 +164,12 @@ function ArchivedNote({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint 
   const [failure, setFailure] = useState<string | null>(null);
   const typed = p.archive_reason_typed ? (p.archive_reason ?? '') : '';
   const reason = typed || (p.archive_reason ? historyReason(p.archive_reason, tr) : '');
-  // without an archive reason of the user's, the explorers are told what they wrote when rating the point
+  // of this reason and the one of the rating the explorers are told the newer one
   const rating = p.ratings?.at(-1);
-  const rated = typed ? '' : [rating?.reason, rating?.known_work].filter(Boolean).join(' — ');
-  const judgement = useJudgement(ws, rated !== '').data;
-  const ratingPassedOn = rated !== '' && judgement?.enabled && judgement.passed_on.lines.some((line) => line.ids.includes(p.id));
+  const rated = p.note_source === 'rating' ? [rating?.reason, rating?.known_work].filter(Boolean).join(' — ') : '';
+  const two = hasTwoReasons(p);
+  const judgement = useJudgement(ws, rated !== '' || two).data;
+  const passedOn = judgement?.enabled && judgement.passed_on.lines.some((line) => line.ids.includes(p.id));
   const kept = Boolean(p.negative_memory) || failedCheck(p.archived_from);
   const blocked = kept && Boolean(p.archived_by_user);
   const change = (choice: ArchiveChoice, done: string) => {
@@ -193,8 +200,10 @@ function ArchivedNote({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint 
           </button>
         )}
       </div>
-      {typed && p.note_withheld && <HeldBack ws={ws} pid={p.id} />}
-      {ratingPassedOn && <p className="[overflow-wrap:anywhere]">{t('web.points.archive.rating_passed_on', { text: rated })}</p>}
+      {p.note_source === 'archive' && p.note_withheld && <HeldBack ws={ws} pid={p.id} />}
+      {p.note_source === 'archive' && two && passedOn && <p>{t('web.points.archive.passed_on')}</p>}
+      {p.note_source === 'rating' && two && <p>{t('web.reasons.only_newest')}</p>}
+      {rated && passedOn && <p className="[overflow-wrap:anywhere]">{t('web.points.archive.rating_passed_on', { text: rated })}</p>}
       {kept && <p className="muted text-xs">{t(blocked ? 'web.points.archive.blocked' : 'web.points.archive.same_words', { id: p.id })}</p>}
       {failure && !editing && (
         <p role="alert" className={`rounded-md border px-3 py-2 ${TONE_CLASSES.danger}`}>
@@ -275,8 +284,9 @@ function MyRating({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }) {
         {current ? (
           <>
             <RatingLines rating={current} changed={current.idea.digest !== p.card_digest} />
-            {/* with an archive reason the note about the archive says it */}
-            {p.note_withheld && !p.archive_reason_typed && <HeldBack ws={ws} pid={p.id} />}
+            {/* it stands at the sentence it is about, the newest one: else with the archive reason */}
+            {p.note_source === 'rating' && p.note_withheld && <HeldBack ws={ws} pid={p.id} />}
+            {p.note_source === 'archive' && hasTwoReasons(p) && <p>{t(current.known_work ? 'web.reasons.only_newest_work' : 'web.reasons.only_newest')}</p>}
             {p.status === 'candidate' && current.answer !== 'unsure' && (
               <p>{t(current.answer === 'worth' ? 'points.rating.not_retired' : 'points.rating.not_verified_alone')}</p>
             )}

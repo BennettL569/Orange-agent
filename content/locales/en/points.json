@@ -461,6 +461,7 @@
   "points.rating.blind": "blind",
   "points.rating.not_blind.seen": "score seen before",
   "points.rating.not_blind.picked": "not rated blind",
+  "points.rating.first_blind_stays": "The table keeps your first blind answer.",
   "points.rating.changed": "the text was changed since",
   "points.rating.in_project": "Your ratings are saved in the project. Whoever gets the project can read them.",
   "points.rating.set_done": "That was the set of {job}. A new one comes with the next exploration that brings new research points.",

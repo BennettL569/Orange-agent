@@ -643,6 +643,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     check_outdated: isCheckOutdated(p),
     ratings: p.ratings ?? [],
     note_withheld: ratings.withheld(p),
+    note_source: ratings.source(p),
     card_digest: ratings.digest(p),
   });
 
@@ -3149,6 +3150,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
           if (reason) return error(409, 'point.revise_refused', `research point ${id} cannot be revised (${reason})`, { point_id: id, reason });
         }
       }
+      for (const id of ids) state.ratings.touched.add(id);
       const job = newJob('verify', {
         point_ids: ids,
         ...(b?.depth ? { depth: b.depth } : {}),

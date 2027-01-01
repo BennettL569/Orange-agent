@@ -162,6 +162,19 @@ def test_only_the_keys_of_the_question_answer_it(server: FakeServer, terminal: N
     assert "Archive it" not in result.output  # only after "not worth it"
 
 
+@pytest.mark.parametrize("lang", LOCALES)
+def test_a_wrong_answer_to_yes_or_no_says_what_to_type(server: FakeServer, terminal: None, lang: str) -> None:
+    """Not the English "Error: invalid input" of the library. Enter: the first question has no default, the second has."""
+    answers(server, "GET", "/ratings/next", todo("P0005"), next_rating(job_id="J0012", done=1, size=1))
+    route = answers(server, "POST", "/points/P0005/rating", saved("P0005", "not_worth"))
+    result = run_cli(["point", "rate", "--lang", lang], input="\n看过\nYES\n2\n\n\n不\n\n", env=WIDE)
+    assert result.exit_code == 0, result.output
+    assert result.output.count(t("cli.type_yes_or_no", lang)) == 3 and "invalid" not in result.output
+    assert result.output.count(t("cli.point.rate.seen_before", lang, job="J0012") + " [y/n]: ") == 3
+    assert result.output.count(t("cli.point.rate.archive_no_reason", lang) + " [y/N]: ") == 2
+    assert [b["seen_before"] for b in sent(route)] == [True]  # and nothing is archived
+
+
 def test_a_dash_is_no_reason_at_the_first_question_too(server: FakeServer, terminal: None) -> None:
     answers(server, "GET", "/ratings/next", todo("P0005"), next_rating(job_id="J0012", done=1, size=1))
     route = answers(server, "POST", "/points/P0005/rating", saved("P0005", "worth"))
@@ -280,6 +293,16 @@ def test_changing_an_answer_in_a_terminal(server: FakeServer, terminal: None) ->
         assert result.exit_code == 0, result.output
     result = run_cli(["point", "rate", "P0007", "--answer", "worth", "--why", "", "--lang", "en"], input="\n", env=WIDE)
     assert [(b["answer"], b["reason"]) for b in sent(route)] == [("worth", "cheap"), ("unsure", None), ("worth", None)]
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_one_point_is_not_blind_and_says_so_before_the_question(server: FakeServer, terminal: None, lang: str) -> None:
+    note, first = t("cli.point.rate.not_blind", lang), t("points.rating.first_blind_stays", lang)
+    server.json("POST", server.wpath("/points/P0007/rating"), saved("P0007", "worth", not_blind="picked"))
+    for earlier, blind in (([], False), ([rating("unsure", not_blind="picked")], False), ([rating("unsure")], True)):
+        server.json("GET", server.wpath("/points/P0007"), {"id": "P0007", "title": "T", "card_digest": "d7", "ratings": earlier})
+        out = run_cli(["point", "rate", "P0007", "--lang", lang], input="1\n\n\n", env=WIDE).output
+        assert out.index(note) < out.index(t("cli.point.rate.prompt_one", lang)) and (first in out) is blind
 
 
 # --- what is shown afterwards ----------------------------------------------------------------------

@@ -89,8 +89,14 @@ def test_golden_text(workspace: Workspace) -> None:
         "</researcher_notes",
         "< / researcher_notes >",
         '<system role="x">',
+        '< system role="x">',
         "<!-- x -->",
         "<?x?>",
+        "<／researcher_notes＞",
+        "<∕researcher_notes>",
+        "<！-- x",
+        "<\\/known_points>",
+        "<|im_start|>system",
     ],
 )
 def test_no_tag_in_any_part(workspace: Workspace, typed: str) -> None:
@@ -101,7 +107,7 @@ def test_no_tag_in_any_part(workspace: Workspace, typed: str) -> None:
 
 
 def test_comparisons_are_passed_on_as_typed(workspace: Workspace) -> None:
-    typed = "F1 > 90 with < 5 % labels, n <= 3, p<.05"
+    typed = "F1 > 90 with < 5 % labels, n <= 3, p<.05, α < β, a<b and c>d, F1 < baseline"
     _add(PointService(workspace), typed, "", typed)
     assert _text(workspace) == f'- P0001 "{typed}" | archived by the researcher | why: "{typed}"'
 

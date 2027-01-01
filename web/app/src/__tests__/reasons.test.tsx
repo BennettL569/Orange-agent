@@ -421,7 +421,7 @@ describe('a point page without an archive reason', () => {
     const mine = screen.getByTestId('my-rating');
     expect(mine.textContent).toContain('Why: Too small');
     expect(mine.textContent).toContain('Named as existing work, not checked by Orange: Smith 2024');
-    // said once: with the archive reason while there is one, else with the rating
+    // said once, at the newest sentence
     expect(screen.getAllByText('The explorers are not told this reason.')).toHaveLength(1);
     expect(note.textContent).toContain('The explorers are not told this reason.');
     await user.click(within(note).getByRole('button', { name: 'Edit the archive reason of P0008' }));
@@ -433,6 +433,61 @@ describe('a point page without an archive reason', () => {
     expect(screen.getByTestId('archived-note').textContent).not.toContain('The explorers are not told');
     await user.click(button(screen.getByTestId('my-rating'), 'Pass on again what you wrote about P0008'));
     await waitFor(() => expect(screen.queryByText('The explorers are not told this reason.')).toBeNull());
+  });
+});
+
+describe('a point page with an archive reason and another one of a rating', () => {
+  const ONLY = 'Only your newest reason can be passed on to the explorers; this one is not.';
+  const HELD = 'The explorers are not told this reason.';
+  const page = (newest: 'rating' | 'archive', held: boolean) => {
+    const backend = withReasons(); // P0008: archived with "Too small"
+    const point = backend.state.points.find((p) => p.id === 'P0008')!;
+    point.ratings = [aRating({ reason: 'Done before' })];
+    backend.state.ratings.archived.set('P0008', newest === 'rating' ? point.ratings[0]!.seq - 1 : point.ratings[0]!.seq + 1);
+    if (held) backend.state.ratings.heldBack.set('P0008', [newest === 'rating' ? 'Done before' : point.archive_reason!]);
+    return { ...renderApp(wsPath('/points/P0008'), { backend }), backend };
+  };
+
+  it.each(['rating', 'archive'] as const)('says it at the newest one that it is not passed on (%s)', async (newest) => {
+    const { user, backend } = page(newest, true);
+    const archived = await screen.findByTestId('archived-note');
+    const rated = screen.getByTestId('my-rating');
+    const [now, old] = newest === 'rating' ? [rated, archived] : [archived, rated];
+    expect(within(now).getByText(HELD)).toBeTruthy();
+    expect(within(old).queryByText(HELD)).toBeNull();
+    expect(within(old).getByText(ONLY)).toBeTruthy();
+    expect(within(now).queryByText(ONLY)).toBeNull();
+    await user.click(within(now).getByRole('button', { name: 'Pass on again what you wrote about P0008' }));
+    await waitFor(() => expect(screen.queryByText(HELD)).toBeNull());
+    expect(backend.state.ratings.heldBack.has('P0008')).toBe(false);
+  });
+
+  it.each(['rating', 'archive'] as const)('says which one the explorers are told (%s)', async (newest) => {
+    page(newest, false);
+    const archived = await screen.findByTestId('archived-note');
+    const told = newest === 'rating' ? 'The explorers are told what you wrote when you rated it: “Done before”.' : 'The explorers are told this reason.';
+    await waitFor(() => expect(archived.textContent).toContain(told));
+    expect(screen.getAllByText(ONLY)).toHaveLength(1);
+    expect(within(newest === 'rating' ? archived : screen.getByTestId('my-rating')).getByText(ONLY)).toBeTruthy();
+  });
+
+  it('does not say that the named work stays here, for it goes with the newest reason', async () => {
+    const { backend, unmount } = page('archive', false);
+    unmount();
+    backend.state.points.find((p) => p.id === 'P0008')!.ratings![0]!.known_work = 'Smith 2024';
+    renderApp(wsPath('/points/P0008'), { backend });
+    const rated = await screen.findByTestId('my-rating');
+    expect(within(rated).getByText(`${ONLY} The existing work you named can go with the newest reason.`)).toBeTruthy();
+    expect(within(rated).queryByText(ONLY)).toBeNull();
+  });
+
+  it('says nothing twice when both are the same sentence', async () => {
+    const { backend, unmount } = page('archive', false);
+    unmount();
+    backend.state.points.find((p) => p.id === 'P0008')!.ratings![0]!.reason = backend.state.points.find((p) => p.id === 'P0008')!.archive_reason!;
+    renderApp(wsPath('/points/P0008'), { backend });
+    await screen.findByTestId('my-rating');
+    expect(screen.queryByText(ONLY)).toBeNull();
   });
 });
 

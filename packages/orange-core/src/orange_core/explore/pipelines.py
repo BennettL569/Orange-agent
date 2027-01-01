@@ -58,7 +58,7 @@ from orange_core.explore.contracts import (
 )
 from orange_core.explore.direction import CHECKLIST_ITEMS, sha256_text
 from orange_core.explore.jobs import ACTIVE_STATES, allowed_transition
-from orange_core.explore.judgement import researcher_notes
+from orange_core.explore.judgement import plain_line, researcher_notes
 from orange_core.explore.reasoning_review import ReviewCall, ReviewInputs, review_by_reasoning
 from orange_core.explore.references import (
     PdfCache,
@@ -1352,6 +1352,11 @@ def _round_context(s: ExploreServices) -> dict[str, Any]:
     }
 
 
+def _known_lines(known: Sequence[Mapping[str, Any]]) -> str:
+    """The ``known_points`` block of the explorer prompts."""
+    return "\n".join(f"- {p['id']}: {plain_line(p['title'])} | {plain_line(p['hypothesis'])}" for p in known) or "none"
+
+
 def _negative_lines(negative: Sequence[Mapping[str, Any]]) -> str:
     """The ``negative_memory`` block of the explorer prompts: first the ideas the user archived, newest
     first, so that newer failures never push them out; then the last ``KNOWN_POINTS_IN_CONTEXT`` others.
@@ -1364,7 +1369,7 @@ def _negative_lines(negative: Sequence[Mapping[str, Any]]) -> str:
 
     return (
         "\n".join(
-            f"- {n['title']} | {n['hypothesis']} | reason: {why(n)}"
+            f"- {plain_line(n['title'])} | {plain_line(n['hypothesis'])} | reason: {plain_line(why(n))}"
             for n in [*blocked[:BLOCKED_IDEAS_IN_CONTEXT], *others[-KNOWN_POINTS_IN_CONTEXT:]]
         )
         or "none"
@@ -4377,10 +4382,10 @@ async def _explore_generate(
             f"- {sd['id']}: {sd['title']} — {sd['summary']}" for sd in context["subdirections"]
         )
         or "none",
-        "known_points": "\n".join(f"- {p['id']}: {p['title']} | {p['hypothesis']}" for p in known) or "none",
+        "known_points": _known_lines(known),
         "negative_memory": _negative_lines(context["negative"]),
         "researcher_notes": (context.get("notes") or {}).get("text") or "none",
-        "findings": "\n".join(f"- {f}" for f in context["findings"]) or "none",
+        "findings": "\n".join(f"- {plain_line(f)}" for f in context["findings"]) or "none",
         "knowledge": knowledge,
         "max_cards": str(st["cards_per_explorer"]),
         "round": str(rnd),

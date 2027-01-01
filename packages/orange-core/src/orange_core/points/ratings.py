@@ -17,10 +17,11 @@ makes it "not blind": it is used like any other, but not counted in the table.
 from __future__ import annotations
 
 import hashlib
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from orange_core.events.envelope import Actor
 from orange_core.events.slices import StateContainer
+from orange_core.jobs import JobKind
 from orange_core.points.events import CONCLUDED
 from orange_core.points.model import (
     PointRating,
@@ -47,6 +48,7 @@ __all__ = [
     "my_ratings",
     "my_sentence",
     "my_words",
+    "note_source",
     "touched_by_me",
     "typed_by_a_user",
     "unwanted",
@@ -90,6 +92,15 @@ def my_sentence(state: StateContainer, point: ResearchPoint) -> PointRating | Tr
     return max((e for e in entries if e and e.reason), key=lambda e: e.seq or 0, default=None)
 
 
+def note_source(state: StateContainer, point: ResearchPoint) -> Literal["rating", "archive"] | None:
+    """Where the user typed their present sentence about ``point`` (:func:`my_sentence`); without one, where they
+    named a work (``None``: they have written nothing about it)."""
+    if sentence := my_sentence(state, point):
+        return "rating" if isinstance(sentence, PointRating) else "archive"
+    rating = my_rating(state, point)
+    return "rating" if rating and rating.known_work else None
+
+
 def my_words(state: StateContainer, point: ResearchPoint) -> list[str]:
     """What can be passed on about ``point``: the user's present sentence and the work they named in their
     present rating (an answer alone is nothing)."""
@@ -129,15 +140,21 @@ def blind_ticket(workspace_id: str, pid: str, digest: str) -> str:
 
 
 def touched_by_me(ws: Workspace) -> set[str]:
-    """Research points the user has done something with (rated, skipped, pinned, edited, archived …). A conclusion
+    """Research points the user has done something with (rated, skipped, pinned, edited, archived …), a verification
+    or revision they started included: its job changes the point in Orange's name. A conclusion
     that Orange computes anew (``point.concluded``) is none of it, also when a setting of the user's caused it:
     a new target would end the blind set of every point."""
     state = ws.state
-    return {
-        event.subject
-        for event in ws.events.effective_events()
-        if event.subject
-        and event.type.startswith("point.")
-        and event.type != CONCLUDED
-        and is_mine(state, event.actor, event.seq)
-    }
+    touched: set[str] = set()
+    for event in ws.events.effective_events():
+        if event.type.startswith("point.") and event.type != CONCLUDED:
+            pids = [event.subject] if event.subject else []
+        elif event.type == "job.created" and event.data.get("kind") == JobKind.VERIFY:
+            # ``via``: one that Orange starts after an answer in the inbox has a user as its actor too
+            by_user = (event.data.get("delegation") or {}).get("via") == "user"
+            pids = (event.data.get("params") or {}).get("point_ids", []) if by_user else []
+        else:
+            continue
+        if pids and is_mine(state, event.actor, event.seq):
+            touched.update(pids)
+    return touched
