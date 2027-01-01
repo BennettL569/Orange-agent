@@ -562,7 +562,10 @@ async def test_an_orphaned_run_that_was_not_attached_yet_can_be_decided(
             await server.wait_state(ws, jid, "waiting_input")
             await answer(server, ws, (await server.wait_question(ws, jid))["id"])
             await server.wait_state(ws, jid, "completed")
-            assert await runs_of(ws, jid) == [("1", "CANCELLED"), ("2", "SUCCESS")]
+            # the event of the end is written before DBOS records the success of the run
+            await wait_until(
+                lambda: _runs_are(ws, jid, [("1", "CANCELLED"), ("2", "SUCCESS")]), what="both DBOS runs"
+            )
         else:
             await server.wait_state(ws, jid, "cancelled")
             assert not await server.open_questions(ws, jid)

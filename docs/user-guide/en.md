@@ -3282,11 +3282,11 @@ and later the original is the one that is refused. Its files are not changed; th
 out. If the original's cache was moved to this computer (16.2), the copy also shows the original's chats from then
 on, and new ones are added there. The same happens when you open a copy before you open the original at its new
 place, or put a backup in the place of the project. Orange does not guess whose chats they are; it deletes none
-and says where they are: run `orange cache show` in the project that misses some. If the original is still in its
-old place, `orange workspace new-id <original>` gives both projects the chats; or take the copy off the list and
-open the original, which then has them again. Otherwise copy them as `orange cache show` describes. One case Orange
-cannot help with: chats that are in the folder of a copy which you renamed or moved afterwards. They are shown only
-there.
+and says where they are: run `orange cache show` in the project that misses some, or `orange doctor` while Orange
+refuses to open that project. If the original is still in its old place, `orange workspace new-id <original>` gives
+both projects the chats; or take the copy off the list and open the original, which then has them again. Otherwise
+copy them as `orange cache show` describes. One case Orange cannot help with: chats that are in the folder of a copy
+which you renamed or moved afterwards. They are shown only there.
 
 ## 17. FAQ
 

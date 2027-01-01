@@ -330,11 +330,15 @@ def _with_set_aside(cache: Path) -> Iterator[Path]:
 def other_chats(root: Path, workspace_id: str, in_use: Path | None = None) -> list[OtherChats]:
     """The places known to have chats of a project with this id that are not in ``in_use`` (default: the cache
     that ``root`` uses): the cache in Orange home, the one in the folder, those of folders that took one out of
-    Orange home, and what a move set aside or, when it was stopped, left behind. Nothing is changed."""
+    Orange home, and what a move set aside or, when it was stopped, left behind. Nothing is changed. An id that
+    is not valid (edited by hand) has no cache in Orange home and gives an empty list."""
     from orange_core.workspace import folder_workspace_id
 
     in_use = in_use or cache_location(root, workspace_id).path
-    home = _home_cache(workspace_id)
+    try:
+        home = _home_cache(workspace_id)
+    except ValueError:
+        return []
     places = [home, root / CACHE_DIR_NAME]
     if takers := _taken_by(workspace_id):  # they may have another id by now, or have moved the cache again
         places += [folder / CACHE_DIR_NAME for folder in takers]
@@ -342,12 +346,14 @@ def other_chats(root: Path, workspace_id: str, in_use: Path | None = None) -> li
             if any(_same_path(user, folder) for user in _users(cache) for folder in takers):
                 places.append(cache)
     named = _messages(in_use) or set()
-    found = []
+    found: list[OtherChats] = []
     for place in places:
         left_behind = sorted(place.parent.glob(f".{place.name}.moving-*"))
         for cache in [c for p in (place, *left_behind) for c in _with_set_aside(p)]:
             messages = _messages(cache)
             if _same_path(cache, in_use) or (messages is not None and messages <= named):
+                continue
+            if any(_same_path(cache, known.path) for known in found):  # reached by two ways
                 continue
             named |= messages or set()
             in_folder = str(cache.parent) if cache.name == CACHE_DIR_NAME else None
