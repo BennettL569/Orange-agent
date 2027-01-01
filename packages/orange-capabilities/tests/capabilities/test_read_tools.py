@@ -14,6 +14,7 @@ from orange_capabilities.tools import knowledge as kb_tools
 from orange_capabilities.tools import questions as question_tools
 from orange_capabilities.tools import venues as venue_tools
 from orange_core.budget import ChargeData
+from orange_core.config import ExploreSection
 from orange_core.events import Actor
 from orange_core.jobs import JobKind, JobState
 from orange_core.kb.service import KnowledgeBase
@@ -180,6 +181,7 @@ async def test_start_exploration(
         "currency": "CNY",
         "max_rounds": 5,
         "depth": "quick",
+        "my_reasons": 0,
     }
     again = await job_tools.start_exploration(ctx)
     assert again == {
@@ -204,6 +206,25 @@ async def test_start_exploration(
 
     with pytest.raises(CapabilityUnavailable):
         await job_tools.start_exploration(tool_context(ToolServices.wrap(services, start_job=None)))
+
+
+async def test_only_the_users_approval_passes_the_reasons_on(
+    ctx: ToolContext, services: ToolServices, start_job: StartJobRecorder, ws: Workspace
+) -> None:
+    async def started(ctx: ToolContext, answer: bool) -> tuple[Any, int]:
+        services.jobs.jobs.clear()
+        out = await job_tools.start_exploration(ctx, use_my_reasons=answer)
+        return start_job.calls[-1][1].get("use_my_reasons"), out["effective"]["my_reasons"]
+
+    approved = ctx.model_copy(update={"approved_by_user": True})
+    assert await started(approved, True) == (None, 0)  # nothing to pass on
+    points = services.points
+    points.archive(points.create_candidate(title="Idea", problem="p").id, "Already done")
+    assert await started(approved, True) == (True, 1)
+    assert await started(approved, False) == (None, 0)
+    assert await started(ctx, True) == (None, 0)  # nobody saw the text
+    ws.save_config(ws.config.model_copy(update={"explore": ExploreSection(use_my_reasons=False)}))
+    assert await started(approved, True) == (None, 0)
 
 
 def test_jobs_need_the_service(services: ToolServices) -> None:

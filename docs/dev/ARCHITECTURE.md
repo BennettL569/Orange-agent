@@ -213,8 +213,9 @@ Workspace infrastructure (details in `docs/dev/WORKSPACE.md`):
   `workspace.rolled_back` `{to_commit, to_seq, before_commit, effective: [[a, b], …]}`. Rule: let R be the
   **last** rollback event. An event is in effect iff there is no R, or `seq >= R.seq`, or its seq lies in
   `R.data.effective`. Events that are not in effect are folded only into slices registered with
-  `register_slice(..., keep_on_rollback=True)`: the display-id counters (no id is handed out twice) and the
-  budget (money spent stays spent). `Projector` replays from scratch when it applies or catches up over a
+  `register_slice(..., keep_on_rollback=True)`: the display-id counters (no id is handed out twice), the
+  budget (money spent stays spent) and `authorship` (which opinions are the user's own:
+  `docs/dev/EXPLORE-PIPELINE.md` §2). `Projector` replays from scratch when it applies or catches up over a
   rollback. Code that reads raw events to build user-visible content uses
   `EventStore.effective_events()`. Idempotency follows the rule: a key that only voided events used is
   free again (`append` writes a new event, `get_by_idem` returns the newest event with the key that is in
@@ -466,6 +467,7 @@ inside `data` survive (the payload schemas accept both).
 | POST `/workspaces/{ws}/points/{pid}/evidence` | `{revision?, metric, split?, better, method, baseline, ablation?, rigor?, rigor_notes?, dry_run?}`: experiment evidence from imported runs (`docs/dev/EVIDENCE.md`); `point.evidence_recorded`; `dry_run` writes nothing and answers with the `revision` it was computed from (send it to record exactly that); refusals 422 `point.evidence_runs_refused` / `point.evidence_split_ambiguous` / `point.evidence_metric_unknown`, 409 `point.evidence_refused` |
 | POST `/workspaces/{ws}/points/{pid}/scores/{dimension}/review` | `{revision?, value?, note}`: settle a score flagged `needs_human_review` (keep the mean or set 0–5); `point.score_reviewed`; refusals 409 `point.score_review_refused` (`not_scored`, `not_flagged`, `legacy_scores`) |
 | POST `/workspaces/{ws}/points/{pid}/sync` | import edits of the generated `point.md` |
+| GET `/workspaces/{ws}/judgement`, POST `…/judgement:withhold`, POST `…/judgement:claim` | what the explorers of an exploration started now are told about the user's opinions, word for word, and what is held back / hold back or pass on again `{ids, withheld}` / whose the opinions in an imported project are `{mine}`. All three answer `{enabled, passed_on: {lines: [{text, ids}], count, left_out}, withheld, imported}` (`routes/judgement.py`) |
 | POST `/workspaces/{ws}/points:verify` | batch verify `{ids, depth?}` → `verify` job (route lives with the job routes) |
 | POST `/workspaces/{ws}/points:import` | `{name?, content_base64? \| path? \| text?, venue?, max_points? (1–30, default 10), models?}`: notes (`.md`, `.markdown`, `.txt`, ≤ 2 MiB) or a PDF (≤ 10 MiB uploaded, 50 MiB by path) stored in the workspace cache (`imports/`) → 202 `draft` job; refusals 422 `points.import_rejected` (`details.reason`: `no_source`, `two_sources`, `unsupported_type`, `too_large`, `empty`, `not_utf8`, `not_pdf`, …); the job fails with `points.import_source_missing` (409) when the stored file is gone and `points.import_failed` (502) when the extraction call fails (route lives with the job routes) |
 | POST `/workspaces/{ws}/points:rescore` | `{ids?, dry_run?, budget?}`: `dry_run` → 200 `{point_ids, skipped, estimate}` (estimate `{points, judges, amount, per_point, currency, basis}`: median of the ledger's earlier calls per role, else catalog prices); otherwise 202 `rescore` job; nothing to re-score → 422 `points.nothing_to_rescore` |

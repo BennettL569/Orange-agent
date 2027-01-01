@@ -38,6 +38,7 @@ __all__ = [
     "PointFixMarkedData",
     "PointFlaggedData",
     "PointLiteratureCheckedData",
+    "PointNoteWithheldData",
     "PointPinnedData",
     "PointPurgedData",
     "PointRestoredData",
@@ -267,6 +268,13 @@ class PointLiteratureCheckedData(_PointEventData):
     """A colliding work key."""
 
 
+class PointNoteWithheldData(_PointEventData):
+    """``data`` of ``point.note_withheld``."""
+
+    withheld: bool
+    """``true``: the user's sentence about the point is not passed on to the explorers."""
+
+
 def register_payloads() -> None:
     from orange_core.points import events as ev
 
@@ -288,3 +296,4 @@ def register_payloads() -> None:
     register_payload(ev.SCORE_REVIEWED, PointScoreReviewedData)
     register_payload(ev.EVIDENCE_RECORDED, PointEvidenceRecordedData)
     register_payload(ev.LITERATURE_CHECKED, PointLiteratureCheckedData)
+    register_payload(ev.NOTE_WITHHELD, PointNoteWithheldData)

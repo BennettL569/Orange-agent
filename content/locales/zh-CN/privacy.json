@@ -26,6 +26,7 @@
   "privacy.feature.telemetry.usage": "使用统计",
   "privacy.feature.telemetry.crash_reports": "崩溃报告",
   "privacy.sends.project_text": "根据你的项目生成的提示词：研究方向、研究点、草稿、对话内容、你为研究点添加或导入的 PDF 和笔记的文本，以及在引用支持度检查时发给引用审稿人模型的已保存被引文献段落",
+  "privacy.sends.judgement_notes": "你归档研究点时写的理由（启动探索的窗口里能看到原文，可以关闭）",
   "privacy.sends.knowledge_text": "知识库文件中的段落和你的检索语句",
   "privacy.sends.keywords": "研究点的少量关键词（不含整句）",
   "privacy.sends.search_text": "原样的检索文本（不缩减为关键词）",

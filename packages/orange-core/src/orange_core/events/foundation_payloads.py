@@ -16,6 +16,7 @@ __all__ = [
     "WorkspaceIdChangedData",
     "WorkspaceImportedData",
     "WorkspaceInitializedData",
+    "WorkspaceJudgementClaimedData",
     "WorkspaceMigratedData",
     "WorkspaceRolledBackData",
 ]
@@ -127,6 +128,15 @@ class WorkspaceRolledBackData(BaseModel):
     """Inclusive ``[start_seq, end_seq]`` ranges of events that stay in effect."""
 
 
+class WorkspaceJudgementClaimedData(BaseModel):
+    """``data`` of ``workspace.judgement_claimed`` (the user says whose the opinions from before the import are)."""
+
+    model_config = _CONFIG
+
+    mine: bool
+    """``true``: the user wrote them; ``false``: somebody else did, and they are not used."""
+
+
 def register_payloads() -> None:
     register_payload("workspace.initialized", WorkspaceInitializedData)
     register_payload("config.changed", ConfigChangedData)
@@ -134,3 +144,4 @@ def register_payloads() -> None:
     register_payload("workspace.id_changed", WorkspaceIdChangedData)
     register_payload("workspace.migrated", WorkspaceMigratedData)
     register_payload("workspace.rolled_back", WorkspaceRolledBackData)
+    register_payload("workspace.judgement_claimed", WorkspaceJudgementClaimedData)

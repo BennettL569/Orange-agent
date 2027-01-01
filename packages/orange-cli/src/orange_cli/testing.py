@@ -101,11 +101,22 @@ def sse_frames(events: Sequence[dict[str, Any]], *, pings: bool = True) -> bytes
     return "".join(out).encode("utf-8")
 
 
+def judgement(*lines: tuple[str, list[str]], **fields: Any) -> dict[str, Any]:
+    """A ``GET …/judgement`` answer that passes ``lines`` (text, point ids) on."""
+    passed_on = {
+        "lines": [{"text": text, "ids": ids} for text, ids in lines],
+        "count": sum(len(ids) for _, ids in lines),
+        "left_out": 0,
+    }
+    return {"enabled": True, "passed_on": passed_on, "withheld": [], "imported": None, **fields}
+
+
 class FakeServer:
     """A respx-mocked Orange server at :data:`BASE_URL` plus a matching ``server.json``.
 
     ``GET /api/version`` answers ``api_version`` 1 and ``POST /api/workspaces`` (the CLI opens the project's
-    folder before it uses the id) answers with the id in the folder's ``orange.toml`` by default. Register more routes with
+    folder before it uses the id) answers with the id in the folder's ``orange.toml`` by default;
+    ``GET …/judgement`` with nothing to pass on. Register more routes with
     :meth:`json` / :meth:`route` (the same method and path replaces a default); unmatched requests fail the
     test (respx raises).
     """
@@ -130,6 +141,7 @@ class FakeServer:
             return_value=httpx.Response(200, json=self._version)
         )
         self.open_route = self.route("POST", "/workspaces").mock(side_effect=self._open)
+        self.json("GET", self.wpath("/judgement"), judgement())
         return self
 
     def _open(self, request: httpx.Request) -> httpx.Response:

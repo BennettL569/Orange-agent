@@ -674,6 +674,7 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
       )}
       {confirmArchive && (
         <ArchiveDialog
+          ws={ws}
           title={t('web.points.batch.archive_title', { count: archivable.length })}
           submitLabel={t('web.points.batch.archive', { count: archivable.length })}
           count={archivable.length}

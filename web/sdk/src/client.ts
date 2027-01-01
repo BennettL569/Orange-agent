@@ -106,6 +106,7 @@ import type {
   JobControl,
   JobKind,
   JobVia,
+  JudgementView,
   LedgerQuery,
   LedgerResponse,
   LintReport,
@@ -496,6 +497,14 @@ export function createClient(options: ClientOptions = {}) {
       const res = await request<RawPointAction | undefined>('POST', `${ws(id)}/points/${seg(pid)}/${seg(action)}`, { body });
       return res && typeof res === 'object' ? normalizePoint(res) : null;
     },
+    /** What an exploration started now would tell the explorers about the user's opinions. */
+    getJudgement: (id: WorkspaceId) => request<JudgementView>('GET', `${ws(id)}/judgement`),
+    /** Do not pass on what the user wrote about these points, or pass it on again. */
+    withholdNotes: (id: WorkspaceId, ids: string[], withheld: boolean) =>
+      request<JudgementView>('POST', `${ws(id)}/judgement:withhold`, { body: { ids, withheld } }),
+    /** Whose the opinions from before an import are. */
+    claimJudgement: (id: WorkspaceId, mine: boolean) =>
+      request<JudgementView>('POST', `${ws(id)}/judgement:claim`, { body: { mine } }),
     /** One verification job for `ids`; `depth` omitted: the project's `[points] verify_depth`. */
     batchVerify: (id: WorkspaceId, ids: string[], depth?: ExploreDepth, revise?: boolean) =>
       request<Job>('POST', `${ws(id)}/points:verify`, {

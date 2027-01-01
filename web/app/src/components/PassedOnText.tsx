@@ -1,0 +1,237 @@
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { Link } from 'react-router';
+import type { ImportedOpinions, JudgementView, NoteLine, ResearchPoint, WorkspaceId } from '@orange/sdk';
+import { useClaimJudgement, useJudgement, usePoint, usePointAction, useWithholdNotes } from '../api/hooks';
+import { useReadOnly } from '../api/useReadOnly';
+import { useT } from '../i18n/useT';
+import { REASON_MAX } from './ArchiveDialog';
+import { ErrorState, isStaleConflict, Loading, useErrorText } from './ui';
+
+/** Whether an exploration started now passes the user's reasons on: only what was shown, and not when declined. */
+export const passesOn = (view: JudgementView | undefined, notThisTime: boolean): boolean =>
+  Boolean(view?.enabled && view.passed_on.count > 0 && !notThisTime);
+
+/**
+ * What an exploration about to start tells the explorers: how many opinions, the text on demand, "not this
+ * time". In the start window and on the chat's approval card. Contains a form: never put it into another one.
+ */
+export function ReasonsForStart({ ws, notThisTime, onNotThisTime, onLeave }: { ws: WorkspaceId; notThisTime: boolean; onNotThisTime: (value: boolean) => void; onLeave?: () => void }) {
+  const { t } = useT();
+  const judgement = useJudgement(ws);
+  const [shown, setShown] = useState(false);
+  const id = useId();
+  const view = judgement.data;
+  if (!view) {
+    if (!judgement.isError) return null;
+    return (
+      <div data-testid="reasons-for-start" className="grid gap-1 text-sm">
+        <p>{t('web.reasons.unavailable')}</p>
+        <ErrorState error={judgement.error} onRetry={() => void judgement.refetch()} />
+      </div>
+    );
+  }
+  const { count } = view.passed_on;
+  const asks = view.imported !== null && view.imported.mine === null;
+  // `shown`: the last line was just withheld; keep the text, so that it can be undone
+  if (count === 0 && !asks && !shown) return null;
+  return (
+    <div data-testid="reasons-for-start" className="grid gap-2 border-t border-stone-200 pt-3 text-sm dark:border-stone-700">
+      {asks && <ImportedReasons ws={ws} imported={view.imported!} />}
+      {!view.enabled && count > 0 && (
+        <p>
+          {t('web.reasons.off')}{' '}
+          <Link className="underline" to={`/w/${encodeURIComponent(ws)}/settings#settings-research`} onClick={onLeave}>
+            {t('web.reasons.change')}
+          </Link>
+        </p>
+      )}
+      {view.enabled && (count > 0 || shown) && (
+        <>
+          <p>{count > 0 ? t('web.reasons.told', { count }) : t('explore.judgement.nothing')}</p>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <button type="button" className="btn btn-sm" aria-expanded={shown} aria-controls={`${id}-text`} onClick={() => setShown(!shown)}>
+              {t(shown ? 'web.reasons.hide' : 'web.reasons.show')}
+            </button>
+            {count > 0 && (
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={notThisTime} onChange={(e) => onNotThisTime(e.target.checked)} />
+                {t('web.reasons.not_this_time')}
+              </label>
+            )}
+          </div>
+          {/* up to 15 lines: the buttons of the window stay near */}
+          <div id={`${id}-text`} hidden={!shown} className="max-h-[45vh] overflow-y-auto p-1">
+            {shown && <PassedOnText ws={ws} />}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Whose the reasons in an imported project are: not used until answered; the answer can be changed. */
+function ImportedReasons({ ws, imported }: { ws: WorkspaceId; imported: ImportedOpinions }) {
+  const { t } = useT();
+  const claim = useClaimJudgement(ws);
+  const { readOnly, hint } = useReadOnly(ws);
+  const errorText = useErrorText();
+  const answers = imported.mine === null ? [true, false] : [!imported.mine];
+  const text = imported.mine === null ? 'imported' : imported.mine ? 'imported_mine' : 'imported_not_mine';
+  return (
+    <div className="grid gap-2">
+      <p>{t(`web.reasons.${text}`, { count: imported.reasons })}</p>
+      <div className="flex flex-wrap gap-2">
+        {answers.map((mine) => (
+          <button key={String(mine)} type="button" className="btn btn-sm" disabled={claim.isPending || readOnly} title={readOnly ? hint : undefined} onClick={() => claim.mutate(mine)}>
+            {t(mine ? 'web.reasons.mine' : 'web.reasons.not_mine')}
+          </button>
+        ))}
+      </div>
+      {claim.isError && (
+        <p role="alert" className="text-red-700 dark:text-red-300">
+          {errorText(claim.error)}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The text the explorers get about the user's opinions, word for word, with what is held back. A line can be
+ * edited (one research point), held back, and passed on again.
+ */
+export function PassedOnText({ ws }: { ws: WorkspaceId }) {
+  const { t } = useT();
+  const judgement = useJudgement(ws);
+  const withhold = useWithholdNotes(ws);
+  const errorText = useErrorText();
+  // the line whose button was just pressed: it moves to the other list, and the focus follows
+  const [moved, setMoved] = useState<string | null>(null);
+  if (judgement.isPending) return <Loading />;
+  if (judgement.isError) return <ErrorState error={judgement.error} onRetry={() => void judgement.refetch()} />;
+  const { enabled, passed_on: passedOn, withheld, imported } = judgement.data;
+  const row = (line: NoteLine, held: boolean) => {
+    const key = line.ids.join(',');
+    return (
+      <NoteRow
+        key={key}
+        ws={ws}
+        line={line}
+        withheld={held}
+        busy={withhold.isPending}
+        focus={moved === key}
+        onToggle={() => withhold.mutate({ ids: line.ids, withheld: !held }, { onSuccess: () => setMoved(key) })}
+      />
+    );
+  };
+  return (
+    <div className="grid gap-3 text-sm" data-testid="passed-on-text">
+      {enabled ? (
+        <p className="muted text-xs">{t('explore.judgement.intro')}</p>
+      ) : (
+        <p>
+          {t('web.reasons.off')} {passedOn.lines.length > 0 && t('explore.judgement.would_be')}
+        </p>
+      )}
+      {passedOn.lines.length > 0 ? <ul className="grid gap-3">{passedOn.lines.map((line) => row(line, false))}</ul> : <p>{t('explore.judgement.nothing')}</p>}
+      {passedOn.left_out > 0 && <p className="muted text-xs">{t('explore.judgement.left_out', { count: passedOn.left_out })}</p>}
+      {withheld.length > 0 && (
+        <div className="grid gap-2">
+          <p role="status">{t('web.reasons.withheld')}</p>
+          <ul className="grid gap-3">{withheld.map((line) => row(line, true))}</ul>
+        </div>
+      )}
+      {withhold.isError && (
+        <p role="alert" className="text-red-700 dark:text-red-300">
+          {errorText(withhold.error)}
+        </p>
+      )}
+      {imported !== null && imported.mine !== null && <ImportedReasons ws={ws} imported={imported} />}
+      <p className="muted text-xs">{t('explore.judgement.scope')}</p>
+    </div>
+  );
+}
+
+function NoteRow({ ws, line, withheld, busy, focus, onToggle }: { ws: WorkspaceId; line: NoteLine; withheld: boolean; busy: boolean; focus: boolean; onToggle: () => void }) {
+  const { t } = useT();
+  const { readOnly, hint } = useReadOnly(ws);
+  const [editing, setEditing] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (focus) toggle.current?.focus();
+  }, [focus]);
+  const ids = line.ids.join(', ');
+  const [only] = line.ids;
+  const button = { type: 'button', className: 'btn btn-sm', disabled: readOnly, title: readOnly ? hint : undefined } as const;
+  return (
+    <li className="grid gap-1.5">
+      <p className={`font-mono text-xs break-words whitespace-pre-wrap ${withheld ? 'muted' : ''}`}>{line.text}</p>
+      {editing && only ? (
+        <EditReason ws={ws} pid={only} onClose={() => setEditing(false)} />
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          {!withheld && line.ids.length === 1 && (
+            <button {...button} aria-label={t('web.points.archive.edit_aria', { id: only! })} onClick={() => setEditing(true)}>
+              {t('web.points.archive.edit')}
+            </button>
+          )}
+          <button {...button} ref={toggle} disabled={busy || readOnly} aria-label={t(withheld ? 'web.reasons.undo_aria' : 'web.reasons.withhold_aria', { ids })} onClick={onToggle}>
+            {t(withheld ? 'web.reasons.undo' : 'web.reasons.withhold')}
+          </button>
+        </div>
+      )}
+    </li>
+  );
+}
+
+/** Edit the sentence in place: a dialog would close together with the start window on Escape. */
+function EditReason({ ws, pid, onClose }: { ws: WorkspaceId; pid: string; onClose: () => void }) {
+  const point = usePoint(ws, pid);
+  if (point.isPending) return <Loading />;
+  if (point.isError) return <ErrorState error={point.error} onRetry={() => void point.refetch()} />;
+  return <EditReasonForm ws={ws} point={point.data} onClose={onClose} />;
+}
+
+function EditReasonForm({ ws, point, onClose }: { ws: WorkspaceId; point: ResearchPoint; onClose: () => void }) {
+  const { t } = useT();
+  const errorText = useErrorText();
+  const save = usePointAction(ws);
+  const initial = point.archive_reason ?? '';
+  const [reason, setReason] = useState(initial);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const id = useId();
+  useEffect(() => field.current?.focus(), []);
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    save.mutate({ point, action: 'archive', extra: { reason: reason.trim() } }, { onSuccess: onClose });
+  };
+  return (
+    <form
+      onSubmit={submit}
+      className="grid gap-2"
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape') return;
+        e.stopPropagation(); // not the window around it
+        onClose();
+      }}
+    >
+      <label htmlFor={id} className="label">
+        {t('web.points.archive.edit_label')}
+      </label>
+      <textarea ref={field} id={id} className="input min-h-16 w-full" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={Math.max(REASON_MAX, initial.length)} />
+      {save.isError && (
+        <p role="alert" className="text-red-700 dark:text-red-300">
+          {isStaleConflict(save.error) ? t('web.points.archive.edit_conflict') : errorText(save.error)}
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" className="btn btn-primary btn-sm" disabled={save.isPending || reason.trim() === initial.trim()}>
+          {t('common.save')}
+        </button>
+        <button type="button" className="btn btn-sm" onClick={onClose}>
+          {t('common.cancel')}
+        </button>
+      </div>
+    </form>
+  );
+}

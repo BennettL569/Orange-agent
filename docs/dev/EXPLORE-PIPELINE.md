@@ -44,7 +44,9 @@ are LLM calls** (plan §3 principle 2).
 ## 2. Explore job (rounds)
 
 Params: `hours, budget (display currency), max_rounds (<=50), depth quick|standard|deep, top_k,
-explorers, keep_awake`. Defaults from `[explore]`/`[budget]` in `orange.toml`.
+explorers, keep_awake, use_my_reasons`. Defaults from `[explore]`/`[budget]` in `orange.toml`, except
+`use_my_reasons`: only a client that showed the user the text (`GET …/judgement`) sends `true`; anything else
+passes nothing on.
 
 Each round `r`:
 
@@ -71,8 +73,17 @@ Each round `r`:
    (`by_user`, `at_seq`: the last archive action; "never suggest again" on a point Orange had archived makes it
    the user's). The prompt lists the newest 100 of those first, then the last 40 others, so newer failures of
    Orange's never push out an idea the user does not want; failed points the user archives count among the 100.
-   The reason of an entry is a code; what the user typed is not recorded here and enters no prompt
-   (`_negative_lines` puts a fixed text in its place).
+   The reason of an entry is a code; what the user typed is not recorded here (`_negative_lines` puts a fixed
+   text in its place). It reaches the explorers only as a **researcher note** (`orange_core.explore.judgement`):
+   with the job's `use_my_reasons` and, checked anew every round, `[explore] use_my_reasons`, the same step
+   records `notes: {text, ids}`, the block `<researcher_notes>` of the three explorer prompts (version 2). One
+   line per reason, newest first, at most 15 lines, 365 days and 300 characters of a reason; every part is
+   cleaned (`_part`: invisible characters, line breaks, quotes, angle brackets). Only what the user of this
+   project typed counts (`points.ratings.is_mine`; imported projects: see the end of this section), and not
+   what is held back (`point.note_withheld`). Before the calls the run records a finding `my_reasons` with the
+   point ids, once and again when they change; the report always shows it and the prompt block `findings` never
+   does. No other role gets the notes: a judge that read them would score by them. A context recorded without
+   `notes` (older runs) reads as "none".
 3. **Layer 1 — explorers** (parallel steps, `asyncio.gather` over `ctx.step`): perspectives
    `gap` (literature gaps), `transfer` (method transfer), `data` (new data / benchmark). Each runs
    with a clean context and returns `<= cards_per_explorer` `ExplorerCard`s (≤ ~2k tokens):
@@ -165,6 +176,18 @@ idempotency keys — no new event payload fields, so older logs continue the sam
   attempts (`:r<rnd>:create:<i>` without `:archive`, or round-1 `progress.points_added` for old logs
   without those keys) count towards `new_live`, so a productive interrupted round keeps
   `idle_rounds = 0` on completion.
+
+**Whose opinion a sentence is** (`points/ratings.py`). An action of the user's own (actor kind `user`, but not
+`chat`: there the words are the model's) counts. In an imported project the sentences older than the last
+`workspace.imported` event count only after the user said "mine" (`workspace.judgement_claimed {mine}`; the
+answer can be changed, a further import asks again). Both facts live in the slice `authorship`, which keeps
+folding events a rollback voided, so a rollback to before the import does not turn a colleague's sentences into
+the user's. A folder copied by hand carries no import event: there Orange cannot tell. "Do not pass on"
+(`point.note_withheld {withheld}`) belongs to the point and is undone by a rollback, like the project setting;
+a new sentence lifts it.
+
+**Own version of an explorer prompt** in `.orange/prompts`: it must declare and use `researcher_notes`. Without
+it the override is skipped and recorded in `PromptRegistry.problems`, as for any other variable.
 
 ## 3. Verification (depths)
 

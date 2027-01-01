@@ -158,6 +158,12 @@
           "minimum": 1,
           "title": "Literature Watch Days",
           "type": "integer"
+        },
+        "use_my_reasons": {
+          "default": true,
+          "description": "Tell the explorers why the user archived earlier research points (the client that starts an\nexploration shows the text first). ``false``: no exploration of this project gets it.",
+          "title": "Use My Reasons",
+          "type": "boolean"
         }
       },
       "title": "ExploreSection",

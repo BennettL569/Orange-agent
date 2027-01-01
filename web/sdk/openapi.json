@@ -1430,6 +1430,158 @@
         }
       }
     },
+    "/api/workspaces/{ws}/judgement": {
+      "get": {
+        "tags": [
+          "judgement"
+        ],
+        "summary": "Get Judgement",
+        "operationId": "get_judgement_api_workspaces__ws__judgement_get",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JudgementView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/judgement:withhold": {
+      "post": {
+        "tags": [
+          "judgement"
+        ],
+        "summary": "Withhold Notes",
+        "operationId": "withhold_notes_api_workspaces__ws__judgement_withhold_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithholdRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JudgementView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/judgement:claim": {
+      "post": {
+        "tags": [
+          "judgement"
+        ],
+        "summary": "Claim Opinions",
+        "operationId": "claim_opinions_api_workspaces__ws__judgement_claim_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JudgementView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{ws}/questions": {
       "get": {
         "tags": [
@@ -13051,6 +13203,20 @@
         "type": "object",
         "title": "CiteSupportRequest"
       },
+      "ClaimRequest": {
+        "properties": {
+          "mine": {
+            "type": "boolean",
+            "title": "Mine",
+            "description": "Whether the opinions from before the import are the user's"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mine"
+        ],
+        "title": "ClaimRequest"
+      },
       "CodeResponse": {
         "properties": {
           "code": {
@@ -14193,6 +14359,31 @@
         ],
         "title": "ImportRunRequest"
       },
+      "ImportedOpinions": {
+        "properties": {
+          "reasons": {
+            "type": "integer",
+            "title": "Reasons"
+          },
+          "mine": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mine"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reasons"
+        ],
+        "title": "ImportedOpinions",
+        "description": "Opinions typed in an imported project before the import: not used until the user says whose they are."
+      },
       "InstallRequest": {
         "properties": {
           "accept_license": {
@@ -14204,6 +14395,42 @@
         "additionalProperties": false,
         "type": "object",
         "title": "InstallRequest"
+      },
+      "JudgementView": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "passed_on": {
+            "$ref": "#/components/schemas/Notes"
+          },
+          "withheld": {
+            "items": {
+              "$ref": "#/components/schemas/NoteLine"
+            },
+            "type": "array",
+            "title": "Withheld"
+          },
+          "imported": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportedOpinions"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "passed_on",
+          "withheld"
+        ],
+        "title": "JudgementView",
+        "description": "``GET …/judgement``: what the explorers of the next exploration are told, and what is held back."
       },
       "KeepSkillRequest": {
         "properties": {
@@ -14403,6 +14630,52 @@
         ],
         "title": "ModelPrice",
         "description": "User's final rates per million tokens, in the indicated currency."
+      },
+      "NoteLine": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text",
+          "ids"
+        ],
+        "title": "NoteLine",
+        "description": "One line of the text and the research points it speaks of (several with the same reason share one)."
+      },
+      "Notes": {
+        "properties": {
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/NoteLine"
+            },
+            "type": "array",
+            "title": "Lines"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count",
+            "default": 0
+          },
+          "left_out": {
+            "type": "integer",
+            "title": "Left Out",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "Notes",
+        "description": "The text passed on (``lines``), for how many research points, and how many lines the limits left out."
       },
       "OpenWorkspaceRequest": {
         "properties": {
@@ -16248,6 +16521,31 @@
           "core_version"
         ],
         "title": "VersionInfo"
+      },
+      "WithholdRequest": {
+        "properties": {
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Ids",
+            "description": "Research points"
+          },
+          "withheld": {
+            "type": "boolean",
+            "title": "Withheld",
+            "description": "true: do not pass on; false: pass on again"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ids",
+          "withheld"
+        ],
+        "title": "WithholdRequest"
       },
       "WordRequest": {
         "properties": {

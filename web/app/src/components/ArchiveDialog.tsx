@@ -1,6 +1,6 @@
 import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import type { ResearchPoint, WorkspaceId } from '@orange/sdk';
-import { usePoint, usePointAction, type ArchiveChoice } from '../api/hooks';
+import { useConfig, usePoint, usePointAction, type ArchiveChoice } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { useT } from '../i18n/useT';
 import { failedCheck } from '../lib/points';
@@ -10,12 +10,19 @@ import { Dialog, isStaleConflict, TONE_CLASSES, useErrorText } from './ui';
 /** One sentence is asked for; the server takes up to 2,000 characters. */
 export const REASON_MAX = 300;
 
+/** While the project passes reasons on: say so where one is typed. */
+function PassedOnHint({ ws }: { ws: WorkspaceId }) {
+  const { t } = useT();
+  return useConfig(ws).data?.explore?.use_my_reasons ? <p className="muted mt-1 text-xs">{t('web.reasons.hint')}</p> : null;
+}
+
 /**
  * Archiving asks why (optional) and has two buttons: archive (also Enter), and archive so that the idea
  * is never suggested again. Points that failed a check never come back anyway: they get the first
  * button only. One point (`ArchivePointDialog`) or all ticked points (`BoardPage`).
  */
 export function ArchiveDialog({
+  ws,
   title,
   submitLabel,
   count = 1,
@@ -26,6 +33,7 @@ export function ArchiveDialog({
   onArchive,
   children,
 }: {
+  ws: WorkspaceId;
   title: string;
   submitLabel: string;
   count?: number;
@@ -73,6 +81,7 @@ export function ArchiveDialog({
             {t('web.points.archive.reason')}
           </label>
           <input id={`${id}-reason`} className="input w-full" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={REASON_MAX} autoComplete="off" />
+          <PassedOnHint ws={ws} />
         </div>
         {notPassed ? (
           <p className="muted text-xs">{t('web.points.archive.not_passed', { count })}</p>
@@ -124,6 +133,7 @@ export function ArchivePointDialog({ ws, point: shown, onClose }: { ws: Workspac
   };
   return (
     <ArchiveDialog
+      ws={ws}
       title={t('web.points.archive.title', { id: point.id })}
       submitLabel={t('web.points.archive.submit')}
       notPassed={failedCheck(point.status)}
@@ -137,6 +147,7 @@ export function ArchivePointDialog({ ws, point: shown, onClose }: { ws: Workspac
 
 /** The reason of an archived point, changed or removed without restoring it. */
 export function ArchiveReasonDialog({
+  ws,
   pointId,
   initial,
   busy,
@@ -144,6 +155,7 @@ export function ArchiveReasonDialog({
   onClose,
   onSave,
 }: {
+  ws: WorkspaceId;
   pointId: string;
   initial: string;
   busy: boolean;
@@ -182,6 +194,7 @@ export function ArchiveReasonDialog({
           </label>
           {/* a reason typed in the CLI may be longer: it can be kept or shortened */}
           <textarea id={`${id}-reason`} className="input min-h-16 w-full" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={Math.max(REASON_MAX, initial.length)} />
+          <PassedOnHint ws={ws} />
         </div>
         {failure && (
           <p role="alert" className={`rounded-md border px-3 py-2 ${TONE_CLASSES.danger}`}>

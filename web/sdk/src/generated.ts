@@ -421,6 +421,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{ws}/judgement": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Judgement */
+        get: operations["get_judgement_api_workspaces__ws__judgement_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/judgement:withhold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Withhold Notes */
+        post: operations["withhold_notes_api_workspaces__ws__judgement_withhold_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/judgement:claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Claim Opinions */
+        post: operations["claim_opinions_api_workspaces__ws__judgement_claim_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{ws}/questions": {
         parameters: {
             query?: never;
@@ -3668,6 +3719,14 @@ export interface components {
              */
             refresh?: boolean;
         };
+        /** ClaimRequest */
+        ClaimRequest: {
+            /**
+             * Mine
+             * @description Whether the opinions from before the import are the user's
+             */
+            mine: boolean;
+        };
         /** CodeResponse */
         CodeResponse: {
             /** Code */
@@ -4090,6 +4149,16 @@ export interface components {
              */
             allow_duplicate?: boolean;
         };
+        /**
+         * ImportedOpinions
+         * @description Opinions typed in an imported project before the import: not used until the user says whose they are.
+         */
+        ImportedOpinions: {
+            /** Reasons */
+            reasons: number;
+            /** Mine */
+            mine?: boolean | null;
+        };
         /** InstallRequest */
         InstallRequest: {
             /**
@@ -4097,6 +4166,18 @@ export interface components {
              * @default false
              */
             accept_license?: boolean;
+        };
+        /**
+         * JudgementView
+         * @description ``GET …/judgement``: what the explorers of the next exploration are told, and what is held back.
+         */
+        JudgementView: {
+            /** Enabled */
+            enabled: boolean;
+            passed_on: components["schemas"]["Notes"];
+            /** Withheld */
+            withheld: components["schemas"]["NoteLine"][];
+            imported?: components["schemas"]["ImportedOpinions"] | null;
         };
         /** KeepSkillRequest */
         KeepSkillRequest: {
@@ -4176,6 +4257,34 @@ export interface components {
             currency?: "USD" | "CNY";
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * NoteLine
+         * @description One line of the text and the research points it speaks of (several with the same reason share one).
+         */
+        NoteLine: {
+            /** Text */
+            text: string;
+            /** Ids */
+            ids: string[];
+        };
+        /**
+         * Notes
+         * @description The text passed on (``lines``), for how many research points, and how many lines the limits left out.
+         */
+        Notes: {
+            /** Lines */
+            lines?: components["schemas"]["NoteLine"][];
+            /**
+             * Count
+             * @default 0
+             */
+            count?: number;
+            /**
+             * Left Out
+             * @default 0
+             */
+            left_out?: number;
         };
         /** OpenWorkspaceRequest */
         OpenWorkspaceRequest: {
@@ -4914,6 +5023,19 @@ export interface components {
             min_client_version: string;
             /** Core Version */
             core_version: string;
+        };
+        /** WithholdRequest */
+        WithholdRequest: {
+            /**
+             * Ids
+             * @description Research points
+             */
+            ids: string[];
+            /**
+             * Withheld
+             * @description true: do not pass on; false: pass on again
+             */
+            withheld: boolean;
         };
         /** WordRequest */
         WordRequest: {
@@ -5879,6 +6001,110 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_judgement_api_workspaces__ws__judgement_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JudgementView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    withhold_notes_api_workspaces__ws__judgement_withhold_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WithholdRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JudgementView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    claim_opinions_api_workspaces__ws__judgement_claim_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClaimRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JudgementView"];
                 };
             };
             /** @description Validation Error */

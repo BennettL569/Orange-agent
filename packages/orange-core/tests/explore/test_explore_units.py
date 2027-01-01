@@ -333,7 +333,7 @@ def test_make_call_renders_routes_and_injects_language(workspace: Workspace) -> 
     vars_ = {k: "x" for k in s.prompts.get("explorer.gap").variables}
     call = s.make_call("explorer.gap", "explorer.gap", vars_, ExplorerCard, attribution=att)
     assert call.model == ModelRef.parse("demo:deepseek-demo-1")
-    assert call.prompt_ref.startswith("explorer.gap@1#")
+    assert call.prompt_ref.startswith("explorer.gap@2#")
     assert "Simplified Chinese" in call.instructions and call.output_language == "zh-CN"
     judge = s.make_call(
         "judge",

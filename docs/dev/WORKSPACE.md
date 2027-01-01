@@ -179,8 +179,9 @@ event-log lock (transaction) first, then the snapshot lock; `snapshot()` never t
 **The log stays append-only.** The projection rule (ARCHITECTURE.md §4): the last `workspace.rolled_back`
 event R decides. An event is in effect iff `seq >= R.seq` or its seq is in `R.data.effective`. Events that
 are not in effect are folded only into slices registered with `keep_on_rollback=True`: the display-id
-counters (an id is never handed out twice; job ids name DBOS workflows, point and paper ids name folders)
-and the budget (money spent stays spent). Readers of raw events that build user-visible content (report,
+counters (an id is never handed out twice; job ids name DBOS workflows, point and paper ids name folders),
+the budget (money spent stays spent) and `authorship` (which opinions are the user's own, also after a
+rollback to before an import). Readers of raw events that build user-visible content (report,
 writing and review stages) use `EventStore.effective_events()`. `Projector.apply` replays from scratch when
 a batch contains a rollback; `load()` does the same when it catches up over one written by another
 process.

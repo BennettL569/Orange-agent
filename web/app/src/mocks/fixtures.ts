@@ -805,7 +805,7 @@ export const config: ProjectConfig = {
   locale: { ui_locale: 'en', agent_language: 'en', paper_language: 'en' },
   budget: { currency: 'CNY', usd_to_cny: 7.2, project_limit: 200, explore_window: 50, per_point_verify: 10, verify_cost_target: 5, contract_approval_over: 20 },
   points: { verify_mode: 'auto', verify_depth: 'standard', ask_policy: 'balanced', revise_after_review: true },
-  explore: { max_rounds: 10, max_hours: 8, top_k: 3 },
+  explore: { max_rounds: 10, max_hours: 8, top_k: 3, use_my_reasons: true },
   venues: {
     systems: ['ccf', 'cas'],
     save_threshold: 'borderline',

@@ -492,6 +492,7 @@ describe('research options (PATCH …/config {points})', () => {
     const reqs = requestsTo(backend, 'PATCH', /\/workspaces\/.*\/config$/);
     expect(reqs.at(-1)?.body).toEqual({
       points: { verify_mode: 'manual', verify_depth: 'deep', ask_policy: 'strict', revise_after_review: false },
+      explore: { use_my_reasons: true },
     });
   });
 });

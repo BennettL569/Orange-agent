@@ -2,12 +2,13 @@ import { lazy, Suspense, useEffect, useState, type FormEvent, type ReactNode } f
 import { usePageTitle } from '../lib/usePageTitle';
 import { Link, NavLink, useNavigate, useParams } from 'react-router';
 import { ACTIVE_JOB_STATES, RESUMABLE_JOB_STATES, type ExploreDepth, type Job, type JobControl, type WorkspaceId } from '@orange/sdk';
-import { useConfig, useJob, useJobControl, useJobs, useReport, useStartJob, useSummary } from '../api/hooks';
+import { useConfig, useJob, useJobControl, useJobs, useJudgement, useReport, useStartJob, useSummary } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { JobStateBadge } from '../components/domain';
 import { JobContractPanel, JobQueuedNotice, StartedBy } from '../components/JobContract';
 import { DraftJobResult } from '../components/PointDrafts';
 import { ModelOverridesField, parseModelOverrides } from '../components/ModelOverridesField';
+import { passesOn, ReasonsForStart } from '../components/PassedOnText';
 import { RaiseBudgetDialog } from '../components/RaiseBudgetDialog';
 import { useToast } from '../components/Toasts';
 import { Dialog, EmptyState, ErrorState, Field, Loading, Meter, PageHeader, Section, TONE_CLASSES, useErrorText } from '../components/ui';
@@ -461,6 +462,7 @@ export function StartExploreDialog({
   const { t } = useT();
   const config = useConfig(ws);
   const start = useStartJob(ws);
+  const judgement = useJudgement(ws, open);
   const { readOnly, hint } = useReadOnly(ws);
   const errorText = useErrorText();
   const cfg = config.data;
@@ -471,6 +473,7 @@ export function StartExploreDialog({
     depth: (cfg?.points?.verify_depth ?? 'standard') as ExploreDepth,
     preventSleep: false,
     models: '',
+    withoutReasons: false,
   };
   const [form, setForm] = useState<typeof defaults | null>(null);
   // (Re)initialise from the project config each time the dialog opens.
@@ -495,6 +498,7 @@ export function StartExploreDialog({
           depth: values.depth,
           prevent_sleep: values.preventSleep,
           ...(overrides.models ? { models: overrides.models } : {}),
+          ...(passesOn(judgement.data, values.withoutReasons) ? { use_my_reasons: true } : {}),
         },
       },
       { onSuccess: onStarted },
@@ -511,7 +515,7 @@ export function StartExploreDialog({
           <button type="button" className="btn" onClick={onClose}>
             {t('common.cancel')}
           </button>
-          <button type="submit" form="start-explore" className="btn btn-primary" disabled={start.isPending || Boolean(overrides.invalid) || readOnly} title={readOnly ? hint : undefined}>
+          <button type="submit" form="start-explore" className="btn btn-primary" disabled={start.isPending || judgement.isPending || Boolean(overrides.invalid) || readOnly} title={readOnly ? hint : undefined}>
             {t('web.explore.dialog.submit')}
           </button>
         </>
@@ -554,6 +558,10 @@ export function StartExploreDialog({
           </p>
         )}
       </form>
+      {/* outside the form: it has one of its own */}
+      <div className="mt-4">
+        <ReasonsForStart ws={ws} notThisTime={values.withoutReasons} onNotThisTime={(withoutReasons) => update({ withoutReasons })} onLeave={onClose} />
+      </div>
     </Dialog>
   );
 }

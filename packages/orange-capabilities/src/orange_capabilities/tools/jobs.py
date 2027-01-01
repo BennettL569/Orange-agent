@@ -14,10 +14,12 @@ from decimal import ROUND_HALF_UP, Decimal
 from types import MappingProxyType
 from typing import Annotated, Any
 
+from orange_core.explore.judgement import judgement_view
 from orange_core.jobs import JobInfo, JobKind, JobState
 from orange_core.runtime_api import ToolContext
 from orange_core.shared_types import VerifyDepth
 from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, TypeAdapter, ValidationError
+from pydantic.json_schema import SkipJsonSchema
 
 from orange_capabilities._common import (
     DIRECTION_CHARS,
@@ -242,6 +244,7 @@ async def start_exploration(
     budget: Budget | None = None,
     max_rounds: Rounds | None = None,
     depth: VerifyDepth | None = None,
+    use_my_reasons: SkipJsonSchema[bool] = False,
 ) -> dict[str, Any]:
     """Start an autonomous exploration window that proposes, screens and verifies research points
     in rounds. Costs money and requires the user's approval. Omitted parameters use the project
@@ -278,6 +281,12 @@ async def start_exploration(
             "depth": depth.value if depth is not None else None,
         }
     )
+    # not in the schema the model sees: the approval card shows the user what the explorers would be told and
+    # sends the answer with the approval. A call nobody approved passes nothing on.
+    told = judgement_view(workspace) if use_my_reasons and ctx.approved_by_user else None
+    my_reasons = told.passed_on.count if told is not None and told.enabled else 0
+    if my_reasons:
+        params["use_my_reasons"] = True
     if inspect.iscoroutinefunction(start) or inspect.iscoroutinefunction(getattr(start, "__call__", None)):  # noqa: B004
         started = await start(JobKind.EXPLORE.value, dict(params))
     else:
@@ -288,5 +297,6 @@ async def start_exploration(
         "started": True,
         "job_id": _job_id(started),
         "params": params,
-        "effective": effective_exploration(params, workspace.config),
+        # my_reasons: about how many research points the explorers are told the user's opinion
+        "effective": {**effective_exploration(params, workspace.config), "my_reasons": my_reasons},
     }

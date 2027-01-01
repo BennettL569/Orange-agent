@@ -651,6 +651,9 @@ class ResearchPoint(BaseModel):
     """Archived as negative memory (used for de-duplication by the explorer, hidden from lists)."""
     archive_reason: str | None = None
     archived_from: PointStatus | None = None
+    note_withheld: bool = False
+    """The user does not want their sentence about this point passed on to the explorers
+    (``point.note_withheld``; a new sentence sets it back)."""
     rounds_unselected: int = Field(default=0, ge=0)
     literature_checked_at: datetime | None = None
     """When an exploration last looked for new colliding literature (``point.literature_checked``)."""

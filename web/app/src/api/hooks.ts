@@ -709,6 +709,7 @@ export const usePointAction = (ws: WorkspaceId) => {
     },
     onSettled: (_data, _err, v) => {
       void qc.invalidateQueries({ queryKey: qk.points(ws) });
+      void qc.invalidateQueries({ queryKey: qk.judgement(ws) });
       void qc.invalidateQueries({ queryKey: qk.summary(ws) });
       if (v.action === 'verify') void qc.invalidateQueries({ queryKey: qk.jobs(ws) });
     },
@@ -833,8 +834,37 @@ export const useBatchArchive = (ws: WorkspaceId) => {
     },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: qk.points(ws) });
+      void qc.invalidateQueries({ queryKey: qk.judgement(ws) });
       void qc.invalidateQueries({ queryKey: qk.summary(ws) });
     },
+  });
+};
+
+/** What an exploration started now tells the explorers about the user's opinions. Always read anew: it is
+ * shown because it is about to be sent. */
+export const useJudgement = (ws: WorkspaceId, enabled = true) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.judgement(ws), queryFn: () => client.getJudgement(ws), staleTime: 0, enabled });
+};
+
+/** Do not pass on what the user wrote about these research points, or pass it on again. */
+export const useWithholdNotes = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { ids: string[]; withheld: boolean }) => client.withholdNotes(ws, v.ids, v.withheld),
+    onSuccess: (view) => qc.setQueryData(qk.judgement(ws), view),
+    onSettled: () => void qc.invalidateQueries({ queryKey: qk.points(ws) }),
+  });
+};
+
+/** Whose the opinions from before an import are. */
+export const useClaimJudgement = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (mine: boolean) => client.claimJudgement(ws, mine),
+    onSuccess: (view) => qc.setQueryData(qk.judgement(ws), view),
   });
 };
 
@@ -1155,6 +1185,7 @@ export const usePatchConfig = (ws: WorkspaceId) => {
     mutationFn: (patch: ConfigPatch) => client.patchConfig(ws, patch),
     onSuccess: (cfg) => {
       qc.setQueryData(qk.config(ws), cfg);
+      void qc.invalidateQueries({ queryKey: qk.judgement(ws) });
       void qc.invalidateQueries({ queryKey: qk.budget(ws) });
       void qc.invalidateQueries({ queryKey: qk.summary(ws) });
       // targets and the evaluation basis change what GET …/venues returns

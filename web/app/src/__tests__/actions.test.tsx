@@ -200,7 +200,7 @@ describe('archiving a point: why, and whether the idea may come back', () => {
     expect(requestsTo(backend, 'POST', /\/restore$/)).toHaveLength(0);
     // deleting it for good forgets the block
     await user.click(screen.getByRole('button', { name: /^Delete P0008 permanently/ }));
-    expect((await screen.findByRole('dialog')).textContent).toMatch(/the project history keeps a record.*Orange may then suggest the idea again/);
+    expect((await screen.findByRole('dialog')).textContent).toMatch(/the project history keeps a record.*Orange no longer uses your reason, and may suggest the idea again/);
   });
 
   it('removes a reason, and keeps the sentence when the point changed elsewhere', async () => {

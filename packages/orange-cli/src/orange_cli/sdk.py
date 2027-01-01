@@ -827,6 +827,21 @@ class OrangeClient:
         )
         return self._post(f"/workspaces/{_seg(ws)}/points/{_seg(pid)}/{_seg(action)}", body)
 
+    def judgement(self, ws: str) -> dict[str, Any]:
+        """``GET /judgement`` → ``{enabled, passed_on: {lines: [{text, ids}], count, left_out}, withheld:
+        [{text, ids}], imported: {reasons, mine} | None}``: what an exploration started now would tell the
+        explorers about the user's opinions."""
+        return self._get(f"/workspaces/{_seg(ws)}/judgement")
+
+    def withhold_note(self, ws: str, ids: list[str], withheld: bool = True) -> dict[str, Any]:
+        """``POST /judgement:withhold``: do not pass on the sentences about these points (or do) → as
+        :meth:`judgement`."""
+        return self._post(f"/workspaces/{_seg(ws)}/judgement:withhold", {"ids": list(ids), "withheld": withheld})
+
+    def claim_judgement(self, ws: str, mine: bool) -> dict[str, Any]:
+        """``POST /judgement:claim``: whose the opinions from before an import are → as :meth:`judgement`."""
+        return self._post(f"/workspaces/{_seg(ws)}/judgement:claim", {"mine": mine})
+
     def mark_fix(
         self, ws: str, pid: str, defect_id: str, *, done: bool, revision: int | None = None
     ) -> dict[str, Any]:

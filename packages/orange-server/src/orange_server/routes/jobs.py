@@ -21,9 +21,12 @@
 | | workspace job routes ``resume`` / ``cancel`` once the folder is reachable) |
 
 Explore params: ``{hours, budget, max_rounds (1..50), depth: quick|standard|deep, top_k?,
-gpu_hours?, prevent_sleep}``; verify params: ``{ids | point_ids, depth?}``; draft params: ``{point_ids |
-ids, source?, venue?, max_points?}`` (``source`` is what ``points:import`` stored); scan / analyze: ``{}``
+gpu_hours?, prevent_sleep, use_my_reasons?}``; verify params: ``{ids | point_ids, depth?}``; draft params:
+``{point_ids | ids, source?, venue?, max_points?}`` (``source`` is what ``points:import`` stored); scan /
+analyze: ``{}``
 (``analyze`` - the clarification checklist of the direction - is also started by ``PUT …/direction``).
+``use_my_reasons: true`` passes the user's reasons for archived points on to the explorers (the text of ``GET
+…/judgement``); a client sends it only when it showed that text. Without it nothing is passed on.
 Every kind also takes ``models``: task-level routing (plan §5.7) ``{role: "provider:model", judge:
 [...]}`` for this job only; a malformed entry is ``jobs.invalid_params``, one the routing refuses
 (local-only project, judge panel too small / single-family, reviewer of the writer's family) its

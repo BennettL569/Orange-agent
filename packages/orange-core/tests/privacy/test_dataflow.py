@@ -143,6 +143,26 @@ def test_models_local_remote_and_privacy_modes(catalog: ModelCatalog) -> None:
     assert _entry(report, "model.novelty_critic").status == "active"
 
 
+def test_the_users_reasons_go_to_the_explorer_only(catalog: ModelCatalog) -> None:
+    project = ProjectConfig()
+    project.models.roles.update({"explorer": LOCAL, "orchestrator": DS, "novelty_critic": DS})
+
+    def receivers() -> list[str]:
+        report = data_flow(_app(), project, catalog=catalog)
+        return [e.feature for e in report.entries if "judgement_notes" in e.sends]
+
+    assert receivers() == ["model.explorer"]  # also with a local model: the entry says where the text goes
+    project.privacy.local_models_only = True
+    assert receivers() == ["model.explorer"]
+    explorer = _entry(data_flow(_app(), project, catalog=catalog), "model.explorer")
+    assert explorer.status == "active" and [m.locality for m in explorer.models] == ["this_machine"]
+    project.models.roles["explorer"] = DS
+    refused = _entry(data_flow(_app(), project, catalog=catalog), "model.explorer")
+    assert refused.status == "refused" and refused.endpoints == []
+    project.explore.use_my_reasons = False
+    assert receivers() == []
+
+
 def test_app_scope_compute_and_telemetry(catalog: ModelCatalog) -> None:
     app = _app()
     app.compute = ComputeSection(

@@ -434,6 +434,7 @@ export function normalizePoint(input: unknown): ResearchPoint {
     can_revise: bool(raw.can_revise),
     archived_by_user: bool(raw.archived_by_user),
     archive_reason_typed: bool(raw.archive_reason_typed),
+    note_withheld: bool(raw.note_withheld),
     revision_pending: bool(raw.revision_pending),
     check_outdated: bool(raw.check_outdated),
     experiment_evidence: normalizeEvidence(raw.experiment_evidence),

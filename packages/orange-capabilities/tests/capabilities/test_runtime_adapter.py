@@ -73,6 +73,8 @@ def test_every_tool_gets_a_clean_schema(name: str) -> None:
 def test_schema_details() -> None:
     assert schema_of("get_point")["required"] == ["point_id"]
     assert schema_of("add_point")["required"] == ["idea"]
+    # only the user can answer whether the explorers are told their reasons
+    assert "use_my_reasons" not in str(schema_of("start_exploration"))
     assert schema_of("update_point")["required"] == ["point_id", "patch", "expected_revision"]
     assert "required" not in schema_of("verify_reference")
     assert schema_of("budget_summary")["properties"] == {}

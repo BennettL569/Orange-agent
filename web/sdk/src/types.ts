@@ -789,6 +789,36 @@ export interface ResearchPoint {
   archived_by_user?: boolean;
   /** `archive_reason` is what the user typed, not a code. */
   archive_reason_typed?: boolean;
+  /** The user does not want this reason passed on to the explorers. */
+  note_withheld?: boolean;
+}
+
+/** One line of what the explorers are told, and the research points it speaks of. */
+export interface NoteLine {
+  text: string;
+  ids: string[];
+}
+
+/** Reasons that came with an imported project; `mine`: the user's answer whose they are (null: none yet). */
+export interface ImportedOpinions {
+  reasons: number;
+  mine: boolean | null;
+}
+
+/** `GET …/judgement`: what an exploration started now would tell the explorers about the user's opinions. */
+export interface JudgementView {
+  /** `[explore] use_my_reasons`; false: `passed_on` is what would be passed on. */
+  enabled: boolean;
+  passed_on: {
+    /** Word for word what the explorers get, newest first. */
+    lines: NoteLine[];
+    /** Research points these lines speak of. */
+    count: number;
+    /** Lines the limits leave out (the newest 15 of the last 12 months are passed on). */
+    left_out: number;
+  };
+  withheld: NoteLine[];
+  imported: ImportedOpinions | null;
 }
 
 /** What the server does after a select (`[venues] assess_on_select`). */
@@ -1184,6 +1214,8 @@ export type ExploreParams = {
   prevent_sleep?: boolean;
   /** Task-level model routing of this window. */
   models?: TaskModels;
+  /** Tell the explorers the user's reasons ({@link JudgementView}); sent only when the client showed them. */
+  use_my_reasons?: boolean;
 };
 
 export interface Job {
@@ -1739,7 +1771,7 @@ export interface ProjectConfig {
     ask_policy: 'balanced' | 'strict';
     revise_after_review?: boolean;
   };
-  explore?: { max_rounds: number; max_hours: number; top_k: number };
+  explore?: { max_rounds: number; max_hours: number; top_k: number; use_my_reasons?: boolean };
   venues?: {
     systems: string[];
     save_threshold: 'borderline' | 'meets';

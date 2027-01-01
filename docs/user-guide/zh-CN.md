@@ -785,11 +785,32 @@ orange explore start --hours 2 --budget 30 --max-rounds 10 --depth quick --follo
 | `--max-rounds` | 最多轮数（≤ 50） | `explore.max_rounds` = 10 |
 | `--depth` | 验证深度 `quick` / `standard` / `deep` | `points.verify_depth` = standard |
 | `--prevent-sleep` | 探索期间不让电脑休眠 | 关 |
+| `--no-my-reasons` | 这次不把你写的归档理由告诉探索者（见下文） | 关 |
 | `--follow` | 启动后实时观看 | 关 |
 
 每一轮包括：读取上下文（方向、已有研究点、不再提出的想法（见第 8 节）、经验教训）→ 三个探索者并行生成想法卡（文献空白、方法迁移、
 新数据 / 基准）→ 去掉与已有研究点、不再提出的想法或彼此重复的卡 → 每张卡做文献检索和新颖性粗筛 → 评审团按 N/S/F/V/C 打分 → 用 UCB 选出 top-k →
 验证 → 期刊评估 → 记录经验。时间、预算、轮数用完，或者连续 3 轮没有新点时停止，并生成报告。
+
+**探索者会知道你为什么归档。** 你归档研究点时写的理由（第 8 节），会作为提示告诉三个探索者：避开会招来同样反对的想法。
+它们不改任何分数，评审也看不到。这样做能不能带来更好的想法，还没有验证过。
+
+- **看原文。** 启动探索的窗口会写明涉及几个研究点，点**查看原文**可以看到要告诉探索者的原话，一字不差。
+  在那里可以修改一条理由、选择**不传这一条**，或者勾选**这次不传**。在终端里，`orange explore start` 会先说明；原文和逐条的选择用：
+
+  ```sh
+  orange point judgement                   # 会告诉探索者的原文，以及不传的内容
+  orange point judgement --withhold P0009  # 不传这一条；--pass-on P0009 重新传
+  ```
+
+- **传多少。** 只传最近 12 个月里最新的 15 条；多个研究点写了同样的理由，合并成一条；每条理由最多传 300 个字符。
+- **不传什么。** 复核分数的理由、退回阶段的理由、对单个研究点提问的回答都不传。与具体研究点无关的要求，请写在研究方向里。
+- **探索进行中。** 如果这次探索会传理由，你在途中新写的理由从下一轮开始也会传。途中关闭开关，从下一轮开始就不再传。
+- **导入的项目。** 导入前写的理由可能是别人的。在你说明是谁写的之前，Orange 不会使用它们：在启动窗口里选**是我写的**或
+  **是别人写的**，或者运行 `orange point judgement --mine` / `--not-mine`。以后可以改。直接复制过来的文件夹没有导入记录，
+  Orange 分不出是谁写的，会当成你的。
+
+探索报告会列出告诉过探索者哪些研究点。要在整个项目里关闭，见第 12 节的 `explore.use_my_reasons`。
 
 验证深度：
 
@@ -935,8 +956,8 @@ orange point restore P0009
   `--never-again` 加上“不再提出”。
   只有 `orange point restore P0009` 能取消“不再提出”，同时也会清除理由。
 
-  这句理由是写给你自己看的：它保存在项目里，显示在研究点页面和探索报告中。探索时不会发给模型；你在对话里谈到这个点时，
-  对话模型可以读到它。
+  这句理由保存在项目里，显示在研究点页面和探索报告中。下一次探索会把它当作提示告诉探索者，启动前可以看到原文，
+  也可以不传（第 7 节）。你在对话里谈到这个点时，对话模型也可以读到它。
 
 **直接编辑 `point.md`。** `points/P0007-<slug>/`（标题含中文等非拉丁字符时目录名只有编号，如 `points/P0013/`）下的 `point.md`、`evidence.md`、`critique.md`、`venue-fit.md`
 是由事件日志生成的视图。在 `point.md` 里只修改 `orange:begin` 和 `orange:end` 标记之间的内容（标题、问题、
@@ -975,7 +996,7 @@ orange point purge P0009                       # 只能删除已归档的点；�
 工作阶段依次是规划、实验、分析、写作、审查。看板上进行中的卡片会显示当前阶段，研究点详情页也有同样的按钮
 （和命令行一样，**标记完成**会先确认：已完成的点可以归档，但不能再回到工作阶段）。
 `purge` 会彻底删除一个已归档的点：它的文件夹和列表里的那一行都会消失，事件日志仍保留它的历史。这一步无法撤销，
-所以总会先问你（`--yes` 跳过确认）。删除之后，Orange 可能再次提出这个想法，即使你当初选了**归档，不再提出**。
+所以总会先问你（`--yes` 跳过确认）。删除之后，Orange 不再使用你写的理由，也可能再次提出这个想法，即使你当初选了**归档，不再提出**。
 不想再看到它，就让它留在归档里。
 
 **待修正清单。** 用 `orange point show P0007` 查看当前条目编号。在网页卡片上勾选，也可以运行
@@ -1268,6 +1289,7 @@ orange config set --app locale.ui_locale zh-CN
 | `points.ask_policy` | `balanced` 或 `strict` |
 | `points.revise_after_review` | `true`（默认）/ `false`。在 `standard` 或 `deep` 深度下，符合条件的智能体研究点出现已确认或无法判定的致命缺陷时，自动修订一次并重新验证。仅有待修正项时不会自动修订。 |
 | `explore.max_rounds`, `explore.top_k`, `explore.idle_rounds_stop`, `explore.max_hours` | 探索限制 |
+| `explore.use_my_reasons` | `true`（默认）/ `false`：探索时是否把你归档研究点的理由告诉探索者（第 7 节） |
 | `budget.currency`, `budget.usd_to_cny`, `budget.project_limit`, `budget.explore_window` | 预算 |
 | `budget.verify_cost_target` | 验证一个研究点的费用中位数目标，由 `orange budget report` 检查（10.1） |
 | `venues.save_threshold` | `borderline` 或 `meets` |
@@ -1297,7 +1319,8 @@ orange config set --app locale.ui_locale zh-CN
 
 也可以直接编辑 `orange.toml`，它本身就是项目设置的权威来源。它的 JSON Schema 是 Orange 仓库里的
 `schemas/config/orange-toml.schema.json`，支持 TOML schema 的编辑器可以据此校验。网页的设置页有**验证与提问**一栏，可以设置
-`points.verify_mode`、`verify_depth`、`ask_policy` 和 `revise_after_review`（附如实的深度说明，并指向隐私模式）。下载镜像（`mirrors.*`）是全局设置，见
+`points.verify_mode`、`verify_depth`、`ask_policy`、`revise_after_review`（附如实的深度说明，并指向隐私模式）和
+`explore.use_my_reasons`；这一栏下面的**会告诉探索者的内容**可以随时查看原文。下载镜像（`mirrors.*`）是全局设置，见
 [1.1 国内网络：使用镜像](#11-国内网络使用镜像)。更新设置（`updates.*`：发布通道、自动检查、提醒）也是全局设置，见
 16.5。网页的设置页在 **更新** 一栏里提供这些设置：已安装的版本、发布通道、“自动检查新版本”（默认关闭）、提醒、
 上次检查的结果，以及 **立即检查** 按钮（演示模式下不可用）。已知有新版本时，它会给出版本说明的链接和要在终端里运行的
@@ -1314,6 +1337,13 @@ orange privacy dataflow --all    # 也列出没有设置模型的角色
 ```
 
 网页上在“设置 → 隐私”中显示同样的内容。默认情况下文献服务只会收到几个关键词（`literature.external_search = keywords_only`）。
+
+**你写的归档理由。** 探索时，它们会发给“探索者”角色的模型，每轮每个探索者一次（第 7 节）。文献服务收不到这些理由。但探索者读过理由后
+提出的想法可能带有它的影响，而想法的关键词会拿去检索；提示词要求模型不要照抄你的话，Orange 无法保证它做到。选择“不传”或关闭开关后，
+这些话仍留在项目文件、版本历史和 `orange export` 的导出里，删除研究点后也一样。
+回滚到旧版本（16.3）会恢复当时的设置和选择：之后做的“不传”和关闭都会撤销，下次探索前请再看一眼原文。
+如果你在 `.orange/prompts` 里放了自己改写的探索者提示词，它要在 `variables` 里加上 `researcher_notes`，并在正文里加一行
+`{{ researcher_notes }}`；否则 Orange 会跳过它，改用自带的提示词。
 
 两个项目模式可以限制提示词的去向：
 
@@ -1364,6 +1394,9 @@ orange permissions reviewer auto_review --app # 或：user
 
 助手需要审批时，对话里会出现审批卡片。选择 `auto_review` 时先由 `approval_reviewer` 角色的模型决定；它无法决定时
 （没有设置模型、预算用完、被隐私模式拒绝、出错），请求会交给你——没有审批就不会执行。网页上在“设置 → 助手权限”中有同样的设置。
+
+助手要启动探索时，审批卡片也会写明会告诉探索者你对几个研究点的看法，可以查看原文，也可以勾选**这次不传**（第 7 节）。
+没有给你看过卡片的探索（`bypass`、允许规则或自动审批）不会传你的理由。
 
 ### 12.3 协作方式：Orange 自己做多少
 

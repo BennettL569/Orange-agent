@@ -21,6 +21,7 @@ import {
   type HistoryStatus,
   type Job,
   type JobProgress,
+  type JudgementView,
   type ModelInfo,
   type ModelPrice,
   type OrangeEvent,
@@ -48,6 +49,7 @@ import {
   type VerifyReferenceItem,
   type RoleRouting,
   type ImportCcfFileRequest,
+  type ImportedOpinions,
   type ImportRankListRequest,
   type ResearchPoint,
   type ScoreDimension,
@@ -245,6 +247,8 @@ function createState() {
     /** Chat attachments per conversation (thread id). */
     attachments: new Map<string, { name: string; size: number; media_type: 'md' | 'txt' | 'pdf' }[]>(),
     archivedFrom: new Map<string, PointStatus>(),
+    /** An imported project: how many archive reasons came with it, and whose they are. */
+    imported: null as ImportedOpinions | null,
     papers: createMockPapers(),
     references: createMockReferences(),
     history: {
@@ -696,6 +700,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         if (amend && !body.reason && !body.negative_memory && !(body.reason === '' && p.archive_reason_typed)) return invalid('already_archived');
         if (!amend) state.archivedFrom.set(p.id, from);
         p.archived_from = state.archivedFrom.get(p.id) ?? null;
+        if (body.reason && body.reason !== p.archive_reason) p.note_withheld = false;
         p.archive_reason = (body.reason ?? (amend ? p.archive_reason : null)) || null;
         p.archive_reason_typed = Boolean(p.archive_reason) && (body.reason !== undefined || Boolean(p.archive_reason_typed));
         p.archived_by_user = true;
@@ -728,6 +733,28 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         return null;
     }
     return invalid('not_allowed');
+  };
+
+  /** `GET …/judgement` as core `judgement_view` builds it, without the limits; points with the same reason share a line. */
+  const judgement = (): JudgementView => {
+    const lines = (withheld: boolean) => {
+      const groups = new Map<string, ResearchPoint[]>();
+      for (const p of [...state.points].reverse()) {
+        if (p.status !== 'archived' || !p.archive_reason || !p.archive_reason_typed || Boolean(p.note_withheld) !== withheld) continue;
+        groups.set(p.archive_reason, [...(groups.get(p.archive_reason) ?? []), p]);
+      }
+      return [...groups].map(([reason, points]) => ({
+        text: `- ${points.length > 1 ? `${points.length} ideas: ` : ''}${points.map((p) => `${p.id} "${p.title}"`).join('; ')} | archived by the researcher | why: "${reason}"`,
+        ids: points.map((p) => p.id),
+      }));
+    };
+    const passedOn = lines(false);
+    return {
+      enabled: state.config.explore?.use_my_reasons ?? true,
+      passed_on: { lines: passedOn, count: passedOn.flatMap((l) => l.ids).length, left_out: 0 },
+      withheld: lines(true),
+      imported: state.imported,
+    };
   };
 
   /** Analyze jobs started by PUT /direction that have not reported yet. */
@@ -1495,7 +1522,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     threadId?: string;
     runId?: string;
     messages?: { role: string; content?: unknown; toolCallId?: string }[];
-    resume?: { interruptId: string; status: string; payload?: { approved?: boolean } }[];
+    resume?: { interruptId: string; status: string; payload?: { approved?: boolean; editedArgs?: Record<string, unknown> } }[];
   }) => {
     const threadId = body.threadId ?? 'thread';
     const runId = body.runId ?? 'run';
@@ -1530,6 +1557,19 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         message: 'Approve archive_point({"id":"P0009"})?',
         toolCallId: tc,
         responseSchema: { type: 'object', properties: { approved: { type: 'boolean' } }, required: ['approved'] },
+      };
+    } else if (/\bask me before you explore\b/i.test(lastText)) {
+      const tc = `call-explore-${runId}`;
+      const args = '{"hours":4}';
+      events.push({ type: 'TOOL_CALL_START', toolCallId: tc, toolCallName: 'start_exploration', parentMessageId: `m-${runId}-1` });
+      events.push({ type: 'TOOL_CALL_ARGS', toolCallId: tc, delta: args });
+      events.push({ type: 'TOOL_CALL_END', toolCallId: tc });
+      interrupt = {
+        id: `int-${tc}`,
+        reason: 'tool_call',
+        message: `Approve start_exploration(${args})?`,
+        toolCallId: tc,
+        responseSchema: { type: 'object', properties: { approved: { type: 'boolean' }, editedArgs: { type: 'object' } }, required: ['approved'] },
       };
     } else if (/\bexplore\b/i.test(lastText)) {
       // start_exploration: the result names a running job, so the chat shows a job card
@@ -2572,6 +2612,21 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       }
       emit('config.changed', null, { changed: Object.keys(body as object), source: 'api' });
       return json(state.config);
+    }
+    if (sub === '/judgement' && method === 'GET') return json(judgement());
+    if (sub === '/judgement:withhold' && method === 'POST') {
+      const { ids, withheld } = body as { ids: string[]; withheld: boolean };
+      for (const p of state.points) {
+        if (!ids.includes(p.id) || Boolean(p.note_withheld) === withheld) continue;
+        p.note_withheld = withheld;
+        touch(p);
+        emit('point.note_withheld', p.id, { withheld }, WEB_USER);
+      }
+      return json(judgement());
+    }
+    if (sub === '/judgement:claim' && method === 'POST') {
+      if (state.imported) state.imported = { ...state.imported, mine: (body as { mine: boolean }).mine };
+      return json(judgement());
     }
     if (sub === '/direction' && method === 'GET') return json(state.direction);
     if (sub === '/direction' && method === 'PUT') {

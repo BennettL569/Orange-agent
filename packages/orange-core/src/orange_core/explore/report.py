@@ -91,6 +91,9 @@ def collect_job_points(services: ExploreServices, job_id: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+#: Finding: which points' reasons the explorers were told (always in the report, never in a prompt).
+MY_REASONS = "my_reasons"
+
 #: Findings of ideas dropped before they became points (the report lists them by title).
 PRE_POINT_DROPS = ("duplicate", "screen_failed", "scoring_failed", "create_failed")
 
@@ -288,7 +291,9 @@ def render_explore_report(
         lines.append("")
 
     # --- findings
-    findings = [f for f in ws.state.memory.findings if f.job_id == job_id][-30:]
+    findings = [f for f in ws.state.memory.findings if f.job_id == job_id]
+    told = [f for f in findings if f.kind == MY_REASONS]
+    findings = [*told, *[f for f in findings if f.kind != MY_REASONS][-30:]]
     lines += [f"## {t('explore.report.findings', locale)}", ""]
     if not findings:
         lines += [t("explore.report.none", locale), ""]

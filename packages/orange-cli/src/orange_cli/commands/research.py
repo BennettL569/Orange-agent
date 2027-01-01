@@ -482,6 +482,7 @@ def explore_start(
     prevent_sleep: Annotated[bool, typer.Option("--prevent-sleep")] = False,
     follow: Annotated[bool, typer.Option("--follow")] = False,
     model: Annotated[list[str] | None, typer.Option("--model", "-m")] = None,
+    no_my_reasons: Annotated[bool, typer.Option("--no-my-reasons")] = False,
 ) -> None:
     state = get_state(ctx)
     client = state.client()
@@ -499,8 +500,11 @@ def explore_start(
             params[key] = value
     if depth is not None:
         params["depth"] = depth.value
+    my_reasons = 0 if no_my_reasons else _tell_my_reasons(state, client)
+    if my_reasons:
+        params["use_my_reasons"] = True
     since = _resume_point(state, client) if follow else None
-    job = state.ws_call(client.start_job, "explore", params)
+    job = {**state.ws_call(client.start_job, "explore", params), "my_reasons": my_reasons}
     if follow:
         if state.json_output:
             state.emit_json_line(job)
@@ -516,6 +520,20 @@ def explore_start(
         state.text(msg("cli.explore.follow_hint"), style="dim")
 
     state.result(job, show)
+
+
+def _tell_my_reasons(state: AppState, client: OrangeClient) -> int:
+    """Say what an exploration about to start tells the explorers; about how many points (0: nothing)."""
+    view = state.ws_call(client.judgement)
+    if not view.get("enabled"):
+        return 0
+    imported = view.get("imported")
+    if imported and imported.get("mine") is None:
+        state.text(msg("cli.explore.imported_reasons", count=imported.get("reasons") or 0), style="yellow")
+    count = int(view["passed_on"]["count"])
+    if count:
+        state.text(msg("cli.explore.my_reasons", count=count))
+    return count
 
 
 def _control(ctx: typer.Context, control: str, job: str | None, *, yes: bool = True) -> None:
@@ -1034,7 +1052,77 @@ def point_archive(
 ) -> None:
     """Archive a point. On an archived point ``--reason`` / ``--never-again`` change its reason and its
     block; no restore is needed."""
-    _action(ctx, pid, "archive", reason=reason, negative_memory=never_again or None)
+    point = _action(ctx, pid, "archive", reason=reason, negative_memory=never_again or None)
+    state = get_state(ctx)
+    if state.json_output or not state.console.is_terminal or not isinstance(point, dict):
+        return
+    from orange_core.explore.judgement import MAX_REASON_CHARS  # slow to import
+
+    if not point.get("archive_reason_typed"):
+        hint = msg("cli.point.archive_no_reason", id=str(point.get("id")))
+    elif reason and len(" ".join(reason.split())) > MAX_REASON_CHARS:
+        hint = msg("cli.point.archive_long_reason", count=MAX_REASON_CHARS)
+    else:
+        return
+    if state.ws_call(state.client().judgement).get("enabled"):
+        state.text(hint, style="dim")
+
+
+@point_app.command("judgement", cls=LocalizedCommand)
+@cli_command
+def point_judgement(
+    ctx: typer.Context,
+    withhold: Annotated[list[str] | None, typer.Option("--withhold")] = None,
+    pass_on: Annotated[list[str] | None, typer.Option("--pass-on")] = None,
+    mine: Annotated[bool | None, typer.Option("--mine/--not-mine")] = None,
+) -> None:
+    """What the next exploration tells the explorers about the user's opinions, word for word.
+    ``--withhold`` / ``--pass-on`` decide per research point, ``--mine`` / ``--not-mine`` whose the reasons in
+    an imported project are."""
+    state = get_state(ctx)
+    client = state.client()
+    view = None
+    if mine is not None:
+        view = state.ws_call(client.claim_judgement, mine)
+    changes = [([normalize_id(p, "P") for p in pids or []], away) for pids, away in ((withhold, True), (pass_on, False))]
+    for pids, away in changes:
+        if pids:
+            view = state.ws_call(client.withhold_note, pids, away)
+    view = view or state.ws_call(client.judgement)
+
+    def show() -> None:
+        for pids, away in changes:
+            lines = view["withheld"] if away else view["passed_on"]["lines"]
+            found = {pid for line in lines for pid in line["ids"]}
+            if missing := [pid for pid in pids if pid not in found]:
+                state.text(msg("cli.point.judgement.no_sentence", ids=", ".join(missing)), style="yellow")
+        _show_judgement(state, view)
+
+    state.result(view, show)
+
+
+def _show_judgement(state: AppState, view: dict[str, Any]) -> None:
+    passed_on = view["passed_on"]
+    if imported := view.get("imported"):
+        answer = {True: "mine", False: "not_mine"}.get(imported.get("mine"), "unanswered")
+        style = "yellow" if answer == "unanswered" else "dim"
+        state.text(msg(f"cli.point.judgement.imported.{answer}", count=imported.get("reasons") or 0), style=style)
+    if not view.get("enabled"):
+        state.text(msg("cli.point.judgement.off"), style="yellow")
+    if passed_on["lines"]:
+        intro = "explore.judgement.intro" if view.get("enabled") else "explore.judgement.would_be"
+        state.text(msg(intro), style="dim")
+        for line in passed_on["lines"]:
+            state.text(line["text"])
+    else:
+        state.text(msg("explore.judgement.nothing"))
+    if passed_on["left_out"]:
+        state.text(msg("explore.judgement.left_out", count=passed_on["left_out"]), style="dim")
+    if view["withheld"]:
+        state.text(msg("cli.point.judgement.withheld"))
+        for line in view["withheld"]:
+            state.text(line["text"], style="dim")
+    state.text(msg("explore.judgement.scope"), style="dim")
 
 
 @point_app.command("restore", cls=LocalizedCommand)

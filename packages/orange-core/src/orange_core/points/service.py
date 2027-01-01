@@ -66,6 +66,7 @@ from orange_core.points.model import (
     revision_unchecked,
     verdict_outdated,
 )
+from orange_core.points.ratings import my_archive_reason
 from orange_core.points.scoring import (
     RUBRIC_VERSION,
     InvalidPanel,
@@ -961,6 +962,7 @@ class PointService:
                 "experiment_evidence",
                 "outdated_verdicts",
                 "outdated_reasons",
+                "note_withheld",
             },
         )
 
@@ -1911,6 +1913,23 @@ class PointService:
             if point.pinned != pinned:
                 self._commit([self._event(ev.PINNED if pinned else ev.UNPINNED, pid, actor)])
         return self.get(pid)
+
+    def withhold_notes(
+        self, pids: Iterable[str], withheld: bool, *, actor: Actor | None = None
+    ) -> builtins.list[str]:
+        """Do not pass the user's sentences about these points on to the explorers, or (``withheld=False``)
+        pass them on again; the sentences stay. Returns the ids this changed: a point without a sentence of
+        the user's has nothing to withhold and is left alone."""
+        actor = actor or Actor.user()
+        with self.ws.transaction():
+            points = [self._require(pid) for pid in dict.fromkeys(pids)]
+            events = [
+                self._event(ev.NOTE_WITHHELD, p.id, actor, {"withheld": withheld})
+                for p in points
+                if p.note_withheld != withheld and not (withheld and my_archive_reason(self.ws.state, p) is None)
+            ]
+            self._commit(events)
+        return [e.subject for e in events if e.subject]
 
     def refresh_conclusions(
         self, pids: Iterable[str] | None = None, *, actor: Actor | None = None

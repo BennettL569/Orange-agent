@@ -22,6 +22,10 @@ Event types owned here (ARCHITECTURE.md §4):
     ``data = {to_commit, to_seq, before_commit, effective}``; written by a rollback to an automatic
     snapshot (:func:`orange_core.history.rollback`). The projection rule is in
     :mod:`orange_core.events.rollback`.
+``workspace.judgement_claimed``
+    ``data = {mine}``; the user's answer to whose the opinions from before an import are
+    (:func:`orange_core.explore.judgement.claim`). It changes the ``authorship`` slice, which also keeps
+    folding events a rollback voided: who wrote a sentence is a fact a rollback does not change.
 
 The ``counters`` slice keeps folding events a rollback voided (``keep_on_rollback``): a display id is
 never handed out twice.
@@ -42,7 +46,7 @@ from orange_core.events.envelope import Event
 from orange_core.events.slices import EntityRow, register_slice
 from orange_core.ids import DISPLAY_ID_RE
 
-__all__ = ["WorkspaceMeta"]
+__all__ = ["Authorship", "WorkspaceMeta"]
 
 
 @dataclass
@@ -65,6 +69,17 @@ class WorkspaceMeta:
     """``data`` of every ``workspace.migrated`` event (with ``seq`` / ``ts``)."""
     last_rollback: dict = field(default_factory=dict)
     """``data`` of the latest ``workspace.rolled_back`` event without ``effective`` (with ``seq`` / ``ts``)."""
+
+
+@dataclass
+class Authorship:
+    """State of the ``authorship`` slice: which opinions in the project are the user's own
+    (:func:`orange_core.points.ratings.is_mine`)."""
+
+    imported_seq: int = 0
+    """``seq`` of the last ``workspace.imported`` event; what is older may be somebody else's."""
+    claimed: bool | None = None
+    """The user's answer for what is older: theirs, somebody else's, not answered. Every import asks anew."""
 
 
 def _on_initialized(state: WorkspaceMeta, event: Event) -> None:
@@ -112,6 +127,16 @@ def _on_rolled_back(state: WorkspaceMeta, event: Event) -> None:
     state.last_rollback = _with_stamp(event, drop=("effective",))
 
 
+def _on_import_boundary(state: Authorship, event: Event) -> None:
+    state.imported_seq, state.claimed = event.seq, None
+
+
+def _on_judgement_claimed(state: Authorship, event: Event) -> None:
+    mine = event.data.get("mine")
+    if isinstance(mine, bool):
+        state.claimed = mine
+
+
 def _workspace_rows(state: WorkspaceMeta) -> Iterator[EntityRow]:
     if state.workspace_id:
         yield EntityRow(
@@ -157,6 +182,16 @@ register_slice(
 )
 
 register_slice("counters", initial=dict, reducers={"*": _bump_counter}, keep_on_rollback=True)
+
+register_slice(
+    "authorship",
+    initial=Authorship,
+    reducers={
+        "workspace.imported": _on_import_boundary,
+        "workspace.judgement_claimed": _on_judgement_claimed,
+    },
+    keep_on_rollback=True,
+)
 
 from orange_core.events.foundation_payloads import register_payloads as _register_payloads  # noqa: E402
 

@@ -38,6 +38,7 @@ from rapidfuzz import fuzz
 
 from orange_core.budget.events import LiteratureUseData
 from orange_core.budget.meter import in_durable_job, request_metering
+from orange_core.clock import utcnow
 from orange_core.errors import BudgetExceeded, OrangeError, PriceUnknown
 from orange_core.events import Actor, Event, NewEvent
 from orange_core.explore import events as xev
@@ -57,6 +58,7 @@ from orange_core.explore.contracts import (
 )
 from orange_core.explore.direction import CHECKLIST_ITEMS, sha256_text
 from orange_core.explore.jobs import ACTIVE_STATES, allowed_transition
+from orange_core.explore.judgement import researcher_notes
 from orange_core.explore.reasoning_review import ReviewCall, ReviewInputs, review_by_reasoning
 from orange_core.explore.references import (
     PdfCache,
@@ -68,7 +70,7 @@ from orange_core.explore.references import (
     references_prompt_text,
     resolve_references,
 )
-from orange_core.explore.report import finding_text, render_explore_report, report_relpath
+from orange_core.explore.report import MY_REASONS, finding_text, render_explore_report, report_relpath
 from orange_core.explore.rescore import RESCORE_STAGE, rescore_plan
 from orange_core.explore.schemas import (
     MAX_CARDS_PER_EXPLORER,
@@ -1187,6 +1189,8 @@ def _explore_settings(
         "verify_mode": cfg.points.verify_mode,
         "watch_points": int(cfg.explore.literature_watch_points),
         "watch_days": int(cfg.explore.literature_watch_days),
+        # the client showed the user's reasons before the start (absent in older recordings: nothing is passed on)
+        "my_reasons": params.use_my_reasons is True,
         "start_round": start_round,
         # a cancel request is honoured between the paid stages of a round (absent in older recordings)
         "stage_cancel": True,
@@ -1335,7 +1339,8 @@ def _round_context(s: ExploreServices) -> dict[str, Any]:
         }
         for n in s.points.negative_memory(include_rejected=True)
     ]
-    findings = [f.text for f in s.workspace.state.memory.latest(FINDINGS_IN_CONTEXT)]
+    # what the explorers were told is for the report: here it would outlive the switch
+    findings = [f.text for f in s.workspace.state.memory.findings if f.kind != MY_REASONS][-FINDINGS_IN_CONTEXT:]
     return {
         "direction": view.text,
         "clarifications": s.direction.clarifications_text(),
@@ -1365,20 +1370,37 @@ def _negative_lines(negative: Sequence[Mapping[str, Any]]) -> str:
     )
 
 
+def _notes_for_round(s: ExploreServices, job_id: str, rnd: int, idem: str) -> dict[str, Any] | None:
+    """The user's reasons for the explorers of this round (``None``: the project's switch is off by now, or
+    there are none). Which points they speak of is recorded before anything is sent, once per job and again
+    when the points change: the report shows it."""
+    if not s.workspace.config.explore.use_my_reasons:
+        return None
+    notes = researcher_notes(s.workspace.state, utcnow())
+    if not notes.lines:
+        return None
+    told = [f for f in s.workspace.state.memory.findings if f.kind == MY_REASONS and f.job_id == job_id]
+    if not told or set(str(told[-1].data.get("ids")).split(", ")) != set(notes.ids):
+        _record_findings(s, job_id, rnd, [_finding(MY_REASONS, ids=", ".join(notes.ids))], f"{idem}:my_reasons")
+    return {"text": notes.text, "ids": notes.ids}
+
+
 async def _round_context_and_knowledge(
-    s: ExploreServices, metering: dict[str, Any] | None = None
+    s: ExploreServices, metering: dict[str, Any] | None = None, notes_for: dict[str, Any] | None = None
 ) -> dict[str, Any]:
-    """:func:`_round_context` plus the knowledge-base passages for the direction (``"knowledge"``).
+    """:func:`_round_context` plus the knowledge-base passages for the direction (``"knowledge"``) and, with
+    ``notes_for`` (the arguments of :func:`_notes_for_round`), the user's reasons (``"notes"``).
 
     One durable step, not two: the knowledge base used to be absent in every server, so a run recorded
-    then has no separate knowledge step, and adding one would shift the step sequence it replays.
-    A context recorded without ``"knowledge"`` reads as ``"none"``."""
+    then has no separate knowledge step, and adding one would shift the step sequence it replays. The same
+    holds for the reasons. A context recorded without ``"knowledge"`` or ``"notes"`` reads as ``"none"``."""
     usage = metering or {}
     attribution = s.attribution(
         "embedder", stage=str(usage.get("stage") or "explore"), job_id=usage.get("job_id")
     )
     with request_metering(attribution, idem=usage.get("idem")):
         context = _round_context(s)
+        context["notes"] = _notes_for_round(s, **notes_for) if notes_for else None
         context["knowledge"] = await _kb_snippets(s, context["direction"])
         return context
 
@@ -4340,6 +4362,7 @@ async def _explore_generate(
             "stage": "explore",
             "idem": run.idem(f"{tag}:context"),
         },
+        {"job_id": run.job_id, "rnd": rnd, "idem": run.idem(f"{tag}:context")} if st.get("my_reasons") else None,
     )
     knowledge = str(context.get("knowledge") or "none")
     known = context["known"][-KNOWN_POINTS_IN_CONTEXT:]
@@ -4352,6 +4375,7 @@ async def _explore_generate(
         or "none",
         "known_points": "\n".join(f"- {p['id']}: {p['title']} | {p['hypothesis']}" for p in known) or "none",
         "negative_memory": _negative_lines(context["negative"]),
+        "researcher_notes": (context.get("notes") or {}).get("text") or "none",
         "findings": "\n".join(f"- {f}" for f in context["findings"]) or "none",
         "knowledge": knowledge,
         "max_cards": str(st["cards_per_explorer"]),

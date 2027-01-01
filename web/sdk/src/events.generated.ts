@@ -1347,6 +1347,15 @@ export interface PointLiteratureCheckedData {
   [key: string]: unknown;
 }
 
+/** ``data`` of ``point.note_withheld``. */
+export interface PointNoteWithheldData {
+  /** Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``. */
+  conclusion?: CardConclusion | null;
+  /** ``true``: the user's sentence about the point is not passed on to the explorers. */
+  withheld: boolean;
+  [key: string]: unknown;
+}
+
 /** ``data`` of ``point.pinned`` (empty apart from an optional conclusion). */
 export interface PointPinnedData {
   /** Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``. */
@@ -1749,6 +1758,13 @@ export interface WorkspaceInitializedData {
   [key: string]: unknown;
 }
 
+/** ``data`` of ``workspace.judgement_claimed`` (the user says whose the opinions from before the import are). */
+export interface WorkspaceJudgementClaimedData {
+  /** ``true``: the user wrote them; ``false``: somebody else did, and they are not used. */
+  mine: boolean;
+  [key: string]: unknown;
+}
+
 /** ``data`` of ``workspace.migrated`` (written by ``orange migrate``). */
 export interface WorkspaceMigratedData {
   /** Format version before the migration. */
@@ -1833,6 +1849,7 @@ export interface EventDataByType {
   'point.fix_marked': PointFixMarkedData;
   'point.flagged': PointFlaggedData;
   'point.literature_checked': PointLiteratureCheckedData;
+  'point.note_withheld': PointNoteWithheldData;
   'point.pinned': PointPinnedData;
   'point.purged': PointPurgedData;
   'point.restored': PointRestoredData;
@@ -1865,6 +1882,7 @@ export interface EventDataByType {
   'workspace.id_changed': WorkspaceIdChangedData;
   'workspace.imported': WorkspaceImportedData;
   'workspace.initialized': WorkspaceInitializedData;
+  'workspace.judgement_claimed': WorkspaceJudgementClaimedData;
   'workspace.migrated': WorkspaceMigratedData;
   'workspace.rolled_back': WorkspaceRolledBackData;
 }
@@ -1926,6 +1944,7 @@ export const EVENT_TYPES = [
   'point.fix_marked',
   'point.flagged',
   'point.literature_checked',
+  'point.note_withheld',
   'point.pinned',
   'point.purged',
   'point.restored',
@@ -1958,6 +1977,7 @@ export const EVENT_TYPES = [
   'workspace.id_changed',
   'workspace.imported',
   'workspace.initialized',
+  'workspace.judgement_claimed',
   'workspace.migrated',
   'workspace.rolled_back',
 ] as const;

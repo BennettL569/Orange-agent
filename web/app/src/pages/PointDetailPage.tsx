@@ -12,7 +12,7 @@ import {
   type VenueFit,
   type WorkspaceId,
 } from '@orange/sdk';
-import { useExportPack, usePapers, usePoint, usePointAction, useReviewScore, useRuns, useVenues, useVenueProfile, type ArchiveChoice } from '../api/hooks';
+import { useExportPack, usePapers, usePoint, usePointAction, useReviewScore, useRuns, useVenues, useVenueProfile, useWithholdNotes, type ArchiveChoice } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
 import {
   ConclusionLine,
@@ -148,6 +148,7 @@ function ArchivedNote({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint 
   const toast = useToast();
   const errorText = useErrorText();
   const archive = usePointAction(ws);
+  const withhold = useWithholdNotes(ws);
   const { readOnly, hint } = useReadOnly(ws);
   const [editing, setEditing] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -183,6 +184,19 @@ function ArchivedNote({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint 
           </button>
         )}
       </div>
+      {typed && p.note_withheld && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span>{t('web.points.archive.not_passed_on')}</span>
+          <button
+            {...button}
+            disabled={withhold.isPending || readOnly}
+            aria-label={t('web.reasons.undo_aria', { ids: p.id })}
+            onClick={() => withhold.mutate({ ids: [p.id], withheld: false }, { onError: (err) => setFailure(errorText(err)) })}
+          >
+            {t('web.reasons.undo')}
+          </button>
+        </div>
+      )}
       {kept && <p className="muted text-xs">{t(blocked ? 'web.points.archive.blocked' : 'web.points.archive.same_words', { id: p.id })}</p>}
       {failure && !editing && (
         <p role="alert" className={`rounded-md border px-3 py-2 ${TONE_CLASSES.danger}`}>
@@ -191,6 +205,7 @@ function ArchivedNote({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint 
       )}
       {editing && (
         <ArchiveReasonDialog
+          ws={ws}
           pointId={p.id}
           initial={typed}
           busy={archive.isPending}

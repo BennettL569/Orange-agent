@@ -28,6 +28,8 @@ Event types owned here (``subject`` is always the point id ``P0007``)::
     point.literature_checked {"new_keys": [work keys], "collided": bool, "work"?: work key}
                            (an exploration looked for new colliding literature; sets
                            literature_checked_at)
+    point.note_withheld    {"withheld": bool}                        (the user's sentence about the point is not
+                           passed on to the explorers, or passed on again)
 
 Every ``point.*`` event bumps ``revision`` and ``updated_at``; any of them may also carry
 ``"conclusion"`` (the card conclusion after the change), which the reducer stores.
@@ -89,6 +91,7 @@ __all__ = [
     "FIX_MARKED",
     "FLAGGED",
     "LITERATURE_CHECKED",
+    "NOTE_WITHHELD",
     "PINNED",
     "PURGED",
     "RESTORED",
@@ -131,6 +134,7 @@ SCORE_REVIEWED = "point.score_reviewed"
 EVIDENCE_RECORDED = "point.evidence_recorded"
 LITERATURE_CHECKED = "point.literature_checked"
 VERDICTS_OUTDATED = "point.verdicts_outdated"
+NOTE_WITHHELD = "point.note_withheld"
 
 #: All ``point.*`` event types handled by the slice.
 EVENT_TYPES: tuple[str, ...] = (
@@ -152,6 +156,7 @@ EVENT_TYPES: tuple[str, ...] = (
     EVIDENCE_RECORDED,
     LITERATURE_CHECKED,
     VERDICTS_OUTDATED,
+    NOTE_WITHHELD,
 )
 
 
@@ -380,6 +385,7 @@ def _on_created(state: PointsState, event: Event) -> None:
         updated_at=event.ts,
         revision=1,
         history=[],
+        note_withheld=False,
         flags={k: v for k, v in flags.items() if k != "needs_input"} if isinstance(flags, dict) else {},
     )
     try:
@@ -588,7 +594,10 @@ def _on_archived(state: PointsState, event: Event) -> None:
         point.archived_from = from_
     point.status = PointStatus.ARCHIVED
     reason = data.get("reason")
-    point.archive_reason = reason if isinstance(reason, str) and reason else None
+    reason = reason if isinstance(reason, str) and reason else None
+    if event.actor.kind == "user" and reason not in (None, point.archive_reason):
+        point.note_withheld = False  # a new sentence: the earlier "do not pass on" was about the old one
+    point.archive_reason = reason
     point.negative_memory = bool(data.get("negative_memory", False))
     if isinstance(data.get("rounds_unselected"), int):
         point.rounds_unselected = data["rounds_unselected"]
@@ -726,6 +735,18 @@ def _on_literature_checked(state: PointsState, event: Event) -> None:
     _bump(state, point, event)
 
 
+def _on_note_withheld(state: PointsState, event: Event) -> None:
+    point = _target(state, event)
+    if point is None:
+        return
+    withheld = event.data.get("withheld")
+    if not isinstance(withheld, bool):
+        _skip(event, f"withheld is not a boolean: {withheld!r}")
+        return
+    point.note_withheld = withheld
+    _bump(state, point, event)
+
+
 # --------------------------------------------------------------------------------------------
 # cross-module reducers
 # --------------------------------------------------------------------------------------------
@@ -859,6 +880,7 @@ _REDUCERS = {
     SCORE_REVIEWED: _on_score_reviewed,
     EVIDENCE_RECORDED: _on_evidence_recorded,
     LITERATURE_CHECKED: _on_literature_checked,
+    NOTE_WITHHELD: _on_note_withheld,
     "question.created": _on_question_created,
     "question.answered": _on_question_closed,
     "question.cancelled": _on_question_closed,

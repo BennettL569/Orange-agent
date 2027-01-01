@@ -911,6 +911,7 @@ orange explore start --hours 2 --budget 30 --max-rounds 10 --depth quick --follo
 | `--max-rounds` | maximum rounds (≤ 50) | `explore.max_rounds` = 10 |
 | `--depth` | verification depth `quick` / `standard` / `deep` | `points.verify_depth` = standard |
 | `--prevent-sleep` | keep the computer awake during the window | off |
+| `--no-my-reasons` | do not tell the explorers your archive reasons this time (see below) | off |
 | `--follow` | watch the progress after starting | off |
 
 Each round goes like this:
@@ -926,6 +927,33 @@ Each round goes like this:
 
 The run stops when the time, the budget or the rounds are used up, or after 3 rounds without a new
 point, and then writes a report.
+
+**The explorers know why you archived a point.** The reason you typed when archiving a point (section 8) goes
+to the three explorers as a hint: avoid ideas that would earn the same objection. No score is changed, and the
+judges never see it. Whether this leads to better ideas has not been tested.
+
+- **See the text.** The window that starts an exploration says how many research points it is about. **Show the
+  text** shows what they are told, word for word. There you can edit a reason, choose **Do not pass on**, or tick **Not
+  this time**. In the terminal, `orange explore start` tells you first; for the text and a choice per point:
+
+  ```sh
+  orange point judgement                   # the text for the explorers, and what is held back
+  orange point judgement --withhold P0009  # hold this one back; --pass-on P0009 passes it on again
+  ```
+
+- **How much.** Only the newest 15 lines of the last 12 months. Points with the same reason share one line. At
+  most 300 characters of a reason are passed on.
+- **What is not passed on.** The reason of a score review, stage reasons and answers to questions about a single
+  research point. Wishes that are not about one point belong in the research direction.
+- **During a run.** If the run passes your reasons on, a reason you type meanwhile is passed on from the next
+  round. If you turn the switch off meanwhile, nothing is passed on from the next round.
+- **Imported projects.** Reasons from before the import may be somebody else's. Orange does not use them until you
+  say whose they are: **They are mine** or **Someone else's** in the start window, or `orange point judgement
+  --mine` / `--not-mine`. You can change the answer later. A folder that was simply copied has no record of an
+  import; Orange cannot tell whose the reasons are and takes them for yours.
+
+The report lists the research points the explorers were told about. To turn this off for the project, see
+`explore.use_my_reasons` in section 12.
 
 Verification depth:
 
@@ -1119,9 +1147,9 @@ orange point restore P0009
   replaces the reason, `--reason ""` removes what you wrote, `--never-again` adds the block. Only
   `orange point restore P0009` lifts the block; it also clears the reason.
 
-  The sentence is for you. It is kept in the project and shown on the point page and in the report of an
-  exploration. An exploration does not send it to a model; the chat model can read it when you talk about
-  the point.
+  The sentence is kept in the project and shown on the point page and in the report of an exploration. The next
+  exploration tells it to the explorers as a hint; you can see the text before the start, and hold it back
+  (section 7). The chat model can read it too when you talk about the point.
 
 **Editing `point.md`.** The files `point.md`, `evidence.md`, `critique.md` and `venue-fit.md` in
 `points/P0007-<slug>/` (just `points/P0013/` for titles in Chinese or other non-Latin scripts) are
@@ -1166,7 +1194,7 @@ The stages are planning, experimenting, analyzing, writing and reviewing. The bo
 on each card in progress, and the point page has the same buttons (**Mark completed** asks first, as
 the CLI does: a completed point can be archived but never returns to a work stage). `purge` deletes an archived point
 for good: its folder and its row disappear, but the event log keeps its history. It cannot be
-undone, so it always asks (`--yes` skips the question). Orange may then suggest the idea again, also when you had
+undone, so it always asks (`--yes` skips the question). Orange then no longer uses your reason and may suggest the idea again, also when you had
 archived it with **never suggest again**; to keep it away, leave the point in the archive.
 
 **Items to fix.** Find the current item ids with `orange point show P0007`. Tick items on the web card or run
@@ -1540,6 +1568,7 @@ A value can be a number, `true`/`false`, `null` (back to the default), a JSON li
 | `points.ask_policy` | `balanced` or `strict` |
 | `points.revise_after_review` | `true` (default) / `false` — at `standard` or `deep` depth, revise an eligible agent point once and verify it again if a fatal flaw is confirmed or remains unsettled. Open fixes alone never trigger revision. |
 | `explore.max_rounds`, `explore.top_k`, `explore.idle_rounds_stop`, `explore.max_hours` | exploration limits |
+| `explore.use_my_reasons` | `true` (default) / `false`: tell the explorers your reasons for archived research points (section 7) |
 | `budget.currency`, `budget.usd_to_cny`, `budget.project_limit`, `budget.explore_window` | budget |
 | `budget.verify_cost_target` | target for the median cost of verifying one point, checked by `orange budget report` (10.1) |
 | `venues.save_threshold` | `borderline` or `meets` |
@@ -1574,7 +1603,8 @@ You can also edit `orange.toml` directly; it is the authoritative project config
 is `schemas/config/orange-toml.schema.json` in the Orange repository, so editors with TOML schema support
 can validate it. The web
 Settings page has a **Verification and questions** section for `points.verify_mode`, `verify_depth`,
-`ask_policy` and `revise_after_review` (with the honest depth hint and a pointer to the privacy modes). Download
+`ask_policy`, `revise_after_review` (with the honest depth hint and a pointer to the privacy modes) and
+`explore.use_my_reasons`; **What the explorers are told**, below them, shows the text at any time. Download
 mirrors (`mirrors.*`) are app settings; see [1.1 Mirrors](#11-mirrors-mainland-china). Update settings
 (`updates.*`: channel, automatic checks, reminders) are app settings too; see 16.5. The web Settings page
 has them under **Updates**: the installed version, the release channel, "Check for new versions
@@ -1594,6 +1624,16 @@ orange privacy dataflow --all    # also roles that have no model
 
 The web shows the same under Settings → Privacy. By default literature services receive only a few
 keywords (`literature.external_search = keywords_only`).
+
+**Your archive reasons.** An exploration sends them to the model of the role "explorer", once per explorer and
+round (section 7). Literature services do not get them. But an idea proposed after reading them can reflect
+them, and the keywords of an idea are searched. The prompt tells the model not to copy your words; Orange
+cannot guarantee that it obeys. After "do not pass on", or with the switch off, the sentences stay in the project
+files, in the version history and in an `orange export`, also after you delete the point.
+A rollback (16.3) restores the settings and choices of that time: anything you held back or switched off since
+is undone, so look at the text again before the next exploration.
+If you keep your own version of an explorer prompt in `.orange/prompts`, add `researcher_notes` to its
+`variables` and a line `{{ researcher_notes }}` to its text. Without them Orange skips your version and uses its own.
 
 Two project modes restrict where prompts may go:
 
@@ -1656,6 +1696,10 @@ When the agent needs approval, the chat shows an approval card. With `auto_revie
 `approval_reviewer` role decides first; when it cannot decide (no model set, budget used up, a
 privacy mode refuses it, an error), the request comes to you — nothing runs without an approval. The
 web has the same under Settings → Agent permissions.
+
+When the agent wants to start an exploration, the card also says about how many research points the explorers
+are told your opinion, with the text and **Not this time** (section 7). An exploration that started without
+showing you a card (`bypass`, an allow rule or the automatic review) does not pass your reasons on.
 
 ### 12.3 Collaboration styles: how much Orange does on its own
 

@@ -250,6 +250,9 @@ class ExploreSection(_Section):
     literature_watch_days: int = Field(30, ge=1)
     """A point is looked up again at most once in this many days (counted from its last check, else
     from its verification)."""
+    use_my_reasons: bool = True
+    """Tell the explorers why the user archived earlier research points (the client that starts an
+    exploration shows the text first). ``false``: no exploration of this project gets it."""
 
 
 class BudgetSection(_Section):

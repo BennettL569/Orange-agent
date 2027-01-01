@@ -421,6 +421,13 @@
       "event_type": "point.literature_checked"
     },
     {
+      "path": "events/point.note_withheld.schema.json",
+      "title": "Orange event point.note_withheld",
+      "model": "orange_core.points.event_payloads.PointNoteWithheldData",
+      "version": "envelope v1",
+      "event_type": "point.note_withheld"
+    },
+    {
       "path": "events/point.pinned.schema.json",
       "title": "Orange event point.pinned",
       "model": "orange_core.points.event_payloads.PointPinnedData",
@@ -643,6 +650,13 @@
       "model": "orange_core.events.foundation_payloads.WorkspaceInitializedData",
       "version": "envelope v1",
       "event_type": "workspace.initialized"
+    },
+    {
+      "path": "events/workspace.judgement_claimed.schema.json",
+      "title": "Orange event workspace.judgement_claimed",
+      "model": "orange_core.events.foundation_payloads.WorkspaceJudgementClaimedData",
+      "version": "envelope v1",
+      "event_type": "workspace.judgement_claimed"
     },
     {
       "path": "events/workspace.migrated.schema.json",

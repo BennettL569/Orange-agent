@@ -107,6 +107,18 @@ describe('applyEvent: verify job lifecycle refreshes point details', () => {
     created_at: '2026-12-27T12:00:00Z',
   });
 
+  it.each([
+    ['point.archived', 'P0001', { action: 'archive', from: 'candidate' }],
+    ['point.note_withheld', 'P0001', { withheld: true }],
+    ['config.changed', 'w', { changed: ['explore'], source: 'cli' }],
+    ['workspace.judgement_claimed', 'w', { mine: true }],
+  ] as const)('refreshes what the explorers are told on %s', (type, subject, data) => {
+    const qc = new QueryClient();
+    const spy = vi.spyOn(qc, 'invalidateQueries');
+    applyEvent(qc, 'w', ev(type, subject, { ...data }));
+    expect(spy).toHaveBeenCalledWith({ queryKey: qk.judgement('w') });
+  });
+
   it('invalidates points on job.created for verify jobs, but not for other job kinds', () => {
     const qc = new QueryClient();
     const spy = vi.spyOn(qc, 'invalidateQueries');

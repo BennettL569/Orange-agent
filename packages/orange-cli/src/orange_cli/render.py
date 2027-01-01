@@ -745,6 +745,8 @@ def _archive_lines(point: Mapping[str, Any]) -> list[Text]:
             codes = [c.strip() for c in reason.split(",")]
             reason = msg("points.view.list_separator").join(label(f"explore.gate.{c}", c) for c in codes)
         lines.append(Text(msg("points.view.archive_reason", reason=reason)))
+        if point.get("note_withheld"):
+            lines.append(Text(msg("cli.point.not_passed_on", id=s(point.get("id"))), style="dim"))
     if point.get("negative_memory"):
         kept = "kept_away" if point.get("archived_by_user") else "kept_away_same_words"
         lines.append(Text(msg(f"cli.point.{kept}", id=s(point.get("id"))), style="dim"))
