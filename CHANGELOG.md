@@ -71,7 +71,7 @@ All notable changes to Orange are listed here. The format follows
     two-column papers, and where your template names the width (`\newcommand{\halfcol}{0.48\columnwidth}`). A width
     Orange cannot read has a report entry. Parts of a figure stand side by side without lines around them, and `trim` with `clip` becomes a
     crop (the Word file still holds the whole picture).
-  - Tables are centred, with the rules of the PDF; rows and short tables are not divided between pages, and notes stay
+  - Tables are centred, with the horizontal rules of the PDF (not those of `\specialrule`); rows and short tables are not divided between pages, and notes stay
     with their table. Columns beside a `p{0.5\linewidth}` are as wide as their words, in Chinese too; they were one
     letter wide in Word.
   - The braces of `\underbrace` and `\overbrace` span their formula, the box of a proof stands in its last line, and an
