@@ -1446,6 +1446,7 @@ def open_workspace(
     strict_reducers: bool | None = None,
     register: bool = True,
     cache_root: Path | None = None,
+    new_id: bool = False,
 ) -> Workspace:
     """Open an existing workspace: validate ``orange.toml``, import slice modules, replay the log.
 
@@ -1454,7 +1455,8 @@ def open_workspace(
     :class:`WorkspaceNeedsMigration` (``orange migrate`` backs it up and migrates it, plan §5.19). The cache
     is used where it lives (``<root>/.orange-cache`` or a relocated ``~/.orange/workspaces/<id>/``), or in
     ``cache_root``: the workspace's own cache is then neither opened nor created. With ``register`` a copy of a
-    listed workspace is refused (:class:`DuplicateWorkspaceId`).
+    listed workspace is refused (:class:`DuplicateWorkspaceId`). ``new_id``: the caller has just given it another id
+    and writes the event about it next.
     """
     root = Path(path).expanduser().resolve()
     paths = WorkspacePaths(root)
@@ -1530,7 +1532,7 @@ def open_workspace(
     if max_event_version > ENVELOPE_VERSION:
         ws._enter_read_only("events", max_event_version)
     meta = ws.state.workspace
-    if meta.workspace_id and meta.workspace_id != ws.id:
+    if meta.workspace_id and meta.workspace_id != ws.id and not new_id:
         log.warning(
             "workspace %s: orange.toml id %s differs from the initialised id %s (copied workspace?)",
             root,

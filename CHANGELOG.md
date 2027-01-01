@@ -14,7 +14,8 @@ All notable changes to Orange are listed here. The format follows
     suggest again**, for one point and for several at once (`orange point archive P0009 --reason "…" --never-again`).
     Such an idea is not proposed again, also in slightly other words. In completely different words or in another
     language it is not recognised, and now and then a new idea that shares most of its words is dropped; the
-    exploration report names each one. Reason and block can be changed later without restoring the point.
+    exploration report names each one. Later you can change the reason or add the block without restoring the point;
+    only a restore lifts the block, and it clears the reason too.
   - *Your reasons reach the explorers.* The next exploration gets them as a hint: at most 15 lines from the last 12
     months, and of each point only what you wrote last. The window that starts it shows the exact text; you can edit or
     hold back a reason, or choose **Not this time** (`orange point judgement`, `orange explore start
@@ -24,10 +25,13 @@ All notable changes to Orange are listed here. The format follows
   - *Rate new points blind.* **Rate blind** above the report of an exploration, **My ratings** on the Research points page
     or `orange point rate` show up to 5 new points, one at a time, without score, conclusion or id. You say whether a
     point is worth a week of your work, then Orange shows its own view. A table compares your first blind answers
-    with Orange's conclusions; below 30 of them it says nothing reliable. Orange does not verify by itself what
+    with Orange's conclusions; below 30 of them it says nothing reliable. An answer is not counted as blind when you
+    have seen the score: Orange remembers what its web page has shown on this computer, and asks you about points that are
+    older than this version. Orange does not verify by itself what
     you called not worth it (pin it to override).
   - If you keep your own version of an explorer prompt in `.orange/prompts`, add `researcher_notes` to its `variables`
-    and a line `{{ researcher_notes }}` to its text; without them Orange uses its own prompt.
+    and a line `{{ researcher_notes }}` to its text; without them Orange uses its own prompt, and `orange doctor` says
+    so.
 - **Export a paper to Word.** `orange paper export-word W1` and "Export to Word" on the paper page write
   `export/W0001.docx` through your own pandoc (3.1 or newer; Orange does not ship it, and `orange doctor` shows
   whether it is found). The export runs the same checks as the PDF build, sets references in GB/T 7714-2015 (numeric
@@ -64,7 +68,8 @@ All notable changes to Orange are listed here. The format follows
     A figure's title always stands below its pictures.
 - **Word export: the file looks like the PDF.**
   - Every picture takes the same share of the text width as in the PDF, also in sub-figures, `minipage`s, tables and
-    two-column papers. Parts of a figure stand side by side without lines around them, and `trim` with `clip` becomes a
+    two-column papers, and where your template names the width (`\newcommand{\halfcol}{0.48\columnwidth}`). A width
+    Orange cannot read has a report entry. Parts of a figure stand side by side without lines around them, and `trim` with `clip` becomes a
     crop (the Word file still holds the whole picture).
   - Tables are centred, with the rules of the PDF; rows and short tables are not divided between pages, and notes stay
     with their table. Columns beside a `p{0.5\linewidth}` are as wide as their words, in Chinese too; they were one
@@ -1572,6 +1577,8 @@ All notable changes to Orange are listed here. The format follows
 - **Jobs run in a copy you keep, in a backup put back in place, and after a resume that was interrupted.** `orange
   import` withdraws the open questions of the jobs it marks as failed, and a folder exchanged while Orange is running is
   noticed.
+- When the server from before an update is still running, every command says so and how to stop it, instead of failing
+  halfway.
 - Clearer messages for a folder that cannot be read; `orange doctor` names the project and reports an ID edited by
   hand; a new project name counts at once.
 - **Settings → Verification and questions saves only what you changed there.** It also wrote back the other options as

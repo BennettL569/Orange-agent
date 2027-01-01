@@ -263,6 +263,7 @@
   "papers.word.figure_not_converted": "图片 {token} 无法转换为 Word 可用的格式（{detail}）；请安装转换程序，或改用 PNG/JPEG 图片",
   "papers.word.figure_low_resolution": "图片 {token} 通过 sips 转换，分辨率可能较低；安装 pdftocairo、pdftoppm 或 Ghostscript 可生成 300 dpi 图片",
   "papers.word.figure_option_ignored": "Word 导出只保留图片 {token} 的 width、height、scale 和 keepaspectratio 选项；已忽略：{detail}。如果图片需要这些选项，请修改 LaTeX",
+  "papers.word.width_unknown": "Orange 读不出图片 {token} 所在位置的宽度 {detail}：Word 中的图片可能比 PDF 中宽或窄，并排的图可能变成上下排列。使用同一宽度的其他图片不再单独提示。请把这个宽度写成 \\linewidth 的几分之几，例如 0.48\\linewidth",
   "papers.word.math_as_tex": "Word 无法转换这个公式，因此显示其 LaTeX 源码：{detail}",
   "papers.word.environment_as_source": "Word 无法排版 {detail} 环境，因此显示其标题和 LaTeX 源码",
   "papers.word.nested_table_as_text": "嵌套表格（{token}）在单元格里显示为文字：各列用空格连接，各行换行；请检查，如果分列很重要，请改成单独的表格",

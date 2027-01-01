@@ -13,6 +13,7 @@ from pathlib import Path
 import httpx
 import pytest
 from orange_core.testing import FakeRuntime
+from orange_server import API_VERSION
 from orange_server.__main__ import main
 from orange_server.errors import ServerAlreadyRunning
 from orange_server.lifecycle import (
@@ -51,13 +52,13 @@ def test_real_server_tcp_unix_socket_and_server_json(
         assert info is not None
         assert _mode(server_json_path(orange_home)) == 0o600
         assert info["pid"] == os.getpid()
-        assert info["api_version"] == 1
+        assert info["api_version"] == API_VERSION
         assert info["port"] > 0 and info["url"] == f"http://127.0.0.1:{info['port']}" == srv.url
         token = info["token"]
         assert len(token) >= 40
 
         # TCP (no auth needed for /version; bearer for the rest)
-        assert httpx.get(f"{srv.url}/api/version", timeout=5).json()["api_version"] == 1
+        assert httpx.get(f"{srv.url}/api/version", timeout=5).json()["api_version"] == API_VERSION
         assert httpx.get(f"{srv.url}/api/workspaces", timeout=5).status_code == 401
         auth = {"Authorization": f"Bearer {token}"}
         assert httpx.get(f"{srv.url}/api/workspaces", headers=auth, timeout=5).status_code == 200

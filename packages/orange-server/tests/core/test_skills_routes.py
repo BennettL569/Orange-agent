@@ -171,6 +171,39 @@ def test_doctor_skill_overrides_check(api: Any, temp_builtin: Path, no_tex: None
     assert "review" in check["message"]
 
 
+def test_doctor_names_own_prompts_that_are_not_used(
+    api: Any, ws_id: str, ow: Any, orange_home: Path, no_tex: None
+) -> None:
+    """An explorer prompt written for an older Orange lacks what the built-in one has got since."""
+    from orange_core.resources import prompts_root
+
+    def checks(lang: str = "en") -> list[dict[str, Any]]:
+        answer = api.get(f"/api/doctor?workspace={ws_id}&locale={lang}").json()
+        return [c for c in answer["checks"] if c["id"] == "own_prompts"]
+
+    text = (prompts_root() / "explorer" / "gap.md").read_text(encoding="utf-8")
+    own, mine = ow.workspace.paths.prompts_dir / "explorer" / "gap.md", orange_home / "prompts" / "explorer" / "gap.md"
+    for path in (own, mine):
+        path.parent.mkdir(parents=True)
+        path.write_text(text, encoding="utf-8")
+    assert checks() == []  # they fit
+    old = text.replace("{{ researcher_notes }}", "").replace("researcher_notes", "my_notes", 1) + "{{ my_notes }}"
+    own.write_text(old, encoding="utf-8")
+    (check,) = checks()
+    assert (check["status"], check["code"]) == ("warn", "doctor.own_prompts_ignored")
+    assert check["details"]["workspace_id"] == ws_id
+    wanted = "explorer/gap.md: researcher_notes is missing in its variables and its text; Orange does not fill in my_notes"
+    assert check["details"]["problems"] == [wanted] and wanted in check["message"]
+    own.write_text(text.replace("{{ researcher_notes }}", ""), encoding="utf-8")
+    assert checks()[0]["details"]["problems"] == [
+        "explorer/gap.md: researcher_notes must stand both in its variables and in its text"
+    ]
+    mine.write_text("no front matter", encoding="utf-8")
+    home, project = checks("zh-CN")
+    assert "workspace_id" not in home["details"] and home["details"]["problems"] == ["explorer/gap.md: 无法读取，或者放错了文件夹"]
+    assert len(project["details"]["problems"]) == 1  # the other one is not repeated for every project
+
+
 def test_doctor_workspace_skill_overrides_check(
     api: Any, ws_id: str, temp_builtin: Path, no_tex: None
 ) -> None:

@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 
 from orange_core.papers.texscan import read_group, skip_space
+from orange_core.papers.wordmacros import definitions
 from orange_core.papers.wordnumbers import FLOATS, SUBFLOAT_COMMANDS, SUBFLOATS, read_options
 from orange_core.papers.wordscan import (
     GLUE,
@@ -31,13 +32,15 @@ from orange_core.papers.wordscan import (
     environments,
     math_mask,
     read_arguments,
+    row_end,
     separators,
 )
-from orange_core.papers.wordtables import behind_rules
+from orange_core.papers.wordtables import behind_rules, longtable_parts
 
 __all__ = ["LABEL_MARK", "PICTURE_OPTIONS", "TABLE_MARK", "Cell", "Place", "TableRules", "natural_size", "note_partial_rules", "picture_places", "read_length", "table_rules"]
 
 Lengths = dict[str, float]  # the name of a length (``linewidth``, ``em``) -> points of TeX
+Types = Mapping[str, tuple[int, str]]  # the letter of a column type -> how many arguments it takes, and what it stands for
 Size = tuple[float, float]
 
 _BP = 72.27 / 72
@@ -76,8 +79,10 @@ _GAP = re.compile(
     rf"\\hspace(?P<fixed>\*?)\s*\{{(?P<space>[^{{}}]*)\}}|\\hskip\s*(?P<skip>{GLUE})\s?|"
     r"\\(?P<name>hfill?|hss|q?quad|enspace|enskip|thinspace|space)(?![A-Za-z])\s*|(?P<thin>\\,)|(?P<blank>~|\\?\s+)"
 )
+_LINE_END = re.compile(r"\\\\|\n[ \t]*\n|\\(?:newline|par)(?![A-Za-z])")
 _BLANK = 0.3  # em: a blank in a full line; TeX squeezes it a little before it breaks a line that is centred
 _GAPS = {"quad": 1.0, "qquad": 2.0, "enspace": 0.5, "enskip": 0.5, "thinspace": 1 / 6, "space": _BLANK}  # in em
+_DEF = re.compile(r"\\[egx]?def\s*\\([A-Za-z@]+)\s*(?=\{)")
 _SET = re.compile(r"\\(setlength|addtolength)\s*(?:\{\s*\\([A-Za-z]+)\s*\}|\\([A-Za-z]+))\s*(?=\{)")
 # what is measured here by these lengths has to know them: set to a value nobody can read, they stay as they were
 _NEEDED = frozenset({"textwidth", "textheight", "columnwidth", "linewidth", "hsize", "columnsep", "tabcolsep"})
@@ -90,6 +95,15 @@ _INVISIBLE = re.compile(
 def _letters(text: str) -> int:
     """About how many letters wide ``text`` is, with the spaces between its words."""
     return len(" ".join(_INVISIBLE.sub(lambda found: " " if found[0] in "~ \t\n" else "", text).split()))
+
+
+def _text_lines(text: str, start: int, end: int) -> list[tuple[int, int]]:
+    """Where the lines between ``start`` and ``end`` begin and end that the text itself divides, without what divides them."""
+    lines, at = [], start
+    for found in _LINE_END.finditer(text, start, end):
+        lines.append((at, max(at, found.start())))
+        at = min(end, row_end(text, found.end())) if found[0] == "\\\\" else found.end()
+    return [(a, b) for a, b in [*lines, (at, end)] if text[a:b].strip()]
 
 
 @dataclass(frozen=True)
@@ -111,6 +125,7 @@ class Place:
     points: Size | None = None  # its size instead, when it goes by that of the letters
     crop: tuple[float, float, float, float] | None = None  # left, top, right, bottom: the shares that are cut away
     unread: tuple[str, ...] = ()  # the options with a length that could not be read
+    around: tuple[str, ...] = ()  # the widths of what it stands in that could not be read, as they are written
     line: int = 0  # the number of the line it shares with other pictures, nothing but blanks between them; 0: alone
     row: int = 0  # the number of its row of boxes; 0 without one
     cell: int = 0
@@ -207,8 +222,50 @@ def read_length(text: str, known: Mapping[str, float]) -> float | None:
     return value if power else value * _BP
 
 
-def _page(main: str) -> Lengths:
-    """The lengths of the page the main file of the template sets. `` frame``: what a picture is a share of."""
+@dataclass(frozen=True)
+class _Template:
+    """What the main file and the ``files`` it reads name: what several of them define in different ways is not known, unless the main file has it."""
+
+    main: str
+    files: tuple[str, ...] = ()
+    macros: dict[str, str] = field(default_factory=dict)  # those without arguments: ``0.48\\columnwidth``
+    types: dict[str, tuple[int, str]] = field(default_factory=dict)  # of columns
+
+    @staticmethod
+    def of(main: str, files: Iterable[str]) -> _Template:
+        found = _Template(main, tuple(files))
+        for texts in (found.files, (main,)):
+            macros: dict[str, set[str]] = {}
+            types: dict[str, set[tuple[int, str]]] = {}
+            for text in texts:
+                for d in definitions(text):
+                    if not d.args and not d.foreign and not (texts == (main,) and d.command == "providecommand" and d.name in found.macros):
+                        macros.setdefault(d.name, set()).add(d.body)
+                for word in _DEF.finditer(text):
+                    macros.setdefault(word[1], set()).add((read_group(text, word.end()) or ("",))[0])
+                for call in calls(text, {"newcolumntype": "mom"}):
+                    count = call.args[1].text.strip() if call.args[1] else "0"
+                    types.setdefault(call.args[0].text.strip(), set()).add((int(count) if count.isdecimal() else 0, call.args[2].text))
+            for known, new in ((found.macros, macros), (found.types, types)):
+                for name, meant in new.items():
+                    known.pop(name, None)  # type: ignore[attr-defined]
+                    if len(meant) == 1:
+                        known[name] = meant.pop()  # type: ignore[index]
+        return found
+
+    def spelled(self, length: str) -> str:
+        """``length`` with the macros of the template."""
+        for _ in range(10):
+            new = re.sub(r"\\([A-Za-z@]+)[ \t]*", lambda word: self.macros.get(word[1], word[0]), length)
+            if new == length or len(new) > 2000:
+                break
+            length = new
+        return length
+
+
+def _page(template: _Template) -> Lengths:
+    """The lengths of the page the main file of the template sets, and those of their own its files have. `` frame``: what a picture is a share of."""
+    main = template.main
     found = next(calls(main, {"documentclass": "om"}), None)
     options, name = (found.args[0].text if found and found.args[0] else "", found.args[1].text.strip()) if found else ("", "article")
     words = [word.strip() for word in options.split(",")]
@@ -253,12 +310,22 @@ def _page(main: str) -> Lengths:
         width = side(("left lmargin inner hmargin margin", "right rmargin outer hmargin margin"), paper[0], ("textwidth", "width")) or width
         height = side(("top tmargin vmargin margin", "bottom bmargin vmargin margin"), paper[1], ("textheight", "height")) or height
         lengths["columnsep"] = read_length(given.get("columnsep", ""), lengths) or lengths["columnsep"]
-    lengths |= {"textwidth": width, "textheight": height} | _columns_of(width)
-    for at, *rest in _set_lengths(main):
-        if at > fixed or rest[1] not in ("textwidth", "textheight", *given):  # geometry sets what its options name once more
-            _assign(lengths, *rest)
-    column = (lengths["textwidth"] - lengths["columnsep"]) / 2 if two else lengths["textwidth"]  # as \begin{document} sets it
-    return lengths | _columns_of(column if column > 0 else width)
+
+    def column() -> Lengths:  # as the class sets it, and \begin{document} once more
+        its = (lengths["textwidth"] - lengths["columnsep"]) / 2 if two else lengths["textwidth"]
+        return _columns_of(its if its > 0 else width)
+
+    lengths |= {"textwidth": width, "textheight": height}
+    lengths |= column()
+    of_page = frozenset(lengths)  # what a style file does to those is not followed: _PAGES has the page of the common ones
+    for text in template.files:
+        for _, command, name, value in _set_lengths(text):
+            if name not in of_page:
+                _assign(lengths, command, name, template.spelled(value))
+    for at, command, name, value in _set_lengths(main):
+        if at > fixed or name not in ("textwidth", "textheight", *given):  # geometry sets what its options name once more
+            _assign(lengths, command, name, template.spelled(value))
+    return lengths | column()
 
 
 def _columns_of(column: float) -> Lengths:
@@ -392,11 +459,13 @@ class _Reader:
 
     text: str
     data: Mapping[str, bytes]
+    template: _Template
     lengths: Lengths
     pictures: list[_Picture] = field(default_factory=list)
     boxes: list[_Box] = field(default_factory=list)
     scaled: list[_Scaled] = field(default_factory=list)
     tables: list[Env] = field(default_factory=list)
+    unread: list[tuple[int, int, str]] = field(default_factory=list)  # from where to where a width holds that cannot be read, and that width
 
     def run(self) -> dict[int, Place]:
         self._walk()
@@ -418,14 +487,22 @@ class _Reader:
     def _within(things: Iterable, start: int, end: int) -> list:
         return [thing for thing in things if start <= thing.start < end]
 
+    def _length(self, written: str, here: Lengths, start: int = 0, end: int = 0) -> float | None:
+        """``written`` in points of TeX, or ``None``, which is noted for the pictures between ``start`` and ``end``."""
+        value = read_length(self.template.spelled(written), here)
+        if value is None and end and written.strip() not in ("", "!"):
+            self.unread.append((start, end, written.strip()))
+        return value
+
     def _place(self, picture: _Picture) -> Place:
         (width, height), (row, cell, cells) = picture.size, picture.row
+        around = tuple(dict.fromkeys(written for start, end, written in self.unread if start <= picture.start < end))
         if picture.letters and width is not None and height is not None:
-            return Place(points=(width / _BP, height / _BP), crop=picture.crop, unread=picture.unread, line=picture.line, row=row, cell=cell, cells=cells)
+            return Place(points=(width / _BP, height / _BP), crop=picture.crop, unread=picture.unread, around=around, line=picture.line, row=row, cell=cell, cells=cells)
         shares = [None if side is None else side / picture.frame for side in (width, height)]
         if shares[0] is not None and shares[0] > 1:  # as wide as the text at most
             shares = [1.0, None if shares[1] is None else shares[1] / shares[0]]
-        return Place(*shares, crop=picture.crop, unread=picture.unread, line=picture.line, row=row, cell=cell, cells=cells)
+        return Place(*shares, crop=picture.crop, unread=picture.unread, around=around, line=picture.line, row=row, cell=cell, cells=cells)
 
     # ---- the walk
 
@@ -460,7 +537,7 @@ class _Reader:
             elif kind == 1:
                 start, rest = what  # type: ignore[misc]
                 before[start] = here.get(rest[1])
-                _assign(here, *rest)
+                _assign(here, *rest[:2], self.template.spelled(rest[2]))
             elif kind == -1:
                 here.pop(names[what], None)  # type: ignore[index]
                 here |= {names[what]: before[what]} if before[what] is not None else {}  # type: ignore[index]
@@ -481,7 +558,7 @@ class _Reader:
                     return here | _UNBROKEN
                 return self._boxed(env.start, found[1], env.body_end, env.end, found[0][-1].text, here, found[0][0].text if found[0][0] else "")  # type: ignore[union-attr]
             if env.name in ("wrapfigure", "wraptable") and (found := read_arguments(self.text, env.body_start, "omom")) is not None:
-                width = read_length(found[0][3].text, here)  # type: ignore[union-attr]
+                width = self._length(found[0][3].text, here, env.start, env.end)  # type: ignore[union-attr]
                 return here | ({"hsize": width, "linewidth": width} if width else {})
             if env.name in ("figure*", "table*"):
                 page = self.lengths["textwidth"]
@@ -493,7 +570,7 @@ class _Reader:
                 width = (here["linewidth"] - (n - 1) * here["columnsep"]) / n
                 return here | {"hsize": width, "linewidth": width, "columnwidth": width}
             if env.name.startswith("adjustwidth") and (found := read_arguments(self.text, env.body_start, "mm")) is not None:
-                return here | {"linewidth": here["linewidth"] - sum(read_length(margin.text, here) or 0.0 for margin in found[0])}  # type: ignore[union-attr]
+                return here | {"linewidth": here["linewidth"] - sum(self._length(margin.text, here, env.start, env.end) or 0.0 for margin in found[0])}  # type: ignore[union-attr]
             if env.name in _LISTS or env.name in _QUOTES:
                 level = int(here.get(" level", 0))
                 margin = _LIST_MARGINS[min(level, 3)] * here["em"] * (1 if env.name in _LISTS else 2)
@@ -503,7 +580,7 @@ class _Reader:
         return enter
 
     def _boxed(self, start: int, body_start: int, body_end: int, end: int, given: str, here: Lengths, position: str = "", *, narrow: bool = False) -> Lengths:
-        width = read_length(given, here)
+        width = self._length(given, here, start, end)
         align = {"t": "top", "b": "bottom", "c": "center"}.get(position.strip(), "bottom" if not self.text.startswith("\\begin{minipage", start) else "center")
         self.boxes.append(_Box(start, body_start, body_end, end, width, here[" frame"], align))
         if width is None or width <= 0:
@@ -533,15 +610,17 @@ class _Reader:
             elif call.name == "resizebox":
                 self._fit(start, end, {"width": call.args[1].text.strip(), "height": call.args[2].text.strip()}, here)
             else:
-                factor = re.fullmatch(r"\s*(\d*\.?\d+)\s*", call.args[0].text)
+                factor = re.fullmatch(r"\s*-?(\d*\.?\d+)\s*", self.template.spelled(call.args[0].text))  # -1: mirrored
                 if factor:
                     self.scaled.append(_Scaled(start, end, lambda _: float(factor[1])))
+                else:
+                    self.unread.append((start, end, call.args[0].text.strip()))
             return here | _UNBROKEN
 
         return enter
 
     def _fit(self, start: int, end: int, options: Mapping[str, str], here: Lengths) -> None:
-        given = {key: read_length(options.get(key, "!"), here) for key in ("width", "height", "max width", "max height")}
+        given = {key: self._length(options.get(key, "!"), here, start, end) for key in ("width", "height", "max width", "max height")}
         times = re.fullmatch(r"(\d*\.?\d+)", options.get("scale", ""))
 
         def how(size: Size) -> float:
@@ -561,42 +640,43 @@ class _Reader:
         found = read_arguments(self.text, env.body_start, "mom" if env.name in ("tabular*", "tabularx") else "om")
         if found is None:
             return
-        spec, start = _column_widths(found[0][-1].text), found[1]  # type: ignore[union-attr]
+        spec, start = _column_widths(found[0][-1].text, self.template.types), found[1]  # type: ignore[union-attr]
         total = found[0][0].text if env.name == "tabularx" else ""  # type: ignore[union-attr]
         body = self.text[start : env.body_end]
         texts = [0.0] * len(spec)  # the letters in each column
         cells: list[tuple[int, int, int]] = []
         for column, _, a, b in _cells(body):
             if column < len(spec) and "\\multicolumn" not in body[a:b]:
-                texts[column] = max(texts[column], _letters(re.sub(r"\\includegraphics\*?(?:\[[^]]*\])?\{[^{}]*\}", "", body[a:b])))
+                lines = (re.sub(r"\\includegraphics\*?(?:\[[^]]*\])?\{[^{}]*\}", "", body[x:y]) for x, y in _text_lines(body, a, b))
+                texts[column] = max([texts[column], *map(_letters, lines)])
             if "\\includegraphics" in body[a:b]:
                 cells.append((column, a, b))
 
-        def enter(column: int) -> Callable[[Lengths], Lengths]:
+        def enter(column: int, a: int, b: int) -> Callable[[Lengths], Lengths]:
             def inside(here: Lengths) -> Lengths:
                 width = None
                 if column < len(spec) and spec[column] == "X":
-                    whole = read_length(total, here)
-                    widths = [read_length(kind, here) if kind else 0.0 if kind is None else 0.45 * here["em"] * texts[n] for n, kind in enumerate(spec) if kind != "X"]
+                    whole = self._length(total, here, a, b)
+                    widths = [self._length(kind, here, a, b) if kind else 0.0 if kind is None else 0.45 * here["em"] * texts[n] for n, kind in enumerate(spec) if kind != "X"]
                     if whole:
                         width = (whole - sum(w or 0.0 for w in widths) - 2 * here["tabcolsep"] * len(spec)) / spec.count("X")
                 elif column < len(spec) and spec[column]:
-                    width = read_length(spec[column], here)
+                    width = self._length(spec[column], here, a, b)  # type: ignore[arg-type]
                 return here | ({"hsize": width, "linewidth": width, " unbroken": 0.0} if width and width > 0 else _UNBROKEN)
 
             return inside
 
         for column, a, b in cells:
-            yield start + a, start + b, enter(column)
+            yield start + a, start + b, enter(column, start + a, start + b)
 
     # ---- pictures
 
     def _picture(self, call, here: Lengths) -> _Picture:
-        options = read_options(",".join(x.text for x in call.args[1:3] if x))
+        options = {key: self.template.spelled(value) for key, value in read_options(",".join(x.text for x in call.args[1:3] if x)).items()}
         natural = natural_size(self.data.get(call.args[3].text.strip(), b""))
         size, crop, unread = natural, None, []
         if box := next((key for key in ("trim", "viewport") if key in options), None):
-            cut = [read_length(part, here) for part in options[box].split()]
+            cut = [self._length(part, here) for part in options[box].split()]
             if natural is not None and len(cut) == 4 and None not in cut:
                 left, below, right, above = (part / _BP for part in cut)  # type: ignore[operator]
                 if box == "viewport":
@@ -612,7 +692,7 @@ class _Reader:
         given = {}
         for key, name in {"width": "width", "height": "height", "totalheight": "height", "max width": "max width", "max height": "max height"}.items():
             if key in options and options[key] != "!":
-                value = read_length(options[key], here)
+                value = self._length(options[key], here)
                 if value is None or value <= 0:
                     unread.append(key)
                 else:
@@ -646,7 +726,7 @@ class _Reader:
         if table is not None:
             found = read_arguments(text, start + table.body_start, "mom" if table.name in ("tabular*", "tabularx") else "om")
             first = found[1] if found else start + table.body_start
-            given = [read_length(width, self.lengths) if width else None for width in _column_widths(found[0][-1].text)] if found else []  # type: ignore[union-attr]
+            given = [self._length(width, self.lengths) if width else None for width in _column_widths(found[0][-1].text, self.template.types)] if found else []  # type: ignore[union-attr]
             gap, heights = 2 * self.lengths["tabcolsep"], []  # type: ignore[var-annotated]
             cells: list[tuple[int, int, float]] = []
             for column, span, a, b in _cells(text[first : start + table.body_end]):
@@ -657,8 +737,7 @@ class _Reader:
             for span, column, width in sorted(cells):  # each column as wide as its widest cell; what is set over several makes the last one wider
                 widths[column + span - 1] += max(0.0, width - sum(widths[column : column + span]))
             return sum(widths), sum(heights)
-        lines = [found.span() for found in re.finditer(r"(?:(?!\\\\|\n[ \t]*\n|\\par(?![A-Za-z])).)+", text[start:end], re.S)]
-        sizes = [self._line(start + a, start + b) for a, b in lines] or [(0.0, 0.0)]
+        sizes = [self._line(a, b) for a, b in _text_lines(text, start, end)] or [(0.0, 0.0)]
         return max(size[0] for size in sizes) or em, sum(size[1] for size in sizes) or em
 
     def _line(self, start: int, end: int) -> Size:
@@ -732,7 +811,7 @@ class _Reader:
         em, breaks = self.lengths["em"], None
         for found in _GAP.finditer(between):
             name, length = "thinspace" if found["thin"] else found["name"], found["space"] or found["skip"]
-            filled += (read_length(re.split(r"plus|minus", length)[0], self.lengths) or 0.0) if length else em * (_BLANK if found["blank"] else _GAPS.get(name, 0.0))
+            filled += (self._length(re.split(r"plus|minus", length)[0], self.lengths) or 0.0) if length else em * (_BLANK if found["blank"] else _GAPS.get(name, 0.0))
             if breaks is None and name not in ("enspace", "thinspace"):  # the first one that is no kern tells
                 breaks = found["blank"] != "~" and not found["fixed"]
         return None if breaks and filled + wide > room + 0.02 * em else filled + wide
@@ -772,8 +851,8 @@ def _cells(body: str) -> Iterator[tuple[int, int, int, int]]:
         start = after
 
 
-def _column_widths(spec: str) -> list[str | None]:
-    """For each column its width as it is written, ``X``, or ``None``."""
+def _column_widths(spec: str, types: Types) -> list[str | None]:
+    """For each column its width as it is written, ``X``, or ``None``. ``types``: those of the template; the paper's own are written out already."""
     out: list[str | None] = []
     i, expansions = 0, 0
 
@@ -786,7 +865,12 @@ def _column_widths(spec: str) -> list[str | None]:
     while i < len(spec) and expansions < 200:
         ch = spec[i]
         i += 1
-        if ch in "pmb":
+        if ch in types and len(spec) < 20_000:
+            count, meant = types[ch]
+            for n in range(1, count + 1):
+                meant = meant.replace(f"#{n}", take())
+            spec, i, expansions = meant + spec[i:], 0, expansions + 1
+        elif ch in "pmb":
             out.append(take() or None)
         elif ch in "wW":
             take()
@@ -807,10 +891,11 @@ def _column_widths(spec: str) -> list[str | None]:
     return out
 
 
-def picture_places(text: str, main: str, data: Mapping[str, bytes]) -> dict[int, Place]:
+def picture_places(text: str, main: str, data: Mapping[str, bytes], files: Iterable[str] = ()) -> dict[int, Place]:
     r"""For each ``\includegraphics`` of ``text``, by its offset, how LaTeX prints it. ``main``: the main file of the
-    template, which sets the page; ``data``: the pictures by their path."""
-    return _Reader(text, data, _page(main)).run()
+    template, which sets the page; ``data``: the pictures by their path; ``files``: the other files of the template, which may name lengths and columns, too."""
+    template = _Template.of(main, files)
+    return _Reader(text, data, template, _page(template)).run()
 
 
 # ---- the rules of tables
@@ -843,16 +928,17 @@ def note_partial_rules(source: Source) -> None:
         if found is None:
             continue
         body, rules = text[found[1] : env.body_end], []
-        rows = _table_rows(body)
-        repeated = next((call.start for call in calls(body, dict.fromkeys(("endfirsthead", "endhead"), ""))), len(body))  # what follows moves
-        for call in calls(body, {"cmidrule": "opm", "cline": "m", "Xcline": "mm"}):
-            span = re.fullmatch(r"\s*(\d+)\s*-\s*(\d+)\s*", call.args[2 if call.name == "cmidrule" else 0].text)
-            if span is not None and call.start < repeated:
-                rules.append(f"{sum(stop < call.start for _, stop in rows)}.{int(span[1])}.{int(span[2])}")
+        rows, above = _table_rows(body), 0
+        for a, b, _ in sorted((part for part in longtable_parts(body) if part[2] != "dropped"), key=lambda part: part[2] == "last"):  # as Word shows them
+            for call in calls(body, {"cmidrule": "opm", "cline": "m", "Xcline": "mm"}, a, b):
+                span = re.fullmatch(r"\s*(\d+)\s*-\s*(\d+)\s*", call.args[2 if call.name == "cmidrule" else 0].text)
+                if span is not None:
+                    rules.append(f"{above + sum(a <= first and stop < call.start for first, stop in rows)}.{int(span[1])}.{int(span[2])}")
+            above += sum(a <= first < b for first, _ in rows)
         if rules:
             position = found[0][1 if sized else 0]
             at = (position.start, position.end) if position else (found[0][-1].start,) * 2  # type: ignore[union-attr]
-            columns = len(_column_widths(found[0][-1].text))  # type: ignore[union-attr]
+            columns = len(_column_widths(found[0][-1].text, {}))  # type: ignore[union-attr]
             edits.append((*at, "[" + source.store.mark("rules", " ".join([str(columns), *rules])) + "]"))
     source.edit(edits)
 

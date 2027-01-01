@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import struct
 import zlib
 
@@ -170,6 +171,86 @@ def test_a_share_of_the_height_of_the_page(main: str, height: float, column: flo
 def test_a_table_made_to_fit_is_as_wide_as_its_widest_cells(table: str, width: float) -> None:
     (place,) = places("\\resizebox{\\linewidth}{!}{\\begin{tabular}" + table + "\\end{tabular}}")
     assert place.width == pytest.approx(width, rel=0.04)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("\\makecell{Ground truth\\\\of the test set}", "\\makecell{Ours with\\\\attention}"),
+        ("\\makecell{\\includegraphics[width=3cm]{a.png}\\\\[2pt]\\includegraphics[width=3cm]{a.png}}", "\\shortstack{PSNR 31\\\\SSIM 0.9}"),
+        ("{\\centering First line\\\\[2pt]Second line\\par}", "First line\\newline Second line"),
+    ],
+)
+def test_lines_in_a_cell_do_not_make_a_table_wider(before: str, after: str) -> None:
+    table = "Input&" + before + "&" + after + "\\tabularnewline " + "&".join(["\\includegraphics[width=3cm]{a.png}"] * 3)
+    lines_end = re.sub(r"\\\\(\[2pt\])?", lambda _: "\\newline ", table)  # as the pass before has written it
+    for body in (table, lines_end):
+        found = places("\\resizebox{\\linewidth}{!}{\\begin{tabular}{ccc}" + body + "\\end{tabular}}")
+        picture = 3 * 72.27 / 2.54
+        assert all(place.width == pytest.approx(picture / (3 * picture + 36)) for place in found)
+
+
+def test_parts_as_wide_as_stacked_pictures_stay_side_by_side() -> None:
+    stacked = "\\subfloat[A]{\\begin{tabular}{@{}c@{}}{\\includegraphics[width=0.28\\linewidth]{a.png}\\newline \\includegraphics[width=0.28\\linewidth]{a.png}}\\end{tabular}}"
+    found = places("\\begin{figure}" + "\n".join([stacked] * 3) + "\\end{figure}")
+    assert [(place.row, place.cell) for place in found] == [(1, 0), (1, 0), (1, 1), (1, 1), (1, 2), (1, 2)]
+
+
+PARTS = "\\begin{figure}" + "\\hfill ".join(["\\begin{subfigure}{%s}" + IMG + "\\end{subfigure}"] * 2) + "\\end{figure}"
+
+
+@pytest.mark.parametrize(
+    ("main", "files", "given", "width"),
+    [
+        ("\\newcommand{\\halfcol}{0.48\\columnwidth}", [], "\\halfcol", 0.48),
+        ("", ["\\newcommand*\\halfcol{0.48\\columnwidth}"], "\\halfcol", 0.48),
+        ("", ["\\def\\half@col{0.48}\\def\\halfcol{\\half@col\\columnwidth}"], "\\halfcol", 0.48),
+        ("", ["\\newcommand{\\duo}{0.48}"], "\\duo\\columnwidth", 0.48),
+        ("", ["\\newlength{\\pw}\\setlength{\\pw}{0.48\\columnwidth}"], "\\pw", 0.48),  # \\columnwidth is that of one column there, too
+        ("\\newlength{\\pw}\\setlength{\\pw}{0.48\\columnwidth}", [], "\\pw", 0.48),
+        ("\\renewcommand{\\halfcol}{0.4\\columnwidth}", ["\\newcommand{\\halfcol}{0.48\\columnwidth}"], "\\halfcol", 0.4),
+        ("\\providecommand{\\halfcol}{0.4\\columnwidth}", ["\\newcommand{\\halfcol}{0.48\\columnwidth}"], "\\halfcol", 0.48),
+    ],
+)
+def test_widths_the_template_names(main: str, files: list[str], given: str, width: float) -> None:
+    found = list(picture_places(PARTS.replace("%s", given), TWO + main, {"a.png": png(200, 100)}, files).values())
+    assert [(place.width, place.cell, place.around) for place in found] == [(pytest.approx(width), 0, ()), (pytest.approx(width), 1, ())]
+
+
+@pytest.mark.parametrize(
+    ("body", "files", "width"),
+    [
+        ("\\includegraphics[width=\\pw]{a.png}", ["\\newcommand{\\pw}{0.4\\linewidth}"], 0.4),
+        ("\\includegraphics[scale=\\s]{a.png}", ["\\newcommand{\\s}{0.5}"], 100 * 72.27 / 72 / 345),
+        ("\\scalebox{\\s}{\\includegraphics[width=\\linewidth]{a.png}}", ["\\newcommand{\\s}{0.5}"], 0.5),
+        ("\\resizebox{\\pw}{!}{\\includegraphics[width=10cm]{a.png}}", ["\\newcommand{\\pw}{0.4\\linewidth}"], 0.4),
+        ("\\begin{tabular}{p{\\pw}l}" + IMG + "&x\\end{tabular}", ["\\newcommand{\\pw}{0.3\\linewidth}"], 0.3),
+        ("\\begin{tabular}{l*{2}{P{0.3\\linewidth}}}x&" + IMG + "&y\\end{tabular}", ["\\newcolumntype{P}[1]{>{\\centering}p{#1}}"], 0.3),
+        ("\\begin{tabularx}{\\linewidth}{@{}YY@{}}" + IMG + "&x\\end{tabularx}", ["\\newcolumntype{Y}{>{\\centering}X}"], 0.5 - 12 / 345),
+    ],
+)
+def test_macros_and_columns_of_the_template_around_a_picture(body: str, files: list[str], width: float) -> None:
+    (place,) = picture_places(body, MAIN, {"a.png": png(200, 100)}, files).values()
+    assert (place.width, place.unread, place.around) == (pytest.approx(width), (), ())
+
+
+@pytest.mark.parametrize(
+    ("body", "files", "written"),
+    [
+        ("\\begin{subfigure}{\\halfcol}" + IMG + "\\end{subfigure}", [], "\\halfcol"),
+        ("\\begin{subfigure}{\\halfcol}" + IMG + "\\end{subfigure}", ["\\newcommand{\\halfcol}{5cm}", "\\newcommand{\\halfcol}{6cm}"], "\\halfcol"),  # which one holds?
+        ("\\begin{minipage}{\\col{2}}" + IMG + "\\end{minipage}", ["\\newcommand{\\col}[1]{\\dimexpr\\linewidth/#1}"], "\\col{2}"),
+        ("\\resizebox{\\w}{!}{" + IMG + "}", [], "\\w"),
+        ("\\scalebox{\\s}{" + IMG + "}", [], "\\s"),
+        ("\\begin{tabular}{p{\\w}}" + IMG + "\\end{tabular}", [], "\\w"),
+        ("\\begin{tabularx}{\\w}{X}" + IMG + "\\end{tabularx}", [], "\\w"),
+        ("\\begin{wrapfigure}{r}{\\w}" + IMG + "\\end{wrapfigure}", [], "\\w"),
+    ],
+)
+def test_a_width_around_a_picture_that_cannot_be_read_is_told(body: str, files: list[str], written: str) -> None:
+    (place,) = picture_places(body, MAIN, {"a.png": png(200, 100)}, files).values()
+    assert place.around == (written,)
+    assert not picture_places(body.replace(IMG, "") + IMG, MAIN, {"a.png": png(200, 100)}, files).popitem()[1].around
 
 
 def test_what_cannot_be_read_is_told_and_a_cut_is_noted() -> None:

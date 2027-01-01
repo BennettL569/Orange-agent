@@ -69,6 +69,7 @@
   "errors.doctor.skill_overrides_changed": "你复制的 {count} 个内置 Skill 在这个 Orange 版本中发生了变化：{names}。请用“orange skill diff”查看差异，然后跟进更新（“orange skill override --overwrite”）或保留你的副本（“orange skill keep”）。",
   "errors.doctor.skill_overrides_unreadable": "无法读取复制的内置 Skill（{error}）。",
   "errors.doctor.skill_overrides_removed": "这些内置 Skill 的副本已不再随 Orange 提供：{names}。它们仍会继续使用。",
+  "errors.doctor.own_prompts_ignored": "{folder} 里有 {count} 个你自己的提示词没有被采用，Orange 改用了自带的。{files}",
   "errors.doctor.venue_profiles_modified": "{count} 个内置期刊/会议画像文件与发布时的校验和不一致，未被加载：{files}。请重新安装 Orange；自己的修改请放在 ~/.orange/venues/ 中。",
   "errors.doctor.venue_profiles_unverified": "缺少内置期刊/会议画像的校验和清单，画像未经校验即被加载。请重新安装 Orange。",
   "errors.doctor.venue_profiles_invalid": "有 {count} 个你自己的期刊/会议画像文件无法读取，已跳过：{files}",

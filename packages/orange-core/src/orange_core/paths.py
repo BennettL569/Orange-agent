@@ -152,6 +152,11 @@ class HomePaths:
         return self.root / "crash-reports"
 
     @property
+    def scores_seen(self) -> Path:
+        """Per project, the research points shown with their score (:mod:`orange_core.explore.scores_seen`)."""
+        return self.root / "scores-seen"
+
+    @property
     def secrets_file(self) -> Path:
         """Passphrase-encrypted secrets (headless Linux fallback only)."""
         return self.root / "secrets.enc"

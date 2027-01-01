@@ -1445,12 +1445,15 @@ that Orange archived itself are never shown in the blind rating, and only one ta
 
 **When is an answer blind?** When you gave it in the blind rating, said that you had not seen Orange's scores, and had
 not done anything else with the point before. In the terminal Orange asks once at the start whether you have seen the
-scores. The web page has the box **I have already seen Orange's view of this point** and ticks it in advance when this
-browser has shown the point with its score or conclusion: on the board or in the list, on its page, in a report you
-opened, or next to an earlier answer of yours (after a rollback the same point can be offered again). The board counts
-every card it shows, also one you did not scroll to; untick the box if you did not notice.
-These notes stay in this browser, so Orange does not know what you saw in another browser, in the terminal or in the
-chat. An answer that is not blind is used like any other, only not counted in the table.
+scores. The web page has the box **I have already seen Orange's view of this point** and ticks it in advance when a
+browser on this computer has shown the point with its score or conclusion: on the board or in the list, on its page, in
+a report you opened, or next to an earlier answer of yours (after a rollback the same point can be offered again). The
+board counts every card it shows, also one you did not scroll to; untick the box if you did not notice.
+Orange keeps this record in its own folder on this computer (`~/.orange/scores-seen/`), not in the project, and it
+begins when this version first opens the project. About a point that is older (after an update, or in an imported or
+copied project) Orange cannot know, so the page asks **Have you already seen Orange's view of this point?** and saves
+only after you have said it. What you saw in the terminal or in the chat is not recorded: tick the box yourself. An
+answer that is not blind is used like any other, only not counted in the table.
 
 A rating is saved in the project like every other change: it appears in the version history (section 16.3), and whoever
 gets the project can read it. To change an answer, choose **Change** in the list **My ratings** or on the page of the
@@ -1725,6 +1728,7 @@ A rollback (16.3) restores the settings and choices of that time: anything you h
 is undone, so look at the text again before the next exploration.
 If you keep your own version of an explorer prompt in `.orange/prompts`, add `researcher_notes` to its
 `variables` and a line `{{ researcher_notes }}` to its text. Without them Orange skips your version and uses its own.
+`orange doctor` names every prompt of yours that Orange does not use, and why.
 
 Two project modes restrict where prompts may go:
 
@@ -2462,7 +2466,7 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
 - **Pictures.** A picture takes the same share of the text width as in the PDF, also in a `subfigure`, a `minipage`, a table
   or a paper of two columns, and never more than the text is wide. Parts of one figure stand side by side where they do in the PDF, also in the rows and columns of a `tabular`, but parts inside a `minipage` that has another
   beside it come one below the other, and so do sub-tables. Pictures that fill the line get a little smaller, so that Word keeps them in it (by 3 % when there are five). `trim` with `clip` becomes
-  a crop, so the Word file still holds the whole picture: cut it before if the rest must not get out. `trim` without `clip` cuts nothing, as in the PDF, and is reported: the picture has the width you ask for, in the PDF it is larger. A length Orange cannot read (the picture then has the size of its file) and a rotation are reported. A `\resizebox` that stretches a picture out of
+  a crop, so the Word file still holds the whole picture: cut it before if the rest must not get out. `trim` without `clip` cuts nothing, as in the PDF, and is reported: the picture has the width you ask for, in the PDF it is larger. Widths that your template names (`\newcommand{\halfcol}{0.48\columnwidth}`, a `\newlength`, a column of `\newcolumntype`) are followed. A length Orange cannot read is reported, and so is a rotation: a picture with such a width of its own has the size of its file, and one in a `subfigure`, `minipage` or table column of such a width is as wide as the line. Among them are widths with an argument (`\newcommand{\part}[1]{#1\columnwidth}`) and names with more than one meaning in the template. A `\resizebox` that stretches a picture out of
   its proportions is not followed. A size in centimetres needs the width of the page. Orange reads it from `\documentclass`, the margins of `geometry` and `\setlength`; it does not know that of `fullpage`, `geometry` without margins,
   `\newgeometry`, `\textwidth=16cm` or a class or package of your venue that it has not learned, and the picture is then somewhat too wide or too narrow: write its width as a share of `\linewidth`. A picture sized in `em` takes about half
   the share of the line it has in the PDF when the paper has two columns. A heading between two rows of sub-figures comes below the last part of the row above it.

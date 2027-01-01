@@ -91,6 +91,12 @@ _ROW_ENDS = frozenset({"tabularnewline", "endhead", "endfirsthead", "endfoot", "
 # commands that no pass handles and whose argument is a group; and one whose argument is none, so that what is set in it goes on
 _GROUPS = frozenset("textcolor centerline leftline rightline textsl textmd textup uline sout enquote vbox vtop".split())
 _NO_GROUPS = frozenset({"texorpdfstring"})
+# those of LaTeX that no pass handles either and that take no command behind them
+_TAKE_NONE = frozenset(
+    "newlength newsavebox sbox savebox usebox settowidth settoheight settodepth allowdisplaybreaks onecolumn twocolumn linenumbers nolinenumbers FloatBarrier balance "
+    "frenchspacing nonfrenchspacing fussy leavevmode null break nobreak allowbreak tableofcontents listoffigures listoftables singlespacing onehalfspacing doublespacing "
+    "normalfont normalcolor selectfont mdseries slshape scshape upshape rmfamily sffamily ttfamily rm sf tt sl sc boldmath unboldmath".split()
+)
 _NO_ENVIRONMENTS = frozenset({"head", "firsthead", "foot", "lastfoot", "group", "input", "csname", "note"})  # \endhead and the like end no environment
 # how many arguments a command takes that may stand there without braces
 TAKES = dict.fromkeys(
@@ -891,7 +897,7 @@ class _Expansion:
         before, command, word = before.rpartition("\\")
         if not command or not word.isalpha() or (len(before) - len(before.rstrip("\\"))) % 2:  # text, also behind \\
             return ""
-        known = word in self.defined or word in TAKES or word in _GROUPS or word in self.by_command
+        known = word in self.defined or word in TAKES or word in _GROUPS or word in _TAKE_NONE or word in self.by_command or before.rstrip().endswith(("\\newlength", "\\newsavebox"))
         return word if not known or word in _NO_GROUPS else ""
 
     def is_argument(self, start: int) -> bool:

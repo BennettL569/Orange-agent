@@ -250,6 +250,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{ws}/ratings:seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Scores Seen */
+        post: operations["scores_seen_api_workspaces__ws__ratings_seen_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{ws}/ratings:skip": {
         parameters: {
             query?: never;
@@ -4410,7 +4427,8 @@ export interface components {
          * NextToRate
          * @description ``GET …/ratings/next``. ``job_id``: the exploration the set belongs to (``None``: none that brought
          *     new research points has finished yet); ``done`` of ``size`` research points are rated or skipped. ``pid`` … ``card``
-         *     are ``None`` when nothing waits.
+         *     are ``None`` when nothing waits. ``score_seen``: whether the web interface on this computer has shown the point
+         *     with Orange's view (``seen_on``: when first); ``unknown``: the point is older than that record.
          */
         NextToRate: {
             /** Job Id */
@@ -4432,6 +4450,10 @@ export interface components {
             /** Ticket */
             ticket?: string | null;
             card?: components["schemas"]["BlindCard"] | null;
+            /** Score Seen */
+            score_seen?: ("yes" | "no" | "unknown") | null;
+            /** Seen On */
+            seen_on?: string | null;
         };
         /**
          * NotCounted
@@ -5224,6 +5246,14 @@ export interface components {
              */
             note: string;
         };
+        /** ScoresSeenRequest */
+        ScoresSeenRequest: {
+            /**
+             * Ids
+             * @description Research points shown with Orange's view
+             */
+            ids: string[];
+        };
         /** SelectSubdirectionsRequest */
         SelectSubdirectionsRequest: {
             /**
@@ -6012,6 +6042,40 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["NextToRate"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scores_seen_api_workspaces__ws__ratings_seen_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScoresSeenRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

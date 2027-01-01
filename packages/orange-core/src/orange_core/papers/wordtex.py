@@ -436,7 +436,8 @@ def _words_of_numbers(paper: Paper) -> None:
 
 def _pictures(paper: Paper) -> None:
     edits: list[Edit] = []
-    places = picture_places(paper.text, paper.main, paper.prepared.figure_data)
+    places = picture_places(paper.text, paper.main, paper.prepared.figure_data, map(_uncommented, paper.prepared.template_files.values()))
+    told: set[str] = set()
     for call in calls(paper.text, {"includegraphics": "*oom"}):
         path = call.args[3].text.strip()
         n = len(paper.figures) + 1
@@ -452,6 +453,10 @@ def _pictures(paper: Paper) -> None:
                 ignored.append(written)
         if ignored:
             paper.issue(call.start, "figure_option_ignored", token=path, detail=", ".join(ignored))
+        for width in place.around:  # one entry for each width, not for each picture in it
+            if width not in told:
+                paper.issue(call.start, "width_unknown", token=path, detail=width)
+                told.add(width)
         edits.append((call.start, call.end, "\\includegraphics" + ("[" + ",".join(kept) + "]" if kept else "") + "{fig-" + str(n) + ".png}"))
     paper.edit(edits)
 

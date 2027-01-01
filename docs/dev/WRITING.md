@@ -1313,11 +1313,11 @@ rules, leaves tables at the left margin and writes the brace of an `\underbrace`
 things from the LaTeX text and `wordfinish` sets them in `document.xml` and `footnotes.xml`; all other parts stay byte for byte. It
 sets properties of paragraphs, tables and cells, never a style, so it does the same with a template of the user.
 
-* **Widths.** `picture_places` walks through the text while its boxes are still there and follows the lengths as LaTeX does. In a `minipage` and
+* **Widths.** `picture_places` walks through the text while its boxes are still there and follows the lengths as LaTeX does. What the template names is read from its main file and its style files (`_Template`): macros without an argument, lengths and column types; a name that two files define differently counts as unknown. A width of a box or a column that cannot be read leaves the whole line, with a `width_unknown` for the pictures in it. In a `minipage` and
   a `subfigure` `\textwidth`, `\columnwidth` and `\linewidth` are the width of the box, in a `sidewaysfigure` the text height of the page; in a `\parbox`, a `\subcaptionbox` with a width (which is a `\parbox`), a `p`, `m`, `b` or
   `X` column and a `wrapfigure` only `\linewidth` is; in a `\subfloat` none. `figure*`, `multicols`, lists, `\setlength` (to the end of its
   group), `\dimexpr` and sums, `\resizebox`, `\scalebox` and `adjustbox` count too. The page is that of the template's main file (`geometry`,
-  a `\setlength` or `\addtolength` of `\textwidth` or `\columnsep` behind it, the class, two columns: the width of a column is counted last, as `\begin{document}` does; `wordlook._PAGES` has width, column and height of the common venue classes). What a `\resizebox` around a table does to a picture in it is an estimate from the widest cell of each column (letters are counted; a few per cent off). A picture without a size has that of its file (`natural_size`). The result is a share of the text width, of the
+  a `\setlength` or `\addtolength` of `\textwidth` or `\columnsep` behind it, the class, two columns: the width of a column is counted last, as `\begin{document}` does; `wordlook._PAGES` has width, column and height of the common venue classes). What a `\resizebox` around a table does to a picture in it is an estimate from the widest line in the cells of each column (letters are counted; a few per cent off, more where words alone make the table wide). A picture without a size has that of its file (`natural_size`). The result is a share of the text width, of the
   column in a paper of two, and Word gets that share of its own text width, at most all of it and at most 95 % of the page height. A picture sized in
   `em` or `ex` keeps its points. `trim` or `viewport` with `clip` becomes a crop of Word (`a:srcRect`), so the file still holds the whole picture; without `clip` it is not followed
   (`figure_option_ignored`): the picture keeps its shape and has the width that is asked for, where LaTeX draws it larger, over what stands around it.
@@ -1381,6 +1381,7 @@ git-ignored in new workspaces and added on paper creation/export in existing one
 | `figure_missing` | pandoc dropped a picture (for example inside `\subfloat`); simplify the command around it |
 | `figure_low_resolution` | `sips` supplied the PDF raster; install Poppler / Ghostscript for 300 dpi |
 | `figure_option_ignored` | a rotation, a length Orange cannot read or another image option was ignored; change the LaTeX options if needed |
+| `width_unknown` | a `subfigure`, `minipage`, table column or other box around a picture has a width Orange cannot read, so the picture is as wide as the line; write the width as a share of `\linewidth`, or define it once, without an argument |
 | `math_as_tex` | the formula is shown as LaTeX source; simplify the unsupported math |
 | `environment_as_source` | the named environment is shown as source; replace it if a typeset result is required |
 | `nested_table_as_text` | a nested table is text in its cell, with columns joined by spaces and rows by line breaks; make it a separate table if the columns matter |

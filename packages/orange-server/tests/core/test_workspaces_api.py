@@ -8,12 +8,13 @@ from typing import Any
 from fastapi.testclient import TestClient
 from orange_core.jobs import JobState
 from orange_core.questions import QuestionService
+from orange_server import API_VERSION
 
 
 def test_version(client: TestClient) -> None:
     body = client.get("/api/version").json()
     assert body["name"] == "orange"
-    assert body["api_version"] == 1
+    assert body["api_version"] == API_VERSION
     assert body["version"] and body["min_client_version"]
 
 

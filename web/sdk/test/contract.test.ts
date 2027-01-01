@@ -6,10 +6,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { createClient, type FetchLike, type OrangeClient } from '../src/client';
+import { createClient, SUPPORTED_API_VERSION, type FetchLike, type OrangeClient } from '../src/client';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const spec = JSON.parse(fs.readFileSync(path.join(here, '../openapi.json'), 'utf8')) as {
+  info: { summary: string };
   paths: Record<string, Record<string, unknown>>;
 };
 
@@ -73,6 +74,7 @@ const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   withholdNotes: (c) => c.withholdNotes('w1', ['P0001'], true),
   claimJudgement: (c) => c.claimJudgement('w1', true),
   getNextRating: (c) => c.getNextRating('w1'),
+  markScoresSeen: (c) => c.markScoresSeen('w1', ['P0001']),
   skipRating: (c) => c.skipRating('w1', { pid: 'P0001' }),
   ratePoint: (c) => c.ratePoint('w1', 'P0001', { answer: 'worth', digest: 'd', seen_before: false }),
   batchVerify: (c) => c.batchVerify('w1', ['P0001'], 'deep'),
@@ -230,6 +232,10 @@ describe('client endpoints vs openapi.json', () => {
     return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
   };
   const client = createClient({ fetch });
+
+  it('speaks the API version of the server', () => {
+    expect(spec.info.summary).toContain(`(api_version ${SUPPORTED_API_VERSION})`);
+  });
 
   it('covers every client method', () => {
     const methods = Object.entries(client)

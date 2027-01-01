@@ -41,7 +41,7 @@ from orange_core.papers.wordscan import (
 if TYPE_CHECKING:
     from orange_core.papers.wordtex import Paper
 
-__all__ = ["ALIGNED", "CELL_BOXES", "LONGTABLES", "STACKED", "TABLES", "TABLE_COMMANDS", "behind_rules", "column_argument", "column_count", "counting_columns", "formula_cells", "line_ends", "tables"]
+__all__ = ["ALIGNED", "CELL_BOXES", "LONGTABLES", "STACKED", "TABLES", "TABLE_COMMANDS", "behind_rules", "column_argument", "column_count", "counting_columns", "formula_cells", "line_ends", "longtable_parts", "tables"]
 
 LONGTABLES = frozenset({"longtable", "longtable*"})
 TABLES = frozenset({"tabular", "tabular*", "tabularx", "array"}) | LONGTABLES
@@ -129,6 +129,7 @@ def tables(paper: Paper) -> None:
 @dataclass
 class _Column:
     kind: str
+    written: str  # with its arguments: ``X``, ``m{3cm}``
     before: str = ""
     after: str = ""
     gap: str = ""
@@ -141,7 +142,7 @@ class _Column:
         """The column with its texts, as it is written."""
         between = ("!", self.gap[1:]) if self.space_after else ("@", self.gap)
         before, after, gap = (f"{mark}{{{text}}}" if text else "" for mark, text in ((">", self.before), ("<", self.after), between))
-        return before + self.kind + after + gap
+        return before + self.written + after + gap
 
 
 def _printed(part: str) -> str:
@@ -153,7 +154,7 @@ def _printed(part: str) -> str:
 def _columns(spec: str) -> list[_Column]:
     out: list[_Column] = []
     pending = lead = opened = ""
-    i, expansions = 0, 0
+    i, begins, expansions = 0, 0, 0
 
     def take(opener: str = "{") -> str | None:
         nonlocal i
@@ -164,11 +165,11 @@ def _columns(spec: str) -> list[_Column]:
     def column(kind: str) -> None:
         nonlocal pending, lead, opened
         meant = [found[1] for found in _ROW_END_MEANS.finditer(opened) if group_end(opened, found.end(), len(opened)) == len(opened)]
-        out.append(_Column(kind, lead + pending, lines=bool(meant and meant[-1])))
+        out.append(_Column(kind, spec[begins:i], lead + pending, lines=bool(meant and meant[-1])))
         pending = lead = opened = ""
 
     while i < len(spec) and expansions < 200:
-        ch = spec[i]
+        ch, begins = spec[i], i
         i += 1
         if ch in "lcr":
             column(ch)
@@ -229,7 +230,7 @@ def counting_columns(paper: Paper) -> None:
         counting = [_counts(c.texts) for c in columns]
         for c in itertools.compress(columns, counting):
             c.after, c.gap = (c.after + c.gap, "") if _counts(c.gap) else (c.after, c.gap)
-        kept = (_Column(c.kind, gap=c.gap, space_after=c.space_after) if counts else c for c, counts in zip(columns, counting, strict=True))
+        kept = (_Column(c.kind, c.written, gap=c.gap, space_after=c.space_after) if counts else c for c, counts in zip(columns, counting, strict=True))
         edits.append((spec.start, spec.end, "{" + "".join(c.texts for c in kept) + "}"))
         # the marks of a condition are no part of a cell
         body = PRIVATE.sub(lambda mark: " " if paper.source.store.item(mark[0]).kind == "condition" else mark[0], text[spec.end : env.body_end])
@@ -742,23 +743,18 @@ class _Table:
         env, spec = self.env, self.spec()
         if spec is None:
             return []
-        start = spec.end
-        marks = [call for call in calls(self.text, _PARTS) if env.holds(call.start)]
-        names = {call.name for call in marks}
         edits: list[Edit] = []
         dropped: list[tuple[int, int]] = []
         moved: Source | None = None
-        for call in marks:
-            if call.name == "endlastfoot" or (call.name == "endfoot" and "endlastfoot" not in names):
-                part = self.source.part(start, call.start)
+        *parts, (start, _, _) = ((a + spec.end, b + spec.end, kind) for a, b, kind in longtable_parts(self.text[spec.end : env.body_end]))
+        for a, b, kind in parts:
+            end = next(call.end for call in calls(self.text, _PARTS, b))
+            if kind == "last":
+                part = self.source.part(a, b)
                 moved = part if _RULE.sub("", part.text).replace("\\\\", "").strip() else None
-                edits.append((start, call.end, ""))
-            elif call.name == "endfoot" or (call.name == "endhead" and "endfirsthead" in names):
-                dropped.append((start, call.start))
-                edits.append((start, call.end, ""))
-            else:
-                edits.append((call.start, call.end, ""))
-            start = call.end
+            elif kind == "dropped":
+                dropped.append((a, b))
+            edits.append((b if kind == "shown" else a, end, ""))
         shown = self.text[spec.end : env.body_end]
         for a, b in reversed(dropped):
             shown = shown[: a - spec.end] + shown[b - spec.end :]
@@ -786,6 +782,20 @@ class _Table:
             if not new or (fill and any(map(_CONTINUED.fullmatch, own))) or ("\\caption" in text and "\\caption" in shown):
                 continue
             self.issue(start + row[0][0], "text_missing", detail=" ".join(own)[:200])
+
+
+def longtable_parts(body: str) -> list[tuple[int, int, str]]:
+    r"""``(start, end, kind)`` of the parts of a table that ``\endhead`` and its kin end, and of its rows behind them. ``"shown"``: where it stands,
+    ``"last"``: behind all rows, ``"dropped"``: what LaTeX repeats on the next pages."""
+    marks = list(calls(body, _PARTS))
+    names = {call.name for call in marks}
+    parts, start = [], 0
+    for call in marks:
+        last = call.name == "endlastfoot" or (call.name == "endfoot" and "endlastfoot" not in names)
+        repeated = call.name == "endfoot" or (call.name == "endhead" and "endfirsthead" in names)
+        parts.append((start, call.start, "last" if last else "dropped" if repeated else "shown"))
+        start = call.end
+    return [*parts, (start, len(body), "shown")]
 
 
 def _rows(body: str) -> list[list[tuple[int, int, int]]]:

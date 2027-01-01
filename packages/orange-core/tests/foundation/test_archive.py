@@ -100,7 +100,7 @@ def test_round_trip_keeps_the_id_on_another_machine(exported, tmp_path, monkeypa
     assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".restored")) == []
 
 
-def test_known_id_gets_a_new_one(exported, tmp_path):
+def test_known_id_gets_a_new_one(exported, tmp_path, caplog):
     archive, wid, _ = exported  # the source workspace is registered on this machine
     result = import_workspace(archive, tmp_path / "copy", git=False)
     assert result.workspace_id != wid
@@ -113,6 +113,7 @@ def test_known_id_gets_a_new_one(exported, tmp_path):
         ws.close()
     forced = import_workspace(archive, tmp_path / "copy2", git=False, new_id=True)
     assert forced.id_reason == "requested"
+    assert "copied workspace" not in caplog.text  # the import itself has just given the id
 
 
 def test_destination_must_be_new_or_empty(exported, tmp_path):

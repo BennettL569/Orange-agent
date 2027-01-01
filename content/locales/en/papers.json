@@ -263,6 +263,7 @@
   "papers.word.figure_not_converted": "figure {token} could not be converted for Word ({detail}); install a converter or use a PNG/JPEG figure",
   "papers.word.figure_low_resolution": "figure {token} was converted with sips and may have low resolution; install pdftocairo, pdftoppm or Ghostscript for a 300 dpi image",
   "papers.word.figure_option_ignored": "Word keeps only width, height, scale and keepaspectratio for figure {token}; ignored: {detail}. Change the LaTeX options if the image needs them",
+  "papers.word.width_unknown": "Orange cannot read the width {detail} that figure {token} stands in: in Word the figure can be wider or narrower than in the PDF, and figures side by side can come one below the other. Other figures with this width get no entry of their own. Write the width as a share of \\linewidth, such as 0.48\\linewidth",
   "papers.word.math_as_tex": "Word could not convert this formula, so its LaTeX source is shown instead: {detail}",
   "papers.word.environment_as_source": "Word cannot typeset the {detail} environment; its caption and LaTeX source are shown instead",
   "papers.word.nested_table_as_text": "the nested table ({token}) is shown as text in its cell: cells joined by spaces, rows by line breaks; check it, or make it a table of its own if the columns matter",

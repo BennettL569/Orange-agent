@@ -201,6 +201,40 @@ def test_includegraphics_options_and_figure_record(tmp_path: Path) -> None:
     assert warning.line == 1
 
 
+def test_a_width_nobody_can_read_has_one_entry(tmp_path: Path) -> None:
+    part = "\\begin{subfigure}{\\halfcol}\\includegraphics[width=\\linewidth]{figures/a.pdf}\\end{subfigure}\n"
+    prepared = make_prepared(tmp_path, "\\begin{figure}\n" + part * 2 + "\\begin{minipage}{\\w}\\includegraphics{b.pdf}\\end{minipage}\\end{figure}\n")
+    found = [(i.line, i.token, i.detail) for i in flatten(prepared).issues if i.code == "width_unknown"]
+    assert found == [(2, "figures/a.pdf", "\\halfcol"), (4, "b.pdf", "\\w")]
+    prepared.template_files = {"conf.sty": "% \\newcommand{\\halfcol}{5cm}\n\\newcommand{\\halfcol}{0.48\\linewidth}\n\\newlength{\\w}\\setlength{\\w}{3cm}\n"}
+    result = flatten(prepared)
+    assert not [i for i in result.issues if i.code == "width_unknown"] and [round(f.place.width or 0, 2) for f in result.figures[:2]] == [0.48, 0.48]
+
+
+def test_a_table_that_counts_its_rows_keeps_the_width_of_its_columns(tmp_path: Path) -> None:
+    def widths(first: str) -> list[float | None]:
+        rows = "\\begin{tabularx}{\\linewidth}{" + first + "XX>{\\raggedright}m{0.2\\linewidth}}" + "&\\includegraphics[width=\\linewidth]{a.pdf}" * 3 + "\\end{tabularx}\n"
+        return [figure.place.width for figure in flatten(make_prepared(tmp_path, "\\newcounter{r}" + rows)).figures]
+
+    counted, plain = widths(">{\\stepcounter{r}\\ther}l"), widths("l")
+    assert counted == [pytest.approx(width, abs=0.01) for width in plain] and counted[2] == pytest.approx(0.2)
+
+
+@pytest.mark.parametrize(
+    ("parts", "partial"),
+    [
+        ("A&B&C\\\\\\cmidrule{2-3}D&E&F\\\\\\midrule\\endfirsthead G&H&I\\\\\\cmidrule{1-2}\\endhead\\bottomrule\\endlastfoot ", ((1, 2, 3), (3, 1, 2))),
+        ("A&B&C\\\\\\midrule\\endhead ", ((2, 1, 2),)),
+        ("A&B&C\\\\\\midrule\\endhead\\cline{2-2}Sum&1&2\\\\\\cmidrule{3-3}Note&&\\\\\\endfoot ", ((2, 1, 2), (4, 2, 2), (5, 3, 3))),  # the foot comes last
+        ("", ((1, 1, 2),)),
+    ],
+)
+def test_partial_rules_in_a_longtable_with_a_head(tmp_path: Path, parts: str, partial: tuple) -> None:
+    body = "\\begin{longtable}{lll}\\caption{T}\\\\" + parts + "a&b&c\\\\\\cmidrule(lr){1-2}d&e&f\\\\g&h&i\\\\\\end{longtable}\n"
+    (rules,) = flatten(make_prepared(tmp_path, body), marked=True).rules
+    assert rules.partial == partial
+
+
 def test_equation_numbers_tags_nonumber_and_references(tmp_path: Path) -> None:
     body = (
         "\\begin{equation}\\label{eq:first} a=b \\tag{special}\\end{equation}\n"

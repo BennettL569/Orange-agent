@@ -1,9 +1,13 @@
 """The user's judgement of research points: the blind rating, and what the explorers are told about the user's
 opinions (``orange_core.explore.judgement``).
 
-* ``GET …/ratings/next`` → ``{job_id, done, size, pid, digest, ticket, card}``: the research point to rate next, of
-  the latest finished exploration that brought new ones, as a colleague would see it. Nothing in it comes from Orange's judgement,
-  and a client must show nothing else before the answer. ``pid`` … ``card`` are null when nothing waits.
+* ``GET …/ratings/next`` → ``{job_id, done, size, pid, digest, ticket, card, score_seen, seen_on}``: the research point
+  to rate next, of the latest finished exploration that brought new ones, as a colleague would see it. Nothing in it
+  comes from Orange's judgement, and a client must show nothing else before the answer. ``pid`` … ``seen_on`` are null
+  when nothing waits. ``score_seen`` (``yes`` | ``no`` | ``unknown``): whether the web interface on this computer has
+  shown the point with its score, and ``seen_on`` when first; with ``unknown`` the client has to ask.
+* ``POST …/ratings:seen`` ``{ids}`` → 204: the client shows these research points with Orange's score or conclusion.
+  Kept in the Orange home, not in the project, also when that is read-only; ids without a point are ignored.
 * ``POST …/ratings:skip`` ``{pid}`` (do not offer this point again) or ``{rest: true, job_id?}`` (the rest of
   the set; with ``job_id`` only while it is still the set of that exploration) → as ``GET …/ratings/next``.
 * ``POST …/points/{pid}/rating`` ``{answer: worth | not_worth | unsure, reason?, known_work?, digest, ticket?,
@@ -47,6 +51,7 @@ from orange_core.explore.judgement import (
     orange_view,
     skip_rating,
 )
+from orange_core.explore.scores_seen import mark_scores_seen
 from orange_core.points import PointStatus
 from orange_core.points.model import PointRating, RatingAnswer
 from orange_core.points.ratings import MAX_KNOWN_WORK_CHARS, MAX_REASON_CHARS, held_back, my_rating
@@ -75,6 +80,10 @@ class RateRequest(BaseModel):
     digest: str = Field(max_length=200, description="Digest of the text that was read")
     ticket: str | None = Field(default=None, max_length=200, description="Of the blind card; without it: not blind")
     seen_before: bool = Field(strict=True, description="The user had seen Orange's view of the point before")
+
+
+class ScoresSeenRequest(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=5000, description="Research points shown with Orange's view")
 
 
 class SkipRatingRequest(BaseModel):
@@ -109,6 +118,11 @@ class RatingResult(BaseModel):
 @router.get("/workspaces/{ws}/ratings/next")
 def get_next_rating(ow: WorkspaceDep) -> NextToRate:
     return next_to_rate(ow.workspace)
+
+
+@router.post("/workspaces/{ws}/ratings:seen", status_code=204)
+def scores_seen(ow: WorkspaceDep, body: ScoresSeenRequest) -> None:
+    mark_scores_seen(ow.id, [pid for pid in body.ids if ow.points.exists(pid)])
 
 
 @router.post("/workspaces/{ws}/ratings:skip")

@@ -451,7 +451,7 @@ describe('the blind page when something changes', () => {
   });
 });
 
-describe('scores this browser has shown', () => {
+describe('scores that were shown', () => {
   const key = `orange.scores_seen.${WS_ID}`;
   const marked = () => Object.keys(JSON.parse(localStorage.getItem(key) ?? '{}') as object).sort();
 
@@ -468,7 +468,7 @@ describe('scores this browser has shown', () => {
     const { user } = renderApp(RATE, { backend });
     await card();
     expect(box().checked).toBe(true);
-    expect(screen.getByText(/^This browser showed it with its score on .+\. Untick it if you did not notice\.$/)).toBeTruthy();
+    expect(screen.getByText(/^Orange showed it with its score in a browser on .+\. Untick it if you did not notice\.$/)).toBeTruthy();
     await rate(user);
     expect(sent(backend)[0]?.seen_before).toBe(true);
     expect(point(backend, 'P0002').ratings?.[0]?.not_blind).toBe('seen');
@@ -529,13 +529,60 @@ describe('scores this browser has shown', () => {
     const first = renderApp(RATE);
     await card();
     expect(box().checked).toBe(false);
-    expect(screen.queryByText(/^This browser showed it/)).toBeNull();
+    expect(screen.queryByText(/^Orange showed it/)).toBeNull();
     blocked.mockRestore();
     first.unmount();
     localStorage.setItem(key, JSON.stringify({ P0002: '2026-11-26T12:00:00Z' }));
     renderApp(wsPath('/points'));
     await waitFor(() => expect(marked()).toContain('P0005'));
     expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ P0002: '2026-11-26T12:00:00Z' });
+  });
+
+  it('the server keeps them: a restart gives it another port, and the browser an empty storage', async () => {
+    const backend = createMockBackend();
+    const first = renderApp(wsPath('/points'), { backend });
+    await waitFor(() => expect(backend.state.ratings.seen.has('P0002')).toBe(true));
+    backend.state.ratings.seen.set('P0002', '2026-11-26T12:00:00Z');
+    first.unmount();
+    localStorage.clear();
+    const { user } = renderApp(RATE, { backend });
+    await card();
+    expect(box().checked).toBe(true);
+    expect(screen.getByText(/^Orange showed it with its score in a browser on Nov 26, 2026\./)).toBeTruthy();
+    await rate(user);
+    expect(sent(backend)[0]?.seen_before).toBe(true);
+  });
+
+  it('are told once per page, and again after a failure', async () => {
+    const backend = createMockBackend();
+    const calls = () => requestsTo(backend, 'POST', /\/ratings:seen$/).map((r) => (r.body as { ids: string[] }).ids);
+    backend.failNext('POST', /\/ratings:seen$/, 500, 'internal');
+    const { user } = renderApp(wsPath('/points'), { backend });
+    await waitFor(() => expect(calls()).toHaveLength(1));
+    expect(backend.state.ratings.seen.size).toBe(0);
+    await user.click(screen.getByRole('button', { name: 'List' }));
+    await waitFor(() => expect(backend.state.ratings.seen.has('P0002')).toBe(true));
+    await user.click(screen.getByRole('button', { name: 'Board' }));
+    await screen.findByTestId('card-P0002');
+    expect(calls()).toHaveLength(2);
+  });
+
+  it.each([
+    ['No', false, null],
+    ['Yes, its score or conclusion', true, 'seen'],
+  ])('a point older than the record: the user has to say it (%s)', async (said, seen_before, not_blind) => {
+    const backend = createMockBackend();
+    backend.state.ratings.olderThanRecord.add('P0002');
+    const { user } = renderApp(RATE, { backend });
+    await card();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    await user.click(radio('Not worth it'));
+    expect(button(SAVE).disabled).toBe(true);
+    await user.click(within(screen.getByRole('group', { name: "Have you already seen Orange's view of this point?" })).getByRole('radio', { name: said }));
+    await user.click(button(SAVE));
+    await screen.findByTestId('rate-outcome');
+    expect(sent(backend)).toEqual([expect.objectContaining({ seen_before })]);
+    expect(point(backend, 'P0002').ratings?.[0]?.not_blind).toBe(not_blind);
   });
 
   it('follows another tab, but not against the word of the user', async () => {

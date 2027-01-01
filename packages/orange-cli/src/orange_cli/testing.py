@@ -116,14 +116,17 @@ def judgement(*lines: tuple[str, list[str]], **fields: Any) -> dict[str, Any]:
 
 def next_rating(**fields: Any) -> dict[str, Any]:
     """A ``GET …/ratings/next`` answer; without ``fields``: nothing waits."""
-    nothing = {"job_id": None, "done": 0, "size": 0, "pid": None, "digest": None, "ticket": None, "card": None}
+    nothing = {
+        "job_id": None, "done": 0, "size": 0, "pid": None, "digest": None, "ticket": None, "card": None,
+        "score_seen": None, "seen_on": None,
+    }  # fmt: skip
     return {**nothing, **fields}
 
 
 class FakeServer:
     """A respx-mocked Orange server at :data:`BASE_URL` plus a matching ``server.json``.
 
-    ``GET /api/version`` answers ``api_version`` 1 and ``POST /api/workspaces`` (the CLI opens the project's
+    ``GET /api/version`` answers the ``api_version`` of the CLI and ``POST /api/workspaces`` (the CLI opens the project's
     folder before it uses the id) answers with the id in the folder's ``orange.toml`` by default;
     ``GET …/judgement`` with nothing to pass on, ``GET …/ratings/next`` with nothing to rate. Register more routes with
     :meth:`json` / :meth:`route` (the same method and path replaces a default); unmatched requests fail the

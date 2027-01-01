@@ -900,7 +900,7 @@ def import_workspace(
                 result.from_workspace_id = result.workspace_id
                 result.workspace_id = str(uuid.uuid4())
                 set_project_workspace_id(staging / "orange.toml", result.workspace_id)
-            ws = open_workspace(staging, register=False)
+            ws = open_workspace(staging, register=False, new_id=result.from_workspace_id is not None)
             if ws.read_only and ws.read_only_reason == "events":
                 # the tail probe missed a newer event followed by current ones; the full replay caught it
                 newer_version = ws.read_only_event_version

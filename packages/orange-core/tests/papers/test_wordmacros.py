@@ -33,6 +33,9 @@ def expanded(text: str, main: str = "", files: dict[str, str] | None = None) -> 
         ("\\newcommand{\\once}{first\\renewcommand{\\once}{later}}\\once, \\once", "first, later"),
         # a condition in a macro is decided where the macro is used
         ("\\newif\\ifan\\antrue\\newcommand{\\an}[2]{\\ifan #1\\else #2\\fi}\\an{link}{author}", "link"),
+        *((f"{command}\n\\newif\\ifan\n\\antrue\n\\ifan 1\\else 2\\fi", f"{command}\n1") for command in (
+            "\\newlength{\\x}", "\\newlength\\x", "\\newsavebox{\\x}", "\\allowdisplaybreaks", "\\allowdisplaybreaks[4]", "\\onecolumn", "\\normalfont", "\\null", "\\FloatBarrier",
+        )),
         ("\\newif\\ifd\\dfalse\\newcommand{\\dn}[1]{\\ifd (DRAFT #1)\\fi}a\\dn{private} b", "a b"),
         ("\\newif\\ifl\\lfalse\\ifl a \\\\else & b \\\\fi c\\else short\\fi.", "short."),
         # \\xspace where it is a space (none in a formula, which is known later), and letters outside of ASCII after a name

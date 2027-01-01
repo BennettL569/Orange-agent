@@ -24,6 +24,9 @@ export function createRatingsState() {
     skipped: new Set<string>(),
     /** What the user had written about a point when they said "do not pass on". */
     heldBack: new Map<string, string[]>(),
+    /** When a point was first shown with its score, and points older than that record. */
+    seen: new Map<string, string>(),
+    olderThanRecord: new Set<string>(),
     /** When the archive reason was typed (event number); a reason of the fixtures is the oldest. */
     archived: new Map<string, number>(),
   };
@@ -66,7 +69,7 @@ export function createRatingsMock({
     const waiting = own.filter((p) => !state.touched.has(p.id) && !p.ratings?.length && !['archived', 'draft', 'queued', 'verifying'].includes(p.status));
     const size = Math.min(SET_SIZE, done + waiting.length);
     const p = done < SET_SIZE ? waiting[0] : undefined;
-    const nothing = { job_id: state.set.job_id, done, size, pid: null, digest: null, ticket: null, card: null };
+    const nothing = { job_id: state.set.job_id, done, size, pid: null, digest: null, ticket: null, card: null, score_seen: null, seen_on: null };
     if (!p) return nothing;
     return {
       ...nothing,
@@ -85,6 +88,8 @@ export function createRatingsMock({
         compute: p.resources.compute,
         closest_work: p.closest_work.map(work),
       },
+      score_seen: state.seen.has(p.id) ? 'yes' : state.olderThanRecord.has(p.id) ? 'unknown' : 'no',
+      seen_on: state.seen.get(p.id) ?? null,
     };
   };
 
