@@ -10,6 +10,7 @@ reference document of the user keeps its look.
 from __future__ import annotations
 
 import io
+import itertools
 import re
 import zipfile
 from collections.abc import Callable, Iterable, Iterator
@@ -125,6 +126,7 @@ class _Finish:
         self.braces(root)
         self.sizes(root)
         self.figures(root)
+        self.apart(root)
         self.parents = {child: parent for parent in root.iter() for child in parent}
         self.marks(root)
         self.tables(root)
@@ -253,12 +255,12 @@ class _Finish:
 
         def close() -> None:
             if rows:
-                add(self.side_by_side(rows))
+                out.append(self.side_by_side(rows))
                 rows.clear()
 
         def add(element: Element) -> None:
-            if element.tag == _W + "tbl" and out and out[-1].tag == _W + "tbl":  # Word would make one table of them
-                out.append(_new("p"))
+            if element.tag == _W + "p" and _pictures(element) and "Caption" not in _style_of(element):  # as the only picture of a figure
+                _put(_properties(element, "pPr"), _new("pStyle", val="CaptionedFigure"))
             out.append(element)
 
         for thing in things:
@@ -275,6 +277,15 @@ class _Finish:
                 add(thing)
         close()
         return out
+
+    @staticmethod
+    def apart(root: Element) -> None:
+        """An empty paragraph between two tables that meet: Word would make one of them."""
+        for parent in list(root.iter()):
+            blocks = [child for child in parent if child.tag in (_W + "p", _W + "tbl")]
+            for first, second in itertools.pairwise(blocks):
+                if first.tag == second.tag == _W + "tbl":
+                    parent.insert(list(parent).index(second), _new("p"))
 
     def side_by_side(self, rows: list[_Row]) -> Element:
         """A table without rules, as wide as the text; what LaTeX leaves free between the boxes is shared out among them."""
@@ -445,18 +456,19 @@ class _Finish:
                 self.columns(table, look)
 
     def with_title(self, table: Element) -> None:
-        """A table with a title does not go over two pages, as a float does not, and its notes stay with it. A single short note stands below the middle."""
-        around = list(self.parents.get(table, ()))
+        """A table with a title, above it or below, does not go over two pages, as a float does not, and its notes stay with it. A single short note
+        stands below the middle."""
+        around = [element for element in self.parents.get(table, ()) if element.tag in (_W + "p", _W + "tbl")]
         at = around.index(table) if table in around else -1
-        titled = at > 0 and _style_of(around[at - 1]) == "TableCaption"
+        above, behind = at > 0 and _style_of(around[at - 1]) == "TableCaption", around[at + 1 : at + 4]
+        titles = [element for element in behind[:1] if _style_of(element) == "ImageCaption"]
+        notes = list(itertools.takewhile(lambda element: _style_of(element) == "TableNote", behind[len(titles) :]))
+        if len(notes) == 1 and len(_words(notes[0])) <= _ONE_LINE:
+            _put(_properties(notes[0], "pPr"), _new("jc", val="center"))
         rows = table.findall(_W + "tr")
-        notes = [_style_of(element) == "TableNote" for element in around[at + 1 : at + 3]] if at >= 0 else []
-        noted = notes[:1] == [True]
-        if noted and notes[1:] != [True] and len(_words(around[at + 1])) <= _ONE_LINE:
-            _put(_properties(around[at + 1], "pPr"), _new("jc", val="center"))
-        if titled and len(rows) <= _ONE_PAGE:
-            for row in rows if noted else rows[:-1]:
-                for paragraph in row.iter(_W + "p"):
+        if (above or titles) and len(rows) <= _ONE_PAGE:
+            for element in [*rows, *titles, *notes[:1]][:-1]:  # each stays with what follows it
+                for paragraph in element.iter(_W + "p"):
                     _put(_properties(paragraph, "pPr"), _new("keepNext"))
 
     def columns(self, table: Element, look: Element) -> None:

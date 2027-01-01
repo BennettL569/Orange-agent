@@ -174,8 +174,10 @@ _MATH_NAMES = {
 _REFERENCES = {name: "*m" for name in _SINGLE_REF_COMMANDS} | {name: "*mm" for name in _RANGE_REF_COMMANDS} | {"vpageref": "*oom", "subref": "*m"}
 _CAPTIONS = {"caption": "*om", "subcaption": "*om"}
 _ORANGE = {"ov": "m", "ovn": "m", "orangeraw": "m", "orangedisclosure": "", "orangedisclosuretext": ""}
-_SPACE = re.compile(r"(?:\\[ \\]|\\par(?![A-Za-z])|[ \t\u2003])*")
-_SPACE_BEFORE = re.compile(r"(?:\\[ \\]|\\par(?![A-Za-z])|\s)+$")
+_LINE_END = rf"\\\\\*?(?:\[[^][]*\]|\s*\[\s*{GLUE}\s*\])?"  # with its length
+_SPACE = re.compile(rf"(?:{_LINE_END}|\\ |\\par(?![A-Za-z])|[ \t\u2003~])*")
+_SPACE_BEFORE = re.compile(rf"(?:{_LINE_END}|\\ |\\par(?![A-Za-z])|\s)+$")
+_SPACE_AFTER = re.compile(rf"(?:{_LINE_END}|\\ |\\par(?![A-Za-z])|[\s~])*")
 _LABEL_CALL = re.compile(r"\\label\s*\{[^{}]*\}")
 _RELATIVE_WIDTH = re.compile(r"(\d+(?:\.\d*)?|\.\d+)?\s*\\(linewidth|textwidth|columnwidth|hsize)")
 _FIXED_LENGTH = re.compile(r"(\d+(?:\.\d*)?|\.\d+)\s*(cm|mm|in|pt|bp|pc|em|px)?")
@@ -831,7 +833,8 @@ def _environments(paper: Paper) -> None:
         elif env.name in SUBFLOATS and (found := read_arguments(text, env.body_start, "ooom")) is not None:
             edits.append((env.body_start, found[1], "{0pt}" if env.name.startswith("subfigure") else ""))
             if env.name.startswith("subfigure"):  # a space between two of them would be a column of its own
-                edits.append((env.end, _SPACE.match(text, env.end).end(), ""))
+                space = _SPACE_AFTER.match(text, env.end)
+                edits.append((env.end, space.end(), "\n" * ("\n" in space[0])))  # type: ignore[union-attr, index]
         if shape is not None and (found := read_arguments(text, env.body_start, shape)) is not None:
             edits += [(env.start, found[1], begin), (env.body_end, env.end, end)]
     paper.edit(edits)
@@ -893,7 +896,7 @@ def _captions(paper: Paper) -> None:
         if env.name == "figure" and any(env.start <= o.start < env.end for _, o in subs) and not any(env.start <= o.start < env.end for _, o in captions):
             edits.append((env.body_end, env.body_end, "\\caption*{}"))  # pandoc would repeat that of the last part
         if env.name.startswith("subtable"):
-            edits += [(env.start, env.body_start, ""), (env.body_end, env.end, "\\par ")]
+            edits += [(env.start, env.body_start, ""), (env.body_end, _SPACE_AFTER.match(text, env.end).end(), "\\par ")]  # type: ignore[union-attr]
         if env.name == "longtable*":
             edits += _renamed(text, env, "longtable")
     paper.edit(edits + _split_floats(text, envs, captions))
@@ -936,7 +939,12 @@ def _sub_captions(paper: Paper, envs: list[Env], subs: list[tuple[Call, Env]]) -
             labels = _label_after(text, title.end) if parent is owner else [] if owner.start in done else _labels(text, owner.start, owner.end)
             done.add(owner.start)
             edits += [(label.start, label.end, "") for label in labels]
-            edits += [(call.start, start, f"\\par {''.join(map(_anchor, labels))}{mark}"), (title.end - 1, title.end, "\\par ")]
+            before, after = "\\par ", "\\par "
+            inside = [*(e.start for e in envs if e.name in TABLES and owner.holds(e.start)), *(at for at, _ in commands(text, {"includegraphics"}, owner.body_start, owner.body_end))]
+            if parent.name == "table" and not any(e.name in TABLES and e.holds(call.start) for e in envs):  # all alike, above their tables or below them
+                name = "orangecaption" if min((c.start for c, o in subs if o is owner)) < min(inside, default=owner.end) else "orangebelow"
+                before, after = f"\\begin{{{name}}}", f"\\end{{{name}}}"
+            edits += [(call.start, start, f"{before}{''.join(map(_anchor, labels))}{mark}"), (title.end - 1, title.end, after)]
         else:
             edits += [(call.start, title.start, "\\caption"), (title.start + 1, start, mark)]
     return edits
@@ -1363,10 +1371,10 @@ def _note_rules(paper: Paper) -> None:
 
 
 def _table_notes(paper: Paper) -> None:
-    """What stands below the last table of a float is a note to it, with a style of its own."""
+    """What stands below the last table of a float, or the title of that part, is a note to it, with a style of its own."""
     text, edits = paper.text, []
     for env in environments(text, {"table"}):
-        last = max((e.end for e in environments(text, TABLES) if env.holds(e.start)), default=None)
+        last = max((e.end for e in environments(text, TABLES | {"orangebelow"}) if env.holds(e.start)), default=None)
         note = text[last : env.body_end] if last is not None else ""
         words = re.sub(r"\\hypertarget\{[^{}]*\}|\\[A-Za-z]+\*?|[{}\s\\]", "", note)
         whole = note.count("{") == note.count("}") and len(re.findall(r"\\begin\s*\{", note)) == len(re.findall(r"\\end\s*\{", note))

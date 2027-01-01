@@ -3,8 +3,8 @@ side, and the rules inside a table.
 
 :func:`picture_places` reads the text while the boxes are still in it. It follows the lengths as LaTeX does: in a
 ``minipage`` or a ``subfigure`` ``\textwidth``, ``\columnwidth`` and ``\linewidth`` are the width of the box, in a
-``\parbox`` or a ``p`` column only ``\linewidth`` is, in a ``\subfloat`` none of them. A picture without a size has the one
-its file gives. The results are shares of the text width, so they hold for any page.
+``\parbox``, a ``\subcaptionbox`` or a ``p`` column only ``\linewidth`` is, in a ``\subfloat`` none of them. A picture without a
+size has the one its file gives. The results are shares of the text width, so they hold for any page.
 
 :func:`table_rules` notes the rules of a table under a mark in one of its cells. :mod:`~orange_core.papers.wordfinish` puts
 both into the finished file.
@@ -44,17 +44,20 @@ _UNITS = {
     "pt": 1.0, "bp": _BP, "px": _BP, "in": 72.27, "cm": 72.27 / 2.54, "mm": 72.27 / 25.4, "pc": 12.0, "sp": 1 / 65536,
     "dd": 1238 / 1157, "cc": 12 * 1238 / 1157,
 }  # fmt: skip
-_TOKEN = re.compile(r"\s*(?:(\d+(?:[.,]\d*)?|[.,]\d+)|\\([A-Za-z@]+)|([a-z]{2})(?![a-z])|([-+*/(){}]))")
+_TOKEN = re.compile(r"\s*(?:(\d+(?:[.,]\d*)?|[.,]\d+)|\\([A-Za-z@]+)|(?:true\s*)?([a-z]{2})(?![a-z])|([-+*/(){}]))")
 #: the options of ``\includegraphics`` that are read here
 PICTURE_OPTIONS = frozenset({"width", "height", "totalheight", "scale", "keepaspectratio", "max width", "max height", "trim", "viewport", "clip"})
 #: a link target of this name and a number stands in a table with rules (:func:`table_rules`)
 TABLE_MARK = "orange-table-"
 #: and one of this name behind the label of a list item that Word does not count
 LABEL_MARK = "orange-label-"
-# (text width, column) of classes and packages that set their own page; the width of a class with ``twocolumn`` alone differs
+# text width, column and text height of classes, with an option or without, and of packages that set their own page: the first that fits
 _PAGES = {
-    "IEEEtran": (516.0, 252.0), "mnras": (508.0, 244.0), "llncs": (347.1, 347.1), "neurips": (397.5, 397.5), "iclr": (397.5, 397.5), "icml": (487.8, 234.9),
-    "acmart": (506.3, 241.1), "cvpr": (496.9, 237.1), "iccv": (496.9, 237.1), "eccv": (347.1, 347.1), "acl": (455.2, 219.1), "aaai": (505.9, 239.4), "scrartcl": (418.3, 418.3),
+    "IEEEtran conference": (516.0, 252.0, 672.0), "IEEEtran": (516.0, 252.0, 696.0), "mnras": (508.0, 244.0, 682.0), "llncs": (347.1, 347.1, 549.1),
+    "acmart": (506.3, 241.1, 626.0), "elsarticle 1p": (384.0, 384.0, 562.0), "elsarticle 3p": (468.0, 468.0, 622.0), "elsarticle 5p": (522.0, 252.0, 682.0),
+    "revtex4-. (?:twocolumn|reprint)": (510.0, 246.0, 672.0), "revtex4-.": (510.0, 510.0, 672.0), "scrartcl": (418.3, 418.3, 595.8),
+    "neurips": (397.5, 397.5, 650.4), "iclr": (397.5, 397.5, 650.4), "icml": (487.8, 234.9, 650.4), "cvpr": (496.9, 237.1, 641.0), "iccv": (496.9, 237.1, 641.0),
+    "eccv": (347.1, 347.1, 549.1), "acl": (455.2, 219.1, 705.0), "aaai": (505.9, 239.4, 650.4),
 }  # fmt: skip
 _BOX_ENVS = dict.fromkeys(("minipage", *SUBFLOATS, "subcaptionblock"), "ooom") | {"varwidth": "om"}
 _LIST_MARGINS = (2.5, 2.2, 1.87, 1.7)  # in em, of the first to the fourth level
@@ -68,7 +71,15 @@ _BREAK = re.compile(
 )  # what ends a line between two boxes
 _GAP = re.compile(r"\\hspace\*?\s*\{(?P<space>[^{}]*)\}|\\(?P<quad>q?quad)(?![A-Za-z])|(?P<fill>\\hfill?(?![A-Za-z]))|(?P<blank>\\ |~|\s+)")
 _SET = re.compile(r"\\(setlength|addtolength)\s*(?:\{\s*\\([A-Za-z]+)\s*\}|\\([A-Za-z]+))\s*(?=\{)")
-_INVISIBLE = re.compile(r"\\(?:caption(?:of|setup)?|label|vspace\*?|centering)(?![A-Za-z])\*?(?:\s*(?:\[[^]]*\]|\{(?:[^{}]|\{[^{}]*\})*\}))*|\\[A-Za-z]+|[{}\s~]")
+_INVISIBLE = re.compile(
+    r"\\(?:caption(?:of|setup)?|label|vspace\*?|centering)(?![A-Za-z])\*?(?:\s*(?:\[[^]]*\]|\{(?:[^{}]|\{[^{}]*\})*\}))*|"
+    r"\\c(?:midrule|line)\s*(?:\([^)]*\))?\s*\{[^{}]*\}|\\multicolumn\s*\{[^{}]*\}\s*\{(?:[^{}]|\{[^{}]*\})*\}|\\[A-Za-z]+|[{}\s~]"
+)
+
+
+def _letters(text: str) -> int:
+    """About how many letters wide ``text`` is, with the spaces between its words."""
+    return len(" ".join(_INVISIBLE.sub(lambda found: " " if found[0] in "~ \t\n" else "", text).split()))
 
 
 @dataclass(frozen=True)
@@ -191,18 +202,19 @@ def _page(main: str) -> Lengths:
     words = [word.strip() for word in options.split(",")]
     size = next((float(m[1]) for word in words if (m := re.fullmatch(r"(\d+(?:\.\d+)?)pt", word))), 10.0)
     size = {"zihao=-4": 12.0, "zihao=5": 10.5}.get(next((word.replace(" ", "") for word in words if word.startswith("zihao")), ""), size)
-    lengths = {"em": size, "ex": 0.43 * size, "tabcolsep": 6.0, "columnsep": 10.0, "fboxsep": 3.0, "fboxrule": 0.4, "arrayrulewidth": 0.4, "parindent": 1.5 * size}
+    lengths = {"em": size, "ex": 0.43 * size, "baselineskip": 1.2 * size, "tabcolsep": 6.0, "columnsep": 10.0, "fboxsep": 3.0, "fboxrule": 0.4, "arrayrulewidth": 0.4, "parindent": 1.5 * size}
     paper = (597.5, 845.0) if "a4paper" in main else (614.3, 794.97)
     lengths |= {"paperwidth": paper[0], "paperheight": paper[1]}
     two = "twocolumn" in words or re.search(r"\\twocolumn(?![A-Za-z])", main) is not None
     width = 360.0 if 10.5 < size < 11.5 else 390.0 if size >= 11.5 else 345.0
     column, height = None, 0.7 * paper[1]
-    loaded = [name, *(part.strip() for call in calls(main, {"usepackage": "om", "RequirePackage": "om"}) for part in call.args[1].text.split(","))]
-    for own, (page, its) in _PAGES.items():
-        if any(re.match(own + r"(?![a-z])", part) for part in loaded) and not {"onecolumn", "acmsmall", "acmlarge", "manuscript"} & {*words}:
-            width, column, two = page, its, its < page
-    if two and column is None:
-        width = {"article": 469.0, "elsarticle": 522.0, "revtex4-2": 510.0}.get(name, 469.0)
+    loaded = [*(f"{name} {word}" for word in words), name, *(part.strip() for call in calls(main, {"usepackage": "om", "RequirePackage": "om"}) for part in call.args[1].text.split(","))]
+    own = next((page for key, page in _PAGES.items() if any(re.match(key + r"(?![a-z])", part) for part in loaded)), None)
+    if own is not None and not {"onecolumn", "acmsmall", "acmlarge", "manuscript"} & {*words}:
+        width, its, height = own
+        column, two = (its, True) if its < width else (None, two)
+    elif two:
+        width = 469.0
     given: dict[str, str] = {}
     for call in calls(main, {"usepackage": "om", "geometry": "m"}):
         if call.name == "geometry":
@@ -452,8 +464,8 @@ class _Reader:
             if env.name in ("figure*", "table*"):
                 page = self.lengths["textwidth"]
                 return here | {"hsize": page, "linewidth": page, " frame": page}
-            if env.name.rstrip("*") in ("sidewaysfigure", "sidewaystable"):
-                return here | {"hsize": here["textheight"], "linewidth": here["textheight"], " frame": here["textheight"]}
+            if env.name.rstrip("*") in ("sidewaysfigure", "sidewaystable"):  # a minipage as wide as the page is high
+                return here | {"textwidth": here["textheight"]} | _columns_of(here["textheight"])
             if env.name in ("multicols", "multicols*") and (found := read_arguments(self.text, env.body_start, "m")) is not None and found[0][0].text.strip().isdecimal():  # type: ignore[union-attr]
                 n = max(1, int(found[0][0].text))  # type: ignore[union-attr]
                 width = (here["linewidth"] - (n - 1) * here["columnsep"]) / n
@@ -481,8 +493,8 @@ class _Reader:
             around = call.start, content.start + 1, content.end - 1, call.end
             if name == "parbox":
                 return self._boxed(*around, call.args[3].text, here, call.args[0].text if call.args[0] else "c", narrow=True)
-            if name == "subcaptionbox" and call.args[3] is not None:
-                return self._boxed(*around, call.args[3].text, here)
+            if name == "subcaptionbox" and call.args[3] is not None:  # a \parbox, too
+                return self._boxed(*around, call.args[3].text, here, narrow=True)
             self.boxes.append(_Box(*around, None, here[" frame"]))
             return here
 
@@ -530,9 +542,9 @@ class _Reader:
         body = self.text[start : env.body_end]
         texts = [0.0] * len(spec)  # the letters in each column
         cells: list[tuple[int, int, int]] = []
-        for column, a, b in _cells(body):
+        for column, _, a, b in _cells(body):
             if column < len(spec) and "\\multicolumn" not in body[a:b]:
-                texts[column] = max(texts[column], len(_INVISIBLE.sub("", re.sub(r"\\includegraphics\*?(?:\[[^]]*\])?\{[^{}]*\}", "", body[a:b]))))
+                texts[column] = max(texts[column], _letters(re.sub(r"\\includegraphics\*?(?:\[[^]]*\])?\{[^{}]*\}", "", body[a:b])))
             if "\\includegraphics" in body[a:b]:
                 cells.append((column, a, b))
 
@@ -611,13 +623,17 @@ class _Reader:
         if table is not None:
             found = read_arguments(text, start + table.body_start, "mom" if table.name in ("tabular*", "tabularx") else "om")
             first = found[1] if found else start + table.body_start
-            rows: list[list[Size]] = [[]]
-            for column, a, b in _cells(text[first : start + table.body_end]):
-                if column == 0 and rows[-1]:
-                    rows.append([])
-                rows[-1].append(self._line(first + a, first + b))
-            gap = 2 * self.lengths["tabcolsep"]
-            return max(sum(cell[0] + gap for cell in row) for row in rows), sum(max((cell[1] for cell in row), default=0.0) for row in rows)
+            given = [read_length(width, self.lengths) if width else None for width in _column_widths(found[0][-1].text)] if found else []  # type: ignore[union-attr]
+            gap, heights = 2 * self.lengths["tabcolsep"], []  # type: ignore[var-annotated]
+            cells: list[tuple[int, int, float]] = []
+            for column, span, a, b in _cells(text[first : start + table.body_end]):
+                width, height = self._line(first + a, first + b)
+                cells.append((span, column, ((given[column] if span == 1 and column < len(given) else None) or width) + gap))
+                heights = [*heights[:-1], max(heights[-1], height)] if column else [*heights, height]
+            widths = [0.0] * max(column + span for span, column, _ in cells)
+            for span, column, width in sorted(cells):  # each column as wide as its widest cell; what is set over several makes the last one wider
+                widths[column + span - 1] += max(0.0, width - sum(widths[column : column + span]))
+            return sum(widths), sum(heights)
         lines = [found.span() for found in re.finditer(r"(?:(?!\\\\|\n[ \t]*\n|\\par(?![A-Za-z])).)+", text[start:end], re.S)]
         sizes = [self._line(start + a, start + b) for a, b in lines] or [(0.0, 0.0)]
         return max(size[0] for size in sizes) or em, sum(size[1] for size in sizes) or em
@@ -629,7 +645,7 @@ class _Reader:
         words = self.text[start:end]
         for thing in sorted([*outer, *free], key=lambda x: -x.start):
             words = words[: thing.start - start] + words[thing.end - start :]
-        width = sum(box.width or 0.0 for box in outer) + sum(p.size[0] or 0.0 for p in free) + 0.45 * self.lengths["em"] * len(_INVISIBLE.sub("", words))
+        width = sum(box.width or 0.0 for box in outer) + sum(p.size[0] or 0.0 for p in free) + 0.45 * self.lengths["em"] * _letters(words)
         heights = [p.size[1] or 0.0 for p in self._within(self.pictures, start, end)]
         return width, max(heights, default=1.2 * self.lengths["em"])
 
@@ -695,13 +711,14 @@ class _Reader:
         return any(not any(b.start <= box.body_start + at < b.end for b in inner) for at in titles)
 
 
-def _cells(body: str) -> Iterator[tuple[int, int, int]]:
-    """``(column, start, end)`` of the cells of a table."""
+def _cells(body: str) -> Iterator[tuple[int, int, int, int]]:
+    """``(column, number of columns, start, end)`` of the cells of a table."""
     column = start = 0
     for stop, after, mark in [*separators(body), (len(body), len(body), "")]:
-        yield column, start, stop
-        span = re.match(r"\s*\\multicolumn\s*\{\s*(\d+)\s*\}", body[start:stop])
-        column = column + (int(span[1]) if span else 1) if mark == "&" else 0
+        found = re.match(r"\\multicolumn\s*\{\s*(\d+)\s*\}", body[_LEFT_OUT.match(body, start).end() : stop])  # type: ignore[union-attr]
+        span = min(200, max(1, int(found[1]))) if found else 1
+        yield column, span, start, stop
+        column = column + span if mark == "&" else 0
         start = after
 
 

@@ -1300,20 +1300,21 @@ rules, leaves tables at the left margin and writes the brace of an `\underbrace`
 things from the LaTeX text and `wordfinish` sets them in `document.xml` and `footnotes.xml`; all other parts stay byte for byte. It
 sets properties of paragraphs, tables and cells, never a style, so it does the same with a template of the user.
 
-* **Widths.** `picture_places` walks through the text while its boxes are still there and follows the lengths as LaTeX does. In a `minipage`,
-  a `subfigure` or a `\subcaptionbox` with a width `\textwidth`, `\columnwidth` and `\linewidth` are the width of the box; in a `\parbox`, a `p`, `m`, `b` or
+* **Widths.** `picture_places` walks through the text while its boxes are still there and follows the lengths as LaTeX does. In a `minipage` and
+  a `subfigure` `\textwidth`, `\columnwidth` and `\linewidth` are the width of the box, in a `sidewaysfigure` the text height of the page; in a `\parbox`, a `\subcaptionbox` with a width (which is a `\parbox`), a `p`, `m`, `b` or
   `X` column and a `wrapfigure` only `\linewidth` is; in a `\subfloat` none. `figure*`, `multicols`, lists, `\setlength` (to the end of its
   group), `\dimexpr` and sums, `\resizebox`, `\scalebox` and `adjustbox` count too. The page is that of the template's main file (`geometry`,
-  the class, two columns). A picture without a size has that of its file (`natural_size`). The result is a share of the text width, of the
+  the class, two columns; `wordlook._PAGES` has width, column and height of the common venue classes). What a `\resizebox` around a table does to a picture in it is an estimate from the widest cell of each column (letters are counted; a few per cent off). A picture without a size has that of its file (`natural_size`). The result is a share of the text width, of the
   column in a paper of two, and Word gets that share of its own text width, at most all of it and at most 95 % of the page height. A picture sized in
   `em` or `ex` keeps its points. `trim` or `viewport` with `clip` becomes a crop of Word (`a:srcRect`), so the file still holds the whole picture.
 * **Parts.** Boxes that LaTeX sets in one line are one row of a table without rules (style `FigureTable`, and the rules set to none
-  at the table itself for a template that has no such style), each column as wide as its box; boxes one below the other are paragraphs. Two boxes that run over the
-  margin in the PDF are made to fit. A table of pictures keeps its cells and loses only the rules of the style, unless it has some of its own.
+  at the table itself for a template that has no such style), each column as wide as its box; boxes one below the other are paragraphs, their pictures in the style `Captioned Figure`. Two boxes that run over the
+  margin in the PDF are made to fit. Parts in a box that has a box beside it stand one below the other in their cell. A table of pictures keeps its cells and loses only the rules of the style, unless it has some of its own.
 * **Tables.** They stand in the middle, unless the table style of the template says where. The marks `orange-table-N` (link targets that `flatten(…, marked=True)` puts into
   a cell) tell which LaTeX table is which: a head of up to four rows, known by its `\multicolumn`, `\multirow` or `\cmidrule`, is repeated on each page with the rule
   below its last row; `\cmidrule` and `\cline` are thin rules under their columns, `\midrule` and `\hline` between rows are drawn. A row never goes over two pages, nor does
   a table with a caption and at most 15 rows. Text behind the last table of a `table` float has the style `Table Note`; a single short note is centred.
+  Sub-tables stand one below the other, their titles where they are in the LaTeX: above the table in the style `Table Caption`, below it in `Image Caption`, which has the space of a title below. An empty paragraph divides two tables that meet, for Word would make one of them.
 * **The rest.** `m:limLow` / `m:limUpp` with a brace as text becomes `m:groupChr`, which Word stretches, with or without a label. The box at the end of a proof stands at the right margin of the last
   line, behind a formula, a list or a table in a line of its own. An item with a label of its own has no bullet (`orange-label-N`). Neither mark reaches the file or the report (`word._unmarked`). The alignment pandoc writes twice is written once.
 
@@ -1373,8 +1374,8 @@ git-ignored in new workspaces and added on paper creation/export in existing one
 | `pandoc_message` | another pandoc warning; follow its message |
 
 Known limits: no Word-to-LaTeX path, tracked changes, comments, automatic Word fields, table of
-contents or page references; algorithms and `tikzpicture` are source listings, inline `\tikz` is left out; the width of a picture is wrong where Orange does not know the page: a class or package of the venue
-that sets its own (`wordlook._PAGES` names the common ones), and a file without a size of its own; the text beside a picture in a `wrapfigure`
+contents or page references; algorithms and `tikzpicture` are source listings, inline `\tikz` is left out; the size of a picture in centimetres or as a share of the text height is wrong where Orange does not know the page: a class or package of the venue
+that sets its own and is not in `wordlook._PAGES`, or an option that changes it (`compsoc`, `onecolumn`, `acmsmall`), and that of a file that names no size of its own; a length only TeX can compute (`\ht\mybox`) leaves a picture the size of its file, up to the text width, with `figure_option_ignored`; a `\resizebox{6cm}{3cm}` that distorts its content keeps the proportions, without an entry; the text beside a picture in a `wrapfigure`
 stands below it, figures with captions of their own that LaTeX sets side by side stand one below the other; vertical rules, the short ends of `\cmidrule(lr)` and the colour of rules are lost; the number of an equation stands beside the formula, not at the margin; the title of a
 `\paragraph` stands in a line of its own; notes of a table start at the text margin, not at that of the table; text and cell colours are lost, with report entries; SVG is not used;
 first-line indent is not reproduced; without an entry: a title shown by

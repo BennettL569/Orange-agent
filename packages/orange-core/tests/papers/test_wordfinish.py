@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import re
 import subprocess
 import zipfile
 from pathlib import Path
@@ -110,6 +111,54 @@ def test_pictures_of_a_float(tmp_path: Path, body: str, expected: list[float], r
         assert not [border for borders in root.iter(w("tblBorders")) for border in borders if border.get(w("val")) != "nil"]
 
 
+@pytest.mark.parametrize("end", ["\\\\[2mm]", "\\\\*[1ex]", "\\\\ [-.5\\baselineskip]", "\\\\[\\smallskipamount]", "\\\\"])
+def test_the_length_behind_the_end_of_a_row_of_parts_is_no_text(tmp_path: Path, end: str) -> None:
+    row = (part("0.4\\linewidth") + "\\hfill\n") * 2
+    commands = "\\subfloat[A]{" + IMG + "}" + end + "\n\\subfloat[B]{" + IMG + "}"
+    root, _ = finished(tmp_path, f"\\begin{{figure}}{row}{end}\n{row}\\caption{{Four}}\\end{{figure}}\\begin{{figure}}{commands}\\caption{{Two}}\\end{{figure}}")
+    assert [words(p) for p in root.iter(w("p")) if re.search(r"[]\[]|\d(?:mm|ex)|skip", words(p))] == []
+    assert [len(row.findall(w("tc"))) for row in root.iter(w("tr"))] == [2, 2]
+
+
+def blocks(root: Element) -> list[str]:
+    """The styles of the paragraphs and tables between "Start." and "End."."""
+    body = [element for element in root.find(w("body")) if element.tag in (w("p"), w("tbl"))]
+    first, last = (next(n for n, element in enumerate(body) if words(element) == word) for word in ("Start.", "End."))
+    return [element.find(w("tblPr/tblStyle")).get(w("val")) if element.tag == w("tbl") else style(element) for element in body[first + 1 : last]]
+
+
+@pytest.mark.parametrize(
+    ("parts", "table"),
+    [
+        (part("0.4\\linewidth") + "\\hfill\n" + part("0.4\\linewidth"), "FigureTable"),
+        ("\\begin{tabular}{cc}" + IMG.replace("\\linewidth", "4cm") + "&" + IMG.replace("\\linewidth", "4cm") + "\\end{tabular}", "Table"),
+    ],
+    ids=["parts", "tabular"],
+)
+def test_two_tables_that_meet_stay_two(tmp_path: Path, parts: str, table: str) -> None:
+    data = "\\begin{table}\\caption{T}\\begin{tabular}{l}a\\end{tabular}\\end{table}\n"
+    root, _ = finished(tmp_path, "Start.\n\n" + data + "\\begin{figure}" + parts + "\\caption{F}\\end{figure}\n" + data + "End.")
+    assert blocks(root) == ["TableCaption", "Table", "", table, "ImageCaption", "TableCaption", "Table"]
+
+
+DATA = "\\begin{tabular}{l}a\\end{tabular}"
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        part("0.6\\linewidth") + "\\\\\n" + part("0.6\\linewidth"),
+        IMG + "\n\n" + IMG,
+        "\\begin{minipage}{0.4\\linewidth}\\captionof{table}{U}" + DATA + "\\end{minipage}\\hfill\n\\begin{minipage}{0.4\\linewidth}" + IMG + "\\end{minipage}",
+    ],
+    ids=["parts", "bare", "beside a table"],
+)
+def test_pictures_one_below_the_other_look_like_a_single_one(tmp_path: Path, parts: str) -> None:
+    root, _ = finished(tmp_path, "\\begin{table}\\caption{T}" + DATA + "\\end{table}\\begin{figure}" + parts + "\\caption{F}\\end{figure}\\begin{figure}" + IMG + "\\caption{G}\\end{figure}")
+    pictures = [style(p) for p in root.iter(w("p")) if any(node.tag.endswith("}inline") for node in p.iter())]
+    assert len(pictures) > 1 and set(pictures) == {"CaptionedFigure"}  # with space above: not on the rule of the table
+
+
 def test_a_table_of_pictures_keeps_its_style_and_loses_only_the_rules_of_it(tmp_path: Path) -> None:
     pictures = "&".join(["\\includegraphics[width=0.4\\linewidth]{figures/result.png}"] * 2)
     figure = "\\begin{figure}\\centering\\begin{tabular}{cc}" + pictures + "%s\\end{tabular}\\caption{Both}\\end{figure}"
@@ -194,6 +243,24 @@ def test_the_notes_of_a_table_have_a_style(tmp_path: Path) -> None:
     assert notes == [("Note: made up.", "center"), ("One.", False), ("Two.", False)]
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         assert archive.read("word/styles.xml").decode().count('w:styleId="TableNote"') == 1
+
+
+def subtable(title: str, *, above: bool) -> str:
+    return "\\begin{subtable}{0.4\\linewidth}\\centering" + title * above + "\\begin{tabular}{l}a\\end{tabular}" + title * (not above) + "\\end{subtable}"
+
+
+@pytest.mark.parametrize("space", ["\\hfill\n", "\n\\quad\n", "\\\\[2mm]\n", "\n\n"])
+@pytest.mark.parametrize("above", [True, False])
+def test_the_titles_of_sub_tables_are_alike(tmp_path: Path, above: bool, space: str) -> None:
+    one, two = (subtable(f"\\caption{{{title}}}\\label{{{title}}}", above=above) for title in ("One", "Two"))
+    root, _ = finished(tmp_path, "Start.\n\n\\begin{table}\\caption{T}" + one + space + two + "\n\n{\\small Note.}\\end{table}End.\n\nSee \\ref{One} and \\ref{Two}.")
+    title = "TableCaption" if above else "ImageCaption"
+    assert blocks(root) == ["TableCaption", *([title, "Table"] if above else ["Table", title]) * 2, "TableNote"]
+    parts = {words(p): p for p in root.iter(w("p"))}
+    assert {style(parts["(a) One"]), style(parts["(b) Two"])} == {title}
+    assert parts["Note."].find(w("pPr/jc")).get(w("val")) == "center"
+    assert all(p.find(w("pPr/keepNext")) is not None for table in root.iter(w("tbl")) for p in table.iter(w("p"))) or above
+    assert {mark.get(w("name")) for mark in root.iter(w("bookmarkStart"))} >= {"One", "Two"}
 
 
 # ---- formulas, lists and proofs

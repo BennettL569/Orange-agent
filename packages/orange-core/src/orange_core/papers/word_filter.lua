@@ -78,8 +78,8 @@ local function figure_with_content(f)
   if not shown then return f.caption.long end
 end
 
--- a caption that is a paragraph of its own, and the notes below a table (wordtex.py)
-local STYLES = {orangecaption="Table Caption", orangenote="Table Note"}
+-- a caption that is a paragraph of its own, that of a part below its table, and the notes below a table (wordtex.py)
+local STYLES = {orangecaption="Table Caption", orangebelow="Image Caption", orangenote="Table Note"}
 local function styled(div)
   for class, style in pairs(STYLES) do
     if div.classes:includes(class) then return pandoc.Div(div.content, {["custom-style"]=style}) end

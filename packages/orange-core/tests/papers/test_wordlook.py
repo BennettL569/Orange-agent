@@ -70,6 +70,7 @@ def test_deep_or_long_lengths_are_no_trouble() -> None:
         ("\\parbox{0.4\\textwidth}{" + IMG + "\\includegraphics[width=0.5\\textwidth]{a.png}}", [0.4, 0.5]),  # only \linewidth is that of the box
         ("\\subfloat[A]{\\includegraphics[width=0.45\\linewidth]{a.png}}", [0.45]),
         ("\\subcaptionbox{A}[0.4\\linewidth]{" + IMG + "}", [0.4]),
+        *((f"\\subcaptionbox{{A}}[0.4\\{line}]{{\\includegraphics[width=0.4\\{line}]{{a.png}}}}", [0.4]) for line in ("textwidth", "columnwidth")),  # a \\parbox
         ("\\begin{wrapfigure}{r}{0.4\\textwidth}" + IMG + "\\end{wrapfigure}", [0.4]),
         ("\\begin{tabular}{p{0.3\\linewidth}c}" + IMG + "&\\includegraphics[width=0.2\\linewidth]{a.png}\\end{tabular}", [0.3, 0.2]),
         ("\\begin{tabularx}{\\linewidth}{@{}XX@{}}" + IMG + "&" + IMG + "\\end{tabularx}", [0.5 - 12 / 345] * 2),
@@ -80,6 +81,7 @@ def test_deep_or_long_lengths_are_no_trouble() -> None:
         ("\\scalebox{0.5}{" + IMG + "}", [0.5]),
         ("\\newlength{\\w}\\setlength{\\w}{0.3\\linewidth}\\includegraphics[width=\\w]{a.png}", [0.3]),
         ("{\\setlength{\\linewidth}{3cm}" + IMG + "}" + IMG, [72.27 * 3 / 2.54 / 345, 1]),
+        ("\\includegraphics[width=5truecm]{a.png}", [5 * 72.27 / 2.54 / 345]),
         ("\\includegraphics[width=\\nobodyknows]{a.png}", [200 * 72.27 / 72 / 345]),  # that of its file
     ],
 )
@@ -92,6 +94,46 @@ def test_widths_in_a_paper_of_two_columns() -> None:
     assert [place.width for place in places(body, TWO)] == [pytest.approx(x, abs=0.01) for x in (1, 0.25 * 490 / 240, 1, 240 / 490)]
 
 
+@pytest.mark.parametrize("main", [MAIN, TWO])
+@pytest.mark.parametrize("name", ["sidewaysfigure", "sidewaysfigure*", "sidewaystable"])
+def test_in_a_rotated_float_every_width_is_the_height_of_the_page(name: str, main: str) -> None:
+    half = "\\begin{subfigure}{0.48\\textwidth}\\includegraphics[width=\\textwidth]{a.png}\\end{subfigure}"
+    body = f"\\begin{{{name}}}\\includegraphics[width=0.9\\textwidth]{{a.png}}\\includegraphics[width=0.8\\columnwidth]{{a.png}}{half}\\end{{{name}}}{IMG}"
+    assert [place.width for place in places(body, main)] == [pytest.approx(x, abs=0.001) for x in (0.9, 0.8, 0.48, 1)]
+
+
+@pytest.mark.parametrize(
+    ("main", "height", "column"),  # what LaTeX prints as \\textheight and \\columnwidth
+    [
+        ("\\documentclass[journal]{IEEEtran}", 696, 252),
+        ("\\documentclass[10pt,conference]{IEEEtran}", 672, 252),
+        ("\\documentclass[final,5p,times,twocolumn]{elsarticle}", 682, 252),
+        ("\\documentclass[3p]{elsarticle}", 622, 468),
+        ("\\documentclass[preprint,12pt]{elsarticle}", 548.5, 390),
+        ("\\documentclass[sigconf]{acmart}", 626, 241),
+        ("\\documentclass[aps,prl,twocolumn]{revtex4-2}", 672, 246),
+        ("\\documentclass{llncs}", 549, 347),
+        ("\\documentclass[letterpaper]{article}\\usepackage[submission]{aaai2026}", 650, 239),
+    ],
+)
+def test_a_share_of_the_height_of_the_page(main: str, height: float, column: float) -> None:
+    (place,) = places("\\includegraphics[height=0.1\\textheight]{a.png}", main)
+    assert place.width == pytest.approx(0.2 * height / column, rel=0.02)
+
+
+@pytest.mark.parametrize(
+    ("table", "width"),  # what pdflatex prints
+    [
+        ("{lcc}A long name of the method&Value&Picture\\\\Ours&0.5&\\includegraphics[width=5cm]{a.png}", 0.440),
+        ("{p{4cm}c}&\\multicolumn{1}{c}{Out}\\\\\\cmidrule(lr){2-2}Words that fill more than one line of this column&\\includegraphics[width=5cm]{a.png}", 0.508),
+        ("{cc}\\toprule\\multicolumn{2}{c}{\\includegraphics[width=10cm]{a.png}}\\\\A&B", 0.960),
+    ],
+)
+def test_a_table_made_to_fit_is_as_wide_as_its_widest_cells(table: str, width: float) -> None:
+    (place,) = places("\\resizebox{\\linewidth}{!}{\\begin{tabular}" + table + "\\end{tabular}}")
+    assert place.width == pytest.approx(width, rel=0.04)
+
+
 def test_what_cannot_be_read_is_told_and_a_cut_is_noted() -> None:
     cut, unclipped, unknown, missing = places(
         "\\includegraphics[trim=50 0 50 25,clip,width=69pt]{a.png}\\includegraphics[trim=50 0 50 0]{a.png}"
@@ -102,8 +144,9 @@ def test_what_cannot_be_read_is_told_and_a_cut_is_noted() -> None:
 
 
 def test_a_picture_as_high_as_a_letter_keeps_its_size() -> None:
-    (place,) = places("\\includegraphics[height=1em]{a.png}")
-    assert place.width is None and place.points == pytest.approx((20 * 72 / 72.27, 10 * 72 / 72.27))
+    letter, line = places("\\includegraphics[height=1em]{a.png}\\includegraphics[height=\\baselineskip]{a.png}")
+    assert letter.width is None and letter.points == pytest.approx((20 * 72 / 72.27, 10 * 72 / 72.27))
+    assert line.width is None and line.points == pytest.approx((24 * 72 / 72.27, 12 * 72 / 72.27)) and line.unread == ()
 
 
 def rows(body: str) -> list[tuple[int, int]]:
