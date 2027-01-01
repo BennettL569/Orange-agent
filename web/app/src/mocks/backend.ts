@@ -21,7 +21,6 @@ import {
   type HistoryStatus,
   type Job,
   type JobProgress,
-  type JudgementView,
   type ModelInfo,
   type ModelPrice,
   type OrangeEvent,
@@ -42,6 +41,7 @@ import {
   type ProviderInfo,
   type ProviderKind,
   type RankList,
+  type RateRequest,
   type ReferenceEntry,
   type ReferenceImportItem,
   type ReferenceImportPreview,
@@ -54,6 +54,7 @@ import {
   type ResearchPoint,
   type ScoreDimension,
   type ScoreReviewRequest,
+  type SkipRatingRequest,
   type EvidenceRequest,
   type ExperimentEvidence,
   type SnapshotEntry,
@@ -66,6 +67,7 @@ import * as fx from './fixtures';
 import { PAPER_ACTIONS, createMockPapers, fakeSha, outlineView, roundSummaries, scaffoldOutline, type MockPaper } from './paperFixtures';
 import { MOCK_FULLTEXTS, createMockReferences, entry as referenceEntry, referenceCounts } from './referenceFixtures';
 import { createChatSkillsMock } from './chatSkillsMock';
+import { createRatingsMock, createRatingsState } from './ratingsMock';
 import { createResultsMock } from './resultsMock';
 import { createRunsMock } from './runsMock';
 import * as rfx from './runsFixtures';
@@ -249,6 +251,7 @@ function createState() {
     archivedFrom: new Map<string, PointStatus>(),
     /** An imported project: how many ratings and archive reasons came with it, and whose they are. */
     imported: null as ImportedOpinions | null,
+    ratings: createRatingsState(),
     papers: createMockPapers(),
     references: createMockReferences(),
     history: {
@@ -462,6 +465,19 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     return event;
   };
 
+  const ratings = createRatingsMock({
+    points: () => state.points,
+    state: state.ratings,
+    enabled: () => state.config.explore?.use_my_reasons ?? true,
+    primaryTarget: (p) => primaryTarget(p),
+    imported: () => state.imported,
+    user: { kind: 'user', id: 'web' },
+    save: (p, type, data) => {
+      touch(p);
+      return emit(type, p.id, data as EventDataByType[typeof type], WEB_USER);
+    },
+  });
+
   /** Datasets, data manifest, figures, charts, tables and reproduction packages ("Data & figures"). */
   const results = createResultsMock({
     emit,
@@ -625,6 +641,9 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     can_revise: canRevise(p),
     revision_pending: isRevisionPending(p),
     check_outdated: isCheckOutdated(p),
+    ratings: p.ratings ?? [],
+    note_withheld: ratings.withheld(p),
+    card_digest: ratings.digest(p),
   });
 
   /** UI action → core state-machine action, per status (plan §5.2). */
@@ -632,6 +651,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
 
   const pointAction = (p: fx.MockPoint, action: PointAction, body: PointActionRequest): Response | null => {
     const from = p.status;
+    state.ratings.touched.add(p.id);
     const invalid = (reason: string) =>
       error(409, 'point.invalid_transition', `action '${action}' is not allowed for a point in status '${from}' (${reason})`, {
         status: from,
@@ -700,14 +720,16 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         if (amend && !body.reason && !body.negative_memory && !(body.reason === '' && p.archive_reason_typed)) return invalid('already_archived');
         if (!amend) state.archivedFrom.set(p.id, from);
         p.archived_from = state.archivedFrom.get(p.id) ?? null;
-        if (body.reason && body.reason !== p.archive_reason) p.note_withheld = false;
         p.archive_reason = (body.reason ?? (amend ? p.archive_reason : null)) || null;
         p.archive_reason_typed = Boolean(p.archive_reason) && (body.reason !== undefined || Boolean(p.archive_reason_typed));
         p.archived_by_user = true;
         p.negative_memory = Boolean(body.negative_memory) || (amend && Boolean(p.negative_memory)) || p.archived_from === 'rejected' || p.archived_from === 'below_bar';
         p.status = 'archived';
         touch(p, { action: 'archive', from, to: 'archived', reason: p.archive_reason });
-        emit('point.archived', p.id, { action: 'archive', from, negative_memory: p.negative_memory, reason: p.archive_reason }, WEB_USER);
+        state.ratings.archived.set(
+          p.id,
+          emit('point.archived', p.id, { action: 'archive', from, negative_memory: p.negative_memory, reason: p.archive_reason }, WEB_USER).seq,
+        );
         return null;
       }
       case 'restore':
@@ -733,31 +755,6 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         return null;
     }
     return invalid('not_allowed');
-  };
-
-  /** `GET …/judgement` as core `judgement_view` builds it, without the limits; points with the same reason share a line. */
-  const judgement = (): JudgementView => {
-    const lines = (withheld: boolean) => {
-      const groups = new Map<string, ResearchPoint[]>();
-      for (const p of [...state.points].reverse()) {
-        if (p.status !== 'archived' || !p.archive_reason || !p.archive_reason_typed || Boolean(p.note_withheld) !== withheld) continue;
-        groups.set(p.archive_reason, [...(groups.get(p.archive_reason) ?? []), p]);
-      }
-      return [...groups].map(([reason, points]) => ({
-        text: `- ${points.length > 1 ? `${points.length} ideas: ` : ''}${points.map((p) => `${p.id} "${p.title}"`).join('; ')} | archived by the researcher | why: "${reason}"`,
-        ids: points.map((p) => p.id),
-        source: 'archive' as const,
-      }));
-    };
-    const passedOn = lines(false);
-    return {
-      enabled: state.config.explore?.use_my_reasons ?? true,
-      passed_on: { lines: passedOn, count: passedOn.flatMap((l) => l.ids).length, left_out: 0 },
-      withheld: lines(true),
-      imported: state.imported,
-      ratings: [],
-      table: { target: null, n: 0, rows: [], excluded: { not_blind: 0, older_rubric: 0, other_target: 0 } },
-    };
   };
 
   /** Analyze jobs started by PUT /direction that have not reported yet. */
@@ -2616,20 +2613,28 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       emit('config.changed', null, { changed: Object.keys(body as object), source: 'api' });
       return json(state.config);
     }
-    if (sub === '/judgement' && method === 'GET') return json(judgement());
+    if (sub === '/judgement' && method === 'GET') return json(ratings.judgement());
     if (sub === '/judgement:withhold' && method === 'POST') {
       const { ids, withheld } = body as { ids: string[]; withheld: boolean };
       for (const p of state.points) {
-        if (!ids.includes(p.id) || Boolean(p.note_withheld) === withheld) continue;
-        p.note_withheld = withheld;
+        if (!ids.includes(p.id) || ratings.withheld(p) === withheld) continue;
+        ratings.withhold(p, withheld);
         touch(p);
         emit('point.note_withheld', p.id, { withheld }, WEB_USER);
       }
-      return json(judgement());
+      return json(ratings.judgement());
     }
     if (sub === '/judgement:claim' && method === 'POST') {
       if (state.imported) state.imported = { ...state.imported, mine: (body as { mine: boolean }).mine };
-      return json(judgement());
+      return json(ratings.judgement());
+    }
+    if (sub === '/ratings/next' && method === 'GET') return json(ratings.next());
+    if (sub === '/ratings:skip' && method === 'POST') return json(ratings.skip(body as SkipRatingRequest));
+    if ((m = sub.match(/^\/points\/([^/]+)\/rating$/)) && method === 'POST') {
+      const p = state.points.find((x) => x.id === decodeURIComponent(m![1]!));
+      if (!p) return error(404, 'point.not_found', 'Research point not found.');
+      const result = ratings.rate(p, body as RateRequest);
+      return typeof result === 'string' ? error(409, result, `research point ${p.id} cannot be rated (${result})`) : json(result);
     }
     if (sub === '/direction' && method === 'GET') return json(state.direction);
     if (sub === '/direction' && method === 'PUT') {

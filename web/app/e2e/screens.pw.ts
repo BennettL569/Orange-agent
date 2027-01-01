@@ -22,6 +22,7 @@ const PAGES: PageDef[] = [
   { name: 'overview', path: `/w/${WS}` },
   { name: 'points', path: `/w/${WS}/points` },
   { name: 'point-detail', path: `/w/${WS}/points/P0001` },
+  { name: 'rate', path: `/w/${WS}/points/rate` },
   { name: 'explore', path: `/w/${WS}/explore` },
   { name: 'explore-job', path: `/w/${WS}/explore/J0003` },
   { name: 'direction', path: `/w/${WS}/direction` },

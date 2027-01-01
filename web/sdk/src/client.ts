@@ -115,6 +115,7 @@ import type {
   MarkRunRequest,
   ModelInfo,
   ModelRouting,
+  NextToRate,
   OpenWorkspaceRequest,
   OrphanedJob,
   OutlineActionRequest,
@@ -150,6 +151,8 @@ import type {
   RankList,
   RankListsResponse,
   RankLookupResponse,
+  RateRequest,
+  RatingResult,
   ReferenceProposal,
   RegisterDatasetRequest,
   RegisterFigureRequest,
@@ -175,6 +178,7 @@ import type {
   ScoreReviewRequest,
   SelectSubDirectionsRequest,
   SetProviderKeyRequest,
+  SkipRatingRequest,
   StartJobRequest,
   TableInfo,
   TableRequest,
@@ -505,6 +509,13 @@ export function createClient(options: ClientOptions = {}) {
     /** Whose the opinions from before an import are. */
     claimJudgement: (id: WorkspaceId, mine: boolean) =>
       request<JudgementView>('POST', `${ws(id)}/judgement:claim`, { body: { mine } }),
+    /** The next research point to rate blind: nothing in the answer tells Orange's view. */
+    getNextRating: (id: WorkspaceId) => request<NextToRate>('GET', `${ws(id)}/ratings/next`),
+    /** Skip one point for good, or the rest of the set; returns what is next. */
+    skipRating: (id: WorkspaceId, body: SkipRatingRequest) => request<NextToRate>('POST', `${ws(id)}/ratings:skip`, { body }),
+    /** Save the user's answer about a point; the response has Orange's view. */
+    ratePoint: (id: WorkspaceId, pid: string, body: RateRequest) =>
+      request<RatingResult>('POST', `${ws(id)}/points/${seg(pid)}/rating`, { body }),
     /** One verification job for `ids`; `depth` omitted: the project's `[points] verify_depth`. */
     batchVerify: (id: WorkspaceId, ids: string[], depth?: ExploreDepth, revise?: boolean) =>
       request<Job>('POST', `${ws(id)}/points:verify`, {

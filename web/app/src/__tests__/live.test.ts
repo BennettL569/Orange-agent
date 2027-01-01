@@ -119,6 +119,15 @@ describe('applyEvent: verify job lifecycle refreshes point details', () => {
     expect(spy).toHaveBeenCalledWith({ queryKey: qk.judgement('w') });
   });
 
+  it.each(['point.rated', 'point.rating_skipped', 'point.updated', 'point.scored'])('%s does not change the card that is being rated blind', async (type) => {
+    const qc = new QueryClient();
+    qc.setQueryData(qk.nextRating('w'), { pid: 'P0001' });
+    qc.setQueryData(qk.judgement('w'), {});
+    applyEvent(qc, 'w', ev(type, 'P0001'));
+    expect(qc.getQueryState(qk.judgement('w'))?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(qk.nextRating('w'))?.isInvalidated).toBe(false);
+  });
+
   it('invalidates points on job.created for verify jobs, but not for other job kinds', () => {
     const qc = new QueryClient();
     const spy = vi.spyOn(qc, 'invalidateQueries');

@@ -253,10 +253,14 @@ export function Dialog({
     if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
     const node = ref.current;
-    const focusable = () =>
-      Array.from(
+    const isRadio = (el: HTMLElement): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === 'radio';
+    const focusable = () => {
+      const all = Array.from(
         node?.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])') ?? [],
       ).filter((el) => !el.hasAttribute('disabled'));
+      // Tab stops once in a group of radio buttons: at the checked one
+      return all.filter((el) => !isRadio(el) || el.checked || !all.some((other) => isRadio(other) && other.name === el.name && other.checked));
+    };
     (focusable().find((el) => el.tagName !== 'BUTTON') ?? focusable()[0] ?? node)?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {

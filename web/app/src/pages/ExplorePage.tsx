@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState, type FormEvent, type ReactNode } f
 import { usePageTitle } from '../lib/usePageTitle';
 import { Link, NavLink, useNavigate, useParams } from 'react-router';
 import { ACTIVE_JOB_STATES, RESUMABLE_JOB_STATES, type ExploreDepth, type Job, type JobControl, type WorkspaceId } from '@orange/sdk';
-import { useConfig, useJob, useJobControl, useJobs, useJudgement, useReport, useStartJob, useSummary } from '../api/hooks';
+import { useConfig, useJob, useJobControl, useJobs, useJudgement, useNextRating, useReport, useStartJob, useSummary } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { JobStateBadge } from '../components/domain';
 import { JobContractPanel, JobQueuedNotice, StartedBy } from '../components/JobContract';
@@ -14,6 +14,7 @@ import { useToast } from '../components/Toasts';
 import { Dialog, EmptyState, ErrorState, Field, Loading, Meter, PageHeader, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useT } from '../i18n/useT';
 import { useJobText } from '../lib/jobText';
+import { useMarkScoresSeen } from '../lib/scoresSeen';
 
 const Markdown = lazy(() => import('../components/Markdown'));
 
@@ -388,6 +389,8 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
 
       <RaiseBudgetDialog ws={ws} open={raiseBudget} onClose={() => setRaiseBudget(false)} job={j} resume={budgetPaused} />
 
+      {j.kind === 'explore' && finished && <RateFirst ws={ws} jid={j.id} />}
+
       {/* only jobs that wrote one (failed explorations, scans and analyses have none: a 404) */}
       {j.has_report && (
         <Section
@@ -435,8 +438,24 @@ function JobParams({ job }: { job: Job }) {
   );
 }
 
+/** Before the user looks at the report: the new research points wait to be rated blind, until the set is done. */
+function RateFirst({ ws, jid }: { ws: WorkspaceId; jid: string }) {
+  const { t } = useT();
+  const next = useNextRating(ws).data;
+  if (!next?.pid || next.job_id !== jid) return null; // the set belongs to the latest exploration only
+  return (
+    <div className="card flex flex-wrap items-center justify-between gap-3 p-4 text-sm sm:px-5" data-testid="rate-first">
+      <p className="min-w-0 flex-1 basis-64">{t('web.rate.line', { count: next.size - next.done })}</p>
+      <Link className="btn btn-primary" to={`/w/${encodeURIComponent(ws)}/points/rate`}>
+        {t('web.rate.start')}
+      </Link>
+    </div>
+  );
+}
+
 function Report({ ws, jid }: { ws: WorkspaceId; jid: string }) {
   const report = useReport(ws, jid, true);
+  useMarkScoresSeen(ws, report.data?.match(/\bP\d{4,}\b/g) ?? []); // it tells the scores and conclusions
   if (report.isPending) return <Loading />;
   if (report.isError) return <ErrorState error={report.error} onRetry={() => void report.refetch()} />;
   return (

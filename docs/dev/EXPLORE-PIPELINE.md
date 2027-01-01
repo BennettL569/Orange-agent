@@ -201,9 +201,13 @@ about a score and a reload changes nothing. Nothing about the set is stored; rat
 `test_every_field_is_shown_or_hidden_on_purpose` stops a new field of `ResearchPoint` until somebody decides about it.
 An answer (`point.rated`, with a snapshot of the rated text and of Orange's view) is blind only with the `ticket` of
 that card, `seen_before: false`, and no earlier action of the user on the point; whatever is missing makes it
-`picked` or `seen`. The ticket is no secret: it guards against a client that forgets the rule, not against a user who
-wants to cheat. `judgement_table` counts the first blind answer per point by Orange's conclusion at that time. It
-reports counts only: a test repeated after every rating would claim agreement or disagreement by chance too often.
+`picked` or `seen`. The web page (`RatePage.tsx`) asks for nothing under `/points` and does not show the id
+before the answer; its box for `seen_before` is ticked in advance from `lib/scoresSeen.ts`, which keeps in
+`localStorage`, per project, the points this browser has rendered with a score or a conclusion (board, list,
+point page, every id in an opened report). `point.*` events do not refresh `ratings/next`. The ticket is no
+secret: it guards against a client that forgets the rule, not against a user who wants to cheat.
+`judgement_table` counts the first blind answer per point by Orange's conclusion at that time. It reports counts
+only: a test repeated after every rating would claim agreement or disagreement by chance too often.
 
 Two rules of the loop follow a rating, without a model call and independent of `use_my_reasons`:
 `_select_candidates` passes over a candidate the user rated "not worth it" unless it is pinned, and

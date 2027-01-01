@@ -28,6 +28,7 @@ import { PACK_MAX_POINTS, PackResultView } from '../components/WritingPack';
 import { useT } from '../i18n/useT';
 import { MAX_POINT_PDFS, pointPdfProblem } from '../lib/files';
 import { batchVerifiable, BOARD_COLUMNS, confirmableDraft, failedCheck, filterPoints, needsRescore, sortPoints, type PointFilter, type SortKey } from '../lib/points';
+import { showsOrangesView, useMarkScoresSeen } from '../lib/scoresSeen';
 import { useMoney } from '../lib/useMoney';
 import { usePageTitle } from '../lib/usePageTitle';
 
@@ -78,6 +79,9 @@ export function BoardPage() {
         subtitle={points.data ? t('web.points.count', { shown: visible.length, total: points.data.length }) : undefined}
         actions={
           <>
+          <Link to={`/w/${encodeURIComponent(ws)}/points/rate`} className="mr-1 text-sm">
+            {t('web.rate.mine')}
+          </Link>
           <button type="button" className="btn btn-primary" onClick={() => setAdding(true)} disabled={readOnly} title={readOnly ? hint : undefined}>
             {t('web.points.add.button')}
           </button>
@@ -177,6 +181,9 @@ export function BoardPage() {
   );
 }
 
+/** The ids of the cards or rows that tell what Orange thinks: a later rating of them is not blind. */
+const withOrangesView = (points: PointRow[]) => points.filter((p) => showsOrangesView(p.composite, p.conclusion)).map((p) => p.id);
+
 /**
  * Scores of an older rubric are shown but never ranked (plan §5.20): offer to re-score those points,
  * with the estimate first (`POST …/points:rescore {dry_run}`).
@@ -214,6 +221,7 @@ function Kanban({
   const columns = BOARD_COLUMNS.filter((s) => (onlyStatus === 'all' ? showArchived || s !== 'archived' : s === onlyStatus));
   const byStatus = new Map<PointStatus, PointRow[]>();
   for (const p of points) byStatus.set(p.status, [...(byStatus.get(p.status) ?? []), p]);
+  useMarkScoresSeen(ws, withOrangesView(points));
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [scrollCue, setScrollCue] = useState({ left: false, right: false, ratio: 1, offset: 0 });
 
@@ -370,6 +378,7 @@ function PointTable({ ws, points, onArchive }: { ws: string; points: PointRow[];
   const venueName = useVenueName(ws);
   const money = useMoney(ws);
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  useMarkScoresSeen(ws, withOrangesView(points));
   if (points.length === 0) return <EmptyState>{t('web.points.no_match')}</EmptyState>;
   // only points that are shown count: a filter change never exports a hidden point
   const chosen = points.filter((p) => selected.has(p.id));

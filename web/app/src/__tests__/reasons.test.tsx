@@ -4,10 +4,11 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
-import { createClient, type JudgementView, type ResearchPoint } from '@orange/sdk';
+import { createClient } from '@orange/sdk';
 import { AppProviders, createQueryClient } from '../AppProviders';
 import { createMockBackend } from '../mocks/backend';
 import { ApprovalCard } from '../pages/ChatPage';
+import { aRating } from '../test/rating';
 import { renderApp, requestsTo, WS_ID, wsPath } from '../test/renderApp';
 
 type Backend = ReturnType<typeof createMockBackend>;
@@ -245,26 +246,37 @@ describe('the text itself', () => {
     expect(started(backend)).toEqual([]); // saving a sentence starts nothing
   });
 
-  it('says where to change the sentence of a rating, also after the archive reason was removed', async () => {
+  it('changes the sentence of a rating in place, with the answer it belongs to', async () => {
     const backend = withReasons();
     const point = backend.state.points.find((p) => p.id === 'P0008')!;
-    const answer = backend.fetch;
-    // the user gave the same reason for a rating: it stays when the archive reason is removed
-    backend.fetch = async (input, init) => {
-      const response = await answer(input, init);
-      if (!/\/judgement$/.test(String(input)) || point.archive_reason) return response;
-      const view = (await response.json()) as JudgementView;
-      return Response.json({ ...view, passed_on: { ...view.passed_on, lines: [{ text: LINE, ids: ['P0008'], source: 'rating' }], count: 1 } });
-    };
+    // the same reason was given for a rating: it stays when the archive reason is removed
+    point.ratings = [aRating({ reason: 'Too small' })];
     const { user, dialog } = await openStart(backend);
     await user.click(within(dialog).getByRole('button', { name: 'Show the text' }));
     await user.click(await within(dialog).findByRole('button', { name: 'Edit the archive reason of P0008' }));
-    expect(dialog.textContent).not.toContain('orange point rate');
     await user.clear(await within(dialog).findByLabelText(/^Why is it archived/));
     await user.click(button(within(dialog).getByTestId('passed-on-text'), 'Save'));
-    expect(await within(dialog).findByText('You wrote this when you rated it. To change it: orange point rate P0008')).toBeTruthy();
-    expect(within(dialog).getByText(LINE)).toBeTruthy();
-    expect(within(dialog).queryByRole('button', { name: /^Edit/ })).toBeNull(); // saving would archive the point
+
+    await user.click(await within(dialog).findByRole('button', { name: 'Change your rating of P0008' }));
+    const form = await within(dialog).findByTestId('rating-form');
+    expect((within(form).getByRole('radio', { name: 'Not worth it' }) as HTMLInputElement).checked).toBe(true);
+    const field = within(form).getByLabelText(/^Why\?/) as HTMLTextAreaElement;
+    expect(field.value).toBe('Too small');
+    await user.type(field, ' for a paper');
+    expect(within(dialog).getByText(UNSAVED)).toBeTruthy();
+    expect(button(dialog, 'Start').disabled).toBe(true);
+    await user.keyboard('{Escape}'); // closes the form, not the window; nothing is saved
+    expect(within(dialog).queryByTestId('rating-form')).toBeNull();
+    expect(button(dialog, 'Start').disabled).toBe(false);
+
+    await user.click(within(dialog).getByRole('button', { name: 'Change your rating of P0008' }));
+    await user.type(await within(dialog).findByLabelText(/^Why\?/), ' for a paper');
+    await user.click(button(within(dialog).getByTestId('rating-form'), 'Save'));
+    expect(await within(dialog).findByText(/\| why: "Too small for a paper"$/)).toBeTruthy();
+    const [sent] = requestsTo(backend, 'POST', /\/points\/P0008\/rating$/);
+    expect(sent?.body).toEqual({ answer: 'not_worth', reason: 'Too small for a paper', digest: expect.any(String), seen_before: true });
+    expect(point.archive_reason).toBeNull();
+    expect(started(backend)).toEqual([]);
   });
 
   it('keeps an open edit when the text can not be read again', async () => {
@@ -315,44 +327,39 @@ describe('where a reason is typed', () => {
 
   it('a point page says that its reason is held back, and can undo it', async () => {
     const backend = withReasons();
-    const point = backend.state.points.find((p) => p.id === 'P0008')!;
-    point.note_withheld = true;
+    backend.state.ratings.heldBack.set('P0008', ['Too small']);
     const { user } = renderApp(wsPath('/points/P0008'), { backend });
     const note = await screen.findByTestId('archived-note');
     expect(note.textContent).toContain('The explorers are not told this reason.');
     await user.click(within(note).getByRole('button', { name: 'Pass on again what you wrote about P0008' }));
     await waitFor(() => expect(screen.getByTestId('archived-note').textContent).not.toContain('The explorers are not told'));
-    expect(point.note_withheld).toBe(false);
+    expect(backend.state.ratings.heldBack.has('P0008')).toBe(false);
   });
 });
 
 describe('a point page without an archive reason', () => {
-  const WORDS = 'When you rated it, you wrote: “Too small — Smith 2024”. To change it: orange point rate P0008';
-  const rate = (point: ResearchPoint) => Object.assign(point, { ratings: [{ reason: 'old', known_work: null }, { reason: 'Too small', known_work: 'Smith 2024' }] });
-
-  it('says that the words of the rating are still there', async () => {
+  it('still shows the words of the rating, and passes them on again when they are held back', async () => {
     const backend = withReasons();
     const point = backend.state.points.find((p) => p.id === 'P0008')!;
-    rate(point);
+    point.ratings = [aRating({ reason: 'Too small', known_work: 'Smith 2024' })];
+    backend.state.ratings.heldBack.set('P0008', ['Too small']);
     const { user } = renderApp(wsPath('/points/P0008'), { backend });
     const note = await screen.findByTestId('archived-note');
-    expect(note.textContent).not.toContain('When you rated it');
+    const mine = screen.getByTestId('my-rating');
+    expect(mine.textContent).toContain('Why: Too small');
+    expect(mine.textContent).toContain('Named as existing work, not checked by Orange: Smith 2024');
+    // said once: with the archive reason while there is one, else with the rating
+    expect(screen.getAllByText('The explorers are not told this reason.')).toHaveLength(1);
+    expect(note.textContent).toContain('The explorers are not told this reason.');
     await user.click(within(note).getByRole('button', { name: 'Edit the archive reason of P0008' }));
     const dialog = await screen.findByRole('dialog', { name: 'Archive reason of P0008' });
     await user.clear(within(dialog).getByRole('textbox'));
     await user.click(button(dialog, 'Save'));
-    await waitFor(() => expect(screen.getByTestId('archived-note').textContent).toContain(WORDS));
+    await waitFor(() => expect(screen.getByTestId('archived-note').textContent).toContain('Archive reason: none given'));
+    await waitFor(() => expect(screen.getByTestId('my-rating').textContent).toContain('The explorers are not told this reason.'));
     expect(screen.getByTestId('archived-note').textContent).not.toContain('The explorers are not told');
-  });
-
-  it('can pass them on again when they are held back', async () => {
-    const backend = withReasons();
-    const point = backend.state.points.find((p) => p.id === 'P0008')!;
-    Object.assign(rate(point), { archive_reason: null, archive_reason_typed: false, note_withheld: true });
-    renderApp(wsPath('/points/P0008'), { backend });
-    const note = await screen.findByTestId('archived-note');
-    expect(note.textContent).toContain(WORDS);
-    expect(button(note, 'Pass on again what you wrote about P0008')).toBeTruthy();
+    await user.click(button(screen.getByTestId('my-rating'), 'Pass on again what you wrote about P0008'));
+    await waitFor(() => expect(screen.queryByText('The explorers are not told this reason.')).toBeNull());
   });
 });
 

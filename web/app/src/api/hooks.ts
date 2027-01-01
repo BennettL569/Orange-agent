@@ -48,6 +48,7 @@ import type {
   PutRoutingRequest,
   QuestionStatus,
   RaiseBudgetRequest,
+  RateRequest,
   ReferenceStatusFilter,
   ResearchPoint,
   ReviewPaperRequest,
@@ -55,6 +56,7 @@ import type {
   SaveComputeBackendRequest,
   ScoreDimension,
   SelectSubDirectionsRequest,
+  SkipRatingRequest,
   StartJobRequest,
   WorkspaceId,
   WritePaperRequest,
@@ -865,6 +867,41 @@ export const useClaimJudgement = (ws: WorkspaceId) => {
   return useMutation({
     mutationFn: (mine: boolean) => client.claimJudgement(ws, mine),
     onSuccess: (view) => qc.setQueryData(qk.judgement(ws), view),
+  });
+};
+
+/** The next research point to rate blind. Read when a page that shows it opens, and again only on request. */
+export const useNextRating = (ws: WorkspaceId, enabled = true) => {
+  const client = useClient();
+  return useQuery({
+    queryKey: qk.nextRating(ws),
+    queryFn: () => client.getNextRating(ws),
+    enabled,
+    staleTime: 0,
+    refetchOnReconnect: false,
+  });
+};
+
+/** Skip one research point for good, or the rest of the set. */
+export const useSkipRating = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: SkipRatingRequest) => client.skipRating(ws, body),
+    onSuccess: (next) => qc.setQueryData(qk.nextRating(ws), next),
+  });
+};
+
+/** Save the user's answer about a research point; the result has Orange's view. */
+export const useRatePoint = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ pid, ...body }: RateRequest & { pid: string }) => client.ratePoint(ws, pid, body),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.points(ws) });
+      void qc.invalidateQueries({ queryKey: qk.judgement(ws) });
+    },
   });
 };
 

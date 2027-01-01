@@ -5,6 +5,7 @@ import { useClaimJudgement, useJudgement, usePoint, usePointAction, useWithholdN
 import { useReadOnly } from '../api/useReadOnly';
 import { useT } from '../i18n/useT';
 import { REASON_MAX } from './ArchiveDialog';
+import { RatingForm } from './RatingDialog';
 import { ErrorState, isStaleConflict, Loading, NotCurrentNotice, useErrorText } from './ui';
 
 /** Whether an exploration started now passes the user's reasons on: only what was shown, and not when declined. */
@@ -79,7 +80,7 @@ export function ReasonsForStart({ ws, notThisTime, onNotThisTime, unsaved, setUn
 }
 
 /** Whose the reasons in an imported project are: not used until answered; the answer can be changed. */
-function ImportedReasons({ ws, imported }: { ws: WorkspaceId; imported: ImportedOpinions }) {
+export function ImportedReasons({ ws, imported }: { ws: WorkspaceId; imported: ImportedOpinions }) {
   const { t } = useT();
   const claim = useClaimJudgement(ws);
   const { readOnly, hint } = useReadOnly(ws);
@@ -107,8 +108,8 @@ function ImportedReasons({ ws, imported }: { ws: WorkspaceId; imported: Imported
 
 /**
  * The text the explorers get about the user's opinions, word for word, with what is held back. A line can be
- * edited (one research point, and its reason for archiving; of a rating it is said where), held back, and passed
- * on again.
+ * edited where it was typed (one research point: its rating or its reason for archiving), held back, and passed on
+ * again.
  */
 export function PassedOnText({ ws, setUnsaved }: { ws: WorkspaceId; setUnsaved?: SetUnsaved }) {
   const { t } = useT();
@@ -180,12 +181,11 @@ function NoteRow({ ws, line, withheld, busy, focus, setUnsaved, onToggle }: { ws
     <li className="grid gap-1.5">
       <p className={`font-mono text-xs break-words whitespace-pre-wrap ${withheld ? 'muted' : ''}`}>{line.text}</p>
       {editing && only ? (
-        <EditReason ws={ws} pid={only} setUnsaved={setUnsaved} onClose={() => setEditing(false)} />
+        <EditLine ws={ws} pid={only} source={line.source} setUnsaved={setUnsaved} onClose={() => setEditing(false)} />
       ) : (
         <div className="flex flex-wrap items-center gap-2">
-          {!withheld && only && line.ids.length === 1 && line.source === 'rating' && <span>{t('web.reasons.from_rating', { id: only })}</span>}
-          {!withheld && line.ids.length === 1 && line.source === 'archive' && (
-            <button {...button} aria-label={t('web.points.archive.edit_aria', { id: only! })} onClick={() => setEditing(true)}>
+          {!withheld && line.ids.length === 1 && (
+            <button {...button} aria-label={t(line.source === 'rating' ? 'web.rate.change_aria' : 'web.points.archive.edit_aria', { id: only! })} onClick={() => setEditing(true)}>
               {t('web.points.archive.edit')}
             </button>
           )}
@@ -199,11 +199,12 @@ function NoteRow({ ws, line, withheld, busy, focus, setUnsaved, onToggle }: { ws
 }
 
 /** Edit the sentence in place: a dialog would close together with the start window on Escape. */
-function EditReason({ ws, pid, setUnsaved, onClose }: { ws: WorkspaceId; pid: string; setUnsaved?: SetUnsaved; onClose: () => void }) {
+function EditLine({ ws, pid, source, setUnsaved, onClose }: { ws: WorkspaceId; pid: string; source: NoteLine['source']; setUnsaved?: SetUnsaved; onClose: () => void }) {
   const point = usePoint(ws, pid);
   if (point.isPending) return <Loading />;
   if (!point.data) return <ErrorState error={point.error} onRetry={() => void point.refetch()} />;
-  return <EditReasonForm ws={ws} point={point.data} setUnsaved={setUnsaved} onClose={onClose} />;
+  const Form = source === 'rating' ? RatingForm : EditReasonForm;
+  return <Form ws={ws} point={point.data} setUnsaved={setUnsaved} onClose={onClose} />;
 }
 
 function EditReasonForm({ ws, point, setUnsaved, onClose }: { ws: WorkspaceId; point: ResearchPoint; setUnsaved?: SetUnsaved; onClose: () => void }) {

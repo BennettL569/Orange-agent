@@ -935,8 +935,8 @@ never see it. Whether this leads to better ideas has not been tested. A reason i
 looked for; it does not hold back a research point that is already there.
 
 - **See the text.** The window that starts an exploration says how many research points it is about. **Show the
-  text** shows what they are told, word for word. There you can edit an archive reason (the reason of a rating:
-  `orange point rate P0009`), choose **Do not pass on**, or tick **Not this time**. **Start** waits until a change to
+  text** shows what they are told, word for word. There you can edit what you wrote when rating or archiving a
+  point, choose **Do not pass on**, or tick **Not this time**. **Start** waits until a change to
   a reason is saved or cancelled. In the terminal, `orange explore start` tells you first; for the text and a choice
   per point:
 
@@ -947,8 +947,8 @@ looked for; it does not hold back a research point that is already there.
 
   What you hold back stays back until you pass it on again, whatever else you do with the point. If you write
   something new about the point, only that is passed on. If the new text still contains a part you held back (the
-  same reason next to a newly named work), nothing is passed on. `orange point rate` and `orange point archive` tell
-  you which of the two applies.
+  same reason next to a newly named work), nothing is passed on. The page of the point, `orange point rate` and
+  `orange point archive` tell you which of the two applies.
 
 - **How much.** Only the newest 15 lines of the last 12 months, and for each point only the newest thing you wrote
   about it. Points with the same reason share one line. At most 300 characters of a reason are passed on.
@@ -1156,8 +1156,8 @@ orange point restore P0009
   **Edit**, and **Never suggest again** unless that is settled already; `orange point show P0009` shows the reason
   and the block as well. In the terminal, run the same command again: `orange point archive P0009 --reason "…"`
   replaces the reason, `--reason ""` removes what you wrote, `--never-again` adds the block. A reason you gave when
-  rating the point (section 8.5) stays and is still passed on; change it with `orange point rate P0009`. Only
-  `orange point restore P0009` lifts the block; it also clears the reason.
+  rating the point (section 8.5) stays and is still passed on; change it under **My rating** on the same page or
+  with `orange point rate P0009`. Only `orange point restore P0009` lifts the block; it also clears the reason.
 
   The sentence is kept in the project and shown on the point page and in the report of an exploration. The next
   exploration tells it to the explorers as a hint; you can see the text before the start, and hold it back
@@ -1388,22 +1388,28 @@ Note:
 ### 8.5 Rate new research points yourself
 
 Is a new research point worth a week of your work? Answer before you look at Orange's scores, so that they do not
-influence you. This works in the terminal:
+influence you.
 
-```sh
-orange point rate          # the new points of the latest exploration, one after the other
-orange point rate P0007    # one point by its id, also to change an answer
-orange point rate P0007 --answer not-worth --why "only another benchmark table" --known-work "Smith et al., 2024"
-orange point judgement     # what the explorers are told, your ratings, and the table
-```
+- **In the web UI:** when an exploration has finished, its page says above the report how many new points you can rate
+  before you look at Orange's view; **Rate blind** opens them. **My ratings** at the top of **Research points** leads
+  to the same page at any time.
+- **In the terminal:**
+
+  ```sh
+  orange point rate          # the new points of the latest exploration, one after the other
+  orange point rate P0007    # one point by its id, also to change an answer
+  orange point rate P0007 --answer not-worth --why "only another benchmark table" --known-work "Smith et al., 2024"
+  orange point judgement     # what the explorers are told, your ratings, and the table
+  ```
 
 **The blind rating.** Orange shows up to 5 points of the latest finished exploration, one at a time and in a random
-order. An exploration that brought no new point does not count. You see what a colleague would see: the text of the card, the smallest experiment, the datasets and compute, and
-the closest works. You answer *worth a week*, *not worth it* or *cannot tell*, and can add why, and name a work that has
-done it already (Orange does not check that work). Only then does Orange show its conclusion, its score and the main
-reason. `s` skips a point, and it is not offered again; `e` ends the set; `q` keeps the rest for later. The next
-exploration brings a new set. Points that Orange archived, and points you have already done something with, are not
-offered.
+order. An exploration that brought no new point does not count. You see what a colleague would see: the text of the
+card, the smallest experiment, the datasets and compute, and the closest works. You answer *worth a week*, *not worth
+it* or *cannot tell*, and can add why, and name a work that has done it already (Orange does not check that work).
+Only then does Orange show its conclusion, its score and the main reason. On the web page Cmd+Enter or Ctrl+Enter
+saves. **Skip** (`s`) passes over a point, and it is not offered again; **Enough for this time** (`e`) ends the set;
+close the page (`q`) to keep the rest for later. The next exploration brings a new set. Points that Orange archived,
+and points you have already done something with, are not offered.
 
 **What follows from an answer**
 
@@ -1411,30 +1417,38 @@ offered.
   either is saved, but the explorers do not learn why.
 - **Not worth it:** Orange does not choose the point for verification by itself, unless you pin it. You can still
   verify it by hand. When Orange archives it later because it was not picked, lightly reworded versions stay away as
-  well, as with **never suggest again**. In the blind rating Orange asks whether to archive it at once.
-- **Worth a week:** Orange does not archive the point for not being picked several rounds in a row.
+  well, as with **never suggest again**. In the blind rating you can archive it at once, with the reason you just gave.
+- **Worth a week:** Orange does not archive the point for not being picked several rounds in a row. On the web page you
+  can also pin it, so that it is verified first.
 - Scores, conclusions and the order of the points stay as they are, and the judges never see your answer. The chat
   model is not shown your ratings either.
 
-**The table** in `orange point judgement` puts your answers next to Orange's conclusions: what you said about the points
-that Orange recommended, and about the ones it did not. Checked points and points with an early screening only are
-counted separately. It holds counts and nothing else; with fewer than 30 blind ratings it says nothing reliable about
-how well you agree. You were asked about a week of your work, Orange judges how well a point suits your main target, so
-a difference does not mean that either is wrong. For each point your first blind answer counts, also when you change it
-later. Not counted are answers that were not blind, that belong to another main target than the present one, or that
-were given under an older scoring rubric. Two more limits: points that Orange archived itself are never shown in the
-blind rating, and only one target is looked at.
+**One research point of your choice.** Its page has the section **My rating**. You rate it there, or change your answer,
+with the scores in view, so such an answer is not blind.
+
+**The table**, below the card on the web page and in `orange point judgement`, puts your answers next to Orange's
+conclusions: what you said about the points that Orange recommended, and about the ones it did not. Checked points and
+points with an early screening only are counted separately. It holds counts and nothing else; with fewer than 30 blind
+ratings it says nothing reliable about how well you agree. You were asked about a week of your work, Orange judges how
+well a point suits your main target, so a difference does not mean that either is wrong. For each point your first
+blind answer counts, also when you change it later. Not counted are answers that were not blind, that belong to
+another main target than the present one, or that were given under an older scoring rubric. Two more limits: points
+that Orange archived itself are never shown in the blind rating, and only one target is looked at.
 
 **When is an answer blind?** When you gave it in the blind rating, said that you had not seen Orange's scores, and had
-not done anything else with the point before. Orange cannot know what you have seen in a browser, in a report or in the
-chat, so it asks once at the start. An answer that is not blind is used like any other, only not counted in the table.
+not done anything else with the point before. In the terminal Orange asks once at the start whether you have seen the
+scores. The web page has the box **I have already seen Orange's view of this point** and ticks it in advance when this
+browser has shown the point with its score or conclusion: on the board or in the list, on its page, or in a report you
+opened. The board counts every card it shows, also one you did not scroll to; untick the box if you did not notice.
+These notes stay in this browser, so Orange does not know what you saw in another browser, in the terminal or in the
+chat. An answer that is not blind is used like any other, only not counted in the table.
 
 A rating is saved in the project like every other change: it appears in the version history (section 16.3), and whoever
-gets the project can read it. To change an answer, rate the point again; the earlier answers are kept. Give the same answer
-to change only the reason or the named work: in the terminal Enter keeps the present text and `-` removes it, and in a
-script what you leave out stays as it is (`--why ""` removes it). With a different answer, the earlier reason and the
-named work no longer apply. In an imported project, earlier ratings are not used until you say that they are yours
-(section 7).
+gets the project can read it. To change an answer, choose **Change** in the list **My ratings** or on the page of the
+point, or rate the point again in the terminal; the earlier answers are kept. Give the same answer to change only the
+reason or the named work: in the terminal Enter keeps the present text and `-` removes it, and in a script what you
+leave out stays as it is (`--why ""` removes it). With a different answer, the earlier reason and the named work no
+longer apply. In an imported project, earlier ratings are not used until you say that they are yours (section 7).
 
 ## 9. The inbox
 
@@ -1565,7 +1579,9 @@ The web UI and the CLI share the same data, and SSE keeps the page up to date. P
   project is removed while another browser tab is open on one of its pages, that tab replaces its view
   with a notice and a link back to the list;
 - overview and point board;
-- point detail, with the **Export writing package** and **Start a paper** buttons (15);
+- **Rate research points blind**, opened by **My ratings** on the Research points page: new points without Orange's
+  view, then your ratings, the table and what the explorers are told (8.5);
+- point detail, with **My rating** (8.5) and the **Export writing package** and **Start a paper** buttons (15);
 - **Papers**: the paper projects and, for each paper, its outline, sections, build, checks, proposed
   references, AI-use statement, self-check rounds and the "ready to submit" checklist (15.5); a
   paper's page also has an **Export reproduction package** button (14.5);

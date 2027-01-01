@@ -884,6 +884,74 @@ export interface JudgementView {
   table: JudgementTable;
 }
 
+/** An existing work as the blind card names it, without what Orange wrote about it. */
+export interface BlindWork {
+  key: string;
+  title: string;
+  year: number | null;
+  venue: string | null;
+  url: string | null;
+}
+
+/** What a colleague would see of a research point: nothing of Orange's view. */
+export interface BlindCard {
+  title: string;
+  problem: string;
+  hypothesis: string;
+  motivation: string;
+  claimed_delta: string;
+  method: string;
+  /** The smallest experiment that would test it. */
+  mve_plan: string;
+  datasets: string[];
+  compute: string;
+  closest_work: BlindWork[];
+}
+
+/**
+ * `GET …/ratings/next`: the next research point to rate blind. `done` of `size` are rated or skipped; `pid` …
+ * `card` are null when nothing waits, `job_id` when no exploration has created research points yet.
+ */
+export interface NextToRate {
+  job_id: string | null;
+  done: number;
+  size: number;
+  pid: string | null;
+  digest: string | null;
+  ticket: string | null;
+  card: BlindCard | null;
+}
+
+/** Skip one research point for good, or the rest of the set the user was shown. */
+export type SkipRatingRequest = { pid: string } | { rest: true; job_id?: string };
+
+export interface RateRequest {
+  answer: RatingAnswer;
+  reason?: string;
+  known_work?: string;
+  /** Names the text that was read. */
+  digest: string;
+  /** Of the blind card; without it the answer is not blind. */
+  ticket?: string;
+  /** The user had seen Orange's view of the point before. */
+  seen_before: boolean;
+}
+
+/** Orange's view at the time of a rating, with the worst present finding of its check. */
+export interface OrangeView extends RatedView {
+  defect: string | null;
+  /** Only when the reason is about novelty. */
+  closest_work: BlindWork | null;
+}
+
+/** `POST …/points/{pid}/rating`: the saved answer and, now that it is given, Orange's view. */
+export interface RatingResult {
+  rating: PointRating;
+  orange: OrangeView;
+  /** `note_withheld`: the words just written were held back before, so they are not passed on. */
+  point: { id: string; title: string; revision: number; status: PointStatus; note_withheld: boolean };
+}
+
 /** What the server does after a select (`[venues] assess_on_select`). */
 export interface FineAssessment {
   /** Profile id of the primary venue (null: it has no profile). */
