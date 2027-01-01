@@ -1,0 +1,614 @@
+{
+ "point.evidence_recorded": {
+  "$defs": {
+   "CardConclusion": {
+    "description": "The one-line card conclusion of plan §5.3.1: verdict + reason + suggested next step.\n\n``reason_key`` / ``next_step_key`` are i18n keys (``points.reason.*`` / ``points.next_step.*``)\nformatted with ``args``; ``note`` is optional free text from an agent.",
+    "properties": {
+     "value": {
+      "$ref": "#/$defs/Conclusion"
+     },
+     "reason_key": {
+      "title": "Reason Key",
+      "type": "string"
+     },
+     "next_step_key": {
+      "title": "Next Step Key",
+      "type": "string"
+     },
+     "args": {
+      "additionalProperties": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        },
+        {
+         "type": "number"
+        }
+       ]
+      },
+      "title": "Args",
+      "type": "object"
+     },
+     "note": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Note"
+     }
+    },
+    "required": [
+     "value",
+     "reason_key",
+     "next_step_key"
+    ],
+    "title": "CardConclusion",
+    "type": "object"
+   },
+   "Conclusion": {
+    "description": "One-line card conclusion (plan §5.3.1).",
+    "enum": [
+     "recommend",
+     "doable_with_gaps",
+     "not_recommended",
+     "not_assessed"
+    ],
+    "title": "Conclusion",
+    "type": "string"
+   },
+   "EvidenceArm": {
+    "description": "Display summary of one arm: known seeds, unit count, mean over units, std over seed means.",
+    "properties": {
+     "seeds": {
+      "items": {
+       "type": "integer"
+      },
+      "title": "Seeds",
+      "type": "array"
+     },
+     "n": {
+      "title": "N",
+      "type": "integer"
+     },
+     "mean": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Mean"
+     },
+     "std": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Std"
+     }
+    },
+    "required": [
+     "seeds",
+     "n",
+     "mean",
+     "std"
+    ],
+    "title": "EvidenceArm",
+    "type": "object"
+   },
+   "EvidenceRun": {
+    "description": "One named run of an evidence recording: its arm, whether it was used, and why not.",
+    "properties": {
+     "run_id": {
+      "title": "Run Id",
+      "type": "string"
+     },
+     "experiment_id": {
+      "title": "Experiment Id",
+      "type": "string"
+     },
+     "arm": {
+      "enum": [
+       "method",
+       "baseline",
+       "ablation"
+      ],
+      "title": "Arm",
+      "type": "string"
+     },
+     "used": {
+      "title": "Used",
+      "type": "boolean"
+     },
+     "reason": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Reason"
+     }
+    },
+    "required": [
+     "run_id",
+     "experiment_id",
+     "arm",
+     "used"
+    ],
+    "title": "EvidenceRun",
+    "type": "object"
+   },
+   "EvidenceValue": {
+    "description": "One ledger value of a used method / baseline run (``seed`` ``None`` = unknown).",
+    "properties": {
+     "run_id": {
+      "title": "Run Id",
+      "type": "string"
+     },
+     "entry_id": {
+      "title": "Entry Id",
+      "type": "string"
+     },
+     "seed": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Seed"
+     },
+     "value": {
+      "title": "Value",
+      "type": "number"
+     }
+    },
+    "required": [
+     "run_id",
+     "entry_id",
+     "seed",
+     "value"
+    ],
+    "title": "EvidenceValue",
+    "type": "object"
+   },
+   "ExperimentEvidenceData": {
+    "description": "The evidence as carried by ``point.evidence_recorded`` (design §4.2): the computed fields,\nwithout ``recorded_*`` / ``void_runs``, which the reducer fills from the event.",
+    "properties": {
+     "metric": {
+      "title": "Metric",
+      "type": "string"
+     },
+     "split": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Split"
+     },
+     "unit": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Unit"
+     },
+     "better": {
+      "enum": [
+       "higher",
+       "lower"
+      ],
+      "title": "Better",
+      "type": "string"
+     },
+     "runs": {
+      "items": {
+       "$ref": "#/$defs/EvidenceRun"
+      },
+      "title": "Runs",
+      "type": "array"
+     },
+     "values": {
+      "items": {
+       "$ref": "#/$defs/EvidenceValue"
+      },
+      "title": "Values",
+      "type": "array"
+     },
+     "method": {
+      "$ref": "#/$defs/EvidenceArm"
+     },
+     "baseline": {
+      "$ref": "#/$defs/EvidenceArm"
+     },
+     "difference": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Difference"
+     },
+     "paired": {
+      "title": "Paired",
+      "type": "boolean"
+     },
+     "stable": {
+      "title": "Stable",
+      "type": "boolean"
+     },
+     "p_value": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "P Value"
+     },
+     "seeds": {
+      "title": "Seeds",
+      "type": "integer"
+     },
+     "e_score": {
+      "maximum": 5,
+      "minimum": 0,
+      "title": "E Score",
+      "type": "integer"
+     },
+     "reason": {
+      "title": "Reason",
+      "type": "string"
+     },
+     "notes": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Notes",
+      "type": "array"
+     },
+     "rule_version": {
+      "title": "Rule Version",
+      "type": "string"
+     },
+     "rigor": {
+      "additionalProperties": {
+       "anyOf": [
+        {
+         "type": "boolean"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "propertyNames": {
+       "$ref": "#/$defs/RigorItem"
+      },
+      "title": "Rigor",
+      "type": "object"
+     },
+     "rigor_notes": {
+      "additionalProperties": {
+       "type": "string"
+      },
+      "propertyNames": {
+       "$ref": "#/$defs/RigorItem"
+      },
+      "title": "Rigor Notes",
+      "type": "object"
+     }
+    },
+    "required": [
+     "metric",
+     "better",
+     "runs",
+     "values",
+     "method",
+     "baseline",
+     "difference",
+     "paired",
+     "stable",
+     "p_value",
+     "seeds",
+     "e_score",
+     "reason",
+     "rule_version",
+     "rigor"
+    ],
+    "title": "ExperimentEvidenceData",
+    "type": "object"
+   },
+   "RigorItem": {
+    "description": "R checklist (post-verification, pass/fail per item).",
+    "enum": [
+     "preregistered_metric",
+     "fair_baseline",
+     "no_leakage",
+     "sealed_evaluator",
+     "no_post_hoc_metric_swap"
+    ],
+    "title": "RigorItem",
+    "type": "string"
+   }
+  },
+  "additionalProperties": true,
+  "description": "``data`` of ``point.evidence_recorded``.",
+  "properties": {
+   "conclusion": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/CardConclusion"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``."
+   },
+   "evidence": {
+    "$ref": "#/$defs/ExperimentEvidenceData",
+    "description": "The recorded evidence; ``recorded_*`` and ``void_runs`` are filled by the reducer from the\nevent, never taken from the data."
+   }
+  },
+  "required": [
+   "evidence"
+  ],
+  "title": "PointEvidenceRecordedData",
+  "type": "object"
+ },
+ "run.imported": {
+  "$defs": {
+   "RunBackendData": {
+    "additionalProperties": true,
+    "description": "The compute backend a run was imported from (any subset of the fields).",
+    "properties": {
+     "id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Id"
+     },
+     "kind": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Kind"
+     },
+     "host": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Host"
+     }
+    },
+    "title": "RunBackendData",
+    "type": "object"
+   }
+  },
+  "additionalProperties": true,
+  "description": "``data`` of ``run.imported``.",
+  "properties": {
+   "display_id": {
+    "description": "Run id (``R0003``).",
+    "title": "Display Id",
+    "type": "string"
+   },
+   "experiment_id": {
+    "default": "",
+    "title": "Experiment Id",
+    "type": "string"
+   },
+   "point_id": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Point Id"
+   },
+   "dir": {
+    "default": "",
+    "title": "Dir",
+    "type": "string"
+   },
+   "import_id": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Import Id"
+   },
+   "status": {
+    "default": "unknown",
+    "description": "``succeeded`` / ``failed`` / ``cancelled`` / ``unknown``.",
+    "title": "Status",
+    "type": "string"
+   },
+   "exit_code": {
+    "anyOf": [
+     {
+      "type": "integer"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Exit Code"
+   },
+   "started_at": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Started At"
+   },
+   "ended_at": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Ended At"
+   },
+   "backend": {
+    "$ref": "#/$defs/RunBackendData"
+   },
+   "provenance": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "``complete`` / ``partial``.",
+    "title": "Provenance"
+   },
+   "missing_provenance": {
+    "items": {
+     "type": "string"
+    },
+    "title": "Missing Provenance",
+    "type": "array"
+   },
+   "seeds": {
+    "additionalProperties": {
+     "type": "integer"
+    },
+    "title": "Seeds",
+    "type": "object"
+   },
+   "labels": {
+    "additionalProperties": {
+     "type": "string"
+    },
+    "title": "Labels",
+    "type": "object"
+   },
+   "metrics": {
+    "additionalProperties": {
+     "type": "number"
+    },
+    "title": "Metrics",
+    "type": "object"
+   },
+   "ledger_count": {
+    "default": 0,
+    "title": "Ledger Count",
+    "type": "integer"
+   },
+   "content_sha256": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Content Sha256"
+   },
+   "imported_at": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Imported At"
+   },
+   "warnings": {
+    "items": {
+     "type": "string"
+    },
+    "title": "Warnings",
+    "type": "array"
+   }
+  },
+  "required": [
+   "display_id"
+  ],
+  "title": "RunImportedData",
+  "type": "object"
+ }
+}

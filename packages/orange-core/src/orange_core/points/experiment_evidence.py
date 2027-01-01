@@ -33,7 +33,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from orange_core.points.model import ResearchPoint
     from orange_core.workspace import Workspace
 
-__all__ = ["EvidenceRequest", "collect_evidence"]
+__all__ = ["EvidenceRequest", "collect_evidence", "run_observations"]
 
 #: At most this many runs per arm in one request.
 MAX_RUNS_PER_ARM = 200
@@ -46,7 +46,8 @@ class EvidenceRequest(BaseModel):
     """What the user names for one evidence recording (the REST body adds ``revision`` / ``dry_run``).
 
     ``rigor`` is the user's statement about the experiment (``None`` = not answered); Orange did not
-    run the experiment and cannot check it. Unknown rigor items are a validation error.
+    run the experiment and cannot check it. A locked experiment plan answers two items itself, from dates; the
+    statement counts for them where it cannot tell. Unknown rigor items are a validation error.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -73,7 +74,7 @@ def _split_key(value: str | None) -> str:
     return value or ""
 
 
-def _run_observations(
+def run_observations(
     run: RunSummary, entries: list[LedgerEntry]
 ) -> list[tuple[LedgerEntry, int | None]] | None:
     """The values one run contributes for the chosen metric and split, each with its seed; ``None`` when
@@ -106,9 +107,11 @@ def _run_observations(
 
 def collect_evidence(ws: Workspace, point: ResearchPoint, request: EvidenceRequest) -> ExperimentEvidence:
     """The evidence of ``point`` from the named runs (design §2); raises before computing anything
-    when a run must be refused. Writes nothing."""
+    when a run must be refused. Writes nothing. With a locked experiment plan, it answers two of the rigor items
+    (:meth:`orange_core.plans.rules.PlanCheck.evidence`)."""
     from orange_core.experiments.errors import RunNotFound
     from orange_core.experiments.service import ExperimentService, normalize_display_id
+    from orange_core.plans.service import PlanService
 
     svc = ExperimentService(ws)
     arms: dict[str, list[str]] = {}
@@ -166,7 +169,8 @@ def collect_evidence(ws: Workspace, point: ResearchPoint, request: EvidenceReque
     # resolved over the non-refused runs only (design §2: report all refused runs, compute nothing).
     ok_keys = [key for key in unique if key not in refused]
     entries_by_run: dict[str, list[LedgerEntry]] = {key: [] for key in ok_keys}
-    for entry in svc.ledger():
+    ledger = svc.ledger()
+    for entry in ledger:
         if entry.run_id in entries_by_run:
             entries_by_run[entry.run_id].append(entry)
     metric_entries = {
@@ -252,7 +256,7 @@ def collect_evidence(ws: Workspace, point: ResearchPoint, request: EvidenceReque
                 reason = "not_finite"
             elif run.content_sha256 and run.content_sha256 in seen_sha:
                 reason = "duplicate_files"
-            elif (found := _run_observations(run, entries)) is None:
+            elif (found := run_observations(run, entries)) is None:
                 reason = "seeds_ambiguous"
             else:
                 resolved_values[key] = found
@@ -297,7 +301,7 @@ def collect_evidence(ws: Workspace, point: ResearchPoint, request: EvidenceReque
         for arm in _ARMS
         for key in sorted(arms[arm])
     ]
-    return ExperimentEvidence(
+    evidence = ExperimentEvidence(
         metric=request.metric,
         split=split,
         unit=next(iter(compared_units), None),
@@ -322,3 +326,5 @@ def collect_evidence(ws: Workspace, point: ResearchPoint, request: EvidenceReque
         rigor={item: request.rigor.get(item) for item in RigorItem},
         rigor_notes=dict(request.rigor_notes),
     )
+    check = PlanService(ws).check(point, ledger)
+    return evidence if check is None else check.evidence(evidence)

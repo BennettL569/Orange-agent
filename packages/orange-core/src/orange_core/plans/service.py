@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -30,6 +30,7 @@ from orange_core.events import Actor, NewEvent
 from orange_core.experiments import ExperimentService, RunMark, normalize_display_id
 from orange_core.i18n import t
 from orange_core.plans import events as ev
+from orange_core.plans.comparison import Comparison
 from orange_core.plans.errors import (
     PlanIncomplete,
     PlanInvalid,
@@ -56,11 +57,12 @@ from orange_core.plans.model import (
     parse_plan,
     read_input,
 )
+from orange_core.plans.rules import PlanCheck
 from orange_core.plans.sheet import render_sheet
 from orange_core.points.service import PointNotFound
 
 if TYPE_CHECKING:  # pragma: no cover
-    from orange_core.experiments import Experiment
+    from orange_core.experiments import Experiment, LedgerEntry
     from orange_core.points.model import ResearchPoint
     from orange_core.workspace import Workspace
 
@@ -161,6 +163,11 @@ class PlanView(BaseModel):
     claim_differs: bool
     """The card has another hypothesis or method than when the version in force was locked
     (:meth:`~orange_core.plans.events.PlanVersion.claim_differs`)."""
+    comparison: Comparison | None
+    """The version in force beside the results (:mod:`orange_core.plans.rules`); ``null`` without a version, or when
+    ``results_unreadable``."""
+    results_unreadable: bool
+    """``results/ledger.jsonl`` could not be read, so nothing was compared."""
     runs: dict[str, SaidItem]
     values: dict[str, SaidValues]
     verdict: PlanVerdict | None
@@ -245,7 +252,29 @@ class PlanService:
         content = PlanContent.model_validate({**found, "seeds": _DEFAULT_SEEDS})
         return content, [name for name in found if getattr(content, name)], list(cut)
 
-    def suggestions(self, pid: str) -> PlanSuggestions:
+    def _ledger(self) -> list[LedgerEntry] | None:
+        """Every value of the project; ``None`` when the file cannot be read: the plan is shown all the same."""
+        try:
+            return ExperimentService(self.ws).ledger()
+        except OSError as exc:
+            log.warning("cannot read the results: %s", exc)
+            return None
+
+    def check(self, card: ResearchPoint, ledger: Iterable[LedgerEntry]) -> PlanCheck | None:
+        """The locked plan of ``card`` beside its runs; ``None`` without a locked plan."""
+        plan = self.ws.state.plans.of(card.id)
+        if plan.locked is None:
+            return None
+        runs = tuple(self.ws.state.experiments.runs.values())
+        known = {run.id for run in runs}
+        own = [rid for rid in self.runs_of(card.id, void=True) if rid in known]
+        entries: dict[str, list[LedgerEntry]] = {rid: [] for rid in own}
+        for entry in ledger:
+            if entry.run_id in entries:
+                entries[entry.run_id].append(entry)
+        return PlanCheck(plan, card, runs=runs, own=own, entries=entries)
+
+    def suggestions(self, pid: str, ledger: Iterable[LedgerEntry]) -> PlanSuggestions:
         better: dict[str, tuple[int, str]] = {}
         metrics: dict[str, str] = {}
         baselines: dict[str, str] = {}
@@ -266,11 +295,10 @@ class PlanService:
             evidence = point.experiment_evidence
             if evidence is not None:
                 used(evidence.metric, evidence.better, evidence.recorded_seq)
-        try:
-            for entry in ExperimentService(self.ws).ledger(citable_only=True):
+        void = {run.id for run in tuple(self.ws.state.experiments.runs.values()) if not run.citable}
+        for entry in ledger:
+            if entry.run_id not in void:
                 used(entry.name, None, 0)
-        except OSError as exc:  # only names to choose from: the plan is shown without them
-            log.warning("cannot read the names of the results: %s", exc)
         return PlanSuggestions(
             metrics=[
                 SuggestedMetric(name=name, better=better[key][1] if key in better else None)
@@ -288,6 +316,8 @@ class PlanService:
         shown = self.version(pid, version) if version is not None else last
         prefill, source, cut = (None, [], []) if plan.draft or last else self.prefill(pid)
         open_plan = plan.draft or prefill
+        ledger = self._ledger()
+        check = None if ledger is None else self.check(card, ledger)
         rows = []
         for before, v in zip((None, *plan.versions), plan.versions, strict=False):
             rows.append(
@@ -314,7 +344,7 @@ class PlanService:
                 stop=card.validation.kill_criteria,
             ),
             missing=missing(open_plan) if open_plan is not None else [],
-            suggest=self.suggestions(pid),
+            suggest=self.suggestions(pid, ledger or []),
             earlier_runs=[r for r in self.runs_of(pid) if r not in plan.runs or plan.runs[r].kind != "none"],
             plan_seq=plan.plan_seq,
             versions=rows,
@@ -333,6 +363,8 @@ class PlanService:
                 file=file_state(self.ws, plan, shown),
             ),
             claim_differs=last is not None and last.claim_differs(card),
+            comparison=check.compare() if check else None,
+            results_unreadable=ledger is None,
             runs=plan.runs,
             values=plan.values,
             verdict=plan.verdict,

@@ -162,6 +162,8 @@ describe('Experiments page: import', () => {
     expect(warnings.textContent).toContain('renamed to artifacts/_renamed/notes.txt');
     expect(warnings.textContent).toContain('artifacts/uv.lock was found in the folder and recorded');
     expect(warnings.textContent).toContain('Provenance is partial');
+    expect(warnings.textContent).toContain('The start time in run.json has no time zone; Orange reads it as UTC.');
+    expect(warnings.textContent).toContain('The start or end time in run.json is later than the import.');
     expect(within(dialog).getByTestId('import-done').textContent).toContain('Imported as R0004');
     await user.click(within(dialog).getByTestId('import-open-run'));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Import results' })).toBeNull());

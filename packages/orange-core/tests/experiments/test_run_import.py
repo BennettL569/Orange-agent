@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
+from orange_core.clock import frozen_clock
 from orange_core.compute import BackendRef, RunRecord
 from orange_core.errors import ConflictError
 from orange_core.events import Actor
@@ -839,3 +841,32 @@ def test_an_unreadable_run_json_detects_no_lock(svc: ExperimentService, tmp_path
     record = svc.run_record(out.run.id)
     assert record is not None and record.provenance.env_lock_sha256 is None
     assert not any(w.startswith("env_lock_detected") for w in out.warnings)
+
+
+@pytest.mark.parametrize(
+    ("times", "check", "warnings"),
+    [
+        ({"started_at": "2027-01-02T09:00:00Z"}, "zoned", []),
+        ({"started_at": "2027-01-02T09:00:00+08:00"}, "zoned", []),
+        ({"started_at": 1798880400}, "zoned", []),
+        ({"started_at": "2027-01-02T09:00:00"}, "no_zone", ["time_without_zone"]),
+        # a local time of UTC+8 with a false Z
+        ({"started_at": "2027-01-03T18:00:00Z"}, "impossible", ["start_after_import"]),
+        ({"started_at": "2027-01-03T11:00:00Z", "ended_at": "2027-01-03T20:00:00Z"}, "impossible", ["start_after_import"]),
+        # a local time without a zone may be up to 14 hours ahead
+        ({"started_at": "2027-01-04T01:00:00"}, "no_zone", ["time_without_zone"]),
+        ({"started_at": "2027-01-04T03:00:00"}, "impossible", ["time_without_zone", "start_after_import"]),
+        ({"ended_at": "2027-01-05T20:00:00Z"}, None, []),
+        ({}, None, []),
+    ],
+)  # fmt: skip
+def test_a_start_without_zone_and_a_start_after_the_import_are_reported(
+    svc: ExperimentService, workspace: Workspace, tmp_path: Path, times: dict[str, Any], check: str | None, warnings: list[str]
+) -> None:
+    with frozen_clock(datetime(2027, 1, 3, 12, tzinfo=UTC)):
+        outcome = svc.import_run(make_source(tmp_path / "results", run={"exit_code": 0, **times}))
+    assert [w for w in outcome.warnings if w in ("time_without_zone", "start_after_import")] == warnings
+    assert outcome.run.start_check == check
+    event = next(event for event in workspace.events.iter_events() if event.type == "run.imported")
+    assert event.data.get("start_check") == check and ("start_check" in event.data) is (check is not None)
+    assert outcome.run.imported_seq == event.seq

@@ -169,7 +169,7 @@ export function createRunsMock(deps: RunsMockDeps) {
     state.curves[rid] = { run: rid, source: null, metrics: [], series: [], truncated: false, skipped: 0, lines: 0 };
     const prev = state.importedPaths.get(path);
     const warnings = [
-      ...(path.includes('links') ? ['symlink_skipped:latest', 'renamed:artifacts/_renamed/notes.txt', 'env_lock_detected:artifacts/uv.lock', 'provenance_partial'] : []),
+      ...(path.includes('links') ? ['symlink_skipped:latest', 'renamed:artifacts/_renamed/notes.txt', 'env_lock_detected:artifacts/uv.lock', 'provenance_partial', 'time_without_zone', 'start_after_import'] : []),
       ...(prev && body.allow_duplicate ? [`duplicate_of:${prev}`] : []),
     ];
     state.importedPaths.set(path, rid);

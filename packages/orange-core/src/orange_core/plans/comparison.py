@@ -1,0 +1,166 @@
+"""What a client shows of the results beside the plan (built by :class:`orange_core.plans.rules.PlanCheck`)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field, computed_field
+
+from orange_core.points.model import PlanAnswerRun, PlanOpenItem
+
+__all__ = [
+    "Comparison",
+    "ComparisonItem",
+    "ComparisonRun",
+    "ComparisonTime",
+    "Deviation",
+    "EvidencePair",
+    "FoundValue",
+    "NumberRow",
+    "NumberTable",
+    "Question",
+    "RunAside",
+]
+
+ItemKind = Literal["method", "baseline", "ablation"]
+Order = Literal["before", "after", "unknown"]
+
+
+class ComparisonItem(PlanOpenItem):
+    """One line of the plan: an item on one dataset (``null`` for an ablation, which may use any)."""
+
+    runs: list[str]
+    without_seed: int = 0
+    """Runs that name no seed; each counts as one result."""
+
+
+class ComparisonRun(BaseModel):
+    """What a run of the point is in the plan."""
+
+    run: str
+    kind: Literal["method", "baseline", "ablation", "none"] | None
+    """``none``: not part of the plan; ``null``: not said."""
+    name: str
+    datasets: list[str]
+    source: Literal["user", "label", "none"]
+    """Who said it."""
+
+
+class ComparisonTime(BaseModel):
+    """Whether the runs that count started after the plan was locked first. Never a proof."""
+
+    state: Literal["fit", "no_fit", "cannot_tell"]
+    locked_at: datetime
+    """Of version 1."""
+    first_run: str | None
+    """The run with the earliest start time."""
+    first_started_at: datetime | None
+    unknown: list[PlanAnswerRun]
+    """Runs for which it is open, and why (``plans.why.<code>``). Information only: no answer changes it."""
+
+
+class Deviation(BaseModel):
+    """Something that is not as planned. Results that are still missing are none."""
+
+    kind: Literal["other_dataset", "started_before_lock", "changed_after_start", "metric_absent", "not_measured"]
+    runs: list[str] = Field(default_factory=list)
+    datasets: list[str] = Field(default_factory=list)
+    """``other_dataset``: what the runs name."""
+    counted: bool = True
+    """``other_dataset``: false when the runs used no planned dataset, so they are no result of the plan."""
+    metric: str | None = None
+    version: int | None = None
+    """``changed_after_start``: the version that was locked after ``runs`` had started."""
+    changed: list[str] = Field(default_factory=list)
+    """Its changed fields (``plans.field.<name>``)."""
+    reason: str = ""
+    """Its reason, in the user's words."""
+
+
+class FoundValue(BaseModel):
+    """A value of the results, by name and data split."""
+
+    name: str
+    split: str | None
+
+
+class Question(BaseModel):
+    """Something only the user can say (:meth:`orange_core.plans.service.PlanService.match`)."""
+
+    kind: Literal["run_not_said", "dataset_not_said", "name_open", "split_open"]
+    runs: list[str] = Field(default_factory=list)
+    metric: str | None = None
+    values: list[FoundValue] = Field(default_factory=list)
+    """What to choose from."""
+
+
+class NumberRow(BaseModel):
+    kind: Literal["method", "baseline"]
+    name: str
+    mean: float | None
+    std: float | None
+    n: int
+    """Seeds, and values without a known seed."""
+    difference: float | None
+    """Method minus this baseline."""
+
+
+class NumberTable(BaseModel):
+    """A planned metric on a planned dataset; empty rows while it is open which value the metric is."""
+
+    metric: str
+    better: Literal["higher", "lower"]
+    dataset: str
+    rows: list[NumberRow]
+
+
+class RunAside(BaseModel):
+    """A run that the user set aside, or that cannot count."""
+
+    run: str
+    reason: Literal["set_aside", "void", "not_succeeded", "duplicate_files"]
+    why: str = ""
+    """``set_aside``: the user's words (``before_plan``: left out at the first lock)."""
+    started: Order | None = None
+    """``set_aside``: before or after the first lock."""
+    at: datetime | None = None
+    """``set_aside``: when the user said so."""
+
+
+class EvidencePair(BaseModel):
+    """Ready input for recording evidence on one planned metric, dataset and baseline."""
+
+    planned_metric: str
+    dataset: str
+    planned_baseline: str
+    metric: str
+    """As in the results."""
+    split: str | None
+    better: Literal["higher", "lower"]
+    method: list[str]
+    baseline: list[str]
+    ablation: list[str]
+
+
+class Comparison(BaseModel):
+    """The plan in force beside the results of the point."""
+
+    got: int
+    wanted: int
+    items: list[ComparisonItem]
+    time: ComparisonTime | None
+    """``null`` while no run counts."""
+    deviations: list[Deviation]
+    questions: list[Question]
+    numbers: list[NumberTable]
+    set_aside: list[RunAside]
+    not_counted: list[RunAside]
+    runs: list[ComparisonRun]
+    pairs: list[EvidencePair]
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def to_run(self) -> list[ComparisonItem]:
+        """What is missing. This is progress, not a deviation."""
+        return [item for item in self.items if item.got < item.wanted]

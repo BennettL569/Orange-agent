@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
+from functools import lru_cache
 from typing import Annotated, Any, Literal, TypeVar
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
@@ -49,6 +50,7 @@ _DASHES = dict.fromkeys(map(ord, "\u2010\u2011\u2012\u2013\u2014\u2212"), "-")
 _JOINER = re.compile(r"(?<=\w)(\s*)-\1(?=[^\W\d])|(?<=[a-z0-9])(?<!\de)(\s*)-\2(?=\d)")
 
 
+@lru_cache(maxsize=8192)
 def norm(text: str | None) -> str:
     """Names that differ only in case, white space, ``_`` or a joining ``-`` are the same name. Two numbers stay two
     (``1-10`` is not ``11-0``). Empty for a text without a letter or digit, which is no name."""

@@ -5,6 +5,8 @@ Orange runs no experiment: no script, no job. See :mod:`~orange_core.plans.servi
 * :mod:`~orange_core.plans.model` — what a plan says, what is missing, what changed
 * :mod:`~orange_core.plans.events` — slice ``plans`` (``plan.saved``, ``plan.locked``, ``plan.matched``, ``plan.judged``)
 * :mod:`~orange_core.plans.service` — :class:`PlanService`, the only writer of ``plan.*`` events
+* :mod:`~orange_core.plans.rules` — the results beside the plan, and two rigor items of experiment evidence
+* :mod:`~orange_core.plans.comparison` — what a client shows of that
 * :mod:`~orange_core.plans.files` — ``contract.yaml`` in the folder of the experiment
 * :mod:`~orange_core.plans.sheet` — the sheet to read, print or hand on
 """

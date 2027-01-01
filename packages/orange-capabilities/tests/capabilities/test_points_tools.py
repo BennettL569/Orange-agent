@@ -91,7 +91,8 @@ def test_experiment_evidence_is_read_only_for_the_agent(
     assert_json_safe(card, tmp_path)
     evidence = card["experiment_evidence"]
     assert evidence["e_score"] == 3 and evidence["valid"] is True
-    assert evidence["rigor_is_user_statement"] is True and len(evidence["runs"]) == 6
+    assert set(evidence["rigor_from"].values()) == {"user"} and len(evidence["rigor_from"]) == 5
+    assert len(evidence["runs"]) == 6
     assert not [name for name in tools.__all__ if "evidence" in name]
 
 

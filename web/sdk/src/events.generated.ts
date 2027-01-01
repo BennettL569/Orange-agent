@@ -118,6 +118,20 @@ export interface EvidenceArm {
   [key: string]: unknown;
 }
 
+/** The experiment plan beside the evidence, as it was at the recording (:meth:`orange_core.plans.rules.PlanCheck.evidence`). */
+export interface EvidencePlan {
+  version: number;
+  sha256: string;
+  locked_at: string;
+  answers: Record<string, PlanAnswer>;
+  compared: PlanCompared;
+  left_out?: PlanLeftOut[];
+  said?: PlanSaid[];
+  still_to_run?: PlanOpenItem[];
+  other_metrics?: PlanOtherMetric[];
+  [key: string]: unknown;
+}
+
 /** One named run of an evidence recording: its arm, whether it was used, and why not. */
 export interface EvidenceRun {
   run_id: string;
@@ -160,6 +174,7 @@ export interface ExperimentEvidenceData {
   rule_version: string;
   rigor: Record<string, boolean | null>;
   rigor_notes?: Record<string, string>;
+  plan?: EvidencePlan | null;
   [key: string]: unknown;
 }
 
@@ -280,10 +295,36 @@ export interface PaperReviewSettingsData {
   [key: string]: unknown;
 }
 
+/** What the experiment plan says about one rigor item. ``rigor`` of the evidence holds what counts. */
+export interface PlanAnswer {
+  answer: 'yes' | 'no' | 'cannot_tell';
+  reason: string;
+  runs?: PlanAnswerRun[];
+  version?: number | null;
+  source: 'plan' | 'user';
+  [key: string]: unknown;
+}
+
+/** A run an answer is about. */
+export interface PlanAnswerRun {
+  run: string;
+  why?: string;
+  [key: string]: unknown;
+}
+
 /** The card's own hypothesis and method at the moment of a lock. */
 export interface PlanClaim {
   hypothesis?: string;
   method?: string;
+  [key: string]: unknown;
+}
+
+/** How much of the plan the evidence covers. */
+export interface PlanCompared {
+  baselines: string[];
+  baselines_planned: number;
+  datasets: string[];
+  datasets_planned: number;
   [key: string]: unknown;
 }
 
@@ -306,6 +347,35 @@ export interface PlanContent {
   [key: string]: unknown;
 }
 
+/** A usable run of the research point that the evidence does not use. */
+export interface PlanLeftOut {
+  run: string;
+  reason: 'before_lock' | 'not_selected' | 'set_aside' | 'not_said';
+  why?: string;
+  [key: string]: unknown;
+}
+
+/** Planned results that were not there yet. */
+export interface PlanOpenItem {
+  kind: 'method' | 'baseline' | 'ablation';
+  name: string;
+  dataset: string | null;
+  got: number;
+  wanted: number;
+  [key: string]: unknown;
+}
+
+/** Another metric that was planned for these runs, with the means of the same runs (``null``: no value that could be compared). */
+export interface PlanOtherMetric {
+  metric: string;
+  better: 'higher' | 'lower';
+  dataset: string;
+  method_mean: number | null;
+  baseline_mean: number | null;
+  difference: number | null;
+  [key: string]: unknown;
+}
+
 /** What the user says a run is. */
 export interface PlanRunItem {
   /** ``none``: not part of the plan. */
@@ -316,6 +386,16 @@ export interface PlanRunItem {
   datasets?: string[] | null;
   /** Why the run is not part of the plan (``before_plan``: left out when the plan was first locked). */
   why?: string;
+  [key: string]: unknown;
+}
+
+/** The user's word on which value is a planned metric. */
+export interface PlanSaid {
+  metric: string;
+  name: string | null;
+  split?: string | null;
+  dataset?: string | null;
+  at: string;
   [key: string]: unknown;
 }
 
@@ -1801,6 +1881,8 @@ export interface RunImportedData {
   exit_code?: number | null;
   started_at?: string | null;
   ended_at?: string | null;
+  /** Absent without a start time. ``no_zone``: it has no time zone and was read as UTC; ``impossible``: the start or the end is later than the import. */
+  start_check?: 'zoned' | 'no_zone' | 'impossible' | null;
   backend?: RunBackendData;
   /** ``complete`` / ``partial``. */
   provenance?: string | null;

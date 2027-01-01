@@ -197,6 +197,7 @@
   "points.evidence.better.higher": "越高越好",
   "points.evidence.better.lower": "越低越好",
   "points.evidence.statement": "这是你在 {date} 做出的声明。实验不是 Orange 运行的，Orange 无法核实这些项目。",
+  "points.evidence.statement_plan": "标有“你的声明”的项目是你在 {date} 做出的声明。实验不是 Orange 运行的，Orange 无法核实这些项目。",
   "points.evidence.recorded_by": "由 {actor} 于 {date} 记录（规则 {version}）",
   "points.evidence.rigor_open": "还不能算实验验证：严谨性清单的每一项都必须通过。",
   "points.evidence.void": "证据已失效：{runs} 已作废。请重新记录证据。",

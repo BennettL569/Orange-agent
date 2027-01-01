@@ -4,7 +4,7 @@ Event types owned here (``subject`` is the display id)::
 
     experiment.created  subject=E0001  data={display_id, slug, title, point_id, dir}
     run.imported        subject=R0003  data={display_id, experiment_id, point_id, dir, import_id,
-                                             status, exit_code, started_at, ended_at,
+                                             status, exit_code, started_at, ended_at, start_check?,
                                              backend: {id, kind, host}, provenance, missing_provenance,
                                              seeds, labels, metrics, cost?: {amount?, currency?, gpu_hours?},
                                              ledger_count, content_sha256, imported_at}
@@ -27,12 +27,12 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, get_args
 
 from orange_core.clock import parse_ts
 from orange_core.compute.record import RunCost, current_provenance
 from orange_core.events import EntityRow, Event, register_slice
-from orange_core.experiments.model import RUN_PREFIX, Experiment, RunMark, RunSummary
+from orange_core.experiments.model import RUN_PREFIX, Experiment, RunMark, RunSummary, StartCheck
 from orange_core.ids import DISPLAY_ID_RE
 
 __all__ = [
@@ -144,6 +144,7 @@ def _on_run_imported(state: ExperimentsState, event: Event) -> None:
             exit_code=_int(data.get("exit_code")),
             started_at=_ts(data.get("started_at")),
             ended_at=_ts(data.get("ended_at")),
+            start_check=check if (check := data.get("start_check")) in get_args(StartCheck) else None,
             backend_id=_str(backend.get("id")),
             backend_host=_str(backend.get("host")),
             provenance=status,
@@ -155,6 +156,7 @@ def _on_run_imported(state: ExperimentsState, event: Event) -> None:
             ledger_count=_int(data.get("ledger_count")) or 0,
             content_sha256=_str(data.get("content_sha256")),
             imported_at=_ts(data.get("imported_at")) or event.ts,
+            imported_seq=event.seq,
             updated_seq=event.seq,
         )
     except ValueError:

@@ -98,6 +98,7 @@ __all__ = [
     "metrics_summary",
     "parse_metrics",
     "parse_source_record",
+    "parse_time",
     "scan_source",
     "sha256_file",
     "single_seed",
@@ -520,19 +521,20 @@ _DROPPABLE = (
 )  # fmt: skip
 
 
-def _time(value: Any) -> datetime | None:
+def parse_time(value: Any) -> tuple[datetime | None, bool]:
+    """``(time in UTC, whether it says its zone)``: Unix seconds, or ISO text. Without a zone it is read as UTC."""
     if isinstance(value, bool):
-        return None
+        return None, False
     if isinstance(value, (int, float)) and math.isfinite(value) and 0 <= value < 1e11:
-        return datetime.fromtimestamp(float(value), tz=UTC)
+        return datetime.fromtimestamp(float(value), tz=UTC), True
     if isinstance(value, str) and value.strip():
         text = value.strip().replace("Z", "+00:00")
         try:
             dt = datetime.fromisoformat(text)
         except ValueError:
-            return None
-        return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
-    return None
+            return None, False
+        return (dt.replace(tzinfo=UTC), False) if dt.tzinfo is None else (dt.astimezone(UTC), True)
+    return None, False
 
 
 def _seeds(value: Any) -> dict[str, int] | None:
@@ -840,8 +842,8 @@ def build_record(
         backend_data["host"] = host
     backend = _drop_invalid(BackendRef, backend_data, warnings, "backend.")
 
-    started = _time(fields.pop("started_at", None))
-    ended = _time(fields.pop("ended_at", None))
+    started, _ = parse_time(fields.pop("started_at", None))
+    ended, _ = parse_time(fields.pop("ended_at", None))
     exit_raw = fields.pop("exit_code", None)
     exit_code = exit_raw if isinstance(exit_raw, int) and not isinstance(exit_raw, bool) else None
     if exit_raw is not None and exit_code is None:

@@ -237,6 +237,19 @@ def test_repro_export(server: FakeServer, tmp_path: Path, lang: str) -> None:
     assert result.exit_code == 1 and t("errors.cli.repro.paper_or_runs", lang) in result.output
 
 
+@pytest.mark.parametrize("lang", LOCALES)
+@pytest.mark.parametrize("code", ["time_without_zone", "start_after_import"])
+def test_run_import_says_what_is_wrong_with_the_start_time(
+    server: FakeServer, tmp_path: Path, lang: str, code: str
+) -> None:
+    run = {"id": "R0001", "experiment_id": "E0001", "status": "succeeded", "provenance": "complete", "files": []}
+    answer = {"run": run, "experiment": {"id": "E0001", "title": "T"}, "experiment_created": False}
+    server.json("POST", server.wpath("/runs:import"), {**answer, "ledger_entries": 0, "warnings": [code]}, status=201)
+    result = run_cli(["run", "import", str(tmp_path), "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert t(f"cli.run.{code}", lang) in " ".join(result.output.split("\n")).replace("  ", " ")
+
+
 def test_run_show_and_import_mention_the_data_manifest(server: FakeServer, tmp_path: Path) -> None:
     run = {"id": "R0001", "experiment_id": "E0001", "status": "succeeded", "provenance": "complete", "mark": "for_paper",
            "files": [], "data_manifest": {"recorded": "a" * 64, "current": "b" * 64, "status": "differs"}}  # fmt: skip

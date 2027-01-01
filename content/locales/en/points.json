@@ -197,6 +197,7 @@
   "points.evidence.better.higher": "higher is better",
   "points.evidence.better.lower": "lower is better",
   "points.evidence.statement": "Your statement, {date}. Orange did not run this experiment and cannot check these items.",
+  "points.evidence.statement_plan": "What is marked as your statement is what you stated on {date}. Orange did not run this experiment and cannot check it.",
   "points.evidence.recorded_by": "Recorded by {actor}, {date} (rule {version})",
   "points.evidence.rigor_open": "Not verified by experiment yet: every item of the rigor checklist must pass.",
   "points.evidence.void": "No longer valid: {runs} was voided. Record the evidence again.",

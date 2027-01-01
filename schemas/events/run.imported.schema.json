@@ -98,6 +98,24 @@
           "default": null,
           "title": "Ended At"
         },
+        "start_check": {
+          "anyOf": [
+            {
+              "enum": [
+                "zoned",
+                "no_zone",
+                "impossible"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Absent without a start time. ``no_zone``: it has no time zone and was read as UTC; ``impossible``: the start\nor the end is later than the import.",
+          "title": "Start Check"
+        },
         "backend": {
           "$ref": "#/$defs/RunBackendData"
         },

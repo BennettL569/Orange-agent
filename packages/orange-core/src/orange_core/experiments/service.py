@@ -80,6 +80,7 @@ from orange_core.experiments.importer import (
     metrics_summary,
     parse_metrics,
     parse_source_record,
+    parse_time,
     scan_source,
     single_seed,
     storage_error,
@@ -93,6 +94,7 @@ from orange_core.experiments.model import (
     LedgerSource,
     RunMark,
     RunSummary,
+    check_start,
 )
 from orange_core.ids import DISPLAY_ID_RE, format_display_id, new_id, new_ulid
 from orange_core.workspace import ARTIFACTS_GITIGNORE_LINE, ensure_gitignore_line
@@ -699,6 +701,14 @@ class ExperimentService:
             warnings.append("provenance_partial")
         if compare_recorded(self.ws.paths, record.provenance.data_manifest_sha256)["status"] == "differs":
             warnings.append("data_manifest_differs")
+        start_zoned, end_zoned = (parse_time(fields.get(name))[1] for name in ("started_at", "ended_at"))
+        start_check = check_start(
+            record.started_at, record.ended_at, now, start_zoned=start_zoned, end_zoned=end_zoned
+        )
+        if record.started_at is not None and not start_zoned:
+            warnings.append("time_without_zone")
+        if start_check == "impossible":
+            warnings.append("start_after_import")
         _write_json(run_dir / "run.json", record.model_dump(mode="json", exclude_none=True))
 
         entries = [
@@ -749,6 +759,7 @@ class ExperimentService:
                     "exit_code": record.exit_code,
                     "started_at": record.started_at.isoformat() if record.started_at else None,
                     "ended_at": record.ended_at.isoformat() if record.ended_at else None,
+                    **({"start_check": start_check} if start_check else {}),
                     "backend": record.backend.model_dump(exclude_none=True),
                     "provenance": record.provenance_status,
                     "missing_provenance": record.missing_provenance,

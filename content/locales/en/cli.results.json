@@ -124,6 +124,8 @@
   "cli.repro.warning.code_failed": "No code snapshot for run {run}: git failed.",
   "cli.repro.warning.file_excluded": "Left out: {detail}.",
   "cli.run.data_manifest_differs": "This run recorded other data than the current data/MANIFEST.sha256 (the data changed since the run, or it used other data).",
+  "cli.run.time_without_zone": "The start time in run.json has no time zone; Orange reads it as UTC.",
+  "cli.run.start_after_import": "The start or end time in run.json is later than the import. A local time was probably written with a Z.",
   "cli.run.field.data": "Data",
   "cli.opt.data.import.name": "Name of the dataset.",
   "cli.opt.data.import.source": "Where the data come from: a URL, a DOI or a description (Orange never downloads it).",

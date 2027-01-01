@@ -646,6 +646,8 @@ function warningText(w: string, tr: Translator): string {
   const { t, label } = tr;
   if (w === 'provenance_partial') return t('web.runs.import.warning.provenance_partial');
   if (w === 'data_manifest_differs') return t('web.runs.import.warning.data_manifest_differs');
+  if (w === 'time_without_zone') return t('web.runs.import.warning.time_without_zone');
+  if (w === 'start_after_import') return t('web.runs.import.warning.start_after_import');
   if (w === 'no_run_json') return t('web.runs.import.warning.no_run_json');
   if (w === 'hardware_keys_dropped') return t('web.runs.import.warning.hardware_keys_dropped');
   if (w === 'extra_dropped') return t('web.runs.import.warning.extra_dropped');

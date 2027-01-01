@@ -124,6 +124,8 @@
   "cli.repro.warning.code_failed": "运行 {run} 没有代码快照：git 执行失败。",
   "cli.repro.warning.file_excluded": "未包含：{detail}。",
   "cli.run.data_manifest_differs": "这次运行记录的数据与当前的 data/MANIFEST.sha256 不一致（运行之后数据变了，或者它用的是别的数据）。",
+  "cli.run.time_without_zone": "run.json 里的开始时间没有时区，Orange 按 UTC 读取。",
+  "cli.run.start_after_import": "run.json 里的开始或结束时间晚于导入时间，可能是把本地时间写成了带 Z 的 UTC 时间。",
   "cli.run.field.data": "数据",
   "cli.opt.data.import.name": "数据集名称。",
   "cli.opt.data.import.source": "数据来源：URL、DOI 或一段说明（Orange 从不下载它）。",
