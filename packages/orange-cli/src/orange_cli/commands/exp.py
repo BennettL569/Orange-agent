@@ -246,6 +246,8 @@ def _how_to_answer(view: PlanView, question: Question) -> list[str]:
         gone = [w for w in gone if norm(w.dataset) in {norm(name) for name in question.datasets}]
     out.append(msg("cli.exp.answer", command=_metric_command(view.point_id, question.metric or "", *args)))
     out.append(msg(f"cli.exp.answer.{'split' if question.kind == 'split_open' else 'metric'}"))
+    if question.kind == "split_open" and not all(v.split for v in question.values):
+        out.append(msg("cli.exp.answer.no_split"))
     return [*out, msg("cli.exp.answer.replaces", values=_words(gone))] if gone else out
 
 
@@ -407,6 +409,14 @@ def _evidence_command(pid: str, pair: EvidencePair) -> str:
     if pair.split is not None:
         args += ["--split", pair.split]
     return _command("point", "evidence", pid, *args)
+
+
+def _pairs_text(pairs: Mapping[str, EvidencePair]) -> str:
+    """What the commands for ``pairs`` (by metric) compare with; the metrics only where that differs."""
+    named = {metric: _value(pair.planned_baseline, pair.dataset) for metric, pair in pairs.items()}
+    if len(set(named.values())) == 1:
+        return next(iter(named.values()))
+    return _parts(msg("cli.exp.field.part", item=metric, part=text) for metric, text in named.items())
 
 
 def evidence_hints(pid: str, evidence: Mapping[str, Any]) -> list[str]:
@@ -853,6 +863,8 @@ def exp_check(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> None
                 first.setdefault(pair.planned_metric, pair)
             for pair in first.values():
                 state.text("  " + _evidence_command(pid, pair))
+            if len(plan.plan.baselines) * len(plan.plan.datasets) > 1:
+                state.text(msg("cli.exp.evidence_pair", n=len(first), pairs=_pairs_text(first)), style="dim")
             if len(plan.plan.metrics) > 1:
                 state.text(msg("cli.exp.evidence_which"), style="dim")
             state.text(msg("cli.exp.evidence_rest"), style="dim")

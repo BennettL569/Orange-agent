@@ -539,6 +539,23 @@ def test_what_was_said_may_be_sent_again_when_its_run_is_void(
     assert (kept := said.said_values("accuracy")) is not None and len(kept.values) == 2
 
 
+@pytest.mark.parametrize("now", [None, "not_measured", [{"name": "acc", "split": None, "dataset": "CIFAR-100"}]])
+def test_an_answer_can_be_changed_after_the_plan_spells_the_name_in_another_way(
+    svc: PlanService, workspace: Workspace, pid: str, tmp_path: Path, now: Any
+) -> None:
+    locked = lock(workspace, pid)
+    rid = bring_run(workspace, tmp_path / "a", pid, experiment_id="E0001")
+    baseline = {"kind": "baseline", "name": "Dense transformer"}
+    first = [{"name": "acc"}]
+    svc.match(pid, plan_seq=locked.plan_seq, runs={rid: baseline}, values={"accuracy": first})
+    respelled = plan(metrics=[{"name": "Accuracy", "better": "higher"}], baselines=[{"name": "dense-transformer"}])
+    seq = lock(workspace, pid, respelled, reason="spelling").plan_seq
+    assert svc.match(pid, plan_seq=seq, values={"Accuracy": first}).plan_seq == seq  # that is what was said
+    said = svc.match(pid, plan_seq=seq, values={"Accuracy": now})
+    assert {name: v.model_dump(mode="json")["values"] for name, v in said.values.items()} == ({"Accuracy": now} if now else {})
+    assert svc.match(pid, plan_seq=said.plan_seq, runs={rid: None}).runs == {}
+
+
 def test_the_metric_of_an_earlier_version_can_still_be_explained(
     svc: PlanService, workspace: Workspace, pid: str, tmp_path: Path
 ) -> None:

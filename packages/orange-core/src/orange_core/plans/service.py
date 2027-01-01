@@ -545,7 +545,9 @@ class PlanService:
                     return plan
                 raise self._conflict(plan)
             old_runs = {k: v.model_dump(mode="json", exclude={"at"}) for k, v in plan.runs.items()}
-            old_values = {k: v.model_dump(mode="json")["values"] for k, v in plan.values.items()}
+            # the plan may spell a metric in another way now than when its value was explained
+            before = {k: plan.said_values(k) for k in data["values"]}
+            old_values = {k: v.model_dump(mode="json")["values"] for k, v in before.items() if v is not None}
             if all(old_runs.get(k) == v for k, v in data["runs"].items()) and all(
                 old_values.get(k) == v for k, v in data["values"].items()
             ):

@@ -210,15 +210,15 @@ def test_a_run_that_was_set_aside_is_shown_with_its_date_and_the_users_words(lab
     first, *others = evidence.plan.answers[PRE].runs
     assert (first.run, first.why, first.said, first.at) == (early, "before_plan", "", LOCK)
     assert {(run.why, run.said, run.at) for run in others} == {("set_aside", "belongs to\na pilot", IMPORT)}
-    text = answer_text(evidence, PRE, locale)
+    text, day = answer_text(evidence, PRE, locale), f"{IMPORT.astimezone():%Y-%m-%d}"  # the user's own day
     assert t("plans.why.before_plan", locale) in text
-    assert t("plans.why.set_aside_because", locale, date="2027-01-03", words="belongs to a pilot") in text
+    assert t("plans.why.set_aside_because", locale, date=day, words="belongs to a pilot") in text
     lab.say(runs={ids[0]: {"kind": "none"}})
     left = lab.evidence("f1", method=ids[1:3], baseline=ids[3:6]).plan
     assert left is not None
     assert (ids[0], "set_aside", IMPORT) in [(run.run, run.reason, run.at) for run in left.left_out]
     lines = " ".join(plan_lines(left, locale))
-    assert t("plans.why.set_aside_on", locale, date="2027-01-03") in lines and "belongs to a pilot" in lines
+    assert t("plans.why.set_aside_on", locale, date=day) in lines and "belongs to a pilot" in lines
 
 
 def test_the_reason_named_first_is_the_one_the_user_can_settle(lab: Lab) -> None:

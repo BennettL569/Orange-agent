@@ -510,7 +510,8 @@ def test_say_what_runs_are(project: Path, tmp_path: Path, clock: FrozenClock) ->
 
     text = out("exp", "assign", "R2", "--not-in-plan", "--why", "a test of the script")
     assert "R0002: not part of the plan" in text
-    assert "R0002 (set aside from the plan on 2027-01-02: a test of the script)" in out("exp", "check", "P0001")
+    day = f"{utcnow().astimezone():%Y-%m-%d}"  # the user's own day
+    assert f"R0002 (set aside from the plan on {day}: a test of the script)" in out("exp", "check", "P0001")
     assert "--as" in out("exp", "assign", "R2", "--data", "SVHN", code=1)
     assert "R0002: not yet matched" in out("exp", "assign", "R2", "--reset")
     for args in (["--as", "method", "--reset"], [], ["--as", "method", "--why", "x"]):
@@ -879,6 +880,64 @@ def test_the_evidence_command_names_the_split(project: Path, tmp_path: Path, clo
     command = printed(out("exp", "check", "P1"), "orange point evidence")
     assert command[command.index("--split") + 1] == "test"
     assert "0.8" in out(*command, "--dry-run")
+
+
+def test_a_value_without_a_split_can_be_named(project: Path, tmp_path: Path, clock: FrozenClock) -> None:
+    locked(tmp_path, metrics=[{"name": "acc", "better": "higher"}], ablations=[])
+    clock.set(LOCK + 48 * HOUR)
+    both = [{"name": "acc", "value": 0.91, "split": "test"}, {"name": "acc", "value": 0.97, "split": "val"}]
+    folder = Path(results(tmp_path, "ours", "method", 1, {}))
+    (folder / "metrics.jsonl").write_text("\n".join(map(json.dumps, both)), encoding="utf-8")
+    out("run", "import", str(folder), "--point", "P0001")
+    how = 'For the value without a data split write: --split ""'
+    text = out("exp", "check", "P1")
+    assert "SPLIT is one of the splits above." in text and how not in text  # every value has one
+    out("run", "import", results(tmp_path, "dense", "dense transformer", 1, {"acc": 0.89}), "--point", "P0001")
+    text = out("exp", "check", "P1")
+    command = printed(text, "orange exp metric")
+    assert how in text and command[-1] == "SPLIT"
+    assert "acc in the results: acc." in out(*command[:-1], "")
+    assert _means(as_json("exp", "check", "P1")) == [None, 0.89]
+
+
+def _means(view: dict[str, Any]) -> list[float | None]:
+    return [row["mean"] for table in view["comparison"]["numbers"] for row in table["rows"]]
+
+
+def test_an_answer_is_taken_back_after_the_metric_was_respelled(
+    project: Path, tmp_path: Path, clock: FrozenClock
+) -> None:
+    locked(tmp_path, metrics=[{"name": "peak memory", "better": "lower"}], ablations=[])
+    clock.set(LOCK + 48 * HOUR)
+    out("run", "import", results(tmp_path, "ours", "method", 1, {"mem_gb": 4.02}), "--point", "P0001")
+    out("exp", "metric", "P1", "peak memory", "--is", "mem_gb")
+    out("exp", "edit", "P1", "--file", write_plan(tmp_path, metrics=[{"name": "Peak memory", "better": "lower"}], ablations=[]))
+    out("exp", "lock", "P1", "--yes", "--reason", "a capital letter")
+    assert _means(as_json("exp", "check", "P1"))[0] == 4.02
+    assert "Nothing is said about Peak memory now." in out("exp", "metric", "P1", "Peak memory", "--reset")
+    assert _means(as_json("exp", "check", "P1"))[0] is None
+
+
+def test_the_printed_evidence_command_says_what_it_compares(project: Path, tmp_path: Path, clock: FrozenClock) -> None:
+    metrics = [{"name": "acc", "better": "higher"}]
+    locked(tmp_path, metrics=metrics, ablations=[])
+    clock.set(LOCK + 48 * HOUR)
+    values = {"method": {"acc": 0.93, "mem": 4}, "Dense transformer": {"acc": 0.9}, "CNN": {"acc": 0.8, "mem": 8}}
+    folders = [results(tmp_path, name, name, 1, found) for name, found in values.items()]
+    out("run", "import", *folders, "--point", "P0001")
+    assert "its own command" not in out("exp", "check", "P1")  # there is only this one
+    two = [{"name": "Dense transformer"}, {"name": "CNN"}]
+    out("exp", "edit", "P1", "--file", write_plan(tmp_path, metrics=metrics, baselines=two, ablations=[]))
+    out("exp", "lock", "P1", "--yes", "--reason", "one more baseline")
+    text = out("exp", "check", "P1")
+    assert printed(text, "orange point evidence")[-2:] == ["--baseline", "R0002"]
+    line = "What this command compares your method with: Dense transformer (CIFAR-100). Each other planned comparison needs"
+    assert line in text
+    metrics.append({"name": "mem", "better": "lower"})  # the first baseline has no value for it
+    out("exp", "edit", "P1", "--file", write_plan(tmp_path, metrics=metrics, baselines=two, ablations=[]))
+    out("exp", "lock", "P1", "--yes", "--reason", "memory too")
+    line = "What these commands compare your method with: acc: Dense transformer (CIFAR-100); mem: CNN (CIFAR-100)."
+    assert line in out("exp", "check", "P1")
 
 
 def test_the_command_for_a_missing_value_keeps_the_answers(project: Path, tmp_path: Path, clock: FrozenClock) -> None:

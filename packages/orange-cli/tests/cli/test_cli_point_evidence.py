@@ -4,6 +4,7 @@ runs, the view without options, and the "stops at borderline" hint of ``point sh
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -109,6 +110,8 @@ def test_the_evidence_that_is_replaced_is_named(server: FakeServer, lang: str) -
     compared = {"baselines": ["Dense", "CNN"], "datasets": ["SVHN"]}
     old["plan"] = {"compared": compared}
     assert {"en": "Dense, CNN (SVHN), evidence", "zh-CN": "Dense、CNN（SVHN），证据"}[lang] in render_line(old, lang)
+    old["notes"] = ["other_split"]  # the values of the baselines are from another one
+    assert t("points.evidence.split_some", lang, split="val") in render_line(old, lang)
 
 
 def render_line(evidence: dict[str, Any], lang: str) -> str:
@@ -116,6 +119,21 @@ def render_line(evidence: dict[str, Any], lang: str) -> str:
 
     with use_locale(lang):
         return render.evidence_line(evidence)
+
+
+def test_the_date_of_the_record_is_the_users_day(server: FakeServer, monkeypatch: pytest.MonkeyPatch) -> None:
+    """As in the browser and as the dates of the plan beside it: 20:00 UTC is the next day in China."""
+    recorded = {**EVIDENCE, "recorded_at": "2026-12-31T20:00:00Z", "recorded_by": {"kind": "user", "id": "local"}}
+    server.json("GET", server.wpath("/points/P0007"), {**POINT, "experiment_evidence": recorded})
+    try:
+        with monkeypatch.context() as patch:
+            for zone, day in (("Asia/Shanghai", "2027-01-01"), ("America/Los_Angeles", "2026-12-31")):
+                patch.setenv("TZ", zone)
+                time.tzset()
+                text = run_cli(["point", "show", "P0007", "--lang", "en"]).output
+                assert f"Recorded by user:local, {day} (rule" in " ".join(text.split()), zone
+    finally:
+        time.tzset()
 
 
 @pytest.mark.parametrize(

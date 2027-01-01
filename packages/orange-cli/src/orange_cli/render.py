@@ -540,9 +540,8 @@ def evidence_block(evidence: Mapping[str, Any], since: Sequence[Mapping[str, Any
     method, baseline = _dict(evidence.get("method")), _dict(evidence.get("baseline"))
     better = str(evidence.get("better"))
     head = f"{s(evidence.get('metric'))} · " + label(f"points.evidence.better.{better}", better)
-    if evidence.get("split"):
-        some = "other_split" in _items(evidence.get("notes"))
-        head += " · " + (msg("points.evidence.split_some", split=evidence["split"]) if some else str(evidence["split"]))
+    if split := _split_text(evidence):
+        head += f" · {split}"
     if evidence.get("unit"):
         head += f" · {evidence['unit']}"
     parts: list[RenderableType] = [Text(msg("points.evidence.title"), style="bold underline"), Text(head)]
@@ -599,7 +598,7 @@ def evidence_block(evidence: Mapping[str, Any], since: Sequence[Mapping[str, Any
     for note in _items(evidence.get("notes")):
         parts.append(Text("  · " + label(f"points.evidence.note.{note}", str(note)), style="dim"))
 
-    date = str(evidence.get("recorded_at") or "")[:10]
+    date = _day(evidence["recorded_at"]) if evidence.get("recorded_at") else ""
     if date:
         actor = _dict(evidence.get("recorded_by"))
         parts.append(
@@ -657,11 +656,18 @@ def since_line(runs: Sequence[Mapping[str, Any]]) -> str:
     return msg("plans.evidence.since", runs=named)
 
 
+def _split_text(evidence: Mapping[str, Any]) -> str:
+    """The data split of ``evidence``; some of its runs may have their value from another one."""
+    split = str(evidence.get("split") or "")
+    some = split and "other_split" in _items(evidence.get("notes"))
+    return msg("points.evidence.split_some", split=split) if some else split
+
+
 def evidence_line(evidence: Mapping[str, Any]) -> str:
     """Which evidence this is: the metric, what it was compared with, and its strength."""
     comma, metric = msg("points.view.list_separator"), s(evidence.get("metric"))
-    if evidence.get("split"):
-        metric = msg("plans.answer.runs", runs=metric, why=evidence["split"])
+    if split := _split_text(evidence):
+        metric = msg("plans.answer.runs", runs=metric, why=split)
     did = _dict(_dict(evidence.get("plan")).get("compared"))
     against, where = comma.join(_items(did.get("baselines"))), comma.join(_items(did.get("datasets")))
     if against and where:

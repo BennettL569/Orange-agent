@@ -1493,6 +1493,8 @@ On the plan page:
   the plan it was recorded under when a newer one is in force, whether it is still valid, and a link to the point. When you
   say something else about a run that the evidence uses, for example set it aside, this line and the page of the point name
   the run and ask you to record the evidence again. The record itself stays as you made it, also in the files of the point.
+  One case is not named there: when only the name of a value, such as `cifar100/acc`, told which dataset the runs used, and you
+  then say that the metric is another value or was not measured, Orange asks for the dataset of these runs instead.
 - **Different from the plan** lists what is: a dataset that is not planned, a run older than the plan, a version locked
   after runs had started, a planned metric without a value. If only the name differs, press **Say which value is …** beside
   it.
@@ -1513,6 +1515,8 @@ Orange takes nothing for granted here. What it does not know gives no number, no
 - **Runs that name no dataset**, when the plan has several: say which one each run used. That `acc` is the accuracy on
   CIFAR-100 says nothing about runs you import later; they may be from SVHN and hold `acc` too, so Orange asks. Only a name
   with the dataset in it, such as `cifar100/acc`, tells where its value is from, and then only for this value.
+- **One value for several datasets together.** When you have said that `mem_gb` is the peak memory on CIFAR-100, the one `mem_gb`
+  of a later run on CIFAR-100 and SVHN counts for CIFAR-100 without a question, so give such a joint value another name in the files.
 - **A dataset that left the plan.** When version 2 has only CIFAR-100, the results on SVHN are not counted for it. Runs from
   the time when both were planned and that do not name their dataset become a question.
 - **A run on a planned and another dataset.** Say which dataset the value is from; until then it is left out.
