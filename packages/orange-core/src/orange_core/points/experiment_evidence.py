@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from orange_core.points.evidence import EVIDENCE_RULE_VERSION, Observation, assess_arms
+from orange_core.points.evidence import EVIDENCE_RULE_VERSION, Observation, assess_arms, fraction_and_percent
 from orange_core.points.model import EvidenceArm, EvidenceRun, EvidenceValue, ExperimentEvidence
 from orange_core.points.service import (
     EvidenceMetricUnknown,
@@ -299,6 +299,8 @@ def collect_evidence(ws: Workspace, point: ResearchPoint, request: EvidenceReque
         notes.append("mixed_experiments")
     if missing_unit and compared_units:
         notes.append("unit_missing")
+    if missing_unit and fraction_and_percent(result.method.mean, result.baseline.mean):
+        notes.append("fraction_and_percent")
     runs = [
         EvidenceRun(
             run_id=key,

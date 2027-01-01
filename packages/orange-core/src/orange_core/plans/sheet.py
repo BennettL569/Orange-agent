@@ -125,9 +125,10 @@ def render_sheet(
             what = tr("our_method") if item is None else named(item, seen)
             call = _call("method" if item is None else item.name, data.name)
             lines.append(f"| {what} | {named(data, seen)} | {boxes} | {call} |")
+    only = plan.datasets[0] if len(plan.datasets) == 1 else None
     for item in plan.ablations:
-        what = tr("ablation", name=named(item, seen))
-        lines.append(f"| {what} | {tr('any_dataset')} | [ ] | {_call(item.name)} |")
+        what, data = tr("ablation", name=named(item, seen)), named(only, seen) if only else tr("any_dataset")
+        lines.append(f"| {what} | {data} | [ ] | {_call(item.name, only.name if only else '')} |")
     lines.append("")
 
     metrics = [
@@ -152,7 +153,12 @@ def render_sheet(
     values = {m.name or "...": n + 0.5 for n, m in enumerate(plan.metrics, start=1)} or {"...": 1.5}
     lines += [f"## {tr('hand_in')}", "", tr("hand_in_text"), ""]
     lines += [f"- `{file}`: {_code(json.dumps(data, ensure_ascii=False))}" for file, data in (("run.json", run), ("metrics.json", values))]
-    lines += ["", tr("hand_in_plan"), "", tr("hand_in_function"), ""]
+    lines += ["", tr("hand_in_plan"), ""]
+    joined = [d.name for d in plan.datasets if not re.search("[,;，；、]", d.name)][:2]
+    if len(joined) == 2:  # a name that holds a separator is not found in a list
+        label = json.dumps({"dataset": "; ".join(joined)}, ensure_ascii=False)[1:-1]
+        lines += [tr("hand_in_several", label=_code(label)), ""]
+    lines += [tr("hand_in_function"), ""]
     lines += [f"## {tr('changes')}", "", f"| {tr('date')} | {tr('what')} | {tr('why')} |", "|---|---|---|"]
     lines += ["| | | |"] * 4 + ["", tr("changes_text"), ""]
     return _CONTROL.sub("\ufffd", "\n".join(lines))

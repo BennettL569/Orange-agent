@@ -29,6 +29,7 @@ __all__ = [
     "cell",
     "conclusion_line",
     "evidence_block",
+    "evidence_line",
     "money",
     "option_text",
     "point_detail",
@@ -626,9 +627,13 @@ def evidence_block(evidence: Mapping[str, Any]) -> RenderableType:
         parts.append(Text(line))
         if text:
             parts.append(Text(f"    {text}", style="dim"))
-    if any(rigor.get(item) is not True for item in RIGOR_ITEMS):
-        parts.append(Text(msg("points.evidence.rigor_open"), style="yellow"))
     void = _items(evidence.get("void_runs"))
+    gaps = (int(evidence.get("e_score") or 0) < 3, any(rigor.get(item) is not True for item in RIGOR_ITEMS))
+    if any(gaps):
+        gap = "both" if all(gaps) else "score" if gaps[0] else "rigor"
+        parts.append(Text(msg(f"points.evidence.{gap}_open"), style="yellow"))
+    elif not void and not evidence.get("card_changed"):
+        parts.append(Text(msg("points.evidence.enough"), style="green"))
     if void:
         parts.append(Text(msg("points.evidence.void", runs=", ".join(map(str, void))), style="red"))
     if evidence.get("card_changed"):
@@ -637,6 +642,19 @@ def evidence_block(evidence: Mapping[str, Any]) -> RenderableType:
         parts.append(Text(msg("plans.evidence.title"), style="bold"))
         parts += [Text(f"  {line}") for line in lines]
     return Group(*parts)
+
+
+def evidence_line(evidence: Mapping[str, Any]) -> str:
+    """Which evidence this is: the metric, what it was compared with, and its strength."""
+    comma, metric = msg("points.view.list_separator"), s(evidence.get("metric"))
+    if evidence.get("split"):
+        metric = msg("plans.answer.runs", runs=metric, why=evidence["split"])
+    did = _dict(_dict(evidence.get("plan")).get("compared"))
+    against, where = comma.join(_items(did.get("baselines"))), comma.join(_items(did.get("datasets")))
+    if against and where:
+        against = msg("plans.answer.runs", runs=against, why=where)
+    runs = [str(r.get("run_id")) for r in map(_dict, _items(evidence.get("runs"))) if r.get("arm") == "baseline"]
+    return msg("points.evidence.line", metric=metric, baseline=against or comma.join(runs), score=s(evidence.get("e_score")))
 
 
 def _plan_of_evidence(evidence: Mapping[str, Any]) -> tuple[dict[str, tuple[str, str]], list[str]]:

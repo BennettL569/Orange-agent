@@ -38,6 +38,8 @@ export function RunItems({ ws, view, writes, disabled }: { ws: WorkspaceId; view
   // a run that cannot count whatever it is (void, failed, a second copy) is not asked about
   const shown = view.comparison!.runs.filter((r) => r.not_counted === null || r.not_counted === 'other_dataset');
   const sources = new Map(view.comparison!.questions.flatMap((q) => q.sources).map((s) => [s.run, s]));
+  /** Runs that name a dataset outside the plan. */
+  const elsewhere = new Set(view.comparison!.deviations.flatMap((d) => (d.kind === 'other_dataset' ? d.runs : [])));
   const experimentOf = (rid: string) => runs?.find((r) => r.id === rid)?.experiment_id;
   const off = disabled || change.busy;
 
@@ -112,8 +114,10 @@ export function RunItems({ ws, view, writes, disabled }: { ws: WorkspaceId; view
                 [JSON.stringify(['none', '']), t('web.plan.runs.none')],
               ];
               const same = now && r.run in changed ? alike(r, now) : [];
-              const asked = now !== null && now.kind !== 'none' && (datasets.length > 1 || r.not_counted === 'other_dataset');
               const noDataset = r.datasets.length === 0 && r.not_counted === null;
+              // an ablation counts on any dataset; the others are asked also when one dataset is planned and it is open whether they used it
+              const open = (noDataset && now?.kind !== 'ablation') || r.not_counted === 'other_dataset' || elsewhere.has(r.run);
+              const asked = now !== null && now.kind !== 'none' && (datasets.length > 1 || open);
               const sets = [...datasets.map((d) => [d]), ...(datasets.length > 1 ? [datasets] : [])];
               if (now?.datasets && !sets.some((s) => JSON.stringify(s) === JSON.stringify(now.datasets))) sets.push(now.datasets);
               return (
@@ -148,7 +152,7 @@ export function RunItems({ ws, view, writes, disabled }: { ws: WorkspaceId; view
                           disabled={off}
                           onChange={(e) => put(r.run, { ...now, datasets: e.target.value ? (JSON.parse(e.target.value) as string[]) : null })}
                         >
-                          <option value="">{r.datasets.length && !view.runs[r.run]?.datasets
+                          <option value="">{r.datasets.length && !view.runs[r.run]?.datasets && !elsewhere.has(r.run)
                               ? t('web.plan.runs.dataset_own', { datasets: listed(tr, r.datasets) })
                               : t(noDataset ? 'web.plan.runs.dataset_not_said' : 'web.plan.runs.dataset_as_run')}</option>
                           {sets.map((s) => (

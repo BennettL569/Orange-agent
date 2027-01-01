@@ -146,8 +146,9 @@ export function createPlansMock({
     const unsaid = rows.filter((r) => r.kind === null && !r.not_counted).map((r) => r.run);
     const homeless = counted.filter((r) => r.kind !== 'ablation' && !r.datasets.length).map((r) => r.run);
     const tables = plan.metrics.flatMap((m) => {
-      const value = names(m.name)?.[0];
-      return value ? plan.datasets.map((d) => ({ m, d: d.name, value })) : [];
+      const named = names(m.name);
+      const value = named?.[0] ?? null; // null: an open question; the column stays
+      return value || (named === null && counted.length > 0) ? plan.datasets.map((d) => ({ m, d: d.name, value })) : [];
     });
     const started = counted.map((r) => runs().find((x) => x.id === r.run)!).filter((r) => r.started_at).sort((a, b) => a.started_at!.localeCompare(b.started_at!));
     const first = started[0];
@@ -166,15 +167,19 @@ export function createPlansMock({
         ...open.map((m) => ({ kind: 'name_open' as const, runs: counted.map((r) => r.run), sources: [], metric: m.name, values: found, taken: false, datasets: plan.datasets.map((d) => d.name) })),
       ],
       numbers: tables.map(({ m, d, value }) => {
-        const ours = mean(values(of('method', '', d), value));
+        const ours = value && mean(values(of('method', '', d), value));
         return {
+          open: value ? null : 'name_open',
+          open_runs: [],
+          open_values: [],
+          by_name: value !== null && same(value.name, m.name),
           metric: m.name,
           better: m.better!,
           dataset: d,
           rows: arms.map((a) => {
-            const got = values(of(a.kind, a.name, d), value);
+            const got = value ? values(of(a.kind, a.name, d), value) : [];
             const avg = mean(got);
-            return { ...a, mean: avg, std: got.length > 1 ? 0.01 : null, n: got.length, difference: a.kind === 'method' || avg === null || ours === null ? null : ours - avg };
+            return { ...a, mean: avg, std: got.length > 1 ? 0.01 : null, n: got.length, difference: a.kind === 'method' || avg === null || ours === null ? null : ours - avg, looks_percent: false };
           }),
         };
       }),
@@ -183,8 +188,8 @@ export function createPlansMock({
       runs: rows,
       started: rows.filter((r) => r.kind !== 'none' && !r.not_counted && !early.includes(r.run)).map((r) => r.run),
       pairs: tables.flatMap(({ m, d, value }) =>
-        plan.baselines
-          .map((b) => ({ planned_metric: m.name, dataset: d, planned_baseline: b.name, metric: value.name, split: value.split, renamed: {}, better: m.better!, method: of('method', '', d), baseline: of('baseline', b.name, d), ablation: of('ablation', '', null) }))
+        (value ? plan.baselines : [])
+          .map((b) => ({ planned_metric: m.name, dataset: d, planned_baseline: b.name, metric: value!.name, split: value!.split, renamed: {}, better: m.better!, method: of('method', '', d), baseline: of('baseline', b.name, d), ablation: of('ablation', '', null) }))
           .filter((pair) => pair.method.length && pair.baseline.length),
       ),
       to_run: items.filter((i) => i.got < i.wanted),

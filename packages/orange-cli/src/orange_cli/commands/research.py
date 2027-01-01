@@ -1551,6 +1551,8 @@ def point_evidence(
                 msg("cli.point.evidence.wont_assess", reason=_not_assessed_reason(assessment.get("reason"))),
                 style="yellow",
             )
+        if before := point.get("experiment_evidence"):
+            state.text(msg("points.evidence.replaces", evidence=render.evidence_line(before)), style="yellow")
     if dry_run:
         state.result(preview, lambda: state.text(msg("cli.point.evidence.dry_run"), style="dim"))
         return

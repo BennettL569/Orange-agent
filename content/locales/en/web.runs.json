@@ -97,6 +97,7 @@
   "web.runs.import.intro": "Import a folder of results computed elsewhere (on your own GPU server, say). The folder is copied into the workspace; nothing is overwritten.",
   "web.runs.import.path": "Folder on the computer where Orange runs (absolute path)",
   "web.runs.import.path_placeholder": "/home/me/downloads/run-42",
+  "web.runs.import.path_hint": "The folder of one run, the one that holds run.json and metrics.json. For several folders at once use the command line: orange run import results/*",
   "web.runs.import.experiment": "Experiment",
   "web.runs.import.new_experiment": "New experiment",
   "web.runs.import.title_label": "Title of the new experiment",

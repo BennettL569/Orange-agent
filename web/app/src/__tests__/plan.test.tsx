@@ -494,6 +494,117 @@ describe('experiment plan: the results', () => {
     expect(await text('plan-values')).toContain('accuracyaccChange');
   });
 
+  it('keeps the column of a metric that is an open question, with the reason', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend, { accuracy: 'acc', memory: 'memory' });
+    renderApp(PAGE, { backend });
+    const numbers = within(await screen.findByTestId('plan-numbers'));
+    expect(numbers.getByRole('columnheader', { name: 'accuracy (higher is better)' })).toBeTruthy();
+    expect(numbers.getByRole('row', { name: /^CNN/ }).textContent).toMatch(/^CNN—8/);
+    expect(numbers.getByTestId('plan-numbers-open').textContent!.trim()).toBe('accuracy (Plate A): no number, because it is not clear which value of the results it is.');
+  });
+
+  it('asks from which dataset a value is when a run used another one as well', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend, { accuracy: 'acc', memory: 'memory' });
+    const row = { mean: null, std: null, n: 0, difference: null, looks_percent: false };
+    backend.state.plans.comparison.P0006 = {
+      questions: [],
+      numbers: [{ metric: 'accuracy', better: 'higher', dataset: 'Plate A', rows: [{ ...row, kind: 'method', name: '' }], open: 'dataset_open', open_runs: ['R0011'], open_values: [{ name: 'acc', split: null }], by_name: false }],
+      deviations: [{ kind: 'other_dataset', runs: ['R0011'], datasets: ['Plate C'], counted: true, metric: null, version: null, changed: [], reason: '' }],
+    };
+    const { user } = renderApp(PAGE, { backend });
+    const open = within(await screen.findByTestId('plan-numbers-open'));
+    expect(await text('plan-numbers-open')).toContain('R0011 used several datasets, and it is not clear which one their value is from.');
+    await user.click(open.getByRole('button', { name: 'Say which value is accuracy' }));
+    const values = within(screen.getByTestId('plan-values'));
+    await user.selectOptions(await values.findByLabelText('Value 1 for accuracy'), 'acc');
+    await user.selectOptions(values.getByLabelText('Dataset of value 1 for accuracy'), 'Plate A');
+    await user.click(values.getByRole('button', { name: 'Save the answer' }));
+    await waitFor(() => expect(matches(backend)[0]).toMatchObject({ values: { accuracy: [{ name: 'acc', dataset: 'Plate A' }] } }));
+    // or that the run used the planned dataset only
+    expect(screen.getByLabelText('Dataset of R0011')).toBeTruthy();
+    expect(screen.queryByLabelText('Dataset of R0012')).toBeNull();
+  });
+
+  it('asks for the dataset of a run also when the plan has only one', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend, 'P0006', { ablations: [{ name: 'no gate', note: '' }] });
+    addRun(backend, 'R0011', {}, { accuracy: 0.9, memory: 4 });
+    const run = { run: 'R0011', kind: 'method' as const, name: '', datasets: [], source: 'label' as const, not_counted: null };
+    backend.state.plans.comparison.P0006 = {
+      runs: [run, { ...run, run: 'R0012', kind: 'ablation', name: 'no gate' }],
+      questions: [{ kind: 'dataset_not_said', runs: ['R0011'], sources: [{ run: 'R0011', folder: '', label: '' }], metric: null, values: [], taken: false, datasets: [] }],
+    };
+    const { user } = renderApp(PAGE, { backend });
+    const dataset = (await screen.findByLabelText('Dataset of R0011')) as HTMLSelectElement;
+    expect(dataset.selectedOptions[0]!.text).toBe('Dataset: not said');
+    expect(screen.queryByLabelText('Dataset of R0012')).toBeNull(); // an ablation counts on any dataset
+    await user.selectOptions(dataset, 'Plate A');
+    await user.click(button('Save'));
+    await waitFor(() => expect(matches(backend)[0]).toMatchObject({ runs: { R0011: { kind: 'method', datasets: ['Plate A'] } } }));
+  });
+
+  it('names two sides that look like a fraction and a percentage', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend);
+    const row = { std: null, n: 2, difference: null, looks_percent: false };
+    const rows = [{ ...row, kind: 'method' as const, name: '', mean: 0.9 }, { ...row, kind: 'baseline' as const, name: 'CNN', mean: 90, difference: -89.1, looks_percent: true }];
+    backend.state.plans.comparison.P0006 = { numbers: [{ metric: 'accuracy', better: 'higher', dataset: 'Plate A', rows, open: null, open_runs: [], open_values: [], by_name: true }] };
+    renderApp(PAGE, { backend });
+    expect(await text('plan-numbers-percent')).toContain('accuracy (Plate A): our method and CNN are about a hundred times apart.');
+    expect(screen.queryByTestId('plan-numbers-open')).toBeNull();
+  });
+
+  it('says that values with the planned name count beside the explained one', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend);
+    backend.state.plans.plans.P0006!.values.accuracy = { values: [{ name: 'acc', split: null, dataset: null }], at: '2026-12-02T08:00:00Z' };
+    const row = { kind: 'method' as const, name: '', mean: 0.9, std: null, n: 2, difference: null, looks_percent: false };
+    backend.state.plans.comparison.P0006 = { numbers: [{ metric: 'accuracy', better: 'higher', dataset: 'Plate A', rows: [row], open: null, open_runs: [], open_values: [], by_name: true }] };
+    renderApp(PAGE, { backend });
+    expect(await text('plan-values')).toContain('accuracyacc, and values with the same name');
+  });
+
+  it('shows the recorded evidence in one line: what was compared, whether it holds, and where it is', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend);
+    const { user } = renderApp(PAGE, { backend });
+    await screen.findByTestId('plan-numbers');
+    expect(screen.queryByTestId('plan-evidence')).toBeNull();
+    await user.click(button('Record evidence…'));
+    const dialog = within(await screen.findByRole('dialog'));
+    await user.selectOptions(await dialog.findByLabelText('Metric'), 'accuracy');
+    await waitFor(() => expect((dialog.getByRole('button', { name: 'Preview' }) as HTMLButtonElement).disabled).toBe(false));
+    await user.click(dialog.getByRole('button', { name: 'Preview' }));
+    await dialog.findByTestId('evidence-preview');
+    await user.click(dialog.getByRole('button', { name: 'Record evidence' }));
+    expect(await text('plan-evidence')).toBe('Recorded evidence: accuracy, compared with R0013, R0014, evidence strength 3/5. It is valid. Not verified by experiment yet: every item of the rigor checklist must pass. See it with the research point');
+    expect(within(screen.getByTestId('plan-evidence')).getByRole('link').getAttribute('href')).toBe(wsPath('/points/P0006'));
+  });
+
+  it('says on the plan page why recorded evidence no longer holds', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend);
+    const arm = { seeds: [1], n: 1, mean: 0.9, std: null };
+    const run = { experiment_id: 'E0001', used: true, reason: null };
+    backend.state.points.find((p) => p.id === 'P0006')!.experiment_evidence = {
+      metric: 'accuracy', better: 'higher', runs: [{ ...run, run_id: 'R0011', arm: 'method' }, { ...run, run_id: 'R0013', arm: 'baseline' }], values: [], method: arm, baseline: arm,
+      difference: 0, paired: true, stable: false, p_value: null, seeds: 1, e_score: 1, reason: 'no_advantage', notes: [], rule_version: 'experiment-evidence-1', rigor: {}, recorded_at: '2026-12-20T10:00:00Z', void_runs: ['R0011'], card_changed: true,
+    };
+    renderApp(PAGE, { backend });
+    const line = await text('plan-evidence');
+    expect(line).toContain('No longer valid: R0011');
+    expect(line).not.toContain('It is valid');
+    expect(line).not.toContain('Not verified by experiment yet');
+  });
+
   it('gives the runs of an experiment that nobody has named yet one answer at once, and sends them with one Save', async () => {
     const backend = createMockBackend();
     lockPlan(backend);

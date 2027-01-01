@@ -96,6 +96,7 @@
   "errors.cli.exp.exists": "{path} 已存在，不会覆盖。",
   "errors.cli.exp.cannot_write": "无法写入 {path}。",
   "errors.cli.exp.no_item": "计划里没有“{name}”。计划里有：{names}。",
+  "errors.cli.exp.no_metric": "计划里没有指标“{name}”。计划的指标有：{names}。",
   "errors.cli.exp.one_point": "这些运行不属于同一个研究点：{runs}。",
   "errors.cli.exp.no_point": "这些运行不属于任何研究点：{runs}。",
   "errors.cli.exp.item_first": "请先用 --as 说明这些运行是什么：{runs}。"

@@ -1709,6 +1709,7 @@
   "web.point.evidence_record.p_value": "p = {p}",
   "web.point.evidence_record.preview": "预览",
   "web.point.evidence_record.record": "记录证据",
+  "web.point.evidence_record.done": "已记录实验证据：{evidence}。",
   "web.point.evidence_record.status_change": "状态：{from} → {to}",
   "web.point.evidence_record.status_same": "状态保持不变：{status}。",
   "web.point.evidence_record.assessing": "Orange 正在按 {count, number} 个目标重新评估 {id}（后台任务）。",

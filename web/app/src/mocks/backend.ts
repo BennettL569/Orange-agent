@@ -7,6 +7,7 @@
 import {
   ACTIVE_JOB_STATES,
   RESUMABLE_JOB_STATES,
+  RIGOR_ITEMS,
   SUPPORTED_API_VERSION,
   type AnswerRequest,
   type CacheLocationKind,
@@ -3031,10 +3032,11 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         plan: plans.evidence(p.id, b) ?? null,
       };
       const assessment = { targets: ['tier/ccf-b-ai-ml-conf'], planned: true, reason: null };
+      const passes = RIGOR_ITEMS.every((item) => evidence.rigor[item] === true);
       if (b.dry_run) {
-        return json({ dry_run: true, revision: p.revision, plan_seq: plans.seq(p.id), evidence, passes: true, status: { from: p.status, to: p.status }, conclusion: p.conclusion, assessment });
+        return json({ dry_run: true, revision: p.revision, plan_seq: plans.seq(p.id), evidence, passes, status: { from: p.status, to: p.status }, conclusion: p.conclusion, assessment });
       }
-      p.experiment_evidence = { ...evidence, recorded_by: WEB_USER, recorded_at: now(), valid: true, passes: true };
+      p.experiment_evidence = { ...evidence, recorded_by: WEB_USER, recorded_at: now(), valid: true, passes };
       p.evidence_type = 'experiment';
       p.outdated_verdicts = p.venue_fit.map((f) => f.target_id);
       touch(p);

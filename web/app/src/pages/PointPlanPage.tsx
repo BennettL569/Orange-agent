@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { Link, useLocation, useParams, useSearchParams } from 'react-router';
-import type { PlanPage, ResearchPoint, WorkspaceId } from '@orange/sdk';
+import type { ExperimentEvidence, PlanPage, ResearchPoint, WorkspaceId } from '@orange/sdk';
 import { usePoint, usePointAction } from '../api/hooks';
 import { usePlan, usePlanWrites } from '../api/planHooks';
 import { useReadOnly } from '../api/useReadOnly';
@@ -13,6 +13,7 @@ import { PlanSheet } from '../components/plan/PlanSheet';
 import { useToast } from '../components/Toasts';
 import { EmptyState, ErrorState, Loading, NotCurrentNotice, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useT } from '../i18n/useT';
+import { evidenceLine, evidenceStanding, listed, sentences } from '../lib/plan';
 import { usePageTitle } from '../lib/usePageTitle';
 import { useClient } from '../services';
 
@@ -51,7 +52,7 @@ function Plan({ ws, point: p, view, refetch }: { ws: WorkspaceId; point: Researc
   const writing = old === null && (due || held === key);
 
   return (
-    <article aria-labelledby="plan-title" className="grid grid-cols-1 gap-5">
+    <article aria-labelledby="plan-title" className="grid grid-cols-1 gap-5 break-words">
       <header className="grid gap-2 print:hidden">
         <nav aria-label={t('web.common.breadcrumb')} className="text-sm">
           <Link to={base}>← {p.id} {p.title}</Link>
@@ -100,6 +101,7 @@ function Locked({ ws, point: p, view, writes, base, onEdit }: { ws: WorkspaceId;
     <>
       <div className="grid gap-3 text-sm print:hidden">
         <p>{t('web.plan.version_line', { version: current.version, date: formatDate(current.locked_at) })}</p>
+        {p.experiment_evidence && <Recorded evidence={p.experiment_evidence} to={`/w/${encodeURIComponent(ws)}/points/${p.id}`} />}
         <div className="flex flex-wrap gap-2">
           {!view.archived && (
             <>
@@ -143,6 +145,20 @@ function Locked({ ws, point: p, view, writes, base, onEdit }: { ws: WorkspaceId;
       {dialog === 'import' && <ImportRunDialog ws={ws} point={p.id} onClose={() => setDialog(null)} />}
       {dialog === 'evidence' && <EvidenceDialog ws={ws} point={p} onClose={() => setDialog(null)} />}
     </>
+  );
+}
+
+/** The one evidence record of the point: which comparison, how strong, whether it still holds, and what it lacks. */
+function Recorded({ evidence: e, to }: { evidence: ExperimentEvidence; to: string }) {
+  const tr = useT();
+  const { t } = tr;
+  const invalid = [...(e.void_runs?.length ? [t('points.evidence.void', { runs: listed(tr, e.void_runs) })] : []), ...(e.card_changed ? [t('points.evidence.card_changed')] : [])];
+  const state = invalid.length ? invalid : [t('web.plan.evidence_valid'), t(`points.evidence.${evidenceStanding(e)}`)];
+  return (
+    <p data-testid="plan-evidence">
+      {t('web.plan.evidence_recorded', { evidence: evidenceLine(tr, e) })} <span className={invalid.length ? 'text-red-700 dark:text-red-300' : ''}>{sentences(tr, state)}</span>{' '}
+      <Link to={to}>{t('web.plan.evidence_open')}</Link>
+    </p>
   );
 }
 

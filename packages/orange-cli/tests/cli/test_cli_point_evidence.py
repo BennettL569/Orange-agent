@@ -96,6 +96,40 @@ def test_preview_then_confirm(server: FakeServer, lang: str) -> None:
     assert t("cli.point.evidence.done", lang, id="P0007") in result.output
 
 
+@pytest.mark.parametrize("lang", LOCALES)
+def test_the_evidence_that_is_replaced_is_named(server: FakeServer, lang: str) -> None:
+    _route(server)
+    command = ["point", "evidence", "7", *ARGS, "--dry-run", "--lang", lang]
+    before = t("points.evidence.replaces", lang, evidence="@").split("@")[0]
+    assert before not in run_cli(command).output
+    old = {**EVIDENCE, "metric": "f1", "split": "val", "e_score": 3}
+    server.json("GET", server.wpath("/points/P0007"), {**POINT, "experiment_evidence": old})
+    f1 = {"en": "f1 (val), compared with R0002, ", "zh-CN": "f1（val），对比 R0002，"}[lang]
+    assert before + f1 in run_cli(command).output.replace("\n", "")
+    compared = {"baselines": ["Dense", "CNN"], "datasets": ["SVHN"]}
+    old["plan"] = {"compared": compared}
+    assert {"en": "Dense, CNN (SVHN), evidence", "zh-CN": "Dense、CNN（SVHN），证据"}[lang] in render_line(old, lang)
+
+
+def render_line(evidence: dict[str, Any], lang: str) -> str:
+    from orange_core.i18n import use_locale
+
+    with use_locale(lang):
+        return render.evidence_line(evidence)
+
+
+@pytest.mark.parametrize(
+    ("score", "passed", "code"), [(3, True, "enough"), (2, True, "score_open"), (4, False, "rigor_open"), (1, False, "both_open")]
+)
+def test_the_preview_says_whether_this_is_enough(server: FakeServer, score: int, passed: bool, code: str) -> None:
+    rigor = {**dict.fromkeys(render.RIGOR_ITEMS, True), "no_leakage": passed}
+    evidence = {**EVIDENCE, "e_score": score, "rigor": rigor}
+    server.json("POST", server.wpath("/points/P0007/evidence"), {**PREVIEW, "evidence": evidence})
+    text = " ".join(run_cli(["point", "evidence", "7", *ARGS, "--dry-run", "--lang", "en"]).output.split())
+    for other in ("enough", "score_open", "rigor_open", "both_open"):
+        assert (t(f"points.evidence.{other}", "en") in text) is (other == code)
+
+
 def test_dry_run_sends_no_real_call_and_usage_errors(server: FakeServer) -> None:
     route = _route(server)
     data = json.loads(run_cli(["--json", "point", "evidence", "7", *ARGS, "--dry-run"]).stdout)

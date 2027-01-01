@@ -143,7 +143,9 @@ describe('Experiments page: import', () => {
     await within(section).findByTestId('run-row-R0002');
     await user.click(screen.getByRole('button', { name: 'Import results…' }));
     const dialog = await screen.findByRole('dialog', { name: 'Import results' });
-    await user.type(within(dialog).getByLabelText(pathLabel), '/home/me/run-new');
+    const path = within(dialog).getByLabelText(pathLabel);
+    expect(document.getElementById(path.getAttribute('aria-describedby')!)!.textContent).toContain('The folder of one run');
+    await user.type(path, '/home/me/run-new');
     await user.click(within(dialog).getByRole('button', { name: 'Import' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Import results' })).toBeNull());
     expect(router.state.location.pathname).toBe(wsPath('/runs/R0004'));

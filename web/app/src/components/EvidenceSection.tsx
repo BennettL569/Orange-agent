@@ -4,7 +4,7 @@ import { RIGOR_ITEMS, type ExperimentEvidence, type ResearchPoint, type Workspac
 import { usePlan } from '../api/planHooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { useT, type Translator } from '../i18n/useT';
-import { answerText, OPEN_ON_PLAN, planLines, valueText } from '../lib/plan';
+import { answerText, evidenceStanding, OPEN_ON_PLAN, planLines, valueText } from '../lib/plan';
 import { EvidenceDialog } from './EvidenceDialog';
 import { Badge, Section, TONE_CLASSES } from './ui';
 
@@ -143,7 +143,7 @@ export function EvidenceSection({ ws, point: p }: { ws: WorkspaceId; point: Rese
               })}
             </ul>
           </div>
-          {RIGOR_ITEMS.some((item) => e.rigor[item] !== true) && <p className="muted text-xs">{label('points.evidence.rigor_open')}</p>}
+          {evidenceStanding(e) !== 'enough' && <p className="muted text-xs">{label(`points.evidence.${evidenceStanding(e)}`)}</p>}
           <p className="muted text-xs">{label('points.evidence.recorded_by', { actor: actorName, date, version: e.rule_version })}</p>
         </div>
       )}

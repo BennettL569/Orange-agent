@@ -2,7 +2,7 @@ import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { qk } from '../api/keys';
 import { createMockBackend } from '../mocks/backend';
-import { answerText, planLines } from '../lib/plan';
+import { answerText, evidenceLine, evidenceStanding, planLines } from '../lib/plan';
 import { addResults, addRun, changeView, lockPlan, PLAN } from '../test/plans';
 import { renderApp, requestsTo, WS_ID, wsPath } from '../test/renderApp';
 
@@ -392,6 +392,59 @@ describe('experiment evidence on the point page', () => {
     const zhNote = (await screen.findByTestId('evidence-note')).textContent ?? '';
     expect(zhNote).not.toContain('尚未做实验');
     expect(zhNote).toContain('已记录的实验');
+  });
+});
+
+/** What was recorded for P0001: rel_l2 on the validation split, against R0003. */
+const RECORDED = {
+  metric: 'rel_l2', split: 'val', better: 'lower' as const, runs: [{ run_id: 'R0002', experiment_id: 'E0001', arm: 'method' as const, used: true, reason: null }, { run_id: 'R0003', experiment_id: 'E0001', arm: 'baseline' as const, used: true, reason: null }],
+  values: [], method: { seeds: [1], n: 1, mean: 0.5, std: null }, baseline: { seeds: [1], n: 1, mean: 0.6, std: null }, difference: 0.1, paired: true, stable: false,
+  p_value: null, seeds: 1, e_score: 2, reason: 'too_few_seeds', notes: [], rule_version: 'experiment-evidence-1', rigor: {}, recorded_at: '2026-12-20T10:00:00Z', void_runs: [],
+};
+
+describe('one evidence record per point', () => {
+  it('names the record that will be replaced before anything is recorded', async () => {
+    const backend = createMockBackend();
+    backend.state.points.find((p) => p.id === 'P0001')!.experiment_evidence = RECORDED;
+    const { user } = renderApp(wsPath('/points/P0001'), { backend });
+    const dialog = await fill(user);
+    const replaced = 'A point keeps one evidence record. Recording this one replaces the present one: rel_l2 (val), compared with R0003, evidence strength 2/5.';
+    expect(within(dialog).getByTestId('evidence-one').textContent).toBe(replaced);
+    await user.click(within(dialog).getByRole('button', { name: 'Preview' }));
+    await within(dialog).findByTestId('evidence-preview');
+    expect(within(dialog).getByTestId('evidence-replaces').textContent).toBe(replaced);
+    await user.click(within(dialog).getByRole('button', { name: 'Record evidence' }));
+    expect(await screen.findByText('Evidence recorded: rel_l2, compared with R0003, evidence strength 3/5.')).toBeTruthy();
+  });
+
+  it('says that a later record replaces the first one while there is none', async () => {
+    const { user } = renderApp(wsPath('/points/P0001'), { backend: createMockBackend() });
+    const dialog = await fill(user);
+    expect(within(dialog).getByTestId('evidence-one').textContent).toBe('A point keeps one evidence record. A later one replaces it.');
+    await user.click(within(dialog).getByRole('button', { name: 'Preview' }));
+    await within(dialog).findByTestId('evidence-preview');
+    expect(within(dialog).queryByTestId('evidence-replaces')).toBeNull();
+  });
+
+  it('says in the preview whether this is enough for "verified by experiment"', async () => {
+    const { user } = renderApp(wsPath('/points/P0001'), { backend: createMockBackend() });
+    const dialog = await fill(user);
+    const standing = async () => {
+      await user.click(within(dialog).getByRole('button', { name: 'Preview' }));
+      return (await within(dialog).findByTestId('evidence-standing')).textContent;
+    };
+    expect(await standing()).toBe('Not verified by experiment yet: every item of the rigor checklist must pass.');
+    for (const item of ['Metric pre-registered', 'Fair baseline', 'No data leakage', 'Evaluator sealed', 'No post-hoc metric swap']) await user.selectOptions(within(dialog).getByLabelText(item), 'yes');
+    expect(await standing()).toMatch(/^This is enough for "verified by experiment"/);
+  });
+
+  it('tells which part is missing, and what was compared under a plan', () => {
+    const rigor = Object.fromEntries(['preregistered_metric', 'fair_baseline', 'no_leakage', 'sealed_evaluator', 'no_post_hoc_metric_swap'].map((i) => [i, true]));
+    expect([[3, rigor], [2, rigor], [5, {}], [0, {}]].map(([e_score, r]) => evidenceStanding({ e_score: e_score as number, rigor: r as typeof rigor }))).toEqual(['enough', 'score_open', 'rigor_open', 'both_open']);
+    const tr = { t: (key: string, params?: object) => JSON.stringify([key, params]) } as unknown as Parameters<typeof evidenceLine>[0];
+    const plan = { compared: { baselines: ['CNN'], datasets: ['Plate A'] } } as unknown as NonNullable<Parameters<typeof evidenceLine>[1]['plan']>;
+    expect(evidenceLine(tr, { ...RECORDED, split: null, plan })).toContain('CNN');
+    expect(evidenceLine(tr, { ...RECORDED, split: null, plan })).not.toContain('R0003');
   });
 });
 

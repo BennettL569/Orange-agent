@@ -53,6 +53,8 @@ export function MetricValues({
   const [rows, setRows] = useState(() => startOf(view, metric, question));
   const change = useChange();
   const datasets = view.current!.plan.datasets.map((d) => d.name);
+  // with one planned dataset a value may still be from another one that the run used
+  const askDataset = datasets.length > 1 || rows.some((r) => r.dataset) || (view.comparison?.numbers.some((b) => b.metric === metric && b.open === 'dataset_open') ?? false);
 
   const splitsOf = (name: string) => [...new Set(found.filter((v) => v.name === name).map((v) => v.split ?? ''))];
   const options = new Map<string, string>();
@@ -82,7 +84,7 @@ export function MetricValues({
               <option key={value} value={value}>{text}</option>
             ))}
           </select>
-          {datasets.length > 1 && (
+          {askDataset && (
             <select className="input w-auto max-w-full" aria-label={t('web.plan.values.dataset', { metric, n: n + 1 })} value={row.dataset ?? ''} disabled={off} onChange={(e) => put(n, { dataset: e.target.value || null })}>
               <option value="">{t('web.plan.values.all_datasets')}</option>
               {datasets.map((d) => (

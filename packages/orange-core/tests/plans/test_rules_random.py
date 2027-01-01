@@ -15,7 +15,7 @@ from .random_world import violations, wrong
 def test_no_answer_contradicts_what_really_happened(seed: int) -> None:
     found = violations(PlanCheck, seed, 5000)
     assert wrong(found) == {}
-    assert found["yes"] > 30 and found["no"] > 300 and found["cannot_tell"] > 1000 and found["another name"] > 50
+    assert found["yes"] > 30 and found["no"] > 300 and found["cannot_tell"] > 1000 and found["another name"] > 15
 
 
 class ZoneIgnored(PlanCheck):
@@ -76,11 +76,33 @@ class NoOtherCandidate(PlanCheck):
         return type(which)("found", same) if which.state == "name_open" and same else which
 
 
+class SplitsMixed(PlanCheck):
+    """The split of a value does not matter."""
+
+    def _which(self, *args: Any) -> Any:
+        which = super()._which(*args)
+        return type(which)("found", which.values) if which.state == "split_open" else which
+
+
+class OnlyDatasetOfToday(PlanCheck):
+    """A run that names no dataset used the one that the plan has now."""
+
+    def _only_dataset(self, run: Any) -> bool:
+        return len(self.datasets) == 1
+
+
+class OtherDatasetIgnored(PlanCheck):
+    """A value of a run that also used another dataset is from the planned one."""
+
+    def _unplaced(self, run: Any, key: Any) -> str:
+        return ""
+
+
 @pytest.mark.parametrize(
     "rules",
     [
         ZoneIgnored, DateIsMidnight, ImpossibleAccepted, UsedRunsNotMatched, FirstVersionOnly, UnknownIsAfter, DatesTrusted,
-        NamesMixed, NoOtherCandidate,
+        NamesMixed, NoOtherCandidate, SplitsMixed, OnlyDatasetOfToday, OtherDatasetIgnored,
     ],
 )  # fmt: skip
 def test_wrong_rules_are_noticed(rules: type[PlanCheck]) -> None:

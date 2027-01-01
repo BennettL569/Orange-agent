@@ -48,6 +48,7 @@ __all__ = [
     "assess_arms",
     "assessment_evidence",
     "evidence_outcome",
+    "fraction_and_percent",
 ]
 
 #: Version of the E rule stored with every recorded evidence.
@@ -373,6 +374,15 @@ def assess_arms(
         reason=reason,
         notes=notes,
     )
+
+
+def fraction_and_percent(ours: float | None, theirs: float | None) -> bool:
+    """Whether two means look like the same kind of value, once as a fraction and once as a percentage (0.93 and
+    90.2): about a hundred times apart, one not above 1 and the other not above 100. Only ever a hint."""
+    if ours is None or theirs is None or ours * theirs <= 0:
+        return False
+    low, high = sorted((abs(ours), abs(theirs)))
+    return low <= 1 < high <= 100 and 50 <= high / low <= 200
 
 
 #: Statuses in which recording evidence is refused (design §5).

@@ -23,9 +23,10 @@ import respx
 import yaml
 from fastapi.testclient import TestClient
 from orange_cli import sdk, state
-from orange_cli.commands import common
+from orange_cli.commands import common, exp
 from orange_cli.testing import BASE_URL, PORT, run_cli, write_server_json
 from orange_core.clock import FrozenClock, frozen_clock, utcnow
+from orange_core.plans.model import PlanValue
 from orange_core.testing import FakeRuntime
 from orange_server.app import create_app
 from orange_server.settings import ServerSettings
@@ -891,8 +892,114 @@ def test_the_command_for_a_missing_value_keeps_the_answers(project: Path, tmp_pa
     command = printed(text, "orange exp metric")
     assert command == ["exp", "metric", "P0001", "accuracy", "--is", "acc", "--is", "NAME"]
     out("exp", "metric", "P1", "accuracy", "--is", "acc", "--data", "CIFAR-100")
-    text = out("exp", "check", "P1")  # the command would forget for which dataset that was
-    assert "R0002: no value for accuracy." in text and "orange exp metric" not in text
+    text = out("exp", "check", "P1")
+    assert "R0002: no value for accuracy." in text and "replaces" not in text
+    assert printed(text, "orange exp metric") == [*command, "--data", "CIFAR-100"]
+
+
+def test_the_command_for_a_missing_value_keeps_the_answers_of_every_dataset(
+    project: Path, tmp_path: Path, clock: FrozenClock
+) -> None:
+    """One file with both datasets; then a run with another name. What the plain command would forget is named."""
+    sets = ["CIFAR-100", "SVHN"]
+    locked(tmp_path, metrics=[{"name": "accuracy", "better": "higher"}], datasets=[{"name": n} for n in sets])
+    clock.set(LOCK + 48 * HOUR)
+    labels = {"plan": "method", "dataset": "; ".join(sets)}
+    folders = [results(tmp_path, "a", None, 1, {f"{n}/acc": 0.9 for n in sets}, labels=labels)]
+    folders.append(results(tmp_path, "b", None, 2, {"top1": 0.8}, labels={"plan": "method", "dataset": "SVHN"}))
+    out("run", "import", *folders, "--point", "P0001")
+    for name in sets:
+        assert "no longer counts" not in out("exp", "metric", "P1", "accuracy", "--is", f"{name}/acc", "--data", name)
+    command = printed(out("exp", "check", "P1"), "orange exp metric")
+    assert command == ["exp", "metric", "P0001", "accuracy", "--is", "SVHN/acc", "--is", "NAME", "--data", "SVHN"]
+    text = out(*(part.replace("NAME", "top1") for part in command))
+    assert "CIFAR-100/acc (CIFAR-100), SVHN/acc (SVHN), top1 (SVHN)" in text and "no longer counts" not in text
+    assert "no value for accuracy" not in out("exp", "check", "P1")
+    text = out("exp", "metric", "P1", "accuracy", "--is", "top1")
+    assert "What you said before no longer counts: CIFAR-100/acc (CIFAR-100), SVHN/acc (SVHN), top1 (SVHN)." in text
+    text = out("exp", "metric", "P1", "accuracy", "--none")
+    assert "What you said before no longer counts: top1." in text
+    assert "no longer counts" not in out("exp", "metric", "P1", "accuracy", "--reset")
+
+
+def test_a_command_that_replaces_an_answer_says_so(project: Path, tmp_path: Path, clock: FrozenClock) -> None:
+    locked(tmp_path, metrics=[{"name": "accuracy", "better": "higher"}])
+    clock.set(LOCK + 48 * HOUR)
+    folders = [results(tmp_path, n, "method", s, {n: 0.9, "x": 1}) for s, n in enumerate(("acc", "top1"), 1)]
+    folders.append(results(tmp_path, "both", "method", 3, {"acc": 0.9, "top1": 0.7}))
+    out("run", "import", *folders, "--point", "P0001")
+    assert "This replaces" not in out("exp", "check", "P1")  # nothing was said yet
+    out("exp", "metric", "P1", "accuracy", "--is", "acc", "--is", "top1")
+    text = out("exp", "check", "P1")  # R0003 holds both
+    assert "This replaces what you said before: acc, top1." in text
+
+
+def test_a_command_that_cannot_keep_two_splits_says_what_it_replaces() -> None:
+    """The browser can name several splits of one dataset; one command names one."""
+    said = [PlanValue(name="acc", split=split, dataset="SVHN") for split in ("test", "val")]
+    view: Any = SimpleNamespace(point_id="P0001", values={"accuracy": SimpleNamespace(values=said)})
+    command, replaces = exp._how_to_add(view, "Accuracy", ["SVHN"])
+    assert printed(command, "orange exp metric") == ["exp", "metric", "P0001", "Accuracy", "--is", "acc", "--is", "NAME", "--data", "SVHN"]
+    assert replaces == "This replaces what you said before: acc (test, SVHN), acc (val, SVHN)."
+
+
+def test_a_column_without_numbers_says_why(project: Path, tmp_path: Path, clock: FrozenClock) -> None:
+    locked(tmp_path, metrics=[{"name": n, "better": "higher"} for n in ("accuracy", "f1")], ablations=[])
+    clock.set(LOCK + 48 * HOUR)
+    folders = [results(tmp_path, str(s), "method", s, {"accuracy": 0.9, "f1": 0.8}) for s in (1, 2)]
+    out("run", "import", *folders, "--point", "P0001")
+    assert "no number, because" not in out("exp", "check", "P1")
+    out("run", "import", results(tmp_path, "3", "method", 3, {"CIFAR-100/accuracy": 0.9, "f1": 0.8}), "--point", "P0001")
+    text = out("exp", "check", "P1")
+    assert "accuracy (CIFAR-100): no number, because it is not clear which value of the results it is." in text
+    rows = text[text.index("\nNumbers") :]
+    assert "accuracy (higher is better)" in " ".join(rows.split()) and "0.8 ± 0 (3)" in rows
+
+
+def test_a_value_of_a_run_on_two_datasets_gets_its_command(project: Path, tmp_path: Path, clock: FrozenClock) -> None:
+    locked(tmp_path, metrics=[{"name": "accuracy", "better": "higher"}], ablations=[])
+    clock.set(LOCK + 48 * HOUR)
+    labels = {"plan": "method", "dataset": "CIFAR-100; ImageNet"}
+    out("run", "import", results(tmp_path, "a", None, 1, {"Accuracy": 0.9}, labels=labels), "--point", "P0001")
+    text = out("exp", "check", "P1")
+    assert "accuracy (CIFAR-100): R0001 used several datasets, and it is not clear which one their value is from." in text
+    command = printed(text, "orange exp metric")
+    assert command == ["exp", "metric", "P0001", "accuracy", "--is", "Accuracy", "--data", "CIFAR-100"]
+    out(*command)
+    text = out("exp", "check", "P1")
+    assert "several datasets" not in text and "0.9 (1)" in text
+
+
+def test_a_fraction_beside_a_percentage_is_named(project: Path, tmp_path: Path, clock: FrozenClock) -> None:
+    locked(tmp_path, metrics=[{"name": "accuracy", "better": "higher"}], ablations=[])
+    clock.set(LOCK + 48 * HOUR)
+    sides = (("method", 0.9), ("dense transformer", 90))
+    folders = [results(tmp_path, f"{p[0]}-{s}", p, s, {"accuracy": v}) for p, v in sides for s in (1, 2, 3)]
+    out("run", "import", *folders, "--point", "P0001")
+    text = out("exp", "check", "P1")
+    assert "accuracy (CIFAR-100): our method and Dense transformer are about a hundred times apart." in text
+    text = " ".join(out(*printed(text, "orange point evidence"), "--dry-run").split())
+    assert "The means of the two sides are about a hundred times apart." in text
+
+
+@pytest.mark.parametrize("lang", ["en", "zh-CN"])
+def test_a_metric_that_is_not_planned_is_refused_with_those_that_are(
+    project: Path, tmp_path: Path, clock: FrozenClock, lang: str
+) -> None:
+    locked(tmp_path)
+    text = out("--lang", lang, "exp", "metric", "P1", "推理時間", "--none", code=1)
+    assert "推理時間" in text and "accuracy" in text and "peak memory" in text and "not in the plan" not in text
+
+
+def test_values_with_the_planned_name_still_count_after_an_answer(
+    project: Path, tmp_path: Path, clock: FrozenClock
+) -> None:
+    locked(tmp_path, metrics=[{"name": "accuracy", "better": "higher"}])
+    clock.set(LOCK + 48 * HOUR)
+    folders = [results(tmp_path, n, "method", s, {n: 0.9}) for s, n in enumerate(("accuracy", "acc"), 1)]
+    out("run", "import", *folders, "--point", "P0001")
+    text = out("exp", "metric", "P1", "accuracy", "--is", "acc")
+    assert "accuracy in the results: acc, and values with the same name." in text
 
 
 def test_runs_with_another_name_for_the_metric_reach_the_evidence(

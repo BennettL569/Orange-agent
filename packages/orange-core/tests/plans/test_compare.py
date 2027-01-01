@@ -6,9 +6,10 @@ from typing import Any
 
 import pytest
 from orange_core.plans.model import mentions
+from orange_core.points.evidence import fraction_and_percent
 from orange_core.points.model import ExperimentEvidence
 
-from .lab import HOUR, IMPORT, LOCK, START, Lab, metric
+from .lab import HOUR, IMPORT, LOCK, START, Lab, acc, metric
 
 ACCURACY = {"metrics": [metric("accuracy")]}
 
@@ -529,6 +530,193 @@ def test_a_run_without_a_dataset_opens_no_question_that_other_runs_have_answered
     assert [table.rows[0].mean for table in page.numbers] == [0.9, 0.9]
     lab.say(runs={late: {"kind": "method", "datasets": ["SVHN"]}})
     assert _asked(lab) == [("name_open", "accuracy", ["accuracy", "val_accuracy"], ["SVHN"])]
+
+
+ONE = [{"name": "CIFAR-100"}]
+OPEN = {("cannot_tell", "runs_not_in_plan")}
+
+
+def _six(lab: Lab, values: Any = acc, **options: Any) -> list[str]:
+    arms = [(plan, seed) for plan in ("method", DENSE) for seed in (1, 2, 3)]
+    return [lab.run(plan, seed, values(seed, plan == "method"), **options) for plan, seed in arms]
+
+
+def test_the_results_of_a_dataset_that_left_the_plan_are_not_those_of_the_one_that_remains(lab: Lab) -> None:
+    """The user had said that these values are from SVHN. ``memory`` of the same runs is from SVHN too."""
+    lab.lock(datasets=TWO, ablations=[], metrics=[metric("acc"), metric("memory", "lower")])
+
+    def values(seed: int, ours: bool) -> Any:
+        return {"svhn/acc": 0.9 + seed / 1000, "memory": (4 if ours else 8) + seed / 100}
+
+    runs = _six(lab, values, dataset=None)
+    lab.say(values={"acc": [{"name": "svhn/acc", "dataset": "SVHN"}]})
+    assert lab.page().got == 6
+    lab.lock(IMPORT + HOUR, datasets=ONE)
+    page = lab.page()
+    assert (page.got, page.wanted, page.questions, page.pairs) == (0, 6, [], [])
+    (other,) = page.deviations
+    assert (other.kind, other.runs, other.datasets, other.counted) == ("other_dataset", runs, ["SVHN"], False)
+    assert all(row.mean is None for table in page.numbers for row in table.rows)
+    evidence = lab.evidence("memory", "lower")
+    assert _reasons(evidence) == OPEN and evidence.plan is not None and evidence.plan.compared.datasets == []
+
+
+@pytest.mark.parametrize("before", [TWO, [{"name": "ImageNet"}]])
+def test_a_run_that_names_no_dataset_is_asked_about_when_the_plan_had_another_one(lab: Lab, before: Any) -> None:
+    lab.lock(datasets=before, ablations=[])
+    runs = _six(lab, dataset=None)
+    lab.lock(IMPORT + HOUR, datasets=ONE)
+    page = lab.page()
+    assert page.got == 0 and [(q.kind, q.runs) for q in page.questions] == [("dataset_not_said", runs)]
+    assert page.numbers == [] and _reasons(lab.evidence()) == OPEN
+    later = lab.run("method", 4, {"acc": 0.9}, dataset=None, start=IMPORT + 2 * HOUR, imported=IMPORT + 4 * HOUR)
+    assert _runs(lab)[later][2] == ["CIFAR-100"]  # it started when this was the only one
+    items = {rid: {"kind": kind, "name": name} for rid, (kind, name, *_) in _runs(lab).items()}
+    lab.say(runs={rid: {**item, "datasets": ["CIFAR-100"]} for rid, item in items.items()})
+    assert lab.page().got == 6 and _reasons(lab.evidence()) == {("yes", "planned_before_runs")}
+
+
+@pytest.mark.parametrize(("by", "dropped"), [("label", True), ("label", False), ("user", True)])
+def test_a_value_of_a_run_that_also_used_another_dataset_needs_a_word(lab: Lab, by: str, dropped: bool) -> None:
+    """One value, two datasets, one of them not in the plan (or no longer): nobody knows which one it is from."""
+    other = "SVHN" if dropped else "ImageNet"
+    lab.lock(datasets=TWO if dropped else ONE, ablations=[])
+    runs = _six(lab, dataset=f"CIFAR-100; {other}" if by == "label" else None)
+    if by == "user":
+        items = [{"kind": "method"}] * 3 + [{"kind": "baseline", "name": DENSE}] * 3
+        lab.say(runs={r: {**i, "datasets": ["CIFAR-100", "SVHN"]} for r, i in zip(runs, items, strict=True)})
+    if dropped:
+        lab.lock(IMPORT + HOUR, datasets=ONE)
+    page = lab.page()
+    assert page.got == 6 and page.pairs == []
+    (table,) = page.numbers
+    assert (table.open, table.open_runs) == ("dataset_open", runs) and all(row.mean is None for row in table.rows)
+    assert [(value.name, value.split) for value in table.open_values] == [("acc", None)]
+    evidence = lab.evidence()
+    assert _reasons(evidence) == OPEN and evidence.plan is not None and evidence.plan.compared.datasets == []
+    lab.say(values={"acc": [{"name": "acc"}, {"name": "acc", "dataset": "CIFAR-100"}]})  # the first says less
+    (table,) = lab.page().numbers
+    assert table.open is None and table.rows[0].n == 3 and len(lab.page().pairs) == 1
+    assert _reasons(lab.evidence()) == {("yes", "planned_before_runs")}
+
+
+def test_a_value_given_to_two_datasets_does_not_say_where_a_run_was(lab: Lab) -> None:
+    lab.lock(datasets=TWO, ablations=[])
+    _six(lab, dataset=None)
+    lab.say(values={"acc": [{"name": "acc", "dataset": name} for name in ("CIFAR-100", "SVHN")]})
+    page = lab.page()
+    assert page.got == 0 and [q.kind for q in page.questions] == ["dataset_not_said"] and page.numbers == []
+
+
+def _two_splits(name: str, other: str) -> Any:
+    """The method has the test split, the baseline the validation split."""
+
+    def values(seed: int, ours: bool) -> Any:
+        return [{"name": name if ours else other, "value": acc(seed, ours)["acc"], "split": "test" if ours else "val"}]
+
+    return values
+
+
+@pytest.mark.parametrize(("other", "said"), [("accuracy", None), ("Accuracy", None), ("acc", "acc")])
+def test_two_splits_are_a_question_whatever_the_names(lab: Lab, other: str, said: str | None) -> None:
+    lab.lock(ablations=[], **ACCURACY)
+    _six(lab, _two_splits("accuracy", other))
+    if said:  # the word of the user names no split
+        lab.say(values={"accuracy": [{"name": said}]})
+    page = lab.page()
+    both = sorted([(other, "val"), ("accuracy", "test")])
+    assert [(q.kind, [(v.name, v.split) for v in q.values]) for q in page.questions] == [("split_open", both)]
+    assert page.pairs == [] and page.numbers[0].open == "split_open"
+    evidence = lab.evidence("accuracy", split="test")
+    assert evidence.e_score == 1 and {r.reason for r in evidence.runs if r.arm == "baseline"} == {"metric_missing"}
+
+
+@pytest.mark.parametrize("other", ["accuracy", "Accuracy"])
+def test_the_split_that_the_user_named_counts_for_every_spelling(lab: Lab, other: str) -> None:
+    lab.lock(ablations=[], **ACCURACY)
+    runs = _six(lab, _two_splits("accuracy", other))
+    lab.say(values={"accuracy": [{"name": "accuracy", "split": "test"}]})
+    page = lab.page()
+    assert page.questions == [] and page.pairs == []
+    assert [(d.kind, d.runs, d.datasets) for d in page.deviations] == [("metric_absent", runs[3:], ["CIFAR-100"])]
+    assert lab.evidence("accuracy", split="test").e_score == 1
+    # no "no" either: it is the planned metric, on the split that was not meant
+    assert _reasons(lab.evidence(other, split="val", baseline=runs[3:])) == {("cannot_tell", "name_open")}
+
+
+def test_the_named_split_is_found_in_a_run_that_has_both_and_writes_the_name_in_another_way(lab: Lab) -> None:
+    lab.lock(ablations=[], **ACCURACY)
+    for plan, name in (("method", "accuracy"), (DENSE, "Accuracy")):
+        lab.run(plan, 1, [{"name": name, "value": 0.9, "split": split} for split in ("val", "test")])
+    assert [q.kind for q in lab.page().questions] == ["split_open"]
+    lab.say(values={"accuracy": [{"name": "accuracy", "split": "test"}]})
+    page = lab.page()
+    assert page.questions == [] and [row.n for row in page.numbers[0].rows] == [1, 1]
+    (pair,) = page.pairs
+    assert pair.split == "test" and {value.name: value.split for value in pair.renamed.values()} == {"Accuracy": "test"}
+
+
+def test_two_splits_that_the_user_named_one_by_one_are_one_value(lab: Lab) -> None:
+    """One script writes ``val``, the other ``validation``. In one run they stay two values."""
+    lab.lock(ablations=[])
+    for plan, split in (("method", "val"), (DENSE, "validation")):
+        lab.run(plan, 1, [{"name": "acc", "value": 0.9, "split": split}])
+    lab.say(values={"acc": [{"name": "acc", "split": split} for split in ("val", "validation")]})
+    page = lab.page()
+    assert page.questions == [] and [row.n for row in page.numbers[0].rows] == [1, 1]
+    lab.run("method", 2, [{"name": "acc", "value": 0.9, "split": split} for split in ("val", "validation")])
+    assert [q.kind for q in lab.page().questions] == ["split_open"]
+
+
+def test_an_ablation_on_another_split_does_not_lift_the_evidence(lab: Lab) -> None:
+    lab.lock()
+
+    def values(seed: int, ours: bool) -> Any:
+        return [{"name": "acc", "value": acc(seed, ours)["acc"], "split": "test" if seed else "val"}]
+
+    *_, check = lab.all(values)
+    evidence = lab.evidence(split="test")
+    assert evidence.e_score == 3 and [r.reason for r in evidence.runs if r.run_id == check] == ["metric_missing"]
+    assert [pair.ablation for pair in lab.page().pairs] == [[]]
+
+
+def test_an_empty_column_says_why(lab: Lab) -> None:
+    """One run with another name opens the question again; the column stays, without its numbers."""
+    lab.lock(ablations=[], metrics=[metric("acc"), metric("time", "lower")])
+    _six(lab, lambda seed, ours: {**acc(seed, ours), "time": 2.0 + seed})
+    first, second = lab.page().numbers
+    assert (first.open, first.rows[0].n, first.by_name) == (second.open, second.rows[0].n, second.by_name) == (None, 3, True)
+    lab.run("method", 4, {"CIFAR-100/acc": 0.95, "time": 2.0})
+    assert [(t.metric, t.open, t.rows[0].n) for t in lab.page().numbers] == [("acc", "name_open", 0), ("time", None, 4)]
+
+
+def test_values_with_two_units_give_no_number(lab: Lab) -> None:
+    lab.lock(ablations=[])
+    _six(lab, lambda seed, ours: [{"name": "acc", "value": 0.93 if ours else 90.2, "unit": "1" if ours else "%"}])
+    (table,) = lab.page().numbers
+    assert table.open == "unit_mismatch" and all(row.mean is None and not row.looks_percent for row in table.rows)
+
+
+@pytest.mark.parametrize(("unit", "hint"), [(None, True), ("%", False)])
+def test_a_fraction_beside_a_percentage_is_a_hint_only(lab: Lab, unit: str | None, hint: bool) -> None:
+    lab.lock(ablations=[])
+    _six(lab, lambda seed, ours: [{"name": "acc", "value": 0.93 if ours else 90.2, "unit": unit}])
+    (table,) = lab.page().numbers
+    assert [row.looks_percent for row in table.rows] == [False, hint]
+    assert table.rows[1].difference == pytest.approx(-89.27)  # it changes no number
+    assert ("fraction_and_percent" in lab.evidence().notes) is hint
+
+
+@pytest.mark.parametrize(
+    ("ours", "theirs", "expected"),
+    [
+        (0.932, 90.2, True), (90.2, 0.932, True), (0.05, 8.0, True), (1.0, 98.0, True), (-0.03, -4.1, True),
+        (0.93, 0.9, False), (93.0, 90.2, False), (0.5, 12.0, False), (0.9, 900.0, False), (-0.03, 4.1, False),
+        (0.0, 90.0, False), (None, 90.0, False),
+    ],
+)  # fmt: skip
+def test_what_looks_like_a_fraction_and_a_percentage(ours: float | None, theirs: float | None, expected: bool) -> None:
+    assert fraction_and_percent(ours, theirs) is expected
 
 
 def test_the_splits_of_one_value_can_be_two_planned_metrics(lab: Lab) -> None:

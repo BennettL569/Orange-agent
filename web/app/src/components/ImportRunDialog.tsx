@@ -164,7 +164,7 @@ export function ImportRunDialog({ ws, point: preset = '', onClose }: { ws: strin
           ))}
         </select>
       </Field>
-      <Field label={t('web.runs.import.path')} htmlFor="import-path">
+      <Field label={t('web.runs.import.path')} hint={t('web.runs.import.path_hint')} htmlFor="import-path">
         <input id="import-path" className="input font-mono" value={path} onChange={(e) => setPath(e.target.value)} placeholder={t('web.runs.import.path_placeholder')} />
       </Field>
       <Field label={t('web.runs.import.experiment')} htmlFor="import-experiment">

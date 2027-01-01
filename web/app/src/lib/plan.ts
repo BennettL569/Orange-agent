@@ -4,6 +4,7 @@
  */
 import {
   isApiError,
+  RIGOR_ITEMS,
   type ExperimentEvidence,
   type PlanContent,
   type PlanDeviation,
@@ -172,6 +173,20 @@ export function answerText(tr: Tr, e: ExperimentEvidence, item: keyof Rigor): st
     version: answer.version,
     planned: answer.reason === 'direction_differs' ? other : e.better,
   });
+}
+
+/** Which evidence this is: the metric, what it was compared with, and its strength. */
+export function evidenceLine(tr: Pick<Tr, 't'>, e: ExperimentEvidence): string {
+  const did = e.plan?.compared;
+  const against = did?.baselines.length ? valueText(tr, listed(tr, did.baselines), listed(tr, did.datasets)) : listed(tr, e.runs.filter((r) => r.arm === 'baseline').map((r) => r.run_id));
+  return tr.t('points.evidence.line', { metric: valueText(tr, e.metric, e.split), baseline: against, score: e.e_score });
+}
+
+/** What the evidence lacks to count as verified by experiment, or that it is enough (`points.evidence.<code>`). */
+export function evidenceStanding(e: Pick<ExperimentEvidence, 'e_score' | 'rigor'>): 'enough' | 'score_open' | 'rigor_open' | 'both_open' {
+  const rigor = RIGOR_ITEMS.every((item) => e.rigor[item] === true);
+  if (e.e_score >= 3) return rigor ? 'enough' : 'rigor_open';
+  return rigor ? 'score_open' : 'both_open';
 }
 
 /** What a reader has to know besides the two answers, one sentence each. */

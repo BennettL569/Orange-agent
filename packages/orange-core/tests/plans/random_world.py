@@ -141,11 +141,13 @@ def make(rng: random.Random) -> World:
             values = [
                 (metric, split)
                 for metric in rng.sample(VALUES, rng.randint(1, 3))
-                for split in rng.choice([[None], ["test"], ["test", "val"]])
+                for split in rng.choice([[None], ["test"], ["val"], ["test", "val"]])
             ]
             if world.also and rng.random() < 0.8:  # one script calls it so, another one so
                 beside = [value for value in values if value[0] in ("f1", "loss")]
-                values = [(rng.choice([world.meant, world.also]), "test"), *beside]
+                values = [(rng.choice([world.meant, world.also]), rng.choice(["test", "test", "test", "val"])), *beside]
+            if rng.random() < 0.2:  # the same name, written in another way
+                values = [(metric.upper() if metric in METRICS else metric, split) for metric, split in values]
             written[run["files"]] = (exact, noted, arm, name, datasets, labelled, values, 0.3 <= kind < 0.45)
         exact, noted, arm, name, datasets, labelled, values, false_z = written[run["files"]]
         ended = noted + run["length"] if noted else None
@@ -171,7 +173,8 @@ def make(rng: random.Random) -> World:
     said: dict[str, Any] = {}
     if world.also or world.meant == "acc2" or rng.random() < 0.3:  # the user said so, now and then for one dataset only
         apart = all(is_ is None or len(is_[1]) < 2 for is_ in world.is_.values())
-        only = {"dataset": "D1"} if apart and world.meant == "val_acc" and not world.also and rng.random() < 0.5 else {}
+        where = rng.choice(["D1", "D2"])
+        only = {"dataset": where} if apart and world.meant == "val_acc" and not world.also and rng.random() < 0.5 else {}
         names = [{"name": name, **only} for name in (world.meant, world.also) if name]
         said["values"] = {"acc": {"values": names, "at": BEGIN}}
     said["runs"] = {r.id: {"kind": "none", "at": BEGIN} for r in world.runs if rng.random() < 0.05}
@@ -181,7 +184,7 @@ def make(rng: random.Random) -> World:
 
 def _names(world: World, version: PlanVersion, value: str) -> bool:
     names = {m.name for m in version.plan.metrics}
-    return value in (names - {"acc"}) | ({world.meant, world.also} if "acc" in names else set())
+    return value.lower() in (names - {"acc"}) | ({world.meant, world.also} if "acc" in names else set())
 
 
 def _near(world: World, rid: str) -> list[PlanVersion | None]:
@@ -194,7 +197,7 @@ def _near(world: World, rid: str) -> list[PlanVersion | None]:
 
 
 def _really(world: World, rid: str, arm: str) -> bool:
-    """The run is that item of the plan, on a planned dataset."""
+    """The run is that item of the plan, and its value is from a planned dataset."""
     if world.is_[rid] is None or rid in world.plan.runs:
         return False
     kind, datasets = world.is_[rid] or ("", [])
@@ -203,8 +206,10 @@ def _really(world: World, rid: str, arm: str) -> bool:
         held = {entry.name for entry in world.entries[rid]}
         datasets = [v.dataset for v in said.values if v.dataset and v.name in held] if said else []  # type: ignore[union-attr]
     planned = {d.name for d in world.plan.versions[-1].plan.datasets}
-    anywhere = not datasets and (arm == "ablation" or len(planned) == 1)
-    return kind == arm and (anywhere or bool(set(datasets) & planned))
+    # without a word the run used what was planned when it started; that may have left the plan since
+    then = [{d.name for d in (v or world.plan.versions[0]).plan.datasets} for v in _near(world, rid)]
+    anywhere = not datasets and (arm == "ablation" or (len(planned) == 1 and planned in then))
+    return kind == arm and (anywhere or (bool(datasets) and set(datasets) <= planned))
 
 
 def wrong(found: Counter[str]) -> dict[str, int]:
@@ -231,7 +236,7 @@ def violations(rules: type[PlanCheck], seed: int, cases: int, *, first: bool = F
         if not arms:
             continue
         keys = {rid: (read[rid][0].name, read[rid][0].split or "") for rid in arms}
-        names, meant = {name for name, _ in keys.values()} | {entry.name}, {world.meant, world.also}
+        names, meant = {name.lower() for name, _ in keys.values()} | {entry.name.lower()}, {world.meant, world.also}
         out["another name"] += len(names) > 1
         found = check.answers(arms, keys, "higher")
         out[found.preregistered] += 1
@@ -244,12 +249,13 @@ def violations(rules: type[PlanCheck], seed: int, cases: int, *, first: bool = F
         if any(rid in world.untraceable for rid in arms):
             out["nothing shows the false Z"] += 1
             continue
-        held = [{e.name for e in world.entries[rid]} for rid in (arms if len(names) == 1 else world.entries)]
+        held = [{e.name.lower() for e in world.entries[rid]} for rid in (arms if len(names) == 1 else world.entries)]
         shown = any(world.meant in here and ("acc" in here or len(names) == 1) for here in held)
         if "acc" in names and "acc" not in meant and not shown:
             out["nothing shows what is meant"] += 1
             continue
         out["wrong: two metrics in one"] += len(names) > 1 and not names <= meant
+        out["wrong: two data splits in one"] += len({split for _, split in keys.values()}) > 1  # nobody named one
         if found.preregistered == "yes":
             fine = all(
                 _really(world, rid, arm)

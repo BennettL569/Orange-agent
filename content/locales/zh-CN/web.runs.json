@@ -97,6 +97,7 @@
   "web.runs.import.intro": "导入在别处（例如你自己的 GPU 服务器）算出的结果文件夹。文件夹会被复制进工作区，不会覆盖任何内容。",
   "web.runs.import.path": "Orange 所在计算机上的文件夹（绝对路径）",
   "web.runs.import.path_placeholder": "/home/me/downloads/run-42",
+  "web.runs.import.path_hint": "选一次运行的文件夹，也就是直接放着 run.json 和 metrics.json 的那个。要一次导入多个文件夹，请用命令行：orange run import results/*",
   "web.runs.import.experiment": "实验",
   "web.runs.import.new_experiment": "新建实验",
   "web.runs.import.title_label": "新实验的标题",

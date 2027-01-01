@@ -96,6 +96,7 @@
   "errors.cli.exp.exists": "{path} already exists; it is not overwritten.",
   "errors.cli.exp.cannot_write": "{path} cannot be written.",
   "errors.cli.exp.no_item": "The plan has no “{name}”. It has: {names}.",
+  "errors.cli.exp.no_metric": "The plan has no metric “{name}”. It has: {names}.",
   "errors.cli.exp.one_point": "These runs do not all belong to one research point: {runs}.",
   "errors.cli.exp.no_point": "These runs belong to no research point: {runs}.",
   "errors.cli.exp.item_first": "Say with --as what these runs are: {runs}."

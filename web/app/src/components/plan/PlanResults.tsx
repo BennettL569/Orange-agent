@@ -107,7 +107,7 @@ export function PlanResults({ ws, view, writes, disabled }: { ws: WorkspaceId; v
               ))}
             </Block>
           )}
-          <Numbers found={found} />
+          <Numbers found={found} onSay={disabled || view.archived ? undefined : openValues} />
           {found.got > 0 && (
             <div className="grid gap-2">
               <div>
@@ -143,11 +143,12 @@ function Block({ title, testId, children }: { title: string; testId: string; chi
   );
 }
 
-/** Means of our method and of the baselines, one table per dataset with a column per metric. */
-function Numbers({ found }: { found: PlanComparison }) {
+/** Means of our method and of the baselines, one table per dataset with a column per metric. `onSay`: say which value it is. */
+function Numbers({ found, onSay }: { found: PlanComparison; onSay: ((metric: string) => void) | undefined }) {
   const tr = useT();
   const { t, formatNumber } = tr;
-  const filled = found.numbers.filter((block) => block.rows.some((r) => r.n > 0));
+  // a column with an open question stays, with the reason below
+  const filled = found.numbers.filter((block) => block.open !== null || block.rows.some((r) => r.n > 0));
   if (!filled.length) return null;
   return (
     <div data-testid="plan-numbers">
@@ -155,35 +156,53 @@ function Numbers({ found }: { found: PlanComparison }) {
       {[...new Set(filled.map((b) => b.dataset))].map((dataset) => {
         const blocks = filled.filter((b) => b.dataset === dataset);
         return (
-          <div key={dataset} className="mb-2 overflow-x-auto">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th scope="col" className="normal-case">{dataset}</th>
-                  {blocks.map((b) => (
-                    <th key={b.metric} scope="col" className="normal-case">{valueText(tr, b.metric, t(`plans.sheet.${b.better}`))}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {blocks[0]!.rows.map((row) => (
-                  <tr key={`${row.kind}-${row.name}`}>
-                    <th scope="row" className="font-normal">{itemText(tr, row.kind, row.name)}</th>
-                    {blocks.map((b) => {
-                      const cell = b.rows.find((r) => r.kind === row.kind && r.name === row.name);
-                      return (
-                        <td key={b.metric}>
-                          {cell == null || cell.mean === null ? '—' : `${spreadText(tr, cell.mean, cell.std)} (${cell.n})`}
-                          {cell != null && cell.difference !== null && row.kind === 'baseline' && (
-                            <span className="muted block text-xs">{t('web.plan.numbers.difference', { value: formatNumber(cell.difference, { signDisplay: 'exceptZero', maximumSignificantDigits: 3 }) })}</span>
-                          )}
-                        </td>
-                      );
-                    })}
+          <div key={dataset} className="mb-2 min-w-0">
+            <div className="overflow-x-auto">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th scope="col" className="normal-case">{dataset}</th>
+                    {blocks.map((b) => (
+                      <th key={b.metric} scope="col" className="normal-case">{valueText(tr, b.metric, t(`plans.sheet.${b.better}`))}</th>
+                    ))}
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {blocks[0]!.rows.map((row) => (
+                    <tr key={`${row.kind}-${row.name}`}>
+                      <th scope="row" className="font-normal">{itemText(tr, row.kind, row.name)}</th>
+                      {blocks.map((b) => {
+                        const cell = b.rows.find((r) => r.kind === row.kind && r.name === row.name);
+                        return (
+                          <td key={b.metric}>
+                            {cell == null || cell.mean === null ? '—' : `${spreadText(tr, cell.mean, cell.std)} (${cell.n})`}
+                            {cell != null && cell.difference !== null && row.kind === 'baseline' && (
+                              <span className="muted block text-xs">{t('web.plan.numbers.difference', { value: formatNumber(cell.difference, { signDisplay: 'exceptZero', maximumSignificantDigits: 3 }) })}</span>
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {blocks.map((b) => {
+              const mixed = b.rows.filter((r) => r.looks_percent).map((r) => r.name);
+              return (
+                <Fragment key={b.metric}>
+                  {b.open !== null && (
+                    <p className="mt-1" data-testid="plan-numbers-open">
+                      {t(`plans.numbers.${b.open}`, { metric: b.metric, dataset, runs: listed(tr, b.open_runs) })}{' '}
+                      {b.open === 'dataset_open' && onSay && (
+                        <button type="button" className="btn btn-sm" onClick={() => onSay(b.metric)}>{t('web.plan.values.say', { metric: b.metric })}</button>
+                      )}
+                    </p>
+                  )}
+                  {mixed.length > 0 && <p className={`mt-1 rounded-md border px-3 py-2 ${TONE_CLASSES.warning}`} data-testid="plan-numbers-percent">{t('plans.numbers.looks_percent', { metric: b.metric, dataset, names: listed(tr, mixed) })}</p>}
+                </Fragment>
+              );
+            })}
           </div>
         );
       })}
@@ -268,7 +287,9 @@ function SaidMetrics({
       <dl className="mt-3 grid gap-3 text-sm">
         {view.current!.plan.metrics.map(({ name }) => {
           const said = saidAbout(view, name)?.values;
-          const text = said === undefined ? t('web.plan.values.by_name') : typeof said === 'string' ? t('web.plan.values.said_none') : listed(tr, said.map((v) => valueText(tr, v.name, v.split, v.dataset)));
+          const named = Array.isArray(said) ? listed(tr, said.map((v) => valueText(tr, v.name, v.split, v.dataset))) : '';
+          const byName = view.comparison?.numbers.some((b) => b.metric === name && b.by_name);
+          const text = said === undefined ? t('web.plan.values.by_name') : named === '' ? t('web.plan.values.said_none') : byName ? t('plans.values.also_by_name', { values: named }) : named;
           return (
             <Fragment key={name}>
               <dt className="flex flex-wrap items-center gap-2">

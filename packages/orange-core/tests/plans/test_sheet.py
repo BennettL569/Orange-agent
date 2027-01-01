@@ -37,13 +37,25 @@ def test_the_sheet_has_everything_in_order(workspace: Workspace) -> None:
     assert "Use the same seeds in every row, for example 1, 2, 3." in text
     call = '`write_run_json(..., plan="method", dataset="CIFAR-100")`'
     assert f"| Our method | CIFAR-100 | [ ] [ ] [ ] | {call} |" in text
-    assert '| Ablation: without the gate | any | [ ] | `write_run_json(..., plan="without the gate")` |' in text
+    call = '`write_run_json(..., plan="without the gate", dataset="CIFAR-100")`'  # there is no other to choose
+    assert f"| Ablation: without the gate | CIFAR-100 | [ ] | {call} |" in text and "several datasets" not in text
     assert "- peak memory: lower is better; GB, training" in text
     files = {name: json.loads(data) for name, data in re.findall(r"^- `(\w+\.json)`: `(.+)`$", text, re.M)}
     assert files["run.json"]["labels"] == {"plan": "method", "dataset": "CIFAR-100"} and files["run.json"]["seed"] == 1
     assert sorted(files["metrics.json"]) == ["accuracy", "peak memory"]
     assert "`plan` is the name in the row of the table: `method` for our method" in text
     assert str(workspace.root) not in text and str(workspace.root.parent) not in text
+
+
+def test_with_several_datasets_the_sheet_shows_how_a_run_names_them(workspace: Workspace) -> None:
+    pid = add_point(workspace)
+    lock(workspace, pid, plan(datasets=[{"name": "AirfRANS"}, {"name": "Re=100, coarse"}, {"name": "NACA0012"}]))
+    text = PlanService(workspace).export(pid, locale="en")[1]
+    assert '| Ablation: without the gate | any | [ ] | `write_run_json(..., plan="without the gate")` |' in text
+    # a name with a comma in it would not be found in a list
+    assert 'A run on several datasets names them together: `"dataset": "AirfRANS; NACA0012"`.' in text
+    lock(workspace, pid, plan(datasets=[{"name": "AirfRANS"}, {"name": "Re=100, coarse"}]), reason="less")
+    assert "several datasets" not in PlanService(workspace).export(pid, locale="en")[1]
 
 
 def test_the_sheet_in_chinese(workspace: Workspace) -> None:

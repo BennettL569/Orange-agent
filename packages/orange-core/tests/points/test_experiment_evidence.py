@@ -539,7 +539,7 @@ def test_unit_missing_note_uses_only_compared_values(
     )
     mixed = collect_evidence(svc.ws, point, request(method=[method], baseline=[baseline]))
     assert mixed.e_score == 3 and mixed.unit == "%"
-    assert "unit_missing" in mixed.notes
+    assert {"unit_missing", "fraction_and_percent"} <= set(mixed.notes)
     # The unseeded summary, excluded run and ablation do not contribute compared values.
     stated = do_import(
         svc, tmp_path, "stated", run={"exit_code": 0}, final={"acc": 86},
@@ -549,7 +549,7 @@ def test_unit_missing_note_uses_only_compared_values(
     same = collect_evidence(
         svc.ws, point, request(method=[method, failed], baseline=[stated], ablation=[baseline])
     )
-    assert "unit_missing" not in same.notes
+    assert not {"unit_missing", "fraction_and_percent"} & set(same.notes)
 
 
 def test_mixed_experiments_note(svc: ExperimentService, point: ResearchPoint, tmp_path: Path) -> None:

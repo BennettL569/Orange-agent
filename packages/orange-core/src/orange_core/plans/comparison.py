@@ -75,7 +75,7 @@ class Deviation(BaseModel):
     kind: Literal["other_dataset", "started_before_lock", "changed_after_start", "metric_absent", "not_measured"]
     runs: list[str] = Field(default_factory=list)
     datasets: list[str] = Field(default_factory=list)
-    """``other_dataset``: what the runs name."""
+    """``other_dataset``: what the runs name; ``metric_absent``: where the value is missing."""
     counted: bool = True
     """``other_dataset``: false when the runs used no planned dataset, so they are no result of the plan."""
     metric: str | None = None
@@ -130,15 +130,26 @@ class NumberRow(BaseModel):
     """Seeds, and values without a known seed."""
     difference: float | None
     """Method minus this baseline."""
+    looks_percent: bool = False
+    """A hint: the means of the method and of this baseline look like a fraction and a percentage."""
 
 
 class NumberTable(BaseModel):
-    """A planned metric on a planned dataset; empty rows while it is open which value the metric is."""
+    """A planned metric on a planned dataset."""
 
     metric: str
     better: Literal["higher", "lower"]
     dataset: str
     rows: list[NumberRow]
+    open: Literal["name_open", "split_open", "dataset_open", "unit_mismatch"] | None = None
+    """Why there are no numbers although there are results (``plans.numbers.<code>``): it is open which value or which
+    data split the metric is, or from which dataset the value of ``open_runs`` is; or the values have several units."""
+    open_runs: list[str] = Field(default_factory=list)
+    """``dataset_open``: runs on several datasets. Those of other runs still count."""
+    open_values: list[FoundValue] = Field(default_factory=list)
+    """``dataset_open``: what those runs hold."""
+    by_name: bool = False
+    """Some of the values only have the name of the metric, and nobody said what they are."""
 
 
 class RunAside(BaseModel):

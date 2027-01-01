@@ -1707,6 +1707,7 @@
   "web.point.evidence_record.p_value": "p = {p}",
   "web.point.evidence_record.preview": "Preview",
   "web.point.evidence_record.record": "Record evidence",
+  "web.point.evidence_record.done": "Evidence recorded: {evidence}.",
   "web.point.evidence_record.status_change": "Status: {from} → {to}",
   "web.point.evidence_record.status_same": "The status stays {status}.",
   "web.point.evidence_record.assessing": "Orange now assesses {id} again against {count, plural, one {# target} other {# targets}} (background job).",

@@ -6,7 +6,7 @@ import { usePlan, usePlanEvidence } from '../api/planHooks';
 import { useExperiments } from '../api/runsHooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { useT, type Translator } from '../i18n/useT';
-import { answerText, deviationText, listed, NOTE_COUNTS, OPEN_ON_PLAN, valueText } from '../lib/plan';
+import { answerText, deviationText, evidenceLine, evidenceStanding, listed, NOTE_COUNTS, OPEN_ON_PLAN, valueText } from '../lib/plan';
 import { EvidenceSummary } from './EvidenceSection';
 import { useToast } from './Toasts';
 import { Dialog, ErrorState, isStaleConflict, Loading, TONE_CLASSES, useErrorText } from './ui';
@@ -186,6 +186,7 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
       { ...snapshot.request, revision: snapshot.revision, plan_seq: snapshot.plan_seq },
       {
         onSuccess: ({ assessment }) => {
+          toast.push({ kind: 'success', message: t('web.point.evidence_record.done', { evidence: evidenceLine(tr, snapshot.result.evidence) }) });
           announce(assessment);
           onClose();
         },
@@ -197,6 +198,9 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
   const refused =
     isApiError(failure) && failure.code === 'point.evidence_runs_refused' ? ((failure.details.runs ?? []) as { run: string; reason: string }[]) : [];
   const status = (s: string) => label(`points.status.${s}`);
+  /** A point keeps one record: the one that recording would replace. */
+  const before = point.experiment_evidence;
+  const replaces = before && t('points.evidence.replaces', { evidence: evidenceLine(tr, before) });
 
   return (
     <Dialog
@@ -224,8 +228,11 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
       ) : runs.data.length === 0 ? (
         <p className="text-sm">{t('web.point.evidence_record.no_runs')}</p>
       ) : (
-        <form id={id} onSubmit={submitPreview} className="grid gap-3 text-sm">
+        <form id={id} onSubmit={submitPreview} className="grid grid-cols-1 gap-3 text-sm break-words">
           <p className="muted">{t('web.point.evidence_record.intro')}</p>
+          <p className={replaces ? `rounded-md border px-3 py-2 ${TONE_CLASSES.warning}` : 'muted'} data-testid="evidence-one">
+            {replaces ?? t('points.evidence.one')}
+          </p>
           {pairs.length > 0 && (
             <div className="grid gap-1">
               <label className="label" htmlFor={`${id}-where`}>{t('web.point.evidence_record.compare_with')}</label>
@@ -357,6 +364,8 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
                   ? t('web.point.evidence_record.status_same', { status: status(result.status.from) })
                   : t('web.point.evidence_record.status_change', { from: status(result.status.from), to: status(result.status.to) })}
               </p>
+              <p className={result.passes ? 'font-medium' : ''} data-testid="evidence-standing">{t(`points.evidence.${evidenceStanding(result.evidence)}`)}</p>
+              {replaces && <p data-testid="evidence-replaces">{replaces}</p>}
               {result.evidence.e_score < 3 && <p className={`rounded border px-3 py-1.5 text-xs ${TONE_CLASSES.warning}`}>{label('points.evidence.lowers_verdict')}</p>}
             </div>
           )}

@@ -4845,10 +4845,15 @@ export interface components {
             n: number;
             /** Difference */
             difference: number | null;
+            /**
+             * Looks Percent
+             * @default false
+             */
+            looks_percent?: boolean;
         };
         /**
          * NumberTable
-         * @description A planned metric on a planned dataset; empty rows while it is open which value the metric is.
+         * @description A planned metric on a planned dataset.
          */
         NumberTable: {
             /** Metric */
@@ -4862,6 +4867,17 @@ export interface components {
             dataset: string;
             /** Rows */
             rows: components["schemas"]["NumberRow"][];
+            /** Open */
+            open?: ("name_open" | "split_open" | "dataset_open" | "unit_mismatch") | null;
+            /** Open Runs */
+            open_runs?: string[];
+            /** Open Values */
+            open_values?: components["schemas"]["FoundValue"][];
+            /**
+             * By Name
+             * @default false
+             */
+            by_name?: boolean;
         };
         /**
          * OpenDefect

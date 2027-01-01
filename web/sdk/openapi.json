@@ -16398,6 +16398,11 @@
               }
             ],
             "title": "Difference"
+          },
+          "looks_percent": {
+            "type": "boolean",
+            "title": "Looks Percent",
+            "default": false
           }
         },
         "type": "object",
@@ -16435,6 +16440,42 @@
             },
             "type": "array",
             "title": "Rows"
+          },
+          "open": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "name_open",
+                  "split_open",
+                  "dataset_open",
+                  "unit_mismatch"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Open"
+          },
+          "open_runs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Open Runs"
+          },
+          "open_values": {
+            "items": {
+              "$ref": "#/components/schemas/FoundValue"
+            },
+            "type": "array",
+            "title": "Open Values"
+          },
+          "by_name": {
+            "type": "boolean",
+            "title": "By Name",
+            "default": false
           }
         },
         "type": "object",
@@ -16445,7 +16486,7 @@
           "rows"
         ],
         "title": "NumberTable",
-        "description": "A planned metric on a planned dataset; empty rows while it is open which value the metric is."
+        "description": "A planned metric on a planned dataset."
       },
       "OpenDefect": {
         "properties": {

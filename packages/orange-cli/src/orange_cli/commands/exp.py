@@ -38,6 +38,7 @@ from orange_cli.state import (
 if TYPE_CHECKING:
     from orange_core.plans import PlanContent, PlanView
     from orange_core.plans.comparison import Comparison, ComparisonRun, EvidencePair, Question, RunFolder
+    from orange_core.plans.model import PlanValue
     from orange_core.points.model import PlanOpenItem
 
 __all__ = ["after_import", "evidence_hints", "exp_app", "run_line"]
@@ -199,8 +200,22 @@ def _metric_command(pid: str, metric: str, *options: str) -> str:
     return _command("exp", "metric", pid, *named)
 
 
+def _said(view: PlanView, metric: str | None) -> list[PlanValue]:
+    """The values that the user called ``metric``."""
+    from orange_core.plans.model import norm
+
+    said = next((v.values for name, v in view.values.items() if norm(name) == norm(metric)), None)
+    return said if isinstance(said, list) else []
+
+
+def _words(values: Iterable[PlanValue]) -> str:
+    return _list(_value(v.name, v.split, v.dataset) for v in values)
+
+
 def _how_to_answer(view: PlanView, question: Question) -> list[str]:
     """What can be said, and the command that says it."""
+    from orange_core.plans.model import norm
+
     assert view.current is not None
     plan, out = view.current.plan, []
     if question.kind in ("run_not_said", "dataset_not_said"):
@@ -221,10 +236,34 @@ def _how_to_answer(view: PlanView, question: Question) -> list[str]:
         args = ["--is", names[0] if len(names) == 1 else "NAME", "--split", "SPLIT"]
     else:
         args = ["--is", "NAME"]
+    gone = [w for w in _said(view, question.metric) if w.name not in args or w.split]
     if len(question.datasets) < len(plan.datasets):  # an answer without --data replaces those for other datasets too
         args += [part for name in question.datasets for part in ("--data", name)]
+        gone = [w for w in gone if norm(w.dataset) in {norm(name) for name in question.datasets}]
     out.append(msg("cli.exp.answer", command=_metric_command(view.point_id, question.metric or "", *args)))
-    return [*out, msg(f"cli.exp.answer.{'split' if question.kind == 'split_open' else 'metric'}")]
+    out.append(msg(f"cli.exp.answer.{'split' if question.kind == 'split_open' else 'metric'}"))
+    return [*out, msg("cli.exp.answer.replaces", values=_words(gone))] if gone else out
+
+
+def _how_to_add(view: PlanView, metric: str, datasets: Sequence[str]) -> list[str]:
+    """The command that names a further value of ``metric`` and keeps what was said before."""
+    from orange_core.plans.model import norm
+
+    def add(words: Sequence[PlanValue], *options: str) -> str:
+        also = [part for name in [*dict.fromkeys(w.name for w in words), "NAME"] for part in ("--is", name)]
+        return msg("cli.exp.answer", command=_metric_command(view.point_id, metric, *also, *options))
+
+    words, out = _said(view, metric), []
+    if not any(w.split or w.dataset for w in words):
+        return [add(words)]
+    for dataset in datasets:  # with --data, the words for all datasets and for the other ones stay
+        here = [w for w in words if w.dataset and norm(w.dataset) == norm(dataset)]
+        splits = {w.split for w in here}
+        one = ["--split", next(iter(splits)) or ""] if len(splits) == 1 and None not in splits else []
+        out.append(add(here, *one, "--data", dataset))
+        if len(splits) > 1:
+            out.append(msg("cli.exp.answer.replaces", values=_words(here)))
+    return out
 
 
 def _deviations(view: PlanView, found: Comparison) -> list[str]:
@@ -242,11 +281,7 @@ def _deviations(view: PlanView, found: Comparison) -> list[str]:
         )
         out.append(text)
         if d.kind == "metric_absent" and d.metric and not view.archived:
-            said = view.values.get(d.metric)
-            words = said.values if said is not None and isinstance(said.values, list) else []
-            if not any(w.split or w.dataset for w in words):  # else the command would forget where they count
-                also = [part for name in [*(w.name for w in words), "NAME"] for part in ("--is", name)]
-                out.append("  " + msg("cli.exp.answer", command=_metric_command(view.point_id, d.metric, *also)))
+            out += ["  " + line for line in _how_to_add(view, d.metric, d.datasets)]
     return out
 
 
@@ -327,7 +362,7 @@ def _spread(mean: float, std: float | None) -> str:
 def _numbers_table(found: Comparison) -> Table | None:
     table = _table("metric", "dataset", "item", "mean", "difference")
     for block in found.numbers:
-        if not any(row.n for row in block.rows):
+        if not block.open and not any(row.n for row in block.rows):
             continue
         for row in block.rows:
             mean = "—" if row.mean is None else f"{_spread(row.mean, row.std)} ({row.n})"
@@ -339,6 +374,25 @@ def _numbers_table(found: Comparison) -> Table | None:
                 render.cell("" if row.kind == "method" else "—" if row.difference is None else f"{row.difference:+.3g}"),
             )
     return table if table.rows else None
+
+
+def _numbers_notes(view: PlanView, found: Comparison) -> list[str]:
+    """Why a number is not there, and where two sides look like a fraction and a percentage."""
+    out = []
+    for block in found.numbers:
+        about = {"metric": block.metric, "dataset": block.dataset}
+        if block.open:
+            out.append(msg(f"plans.numbers.{block.open}", **about, runs=_list(block.open_runs)))
+        if block.open == "dataset_open" and not view.archived:
+            args = [part for name in dict.fromkeys(v.name for v in block.open_values) for part in ("--is", name)]
+            splits = {v.split for v in block.open_values}
+            if len(splits) == 1 and (split := splits.pop()):
+                args += ["--split", split]
+            command = _metric_command(view.point_id, block.metric, *args, "--data", block.dataset)
+            out.append("  " + msg("cli.exp.answer.dataset", dataset=block.dataset, command=command))
+        if names := [row.name for row in block.rows if row.looks_percent]:
+            out.append(msg("plans.numbers.looks_percent", **about, names=_list(names)))
+    return out
 
 
 def _evidence_command(pid: str, pair: EvidencePair) -> str:
@@ -779,6 +833,8 @@ def exp_check(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> None
         if (numbers := _numbers_table(found)) is not None:
             state.text("\n" + msg("plans.compare.numbers"), style="bold")
             state.print(numbers)
+            for line in _numbers_notes(view, found):
+                state.text(line)
         if found.got:
             state.text("\n" + msg("cli.exp.success", text=" ".join(plan.plan.success.split())))
             _show_verdict(state, view)
@@ -926,12 +982,11 @@ def exp_metric(
     if sum((bool(values), not_measured, reset)) != 1 or ((split is not None or data) and not values):
         raise typer.BadParameter(msg("cli.exp.metric.one_way"))
     _, view = _open(state, pid)
-    pid, said, kept = view.point_id, None, []
+    pid, said, kept, before = view.point_id, None, [], _said(view, metric)
     if not_measured:
         said = "not_measured"
     elif values:
-        before = next((v.values for name, v in view.values.items() if norm(name) == norm(metric)), None)
-        if data and isinstance(before, list):
+        if data:
             here = set(map(norm, data))
             kept = [v.model_dump(mode="json") for v in before if v.dataset is None or norm(v.dataset) not in here]
         new = [{"name": name, "split": split, "dataset": where} for where in data or [None] for name in values]
@@ -939,6 +994,11 @@ def exp_metric(
     try:
         with _worded(state, said):
             after = state.ws_call(client.match_plan, pid, plan_seq=view.plan_seq, values={metric: said})
+    except OrangeApiError as exc:
+        if exc.code != "plan.metric_unknown" or view.current is None:
+            raise
+        names = _list(m.name for m in view.current.plan.metrics)
+        raise CliError("cli.exp.no_metric", "not in the plan", details={"name": metric, "names": names}) from None
     except CliError as exc:
         if any(str(e.get("code")).endswith("not_in_results") for e in exc.details.get("errors") or []):
             there = {(str(e.get("name")), e.get("split") or "") for e in state.ws_call(client.list_ledger, point=pid)}
@@ -952,10 +1012,15 @@ def exp_metric(
         if found is None:
             state.text(msg("cli.exp.metric.forgotten", metric=metric), style="green")
         elif isinstance(found[1], list):
-            words = _list(_value(v.name, v.split, v.dataset) for v in found[1])
+            words, tables = _words(found[1]), now.comparison.numbers if now.comparison else []
+            if any(table.by_name for table in tables if norm(table.metric) == norm(metric)):
+                words = msg("plans.values.also_by_name", values=words)
             state.text(msg("cli.exp.metric.said", metric=found[0], values=words), style="green")
         else:
             state.text(msg("cli.exp.metric.said_none", metric=found[0]), style="green")
+        now_said = said if isinstance(said, list) else []
+        if said is not None and (gone := [v for v in before if v.model_dump(mode="json") not in now_said]):
+            state.text(msg("cli.exp.metric.replaced", values=_words(gone)), style="yellow")
         if any(v["dataset"] is None for v in kept):
             state.text(msg("cli.exp.metric.both"), style="yellow")
         if now.comparison is None:
