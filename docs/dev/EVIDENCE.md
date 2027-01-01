@@ -35,7 +35,9 @@ Each observation retains the ledger ID of the value used. The finite-value check
 before these rules apply.
 
 If some method or baseline observations state a unit and others omit it, Orange adds the `unit_missing` note.
-Check that both sides use the same scale. Orange compares the recorded numbers without converting them.
+Check that both sides use the same scale. Orange compares the recorded numbers without converting them. When a unit is
+missing and the two means look like a fraction and a percentage (one not above 1, the other above 1 and not above 100, 50
+to 200 times apart), the note `fraction_and_percent` says so. It is a hint: E does not change.
 
 ## The rule
 

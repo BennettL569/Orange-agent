@@ -1391,7 +1391,12 @@ Note:
   still apply, record the evidence again.
 - When the evidence changes, earlier venue verdicts are marked "made before the current evidence". They support no
   recommendation until the target is assessed again.
-- Recording again replaces the evidence (the event log keeps the history). A read-only workspace can only preview.
+- A point keeps one evidence record. Recording again replaces it (the event log keeps the history): the dialog and the
+  preview on the command line name the present record first, with metric, comparison and strength. The preview also says
+  whether this is enough for "verified by experiment". A read-only workspace can only preview.
+- If the means of the two sides are about a hundred times apart, one not above 1 and the other not above 100, Orange says that
+  one looks like a fraction and the other like a percentage. This is a hint: it changes no number and stops nothing. Write
+  the unit beside each value in the result files; values with different units are refused.
 
 ### 8.4 The experiment plan
 
@@ -1463,7 +1468,9 @@ made there.
 per method and dataset with boxes for the seeds, how to hand in the results, and empty lines to note changes by hand.
 Each row has the call for the training script, for example
 `write_run_json(..., plan="Dense transformer", dataset="CIFAR-100")`. The function is in 14.2. With these two labels in
-`run.json` Orange knows which row a run belongs to. Without them it asks. The sheet also has an example of `run.json` and of
+`run.json` Orange knows which row a run belongs to. Without them it asks. A run on several datasets names them together,
+`dataset="CIFAR-100; SVHN"`, and gives the metrics of each dataset their own names; afterwards you say which value is from
+which dataset. The sheet also has an example of `run.json` and of
 `metrics.json`, for people who have neither the function nor this guide.
 
 **Compare the results with it.**
@@ -1480,7 +1487,8 @@ orange exp verdict P0007 reached --note "half the memory, 0.3 points below"   # 
 On the plan page:
 
 - **Results so far** says how many planned results are in, and for each entry how many are missing. A missing result is
-  not a deviation.
+  not a deviation. Above it stands the recorded evidence, if there is any: what was compared, its strength, whether it is
+  still valid, and a link to the point.
 - **Different from the plan** lists what is: a dataset that is not planned, a run older than the plan, a version locked
   after runs had started, a planned metric without a value. If only the name differs, press **Say which value is …** beside
   it.
@@ -1489,7 +1497,17 @@ On the plan page:
   does not have it. Orange does not guess. With `accuracy` and `val_accuracy` in the same files it
   asks, for each dataset on its own. Under **Which run is which** and **Which value is which metric** you can change an
   answer. **Same for …** fills in other runs of the same experiment that had the same answer.
-- **Numbers** stand beside your own words about success. Whether the goal is reached is your verdict, not Orange's.
+- **Numbers** stand beside your own words about success. Whether the goal is reached is your verdict, not Orange's. The
+  column of a metric stays when there is no number yet, with the reason below the table.
+
+Orange takes nothing for granted here. What it does not know gives no number, no comparison and no "Passed":
+
+- **Several data splits.** Results on `test` and on `val` are never put together, also when one side writes `accuracy` and the
+  other `Accuracy`. Say which split the plan means. An ablation on another split does not raise the evidence strength.
+- **A dataset that left the plan.** When version 2 has only CIFAR-100, the results on SVHN are not counted for it. Runs from
+  the time when both were planned and that do not name their dataset become a question.
+- **A run on a planned and another dataset.** Say which dataset the value is from; until then it is left out.
+- **Values with different units** under one metric give no number. Use one unit in the files and import them again.
 
 **What it answers in the evidence.** When you record experiment evidence (8.3), **Record evidence…** on the plan page offers
 the planned comparisons under **Compare with**, and `orange exp check` ends with the command, ready to run. When some runs
@@ -1502,12 +1520,12 @@ plan Orange answers two items of the rigor checklist, "Metric pre-registered" an
 | Passed | every run used started after a version was locked that names the metric | answer "Failed": your "Failed" always counts |
 | Failed: none of the metrics of the plan | no version from before the runs were imported names the value | if it is a planned metric under another name: `orange exp metric P0007 accuracy --is acc`, or **Which value is which metric** |
 | Failed: older than the plan, or another version in force by the times in `run.json` | the plan came later than the runs | answer "Passed" with a note that says where and when you fixed the metric before, or what the right time is |
-| your own answer counts | Orange cannot tell, and says why: no start time, a start close to the lock without a time zone, another hypothesis on the card … | |
+| your own answer counts | Orange cannot tell, and says why: no start time, a start close to the lock without a time zone, another hypothesis on the card, a data split or a dataset that nobody has named … | say it on the plan page, where the reason is a name, a split or a dataset |
 
 On the command line the note goes with the answer:
 `--rigor preregistered_metric=yes --note "preregistered_metric=agreed with my supervisor on 3 May"`.
 
-A point keeps one evidence record. If you planned several metrics, take the one on which your method should be **better**:
+A point keeps one evidence record, and the next one replaces it (8.3). If you planned several metrics, take the one on which your method should be **better**:
 choose it under **Metric**, or use its command; `orange exp check` prints one for each metric. The record lists the other
 planned metrics with their numbers in any case. It also names planned runs you did not use, runs you set aside (with the
 date and your reason), baselines and datasets that came into the plan only after the runs had started, and those that were
@@ -1520,6 +1538,18 @@ in the plan then and were taken out later.
   checksum to a colleague when you lock the plan, or register the exported plan with a public registry yourself.
 - A local time written with a `Z` looks like a normal UTC time if it lies before the import. Orange then counts it as it is.
 - That a run does not count, or that `acc` is the planned accuracy, is your word. Orange shows it with its date.
+
+**Good to know.**
+
+- `orange exp metric` replaces what you said about that metric before, and says what no longer counts. With `--data` only the
+  answers for these datasets are replaced. The commands that `orange exp check` prints repeat your earlier answers, and where
+  a command cannot keep them all, it says which ones it replaces.
+- One `orange exp metric` command names one data split. To name several (for example, when each side has its own), use
+  **Which value is which metric** in the browser.
+- When a file holds both a value with exactly the planned name and the one you mean, evidence on the other one is "Failed: none
+  of the metrics of the plan" until you say which value is the metric.
+- An Orange that was started before the update does not know the experiment plan. If a command or the page says that the
+  versions do not fit, run `orange server stop`, then the command again, or `orange web` for the page.
 
 The plan of an archived point can be read; restore the point to change it. Deleting a point for good deletes its plan, and
 the experiments and runs stay. Orange puts the plan into no prompt to a model.
