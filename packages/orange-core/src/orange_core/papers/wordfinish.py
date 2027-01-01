@@ -56,6 +56,8 @@ _CELL_SPACE = 108  # twips: what Word leaves free at the left and the right of a
 _BLANK = 0.28  # em: a blank of Word, in the widest of the common letters
 _THIN = 0.36  # em: a thin letter or sign, also in bold
 _EVEN = 0.62  # em: each letter in typewriter, and at least each letter and digit of a formula
+_MIXED = 0.25  # em: the space that Word sets by itself between a Chinese character and a Latin letter or a digit
+_SLACK = 10  # twips: a column exactly as wide as its text may still break it
 _SIGNS = re.compile(r"[+<=>:\u00b1\u00b7\u00d7\u00f7\u2190-\u21ff\u2208-\u220d\u2212\u2213\u2217-\u2219\u221d\u2223-\u222a\u2236-\u22ff]")
 _DRAWN = {_M + "rad": "\u221a", _M + "d": "()"}  # what a formula shows and does not have as text
 _WIDE = r"\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef"
@@ -137,6 +139,10 @@ def _wide(text: str, least: float = 0.0) -> float:
     )
 
 
+def _is_wide(ch: str) -> bool:
+    return ord(ch) >= 0x2E80
+
+
 def _in_formula(ch: str, before: str) -> float:
     """What ``ch`` takes at least in a formula: Word sets spaces around a relation and an operator, but none behind the sign of a number."""
     if _SIGNS.match(ch):
@@ -154,7 +160,8 @@ def _measured(paragraph: Element) -> tuple[str, list[float]]:
         formula = node.tag.startswith(_M)
         even = bool(shown) and node.find(f"{_M}rPr/{_M}scr[@{_M}val='monospace']" if formula else f"{_W}rPr/{_W}rStyle[@{_W}val='VerbatimChar']") is not None
         for ch in shown:
-            widths.append(_wide(ch, _EVEN if even else _in_formula(ch, text[-1:]) if formula else 0.0))
+            space = _MIXED if text[-1:].isalnum() and ch.isalnum() and _is_wide(ch) != _is_wide(text[-1]) else 0.0
+            widths.append(_wide(ch, _EVEN if even else _in_formula(ch, text[-1:]) if formula else 0.0) + space)
             text += ch
     return text, widths
 
@@ -464,7 +471,7 @@ class _Finish:
                 lines = self.lines(paragraph)
                 text, letters = _measured(paragraph)
                 wide = max((self.taken(line) + blanks for line, blanks in lines), default=0.0)
-                word, all_ = (max((sum(letters[slice(*part.span())]) for part in parts.finditer(text)), default=0.0) * self.letter for parts in (_WORD, _LINE))
+                word, all_ = (max((sum(letters[slice(*part.span())]) * self.letter + _SLACK for part in parts.finditer(text)), default=0.0) for parts in (_WORD, _LINE))
                 full = box or wide + all_
                 if span > 1:
                     over.append((span, column, wide, word, full))

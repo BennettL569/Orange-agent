@@ -409,8 +409,9 @@ def test_a_table_beside_a_picture_has_its_share_of_its_own_box(tmp_path: Path) -
         {"100\\%": 2.34, "\\textbf{100\\%}": 2.5, "f@1": 1.8, "R\\&D": 2.17},
         {"$n=12$": 2.98, "$p<0.05$": 3.73, "$d\\leq 10$": 2.99, "$\\omega=1$": 2.59, "$x\\to y$": 2.49, "$a+b$": 2.29, "$5\\times 5$": 2.27},
         {"$-0.12$": 2.61, "$\\pm 5\\%$": 2.19, "$<0.01$": 2.89, "$1/\\sqrt{n}$": 2.27, "$(0,1)$": 2.31, "$\\left(0.5\\right)$": 2.15, "$f=2$": 2.41},
+        {"方案1": 2.75, "第1组": 3.0, "3月5日": 3.75, "模型A": 2.97, "C30混凝土": 4.92, "北京市": 3.02},  # a quarter between Chinese and Latin, and no column exactly as wide as its text
     ],
-    ids=["typewriter", "signs", "relations and operators", "signs of a number, roots, brackets"],
+    ids=["typewriter", "signs", "relations and operators", "signs of a number, roots, brackets", "Chinese with letters and digits"],
 )
 def test_a_column_without_a_share_does_not_break_its_widest_cell(tmp_path: Path, cells: dict[str, float]) -> None:
     shown = [f"\\texttt{{{cell.replace('_', chr(92) + '_')}}}" if width == 0.6 * len(cell) else cell for cell, width in cells.items()]
