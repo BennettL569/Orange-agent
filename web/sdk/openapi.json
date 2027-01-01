@@ -662,6 +662,319 @@
         }
       }
     },
+    "/api/workspaces/{ws}/ratings/next": {
+      "get": {
+        "tags": [
+          "judgement"
+        ],
+        "summary": "Get Next Rating",
+        "operationId": "get_next_rating_api_workspaces__ws__ratings_next_get",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NextToRate"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/ratings:skip": {
+      "post": {
+        "tags": [
+          "judgement"
+        ],
+        "summary": "Skip Ratings",
+        "operationId": "skip_ratings_api_workspaces__ws__ratings_skip_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkipRatingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NextToRate"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/points/{pid}/rating": {
+      "post": {
+        "tags": [
+          "judgement"
+        ],
+        "summary": "Rate Point",
+        "operationId": "rate_point_api_workspaces__ws__points__pid__rating_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RatingResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/judgement": {
+      "get": {
+        "tags": [
+          "judgement"
+        ],
+        "summary": "Get Judgement",
+        "operationId": "get_judgement_api_workspaces__ws__judgement_get",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JudgementView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/judgement:withhold": {
+      "post": {
+        "tags": [
+          "judgement"
+        ],
+        "summary": "Withhold Notes",
+        "operationId": "withhold_notes_api_workspaces__ws__judgement_withhold_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithholdRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JudgementView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/judgement:claim": {
+      "post": {
+        "tags": [
+          "judgement"
+        ],
+        "summary": "Claim Opinions",
+        "operationId": "claim_opinions_api_workspaces__ws__judgement_claim_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JudgementView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{ws}/points": {
       "get": {
         "tags": [
@@ -1414,158 +1727,6 @@
             "content": {
               "application/json": {
                 "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/workspaces/{ws}/judgement": {
-      "get": {
-        "tags": [
-          "judgement"
-        ],
-        "summary": "Get Judgement",
-        "operationId": "get_judgement_api_workspaces__ws__judgement_get",
-        "parameters": [
-          {
-            "name": "ws",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "description": "Workspace id (registry UUID)",
-              "title": "Ws"
-            },
-            "description": "Workspace id (registry UUID)"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JudgementView"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/workspaces/{ws}/judgement:withhold": {
-      "post": {
-        "tags": [
-          "judgement"
-        ],
-        "summary": "Withhold Notes",
-        "operationId": "withhold_notes_api_workspaces__ws__judgement_withhold_post",
-        "parameters": [
-          {
-            "name": "ws",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "description": "Workspace id (registry UUID)",
-              "title": "Ws"
-            },
-            "description": "Workspace id (registry UUID)"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WithholdRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JudgementView"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/workspaces/{ws}/judgement:claim": {
-      "post": {
-        "tags": [
-          "judgement"
-        ],
-        "summary": "Claim Opinions",
-        "operationId": "claim_opinions_api_workspaces__ws__judgement_claim_post",
-        "parameters": [
-          {
-            "name": "ws",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "description": "Workspace id (registry UUID)",
-              "title": "Ws"
-            },
-            "description": "Workspace id (registry UUID)"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ClaimRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JudgementView"
-                }
               }
             }
           },
@@ -12155,6 +12316,31 @@
         ],
         "title": "AcceptReviewRequest"
       },
+      "Actor": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user",
+              "agent",
+              "system"
+            ],
+            "title": "Kind"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "title": "Actor",
+        "description": "Who caused an event: ``user`` (via ``cli``/``web``), an ``agent`` role, or ``system``."
+      },
       "AddPackRequest": {
         "properties": {
           "path": {
@@ -12902,6 +13088,128 @@
         ],
         "title": "BatchVerifyRequest"
       },
+      "BlindCard": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "problem": {
+            "type": "string",
+            "title": "Problem"
+          },
+          "hypothesis": {
+            "type": "string",
+            "title": "Hypothesis"
+          },
+          "motivation": {
+            "type": "string",
+            "title": "Motivation"
+          },
+          "claimed_delta": {
+            "type": "string",
+            "title": "Claimed Delta"
+          },
+          "method": {
+            "type": "string",
+            "title": "Method"
+          },
+          "mve_plan": {
+            "type": "string",
+            "title": "Mve Plan"
+          },
+          "datasets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Datasets"
+          },
+          "compute": {
+            "type": "string",
+            "title": "Compute"
+          },
+          "closest_work": {
+            "items": {
+              "$ref": "#/components/schemas/BlindWork"
+            },
+            "type": "array",
+            "title": "Closest Work"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "problem",
+          "hypothesis",
+          "motivation",
+          "claimed_delta",
+          "method",
+          "mve_plan",
+          "datasets",
+          "compute",
+          "closest_work"
+        ],
+        "title": "BlindCard",
+        "description": "What a colleague would see of a research point. Filled field by field, so that a new field of\n:class:`~orange_core.points.model.ResearchPoint` stays out until somebody decides about it."
+      },
+      "BlindWork": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          },
+          "venue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Venue"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "title",
+          "year",
+          "venue",
+          "url"
+        ],
+        "title": "BlindWork",
+        "description": "An existing work as the blind card names it, without what the novelty critic wrote about it."
+      },
       "BuildRequest": {
         "properties": {
           "engine": {
@@ -13239,6 +13547,17 @@
           "url"
         ],
         "title": "CodeResponse"
+      },
+      "Conclusion": {
+        "type": "string",
+        "enum": [
+          "recommend",
+          "doable_with_gaps",
+          "not_recommended",
+          "not_assessed"
+        ],
+        "title": "Conclusion",
+        "description": "One-line card conclusion (plan §5.3.1)."
       },
       "ConfirmPointRequest": {
         "properties": {
@@ -14361,6 +14680,10 @@
       },
       "ImportedOpinions": {
         "properties": {
+          "ratings": {
+            "type": "integer",
+            "title": "Ratings"
+          },
           "reasons": {
             "type": "integer",
             "title": "Reasons"
@@ -14379,6 +14702,7 @@
         },
         "type": "object",
         "required": [
+          "ratings",
           "reasons"
         ],
         "title": "ImportedOpinions",
@@ -14395,6 +14719,42 @@
         "additionalProperties": false,
         "type": "object",
         "title": "InstallRequest"
+      },
+      "JudgementTable": {
+        "properties": {
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "n": {
+            "type": "integer",
+            "title": "N",
+            "default": 0
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/TableRow"
+            },
+            "type": "array",
+            "title": "Rows"
+          },
+          "excluded": {
+            "$ref": "#/components/schemas/NotCounted"
+          }
+        },
+        "type": "object",
+        "required": [
+          "target"
+        ],
+        "title": "JudgementTable",
+        "description": "Blind answers next to Orange's conclusions. Counts only: no measure of agreement."
       },
       "JudgementView": {
         "properties": {
@@ -14421,16 +14781,28 @@
                 "type": "null"
               }
             ]
+          },
+          "ratings": {
+            "items": {
+              "$ref": "#/components/schemas/MyRating"
+            },
+            "type": "array",
+            "title": "Ratings"
+          },
+          "table": {
+            "$ref": "#/components/schemas/JudgementTable"
           }
         },
         "type": "object",
         "required": [
           "enabled",
           "passed_on",
-          "withheld"
+          "withheld",
+          "ratings",
+          "table"
         ],
         "title": "JudgementView",
-        "description": "``GET …/judgement``: what the explorers of the next exploration are told, and what is held back."
+        "description": "``GET …/judgement``: what the explorers of the next exploration are told and what is held back, the\nuser's ratings (newest first) and how they compare with Orange's conclusions."
       },
       "KeepSkillRequest": {
         "properties": {
@@ -14631,6 +15003,127 @@
         "title": "ModelPrice",
         "description": "User's final rates per million tokens, in the indicated currency."
       },
+      "MyRating": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "changed": {
+            "type": "boolean",
+            "title": "Changed"
+          },
+          "rating": {
+            "$ref": "#/components/schemas/PointRating"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "changed",
+          "rating"
+        ],
+        "title": "MyRating",
+        "description": "The user's present rating of one research point."
+      },
+      "NextToRate": {
+        "properties": {
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "done": {
+            "type": "integer",
+            "title": "Done",
+            "default": 0
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size",
+            "default": 0
+          },
+          "pid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pid"
+          },
+          "digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Digest"
+          },
+          "ticket": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticket"
+          },
+          "card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BlindCard"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "title": "NextToRate",
+        "description": "``GET …/ratings/next``. ``job_id``: the exploration the set belongs to (``None``: none has finished yet);\n``done`` of ``size`` research points are rated or skipped. ``pid`` … ``card`` are ``None`` when nothing waits."
+      },
+      "NotCounted": {
+        "properties": {
+          "not_blind": {
+            "type": "integer",
+            "title": "Not Blind",
+            "default": 0
+          },
+          "older_rubric": {
+            "type": "integer",
+            "title": "Older Rubric",
+            "default": 0
+          },
+          "other_target": {
+            "type": "integer",
+            "title": "Other Target",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "NotCounted",
+        "description": "Rated research points that are not in the table, by the first reason that applies."
+      },
       "NoteLine": {
         "properties": {
           "text": {
@@ -14643,12 +15136,21 @@
             },
             "type": "array",
             "title": "Ids"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "rating",
+              "archive"
+            ],
+            "title": "Source"
           }
         },
         "type": "object",
         "required": [
           "text",
-          "ids"
+          "ids",
+          "source"
         ],
         "title": "NoteLine",
         "description": "One line of the text and the research points it speaks of (several with the same reason share one)."
@@ -14725,6 +15227,104 @@
           "path"
         ],
         "title": "OpenWorkspaceRequest"
+      },
+      "OrangeView": {
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/PointStatus"
+          },
+          "checked": {
+            "type": "boolean",
+            "title": "Checked"
+          },
+          "conclusion": {
+            "$ref": "#/components/schemas/Conclusion"
+          },
+          "reason_key": {
+            "type": "string",
+            "title": "Reason Key"
+          },
+          "args": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Args"
+          },
+          "composite": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Composite"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "rubric_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rubric Version"
+          },
+          "defect": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Defect"
+          },
+          "closest_work": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BlindWork"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "checked",
+          "conclusion",
+          "reason_key"
+        ],
+        "title": "OrangeView",
+        "description": "Orange's view at the time of a rating, with the worst present finding of its check."
       },
       "OutlineRequest": {
         "properties": {
@@ -15130,6 +15730,99 @@
         "title": "PointEvidenceRequest",
         "description": "Body of ``POST …/points/{pid}/evidence``: the evidence request (design §2) plus ``revision``\nand ``dry_run``. Unknown rigor items are a validation error (422)."
       },
+      "PointRating": {
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/RatingAnswer"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "known_work": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Known Work"
+          },
+          "not_blind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "seen",
+                  "picked"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Not Blind"
+          },
+          "idea": {
+            "$ref": "#/components/schemas/RatedIdea"
+          },
+          "orange": {
+            "$ref": "#/components/schemas/RatedView"
+          },
+          "actor": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "ts": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Ts"
+          },
+          "seq": {
+            "type": "integer",
+            "title": "Seq"
+          }
+        },
+        "type": "object",
+        "required": [
+          "answer",
+          "idea",
+          "orange",
+          "actor",
+          "ts",
+          "seq"
+        ],
+        "title": "PointRating",
+        "description": "One answer of a user (``point.rated``). A changed answer is a new entry; the older ones stay."
+      },
+      "PointStatus": {
+        "type": "string",
+        "enum": [
+          "draft",
+          "candidate",
+          "unverified",
+          "queued",
+          "verifying",
+          "verified",
+          "inconclusive",
+          "below_bar",
+          "rejected",
+          "selected",
+          "in_progress",
+          "completed",
+          "archived"
+        ],
+        "title": "PointStatus",
+        "description": "Main status of a research point (stable English values)."
+      },
       "PutDirectionRequest": {
         "properties": {
           "text": {
@@ -15293,6 +15986,229 @@
           "amount"
         ],
         "title": "RaiseRequest"
+      },
+      "RateRequest": {
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/RatingAnswer",
+            "description": "Is this worth a week of your work?"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "description": "Why (one sentence)"
+          },
+          "known_work": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Known Work",
+            "description": "Work that has done it already (never looked up)"
+          },
+          "digest": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Digest",
+            "description": "Digest of the text that was read"
+          },
+          "ticket": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticket",
+            "description": "Of the blind card; without it: not blind"
+          },
+          "seen_before": {
+            "type": "boolean",
+            "title": "Seen Before",
+            "description": "The user had seen Orange's view of the point before"
+          }
+        },
+        "type": "object",
+        "required": [
+          "answer",
+          "digest",
+          "seen_before"
+        ],
+        "title": "RateRequest"
+      },
+      "RatedIdea": {
+        "properties": {
+          "digest": {
+            "type": "string",
+            "title": "Digest"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "hypothesis": {
+            "type": "string",
+            "title": "Hypothesis",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "digest",
+          "title"
+        ],
+        "title": "RatedIdea",
+        "description": "The text a rating is about, as it was then."
+      },
+      "RatedPoint": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "status": {
+            "$ref": "#/components/schemas/PointStatus"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "revision",
+          "status"
+        ],
+        "title": "RatedPoint"
+      },
+      "RatedView": {
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/PointStatus"
+          },
+          "checked": {
+            "type": "boolean",
+            "title": "Checked"
+          },
+          "conclusion": {
+            "$ref": "#/components/schemas/Conclusion"
+          },
+          "reason_key": {
+            "type": "string",
+            "title": "Reason Key"
+          },
+          "args": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Args"
+          },
+          "composite": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Composite"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "rubric_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rubric Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "checked",
+          "conclusion",
+          "reason_key"
+        ],
+        "title": "RatedView",
+        "description": "What Orange thought of a research point when the user rated it; a later re-score changes nothing here."
+      },
+      "RatingAnswer": {
+        "type": "string",
+        "enum": [
+          "worth",
+          "not_worth",
+          "unsure"
+        ],
+        "title": "RatingAnswer",
+        "description": "The user's answer to \"Is this worth a week of your work?\"."
+      },
+      "RatingResult": {
+        "properties": {
+          "rating": {
+            "$ref": "#/components/schemas/PointRating"
+          },
+          "orange": {
+            "$ref": "#/components/schemas/OrangeView"
+          },
+          "point": {
+            "$ref": "#/components/schemas/RatedPoint"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rating",
+          "orange",
+          "point"
+        ],
+        "title": "RatingResult"
       },
       "ReferencesFromPointsRequest": {
         "properties": {
@@ -16171,6 +17087,41 @@
         ],
         "title": "SetKeyRequest"
       },
+      "SkipRatingRequest": {
+        "properties": {
+          "pid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pid"
+          },
+          "rest": {
+            "type": "boolean",
+            "title": "Rest",
+            "default": false
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id",
+            "description": "With rest: the exploration whose set the user was shown"
+          }
+        },
+        "type": "object",
+        "title": "SkipRatingRequest",
+        "description": "Either ``pid`` or ``rest: true``."
+      },
       "Stage": {
         "type": "string",
         "enum": [
@@ -16292,6 +17243,39 @@
           "metrics"
         ],
         "title": "TableRequest"
+      },
+      "TableRow": {
+        "properties": {
+          "checked": {
+            "type": "boolean",
+            "title": "Checked"
+          },
+          "conclusion": {
+            "$ref": "#/components/schemas/Conclusion"
+          },
+          "worth": {
+            "type": "integer",
+            "title": "Worth",
+            "default": 0
+          },
+          "not_worth": {
+            "type": "integer",
+            "title": "Not Worth",
+            "default": 0
+          },
+          "unsure": {
+            "type": "integer",
+            "title": "Unsure",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "checked",
+          "conclusion"
+        ],
+        "title": "TableRow",
+        "description": "How the user answered where Orange came to this conclusion."
       },
       "TestProviderRequest": {
         "properties": {

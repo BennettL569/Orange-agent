@@ -911,7 +911,7 @@ orange explore start --hours 2 --budget 30 --max-rounds 10 --depth quick --follo
 | `--max-rounds` | maximum rounds (≤ 50) | `explore.max_rounds` = 10 |
 | `--depth` | verification depth `quick` / `standard` / `deep` | `points.verify_depth` = standard |
 | `--prevent-sleep` | keep the computer awake during the window | off |
-| `--no-my-reasons` | do not tell the explorers your archive reasons this time (see below) | off |
+| `--no-my-reasons` | do not tell the explorers your reasons this time (see below) | off |
 | `--follow` | watch the progress after starting | off |
 
 Each round goes like this:
@@ -928,28 +928,31 @@ Each round goes like this:
 The run stops when the time, the budget or the rounds are used up, or after 3 rounds without a new
 point, and then writes a report.
 
-**The explorers know why you archived a point.** The reason you typed when archiving a point (section 8) goes
-to the three explorers as a hint: avoid ideas that would earn the same objection. No score is changed, and the
-judges never see it. Whether this leads to better ideas has not been tested.
+**The explorers know what you think of earlier research points.** The reasons you typed when rating (section 8.5)
+or archiving (section 8) a point, and works you named as existing, go to the three explorers as a hint: avoid ideas
+that would earn the same objection, look for ideas that share what you praised. No score is changed, and the judges
+never see it. Whether this leads to better ideas has not been tested. A reason influences which *new* ideas are
+looked for; it does not hold back a research point that is already there.
 
 - **See the text.** The window that starts an exploration says how many research points it is about. **Show the
-  text** shows what they are told, word for word. There you can edit a reason, choose **Do not pass on**, or tick **Not
-  this time**. **Start** waits until a change to a reason is saved or cancelled. In the terminal, `orange explore
-  start` tells you first; for the text and a choice per point:
+  text** shows what they are told, word for word. There you can edit an archive reason (the reason of a rating:
+  `orange point rate P0009`), choose **Do not pass on**, or tick **Not this time**. **Start** waits until a change to
+  a reason is saved or cancelled. In the terminal, `orange explore start` tells you first; for the text and a choice
+  per point:
 
   ```sh
   orange point judgement                   # the text for the explorers, and what is held back
   orange point judgement --withhold P0009  # hold this one back; --pass-on P0009 passes it on again
   ```
 
-- **How much.** Only the newest 15 lines of the last 12 months. Points with the same reason share one line. At
-  most 300 characters of a reason are passed on.
-- **What is not passed on.** The reason of a score review, stage reasons and answers to questions about a single
-  research point. Wishes that are not about one point belong in the research direction.
+- **How much.** Only the newest 15 lines of the last 12 months, and for each point only the newest thing you wrote
+  about it. Points with the same reason share one line. At most 300 characters of a reason are passed on.
+- **What is not passed on.** A rating without a reason, the reason of a score review, stage reasons and answers to
+  questions about a single research point. Wishes that are not about one point belong in the research direction.
 - **During a run.** If the run passes your reasons on, a reason you type meanwhile is passed on from the next
   round. If you turn the switch off meanwhile, nothing is passed on from the next round.
-- **Imported projects.** Reasons from before the import may be somebody else's. Orange does not use them until you
-  say whose they are: **They are mine** or **Someone else's** in the start window, or `orange point judgement
+- **Imported projects.** Ratings and reasons from before the import may be somebody else's. Orange does not use them
+  until you say whose they are: **They are mine** or **Someone else's** in the start window, or `orange point judgement
   --mine` / `--not-mine`. You can change the answer later. A reason you type yourself after the import is yours,
   also when it repeats the old one word for word (`orange point archive P0009 --reason "…"`). A folder that was
   simply copied has no record of an import; Orange cannot tell whose the reasons are and takes them for yours.
@@ -1062,6 +1065,7 @@ orange point select P0007 --venue tier/ccf-b-ai-ml-conf --yes   # choose a point
 orange point assess P0007 --venue jcp     # fine assessment by the whole judge panel (section 5)
 orange point archive P0009 --reason "duplicates another project of the group"
 orange point archive P0009 --never-again   # and Orange does not suggest this idea again
+orange point rate                          # rate new points before you see Orange's view (section 8.5)
 orange point restore P0009
 ```
 
@@ -1196,8 +1200,9 @@ The stages are planning, experimenting, analyzing, writing and reviewing. The bo
 on each card in progress, and the point page has the same buttons (**Mark completed** asks first, as
 the CLI does: a completed point can be archived but never returns to a work stage). `purge` deletes an archived point
 for good: its folder and its row disappear, but the event log keeps its history. It cannot be
-undone, so it always asks (`--yes` skips the question). Orange then no longer uses your reason and may suggest the idea again, also when you had
-archived it with **never suggest again**; to keep it away, leave the point in the archive.
+undone, so it always asks (`--yes` skips the question). Orange then no longer uses your rating or your reason and may
+suggest the idea again, also when you had archived it with **never suggest again**; to keep it away, leave the point in
+the archive.
 
 **Items to fix.** Find the current item ids with `orange point show P0007`. Tick items on the web card or run
 
@@ -1373,6 +1378,54 @@ Note:
 - When the evidence changes, earlier venue verdicts are marked "made before the current evidence". They support no
   recommendation until the target is assessed again.
 - Recording again replaces the evidence (the event log keeps the history). A read-only workspace can only preview.
+
+### 8.5 Rate new research points yourself
+
+Is a new research point worth a week of your work? Answer before you look at Orange's scores, so that they do not
+influence you. This works in the terminal:
+
+```sh
+orange point rate          # the new points of the latest exploration, one after the other
+orange point rate P0007    # one point by its id, also to change an answer
+orange point rate P0007 --answer not-worth --why "only another benchmark table" --known-work "Smith et al., 2024"
+orange point judgement     # what the explorers are told, your ratings, and the table
+```
+
+**The blind rating.** Orange shows up to 5 points of the latest finished exploration, one at a time and in a random
+order. You see what a colleague would see: the text of the card, the smallest experiment, the datasets and compute, and
+the closest works. You answer *worth a week*, *not worth it* or *cannot tell*, and can add why, and name a work that has
+done it already (Orange does not check that work). Only then does Orange show its conclusion, its score and the main
+reason. `s` skips a point, and it is not offered again; `e` ends the set; `q` keeps the rest for later. The next
+exploration brings a new set. Points that Orange archived, and points you have already done something with, are not
+offered.
+
+**What follows from an answer**
+
+- A reason, or a work you named, goes to the explorers of the next exploration as a hint (section 7). An answer without
+  either is saved, but the explorers do not learn why.
+- **Not worth it:** Orange does not choose the point for verification by itself, unless you pin it. You can still
+  verify it by hand. When Orange archives it later because it was not picked, lightly reworded versions stay away as
+  well, as with **never suggest again**. In the blind rating Orange asks whether to archive it at once.
+- **Worth a week:** Orange does not archive the point for not being picked several rounds in a row.
+- Scores, conclusions and the order of the points stay as they are, and the judges never see your answer. The chat
+  model is not shown your ratings either.
+
+**The table** in `orange point judgement` puts your answers next to Orange's conclusions: what you said about the points
+that Orange recommended, and about the ones it did not. Checked points and points with an early screening only are
+counted separately. It holds counts and nothing else; with fewer than 30 blind ratings it says nothing reliable about
+how well you agree. You were asked about a week of your work, Orange judges how well a point suits your main target, so
+a difference does not mean that either is wrong. For each point your first blind answer counts, also when you change it
+later. Not counted are answers that were not blind, that belong to another main target than the present one, or that
+were given under an older scoring rubric. Two more limits: points that Orange archived itself are never shown in the
+blind rating, and only one target is looked at.
+
+**When is an answer blind?** When you gave it in the blind rating, said that you had not seen Orange's scores, and had
+not done anything else with the point before. Orange cannot know what you have seen in a browser, in a report or in the
+chat, so it asks once at the start. An answer that is not blind is used like any other, only not counted in the table.
+
+A rating is saved in the project like every other change: it appears in the version history (section 16.3), and whoever
+gets the project can read it. To change an answer, rate the point again; the earlier answers are kept. In an imported
+project, earlier ratings are not used until you say that they are yours (section 7).
 
 ## 9. The inbox
 
@@ -1570,7 +1623,7 @@ A value can be a number, `true`/`false`, `null` (back to the default), a JSON li
 | `points.ask_policy` | `balanced` or `strict` |
 | `points.revise_after_review` | `true` (default) / `false` — at `standard` or `deep` depth, revise an eligible agent point once and verify it again if a fatal flaw is confirmed or remains unsettled. Open fixes alone never trigger revision. |
 | `explore.max_rounds`, `explore.top_k`, `explore.idle_rounds_stop`, `explore.max_hours` | exploration limits |
-| `explore.use_my_reasons` | `true` (default) / `false`: tell the explorers your reasons for archived research points (section 7) |
+| `explore.use_my_reasons` | `true` (default) / `false`: tell the explorers your reasons for ratings and archived research points (section 7) |
 | `budget.currency`, `budget.usd_to_cny`, `budget.project_limit`, `budget.explore_window` | budget |
 | `budget.verify_cost_target` | target for the median cost of verifying one point, checked by `orange budget report` (10.1) |
 | `venues.save_threshold` | `borderline` or `meets` |
@@ -1627,10 +1680,10 @@ orange privacy dataflow --all    # also roles that have no model
 The web shows the same under Settings → Privacy. By default literature services receive only a few
 keywords (`literature.external_search = keywords_only`).
 
-**Your archive reasons.** An exploration sends them to the model of the role "explorer", once per explorer and
-round (section 7). Literature services do not get them. But an idea proposed after reading them can reflect
-them, and the keywords of an idea are searched. The prompt tells the model not to copy your words; Orange
-cannot guarantee that it obeys. After "do not pass on", or with the switch off, the sentences stay in the project
+**Your reasons for ratings and archived points**, and the works you named as existing. An exploration sends them to
+the model of the role "explorer", once per explorer and round (section 7). Literature services do not get them. But an
+idea proposed after reading them can reflect them, and the keywords of an idea are searched. The prompt tells the model
+not to copy your words; Orange cannot guarantee that it obeys. After "do not pass on", or with the switch off, the sentences stay in the project
 files, in the version history and in an `orange export`, also after you delete the point.
 A rollback (16.3) restores the settings and choices of that time: anything you held back or switched off since
 is undone, so look at the text again before the next exploration.

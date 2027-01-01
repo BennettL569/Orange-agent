@@ -20,12 +20,14 @@ from orange_cli.commands.common import (
     confirm,
     currency_info,
     edit_text,
+    format_local_time,
     latest_job,
     normalize_id,
     parse_model_options,
     parse_selection,
 )
 from orange_cli.commands.point_drafts import follow_draft, split_papers
+from orange_cli.commands.ratings import target_name
 from orange_cli.progress import (
     JobView,
     event_job_id,
@@ -424,6 +426,7 @@ def _after_hint(state: AppState, view: JobView) -> None:
     if view.state != "completed":
         return
     if view.kind == "explore":
+        _rate_hint(state, view.id)
         state.text(msg("cli.explore.report_hint", id=view.id), style="dim")
     elif view.kind == "scan":
         state.text(msg("cli.explore.scan_done_hint"), style="dim")
@@ -436,6 +439,16 @@ def _after_hint(state: AppState, view: JobView) -> None:
     elif view.kind == "review":
         paper = str(view.params.get("paper_id") or view.progress.get("paper_id") or "")
         state.text(msg("cli.paper.review.done_hint", id=view.id, paper=paper), style="dim")
+
+
+def _rate_hint(state: AppState, job_id: str) -> None:
+    """New research points of this exploration wait for the blind rating: best before its report is read."""
+    try:
+        waiting = state.ws_call(state.client().next_rating)
+    except OrangeApiError:
+        return  # a hint only
+    if waiting["pid"] is not None and waiting["job_id"] == job_id:
+        state.text(msg("cli.explore.rate_hint", count=waiting["size"] - waiting["done"]))
 
 
 def _verify_outcomes(state: AppState, view: JobView) -> None:
@@ -529,7 +542,8 @@ def _tell_my_reasons(state: AppState, client: OrangeClient) -> int:
         return 0
     imported = view.get("imported")
     if imported and imported.get("mine") is None:
-        state.text(msg("cli.explore.imported_reasons", count=imported.get("reasons") or 0), style="yellow")
+        counts = {kind: imported.get(kind) or 0 for kind in ("ratings", "reasons")}
+        state.text(msg("cli.explore.imported_reasons", **counts), style="yellow")
     count = int(view["passed_on"]["count"])
     if count:
         state.text(msg("cli.explore.my_reasons", count=count))
@@ -1076,7 +1090,8 @@ def point_judgement(
     pass_on: Annotated[list[str] | None, typer.Option("--pass-on")] = None,
     mine: Annotated[bool | None, typer.Option("--mine/--not-mine")] = None,
 ) -> None:
-    """What the next exploration tells the explorers about the user's opinions, word for word.
+    """What the next exploration tells the explorers about the user's opinions, word for word; the user's
+    ratings, and the blind ones next to Orange's conclusions.
     ``--withhold`` / ``--pass-on`` decide per research point, ``--mine`` / ``--not-mine`` whose the reasons in
     an imported project are. All ids are checked first, so an error means that nothing was changed."""
     state = get_state(ctx)
@@ -1113,7 +1128,8 @@ def _show_judgement(state: AppState, view: dict[str, Any]) -> None:
     if imported := view.get("imported"):
         answer = {True: "mine", False: "not_mine"}.get(imported.get("mine"), "unanswered")
         style = "yellow" if answer == "unanswered" else "dim"
-        state.text(msg(f"cli.point.judgement.imported.{answer}", count=imported.get("reasons") or 0), style=style)
+        counts = {kind: imported.get(kind) or 0 for kind in ("ratings", "reasons")}
+        state.text(msg(f"cli.point.judgement.imported.{answer}", **counts), style=style)
     if not view.get("enabled"):
         state.text(msg("cli.point.judgement.off"), style="yellow")
     if passed_on["lines"]:
@@ -1130,6 +1146,14 @@ def _show_judgement(state: AppState, view: dict[str, Any]) -> None:
         for line in view["withheld"]:
             state.text(line["text"], style="dim")
     state.text(msg("explore.judgement.scope"), style="dim")
+    if view["ratings"]:
+        state.text("\n" + msg("cli.point.judgement.ratings"), style="bold underline")
+        for row in view["ratings"]:
+            for line in render.rating_lines(row, format_local_time(row["rating"]["ts"])[:10]):
+                state.print(line)
+        state.text(msg("points.rating.in_project"), style="dim")
+        state.text("")
+        state.print(render.judgement_table(view["table"], target_name(state, view["table"]["target"])))
 
 
 @point_app.command("restore", cls=LocalizedCommand)

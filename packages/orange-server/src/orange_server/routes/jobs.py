@@ -25,7 +25,7 @@ gpu_hours?, prevent_sleep, use_my_reasons?}``; verify params: ``{ids | point_ids
 ``{point_ids | ids, source?, venue?, max_points?}`` (``source`` is what ``points:import`` stored); scan /
 analyze: ``{}``
 (``analyze`` - the clarification checklist of the direction - is also started by ``PUT …/direction``).
-``use_my_reasons: true`` passes the user's reasons for archived points on to the explorers (the text of ``GET
+``use_my_reasons: true`` passes the user's reasons for ratings and archived points on to the explorers (the text of ``GET
 …/judgement``); a client sends it only when it showed that text. Without it nothing is passed on.
 Every kind also takes ``models``: task-level routing (plan §5.7) ``{role: "provider:model", judge:
 [...]}`` for this job only; a malformed entry is ``jobs.invalid_params``, one the routing refuses

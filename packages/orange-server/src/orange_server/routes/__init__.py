@@ -121,8 +121,8 @@ def api_routers() -> list[APIRouter]:
         app_config.router,
         config.router,
         direction.router,
+        judgement.router,  # before ``/points/{pid}/{action}``, which would take ``/points/{pid}/rating``
         points.router,
-        judgement.router,
         questions.router,
         venues.router,
         venue_profiles.router,

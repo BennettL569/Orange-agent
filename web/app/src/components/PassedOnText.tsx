@@ -88,7 +88,7 @@ function ImportedReasons({ ws, imported }: { ws: WorkspaceId; imported: Imported
   const text = imported.mine === null ? 'imported' : imported.mine ? 'imported_mine' : 'imported_not_mine';
   return (
     <div className="grid gap-2">
-      <p>{t(`web.reasons.${text}`, { count: imported.reasons })}</p>
+      <p>{t(`web.reasons.${text}`, { ratings: imported.ratings, reasons: imported.reasons })}</p>
       <div className="flex flex-wrap gap-2">
         {answers.map((mine) => (
           <button key={String(mine)} type="button" className="btn btn-sm" disabled={claim.isPending || readOnly} title={readOnly ? hint : undefined} onClick={() => claim.mutate(mine)}>
@@ -107,7 +107,7 @@ function ImportedReasons({ ws, imported }: { ws: WorkspaceId; imported: Imported
 
 /**
  * The text the explorers get about the user's opinions, word for word, with what is held back. A line can be
- * edited (one research point), held back, and passed on again.
+ * edited (one research point, and its reason for archiving), held back, and passed on again.
  */
 export function PassedOnText({ ws, setUnsaved }: { ws: WorkspaceId; setUnsaved?: SetUnsaved }) {
   const { t } = useT();
@@ -182,7 +182,7 @@ function NoteRow({ ws, line, withheld, busy, focus, setUnsaved, onToggle }: { ws
         <EditReason ws={ws} pid={only} setUnsaved={setUnsaved} onClose={() => setEditing(false)} />
       ) : (
         <div className="flex flex-wrap gap-2">
-          {!withheld && line.ids.length === 1 && (
+          {!withheld && line.ids.length === 1 && line.source === 'archive' && (
             <button {...button} aria-label={t('web.points.archive.edit_aria', { id: only! })} onClick={() => setEditing(true)}>
               {t('web.points.archive.edit')}
             </button>

@@ -828,9 +828,10 @@ class OrangeClient:
         return self._post(f"/workspaces/{_seg(ws)}/points/{_seg(pid)}/{_seg(action)}", body)
 
     def judgement(self, ws: str) -> dict[str, Any]:
-        """``GET /judgement`` → ``{enabled, passed_on: {lines: [{text, ids}], count, left_out}, withheld:
-        [{text, ids}], imported: {reasons, mine} | None}``: what an exploration started now would tell the
-        explorers about the user's opinions."""
+        """``GET /judgement`` → ``{enabled, passed_on: {lines: [{text, ids, source}], count, left_out}, withheld:
+        [{text, ids, source}], imported: {ratings, reasons, mine} | None, ratings: [{id, title, changed, rating}],
+        table: {target, n, rows, excluded}}``: what an exploration started now would tell the explorers about
+        the user's opinions, the user's ratings, and the blind ones next to Orange's conclusions."""
         return self._get(f"/workspaces/{_seg(ws)}/judgement")
 
     def withhold_note(self, ws: str, ids: list[str], withheld: bool = True) -> dict[str, Any]:
@@ -841,6 +842,37 @@ class OrangeClient:
     def claim_judgement(self, ws: str, mine: bool) -> dict[str, Any]:
         """``POST /judgement:claim``: whose the opinions from before an import are → as :meth:`judgement`."""
         return self._post(f"/workspaces/{_seg(ws)}/judgement:claim", {"mine": mine})
+
+    def next_rating(self, ws: str) -> dict[str, Any]:
+        """``GET /ratings/next`` → ``{job_id, done, size, pid, digest, ticket, card}``: the research point to
+        rate next, without anything Orange thinks of it (``pid`` … ``card`` are ``None``: nothing waits)."""
+        return self._get(f"/workspaces/{_seg(ws)}/ratings/next")
+
+    def skip_rating(self, ws: str, pid: str | None = None, *, rest_of: str | None = None) -> dict[str, Any]:
+        """``POST /ratings:skip``: do not offer ``pid`` again, or the rest of the set of the exploration
+        ``rest_of`` → as :meth:`next_rating`."""
+        body = {"pid": pid} if pid is not None else {"rest": True, "job_id": rest_of}
+        return self._post(f"/workspaces/{_seg(ws)}/ratings:skip", body)
+
+    def rate_point(
+        self,
+        ws: str,
+        pid: str,
+        answer: str,
+        *,
+        digest: str,
+        seen_before: bool,
+        ticket: str | None = None,
+        reason: str | None = None,
+        known_work: str | None = None,
+    ) -> dict[str, Any]:
+        """``POST /points/{pid}/rating`` → ``{rating, orange, point}``. ``digest`` names the text that was read;
+        the answer is blind only with the ``ticket`` of :meth:`next_rating` and ``seen_before`` false."""
+        body = {
+            "answer": answer, "digest": digest, "seen_before": seen_before, "ticket": ticket, "reason": reason,
+            "known_work": known_work,
+        }
+        return self._post(f"/workspaces/{_seg(ws)}/points/{_seg(pid)}/rating", body)
 
     def mark_fix(
         self, ws: str, pid: str, defect_id: str, *, done: bool, revision: int | None = None

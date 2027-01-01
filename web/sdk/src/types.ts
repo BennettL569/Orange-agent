@@ -785,27 +785,88 @@ export interface ResearchPoint {
   revision_pending?: boolean;
   /** The card's text was changed after its last check, by a revision or by the user (computed by the server). */
   check_outdated?: boolean;
-  /** The user's was the last archive action. With `negative_memory`: reworded versions of the idea stay away too. */
+  /** Archived by the user, or rated "not worth it". With `negative_memory`: reworded versions of the idea stay away too. */
   archived_by_user?: boolean;
   /** `archive_reason` is what the user typed, not a code. */
   archive_reason_typed?: boolean;
-  /** The user does not want this reason passed on to the explorers. */
+  /** The user does not want their sentence about the point passed on to the explorers. */
   note_withheld?: boolean;
+  /** The user's own ratings, oldest first. */
+  ratings?: PointRating[];
+  /** Names the card's text in `POST …/points/{pid}/rating`. */
+  card_digest?: string;
+}
+
+/** Is this worth a week of your work? */
+export type RatingAnswer = 'worth' | 'not_worth' | 'unsure';
+
+/** What Orange thought of a research point when it was rated. */
+export interface RatedView {
+  status: PointStatus;
+  /** A verification had a result; false: early screening only. */
+  checked: boolean;
+  conclusion: ConclusionValue;
+  /** i18n key, formatted with `args`. */
+  reason_key: string;
+  args: Record<string, string | number>;
+  composite: number | null;
+  target: string | null;
+  rubric_version: string | null;
+}
+
+/** One answer of the user; a changed answer is a new entry. */
+export interface PointRating {
+  answer: RatingAnswer;
+  reason: string | null;
+  /** Work that has done it already, as the user named it; never looked up. */
+  known_work: string | null;
+  /** null: answered on the blind card; `seen`: there, but the user knew the score; `picked`: anywhere else. */
+  not_blind: 'seen' | 'picked' | null;
+  /** The text that was rated. */
+  idea: { digest: string; title: string; hypothesis: string };
+  orange: RatedView;
+  actor: EventActor;
+  ts: string;
+  seq: number;
 }
 
 /** One line of what the explorers are told, and the research points it speaks of. */
 export interface NoteLine {
   text: string;
   ids: string[];
+  /** Where the sentence was typed: a correction goes there. */
+  source: 'rating' | 'archive';
 }
 
-/** Reasons that came with an imported project; `mine`: the user's answer whose they are (null: none yet). */
+/** Opinions that came with an imported project; `mine`: the user's answer whose they are (null: none yet). */
 export interface ImportedOpinions {
+  ratings: number;
   reasons: number;
   mine: boolean | null;
 }
 
-/** `GET …/judgement`: what an exploration started now would tell the explorers about the user's opinions. */
+/** The user's present rating of one research point; `changed`: the card's text is another one by now. */
+export interface MyRating {
+  id: string;
+  title: string;
+  changed: boolean;
+  rating: PointRating;
+}
+
+/** Blind answers next to Orange's conclusions, as counts; `target`: the project's primary target. */
+export interface JudgementTable {
+  target: string | null;
+  n: number;
+  /** Checked research points first, then the ones with an early screening only. */
+  rows: { checked: boolean; conclusion: ConclusionValue; worth: number; not_worth: number; unsure: number }[];
+  /** Rated research points that are not counted. */
+  excluded: { not_blind: number; older_rubric: number; other_target: number };
+}
+
+/**
+ * `GET …/judgement`: what an exploration started now would tell the explorers about the user's opinions, the
+ * user's ratings (newest first) and how the blind ones compare with Orange's conclusions.
+ */
 export interface JudgementView {
   /** `[explore] use_my_reasons`; false: `passed_on` is what would be passed on. */
   enabled: boolean;
@@ -819,6 +880,8 @@ export interface JudgementView {
   };
   withheld: NoteLine[];
   imported: ImportedOpinions | null;
+  ratings: MyRating[];
+  table: JudgementTable;
 }
 
 /** What the server does after a select (`[venues] assess_on_select`). */

@@ -11,8 +11,8 @@ The statements follow what the code does (see the modules named per entry):
 * **models** — every routed role sends prompts built from the project (direction, research points,
   drafts, the conversation, the text of PDFs and notes added to points or imported) to its provider's
   hosts (:func:`~orange_core.models.providers.provider_hosts`, the same rule as
-  ``ProviderStatus.hosts``); the ``explorer`` also the user's reasons for archived research points
-  (:mod:`orange_core.explore.judgement`), unless ``[explore] use_my_reasons`` is off; ``embedder`` /
+  ``ProviderStatus.hosts``); the ``explorer`` also the user's reasons for ratings and archived
+  research points (:mod:`orange_core.explore.judgement`), unless ``[explore] use_my_reasons`` is off; ``embedder`` /
   ``reranker`` send knowledge-base passages and search queries, and the ``embedder`` also a research point's text (title, problem, hypothesis, method, claimed
   increment) with a venue's recent abstracts for the scope comparison of venue assessments
   (:mod:`orange_core.venues.similarity`). A project privacy mode (``local_models_only``, ``zdr_only``) refuses a model

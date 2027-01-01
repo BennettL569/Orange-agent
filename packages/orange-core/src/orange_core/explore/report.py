@@ -18,6 +18,7 @@ from orange_core.points.views import status_text
 
 if TYPE_CHECKING:
     from orange_core.explore.services import ExploreServices
+    from orange_core.workspace import Workspace
 
 __all__ = [
     "collect_job_points",
@@ -79,13 +80,13 @@ def finding_text(kind: str, data: dict[str, Any], fallback: str, locale: str) ->
     return fallback if text == key else text
 
 
-def collect_job_points(services: ExploreServices, job_id: str) -> list[str]:
+def collect_job_points(ws: Workspace, job_id: str) -> list[str]:
     """Ids of the points created by ``job_id`` (their ``point.created`` idempotency key starts with the
     job id), in creation order."""
-    record = services.workspace.state.jobs.get(job_id)
+    record = ws.state.jobs.get(job_id)
     since = max(0, (record.created_seq if record else 1) - 1)
     out: list[str] = []
-    for event in services.workspace.events.effective_events(since):
+    for event in ws.events.effective_events(since):
         if event.type == "point.created" and event.subject and (event.idem or "").startswith(f"{job_id}:"):
             out.append(event.subject)
     return list(dict.fromkeys(out))
@@ -109,7 +110,7 @@ def job_outcome_counts(services: ExploreServices, job_id: str, locale: str = "en
       ``{title, reason, reason_text}``, from the job's findings memory;
     * ``points_added`` / ``points_dropped`` — the two counters."""
     points_svc = services.points
-    pids = [pid for pid in collect_job_points(services, job_id) if points_svc.exists(pid)]
+    pids = [pid for pid in collect_job_points(services.workspace, job_id) if points_svc.exists(pid)]
     points = [points_svc.get(pid) for pid in pids]
     live = [p for p in points if p.status is not PointStatus.ARCHIVED]
     archived = [p for p in points if p.status is PointStatus.ARCHIVED]

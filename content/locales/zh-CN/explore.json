@@ -87,7 +87,7 @@
   "explore.judgement.would_be": "打开后会传：",
   "explore.judgement.nothing": "没有要传给探索者的理由。",
   "explore.judgement.left_out": "另有 {count} 条不传：只传最近 12 个月里最新的 15 条。",
-  "explore.judgement.scope": "会传：归档研究点时写的理由。不会传：复核分数的理由、退回阶段的理由、对单个研究点提问的回答。与具体研究点无关的要求请写在研究方向页。",
+  "explore.judgement.scope": "会传：评价和归档研究点时写的理由，以及你写出的已有工作。不会传：没写理由的回答、复核分数的理由、退回阶段的理由、对单个研究点提问的回答。与具体研究点无关的要求请写在研究方向页。",
   "explore.finding.needs_input": "{pid} 需要你先回答问题（{question}）才能验证。",
   "explore.finding.verified": "{pid}“{title}”：推理检查没有发现致命缺陷。",
   "explore.finding.inconclusive": "{pid}“{title}”验证结果不确定（{reasons}）。",

@@ -1,13 +1,14 @@
 """Payload models of the ``point.*`` events (ARCHITECTURE.md §4).
 
 Registered when :mod:`orange_core.points.events` is imported. Every ``point.*`` event except
-``point.purged`` may carry the card ``conclusion`` after the change (``PointService._commit``); the
-reducers also accept ``null``. See :mod:`orange_core.events.payloads`.
+``point.purged`` and ``point.rating_skipped`` may carry the card ``conclusion`` after the change
+(``PointService._commit``); the reducers also accept ``null``. See :mod:`orange_core.events.payloads`.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -19,6 +20,9 @@ from orange_core.points.model import (
     ExperimentEvidenceData,
     PointRevision,
     Provenance,
+    RatedIdea,
+    RatedView,
+    RatingAnswer,
     ReasoningCheck,
     ReasoningReview,
     Resources,
@@ -41,6 +45,8 @@ __all__ = [
     "PointNoteWithheldData",
     "PointPinnedData",
     "PointPurgedData",
+    "PointRatedData",
+    "PointRatingSkippedData",
     "PointRestoredData",
     "PointScoreReviewedData",
     "PointScoredData",
@@ -275,6 +281,29 @@ class PointNoteWithheldData(_PointEventData):
     """``true``: the user's sentence about the point is not passed on to the explorers."""
 
 
+class PointRatedData(_PointEventData):
+    """``data`` of ``point.rated`` (the user's answer to "Is this worth a week of your work?")."""
+
+    answer: RatingAnswer
+    reason: str | None = None
+    """Why (one sentence, at most 300 characters)."""
+    known_work: str | None = None
+    """Work that has done it already, as the user named it (at most 200 characters; never looked up)."""
+    not_blind: Literal["seen", "picked"] | None = None
+    """``null``: answered on the blind card; ``seen``: there, but the user had seen Orange's view before;
+    ``picked``: anywhere else."""
+    idea: RatedIdea
+    """The text that was rated."""
+    orange: RatedView
+    """Orange's view at that moment."""
+
+
+class PointRatingSkippedData(BaseModel):
+    """``data`` of ``point.rating_skipped`` (empty: the point is not offered for blind rating again)."""
+
+    model_config = _CONFIG
+
+
 def register_payloads() -> None:
     from orange_core.points import events as ev
 
@@ -297,3 +326,5 @@ def register_payloads() -> None:
     register_payload(ev.EVIDENCE_RECORDED, PointEvidenceRecordedData)
     register_payload(ev.LITERATURE_CHECKED, PointLiteratureCheckedData)
     register_payload(ev.NOTE_WITHHELD, PointNoteWithheldData)
+    register_payload(ev.RATED, PointRatedData)
+    register_payload(ev.RATING_SKIPPED, PointRatingSkippedData)

@@ -442,6 +442,20 @@
       "event_type": "point.purged"
     },
     {
+      "path": "events/point.rated.schema.json",
+      "title": "Orange event point.rated",
+      "model": "orange_core.points.event_payloads.PointRatedData",
+      "version": "envelope v1",
+      "event_type": "point.rated"
+    },
+    {
+      "path": "events/point.rating_skipped.schema.json",
+      "title": "Orange event point.rating_skipped",
+      "model": "orange_core.points.event_payloads.PointRatingSkippedData",
+      "version": "envelope v1",
+      "event_type": "point.rating_skipped"
+    },
+    {
       "path": "events/point.restored.schema.json",
       "title": "Orange event point.restored",
       "model": "orange_core.points.event_payloads.PointRestoredData",

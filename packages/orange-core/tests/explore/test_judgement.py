@@ -24,7 +24,7 @@ from orange_core.explore.testing import (
 )
 from orange_core.history import list_snapshots, rollback
 from orange_core.literature.testing import FakeLiteratureService
-from orange_core.points import PointService
+from orange_core.points import PointService, card_digest
 from orange_core.runtime_api import AgentCall
 from orange_core.snapshots import snapshot
 from orange_core.testing import FakeRuntime
@@ -341,10 +341,16 @@ def _told(ws: Workspace) -> list[tuple[str | None, int | None, str]]:
     return [(f.job_id, f.round, f.data["ids"]) for f in found]
 
 
-async def test_typed_archive_reason_reaches_the_explorers(workspace: Workspace) -> None:
+@pytest.mark.parametrize("typed", ["archive_reason", "rating", "known_work"])
+async def test_typed_reason_reaches_the_explorers(workspace: Workspace, typed: str) -> None:
     """Reproduced on 2026-12-31: a hand-typed reason was in 0 of 65 prompts of the next exploration."""
     services = _services(workspace)
-    pid = _add(services.points, "Archived without a block", "h", f"{MARKER} already done")
+    said = f"{MARKER} already done"
+    pid = _add(services.points, "Archived without a block", "h", said if typed == "archive_reason" else None)
+    if typed != "archive_reason":
+        words = {"reason" if typed == "rating" else typed: said}
+        digest = card_digest(services.points.get(pid))
+        services.points.rate(pid, "not_worth", digest=digest, seen_before=True, **words)
     shown = judgement_view(workspace).passed_on.text
     calls = await _explore(services, rounds=2, use_my_reasons=True)
     told = [c for c in calls if c.role in EXPLORERS]

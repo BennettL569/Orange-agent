@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 from orange_cli import sdk
-from orange_cli.testing import FakeServer, judgement, make_workspace, run_cli, sse_frames
+from orange_cli.testing import FakeServer, judgement, make_workspace, next_rating, run_cli, sse_frames
 from orange_core.i18n import t
 
 LOCALES = ["en", "zh-CN"]
@@ -1329,6 +1329,9 @@ def test_wait_for_receipt_polls_briefly_and_follow_prints_late_receipt(ws: Path)
             self.calls += 1
             return self._responses[idx]
 
+        def next_rating(self, ws_id: str) -> dict[str, Any]:
+            return next_rating()
+
         def stream_events(self, ws_id: str, *, since: int | None = None) -> Any:
             events = [
                 {"seq": 41, "type": "job.state_changed", "subject": "J0001", "data": {"to": "completed"}}
@@ -1358,6 +1361,7 @@ def test_wait_for_receipt_polls_briefly_and_follow_prints_late_receipt(ws: Path)
     state = AppState(workspace_option=str(ws))
     state._console = Console(file=buf, force_terminal=False, width=100, color_system=None)
     state._remote_id = "ws1"
+    state._client = late_follow  # type: ignore[assignment]
     view3 = JobView.from_job({**JOB, "state": "running"})
     _follow(state, late_follow, view3, 40)  # type: ignore[arg-type]
     out = buf.getvalue()
@@ -1588,10 +1592,10 @@ def test_explore_start_says_what_the_explorers_are_told(server: FakeServer, lang
     ):
         output, params = start(view, *options)
         assert told not in output and "use_my_reasons" not in params
-    output, params = start(judgement(imported={"reasons": 2, "mine": None}))
-    assert t("cli.explore.imported_reasons", lang, count=2) in output and "use_my_reasons" not in params
-    output, _ = start(judgement(*NOTES, imported={"reasons": 2, "mine": True}))
-    assert t("cli.explore.imported_reasons", lang, count=2) not in output
+    output, params = start(judgement(imported={"ratings": 1, "reasons": 2, "mine": None}))
+    assert t("cli.explore.imported_reasons", lang, ratings=1, reasons=2) in output and "use_my_reasons" not in params
+    output, _ = start(judgement(*NOTES, imported={"ratings": 1, "reasons": 2, "mine": True}))
+    assert t("cli.explore.imported_reasons", lang, ratings=1, reasons=2) not in output
 
     output, params = start(judgement(*NOTES), "--json")
     assert json.loads(output)["my_reasons"] == 3 and params["use_my_reasons"] is True
@@ -1602,7 +1606,7 @@ def test_explore_start_says_what_the_explorers_are_told(server: FakeServer, lang
 @pytest.mark.parametrize("lang", LOCALES)
 def test_point_judgement_shows_the_text(server: FakeServer, lang: str) -> None:
     withheld = {"text": '- P0002 "Old" | archived by the researcher | why: "\x1b[31mNo"', "ids": ["P0002"]}
-    view = judgement(*NOTES, withheld=[withheld], imported={"reasons": 1, "mine": False})
+    view = judgement(*NOTES, withheld=[withheld], imported={"ratings": 0, "reasons": 1, "mine": False})
     view["passed_on"]["left_out"] = 4
     server.json("GET", server.wpath("/judgement"), view)
 
@@ -1618,7 +1622,7 @@ def test_point_judgement_shows_the_text(server: FakeServer, lang: str) -> None:
         ("explore.judgement.left_out", {"count": 4}),
         ("explore.judgement.scope", {}),
         ("cli.point.judgement.withheld", {}),
-        ("cli.point.judgement.imported.not_mine", {"count": 1}),
+        ("cli.point.judgement.imported.not_mine", {"ratings": 0, "reasons": 1}),
     ):
         assert t(key, lang, **args) in output, key
     assert "\x1b[31m" not in output and output.index(t("cli.point.judgement.withheld", lang)) < output.index("P0002")
@@ -1627,10 +1631,10 @@ def test_point_judgement_shows_the_text(server: FakeServer, lang: str) -> None:
     server.json("GET", server.wpath("/judgement"), judgement(*NOTES, enabled=False))
     output = show()
     assert t("cli.point.judgement.off", lang) in output and t("explore.judgement.intro", lang) not in output
-    server.json("GET", server.wpath("/judgement"), judgement(imported={"reasons": 1, "mine": None}))
+    server.json("GET", server.wpath("/judgement"), judgement(imported={"ratings": 0, "reasons": 1, "mine": None}))
     output = show()
     assert t("explore.judgement.nothing", lang) in output
-    assert t("cli.point.judgement.imported.unanswered", lang, count=1) in output
+    assert t("cli.point.judgement.imported.unanswered", lang, ratings=0, reasons=1) in output
 
 
 def test_point_judgement_changes_what_is_passed_on(server: FakeServer) -> None:
@@ -1644,7 +1648,7 @@ def test_point_judgement_changes_what_is_passed_on(server: FakeServer) -> None:
     server.json("POST", server.wpath("/judgement:withhold"), judgement(NOTES[0]))
     result = run_cli(["point", "judgement", "--pass-on", "P0009", "--lang", "en"])
     assert body(withhold) == {"ids": ["P0009"], "withheld": False} and "no reason of yours" not in result.output
-    claim = server.json("POST", server.wpath("/judgement:claim"), judgement(imported={"reasons": 1, "mine": True}))
+    claim = server.json("POST", server.wpath("/judgement:claim"), judgement(imported={"ratings": 0, "reasons": 1, "mine": True}))
     for option, mine in (("--mine", True), ("--not-mine", False)):
         assert run_cli(["point", "judgement", option]).exit_code == 0
         assert body(claim) == {"mine": mine}

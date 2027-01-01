@@ -344,6 +344,30 @@ export interface Provenance {
   [key: string]: unknown;
 }
 
+/** The text a rating is about, as it was then. */
+export interface RatedIdea {
+  digest: string;
+  title: string;
+  hypothesis?: string;
+  [key: string]: unknown;
+}
+
+/** What Orange thought of a research point when the user rated it; a later re-score changes nothing here. */
+export interface RatedView {
+  status: PointStatus;
+  checked: boolean;
+  conclusion: Conclusion;
+  reason_key: string;
+  args?: Record<string, string | number>;
+  composite?: number | null;
+  target?: string | null;
+  rubric_version?: string | null;
+  [key: string]: unknown;
+}
+
+/** The user's answer to "Is this worth a week of your work?". */
+export type RatingAnswer = 'worth' | 'not_worth' | 'unsure';
+
 /** The code's decision for a single pass, with the claims and second opinions behind it. */
 export interface ReasoningCheck {
   rule: string;
@@ -1370,6 +1394,29 @@ export interface PointPurgedData {
   [key: string]: unknown;
 }
 
+/** ``data`` of ``point.rated`` (the user's answer to "Is this worth a week of your work?"). */
+export interface PointRatedData {
+  /** Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``. */
+  conclusion?: CardConclusion | null;
+  answer: RatingAnswer;
+  /** Why (one sentence, at most 300 characters). */
+  reason?: string | null;
+  /** Work that has done it already, as the user named it (at most 200 characters; never looked up). */
+  known_work?: string | null;
+  /** ``null``: answered on the blind card; ``seen``: there, but the user had seen Orange's view before; ``picked``: anywhere else. */
+  not_blind?: 'seen' | 'picked' | null;
+  /** The text that was rated. */
+  idea: RatedIdea;
+  /** Orange's view at that moment. */
+  orange: RatedView;
+  [key: string]: unknown;
+}
+
+/** ``data`` of ``point.rating_skipped`` (empty: the point is not offered for blind rating again). */
+export interface PointRatingSkippedData {
+  [key: string]: unknown;
+}
+
 /** ``data`` of ``point.restored``. */
 export interface PointRestoredData {
   /** Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``. */
@@ -1852,6 +1899,8 @@ export interface EventDataByType {
   'point.note_withheld': PointNoteWithheldData;
   'point.pinned': PointPinnedData;
   'point.purged': PointPurgedData;
+  'point.rated': PointRatedData;
+  'point.rating_skipped': PointRatingSkippedData;
   'point.restored': PointRestoredData;
   'point.score_reviewed': PointScoreReviewedData;
   'point.scored': PointScoredData;
@@ -1947,6 +1996,8 @@ export const EVENT_TYPES = [
   'point.note_withheld',
   'point.pinned',
   'point.purged',
+  'point.rated',
+  'point.rating_skipped',
   'point.restored',
   'point.score_reviewed',
   'point.scored',

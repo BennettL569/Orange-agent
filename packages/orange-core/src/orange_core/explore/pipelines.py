@@ -121,7 +121,8 @@ from orange_core.points import (
 )
 from orange_core.points.events import project_point
 from orange_core.points.evidence import assessment_evidence
-from orange_core.points.model import EDITED_AFTER_VERIFICATION, REVERIFIABLE
+from orange_core.points.model import EDITED_AFTER_VERIFICATION, REVERIFIABLE, RatingAnswer
+from orange_core.points.ratings import my_rating
 from orange_core.points.scoring import (
     ANCHORS,
     RUBRIC_VERSION,
@@ -1745,6 +1746,9 @@ def _select_candidates(s: ExploreServices, rnd: int, top_k: int, c: float) -> di
     for p in s.points.all():
         if p.status is not PointStatus.CANDIDATE or not passes_ranking_gates(p):
             continue
+        rating = my_rating(s.workspace.state, p)
+        if rating is not None and rating.answer is RatingAnswer.NOT_WORTH and not p.pinned:
+            continue  # the user would not spend a week on it: verified only by hand
         score = ucb_score(s.points.primary_score(p), rnd, p.rounds_unselected, c)
         rows.append((0 if p.pinned else 1, -score, p.id))
     rows.sort()

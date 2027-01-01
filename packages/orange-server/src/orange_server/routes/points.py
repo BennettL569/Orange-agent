@@ -4,7 +4,8 @@
 * ``GET …/points/{pid}`` → the core ``ResearchPoint`` plus computed ``composite``, ``composites``,
   ``primary_target``, ``legacy_scores``, ``passes_gates``, ``needs_human_review``, ``revision_pending``,
   ``check_outdated`` (the last check judged another text), ``highest_target``, ``can_revise``, ``open_fixes``
-  (null without a check), ``earlier_review_rule``
+  (null without a check), ``earlier_review_rule``, ``ratings`` (only the user's own, oldest first) and
+  ``card_digest`` (names the text in ``POST …/points/{pid}/rating``, ``routes/judgement.py``)
 * ``POST …/points`` ``{idea, title?, hypothesis?, method?, dataset?, datasets?, papers?, pdfs?, venue?, draft?}``
   → 201 point (+ ``draft_job``). ``papers``: DOIs, arXiv ids, OpenAlex / DBLP keys or titles; ``pdfs``: at most 5,
   each one of ``{name, content_base64}`` (≤ 10 MiB), ``{path}`` (an absolute local path, ≤ 50 MiB) or
@@ -97,13 +98,14 @@ from orange_core.points import (
     PurgeNotConfirmed,
     ResearchPoint,
     archive_reason_entry,
+    card_digest,
     done_by_user,
-    last_archiving,
     revision_pending,
 )
 from orange_core.points.drafting import confirm_draft
 from orange_core.points.experiment_evidence import EvidenceRequest
 from orange_core.points.model import ReferencePdf
+from orange_core.points.ratings import my_ratings, unwanted
 from orange_core.points.scoring import is_legacy, passes_ranking_gates
 from orange_core.points.service import VERIFY_ACTIONS, revise_refusal_reason
 from orange_core.points.states import Stage
@@ -272,9 +274,11 @@ def point_detail(ow: OpenWorkspace, point: ResearchPoint) -> dict[str, Any]:
     data["earlier_review_rule"] = summary.earlier_review_rule
     data["revision_pending"] = revision_pending(point)
     data["check_outdated"] = summary.check_outdated
-    # who archived it: with ``negative_memory``, only the user's "no" also keeps reworded versions away
-    data["archived_by_user"] = done_by_user(last_archiving(point))
+    # with ``negative_memory``, only the user's "no" (archived, or "not worth it") also keeps reworded versions away
+    data["archived_by_user"] = unwanted(ow.workspace.state, point)
     data["archive_reason_typed"] = done_by_user(archive_reason_entry(point))
+    data["ratings"] = [r.model_dump(mode="json") for r in my_ratings(ow.workspace.state, point)]
+    data["card_digest"] = card_digest(point)
     data["highest_target"] = (
         {"target_id": summary.best_target, "level": summary.best_level.value if summary.best_level else None}
         if summary.best_target

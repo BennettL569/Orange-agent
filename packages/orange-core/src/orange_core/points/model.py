@@ -15,9 +15,9 @@ Field groups:
   and judges), ``rigor`` (R checklist), ``rubric_version``, ``venue_fit``, ``evidence_type``,
   ``experiment_evidence``, ``reasoning_reviews``, ``reasoning_check``, ``refuted_by``, ``ethics_block``, ``conclusion``;
 * lifecycle — ``status`` (``draft`` until the user confirms the card of a point they added), ``stage``,
-  ``flags``, ``history``, archive bookkeeping, ``pinned``, ``draft`` (the card draft),
-  ``rounds_unselected``, ``revision`` (+1 per ``point.*`` event), ``created_at``/``updated_at``
-  (event timestamps);
+  ``flags``, ``history``, archive bookkeeping, ``pinned``, ``ratings`` (the user's answers),
+  ``draft`` (the card draft), ``rounds_unselected``, ``revision`` (+1 per ``point.*`` event),
+  ``created_at``/``updated_at`` (event timestamps);
 * accounting — ``cost_usd`` (sum of ``budget.charged`` events), ``provenance``, ``user_inputs``.
 """
 
@@ -63,9 +63,13 @@ __all__ = [
     "JudgeScore",
     "PointFlag",
     "PointFlags",
+    "PointRating",
     "PointRevision",
     "PointSummary",
     "Provenance",
+    "RatedIdea",
+    "RatedView",
+    "RatingAnswer",
     "ReasoningCheck",
     "ReasoningReview",
     "ReferenceKind",
@@ -553,6 +557,57 @@ class Transition(BaseModel):
     """Event ``seq`` that recorded the transition."""
 
 
+class RatingAnswer(StrEnum):
+    """The user's answer to "Is this worth a week of your work?"."""
+
+    WORTH = "worth"
+    NOT_WORTH = "not_worth"
+    UNSURE = "unsure"
+
+
+class RatedIdea(BaseModel):
+    """The text a rating is about, as it was then."""
+
+    digest: str
+    """:func:`card_digest` of the card that was rated."""
+    title: str
+    hypothesis: str = ""
+
+
+class RatedView(BaseModel):
+    """What Orange thought of a research point when the user rated it; a later re-score changes nothing here."""
+
+    status: PointStatus
+    checked: bool
+    """A verification had a result (of an archived point: before it was archived); else early screening only."""
+    conclusion: Conclusion
+    reason_key: str
+    """i18n key (``points.reason.*``), formatted with ``args``."""
+    args: dict[str, str | int | float] = Field(default_factory=dict)
+    composite: float | None = None
+    """0-100 for ``target`` (standard weights without one); ``None``: not scored under the current rubric."""
+    target: str | None = None
+    rubric_version: str | None = None
+
+
+class PointRating(BaseModel):
+    """One answer of a user (``point.rated``). A changed answer is a new entry; the older ones stay."""
+
+    answer: RatingAnswer
+    reason: str | None = None
+    """Why, in the user's words."""
+    known_work: str | None = None
+    """Work that has done it already, as the user named it. Orange never looks it up."""
+    not_blind: Literal["seen", "picked"] | None = None
+    """``None``: answered on the blind card. ``seen``: there, but the user knew Orange's view already;
+    ``picked``: anywhere else, or after another action of the user on the point."""
+    idea: RatedIdea
+    orange: RatedView
+    actor: Actor
+    ts: datetime
+    seq: int
+
+
 #: Fields the user may edit (``PointService.edit`` / ``orange point sync``).
 EDITABLE_FIELDS: frozenset[str] = frozenset(
     {
@@ -654,6 +709,8 @@ class ResearchPoint(BaseModel):
     note_withheld: bool = False
     """The user does not want their sentence about this point passed on to the explorers
     (``point.note_withheld``; a new sentence sets it back)."""
+    ratings: list[PointRating] = Field(default_factory=list)
+    """Every answer a user gave, oldest first; which of them count: :func:`orange_core.points.ratings.my_ratings`."""
     rounds_unselected: int = Field(default=0, ge=0)
     literature_checked_at: datetime | None = None
     """When an exploration last looked for new colliding literature (``point.literature_checked``)."""

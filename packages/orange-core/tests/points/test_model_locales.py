@@ -256,6 +256,8 @@ def test_error_codes_have_messages(locale: str) -> None:
         "point.upgrade_experiment_missing",
         "point.fix_refused",
         "point.score_review_refused",
+        "point.rating_changed",
+        "point.rating_refused",
         "point.purge_not_confirmed",
         "point.evidence_runs_refused",
         "point.evidence_split_ambiguous",

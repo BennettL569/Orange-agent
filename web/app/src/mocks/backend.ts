@@ -247,7 +247,7 @@ function createState() {
     /** Chat attachments per conversation (thread id). */
     attachments: new Map<string, { name: string; size: number; media_type: 'md' | 'txt' | 'pdf' }[]>(),
     archivedFrom: new Map<string, PointStatus>(),
-    /** An imported project: how many archive reasons came with it, and whose they are. */
+    /** An imported project: how many ratings and archive reasons came with it, and whose they are. */
     imported: null as ImportedOpinions | null,
     papers: createMockPapers(),
     references: createMockReferences(),
@@ -746,6 +746,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       return [...groups].map(([reason, points]) => ({
         text: `- ${points.length > 1 ? `${points.length} ideas: ` : ''}${points.map((p) => `${p.id} "${p.title}"`).join('; ')} | archived by the researcher | why: "${reason}"`,
         ids: points.map((p) => p.id),
+        source: 'archive' as const,
       }));
     };
     const passedOn = lines(false);
@@ -754,6 +755,8 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       passed_on: { lines: passedOn, count: passedOn.flatMap((l) => l.ids).length, left_out: 0 },
       withheld: lines(true),
       imported: state.imported,
+      ratings: [],
+      table: { target: null, n: 0, rows: [], excluded: { not_blind: 0, older_rubric: 0, other_target: 0 } },
     };
   };
 

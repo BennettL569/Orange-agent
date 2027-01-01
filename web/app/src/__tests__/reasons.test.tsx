@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
-import { createClient } from '@orange/sdk';
+import { createClient, type JudgementView } from '@orange/sdk';
 import { AppProviders, createQueryClient } from '../AppProviders';
 import { createMockBackend } from '../mocks/backend';
 import { ApprovalCard } from '../pages/ChatPage';
@@ -181,9 +181,9 @@ describe('start window: what the explorers are told', () => {
   it('asks whose the reasons of an imported project are, and takes another answer later', async () => {
     const backend = createMockBackend();
     backend.state.jobs = backend.state.jobs.filter((j) => j.id !== 'J0003');
-    backend.state.imported = { reasons: 3, mine: null };
+    backend.state.imported = { ratings: 1, reasons: 3, mine: null };
     const { user, dialog, unmount } = await openStart(backend);
-    expect(dialog.textContent).toContain('This project was imported with 3 archive reasons. Orange does not use them until you say whose they are.');
+    expect(dialog.textContent).toContain('This project was imported with 1 rating and 3 archive reasons. Orange does not use them until you say whose they are.');
     await user.click(within(dialog).getByRole('button', { name: 'They are mine' }));
     await waitFor(() => expect(backend.state.imported?.mine).toBe(true));
     await waitFor(() => expect(within(dialog).queryByRole('button', { name: 'They are mine' })).toBeNull());
@@ -192,9 +192,9 @@ describe('start window: what the explorers are told', () => {
     const settings = renderApp(wsPath('/settings'), { backend });
     await settings.user.click(await screen.findByText('What the explorers are told'));
     const text = await screen.findByTestId('passed-on-text');
-    expect(text.textContent).toContain('3 archive reasons from before the import: you said they are yours.');
+    expect(text.textContent).toContain('From before the import: 1 rating and 3 archive reasons. You said they are yours.');
     await settings.user.click(within(text).getByRole('button', { name: "Someone else's" }));
-    await waitFor(() => expect(text.textContent).toContain("you said they are someone else's, so they are not passed on."));
+    await waitFor(() => expect(text.textContent).toContain("You said they are someone else's, so Orange does not use them."));
     expect(requestsTo(backend, 'POST', /\/judgement:claim$/).map((r) => r.body)).toEqual([{ mine: true }, { mine: false }]);
   });
 });
@@ -245,6 +245,22 @@ describe('the text itself', () => {
     expect(started(backend)).toEqual([]); // saving a sentence starts nothing
   });
 
+  it('does not offer to edit the sentence of a rating as an archive reason', async () => {
+    const backend = withReasons();
+    const answer = backend.fetch;
+    backend.fetch = async (input, init) => {
+      const response = await answer(input, init);
+      if (!/\/judgement$/.test(String(input))) return response;
+      const view = (await response.json()) as JudgementView;
+      view.passed_on.lines = view.passed_on.lines.map((line) => ({ ...line, source: 'rating' }));
+      return Response.json(view);
+    };
+    const { user, dialog } = await openStart(backend);
+    await user.click(within(dialog).getByRole('button', { name: 'Show the text' }));
+    expect(await within(dialog).findByRole('button', { name: 'Do not pass on what you wrote about P0008' })).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: /^Edit/ })).toBeNull(); // saving would archive the point
+  });
+
   it('keeps an open edit when the text can not be read again', async () => {
     const backend = withReasons();
     const { user, dialog, queryClient } = await openStart(backend);
@@ -260,7 +276,7 @@ describe('the text itself', () => {
   it('can not be changed in a read-only project', async () => {
     const backend = createMockBackend({ readOnly: 'schema' });
     Object.assign(backend.state.points.find((p) => p.id === 'P0008')!, { status: 'archived', archive_reason: 'Too small', archive_reason_typed: true });
-    backend.state.imported = { reasons: 1, mine: true };
+    backend.state.imported = { ratings: 0, reasons: 1, mine: true };
     const { user } = renderApp(wsPath('/settings'), { backend });
     await screen.findByTestId('read-only-banner');
     await user.click(await screen.findByText('What the explorers are told'));

@@ -102,13 +102,22 @@ def sse_frames(events: Sequence[dict[str, Any]], *, pings: bool = True) -> bytes
 
 
 def judgement(*lines: tuple[str, list[str]], **fields: Any) -> dict[str, Any]:
-    """A ``GET …/judgement`` answer that passes ``lines`` (text, point ids) on."""
+    """A ``GET …/judgement`` answer that passes ``lines`` (text, point ids) on; without ratings."""
     passed_on = {
-        "lines": [{"text": text, "ids": ids} for text, ids in lines],
+        "lines": [{"text": text, "ids": ids, "source": "archive"} for text, ids in lines],
         "count": sum(len(ids) for _, ids in lines),
         "left_out": 0,
     }
-    return {"enabled": True, "passed_on": passed_on, "withheld": [], "imported": None, **fields}
+    excluded = {"not_blind": 0, "older_rubric": 0, "other_target": 0}
+    table = {"target": None, "n": 0, "rows": [], "excluded": excluded}
+    view = {"enabled": True, "passed_on": passed_on, "withheld": [], "imported": None, "ratings": [], "table": table}
+    return {**view, **fields}
+
+
+def next_rating(**fields: Any) -> dict[str, Any]:
+    """A ``GET …/ratings/next`` answer; without ``fields``: nothing waits."""
+    nothing = {"job_id": None, "done": 0, "size": 0, "pid": None, "digest": None, "ticket": None, "card": None}
+    return {**nothing, **fields}
 
 
 class FakeServer:
@@ -116,7 +125,7 @@ class FakeServer:
 
     ``GET /api/version`` answers ``api_version`` 1 and ``POST /api/workspaces`` (the CLI opens the project's
     folder before it uses the id) answers with the id in the folder's ``orange.toml`` by default;
-    ``GET …/judgement`` with nothing to pass on. Register more routes with
+    ``GET …/judgement`` with nothing to pass on, ``GET …/ratings/next`` with nothing to rate. Register more routes with
     :meth:`json` / :meth:`route` (the same method and path replaces a default); unmatched requests fail the
     test (respx raises).
     """
@@ -142,6 +151,7 @@ class FakeServer:
         )
         self.open_route = self.route("POST", "/workspaces").mock(side_effect=self._open)
         self.json("GET", self.wpath("/judgement"), judgement())
+        self.json("GET", self.wpath("/ratings/next"), next_rating())
         return self
 
     def _open(self, request: httpx.Request) -> httpx.Response:

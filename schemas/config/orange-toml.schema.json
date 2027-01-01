@@ -161,7 +161,7 @@
         },
         "use_my_reasons": {
           "default": true,
-          "description": "Tell the explorers why the user archived earlier research points (the client that starts an\nexploration shows the text first). ``false``: no exploration of this project gets it.",
+          "description": "Tell the explorers what the user wrote when rating or archiving earlier research points (the client\nthat starts an exploration shows the text first). ``false``: no exploration of this project gets it.",
           "title": "Use My Reasons",
           "type": "boolean"
         }

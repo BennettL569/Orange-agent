@@ -69,14 +69,17 @@ Each round `r`:
    direction-level question; paused = budget exhausted or user pause).
 2. **Context** (step): direction + clarifications + selected sub-directions, existing point titles &
    hypotheses, negative memory (archived negative points with reasons), findings memory (lessons
-   from previous rounds, max ~20 bullet lines). A negative-memory entry says whether the user archived it
-   (`by_user`, `at_seq`: the last archive action; "never suggest again" on a point Orange had archived makes it
-   the user's). The prompt lists the newest 100 of those first, then the last 40 others, so newer failures of
+   from previous rounds, max ~20 bullet lines). A negative-memory entry says whether the user does not want it
+   (`by_user`: the last archive action was the user's, "never suggest again" on a point Orange had archived
+   included, or the user rated it "not worth it"; `at_seq`: of the last archive action). The prompt lists the newest 100 of those first, then the last 40 others, so newer failures of
    Orange's never push out an idea the user does not want; failed points the user archives count among the 100.
    The reason of an entry is a code; what the user typed is not recorded here (`_negative_lines` puts a fixed
    text in its place). It reaches the explorers only as a **researcher note** (`orange_core.explore.judgement`):
    with the job's `use_my_reasons` and, checked anew every round, `[explore] use_my_reasons`, the same step
-   records `notes: {text, ids}`, the block `<researcher_notes>` of the three explorer prompts (version 2). One
+   records `notes: {text, ids}`, the block `<researcher_notes>` of the three explorer prompts (version 2). Per
+   point the newest sentence of the user's: the reason of the present rating or the one for archiving, and the
+   work named in the rating; an answer without either says nothing. A line quotes the title and hypothesis that
+   were rated, not the present ones. One
    line per reason, newest first, at most 15 lines, 365 days and 300 characters of a reason; every part is
    cleaned (`_part`: invisible characters, line breaks, quotes, and every `<` that is not the sign of a
    comparison with a number). Only what the user of this project typed counts (`points.ratings.is_mine`;
@@ -187,6 +190,22 @@ the user's. A folder copied by hand carries no import event: there Orange cannot
 a new sentence lifts it. A kept reason stays whose it was ("never suggest again" alone does not adopt it). When
 the user types somebody else's sentence again word for word, `PointService.archive` writes two events, one that
 removes it and one with the user's, so that it counts as the user's from then on.
+
+**Blind rating** (`explore/judgement.py`, `PointService.rate`). `next_to_rate` offers the points of the latest
+finished exploration: made by an agent, scored under the present rubric, not archived, queued or being verified, and
+without an event of the user's own. At most 5, in the order of a hash of workspace and point id, so a place says nothing
+about a score and a reload changes nothing. Nothing about the set is stored; rated and skipped
+(`point.rating_skipped`) points are counted in the log. `BlindCard` is filled field by field; the test
+`test_every_field_is_shown_or_hidden_on_purpose` stops a new field of `ResearchPoint` until somebody decides about it.
+An answer (`point.rated`, with a snapshot of the rated text and of Orange's view) is blind only with the `ticket` of
+that card, `seen_before: false`, and no earlier action of the user on the point; whatever is missing makes it
+`picked` or `seen`. The ticket is no secret: it guards against a client that forgets the rule, not against a user who
+wants to cheat. `judgement_table` counts the first blind answer per point by Orange's conclusion at that time. It
+reports counts only: a test repeated after every rating would claim agreement or disagreement by chance too often.
+
+Two rules of the loop follow a rating, without a model call and independent of `use_my_reasons`:
+`_select_candidates` passes over a candidate the user rated "not worth it" unless it is pinned, and
+`PointService.age_candidates` leaves one rated "worth a week" alone, like a pinned one.
 
 **Own version of an explorer prompt** in `.orange/prompts`: it must declare and use `researcher_notes`. Without
 it the override is skipped and recorded in `PromptRegistry.problems`, as for any other variable.

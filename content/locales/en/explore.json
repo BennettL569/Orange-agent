@@ -87,7 +87,7 @@
   "explore.judgement.would_be": "When it is switched on, this is passed on:",
   "explore.judgement.nothing": "There is no reason of yours to pass on.",
   "explore.judgement.left_out": "{count, plural, one {# more line is} other {# more lines are}} not passed on: only the newest 15 of the last 12 months are.",
-  "explore.judgement.scope": "Passed on: the reasons you gave for archiving. Not passed on: the reason of a score review, the reason for going back a stage, and answers to questions about a single research point. General wishes belong on the direction page.",
+  "explore.judgement.scope": "Passed on: the reasons you gave for ratings and for archiving, and work you named as existing. Not passed on: an answer without a reason, the reason of a score review, the reason for going back a stage, and answers to questions about a single research point. General wishes belong on the direction page.",
   "explore.finding.needs_input": "{pid} needs your answer ({question}) before it can be verified.",
   "explore.finding.verified": "{pid} \"{title}\": the reasoning check found no fatal flaw.",
   "explore.finding.inconclusive": "{pid} \"{title}\": verification inconclusive ({reasons}).",

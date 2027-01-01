@@ -745,12 +745,123 @@ def _archive_lines(point: Mapping[str, Any]) -> list[Text]:
             codes = [c.strip() for c in reason.split(",")]
             reason = msg("points.view.list_separator").join(label(f"explore.gate.{c}", c) for c in codes)
         lines.append(Text(msg("points.view.archive_reason", reason=reason)))
-        if point.get("note_withheld"):
-            lines.append(Text(msg("cli.point.not_passed_on", id=s(point.get("id"))), style="dim"))
     if point.get("negative_memory"):
         kept = "kept_away" if point.get("archived_by_user") else "kept_away_same_words"
         lines.append(Text(msg(f"cli.point.{kept}", id=s(point.get("id"))), style="dim"))
     return lines
+
+
+# --- the user's ratings --------------------------------------------------------------------------
+
+
+def answer_label(answer: Any) -> str:
+    return label(f"points.rating.answer.{answer}", s(answer))
+
+
+def blind_card(card: Mapping[str, Any]) -> RenderableType:
+    """A research point as a colleague would see it (``GET …/ratings/next``): neither its id nor anything
+    Orange thinks of it."""
+    card = _printable(card)
+    separator = msg("points.view.list_separator")
+    resources = [separator.join(map(str, _items(card.get("datasets")))), str(card.get("compute") or "")]
+    rows = [
+        ("points.view.heading.problem", card.get("problem")),
+        ("points.view.heading.hypothesis", card.get("hypothesis")),
+        ("points.view.heading.motivation", card.get("motivation")),
+        ("points.view.heading.claimed_delta", card.get("claimed_delta")),
+        ("points.view.heading.method", card.get("method")),
+        ("points.rating.heading.mve_plan", card.get("mve_plan")),
+        ("points.rating.heading.resources", "\n".join(filter(None, resources))),
+        ("points.view.heading.closest_work", "\n".join(map(_work_line, _items(card.get("closest_work"))))),
+    ]
+    shown = [(msg(key), Text(str(text))) for key, text in rows if text]
+    parts: list[RenderableType] = [Text(s(card.get("title")), style="bold"), Text(""), kv_table(shown)]
+    if not card.get("closest_work"):
+        parts.append(Text(msg("points.rating.no_works"), style="dim"))
+    return Group(*parts)
+
+
+def _work_line(work: Mapping[str, Any]) -> str:
+    source = ", ".join(s(work[key]) for key in ("venue", "year") if work.get(key))
+    return s(work.get("title")) + (f" ({source})" if source else "") + f" · {s(work.get('url') or work.get('key'))}"
+
+
+def rating_result(result: Mapping[str, Any], target: str | None) -> RenderableType:
+    """The user's answer next to Orange's view (``POST …/points/{pid}/rating``); ``target``: its name."""
+    result = _printable(result)
+    orange, point = _dict(result.get("orange")), _dict(result.get("point"))
+    view = [conclusion_label(orange.get("conclusion"))]
+    if (score := num(orange.get("composite"))) is not None:
+        key = "points.rating.score" if target else "points.rating.score_no_target"
+        view.append(msg(key, score=round(score), target=target or ""))
+    view.append(msg("points.rating.checked" if orange.get("checked") else "points.rating.early"))
+    lines = [" · ".join([*view, s(point.get("id"))])]
+    args = {k: v for k, v in _dict(orange.get("args")).items() if isinstance(v, (str, int, float)) and k != "locale"}
+    lines.append(label(str(orange.get("reason_key")), "", **args))
+    lines.append(str(orange.get("defect") or ""))
+    if work := orange.get("closest_work"):
+        lines.append(_work_line(work))
+    return kv_table(
+        [
+            (msg("points.rating.your_answer"), answer_label(_dict(result.get("rating")).get("answer"))),
+            (msg("points.rating.orange_view"), "\n".join(filter(None, lines))),
+        ]
+    )
+
+
+def rating_lines(row: Mapping[str, Any], date: str) -> list[Text]:
+    """One of the user's ratings (an item of ``ratings`` in ``GET …/judgement``)."""
+    row = _printable(row)
+    rating = _dict(row.get("rating"))
+    how = rating.get("not_blind")
+    facts = [date, answer_label(rating.get("answer"))]
+    facts.append(msg(f"points.rating.not_blind.{how}") if how in ("seen", "picked") else msg("points.rating.blind"))
+    if row.get("changed"):
+        facts.append(msg("points.rating.changed"))
+    head = Text(f"{s(row.get('id'))}  ", style="bold").append(s(row.get("title")), style="bold")
+    lines = [head, Text("  " + " · ".join(facts))]
+    conclusion = conclusion_label(_dict(rating.get("orange")).get("conclusion"))
+    lines.append(Text("  " + msg("cli.point.judgement.rating_orange", conclusion=conclusion)))
+    for key, text in (("rating_why", rating.get("reason")), ("rating_work", rating.get("known_work"))):
+        if text:
+            lines.append(Text("  " + msg(f"cli.point.judgement.{key}", text=str(text))))
+    return lines
+
+
+#: With fewer blind ratings the table says so.
+ENOUGH_RATINGS = 30
+
+
+def judgement_table(table: Mapping[str, Any], target: str | None) -> RenderableType:
+    """The user's blind answers next to Orange's conclusions (``table`` of ``GET …/judgement``), as counts."""
+    suffix = "" if target else "_no_target"
+    name = {"target": s(_printable(target))} if target else {}
+    parts: list[RenderableType] = [
+        Text(msg(f"points.rating.table.heading{suffix}", **name), style="bold underline"),
+        Text(msg(f"points.rating.table.compared{suffix}", **name), style="dim"),
+    ]
+    rows = [row for row in _items(table.get("rows")) if isinstance(row, dict)]
+    answers = ("worth", "not_worth", "unsure")
+    if rows:
+        grid = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+        grid.add_column("", overflow="fold")
+        for answer in answers:
+            grid.add_column(answer_label(answer), justify="right", overflow="fold")
+        group = None
+        for row in rows:
+            if row.get("checked") is not group:
+                group = row.get("checked")
+                grid.add_row(Text(msg("points.rating.table.checked" if group else "points.rating.table.early"), "bold"))
+            grid.add_row("  " + conclusion_label(row.get("conclusion")), *(str(row.get(a) or 0) for a in answers))
+        parts.append(grid)
+    n = int(table.get("n") or 0)
+    parts.append(Text(msg("points.rating.table.count", count=n)))
+    if n < ENOUGH_RATINGS:
+        parts.append(Text(msg("points.rating.table.few"), style="dim"))
+    excluded = _dict(table.get("excluded"))
+    if any(excluded.values()):
+        parts.append(Text(msg("points.rating.table.not_counted", **excluded), style="dim"))
+    return Group(*parts)
 
 
 def point_detail(
@@ -796,6 +907,13 @@ def point_detail(
         meta.append_text(flags)
     parts.append(meta)
     parts.extend(_archive_lines(point))
+    ratings = _items(point.get("ratings"))
+    if ratings:
+        rating = ratings[-1]
+        answer = " — ".join(filter(None, (answer_label(rating.get("answer")), rating.get("reason"), rating.get("known_work"))))
+        parts.append(Text(msg("cli.point.rated", date=s(rating.get("ts"))[:10], answer=answer)))
+    if point.get("note_withheld"):
+        parts.append(Text(msg("cli.point.not_passed_on", id=s(point.get("id"))), style="dim"))
     point_flags = _dict(point.get("flags"))
     if point_flags.get("paused") and point_flags.get("paused_reason") == "budget":
         parts.append(Text(msg("cli.point.paused_budget", id=s(point.get("id"))), style="yellow"))
