@@ -5,7 +5,7 @@ The server must match this exactly (it extends docs/dev/ARCHITECTURE.md §7). Th
 ## Endpoints (base `/api`; mutating requests send header `X-Orange-Client: web`; errors as `{error:{code,message,details}}`)
 | Endpoint | Request → response |
 |---|---|
-| `GET /version` | `{name, version, api_version: 2}` |
+| `GET /version` | `{name, version, api_version: 3}` |
 | `POST /auth/session` | `{code}` → 204 + cookie |
 | `GET/POST /workspaces` | `{items}` / `{path, init, name?, locale?}` (reopening a moved workspace whose old folder is gone while a job or chat answer is still active → 409 `workspace.moved_busy`; a copy of a listed project, open or not → 409 `workspace.duplicate_id`) |
 | `DELETE /workspaces/{ws}` (`?path=&cancel_jobs=`) | `{id, name, path, missing, home_cache, cancelled_jobs}`: removes only the registry entry (no files touched; when the folder is missing and unfinished jobs exist, `cancel_jobs=true` confirms cancelling them and returns their IDs in `cancelled_jobs`, otherwise 409 `workspace.remove_would_cancel_jobs` with `details: {jobs, ids}` and the web dialog switches to the missing-folder text and refreshes the list so a second click confirms); 404 `workspace.not_found`, 409 `workspace.path_changed` (when `?path=` differs from the registered or open path) / `workspace.chat_active` / `workspace.remove_jobs_active` (`details: {jobs, ids}`) / `workspace.remove_would_cancel_jobs` / `workspace.kb_busy`, 503 `workspace.busy`. Another open tab receives SSE close → summary refetch 404 `workspace.not_found` (`details.missing` when the folder is gone) and replaces page content with a panel linking back to `/` |

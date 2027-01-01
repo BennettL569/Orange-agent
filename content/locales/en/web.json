@@ -1,5 +1,5 @@
 {
-  "web.auth.incompatible": "This Orange server speaks a different API version than this page. Reload the page; if the problem persists, update Orange.",
+  "web.auth.incompatible": "This page and the running Orange server are from different versions of Orange. Reload the page. If this message stays, restart Orange: run “orange server stop” in a terminal, then “orange web”.",
   "web.auth.signing_in": "Signing in…",
   "web.auth.unauthorized.body": "This browser has no valid Orange session (the link may have been used already, or the server was restarted). Open a fresh link by running this command in a terminal:",
   "web.auth.unauthorized.hint": "For your safety the sign-in link works only once and never contains your access token.",

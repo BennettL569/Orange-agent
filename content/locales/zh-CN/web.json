@@ -1,5 +1,5 @@
 {
-  "web.auth.incompatible": "当前 Orange 服务端的 API 版本与本页面不一致。请刷新页面；如果仍有问题，请升级 Orange。",
+  "web.auth.incompatible": "这个页面与正在运行的 Orange 服务来自不同的版本。请刷新页面；如果仍显示这条提示，请重启 Orange：在终端里运行“orange server stop”，再运行“orange web”。",
   "web.auth.signing_in": "正在登录…",
   "web.auth.unauthorized.body": "这个浏览器没有有效的 Orange 会话（链接可能已经用过，或者服务端重启过）。请在终端里运行下面的命令，打开一个新的链接：",
   "web.auth.unauthorized.hint": "为了安全，登录链接只能使用一次，并且不包含你的访问令牌。",

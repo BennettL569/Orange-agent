@@ -136,17 +136,31 @@ def test_server_and_cli_speak_the_same_version() -> None:
 
 @pytest.mark.parametrize("lang", ["en", "zh-CN"])
 @pytest.mark.parametrize(
-    "command", [["point", "archive", "P0005", "--never-again"], ["point", "rate", "P0005", "--answer", "worth"], ["point", "judgement"]]
+    ("older", "command"),
+    [
+        (1, ["point", "archive", "P0005", "--never-again"]),
+        (1, ["point", "rate", "P0005", "--answer", "worth"]),
+        (1, ["point", "judgement"]),
+        (2, ["exp", "plan", "P0005"]),
+        (2, ["exp", "edit", "P0005", "--file", "plan.yaml"]),
+        (2, ["exp", "lock", "P0005", "--yes"]),
+        (2, ["exp", "check", "P0005"]),
+        (2, ["point", "evidence", "P0005", "--metric", "acc", "--better", "higher", "--method", "R0001", "--dry-run"]),
+        (2, ["run", "import", "results"]),
+    ],
 )
 def test_a_server_from_before_the_update_is_named(
-    orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str, command: list[str]
+    orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str, older: int, command: list[str]
 ) -> None:
-    """The new commands need what the old server does not have: no half-done confirmation, no traceback."""
+    """The new commands need what the old server does not have: no half-done confirmation, no traceback, no "not found"."""
     from orange_cli.testing import make_workspace, run_cli
     from orange_core.i18n import t
 
-    monkeypatch.chdir(make_workspace(tmp_path / "project"))
-    with FakeServer(orange_home, version={"api_version": 1, "version": "0.1.0"}) as server:
+    project = make_workspace(tmp_path / "project")
+    monkeypatch.chdir(project)
+    (project / "results").mkdir()
+    (project / "plan.yaml").write_text("hypothesis: h\n", encoding="utf-8")
+    with FakeServer(orange_home, version={"api_version": older, "version": "0.1.0"}) as server:
         result = run_cli([*command, "--lang", lang])
         asked = {call.request.url.path for call in server.router.calls}
     assert result.exit_code == 3 and asked == {"/api/version"}

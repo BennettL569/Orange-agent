@@ -458,7 +458,7 @@ inside `data` survive (the payload schemas accept both).
 
 | Method & path | Purpose |
 |---|---|
-| GET `/version` | `{name, version, api_version: 2, min_client_version}` (no auth). `api_version` is the same number in `orange_server`, `orange_cli.sdk` and `web/sdk/src/client.ts`; raise it when a release's commands need something the server of the release before does not have, since the program is replaced while that server may still run (the CLI then says how to stop it) |
+| GET `/version` | `{name, version, api_version: 3, min_client_version}` (no auth). `api_version` is the same number in `orange_server`, `orange_cli.sdk` and `web/sdk/src/client.ts`; raise it when a release's commands need something the server of the release before does not have, since the program is replaced while that server may still run (the CLI then says how to stop it) |
 | POST `/auth/code` | bearer only: mint a one-time code (120 s, single use) for `orange web` |
 | POST / DELETE `/auth/session` | exchange one-time code for cookie / sign out |
 | GET/PATCH `/config` | app settings (`~/.orange/config.toml`, `AppConfig`) as JSON, never secrets; PATCH is a deep merge (`null` resets), saved with `save_app_config`, then the server refreshes its state and provider resolver. Refuses `key_ref`, secret-looking keys and keys that are not `AppConfig` settings (`config.unknown_key`). Includes `[notifications] os` (desktop notifications when a question is waiting; off by default). Used by `orange config set --app` and web Settings |

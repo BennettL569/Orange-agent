@@ -224,7 +224,7 @@ export const CLIENT_HEADER = 'X-Orange-Client';
 export const CLIENT_ID = 'web';
 export const DEFAULT_BASE_URL = '/api';
 /** API major version this client was written for (`GET /version` → `api_version`); raised together with the server's. */
-export const SUPPORTED_API_VERSION = 2;
+export const SUPPORTED_API_VERSION = 3;
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
