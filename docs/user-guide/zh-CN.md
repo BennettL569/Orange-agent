@@ -1975,13 +1975,16 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   `sips` 是最后的办法，分辨率较低。这些都没有时，Word 文件里会显示一行醒目的占位文字。
 - **自定义宏。** 论文里自己定义的宏和环境按 LaTeX 的方式展开：定义只在所在的组或单元格内有效；写在公式或 `[…]` 里的定义，Orange 不知道到哪里失效，请检查报告指出的位置。Orange 无法展开的内容都会列在报告里：
   调用自身的宏显示宏名；`\NewDocumentCommand` 中带星号参数或以可选参数开头（`o m`）的宏，**连同其中的文字都不会出现在
-  Word 里**：请把这些地方直接写出来，或对照 PDF 检查。
-- **条件判断。** Orange 能判断开关（`\newif`、`\newboolean`、`\newbool`、`\newtoggle`，包括模板主文件里设置的）、`\unless`、`\ifx` 和对文字的判断
+  Word 里**：请把这些地方直接写出来，或对照 PDF 检查。如果模板已经有同名的命令，`\providecommand` 不起作用，PDF 显示的是模板的文字：模板的某个文件里出现过这个命令时，Word 显示你写的文字，
+  并在第一次使用处给出报告条目；如果只有文档类或宏包定义了它，而它们不在模板的文件里（如 `\abstractname`），**没有报告条目**，请对照 PDF 检查。
+- **条件判断。** Orange 能判断开关（`\newif`、`\newboolean`、`\newbool`、`\newtoggle`，包括模板主文件里设置的）、`\unless`、`\ifx`、对单个字母或数字的 `\if`（`\if0\blind`）和对文字的判断
   （`\ifthenelse{\equal{…}{…}}`、`\ifblank`、`\ifdef` 等）。以下几种无法判断：对数字的条件（`\ifnum`、`\ifthenelse{\value{…}>1}`）、投稿模板的
-  文档类自带的开关（`\ifanonymous`）、写在 Orange 不认识的命令（例如正文里的 `\AtBeginDocument{…}`）、公式、`[…]` 或表格列格式里的开关设置，以及名字或 `\anontrue` 被交给这类命令的开关（`\pgfkeys{/my/anon=true}`）。
+  文档类自带的开关（`\ifanonymous`）、写在 Orange 不认识的命令（例如正文里的 `\AtBeginDocument{…}`）、公式、`[…]` 或表格列格式里的开关设置，以及名字或 `\anontrue` 被交给这类命令的开关（`\pgfkeys{/my/anon=true}`）。如果 `\anontrue` 紧跟在 Orange 不认识的命令后面（`\linenumbers\anontrue`），这个开关同样无法判断：请把 `\anontrue` 写在前面。
   模板的开关如果可能被模板的其他文件改成别的值，或者主文件把它的名字或 `\anontrue` 用在 `\let`、`\csname`、`\pgfkeys` 或以开关值为参数的自定义宏里，也无法判断。对宏的文字判断，如果宏的内容不确定，同样无法判断：例如模板里定义的宏、用 `\DeclareRobustCommand` 定义的宏、可能被 Orange 不认识的命令（`\appto`、`\StrLeft`、`\pgfmathsetmacro` 等）改过的宏，
-  或者在 Orange 无法判断、无法跟踪的地方重新定义过的宏。这时 **Word 会把两个分支的文字都显示出来，包括 PDF 里隐藏的那一个**；在两个分支里都定义的宏以后一个定义为准。
+  或者在 Orange 无法判断、无法跟踪的地方重新定义过的宏。用 `\providecommand`、`\providebool`、`\providetoggle` 定义的名字，如果正文和主文件在此之前没有定义过，也无法判断，因为模板或宏包可能已经有这个名字：请在它后面再设置一次开关，或用 `\renewcommand` 重新定义命令（模板的其他文件也提到这个命令时，仍会两边都显示）。`\ifdefined` 后面是模板其他文件里出现过的命令时，也无法判断。这时 **Word 会把两个分支的文字都显示出来，包括 PDF 里隐藏的那一个**；在两个分支里都定义的宏以后一个定义为准。
   `\ifdefined` 后面是宏包命令时，Orange 按假定判断，只显示一个分支。以上每处都列在报告里，并写明是哪个条件（`condition_undecided`）：**提交匿名版本前，请逐处检查。**
+  报告里被跳过的命令（`command_skipped`）如果可能设置开关，也请检查：样式文件里的命令设置了正文自己声明的开关（`\newif`），或者 Orange 不认识的命令把参数后面的 `\anontrue` 也当作参数（`\mycommand{x}\anontrue`），Orange 都发现不了，Word 可能显示错误的分支，而没有 `condition_undecided` 条目。
+  模板用 `\excludecomment` 之类的命令隐藏的整个环境，Word 也会显示出来，报告里只写着跳过了 `\begin{…}`：匿名版本里请逐个核对。
 - **编号和引用。** 图、表、公式、定理、章节、列表项、子图、算法和代码清单的编号与 LaTeX 一致，包括 `\setcounter`、
   `\renewcommand{\thetable}{S\arabic{table}}`、`\numberwithin`、`subequations`、`\tag` 和附录；模板主文件在第一节之前的这类设置同样有效。在组或环境里写的
   `\renewcommand{\thetable}` 只在其中有效。自己定义的计数器（`\newcounter`）、章（`\chapter`）和 `secnumdepth` 同样有效。无论 `\label` 写在哪里，引用都显示 LaTeX 给它的编号，并链接到

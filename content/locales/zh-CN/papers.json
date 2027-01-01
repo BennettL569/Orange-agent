@@ -269,7 +269,7 @@
   "papers.word.command_skipped": "pandoc 跳过了 {token}；请检查 Word 文本，如果内容缺失，请替换这个 LaTeX 命令",
   "papers.word.reference_unresolved": "对 {key} 的引用没有 Orange 能输出的编号，因此显示为 ??；请改用带编号的章节、图、表、公式或定理",
   "papers.word.colour_lost": "从此处起，全文中 {token} 的文字在 Word 中都以普通颜色显示；如果图表标题或正文提到颜色，请改用其他方式标记这些文字",
-  "papers.word.macro_not_expanded": "{token} 是含有结构的自定义宏或环境，Orange 无法展开；请在 Word 文件中检查此处",
+  "papers.word.macro_not_expanded": "Orange 无法展开宏或环境 {token}，或无法判断 LaTeX 使用它的哪个定义；请将此处与 PDF 对照",
   "papers.word.condition_undecided": "Orange 无法判断 LaTeX 会走 {token} 的哪个分支，因此 Word 文件里可能会出现 PDF 中没有的文字，也可能缺少 PDF 中有的文字；请将此处与 PDF 对照",
   "papers.word.unit_unknown": "{token} 不是 siunitx 的单位，因此 Word 显示的是它的名称；请检查这个数值，或在正文中用 \\DeclareSIUnit 声明该单位",
   "papers.word.group_not_closed": "此处的 {token} 一直没有关闭：Orange 让它随外层环境一起结束；没有外层环境时，在文末结束。请在应当结束的位置关闭它",

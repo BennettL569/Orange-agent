@@ -2303,6 +2303,18 @@ def test_what_word_cannot_show_has_one_entry(tmp_path: Path, body: str, expected
     assert sorted(map(str, warned(warnings, *ALL_LOST, "colour_lost", "theorem_of_template", "environment_as_source"))) == sorted(map(str, entries))
 
 
+def test_what_the_template_decides_shows_both_texts(tmp_path: Path) -> None:
+    """A group behind ``\\if1\\blind`` is a text, not an argument of ``\\blind``; what the paper provides may have another text in the PDF."""
+    body = "ZZZ\n\n\\if1\\blind{Ada.}\\fi\\if0\\blind{Nobody.}\\fi\n\n\\providecommand{\\mode}{anon}\\ifthenelse{\\equal{\\mode}{final}}{Bob.}{Nobody.}\n\n\\providecommand{\\lab}{Our lab}\\lab.\n\nZZZ\n"
+    prepared = sample(tmp_path, language="en", style_body=body)
+    prepared.generated["main.tex"] = "\\documentclass{article}\\usepackage{own}\\newcommand{\\blind}{0}\\begin{document}\\input{sections/introduction}\\end{document}"
+    prepared.template_files = {"own.sty": "\\newcommand{\\mode}{final}\\newcommand{\\lab}{The lab of Ada}"}
+    result, data = export(prepared, timeout_s=60)
+    assert data is not None and lines(data) == ["Ada.Nobody.", "Bob.Nobody.", "Our lab."]
+    entries = [(w.code, w.token) for w in result.warnings if w.code in ALL_LOST]
+    assert entries == [("condition_undecided", "\\if"), ("condition_undecided", "\\if"), ("condition_undecided", "\\ifthenelse"), ("macro_not_expanded", "\\lab")]
+
+
 def test_a_reference_that_leads_back_to_itself_ends(tmp_path: Path) -> None:
     body = "ZZZ\n\n\\begin{equation}a\\tag{\\ref{y}}\\label{x}\\end{equation}\n\\begin{equation}b\\tag{\\ref{x}}\\label{y}\\end{equation}\n\\section{On \\ref{zz}}\\label{s}\n\n\\eqref{x}, \\nameref{s}.\n\nZZZ\n"
     warnings, _, _, data = exported(tmp_path, body)
